@@ -216,6 +216,43 @@ pub struct Unit<'ctx, 'a> {
     /// The block being defined is late ([`late`]): a block with glue that
     /// dies in it goes through `buri_rt_drop_late`.
     late_block: bool,
+    /// The unit whose own functions are being defined: only their bodies are
+    /// read for [`Unit::callee_facts`], since the unit's key carries no
+    /// other.
+    defining: Option<u32>,
+    /// Each function's body as versioning and deferral leave it.
+    prepared: Map<FuncIdx, std::rc::Rc<Prepared>>,
+    /// [`Unit::callee_facts`], by function.
+    facts: Map<FuncIdx, CalleeFacts>,
+    /// The copies of functions that skip taking a parameter over
+    /// ([`Unit::held_variant`]), by function and parameter.
+    held: Map<(FuncIdx, usize), FunctionValue<'ctx>>,
+    /// Those still to be defined, drained by [`Unit::finish`].
+    held_bodies: Vec<(FunctionValue<'ctx>, FuncIdx, usize)>,
+}
+
+/// A function's body as [`versioned`] and [`deferred`] rewrite it.
+struct Prepared {
+    versioned: Option<versioned::Versioned>,
+    deferred: Option<ir::Code>,
+}
+
+impl Prepared {
+    fn code<'c>(&'c self, original: &'c ir::Code) -> &'c ir::Code {
+        (self.deferred.as_ref())
+            .or(self.versioned.as_ref().map(|v| &v.code))
+            .unwrap_or(original)
+    }
+}
+
+/// What a caller may know of a function this unit defines ([`owned::find`]).
+#[derive(Clone, Copy)]
+struct CalleeFacts {
+    /// The parameter the function takes over on its way in, testing its
+    /// count, where it takes one over.
+    taken: Option<usize>,
+    /// Every return answers a list held once.
+    answers: bool,
 }
 
 /// One function's spare box blocks, by size.
@@ -294,6 +331,11 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             in_glue: false,
             tails,
             late_block: false,
+            defining: None,
+            prepared: Map::default(),
+            facts: Map::default(),
+            held: Map::default(),
+            held_bodies: Vec::new(),
         }
     }
 
@@ -386,7 +428,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             args,
         });
         block.term = ir::Term::Return(dest);
-        self.define_code(idx, func, &code, value);
+        self.define_code(idx, func, &code, value, None);
     }
 
     /// Declares a `buri_rt_*` entry with an explicit C signature.
@@ -761,7 +803,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let func = self.func(idx);
         let value = self.declare(idx);
         value.set_linkage(Linkage::External);
-        self.define_code(idx, func, code, value);
+        self.defining = Some(func.unit);
+        self.define_code(idx, func, code, value, None);
     }
 
     /// Defines another unit's function `idx` here as an `available_externally`
@@ -772,48 +815,23 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     pub fn define_copy(&mut self, idx: FuncIdx, code: &ir::Code) {
         let func = self.func(idx);
         let value = self.declare(idx);
-        self.define_code(idx, func, code, value);
+        self.defining = None;
+        self.define_code(idx, func, code, value, None);
         value.set_linkage(Linkage::AvailableExternally);
     }
 
-    /// `func`'s body, `code`, into `value`.
+    /// `func`'s body, `code`, into `value`. Every caller of `value` hands
+    /// parameter `held` a list held once ([`Unit::held_variant`]).
     fn define_code(
         &mut self,
         idx: FuncIdx,
         func: &ir::Func,
         code: &ir::Code,
         value: FunctionValue<'ctx>,
+        held: Option<usize>,
     ) {
-        let versioned = versioned::version(code, |inst| self.replaced(inst));
-        let code = versioned.as_ref().map_or(code, |v| &v.code);
-        // Only aarch64 defers ([`deferred`]): its copy vectorizes there.
-        let arm = (self.module.get_triple().as_str().to_bytes()).starts_with(b"aarch64");
-        // A callee's body is read only where the unit's key carries it: in
-        // this unit, or copied in (`linkage::copied_into`).
-        let callee = |f: FuncIdx| {
-            let target = self.program.funcs.get(f);
-            match &target.body {
-                // A conversion that answers its target type is one
-                // instruction that neither aborts nor has an effect.
-                ir::Body::Runtime(r) => match *self.routes.bodies.get(r.key) {
-                    Route::Numeric(from, op) => match conversion_target(op) {
-                        Some(to)
-                            if op.starts_with("wrapTo")
-                                || conversion_is_exact(from.prim(), to.prim()) =>
-                        {
-                            deferred::Callee::Pure
-                        }
-                        _ => deferred::Callee::Other,
-                    },
-                    _ => deferred::Callee::Other,
-                },
-                ir::Body::Code(body) if target.unit == func.unit => deferred::Callee::Body(body),
-                _ => crate::compiler::backend::linkage::copyable(self.program, target)
-                    .map_or(deferred::Callee::Other, deferred::Callee::Body),
-            }
-        };
-        let deferred = arm.then(|| deferred::defer(code, &callee)).flatten();
-        let code = deferred.as_ref().unwrap_or(code);
+        let prepared = self.prepare(idx, func, code);
+        let code = prepared.code(code);
         let entry = self.ctx.append_basic_block(value, "entry");
         let starts =
             code.map_blocks(|(id, _)| self.ctx.append_basic_block(value, &format!("b{id}")));
@@ -842,13 +860,16 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             sole_before: None,
             lent: None,
             lent_before: None,
-            owned: self.owned_lists(code),
+            owned: self.owned_lists(
+                code,
+                held.and_then(|at| code.entry().params.get(at).copied()),
+                true,
+            ),
             owned_args: Map::default(),
             reserves,
             roomy_pushes,
             moves: self.moves(code),
-            divisors: versioned
-                .as_ref()
+            divisors: (prepared.versioned.as_ref())
                 .map(|v| v.divisors.clone())
                 .unwrap_or_default(),
             based: argument_based(
@@ -983,9 +1004,51 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let mut observed = *self.observed.get(idx);
         observed.join(state.observed);
         attrs::decorate(self.ctx, value, &func.facts, observed, &sig, HEAP_ALIGN);
-        if versioned.is_some() {
+        if prepared.versioned.is_some() {
             attrs::hint_inline(self.ctx, value);
         }
+    }
+
+    /// `func`'s body, `code`, as versioning and deferral rewrite it, once.
+    fn prepare(&mut self, idx: FuncIdx, func: &ir::Func, code: &ir::Code) -> std::rc::Rc<Prepared> {
+        if let Some(p) = self.prepared.get(&idx) {
+            return std::rc::Rc::clone(p);
+        }
+        let versioned = versioned::version(code, |inst| self.replaced(inst));
+        let code = versioned.as_ref().map_or(code, |v| &v.code);
+        // Only aarch64 defers ([`deferred`]): its copy vectorizes there.
+        let arm = (self.module.get_triple().as_str().to_bytes()).starts_with(b"aarch64");
+        // A callee's body is read only where the unit's key carries it: in
+        // this unit, or copied in (`linkage::copied_into`).
+        let callee = |f: FuncIdx| {
+            let target = self.program.funcs.get(f);
+            match &target.body {
+                // A conversion that answers its target type is one
+                // instruction that neither aborts nor has an effect.
+                ir::Body::Runtime(r) => match *self.routes.bodies.get(r.key) {
+                    Route::Numeric(from, op) => match conversion_target(op) {
+                        Some(to)
+                            if op.starts_with("wrapTo")
+                                || conversion_is_exact(from.prim(), to.prim()) =>
+                        {
+                            deferred::Callee::Pure
+                        }
+                        _ => deferred::Callee::Other,
+                    },
+                    _ => deferred::Callee::Other,
+                },
+                ir::Body::Code(body) if target.unit == func.unit => deferred::Callee::Body(body),
+                _ => crate::compiler::backend::linkage::copyable(self.program, target)
+                    .map_or(deferred::Callee::Other, deferred::Callee::Body),
+            }
+        };
+        let deferred = arm.then(|| deferred::defer(code, &callee)).flatten();
+        let prepared = std::rc::Rc::new(Prepared {
+            versioned,
+            deferred,
+        });
+        self.prepared.insert(idx, std::rc::Rc::clone(&prepared));
+        prepared
     }
 
     fn bind_entry_params(&mut self, state: &mut Function<'ctx>, func: &ir::Func, code: &ir::Code) {
@@ -3356,7 +3419,13 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             self.call_intrinsic(state, code, dest, route, r.answer, args);
             return;
         }
-        let callee = self.declare(func);
+        // A list held once, handed to a callee that would take it over.
+        let held = (self.callee_facts(func).and_then(|facts| facts.taken))
+            .filter(|at| args.get(*at).is_some_and(|a| state.owned.safe.contains(a)));
+        let callee = match held {
+            Some(at) => self.held_variant(func, at),
+            None => self.declare(func),
+        };
         let sig = self.machine_of(&f.sig);
         let ret = repr::ir_slots(&mut self.reprs, self.program, code.ty_of(dest));
         let argv = self.flatten_args(state, code, args);
@@ -5553,8 +5622,15 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     }
     /// [`owned::find`] over `code`, in a program with one thread. With a
     /// second thread, a block another thread may reach is never written in
-    /// place, whatever this body knows about it.
-    fn owned_lists(&mut self, code: &ir::Code) -> owned::Owned {
+    /// place, whatever this body knows about it. `held` is the parameter
+    /// every caller hands a list held once. Where `calls`, a call of a
+    /// function this unit defines is read by [`Unit::callee_facts`].
+    fn owned_lists(
+        &mut self,
+        code: &ir::Code,
+        held: Option<ir::ValueId>,
+        calls: bool,
+    ) -> owned::Owned {
         if self.shares {
             return owned::Owned::default();
         }
@@ -5569,6 +5645,19 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             (Splice::of(entry.runs) == Some(Splice::Push)).then_some((list, dest))
         });
         let classify = |unit: &mut Self, inst: &ir::Inst| {
+            let facts = match inst {
+                ir::Inst::Call { dest, func, args } if calls => {
+                    unit.callee_facts(*func).map(|f| (f, *dest, args))
+                }
+                _ => None,
+            };
+            if let Some((facts, dest, args)) = facts {
+                return owned::ListUse::Call {
+                    list: facts.taken.and_then(|at| args.get(at).copied()),
+                    dest,
+                    fresh: facts.answers,
+                };
+            }
             let Some((route, answer, dest, args)) = unit.row_of(inst) else {
                 return owned::ListUse::Other;
             };
@@ -5605,7 +5694,67 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             code,
             |inst| classify(self, inst),
             |v| matches!(code.ty_of(v), ir::Type::Agg(ir::Agg::List(_))),
+            held,
         )
+    }
+
+    /// What a caller may know of `f`, a function the unit being defined
+    /// holds ([`Unit::defining`]): which list parameter it takes over on its
+    /// way in, and whether it answers a list held once. Read from `f`'s own
+    /// [`owned::find`], which reads no call's facts in turn, so a caller
+    /// knows less than `f`'s own body does, never more.
+    fn callee_facts(&mut self, f: FuncIdx) -> Option<CalleeFacts> {
+        let target = self.program.funcs.get(f);
+        let code = target.code()?;
+        if self.defining != Some(target.unit) {
+            return None;
+        }
+        if let Some(facts) = self.facts.get(&f) {
+            return Some(*facts);
+        }
+        let prepared = self.prepare(f, target, code);
+        let code = prepared.code(code);
+        let owned = self.owned_lists(code, None, false);
+        let params = &code.entry().params;
+        let taken = code.blocks().iter().find_map(|block| {
+            let ir::Term::Jump(t) = &block.term else {
+                return None;
+            };
+            let into = &code.get(t.block).params;
+            into.iter().zip(&t.args).find_map(|(p, a)| {
+                owned
+                    .entered
+                    .contains(p)
+                    .then(|| params.iter().position(|q| q == a))?
+            })
+        });
+        let facts = CalleeFacts {
+            taken,
+            answers: owned.answers,
+        };
+        self.facts.insert(f, facts);
+        Some(facts)
+    }
+
+    /// A copy of `f` whose callers each hand parameter `at` a list held once,
+    /// so it skips taking that list over ([`CalleeFacts::taken`]). Private:
+    /// only this unit's callers know it.
+    fn held_variant(&mut self, f: FuncIdx, at: usize) -> FunctionValue<'ctx> {
+        if let Some(v) = self.held.get(&(f, at)) {
+            return *v;
+        }
+        let func = self.func(f);
+        let ty = self.declare(f).get_type();
+        let v =
+            self.module
+                .add_function(&format!("{}.held", func.symbol), ty, Some(Linkage::Private));
+        attrs::set_convention(v, attrs::FAST);
+        let sig = self.machine_of(&func.sig);
+        let observed = *self.observed.get(f);
+        attrs::decorate(self.ctx, v, &func.facts, observed, &sig, HEAP_ALIGN);
+        self.held.insert((f, at), v);
+        self.held_bodies.push((v, f, at));
+        v
     }
 
     /// The runtime row `inst` calls, with its answer, its result and its
@@ -6653,7 +6802,14 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     /// than a wrong answer.
     pub fn finish(&mut self) {
         loop {
-            if let Some((value, func)) = self.bodies.pop() {
+            if let Some((value, f, at)) = self.held_bodies.pop() {
+                let func = self.func(f);
+                let code = func
+                    .code()
+                    .or_ice("a held copy is of a function with a body");
+                self.defining = Some(func.unit);
+                self.define_code(f, func, code, value, Some(at));
+            } else if let Some((value, func)) = self.bodies.pop() {
                 self.define_runtime_body(value, func);
             } else if let Some(job) = self.pending.pop() {
                 self.define_helper(job);
