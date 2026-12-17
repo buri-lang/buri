@@ -241,3 +241,76 @@ fn a_map_of_fractional_float_keys_costs_what_whole_ones_do() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// `main <mode> <n>` counts `n` words drawn from a vocabulary of fifty
+/// strings: `frequencies` and `countBy` with the word as its own key answer
+/// the distinct words and how often the first appears; `none` makes the
+/// words and counts nothing.
+const WORDS: &str = r#"
+from "core/env" import * as env;
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "core/map" import * as map;
+from "core/map" import { Map };
+from "core/str" import * as str;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Environment, Stdout };
+
+fn summary(m: Map<Str, Int>): Int {
+  m.length() * 100000 + m.get("word0").withDefault(0)
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Environment: host.env, Stdout: host.stdout };
+  let args = env.arguments(ctx);
+  let n = args[1].andThen(fn(s) => s.toInt()).withDefault(0);
+  let vocab = list.range(ctx, 0, 50).mapCtx(ctx, fn(c, i) => str.format(c, "word${i}"));
+  let words = list.range(ctx, 0, n).mapCtx(ctx, fn(_c, i) => vocab.getOr(i * 7 % 50, ""));
+  let answer = match (args.first().withDefault("none")) {
+    "frequencies" => summary(map.frequencies(ctx, words)),
+    "countBy" => summary(map.countBy(ctx, words, fn(w: Str) => w)),
+    _ => 0,
+  };
+  io.println(ctx, "${answer}").mapErr(fn(_e) => "stdout")
+}
+"#;
+
+/// **Counting words with `frequencies` costs no call for each word's key**,
+/// counted rather than timed: it is `countBy` with the word as its own key,
+/// written out, and costs no more than that `countBy` does.
+///
+/// In instructions a word, on LLVM on arm64, it measured 257 while it called
+/// `countBy` with an identity key (and that `countBy` 256), and 250 written
+/// out (that `countBy` 270).
+#[test]
+fn counting_words_costs_no_call_for_each_key() {
+    const N: u64 = 50_000;
+    let want = format!("{}\n", 50 * 100_000 + N / 50);
+    let mut failures = Vec::new();
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("word-counts", WORDS);
+        let n = N.to_string();
+        let (per, _) =
+            crate::collection_costs::per_op(backend, &binary, "frequencies", &[&n], N, &want);
+        let (keyed, _) =
+            crate::collection_costs::per_op(backend, &binary, "countBy", &[&n], N, &want);
+        eprintln!("{backend}: {per:?} instructions a word, {keyed:?} through countBy");
+        let bounded = backend == "llvm" && cfg!(target_arch = "aarch64");
+        if let Some(per) = per.filter(|&p| bounded && p > WORDS_BOUND) {
+            failures.push(format!(
+                "{backend}: {per} instructions a word, over {WORDS_BOUND}"
+            ));
+        }
+        if let (Some(per), Some(keyed)) = (per, keyed) {
+            if per > keyed {
+                failures.push(format!(
+                    "{backend}: frequencies costs {per} instructions a word, countBy {keyed}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// [`counting_words_costs_no_call_for_each_key`]'s bound.
+const WORDS_BOUND: u64 = 275;

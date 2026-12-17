@@ -926,7 +926,13 @@ export fn countBy<A, K: Hash + Equal, C: Allocator>(
 /// How many times each element appears. `countBy` with the element as its own
 /// key, which is the histogram every word count wants.
 export fn frequencies<T: Hash + Equal, C: Allocator>(ctx: C, xs: [T]): Map<T, Int> {
-    countBy(ctx, xs, fn(x: T) => x)
+    xs.foldCtx(
+        ctx,
+        fn(c, acc: Map<T, Int>, x) => {
+            upserted(c, acc, x, 0, (), fn(_c, n, _u) => n + 1)
+        },
+        empty<T, Int>(),
+    )
 }
 
 /// `{k: v, k: v}`, in iteration order.
