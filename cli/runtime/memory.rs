@@ -2831,7 +2831,7 @@ unsafe fn walk_block(p: *mut u8, glue: extern "C" fn(*mut u8), free: bool) {
     // the walk already has rather than finding it again.
     unsafe {
         if !walk_above((*t).walks.get()) {
-            return walk_low(p, glue, free, t, |p| free_known(p, t));
+            return walk_low(p, glue, free, t, move |p| free_known(p, t));
         }
         glue(p);
         if free {
