@@ -5,6 +5,8 @@ channel = "1.99.0"
 profile = "minimal"
 # `llvm-tools` ships the `libLLVM.dylib` that rustc's bundled `rust-lld` loads
 # for a macOS cross link to Linux.
-components = ["clippy", "rustfmt", "llvm-tools"]
+# `rust-src` is the source `cli/build.rs` builds the runtime archive's `std`
+# from, without the backtrace symbolizer that was half of every program.
+components = ["clippy", "rustfmt", "llvm-tools", "rust-src"]
 # No `targets`: a musl std makes `cli/build.rs` build a musl runtime, which needs
 # clang. CI jobs and the flake that have clang add the musl targets themselves.
