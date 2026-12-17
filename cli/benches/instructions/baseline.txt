@@ -11,7 +11,7 @@ aarch64 kernel-dev/concat_int                  230281706
 aarch64 kernel-dev/concat_int:allocations         990020
 aarch64 kernel-dev/concat_int:copies                   0
 aarch64 kernel-dev/matmul                     1184633747
-aarch64 kernel-dev/matmul:allocations                  5
+aarch64 kernel-dev/matmul:allocations                  3
 aarch64 kernel-dev/matmul:copies                       0
 aarch64 kernel-dev/pipeline                    260041951
 aarch64 kernel-dev/pipeline:allocations                1
@@ -29,7 +29,7 @@ aarch64 kernel/concat_int                      167328571
 aarch64 kernel/concat_int:allocations             990020
 aarch64 kernel/concat_int:copies                       0
 aarch64 kernel/matmul                          214946064
-aarch64 kernel/matmul:allocations                      5
+aarch64 kernel/matmul:allocations                      3
 aarch64 kernel/matmul:copies                           0
 aarch64 kernel/pipeline                         60060041
 aarch64 kernel/pipeline:allocations                    1
@@ -53,7 +53,7 @@ x86_64 kernel-dev/concat_int                  302093612
 x86_64 kernel-dev/concat_int:allocations         990020
 x86_64 kernel-dev/concat_int:copies                   0
 x86_64 kernel-dev/matmul                     2387205662
-x86_64 kernel-dev/matmul:allocations                  5
+x86_64 kernel-dev/matmul:allocations                  3
 x86_64 kernel-dev/matmul:copies                       0
 x86_64 kernel-dev/pipeline                    525218713
 x86_64 kernel-dev/pipeline:allocations                1
@@ -71,7 +71,7 @@ x86_64 kernel/concat_int                      215785228
 x86_64 kernel/concat_int:allocations             990020
 x86_64 kernel/concat_int:copies                       0
 x86_64 kernel/matmul                          249998080
-x86_64 kernel/matmul:allocations                      5
+x86_64 kernel/matmul:allocations                      3
 x86_64 kernel/matmul:copies                           0
 x86_64 kernel/pipeline                        110146615
 x86_64 kernel/pipeline:allocations                    1
