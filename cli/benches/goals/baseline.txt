@@ -4,21 +4,21 @@
 # lowers a figure; never raise one by hand.
 
 toolchain aarch64 rustc 1.99.0 (b940084d7 2026-09-28); clang version 21.1.7; valgrind-3.26.0
-aarch64 ci check cost                                        7317.5
+aarch64 ci check cost                                        7287.5
 aarch64 ci check instructions                                4297.3
-aarch64 ci dev-codegen cost                                 38778.8
-aarch64 ci dev-codegen instructions                         25806.5
-aarch64 ci parse cost                                        2117.5
-aarch64 ci parse instructions                                1520.8
-aarch64 monorepo-ci check cost                              10773.7
-aarch64 monorepo-ci check instructions                       6399.2
+aarch64 ci dev-codegen cost                                 37810.0
+aarch64 ci dev-codegen instructions                         25124.4
+aarch64 ci parse cost                                        2094.6
+aarch64 ci parse instructions                                1517.7
+aarch64 monorepo-ci check cost                              10710.6
+aarch64 monorepo-ci check instructions                       6361.2
 aarch64 monorepo-ci dev-codegen cost                        16197.7
-aarch64 monorepo-ci dev-codegen instructions                11568.2
+aarch64 monorepo-ci dev-codegen instructions                11562.0
 aarch64 monorepo-ci parse cost                               2684.1
-aarch64 monorepo-ci parse instructions                       1952.7
-aarch64 monorepo-ci test-build check cost                   12166.9
-aarch64 monorepo-ci test-build check instructions            7323.6
+aarch64 monorepo-ci parse instructions                       1938.6
+aarch64 monorepo-ci test-build check cost                   11915.2
+aarch64 monorepo-ci test-build check instructions            7154.7
 aarch64 monorepo-ci test-build dev-codegen cost             19056.8
-aarch64 monorepo-ci test-build dev-codegen instructions     13221.1
+aarch64 monorepo-ci test-build dev-codegen instructions     13215.5
 aarch64 monorepo-ci test-build parse cost                    2687.6
-aarch64 monorepo-ci test-build parse instructions            1953.1
+aarch64 monorepo-ci test-build parse instructions            1937.8
