@@ -56,7 +56,8 @@
 //! element, which moves the element's counts in. `filter` ends with
 //! [`Inst::ArrayPrefix`], because it fills only the elements it keeps. A loop
 //! stores only into a block it allocated, which nothing else holds yet, so no
-//! other list can see the writes.
+//! other list can see the writes. `sortBy` also stores into the block
+//! `sort.claim` answers, which holds the only count of it too.
 
 use std::sync::{Mutex, OnceLock};
 
@@ -947,7 +948,7 @@ impl FnLower<'_> {
                 self.cur = exit;
                 *self.code.get(exit).params.first()?
             }
-            Step::Sort => self.list_sort(xs, &elem, n, &callee, ret_t, &step_ret)?,
+            Step::Sort => self.list_sort(xs, &elem, n, &callee, (ret_t, ret), &step_ret)?,
         })
     }
 
@@ -1343,20 +1344,26 @@ impl FnLower<'_> {
     /// - Two runs in order are copied rather than merged, and two whose right
     ///   run sorts wholly before the left are copied swapped.
     ///
-    /// Both blocks start as a copy of the source, each a second owner of every
-    /// element. Insertion permutes the first in place, and a pass *moves*
-    /// elements between them, so each holds every element exactly once after
-    /// every pass, the block read last is the answer, and the other goes back
-    /// with its own release of each. The two copies are why the block that goes
-    /// back is never one nothing wrote. An element with no counts needs neither
-    /// the second copy nor the release's walk.
+    /// The sort owns its list (`rc`'s `TAKEN_NATIVELY`), and sorts in the
+    /// block `sort.claim` answers for it: the list itself where nothing else
+    /// holds it, and otherwise a copy (`buri_rt_sort_claim`). That block is
+    /// reversed already for a descending list, so a list in order or
+    /// descending is answered with no other block.
+    ///
+    /// Otherwise the scratch block starts as a copy of the first, a second
+    /// owner of every element. Insertion permutes the first in place, and a
+    /// pass *moves* elements between them, so each holds every element
+    /// exactly once after every pass, the block read last is the answer, and
+    /// the other goes back with its own release of each. The copy is why the
+    /// block that goes back is never one nothing wrote. An element with no
+    /// counts needs neither the copy nor the release's walk.
     fn list_sort(
         &mut self,
         xs: ValueId,
         elem: &Ty,
         n: ValueId,
         callee: &Via,
-        list_t: Type,
+        (list_t, ret): (Type, &Ty),
         order_ty: &Ty,
     ) -> Option<ValueId> {
         let elem_t = self.type_of(elem);
@@ -1396,12 +1403,12 @@ impl FnLower<'_> {
         for (scan, done, keeps_on) in [(up, one, BinOp::Ne), (down, two, BinOp::Eq)] {
             self.cur = scan;
             let at = *self.code.get(scan).params.first()?;
-            let ended = self.bin(BinOp::Ge, Prim::U64, at, n);
+            let going = self.bin(BinOp::Lt, Prim::U64, at, n);
             let next = self.block(&[]);
             self.set_term(Term::Branch {
-                cond: ended,
-                then: Target::new(scanned, vec![done]),
-                else_: Target::to(next),
+                cond: going,
+                then: Target::to(next),
+                else_: Target::new(scanned, vec![done]),
             });
             self.cur = next;
             let before = self.bin(BinOp::Sub, Prim::I64, at, one);
@@ -1435,64 +1442,40 @@ impl FnLower<'_> {
         self.cur = scanned;
         let shape = *self.code.get(scanned).params.first()?;
 
-        let a0 = self.emit(list_t, |dest| Inst::ArrayAlloc {
-            dest,
-            ty: list,
-            len: n,
-            partial: false,
+        // The list's own block, or a copy, reversed where it descends: the
+        // answer as it is unless the scan stopped short.
+        let a0 = self.call_intrinsic(list_t, ret, "sort.claim", Box::new([xs, shape]));
+        let (finished, [answer]) = self.code.block_of([list_t]);
+        let unsorted = self.bin(BinOp::Eq, Prim::I64, shape, zero);
+        let runs_start = self.block(&[]);
+        self.set_term(Term::Branch {
+            cond: unsorted,
+            then: Target::to(runs_start),
+            else_: Target::new(finished, vec![a0]),
         });
+        self.cur = runs_start;
         let b0 = self.emit(list_t, |dest| Inst::ArrayAlloc {
             dest,
             ty: list,
             len: n,
             partial: false,
         });
-        // A descending list is copied from its end.
-        let descending = self.bin(BinOp::Eq, Prim::I64, shape, two);
-        let last = self.bin(BinOp::Sub, Prim::I64, n, one);
-        let copied = self.block(&[]);
-        let (backwards, forwards) = self.fork(descending);
-        for (side, from_end) in [(backwards, true), (forwards, false)] {
-            self.cur = side;
+        // The copy is only for the release at the end to walk, and a release
+        // walks nothing in a block of uncounted elements.
+        if counted {
             let copy = self.walk(n, &[]);
-            let to = if from_end {
-                self.bin(BinOp::Sub, Prim::I64, last, copy.i)
-            } else {
-                copy.i
-            };
-            let e = get(self, xs, copy.i);
+            let e = get(self, a0, copy.i);
+            self.push(Inst::IncRef { value: e });
             self.push(Inst::ArraySet {
-                array: a0,
+                array: b0,
                 ty: list,
-                index: to,
+                index: copy.i,
                 value: e,
             });
-            // The second copy is only for the release at the end to walk, and a
-            // release walks nothing in a block of uncounted elements.
-            if counted {
-                self.push(Inst::IncRef { value: e });
-                self.push(Inst::IncRef { value: e });
-                self.push(Inst::ArraySet {
-                    array: b0,
-                    ty: list,
-                    index: to,
-                    value: e,
-                });
-            }
             self.again(&copy, Vec::new());
             self.end(&copy);
-            self.set_term(Term::Jump(Target::to(copied)));
         }
-        self.cur = copied;
         let (widths, widths_in) = self.code.block_of([Type::I64, list_t, list_t]);
-        let unsorted = self.bin(BinOp::Eq, Prim::I64, shape, zero);
-        let runs_start = self.block(&[]);
-        self.set_term(Term::Branch {
-            cond: unsorted,
-            then: Target::to(runs_start),
-            else_: Target::new(widths, vec![n, a0, b0]),
-        });
-        self.cur = runs_start;
 
         // Each run of `SORT_RUN` in `a0`, by insertion: `a0[i]` moves left
         // past every element of its run that is `Greater`.
@@ -1720,7 +1703,9 @@ impl FnLower<'_> {
 
         self.cur = exit;
         self.push(Inst::DecRef { value: b });
-        Some(a)
+        self.set_term(Term::Jump(Target::new(finished, vec![a])));
+        self.cur = finished;
+        Some(answer)
     }
 
     /// `order(x, y)`'s tag `op` `Greater`: [`BinOp::Eq`] asks whether `y` sorts

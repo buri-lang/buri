@@ -13,12 +13,20 @@
 //!     the platform, and reconstructing it from arithmetic would be a second
 //!     definition of the same thing".
 //!
-//! ## `toUtf8` is a copy, and that is the whole of it
+//! ## `toUtf8` is the string's own bytes, and that is the whole of it
 //!
 //! `runtime.js`'s `$bytes_toUtf8` is a fourteen-line encoder because a
 //! JavaScript string is UTF-16 and has to be encoded. A native `Str` **is**
 //! UTF-8, so the encoder here would be a decode followed by the encode that
 //! undid it. The bytes are already the answer.
+//!
+//! So the answer is the string's own block where the string starts at that
+//! block's beginning: the list takes a count of it and copies nothing. A
+//! `[U8]` is never a view, so a string that starts further in is copied.
+//! Neither side is written through while the other holds the block: a write
+//! to a list or a string tests the count first, and two names make it two.
+//! `fromUtf8` shares the list's block the same way, once it has checked the
+//! bytes.
 //!
 //! The two are the same function on every input, and the reason is worth stating
 //! rather than assuming: `$bytes_toUtf8` iterates `for (const ch of s)`, which
@@ -43,10 +51,11 @@
 //!
 //! ## Ownership
 //!
-//! `lib.rs` §3. Every result is a fresh block; every argument is borrowed.
+//! `lib.rs` §3. Every argument is borrowed. Every result holds a count of its
+//! own: a fresh block's, or one more of a block an argument holds.
 
 use crate::BURI_OK;
-use crate::value::{BuriList, BuriStr, list_of_bytes, str_of};
+use crate::value::{BuriList, BuriStr, list_of_bytes};
 
 /// Borrow a `[U8]` argument. `lib.rs` §2 rule 1 flattens it to `ptr` and `len`,
 /// and `U8`'s stride is one byte, so the block *is* the slice.
@@ -61,14 +70,27 @@ unsafe fn octets<'a>(ptr: *const u8, len: u64) -> &'a [u8] {
     unsafe { std::slice::from_raw_parts(ptr, len as usize) }
 }
 
-/// `bytes.toUtf8(ctx, s) -> [U8]` — the string's own bytes, copied.
+/// A list or a string over all of block `p`'s first bytes: one more count of
+/// it.
 ///
 /// # Safety
-/// `ptr`/`len` describe a readable range; `out` is writable and aligned for a
-/// [`BuriList`].
+/// `p` is a live payload pointer the caller holds or borrows a count of.
+unsafe fn shared(p: *const u8) -> *mut u8 {
+    let p = p.cast_mut();
+    // SAFETY: the caller promises a live block.
+    unsafe { crate::memory::incref_by(p, 1) };
+    p
+}
+
+/// `bytes.toUtf8(ctx, s) -> [U8]` — the string's own bytes: its block where
+/// the string starts there, and a copy otherwise.
+///
+/// # Safety
+/// `base` is null or the live block `ptr` is in; `ptr`/`len` describe a
+/// readable range; `out` is writable and aligned for a [`BuriList`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn buri_rt_bytes_to_utf8(
-    _base: *mut u8,
+    base: *mut u8,
     ptr: *const u8,
     len: u64,
     out: *mut BuriList,
@@ -76,9 +98,17 @@ pub unsafe extern "C" fn buri_rt_bytes_to_utf8(
     // The length field carries the ASCII flag `str.length` reads, so it is masked
     // before it is used as a byte count — the same mask `text.rs` applies.
     let n = len & crate::value::BURI_RT_STR_LEN_MASK;
-    // SAFETY: the caller promises the range.
-    let bytes = unsafe { octets(ptr, n) };
-    let value = list_of_bytes(bytes);
+    // A literal has no block, and an empty list none either.
+    let value = if !base.is_null() && base.cast_const() == ptr && n > 0 {
+        BuriList {
+            // SAFETY: `base` is live, and the caller borrows its count.
+            ptr: unsafe { shared(base) },
+            len: n,
+        }
+    } else {
+        // SAFETY: the caller promises the range.
+        list_of_bytes(unsafe { octets(ptr, n) })
+    };
     // SAFETY: the caller promises a writable, aligned destination.
     unsafe { out.write(value) };
 }
@@ -108,8 +138,9 @@ pub unsafe extern "C" fn buri_rt_bytes_from_utf8(
     // `valid_up_to` is that offset.
     match std::str::from_utf8(b) {
         Ok(text) => {
-            // SAFETY: the caller promises a writable, aligned destination.
-            unsafe { out.write(str_of(text)) };
+            // SAFETY: the caller promises a writable, aligned destination,
+            // and a list's `ptr` is its block.
+            unsafe { out.write(str_over(ptr, text.as_bytes())) };
             BURI_OK
         }
         Err(e) => {
@@ -134,10 +165,28 @@ pub unsafe extern "C" fn buri_rt_bytes_from_utf8_trusted(
     len: u64,
     out: *mut BuriStr,
 ) {
-    // SAFETY: the caller promises the range.
-    let value = BuriStr::copy_from(unsafe { octets(ptr, len) });
+    // SAFETY: the caller promises the range, and a list's `ptr` is its block.
+    let value = unsafe { str_over(ptr, octets(ptr, len)) };
     // SAFETY: the caller promises a writable, aligned destination.
     unsafe { out.write(value) };
+}
+
+/// The string `bytes` spell, which are all of list block `ptr`: that block,
+/// with one more count of it.
+///
+/// # Safety
+/// `ptr` is null or a live list block the caller borrows a count of, and
+/// `bytes` are its valid UTF-8.
+unsafe fn str_over(ptr: *const u8, bytes: &[u8]) -> BuriStr {
+    if bytes.is_empty() {
+        return BuriStr::empty();
+    }
+    BuriStr {
+        // SAFETY: `ptr` holds bytes, so it is a live block.
+        base: unsafe { shared(ptr) },
+        ptr,
+        len: bytes.len() as u64 | crate::value::ascii_flag(bytes),
+    }
 }
 
 /// The one NaN. A payload is not part of a `Float`'s value — SPEC 6.2 rules
@@ -248,18 +297,14 @@ mod tests {
     use super::*;
 
     fn decode(bytes: &[u8]) -> Result<String, i64> {
+        // A `[U8]` argument is a block, which the answer may share.
+        let list = list_of_bytes(bytes);
         let mut out = BuriStr::empty();
         let mut err = 0i64;
-        // SAFETY: both destinations are live locals, and the slice is live.
-        let disc = unsafe {
-            buri_rt_bytes_from_utf8(
-                bytes.as_ptr(),
-                bytes.len() as u64,
-                &raw mut out,
-                &raw mut err,
-            )
-        };
-        if disc == BURI_OK {
+        // SAFETY: both destinations are live locals, and the block is live.
+        let disc =
+            unsafe { buri_rt_bytes_from_utf8(list.ptr, list.len, &raw mut out, &raw mut err) };
+        let answer = if disc == BURI_OK {
             // SAFETY: the entry wrote a live `Str`.
             let text = unsafe { out.as_str() }.into_owned();
             // SAFETY: that `Str` is this caller's, and it has been read.
@@ -267,7 +312,10 @@ mod tests {
             Ok(text)
         } else {
             Err(err)
-        }
+        };
+        // SAFETY: the block this made, whose count the answer gave back.
+        unsafe { crate::memory::buri_rt_decref(list.ptr, None) };
+        answer
     }
 
     #[test]
