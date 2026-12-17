@@ -4988,15 +4988,17 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
 
     /// Which `incref`s and `decref`s in a block cancel, by instruction.
     ///
-    /// An `incref x` followed by a `decref w`, with nothing between them that
-    /// can call, allocate or count, is a pair of no-ops when the decrement
-    /// releases exactly what the increment retained: `x` is an unboxed field
-    /// or payload field of `w` and no other field of `w` (or of `x`'s variant)
-    /// holds a count. A `decref` of `x` itself is `middle::pairs`'s to cancel,
-    /// before this runs. The middle end plans it that way
-    /// where a match binds a field and then drops what it matched on, as a
-    /// lookup in a map does at every level of the tree. LLVM can't fold the
-    /// two itself: it can't tell the decrement doesn't reach zero.
+    /// A run of `incref`s of fields of `w`, followed by a `decref w`, with
+    /// nothing between them that can call, allocate or count but the
+    /// `incref`s themselves, is a run of no-ops when the decrement releases
+    /// exactly what the increments retained: each `x` is an unboxed field or
+    /// payload field of `w`, and together they are every field of `w` (or of
+    /// their variant) that holds a count. A `decref` of `x` itself is
+    /// `middle::pairs`'s to cancel, before this runs. The middle end plans it
+    /// that way where a match binds a field and then drops what it matched
+    /// on, as a lookup in a map does at every level of the tree, and where a
+    /// loop takes the lists of a struct apart. LLVM can't fold them itself:
+    /// it can't tell the decrement doesn't reach zero.
     ///
     /// A `GetPayload` is only emitted where the variant is known (`ir.rs`), so
     /// `x` being a payload of variant `k` says `w` is variant `k` too.
@@ -5006,70 +5008,96 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         projections: &Map<usize, Projection>,
     ) -> Vec<bool> {
         let mut cancelled: Set<usize> = Set::default();
+        let mut run: Vec<(usize, ir::ValueId)> = Vec::new();
         for (i, inst) in insts.iter().enumerate() {
             let ir::Inst::IncRef { value: x } = inst else {
                 continue;
             };
-            let after = i.saturating_add(1);
-            let Some((k, w)) = insts
-                .iter()
-                .skip(after)
-                .enumerate()
-                .find(|(_, next)| !cannot_count(next))
-                .and_then(|(k, next)| match next {
-                    ir::Inst::DecRef { value, .. } => Some((k, *value)),
-                    _ => None,
-                })
-            else {
+            if cancelled.contains(&i) {
+                continue;
+            }
+            // The `incref`s up to the first instruction that may count.
+            run.clear();
+            run.push((i, *x));
+            let mut end = None;
+            for (j, next) in insts.iter().enumerate().skip(i.saturating_add(1)) {
+                match next {
+                    ir::Inst::IncRef { value } if !cancelled.contains(&j) => run.push((j, *value)),
+                    _ if cannot_count(next) => {}
+                    ir::Inst::DecRef { value, .. } if !cancelled.contains(&j) => {
+                        end = Some((j, *value));
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+            let Some((j, w)) = end else {
                 continue;
             };
-            // Neither is taken yet: an earlier pair's `incref` stopped at this
-            // one, which is not a `decref`.
-            let j = after.saturating_add(k);
-            if self.holds_only(*x, w, projections) {
-                cancelled.extend([i, j]);
+            if let Some(taken) = self.holds_only(&run, w, projections) {
+                cancelled.extend(taken);
+                cancelled.insert(j);
             }
         }
         (0..insts.len()).map(|at| cancelled.contains(&at)).collect()
     }
 
-    /// Whether `x` is a field of `w` that holds every count `w` holds.
+    /// The `incref`s of `run` that together hold every count `w` holds, one
+    /// per field of `w`, if `run` has them and `w` boxes none of its fields.
+    /// The first `incref` of `run` is one of them.
     fn holds_only(
         &mut self,
-        x: ir::ValueId,
+        run: &[(usize, ir::ValueId)],
         w: ir::ValueId,
         projections: &Map<usize, Projection>,
-    ) -> bool {
-        let Some(&(agg, member)) = projections.get(&x.index()) else {
-            return false;
+    ) -> Option<Vec<usize>> {
+        let member = |x: ir::ValueId| {
+            projections
+                .get(&x.index())
+                .filter(|(agg, _)| *agg == w)
+                .map(|(_, m)| *m)
         };
-        if agg != w {
-            return false;
+        let first = member(run.first()?.1)?;
+        // Each field of `w` the run retains, once, by the `incref` that does.
+        let mut taken: Vec<(FieldId, usize)> = Vec::new();
+        for (at, x) in run {
+            let Some(m) = member(*x) else {
+                continue;
+            };
+            let index = match (first, m) {
+                (Member::Field(_, _), Member::Field(_, index)) => index,
+                (Member::Payload(_, v, _), Member::Payload(_, u, index)) if u == v => index,
+                _ => return None,
+            };
+            if taken.iter().all(|(f, _)| *f != index) {
+                taken.push((index, *at));
+            }
         }
-        // `x` is one of `w`'s fields.
+        let fields: Vec<FieldId> = taken.iter().map(|(f, _)| *f).collect();
         let program = self.program;
-        match member {
-            Member::Field(rec, index) => {
+        let only = match first {
+            Member::Field(rec, _) => {
                 let owner = program.type_info(rec.id()).ty;
-                let fields = program.types.fields(rec).entries();
-                self.only_counted(&owner, fields.map(|(i, f)| (i, *f)), index)
+                let fields_of = program.types.fields(rec).entries();
+                self.only_counted(&owner, fields_of.map(|(i, f)| (i, *f)), &fields)
             }
-            Member::Payload(e, variant, index) => {
+            Member::Payload(e, variant, _) => {
                 let head = program.types.enum_head(e);
-                self.only_counted(&head.ty, head.payloads(self.tables, variant), index)
+                self.only_counted(&head.ty, head.payloads(self.tables, variant), &fields)
             }
-        }
+        };
+        only.then(|| taken.into_iter().map(|(_, at)| at).collect())
     }
 
-    /// Whether no field of `owner` is boxed and only field `index` is counted.
+    /// Whether no field of `owner` is boxed and only `taken` are counted.
     fn only_counted(
         &mut self,
         owner: &Ty,
         mut fields: impl Iterator<Item = (FieldId, Ty)>,
-        index: FieldId,
+        taken: &[FieldId],
     ) -> bool {
         fields.all(|(i, f)| {
-            !self.reprs.boxes(owner, &f) && (i == index || !self.reprs.counted_type(&f))
+            !self.reprs.boxes(owner, &f) && (taken.contains(&i) || !self.reprs.counted_type(&f))
         })
     }
 

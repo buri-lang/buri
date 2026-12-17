@@ -779,3 +779,198 @@ export fn main(host: NativeHost): Result<(), Str> {
         );
     }
 }
+
+/// A loop that takes a record of lists apart each step, as fannkuch's
+/// `walk` takes the next permutation apart: `both` passes on both lists,
+/// `one` passes on one and lets the other go, `twice` passes one list as
+/// both, and `text` passes on a list and a string. `step` skips every third
+/// count, so it is a loop of its own and stays a call.
+const TAKEN_APART: &str = r#"
+from "core/env" import * as env;
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "core/str" import * as str;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Environment, Stdout };
+
+struct Next {
+    a: [Int],
+    b: [Int],
+    r: Int,
+}
+
+fn step<C: Allocator>(ctx: C, a: [Int], b: [Int], r: Int): Option<Next> {
+    if (r == 0) {
+        .None
+    } else if (r % 3 == 0) {
+        step(ctx, a, b, r - 1)
+    } else {
+        let a2 = a.replaceAt(ctx, r % a.length(), a.getOr(r % a.length(), 0) + r);
+        let b2 = b.replaceAt(ctx, r % b.length(), b.getOr(r % b.length(), 0) * 3 % 1009);
+        .Some(Next { a: a2, b: b2, r: r - 1 })
+    }
+}
+
+fn hash(xs: [Int]): Int { xs.fold(fn(h, x) => (h * 31 + x) % 1000003, 0) }
+
+fn both<C: Allocator>(ctx: C, a: [Int], b: [Int], r: Int): Int {
+    match (step(ctx, a, b, r)) {
+        .None => 0,
+        .Some(next) => {
+            if (next.r == 0) {
+                hash(next.a) * 7 + hash(next.b)
+            } else {
+                both(ctx, next.a, next.b, next.r)
+            }
+        },
+    }
+}
+
+fn one<C: Allocator>(ctx: C, a: [Int], r: Int): Int {
+    match (step(ctx, a, list.repeat(ctx, 1, 3), r)) {
+        .None => 0,
+        .Some(next) => if (next.r == 0) { hash(next.a) } else { one(ctx, next.a, next.r) },
+    }
+}
+
+fn twice<C: Allocator>(ctx: C, a: [Int], r: Int): Int {
+    match (step(ctx, a, a, r)) {
+        .None => 0,
+        .Some(next) => if (next.r == 0) { hash(next.a) + hash(next.b) } else { twice(ctx, next.a, next.r) },
+    }
+}
+
+struct Named {
+    xs: [Int],
+    name: Str,
+    r: Int,
+}
+
+fn rename<C: Allocator>(ctx: C, xs: [Int], name: Str, r: Int): Option<Named> {
+    if (r == 0) {
+        .None
+    } else if (r % 3 == 0) {
+        rename(ctx, xs, name, r - 1)
+    } else {
+        .Some(Named { xs: xs.replaceAt(ctx, r % 4, r), name: str.format(ctx, "${name}${r % 2}"), r: r - 1 })
+    }
+}
+
+fn text<C: Allocator>(ctx: C, xs: [Int], name: Str, r: Int): Int {
+    match (rename(ctx, xs, name, r)) {
+        .None => 0,
+        .Some(n) => if (n.r == 0) { hash(n.xs) + n.name.length() } else { text(ctx, n.xs, n.name, n.r) },
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = context { Allocator: host.alloc, Environment: host.env, Stdout: host.stdout };
+    let args = env.arguments(ctx);
+    let r = args[1].andThen(fn(s) => s.toInt()).withDefault(0);
+    let answer = match (args.first().withDefault("none")) {
+        "both" => both(ctx, list.repeat(ctx, 1, 5), list.repeat(ctx, 2, 7), r),
+        "one" => one(ctx, list.repeat(ctx, 1, 5), r),
+        "twice" => twice(ctx, list.repeat(ctx, 1, 5), r),
+        "text" => text(ctx, list.repeat(ctx, 0, 4), "", r),
+        _ => 0,
+    };
+    io.println(ctx, "${answer}").mapErr(fn(_e) => "stdout")
+}
+"#;
+
+/// What [`TAKEN_APART`]'s `mode` answers from `r`, worked out here. The
+/// loop leaves once `step` has taken count 1.
+fn taken_apart(mode: &str, r: i64) -> i64 {
+    let hash = |xs: &[i64]| xs.iter().fold(0, |h, x| (h * 31 + x) % 1_000_003);
+    let mut a = if mode == "text" {
+        vec![0i64; 4]
+    } else {
+        vec![1; 5]
+    };
+    let mut b = vec![2i64; 7];
+    let mut named = 0;
+    let mut last = 0;
+    for k in (1..=r).rev().filter(|k| k % 3 != 0) {
+        if mode == "twice" {
+            b = a.clone();
+        }
+        if mode == "text" {
+            a[(k % 4) as usize] = k;
+            named += 1;
+        } else {
+            let i = (k % a.len() as i64) as usize;
+            let j = (k % b.len() as i64) as usize;
+            a[i] += k;
+            b[j] = b[j] * 3 % 1009;
+        }
+        last = match mode {
+            "both" => hash(&a) * 7 + hash(&b),
+            "twice" => hash(&a) + hash(&b),
+            "text" => hash(&a) + named,
+            _ => hash(&a),
+        };
+    }
+    last
+}
+
+/// **A loop that takes a record of lists apart answers as written**, under
+/// the heap check, whichever of its fields it passes on.
+#[test]
+fn a_record_taken_apart_in_a_loop_answers_as_written() {
+    let mut failures = Vec::new();
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("taken-apart", TAKEN_APART);
+        for mode in ["both", "one", "twice", "text"] {
+            for r in [0, 1, 2, 3, 4, 7, 9, 10, 50] {
+                let want = format!("{}\n", taken_apart(mode, r));
+                let got = crate::shared::ran_command(crate::shared::heap_checked(
+                    std::process::Command::new(&binary).args([mode, &r.to_string()]),
+                ));
+                if got.status != 0 || got.stdout != want {
+                    failures.push(format!(
+                        "{backend} {mode} {r}: {:?}, want {want:?}: {}",
+                        got.stdout, got.stderr
+                    ));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// **Taking a record of lists apart costs no counts**, counted rather than
+/// timed: the count each list's read takes is the one the record's drop
+/// gives back.
+///
+/// In instructions a step of `both`, on LLVM on arm64, it measured 82
+/// while each list was counted up and then down again, and 60 once the
+/// reads took the record's counts.
+#[test]
+fn a_record_taken_apart_in_a_loop_costs_no_counts() {
+    const STEPS: i64 = 30_000;
+    let want = format!("{}\n", taken_apart("both", STEPS));
+    let mut failures = Vec::new();
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("taken-apart-costs", TAKEN_APART);
+        let steps = u64::try_from(STEPS).unwrap_or(0);
+        let (per, _) = per_op(
+            backend,
+            &binary,
+            "both",
+            &[&STEPS.to_string()],
+            steps,
+            &want,
+        );
+        eprintln!("{backend}: {per:?} instructions a step");
+        let bounded = backend == "llvm" && cfg!(target_arch = "aarch64");
+        if let Some(per) = per.filter(|&p| bounded && p > TAKEN_APART_BOUND) {
+            failures.push(format!(
+                "{backend}: {per} instructions a step, over {TAKEN_APART_BOUND}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// [`a_record_taken_apart_in_a_loop_costs_no_counts`]'s bound.
+const TAKEN_APART_BOUND: u64 = 66;
