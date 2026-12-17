@@ -17,7 +17,7 @@ use std::path::Path;
 /// count is the program's own, without starting and ending the process, which
 /// a loaded machine moved most ([`crate::counted`]). `None` where the kernel
 /// counts nothing, such as CI's virtual machines.
-fn measured(binary: &Path, args: &[&str]) -> (Ran, Option<u64>) {
+pub(crate) fn measured(binary: &Path, args: &[&str]) -> (Ran, Option<u64>) {
     counted::fewest(|| {
         let (out, instructions) = counted_output(std::process::Command::new(binary).args(args));
         let ran = Ran {

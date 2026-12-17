@@ -57,6 +57,7 @@ mod build;
 mod deferred;
 pub mod emit;
 mod exits;
+mod late;
 mod owned;
 pub mod repr;
 mod reserve;
@@ -235,11 +236,15 @@ impl Backend for Llvm {
         let layouts =
             layout::Layouts::with_cycles(tables, std::sync::Arc::new(layout::Cycles::new(tables)));
         let observed = emit::observe(lowered, &emit::Boxes::new(lowered, tables, &layouts));
+        let tails = late::tails(lowered);
         Some(
             lowered
                 .funcs
                 .entries()
-                .map(|(f, func)| format!("{:?} {:?}", func.facts, observed.get(f)))
+                .map(|(f, func)| {
+                    let tail = if *tails.get(f) { " tail" } else { "" };
+                    format!("{:?} {:?}{tail}", func.facts, observed.get(f))
+                })
                 .collect(),
         )
     }
@@ -437,6 +442,8 @@ struct Shared<'p> {
     triple: String,
     cycles: std::sync::Arc<layout::Cycles>,
     observed: Dense<FuncIdx, attrs::Observed>,
+    /// [`late::tails`].
+    tails: Dense<FuncIdx, bool>,
     /// `runtime_table::shares_counts`: whether every count's fork reads
     /// `buri_rt_shared_mask`.
     shares: bool,
@@ -531,6 +538,7 @@ fn emit_selected(
         triple,
         cycles,
         observed,
+        tails: late::tails(program),
         shares: crate::compiler::backend::runtime_table::shares_counts(program),
         audience,
     };
@@ -687,6 +695,7 @@ fn emit_unit(
         shared.tables,
         unit_name,
         &shared.observed,
+        &shared.tails,
         shared.shares,
         std::sync::Arc::clone(&shared.cycles),
         Rc::clone(&worker.counted),
@@ -776,6 +785,7 @@ fn emit_glue(
         shared.tables,
         GLUE_UNIT,
         &shared.observed,
+        &shared.tails,
         shared.shares,
         std::sync::Arc::clone(&shared.cycles),
         Rc::clone(&worker.counted),

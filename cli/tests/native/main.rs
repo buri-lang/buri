@@ -413,6 +413,10 @@ mod wrapping;
 // every backend built in.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod collection_costs;
+// Values still live as a program ends: what it prints, what the heap check
+// finds, and what giving them back costs.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod exit_frees;
 // A block allocated and freed every step, counted rather than timed, and
 // blocks moved between threads and actors, on every backend built in.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
