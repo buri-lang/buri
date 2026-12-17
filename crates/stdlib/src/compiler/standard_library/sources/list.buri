@@ -469,7 +469,7 @@ export fn repeat<T, C: Allocator>(ctx: C, item: T, times: Int): [T];
 /// `[f(0), f(1), ..., f(n - 1)]`. `repeat` for an element that depends on its
 /// own position. An `count` of zero or less is the empty list.
 export fn generate<T, C: Allocator>(ctx: C, count: Int, transform: fn(Int) => T): [T] {
-    range(ctx, 0, count).map(ctx, fn(i) => transform(i))
+    range(ctx, 0, count).map(ctx, transform)
 }
 
 // --- Numeric folds ------------------------------------------------------------

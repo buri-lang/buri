@@ -761,3 +761,7 @@ mod held_pushes;
 // run, and that they allocate nothing.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod counted_ranges;
+// Lists built from a `list.range`: what they answer, and that building one
+// builds no range.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod streamed_lists;

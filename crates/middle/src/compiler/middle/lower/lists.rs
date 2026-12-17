@@ -184,6 +184,12 @@ const SORT_RUN: usize = 4;
 /// to one or two of them and a read of a capture is one more.
 const STRAIGHT: usize = 12;
 
+/// The longest `list.range` a loop that builds a list from it counts:
+/// 2^47 elements. Its own block would take 2^50 bytes, which no allocator
+/// gives, and a list of 2^47 elements of up to 2^16 bytes each still has a
+/// size an `Int` holds.
+const LONGEST_RANGE: usize = 1 << 47;
+
 /// A `sortBy`'s comparator, and the tag of the `Greater` it answers.
 struct Order<'a> {
     callee: &'a Via,
@@ -475,9 +481,10 @@ impl FnLower<'_> {
     /// `key`'s loop can count from `lo` to `hi` in place of reading the list
     /// that call would build.
     ///
-    /// Only a loop that reads its elements and builds no list of their length:
-    /// those that do need the length before the first element, which a range
-    /// whose length overflows an `Int` doesn't have. The call is the loop's own
+    /// A loop that builds a list of the range's length (`map`, `filter`,
+    /// `filterMap`) takes the length first ([`FnLower::range_length`]); the
+    /// rest count from `lo` while below `hi`, so a range whose length
+    /// overflows an `Int` is read until they stop. The call is the loop's own
     /// operand, so nothing else reads the list, and `ctx` is a read, so leaving
     /// it unevaluated is invisible. The list's block is never made, so `rc`'s
     /// release of it is skipped with the node ([`FnLower::rc`]).
@@ -492,6 +499,9 @@ impl FnLower<'_> {
                     | Step::Count
                     | Step::Find
                     | Step::FindIndex
+                    | Step::Map
+                    | Step::Filter
+                    | Step::FilterMap
             )
         });
         let ExprKind::CallFunc { func, args } = &source.kind else {
@@ -556,8 +566,12 @@ impl FnLower<'_> {
             None => None,
         };
         // A counted range's index is its element, from `lo` up to `hi`, and
-        // its position is the index less `lo`.
+        // its position is the index less `lo`. A loop that builds a list
+        // counts positions instead, up to the range's length, and its element
+        // is `lo` plus the position.
+        let builds = matches!(call.kind, Step::Map | Step::Filter | Step::FilterMap);
         let (from, n, bound) = match range {
+            Some((lo, hi)) if builds => (None, self.range_length(lo, hi), Prim::U64),
             Some((lo, hi)) => (Some(lo), hi, Prim::I64),
             None => {
                 let n = self.emit(Type::I64, |dest| Inst::ArrayLen { dest, array: xs });
@@ -569,9 +583,17 @@ impl FnLower<'_> {
         let ret_t = self.type_of(ret);
         let xs_l = self.list_of(elem);
         let element = |l: &mut Self, i: ValueId| {
-            let value = match range {
-                Some(_) => i,
-                None => l.emit(elem_t, |dest| Inst::ArrayGet {
+            let value = match (range, from) {
+                (Some((lo, _)), None) => l.emit(Type::I64, |dest| Inst::Binary {
+                    site: Site::NONE,
+                    dest,
+                    op: BinOp::Add,
+                    prim: Prim::I64,
+                    lhs: lo,
+                    rhs: i,
+                }),
+                (Some(_), Some(_)) => i,
+                (None, _) => l.emit(elem_t, |dest| Inst::ArrayGet {
                     dest,
                     ty: xs_l,
                     array: xs,
@@ -2079,6 +2101,49 @@ impl FnLower<'_> {
             else_: Target::to(else_),
         });
         (then, else_)
+    }
+
+    /// How many elements `list.range(ctx, lo, hi)` has: `hi - lo`, or 0
+    /// where `hi <= lo`. A length past [`LONGEST_RANGE`] stops the program
+    /// as building the range's block would have: out of memory.
+    fn range_length(&mut self, lo: ValueId, hi: ValueId) -> ValueId {
+        let compare = |l: &mut Self, op: BinOp, prim: Prim, lhs: ValueId, rhs: ValueId| {
+            l.emit(Type::I1, |dest| Inst::Binary {
+                site: Site::NONE,
+                dest,
+                op,
+                prim,
+                lhs,
+                rhs,
+            })
+        };
+        let (join, n) = self.join(Type::I64);
+        let more = compare(self, BinOp::Lt, Prim::I64, lo, hi);
+        let (some, none) = self.fork(more);
+        self.cur = none;
+        let zero = self.int(Type::I64, 0);
+        self.set_term(Term::Jump(Target::new(join, vec![zero])));
+        self.cur = some;
+        let d = self.emit(Type::I64, |dest| Inst::Binary {
+            site: Site::NONE,
+            dest,
+            op: BinOp::Sub,
+            prim: Prim::I64,
+            lhs: hi,
+            rhs: lo,
+        });
+        let longest = self.int(Type::I64, LONGEST_RANGE);
+        let over = compare(self, BinOp::Gt, Prim::U64, d, longest);
+        let (big, fits) = self.fork(over);
+        self.cur = big;
+        self.push(Inst::Abort {
+            message: "out of memory: could not allocate a range that long".into(),
+        });
+        self.set_term(Term::Unreachable);
+        self.cur = fits;
+        self.set_term(Term::Jump(Target::new(join, vec![d])));
+        self.cur = join;
+        n
     }
 
     fn add_one(&mut self, v: ValueId) -> ValueId {
