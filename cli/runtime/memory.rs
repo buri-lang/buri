@@ -32,27 +32,23 @@ static BLOCKS: std::alloc::System = std::alloc::System;
 
 #[inline(always)]
 unsafe fn alloc(layout: Layout) -> *mut u8 {
-    if maps(layout.size()) {
+    if maps(layout.size()) && growing() {
         return map_block(layout.size());
     }
     // SAFETY: the caller's contract, passed through.
     unsafe { BLOCKS.alloc(layout) }
 }
 
-/// [`alloc`], zeroed. A fresh mapping reads as zeros already.
 #[inline(always)]
 unsafe fn alloc_zeroed(layout: Layout) -> *mut u8 {
-    if maps(layout.size()) {
-        return map_block(layout.size());
-    }
     // SAFETY: the caller's contract, passed through.
     unsafe { BLOCKS.alloc_zeroed(layout) }
 }
 
 #[inline(always)]
 unsafe fn dealloc(p: *mut u8, layout: Layout) {
-    if maps(layout.size()) {
-        // SAFETY: a block `alloc` mapped, as its size says.
+    if is_mapped(p, layout.size()) {
+        // SAFETY: a block `alloc` mapped.
         return unsafe { unmap_block(p) };
     }
     // SAFETY: the caller's contract, passed through.
@@ -86,7 +82,7 @@ unsafe fn dealloc_each(layout: Layout, next: impl FnMut() -> *mut u8) {
 
 #[inline(always)]
 unsafe fn realloc(p: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-    if !maps(layout.size()) && !maps(new_size) {
+    if !is_mapped(p, layout.size()) {
         // SAFETY: the caller's contract, passed through.
         return unsafe { BLOCKS.realloc(p, layout, new_size) };
     }
@@ -94,8 +90,7 @@ unsafe fn realloc(p: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
     unsafe { realloc_mapped(p, layout, new_size) }
 }
 
-/// [`realloc`] where either size is a mapped block's: a new block, a copy and
-/// a free, since the two kinds of block can't become each other.
+/// [`realloc`] of a mapped block: a new block, a copy and a free.
 ///
 /// # Safety
 /// As [`GlobalAlloc::realloc`].
@@ -120,24 +115,32 @@ unsafe fn realloc_mapped(p: *mut u8, layout: Layout, new_size: usize) -> *mut u8
 // Mapped blocks
 // ---------------------------------------------------------------------------
 //
-// A block of [`MAPPED_MIN`] bytes or more is a mapping of its own rather than
-// the system allocator's. Two things follow from owning it:
+// A list's growth asks for its block through [`alloc_growing`], and a block
+// of [`MAPPED_MIN`] bytes or more asked for so is a mapping of its own rather
+// than the system allocator's. Two things follow from owning it:
 //
+// - **It grows in place.** The mapping reserves [`GROWTH_RESERVE`] times the
+//   room asked for. The pages past the block are never touched, so they cost
+//   address space and nothing else, and [`grow_in_place`] extends the block
+//   over them. The old and the grown block are never both live, and nothing
+//   is copied.
 // - **A freed one leaves the footprint.** macOS's `malloc` keeps a freed
 //   large block dirty for reuse, and it counts in the peak: a program that
 //   built a list by doubling held every block it had outgrown. A mapped block
 //   goes back with `munmap`, unless [`BigCache`] keeps it within
-//   [`MAPPED_BUDGET`] for the next block of its size.
-// - **A growing one grows in place.** A list's growth asks for its block
-//   through [`alloc_growing`], which maps [`GROWTH_RESERVE`] times the room
-//   it needs. The pages past the block are never touched, so they cost
-//   address space and nothing else, and [`grow_in_place`] extends the block
-//   over them. The old and the grown block are never both live, and nothing
-//   is copied.
+//   [`MAPPED_BUDGET`] for the next large block.
+//
+// **Only a growing block is mapped.** Every other large block stays
+// `malloc`'s, which keeps it dirty and hands its pages to the next large
+// block, the runtime's own `Vec`s included. Mapped, a string built by
+// doubling faulted in fresh pages at every step: strbuild ran 4% more
+// instructions and json 1% more.
 //
 // In front of the block's header is a [`Mapping`], so the block is at a
-// fixed offset from the start of its mapping. Under memcheck and helgrind,
-// which watch the system allocator, nothing is mapped here ([`maps`]).
+// fixed offset from the start of its mapping, and [`MAPPED`] lists every
+// mapped block, so a free can tell one from `malloc`'s of the same size.
+// Under memcheck and helgrind, which watch the system allocator, nothing is
+// mapped here ([`maps`]).
 
 /// The smallest block, header included, that is mapped.
 const MAPPED_MIN: usize = 128 << 10;
@@ -180,10 +183,33 @@ pub(crate) fn may_be_mapped(cap: u64) -> bool {
     cap >= (MAPPED_MIN - BURI_RT_HEADER) as u64
 }
 
-/// Whether a block of `size` bytes is mapped.
+/// Whether a block of `size` bytes may be mapped.
 #[inline(always)]
 fn maps(size: usize) -> bool {
     size >= MAPPED_MIN && !valgrind::reroutes()
+}
+
+/// Every mapped block's start, sorted. A process has a handful of them, and
+/// only a large block's allocation, growth and free look here.
+static MAPPED: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+
+/// [`MAPPED`], locked. Nothing panics while holding it, but a poisoned list
+/// is still right.
+fn mapped_list() -> std::sync::MutexGuard<'static, Vec<usize>> {
+    MAPPED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Whether the block of `size` bytes at `raw` is mapped.
+#[inline(always)]
+fn is_mapped(raw: *mut u8, size: usize) -> bool {
+    maps(size) && mapped_list().binary_search(&(raw as usize)).is_ok()
+}
+
+/// Whether this thread's allocation is [`alloc_growing`]'s.
+fn growing() -> bool {
+    GROWING.try_with(|g| g.0.get()).unwrap_or(false)
 }
 
 thread_local! {
@@ -242,20 +268,16 @@ unsafe fn map_handed_out(raw: *mut u8, size: usize) {
     });
 }
 
-/// A fresh mapped block of `size` bytes, or null where the system has no
-/// room. It reads as zeros.
+/// A fresh mapped block of `size` bytes with room to grow, or null where the
+/// system has no room. It reads as zeros.
 #[cold]
 #[inline(never)]
 fn map_block(size: usize) -> *mut u8 {
-    let growing = GROWING.try_with(|g| g.0.get()).unwrap_or(false);
     let exact = (size + size_of::<Mapping>()).next_multiple_of(MAPPED_ALIGN);
-    let wanted = if growing {
-        size.saturating_mul(GROWTH_RESERVE)
-            .saturating_add(size_of::<Mapping>())
-            .next_multiple_of(MAPPED_ALIGN)
-    } else {
-        exact
-    };
+    let wanted = size
+        .saturating_mul(GROWTH_RESERVE)
+        .saturating_add(size_of::<Mapping>())
+        .next_multiple_of(MAPPED_ALIGN);
     // SAFETY: a fresh anonymous mapping at an address of the kernel's choosing.
     let mut at = unsafe {
         mmap(
@@ -292,6 +314,10 @@ fn map_block(size: usize) -> *mut u8 {
     unsafe {
         at.cast::<Mapping>().write(Mapping { len, clean: 0 });
         let raw = at.add(size_of::<Mapping>());
+        let mut list = mapped_list();
+        let at = list.partition_point(|&b| b < raw as usize);
+        list.insert(at, raw as usize);
+        drop(list);
         map_handed_out(raw, size);
         raw
     }
@@ -304,6 +330,11 @@ fn map_block(size: usize) -> *mut u8 {
 #[cold]
 #[inline(never)]
 unsafe fn unmap_block(raw: *mut u8) {
+    let mut list = mapped_list();
+    if let Ok(at) = list.binary_search(&(raw as usize)) {
+        list.remove(at);
+    }
+    drop(list);
     // SAFETY: the caller's contract: the whole mapping, from its start.
     unsafe {
         let m = mapping(raw);
@@ -322,9 +353,10 @@ pub(crate) unsafe fn outgrown(p: *mut u8) {
         let h = header(p);
         (cap_of(h), (*h).cap & BURI_RT_CAP_ARENA)
     };
-    if flags == 0 && maps(slot_bytes(cap) as usize) {
-        // SAFETY: a mapped block, as its size says.
-        unsafe { (*mapping(p.sub(BURI_RT_HEADER))).len |= OUTGROWN };
+    let raw = p.wrapping_sub(BURI_RT_HEADER);
+    if flags == 0 && is_mapped(raw, slot_bytes(cap) as usize) {
+        // SAFETY: a mapped block.
+        unsafe { (*mapping(raw)).len |= OUTGROWN };
     }
 }
 
@@ -381,12 +413,12 @@ pub(crate) unsafe fn grow_in_place(p: *mut u8, payload: u64, zeroed: bool) -> bo
         (cap_of(h), (*h).cap & !BURI_RT_CAP_MASK)
     };
     // An arena's block is in a scope's pages, not a mapping of its own.
-    if flags & BURI_RT_CAP_ARENA != 0 || !maps(slot_bytes(old) as usize) {
+    let raw = p.wrapping_sub(BURI_RT_HEADER);
+    if flags & BURI_RT_CAP_ARENA != 0 || !is_mapped(raw, slot_bytes(old) as usize) {
         return false;
     }
-    let raw = p.wrapping_sub(BURI_RT_HEADER);
     let size = slot_bytes(payload) as usize;
-    // SAFETY: a mapped block, as its size says.
+    // SAFETY: a mapped block.
     if unsafe { map_room(raw) } < size {
         return false;
     }
@@ -1239,7 +1271,7 @@ fn raw_block(kept: Option<*mut u8>, payload: u64, zeroed: bool) -> *mut u8 {
         Some(p) => unsafe {
             let raw = p.sub(BURI_RT_HEADER);
             let size = slot_bytes(payload) as usize;
-            if maps(size) {
+            if is_mapped(raw, size) {
                 // A kept mapped block may be larger than this one, and reads
                 // as zeros past where it was ever written.
                 if zeroed {
@@ -1809,7 +1841,7 @@ thread_local! {
                 state: std::cell::Cell::new(TALLY_NEW),
             },
             big: std::cell::UnsafeCell::new(BigCache {
-                slots: [Big { p: std::ptr::null_mut(), cap: 0, bytes: 0, idle: 0 }; BIG_SLOTS],
+                slots: [Big { p: std::ptr::null_mut(), cap: 0, bytes: 0, mapped: false, idle: 0 }; BIG_SLOTS],
                 held: 0,
                 published: 0,
             }),
@@ -2665,17 +2697,14 @@ struct Big {
     /// What it counts against its budget: its size, or a mapped block's
     /// [`Mapping::clean`], the most of it that can be in the footprint.
     bytes: u64,
+    /// It is a mapped block, kept within [`MAPPED_BUDGET`] rather than
+    /// [`big_budget`].
+    mapped: bool,
     /// Sweeps since it was kept.
     idle: u8,
 }
 
 impl Big {
-    /// Whether it is a mapped block, kept within [`MAPPED_BUDGET`] rather
-    /// than [`big_budget`].
-    fn mapped(&self) -> bool {
-        maps(slot_bytes(self.cap) as usize)
-    }
-
     /// Whether it can be handed out as a block of `size` bytes: one of
     /// exactly its size, or, mapped, one that fits its mapping. A growing
     /// block takes any that fits; any other leaves one that was written much
@@ -2687,7 +2716,7 @@ impl Big {
         if self.cap == payload {
             return true;
         }
-        if !self.mapped() || !maps(size) {
+        if !self.mapped || !maps(size) {
             return false;
         }
         let raw = self.p.wrapping_sub(BURI_RT_HEADER);
@@ -2727,7 +2756,7 @@ impl BigCache {
         let big = self.slots.get_mut(i)?;
         let p = big.p;
         big.p = std::ptr::null_mut();
-        let (mapped, bytes) = (big.mapped(), big.bytes);
+        let (mapped, bytes) = (big.mapped, big.bytes);
         self.forget(mapped, bytes);
         Some(p)
     }
@@ -2743,9 +2772,9 @@ impl BigCache {
     /// Keep dead block `p` of `cap` usable bytes, giving back the longest idle
     /// ones to make room. A block past the whole budget isn't kept.
     fn keep(&mut self, p: *mut u8, cap: u64) -> bool {
-        let mapped = maps(slot_bytes(cap) as usize);
+        let raw = p.wrapping_sub(BURI_RT_HEADER);
+        let mapped = is_mapped(raw, slot_bytes(cap) as usize);
         let (bytes, budget) = if mapped {
-            let raw = p.wrapping_sub(BURI_RT_HEADER);
             // SAFETY: a dead mapped block, as its size says.
             if unsafe { was_outgrown(raw) } {
                 return false;
@@ -2766,7 +2795,7 @@ impl BigCache {
             } else {
                 self.slots
                     .iter()
-                    .filter(|b| !b.p.is_null() && !b.mapped())
+                    .filter(|b| !b.p.is_null() && !b.mapped)
                     .map(|b| b.bytes)
                     .sum()
             };
@@ -2778,7 +2807,7 @@ impl BigCache {
             let mut oldest: Option<(usize, u8)> = None;
             for (i, b) in self.slots.iter().enumerate() {
                 if !b.p.is_null()
-                    && (full || b.mapped() == mapped)
+                    && (full || b.mapped == mapped)
                     && oldest.is_none_or(|(_, idle)| b.idle > idle)
                 {
                     oldest = Some((i, b.idle));
@@ -2794,6 +2823,7 @@ impl BigCache {
             p,
             cap,
             bytes,
+            mapped,
             idle: 0,
         };
         self.held += bytes;
@@ -2808,7 +2838,7 @@ impl BigCache {
         let Some(big) = self.slots.get_mut(i) else {
             return;
         };
-        let (p, cap, bytes, mapped) = (big.p, big.cap, big.bytes, big.mapped());
+        let (p, cap, bytes, mapped) = (big.p, big.cap, big.bytes, big.mapped);
         if p.is_null() {
             return;
         }
