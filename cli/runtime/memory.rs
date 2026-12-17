@@ -2677,6 +2677,13 @@ const BIG_BYTES_FLOOR: u64 = 1 << 20;
 /// goes back. Longer than [`CACHE_GRACE_SWEEPS`], because sweeps count small
 /// blocks, and a loop turn that frees a few thousand of them between taking its
 /// large ones spans several.
+///
+/// **A kept mapped block never ages**: it goes back only when
+/// [`MAPPED_BUDGET`] needs its room or its thread ends. A string built again
+/// spends its first 128 KiB in small blocks, whose sweeps gave back the last
+/// string's block before the new one grew to take it, so every string faulted
+/// its pages in again: 7% more faults and 0.3% more instructions in the json
+/// benchmark.
 const BIG_GRACE_SWEEPS: u8 = 16;
 
 /// One thread's share of [`BIG_BYTES`].
@@ -2849,13 +2856,14 @@ impl BigCache {
         unsafe { dealloc(p.sub(BURI_RT_HEADER), layout_for(cap)) }
     }
 
-    /// Age every kept block one sweep, and give back those past the grace.
+    /// Age every kept block but the mapped ones one sweep, and give back
+    /// those past the grace.
     fn sweep(&mut self) {
         for i in 0..BIG_SLOTS {
             let Some(big) = self.slots.get_mut(i) else {
                 break;
             };
-            if big.p.is_null() {
+            if big.p.is_null() || big.mapped {
                 continue;
             }
             if big.idle < BIG_GRACE_SWEEPS {

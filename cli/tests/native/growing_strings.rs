@@ -11,7 +11,9 @@ use crate::shared::{heap_checked, ran_command};
 /// is left, a view that starts inside its block. `replace n` builds `n` rows,
 /// then replaces `row` with `row` and with `line`, and `"\n"` with nothing.
 /// `longer n` keeps only the replacement with `line`.
-/// `join n` joins `n` rows with `", "`. Each prints the lengths it built and
+/// `join n` joins `n` rows with `", "`. `again r n` builds `n` rows `r`
+/// times, one string after another, making and dropping `n` small strings
+/// before each. Each prints the lengths it built and
 /// the last 12 bytes of its result.
 const PROGRAM: &str = r#"
 from "core/env" import * as env;
@@ -26,6 +28,20 @@ fn built<C: Allocator>(ctx: C, i: Int, n: Int, acc: Str): Str {
 
 fn rows<C: Allocator>(ctx: C, i: Int, n: Int, acc: [Str]): [Str] {
     if (i >= n) { acc } else { rows(ctx, i + 1, n, acc.push(ctx, str.format(ctx, "row ${i % 10}"))) }
+}
+
+fn churn<C: Allocator>(ctx: C, i: Int, n: Int, acc: Int): Int {
+    if (i >= n) { acc } else { churn(ctx, i + 1, n, acc + str.format(ctx, "a small string of exactly forty bytes, ${i % 10}").utf8Length()) }
+}
+
+fn again<C: Allocator>(ctx: C, r: Int, n: Int, total: Int, last: Str): Str {
+    if (r <= 0) {
+        str.format(ctx, "${total} ${ending(last)}")
+    } else {
+        let small = churn(ctx, 0, n, 0) - 40 * n;
+        let s = built(ctx, 0, n, "");
+        again(ctx, r - 1, n, total + small + s.utf8Length(), ending(s))
+    }
 }
 
 fn ending(s: Str): Str { s.slice(s.length() - 12, s.length()) }
@@ -61,6 +77,7 @@ export fn main(host: NativeHost): Result<(), Str> {
             let s = rows(ctx, 0, n, []).join(ctx, ", ");
             str.format(ctx, "${s.utf8Length()} ${ending(s)}")
         },
+        "again" => again(ctx, n, argAt(args, 2), 0, "            "),
         _ => "none",
     };
     io.println(ctx, answer).mapErr(fn(_e) => "stdout")
@@ -101,6 +118,10 @@ fn expected(args: &[&str]) -> String {
             let longer = s.replace("row", "line");
             format!("{} {}", longer.len(), ending(&longer))
         }
+        "again" => {
+            let rows = self::rows(args[2].parse().unwrap());
+            format!("{} {}", n as usize * rows.len(), ending(&rows))
+        }
         _ => {
             let s = (0..n)
                 .map(|i| format!("row {}", i % 10))
@@ -112,7 +133,8 @@ fn expected(args: &[&str]) -> String {
     format!("{answer}\n")
 }
 
-/// A probe that prints the most memory the process held, in bytes.
+/// A probe that prints the most memory the process held, in bytes, and the
+/// page faults it took.
 const PROBE: &str = r#"
 #include <stdio.h>
 #include <sys/resource.h>
@@ -125,6 +147,7 @@ __attribute__((destructor)) static void buri_growth_probe(void) {
   long peak = (long)u.ru_maxrss * 1024;
 #endif
   fprintf(stderr, "peak=%ld\n", peak);
+  fprintf(stderr, "faults=%ld\n", (long)u.ru_minflt);
 }
 "#;
 
@@ -134,6 +157,12 @@ __attribute__((destructor)) static void buri_growth_probe(void) {
 /// The run is never under Valgrind: there `getrusage` reports the tool's own
 /// memory. The heap check's run in [`answers`] is the one Memcheck checks.
 fn peak(backend: &str, binary: &std::path::Path, args: &[&str]) -> u64 {
+    probed(backend, binary, args, "peak=")
+}
+
+/// Runs `binary` with `args` as [`peak`] does, and answers the probe's figure
+/// after `key`.
+fn probed(backend: &str, binary: &std::path::Path, args: &[&str], key: &str) -> u64 {
     let out = std::process::Command::new(binary)
         .args(args)
         .capped_output()
@@ -147,7 +176,7 @@ fn peak(backend: &str, binary: &std::path::Path, args: &[&str]) -> u64 {
     );
     stderr
         .lines()
-        .find_map(|l| l.strip_prefix("peak="))
+        .find_map(|l| l.strip_prefix(key))
         .unwrap_or_else(|| panic!("the probe printed nothing: {stderr:?}"))
         .parse()
         .unwrap()
@@ -162,6 +191,7 @@ const RUNS: &[&[&str]] = &[
     &["replace", "100000"],
     &["longer", "100000"],
     &["join", "100000"],
+    &["again", "3", "100000"],
 ];
 
 /// Runs every [`RUNS`] case as shipped and under the heap check.
@@ -250,6 +280,31 @@ fn a_replace_holds_no_second_copy_of_its_result() {
         assert!(
             grew * 2 < N * 6 * 5,
             "{backend}: replacing in {N} rows took the peak up by {grew} bytes"
+        );
+    }
+}
+
+/// **A large string built again reuses the pages of the last one**: building
+/// 1M rows, 6 MB, 8 times more takes fewer new page faults than 6 MB of
+/// 4 KiB pages. Given back while the next string was still small, each
+/// string faulted all its pages in again.
+#[test]
+fn a_string_built_again_reuses_the_pages_of_the_last() {
+    const N: u64 = 1_000_000;
+    for (backend, build) in crate::e2e::probed_builds(PROBE) {
+        let binary = build("growing-strings-again", PROGRAM);
+        let few = probed(backend, &binary, &["again", "2", &N.to_string()], "faults=");
+        let many = probed(
+            backend,
+            &binary,
+            &["again", "10", &N.to_string()],
+            "faults=",
+        );
+        let more = many.saturating_sub(few);
+        eprintln!("{backend}: {few} faults for 2 strings, {many} for 10");
+        assert!(
+            more * 4096 < N * 6,
+            "{backend}: 8 more strings took {more} more page faults"
         );
     }
 }
