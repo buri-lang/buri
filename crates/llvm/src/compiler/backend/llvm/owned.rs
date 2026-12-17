@@ -21,6 +21,12 @@
 //! element it read before its first splice ([`walks`]): a union-find `find`
 //! often leaves on its first trip, and a test on the way in costs it more
 //! than the splices' own tests.
+//!
+//! A call of a function the same unit defines counts too ([`ListUse::Call`]).
+//! Where the callee takes a list parameter over on its way in, a caller that
+//! holds the list once calls a variant that skips the test, and the list counts
+//! as spliced. Where every return of the callee answers a list held once, so
+//! does the call.
 
 use crate::compiler::middle::ir;
 use crate::hash::{Map, Set};
