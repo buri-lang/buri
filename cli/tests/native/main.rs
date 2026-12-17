@@ -648,6 +648,10 @@ mod core_dump;
 // every backend built in, and how many blocks a tree costs.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod fieldless_boxes;
+// A recursive enum's variants with small fields packed beside the tag: what
+// they answer on every backend, and how many bytes a node takes.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod packed_variants;
 // Two texts compared every way a program asks, at every length that takes
 // its own path, and what a step of comparisons costs.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]

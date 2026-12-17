@@ -287,6 +287,7 @@ mod tests {
                 repr: EnumRepr::Tagged {
                     tag: Scalar::I8,
                     payload: 8,
+                    head: 8,
                 },
                 variants,
             },

@@ -2517,10 +2517,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         moved: &[bool],
     ) -> BasicValueEnum<'ctx> {
         let id = e.id();
-        let (slots, size) = {
-            let r = self.reprs.of(self.program, id);
-            (r.slots.clone(), r.layout.size)
-        };
+        let slots = self.reprs.of(self.program, id).slots.clone();
         let enum_layout = self.reprs.of_enum(self.program, e);
         let offsets = enum_layout
             .variants
@@ -2556,12 +2553,11 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 Some((fs, pieces)) => self.assemble(b, fs, pieces),
                 None => repr::register_type(self.ctx, &slots).const_zero(),
             },
-            EnumRepr::Tagged { tag, payload } => {
+            EnumRepr::Tagged { tag, .. } => {
                 let tag_value = match repr::slot_type(self.ctx, SlotTy::Scalar(tag)) {
                     BasicTypeEnum::IntType(t) => t.const_int(variant.index() as u64, false).into(),
                     other => other.const_zero(),
                 };
-                let bytes = size.saturating_sub(payload);
                 // A **boxed** payload field is one pointer in the blob, not its
                 // own words: the block holds the value and the variant holds
                 // the block. `enum Chain { End, Link(Box) }` whose `Box` names
@@ -2587,31 +2583,36 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                         _ => owned.push((fs.clone(), pieces.clone())),
                     }
                 }
-                if let BasicTypeEnum::ArrayType(array) = repr::blob_type(self.ctx, bytes) {
-                    let mut blob = array.const_zero();
-                    for ((fs, pieces), at) in owned.iter().zip(&offsets) {
-                        let within = at.saturating_sub(payload);
-                        for (slot, piece) in fs.iter().zip(pieces) {
-                            let to = within.saturating_add(slot.offset);
-                            blob = repr::put_in_blob(self.ctx, b, blob, to, *slot, *piece);
+                // Each blob holds the fields that start inside it; no field
+                // crosses from one into the next (`repr::tagged`).
+                let mut values = vec![tag_value];
+                for part in slots.iter().skip(1) {
+                    let (from, bytes) = (part.offset, part.ty.size());
+                    let placed = owned.iter().zip(&offsets).flat_map(|((fs, pieces), at)| {
+                        fs.iter().zip(pieces).filter_map(move |(slot, piece)| {
+                            let to = at.saturating_add(slot.offset).checked_sub(from)?;
+                            (to < bytes).then_some((to, *slot, *piece))
+                        })
+                    });
+                    if let BasicTypeEnum::ArrayType(array) = repr::blob_type(self.ctx, bytes) {
+                        let mut blob = array.const_zero();
+                        for (within, slot, piece) in placed {
+                            blob = repr::put_in_blob(self.ctx, b, blob, within, slot, piece);
                         }
+                        values.push(blob.into());
+                        continue;
                     }
-                    let values = [tag_value, blob.into()];
-                    return self.assemble(b, &slots, &values);
-                }
-                let blob_ty = repr::int_type(self.ctx, bytes);
-                let mut blob: IntValue<'ctx> = blob_ty.const_zero();
-                for ((fs, pieces), at) in owned.iter().zip(&offsets) {
-                    let within = at.saturating_sub(payload);
-                    for (slot, piece) in fs.iter().zip(pieces) {
-                        let bits = repr::slot_to_bits(self.ctx, b, *slot, *piece);
+                    let blob_ty = repr::int_type(self.ctx, bytes);
+                    let mut blob: IntValue<'ctx> = blob_ty.const_zero();
+                    for (within, _, slot, piece) in placed.filter(|p| inside(p.1)) {
+                        let bits = repr::slot_to_bits(self.ctx, b, slot, piece);
                         let widened = b.zext(bits, blob_ty, "pay.w");
-                        let shift = u64::from(within.saturating_add(slot.offset)).saturating_mul(8);
-                        let placed = b.shl(widened, blob_ty.const_int(shift, false), "pay.sh");
-                        blob = b.or(blob, placed, "pay");
+                        let shift = u64::from(within).saturating_mul(8);
+                        let moved = b.shl(widened, blob_ty.const_int(shift, false), "pay.sh");
+                        blob = b.or(blob, moved, "pay");
                     }
+                    values.push(blob.into());
                 }
-                let values = [tag_value, blob.into()];
                 self.assemble(b, &slots, &values)
             }
         }
@@ -2867,25 +2868,26 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             EnumRepr::Bare { .. } => self.assemble(b, want, &[]),
             // `.Some`'s payload is the whole value (`layout::build_enum`).
             EnumRepr::Niche { .. } => whole,
-            EnumRepr::Tagged { payload, .. } => {
+            EnumRepr::Tagged { payload, head, .. } => {
                 // `get_payload` reads an enum held in memory there, so this
-                // one is in registers.
-                let [_, blob] = repr::disassemble_n(b, whole);
-                let within = at.saturating_sub(payload);
-                if let BasicValueEnum::ArrayValue(blob) = blob {
-                    let taken: Vec<_> = want
-                        .iter()
-                        .map(|slot| {
-                            let from = within.saturating_add(slot.offset);
-                            repr::take_from_blob(self.ctx, b, blob, from, *slot)
-                        })
-                        .collect();
-                    return self.assemble(b, want, &taken);
-                }
-                let blob = int(blob);
+                // one is in registers. A field past the packed ones is in the
+                // second blob when there are two (`repr::tagged`).
                 let mut taken = Vec::with_capacity(want.len());
                 for slot in want {
-                    let shift = u64::from(within.saturating_add(slot.offset)).saturating_mul(8);
+                    let to = at.saturating_add(slot.offset);
+                    let (index, from) = if head > payload && to >= head {
+                        (2, repr::body_at(head))
+                    } else {
+                        (1, payload)
+                    };
+                    let blob = repr::slot_at(b, whole, index);
+                    let within = to.saturating_sub(from);
+                    if let BasicValueEnum::ArrayValue(blob) = blob {
+                        taken.push(repr::take_from_blob(self.ctx, b, blob, within, *slot));
+                        continue;
+                    }
+                    let blob = int(blob);
+                    let shift = u64::from(within).saturating_mul(8);
                     let moved = b.lshr(blob, blob.get_type().const_int(shift, false), "pay.sh");
                     let narrow = repr::int_type(self.ctx, slot.ty.size());
                     let cut = b.trunc(moved, narrow, "pay.cut");
@@ -8381,10 +8383,12 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         // in a register. `fast` comes only with `str.charAt`, whose
         // `Option<Char>` is tagged, with the character its whole payload.
         let direct_slot = match enum_layout.repr {
-            EnumRepr::Tagged { tag, payload } => {
-                let [_, slot] = repr::tagged(tag, payload, enum_layout.size);
-                match repr::slot_type(self.ctx, slot.ty) {
-                    BasicTypeEnum::IntType(t) => Some((tag, t)),
+            EnumRepr::Tagged { tag, payload, head } => {
+                match repr::tagged(tag, payload, head, enum_layout.size).as_slice() {
+                    [_, slot] => match repr::slot_type(self.ctx, slot.ty) {
+                        BasicTypeEnum::IntType(t) => Some((tag, t)),
+                        _ => None,
+                    },
                     _ => None,
                 }
             }
@@ -8507,15 +8511,19 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                     repr::register_type(self.ctx, slots).const_zero()
                 }
             }
-            EnumRepr::Tagged { tag, payload } => {
-                let tag_value = tag_const(self.ctx, tag);
-                let [_, slot] = repr::tagged(tag, payload, enum_layout.size);
-                let blob = if loaded {
-                    self.load_one(b, buf, slot, align)
-                } else {
-                    repr::slot_type(self.ctx, slot.ty).const_zero()
-                };
-                self.assemble(b, slots, &[tag_value, blob])
+            EnumRepr::Tagged { tag, payload, head } => {
+                let mut values = vec![tag_const(self.ctx, tag)];
+                for slot in repr::tagged(tag, payload, head, enum_layout.size)
+                    .into_iter()
+                    .skip(1)
+                {
+                    values.push(if loaded {
+                        self.load_one(b, buf, slot, align)
+                    } else {
+                        repr::slot_type(self.ctx, slot.ty).const_zero()
+                    });
+                }
+                self.assemble(b, slots, &values)
             }
         }
     }
@@ -8587,7 +8595,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 ..
             } => Some((tag, err_layout.size)),
             LayoutRepr::Enum {
-                repr: EnumRepr::Tagged { tag, payload },
+                repr: EnumRepr::Tagged { tag, payload, .. },
                 ..
             } => Some((tag, payload)),
             _ => None,
@@ -10768,6 +10776,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             EnumRepr::Tagged {
                 tag,
                 payload: payload_start,
+                ..
             } => {
                 let bytes = size.saturating_sub(payload_start);
                 // An `Option` of one integer has a payload area of one integer,

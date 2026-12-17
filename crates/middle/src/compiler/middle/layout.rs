@@ -53,7 +53,10 @@
 //!   nothing reordered.
 //! * **Enums** are `tag ++ payload`, with the two day-one niches: an enum whose
 //!   payload area is empty is a bare integer, and `Option<T>` over a `T`
-//!   carrying a known-non-null pointer is that `T` with null for `.None`.
+//!   carrying a known-non-null pointer is that `T` with null for `.None`. A
+//!   recursive enum's variants put their fields from the end of the tag in
+//!   ascending alignment, so small fields share the tag's word
+//!   (`Layouts::packed_enum`).
 //! * **Closures** are `{ code, env }`, 16 bytes.
 //! * **Contexts** are a record of exactly the implementations that carry state,
 //!   which for `platform/host` is none of them — so the context is zero-sized
@@ -357,7 +360,18 @@ pub enum EnumRepr {
     Niche { null_at: Words, payload: Ty },
     /// `tag ++ payload`. The tag is at offset 0 and holds the variant's index
     /// in declaration order; the payload area starts at `payload`.
-    Tagged { tag: Scalar, payload: u32 },
+    ///
+    /// `head` is where the fields a recursive enum packs into the tag's word
+    /// end (`Layouts::packed_enum`); the rest of the area starts at the next
+    /// word. It is `payload` when nothing is packed there. A backend that
+    /// holds the area as integers can hold the two parts apart, so the packed
+    /// fields are one narrow integer and each word-aligned field sits at a
+    /// word-aligned position in the other.
+    Tagged {
+        tag: Scalar,
+        payload: u32,
+        head: u32,
+    },
 }
 
 /// An enum type, by its constructor and the arguments it is applied to: what
@@ -996,17 +1010,100 @@ impl<'a> Layouts<'a> {
             };
         }
 
+        let align = tag.align().max(payload_align);
+        if self.recursive(ty) {
+            return self.packed_enum(ty, args, variants, tag, align);
+        }
         let start = At::place(tag.size(), payload_align);
         let payload = start.bytes();
-        let align = tag.align().max(payload_align);
         let size = align_up(payload.saturating_add(payload_size), align);
         let absolute = relative.map(|offsets| offsets.map(|o| o.shift(start)));
         EnumLayout {
             size,
             align,
             stride: size,
-            repr: EnumRepr::Tagged { tag, payload },
+            repr: EnumRepr::Tagged {
+                tag,
+                payload,
+                head: payload,
+            },
             variants: absolute,
+        }
+    }
+
+    /// A recursive enum's tagged layout: each variant's fields from the end of
+    /// the tag, in ascending alignment, declaration order among equals.
+    ///
+    /// A recursive enum is the one whose values mostly live in heap blocks of
+    /// their own, one per node, so its padding is paid once per node. Packing
+    /// small fields into the tag's word is what brings a red-black tree's
+    /// `Node(Color, Tree, Int, Bool, Tree)` from 48 bytes to 32, and its block
+    /// from 64 to 48. Other enums keep [`Layouts::record`]'s declaration order
+    /// behind a payload area at the payload's alignment.
+    ///
+    /// A field that fits in the tag's word goes there whole: one that would
+    /// reach past the word starts at the next word instead, so no field
+    /// crosses from the tag's word into the next, and `head` is where the
+    /// packed ones end. `payload` is the lowest offset any field
+    /// has, so the area every backend treats as the union of the variants
+    /// still covers each of them.
+    fn packed_enum(
+        &mut self,
+        ty: &Ty,
+        args: &[Ty],
+        variants: &types::Variants,
+        tag: Scalar,
+        align: u32,
+    ) -> EnumLayout {
+        let mut end = tag.size();
+        let mut payload = u32::MAX;
+        let mut head = 0;
+        let offsets: Dense<VariantId, Dense<FieldId, At>> = variants.map(|variant| {
+            let shapes: Vec<(u32, u32)> = variant
+                .fields
+                .iter()
+                .map(|f| {
+                    let field = types::substitute(&f.ty, args, None);
+                    if self.boxes(ty, &field) {
+                        (POINTER, POINTER)
+                    } else {
+                        let l = self.compute(&field);
+                        (l.size, l.align)
+                    }
+                })
+                .collect();
+            let mut order: Vec<(usize, (u32, u32))> = shapes.into_iter().enumerate().collect();
+            order.sort_by_key(|&(_, (_, field_align))| field_align);
+            let mut at = Vec::with_capacity(order.len());
+            let mut used = tag.size();
+            for (i, (size, field_align)) in order {
+                let mut placed = At::place(used, field_align);
+                if placed.bytes() < POINTER && placed.bytes().saturating_add(size) > POINTER {
+                    placed = At::place(POINTER, field_align);
+                }
+                payload = payload.min(placed.bytes());
+                used = placed.bytes().saturating_add(size);
+                if placed.bytes() < POINTER {
+                    head = head.max(used);
+                }
+                at.push((i, placed));
+            }
+            end = end.max(used);
+            at.sort_by_key(|&(i, _)| i);
+            at.into_iter().map(|(_, placed)| placed).collect()
+        });
+        let size = align_up(end, align);
+        let payload = payload.min(size);
+        EnumLayout {
+            size,
+            align,
+            stride: size,
+            repr: EnumRepr::Tagged {
+                tag,
+                payload,
+                head: head.clamp(payload, size),
+            },
+            variants: offsets,
         }
     }
 
@@ -1389,7 +1486,7 @@ mod tests {
                                 null_at.bytes()
                             );
                         }
-                        EnumRepr::Tagged { tag, payload } => {
+                        EnumRepr::Tagged { tag, payload, .. } => {
                             let _ =
                                 writeln!(out, "  enum tag {} @0, payload @{payload}", tag.name());
                         }
@@ -2007,7 +2104,7 @@ mod tests {
         assert_eq!((layout.size, layout.align), (24, 8));
         match layout.repr {
             Repr::Enum {
-                repr: EnumRepr::Tagged { tag, payload },
+                repr: EnumRepr::Tagged { tag, payload, .. },
                 ref variants,
             } => {
                 assert_eq!(tag, Scalar::I8);
@@ -2063,7 +2160,7 @@ mod tests {
         let mut l = Layouts::new(&t);
         match l.of(con(wide)).repr {
             Repr::Enum {
-                repr: EnumRepr::Tagged { tag, payload },
+                repr: EnumRepr::Tagged { tag, payload, .. },
                 ..
             } => {
                 assert_eq!(tag, Scalar::I16);
@@ -2187,7 +2284,7 @@ mod tests {
         assert_eq!((layout.size, layout.align), (16, 8));
         match layout.repr {
             Repr::Enum {
-                repr: EnumRepr::Tagged { tag, payload },
+                repr: EnumRepr::Tagged { tag, payload, .. },
                 ref variants,
             } => {
                 assert_eq!(tag, Scalar::I8);
@@ -2240,7 +2337,7 @@ mod tests {
         assert_eq!((layout.size, layout.align), (32, 8));
         match layout.repr {
             Repr::Enum {
-                repr: EnumRepr::Tagged { tag, payload },
+                repr: EnumRepr::Tagged { tag, payload, .. },
                 ref variants,
             } => {
                 assert_eq!(tag, Scalar::I8);
@@ -2391,6 +2488,87 @@ mod tests {
         assert_eq!(offsets_of(&layout, 1), &[8, 16, 24]);
         assert!(l.boxes(&ty, &ty));
         assert!(!l.boxes(&ty, &p(Prim::I64)));
+    }
+
+    /// A red-black tree's `Node(Color, Tree, Int, Bool, Tree)`: the `Color`
+    /// and the `Bool` share the tag's word, so the value is four words, as
+    /// C's node is, where declaration order made it six.
+    #[test]
+    fn a_recursive_enum_packs_small_fields_beside_the_tag() {
+        let mut t = tables();
+        let color = add_enum(
+            &mut t,
+            "Color",
+            &[],
+            vec![variant("Red", &[]), variant("Black", &[])],
+        );
+        let tree = declare(&mut t, "Tree", &[]);
+        let self_ty = con(tree);
+        define_enum(
+            &mut t,
+            tree,
+            vec![
+                variant("Leaf", &[]),
+                variant(
+                    "Node",
+                    &[con(color), self_ty, p(Prim::I64), p(Prim::Bool), self_ty],
+                ),
+            ],
+        );
+        let mut l = Layouts::new(&t);
+        let layout = l.of(self_ty);
+        assert_eq!((layout.size, layout.align), (32, 8));
+        assert_eq!(offsets_of(&layout, 1), &[1, 8, 16, 2, 24]);
+        let Repr::Enum { repr, .. } = &layout.repr else {
+            panic!("{layout:?}");
+        };
+        assert_eq!(
+            repr,
+            &EnumRepr::Tagged {
+                tag: Scalar::I8,
+                payload: 1,
+                head: 3
+            }
+        );
+    }
+
+    /// A field that would reach past the tag's word starts at the next word,
+    /// so no field crosses from it into the next.
+    #[test]
+    fn a_packed_field_too_wide_for_the_tags_word_starts_the_next() {
+        let mut t = tables();
+        let pair = add_struct(
+            &mut t,
+            "Pair",
+            &[],
+            &[("a", p(Prim::I32)), ("b", p(Prim::I32))],
+        );
+        let tree = declare(&mut t, "Tree", &[]);
+        let self_ty = con(tree);
+        define_enum(
+            &mut t,
+            tree,
+            vec![
+                variant("Leaf", &[]),
+                variant("Node", &[con(pair), self_ty, p(Prim::Bool)]),
+            ],
+        );
+        let mut l = Layouts::new(&t);
+        let layout = l.of(self_ty);
+        assert_eq!((layout.size, layout.align), (24, 8));
+        let Repr::Enum { repr, .. } = &layout.repr else {
+            panic!("{layout:?}");
+        };
+        assert_eq!(
+            repr,
+            &EnumRepr::Tagged {
+                tag: Scalar::I8,
+                payload: 1,
+                head: 2
+            }
+        );
+        let at: Vec<u32> = offsets_of(&layout, 1).iter().map(|a| a.bytes()).collect();
+        assert_eq!(at, [8, 16, 1]);
     }
 
     /// The answer does not depend on which of a mutually recursive pair was

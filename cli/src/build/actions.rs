@@ -3609,10 +3609,11 @@ fn layout_bytes(
                     word(out, null_at.bytes());
                     name(out, &types::show(tables, None, &[], payload));
                 }
-                EnumRepr::Tagged { tag, payload } => {
+                EnumRepr::Tagged { tag, payload, head } => {
                     out.push(2);
                     out.push(*tag as u8);
                     word(out, *payload);
+                    word(out, *head);
                 }
             }
             word(out, variants.len() as u32);

@@ -41,6 +41,8 @@
 //! payload area is one `iN` of exactly its bytes (past [`WIDEST_INT_BLOB`], an
 //! array of narrower integers), a variant's fields are shifted into and out of it, and the only variant whose fields are ever read is the
 //! one a `Switch` on the tag has just established (`ir.rs`, [`ir::Inst::GetPayload`]).
+//! A recursive enum that packs small fields beside the tag holds those in a
+//! narrow blob of their own and the rest from the next word ([`tagged`]).
 //!
 //! What that costs is alias information *inside* a tagged enum: a `Str` in a
 //! `Result`'s payload round-trips through `ptrtoint`/`inttoptr`, so LLVM will
@@ -310,9 +312,10 @@ impl<'a> Reprs<'a> {
                 // drop glue, which switches on the tag first, and not by a
                 // slot walk, which is why every slot here is `None`. An enum
                 // with no payload bytes is `Bare`.
-                EnumRepr::Tagged { tag, payload } => {
-                    slots.extend(tagged(*tag, *payload, layout.size));
-                    counted.extend([None, None]);
+                EnumRepr::Tagged { tag, payload, head } => {
+                    let parts = tagged(*tag, *payload, *head, layout.size);
+                    counted.extend(parts.iter().map(|_| None));
+                    slots.extend(parts);
                 }
             },
         }
@@ -426,18 +429,32 @@ pub const LIST: [Slot; 2] = [word(0, Scalar::Ptr), word(8, Scalar::I64)];
 pub const CLOSURE: [Slot; 2] = [word(0, Scalar::Ptr), word(8, Scalar::Ptr)];
 
 /// A tagged enum's slots: the tag at 0, and the payload area from `payload`
-/// to the enum's `size` as one blob.
-pub fn tagged(tag: Scalar, payload: u32, size: u32) -> [Slot; 2] {
-    [
-        Slot {
-            offset: 0,
-            ty: SlotTy::Scalar(tag),
-        },
-        Slot {
-            offset: payload,
-            ty: SlotTy::Blob(size.saturating_sub(payload)),
-        },
-    ]
+/// to the enum's `size` as one blob. When a recursive enum packs small fields
+/// into the tag's word (`layout::EnumRepr::Tagged`), those fields, up to
+/// `head`, are a blob of their own, and the rest of the area, from the next
+/// word, is another. The packed fields then load and store as one narrow
+/// integer, and each word-aligned field sits at a word-aligned bit.
+pub fn tagged(tag: Scalar, payload: u32, head: u32, size: u32) -> Vec<Slot> {
+    let tag = Slot {
+        offset: 0,
+        ty: SlotTy::Scalar(tag),
+    };
+    let blob = |from: u32, to: u32| Slot {
+        offset: from,
+        ty: SlotTy::Blob(to.saturating_sub(from)),
+    };
+    if payload >= head {
+        return vec![tag, blob(payload, size)];
+    }
+    // A recursive enum holds a pointer, so a packed one always has words
+    // past the tag's.
+    vec![tag, blob(payload, head), blob(body_at(head), size)]
+}
+
+/// Where the second blob of a [`tagged`] enum whose packed fields end at
+/// `head` starts: the next word.
+pub fn body_at(head: u32) -> u32 {
+    head.div_ceil(8).saturating_mul(8)
 }
 
 /// The one slot a value held in memory crosses a call as: its address.
