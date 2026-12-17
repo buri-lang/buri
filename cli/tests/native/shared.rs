@@ -335,16 +335,17 @@ pub fn product_link_args() -> &'static [String] {
 /// Named for the process like every other tree in here, and swept by the next
 /// run for the reason `harness/sweep.rs` gives: 6.6 MB that nothing deletes is
 /// a disk in two heavy sessions.
-fn staged() -> &'static (PathBuf, Vec<String>) {
-    static STAGED: OnceLock<(PathBuf, Vec<String>)> = OnceLock::new();
+fn staged() -> &'static (PathBuf, Vec<String>, Vec<String>) {
+    static STAGED: OnceLock<(PathBuf, Vec<String>, Vec<String>)> = OnceLock::new();
     STAGED.get_or_init(|| {
         crate::sweep::once();
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join(format!("native-link-flags-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let args = crate::product_link::args(&dir);
+        let keeping = crate::product_link::args_keeping_symbols(&dir);
         crate::sweep::kept::stage_runtime_archive(&dir);
-        (dir, args)
+        (dir, args, keeping)
     })
 }
 
@@ -436,6 +437,16 @@ fn test_host() -> &'static buri::build::test_host::Host {
 /// [`link_program`] through the driver, as `cc -o <binary> <objects>
 /// <archive> <product_link_args>`, for a test about what the link does.
 pub fn driver_link(objects: &[PathBuf], binary: &Path) -> std::process::Output {
+    driver_link_with(objects, binary, product_link_args())
+}
+
+/// [`driver_link`] keeping local symbols, as `BURI_KEEP_SYMBOLS=1` does, for
+/// a test that reads the program's symbol table.
+pub fn driver_link_keeping_symbols(objects: &[PathBuf], binary: &Path) -> std::process::Output {
+    driver_link_with(objects, binary, &staged().2)
+}
+
+fn driver_link_with(objects: &[PathBuf], binary: &Path, args: &[String]) -> std::process::Output {
     linked_one();
     let mut cc = product_cc();
     cc.arg("-o").arg(binary);
@@ -443,7 +454,7 @@ pub fn driver_link(objects: &[PathBuf], binary: &Path) -> std::process::Output {
         cc.arg(o);
     }
     cc.arg(runtime_archive());
-    cc.args(product_link_args());
+    cc.args(args);
     cc.capped_output().unwrap()
 }
 

@@ -4004,7 +4004,13 @@ export fn main(host: NativeHost): Result<(), Str> { .Ok(()) }";
     );
 
     // And what the link does with it, which is the half that is per-target.
-    let binary = build_linked_by("thread-door-link", source, None, shared::driver_link);
+    // With the symbols a release link leaves out, since `nm` reads them.
+    let binary = build_linked_by(
+        "thread-door-link",
+        source,
+        None,
+        shared::driver_link_keeping_symbols,
+    );
     let nm = Command::new("nm").arg(&binary).capped_output().unwrap();
     assert!(
         nm.status.success(),
