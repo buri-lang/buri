@@ -532,6 +532,11 @@ mod short_lists;
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod passed_functions;
 mod sort_comparators;
+// A sort of a list nothing else holds, and `toUtf8` and `fromUtf8`, which
+// answer the block they were handed: the answer whether or not the value is
+// held, everywhere, and the blocks each allocates, on every backend built in.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod sorts_in_place;
 // Tests of one value against literal after literal: each literal's arm, and
 // what such a chain costs, counted rather than timed, on every backend.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
