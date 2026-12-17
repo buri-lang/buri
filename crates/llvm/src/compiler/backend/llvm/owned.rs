@@ -34,6 +34,14 @@ pub enum ListUse {
         dest: ir::ValueId,
         fresh: bool,
     },
+    /// A call of a function this unit defines ([`Owned::answers`]). `list`
+    /// is the argument the callee takes over on its way in, if any, and
+    /// `fresh` says the callee answers a list held once.
+    Call {
+        list: Option<ir::ValueId>,
+        dest: ir::ValueId,
+        fresh: bool,
+    },
     /// An operation that only reads `list`, such as `list.length`.
     Reads(ir::ValueId),
     Other,
@@ -48,17 +56,24 @@ pub struct Owned {
     /// The block parameters whose edges take their list over, where it may
     /// not be held once.
     pub entered: Set<ir::ValueId>,
+    /// Every return answers a list held once, so a caller may write it in
+    /// place.
+    pub answers: bool,
 }
 
 /// The lists in `code` that are held once, given what each intrinsic call
-/// does with a list. `is_list` says which values are lists.
+/// does with a list. `is_list` says which values are lists, and `held` names
+/// the parameters every caller hands a list held once.
 pub fn find(
     code: &ir::Code,
     mut classify: impl FnMut(&ir::Inst) -> ListUse,
     is_list: impl Fn(ir::ValueId) -> bool,
+    held: Option<ir::ValueId>,
 ) -> Owned {
-    let mut fresh: Vec<ir::ValueId> = Vec::new();
+    let mut fresh: Vec<ir::ValueId> = held.into_iter().collect();
     let mut spliced: Set<ir::ValueId> = Set::default();
+    // Lists handed to a callee that takes them over on its way in.
+    let mut called: Set<ir::ValueId> = Set::default();
     // Values named anywhere that could take a second count on them.
     let mut shared: Set<ir::ValueId> = Set::default();
     let mut operands = Vec::new();
@@ -95,6 +110,21 @@ pub fn find(
                         fresh.push(dest);
                     }
                     Some(list)
+                }
+                ListUse::Call {
+                    list,
+                    dest,
+                    fresh: f,
+                } => {
+                    if f {
+                        fresh.push(dest);
+                    }
+                    if let Some(list) = list {
+                        spliced.insert(list);
+                        splices.push((list, at));
+                        called.insert(list);
+                    }
+                    list
                 }
                 ListUse::Reads(list) => Some(list),
                 ListUse::Other => None,
@@ -158,14 +188,16 @@ pub fn find(
         }
     }
     // Only where it reaches a splice: elsewhere the test on the other edges
-    // is spent for nothing.
+    // is spent for nothing. A callee that takes the list over tests it on
+    // every call, so a walk that calls one still takes it over on the way in.
     let mut useful: Set<ir::ValueId> = flagged
         .iter()
         .copied()
         .filter(|p| {
             spliced.contains(p)
-                && !(home.get(p))
-                    .is_some_and(|h| walks(code, *p, *h, &splices, &elements, &is_list))
+                && (called.contains(p)
+                    || !(home.get(p))
+                        .is_some_and(|h| walks(code, *p, *h, &splices, &elements, &is_list)))
         })
         .collect();
     let mut work: Vec<ir::ValueId> = useful.iter().copied().collect();
@@ -176,10 +208,28 @@ pub fn find(
             }
         }
     }
-    let safe = known.union(&useful).copied().collect();
+    let safe: Set<ir::ValueId> = known.union(&useful).copied().collect();
+    // A join whose every way in passes a list held once holds it once too.
+    let mut joined = safe.clone();
+    loop {
+        let before = joined.len();
+        for (p, args) in &incoming {
+            if args.iter().all(|a| joined.contains(a)) {
+                joined.insert(*p);
+            }
+        }
+        if joined.len() == before {
+            break;
+        }
+    }
+    let answers = code.blocks().iter().all(|b| match b.term {
+        ir::Term::Return(v) => joined.contains(&v),
+        _ => true,
+    });
     Owned {
         safe,
         entered: useful,
+        answers,
     }
 }
 
