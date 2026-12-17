@@ -2234,12 +2234,25 @@ unsafe fn tick_freed(t: &ThreadHeap) {
         let cache = &mut *t.cache.get();
         match cache.until_sweep {
             0 => walks_resume_freed(t),
-            1 => {
-                cache.sweep();
-                late_grew(t);
-            }
+            1 => sweep_freed(t),
             n => cache.until_sweep = n - 1,
         }
+    }
+}
+
+/// [`tick_freed`] at the end of a period: the cache sweeps, and the late list
+/// counts the sweep. Out of line, so the free paths keep no frame for it.
+///
+/// # Safety
+/// As [`tick_freed`].
+#[cold]
+#[inline(never)]
+unsafe fn sweep_freed(t: &ThreadHeap) {
+    // SAFETY: the caller's promise; the reference ends before the late list
+    // can run.
+    unsafe {
+        (*t.cache.get()).sweep();
+        late_grew(t);
     }
 }
 
