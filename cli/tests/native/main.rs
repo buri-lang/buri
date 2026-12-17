@@ -718,6 +718,10 @@ mod countdown_loops;
 // where they stop, and what a trip costs.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod bounded_loops;
+// Loops that count an index up to a value from before them: what they
+// answer, where they stop, and what a trip costs.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod upto_loops;
 // Loops that walk a list by what they read from it: what they answer, and
 // what a walk that replaces nothing costs.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]

@@ -48,6 +48,19 @@
 //! test asks each list to be longer than its highest index. A list may be a
 //! field of a parameter every trip passes on unchanged, as sudoku's board is.
 //!
+//! The count may also stop at a value from before the loop, as a dot product's
+//! does:
+//!
+//! ```text
+//! loop(a, b, n, i, j, k, acc): if k == n { acc } else { a[i * n + k] * b[k * n + j] ...; loop(..., k + 1, ...) }
+//! ```
+//!
+//! The test then asks `0 <= k0 <= n0 < 2^31`, and that each value from before
+//! the loop that the fixpoint reads is in `0..2^31`. Each index built from
+//! them by `+`, `*` and division by a constant grows with each of them, so it
+//! is highest at `k = n0 - 1`, and the test works that out: `i0 * n0 + n0 - 1`
+//! must stay below `a`'s length.
+//!
 //! Only the LLVM backend asks, so only release builds carry the copy.
 
 use crate::compiler::middle::ir;
@@ -96,16 +109,13 @@ struct Plan {
     checks: Vec<usize>,
     /// The arguments the entry passes the header.
     args: Vec<ir::ValueId>,
-    /// The start of `lo`, which the test asks to be at least `0`.
-    lo0: ir::ValueId,
+    /// What the test asks of values at the loop's entry, besides lengths.
+    asks: Vec<(ir::BinOp, Hi, Hi)>,
     /// Each list's length at the loop's entry, with the end that must stay
-    /// below it (`Ends::below`) or at most reach it.
-    lens: Vec<(Entry, Ends, bool)>,
-    /// Starts the test asks to be below a constant.
-    below: Vec<(ir::ValueId, i128)>,
-    /// A counted index with its range past the guard, and the first block
-    /// past it.
-    counted: Option<(ir::ValueId, (i128, i128), usize)>,
+    /// below it (`true`) or at most reach it.
+    lens: Vec<(Entry, Hi, bool)>,
+    /// What holds past the guard of a counted index.
+    counts: Option<Counts>,
 }
 
 /// A list's value at a loop's entry: a value the entry passes the header, or
@@ -133,18 +143,22 @@ impl Entry {
     }
 }
 
-/// An end an index stays inside.
-#[derive(Clone, Copy, PartialEq)]
-enum Ends {
-    /// A value from before the loop.
-    Value(ir::ValueId),
-    /// A constant.
+/// A value the test works out from values at the loop's entry: an end an
+/// index stays inside.
+#[derive(Clone, PartialEq)]
+enum Hi {
     Const(i128),
+    /// A value at the loop's entry.
+    Arg(ir::ValueId),
+    Add(Box<Hi>, Box<Hi>),
+    Mul(Box<Hi>, Box<Hi>),
+    /// A division by a constant at least `1`.
+    Div(Box<Hi>, i128),
 }
 
 /// The end an index stays below (`true`) or at most reaches, where it is one
 /// the plan bounds.
-type EndOf<'a> = Box<dyn Fn(ir::ValueId) -> Option<(Ends, bool)> + 'a>;
+type EndOf<'a> = Box<dyn Fn(ir::ValueId) -> Option<(Hi, bool)> + 'a>;
 
 /// What [`Loops::counted`] learns past a guard.
 struct Counts {
@@ -153,8 +167,12 @@ struct Counts {
     plain: Map<ir::ValueId, ir::BinOp>,
     /// Each division or remainder by a value at least `1`.
     divisors: Set<ir::ValueId>,
-    /// The range of each value read from the index.
-    ranges: Map<ir::ValueId, (i128, i128)>,
+    /// The range of each value read from the index, with its highest value
+    /// as the test works it out, where it can.
+    ranges: Map<ir::ValueId, ((i128, i128), Option<Hi>)>,
+    /// The values at the loop's entry the ranges take to be in
+    /// `0..COUNT_LIMIT`.
+    assumed: Set<ir::ValueId>,
 }
 
 /// The indices a loop's guard compares.
@@ -163,8 +181,9 @@ enum Shape {
     Pair(ir::ValueId, ir::ValueId),
     /// `0 < i` past the guard.
     Down(ir::ValueId),
-    /// `i < k` past the guard, for a constant `k`.
-    Up(ir::ValueId, i128),
+    /// `i < end` past the guard, for a constant `end` or one from before the
+    /// loop.
+    Up(ir::ValueId, ir::ValueId),
 }
 
 struct Loops<'c, F> {
@@ -300,6 +319,14 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
         kept.then(|| entry.get(k).copied()).flatten()
     }
 
+    /// `v`'s value at the loop's entry, where `v` is a parameter of the
+    /// header every trip passes on unchanged.
+    fn invariant(&self, h: usize, entry: &[ir::ValueId], v: ir::ValueId) -> Option<ir::ValueId> {
+        let k = self.param(h, v)?;
+        let kept = self.latches(h).all(|args| args.get(k) == Some(&v));
+        kept.then(|| entry.get(k).copied()).flatten()
+    }
+
     /// The versioning of the loop `h` heads, where it qualifies.
     fn plan(&self, h: usize) -> Option<Plan> {
         let header = ir::BlockId::at(h);
@@ -343,48 +370,55 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
             self.constant(*v)
                 .filter(|k| (1..=i128::from(COUNT_LIMIT)).contains(k))
         };
-        // `lo < hi`, `0 < i` or `i < k`, on the edge to `past`.
+        // `lo < hi`, `0 < i` or `i < end`, on the edge to `past`.
         let (shape, past) = match op {
             ir::BinOp::Eq if zero(rhs) => (Shape::Down(*lhs), else_),
             ir::BinOp::Ne if zero(rhs) => (Shape::Down(*lhs), then),
-            ir::BinOp::Eq => (Shape::Up(*lhs, limit(rhs)?), else_),
-            ir::BinOp::Ne => (Shape::Up(*lhs, limit(rhs)?), then),
+            ir::BinOp::Eq => (Shape::Up(*lhs, *rhs), else_),
+            ir::BinOp::Ne => (Shape::Up(*lhs, *rhs), then),
             ir::BinOp::Lt => (Shape::Pair(*lhs, *rhs), then),
             ir::BinOp::Ge => (Shape::Pair(*lhs, *rhs), else_),
             ir::BinOp::Gt => (Shape::Pair(*rhs, *lhs), then),
             ir::BinOp::Le => (Shape::Pair(*rhs, *lhs), else_),
             _ => return None,
         };
+        let up = [ir::BinOp::AddChecked, ir::BinOp::Add];
+        let down = [ir::BinOp::SubChecked, ir::BinOp::Sub];
+        let one = |v: ir::ValueId| self.constant(v) == Some(1);
+        // `lo < hi` counting `lo` up by one to a constant, or to a value from
+        // before the loop, is the count up.
+        let counts_up = |lo, hi| {
+            (limit(&hi).is_some() || self.invariant(h, &into.args, hi).is_some())
+                && self.start(h, &into.args, lo, up, one).is_some()
+        };
         let shape = match shape {
             Shape::Pair(lo, hi) if zero(&lo) => Shape::Down(hi),
-            Shape::Pair(lo, hi) => match limit(&hi) {
-                Some(k) => Shape::Up(lo, k),
-                None => Shape::Pair(lo, hi),
-            },
+            Shape::Pair(lo, hi) if counts_up(lo, hi) => Shape::Up(lo, hi),
             shape => shape,
         };
         let past = past.block.index();
         if self.preds.get(ir::BlockId::at(past)).len() != 1 {
             return None;
         }
-        let up = [ir::BinOp::AddChecked, ir::BinOp::Add];
-        let down = [ir::BinOp::SubChecked, ir::BinOp::Sub];
-        let one = |v: ir::ValueId| self.constant(v) == Some(1);
-        // The start of `lo`, the tests on starts, the range a counted index
-        // keeps past the guard, and for each index the end it stays below
-        // (`true`) or at most reaches.
-        let mut below = Vec::new();
-        let (lo0, counted, ends): (_, _, EndOf<'_>) = match shape {
+        // What the test asks, the facts a counted index gives past the guard,
+        // and for each index the end it stays below (`true`) or at most
+        // reaches.
+        let mut asks = Vec::new();
+        // The index of a count to a value from before the loop.
+        let mut upto = None;
+        let at_least_zero = |v| (ir::BinOp::Ge, Hi::Arg(v), Hi::Const(0));
+        let below = |v, c| (ir::BinOp::Lt, Hi::Arg(v), Hi::Const(c));
+        let (counts, ends): (_, EndOf<'_>) = match shape {
             Shape::Pair(lo, hi) => {
                 let lo0 = self.start(h, &into.args, lo, up, |v| self.non_negative(v))?;
                 let hi0 = self.start(h, &into.args, hi, down, |v| self.non_negative(v))?;
+                asks.push(at_least_zero(lo0));
                 (
-                    lo0,
                     None,
                     Box::new(move |index| {
                         (index == hi)
-                            .then_some((Ends::Value(hi0), true))
-                            .or((index == lo).then_some((Ends::Value(hi0), false)))
+                            .then_some((Hi::Arg(hi0), true))
+                            .or((index == lo).then_some((Hi::Arg(hi0), false)))
                     }),
                 )
             }
@@ -392,37 +426,61 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
             // bounds.
             Shape::Down(i) => {
                 let i0 = self.start(h, &into.args, i, down, one)?;
-                below.push((i0, i128::from(COUNT_LIMIT)));
+                asks.push(at_least_zero(i0));
+                asks.push(below(i0, i128::from(COUNT_LIMIT)));
+                let range = (1, i128::from(COUNT_LIMIT - 1));
                 (
-                    i0,
-                    Some((i, (1, i128::from(COUNT_LIMIT - 1)), past)),
+                    Some(self.counted(i, (range, None), past, |_| None)),
                     Box::new(move |index| {
-                        (index == i).then_some((Ends::Value(i0), true)).or(self
+                        (index == i).then_some((Hi::Arg(i0), true)).or(self
                             .stepped(index, i, down, one)
-                            .then_some((Ends::Value(i0), false)))
+                            .then_some((Hi::Arg(i0), false)))
                     }),
                 )
             }
-            // Counting up by one from `i0` to `k`, with `0 <= i0 <= k`,
-            // `0 <= i < k` past the guard: each index's range, read from
+            // Counting up by one from `i0` to `end`, with `0 <= i0 <= end`,
+            // `0 <= i < end` past the guard: each index's range, read from
             // `i`'s, bounds it.
-            Shape::Up(i, k) => {
+            Shape::Up(i, end) => {
                 let i0 = self.start(h, &into.args, i, up, one)?;
-                below.push((i0, k.saturating_add(1)));
-                let range = (0, k.saturating_sub(1));
-                let ranges = self.counted(i, range, past).ranges;
+                asks.push(at_least_zero(i0));
+                // Only a count to a value from before the loop reads others
+                // from before it: one to a constant keeps the tests it had.
+                let (top, others) = match self.constant(end) {
+                    Some(_) => {
+                        let k = limit(&end)?;
+                        asks.push(below(i0, k.saturating_add(1)));
+                        let top = ((0, k.saturating_sub(1)), Hi::Const(k.saturating_sub(1)));
+                        (top, false)
+                    }
+                    None => {
+                        let n0 = self.invariant(h, &into.args, end)?;
+                        upto = Some(i);
+                        asks.push((ir::BinOp::Le, Hi::Arg(i0), Hi::Arg(n0)));
+                        asks.push(below(n0, i128::from(COUNT_LIMIT)));
+                        let hi = Hi::Add(Box::new(Hi::Arg(n0)), Box::new(Hi::Const(-1)));
+                        (((0, i128::from(COUNT_LIMIT - 2)), hi), true)
+                    }
+                };
+                let counts = self.counted(i, (top.0, Some(top.1)), past, |v| {
+                    others.then(|| self.invariant(h, &into.args, v)).flatten()
+                });
+                for v in &counts.assumed {
+                    asks.push(at_least_zero(*v));
+                    asks.push(below(*v, i128::from(COUNT_LIMIT)));
+                }
+                let ranges = counts.ranges.clone();
                 (
-                    i0,
-                    Some((i, range, past)),
+                    Some(counts),
                     Box::new(move |index| match ranges.get(&index) {
-                        Some((lo, hi)) if *lo >= 0 => Some((Ends::Const(*hi), true)),
+                        Some(((lo, _), Some(hi))) if *lo >= 0 => Some((hi.clone(), true)),
                         _ => None,
                     }),
                 )
             }
         };
         let mut checks = Vec::new();
-        let mut lens: Vec<(Entry, Ends, bool)> = Vec::new();
+        let mut lens: Vec<(Entry, Hi, bool)> = Vec::new();
         for (id, block) in self.code.iter() {
             let ir::Term::Branch { cond, .. } = &block.term else {
                 continue;
@@ -450,35 +508,37 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
                 continue;
             };
             checks.push(id.index());
+            upto = upto.filter(|i| i == index);
             let known = lens.iter_mut().find(|(e, at, _)| {
                 e.key() == entry.key()
-                    && match (at, end) {
-                        (Ends::Value(a), Ends::Value(b)) => *a == b,
-                        (Ends::Const(_), Ends::Const(_)) => true,
-                        _ => false,
+                    && match (at, &end) {
+                        (Hi::Const(_), Hi::Const(_)) => true,
+                        (a, b) => a == b,
                     }
             });
             match known {
                 Some((_, at, s)) => {
                     // The highest constant end, and a strict test where any
                     // index needs one.
-                    if let (Ends::Const(a), Ends::Const(b)) = (*at, end) {
-                        *at = Ends::Const(a.max(b));
+                    if let (Hi::Const(a), Hi::Const(b)) = (&*at, &end) {
+                        *at = Hi::Const((*a).max(*b));
                     }
                     *s |= strict;
                 }
                 None => lens.push((entry, end, strict)),
             }
         }
-        (!checks.is_empty()).then_some(Plan {
+        // A count to a value from before the loop that only reads at the
+        // index itself gains little: once inlined, LLVM often proves those
+        // reads itself, and the test would cost more than it saves (queens).
+        (!checks.is_empty() && upto.is_none()).then_some(Plan {
             header: h,
             entry: entry.index(),
             args: into.args.clone(),
             checks,
-            lo0,
+            asks,
             lens,
-            below,
-            counted,
+            counts,
         })
     }
 
@@ -517,13 +577,22 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
             .map(|arg| Entry { arg, fields })
     }
 
-    /// What holds for an index `i` inside `ends` in every block past its
-    /// guard.
-    fn counted(&self, i: ir::ValueId, ends: (i128, i128), past: usize) -> Counts {
-        let mut range: Map<ir::ValueId, (i128, i128)> = Map::default();
-        range.insert(i, ends);
+    /// What holds in every block past its guard for an index `i` inside
+    /// `seed`. `outside` answers a value's value at the loop's entry, where
+    /// it is one from before the loop; the ranges take each such value they
+    /// read to be in `0..COUNT_LIMIT` ([`Counts::assumed`]).
+    fn counted(
+        &self,
+        i: ir::ValueId,
+        seed: ((i128, i128), Option<Hi>),
+        past: usize,
+        outside: impl Fn(ir::ValueId) -> Option<ir::ValueId>,
+    ) -> Counts {
+        let mut range: Map<ir::ValueId, ((i128, i128), Option<Hi>)> = Map::default();
+        range.insert(i, seed);
         let mut plain = Map::default();
         let mut divisors = Set::default();
+        let mut assumed = Set::default();
         let blocks: Vec<&ir::Block> = (self.code.iter())
             .filter(|(id, _)| self.dom.dominates(past, id.index()))
             .map(|(_, b)| b)
@@ -543,30 +612,50 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
                 else {
                     continue;
                 };
-                let of = |v: &ir::ValueId| {
-                    (range.get(v).copied()).or_else(|| self.constant(*v).map(|c| (c, c)))
-                };
                 if range.contains_key(dest) {
                     continue;
                 }
-                if let (ir::BinOp::Div | ir::BinOp::Rem, Some((c, d))) = (op, of(rhs)) {
+                // A value's range, its highest value as the test works it
+                // out, and the value at the entry it takes to be in range.
+                let of = |v: &ir::ValueId| {
+                    if let Some((ends, hi)) = range.get(v) {
+                        return Some((*ends, hi.clone(), None));
+                    }
+                    if let Some(c) = self.constant(*v) {
+                        return Some(((c, c), Some(Hi::Const(c)), None));
+                    }
+                    let e = outside(*v)?;
+                    Some(((0, i128::from(COUNT_LIMIT - 1)), Some(Hi::Arg(e)), Some(e)))
+                };
+                let right = of(rhs);
+                if let (ir::BinOp::Div | ir::BinOp::Rem, Some(((c, d), _, re))) = (op, &right) {
+                    let (c, d) = (*c, *d);
                     if c >= 1 {
                         divisors.insert(*dest);
+                        assumed.extend(*re);
                         // A value that isn't negative, divided by one at
                         // least `1`, stays between `0` and itself.
-                        if let Some((a, b)) = of(lhs).filter(|(a, _)| *a >= 0) {
+                        if let Some(((a, b), lh, le)) = of(lhs).filter(|((a, _), ..)| *a >= 0) {
                             let ends = match op {
                                 ir::BinOp::Div => {
                                     (a.checked_div(d).unwrap_or(0), b.checked_div(c).unwrap_or(b))
                                 }
                                 _ => (0, b.min(d.saturating_sub(1))),
                             };
-                            range.insert(*dest, ends);
+                            let hi = match (op, lh) {
+                                (ir::BinOp::Rem, _) | (_, Some(Hi::Const(_))) => {
+                                    Some(Hi::Const(ends.1))
+                                }
+                                (_, Some(h)) if c == d => Some(Hi::Div(Box::new(h), c)),
+                                _ => None,
+                            };
+                            assumed.extend(le);
+                            range.insert(*dest, (ends, hi));
                         }
                     }
                     continue;
                 }
-                let (Some((a, b)), Some((c, d))) = (of(lhs), of(rhs)) else {
+                let (Some(((a, b), lh, le)), Some(((c, d), rh, re))) = (of(lhs), right) else {
                     continue;
                 };
                 let (to, ends) = match op {
@@ -585,10 +674,28 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
                     _ => continue,
                 };
                 let fits = |v: i128| i64::try_from(v).is_ok();
-                if ends.iter().all(|v| fits(*v)) {
-                    range.insert(*dest, (ends[0], ends[1]));
-                    plain.insert(*dest, to);
+                if !ends.iter().all(|v| fits(*v)) {
+                    continue;
                 }
+                // Each end grows with `+`'s operands, and with `*`'s where
+                // neither is negative.
+                let hi = match (lh, rh) {
+                    (Some(Hi::Const(_)), Some(Hi::Const(_))) => Some(Hi::Const(ends[1])),
+                    (Some(x), Some(y)) => match to {
+                        ir::BinOp::Add => Some(Hi::Add(Box::new(x), Box::new(y))),
+                        ir::BinOp::Sub if c == d => {
+                            (c.checked_neg()).map(|c| Hi::Add(Box::new(x), Box::new(Hi::Const(c))))
+                        }
+                        ir::BinOp::Mul if a >= 0 && c >= 0 => {
+                            Some(Hi::Mul(Box::new(x), Box::new(y)))
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                assumed.extend(le.into_iter().chain(re));
+                range.insert(*dest, ((ends[0], ends[1]), hi));
+                plain.insert(*dest, to);
             }
             if range.len() == known {
                 break;
@@ -598,6 +705,7 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
             plain,
             divisors,
             ranges: range,
+            assumed,
         }
     }
 
@@ -617,16 +725,6 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
             test.push(f(dest));
             dest
         };
-        // Every constant the test reads is at least `0`.
-        let constant = |code: &mut ir::Code, test: &mut Vec<ir::Inst>, c: i128| {
-            emit(code, test, ir::Type::I64, &|dest| ir::Inst::Const {
-                dest,
-                value: ir::Const::Int {
-                    bits: Magnitude::new(u128::try_from(c).unwrap_or(0)),
-                    negative: false,
-                },
-            })
-        };
         let compare = |op, prim, lhs, rhs| {
             move |dest| ir::Inst::Binary {
                 dest,
@@ -637,8 +735,63 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
                 site: ir::Site::NONE,
             }
         };
-        let zero = constant(&mut code, &mut test, 0);
-        let mut tests = vec![(ir::BinOp::Ge, plan.lo0, zero)];
+        // The test's own divisions, each by a constant at least `1`.
+        let mut divided = Vec::new();
+        // `hi` worked out at the end of the entry block. Its operations wrap:
+        // where the test's other asks fail, the loop runs as written whatever
+        // this answers.
+        fn work_out(
+            code: &mut ir::Code,
+            test: &mut Vec<ir::Inst>,
+            divided: &mut Vec<ir::ValueId>,
+            hi: &Hi,
+        ) -> ir::ValueId {
+            let (op, lhs, rhs) = match hi {
+                Hi::Arg(v) => return *v,
+                Hi::Const(c) => {
+                    let dest = code.value(ir::Type::I64);
+                    test.push(ir::Inst::Const {
+                        dest,
+                        value: ir::Const::Int {
+                            bits: Magnitude::new(c.unsigned_abs()),
+                            negative: *c < 0,
+                        },
+                    });
+                    return dest;
+                }
+                Hi::Add(a, b) => (ir::BinOp::Add, &**a, &**b),
+                Hi::Mul(a, b) => (ir::BinOp::Mul, &**a, &**b),
+                Hi::Div(a, c) => (ir::BinOp::Div, &**a, &Hi::Const(*c)),
+            };
+            let lhs = work_out(code, test, divided, lhs);
+            let rhs = work_out(code, test, divided, rhs);
+            let dest = code.value(ir::Type::I64);
+            test.push(ir::Inst::Binary {
+                dest,
+                op,
+                prim: Prim::I64,
+                lhs,
+                rhs,
+                site: ir::Site::NONE,
+            });
+            if op == ir::BinOp::Div {
+                divided.push(dest);
+            }
+            dest
+        }
+        let mut tests = Vec::new();
+        // The start's lower bound, the lengths, then the rest: tests in
+        // another order lead LLVM to lower some divisions twice (sudoku).
+        let (first, rest) = plan.asks.split_at(plan.asks.len().min(1));
+        let ask = |code: &mut _, test: &mut _, divided: &mut _, asks: &[_]| {
+            asks.iter()
+                .map(|(op, lhs, rhs)| {
+                    let lhs = work_out(code, test, divided, lhs);
+                    (*op, lhs, work_out(code, test, divided, rhs))
+                })
+                .collect::<Vec<_>>()
+        };
+        tests.extend(ask(&mut code, &mut test, &mut divided, first));
         for (entry, end, strict) in &plan.lens {
             let mut xs = entry.arg;
             for f in &entry.fields {
@@ -654,10 +807,7 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
             let len = emit(&mut code, &mut test, ir::Type::I64, &|dest| {
                 ir::Inst::ArrayLen { dest, array: xs }
             });
-            let end = match end {
-                Ends::Value(v) => *v,
-                Ends::Const(c) => constant(&mut code, &mut test, *c),
-            };
+            let end = work_out(&mut code, &mut test, &mut divided, end);
             let op = if *strict {
                 ir::BinOp::Lt
             } else {
@@ -665,10 +815,7 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
             };
             tests.push((op, end, len));
         }
-        for (start, c) in &plan.below {
-            let c = constant(&mut code, &mut test, *c);
-            tests.push((ir::BinOp::Lt, *start, c));
-        }
+        tests.extend(ask(&mut code, &mut test, &mut divided, rest));
         let mut all = None;
         for (op, lhs, rhs) in tests {
             let fits = emit(
@@ -688,12 +835,9 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
             });
         }
         let all = all.or_ice("the test asks at least the start");
-        let (plain, divisors) = match plan.counted {
-            Some((i, ends, past)) => {
-                let counts = self.counted(i, ends, past);
-                (counts.plain, counts.divisors)
-            }
-            None => (Map::default(), Set::default()),
+        let (plain, divisors) = match &plan.counts {
+            Some(counts) => (&counts.plain, &counts.divisors),
+            None => (&Map::default(), &Set::default()),
         };
         // The copy: fresh blocks and values, renamed inside it.
         let copies: Vec<ir::BlockId> = region
@@ -783,6 +927,7 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
         code.retain_reachable();
         let divisors = (divisors.iter())
             .filter_map(|d| values.get(d).copied())
+            .chain(divided)
             .collect();
         Versioned { code, divisors }
     }
