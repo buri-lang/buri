@@ -27,7 +27,9 @@
 //!
 //!   An absolute word is an `R_*_RELATIVE` entry `rcrt1.o` applies before
 //!   `main`. Thread-local accesses are relaxed to offsets from the thread
-//!   pointer, as lld relaxes them in an executable.
+//!   pointer, as lld relaxes them in an executable. So is a GOT load of an
+//!   address in the image, `adrp` then `ldr` into one register, to `adrp`
+//!   then `add`, with no GOT slot.
 //!
 //! Unwind tables, exception tables, notes and debug sections are left out, as
 //! is anything only they reach: the runtime is built with `panic = "abort"`,
@@ -770,6 +772,7 @@ impl<'a> Link<'a> {
     /// Adds object `id`'s groups, sections and globals.
     fn add(&mut self, id: u32) -> Result<(), String> {
         let obj = self.file(id)?;
+        let before = self.discarded.len();
         for (signature, members) in &obj.groups {
             if self.groups.contains_key(signature) {
                 self.discarded.extend(members.iter().map(|&s| (id, s)));
@@ -777,6 +780,9 @@ impl<'a> Link<'a> {
                 self.groups.insert(signature, id);
             }
         }
+        // Only an object with a group another's copy replaced asks which of
+        // its symbols' sections went with it.
+        let replaced = self.discarded.len() > before;
         for (i, sec) in obj.sections.iter().enumerate() {
             let ident = sec.out == Some(Out::Named);
             if ident {
@@ -787,7 +793,7 @@ impl<'a> Link<'a> {
             let weak = u8::from(sym.bind() == STB_WEAK);
             // A definition in a group another object's copy replaced is a
             // reference to that copy.
-            let undefined = (sym.shndx == SHN_UNDEF) | self.discarded(id, sym.shndx);
+            let undefined = (sym.shndx == SHN_UNDEF) | (replaced && self.discarded(id, sym.shndx));
             let rank = match (sym.shndx, undefined) {
                 (SHN_COMMON, _) => COMMON,
                 (_, true) => UNDEF - weak,
@@ -998,6 +1004,39 @@ fn reads_got(machine: u16, kind: u32) -> bool {
     }
 }
 
+/// Whether the GOT page relocation `adrp`, with `ldr` the relocation after
+/// it, loads an address in the image as `adrp xN, :got:s` and then
+/// `ldr xN, [xN, :got_lo12:s]` on the next instruction. lld and mold rewrite
+/// that pair as `adrp xN, s; add xN, xN, :lo12:s`, which needs no GOT slot
+/// and no `RELATIVE` entry for one. `code` is the section's bytes.
+///
+/// The load must write the register the `adrp` set, so no later instruction
+/// can read the GOT's page from it.
+fn relaxes(machine: u16, code: &[u8], adrp: &Rela, ldr: Option<&Rela>, to: To<'_>) -> bool {
+    let pair = ldr.is_some_and(|l| {
+        (l.kind == R_AARCH64_LD64_GOT_LO12_NC)
+            & (l.offset == adrp.offset + 4)
+            & (l.sym == adrp.sym)
+            & (l.addend == adrp.addend)
+    });
+    // A word past the section's end reads as 0, which is neither instruction.
+    let a = u32_at(code, adrp.offset as usize).unwrap_or(0);
+    let l = u32_at(code, adrp.offset as usize + 4).unwrap_or(0);
+    let rd = a & 0x1f;
+    let one_register = (a & 0x9f00_0000 == 0x9000_0000)
+        & (l & 0xffc0_0000 == 0xf940_0000)
+        & (l & 0x1f == rd)
+        & ((l >> 5) & 0x1f == rd);
+    (machine == EM_AARCH64)
+        & (adrp.kind == R_AARCH64_ADR_GOT_PAGE)
+        & pair
+        & one_register
+        & matches!(to, To::Sec(..) | To::Common(_) | To::Linker(_))
+}
+
+/// `add x0, x0, #0`, 64-bit, with its registers and immediate cleared.
+const ADD_IMM: u32 = 0x9100_0000;
+
 /// Whether `kind` writes an absolute address.
 fn absolute(machine: u16, kind: u32) -> bool {
     match machine {
@@ -1121,12 +1160,20 @@ impl<'a> Link<'a> {
             for &(f, s) in p.pieces.iter().filter(|(f, _)| *f != u32::MAX) {
                 let obj = self.file(f)?;
                 let sec = obj.sections.get(s as usize).ok_or_else(cut)?;
-                for r in obj.relas(sec) {
+                // From the section's start: a zero-filled one has no bytes in
+                // its object, and no relocations either.
+                let code = obj.bytes.get(sec.offset..).unwrap_or_default();
+                let mut relas = obj.relas(sec).peekable();
+                while let Some(r) = relas.next() {
                     let r = r?;
                     relocations += 1;
                     if reads_got(self.machine, r.kind) {
                         let to = self.target(f, r.sym)?;
-                        if self.got_slot(to).is_none() {
+                        let next = relas.peek().and_then(|n| n.as_ref().ok());
+                        let relaxed = relaxes(self.machine, code, &r, next, to);
+                        // The pair's load is counted here and needs no slot.
+                        relocations += u64::from(relas.next_if(|_| relaxed).is_some());
+                        if (!relaxed).then(|| self.got_slot(to)) == Some(None) {
                             self.got.insert(to, 8 * self.got_order.len() as u64);
                             self.got_order.push(to);
                             relative += usize::from(moves(to));
@@ -1413,20 +1460,35 @@ impl<'a> Link<'a> {
                 let sec = obj.sections.get(s as usize).ok_or_else(cut)?;
                 let addr = self.value(To::Sec(f, s, 0), layout)?;
                 let base = (p.offset + addr - p.addr) as usize;
-                put(buf, base, span(obj.bytes, sec.offset, sec.size as usize)?)?;
-                let mut relas = obj.relas(sec);
+                let code = span(obj.bytes, sec.offset, sec.size as usize)?;
+                put(buf, base, code)?;
+                let mut relas = obj.relas(sec).peekable();
                 while let Some(r) = relas.next() {
                     let r = r?;
                     let to = self.target(f, r.sym)?;
                     let place = addr + r.offset;
                     let at = base + r.offset as usize;
                     let s_a = self.value(to, layout)?.wrapping_add(r.addend as u64);
-                    let got = reads_got(self.machine, r.kind)
+                    let next = relas.peek().and_then(|n| n.as_ref().ok());
+                    let relaxed = relaxes(self.machine, code, &r, next, to);
+                    // A relaxed pair is `adrp xN, s` and then, in place of
+                    // the load, `add xN, xN, :lo12:s`.
+                    let kind = [r.kind, R_AARCH64_ADR_PREL_PG_HI21][usize::from(relaxed)];
+                    relas
+                        .next_if(|_| relaxed)
+                        .map(|_| -> Result<bool, String> {
+                            let ldr = u32_at(buf, at + 4)?;
+                            put32(buf, at + 4, ADD_IMM | (ldr & 0x3ff))?;
+                            let add = R_AARCH64_ADD_ABS_LO12_NC;
+                            self.aarch64(buf, at + 4, add, to, s_a, place + 4, None)
+                        })
+                        .transpose()?;
+                    let got = reads_got(self.machine, kind)
                         .then(|| self.got_slot(to))
                         .flatten()
                         .map(|g| got_addr + g);
                     let skip = match self.machine {
-                        EM_AARCH64 => self.aarch64(buf, at, r.kind, to, s_a, place, got)?,
+                        EM_AARCH64 => self.aarch64(buf, at, kind, to, s_a, place, got)?,
                         _ => self.x86_64(buf, at, r.kind, s_a, r.addend, place, got)?,
                     };
                     if absolute(self.machine, r.kind) & moves(to) {

@@ -45,6 +45,19 @@ pub fn args(dir: &Path) -> Vec<String> {
     let Some((_, cc)) = host_driver() else {
         return Vec::new();
     };
+    staged_flags(cc, dir)
+}
+
+/// [`args`] for a link that keeps local symbols, as `BURI_KEEP_SYMBOLS=1`
+/// does, for a test that reads them.
+pub fn args_keeping_symbols(dir: &Path) -> Vec<String> {
+    let Some((_, cc)) = host_driver() else {
+        return Vec::new();
+    };
+    staged_flags(cc.keeping_symbols(), dir)
+}
+
+fn staged_flags(cc: CDriver, dir: &Path) -> Vec<String> {
     let cc = cc.in_dir(dir.to_path_buf());
     let _ = cc.stage_libc();
     cc.platform_flags()

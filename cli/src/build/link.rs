@@ -1944,6 +1944,12 @@ impl CDriver {
         self
     }
 
+    /// The same driver, keeping local symbols as [`KEEP_SYMBOLS`] does.
+    pub fn keeping_symbols(mut self) -> CDriver {
+        self.strip_locals = false;
+        self
+    }
+
     /// The same driver, staging from `cache` where it already holds a file.
     pub fn from_cache(mut self, cache: Cache) -> CDriver {
         self.store = Some(cache);
