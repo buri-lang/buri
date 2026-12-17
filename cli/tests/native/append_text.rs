@@ -39,7 +39,9 @@ export fn main(host: NativeHost): Result<(), Str> {
 /// answer and the loop released the old name right after: a pair on every
 /// step, about a third of an append on the release backend. The join takes
 /// that count now: 46 instructions to 29 on llvm and 122 to 108 on stencil,
-/// and the bounds sit halfway.
+/// and the bounds sit halfway. Since the append no longer calls the runtime
+/// to drop an index of the block's characters before any is kept, llvm's
+/// is 25.
 #[test]
 fn an_append_to_a_string_the_loop_alone_holds_takes_no_count() {
     let mut failures = Vec::new();
@@ -102,7 +104,11 @@ export fn main(host: NativeHost): Result<(), Str> {
 /// two stores, of 8, 4 or 1 bytes, rather than calling `memmove`. Every
 /// length from 0 to 20 is joined once and checked, under the heap check. An
 /// append of piece `i % 21` cost 96 instructions on the release backend
-/// calling `memmove`, and 82 after; the bound sits about halfway.
+/// calling `memmove`, and 89.6 after. That left the bound 0.4 above the count,
+/// and the kernel's work on the pages the string grows into, which the count
+/// includes, once read 90. The append called the runtime to drop any index of
+/// the block's characters, too, and now calls it only once the runtime has
+/// kept one: 82.4, which puts the bound about halfway.
 #[test]
 fn an_append_of_a_few_bytes_copies_them_in_line() {
     const STEPS: u64 = 210_000;

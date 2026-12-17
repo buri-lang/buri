@@ -422,7 +422,9 @@ fn a_record_built_inside_an_arm_is_not_copied_out() {
 /// bound sits between the two, so the old code fails it, with room for a
 /// tenth of the saving to go to the counter's noise, which is far less.
 /// Integer overflow checks (SPEC 6.2) raised it to 59.9, one instruction for each
-/// check the loop requires. Measured as [`STEP_BOUND`] is.
+/// check the loop requires, which left the bound right at the count. A passed
+/// variant's jump to the block laid out next now falls through: 59.5.
+/// Measured as [`STEP_BOUND`] is.
 const JOINED_STEP_BOUND: f64 = 60.0;
 
 /// A step matches a variant an `if` chain answers through its join, and an

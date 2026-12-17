@@ -9768,10 +9768,30 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         // The write can land on bytes a longer, dead view of this block was
         // indexed over, so the runtime drops any index of the block first
         // (`cli/runtime/scalars.rs`). `buri_rt_str_concat`, which the
-        // copy-and-patch backend calls instead, does the same.
+        // copy-and-patch backend calls instead, does the same. Until the
+        // runtime has kept an index there is none to drop, so the call waits
+        // on the flag the runtime's own test reads first.
+        let byte = self.ctx.i8_type();
+        let indexed = match self.module.get_global(runtime::STR_INDEXED) {
+            Some(g) => g,
+            None => {
+                let g = self.module.add_global(byte, None, runtime::STR_INDEXED);
+                g.set_linkage(Linkage::External);
+                g
+            }
+        };
+        let flag = b.load_monotonic(byte, indexed.as_pointer_value(), Align::of(1), "cat.ix");
+        let set = b.icmp(IntPredicate::NE, flag, byte.const_zero(), "cat.isix");
+        let forget = self.ctx.append_basic_block(state.value, "cat.forget");
+        let write = self.ctx.append_basic_block(state.value, "cat.write");
+        let br = b.cond_br(set, forget, write);
+        self.unlikely(br);
+        b.to_end(forget);
         let ptr_ty = self.ptr_ty();
         let written = self.declare_rt(runtime::STR_WRITTEN, &[ptr_ty.into()], None);
         self.call_c(b, written, &[a_base.into()]);
+        b.br(write);
+        b.to_end(write);
         self.move_bytes(state, at, b_ptr, b_len);
         let b = state.b;
         // The join takes `a`'s count (`middle::rc`'s `TAKEN_NATIVELY`), so

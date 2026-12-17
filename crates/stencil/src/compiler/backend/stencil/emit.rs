@@ -2187,7 +2187,12 @@ impl<'a> Jit<'a> {
                     for inst in defs {
                         self.inst(prog, code, st, inst);
                     }
-                    self.emit("jump", &[Jump::T.to(V::Blk(Label::of(th.to)))]);
+                    let to = if Some(th.to) == next {
+                        V::Fall
+                    } else {
+                        V::Blk(Label::of(th.to))
+                    };
+                    self.emit("jump", &[Jump::T.to(to)]);
                     return;
                 }
                 if !fall && self.jump_into_test(code, st, x) {

@@ -1628,8 +1628,10 @@ export fn main(host: NativeHost): Result<(), Str> {
 }
 "#;
 
-/// The two counts of steps [`ALTER_BOUND`] is measured between.
-const ALTER_STEPS: (u64, u64) = (10_000, 110_000);
+/// The two counts of steps [`ALTER_BOUND`] is measured between: a million
+/// apart. At 100 thousand, the bound's 0.7 above the count was 70 thousand
+/// instructions, which the kernel's work inside one run can reach.
+const ALTER_STEPS: (u64, u64) = (10_000, 1_010_000);
 
 /// What an `alter` step of [`ALTERS`] costs on LLVM, in instructions. It
 /// measured 158.3 when `alter` copied the found value out and wrote the
@@ -1640,8 +1642,8 @@ const ALTER_STEPS: (u64, u64) = (10_000, 110_000);
 /// `counted` is `alter`'s one caller, so `alter`'s body moves into it and the
 /// update is a direct call LLVM inlines: 93.2. The map's small helpers it
 /// calls, such as the one that reads an index word as an `Option`, are then
-/// in another unit, and copied in so they inline too: 89.3. The bound sits
-/// below the second-to-last.
+/// in another unit, and copied in so they inline too: 89.3, and 91.3 by
+/// December 2026. The bound sits below the second-to-last.
 const ALTER_BOUND: f64 = 92.0;
 
 /// **An `alter` called from one place answers the same under `buri test`**,

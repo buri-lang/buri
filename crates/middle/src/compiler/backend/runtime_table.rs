@@ -2414,6 +2414,12 @@ pub const STR_SCALAR_LEN: &str = "buri_rt_str_scalar_len";
 /// runtime keeps of the block's bytes is dropped (`cli/runtime/scalars.rs`).
 pub const STR_WRITTEN: &str = "buri_rt_str_written";
 
+/// `uint8_t buri_rt_str_indexed` — nonzero once the runtime has kept any
+/// scalar index, and never cleared. A data symbol, not a function. The
+/// open-coded `str.concat` calls [`STR_WRITTEN`] only once it is set, so a
+/// program that never asks a long non-ASCII string a question never calls it.
+pub const STR_INDEXED: &str = "buri_rt_str_indexed";
+
 // -- rendering: a template hole, and `derivePrimShow` ------------------------
 //
 // These have no intrinsic *key* — a template hole arrives as

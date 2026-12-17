@@ -39,7 +39,8 @@
 //!   of the one live view into the block's headroom, and that headroom can hold
 //!   bytes a longer, now-dead view was indexed over. `text.rs`'s
 //!   `buri_rt_str_concat` calls [`forget`] on that arm, and the LLVM backend's
-//!   open-coded concatenation calls [`buri_rt_str_written`].
+//!   open-coded concatenation calls [`buri_rt_str_written`] once any index
+//!   has been kept.
 //!
 //! A null `base` is a literal or a static, or a `Str` the runtime lent out of
 //! its own memory for one call, and is never indexed: the last kind's bytes
@@ -119,7 +120,11 @@ static KEYS: [AtomicUsize; SLOTS] = [const { AtomicUsize::new(0) }; SLOTS];
 /// Whether any index has ever been built. Set before the first key is stored,
 /// so whatever reads a key reads this set too; until then [`forget`], which
 /// every free calls, is one load rather than four.
-static INDEXED: AtomicBool = AtomicBool::new(false);
+///
+/// Exported: the LLVM backend's open-coded concatenation reads it too, and
+/// calls [`buri_rt_str_written`] only once it is set.
+#[unsafe(export_name = "buri_rt_str_indexed")]
+pub static INDEXED: AtomicBool = AtomicBool::new(false);
 
 /// Bytes read to find where scalars start, over the whole run: every walk, and
 /// every pass that built an index. A count of work for a test to read through
