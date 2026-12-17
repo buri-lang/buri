@@ -51,15 +51,17 @@ pub fn archive_dir_name() -> String {
 
 /// The runtime archive, written once and kept at a path every run shares.
 ///
-/// It's 16 MB. Processes race to write it, so each writes its own copy and
-/// renames it into place, which is atomic.
+/// It's 16 MB. Processes and the threads of one race to write it, so each
+/// call writes its own copy and renames it into place, which is atomic.
 pub fn runtime_archive() -> PathBuf {
     use buri::compiler::backend::runtime_native::{ARCHIVE, ARCHIVE_NAME};
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(archive_dir_name());
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(ARCHIVE_NAME);
     if !path.exists() {
-        let partial = dir.join(format!("{ARCHIVE_NAME}.{}", std::process::id()));
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let partial = dir.join(format!("{ARCHIVE_NAME}.{}-{n}", std::process::id()));
         std::fs::write(&partial, ARCHIVE).unwrap();
         std::fs::rename(&partial, &path).unwrap();
     }
