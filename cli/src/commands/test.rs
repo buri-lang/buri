@@ -5671,11 +5671,32 @@ const PULL: &str = "BURI_TEST_PULL";
 #[cfg(feature = "test-hooks")]
 const RUNNER: &str = "BURI_TEST_RUNNER";
 
+/// [`RUNNER`]'s command, when one is set.
+#[cfg(feature = "test-hooks")]
+fn runner() -> Option<String> {
+    std::env::var(RUNNER).ok().filter(|r| !r.trim().is_empty())
+}
+
+#[cfg(not(feature = "test-hooks"))]
+fn runner() -> Option<String> {
+    None
+}
+
+/// Watches `pid`, a native test process just started, for being idle
+/// ([`crate::parallel::aside_while_idle`]), unless it's [`RUNNER`]'s: a
+/// runner that only waits on the test binary is never runnable, so its job
+/// would be set aside while the binary runs, and more test processes would
+/// run at once than the pool is wide.
+fn aside_unless_runner(pid: u32) -> Option<crate::parallel::Aside> {
+    runner()
+        .is_none()
+        .then(|| crate::parallel::aside_while_idle(pid))
+}
+
 /// The command that starts `program`, a native test binary: under
 /// [`RUNNER`] when it is set, and as is otherwise.
 fn test_process(program: &str) -> Option<std::process::Command> {
-    #[cfg(feature = "test-hooks")]
-    if let Some(runner) = std::env::var(RUNNER).ok().filter(|r| !r.trim().is_empty()) {
+    if let Some(runner) = runner() {
         let mut words = runner.split_whitespace();
         let mut cmd = crate::build::spawn::command(words.next()?)?;
         cmd.args(words).arg(crate::build::spawn::resolve(program)?);
@@ -5761,7 +5782,7 @@ fn run_pulled(
             reached = true;
             gathered_of(gathered).started = true;
             gathered.changed.notify_all();
-            idle = Some(crate::parallel::aside_while_idle(child.id()));
+            idle = aside_unless_runner(child.id());
         } else if value.get("next").is_some() {
             asked = true;
             if let Some(block) = held.take() {
@@ -6375,7 +6396,11 @@ fn execute(
     // Its input is this process's own.
     let (child, streams) = crate::build::launcher::start(&cmd, false)?;
     crate::build::counted::add(crate::build::counted::Count::TestProcesses);
-    let _idle = crate::parallel::aside_while_idle(child.id());
+    let _idle = if module.is_some() {
+        Some(crate::parallel::aside_while_idle(child.id()))
+    } else {
+        aside_unless_runner(child.id())
+    };
     let limit = limit.map(|limit| Duration::from_secs(u64::from(limit)));
     let within = crate::build::launcher::finish_within(child, streams, limit)?;
     Ok(within.map_or(Execution::TimedOut, Execution::Finished))

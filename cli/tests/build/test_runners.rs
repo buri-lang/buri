@@ -320,3 +320,49 @@ fn a_summary_counts_a_suite_that_failed_to_build_apart_from_one_that_failed_to_r
     run.exits(1)
         .says("0 passed, 0 failed, 0 skipped, 1 failed to compile, 2 failed to run");
 }
+
+/// A runner that only waits on the processes it starts never lets more test
+/// processes run at once than `--jobs`, though the runner itself is never
+/// runnable. Each runner adds itself to a directory, writes how many are
+/// there, and waits on a busy child as well as the test binary, longer than
+/// the second after which a test that waits on nothing lets another start.
+#[test]
+fn a_waiting_runner_never_runs_more_test_processes_than_jobs() {
+    let scratch = suites("runners-waiting");
+    scratch.write(
+        "lib/b/BUILD.buri",
+        "library {\n    test {\n        sources: [\"test/t.buri\"]\n    }\n}\n",
+    );
+    scratch.write("lib/b/lib.buri", ONE);
+    scratch.write("lib/b/test/t.buri", TWO_TESTS);
+    let running = scratch.path("running");
+    let counts = scratch.path("counts");
+    let runner = script(
+        &scratch,
+        "waiting",
+        &format!(
+            "dir='{}'\nmkdir -p \"$dir\"\n: > \"$dir/$$\"\n\
+             count() {{ set -- \"$dir\"/*; echo $#; }}\ncount >> '{}'\n\
+             sh -c 'i=0; while [ $i -lt 500000 ]; do i=$((i+1)); done' &\n\
+             \"$@\"\nstatus=$?\nwait\nrm \"$dir/$$\"\nexit $status\n",
+            running.display(),
+            counts.display()
+        ),
+    );
+    scratch
+        .run_with_env(
+            &["test", "//...", "--force", "--jobs=2"],
+            &[("BURI_TEST_RUNNER", &runner), LINKED],
+        )
+        .ok()
+        .says("6 passed, 0 failed, 0 skipped");
+    let counts = std::fs::read_to_string(&counts).expect("the runner wrote its counts");
+    let most = counts
+        .lines()
+        .filter_map(|n| n.trim().parse::<u32>().ok())
+        .max();
+    assert!(
+        most.is_some_and(|most| most <= 2),
+        "test processes running at once:\n{counts}"
+    );
+}
