@@ -743,7 +743,7 @@ mod sixteen_byte_slots;
 mod default_reads;
 
 // A `Bool` made on each side of a test and tested again where they meet:
-// what programs answer, and what a step costs.
+// what programs answer.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod bool_joins;
 // A list that `removeAt` empties and pushes refill: what such programs
