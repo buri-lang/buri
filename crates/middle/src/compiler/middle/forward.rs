@@ -118,7 +118,11 @@ fn hoist(e: &mut Expr, bases: &mut Set<LocalId>, lets: &mut bool) {
         }
         ExprKind::Block { stmts, tail } => {
             // Rebuilt only where something moves, which few blocks have.
-            let moves = stmts.iter().map(value).chain(tail.as_deref()).any(lifts_under);
+            let moves = stmts
+                .iter()
+                .map(value)
+                .chain(tail.as_deref())
+                .any(lifts_under);
             if moves {
                 let mut out = Vec::with_capacity(stmts.len());
                 for mut s in std::mem::take(stmts) {

@@ -2220,6 +2220,36 @@ fn forwarding_field_reads_is_linear_in_a_bodys_lets() {
     );
 }
 
+/// One function whose body is a product of `n` factors, and binds no path.
+fn long_product(n: usize) -> (String, String) {
+    let factors: String = (0..n).map(|i| format!(" * {}", i % 7 + 2)).collect();
+    let items = format!("fn product(x: Int): Int {{\n    x{factors}\n}}\n");
+    let body = String::from("    let _ = io.println(ctx, \"${product(3)}\").ignore();\n");
+    (items, body)
+}
+
+/// **Forwarding walks a body once before it forwards.** Hoisting a block's
+/// leading `let`s took a walk of its own, ahead of the one that finds the
+/// names a functional update is written over: each node was visited twice.
+#[test]
+fn forwarding_walks_a_body_once_before_it_forwards() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::profile", &why);
+        return;
+    }
+    let visited = |n| {
+        let (items, body) = long_product(n);
+        counted_work("native", &items, &body, "forward nodes visited")
+    };
+    let (few, many) = (visited(10), visited(110));
+    // Each factor is at most two nodes, its literal and its product.
+    let per_factor = many.zip(few).map(|(m, f)| (m - f) / 100.0);
+    assert!(
+        per_factor.is_some_and(|v| v <= 2.0),
+        "one visit of each node, not {per_factor:?}"
+    );
+}
+
 /// One function of `n` capturing lambdas, each called.
 fn many_lambdas(n: usize) -> (String, String) {
     let lambdas: String = (0..n)
