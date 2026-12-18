@@ -1,0 +1,7 @@
+doc: "lambdas bound by name answer the same however they are called"
+
+run {
+  args: ["test", "//lib/called", "--force"]
+  exit: 0
+  golden: "test.txt"
+}

@@ -40,6 +40,19 @@
 //! Handing it the parent's whole table instead made a function with `n`
 //! lambdas cost `n²`: every lifted function's table, and every per-function
 //! pass sized by it, held all of the parent's locals.
+//!
+//! # A lambda called once where it is bound
+//!
+//! `opt.andThen(fn(n) => n.groups.get(g).map(fn(m) => (n, m)))` is two
+//! lambdas, and `middle::inline` copies each `Option` method in with its
+//! lambda bound by a `let` and called once. Lifted, each would be a function
+//! of its own, called with the record it reads, and answering a record built
+//! out of it. So that call copied the record in and the answer out, and took a
+//! count of everything in the answer that the caller then gave back.
+//!
+//! So a lambda a block binds and then calls once, outside any other lambda,
+//! is not lifted. Its body goes where the call was, after a `let` for each
+//! parameter, as `middle::inline` pastes a function's ([`paste_called`]).
 
 use crate::compiler::middle::lower;
 use crate::compiler::middle::monomorphize::{Func, FuncKind, Program};
@@ -145,6 +158,9 @@ fn convert(
     funcs: &mut Dense<FuncIdx, Func>,
     slots: &[Option<usize>],
 ) {
+    if let ExprKind::Block { stmts, tail } = &mut e.kind {
+        paste_called(stmts, tail);
+    }
     typed::children_mut(e, &mut |child| convert(child, parent, funcs, slots));
     let step = match &e.kind {
         ExprKind::CallFunc { func, args } => (slots.get(func.index()))
@@ -277,6 +293,138 @@ fn convert(
                 .collect(),
         }
     };
+}
+
+/// Pastes each lambda the block binds and calls once where it calls it
+/// (the module docs' last section), and drops the binding.
+///
+/// Only a call outside any other lambda: pasted into one, the body would
+/// read names that lambda doesn't capture. And only a body with no `?`, no
+/// loop and no jump outside a lambda of its own, each of which leaves or
+/// enters the function it is written in, which pasting would change.
+fn paste_called(stmts: &mut Vec<Stmt>, tail: &mut Option<Box<Expr>>) {
+    let mut rest = std::mem::take(stmts).into_iter();
+    while let Some(st) = rest.next() {
+        match st {
+            Stmt::Let {
+                pattern:
+                    Pattern {
+                        kind: PatKind::Bind { local: f, sub: None },
+                        ..
+                    },
+                value:
+                    Expr {
+                        kind: ExprKind::Lambda { params, body, .. },
+                        ..
+                    },
+                ..
+            } if stays(&body) && called_once(rest.as_slice(), tail.as_deref(), f) => {
+                let mut lambda = (params, *body);
+                for st in rest.as_mut_slice() {
+                    let (Stmt::Let { value: e, .. } | Stmt::Expr(e)) = st;
+                    paste(e, f, &mut lambda);
+                }
+                if let Some(t) = tail.as_deref_mut() {
+                    paste(t, f, &mut lambda);
+                }
+            }
+            st => stmts.push(st),
+        }
+    }
+}
+
+/// Whether the statements after a lambda's `let`, and the block's tail, call
+/// it once outside any other lambda and name it nowhere else.
+fn called_once(after: &[Stmt], tail: Option<&Expr>, f: LocalId) -> bool {
+    let mut named = Named::default();
+    let values = after.iter().map(|st| {
+        let (Stmt::Let { value: e, .. } | Stmt::Expr(e)) = st;
+        e
+    });
+    for e in values.chain(tail) {
+        named.count(e, f, false);
+    }
+    named.calls == 1 && named.other == 0
+}
+
+/// Whether a lambda's body may run where it is called rather than as a
+/// function of its own: no `?`, loop or jump outside a lambda of its own.
+fn stays(body: &Expr) -> bool {
+    match &body.kind {
+        ExprKind::Try { .. } | ExprKind::Loop { .. } | ExprKind::Continue { .. } => false,
+        ExprKind::Lambda { .. } => true,
+        _ => {
+            let mut ok = true;
+            typed::children(body, &mut |c| ok = ok && stays(c));
+            ok
+        }
+    }
+}
+
+/// How a block's statements after a lambda's `let` name it.
+#[derive(Default)]
+struct Named {
+    /// As the callee of a call outside any other lambda.
+    calls: usize,
+    /// Any other way.
+    other: usize,
+}
+
+impl Named {
+    fn count(&mut self, e: &Expr, f: LocalId, in_lambda: bool) {
+        match &e.kind {
+            ExprKind::CallValue { callee, args } if matches!(callee.kind, ExprKind::Local(l) if l == f) => {
+                if in_lambda {
+                    self.other = self.other.saturating_add(1);
+                } else {
+                    self.calls = self.calls.saturating_add(1);
+                }
+                args.iter().for_each(|a| self.count(a, f, in_lambda));
+                return;
+            }
+            ExprKind::Local(l) if *l == f => self.other = self.other.saturating_add(1),
+            ExprKind::Lambda { captures, body, .. } => {
+                if captures.contains(&f) {
+                    self.other = self.other.saturating_add(1);
+                }
+                self.count(body, f, true);
+                return;
+            }
+            _ => {}
+        }
+        typed::children(e, &mut |c| self.count(c, f, in_lambda));
+    }
+}
+
+/// Replaces the call of `f` in `e` with the lambda's body, after a `let` of
+/// each argument to its parameter. [`Named`] found it outside any lambda.
+fn paste(e: &mut Expr, f: LocalId, lambda: &mut (Vec<LocalId>, Expr)) {
+    match &mut e.kind {
+        ExprKind::CallValue { callee, args } if matches!(callee.kind, ExprKind::Local(l) if l == f) => {
+            let args = std::mem::take(args);
+            let unit = Expr::new(ExprKind::Unit, Ty::UNIT, e.span);
+            let (params, body) = std::mem::replace(lambda, (Vec::new(), unit));
+            let stmts = params
+                .into_iter()
+                .zip(args)
+                .map(|(local, arg)| Stmt::Let {
+                    pattern: Pattern {
+                        kind: PatKind::Bind { local, sub: None },
+                        ty: arg.ty,
+                        span: arg.span,
+                    },
+                    span: arg.span,
+                    value: arg,
+                })
+                .collect();
+            e.kind = ExprKind::Block {
+                stmts,
+                tail: Some(Box::new(body)),
+            };
+        }
+        ExprKind::Lambda { .. } => {}
+        _ => typed::children_mut(e, &mut |c| paste(c, f, lambda)),
+    }
 }
 
 /// Hands `f` every `LocalId` in an expression: every read, every lambda

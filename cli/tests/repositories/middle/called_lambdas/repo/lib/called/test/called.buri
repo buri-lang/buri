@@ -1,0 +1,97 @@
+from "core/list" import * as list;
+from "core/orderedmap" import * as orderedmap;
+from "core/orderedmap" import { OrderedMap };
+from "core/str" import * as str;
+from "core/testing/assert" import * as assert;
+from "platform/effect" import { Allocator };
+from "platform/effect/testing" import { alloc };
+
+struct Member {
+    name: Str,
+    founding: Int,
+}
+
+struct Node {
+    home: Str,
+    groups: OrderedMap<Int, Member>,
+}
+
+fn node<C: Allocator>(ctx: C, i: Int): Node {
+    Node {
+        home: str.fromInt(ctx, i),
+        groups: orderedmap.of(
+            ctx,
+            list
+                .range(ctx, 0, 2)
+                .mapCtx(
+                    ctx,
+                    fn(c, g) => (g, Member { name: str.fromInt(c, g).concat(c, "-m"), founding: g }),
+                ),
+        ),
+    }
+}
+
+fn memberOf(nodes: OrderedMap<Int, Node>, at: Int, group: Int): Option<(Node, Member)> {
+    nodes.get(at).andThen(fn(n) => n.groups.get(group).map(fn(m) => (n, m)))
+}
+
+fn found<C: Allocator>(ctx: C, nodes: OrderedMap<Int, Node>, at: Int, group: Int): Str {
+    match (memberOf(nodes, at, group)) {
+        .Some((n, m)) => n.home.concat(ctx, "/").concat(ctx, m.name),
+        .None => "none",
+    }
+}
+
+fn twice<C: Allocator>(ctx: C, k: Int): Str {
+    let label = str.fromInt(ctx, k);
+    let f = fn(x: Int) => (label, x);
+    let (a, x) = f(1);
+    let (b, y) = f(2);
+    a.concat(ctx, str.fromInt(ctx, x)).concat(ctx, b).concat(ctx, str.fromInt(ctx, y))
+}
+
+fn nested<C: Allocator>(ctx: C, k: Int): [Int] {
+    let label = str.fromInt(ctx, k);
+    let f = fn(x: Int) => x + label.length();
+    list.range(ctx, 0, 3).map(ctx, fn(x) => f(x))
+}
+
+fn stepped<C: Allocator>(ctx: C, k: Int): [Int] {
+    let f = fn(x: Int) => x * k;
+    list.range(ctx, 0, 3).map(ctx, f)
+}
+
+fn tried(s: Str): Result<Int, Str> {
+    let f = fn(t: Str): Result<Int, Str> => {
+        let n = t.toInt().okOr("not a number")?;
+        .Ok(n + 1)
+    };
+    let other = fn(x: Int) => x * 2;
+    match (f(s)) {
+        .Ok(n) => .Ok(other(n)),
+        .Err(e) => .Err(e),
+    }
+}
+
+test "a lambda called once where it is bound answers what it would have" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let nodes = orderedmap.of(ctx, list.range(ctx, 0, 3).mapCtx(ctx, fn(c, i) => (i, node(c, i))));
+    assert.equal(found(ctx, nodes, 1, 1), "1/1-m");
+    assert.equal(found(ctx, nodes, 1, 5), "none");
+    assert.equal(found(ctx, nodes, 7, 0), "none");
+    let check = fn(x: Int) => assert.equal(x, 3);
+    check(nodes.size);
+}
+
+test "a lambda called twice, from another lambda or as a step answers the same" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    assert.equal(twice(ctx, 7), "7172");
+    assert.equal(nested(ctx, 12), [2, 3, 4]);
+    assert.equal(stepped(ctx, 5), [0, 5, 10]);
+    assert.equal(tried("4"), .Ok(10));
+    assert.equal(tried("x"), .Err("not a number"))
+}

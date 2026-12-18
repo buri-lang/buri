@@ -852,3 +852,8 @@ mod streamed_lists;
 // that an effect in between keeps its place, and that none is built.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod streamed_builders;
+// Lambdas a function binds and calls where it is written: what the calls
+// answer, and what a lookup through two of them costs, counted rather than
+// timed, on every backend built in.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod called_lambdas;
