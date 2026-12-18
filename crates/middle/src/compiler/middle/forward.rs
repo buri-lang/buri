@@ -29,7 +29,6 @@ use crate::hash::{Map, Set};
 pub fn run(program: &mut Program) {
     for f in &mut program.funcs {
         if let Some(body) = f.body_mut() {
-            hoist(body);
             forward_body(body);
         }
     }
@@ -50,22 +49,12 @@ fn forward_body(body: &mut Expr) {
     // the bases of the whole body are, for every block's own names, the bases
     // under that block. Forwarding never makes or unmakes one: it replaces
     // only names that aren't bases.
+    //
+    // The same walk hoists ([`hoist`]), so a body is walked once before
+    // forwarding, not twice.
     let mut bases: Set<LocalId> = Set::default();
     let mut lets = false;
-    typed::walk(body, &mut |x| {
-        visited(1);
-        match &x.kind {
-            ExprKind::StructUpdate { base, .. } => {
-                if let ExprKind::Local(l) = base.kind {
-                    bases.insert(l);
-                }
-            }
-            ExprKind::Block { stmts, .. } => {
-                lets |= stmts.iter().any(|s| path_let(s).is_some());
-            }
-            _ => {}
-        }
-    });
+    hoist(body, &mut bases, &mut lets);
     // A body binding no path has nothing to forward.
     if !lets {
         return;
@@ -116,20 +105,58 @@ fn forward(e: &mut Expr, bases: &Set<LocalId>, paths: &mut Map<LocalId, Expr>) {
 /// tail evaluates first, in front of it: `let got = match ({ let k = i; f(k)
 /// })` becomes `let k = i; let got = match (f(k))`. Each `LocalId` is bound
 /// once, so no name is captured, and the `let`s still run first.
-fn hoist(e: &mut Expr) {
+///
+/// On the way, notes the locals a functional update is written over in
+/// `bases`, and in `lets` whether any block, once hoisted, binds a path.
+fn hoist(e: &mut Expr, bases: &mut Set<LocalId>, lets: &mut bool) {
     visited(1);
-    if let ExprKind::Block { stmts, tail } = &mut e.kind {
-        let mut out = Vec::with_capacity(stmts.len());
-        for mut s in std::mem::take(stmts) {
-            lift_under(value_mut(&mut s), &mut out);
-            out.push(s);
+    match &mut e.kind {
+        ExprKind::StructUpdate { base, .. } => {
+            if let ExprKind::Local(l) = base.kind {
+                bases.insert(l);
+            }
         }
-        if let Some(t) = tail {
-            lift_under(t, &mut out);
+        ExprKind::Block { stmts, tail } => {
+            // Rebuilt only where something moves, which few blocks have.
+            let moves = stmts.iter().map(value).chain(tail.as_deref()).any(lifts_under);
+            if moves {
+                let mut out = Vec::with_capacity(stmts.len());
+                for mut s in std::mem::take(stmts) {
+                    lift_under(value_mut(&mut s), &mut out);
+                    out.push(s);
+                }
+                if let Some(t) = tail {
+                    lift_under(t, &mut out);
+                }
+                *stmts = out;
+            }
+            *lets |= stmts.iter().any(|s| path_let(s).is_some());
         }
-        *stmts = out;
+        _ => {}
     }
-    typed::children_mut(e, &mut hoist);
+    typed::children_mut(e, &mut |k| hoist(k, bases, lets));
+}
+
+/// Whether [`lift_under`] would change `e`.
+fn lifts_under(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Match { scrutinee: x, .. }
+        | ExprKind::Field { base: x, .. }
+        | ExprKind::TupleIndex { base: x, .. }
+        | ExprKind::If { cond: x, .. } => lifts(x),
+        _ => false,
+    }
+}
+
+/// Whether [`lift`] would change `e`.
+fn lifts(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Block {
+            stmts,
+            tail: Some(_),
+        } => stmts.first().is_none_or(named),
+        _ => lifts_under(e),
+    }
 }
 
 /// Lifts the block `e` evaluates first, unless `e` is that block: a block a
@@ -181,6 +208,13 @@ fn named(s: &Stmt) -> bool {
             ..
         }
     )
+}
+
+fn value(s: &Stmt) -> &Expr {
+    match s {
+        Stmt::Let { value, .. } => value,
+        Stmt::Expr(e) => e,
+    }
 }
 
 fn value_mut(s: &mut Stmt) -> &mut Expr {
