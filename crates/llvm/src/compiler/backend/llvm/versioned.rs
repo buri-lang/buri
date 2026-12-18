@@ -47,6 +47,10 @@
 //! fixpoint bounds each index read from `i`, here `i / 9` to `0..=8`, and the
 //! test asks each list to be longer than its highest index. A list may be a
 //! field of a parameter every trip passes on unchanged, as sudoku's board is.
+//! A short helper the loop calls is pasted in first ([`deferred::pasted`]),
+//! so an index it works out, such as sudoku's `boxOf(i)`, is bounded too. A
+//! division whose dividend the fixpoint keeps at `0` or above divides
+//! unsigned in the copy, which LLVM lowers in fewer instructions.
 //!
 //! The count may also stop at a value from before the loop, as a dot product's
 //! does:
@@ -69,9 +73,10 @@
 //!
 //! Only the LLVM backend asks, so only release builds carry the copy.
 
+use super::deferred::{self, Callee};
 use crate::compiler::middle::ir;
 use crate::compiler::semantics::typed::Magnitude;
-use crate::compiler::semantics::types::{FieldId, Prim};
+use crate::compiler::semantics::types::{FieldId, FuncIdx, Prim};
 use crate::diagnostics::Invariant;
 use crate::hash::{Map, Set};
 
@@ -79,18 +84,22 @@ use crate::hash::{Map, Set};
 pub(super) struct Versioned {
     pub(super) code: ir::Code,
     /// The divisions and remainders in the copy whose divisor is at least `1`,
-    /// by their result: neither can abort.
-    pub(super) divisors: Set<ir::ValueId>,
+    /// by their result: neither can abort. Each says whether its dividend is
+    /// never negative, so it may divide unsigned.
+    pub(super) divisors: Map<ir::ValueId, bool>,
 }
 
 /// The highest start a countdown's copy takes: below it, `i * i` fits `Int`.
 const COUNT_LIMIT: u64 = 1 << 31;
 
 /// `code` with its first loop that qualifies versioned, or `None` where none
-/// does. `replaced` answers the list a `replaceAt` reads.
-pub(super) fn version(
+/// does. `replaced` answers the list a `replaceAt` reads, and `callee` what
+/// each function it calls is: a short body is pasted where it is called
+/// first, so an index a helper works out is bounded as one written in line.
+pub(super) fn version<'p>(
     code: &ir::Code,
     replaced: impl Fn(&ir::Inst) -> Option<ir::ValueId>,
+    callee: &dyn Fn(FuncIdx) -> Callee<'p>,
 ) -> Option<Versioned> {
     // Most functions read no list's length, and those need no dominator tree.
     if !code
@@ -101,6 +110,8 @@ pub(super) fn version(
     {
         return None;
     }
+    let pasted = deferred::pasted(code, callee);
+    let code = pasted.as_ref().unwrap_or(code);
     let loops = Loops::new(code, replaced);
     (1..code.blocks().len()).find_map(|h| loops.plan(h).map(|plan| loops.apply(&plan)))
 }
@@ -171,8 +182,9 @@ struct Counts {
     /// Each checked operation whose answer stays inside `Int`, with the
     /// operation it can be instead.
     plain: Map<ir::ValueId, ir::BinOp>,
-    /// Each division or remainder by a value at least `1`.
-    divisors: Set<ir::ValueId>,
+    /// Each division or remainder by a value at least `1`, and whether its
+    /// dividend is never negative.
+    divisors: Map<ir::ValueId, bool>,
     /// The range of each value read from the index, with its highest value
     /// as the test works it out, where it can.
     ranges: Map<ir::ValueId, ((i128, i128), Option<Hi>)>,
@@ -686,7 +698,7 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
             ],
             counts: Some(Counts {
                 plain,
-                divisors: Set::default(),
+                divisors: Map::default(),
                 ranges: Map::default(),
                 assumed: Set::default(),
             }),
@@ -771,7 +783,7 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
         let mut range: Map<ir::ValueId, ((i128, i128), Option<Hi>)> = Map::default();
         range.insert(i, seed);
         let mut plain = Map::default();
-        let mut divisors = Set::default();
+        let mut divisors = Map::default();
         let mut assumed = Set::default();
         let blocks: Vec<&ir::Block> = (self.code.iter())
             .filter(|(id, _)| self.dom.dominates(past, id.index()))
@@ -811,7 +823,7 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
                 if let (ir::BinOp::Div | ir::BinOp::Rem, Some(((c, d), _, re))) = (op, &right) {
                     let (c, d) = (*c, *d);
                     if c >= 1 {
-                        divisors.insert(*dest);
+                        divisors.insert(*dest, false);
                         assumed.extend(*re);
                         // A value that isn't negative, divided by one at
                         // least `1`, stays between `0` and itself.
@@ -830,6 +842,7 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
                                 _ => None,
                             };
                             assumed.extend(le);
+                            divisors.insert(*dest, true);
                             range.insert(*dest, (ends, hi));
                         }
                     }
@@ -1017,7 +1030,7 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
         let all = all.or_ice("the test asks at least the start");
         let (plain, divisors) = match &plan.counts {
             Some(counts) => (&counts.plain, &counts.divisors),
-            None => (&Map::default(), &Set::default()),
+            None => (&Map::default(), &Map::default()),
         };
         // The copy: fresh blocks and values, renamed inside it.
         let copies: Vec<ir::BlockId> = region
@@ -1105,9 +1118,11 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
         // A miss path's copy is entered from nowhere now, and the emitter
         // leaves a block it never reaches without a terminator.
         code.retain_reachable();
+        // The test's divisions are of ends, which it asks to be at least `0`
+        // only after it works them out, so those stay signed.
         let divisors = (divisors.iter())
-            .filter_map(|d| values.get(d).copied())
-            .chain(divided)
+            .filter_map(|(d, u)| values.get(d).map(|v| (*v, *u)))
+            .chain(divided.into_iter().map(|d| (d, false)))
             .collect();
         Versioned { code, divisors }
     }

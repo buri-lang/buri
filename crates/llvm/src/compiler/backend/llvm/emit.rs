@@ -724,7 +724,7 @@ struct Function<'ctx> {
     moves: Map<ir::ValueId, Option<PointerValue<'ctx>>>,
     /// The divisions and remainders that can't abort, by their result
     /// ([`versioned::Versioned::divisors`]).
-    divisors: crate::hash::Set<ir::ValueId>,
+    divisors: Map<ir::ValueId, bool>,
     /// The checked `+ 1`s on an index a test kept below a list's length,
     /// which can't overflow ([`steps::find`]).
     steps: crate::hash::Set<ir::ValueId>,
@@ -1079,8 +1079,6 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         if let Some(p) = self.prepared.get(&idx) {
             return std::rc::Rc::clone(p);
         }
-        let versioned = versioned::version(code, |inst| self.replaced(inst));
-        let code = versioned.as_ref().map_or(code, |v| &v.code);
         // Only aarch64 defers ([`deferred`]): its copy vectorizes there.
         let arm = (self.module.get_triple().as_str().to_bytes()).starts_with(b"aarch64");
         // A callee's body is read only where the unit's key carries it: in
@@ -1107,6 +1105,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                     .map_or(deferred::Callee::Other, deferred::Callee::Body),
             }
         };
+        let versioned = versioned::version(code, |inst| self.replaced(inst), &callee);
+        let code = versioned.as_ref().map_or(code, |v| &v.code);
         let deferred = arm.then(|| deferred::defer(code, &callee)).flatten();
         let prepared = std::rc::Rc::new(Prepared {
             versioned,
@@ -1418,12 +1418,16 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 let operand = code.ty_of(*lhs);
                 state.site = code.site_place(*site).map(Box::from);
                 let v = match op {
-                    ir::BinOp::Div if state.divisors.contains(dest) => {
-                        state.b.sdiv(int(l), int(r), "sdiv").into()
-                    }
-                    ir::BinOp::Rem if state.divisors.contains(dest) => {
-                        state.b.srem(int(l), int(r), "srem").into()
-                    }
+                    ir::BinOp::Div => match state.divisors.get(dest) {
+                        Some(true) => state.b.udiv(int(l), int(r), "udiv").into(),
+                        Some(false) => state.b.sdiv(int(l), int(r), "sdiv").into(),
+                        None => self.binary(state, *op, *prim, operand, l, r),
+                    },
+                    ir::BinOp::Rem => match state.divisors.get(dest) {
+                        Some(true) => state.b.urem(int(l), int(r), "urem").into(),
+                        Some(false) => state.b.srem(int(l), int(r), "srem").into(),
+                        None => self.binary(state, *op, *prim, operand, l, r),
+                    },
                     ir::BinOp::AddChecked if state.steps.contains(dest) => {
                         state.b.nuw_add(int(l), int(r), "step").into()
                     }
@@ -7779,7 +7783,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             reserves: Map::default(),
             roomy_pushes: Map::default(),
             moves: Map::default(),
-            divisors: crate::hash::Set::default(),
+            divisors: Map::default(),
             steps: crate::hash::Set::default(),
             borrowed: Set::default(),
             lending: None,

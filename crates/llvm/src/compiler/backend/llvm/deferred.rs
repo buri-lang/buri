@@ -141,7 +141,10 @@ const PASTED: usize = 24;
 /// call was; `None` where nothing was pasted. So a loop that calls a small
 /// function, as LLVM would inline it, defers that function's operations with
 /// its own.
-fn pasted<'p>(code: &ir::Code, callee: &dyn Fn(FuncIdx) -> Callee<'p>) -> Option<ir::Code> {
+pub(super) fn pasted<'p>(
+    code: &ir::Code,
+    callee: &dyn Fn(FuncIdx) -> Callee<'p>,
+) -> Option<ir::Code> {
     let calls = |i: &ir::Inst| matches!(i, ir::Inst::Call { func, .. } if matches!(callee(*func), Callee::Body(_)));
     code.blocks()
         .iter()

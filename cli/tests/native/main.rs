@@ -836,6 +836,10 @@ mod single_callers;
 // and what an operation costs.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod stepped_indices;
+// A board scan through divided indices: what it answers, and what a square
+// costs.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod divided_indices;
 // A record of lists placed on by a function while its caller keeps it: what
 // it answers, and what a placement costs.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
