@@ -129,6 +129,11 @@ const ENV_COPY_WORD: u32 = 8;
 /// in a loop. The same bound as the frame-threaded backend's.
 const SPARE_WORDS_UNROLLED: u32 = 512;
 
+/// The most bytes an insert or a remove shifts in line rather than through
+/// libc's `memmove`: the tail of a short list, as a rotation shifts. Eight
+/// chunks of 16 bytes, which a 64-bit target holds in vector registers.
+const SHIFTED_INLINE: u64 = 128;
+
 /// One module under construction.
 pub struct Unit<'ctx, 'a> {
     ctx: &'ctx Context,
@@ -4019,7 +4024,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 let slot = self.elem_at(b, base, from, stride, "splice.slot");
                 let next = b.byte_offset(slot, i64::from(stride), "splice.next");
                 let tail = b.mul(b.sub(len, from, "splice.tailn"), stride_v, "splice.tail");
-                b.memmove(next, elem_align, slot, elem_align, tail);
+                self.move_bytes(state, next, slot, tail, SHIFTED_INLINE);
+                let b = state.b;
                 // An insert and a replace always carry their item.
                 item.into_iter()
                     .for_each(|item| self.store_value(b, slot, &slots, align, item));
@@ -4041,7 +4047,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 let some = b.icmp(IntPredicate::NE, tail, word.const_zero(), "splice.some");
                 b.cond_br(some, shift, shifted);
                 b.to_end(shift);
-                b.memmove(slot, elem_align, next, elem_align, tail);
+                self.move_bytes(state, slot, next, tail, SHIFTED_INLINE);
+                let b = state.b;
                 b.br(shifted);
                 b.to_end(shifted);
                 // The slot that frees up is zeroed where the element holds
@@ -10043,17 +10050,21 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         b.intrinsic(&self.module, id, overloads, args, "int")
     }
 
-    /// `memmove(dst, src, n)`, with up to 16 bytes copied in line: two loads
-    /// of 8 or 4 bytes that may overlap, the second ending at the last byte,
-    /// or the first, middle and last byte. Every load comes before any
-    /// store, so the ranges may overlap as a `memmove`'s may. The bytes a join adds are usually that few, and
-    /// libc's call costs more than they do.
+    /// `memmove(dst, src, n)`, with up to `most` bytes copied in line. Past
+    /// 16 bytes, `most` being 32, 64 or 128, the copy is 2, 4 or 8 chunks of
+    /// 16 bytes, half from the start and half ending at the last byte. Up to
+    /// 16 it is two loads of 8 or 4 bytes that may overlap, the second ending
+    /// at the last byte, or the first, middle and last byte. Every load comes
+    /// before any store, so the ranges may overlap as a `memmove`'s may. The
+    /// bytes a join adds, or a splice shifts in a short list, are usually
+    /// that few, and libc's call costs more than they do.
     fn move_bytes(
         &mut self,
         state: &mut Function<'ctx>,
         dst: PointerValue<'ctx>,
         src: PointerValue<'ctx>,
         n: IntValue<'ctx>,
+        most: u64,
     ) {
         let b = state.b;
         let word = self.ctx.i64_type();
@@ -10061,12 +10072,44 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let done = self.ctx.append_basic_block(state.value, "move.done");
         let call = self.ctx.append_basic_block(state.value, "move.call");
         let small = self.ctx.append_basic_block(state.value, "move.small");
-        let big = b.icmp(IntPredicate::UGT, n, k(16), "move.big");
+        let big = b.icmp(IntPredicate::UGT, n, k(most), "move.big");
         b.cond_br(big, call, small);
         b.to_end(call);
         b.memmove(dst, Align::of(1), src, Align::of(1), n);
         b.br(done);
         b.to_end(small);
+        // From the most chunks down: `n` above half a tier's bytes takes
+        // that tier.
+        let chunk = word.vec_type(2);
+        let mut tier = most;
+        while tier > 16 {
+            let here = self.ctx.append_basic_block(state.value, "move.chunks");
+            let next = self.ctx.append_basic_block(state.value, "move.fewer");
+            let fits = b.icmp(IntPredicate::UGT, n, k(tier / 2), "move.fits");
+            b.cond_br(fits, here, next);
+            b.to_end(here);
+            // Each half's chunks: from the start, and back from the end.
+            let span = tier / 2;
+            let ats: Vec<IntValue<'ctx>> = (0..span)
+                .step_by(16)
+                .map(k)
+                .chain(
+                    (16..=span)
+                        .step_by(16)
+                        .map(|back| b.sub(n, k(back), "move.tail")),
+                )
+                .collect();
+            let reads: Vec<_> = ats
+                .iter()
+                .map(|&at| b.load(chunk, b.offset(src, at, "move.src"), Align::of(1), "move.v"))
+                .collect();
+            for (at, v) in ats.into_iter().zip(reads) {
+                b.store(b.offset(dst, at, "move.dst"), v, Align::of(1));
+            }
+            b.br(done);
+            b.to_end(next);
+            tier /= 2;
+        }
         // 8 to 16 bytes in two words, 4 to 7 in two halves, and 1 to 3 as
         // the first, middle and last bytes.
         let types = [self.ctx.i64_type(), self.ctx.i32_type(), self.ctx.i8_type()];
@@ -10293,7 +10336,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         self.call_c(b, written, &[a_base.into()]);
         b.br(write);
         b.to_end(write);
-        self.move_bytes(state, at, b_ptr, b_len);
+        self.move_bytes(state, at, b_ptr, b_len, 16);
         let b = state.b;
         // The join takes `a`'s count (`middle::rc`'s `TAKEN_NATIVELY`), so
         // the result holds the one the caller gave up and the count stays at
