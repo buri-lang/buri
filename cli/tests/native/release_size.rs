@@ -6,8 +6,9 @@
 //! local symbols, which a release link leaves out. `BURI_KEEP_SYMBOLS=1` keeps
 //! the symbols for a profiler.
 //!
-//! On Linux a program also links no unwinder and no unwind tables, which
-//! `std`'s backtrace hook had kept: `panic = "abort"` unwinds nothing.
+//! A program also links no unwinder or symbol demangler, which `std`'s
+//! backtrace hook had kept, and on Linux no unwind tables: `panic = "abort"`
+//! unwinds nothing.
 
 use crate::shared::{buri_built, buri_built_with, ran, ran_command};
 use std::process::Command;
@@ -39,12 +40,10 @@ export fn main(host: NativeHost): Result<(), Str> {
 /// Measured once the archive built `std` without its symbolizer and the link
 /// left out local symbols, then rounded up to a 16 KiB step at least 8 KiB
 /// above it: 252 368 bytes on arm64 macOS, where it was 574 640, and 360 408
-/// on arm64 Linux, where it was 747 392. With no unwinder or unwind tables,
-/// arm64 Linux measured 218 288. x86-64 Linux keeps the earlier bound until it
-/// is measured.
-const BOUND: u64 = if cfg!(target_os = "macos") {
-    262_144
-} else if cfg!(target_arch = "aarch64") {
+/// on arm64 Linux, where it was 747 392. With no unwinder, arm64 macOS
+/// measured 219 056, and arm64 Linux, with no unwind tables either, 218 288.
+/// x86-64 Linux keeps the earlier bound until it is measured.
+const BOUND: u64 = if cfg!(any(target_os = "macos", target_arch = "aarch64")) {
     229_376
 } else {
     376_832
@@ -139,11 +138,11 @@ const BENCH: &str = include_str!("../../benches/runtime/knucleotide/main.buri");
 /// benchmark builds it: 414 688 bytes on arm64 macOS and 447 152 on arm64
 /// Linux.
 ///
-/// Measured at 334 976 bytes on arm64 macOS and 294 160 on arm64 Linux, and
+/// Measured at 285 184 bytes on arm64 macOS and 294 224 on arm64 Linux, and
 /// rounded up like [`BOUND`]. x86-64 Linux is held to the goal itself until it
 /// is measured.
 const BENCH_BOUND: u64 = if cfg!(target_os = "macos") {
-    344_064
+    294_912
 } else if cfg!(target_arch = "aarch64") {
     311_296
 } else {

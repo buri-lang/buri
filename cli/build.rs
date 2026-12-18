@@ -1808,10 +1808,10 @@ fn runtime_archive(manifest: &Path) {
     }
     command.arg("--").args(RUNTIME_RUSTC_ARGS);
     // A `std` built from source with `panic = "abort"` names the unwinder only
-    // from code no program runs, so on Linux the runtime answers for it
+    // from code no program runs, so the runtime answers for it
     // (`cli/runtime/unwind.rs`). The prebuilt `std` unwinds, and needs the
     // real one. `CARGO_ENCODED_RUSTFLAGS` already puts the choice in the stamp.
-    if std.is_some() && target.contains("-linux-") {
+    if std.is_some() {
         command.arg("--cfg=buri_rt_no_unwinder");
     }
 

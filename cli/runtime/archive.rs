@@ -21,7 +21,7 @@ mod tcp;
 /// Rustls's client and server configurations.
 #[cfg(feature = "net")]
 mod tls;
-/// The unwinder's entry points, so a Linux program links no unwinder.
+/// The unwinder's entry points, so a program links no unwinder.
 #[cfg(buri_rt_no_unwinder)]
 mod unwind;
 

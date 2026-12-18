@@ -1,24 +1,25 @@
-//! The unwinder's entry points, answered without an unwinder, so a Linux
-//! program links none.
+//! The unwinder's entry points, answered without an unwinder, so a program
+//! links none.
 //!
 //! The runtime is built with `panic = "abort"`, so nothing unwinds. `std` still
 //! names the unwinder: its default panic hook walks the stack for a backtrace
 //! when `RUST_BACKTRACE` asks for one, and its personality routine reads the
-//! unwinder's context. The hook is chosen at run time, so a link keeps both,
-//! and on Linux that pulled in the static `libunwind.a`, which brought musl's
-//! `printf` and its long-double arithmetic for its own diagnostics: about
-//! 60 KiB of every program.
+//! unwinder's context. The hook is chosen at run time, so a link kept both,
+//! with the hook's symbol demangler. On Linux that also pulled in the static
+//! `libunwind.a`, which brought musl's `printf` and its long-double arithmetic
+//! for its own diagnostics. Together they were about 50 KiB of every program
+//! on macOS and 60 KiB more on Linux.
 //!
 //! These answer as an unwinder with no frames would: a backtrace ends at once,
-//! and every query finds nothing. The default hook only runs before
-//! `buri_rt_argv_init` replaces it, so no program prints a backtrace either
-//! way.
+//! and every query finds nothing. Link-time optimization sees that, so the
+//! demangler goes too. The default hook only runs before `buri_rt_argv_init`
+//! replaces it, so no program prints a backtrace either way.
 //!
-//! Only on Linux with `std` built from source, where `cli/build.rs` sets
-//! `buri_rt_no_unwinder`. macOS keeps the system's unwinder, which `libSystem`
-//! carries and no program copies. The prebuilt `std` (a toolchain without
-//! `rust-src`, or a cross build) unwinds through its own code, so it links the
-//! real unwinder.
+//! Only with `std` built from source, where `cli/build.rs` sets
+//! `buri_rt_no_unwinder`. The prebuilt `std` (a toolchain without `rust-src`,
+//! or a cross build) unwinds through its own code, so it links the real
+//! unwinder. A release program exports none of these, so the system's own
+//! unwinder on macOS is untouched.
 
 use std::ffi::{c_int, c_void};
 
