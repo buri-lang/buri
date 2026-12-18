@@ -1840,7 +1840,8 @@ and runs `onStop` once with the final state. Everything after that answers
 
 - `.Stopped`: the actor stopped before or while handling the message.
 - `.TimedOut`: the send waited thirty seconds, for room in the mailbox or for
-  another task's step, and gave up.
+  another task's step, and gave up. It gives up at once when nothing left
+  running could ever make that room or finish that step.
 - `.WouldDeadlock`: the caller is the actor's own step, or a task that step
   started.
 

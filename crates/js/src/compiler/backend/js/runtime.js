@@ -5499,13 +5499,52 @@ async function $actorWait(list, deadline) {
     wake = resolve;
     list.push(resolve);
     alarm = setTimeout(() => resolve(false), left);
+    if ($actorQuiet()) {
+      if (alarm.unref) alarm.unref();
+      $actorWaits.set(resolve, deadline);
+    }
   });
   clearTimeout(alarm);
+  $actorWaits.delete(wake);
   if (!woken) {
     const at = list.indexOf(wake);
     if (at >= 0) list.splice(at, 1);
   }
   return woken;
+}
+
+// **A wait nothing can end answers at once**, as `cli/runtime/rt.rs`'s
+// `quiet` makes it. Where the host has an event loop that says when it has
+// run dry — Node's and Bun's `beforeExit` — the deadline's timer is unref'd,
+// so it alone keeps nothing alive. The loop running dry then means no timer,
+// socket, child or watcher is left to wake anything, and the wait whose
+// deadline comes first gets the answer it would have got then, now. What
+// that answer sets moving may end the others; the hook runs again when the
+// loop is dry again. A browser has no such event, so there a wait keeps its
+// timer. With a top-level `await` pending, Bun never runs the hook and Node
+// exits after it once, so no entry awaits there (`generate.rs`,
+// `cli/src/commands/test.rs`).
+//
+// Each waiting resolver, to its deadline, in the order the waits began, so
+// the first of two equal deadlines is the one that began first.
+const $actorWaits = new Map();
+let $actorHooked = false;
+
+function $actorQuiet() {
+  if ($actorHooked) return true;
+  if (typeof process === "undefined" || typeof process.on !== "function") return false;
+  process.on("beforeExit", () => {
+    let first;
+    let at = Infinity;
+    for (const [resolve, deadline] of $actorWaits) if (deadline < at) [first, at] = [resolve, deadline];
+    if (first === undefined) return;
+    $actorWaits.delete(first);
+    first(false);
+    // Node goes on past `beforeExit` only for work the hook left behind.
+    setImmediate(() => {});
+  });
+  $actorHooked = true;
+  return true;
 }
 
 // **A task is the context it was handed.** `stateTake` has to tell a sender

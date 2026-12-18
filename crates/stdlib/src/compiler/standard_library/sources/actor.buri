@@ -112,7 +112,9 @@
 //!
 //! Two tasks may send at once. A sender that finds another task stepping the
 //! actor waits for that step to finish, then gets its own answer. It waits
-//! thirty seconds at most, then gets `.Err(.TimedOut)`.
+//! thirty seconds at most, then gets `.Err(.TimedOut)`. When no other task,
+//! timer or I/O is left that could ever finish that step, it gets
+//! `.Err(.TimedOut)` at once.
 //!
 //! A step that sends to the actor running it gets `.Err(.WouldDeadlock)`, and
 //! so does a task that step fanned out. That send would wait for itself, so it
@@ -127,7 +129,8 @@
 //! That is also the only way to fill the mailbox, which holds sixty-four:
 //! nothing drains while a step holds the state. A step that posts a
 //! sixty-fifth message waits there for room nobody is coming to make, and gets
-//! `.Err(.TimedOut)` after thirty seconds.
+//! `.Err(.TimedOut)` at once if nothing else is still running, after
+//! thirty seconds if something is.
 //!
 //! An actor does not run *between* the calls that drive it, so it is not yet a
 //! way to get work done in the background.
@@ -226,7 +229,8 @@ export enum SendError {
     /// The actor was stopped before or while handling the message.
     Stopped,
     /// The send waited thirty seconds, for room in the mailbox or for another
-    /// task's step to finish, and gave up.
+    /// task's step to finish, and gave up. It gives up at once when nothing left
+    /// running could ever make that room or finish that step.
     TimedOut,
     /// The caller is the actor's own step, or a task that step started. The
     /// state comes back only after the caller returns, so waiting for it would

@@ -173,6 +173,10 @@ fn lock<T>(m: &Mutex<T>) -> crate::sync::MutexGuard<'_, T> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn buri_rt_argv_init(argc: i32, argv: *const *const u8) {
     no_pointer_prefetch();
+    // `main`'s thread is a place Buri code runs, which an actor wait has to
+    // count to know when nothing else can answer it (`rt.rs`).
+    #[cfg(feature = "net")]
+    crate::rt::enrol();
     ignore_sigpipe();
     crate::overflow::arm();
     std::panic::set_hook(Box::new(|info| {

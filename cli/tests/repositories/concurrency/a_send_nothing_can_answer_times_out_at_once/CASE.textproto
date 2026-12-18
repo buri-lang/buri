@@ -1,0 +1,19 @@
+doc: "a send nothing can ever answer times out at once, and one something answers later gets that answer, on every backend"
+
+run {
+  args: ["run", "//cmd/native"]
+  exit: 0
+  golden: "native.txt"
+}
+
+run {
+  args: ["run", "//cmd/node"]
+  exit: 0
+  golden: "node.txt"
+}
+
+run {
+  args: ["test", "//lib/waits", "--force"]
+  exit: 0
+  golden: "suite.txt"
+}

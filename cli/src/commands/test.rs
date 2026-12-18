@@ -2508,8 +2508,9 @@ fn run_bundle(bundle: &str, run: &JsRun, roots: &[Root], shared: &Shared) -> JsR
             quoted
         })
         .unwrap_or_else(|| "null".into());
-    // `$run` is `async`, and this is module top level of an `.mjs` file.
-    let driver = format!("$write(1,JSON.stringify(await $run({filter})));\n");
+    // `$run` is `async`, and chained rather than awaited at module top level
+    // for the reason `runtime.js`'s `$actorQuiet` gives.
+    let driver = format!("$run({filter}).then((r)=>$write(1,JSON.stringify(r)));\n");
     if let Err(d) = write_bundle(bundle, run, &driver) {
         return JsRan::NotRun(d);
     }

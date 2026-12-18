@@ -292,7 +292,8 @@ So an actor is not yet a way to get work done in the background.
 
 Two tasks may send at once. A sender that finds another task stepping the actor
 waits for that step to finish, then gets its own answer, or `.Err(.TimedOut)`
-after thirty seconds.
+after thirty seconds. When no other task, timer or I/O is left that could ever
+finish that step, `.Err(.TimedOut)` comes at once.
 
 A step that sends to the actor running it gets `.Err(.WouldDeadlock)` back, and
 so does a task that step started. The state is already out, and waiting for it

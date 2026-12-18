@@ -493,6 +493,9 @@ pub(crate) struct Task {
     /// Shared, because every step of a fan-out has the same one: the fan-out
     /// builds it once rather than once per step.
     lineage: Arc<[Who]>,
+    /// Whether [`CONTEXTS`] counted this task when it was made, and so counts
+    /// its end.
+    counted: bool,
 }
 
 /// Who is running Buri code: a task, or a thread that is not one.
@@ -1051,6 +1054,7 @@ fn thread_loop() {
                 Some(latch) => latch.arrive(task.ok.load(Ordering::Acquire)),
                 None => wake_waiters(&task),
             }
+            task_ended(&task);
         } else {
             parked(task);
         }
@@ -1142,6 +1146,7 @@ fn help(latch: &Arc<Latch>) {
             valgrind::happens_before(Arc::as_ptr(&task));
             task.done.store(true, Ordering::Release);
             latch.arrive(task.ok.load(Ordering::Acquire));
+            task_ended(&task);
         } else {
             parked(task);
         }
@@ -1239,6 +1244,7 @@ fn new_task(
     latch: Option<Arc<Latch>>,
     lineage: Arc<[Who]>,
     mapped: bool,
+    counted: bool,
 ) -> Arc<Task> {
     let task = Arc::new(Task {
         state: AtomicU8::new(QUEUED),
@@ -1253,6 +1259,7 @@ fn new_task(
         latch,
         arena: UnsafeCell::new(crate::memory::ArenaSlot::NONE),
         lineage,
+        counted,
     });
     // Flags threads poll and store: the state machine, the end and its answer.
     valgrind::atomic(&task.state);
@@ -1364,6 +1371,7 @@ fn unqueued<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Handof
         None,
         lineage_here(),
         true,
+        tasks_made(1),
     );
     Handoff { task, answer }
 }
@@ -1620,6 +1628,7 @@ unsafe fn fan_out(steps: Steps, n: usize) {
         let end = n.min(started + (IN_FLIGHT - in_flight));
         if end > started {
             let mapped = running().is_null() && crate::memory::task_pool_takes_back(n);
+            let counted = tasks_made(end - started);
             // Made before the queue's lock is taken, not under it.
             let batch: Vec<Arc<Task>> = (started..end)
                 .map(|j| {
@@ -1631,6 +1640,7 @@ unsafe fn fan_out(steps: Steps, n: usize) {
                         Some(Arc::clone(&latch)),
                         Arc::clone(&lineage),
                         mapped,
+                        counted,
                     )
                 })
                 .collect();
@@ -1656,15 +1666,9 @@ unsafe fn fan_out(steps: Steps, n: usize) {
         // Room for a batch, so a window refills in batches rather than a step
         // at a time.
         let batch = REFILL.min(n - started);
-        park_on(Arrived {
-            latch: &latch,
-            left: n - started + IN_FLIGHT - batch,
-        });
+        arrived(&latch, n - started + IN_FLIGHT - batch);
     }
-    park_on(Arrived {
-        latch: &latch,
-        left: 0,
-    });
+    arrived(&latch, 0);
     assert!(
         !latch.failed.load(Ordering::Acquire),
         "a buri task did not finish"
@@ -1738,6 +1742,13 @@ impl Latch {
             }
         }
     }
+}
+
+/// Wait for `latch` to fall to `left`, held: what ends it is the steps.
+fn arrived(latch: &Arc<Latch>, left: usize) {
+    let _held = (latch.left.load(Ordering::Acquire) > left)
+        .then(|| Parked::on(On::Latch(Arc::clone(latch), left), None));
+    park_on(Arrived { latch, left });
 }
 
 /// Ready once a [`Latch`]'s count is at most `left`.
@@ -1937,6 +1948,9 @@ struct Mailbox {
     /// queue that grows. Closing it is what turns a waiting `send` into
     /// `.Err(.Stopped)` instead of a wait nothing would end.
     room: Arc<tokio::sync::Semaphore>,
+    /// How many messages `room` holds permits for: the mailbox is full at
+    /// this many.
+    bound: usize,
     /// Exactly one permit, and holding it *is* holding the state. It is what
     /// makes a step exclusive without a lock held across a call into Buri
     /// code, what `mailboxClose` waits on so that a `stop` racing a step lets
@@ -2044,6 +2058,7 @@ pub unsafe extern "C" fn buri_rt_actor_mailbox_open(
         state: Some(Held::keep(BuriList { ptr, len })),
         closed: false,
         room: Arc::new(tokio::sync::Semaphore::new(room)),
+        bound: room,
         baton: Arc::new(tokio::sync::Semaphore::new(1)),
         holder: None,
         stride,
@@ -2157,17 +2172,270 @@ const HELD: i32 = 1;
 ///
 /// `Err` says which ending it was: [`STOPPED`] for a semaphore closed under the
 /// wait, [`TIMED_OUT`] for a wait that ran out.
+///
+/// `on` is what the wait is for, so that [`quiet`] can tell a wait nothing but
+/// its deadline will end, and end it now with the answer the deadline gives.
 fn permit_within(
     sem: &tokio::sync::Semaphore,
     deadline: Duration,
+    on: On,
 ) -> Result<tokio::sync::SemaphorePermit<'_>, i32> {
+    let parked = Parked::on(on, Some(deadline));
+    let expire = parked.expire.clone();
     park_on(async {
-        match tokio::time::timeout(deadline, sem.acquire()).await {
-            Ok(Ok(permit)) => Ok(permit),
-            Ok(Err(_)) => Err(STOPPED),
-            Err(_) => Err(TIMED_OUT),
-        }
+        let mut waited = std::pin::pin!(tokio::time::timeout(deadline, sem.acquire()));
+        let mut expired = std::pin::pin!(async {
+            match expire {
+                Some(expire) => expire.notified().await,
+                None => std::future::pending().await,
+            }
+        });
+        std::future::poll_fn(|cx| {
+            if let Poll::Ready(waited) = waited.as_mut().poll(cx) {
+                return Poll::Ready(match waited {
+                    Ok(Ok(permit)) => Ok(permit),
+                    Ok(Err(_)) => Err(STOPPED),
+                    Err(_) => Err(TIMED_OUT),
+                });
+            }
+            if expired.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(Err(TIMED_OUT));
+            }
+            Poll::Pending
+        })
+        .await
     })
+}
+
+// ---------------------------------------------------------------------------
+// When nothing can answer
+// ---------------------------------------------------------------------------
+//
+// An actor wait carries [`ACTOR_DEADLINE`] because a program can make it
+// unbounded. When it *is* unbounded, waiting the thirty seconds out changes
+// nothing but the time: every context that could end the wait is itself
+// waiting on another context, no timer is pending, and nothing outside the
+// process is being waited for, so the deadline is the next thing that can
+// happen. [`quiet`] sees that and lets the earliest deadline happen now. The
+// answer is the one the deadline gives, to the wait it would have given it to;
+// only the wait goes away.
+//
+// **What counts.** A *context* is somewhere Buri code runs: `main`'s thread,
+// once [`enrol`] has counted it, and every task from the moment it is made
+// until it has finished. A context is *held* while it waits on something only
+// another context can give: an actor's room or state, a fan-out's steps, a
+// scope's next task. Every other wait — a sleep, a socket, a child process, a
+// join this file does not list — leaves its context live and not held, so a
+// program waiting on the outside world is never quiet.
+//
+// **Quiet** is every context held, no timer pending or firing, and every held
+// wait still unsatisfied. The last part is what keeps it safe from a wake on
+// its way: a step that put its state back and then finished has satisfied the
+// wait it woke before its own context stops counting, and [`stuck`] reads that
+// from the tables rather than from whether the waiter has run yet.
+
+/// Contexts alive, in the high half, and contexts held, in the low half: one
+/// word, so that a reading of both is a reading of one moment.
+static CONTEXTS: AtomicU64 = AtomicU64::new(0);
+
+/// One context, in [`CONTEXTS`]'s high half.
+const ONE_LIVE: u64 = 1 << 32;
+
+/// One held context, in its low half.
+const ONE_HELD: u64 = 1;
+
+/// Whether `main`'s thread has been counted, and so whether [`CONTEXTS`] counts
+/// every place Buri code runs. A runtime test drives this file from threads of
+/// its own, which nothing counts, so it never enrols and is never quiet.
+static ENROLLED: AtomicBool = AtomicBool::new(false);
+
+/// Timers taken out of the table to fire and not yet done. A body runs Buri
+/// code on `main`'s thread while that thread's context may be held.
+static FIRING: AtomicU64 = AtomicU64::new(0);
+
+/// Count `main`'s thread as a context. `buri_rt_argv_init` calls this on that
+/// thread, before the program's first line.
+pub(crate) fn enrol() {
+    if !ENROLLED.swap(true, Ordering::SeqCst) {
+        CONTEXTS.fetch_add(ONE_LIVE, Ordering::SeqCst);
+    }
+}
+
+/// What a held context is waiting for.
+enum On {
+    /// Room in this actor's mailbox.
+    Room(i64),
+    /// This actor's state.
+    Baton(i64),
+    /// This fan-out's steps, until no more than the mark are left.
+    Latch(Arc<Latch>, usize),
+    /// A task for this scope's worker to take, or the scope's last one to end.
+    Claim(i64),
+}
+
+/// One held context's wait.
+struct Wait {
+    id: u64,
+    on: On,
+    /// When the wait answers by itself, if it does.
+    deadline: Option<std::time::Instant>,
+    /// What [`quiet`] wakes to end the wait now. Only a wait with a deadline
+    /// has one.
+    expire: Option<Arc<tokio::sync::Notify>>,
+    /// Woken by [`quiet`] and not yet back.
+    expired: bool,
+}
+
+/// Every held context's wait.
+struct Waits {
+    next: u64,
+    held: Vec<Wait>,
+}
+
+static WAITS: Mutex<Waits> = Mutex::new(Waits {
+    next: 0,
+    held: Vec::new(),
+});
+
+fn waits() -> MutexGuard<'static, Waits> {
+    match WAITS.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+/// A held context, for the length of its wait: counted when made, and let go
+/// when dropped.
+struct Parked {
+    id: Option<u64>,
+    /// What ends the wait early, where it has a deadline.
+    expire: Option<Arc<tokio::sync::Notify>>,
+}
+
+impl Parked {
+    /// Hold the calling context on `on`, and ask [`quiet`] whether that left
+    /// nothing to wait for. A process that never enrolled holds nothing.
+    fn on(on: On, deadline: Option<Duration>) -> Parked {
+        if !ENROLLED.load(Ordering::SeqCst) {
+            return Parked {
+                id: None,
+                expire: None,
+            };
+        }
+        let expire = deadline.map(|_| Arc::new(tokio::sync::Notify::new()));
+        let mut w = waits();
+        let id = w.next;
+        w.next += 1;
+        w.held.push(Wait {
+            id,
+            on,
+            deadline: deadline.map(|d| std::time::Instant::now() + d),
+            expire: expire.clone(),
+            expired: false,
+        });
+        CONTEXTS.fetch_add(ONE_HELD, Ordering::SeqCst);
+        quiet(&mut w);
+        Parked {
+            id: Some(id),
+            expire,
+        }
+    }
+}
+
+impl Drop for Parked {
+    fn drop(&mut self) {
+        let Some(id) = self.id else { return };
+        let mut w = waits();
+        w.held.retain(|wait| wait.id != id);
+        CONTEXTS.fetch_sub(ONE_HELD, Ordering::SeqCst);
+    }
+}
+
+/// Count `n` tasks as contexts, before any of them can run. Answers whether it
+/// did, which each task keeps so that its end is counted the same way.
+fn tasks_made(n: usize) -> bool {
+    let counted = ENROLLED.load(Ordering::SeqCst);
+    if counted {
+        CONTEXTS.fetch_add(ONE_LIVE * n as u64, Ordering::SeqCst);
+    }
+    counted
+}
+
+/// A task has finished and told its joiners: one context fewer, which may
+/// leave only held ones.
+fn task_ended(task: &Task) {
+    if task.counted {
+        let left = CONTEXTS.fetch_sub(ONE_LIVE, Ordering::SeqCst) - ONE_LIVE;
+        if left & (ONE_LIVE - 1) > 0 {
+            quiet(&mut waits());
+        }
+    }
+}
+
+/// Timers have fired and their bodies are done, which may leave nothing
+/// pending.
+fn fired() {
+    if CONTEXTS.load(Ordering::SeqCst) & (ONE_LIVE - 1) > 0 {
+        quiet(&mut waits());
+    }
+}
+
+/// Whether nothing but a deadline can end what the held contexts wait for, and
+/// if so, the earliest deadline, now.
+///
+/// Called with [`WAITS`] held, after every change that can leave the process
+/// with nothing to wait for: a context held ([`Parked::on`]), a task finished
+/// ([`task_ended`]), and timers fired ([`fired`]). It takes the actor, scope
+/// and timer tables' locks inside that one, and nothing takes them the other
+/// way round.
+fn quiet(w: &mut Waits) {
+    if !ENROLLED.load(Ordering::SeqCst) {
+        return;
+    }
+    let contexts = CONTEXTS.load(Ordering::SeqCst);
+    if contexts >> 32 != contexts & (ONE_LIVE - 1) {
+        return;
+    }
+    if timers_pending() || FIRING.load(Ordering::SeqCst) > 0 {
+        return;
+    }
+    if w.held.iter().any(|wait| wait.expired) || !w.held.iter().all(|wait| stuck(&wait.on)) {
+        return;
+    }
+    let first = w
+        .held
+        .iter_mut()
+        .filter(|wait| wait.deadline.is_some())
+        .min_by_key(|wait| (wait.deadline, wait.id));
+    if let Some(wait) = first
+        && let Some(expire) = &wait.expire
+    {
+        wait.expired = true;
+        expire.notify_one();
+    }
+}
+
+/// Whether what `on` waits for is still not there, so the wait cannot end
+/// before some context does something.
+fn stuck(on: &On) -> bool {
+    match on {
+        On::Room(handle) => {
+            let mut table = actors();
+            at(&mut table, *handle)
+                .is_some_and(|m| !m.closed && !m.room.is_closed() && m.queue.len() >= m.bound)
+        }
+        On::Baton(handle) => {
+            let mut table = actors();
+            at(&mut table, *handle).is_some_and(|m| m.state.is_none() && !m.baton.is_closed())
+        }
+        On::Latch(latch, mark) => latch.left.load(Ordering::SeqCst) > *mark,
+        On::Claim(handle) => {
+            let mut table = scopes();
+            scope_at(&mut table, *handle).is_some_and(|place| {
+                place.waiting.is_empty() && place.beside.as_ref().is_some_and(|b| b.busy > 0)
+            })
+        }
+    }
 }
 
 /// The mailbox a handle names, or nothing.
@@ -2227,7 +2495,7 @@ unsafe fn push_within(
     //
     // **Bounded**, which is [`ACTOR_DEADLINE`]'s row. Either ending leaves the
     // block untaken, so the caller's own release frees it.
-    let permit = match permit_within(&room, deadline) {
+    let permit = match permit_within(&room, deadline, On::Room(handle)) {
         Ok(permit) => permit,
         Err(why) => return why,
     };
@@ -2359,7 +2627,7 @@ unsafe fn close_within(handle: i64, out: *mut BuriList, deadline: Duration) -> i
     // [`STOPPED`] a *second* close already answers. The closed baton below makes
     // the `statePut` that ends that step leave the state with its caller, who
     // runs `onStop` then, if the step ever finishes.
-    if let Ok(permit) = permit_within(&baton, deadline) {
+    if let Ok(permit) = permit_within(&baton, deadline, On::Baton(handle)) {
         // Kept, never given back: the baton is what a `stateTake` needs, so
         // holding it forever is what makes a stopped actor unsteppable.
         permit.forget();
@@ -2435,7 +2703,7 @@ unsafe fn take_within(handle: i64, out: *mut BuriList, deadline: Duration) -> i3
     };
     // Outside the lock: the step this waits for takes it to put the state
     // back. **Bounded**, which is [`ACTOR_DEADLINE`]'s row.
-    let permit = match permit_within(&baton, deadline) {
+    let permit = match permit_within(&baton, deadline, On::Baton(handle)) {
         Ok(permit) => permit,
         Err(why) => return why,
     };
@@ -2906,6 +3174,7 @@ pub extern "C" fn buri_rt_tasks_scope_claim(handle: i64) -> i64 {
         // owed every `notify_waiters` from when it is made, polled or not.
         let notified = wake.notified();
         drop(table);
+        let _held = Parked::on(On::Claim(handle), None);
         park_on(notified);
     }
 }
@@ -3111,7 +3380,12 @@ fn fire_due() {
                 .copied();
             found.and_then(|key| {
                 t.at.remove(&key.1);
-                t.due.remove(&key).map(|p| (key.1, p))
+                t.due.remove(&key).map(|p| {
+                    // Counted firing before the lock goes, so [`quiet`] sees
+                    // either the timer pending or its body running.
+                    FIRING.fetch_add(1, Ordering::SeqCst);
+                    (key.1, p)
+                })
             })
         };
         let Some((handle, pending)) = taken else {
@@ -3119,6 +3393,8 @@ fn fire_due() {
         };
         pending.fire(handle);
         pending.give_back();
+        FIRING.fetch_sub(1, Ordering::SeqCst);
+        fired();
     }
 }
 

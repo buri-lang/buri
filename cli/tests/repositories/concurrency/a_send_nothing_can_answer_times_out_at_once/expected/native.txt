@@ -1,0 +1,6 @@
+flood: 64 would deadlock, 3 timed out, 0 stopped
+cross: 1 answered, 1 timed out
+scope: 64 would deadlock, 3 timed out, 0 stopped
+every wait ended at once: true
+sleep: slept, answered
+timer: 64 would deadlock, 0 timed out, 3 stopped
