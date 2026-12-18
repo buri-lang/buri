@@ -615,16 +615,20 @@ pub fn generate(program: &Program, tables: &Tables, profile: Profile) -> Output 
         roots.push(sym.clone());
         // A promise only when the entry itself parks, so an artifact whose
         // `main` never waits is the same bytes it was before this transform.
-        // Chained rather than awaited at module top level: Bun never reports
-        // an idle event loop while a top-level `await` is pending, and the
-        // actor waits need it to (`runtime.js`'s `$actorQuiet`).
+        // Awaited at module top level only where something imports the
+        // artifact and may wait for `main` (a page, a probe, a browser, where
+        // `import.meta.main` is not `true`). Run as the program itself, nothing
+        // is, and a pending top-level `await` would hide the idle event loop
+        // that the actor waits watch for (`runtime.js`'s `$actorQuiet`).
         // What the two arms *do* is `runtime.js`'s `$done` and `$failed`,
         // because both have to flush what the program printed before they say
         // anything of their own — and a flush before a `process.exit` is a
         // claim only the runtime's synchronous writer can keep
         // (buri-lang/buri#42).
         stmts.push(Stmt::Raw(if g.parks(entry) {
-            format!("{sym}().then($done).catch($failed);")
+            format!(
+                "const $m={sym}().then($done).catch($failed);if(import.meta.main!==true)await $m;"
+            )
         } else {
             format!("try{{const r={sym}();$done(r)}}catch(e){{$failed(e)}}")
         }));
