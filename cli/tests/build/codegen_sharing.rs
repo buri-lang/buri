@@ -153,7 +153,7 @@ fn a_second_program_restores_the_units_it_shares_with_the_first() {
 }
 
 /// **A closure edited in one unit recompiles that unit alone.** Adding a
-/// closure to `//lib/shared` renames no closure in any other unit, so
+/// lambda to `//lib/shared` renames no closure in any other unit, so
 /// `//cmd/b` compiles the library's unit and restores its `main`, and
 /// `//cmd/a` then restores everything, the edited library included. Adding one
 /// to `//cmd/b`'s `main` recompiles that `main` alone.
@@ -170,7 +170,7 @@ fn editing_a_closure_recompiles_only_its_unit() {
     scratch.edit(
         "lib/shared/lib.buri",
         "apply(fn(y) => y * k, x)",
-        "apply(fn(y) => y * k, apply(fn(z) => z, x))",
+        "apply(fn(y) => y * k, x + apply(fn(z) => z * 0, x))",
     );
     let (compiled, restored) = build(&scratch, "//cmd/b", false);
     assert_eq!(compiled, 1, "{restored} restored");
