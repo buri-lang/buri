@@ -2627,6 +2627,22 @@ impl<'a> Jit<'a> {
         true
     }
 
+    /// The records of constant fields edge `t` passes that were held back to
+    /// be built here ([`Fn2::late`]), each field stored as an immediate.
+    fn build_late(&mut self, prog: &ir::Program, code: &ir::Code, st: &Fn2, t: &Target) {
+        for a in &t.args {
+            let Some(r) = st.late.iter().find(|l| l.value == *a) else {
+                continue;
+            };
+            let d = st.at(*a);
+            let l = self.layout_id_shared(prog, r.ty.id());
+            for (f, at) in r.fields.iter().zip(l.fields.iter()) {
+                let w = self.width_of(prog, code.ty_of(*f));
+                self.imm_w(d + at.bytes(), w, st.constants.get(*f).unwrap_or(0));
+            }
+        }
+    }
+
     /// (e) The edge copies and the jump as one stencil. Every loop back edge in
     /// this IR is a run of moves followed by a jump, and at Base each move is
     /// its own stencil.
@@ -2672,6 +2688,7 @@ impl<'a> Jit<'a> {
             binds.push(dh.of(*d as u64));
         }
         binds.push(Jump::T.to(V::Blk(Label::of(t.block))));
+        self.build_late(prog, code, st, t);
         self.emit(&key, &binds);
         true
     }
@@ -2683,6 +2700,7 @@ impl<'a> Jit<'a> {
     /// read, and the frame slots, which a promoted parameter only takes part in
     /// when something that cannot read a register reads it.
     fn edge(&mut self, prog: &ir::Program, code: &ir::Code, st: &mut Fn2, t: &Target) {
+        self.build_late(prog, code, st, t);
         let before = self.patched;
         let params = code.get(t.block).params.clone();
         let mut pend: Vec<(Reg, bool, RSrc)> = Vec::new();

@@ -1594,6 +1594,19 @@ pub(crate) struct Fn2 {
     /// The lists of constant numbers (`Jit::constant_list`), whose count is
     /// `IMMORTAL`, so that counting them is no work at all.
     pub immortal: Vec<ir::ValueId>,
+    /// The records of constant fields that only an edge passes
+    /// (`Jit::late_records`). One is built where the edge copies it rather
+    /// than where it is made, so the way that does not take it, such as
+    /// `getOr`'s with the index in range, does not build it.
+    pub late: Vec<Late>,
+}
+
+/// A record [`Fn2::late`] holds back: the `MakeStruct` that makes it.
+pub(crate) struct Late {
+    pub value: ir::ValueId,
+    pub block: ir::BlockId,
+    pub ty: ir::RecTy,
+    pub fields: Vec<ir::ValueId>,
 }
 
 /// A frame word, or a byte tag, that the last test emitted left in `r2`
@@ -1647,6 +1660,7 @@ impl Fn2 {
             r2_for: None,
             spills: Vec::new(),
             immortal: Vec::new(),
+            late: Vec::new(),
         }
     }
 
@@ -2122,7 +2136,7 @@ impl<'a> Jit<'a> {
                     &st.uses,
                     &mut st.constants,
                     &mut st.imm,
-                    &mut st.immortal,
+                    (&mut st.immortal, &mut st.late),
                 );
                 self.bufs.hoisted.clear();
                 if !self.bufs.loops.edges.is_empty() {
@@ -4534,10 +4548,11 @@ impl<'a> Jit<'a> {
         total: &ir::PerValue<u32>,
         constants: &mut ir::PerValue<Option<u64>>,
         immediate: &mut ir::PerValue<bool>,
-        immortal: &mut Vec<ir::ValueId>,
+        (immortal, late): (&mut Vec<ir::ValueId>, &mut Vec<Late>),
     ) {
         *constants = code.per_value_in(constants, None);
         immortal.clear();
+        late.clear();
         for block in code.blocks() {
             for i in &block.insts {
                 if let ir::Inst::Const { dest, value } = i {
@@ -4591,6 +4606,10 @@ impl<'a> Jit<'a> {
                 }
             }
         }
+        self.late_records(prog, code, total, constants, late);
+        for f in late.iter().flat_map(|l| &l.fields) {
+            *imm.get_mut(*f) += 1;
+        }
         *immediate = code.per_value_in(immediate, false);
         for (v, i) in immediate.iter_mut() {
             let seen = *total.get(v);
@@ -4599,6 +4618,53 @@ impl<'a> Jit<'a> {
             }
         }
         self.bufs.imm = imm;
+    }
+
+    /// The records [`Fn2::late`] holds: a `MakeStruct` whose fields are all
+    /// constants of one to eight bytes and whose one use is an argument of
+    /// another block's jump. Its slot is its own from where it is made to
+    /// that jump, so writing it at the jump instead is the same, and its
+    /// fields need no slots: they are written as immediates. A record is
+    /// never in a register: the `MakeStruct` writes its slot.
+    fn late_records(
+        &mut self,
+        prog: &ir::Program,
+        code: &ir::Code,
+        total: &ir::PerValue<u32>,
+        constants: &ir::PerValue<Option<u64>>,
+        late: &mut Vec<Late>,
+    ) {
+        for (block, b) in code.iter() {
+            for i in &b.insts {
+                let ir::Inst::MakeStruct { dest, ty, fields } = i else {
+                    continue;
+                };
+                let mut constant = |f: &ir::ValueId| {
+                    let w = self.width_of(prog, code.ty_of(*f));
+                    constants.get(*f).is_some() & w.is_power_of_two() & (w <= 8)
+                };
+                if (*total.get(*dest) == 1) & fields.iter().all(&mut constant) {
+                    late.push(Late {
+                        value: *dest,
+                        block,
+                        ty: *ty,
+                        fields: fields.clone(),
+                    });
+                }
+            }
+        }
+        if late.is_empty() {
+            return;
+        }
+        let mut passed = Vec::with_capacity(late.len());
+        for (b, block) in code.iter() {
+            if let ir::Term::Jump(t) = &block.term {
+                let elsewhere =
+                    |a: &ir::ValueId| late.iter().any(|l| (l.value == *a) & (l.block != b));
+                passed.extend(t.args.iter().copied().filter(elsewhere));
+            }
+        }
+        late.retain(|l| passed.contains(&l.value));
     }
 
     /// The `Str` literals of a loop that `Bufs::hoisted` has written once, at
@@ -4754,12 +4820,15 @@ impl<'a> Jit<'a> {
             thread: None,
         };
         // Every `Const` whose uses are all immediates disappears, and so does
-        // one the call that reads it writes.
+        // one the call that reads it writes, and a record an edge builds
+        // ([`Fn2::late`]).
         for (i, skip) in block.insts.iter().zip(p.skip.iter_mut()) {
-            if let ir::Inst::Const { dest, .. } = i {
-                if dropped(st, *dest) {
+            match i {
+                ir::Inst::Const { dest, .. } if dropped(st, *dest) => *skip = true,
+                ir::Inst::MakeStruct { dest, .. } if st.late.iter().any(|l| l.value == *dest) => {
                     *skip = true;
                 }
+                _ => {}
             }
         }
         if n == 0 {
@@ -4915,11 +4984,13 @@ pub(crate) fn copyless_test<'c>(
         return None;
     }
     let frame = |v: ir::ValueId| matches!(st.home(v), Loc::Frame);
+    // A record an edge builds ([`Fn2::late`]) is a copy too.
+    let late = |v: &ir::ValueId| st.late.iter().any(|l| l.value == *v);
     let copies = header
         .params
         .iter()
         .zip(t.args.iter())
-        .any(|(p, a)| !frame(*p) || !frame(*a) || st.at(*p) != st.at(*a));
+        .any(|(p, a)| !frame(*p) || !frame(*a) || (st.at(*p) != st.at(*a)) | late(a));
     if copies {
         return None;
     }
