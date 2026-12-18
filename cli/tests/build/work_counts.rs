@@ -868,3 +868,61 @@ fn a_divided_batch_names_only_what_its_binaries_hold() {
     );
     assert_eq!(divided, alone + shared);
 }
+
+/// **A suite whose tests were quick when they last ran runs in one process.**
+///
+/// A process costs more to start than a few short tests take, so `buri test`
+/// starts another for a suite only when the times its tests took last run add
+/// up to more than one process's share of work. The first run has no times and
+/// may spread the suite over several processes. A rerun knows the suite is
+/// short and runs it in one, on every backend that runs native tests.
+#[test]
+fn a_suite_of_short_tests_runs_in_one_process_once_timed() {
+    let scratch = Scratch::repo("counted-short-suite");
+    scratch.write(
+        "lib/s/BUILD.buri",
+        "library {\n    test {\n        sources: [\"test/s.buri\"]\n    }\n}\n",
+    );
+    scratch.write("lib/s/lib.buri", "export fn s(): Int {\n    42\n}\n");
+    let tests: String = (0..24)
+        .map(|n| {
+            format!(
+                "\ntest \"s answers {n}\" {{\n    assert.equal(s() + {n}, {});\n}}\n",
+                42 + n
+            )
+        })
+        .collect();
+    scratch.write(
+        "lib/s/test/s.buri",
+        &format!(
+            "from \"//lib/s\" import {{ s }};\nfrom \"core/testing/assert\" import * as assert;\n{tests}"
+        ),
+    );
+    let home = home_of(&scratch);
+    for extra in [&[][..], &["--release"][..]] {
+        let args: Vec<&str> = ["test", "//lib/s", "--force", "--jobs=8"]
+            .into_iter()
+            .chain(extra.iter().copied())
+            .collect();
+        let env = [("BURI_PROFILE", "1"), ("BURI_HOME", home.as_str())];
+        let first = scratch.run_with_env(&args, &env);
+        if first.stderr.contains("test-run-unavailable") {
+            continue;
+        }
+        first.ok().says("24 passed, 0 failed, 0 skipped");
+        let again = scratch.run_with_env(&args, &env);
+        again.ok().says("24 passed, 0 failed, 0 skipped");
+        let processes = again
+            .stderr
+            .lines()
+            .find_map(|l| l.strip_prefix("test processes "))
+            .and_then(|n| n.trim().parse::<u64>().ok());
+        assert_eq!(
+            processes,
+            Some(1),
+            "a rerun of a short suite ({}) started more than one process:\n{}",
+            args.join(" "),
+            indent(&again.all())
+        );
+    }
+}

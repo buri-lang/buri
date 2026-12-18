@@ -5262,7 +5262,8 @@ fn build_group(job: GroupJob, held: Held, queue: &Queue, tell: &Tell, shared: &S
 /// them** ([`run_pulled`]), so a member is one process unless it is worth more.
 /// All of it is queued behind every build ([`crate::parallel::Queue::push_later`]),
 /// so no binary waits to be linked while another is run. Each member gets one
-/// job, and up to `width - 1` helpers behind it. A helper starts another
+/// job, and up to `width - 1` helpers behind it, fewer when the times its
+/// tests took last run say it is short ([`worth`]). A helper starts another
 /// process for the member only if blocks are still waiting when a worker
 /// reaches it: a long suite is spread over the machine, and a short one does
 /// not pay a launch per few blocks.
@@ -5307,7 +5308,8 @@ fn queue_members(
         let jobs = if ordered {
             1
         } else {
-            blocks.len().clamp(1, width.max(1))
+            let most = blocks.len().clamp(1, width.max(1));
+            worth(&spec.roots, blocks.len(), recorded).map_or(most, |worth| worth.clamp(1, most))
         };
         // One job goes through the blocks in order, so it's one process, plus
         // one per block that aborts, however long each test took last time.
@@ -5358,6 +5360,26 @@ fn queue_members(
 
 /// Ranks a job of a suite with no recorded times above every timed one.
 const UNTIMED: u64 = 1 << 63;
+
+/// The recorded test time a process is started for. Starting one, and
+/// loading the suite's code into it, costs tens of milliseconds, so a suite
+/// whose tests took less than this runs in one process.
+const PROCESS_WORTH_NS: u64 = 100_000_000;
+
+/// How many processes a member's `count` blocks are worth: one per
+/// [`PROCESS_WORTH_NS`] of the times `recorded` for their tests, or `None`
+/// when a test has no time, so it might be slow.
+fn worth(
+    roots: &[Root],
+    count: usize,
+    recorded: Option<&std::collections::HashMap<String, u64>>,
+) -> Option<usize> {
+    let times = recorded?;
+    let total = (0..count)
+        .map(|at| times.get(&roots.get(at)?.name).copied())
+        .try_fold(0u64, |sum, ns| Some(sum.saturating_add(ns?)))?;
+    usize::try_from(total.div_ceil(PROCESS_WORTH_NS)).ok()
+}
 
 /// The positions of a member's `count` blocks, slowest test first: by the
 /// times `recorded` for the tests at those positions in `roots`, or for a
