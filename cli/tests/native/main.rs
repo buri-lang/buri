@@ -777,6 +777,10 @@ mod counted_pushes;
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod held_calls;
 mod held_pushes;
+// A record of lists placed on by a function while its caller keeps it: what
+// it answers, and what a placement costs.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod lent_records;
 // Chains over a `list.range`: what they answer, in what order their effects
 // run, and that they allocate nothing.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]

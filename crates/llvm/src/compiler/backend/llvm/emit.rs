@@ -77,6 +77,7 @@ use inkwell::{FloatPredicate, IntPredicate};
 
 use super::deferred;
 use super::late;
+use super::lent;
 use super::owned;
 use super::reserve;
 use super::route::{self, Route};
@@ -226,9 +227,21 @@ pub struct Unit<'ctx, 'a> {
     facts: Map<FuncIdx, CalleeFacts>,
     /// The copies of functions that skip taking a parameter over
     /// ([`Unit::held_variant`]), by function and parameter.
-    held: Map<(FuncIdx, usize), FunctionValue<'ctx>>,
+    held: Map<(FuncIdx, Variant), FunctionValue<'ctx>>,
     /// Those still to be defined, drained by [`Unit::finish`].
-    held_bodies: Vec<(FunctionValue<'ctx>, FuncIdx, usize)>,
+    held_bodies: Vec<(FunctionValue<'ctx>, FuncIdx, Variant)>,
+    /// [`lent::find`], by function and parameter.
+    lendable: Map<(FuncIdx, usize), Option<std::rc::Rc<Set<ir::ValueId>>>>,
+}
+
+/// A private copy of a function whose every caller hands one parameter, by
+/// position, a certain way.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Variant {
+    /// A list held once ([`Unit::held_variant`]).
+    Held(usize),
+    /// A value the caller keeps its own count of ([`lent`]).
+    Lent(usize),
 }
 
 /// A function's body as [`versioned`] and [`deferred`] rewrite it.
@@ -336,6 +349,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             facts: Map::default(),
             held: Map::default(),
             held_bodies: Vec::new(),
+            lendable: Map::default(),
         }
     }
 
@@ -698,6 +712,11 @@ struct Function<'ctx> {
     /// The divisions and remainders that can't abort, by their result
     /// ([`versioned::Versioned::divisors`]).
     divisors: crate::hash::Set<ir::ValueId>,
+    /// The values a lent copy borrows ([`lent::find`]): a replace on one
+    /// copies without taking its count.
+    borrowed: Set<ir::ValueId>,
+    /// The parameter the call being emitted lends its callee, where it does.
+    lending: Option<usize>,
 }
 
 /// A block every check of one reason in a function branches to: a call to
@@ -820,18 +839,34 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         value.set_linkage(Linkage::AvailableExternally);
     }
 
-    /// `func`'s body, `code`, into `value`. Every caller of `value` hands
-    /// parameter `held` a list held once ([`Unit::held_variant`]).
+    /// `func`'s body, `code`, into `value`, as a copy of it whose every
+    /// caller hands one parameter the way `variant` says.
     fn define_code(
         &mut self,
         idx: FuncIdx,
         func: &ir::Func,
         code: &ir::Code,
         value: FunctionValue<'ctx>,
-        held: Option<usize>,
+        variant: Option<Variant>,
     ) {
         let prepared = self.prepare(idx, func, code);
         let code = prepared.code(code);
+        let held = match variant {
+            Some(Variant::Held(at)) => Some(at),
+            _ => None,
+        };
+        let borrowed = match variant {
+            Some(Variant::Lent(at)) => self.lendable(idx, at),
+            _ => None,
+        };
+        let counted;
+        let code = match &borrowed {
+            Some(borrowed) => {
+                counted = lent::counted(code, borrowed);
+                &counted
+            }
+            None => code,
+        };
         let entry = self.ctx.append_basic_block(value, "entry");
         let starts =
             code.map_blocks(|(id, _)| self.ctx.append_basic_block(value, &format!("b{id}")));
@@ -872,6 +907,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             divisors: (prepared.versioned.as_ref())
                 .map(|v| v.divisors.clone())
                 .unwrap_or_default(),
+            borrowed: borrowed.map(|b| (*b).clone()).unwrap_or_default(),
+            lending: None,
             based: argument_based(
                 code,
                 &Boxes::new(self.program, self.tables, self.reprs.layouts()),
@@ -965,20 +1002,28 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             self.late_block = cyclic.as_ref().and_then(|c| c.get(id.index())) == Some(&false);
             b.to_end(state.block(id).start);
             let cancelled = self.cancelled_counts(&block.insts, &projections);
+            let lends = self.lends(code, &block.insts, &cancelled);
             state.sole = None;
             state.lent = None;
-            for (inst, cancelled) in block.insts.iter().zip(cancelled) {
+            for (at, (inst, cancelled)) in block.insts.iter().zip(cancelled).enumerate() {
                 let held = state.sole.take();
                 let lent = state.lent.take();
                 if cancelled {
                     self.observe_cancelled(&mut state, code, inst);
                     continue;
                 }
+                let lending = lends.get(&at).copied();
+                if lending == Some(None) {
+                    // The `incref` a lent call no longer needs.
+                    continue;
+                }
+                state.lending = lending.flatten();
                 state.sole_before = held;
                 state.lent_before = lent;
                 self.inst(&mut state, code, inst);
                 state.sole_before = None;
                 state.lent_before = None;
+                state.lending = None;
                 if state.sole.is_none() && keeps_sole(inst) {
                     state.sole = held;
                 }
@@ -3421,11 +3466,13 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             self.call_intrinsic(state, code, dest, route, r.answer, args);
             return;
         }
-        // A list held once, handed to a callee that would take it over.
+        // A value the caller keeps, lent ([`Unit::lends`]); else a list held
+        // once, handed to a callee that would take it over.
         let held = (self.callee_facts(func).and_then(|facts| facts.taken))
             .filter(|at| args.get(*at).is_some_and(|a| state.owned.safe.contains(a)));
-        let callee = match held {
-            Some(at) => self.held_variant(func, at),
+        let variant = (state.lending.map(Variant::Lent)).or(held.map(Variant::Held));
+        let callee = match variant {
+            Some(variant) => self.held_variant(func, variant),
             None => self.declare(func),
         };
         let sig = self.machine_of(&f.sig);
@@ -3537,6 +3584,11 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             (Splice::of(entry.runs), answer, &carried.1)
         {
             let elem = *elem;
+            let lent = state.lending.is_some() || self.replaces_borrowed(state, entry, args);
+            if splice == Splice::Replace && lent {
+                self.lent_replace(state, code, dest, entry, args, &elem);
+                return;
+            }
             if self.splice(state, code, dest, (entry, splice), args, &elem) {
                 return;
             }
@@ -4081,7 +4133,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                     splice.past_in_place().filter(|_| known.is_none())
                 };
                 let out = (size, dalign);
-                Some(self.splice_slow(state, code, (entry, past), args, elem, out))
+                Some(self.splice_slow(state, code, (entry, past, true), args, elem, out))
             }
         };
         if !unchanged {
@@ -4160,7 +4212,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     ///
     /// With `past`, it calls that symbol instead: the entry's path past its
     /// write in place, with the entry's arguments less `out`, answering the
-    /// list in registers.
+    /// list in registers. Unless `cold`, the call is a likely one.
     ///
     /// One function per symbol and element type in a unit. It is `noinline`,
     /// or the inliner would put a function with one caller straight back.
@@ -4168,7 +4220,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         &mut self,
         state: &mut Function<'ctx>,
         code: &ir::Code,
-        (entry, past): (&'static runtime::Entry, Option<&'static str>),
+        (entry, past, cold): (&'static runtime::Entry, Option<&'static str>, bool),
         args: &[ir::ValueId],
         elem: &Ty,
         out: (u32, u32),
@@ -4218,7 +4270,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                     ret.fn_type(&params, false),
                     Some(Linkage::Private),
                 );
-                attrs::mark_out_of_line(self.ctx, f);
+                if cold {
+                    attrs::mark_out_of_line(self.ctx, f);
+                }
                 self.splices.insert(key, f);
                 self.pending.push(Job::Splice {
                     value: f,
@@ -4230,7 +4284,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             }
         };
         let call = self.call_c(state.b, f, &argv);
-        attrs::cold_call(self.ctx, call);
+        if cold {
+            attrs::cold_call(self.ctx, call);
+        }
         let both = call
             .try_as_basic_value()
             .basic()
@@ -5738,24 +5794,140 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         Some(facts)
     }
 
-    /// A copy of `f` whose callers each hand parameter `at` a list held once,
-    /// so it skips taking that list over ([`CalleeFacts::taken`]). Private:
-    /// only this unit's callers know it.
-    fn held_variant(&mut self, f: FuncIdx, at: usize) -> FunctionValue<'ctx> {
-        if let Some(v) = self.held.get(&(f, at)) {
+    /// Whether a replace's list is one a lent copy borrows ([`lent`]).
+    fn replaces_borrowed(
+        &self,
+        state: &Function<'ctx>,
+        entry: &'static runtime::Entry,
+        args: &[ir::ValueId],
+    ) -> bool {
+        c_params(entry, args).any(
+            |p| matches!(p, CParam::Arg(runtime::Arg::Elems, a) if state.borrowed.contains(&a)),
+        )
+    }
+
+    /// A replace on a list a lent copy borrows: always a copy, through
+    /// `buri_rt_map_replace_at_lent`, which takes no count of the list and
+    /// answers one held once.
+    fn lent_replace(
+        &mut self,
+        state: &mut Function<'ctx>,
+        code: &ir::Code,
+        dest: ir::ValueId,
+        entry: &'static runtime::Entry,
+        args: &[ir::ValueId],
+        elem: &Ty,
+    ) {
+        let (dslots, size, dalign) = self.dest_shape(code, dest);
+        let past = (entry, Some("buri_rt_map_replace_at_lent"), false);
+        let (p, n) = self.splice_slow(state, code, past, args, elem, (size, dalign));
+        state.observed.allocates = true;
+        state.observed.opaque = true;
+        let value = self.assemble(state.b, &dslots, &[p.into(), n.into()]);
+        self.set(state, dest, value);
+    }
+
+    /// The list `inst` replaces in, where a lent copy may borrow it: a
+    /// replace with an element the backend sizes ([`Unit::lent_replace`]).
+    fn lent_replaced(&mut self, code: &ir::Code, inst: &ir::Inst) -> Option<ir::ValueId> {
+        let (list, entry, answer, dest, args) = self.replace_of(inst)?;
+        (self.generic_element(code, dest, entry, args))
+            .filter(|_| answer == ir::Answer::Out)
+            .map(|_| list)
+    }
+
+    /// [`lent::find`] for parameter `at` of `f`, a function the unit being
+    /// defined holds.
+    fn lendable(&mut self, f: FuncIdx, at: usize) -> Option<std::rc::Rc<Set<ir::ValueId>>> {
+        let target = self.program.funcs.get(f);
+        let code = target.code()?;
+        if self.defining != Some(target.unit) {
+            return None;
+        }
+        if let Some(known) = self.lendable.get(&(f, at)) {
+            return known.clone();
+        }
+        let prepared = self.prepare(f, target, code);
+        let code = prepared.code(code);
+        let found =
+            lent::find(code, at, |inst| self.lent_replaced(code, inst)).map(std::rc::Rc::new);
+        self.lendable.insert((f, at), found.clone());
+        found
+    }
+
+    /// The calls in a block that lend a value the caller keeps ([`lent`]),
+    /// by position, each with the parameter it lends; and the `incref`s those
+    /// calls no longer need, with `None`. The `incref` of `x` comes before
+    /// the call in the same block with nothing between them naming `x`, and
+    /// the call hands `x` on once: to a callee that may borrow it, or as the
+    /// list a replace copies ([`Unit::lent_replace`]).
+    fn lends(
+        &mut self,
+        code: &ir::Code,
+        insts: &[ir::Inst],
+        cancelled: &[bool],
+    ) -> Map<usize, Option<usize>> {
+        let mut out = Map::default();
+        let mut pending: Map<ir::ValueId, usize> = Map::default();
+        let mut operands = Vec::new();
+        for (j, inst) in insts.iter().enumerate() {
+            if cancelled.get(j) == Some(&true) {
+                continue;
+            }
+            operands.clear();
+            inst.operands(&mut operands);
+            if !pending.is_empty() {
+                let once = |a: &ir::ValueId| operands.iter().filter(|b| *b == a).count() == 1;
+                let lent = match inst {
+                    ir::Inst::Call { func, args, .. } if self.func(*func).runtime().is_none() => {
+                        args.iter().enumerate().find(|(at, a)| {
+                            once(a)
+                                && pending.contains_key(a)
+                                && self.lendable(*func, *at).is_some()
+                        })
+                    }
+                    _ => (self.lent_replaced(code, inst))
+                        // A replace can't name its list twice: its item is
+                        // an element.
+                        .filter(|list| pending.contains_key(list))
+                        .and_then(|list| operands.iter().enumerate().find(|(_, a)| **a == list)),
+                };
+                if let Some((at, a)) = lent {
+                    out.extend(pending.get(a).map(|i| (*i, None)));
+                    out.insert(j, Some(at));
+                }
+            }
+            for v in &operands {
+                pending.remove(v);
+            }
+            if let ir::Inst::IncRef { value } = inst {
+                pending.insert(*value, j);
+            }
+        }
+        out
+    }
+
+    /// A copy of `f` whose callers each hand a parameter the way `variant`
+    /// says: a list held once, so it skips taking that list over
+    /// ([`CalleeFacts::taken`]), or a value they keep, which it borrows
+    /// ([`lent`]). Private: only this unit's callers know it.
+    fn held_variant(&mut self, f: FuncIdx, variant: Variant) -> FunctionValue<'ctx> {
+        if let Some(v) = self.held.get(&(f, variant)) {
             return *v;
         }
         let func = self.func(f);
         let ty = self.declare(f).get_type();
-        let v =
-            self.module
-                .add_function(&format!("{}.held", func.symbol), ty, Some(Linkage::Private));
+        let name = match variant {
+            Variant::Held(_) => format!("{}.held", func.symbol),
+            Variant::Lent(at) => format!("{}.lent{at}", func.symbol),
+        };
+        let v = self.module.add_function(&name, ty, Some(Linkage::Private));
         attrs::set_convention(v, attrs::FAST);
         let sig = self.machine_of(&func.sig);
         let observed = *self.observed.get(f);
         attrs::decorate(self.ctx, v, &func.facts, observed, &sig, HEAP_ALIGN);
-        self.held.insert((f, at), v);
-        self.held_bodies.push((v, f, at));
+        self.held.insert((f, variant), v);
+        self.held_bodies.push((v, f, variant));
         v
     }
 
@@ -5784,7 +5956,23 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     /// The list a `replaceAt` reads, where `inst` is one: its result is as
     /// long as that list, whatever the index ([`versioned`]).
     fn replaced(&self, inst: &ir::Inst) -> Option<ir::ValueId> {
-        let (Route::Row(entry), _, _, args) = self.row_of(inst)? else {
+        self.replace_of(inst).map(|(list, ..)| list)
+    }
+
+    /// The list a `replaceAt` reads, with its row: entry, answer, result
+    /// and arguments.
+    #[allow(clippy::type_complexity)]
+    fn replace_of<'i>(
+        &self,
+        inst: &'i ir::Inst,
+    ) -> Option<(
+        ir::ValueId,
+        &'static runtime::Entry,
+        ir::Answer,
+        ir::ValueId,
+        &'i [ir::ValueId],
+    )> {
+        let (Route::Row(entry), answer, dest, args) = self.row_of(inst)? else {
             return None;
         };
         (Splice::of(entry.runs) == Some(Splice::Replace))
@@ -5795,6 +5983,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 })
             })
             .flatten()
+            .map(|list| (list, entry, answer, dest, args))
     }
 
     /// [`reserve::find`] over `code`, by the entry block and the list's
@@ -6804,13 +6993,13 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     /// than a wrong answer.
     pub fn finish(&mut self) {
         loop {
-            if let Some((value, f, at)) = self.held_bodies.pop() {
+            if let Some((value, f, variant)) = self.held_bodies.pop() {
                 let func = self.func(f);
                 let code = func
                     .code()
                     .or_ice("a held copy is of a function with a body");
                 self.defining = Some(func.unit);
-                self.define_code(f, func, code, value, Some(at));
+                self.define_code(f, func, code, value, Some(variant));
             } else if let Some((value, func)) = self.bodies.pop() {
                 self.define_runtime_body(value, func);
             } else if let Some(job) = self.pending.pop() {
@@ -7456,6 +7645,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             roomy_pushes: Map::default(),
             moves: Map::default(),
             divisors: crate::hash::Set::default(),
+            borrowed: Set::default(),
+            lending: None,
         };
         let first: PointerValue<'ctx> = value
             .get_nth_param(0)

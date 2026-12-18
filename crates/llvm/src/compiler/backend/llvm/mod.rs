@@ -58,6 +58,7 @@ mod deferred;
 pub mod emit;
 mod exits;
 mod late;
+mod lent;
 mod owned;
 pub mod repr;
 mod reserve;

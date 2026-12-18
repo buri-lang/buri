@@ -654,7 +654,29 @@ unsafe fn replaced(
             len,
         };
     }
-    let at = at as usize;
+    // SAFETY: `at` is inside the list; the count the call owns goes back.
+    unsafe {
+        let fresh = copied_with(ptr, n, at as usize, item, s, retain);
+        give_back(ptr, s, release);
+        fresh
+    }
+}
+
+/// A copy of the list `ptr` of `n` elements with `item` at `at`: every other
+/// element takes a count, and the item moves in with its own.
+///
+/// # Safety
+/// `ptr` is a live block of `n` elements of `s` bytes, `s` not zero, and `at`
+/// is below `n`; `item` covers `s` bytes whose counts the call owns.
+#[inline(always)]
+unsafe fn copied_with(
+    ptr: *const u8,
+    n: usize,
+    at: usize,
+    item: *const u8,
+    s: usize,
+    retain: Retain,
+) -> BuriList {
     let fresh = copied_block(n, s, n * s);
     // SAFETY: the fresh block covers `n` elements, disjoint from the source.
     // The whole list is one copy, and every element but the one at `at`
@@ -671,9 +693,47 @@ unsafe fn replaced(
             }
         }
         copy_small(item, f.add(at * s), s);
-        give_back(ptr, s, release);
     }
     fresh
+}
+
+/// [`buri_rt_map_replace_at`] on a list the caller only lends: LLVM calls it
+/// in a function's lent copy, whose caller keeps the list and hands over no
+/// count of it. So the list is copied, with the item at `at`, and keeps
+/// every count it had. An index outside the list copies it too and releases
+/// the item, so the answer is held once, as
+/// [`buri_rt_map_replace_at_owned`]'s is.
+///
+/// # Safety
+/// As [`buri_rt_map_replace_at_owned`], except that the caller keeps its
+/// count of the list.
+#[unsafe(no_mangle)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the flattened row: list, index, item, element glue"
+)]
+pub unsafe extern "C" fn buri_rt_map_replace_at_lent(
+    ptr: *const u8,
+    len: u64,
+    at: i64,
+    item: *const u8,
+    stride: u64,
+    retain: Retain,
+    release: Release,
+    _equal: *const u8,
+) -> BuriList {
+    let (n, s) = (len as usize, stride as usize);
+    if at >= 0 && (at as u64) < len && s != 0 {
+        // SAFETY: `at` is inside the caller's live block.
+        return unsafe { copied_with(ptr, n, at as usize, item, s, retain) };
+    }
+    // SAFETY: the item goes nowhere; the copy takes a count on each element.
+    unsafe {
+        release_one(item.cast_mut(), s, release);
+        let fresh = copied_block(n, s, n * s);
+        copy_retaining(fresh.ptr, ptr, n, s, retain);
+        fresh
+    }
 }
 
 /// Where an `exchangeAt` answer's element sits: after the list's two words,
@@ -1421,6 +1481,31 @@ mod tests {
                 buri_rt_map_replace_at_owned(xs.ptr, xs.len, 2, item, 8, None, None, null);
             assert_eq!(written.ptr, xs.ptr);
             assert_eq!(read(&written), [1, 2, 9]);
+            buri_rt_free(outside.ptr);
+            buri_rt_free(inside.ptr);
+            buri_rt_free(xs.ptr);
+        }
+    }
+
+    #[test]
+    fn a_lent_replace_copies_and_leaves_the_count_alone() {
+        let _latch = crate::memory::latch();
+        let xs = ints(&[1, 2, 3], 4);
+        let nine: i64 = 9;
+        let item = (&raw const nine).cast();
+        // SAFETY: the test holds the only count and lends the list to both
+        // splices, which take none.
+        unsafe {
+            let null = std::ptr::null();
+            let outside = buri_rt_map_replace_at_lent(xs.ptr, xs.len, 7, item, 8, None, None, null);
+            let inside = buri_rt_map_replace_at_lent(xs.ptr, xs.len, 1, item, 8, None, None, null);
+            assert_ne!(outside.ptr, xs.ptr);
+            assert_ne!(inside.ptr, xs.ptr);
+            assert_eq!(read(&outside), [1, 2, 3]);
+            assert_eq!(read(&inside), [1, 9, 3]);
+            assert_eq!(read(&xs), [1, 2, 3]);
+            assert_eq!(buri_rt_rc(xs.ptr), 1);
+            assert_eq!(buri_rt_rc(inside.ptr), 1);
             buri_rt_free(outside.ptr);
             buri_rt_free(inside.ptr);
             buri_rt_free(xs.ptr);
