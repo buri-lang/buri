@@ -5009,7 +5009,8 @@ pub(crate) struct Thread {
     /// How many of those blocks there are.
     pub hops: usize,
     /// How many `Const`s that block defines before it reads the tag, which
-    /// the jump defines in its place.
+    /// the jump defines in its place, with the counts of constant lists
+    /// among them, which do nothing.
     pub prefix: usize,
     /// The index of the `MakeEnum` the jump's block can leave out.
     pub skip: Option<usize>,
@@ -5031,8 +5032,9 @@ pub(crate) fn forward(b: &ir::Block) -> Option<&ir::Target> {
 ///
 /// The jump may reach the first test through blocks that hold nothing and
 /// pass their arguments on, as an `if`'s join does, and that block may define
-/// `Const`s before it reads the tag, as a default does. The jump makes those
-/// blocks' copies and defines those `Const`s itself.
+/// `Const`s before it reads the tag, as a default does, or count a constant
+/// list, which does nothing. The jump makes those blocks' copies and defines
+/// those `Const`s itself.
 ///
 /// A block passed over after the first has no parameter, and holds nothing
 /// but the tag, the literals it is tested against and the test, each read
@@ -5063,10 +5065,11 @@ pub(crate) fn thread(code: &ir::Code, st: &Fn2, from: ir::BlockId) -> Option<Thr
     }
     let first = last.block;
     let fb = code.get(first);
-    let prefix = fb
-        .insts
-        .iter()
-        .position(|i| !matches!(i, ir::Inst::Const { .. }))?;
+    let prefix = fb.insts.iter().position(|i| match i {
+        ir::Inst::Const { .. } => false,
+        ir::Inst::IncRef { value } | ir::Inst::DecRef { value, .. } => !st.immortal.contains(value),
+        _ => true,
+    })?;
     let Some(ir::Inst::GetTag { agg: p, .. }) = fb.insts.get(prefix) else {
         return None;
     };

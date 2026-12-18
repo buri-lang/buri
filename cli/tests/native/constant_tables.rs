@@ -101,7 +101,10 @@ const READ_COUNT: u64 = 1_000_000;
 /// backend. Each read built the table: an allocation, eight stores and a
 /// free, about 60 instructions on LLVM and 190 on copy-and-patch. Now no
 /// block is allocated and the table is never counted: LLVM reads one in
-/// under 12 instructions, and copy-and-patch in 51; the bounds are 20 and 55.
+/// under 12 instructions, and copy-and-patch in 51. Copy-and-patch then
+/// tested the tag of the option `getOr` makes after the read, as the list's
+/// release came first, though it does nothing; the read now goes straight to
+/// the value, in 48. The bounds are 20 and 50.
 #[test]
 fn reading_a_constant_table_in_a_loop_allocates_nothing() {
     let want = format!("{}\n", 36 * (READ_COUNT / 8));
@@ -111,7 +114,7 @@ fn reading_a_constant_table_in_a_loop_allocates_nothing() {
         let (instructions, blocks) = per_op(backend, &binary, "table", &[&n], READ_COUNT, &want);
         eprintln!("{backend}: {instructions:?} instructions a read, {blocks} blocks");
         assert_eq!(blocks, 0, "{backend}: blocks allocated reading a table");
-        let bound = if backend == "llvm" { 20 } else { 55 };
+        let bound = if backend == "llvm" { 20 } else { 50 };
         if let Some(instructions) = instructions {
             assert!(
                 instructions <= bound,
