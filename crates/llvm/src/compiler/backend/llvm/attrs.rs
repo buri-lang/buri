@@ -344,6 +344,12 @@ pub const FAST: u32 = 8;
 /// (`cli/runtime/lib.rs` §2).
 pub const C: u32 = 0;
 
+/// `preserve_mostcc`, for the private helpers that hold a splice's rare path
+/// ([`super::emit`]'s `buri.splice.N`). The helper saves the registers a C
+/// call would clobber, on its own slow path, so a loop around the splice keeps
+/// its values in them rather than moving each out and back on the way past.
+pub const PRESERVE_MOST: u32 = 14;
+
 pub fn set_convention(f: FunctionValue<'_>, conv: u32) {
     f.set_call_conventions(conv);
 }

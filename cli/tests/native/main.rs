@@ -794,6 +794,14 @@ mod held_calls;
 mod held_pushes;
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod stack_helpers;
+// A stack pushed onto and popped again: what it answers, and what a push or
+// a pop costs.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod stack_bursts;
+// A forest whose paths a find halves: what it answers, and what a query
+// costs.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod halving_finds;
 // A record of lists placed on by a function while its caller keeps it: what
 // it answers, and what a placement costs.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]

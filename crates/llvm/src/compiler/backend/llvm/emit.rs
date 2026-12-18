@@ -183,9 +183,10 @@ pub struct Unit<'ctx, 'a> {
     entries: Map<(Vec<Ty>, Ty, Option<usize>, bool), FunctionValue<'ctx>>,
     /// The C-ABI equality thunks of [`Job::Equal`], one per cell type.
     equals: Map<Ty, FunctionValue<'ctx>>,
-    /// The slow paths of [`Job::Splice`], by element type and the entry key
-    /// or past-in-place symbol they call.
-    splices: Map<(&'static str, Ty), FunctionValue<'ctx>>,
+    /// The slow paths of [`Job::Splice`], by element type, the entry key
+    /// or past-in-place symbol they call, and whether they are rare
+    /// ([`Slow::Rare`]).
+    splices: Map<(&'static str, Ty, bool), FunctionValue<'ctx>>,
     /// [`Unit::env_glue`]'s release, and its copy.
     env_release: Option<FunctionValue<'ctx>>,
     env_copy: Option<FunctionValue<'ctx>>,
@@ -690,12 +691,15 @@ struct Function<'ctx> {
     /// [`Function::sole`] as it was before the instruction being emitted.
     sole_before: Option<(ir::ValueId, IntValue<'ctx>)>,
     /// The list an open-coded push read, with whether it wrote in place, until
-    /// an instruction that can count runs. In place, the list's count is two,
-    /// the answer's and its own, so a drop of it then only writes the
-    /// answer's one back.
+    /// an instruction that can count runs. A drop of it then, in place, writes
+    /// nothing: the push left the count at the answer's one, since the drop
+    /// was next ([`Function::drops_next`]).
     lent: Option<(ir::ValueId, IntValue<'ctx>)>,
     /// [`Function::lent`] as it was before the instruction being emitted.
     lent_before: Option<(ir::ValueId, IntValue<'ctx>)>,
+    /// The value whose `decref` [`Function::lent`] reaches from the
+    /// instruction being emitted ([`drops_next`]).
+    drops_next: Option<ir::ValueId>,
     /// The lists held once wherever they are named ([`owned::find`]).
     owned: owned::Owned,
     /// Each list an edge takes over on the way into a parameter of
@@ -898,6 +902,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             sole_before: None,
             lent: None,
             lent_before: None,
+            drops_next: None,
             owned: self.owned_lists(
                 code,
                 held.and_then(|at| code.entry().params.get(at).copied()),
@@ -1006,6 +1011,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             b.to_end(state.block(id).start);
             let cancelled = self.cancelled_counts(&block.insts, &projections);
             let lends = self.lends(code, &block.insts, &cancelled);
+            let drops = drops_next(&block.insts, &cancelled, &lends);
             state.sole = None;
             state.lent = None;
             for (at, (inst, cancelled)) in block.insts.iter().zip(cancelled).enumerate() {
@@ -1023,6 +1029,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 state.lending = lending.flatten();
                 state.sole_before = held;
                 state.lent_before = lent;
+                state.drops_next = drops.get(at).copied().flatten();
                 self.inst(&mut state, code, inst);
                 state.sole_before = None;
                 state.lent_before = None;
@@ -3922,6 +3929,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         // A push onto a list held once, by [`owned`]'s reckoning, tests its
         // room alone.
         let held_push = splice == Splice::Push && state.owned.safe.contains(&list);
+        let quiet = splice == Splice::Push && state.drops_next == Some(list);
         // The branch's own condition, where it is one: LLVM folds the lent
         // list's release on it, and not on a phi at the join.
         let mut took = None;
@@ -3991,9 +3999,12 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let elem_align = Align::of(align.max(1));
         let new_len = match splice {
             Splice::Push => {
-                // The answer's reference, which the lent list's own leaves
-                // to its holder.
-                b.store(rc_at, word.const_int(2, false), Align::of(8));
+                // The answer's reference, beside the list's own. Where the
+                // list's drop comes next, the count stays at the one it was,
+                // and that drop writes nothing ([`Unit::decref`]).
+                if !quiet {
+                    b.store(rc_at, word.const_int(2, false), Align::of(8));
+                }
                 let slot = self.elem_at(b, base, len, stride, "splice.slot");
                 item.into_iter()
                     .for_each(|item| self.store_value(b, slot, &slots, align, item));
@@ -4033,10 +4044,13 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 b.memmove(slot, elem_align, next, elem_align, tail);
                 b.br(shifted);
                 b.to_end(shifted);
-                // The slot that frees up is zeroed: the block's glue walks its
-                // whole capacity.
-                let freed = self.elem_at(b, base, last, stride, "splice.freed");
-                b.memset(freed, elem_align, self.ctx.i8_type().const_zero(), stride_v);
+                // The slot that frees up is zeroed where the element holds
+                // counts: the block's glue walks its whole capacity. Past the
+                // end of a list of scalars, nothing reads a slot.
+                if release.is_some() {
+                    let freed = self.elem_at(b, base, last, stride, "splice.freed");
+                    b.memset(freed, elem_align, self.ctx.i8_type().const_zero(), stride_v);
+                }
                 last
             }
             Splice::Replace | Splice::Exchange => {
@@ -4077,7 +4091,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 let last = b.sub(len, one, "splice.len");
                 let freed = self.elem_at(b, base, last, stride, "splice.freed");
                 b.memmove(slot, elem_align, freed, elem_align, stride_v);
-                b.memset(freed, elem_align, self.ctx.i8_type().const_zero(), stride_v);
+                if release.is_some() {
+                    b.memset(freed, elem_align, self.ctx.i8_type().const_zero(), stride_v);
+                }
                 last
             }
             Splice::TakeAt => {
@@ -4136,7 +4152,15 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                     splice.past_in_place().filter(|_| known.is_none())
                 };
                 let out = (size, dalign);
-                Some(self.splice_slow(state, code, (entry, past, true), args, elem, out))
+                // A list this splice found held once misses only on room,
+                // rarely. A push onto one it tests the count of may miss on
+                // every call: the list it read is often still held.
+                let slow = if held_push || known.is_some() || splice != Splice::Push {
+                    Slow::Rare
+                } else {
+                    Slow::Cold
+                };
+                Some(self.splice_slow(state, code, (entry, past, slow), args, elem, out))
             }
         };
         if !unchanged {
@@ -4215,7 +4239,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     ///
     /// With `past`, it calls that symbol instead: the entry's path past its
     /// write in place, with the entry's arguments less `out`, answering the
-    /// list in registers. Unless `cold`, the call is a likely one.
+    /// list in registers. How often it runs is `slow`'s.
     ///
     /// One function per symbol and element type in a unit. It is `noinline`,
     /// or the inliner would put a function with one caller straight back.
@@ -4223,7 +4247,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         &mut self,
         state: &mut Function<'ctx>,
         code: &ir::Code,
-        (entry, past, cold): (&'static runtime::Entry, Option<&'static str>, bool),
+        (entry, past, slow): (&'static runtime::Entry, Option<&'static str>, Slow),
         args: &[ir::ValueId],
         elem: &Ty,
         out: (u32, u32),
@@ -4254,7 +4278,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 }
             }
         }
-        let key = (past.unwrap_or(entry.runs), *elem);
+        let cold = slow != Slow::Likely;
+        let key = (past.unwrap_or(entry.runs), *elem, slow == Slow::Rare);
         let f = match self.splices.get(&key) {
             Some(f) => *f,
             None => {
@@ -4276,6 +4301,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 if cold {
                     attrs::mark_out_of_line(self.ctx, f);
                 }
+                if slow == Slow::Rare {
+                    attrs::set_convention(f, attrs::PRESERVE_MOST);
+                }
                 self.splices.insert(key, f);
                 self.pending.push(Job::Splice {
                     value: f,
@@ -4286,7 +4314,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 f
             }
         };
-        let call = self.call_c(state.b, f, &argv);
+        let call = state.b.call(f, &argv);
+        attrs::set_call_convention(call, f.get_call_conventions());
         if cold {
             attrs::cold_call(self.ctx, call);
         }
@@ -5096,19 +5125,12 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             self.rc(state, code, v, Count::Release);
             return;
         };
-        // The list a push just wrote in place: its block was held once, and
-        // twice now, so the drop leaves the answer's count of one.
+        // The list a push just wrote in place, with this drop next: the push
+        // left the count at the answer's one, so the drop writes nothing.
         let b = state.b;
-        let word = self.ctx.i64_type();
-        let known = self.ctx.append_basic_block(state.value, "lent.known");
         let counted = self.ctx.append_basic_block(state.value, "lent.counted");
         let join = self.ctx.append_basic_block(state.value, "lent.done");
-        b.cond_br(take, known, counted);
-        b.to_end(known);
-        let [base, _] = repr::disassemble_n(b, self.get(state, v));
-        let rc_at = b.byte_offset(ptr(base), i64::from(HEADER_RC_OFFSET), "lent.rcp");
-        b.store(rc_at, word.const_int(1, false), Align::of(8));
-        b.br(join);
+        b.cond_br(take, join, counted);
         b.to_end(counted);
         self.rc(state, code, v, Count::Release);
         let b = state.b;
@@ -5850,7 +5872,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         elem: &Ty,
     ) {
         let (dslots, size, dalign) = self.dest_shape(code, dest);
-        let past = (entry, Some("buri_rt_map_replace_at_lent"), false);
+        let past = (entry, Some("buri_rt_map_replace_at_lent"), Slow::Likely);
         let (p, n) = self.splice_slow(state, code, past, args, elem, (size, dalign));
         state.observed.allocates = true;
         state.observed.opaque = true;
@@ -6129,7 +6151,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     /// and otherwise the runtime's (`buri_rt_list_reserve`). One per element
     /// type in a unit, small enough for LLVM to inline the test.
     fn reserve_list(&mut self, elem: &Ty) -> FunctionValue<'ctx> {
-        let key = ("buri_rt_list_reserve", *elem);
+        let key = ("buri_rt_list_reserve", *elem, false);
         if let Some(f) = self.splices.get(&key) {
             return *f;
         }
@@ -6263,7 +6285,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     /// (`buri_rt_list_owned`). One per element type in a unit, small enough
     /// for LLVM to inline the test and leave the call out of line.
     fn own_list(&mut self, elem: &Ty) -> FunctionValue<'ctx> {
-        let key = ("buri_rt_list_owned", *elem);
+        let key = ("buri_rt_list_owned", *elem, false);
         if let Some(f) = self.splices.get(&key) {
             return *f;
         }
@@ -7670,6 +7692,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             sole_before: None,
             lent: None,
             lent_before: None,
+            drops_next: None,
             owned: owned::Owned::default(),
             owned_args: Map::default(),
             reserves: Map::default(),
@@ -12410,6 +12433,46 @@ fn dropped_after_push(
         }
     }
     out
+}
+
+/// For each instruction, the value whose `decref` [`Function::lent`] carries
+/// to from it: the first later instruction that can count, where it is a
+/// `decref` the block emits, and every instruction between is one the lent
+/// flag passes ([`cannot_count`]) and the block emits too.
+fn drops_next(
+    insts: &[ir::Inst],
+    cancelled: &[bool],
+    lends: &Map<usize, Option<usize>>,
+) -> Vec<Option<ir::ValueId>> {
+    let mut out = Vec::with_capacity(insts.len());
+    // What an instruction at `k` hands on to the one before it.
+    let mut next = None;
+    for (k, inst) in insts.iter().enumerate().rev() {
+        out.push(next);
+        next = if cancelled.get(k) == Some(&true) || lends.get(&k) == Some(&None) {
+            None
+        } else if cannot_count(inst) {
+            next
+        } else if let ir::Inst::DecRef { value } = inst {
+            Some(*value)
+        } else {
+            None
+        };
+    }
+    out.reverse();
+    out
+}
+
+/// How often a splice's runtime call runs ([`Unit::splice_slow`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Slow {
+    /// On most calls.
+    Likely,
+    /// On some: the list may be held elsewhere.
+    Cold,
+    /// Only when the list runs out of room, through a helper that saves
+    /// the registers it clobbers ([`attrs::PRESERVE_MOST`]).
+    Rare,
 }
 
 fn cannot_count(inst: &ir::Inst) -> bool {
