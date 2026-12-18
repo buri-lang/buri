@@ -506,7 +506,7 @@ pub(crate) struct Task {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Who {
     Task(usize),
-    Thread(thread::ThreadId),
+    Thread(u64),
 }
 
 /// The caller, as [`Who`] names it.
@@ -931,7 +931,13 @@ thread_local! {
     static THREAD_SP: Cell<*mut u8> = const { Cell::new(std::ptr::null_mut()) };
     /// The task on this thread's stack, or null.
     static HERE: Cell<*const Task> = const { Cell::new(std::ptr::null()) };
+    /// This thread's number for [`Who::Thread`], or 0 before [`this_thread`]
+    /// first gives it one.
+    static NUMBER: Cell<u64> = const { Cell::new(0) };
 }
+
+/// The last number [`this_thread`] gave a thread.
+static NUMBERED: AtomicU64 = AtomicU64::new(0);
 
 /// **`#[inline(never)]` on all four of these, and it is load-bearing.**
 ///
@@ -967,11 +973,23 @@ fn thread_context() -> *mut u8 {
     THREAD_SP.with(Cell::get)
 }
 
-/// This thread's id, for [`Who::Thread`]. Out of line for the reason the four
-/// above are: `std` keeps the current thread in a thread-local too.
+/// This thread's number, for [`Who::Thread`]. Out of line for the reason the
+/// four above are.
+///
+/// A number of the runtime's own rather than `std`'s `ThreadId`, which is read
+/// from a handle `std` makes the first time a thread asks for it, in a block
+/// from the system allocator. On `main`'s thread that first time can come late,
+/// in a block another thread freed. musl's lock orders the two and helgrind
+/// can't see it, so every later read of the handle looked like a race. A number
+/// in a thread-local takes no block.
 #[inline(never)]
-fn this_thread() -> thread::ThreadId {
-    thread::current().id()
+fn this_thread() -> u64 {
+    NUMBER.with(|number| {
+        if number.get() == 0 {
+            number.set(NUMBERED.fetch_add(1, Ordering::Relaxed) + 1);
+        }
+        number.get()
+    })
 }
 
 /// The list `memory::buri_rt_stack_acquire` draws a Buri data stack from, when
@@ -2232,7 +2250,10 @@ fn permit_within(
 // wait still unsatisfied. The last part is what keeps it safe from a wake on
 // its way: a step that put its state back and then finished has satisfied the
 // wait it woke before its own context stops counting, and [`stuck`] reads that
-// from the tables rather than from whether the waiter has run yet.
+// from the tables rather than from whether the waiter has run yet. Nothing
+// moves under that reading: a held context lets go only by taking [`WAITS`],
+// which [`quiet`] holds, and with every context held and no timer left only a
+// held one could start anything.
 
 /// Contexts alive, in the high half, and contexts held, in the low half: one
 /// word, so that a reading of both is a reading of one moment.
@@ -2392,12 +2413,20 @@ fn quiet(w: &mut Waits) {
     if !ENROLLED.load(Ordering::SeqCst) {
         return;
     }
-    let contexts = CONTEXTS.load(Ordering::SeqCst);
-    if contexts >> 32 != contexts & (ONE_LIVE - 1) {
-        return;
-    }
-    if timers_pending() || FIRING.load(Ordering::SeqCst) > 0 {
-        return;
+    // The timers first, and the count under their lock. A timer is taken to
+    // fire only under it, so with none pending and none firing no body can
+    // start before the count is read, and one that already ended counted what
+    // it started before [`FIRING`] let it go. Read the other way round, a body
+    // could start a task between the two reads, and the count would miss it.
+    {
+        let timers = timers();
+        if !timers.due.is_empty() || FIRING.load(Ordering::SeqCst) > 0 {
+            return;
+        }
+        let contexts = CONTEXTS.load(Ordering::SeqCst);
+        if contexts >> 32 != contexts & (ONE_LIVE - 1) {
+            return;
+        }
     }
     if w.held.iter().any(|wait| wait.expired) || !w.held.iter().all(|wait| stuck(&wait.on)) {
         return;
