@@ -833,7 +833,9 @@ pub fn errors(xml: &str) -> Vec<Error> {
                         let field = |name: &str| element(frame, name).map(|(v, _)| unescape(v));
                         let name = field("fn").map(|f| without_hash(&f));
                         let place = match (field("file"), field("line"), field("obj")) {
-                            (Some(file), Some(line), _) => format!("{file}:{line}"),
+                            (Some(file), Some(line), _) => {
+                                format!("{}:{line}", library_file(field("dir"), file))
+                            }
                             (_, _, Some(obj)) => format!("in {obj}"),
                             _ => String::new(),
                         };
@@ -872,6 +874,23 @@ pub fn errors(xml: &str) -> Vec<Error> {
         });
     }
     found
+}
+
+/// A frame's file, as `library/<crate>/src/…` when it is the `std` a crate
+/// inlined.
+///
+/// Without `rust-src` that `std` is named as the prebuilt one names it,
+/// relative, and helgrind gives the whole `library/…` path as the file. With
+/// `rust-src`, rustc names its sources in the toolchain instead, and helgrind
+/// splits that absolute path into a directory and a bare file name.
+fn library_file(dir: Option<String>, file: String) -> String {
+    match dir
+        .as_deref()
+        .and_then(|d| d.split_once("/lib/rustlib/src/rust/"))
+    {
+        Some((_, library)) => format!("{library}/{file}"),
+        None => file,
+    }
 }
 
 /// The first `<tag>…</tag>` in `xml`: its body, and what follows it.
@@ -1126,6 +1145,19 @@ fn a_race_ordered_by_code_helgrind_cannot_see_is_not_ours() {
          <frame><fn>{closure#0}</fn><file>rt.rs</file><line>3493</line></frame></stack></error>",
     );
     assert_eq!(notify[0].unseen_order(), Some("std's Condvar"));
+    // The same `std` named by a toolchain with `rust-src`: helgrind gives the
+    // directory and the bare file name apart.
+    let src = "/nix/store/x-rust-minimal-1.99.0/lib/rustlib/src/rust/library";
+    let from_source = errors(&format!(
+        "<error><kind>Race</kind><stack>\
+         <frame><fn>atomic_load&lt;u8&gt;</fn><dir>{src}/core/src/sync</dir><file>atomic.rs</file><line>3994</line></frame>\
+         <frame><fn>get</fn><dir>{src}/std/src/sync</dir><file>poison.rs</file><line>138</line></frame>\
+         <frame><fn>lock&lt;()&gt;</fn><dir>/r/tokio-1.53.1/src/loom/std</dir><file>mutex.rs</file><line>22</line></frame>\
+         <frame><fn>&lt;tokio::runtime::park::Inner&gt;::unpark</fn><dir>/r/tokio-1.53.1/src/runtime</dir><file>park.rs</file><line>201</line></frame>\
+         </stack></error>"
+    ));
+    assert_eq!(from_source[0].unseen_order(), Some("std's Mutex"));
+    assert_eq!(from_source[0].culprit(), "lock<()>");
 }
 
 #[test]
