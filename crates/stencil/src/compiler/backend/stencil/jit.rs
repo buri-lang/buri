@@ -180,6 +180,30 @@ impl Bind {
     }
 }
 
+/// [`Jit::emit_key`]'s compiler bug: no stencil `key` in `lib`.
+#[cold]
+#[inline(never)]
+fn no_stencil(key: KeyArg<'_>, lib: &Library) -> ! {
+    crate::diagnostics::ice(&format!(
+        "stencil: no stencil {} in {}",
+        match key {
+            KeyArg::Literal(k) | KeyArg::Spelled(k) => k.to_string(),
+            KeyArg::At(i) => format!("#{i}"),
+        },
+        lib.config
+    ))
+}
+
+/// [`Jit::emit_key`]'s compiler bug: stencil `key` has a hole for `slot`
+/// that the call site bound nothing to.
+#[cold]
+#[inline(never)]
+fn unbound(key: &str, slot: Slot) -> ! {
+    crate::diagnostics::ice(&format!(
+        "stencil: stencil {key} has an unbound hole {slot}"
+    ))
+}
+
 /// The bind for hole `h`, where the caller named it. Asked for every hole of
 /// every emitted stencil, so it is inlined. A symbol's code is
 /// [`abi::NO_SLOT`](super::abi::NO_SLOT), which no bind has.
@@ -2396,17 +2420,7 @@ impl<'a> Jit<'a> {
     fn emit_key(&mut self, key: KeyArg<'_>, binds: &[Bind]) {
         let lib: &'static Library = self.lib;
         let found = self.index_of(key).and_then(|i| lib.stencil(i));
-        let mut s = match found {
-            Some(found) => found,
-            None => crate::diagnostics::ice(&format!(
-                "stencil: no stencil {} in {}",
-                match key {
-                    KeyArg::Literal(k) | KeyArg::Spelled(k) => k.to_string(),
-                    KeyArg::At(i) => format!("#{i}"),
-                },
-                lib.config
-            )),
-        };
+        let mut s = found.unwrap_or_else(|| no_stencil(key, lib));
         // A stencil that calls has the zero-register prototype, so it goes on
         // to `_JIT_CONT0`, whether or not that branch is its last word. One
         // that does implies `may_call`: `calls <= may_call`.
@@ -2477,14 +2491,7 @@ impl<'a> Jit<'a> {
         // value: they go into this unit's pool and the references are aimed at
         // the copy. Only x86-64 has any (`library::ConstRef`).
         if !s.const_refs.is_empty() {
-            let base = self.spilled_pool(s);
-            for c in &s.const_refs {
-                self.region.pool_ref_pc32(
-                    at + u64::from(c.field),
-                    at + u64::from(c.insn_end),
-                    base + u64::from(c.at),
-                );
-            }
+            self.const_refs(s, at);
         }
         self.patched += s.holes.len() as u64;
         for (i, h) in s.holes.iter().enumerate() {
@@ -2507,13 +2514,26 @@ impl<'a> Jit<'a> {
                     // Which slots a stencil has is the library's, and which
                     // ones a call site binds is the emitter's: only a type per
                     // stencil would tie the two together.
-                    HoleName::Slot(slot) => crate::diagnostics::ice(&format!(
-                        "stencil: stencil {key} has an unbound hole {slot}"
-                    )),
+                    HoleName::Slot(slot) => unbound(key, *slot),
                 }
                 continue;
             };
             self.patch_hole(at, end, h, b);
+        }
+    }
+
+    /// Aims the references to `s`'s spilled constants, in its copy at `at`,
+    /// at the unit's pool. Out of line: only x86-64 has any.
+    #[cold]
+    #[inline(never)]
+    fn const_refs(&mut self, s: &Stencil, at: u64) {
+        let base = self.spilled_pool(s);
+        for c in &s.const_refs {
+            self.region.pool_ref_pc32(
+                at + u64::from(c.field),
+                at + u64::from(c.insn_end),
+                base + u64::from(c.at),
+            );
         }
     }
 
