@@ -1126,6 +1126,23 @@ fn moves(o: &mut Out) {
          (const char *)fp + OFF(_JIT_D), OFF(_JIT_P)); TAIL; }"
             .into(),
     );
+    // A list of constant numbers (`Inst::MakeArray`): the zero-filled block
+    // at `R`, whose first use copies in the capacity and elements, `N` words
+    // from the pool's `M` on, and stores the `IMMORTAL` count last, so that a
+    // thread that reads it reads the elements too. `C` is the length. The
+    // empty `asm` keeps the loop a loop, not a `memcpy` call.
+    o.push(
+        "list/const",
+        "void $NAME(ARGS) { uint64_t *h = (uint64_t *)(uintptr_t)_JIT_R; \
+         if (__builtin_expect(__atomic_load_n(h, __ATOMIC_ACQUIRE) == 0, 0)) { \
+         uint64_t *d = h + 1; const uint64_t *s = (const uint64_t *)(uintptr_t)_JIT_M + 1; \
+         for (uint64_t n = OFF(_JIT_N); n; n--) { *d++ = *s++; \
+         __asm__ volatile(\"\" : \"+r\"(d), \"+r\"(s) :: \"memory\"); } \
+         __atomic_store_n(h, (uint64_t)-1, __ATOMIC_RELEASE); } \
+         AT(uint64_t, _JIT_D) = (uint64_t)(uintptr_t)(h + 2); \
+         *(uint64_t *)((char *)fp + OFF(_JIT_D) + 8) = OFF(_JIT_C); TAIL; }"
+            .into(),
+    );
     o.push(
         "box/n",
         "void $NAME(ARGS0) { uint64_t p = buri_rt_alloc(OFF(_JIT_N)); \
