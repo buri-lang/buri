@@ -17,8 +17,8 @@
 //!
 //! **When.** The block has one parameter, constants, then the read of that
 //! parameter's tag, and ends in a switch on it. A constant moves when every
-//! read of it is in one arm, and the switch is that arm's only way in, so the
-//! constant is made on every path that reads it.
+//! read of it is in one arm. Made at the front of the block that reads it,
+//! it is made on every path that reads it, whichever way the path came in.
 
 use crate::compiler::middle::ir::{BlockId, Code, Inst, PerValue, Term};
 
@@ -63,7 +63,6 @@ pub fn sink(code: &mut Code) {
             };
         }
     }
-    let preds = code.preds();
     for s in switches {
         let arms: Vec<BlockId> = code.get(s).term.targets().map(|t| t.block).collect();
         let mut moved: Vec<(BlockId, Inst)> = Vec::new();
@@ -74,7 +73,7 @@ pub fn sink(code: &mut Code) {
             let Some(Some(arm)) = *reader.get(*dest) else {
                 continue;
             };
-            if arms.contains(&arm) && preds.get(arm).iter().all(|p| *p == s) {
+            if arms.contains(&arm) {
                 moved.push((arm, inst.clone()));
             }
         }
