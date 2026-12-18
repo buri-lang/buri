@@ -2317,6 +2317,26 @@ fn splices(o: &mut Out) {
                  }} else {{ buri_rt_map_replace_at(p, n, a, x, s, 0, 0, 0, d); }} TAIL0; }}"
             ),
         );
+        // The same write at each stride up to eight words, the copy
+        // straight-line: a loop on the path that calls nothing keeps clang
+        // from moving the call's register saves onto the call's own path.
+        for w in 1..=8u32 {
+            let head = head.replace(
+                "uint64_t s = OFF(_JIT_N), w = s / 8;",
+                &format!("uint64_t s = {w} * 8;"),
+            );
+            let copy: String = (0..w).map(|k| format!("at[{k}] = x[{k}]; ")).collect();
+            o.push(
+                &format!("splice/put{suffix}/{w}"),
+                format!(
+                    "void $NAME(ARGS0) {{ {head} {item} \
+                     if (__builtin_expect_with_probability((uint64_t)a < n && {sole}, 1, 0.9)) {{ \
+                       uint64_t *at = (uint64_t *)(p + (uint64_t)a * s); {copy}\
+                       d[0] = p; d[1] = n; \
+                     }} else {{ buri_rt_map_replace_at(p, n, a, x, s, 0, 0, 0, d); }} TAIL0; }}"
+                ),
+            );
+        }
         o.push(
             &format!("splice/ins{suffix}"),
             format!(

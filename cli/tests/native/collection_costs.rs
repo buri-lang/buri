@@ -757,6 +757,38 @@ fn a_generic_swap_with_two_callers_inlines() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// **A `replaceAt` that writes in place saves no registers, on
+/// copy-and-patch.** Its stencil copied the element a word at a time in a
+/// loop over a stride it read at run time, and the loop kept clang from
+/// moving the register saves the runtime call needs onto the call's own
+/// path. A write step of a list of `Int`s cost 76 instructions and one of
+/// two-word records 92. Each stride up to eight words now has its own
+/// stencil, whose copy is straight-line: 59 and 75. The bounds are 63 and 80.
+#[test]
+fn a_replace_at_in_place_saves_no_registers() {
+    const STEPS: u64 = 1_000_000;
+    let steps = STEPS.to_string();
+    let args = [steps.as_str()];
+    let want = format!("{}\n", STEPS + 64);
+    let mut failures = Vec::new();
+    for (backend, build) in crate::e2e::probed_backends() {
+        if backend == "llvm" {
+            continue;
+        }
+        for (name, source, bound) in [("ints", LIST_SWAPS, 63), ("records", RECORD_SWAPS, 80)] {
+            let binary = build(&format!("replace_at_{name}"), source);
+            let (write, _) = per_op(backend, &binary, "write", &args, STEPS, &want);
+            eprintln!("{backend}: {name} write {write:?} instructions a step");
+            if let Some(write) = write.filter(|w| *w > bound) {
+                failures.push(format!(
+                    "{backend}: a write step of {name} is {write} instructions, over {bound}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// A search tree of the keys 0 to 1023, each holding twice its key, and
 /// `mode` asked of it for `ops` keys in turn: `get` answers the number a node
 /// holds, and `has` answers whether the key is there. `main` takes the mode and

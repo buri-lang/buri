@@ -49,7 +49,7 @@
 // the stencil library holds, read from `abi.rs` — the one file the library
 // builder and this emitter both compile — rather than written down twice.
 use super::abi::{Jump, Lit, Word, MAX_FLOAT_ARGS as MAX_FLOAT, MAX_INT_ARGS as MAX_INT};
-use super::jit::{Bind, Fn2, Jit, Sym, V};
+use super::jit::{Bind, Fn2, Jit, KeyArg, Sym, V};
 use super::runtime::{self, Arg, CScalar, Entry, Extra, OptRepr, Ret, BURI_OK};
 use crate::compiler::backend::counts::Op;
 use crate::compiler::middle::ir::{self, Answer};
@@ -1190,6 +1190,13 @@ impl Jit<'_> {
             Word::R.ext(runtime::SHARED_MASK)
         } else {
             Word::R.lit(0)
+        };
+        // A stride with a stencil of its own (`sources.rs::splices`).
+        let fixed = key![key, "/", stride / 8];
+        let key = if self.has(&fixed) {
+            KeyArg::Spelled(fixed.as_str())
+        } else {
+            KeyArg::Literal(key)
         };
         self.emit(
             key,
