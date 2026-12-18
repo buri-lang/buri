@@ -1,0 +1,300 @@
+// Ordered maps at struct keys that derive `Ordered`: keys of one `Str` or one
+// `Int` at any depth, of several `Int`s or `Str`s, of mixed fields, of no
+// fields, and of a field with its own `compare`. Each finds, bounds, lists
+// and removes keys in the order the derived `compare` gives.
+from "core/list" import * as list;
+from "core/order" import { Equal, Order, Ordered, Show };
+from "core/orderedmap" import * as orderedmap;
+from "core/orderedmap" import { OrderedMap };
+from "core/str" import * as str;
+
+// Tests only.
+from "core/testing/assert" import * as assert;
+from "platform/effect" import { Allocator };
+from "platform/effect/testing" import { alloc };
+
+derive Equal, Ordered, Show for Name;
+/// A key that is one `Str`, as an id type is.
+struct Name(Str);
+
+derive Equal, Ordered for Id;
+/// A key that is one `Int`.
+struct Id(Int);
+
+derive Equal, Ordered for Boxed;
+/// A key that is one key of any type.
+struct Boxed<T>(T);
+
+/// An `Int` that sorts backwards, by its own `compare`.
+struct Backwards(Int);
+
+impl Equal for Backwards {
+    fn equal(self, other: Backwards): Bool {
+        self.0 == other.0
+    }
+}
+
+impl Ordered for Backwards {
+    fn compare(self, other: Backwards): Order {
+        if (self.0 < other.0) {
+            Order.Greater
+        } else if (self.0 > other.0) {
+            Order.Less
+        } else {
+            Order.Equal
+        }
+    }
+}
+
+derive Equal, Ordered for Reversed;
+/// A key whose one field sorts backwards, so it does too.
+struct Reversed(Backwards);
+
+test "keys that are one Str go where the Str puts them" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let named = fn(c, i) => Name(str.format(c, "key-${i * 137 % 300}"));
+    let m = list
+        .range(ctx, 0, 300)
+        .foldCtx(
+            ctx,
+            fn(c, acc: OrderedMap<Name, Int>, i) => acc.insert(c, named(c, i), i),
+            orderedmap.empty<Name, Int>(),
+        );
+    let names = list.range(ctx, 0, 300).mapCtx(ctx, named);
+    assert.isTrue(names.all(fn(k) => m.has(k)));
+    let absent = names.mapCtx(ctx, fn(c, k) => Name(str.format(c, "${k.0}!")));
+    assert.isFalse(absent.any(fn(k) => m.has(k)));
+    assert.equal(m.floor(Name("key-19!")).map(fn(e) => e.0), .Some(Name("key-19")));
+    assert.equal(m.ceiling(Name("key-19!")).map(fn(e) => e.0), .Some(Name("key-190")));
+    assert.equal(
+        m.keys(ctx).map(ctx, fn(k) => k.0),
+        names.map(ctx, fn(k) => k.0).sort(ctx),
+    );
+    let kept = names.foldCtx(
+        ctx,
+        fn(c, acc: OrderedMap<Name, Int>, k) => {
+            if (k.0.endsWith("7")) { acc.remove(c, k) } else { acc }
+        },
+        m,
+    );
+    assert.equal(kept.length(), 270);
+    assert.isFalse(kept.has(Name("key-7")));
+    assert.isTrue(kept.has(Name("key-8")));
+}
+
+test "keys that are one Int, however deep, go where the Int puts them" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let m = list
+        .range(ctx, 0, 300)
+        .foldCtx(
+            ctx,
+            fn(c, acc: OrderedMap<Boxed<Id>, Int>, i) => {
+                acc.insert(c, Boxed(Id(i * 137 % 300 * 2 - 300)), i)
+            },
+            orderedmap.empty<Boxed<Id>, Int>(),
+        );
+    let held = fn(k: Int) => m.has(Boxed(Id(k)));
+    assert.isTrue(list.range(ctx, -150, 150).all(fn(k) => held(k * 2)));
+    assert.isFalse(list.range(ctx, -150, 150).any(fn(k) => held(k * 2 + 1)));
+    assert.equal(m.floor(Boxed(Id(7))).map(fn(e) => ((e.0).0).0), .Some(6));
+    assert.equal(m.ceiling(Boxed(Id(7))).map(fn(e) => ((e.0).0).0), .Some(8));
+    assert.equal(
+        m.keys(ctx).map(ctx, fn(k) => (k.0).0),
+        list.range(ctx, -150, 150).map(ctx, fn(k) => k * 2),
+    );
+}
+
+derive Equal, Ordered for When;
+/// A key of two `Int`s, sorted by the first and then the second.
+struct When {
+    at: Int,
+    seq: Int,
+}
+
+derive Equal, Ordered, Show for Field;
+/// A key of a `Str` inside a struct and a `Str`.
+struct Field {
+    owner: Name,
+    attribute: Str,
+}
+
+derive Equal, Ordered for Labeled;
+/// A key of a `Str` and an `Int`.
+struct Labeled {
+    label: Str,
+    rank: Int,
+}
+
+derive Equal, Ordered for Blank;
+/// A key with nothing in it, so every one is the same key.
+struct Blank {}
+
+derive Equal, Ordered for Tagged;
+/// A key of an `Int` and a `Str`.
+struct Tagged {
+    rank: Int,
+    tag: Str,
+}
+
+test "keys of two Ints sort by the first and then the second" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let m = list
+        .range(ctx, 0, 400)
+        .foldCtx(
+            ctx,
+            fn(c, acc: OrderedMap<When, Int>, i) => {
+                let j = i * 137 % 400;
+                acc.insert(c, When { at: j / 20 - 10, seq: 19 - j % 20 }, j)
+            },
+            orderedmap.empty<When, Int>(),
+        );
+    assert.equal(m.length(), 400);
+    assert.equal(m.get(When { at: -10, seq: 19 }), .Some(0));
+    assert.equal(m.get(When { at: 3, seq: 0 }), .Some(279));
+    assert.equal(m.get(When { at: 3, seq: 20 }), .None);
+    assert.equal(m.floor(When { at: 4, seq: -1 }).map(fn(e) => e.1), .Some(260));
+    assert.equal(m.ceiling(When { at: 3, seq: 20 }).map(fn(e) => e.1), .Some(299));
+    assert.equal(
+        m.values(ctx),
+        list.range(ctx, 0, 400).map(ctx, fn(k) => k / 20 * 20 + 19 - k % 20),
+    );
+    let kept = list
+        .range(ctx, 0, 400)
+        .foldCtx(
+            ctx,
+            fn(c, acc: OrderedMap<When, Int>, j) => {
+                if (j % 3 == 0) {
+                    acc.remove(c, When { at: j / 20 - 10, seq: 19 - j % 20 })
+                } else {
+                    acc
+                }
+            },
+            m,
+        );
+    assert.equal(kept.length(), 266);
+    assert.isFalse(kept.has(When { at: -10, seq: 19 }));
+    assert.isTrue(kept.has(When { at: -10, seq: 18 }));
+}
+
+test "keys of Strs, one inside a struct, sort by each in turn" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let field = fn(c, i) => {
+        Field {
+            owner: Name(str.format(c, "e${i % 7}")),
+            attribute: str.format(c, "a${i * 13 % 50}"),
+        }
+    };
+    let m = list
+        .range(ctx, 0, 350)
+        .foldCtx(
+            ctx,
+            fn(c, acc: OrderedMap<Field, Int>, i) => acc.insert(c, field(c, i), i),
+            orderedmap.empty<Field, Int>(),
+        );
+    let fields = list.range(ctx, 0, 350).mapCtx(ctx, field);
+    assert.isTrue(fields.all(fn(k) => m.has(k)));
+    assert.isFalse(m.has(Field { owner: Name("e7"), attribute: "a0" }));
+    assert.isFalse(m.has(Field { owner: Name("e1"), attribute: "a" }));
+    assert.equal(
+        m
+            .ceiling(Field { owner: Name("e1"), attribute: "a" })
+            .map(fn(e) => e.0.attribute),
+        .Some("a0"),
+    );
+    assert.equal(
+        m.floor(Field { owner: Name("e2"), attribute: "" }).map(fn(e) => e.0),
+        .Some(Field { owner: Name("e1"), attribute: "a9" }),
+    );
+    assert.equal(
+        m
+            .keys(ctx)
+            .mapCtx(ctx, fn(c, k) => str.format(c, "${k.owner.0}/${k.attribute}")),
+        fields
+            .mapCtx(ctx, fn(c, k) => str.format(c, "${k.owner.0}/${k.attribute}"))
+            .sort(ctx),
+    );
+}
+
+test "keys of an Int and a Str sort by the Int and then the Str" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let m = list
+        .range(ctx, 0, 120)
+        .foldCtx(
+            ctx,
+            fn(c, acc: OrderedMap<Tagged, Int>, i) => {
+                acc.insert(c, Tagged { rank: i % 4, tag: str.format(c, "t${i}") }, i)
+            },
+            orderedmap.empty<Tagged, Int>(),
+        );
+    assert.equal(m.get(Tagged { rank: 2, tag: "t10" }), .Some(10));
+    assert.equal(m.get(Tagged { rank: 3, tag: "t10" }), .None);
+    assert.equal(m.first().map(fn(e) => e.1), .Some(0));
+    assert.equal(m.last().map(fn(e) => e.1), .Some(99));
+}
+
+test "keys of a Str and an Int sort by the Str and then the Int" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let m = list
+        .range(ctx, 0, 120)
+        .foldCtx(
+            ctx,
+            fn(c, acc: OrderedMap<Labeled, Int>, i) => {
+                acc.insert(
+                    c,
+                    Labeled { label: str.format(c, "l${i % 3}"), rank: 0 - i },
+                    i,
+                )
+            },
+            orderedmap.empty<Labeled, Int>(),
+        );
+    assert.equal(m.get(Labeled { label: "l1", rank: -4 }), .Some(4));
+    assert.equal(m.get(Labeled { label: "l1", rank: -3 }), .None);
+    assert.equal(m.first().map(fn(e) => e.1), .Some(117));
+    assert.equal(m.last().map(fn(e) => e.1), .Some(2));
+}
+
+test "keys with no fields are all one key" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let m = orderedmap
+        .empty<Blank, Int>()
+        .insert(ctx, Blank {}, 1)
+        .insert(ctx, Blank {}, 2);
+    assert.equal(m.length(), 1);
+    assert.equal(m.get(Blank {}), .Some(2));
+}
+
+test "a key whose one field sorts by its own compare sorts that way" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let m = list
+        .range(ctx, 0, 100)
+        .foldCtx(
+            ctx,
+            fn(c, acc: OrderedMap<Reversed, Int>, i) => {
+                acc.insert(c, Reversed(Backwards(i * 37 % 100)), i)
+            },
+            orderedmap.empty<Reversed, Int>(),
+        );
+    assert.equal(
+        m.keys(ctx).map(ctx, fn(k) => (k.0).0),
+        list.range(ctx, 0, 100).map(ctx, fn(k) => 99 - k),
+    );
+    assert.isTrue(m.has(Reversed(Backwards(42))));
+    assert.isFalse(m.has(Reversed(Backwards(100))));
+    assert.equal(m.floor(Reversed(Backwards(-1))).map(fn(e) => ((e.0).0).0), .Some(0));
+}

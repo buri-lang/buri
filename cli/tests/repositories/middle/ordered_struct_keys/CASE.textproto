@@ -1,0 +1,20 @@
+# Ordered maps at struct keys that derive `Ordered`, whose fields come down to
+# `Int`s, `Str`s, both or neither. Both backends run every block, with the heap
+# checked natively, in a debug build and in a release one.
+#
+# Schema: the repository-case manifest, cli/tests/harness/case.rs. Textproto,
+# but not a Buri file: only repo/ below is a Buri repository.
+
+doc: "an ordered map at a struct key keeps its keys in the order the struct's compare gives"
+
+run {
+  args: ["test", "//lib/keys", "--force"]
+  exit: 0
+  golden: "test.txt"
+}
+
+run {
+  args: ["test", "//lib/keys", "--force", "--release"]
+  exit: 0
+  golden: "test.txt"
+}
