@@ -781,7 +781,11 @@ mod counted_pushes;
 // a push costs.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod held_calls;
+// A stack machine whose stack small functions pop and combine: what it
+// answers, and what an operation costs.
 mod held_pushes;
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod stack_helpers;
 // A record of lists placed on by a function while its caller keeps it: what
 // it answers, and what a placement costs.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]

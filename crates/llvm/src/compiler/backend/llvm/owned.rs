@@ -23,10 +23,16 @@
 //! than the splices' own tests.
 //!
 //! A call of a function the same unit defines counts too ([`ListUse::Call`]).
-//! Where the callee takes a list parameter over on its way in, a caller that
-//! holds the list once calls a variant that skips the test, and the list counts
-//! as spliced. Where every return of the callee answers a list held once, so
-//! does the call.
+//! Where the callee takes a list parameter over on its way in, or splices it
+//! and names it nowhere else, a caller that holds the list once calls a
+//! variant that skips the test, and the list counts as spliced. Where every
+//! return of the callee answers a list held once, so does the call.
+//!
+//! A splice other than a push answers a list held once wherever the list it
+//! took is held once ([`ListUse::Splice`]'s `keeps`): in place, or past the
+//! list's end, the answer is the same block. So does a call that a list held
+//! once makes answer one. A stack popped by a helper stays held once, and so
+//! skips the count test on its next splice too.
 
 use crate::compiler::middle::ir;
 use crate::hash::{Map, Set};
@@ -35,19 +41,26 @@ use crate::hash::{Map, Set};
 pub enum ListUse {
     /// A splice open-coded on LLVM, which takes `list` and answers `dest`.
     /// `fresh` says the answer is held once.
+    /// `keeps` says the answer is held once wherever `list` is.
     Splice {
         list: ir::ValueId,
         dest: ir::ValueId,
         fresh: bool,
+        keeps: bool,
     },
     /// A call of a function this unit defines ([`Owned::answers`]). `list`
-    /// is the argument the callee takes over on its way in, if any, and
-    /// `fresh` says the callee answers a list held once.
+    /// is the argument the callee takes over on its way in, if any,
+    /// `fresh` says the callee answers a list held once, and `keeps` that it
+    /// does wherever `list` is held once.
     Call {
         list: Option<ir::ValueId>,
         dest: ir::ValueId,
         fresh: bool,
+        keeps: bool,
     },
+    /// A call into the runtime that takes `list` over, such as `take`, and
+    /// tests its count itself.
+    Gives(ir::ValueId),
     /// An operation that only reads `list`, such as `list.length`.
     Reads(ir::ValueId),
     Other,
@@ -65,6 +78,10 @@ pub struct Owned {
     /// Every return answers a list held once, so a caller may write it in
     /// place.
     pub answers: bool,
+    /// The parameter [`find`] was told is held once is spliced, or handed to
+    /// a call that takes it over, and named nowhere that could count it: a
+    /// caller holding the list once gains by saying so.
+    pub takes: bool,
 }
 
 /// The lists in `code` that are held once, given what each intrinsic call
@@ -86,6 +103,8 @@ pub fn find(
     // The blocks each list is spliced in, and each element read's list.
     let mut splices: Vec<(ir::ValueId, usize)> = Vec::new();
     let mut elements: Vec<(ir::ValueId, ir::ValueId)> = Vec::new();
+    // Each answer held once wherever the list it took is, with that list.
+    let mut follows: Vec<(ir::ValueId, ir::ValueId)> = Vec::new();
     for (at, block) in code.blocks().iter().enumerate() {
         for inst in &block.insts {
             match inst {
@@ -109,11 +128,14 @@ pub fn find(
                     list,
                     dest,
                     fresh: f,
+                    keeps,
                 } => {
                     spliced.insert(list);
                     splices.push((list, at));
                     if f {
                         fresh.push(dest);
+                    } else if keeps {
+                        follows.push((list, dest));
                     }
                     Some(list)
                 }
@@ -121,6 +143,7 @@ pub fn find(
                     list,
                     dest,
                     fresh: f,
+                    keeps,
                 } => {
                     if f {
                         fresh.push(dest);
@@ -129,10 +152,13 @@ pub fn find(
                         spliced.insert(list);
                         splices.push((list, at));
                         called.insert(list);
+                        if keeps && !f {
+                            follows.push((list, dest));
+                        }
                     }
                     list
                 }
-                ListUse::Reads(list) => Some(list),
+                ListUse::Reads(list) | ListUse::Gives(list) => Some(list),
                 ListUse::Other => None,
             };
             // The list once, and nothing else.
@@ -202,7 +228,52 @@ pub fn find(
             }
         }
     }
-    let known: Set<ir::ValueId> = fresh.into_iter().filter(|v| !shared.contains(v)).collect();
+    let mut known: Set<ir::ValueId> = fresh.into_iter().filter(|v| !shared.contains(v)).collect();
+    // Grows with `known`, through each answer held once where its list is.
+    let (useful, safe, joined) = loop {
+        let (useful, safe, joined) = held_once(
+            code, &known, &passed, &incoming, &home, &spliced, &called, &splices, &elements,
+            &is_list,
+        );
+        let more: Vec<ir::ValueId> = (follows.iter())
+            .filter(|(list, dest)| {
+                joined.contains(list) && !shared.contains(dest) && !known.contains(dest)
+            })
+            .map(|(_, dest)| *dest)
+            .collect();
+        if more.is_empty() {
+            break (useful, safe, joined);
+        }
+        known.extend(more);
+    };
+    let answers = code.blocks().iter().all(|b| match b.term {
+        ir::Term::Return(v) => joined.contains(&v),
+        _ => true,
+    });
+    let takes = held.is_some_and(|h| safe.contains(&h) && spliced.contains(&h));
+    Owned {
+        safe,
+        entered: useful,
+        answers,
+        takes,
+    }
+}
+
+/// The lists held once, given those `known` to be: the parameters whose edges
+/// take their list over, everything held once, and the joins of those.
+#[allow(clippy::too_many_arguments)]
+fn held_once(
+    code: &ir::Code,
+    known: &Set<ir::ValueId>,
+    passed: &Map<ir::ValueId, Vec<ir::ValueId>>,
+    incoming: &Map<ir::ValueId, Vec<ir::ValueId>>,
+    home: &Map<ir::ValueId, usize>,
+    spliced: &Set<ir::ValueId>,
+    called: &Set<ir::ValueId>,
+    splices: &[(ir::ValueId, usize)],
+    elements: &[(ir::ValueId, ir::ValueId)],
+    is_list: &impl Fn(ir::ValueId) -> bool,
+) -> (Set<ir::ValueId>, Set<ir::ValueId>, Set<ir::ValueId>) {
     // A parameter some edge passes a list held once.
     let mut flagged: Set<ir::ValueId> = Set::default();
     let mut work: Vec<ir::ValueId> = known.iter().copied().collect();
@@ -223,7 +294,7 @@ pub fn find(
             spliced.contains(p)
                 && (called.contains(p)
                     || !(home.get(p))
-                        .is_some_and(|h| walks(code, *p, *h, &splices, &elements, &is_list)))
+                        .is_some_and(|h| walks(code, *p, *h, splices, elements, is_list)))
         })
         .collect();
     let mut work: Vec<ir::ValueId> = useful.iter().copied().collect();
@@ -239,7 +310,7 @@ pub fn find(
     let mut joined = safe.clone();
     loop {
         let before = joined.len();
-        for (p, args) in &incoming {
+        for (p, args) in incoming {
             if args.iter().all(|a| joined.contains(a)) {
                 joined.insert(*p);
             }
@@ -248,15 +319,7 @@ pub fn find(
             break;
         }
     }
-    let answers = code.blocks().iter().all(|b| match b.term {
-        ir::Term::Return(v) => joined.contains(&v),
-        _ => true,
-    });
-    Owned {
-        safe,
-        entered: useful,
-        answers,
-    }
+    (useful, safe, joined)
 }
 
 /// Whether the loop that carries list `p` in a block parameter may leave

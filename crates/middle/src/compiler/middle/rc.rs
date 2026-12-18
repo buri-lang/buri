@@ -1566,7 +1566,7 @@ const TAKEN_NATIVELY: &[(&str, usize)] = &[
 
 /// Whether intrinsic `key` keeps its argument `at` natively, so a value read
 /// for it is better handed over than lent.
-pub(crate) fn takes_argument(key: &str, at: usize) -> bool {
+pub fn takes_argument(key: &str, at: usize) -> bool {
     TAKEN_NATIVELY.contains(&(key, at))
 }
 

@@ -266,6 +266,9 @@ struct CalleeFacts {
     taken: Option<usize>,
     /// Every return answers a list held once.
     answers: bool,
+    /// Every return answers a list held once where the caller hands
+    /// [`CalleeFacts::taken`] a list held once.
+    keeps: bool,
 }
 
 /// One function's spare box blocks, by size.
@@ -5714,6 +5717,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                     list: facts.taken.and_then(|at| args.get(at).copied()),
                     dest,
                     fresh: facts.answers,
+                    keeps: facts.keeps,
                 };
             }
             let Some((route, answer, dest, args)) = unit.row_of(inst) else {
@@ -5732,7 +5736,17 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                     let (Some(splice), ir::Answer::Out, Some(list)) =
                         (Splice::of(entry.runs), answer, list)
                     else {
-                        return owned::ListUse::Other;
+                        // A row that takes its list over tests the count
+                        // itself, and nothing names the list after it.
+                        return match list {
+                            Some(l)
+                                if (args.iter().position(|a| *a == l))
+                                    .is_some_and(|at| rc::takes_argument(entry.key, at)) =>
+                            {
+                                owned::ListUse::Gives(l)
+                            }
+                            _ => owned::ListUse::Other,
+                        };
                     };
                     // As `Unit::splice` decides: a replace is open-coded
                     // wherever its element has a size. A push's answer is
@@ -5743,7 +5757,12 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                             .generic_element(code, dest, entry, args)
                             .is_some_and(|elem| unit.reprs.of_ty(&elem).layout.stride != 0)
                         || dropped.contains(&dest);
-                    owned::ListUse::Splice { list, dest, fresh }
+                    owned::ListUse::Splice {
+                        list,
+                        dest,
+                        fresh,
+                        keeps: splice != Splice::Push,
+                    }
                 }
                 _ => owned::ListUse::Other,
             }
@@ -5774,7 +5793,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let code = prepared.code(code);
         let owned = self.owned_lists(code, None, false);
         let params = &code.entry().params;
-        let taken = code.blocks().iter().find_map(|block| {
+        let entered = code.blocks().iter().find_map(|block| {
             let ir::Term::Jump(t) = &block.term else {
                 return None;
             };
@@ -5786,9 +5805,21 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                     .then(|| params.iter().position(|q| q == a))?
             })
         });
+        // Else a list parameter it splices and names nowhere that counts.
+        let mut keeps = false;
+        let taken = entered.or_else(|| {
+            params.iter().position(|p| {
+                matches!(code.ty_of(*p), ir::Type::Agg(ir::Agg::List(_)))
+                    && self.owned_lists(code, Some(*p), false).takes
+            })
+        });
+        if let Some(p) = taken.and_then(|at| params.get(at)) {
+            keeps = self.owned_lists(code, Some(*p), false).answers;
+        }
         let facts = CalleeFacts {
             taken,
             answers: owned.answers,
+            keeps,
         };
         self.facts.insert(f, facts);
         Some(facts)
