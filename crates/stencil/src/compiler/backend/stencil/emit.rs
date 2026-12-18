@@ -2639,7 +2639,15 @@ impl<'a> Jit<'a> {
                 continue;
             };
             let d = st.at(*a);
-            let l = self.layout_id_shared(prog, r.ty.id());
+            // A lone constant is written as its `Const` writes it: the whole
+            // word, zero above its width.
+            let Some(ty) = r.ty else {
+                let w = self.width_of(prog, code.ty_of(*a));
+                let x = st.constants.get(*a).unwrap_or(0);
+                self.imm_to(d, if w >= 8 { x } else { x & ((1 << (w * 8)) - 1) });
+                continue;
+            };
+            let l = self.layout_id_shared(prog, ty.id());
             for (f, at) in r.fields.iter().zip(l.fields.iter()) {
                 let w = self.width_of(prog, code.ty_of(*f));
                 self.imm_w(d + at.bytes(), w, st.constants.get(*f).unwrap_or(0));

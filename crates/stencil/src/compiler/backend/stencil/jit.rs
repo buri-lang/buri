@@ -1603,18 +1603,19 @@ pub(crate) struct Fn2 {
     /// The lists of constant numbers (`Jit::constant_list`), whose count is
     /// `IMMORTAL`, so that counting them is no work at all.
     pub immortal: Vec<ir::ValueId>,
-    /// The records of constant fields that only an edge passes
-    /// (`Jit::late_records`). One is built where the edge copies it rather
-    /// than where it is made, so the way that does not take it, such as
+    /// The records of constant fields, and the constants, that only an edge
+    /// passes (`Jit::late_records`). One is built where the edge copies it
+    /// rather than where it is made, so the way that does not take it, such as
     /// `getOr`'s with the index in range, does not build it.
     pub late: Vec<Late>,
 }
 
-/// A record [`Fn2::late`] holds back: the `MakeStruct` that makes it.
+/// A record [`Fn2::late`] holds back: the `MakeStruct` that makes it, or,
+/// with no type and no fields, a lone `Const`.
 pub(crate) struct Late {
     pub value: ir::ValueId,
     pub block: ir::BlockId,
-    pub ty: ir::RecTy,
+    pub ty: Option<ir::RecTy>,
     pub fields: Vec<ir::ValueId>,
 }
 
@@ -2150,6 +2151,19 @@ impl<'a> Jit<'a> {
                 self.bufs.hoisted.clear();
                 if !self.bufs.loops.edges.is_empty() {
                     self.hoist(code, &mut st);
+                }
+                // A lone constant an edge writes goes to its frame slot, so
+                // one in a register or written elsewhere is made where it is.
+                if !st.late.is_empty() {
+                    let keep: Vec<bool> = (st.late.iter())
+                        .map(|l| {
+                            l.ty.is_some()
+                                || (matches!(st.home(l.value), Loc::Frame)
+                                    && st.sunk.get(l.value).is_none())
+                        })
+                        .collect();
+                    let mut k = keep.iter();
+                    st.late.retain(|_| *k.next().unwrap_or(&false));
                 }
                 st.blk = Labels::for_code(&mut st.blk, code);
                 // A block a jump goes to past the tests has that jump as one
@@ -4822,24 +4836,46 @@ impl<'a> Jit<'a> {
                     late.push(Late {
                         value: *dest,
                         block,
-                        ty: *ty,
+                        ty: Some(*ty),
                         fields: fields.clone(),
                     });
                 }
             }
         }
-        if late.is_empty() {
-            return;
+        if !late.is_empty() {
+            let mut passed = Vec::with_capacity(late.len());
+            for (b, block) in code.iter() {
+                if let ir::Term::Jump(t) = &block.term {
+                    let elsewhere =
+                        |a: &ir::ValueId| late.iter().any(|l| (l.value == *a) & (l.block != b));
+                    passed.extend(t.args.iter().copied().filter(elsewhere));
+                }
+            }
+            late.retain(|l| passed.contains(&l.value));
         }
-        let mut passed = Vec::with_capacity(late.len());
-        for (b, block) in code.iter() {
-            if let ir::Term::Jump(t) = &block.term {
-                let elsewhere =
-                    |a: &ir::ValueId| late.iter().any(|l| (l.value == *a) & (l.block != b));
-                passed.extend(t.args.iter().copied().filter(elsewhere));
+        // A constant a jump passes and nothing else reads is written where
+        // the jump copies it, as such a record is, whichever block made it:
+        // its slot is its own from there to the jump. A default `getOr`
+        // passes past its bounds test is the one that matters.
+        for (block, b) in code.iter() {
+            let ir::Term::Jump(t) = &b.term else {
+                continue;
+            };
+            for a in &t.args {
+                if constants.get(*a).is_none() || *total.get(*a) != 1 {
+                    continue;
+                }
+                let w = self.width_of(prog, code.ty_of(*a));
+                if w.is_power_of_two() & (w <= 8) {
+                    late.push(Late {
+                        value: *a,
+                        block,
+                        ty: None,
+                        fields: Vec::new(),
+                    });
+                }
             }
         }
-        late.retain(|l| passed.contains(&l.value));
     }
 
     /// The `Str` literals of a loop that `Bufs::hoisted` has written once, at
@@ -4999,7 +5035,11 @@ impl<'a> Jit<'a> {
         // ([`Fn2::late`]).
         for (i, skip) in block.insts.iter().zip(p.skip.iter_mut()) {
             match i {
-                ir::Inst::Const { dest, .. } if dropped(st, *dest) => *skip = true,
+                ir::Inst::Const { dest, .. }
+                    if dropped(st, *dest) || st.late.iter().any(|l| l.value == *dest) =>
+                {
+                    *skip = true;
+                }
                 ir::Inst::MakeStruct { dest, .. } if st.late.iter().any(|l| l.value == *dest) => {
                     *skip = true;
                 }

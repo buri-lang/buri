@@ -732,6 +732,10 @@ mod constant_tables;
 // one answer, and what a read that does not take it costs.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod record_defaults;
+// Numbers and Bools passed as a default: what programs that take one answer,
+// and what a read that does not take it costs.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod scalar_defaults;
 // Records of fields narrower than a word: what programs that read them every
 // way answer, and what a round that reads them at their own type costs.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
