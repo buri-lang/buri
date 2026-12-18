@@ -3941,10 +3941,14 @@ impl<'a> Jit<'a> {
                 // and so is pinned nowhere. Its class may be a tail call's
                 // loop header, pinned where the caller left the entry's
                 // parameters: the loop's record is then built in place.
-                // A class at the return area (above) takes nothing: each edge
-                // copies its value there as it is taken, so two such classes a
-                // branch passes values hold neither while the other is written.
-                if *pin.get(root) == Some(RET) {
+                // A class at the return area (above) takes only what a jump
+                // passes it, which is then made there. A branch's edges copy
+                // their values there as each is taken, so two such classes a
+                // branch passes values hold neither while the other is
+                // written. A jump passes one value to that class: a block's
+                // parameter reaches the return area only by a jump on to it.
+                // Not a value pinned elsewhere, an entry parameter's slot.
+                if *pin.get(root) == Some(RET) && (!jumps || pin.get(a).is_some()) {
                     continue;
                 }
                 let entry_ok = pin.get(a).is_some() && *id == ir::BlockId::ENTRY;

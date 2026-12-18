@@ -617,6 +617,10 @@ mod join_edges;
 // what it answers and what a call costs, on every backend built in.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod join_returns;
+// A function that answers a large value made on the way to where its arms
+// meet: what it answers and what a lookup costs, on every backend built in.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod large_answers;
 // A loop that calls out beside one in registers: what the program prints and
 // what an element costs, counted, on every backend built in.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
