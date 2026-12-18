@@ -309,7 +309,11 @@ fn paste_called(stmts: &mut Vec<Stmt>, tail: &mut Option<Box<Expr>>) {
             Stmt::Let {
                 pattern:
                     Pattern {
-                        kind: PatKind::Bind { local: f, sub: None },
+                        kind:
+                            PatKind::Bind {
+                                local: f,
+                                sub: None,
+                            },
                         ..
                     },
                 value:
@@ -373,7 +377,8 @@ struct Named {
 impl Named {
     fn count(&mut self, e: &Expr, f: LocalId, in_lambda: bool) {
         match &e.kind {
-            ExprKind::CallValue { callee, args } if matches!(callee.kind, ExprKind::Local(l) if l == f) => {
+            ExprKind::CallValue { callee, args } if matches!(callee.kind, ExprKind::Local(l) if l == f) =>
+            {
                 if in_lambda {
                     self.other = self.other.saturating_add(1);
                 } else {
@@ -400,7 +405,8 @@ impl Named {
 /// each argument to its parameter. [`Named`] found it outside any lambda.
 fn paste(e: &mut Expr, f: LocalId, lambda: &mut (Vec<LocalId>, Expr)) {
     match &mut e.kind {
-        ExprKind::CallValue { callee, args } if matches!(callee.kind, ExprKind::Local(l) if l == f) => {
+        ExprKind::CallValue { callee, args } if matches!(callee.kind, ExprKind::Local(l) if l == f) =>
+        {
             let args = std::mem::take(args);
             let unit = Expr::new(ExprKind::Unit, Ty::UNIT, e.span);
             let (params, body) = std::mem::replace(lambda, (Vec::new(), unit));
