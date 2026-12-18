@@ -508,6 +508,20 @@ static inline uint64_t count_sub_acq_rel(uint64_t *rc, uint64_t d) {
   return __atomic_fetch_sub(rc, d, __ATOMIC_ACQ_REL);
 #endif
 }
+// A count's atomic increment, relaxed. Without LSE, a clang that finds a GCC
+// installation (Ubuntu's, say) defaults to `-moutline-atomics` and turns the
+// builtin into a call to libgcc's `__aarch64_ldadd8_relax`, which no program
+// links: the direct link then has nothing to resolve it to. The `asm` loop is
+// what every other clang expands the builtin into.
+static inline void count_add_relaxed(uint64_t *rc, uint64_t d) {
+#if defined(__aarch64__) && !defined(__ARM_FEATURE_ATOMICS)
+  uint64_t old, next; uint32_t failed;
+  __asm__ volatile("1: ldxr %0, [%3]\n\tadd %1, %0, %4\n\tstxr %w2, %1, [%3]\n\tcbnz %w2, 1b"
+                   : "=&r"(old), "=&r"(next), "=&r"(failed) : "r"(rc), "r"(d) : "memory");
+#else
+  __atomic_fetch_add(rc, d, __ATOMIC_RELAXED);
+#endif
+}
 // The two types a frame slot holds in *sixteen* bytes. Read and written with
 // `memcpy` rather than a cast, because a frame slot is only eight-aligned and a
 // `__int128` load asks for sixteen.
@@ -2348,7 +2362,7 @@ fn memory_counts(o: &mut Out, suffix: &str, marked: &str) {
              uint64_t *rc = (uint64_t *)(p - 16); \
              if (__builtin_expect_with_probability({marked}, 0, 0.9)) {{ \
              uint64_t v = __atomic_load_n(rc, __ATOMIC_RELAXED); \
-             __atomic_fetch_add(rc, (uint64_t)(v != (uint64_t)-1), __ATOMIC_RELAXED); \
+             count_add_relaxed(rc, (uint64_t)(v != (uint64_t)-1)); \
              }} else {{ uint64_t v = *rc; *rc = v + (v != (uint64_t)-1); }} }} TAIL; }}"
             ),
         );
