@@ -4535,12 +4535,13 @@ impl<'a> Jit<'a> {
         // whose immediate variant this level has: the right one, or the left
         // one of a stencil such as `k - x` whose right operand is no constant.
         // A `wrapping<Op>` call is that operation (`Emit::open_body`), so its
-        // right operand is one too, and so is the left one of a `core/bits`
-        // left shift, which is `1 << n` in a mask.
+        // right operand is one too, and so is a `core/bits` shift's literal
+        // count, or else the left one of a left shift, which is `1 << n` in a
+        // mask.
         let mut imm = code.per_value_in(&mut self.bufs.imm, 0);
         for block in code.blocks() {
             for i in &block.insts {
-                if let Some((key, operand)) = self.call_immediate(prog, i) {
+                if let Some((key, operand)) = self.call_immediate(prog, i, constants) {
                     if constants.get(operand).is_some() && self.has(key.as_str()) {
                         *imm.get_mut(operand) += 1;
                     }
@@ -4661,12 +4662,15 @@ impl<'a> Jit<'a> {
 
     /// The operand of a runtime call that `Emit::open_body` can write as an
     /// immediate, and the stencil it writes then: a `wrapping<Op>` call's
-    /// right one, as the `bin/<op>` it is, and a `core/bits` left shift's left
-    /// one, as `bits/shl/<width>/k`.
+    /// right one, as the `bin/<op>` it is; a `core/bits` shift's or rotate's
+    /// literal count, as `bits/<stem>/<width>/n`, where a shift's is inside
+    /// the width so that there is nothing to check; and otherwise a left
+    /// shift's left one, as `bits/shl/<width>/k`.
     pub(super) fn call_immediate(
         &self,
         prog: &ir::Program,
         i: &ir::Inst,
+        constants: &ir::PerValue<Option<u64>>,
     ) -> Option<(super::jit::Key, ir::ValueId)> {
         let ir::Inst::Call { func, args, .. } = i else {
             return None;
@@ -4680,8 +4684,23 @@ impl<'a> Jit<'a> {
                 Some((key!["bin/", name, "/", tag, "/fi/f"], *args.get(1)?))
             }
             super::route::Body::Bits {
-                stem: "shl", width, ..
-            } => Some((key!["bits/shl/", width, "/k"], *args.first()?)),
+                stem,
+                width,
+                counted: true,
+            } => {
+                let count = *args.get(1)?;
+                let rotate = stem.starts_with("rotate");
+                if constants
+                    .get(count)
+                    .is_some_and(|k| rotate || k < u64::from(width))
+                {
+                    Some((key!["bits/", stem, "/", width, "/n"], count))
+                } else if stem == "shl" {
+                    Some((key!["bits/shl/", width, "/k"], *args.first()?))
+                } else {
+                    None
+                }
+            }
             _ => None,
         }
     }

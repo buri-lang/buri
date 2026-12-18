@@ -2068,6 +2068,16 @@ fn runtime_calls(o: &mut Out) {
                  (AT({uty}, _JIT_A) >> AT(uint64_t, _JIT_B)); TAIL; }}"
             ),
         );
+        // A literal count, inside the width, as the immediate: `x >> 3`.
+        for (stem, op) in [("shl", "<<"), ("shr", ">>")] {
+            o.push(
+                &format!("bits/{stem}/{w}/n"),
+                format!(
+                    "void $NAME(ARGS) {{ AT(uint64_t, _JIT_D) = (uint64_t)({uty})\
+                     (AT({uty}, _JIT_A) {op} ((uint64_t)(uintptr_t)_JIT_K & ({w} - 1))); TAIL; }}"
+                ),
+            );
+        }
         // A rotate takes its count modulo the width, which the mask is, a
         // negative count included. `x << n | x >> (w - n)` is undefined at
         // `n == 0`, so the second count is masked too: what the AArch64
@@ -2088,6 +2098,17 @@ fn runtime_calls(o: &mut Out) {
                  AT(uint64_t, _JIT_D) = (uint64_t)({uty})((x >> n) | (x << (({w} - n) & ({w} - 1)))); TAIL; }}"
             ),
         );
+        // The rotates with a literal count, as the immediate.
+        for (stem, a, b) in [("rotateLeft", "<<", ">>"), ("rotateRight", ">>", "<<")] {
+            o.push(
+                &format!("bits/{stem}/{w}/n"),
+                format!(
+                    "void $NAME(ARGS) {{ {uty} x = AT({uty}, _JIT_A); \
+                     unsigned n = (unsigned)(uintptr_t)_JIT_K & ({w} - 1); \
+                     AT(uint64_t, _JIT_D) = (uint64_t)({uty})((x {a} n) | (x {b} (({w} - n) & ({w} - 1)))); TAIL; }}"
+                ),
+            );
+        }
         o.push(
             &format!("bits/popCount/{w}"),
             format!(

@@ -1923,14 +1923,16 @@ impl<'a> Jit<'a> {
                 width,
                 counted,
             } => {
-                let below = args.get(1).and_then(|v| self.bound_of(prog, code, st, *v));
-                // A literal left operand of a left shift is the stencil's
-                // immediate (`Jit::call_immediate`).
-                let lit = args
-                    .first()
-                    .filter(|a| st.loc(**a) == Loc::Imm)
-                    .map(|a| constant(st, *a));
-                self.bits_at(st, stem, width, counted, d, (at(0), lit), (at(1), below));
+                // A literal count, or else a literal left operand of a left
+                // shift, is the stencil's immediate (`Jit::call_immediate`).
+                let imm = |a: &&ir::ValueId| st.loc(**a) == Loc::Imm;
+                let n = args.get(1).filter(imm).map(|a| constant(st, *a));
+                let lit = args.first().filter(imm).map(|a| constant(st, *a));
+                let below = match n {
+                    Some(_) => None,
+                    None => args.get(1).and_then(|v| self.bound_of(prog, code, st, *v)),
+                };
+                self.bits_at(st, stem, width, counted, d, (at(0), lit), (at(1), below, n));
             }
             route::Body::Number(num, op) => {
                 let reads_first = match (op, answer) {
@@ -2934,7 +2936,15 @@ impl<'a> Jit<'a> {
                 stem,
                 width,
                 counted,
-            } => self.bits_at(st, stem, width, counted, ret0, (p(0), None), (p(1), None)),
+            } => self.bits_at(
+                st,
+                stem,
+                width,
+                counted,
+                ret0,
+                (p(0), None),
+                (p(1), None, None),
+            ),
             // Only `str.concat` is declared, so only it has a body; a
             // `str.concatRoom` is a template's, and never a function.
             route::Body::Concat(_) => {
@@ -4178,7 +4188,7 @@ impl Jit<'_> {
         counted: bool,
         d: u32,
         (a, lit): (u32, Option<u64>),
-        (count, below): (u32, Option<u64>),
+        (count, below, n): (u32, Option<u64>, Option<u64>),
     ) {
         // The one-operand family: three counts and the byte reversal, none of
         // which takes a shift count and so none of which needs the range check.
@@ -4190,6 +4200,19 @@ impl Jit<'_> {
                 &[
                     Lit::D.of(u64::from(d)),
                     Lit::A.of(u64::from(a)),
+                    Jump::Cont.to(V::Fall),
+                ],
+            );
+            return;
+        }
+        // A literal count is inside the width, or the count of a rotate.
+        if let Some(n) = n {
+            self.emit(
+                &key!["bits/", stem, "/", width, "/n"],
+                &[
+                    Lit::D.of(u64::from(d)),
+                    Lit::A.of(u64::from(a)),
+                    Word::K.lit(n),
                     Jump::Cont.to(V::Fall),
                 ],
             );

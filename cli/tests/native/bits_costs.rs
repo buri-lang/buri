@@ -218,3 +218,78 @@ fn a_masked_shift_count_skips_the_range_check() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// `k` steps, each mixing a `U32` word with rotates and shifts by literal
+/// counts, as a hash's round does. `main` takes `k` and prints the last word.
+const LITERAL_COUNTS: &str = r#"
+from "core/bits" import * as bits;
+from "core/env" import * as env;
+from "core/io" import * as io;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Environment, Stdout };
+
+fn rounds(i: Int, n: Int, w: U32): U32 {
+  if (i >= n) {
+    w
+  } else {
+    let mixed = bits.rotateRightU32(w, 7)
+      ^ bits.rotateLeftU32(w, 13)
+      ^ bits.shiftRightU32(w, 3)
+      ^ bits.shiftLeftU32(w, 9);
+    rounds(i + 1, n, mixed ^ i.wrapToU32())
+  }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Environment: host.env, Stdout: host.stdout };
+  let k = env.arguments(ctx).first().andThen(fn(s) => s.toInt()).withDefault(0);
+  io.println(ctx, "${rounds(0, k, 1732584193)}").mapErr(fn(_e) => "stdout")
+}
+"#;
+
+/// What [`LITERAL_COUNTS`] prints for `k` steps.
+fn literal_counts_answer(k: u64) -> String {
+    let mut w = 1_732_584_193u32;
+    for i in 0..k {
+        let mixed = w.rotate_right(7) ^ w.rotate_left(13) ^ (w >> 3) ^ (w << 9);
+        w = mixed ^ i as u32;
+    }
+    format!("{w}\n")
+}
+
+/// The two counts of steps [`LITERAL_COUNTS_BOUND`] is measured between.
+const LITERAL_COUNTS_STEPS: (u64, u64) = (1_000_000, 11_000_000);
+
+/// What one step of [`LITERAL_COUNTS`] costs on the copy-and-patch backend,
+/// in instructions. It measured 53.0 when each literal count was written to a
+/// frame word and read back, and 45.0 with each one the stencil's immediate.
+/// The bound sits halfway, so the old code fails it by 40 million
+/// instructions, far past the counter's noise of well under 1%.
+const LITERAL_COUNTS_BOUND: f64 = 49.0;
+
+/// **A rotate or shift by a literal count takes the count as an immediate.**
+/// Written to a frame word first, each count cost a store and a load on
+/// every step.
+#[test]
+fn a_literal_count_is_an_immediate() {
+    let (fewer, more) = LITERAL_COUNTS_STEPS;
+    let steps = more - fewer;
+    let mut failures = Vec::new();
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("bits-literal-counts", LITERAL_COUNTS);
+        let n = crate::collection_costs::steps_cost(
+            backend,
+            &binary,
+            LITERAL_COUNTS_STEPS,
+            literal_counts_answer,
+        );
+        let each = n.map(|n| n as f64 / steps as f64);
+        eprintln!("{backend}: {each:?} instructions a step");
+        if backend == "stencil" && each.is_some_and(|e| e > LITERAL_COUNTS_BOUND) {
+            failures.push(format!(
+                "{backend}: {each:?} instructions a step, over {LITERAL_COUNTS_BOUND}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

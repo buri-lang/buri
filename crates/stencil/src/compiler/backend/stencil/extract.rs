@@ -1563,6 +1563,12 @@ fn to_add_sub_imm(w: u32, r: u32) -> Option<u32> {
     if rn == r {
         return None; // both operands are the hole
     }
+    // Register 31 is the zero register in the shifted-register form and the
+    // stack pointer in the immediate one, as a source and as the destination
+    // of a form that sets no flags: `neg w9, wK` is no `sub w9, wsp, #k`.
+    if rn == 31 || (rd == 31 && w & 0x2000_0000 == 0) {
+        return None;
+    }
     Some(sf_op_s | 0x1100_0000 | (rn << 5) | rd)
 }
 
