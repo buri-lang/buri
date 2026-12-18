@@ -346,6 +346,123 @@ fn an_ordered_lookup_over_str_keys_costs_about_what_a_binary_search_does() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// The same `size` keys in ordered maps at plain and at struct keys, and
+/// whether one holds a key asked 100,000 times. `text` asks the map at `Str`
+/// keys, `name` the one at keys wrapping one `Str`, `field` the one at keys of
+/// a `Str` and an empty `Str`, `int` the map at `Int` keys and `when` the one
+/// at keys of an `Int` and a zero.
+const KEY_LOOKUPS: &str = r#"
+from "core/env" import * as env;
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "core/order" import { Equal, Ordered };
+from "core/orderedmap" import * as orderedmap;
+from "core/orderedmap" import { OrderedMap };
+from "core/str" import * as str;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Environment, Stdout };
+
+derive Equal, Ordered for Name;
+struct Name(Str);
+
+derive Equal, Ordered for Field;
+struct Field { owner: Str, attribute: Str }
+
+derive Equal, Ordered for When;
+struct When { at: Int, seq: Int }
+
+fn asked<K: Ordered>(m: OrderedMap<K, Int>, ks: [K], i: Int, n: Int, acc: Int): Int {
+  if (i >= n) { acc } else {
+    match (ks[i % ks.length()]) {
+      .Some(k) => asked(m, ks, i + 1, n, acc + (if (m.has(k)) { 1 } else { 0 })),
+      .None => acc,
+    }
+  }
+}
+
+fn keyed<C: Allocator, K: Ordered>(ctx: C, ks: [K]): OrderedMap<K, Int> {
+  orderedmap.of(ctx, ks.mapCtx(ctx, fn(_c, k) => (k, 1)))
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Environment: host.env, Stdout: host.stdout };
+  let args = env.arguments(ctx);
+  let size = args[1].andThen(fn(s) => s.toInt()).withDefault(1);
+  let ns = list.range(ctx, 0, size).mapCtx(ctx, fn(_c, i) => i * 7919 % size * 3);
+  let ts = ns.mapCtx(ctx, fn(c, i) => str.format(c, "key-${i}"));
+  let answer = match (args.first()) {
+    .Some("text") => asked(keyed(ctx, ts), ts, 0, 100000, 0),
+    .Some("name") => {
+      let ks = ts.mapCtx(ctx, fn(_c, t) => Name(t));
+      asked(keyed(ctx, ks), ks, 0, 100000, 0)
+    },
+    .Some("field") => {
+      let ks = ts.mapCtx(ctx, fn(_c, t) => Field { owner: t, attribute: "" });
+      asked(keyed(ctx, ks), ks, 0, 100000, 0)
+    },
+    .Some("int") => asked(keyed(ctx, ns), ns, 0, 100000, 0),
+    .Some("when") => {
+      let ks = ns.mapCtx(ctx, fn(_c, n) => When { at: n, seq: 0 });
+      asked(keyed(ctx, ks), ks, 0, 100000, 0)
+    },
+    _ => 0,
+  };
+  io.println(ctx, "${answer}").mapErr(fn(_e) => "stdout")
+}
+"#;
+
+/// Lookups in [`KEY_LOOKUPS`] at struct keys `slow` cost more than `ratio`
+/// tenths of what they cost at plain keys `fast`, a failure a backend.
+fn struct_key_failures(slow: &str, fast: &str, ratio: u64) -> Vec<String> {
+    let mut failures = Vec::new();
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build(&format!("{slow}-key-lookups"), KEY_LOOKUPS);
+        let want = format!("{LOOKUPS}\n");
+        let (s, _) = per_op(backend, &binary, slow, &["2000"], LOOKUPS, &want);
+        let (f, _) = per_op(backend, &binary, fast, &["2000"], LOOKUPS, &want);
+        eprintln!("{backend}: {slow} {s:?}, {fast} {f:?} instructions a lookup");
+        let (Some(s), Some(f)) = (s, f) else {
+            continue;
+        };
+        if s * 10 > f * ratio {
+            failures.push(format!(
+                "{backend}: an ordered lookup over 2,000 keys is {s} instructions at \
+                 `{slow}` keys against {f} at `{fast}` keys"
+            ));
+        }
+    }
+    failures
+}
+
+/// **A lookup at keys that wrap one `Str` costs what one at `Str` keys does.**
+/// Such a key compares as its `Str`, but `seek` was the runtime's scan only at
+/// `Str` itself: at the wrapper a debug build ran the body a step at a time,
+/// and called the derived `compare` for every key.
+#[test]
+fn an_ordered_lookup_at_a_key_wrapping_a_str_costs_what_one_at_str_does() {
+    let failures = struct_key_failures("name", "text", 11);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// **A lookup at keys of two `Str`s costs about what one at `Str` keys does**
+/// where the first `Str`s differ, as a derived `compare` reads the second only
+/// where the first are equal.
+#[test]
+fn an_ordered_lookup_at_a_key_of_two_strs_costs_about_what_one_at_str_does() {
+    let failures = struct_key_failures("field", "text", 12);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// **A lookup at keys of two `Int`s costs not much more than one at `Int`
+/// keys** where the first `Int`s differ. A debug build ran `seek`'s body at
+/// them, calling the derived `compare` for every key: 656 instructions a
+/// lookup on the copy-and-patch backend against 353 at `Int` keys.
+#[test]
+fn an_ordered_lookup_at_a_key_of_two_ints_costs_about_what_one_at_int_does() {
+    let failures = struct_key_failures("when", "int", 14);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// [`STR_LOOKUPS`] at `Int` keys: the same `size` keys in an ordered map and
 /// in a sorted list, and whether each holds a key asked 100,000 times.
 const INT_LOOKUPS: &str = r#"
