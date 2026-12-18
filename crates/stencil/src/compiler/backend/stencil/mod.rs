@@ -1212,9 +1212,7 @@ fn assemble_unit(
                 data: Vec::new(),
             });
         }
-        if let Some(s) = sections.last_mut() {
-            s.zerofill = offset.saturating_add(zero);
-        }
+        (sections.last_mut().into_iter()).for_each(|s| s.zerofill = offset.saturating_add(zero));
         let anchor = want(&mut symbols, &mut index, ZERO_ANCHOR);
         let def = object::Definition {
             section: sections.len(),

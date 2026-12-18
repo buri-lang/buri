@@ -38,14 +38,11 @@ impl Jit<'_> {
         elems: &[ir::ValueId],
         constants: &ir::PerValue<Option<u64>>,
     ) -> Option<usize> {
-        if elems.is_empty()
-            || elems.iter().any(|e| constants.get(*e).is_none())
-            || !self.has("list/const")
-        {
+        if elems.is_empty() || elems.iter().any(|e| constants.get(*e).is_none()) {
             return None;
         }
         let (stride, size, counted) = self.list_elem(prog, ty);
-        (!counted && stride == size && matches!(stride, 1 | 2 | 4 | 8)).then_some(stride as usize)
+        (!counted & (stride == size) & matches!(stride, 1 | 2 | 4 | 8)).then_some(stride as usize)
     }
 
     /// `frame[dst] = *(frame[ptr] + off)`, `bytes` wide, zero-extended into a
