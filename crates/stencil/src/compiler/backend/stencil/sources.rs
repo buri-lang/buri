@@ -1130,11 +1130,13 @@ fn moves(o: &mut Out) {
     // at `R`, whose first use copies in the capacity and elements, `N` words
     // from the pool's `M` on, and stores the `IMMORTAL` count last, so that a
     // thread that reads it reads the elements too. `C` is the length. The
-    // empty `asm` keeps the loop a loop, not a `memcpy` call.
+    // empty `asm` keeps the loop a loop, not a `memcpy` call. The hint is at
+    // 0.9, not `__builtin_expect`'s, or Apple's clang splits the copy into a
+    // `.cold.1` function (the shared fork's comment, G2, says why).
     o.push(
         "list/const",
         "void $NAME(ARGS) { uint64_t *h = (uint64_t *)(uintptr_t)_JIT_R; \
-         if (__builtin_expect(__atomic_load_n(h, __ATOMIC_ACQUIRE) == 0, 0)) { \
+         if (__builtin_expect_with_probability(__atomic_load_n(h, __ATOMIC_ACQUIRE) == 0, 0, 0.9)) { \
          uint64_t *d = h + 1; const uint64_t *s = (const uint64_t *)(uintptr_t)_JIT_M + 1; \
          for (uint64_t n = OFF(_JIT_N); n; n--) { *d++ = *s++; \
          __asm__ volatile(\"\" : \"+r\"(d), \"+r\"(s) :: \"memory\"); } \
