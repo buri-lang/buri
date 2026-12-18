@@ -1,0 +1,53 @@
+from "core/actor" import * as actor;
+from "core/actor" import { Actor, Address, Stepped };
+from "core/testing/assert" import * as assert;
+from "platform/effect" import { Allocator, Tasks };
+from "platform/effect/testing" import { alloc, tasks };
+
+enum Order<C> {
+    Tick,
+    Run(fn(C) => Int),
+}
+
+fn worker<C: Allocator + Tasks>(): Actor<C, Int, Order<C>, Int> {
+    Actor {
+        state: 0,
+        step: fn(c, count, message) => {
+            match (message) {
+                .Tick => Stepped { state: count + 1, answer: count + 1 },
+                .Run(f) => {
+                    let call = f;
+                    Stepped { state: count, answer: call(c) }
+                },
+            }
+        },
+    }
+}
+
+fn timedOut<C: Allocator + Tasks>(
+    ctx: C,
+    to: Address<C, Int, Order<C>, Int>,
+    left: Int,
+    n: Int,
+): Int {
+    if (left <= 0) {
+        n
+    } else {
+        match (to.sendMessage(ctx, .Tick)) {
+            .Err(.TimedOut) => timedOut(ctx, to, left - 1, n + 1),
+            _ => timedOut(ctx, to, left - 1, n),
+        }
+    }
+}
+
+test "a step flooding its own actor gets each send nothing can answer back at once" {
+    let ctx = context {
+        Allocator: alloc(),
+        Tasks: tasks(),
+    };
+    let flooded = actor.start(ctx, worker());
+    assert.equal(
+        flooded.sendMessage(ctx, .Run(fn(c) => timedOut(c, flooded, 70, 0))),
+        .Ok(6),
+    );
+}

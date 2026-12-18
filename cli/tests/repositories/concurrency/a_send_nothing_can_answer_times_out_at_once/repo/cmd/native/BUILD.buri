@@ -1,0 +1,5 @@
+binary {
+    dependencies: ["//lib/waits"]
+
+    outputs: [{ platform: "native", variant: "{{HOST_VARIANT}}" }]
+}

@@ -613,19 +613,21 @@ pub fn generate(program: &Program, tables: &Tables, profile: Profile) -> Output 
         // `.Ok(())` exits 0. `.Err(msg)` prints `msg` to stderr and exits 1.
         let sym = program.funcs.get(entry).symbol.clone();
         roots.push(sym.clone());
-        // Awaited only when the entry itself parks, so an artifact whose
+        // A promise only when the entry itself parks, so an artifact whose
         // `main` never waits is the same bytes it was before this transform.
-        // The epilogue is module top level, where `await` is available because
-        // every artifact this backend writes is an ES module.
-        let wait = if g.parks(entry) { "await " } else { "" };
+        // Chained rather than awaited at module top level: Bun never reports
+        // an idle event loop while a top-level `await` is pending, and the
+        // actor waits need it to (`runtime.js`'s `$actorQuiet`).
         // What the two arms *do* is `runtime.js`'s `$done` and `$failed`,
         // because both have to flush what the program printed before they say
         // anything of their own — and a flush before a `process.exit` is a
         // claim only the runtime's synchronous writer can keep
         // (buri-lang/buri#42).
-        stmts.push(Stmt::Raw(format!(
-            "try{{const r={wait}{sym}();$done(r)}}catch(e){{$failed(e)}}"
-        )));
+        stmts.push(Stmt::Raw(if g.parks(entry) {
+            format!("{sym}().then($done).catch($failed);")
+        } else {
+            format!("try{{const r={sym}();$done(r)}}catch(e){{$failed(e)}}")
+        }));
     }
 
     if !program.roots.tests().is_empty() {

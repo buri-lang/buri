@@ -403,7 +403,7 @@ fn concurrency_and_memory() {
     run_corpus(
         &tests_dir().join("repositories/concurrency"),
         "concurrency",
-        8,
+        9,
     );
 }
 

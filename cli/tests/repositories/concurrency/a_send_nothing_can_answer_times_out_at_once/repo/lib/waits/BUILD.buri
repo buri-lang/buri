@@ -1,0 +1,10 @@
+library {
+    sources: ["waits.buri"]
+    visibility: ["//cmd/native", "//cmd/node"]
+
+    test {
+        sources: ["test/waits.buri"]
+        timeout_seconds: 60
+        backends: [JS, NATIVE]
+    }
+}

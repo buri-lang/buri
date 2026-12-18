@@ -1,0 +1,12 @@
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Clock, Stdout, Tasks };
+from "//lib/waits" import { run };
+
+export fn main(host: NativeHost): Result<(), Str> {
+    run(context {
+        Allocator: host.alloc,
+        Clock: host.clock,
+        Stdout: host.stdout,
+        Tasks: host.tasks,
+    })
+}
