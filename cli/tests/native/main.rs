@@ -741,6 +741,11 @@ mod sixteen_byte_slots;
 // read costs.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod default_reads;
+
+// A `Bool` made on each side of a test and tested again where they meet:
+// what programs answer, and what a step costs.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod bool_joins;
 // A list that `removeAt` empties and pushes refill: what such programs
 // answer, and how many blocks the refills take.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
