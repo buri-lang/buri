@@ -24,7 +24,8 @@
 //! one block, that is safe when:
 //!
 //!  * the `decref` releases exactly what the `incref` retained: the same
-//!    value, or the same field path of the same value;
+//!    value, even one read out of a list, or the same field path of the same
+//!    value;
 //!  * nothing between them can give that count away and then touch the
 //!    value again. Any use of the value, or of something read out of it or
 //!    holding it, other than a read that takes no count — a field, a payload,
@@ -34,12 +35,14 @@
 //!    only once. "Holding it" runs both ways: a value built out of others
 //!    (a block parameter, a struct, an enum) is held by whatever holds what
 //!    it was built from, so releasing the list an element came out of is a
-//!    use of an `Option` that wraps the element ([`Paths::within`]).
+//!    use of an `Option` that wraps the element ([`Paths::within`]). A
+//!    number or a flag read out of it holds no count, so adding one up is no
+//!    use.
 //!
 //! Past the `decref`, nothing changes: the value had only the `incref`'s
 //! count there before, and it has only the struct's now.
 
-use crate::compiler::middle::ir::{Block, BlockId, Code, Inst, PerValue, Term, ValueId};
+use crate::compiler::middle::ir::{Block, BlockId, Code, Inst, PerValue, Term, Type, ValueId};
 use crate::hash::Map;
 
 /// One step of a path from a value to what it was read out of.
@@ -144,6 +147,8 @@ fn join(code: &mut Code) {
     }
     let preds = code.preds();
     let mut renamed: Map<ValueId, ValueId> = Map::default();
+    // Whether a block moved, which leaves its old place empty.
+    let mut moved_any = false;
     for a in 0..code.blocks().len() {
         while let Some(Term::Jump(t)) = code.blocks().get(a).map(|b| &b.term) {
             let b = t.block;
@@ -156,6 +161,7 @@ fn join(code: &mut Code) {
             if !joins {
                 break;
             }
+            moved_any = true;
             let args = t.args.clone();
             let moved = std::mem::replace(
                 code.get_mut(b),
@@ -171,7 +177,7 @@ fn join(code: &mut Code) {
             into.term = moved.term;
         }
     }
-    if renamed.is_empty() {
+    if !moved_any {
         return;
     }
     // A parameter passed its own block's parameter reads through both.
@@ -250,7 +256,7 @@ fn partner(
     // The first `decref` of the same counts is the only candidate, and most
     // `incref`s have none: found first, before anything between is judged.
     let (end, _) = after().find(
-        |(_, inst)| matches!(inst, Inst::DecRef { value } if paths.same(paths.of(*value), x)),
+        |(_, inst)| matches!(inst, Inst::DecRef { value: v } if *v == value || paths.same(paths.of(*v), x)),
     )?;
     if !paths.within(value, scratch) {
         return None;
@@ -290,7 +296,7 @@ fn partner(
         inst.operands(uses);
         let mut overlapping = uses
             .iter()
-            .filter(|v| paths.reaches(**v, inside, seen, work));
+            .filter(|v| !*paths.plain.get(**v) && paths.reaches(**v, inside, seen, work));
         let first = overlapping.next().is_some();
         // A use after the count may have gone reads a freed block, and an
         // instruction that may take the count while it reads the value
@@ -315,6 +321,9 @@ struct Paths {
     /// parameter is passed, as `(holder, held)`: by holder, and each holder's
     /// in the order they were found.
     held: Vec<(ValueId, ValueId)>,
+    /// Whether a value is a number or a flag, which holds no count: the sum
+    /// of a field read out of the value is no use of it.
+    plain: PerValue<bool>,
 }
 
 /// A read's source, its step, and whether the read keeps the path exact.
@@ -474,10 +483,15 @@ impl Paths {
         // A stable sort keeps each holder's values in the order they were found.
         held.sort_by_key(|(h, _)| *h);
 
+        let mut plain = code.per_value(false);
+        for v in code.value_ids() {
+            *plain.get_mut(v) = !matches!(code.ty_of(v), Type::Agg(_) | Type::Ptr);
+        }
         let mut paths = Paths {
             paths: code.per_value_from(&mut PerValue::default(), Path::root),
             steps: Vec::new(),
             held,
+            plain,
         };
         // Each read's path, its source's first: a chain is walked up to the
         // first value already on one, then resolved back down. An id defined

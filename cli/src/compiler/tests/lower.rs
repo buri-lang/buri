@@ -828,3 +828,34 @@ export fn viaIndex(xs: [Card], i: Int): Int {
     assert_eq!(get.0, 0, "a field read through `get` retained\n{}", get.2);
     assert_eq!((get.0, get.1), (index.0, index.1), "{}\n{}", get.2, index.2);
 }
+
+/// A value a map's `get` finds, matched on and read, is lent: the record
+/// takes no count when it is found and gives none back when the arm is done.
+#[test]
+fn a_value_a_lookup_finds_and_only_reads_takes_no_count() {
+    let p = lower(&program(
+        "
+from \"core/map\" import * as map;
+from \"core/map\" import { Map };
+struct Rec { name: Str, note: Str, n: Int }
+
+export fn sum(m: Map<Int, Rec>, i: Int, n: Int, acc: Int): Int {
+  if (i >= n) { acc } else {
+    let got = match (m.get(i % 64)) { .Some(r) => r.n + r.name.length(), .None => 0 };
+    sum(m, i + 1, n, acc + got)
+  }
+}
+",
+        "  let r = Rec { name: \"a\", note: \"b\", n: 1 };\n  let m = map.empty<Int, Rec>().insert(host.alloc, 1, r);\n  let _ = sum(m, 0, 10, 0);",
+    ));
+    let text = render(&p, "test:sum");
+    let counted = text
+        .lines()
+        .filter(|l| {
+            ["incref", "decref"]
+                .iter()
+                .any(|op| l.trim_start().starts_with(op))
+        })
+        .count();
+    assert_eq!(counted, 0, "the record found was counted\n{text}");
+}

@@ -1075,7 +1075,10 @@ impl FnLower<'_> {
         pairs::cancel(&mut self.code);
         slices::sink(&mut self.code);
         slices::offsets(&mut self.code);
-        known_tags::run(&mut self.code);
+        // A count a thread meets with its release in one block.
+        if known_tags::run(&mut self.code) {
+            pairs::cancel(&mut self.code);
+        }
         narrow::run(&mut self.code);
         edge_values::sink(&mut self.code);
         if self.boxing {

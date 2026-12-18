@@ -491,6 +491,11 @@ mod append_text;
 // backend built in.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod indexed_reads;
+// A map's value matched on and read, then let go: the answer, a missing key
+// included, and what a lookup costs, counted rather than timed, on every
+// backend built in.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod borrowed_reads;
 // Checked squares: where they abort, and what a step of trial division by
 // `d` while `d * d <= n` costs, counted rather than timed, on every backend
 // built in.

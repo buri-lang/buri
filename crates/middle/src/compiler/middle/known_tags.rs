@@ -28,16 +28,24 @@
 //! **When.** The switch's block has one parameter and reads it only for its
 //! tag. Every edge into it passes a variant the block it leaves made, and no
 //! two lead to the same arm. Every other read of the parameter is a payload
-//! of that variant in the arm's own block. So no variant is left to make, and
-//! no count moves.
+//! of that variant in the arm's own block, or its `decref` there. So no
+//! variant is left to make, and no count moves.
+//!
+//! **A `decref` of the parameter** in an arm releases what the variant was
+//! made of, so it becomes a `decref` of each of the variant's fields: none for
+//! `.None`. That holds where nothing else reads the variant, so it is never
+//! made; otherwise the release stays the variant's. A `match` that only reads what a lookup answered retains the value
+//! on the way into the `.Some` it builds and releases it in the arm; threaded,
+//! the two meet in one block, and [`super::pairs`] cancels them.
 //!
 //! Lowering gives each arm a block of its own that takes no arguments, and
 //! no pass before this one jumps to an arm, so an arm's only way in is the
 //! switch.
 
 use crate::compiler::middle::ir::{
-    self, BlockId, Code, Inst, PerBlock, PerValue, Target, Term, ValueId,
+    self, BlockId, Code, Inst, PerBlock, PerValue, Target, Term, Type, ValueId,
 };
+use crate::hash::Map;
 
 /// A switch of the [`shape`] whose every edge in passes a variant the block
 /// it leaves made, each leading to an arm of its own.
@@ -53,14 +61,17 @@ struct Switch {
     /// Each payload read of the parameter: its value, its block, and the
     /// variant and field it names.
     payloads: Vec<(ValueId, BlockId, u64, usize)>,
+    /// Each block that releases the parameter.
+    drops: Vec<BlockId>,
 }
 
 /// A variant passed to a switch: the value, its index, its fields and the arm
 /// it leads to.
 type Move = (ValueId, u64, Vec<ValueId>, Target);
 
-/// Threads every switch [the module docs](self) license.
-pub fn run(code: &mut Code) {
+/// Threads every switch [the module docs](self) license, and answers whether
+/// it threaded any.
+pub fn run(code: &mut Code) -> bool {
     // Each switch of the shape, by block.
     let mut shapes: Vec<_> = code
         .iter()
@@ -68,7 +79,7 @@ pub fn run(code: &mut Code) {
         .filter_map(|(b, block)| shape(block).map(|s| (b, s, Some(Vec::new()))))
         .collect();
     if shapes.is_empty() {
-        return;
+        return false;
     }
     let mut at: PerBlock<Option<usize>> = code.per_block(None);
     for (i, (b, _, _)) in shapes.iter().enumerate() {
@@ -120,11 +131,12 @@ pub fn run(code: &mut Code) {
                 moves,
                 alone: true,
                 payloads: Vec::new(),
+                drops: Vec::new(),
             })
         })
         .collect();
     if switches.is_empty() {
-        return;
+        return false;
     }
     // Which switch each parameter and tag is.
     let mut of: PerValue<Option<usize>> = code.per_value(None);
@@ -148,6 +160,13 @@ pub fn run(code: &mut Code) {
                     s.into_iter().for_each(|s| {
                         s.payloads
                             .push((*dest, id, variant.index() as u64, field.index()))
+                    });
+                }
+                Inst::DecRef { value } if of.get(*value).is_some() => {
+                    let s = (*of.get(*value)).and_then(|i| switches.get_mut(i));
+                    s.into_iter().for_each(|s| match s.p == *value {
+                        true => s.drops.push(id),
+                        false => s.alone = false,
                     });
                 }
                 _ => inst.operands(&mut reads),
@@ -180,22 +199,36 @@ pub fn run(code: &mut Code) {
             .find_map(|(_, _, f, _)| f.get(field))
             .map(|f| (dest, *f))
     };
+    // Each release of a parameter, by its block: the variant passed to the
+    // arm it is in.
+    let dropped = |moves: &[Move], at: BlockId| {
+        (moves.iter())
+            .find(|(_, _, _, t)| t.block == at)
+            .map(|(a, ..)| *a)
+    };
     let mut jumps: Vec<(BlockId, Vec<(ValueId, Target)>)> = Vec::new();
     let mut folds: PerValue<Option<ValueId>> = code.per_value(None);
+    let mut drops: Vec<(BlockId, ValueId, ValueId)> = Vec::new();
     for s in switches.iter().filter(|s| s.alone) {
         let folded: Option<Vec<(ValueId, ValueId)>> =
             s.payloads.iter().map(|x| fold(&s.moves, *x)).collect();
-        for (dest, f) in folded.iter().flatten() {
+        let released: Option<Vec<(BlockId, ValueId, ValueId)>> = (s.drops.iter())
+            .map(|at| dropped(&s.moves, *at).map(|a| (*at, s.p, a)))
+            .collect();
+        let both = folded.zip(released);
+        for (dest, f) in both.iter().flat_map(|(f, _)| f) {
             *folds.get_mut(*dest) = Some(*f);
         }
+        drops.extend(both.iter().flat_map(|(_, r)| r.iter().copied()));
         let m = s.moves.iter().map(|(a, _, _, t)| (*a, t.clone()));
-        jumps.extend(folded.map(|_| (s.b, m.collect())));
+        jumps.extend(both.map(|_| (s.b, m.collect())));
     }
     if jumps.is_empty() {
-        return;
+        return false;
     }
-    apply(code, &jumps, &folds);
+    apply(code, &jumps, &folds, &drops);
     code.retain_reachable();
+    true
 }
 
 /// Whether two of `moves` lead to the same arm.
@@ -213,6 +246,7 @@ fn apply(
     code: &mut Code,
     jumps: &[(BlockId, Vec<(ValueId, Target)>)],
     folds: &PerValue<Option<ValueId>>,
+    drops: &[(BlockId, ValueId, ValueId)],
 ) {
     let field = |v: &mut ValueId| {
         while let Some(f) = *folds.get(*v) {
@@ -220,17 +254,25 @@ fn apply(
         }
     };
     // Each variant passed to a threaded switch is kept only if something
-    // still reads it.
+    // other than its release still reads it.
     let mut kept = code.per_value(true);
     for a in jumps.iter().flat_map(|(_, m)| m).map(|(a, _)| *a) {
         *kept.get_mut(a) = false;
     }
     let mut reads = Vec::new();
     for i in 0..code.blocks().len() {
-        let block = code.get_mut(BlockId::at(i));
+        let id = BlockId::at(i);
+        let block = code.get_mut(id);
         block.insts.retain(
             |inst| !matches!(inst, Inst::GetPayload { dest, .. } if folds.get(*dest).is_some()),
         );
+        // A release of the parameter is one of the variant its arm was passed.
+        for inst in &mut block.insts {
+            if let Inst::DecRef { value } = inst {
+                let to = drops.iter().find(|(at, p, _)| *at == id && p == value);
+                *value = to.map_or(*value, |(.., a)| *a);
+            }
+        }
         block.insts.iter_mut().for_each(|i| i.operands_mut(field));
         retarget(&mut block.term, field);
         for t in block.term.targets_mut() {
@@ -242,16 +284,46 @@ fn apply(
             *t = to.map_or_else(|| t.clone(), |(_, to)| to.clone());
         }
         reads.clear();
-        block.insts.iter().for_each(|i| i.operands(&mut reads));
+        (block.insts.iter())
+            .filter(|i| !matches!(i, Inst::DecRef { .. }))
+            .for_each(|i| i.operands(&mut reads));
         block.term.operands(&mut reads);
         reads.extend(block.term.targets().flat_map(|t| t.args.iter().copied()));
         reads.iter().for_each(|v| *kept.get_mut(*v) = true);
     }
-    let dead = |inst: &Inst| matches!(inst, Inst::MakeEnum { dest, .. } if !*kept.get(*dest));
-    for i in 0..code.blocks().len() {
-        code.get_mut(BlockId::at(i))
+    // A variant nothing else reads is never made, so its release is its
+    // counted fields'.
+    let mut made: Map<ValueId, Vec<ValueId>> = Map::default();
+    for (_, block) in code.iter() {
+        for inst in &block.insts {
+            if let Inst::MakeEnum { dest, fields, .. } = inst {
+                let counted = fields
+                    .iter()
+                    .filter(|f| matches!(code.ty_of(**f), Type::Agg(_)));
+                (!*kept.get(*dest)).then(|| made.insert(*dest, counted.copied().collect()));
+            }
+        }
+    }
+    for block in code.blocks_mut() {
+        block
             .insts
-            .retain(|inst| !dead(inst));
+            .retain(|inst| !matches!(inst, Inst::MakeEnum { dest, .. } if made.contains_key(dest)));
+    }
+    for block in code.blocks_mut() {
+        let made_here = |i: &Inst| matches!(i, Inst::DecRef { value } if made.contains_key(value));
+        if !block.insts.iter().any(made_here) {
+            continue;
+        }
+        let insts = std::mem::take(&mut block.insts);
+        block.insts = (insts.into_iter())
+            .flat_map(|inst| match &inst {
+                Inst::DecRef { value } => made.get(value).map_or_else(
+                    || vec![inst.clone()],
+                    |f| f.iter().map(|&value| Inst::DecRef { value }).collect(),
+                ),
+                _ => vec![inst],
+            })
+            .collect();
     }
 }
 
