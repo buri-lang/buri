@@ -5,6 +5,9 @@
 //! symbolizer, which the runtime archive no longer builds `std` with, and the
 //! local symbols, which a release link leaves out. `BURI_KEEP_SYMBOLS=1` keeps
 //! the symbols for a profiler.
+//!
+//! On Linux a program also links no unwinder and no unwind tables, which
+//! `std`'s backtrace hook had kept: `panic = "abort"` unwinds nothing.
 
 use crate::shared::{buri_built, buri_built_with, ran, ran_command};
 use std::process::Command;
@@ -36,9 +39,13 @@ export fn main(host: NativeHost): Result<(), Str> {
 /// Measured once the archive built `std` without its symbolizer and the link
 /// left out local symbols, then rounded up to a 16 KiB step at least 8 KiB
 /// above it: 252 368 bytes on arm64 macOS, where it was 574 640, and 360 408
-/// on arm64 Linux, where it was 747 392. x86-64 Linux shares the arm64 bound.
+/// on arm64 Linux, where it was 747 392. With no unwinder or unwind tables,
+/// arm64 Linux measured 218 288. x86-64 Linux keeps the earlier bound until it
+/// is measured.
 const BOUND: u64 = if cfg!(target_os = "macos") {
     262_144
+} else if cfg!(target_arch = "aarch64") {
+    229_376
 } else {
     376_832
 };
@@ -119,5 +126,62 @@ fn a_release_program_keeps_its_symbols_for_a_profiler_when_asked() {
     assert_eq!(
         (out.status, out.stdout.as_str()),
         (0, "sum 500500\n9223372036854775806\n")
+    );
+}
+
+/// The runtime benchmark program a release build of which is held to
+/// [`BENCH_BOUND`]. It reaches maps, strings and formatting, so it links a wide
+/// part of the runtime.
+const BENCH: &str = include_str!("../../benches/runtime/knucleotide/main.buri");
+
+/// The most a release build of [`BENCH`] may take, in bytes, by host. The goal
+/// is within a tenth of the same program in Rust, built as the runtime
+/// benchmark builds it: 414 688 bytes on arm64 macOS and 447 152 on arm64
+/// Linux.
+///
+/// Measured at 334 976 bytes on arm64 macOS and 294 160 on arm64 Linux, and
+/// rounded up like [`BOUND`]. x86-64 Linux is held to the goal itself until it
+/// is measured.
+const BENCH_BOUND: u64 = if cfg!(target_os = "macos") {
+    344_064
+} else if cfg!(target_arch = "aarch64") {
+    311_296
+} else {
+    491_520
+};
+
+/// **A release build of a benchmark program stays under its bound**, and
+/// prints what it did, at the benchmark's small size.
+#[test]
+fn a_release_benchmark_program_stays_within_its_bound() {
+    if let Some(why) = crate::llvm::can_execute() {
+        crate::ci::missing("llvm", why);
+        return;
+    }
+    let source = BENCH.replace(
+        "let s = generate(ctx, 2500000);",
+        "let s = generate(ctx, 5000);",
+    );
+    assert_ne!(source, BENCH, "knucleotide's input size moved");
+    let (_dir, binary) = buri_built("release-size", "bench", &source, &["--release"]);
+    let size = std::fs::metadata(&binary).unwrap().len();
+    println!("knucleotide, release: {size} bytes");
+
+    let out = ran(&binary);
+    assert_eq!(
+        (out.status, out.stdout.as_str(), out.stderr.as_str()),
+        (
+            0,
+            include_str!("../../benches/runtime/knucleotide/small-output.txt"),
+            ""
+        )
+    );
+    if cfg!(feature = "valgrind") {
+        // A toolchain built for Valgrind keeps every symbol and unwind table.
+        return;
+    }
+    assert!(
+        size <= BENCH_BOUND,
+        "knucleotide's release build is {size} bytes, over its bound of {BENCH_BOUND}"
     );
 }

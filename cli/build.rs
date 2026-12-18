@@ -682,6 +682,12 @@ fn musl_cc_env(command: &mut Command, target: &str, cc: &str) {
 /// `libgcc`'s need glibc's `__getauxval`, which a musl link has none of. The
 /// prebuilt `std`'s helpers are compiler-rt's, which are strong.
 ///
+/// On Linux, nothing has unwind tables: `panic = "abort"` unwinds nothing, and
+/// a program links no unwinder to read them (`cli/runtime/unwind.rs`). They
+/// were about a tenth of every program. A toolchain built for Valgrind keeps
+/// them, since its tools walk the runtime's frames with them. macOS keeps its
+/// compact unwind tables, which crash reports read.
+///
 /// `None` on a toolchain without `rust-src`, which builds against the prebuilt
 /// `std` as before: the programs work and are larger.
 struct StdSource {
@@ -689,7 +695,7 @@ struct StdSource {
 }
 
 impl StdSource {
-    fn find(rustc: &str, target: &str) -> Option<Self> {
+    fn find(rustc: &str, target: &str, valgrind: bool) -> Option<Self> {
         let sysroot = tool_version(rustc, &["--print", "sysroot"])?;
         let library = Path::new(sysroot.trim()).join("lib/rustlib/src/rust/library");
         if !library.join("Cargo.lock").is_file() {
@@ -704,6 +710,9 @@ impl StdSource {
         remap.push(format!("=/rustc/{commit}/library"));
         if target.starts_with("aarch64-") && target.contains("-linux-") {
             remap.push("\x1f-Ctarget-feature=-outline-atomics");
+        }
+        if target.contains("-linux-") && !valgrind {
+            remap.push("\x1f-Cforce-unwind-tables=no");
         }
         Some(Self { flags: remap })
     }
@@ -1672,7 +1681,7 @@ fn runtime_archive(manifest: &Path) {
     // fetched. Asked before the stamp, because the flags change the archive;
     // the answer also says whether the runtime's own tree resolved, since the
     // fetch covers both.
-    let std = match StdSource::find(&rustc, &target) {
+    let std = match StdSource::find(&rustc, &target, features.contains(&"valgrind")) {
         Some(std) => match resolves(&cargo, &rustc, &pkg, &target, !relock, Some(&std)) {
             Some(offline) => Some((std, offline)),
             None => {
@@ -1798,6 +1807,13 @@ fn runtime_archive(manifest: &Path) {
         command.arg("--offline");
     }
     command.arg("--").args(RUNTIME_RUSTC_ARGS);
+    // A `std` built from source with `panic = "abort"` names the unwinder only
+    // from code no program runs, so on Linux the runtime answers for it
+    // (`cli/runtime/unwind.rs`). The prebuilt `std` unwinds, and needs the
+    // real one. `CARGO_ENCODED_RUSTFLAGS` already puts the choice in the stamp.
+    if std.is_some() && target.contains("-linux-") {
+        command.arg("--cfg=buri_rt_no_unwinder");
+    }
 
     // The runtime crate is rebuilt every time (see [`STAMP`]), so clearing its
     // build directory costs nothing and leaves `built_archive` one candidate.

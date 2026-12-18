@@ -389,6 +389,10 @@ valgrind = ["buri-rt-core/valgrind"]
 # Off: the retain and release counters, which `buri`'s own `rc-counts` turns on.
 rc-counts = ["buri-rt-core/rc-counts"]
 
+# Set by `cli/build.rs` on a Linux archive built with `std` from source.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(buri_rt_no_unwinder)"] }
+
 # The flags that used to be spelled out in `cli/build.rs`'s `rustc` command
 # line, in the one place a `cargo build --release` reads them from. Each is a
 # decision rather than a default:
