@@ -514,7 +514,7 @@ impl Jit<'_> {
         );
         self.put_tag(prog, st, dslot, result, VariantId::OK);
         self.emit("jump", &[Jump::T.to(V::Blk(done))]);
-        let here = self.region.code_addr();
+        let here = self.label_here();
         st.place(bad, here);
         if let Some(w) = tag_w {
             let mut off = 0u32;
@@ -532,7 +532,7 @@ impl Jit<'_> {
             self.store_w(dslot + err_at, disc, w);
         }
         self.put_tag(prog, st, dslot, result, VariantId::ERR);
-        let here = self.region.code_addr();
+        let here = self.label_here();
         st.place(done, here);
     }
 
@@ -805,12 +805,12 @@ impl Jit<'_> {
         };
         self.imm_w(at, w, v);
         self.emit("jump", &[Jump::T.to(V::Blk(done))]);
-        let here = self.region.code_addr();
+        let here = self.label_here();
         st.place(some, here);
         if !o.niche {
             self.imm_w(dslot + o.tag.0, o.tag.1, o.some);
         }
-        let here = self.region.code_addr();
+        let here = self.label_here();
         st.place(done, here);
     }
 
@@ -1581,10 +1581,10 @@ impl Jit<'_> {
         );
         self.str_literal(dest, b"false");
         self.emit("jump", &[Jump::T.to(V::Blk(done))]);
-        let here = self.region.code_addr();
+        let here = self.label_here();
         st.place(yes, here);
         self.str_literal(dest, b"true");
-        let here = self.region.code_addr();
+        let here = self.label_here();
         st.place(done, here);
     }
 

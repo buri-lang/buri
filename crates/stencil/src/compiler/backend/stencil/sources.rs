@@ -38,7 +38,7 @@ use super::elfobj as elf;
 use super::extract::{
     extract, extract_elf_arm64, fold_addressing, fold_cond, fold_imm, narrow, swap_arms,
 };
-use super::library::{Builder, HoleKind, Stencil};
+use super::library::{seam, Builder, HoleKind, Stencil};
 use super::machobj as macho;
 use std::collections::HashMap;
 use std::process::Command;
@@ -2816,7 +2816,12 @@ fn assemble(
                     one_register_pairs(&k, &v)?;
                     // Every twin has its own narrow form, so a fold and the
                     // sixteen-bit `movz` never have to be traded for each other.
-                    v.narrow = narrow(&v).map(Box::new);
+                    v.narrow = narrow(&v).map(|mut n| {
+                        n.seam = seam(&n.code, &n.holes, n.tail);
+                        Box::new(n)
+                    });
+                    // Only A64 bodies are read for a store-then-reload seam.
+                    v.seam = seam(&v.code, &v.holes, v.tail);
                 }
                 lib.push(k, v);
             }

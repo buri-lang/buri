@@ -380,6 +380,11 @@ impl Region {
         }
     }
 
+    /// Takes back the last `n` bytes of code, which nothing refers to.
+    pub fn unput(&mut self, n: usize) {
+        self.bytes.truncate(self.bytes.len().saturating_sub(n));
+    }
+
     /// Drops the code from `code` on and the code relocations from `relocs`
     /// on, so the code can be laid out again. What the pool took stays, and
     /// is found again by what asks for it.

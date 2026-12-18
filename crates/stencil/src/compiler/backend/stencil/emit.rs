@@ -576,7 +576,7 @@ impl<'a> Jit<'a> {
                 );
                 self.count_block(st, block, None, Op::Release, None);
                 self.emit("jump", &[Jump::T.to(V::Blk(done))]);
-                let here = self.region.code_addr();
+                let here = self.label_here();
                 st.place(shared, here);
                 self.rc(prog, code, st, *dest, Op::Retain);
                 let glue = self.rc_counted(&field_ty).then(|| {
@@ -586,7 +586,7 @@ impl<'a> Jit<'a> {
                     })
                 });
                 self.count_block(st, block, None, Op::Release, glue);
-                let here = self.region.code_addr();
+                let here = self.label_here();
                 st.place(done, here);
             }
             Inst::GetTag { dest, agg, ty } => self.get_tag(prog, st, *dest, *agg, *ty),
@@ -1432,10 +1432,10 @@ impl<'a> Jit<'a> {
                         if i + 1 < arms.len() {
                             self.emit("jump", &[Jump::T.to(V::Blk(done))]);
                         }
-                        let here = self.region.code_addr();
+                        let here = self.label_here();
                         st.place(next, here);
                     }
-                    let here = self.region.code_addr();
+                    let here = self.label_here();
                     st.place(done, here);
                 }
                 // A niche `Option<T>`: `.None` is written by storing null at
@@ -1455,7 +1455,7 @@ impl<'a> Jit<'a> {
                         ],
                     );
                     self.walk_rc(st, ty, at, op, depth + 1);
-                    let here = self.region.code_addr();
+                    let here = self.label_here();
                     st.place(skip, here);
                 }
             }
@@ -2298,7 +2298,8 @@ impl<'a> Jit<'a> {
                 let _ = self.test(prog, st, *cond, plan, tv, fv, fall);
                 self.edge(prog, code, st, x);
                 self.emit("jump", &[Jump::T.to(V::Blk(Label::of(x.block)))]);
-                st.place(lf, self.region.code_addr());
+                let here = self.label_here();
+                st.place(lf, here);
                 // `y` is the arm laid out next.
                 self.edge(prog, code, st, y);
                 self.emit("jump", &[Jump::T.to(V::Fall)]);
@@ -3259,7 +3260,7 @@ impl Jit<'_> {
                         ],
                     );
                     self.imm_to(raw, *v);
-                    let here = self.region.code_addr();
+                    let here = self.label_here();
                     st.place(skip, here);
                 }
                 match tag {
@@ -3370,11 +3371,11 @@ impl Jit<'_> {
         );
         self.put_tag(prog, st, dest, answer, VariantId::NONE);
         self.emit("jump", &[Jump::T.to(V::Blk(done))]);
-        let here = self.region.code_addr();
+        let here = self.label_here();
         st.place(some, here);
         self.store_w(dest + pay, res, bits / 8);
         self.put_tag(prog, st, dest, answer, VariantId::SOME);
-        let here = self.region.code_addr();
+        let here = self.label_here();
         st.place(done, here);
         true
     }
@@ -3512,7 +3513,7 @@ impl Jit<'_> {
                 self.imm_num(bound, from, 0xdfff);
                 self.cmp_to(tag, "gt", src, bound, verdict, scalar);
                 self.emit("jump", &[Jump::T.to(V::Blk(err))]);
-                let here = self.region.code_addr();
+                let here = self.label_here();
                 st.place(scalar, here);
                 self.convert(st, from, to, src, dest + ok_at);
             }
@@ -3530,7 +3531,7 @@ impl Jit<'_> {
                     self.imm_num(bound, Scalar::F64, u128::from(infinite.to_bits()));
                     self.cmp_to("f64", "ne", back, bound, verdict, survived);
                     self.cmp_to("f64", "ne", src, bound, verdict, err);
-                    let here = self.region.code_addr();
+                    let here = self.label_here();
                     st.place(survived, here);
                 }
             }
@@ -3538,7 +3539,7 @@ impl Jit<'_> {
         self.put_tag(prog, st, dest, answer.enum_ty(), VariantId::OK);
         self.emit("jump", &[Jump::T.to(V::Blk(done))]);
 
-        let here = self.region.code_addr();
+        let here = self.label_here();
         st.place(err, here);
         self.show_prim(
             st,
@@ -3550,7 +3551,7 @@ impl Jit<'_> {
         let target = error.fields.get(FieldId::RANGE_ERROR_TARGET).bytes();
         self.str_literal(dest + err_at.bytes() + target, to.name().as_bytes());
         self.put_tag(prog, st, dest, answer.enum_ty(), VariantId::ERR);
-        let here = self.region.code_addr();
+        let here = self.label_here();
         st.place(done, here);
     }
 
@@ -3707,15 +3708,15 @@ impl Jit<'_> {
             );
             self.imm_num(dest, prim, lo);
             self.emit("jump", &[Jump::T.to(V::Blk(done))]);
-            let here = self.region.code_addr();
+            let here = self.label_here();
             st.place(top, here);
             self.imm_num(dest, prim, hi);
         }
         self.emit("jump", &[Jump::T.to(V::Blk(done))]);
-        let here = self.region.code_addr();
+        let here = self.label_here();
         st.place(ok, here);
         self.mv(dest, res, if prim.bits() > 64 { 16 } else { 8 });
-        let here = self.region.code_addr();
+        let here = self.label_here();
         st.place(done, here);
         true
     }
@@ -3826,7 +3827,7 @@ impl Jit<'_> {
                     Jump::Cont.to(V::Fall),
                 ],
             );
-            let here = self.region.code_addr();
+            let here = self.label_here();
             st.place(skip, here);
             return;
         }
@@ -3891,7 +3892,7 @@ impl Jit<'_> {
                 ],
             );
             self.imm_num(dest, prim, v);
-            let here = self.region.code_addr();
+            let here = self.label_here();
             st.place(skip, here);
         }
     }
@@ -3936,7 +3937,7 @@ impl Jit<'_> {
                 ],
             );
             self.imm_to(raw, v);
-            let here = self.region.code_addr();
+            let here = self.label_here();
             st.place(skip, here);
         }
         self.store_w(dest, raw, w);
@@ -4010,7 +4011,7 @@ impl Jit<'_> {
                 );
             }
             self.imm_to(raw, value);
-            let here = self.region.code_addr();
+            let here = self.label_here();
             st.place(skip, here);
         }
         self.store_w(dest, raw, w);
@@ -4341,7 +4342,7 @@ impl Jit<'_> {
             ],
         );
         self.c_call(runtime::ABORT_SHIFT, st, &[], &[], 0, "v");
-        let here = self.region.code_addr();
+        let here = self.label_here();
         st.place(ok, here);
     }
 }

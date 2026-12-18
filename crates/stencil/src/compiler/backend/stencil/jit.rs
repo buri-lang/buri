@@ -180,6 +180,19 @@ impl Bind {
     }
 }
 
+/// `w` with `v` in the `imm12` field a fold left, of scale `scale`.
+///
+/// `Fit::fits` let `v` in, so a multiple of `scale` is below 4096 times it,
+/// and any other `v` is below 256 in a load or store, whose unscaled form
+/// (`ldur`/`stur`) has bit 24 clear, and bits 21 and 11:10 too.
+fn lo12_word(w: u32, v: u32, scale: u32) -> u32 {
+    if v.is_multiple_of(scale) {
+        (w & !(0xfff << 10)) | ((v / scale) << 10)
+    } else {
+        (w & !(1 << 24 | 0xfff << 10)) | (v << 12)
+    }
+}
+
 /// [`Jit::emit_key`]'s compiler bug: no stencil `key` in `lib`.
 #[cold]
 #[inline(never)]
@@ -520,6 +533,16 @@ pub struct Jit<'a> {
     /// and an island that finds no branch of age plants nothing and answers
     /// the right address.
     island_due: u64,
+    /// The end of the last stencil copied that ended in a store a reload
+    /// right after it may be dropped for ([`Jit::head_skip`]), or
+    /// `u64::MAX`. Only a stencil copied there asks; every label placed
+    /// takes it back ([`Jit::label_here`]).
+    stored: u64,
+    /// The [`reload_mark`](super::library::reload_mark) of the store that
+    /// ends there, which a stencil's head has to match.
+    stored_mark: u32,
+    /// The store [`Jit::head_skip`] last took back.
+    stored_word: u32,
     /// The functions this unit generates for itself, in the order they were
     /// first asked for, and where each was laid out.
     ///
@@ -1109,6 +1132,9 @@ impl<'a> Jit<'a> {
             far: false,
             too_far: false,
             island_due: u64::MAX,
+            stored: u64::MAX,
+            stored_mark: 0,
+            stored_word: 0,
             helpers: Vec::new(),
             helper_ix: HashMap::default(),
             by_type: Vec::new(),
@@ -2107,6 +2133,7 @@ impl<'a> Jit<'a> {
             return r;
         }
         self.region.truncate(code, relocs);
+        self.stored = u64::MAX;
         self.fixups.truncate(fixups);
         self.placed.truncate(placed);
         if let Some(a) = &mut self.asks {
@@ -2121,7 +2148,7 @@ impl<'a> Jit<'a> {
     fn function(&mut self, prog: &ir::Program, fi: FuncIdx) {
         self.region.align_code(4);
         let f = prog.funcs.get(fi);
-        let entry = self.region.code_addr();
+        let entry = self.label_here();
         *self.entries.get_mut(fi) = entry;
         self.here = Some((fi, entry));
         self.unit = f.unit;
@@ -2206,7 +2233,7 @@ impl<'a> Jit<'a> {
                 st.cur = ir::BlockId::ENTRY;
                 let base = self.fixups.len();
                 for (oi, id) in order.iter().copied().enumerate() {
-                    let here = self.region.code_addr();
+                    let here = self.label_here();
                     st.place(Label::of(id), here);
                     // `r2` still holds what the test before left there only
                     // where that test is this block's one way in.
@@ -2484,6 +2511,9 @@ impl<'a> Jit<'a> {
             elided = s.tail.unwrap_or(usize::MAX);
             len = len.saturating_sub(tail_bytes);
         }
+        let skipped = s.seam[0] == self.stored_mark
+            && self.stored == self.region.code_addr()
+            && self.head_skip(s, binds);
         let (bytes, _) = s.code.split_at(len);
         let at = self.put_code(bytes);
         let end = at + len as u64;
@@ -2520,6 +2550,65 @@ impl<'a> Jit<'a> {
             };
             self.patch_hole(at, end, h, b);
         }
+        // The store [`Jit::head_skip`] took back goes over the reload's word,
+        // whose `imm12` the holes patched.
+        if skipped {
+            self.region.set_word(at, self.stored_word);
+        }
+        if elided != usize::MAX && s.seam[1] != 0 {
+            self.stored = end;
+            self.stored_mark = s.seam[1];
+        }
+    }
+
+    /// Drops the reload `s` begins with when it reads, bound by `binds`, what
+    /// the store just before it wrote ([`Jit::stored`]), and nothing but
+    /// falling through reaches it ([`Stencil::seam`]). The store's word is taken
+    /// back and kept in [`Jit::stored_word`], so `s` is copied over it from
+    /// its first word, and `emit_key` puts the store back over that word:
+    /// every offset in `s` stays as the library has it. Answers whether it
+    /// dropped the reload.
+    // Out of line: `emit_key` asks only when the marks match.
+    #[cold]
+    #[inline(never)]
+    fn head_skip(&mut self, s: &Stencil, binds: &[Bind]) -> bool {
+        let here = self.region.code_addr();
+        let store = self.region.word_at(here - 4);
+        let reload = store | 1 << 22;
+        // A head too short to read is no reload: 0 has bit 22 clear.
+        let mut w = s
+            .code
+            .first_chunk::<4>()
+            .map_or(0, |h| u32::from_le_bytes(*h));
+        // The marks matched, so the head and the store differ at most in the
+        // `imm12` field and the scaled form's bit 24, which are left to a
+        // hole: the first with an `imm12` field in the head, which the
+        // reload's offset is in.
+        let hole = s.holes.iter().find(|h| h.lo12.iter().any(|(o, _)| *o == 0));
+        let fields = hole.into_iter().flat_map(|h| {
+            h.lo12
+                .iter()
+                .filter(|(o, _)| *o == 0)
+                .map(move |(_, scale)| (h, *scale))
+        });
+        for (h, scale) in fields {
+            let v = bind_of(binds, h).and_then(Bind::literal);
+            w = v.map_or(0, |v| lo12_word(w, v as u32, scale));
+        }
+        // Past an island's due point, `put_code` plants one first.
+        if (w != reload) | (here >= self.island_due) {
+            return false;
+        }
+        self.stored_word = store;
+        self.region.unput(4);
+        true
+    }
+
+    /// Where a label is placed: here, where a reload can no longer be dropped,
+    /// because a branch may arrive between the store and it.
+    pub(crate) fn label_here(&mut self) -> u64 {
+        self.stored = u64::MAX;
+        self.region.code_addr()
     }
 
     /// Aims the references to `s`'s spilled constants, in its copy at `at`,
@@ -2876,15 +2965,7 @@ impl<'a> Jit<'a> {
     /// bits 21 and 11:10 too.
     fn patch_lo12(&mut self, at: u64, v: u32, scale: u32) {
         let w = self.region.word_at(at);
-        // `Fit::fits` let `v` in, so a multiple of `scale` is below 4096
-        // times it, and any other `v` is below 256 in a load or store.
-        if v.is_multiple_of(scale) {
-            self.region
-                .set_word(at, (w & !(0xfff << 10)) | ((v / scale) << 10));
-        } else {
-            self.region
-                .set_word(at, (w & !(1 << 24 | 0xfff << 10)) | (v << 12));
-        }
+        self.region.set_word(at, lo12_word(w, v, scale));
     }
 
     /// A call to a function, as the relocation it is.

@@ -209,6 +209,104 @@ pub struct Stencil {
     /// order, read out of the stencil's row once rather than on every copy.
     /// A narrow twin has none.
     pub folds: Vec<u32>,
+    /// What a store-then-reload seam may do with this stencil's ends: the
+    /// head's and the tail's [`reload_mark`], or 0 where that end takes no
+    /// part. Worked out for an A64 stencil when the library is built
+    /// (`sources.rs`); none on x86-64.
+    ///
+    /// The head's first instruction may be dropped: nothing in the stencil
+    /// branches back to it, and the only holes in it are `imm12` offsets. The
+    /// tail's instruction before its tail branch is a 64-bit or `q` store
+    /// with no hole but an `imm12` offset, and every path through the stencil
+    /// ends at it. A head whose mark is the tail's before it reloads that
+    /// store's register, from the same base, but for the offset.
+    pub seam: [u32; 2],
+}
+
+/// The bits of a load an `imm12` hole leaves alone, of the reload of what
+/// the store `w` wrote, or of the load `w`.
+pub fn reload_mark(w: u32) -> u32 {
+    (w | 1 << 22) & !(1 << 24 | 0xfff << 10)
+}
+
+/// [`Stencil::seam`] for an A64 stencil.
+///
+/// A dropped head is reached only by falling into it, and a tail store is on
+/// every path to the dropped tail branch, so a reload of what that store wrote,
+/// right after it, reads what the register already holds. Only a 64-bit
+/// register or a `q` register: a narrower load would clear bits a narrower
+/// store left as they were.
+pub fn seam(code: &[u8], holes: &[Hole], tail: Option<usize>) -> [u32; 2] {
+    let words: Vec<u32> = code
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|w| u32::from_le_bytes(*w))
+        .collect();
+    // Every branch or `adr` target inside the stencil, by byte offset, and
+    // the branch's own offset.
+    let targets: Vec<(i64, i64)> = words
+        .iter()
+        .enumerate()
+        .map(|(k, w)| {
+            let field = |lo: u32, bits: u32| {
+                let up = w.wrapping_shl(32u32.wrapping_sub(lo).wrapping_sub(bits)) as i32;
+                i64::from(up.wrapping_shr(32u32.wrapping_sub(bits)))
+            };
+            let b = w & 0x7c00_0000 == 0x1400_0000;
+            let imm19 = (w & 0xff00_0010 == 0x5400_0000) | (w & 0x7e00_0000 == 0x3400_0000);
+            let imm14 = w & 0x7e00_0000 == 0x3600_0000;
+            let adr = w & 0x9f00_0000 == 0x1000_0000;
+            let words = i64::from(b).wrapping_mul(field(0, 26))
+                | i64::from(imm19).wrapping_mul(field(5, 19))
+                | i64::from(imm14).wrapping_mul(field(5, 14))
+                | i64::from(adr).wrapping_mul(field(5, 19));
+            let imm = words.wrapping_shl(2) | i64::from(adr).wrapping_mul(i64::from(w >> 29 & 3));
+            let at = (k as i64).wrapping_mul(4);
+            // Not a branch: a target of its own offset, which no test asks.
+            let to = at.wrapping_add(i64::from(b | imm19 | imm14 | adr).wrapping_mul(imm));
+            (to, at)
+        })
+        .collect();
+    // Whether a hole field other than an `imm12` offset is in the word at `at`.
+    let other_hole = |at: u32| {
+        holes.iter().any(|h| {
+            h.pairs.iter().any(|(a, b)| (*a == at) | (*b == at))
+                | h.branches.contains(&at)
+                | h.conds.contains(&at)
+                | h.movz.contains(&at)
+        })
+    };
+    let to = |t: i64| targets.iter().any(|(to, from)| (*to == t) & (*from != t));
+    let head = !other_hole(0) & !to(0);
+    let last = words.len().wrapping_sub(1);
+    let at = (last as u32).wrapping_sub(1).wrapping_mul(4);
+    let store = words
+        .get(last.wrapping_sub(1))
+        .is_some_and(|w| is_wide_store(*w));
+    // The tail's is the stencil's one branch out: a branch to another
+    // continuation might be bound to the next stencil too.
+    let one_tail = holes.iter().enumerate().all(|(i, h)| {
+        let only = h.branches.is_empty() & h.conds.is_empty();
+        let tail_is = (h.branches == [(last as u32).wrapping_mul(4)]) & h.conds.is_empty();
+        let is_tail = Some(i) == tail;
+        (is_tail & tail_is) | (!is_tail & only)
+    }) & tail.is_some();
+    let tail = store & one_tail & !other_hole(at) & !to(i64::from(at).wrapping_add(4));
+    let mark = |at: usize| words.get(at).map_or(0, |w| reload_mark(*w));
+    [
+        u32::from(head).wrapping_mul(mark(0)),
+        u32::from(tail).wrapping_mul(mark(last.wrapping_sub(1))),
+    ]
+}
+
+/// A store of an `x` or a `q` register at an unsigned `imm12` or an unscaled
+/// `imm9` offset. Its reload is the same word with bit 22 set.
+pub fn is_wide_store(w: u32) -> bool {
+    let form = (w & 0x3b00_0000 == 0x3900_0000) | (w & 0x3b20_0c00 == 0x3800_0000);
+    let x = w & 0xc4c0_0000 == 0xc000_0000;
+    let q = w & 0xc4c0_0000 == 0x0480_0000;
+    form & (x | q)
 }
 
 /// A hole with `imm12` fields, and the literals that fit all of them.
@@ -264,6 +362,7 @@ impl Stencil {
             lo12_fits: Vec::new(),
             movz_holes: Vec::new(),
             folds: Vec::new(),
+            seam: [0, 0],
         }
     }
 }
@@ -710,6 +809,8 @@ fn put_record(out: &mut Vec<u8>, s: &Stencil) {
     put_str(out, &s.name);
     put_u32(out, s.code.len() as u32);
     put_u32(out, s.tail.map_or(u32::MAX, |t| t as u32));
+    put_u32(out, s.seam[0]);
+    put_u32(out, s.seam[1]);
     put_u32(out, s.holes.len() as u32);
     for h in &s.holes {
         put_str(out, &h.name.to_string());
@@ -758,6 +859,7 @@ fn read_stencil(bytes: &[u8], record: u32, code: u32) -> Result<Stencil, String>
     let name = c.str()?;
     let len = c.usize()?;
     let tail = c.u32()?;
+    let seam = [c.u32()?, c.u32()?];
     let nh = c.usize()?;
     let mut holes = Vec::with_capacity(nh);
     for _ in 0..nh {
@@ -835,8 +937,10 @@ fn read_stencil(bytes: &[u8], record: u32, code: u32) -> Result<Stencil, String>
             }
         })
         .collect();
+    let tail = (tail != u32::MAX).then_some(tail as usize);
     Ok(Stencil {
         name,
+        seam,
         code,
         lo12_fits,
         movz_holes: having(|h| !h.movz.is_empty()),
@@ -845,7 +949,7 @@ fn read_stencil(bytes: &[u8], record: u32, code: u32) -> Result<Stencil, String>
         consts,
         consts_align,
         const_refs,
-        tail: (tail != u32::MAX).then_some(tail as usize),
+        tail,
         narrow,
     })
 }
@@ -1005,6 +1109,7 @@ mod tests {
             lo12_fits: Vec::new(),
             movz_holes: Vec::new(),
             folds: Vec::new(),
+            seam: [0, 0],
             narrow: Some(Box::new(Stencil {
                 name: String::from("bin/add/i64/ff/f+narrow"),
                 code: vec![1, 2, 3, 4],

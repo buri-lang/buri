@@ -386,7 +386,7 @@ impl Jit<'_> {
     /// One helper, emitted at the end of the unit. Answers where it starts.
     pub(crate) fn emit_helper(&mut self, prog: &ir::Program, h: &Helper) -> u64 {
         self.region.align_code(4);
-        let at = self.region.code_addr();
+        let at = self.label_here();
         match h {
             Helper::Thunk { func, boxed } => self.thunk(prog, *func, *boxed),
             Helper::Walk { ty, op } => self.walk_glue(*ty, *op),
@@ -663,10 +663,10 @@ impl Jit<'_> {
                         if i + 1 < arms.len() {
                             self.emit("jump", &[Jump::T.to(V::Blk(done))]);
                         }
-                        let here = self.region.code_addr();
+                        let here = self.label_here();
                         st.place(next, here);
                     }
-                    let here = self.region.code_addr();
+                    let here = self.label_here();
                     st.place(done, here);
                 }
                 Site::Guarded { null_at, ty } => {
@@ -683,7 +683,7 @@ impl Jit<'_> {
                         ],
                     );
                     self.walk_through(st, ty, at, op, depth + 1);
-                    let here = self.region.code_addr();
+                    let here = self.label_here();
                     st.place(skip, here);
                 }
             }
@@ -841,10 +841,10 @@ impl Jit<'_> {
                         if i + 1 < arms.len() {
                             self.emit("jump", &[Jump::T.to(V::Blk(done))]);
                         }
-                        let here = self.region.code_addr();
+                        let here = self.label_here();
                         st.place(next, here);
                     }
-                    let here = self.region.code_addr();
+                    let here = self.label_here();
                     st.place(done, here);
                 }
                 Site::Guarded { null_at, ty } => {
@@ -866,7 +866,7 @@ impl Jit<'_> {
                         ty: *ty,
                     };
                     self.field_in_place(st, &payload);
-                    let here = self.region.code_addr();
+                    let here = self.label_here();
                     st.place(skip, here);
                 }
                 // A `Str`, a `[T]` and a closure are a few words, so a value
@@ -1035,7 +1035,7 @@ impl Jit<'_> {
         let done = st.label();
         let next = st.label();
         self.glue_loop_test(at, end, V::Fall, V::Blk(done), Jump::T);
-        let here = self.region.code_addr();
+        let here = self.label_here();
         st.place(body, here);
         if through {
             self.unless_spare_in_place(G_PTR, stride, next);
@@ -1051,7 +1051,7 @@ impl Jit<'_> {
             self.walk_rc(&mut st, &ty, G_VALUE, op, 0);
             self.ptr_store(G_VALUE, G_INDEX, 0, size);
         }
-        let here = self.region.code_addr();
+        let here = self.label_here();
         st.place(next, here);
         // The step and the test in one stencil, so the pointer it adds to is
         // not stored and loaded straight back.
@@ -1067,7 +1067,7 @@ impl Jit<'_> {
                 Jump::F.to(V::Fall),
             ],
         );
-        let here = self.region.code_addr();
+        let here = self.label_here();
         st.place(done, here);
         self.emit("ret", &[]);
         self.resolve_helper_blocks(base, &st);
@@ -1129,7 +1129,7 @@ impl Jit<'_> {
         };
         let start = self.put_code(&bytes);
         self.cond_to(start + skip, done);
-        let here = self.region.code_addr();
+        let here = self.label_here();
         st.place(body, here);
         for (at, glue) in blocks {
             self.block_op(&mut st, at.bytes(), None, glue, op);
@@ -1149,7 +1149,7 @@ impl Jit<'_> {
         };
         let start = self.put_code(&bytes);
         self.cond_to(start + back, body);
-        let here = self.region.code_addr();
+        let here = self.label_here();
         st.place(done, here);
         let bytes = if self.target.is_arm64() {
             let mut a = Asm::new();

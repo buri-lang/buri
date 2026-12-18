@@ -621,6 +621,10 @@ mod join_returns;
 // meet: what it answers and what a lookup costs, on every backend built in.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod large_answers;
+// A value one stencil stores and the next reads straight back: what the
+// program answers and what a step costs, on every backend built in.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod store_reloads;
 // A loop that calls out beside one in registers: what the program prints and
 // what an element costs, counted, on every backend built in.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
