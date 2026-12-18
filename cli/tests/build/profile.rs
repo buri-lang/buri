@@ -554,8 +554,11 @@ fn an_elf_unit_places_its_code_past_its_glue_by_a_search() {
 /// and its globals for every local symbol, so a link of a small program
 /// made 52,067 lookups for 8,858 relocations. Now only a GOT relocation asks
 /// the GOT, only a section reached the first time asks the discarded groups,
-/// and only a global asks the globals: 18,316. Three lookups a relocation is
-/// the bound. The program runs.
+/// and only a global asks the globals: 18,316. Once a program linked no
+/// unwinder, 2,719 relocations were left for the same fixed cost; now a symbol
+/// is worked out only when a relocation asks, and the symbol table reads the
+/// winners off the globals once, rather than asking for each by name: about
+/// 5,400. Three lookups a relocation is the bound. The program runs.
 #[test]
 #[cfg_attr(
     not(target_os = "linux"),

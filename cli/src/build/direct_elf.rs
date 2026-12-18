@@ -719,7 +719,7 @@ struct Link<'a> {
     commons: Vec<(&'a [u8], u64, u64)>,
     common_of: HashMap<&'a [u8], u32>,
     /// What each symbol of an object is, once a relocation has asked.
-    targets: Vec<Vec<To<'a>>>,
+    targets: Vec<Vec<Option<To<'a>>>>,
     live: Vec<Vec<bool>>,
     work: Vec<(u32, u32)>,
     /// Each input section's address.
@@ -831,9 +831,12 @@ impl<'a> Link<'a> {
     /// Pulls the archive members that define what's undefined.
     fn resolve(&mut self) -> Result<(), String> {
         while let Some(name) = self.pending.pop() {
-            let undefined = self.global(name).is_some_and(|d| d.rank == UNDEF);
+            // Most names no unpulled member defines, and those need no look
+            // at the globals.
             let member = self.lib.lazy.get(name).copied();
-            if let Some(m) = member.filter(|m| undefined && !self.pulled.contains_key(m)) {
+            let unpulled = member.filter(|m| !self.pulled.contains_key(m));
+            let undefined = |link: &Self| link.global(name).is_some_and(|d| d.rank == UNDEF);
+            if let Some(m) = unpulled.filter(|_| undefined(self)) {
                 let obj = self.lib.member(m)?;
                 let id = self.files.len() as u32;
                 self.files.push(obj);
@@ -844,31 +847,42 @@ impl<'a> Link<'a> {
         Ok(())
     }
 
-    /// Works out what every symbol of object `file` is, the first time one
-    /// of its sections is kept.
-    fn fill(&mut self, file: u32) -> Result<(), String> {
+    /// What symbol `sym` of object `file` is, worked out the first time a
+    /// kept section's relocation asks. Only those are: any other may name one
+    /// nothing defines, and an object's other symbols cost no lookup.
+    fn resolved(&mut self, file: u32, sym: u32) -> Result<To<'a>, String> {
         let f = file as usize;
-        if self.targets.get(f).is_none_or(Vec::is_empty) {
-            let obj = self.file(file)?;
-            let all = (0..obj.symbols.len() as u32)
-                .map(|i| self.resolve_symbol(file, i))
-                .collect::<Result<Vec<_>, _>>()?;
-            if self.targets.len() <= f {
-                self.targets.resize_with(f + 1, Vec::new);
-            }
-            *self.targets.get_mut(f).ok_or_else(cut)? = all;
+        if let Some(to) = self
+            .targets
+            .get(f)
+            .and_then(|t| t.get(sym as usize))
+            .copied()
+            .flatten()
+        {
+            return Ok(to);
         }
-        Ok(())
+        let to = self.resolve_symbol(file, sym)?;
+        let symbols = self.file(file)?.symbols.len();
+        if self.targets.len() <= f {
+            self.targets.resize_with(f + 1, Vec::new);
+        }
+        let slots = self.targets.get_mut(f).ok_or_else(cut)?;
+        if slots.is_empty() {
+            slots.resize(symbols, None);
+        }
+        *slots.get_mut(sym as usize).ok_or_else(cut)? = Some(to);
+        Ok(to)
     }
 
-    /// What symbol `sym` of object `file` is, once [`Link::fill`] has
-    /// filled the object's: every kept section's object is filled before
-    /// anything after [`Link::collect`] asks.
+    /// What symbol `sym` of object `file` is, once [`Link::resolved`] has
+    /// answered it: [`Link::collect`] asks for every kept section's
+    /// relocations before anything after it does.
     fn target(&self, file: u32, sym: u32) -> Result<To<'a>, String> {
         self.targets
             .get(file as usize)
             .and_then(|t| t.get(sym as usize))
             .copied()
+            .flatten()
             .ok_or_else(cut)
     }
 
@@ -962,13 +976,8 @@ impl<'a> Link<'a> {
         while let Some((f, s)) = self.work.pop() {
             let obj = self.file(f)?;
             let sec = obj.sections.get(s as usize).ok_or_else(cut)?;
-            // Only an object a kept section relocates against has its symbols
-            // worked out: any other may name one nothing defines.
-            if sec.rela.1 != 0 {
-                self.fill(f)?;
-            }
             for r in obj.relas(sec) {
-                let to = self.target(f, r?.sym)?;
+                let to = self.resolved(f, r?.sym)?;
                 self.reach(to)?;
             }
         }
@@ -1654,7 +1663,7 @@ impl<'a> Link<'a> {
             _ => {
                 return Err(format!(
                     "a relocation of type {kind} isn't written directly"
-                ))
+                ));
             }
         }
         Ok(false)
@@ -1730,7 +1739,7 @@ impl<'a> Link<'a> {
             _ => {
                 return Err(format!(
                     "a relocation of type {kind} isn't written directly"
-                ))
+                ));
             }
         }
         Ok(false)
@@ -1800,21 +1809,32 @@ impl<'a> Link<'a> {
             size: 0,
         }];
         let mut globals = Vec::new();
+        // The symbols that won their name, read off the globals once rather
+        // than each looked up by name.
+        let mut won: Vec<Vec<bool>> = self
+            .files
+            .iter()
+            .map(|o| vec![false; o.symbols.len()])
+            .collect();
+        for d in self.globals.values().filter(|d| d.rank >= COMMON) {
+            let slot = won
+                .get_mut(d.file as usize)
+                .and_then(|w| w.get_mut(d.sym as usize));
+            *slot.ok_or_else(cut)? = true;
+        }
         for f in self.layout_order(
             self.files.len() - self.lib.head.len() - self.lib.tail.len() - self.pulled.len(),
         ) {
             let obj = self.file(f)?;
+            let won = won.get(f as usize).ok_or_else(cut)?;
             for (i, s) in obj.symbols.iter().enumerate().skip(1) {
                 let global = i >= obj.first_global;
-                let wins = || {
-                    let def = self.global(s.name);
-                    def.is_some_and(|d| (d.file, d.sym) == (f, i as u32) && d.rank >= COMMON)
-                };
+                let wins = won.get(i).copied().unwrap_or(false);
                 let named = !s.name.is_empty()
                     && !matches!(s.kind(), STT_SECTION | STT_FILE)
                     && !s.name.starts_with(b".L")
                     && !s.name.starts_with(b"$");
-                if !named || (global && !wins()) {
+                if !named || (global && !wins) {
                     continue;
                 }
                 let (shndx, value) = match s.shndx {
