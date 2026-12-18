@@ -613,6 +613,10 @@ mod list_ends;
 // a loop around the match: what they answer, on every backend built in.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod join_edges;
+// A function that answers what the sides of a test pass to where they meet:
+// what it answers and what a call costs, on every backend built in.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod join_returns;
 // A loop that calls out beside one in registers: what the program prints and
 // what an element costs, counted, on every backend built in.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]

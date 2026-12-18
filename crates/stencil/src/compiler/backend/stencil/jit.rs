@@ -3863,6 +3863,16 @@ impl<'a> Jit<'a> {
                     *after_def.get_mut(*d) = k as u32 + 1;
                 }
             }
+            // The parameter of a block that holds nothing but the `Return`,
+            // as an `if`'s join does, lives at the return area: each edge
+            // into it writes its value there, and the `Return` copies
+            // nothing. Not an entry parameter, which is where the caller
+            // left it.
+            if let ir::Term::Return(v) = &b.term {
+                if b.insts.is_empty() && b.params.contains(v) && pin.get(*v).is_none() {
+                    *pin.get_mut(*v) = Some(RET);
+                }
+            }
         }
         // Per class root: whether anything has merged into it.
         let mut grown = code.per_value_in(&mut self.bufs.grown, false);
@@ -3897,6 +3907,12 @@ impl<'a> Jit<'a> {
                 // and so is pinned nowhere. Its class may be a tail call's
                 // loop header, pinned where the caller left the entry's
                 // parameters: the loop's record is then built in place.
+                // A class at the return area (above) takes nothing: each edge
+                // copies its value there as it is taken, so two such classes a
+                // branch passes values hold neither while the other is written.
+                if *pin.get(root) == Some(RET) {
+                    continue;
+                }
                 let entry_ok = pin.get(a).is_some() && *id == ir::BlockId::ENTRY;
                 let latch_ok = jumps && !*grown.get(a);
                 if !entry_ok && (*def_block.get(a) != Some(*id) || (*is_param.get(a) && !latch_ok))
