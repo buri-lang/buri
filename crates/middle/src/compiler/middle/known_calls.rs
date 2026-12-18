@@ -38,21 +38,26 @@ use crate::compiler::semantics::typed::{self, Expr, ExprKind, PatKind, Stmt};
 use crate::compiler::semantics::types::{FuncIdx, LocalId};
 use crate::hash::Map;
 
-/// `calls_value` is `closures::run`'s answer: a function it doesn't mark
-/// neither calls through a function value nor lifts a lambda, so there is
-/// nothing here to make direct.
-pub fn run(program: &mut Program, calls_value: &[bool]) {
+/// `calls_value` and `steps` are `closures::run`'s answer. A function it
+/// doesn't mark neither calls through a function value nor hands a loop a
+/// name as its step, so there is nothing here to make direct. Each lambda in
+/// `steps` is a loop's step, and is unpacked whether or not a body is walked.
+pub fn run(program: &mut Program, calls_value: &[bool], steps: Vec<FuncIdx>) {
+    let mut unpack = steps;
+    if calls_value.contains(&true) {
+        walk(program, calls_value, &mut unpack);
+    }
+    self::unpack(program, unpack);
+}
+
+/// Makes the calls in each body `calls_value` marks direct, and adds each
+/// lambda that became a direct call's to `unpack`.
+fn walk(program: &mut Program, calls_value: &[bool], unpack: &mut Vec<FuncIdx>) {
     // Where each `core/list` loop takes its step.
     let slots: Dense<FuncIdx, Option<usize>> = program.funcs.map(|f| match &f.kind {
         FuncKind::Intrinsic(key) => lower::step_at(key),
         _ => None,
     });
-    // Every closure and reference can be called directly: `closures` names
-    // each lifted lambda exactly once, where it was written, and its prologue
-    // binds every capture in order. So a lifted lambda whose one reference
-    // became a direct call is reached by nothing else, and its parameters are
-    // this pass's to change.
-    let mut unpack: Vec<FuncIdx> = Vec::new();
     // Only a function with a body calls anything, so `closures` marks no
     // other.
     let bodies = (program.funcs.iter_mut().zip(calls_value))
@@ -63,8 +68,19 @@ pub fn run(program: &mut Program, calls_value: &[bool]) {
         let Some(known) = known_names(body, &slots) else {
             continue;
         };
-        rewrite(body, &known, &slots, &mut unpack);
+        rewrite(body, &known, &slots, unpack);
     }
+}
+
+/// Unpacks each lambda `unpack` names: its environment's values become its
+/// leading parameters.
+///
+/// Every closure and reference can be called directly: `closures` names each
+/// lifted lambda exactly once, where it was written, and its prologue binds
+/// every capture in order. So a lifted lambda whose one reference became a
+/// direct call is reached by nothing else, and its parameters are this pass's
+/// to change.
+fn unpack(program: &mut Program, mut unpack: Vec<FuncIdx>) {
     unpack.retain(|g| program.funcs.get(*g).env);
     unpack.sort_unstable();
     unpack.dedup();

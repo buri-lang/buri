@@ -68,18 +68,53 @@ pub fn run(program: &mut Program) {
     if !ops.iter().any(|o| *o == Some(Op::Push)) {
         return;
     }
+    // A builder answers a list of the type it takes, and a call hands it an
+    // empty one; only a body with such a call is looked at again.
+    let may_build = program.funcs.map(|f| {
+        f.body().is_some()
+            && matches!(f.ret.kind(), TyKind::Array(_))
+            && f.params.iter().any(|p| f.locals.get(*p).ty == f.ret)
+    });
+    if !may_build.iter().any(|b| *b) {
+        return;
+    }
+    let calling: Vec<FuncIdx> = (program.funcs.entries())
+        .filter(|(_, f)| {
+            let mut found = false;
+            if let Some(body) = f.body() {
+                typed::walk(body, &mut |e| {
+                    found |= matches!(&e.kind, ExprKind::CallFunc { func, args }
+                        if *may_build.get(*func) && args.iter().any(|a| empty(&ops, a)));
+                });
+            }
+            found
+        })
+        .map(|(i, _)| i)
+        .collect();
     let mut pass = Pass {
         ops,
-        effects: program.shapes.effects.clone(),
+        effects: std::mem::take(&mut program.shapes.effects),
         builders: Map::default(),
         handed: Map::default(),
     };
-    for i in program.funcs.ids() {
-        let Some(mut body) = program.funcs.get_mut(i).take_body() else {
-            continue;
-        };
+    for i in calling {
+        let mut body = program
+            .funcs
+            .get_mut(i)
+            .take_body()
+            .or_ice("a body was walked");
         pass.function(program, i, &mut body);
         program.funcs.get_mut(i).set_body(body);
+    }
+    program.shapes.effects = pass.effects;
+}
+
+/// Whether `a` is an empty list.
+fn empty(ops: &Dense<FuncIdx, Option<Op>>, a: &Expr) -> bool {
+    match &a.kind {
+        ExprKind::CallFunc { func, args } => args.is_empty() && *ops.get(*func) == Some(Op::Empty),
+        ExprKind::Array { elems, .. } => elems.is_empty(),
+        _ => false,
     }
 }
 
@@ -144,6 +179,19 @@ impl Pass {
         else {
             return s.saturating_add(1);
         };
+        let Some(ExprKind::CallFunc { func: g, args }) = call_of(value).map(|c| &c.kind) else {
+            return s.saturating_add(1);
+        };
+        let g = *g;
+        if g == i {
+            return s.saturating_add(1);
+        }
+        let Some(acc) = self.builder(program, g) else {
+            return s.saturating_add(1);
+        };
+        if !args.get(acc).is_some_and(|a| empty(&self.ops, a)) {
+            return s.saturating_add(1);
+        }
         // The list's name and each name a `let` gives it again, as the
         // inliner binds a parameter to its argument.
         let mut names = vec![xs];
@@ -155,26 +203,6 @@ impl Pass {
             aliases(t, &mut names);
         }
         let xs = names.as_slice();
-        let Some(ExprKind::CallFunc { func: g, args }) = call_of(value).map(|c| &c.kind) else {
-            return s.saturating_add(1);
-        };
-        let g = *g;
-        if g == i {
-            return s.saturating_add(1);
-        }
-        let Some(acc) = self.builder(program, g) else {
-            return s.saturating_add(1);
-        };
-        let empty = args.get(acc).is_some_and(|a| match &a.kind {
-            ExprKind::CallFunc { func, args } => {
-                args.is_empty() && *self.ops.get(*func) == Some(Op::Empty)
-            }
-            ExprKind::Array { elems, .. } => elems.is_empty(),
-            _ => false,
-        });
-        if !empty {
-            return s.saturating_add(1);
-        }
         // Every later read, and the last statement holding one.
         let mut last = None;
         let mut ok = true;

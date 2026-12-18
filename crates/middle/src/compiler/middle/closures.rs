@@ -41,6 +41,7 @@
 //! lambdas cost `n²`: every lifted function's table, and every per-function
 //! pass sized by it, held all of the parent's locals.
 
+use crate::compiler::middle::lower;
 use crate::compiler::middle::monomorphize::{Func, FuncKind, Program};
 use crate::compiler::middle::Minting;
 use crate::compiler::semantics::layered::Dense;
@@ -53,11 +54,24 @@ use crate::hash::Map as HashMap;
 ///
 /// `mint` notes what each function minted, as in `fuse::run`. The answer says,
 /// for each function, whether its body may call through a function value or
-/// lift a lambda: a lifted function is marked when the body it came out of
-/// was, which is what lets `known_calls` skip the rest without walking them
-/// again.
-pub fn run(program: &mut Program, mint: &mut Minting) -> Vec<bool> {
+/// hand a `core/list` loop its step: a lifted function is marked when the body
+/// it came out of was, which is what lets `known_calls` skip the rest without
+/// walking them again.
+///
+/// It also answers each function named as a `core/list` loop's step. A lambda
+/// there, lifted with or without captures, is named nowhere else, so
+/// `known_calls` unpacks it without walking the body that handed it over.
+pub fn run(program: &mut Program, mint: &mut Minting) -> (Vec<bool>, Vec<FuncIdx>) {
     let mut calls_value: Vec<bool> = Vec::new();
+    let mut steps: Vec<FuncIdx> = Vec::new();
+    // Where each `core/list` loop takes its step, by function: only a function
+    // the program came in with is called by name.
+    let slots: Vec<Option<usize>> = (program.funcs.iter())
+        .map(|f| match &f.kind {
+            FuncKind::Intrinsic(key) => lower::step_at(key),
+            _ => None,
+        })
+        .collect();
     // Only the functions the program came in with: what this pass appends is
     // already converted, because a lambda nested inside another is lifted
     // while it is still part of the outer lambda's body.
@@ -75,15 +89,17 @@ pub fn run(program: &mut Program, mint: &mut Minting) -> Vec<bool> {
             debug_name: std::mem::take(&mut func.debug_name),
             first: program.funcs.len(),
             calls_value: false,
+            steps: Vec::new(),
         };
         let start = parent.first;
-        convert(&mut body, &mut parent, &mut program.funcs);
+        convert(&mut body, &mut parent, &mut program.funcs, &slots);
         mint.minted_from(i, start, &program.funcs);
         let func = program.funcs.get_mut(i);
         func.locals = parent.locals;
         func.symbol = parent.symbol;
         func.debug_name = parent.debug_name;
         func.set_body(body);
+        steps.append(&mut parent.steps);
         if parent.calls_value {
             calls_value.resize(program.funcs.len(), false);
             let parent_row = calls_value.iter_mut().skip(i.index()).take(1);
@@ -96,7 +112,7 @@ pub fn run(program: &mut Program, mint: &mut Minting) -> Vec<bool> {
         let locals = (&program.funcs).into_iter().map(|f| f.locals.len()).sum();
         crate::profile::work(crate::profile::Work::LocalsAfterClosures, locals);
     }
-    calls_value
+    (calls_value, steps)
 }
 
 /// What a lifted function inherits from the function it was written inside.
@@ -113,17 +129,38 @@ struct Parent {
     /// program's.
     first: usize,
     /// Whether the parent's body, its lambdas' included, calls through a
-    /// function value or makes a closure.
+    /// function value or hands a `core/list` loop a name as its step.
     calls_value: bool,
+    /// Each function the parent's body names as a `core/list` loop's step.
+    steps: Vec<FuncIdx>,
 }
 
 /// Depth first, so a lambda inside a lambda is converted while it is still in
 /// the outer one's body — which is what makes one pass enough, and what makes
 /// the inner one's captures resolvable: a nested lambda's parameters are
 /// locals of the same table as everything else it mentions.
-fn convert(e: &mut Expr, parent: &mut Parent, funcs: &mut Dense<FuncIdx, Func>) {
-    typed::children_mut(e, &mut |child| convert(child, parent, funcs));
-    parent.calls_value |= matches!(e.kind, ExprKind::CallValue { .. });
+fn convert(
+    e: &mut Expr,
+    parent: &mut Parent,
+    funcs: &mut Dense<FuncIdx, Func>,
+    slots: &[Option<usize>],
+) {
+    typed::children_mut(e, &mut |child| convert(child, parent, funcs, slots));
+    let step = match &e.kind {
+        ExprKind::CallFunc { func, args } => (slots.get(func.index()))
+            .copied()
+            .flatten()
+            .and_then(|k| args.get(k)),
+        _ => None,
+    };
+    match step.map(|a| &a.kind) {
+        // A lambda, lifted by now, or a function named by reference, which
+        // `known_calls` leaves as it is.
+        Some(ExprKind::Closure { func, .. } | ExprKind::FuncRef(func)) => parent.steps.push(*func),
+        // A name `known_calls` may find a function for.
+        Some(ExprKind::Local(_)) => parent.calls_value = true,
+        _ => parent.calls_value |= matches!(e.kind, ExprKind::CallValue { .. }),
+    }
     let ExprKind::Lambda {
         params,
         body,
@@ -227,8 +264,6 @@ fn convert(e: &mut Expr, parent: &mut Parent, funcs: &mut Dense<FuncIdx, Func>) 
         span: e.span,
     });
 
-    // A lambda `known_calls` may make a loop's step.
-    parent.calls_value = true;
     // Nothing captured means nothing to carry, which is the `FuncRef` a
     // top-level function already is.
     e.kind = if captures.is_empty() {
