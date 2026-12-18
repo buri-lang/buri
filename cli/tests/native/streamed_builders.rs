@@ -53,6 +53,14 @@ fn forked<C: Allocator>(ctx: C, i: Int, n: Int, acc: [Int]): [Int] {
     }
 }
 
+fn nested<C: Allocator>(ctx: C, i: Int, n: Int, acc: [Int]): [Int] {
+    if (i >= n) {
+        acc
+    } else {
+        nested(ctx, i + 1, n, acc).push(ctx, i)
+    }
+}
+
 fn offset(n: Int, xs: [Int]): Int {
     xs.fold(fn(a, x) => a + x, n)
 }
@@ -161,6 +169,10 @@ fn answer<C: Allocator>(ctx: C, name: Str, n: Int, k: Int): Str {
             let xs = forked(ctx, 0, n, []);
             str.format(ctx, "${xs.fold(plus, 0)}")
         },
+        "nested" => {
+            let xs = nested(ctx, 0, n, []);
+            str.format(ctx, "${xs.fold(plus, 0)} ${xs.length()} ${xs.getOr(0, -1)}")
+        },
         "offset" => {
             let xs = squares(ctx, 0, n, k, []);
             str.format(ctx, "${offset(xs.length(), xs)}")
@@ -182,10 +194,10 @@ fn answer<C: Allocator>(ctx: C, name: Str, n: Int, k: Int): Str {
 "#;
 
 /// The lists [`LISTS`] names.
-const NAMES: [&str; 21] = [
+const NAMES: [&str; 22] = [
     "length", "fold", "foldCtx", "handed", "words", "named", "seeded", "captured", "twice",
     "peeked", "tried", "kept", "renamed", "unread", "evens", "forked", "offset", "init", "later",
-    "shifted", "summed",
+    "shifted", "summed", "nested",
 ];
 
 /// What `answer(name, n, k)` says, for a small `n`.
@@ -202,6 +214,7 @@ fn expected(name: &str, n: i64, k: i64) -> String {
             .map(|i| if i % 3 == 0 { i } else { -i })
             .sum::<i64>()
             .to_string(),
+        "nested" => format!("{} {n} {}", n * (n - 1) / 2, n - 1),
         "offset" => (n + squares.iter().sum::<i64>()).to_string(),
         "later" => (4 * n).to_string(),
         "shifted" => (if n > 0 {

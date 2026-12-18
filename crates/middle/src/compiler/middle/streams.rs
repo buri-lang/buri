@@ -183,9 +183,6 @@ impl Pass {
             return s.saturating_add(1);
         };
         let g = *g;
-        if g == i {
-            return s.saturating_add(1);
-        }
         let Some(acc) = self.builder(program, g) else {
             return s.saturating_add(1);
         };
@@ -261,7 +258,8 @@ impl Pass {
         // Bind the builder's other arguments, in order, where the `let` was.
         let (value, span) = let_mut(stmts.get_mut(s)).or_ice("the list's `let` is where it was");
         // A call the inliner pasted is a block of its arguments' `let`s and
-        // the call, whose statements go first.
+        // the call. A block's statements run before the call either way, so
+        // they go first.
         let mut lets = match &mut value.kind {
             ExprKind::Block { stmts: inner, .. } => std::mem::take(inner),
             _ => Vec::new(),
@@ -903,13 +901,13 @@ fn tails(e: &Expr, f: &mut impl FnMut(&Expr)) {
     }
 }
 
-/// The call `value` is, or the call a block of `let`s answers.
+/// The call `value` is, or the call a block answers.
 fn call_of(value: &Expr) -> Option<&Expr> {
     match &value.kind {
         ExprKind::CallFunc { .. } => Some(value),
-        ExprKind::Block { tail: Some(t), .. } => matches!(t.kind, ExprKind::CallFunc { .. })
-            .then_some(&**t)
-            .filter(|_| matches!(&value.kind, ExprKind::Block { stmts, .. } if stmts.iter().all(|s| matches!(s, Stmt::Let { .. })))),
+        ExprKind::Block { tail: Some(t), .. } => {
+            matches!(t.kind, ExprKind::CallFunc { .. }).then_some(&**t)
+        }
         _ => None,
     }
 }
