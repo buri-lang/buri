@@ -144,7 +144,7 @@ pub const F32: Sc = Sc {
 
 /// Element widths the indexed load/store family is specialised at. Anything
 /// else goes through `eload/n`, whose size is a hole and whose body a loop.
-pub const ELEM_WIDTHS: [u32; 12] = [1, 2, 4, 8, 12, 16, 20, 24, 32, 40, 48, 64];
+pub const ELEM_WIDTHS: [u32; 13] = [1, 2, 4, 8, 12, 16, 20, 24, 32, 40, 48, 56, 64];
 
 /// `buri_rt_fieldless`'s shape, as `runtime_table::FIELDLESS` gives it: the
 /// payload bytes each block has, the header in front of it, and the bytes

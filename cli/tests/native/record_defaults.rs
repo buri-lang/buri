@@ -113,8 +113,10 @@ const READ_COUNT: u64 = 1_000_000;
 /// every backend. Copy-and-patch built the seven-field default before
 /// testing the index: seven stores of zero, and seven loads and stores into
 /// the record, 83 instructions a read. Now the default is built only on the
-/// way that takes it, and a read is 63; the bound is 68. LLVM never built
-/// it there, and reads one in 10 instructions, under a bound of 15.
+/// way that takes it, which made a read 63. Copying the 56-byte element out
+/// of the list was then a loop a word at a time; it is now seven fixed
+/// copies, and a read is 49. The bound is 54. LLVM never built the default
+/// there, and reads one in 10 instructions, under a bound of 15.
 #[test]
 fn a_read_in_range_does_not_build_the_default() {
     let want = format!("{}\n", READ_COUNT / 2);
@@ -124,7 +126,7 @@ fn a_read_in_range_does_not_build_the_default() {
         let (instructions, blocks) = per_op(backend, &binary, "read", &[&n], READ_COUNT, &want);
         eprintln!("{backend}: {instructions:?} instructions a read, {blocks} blocks");
         assert_eq!(blocks, 0, "{backend}: blocks allocated reading a record");
-        let bound = if backend == "llvm" { 15 } else { 68 };
+        let bound = if backend == "llvm" { 15 } else { 54 };
         if let Some(instructions) = instructions {
             assert!(
                 instructions <= bound,
