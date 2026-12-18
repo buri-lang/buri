@@ -10,11 +10,21 @@
 //! ```text
 //! header   "BURIIMG\0", version u32, flags u32, the host's key (64 hex digits),
 //!          text, const_at, consts, data_at, data, total, entry, stubs: u64,
-//!          imports u32, fixups u32
+//!          imports, own, host, named: u32
 //! imports  kind u32 (0 host offset, 1 C library name), name length u32, offset u64, name
-//! fixups   at u64, kind u32 (0 address word, 1 b/bl), import u32 (MAX: the image), addend u64
-//! bytes    text (its last 16 × imports bytes are the stubs), constants, data
+//! own      at u32 each: an address word holding an offset in the image
+//! host     at u32 each: one holding an offset from the host's Mach header
+//! named    at u32, import u32 each: one holding an offset from a C library import
+//!          zeros to a whole number of pages
+//! body     the image as it is in memory, from its first byte to the page the
+//!          data ends on: code (its last 16 × imports bytes are the stubs),
+//!          zeros to `const_at`, constants, zeros to `data_at`, data
 //! ```
+//!
+//! Every call into the host goes to its import's stub, which the host fills
+//! once, so what the host does is one step a stub and one addition an address
+//! word. The body starts on a page, so the host maps the constants and the
+//! data from the file rather than copying them.
 //!
 //! `cli/runtime/loader.rs` reads it. Both sides change together, and a host's
 //! key holds the runtime archive's hash, so a host and the `buri` that built
@@ -37,7 +47,7 @@
 use crate::hash::Map as HashMap;
 
 pub const MAGIC: &[u8; 8] = b"BURIIMG\0";
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 const ABS64: u32 = 0;
 const BRANCH26: u32 = 1;
@@ -484,7 +494,7 @@ pub fn link(objects: &[&[u8]], host: &HostSymbols, host_key: &str) -> Result<Vec
     )?;
     laid.resolve(host);
     let Laid {
-        bytes,
+        mut bytes,
         text,
         const_at,
         consts,
@@ -497,7 +507,46 @@ pub fn link(objects: &[&[u8]], host: &HostSymbols, host_key: &str) -> Result<Vec
         fixups,
         ..
     } = laid;
-    let mut out = Vec::with_capacity(bytes.len() + 64 * fixups.len());
+    u32::try_from(total).map_err(|_| "the image is too large")?;
+    // What the host adds to each address word, by list: the image's
+    // address, the host's, or an import's.
+    let (mut own, mut in_host, mut named) = (Vec::new(), Vec::new(), Vec::new());
+    for f in &fixups {
+        let at = f.at as u32;
+        if f.kind == BRANCH26 {
+            (f.addend == 0)
+                .then_some(())
+                .ok_or("a call into the host has an offset")?;
+            (usize::try_from(f.import).is_ok_and(|i| i < imports.len()))
+                .then_some(())
+                .ok_or("a call names no import")?;
+            let delta = (stubs + STUB_BYTES * u64::from(f.import)).wrapping_sub(f.at);
+            let words = (delta < 1 << 27)
+                .then_some((delta >> 2) as u32)
+                .ok_or("a call is out of its stub's reach")?;
+            patch(&mut bytes, f.at, |insn| {
+                Ok((insn & 0xfc00_0000) | (words & 0x03ff_ffff))
+            })?;
+            continue;
+        }
+        let word = match imports.get(f.import as usize).map(|i| i.host) {
+            None => {
+                own.push(at);
+                f.addend
+            }
+            Some(Some(offset)) => {
+                in_host.push(at);
+                f.addend.wrapping_add_unsigned(offset)
+            }
+            Some(None) => {
+                named.push([at, f.import]);
+                f.addend
+            }
+        };
+        image_slice(&mut bytes, f.at, 8)?.copy_from_slice(&word.to_le_bytes());
+    }
+    let count = |n: usize| u32::try_from(n).map_err(|_| "too many fixups");
+    let mut out = Vec::with_capacity(bytes.len() + 4 * fixups.len() + PAGE as usize);
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&VERSION.to_le_bytes());
     out.extend_from_slice(&0u32.to_le_bytes());
@@ -505,34 +554,24 @@ pub fn link(objects: &[&[u8]], host: &HostSymbols, host_key: &str) -> Result<Vec
     for v in [text, const_at, consts, data_at, data, total, entry, stubs] {
         out.extend_from_slice(&v.to_le_bytes());
     }
-    out.extend_from_slice(&(imports.len() as u32).to_le_bytes());
-    out.extend_from_slice(
-        &u32::try_from(fixups.len())
-            .map_err(|_| "too many fixups")?
-            .to_le_bytes(),
-    );
+    for n in [imports.len(), own.len(), in_host.len(), named.len()] {
+        out.extend_from_slice(&count(n)?.to_le_bytes());
+    }
     for import in &imports {
         out.extend_from_slice(&(if import.host.is_some() { HOST } else { NAMED }).to_le_bytes());
         out.extend_from_slice(&(import.name.len() as u32).to_le_bytes());
         out.extend_from_slice(&import.host.unwrap_or(0).to_le_bytes());
         out.extend_from_slice(import.name.as_bytes());
     }
-    for f in &fixups {
-        out.extend_from_slice(&f.at.to_le_bytes());
-        out.extend_from_slice(&f.kind.to_le_bytes());
-        out.extend_from_slice(&f.import.to_le_bytes());
-        out.extend_from_slice(&f.addend.to_le_bytes());
+    for at in own.iter().chain(&in_host).chain(named.iter().flatten()) {
+        out.extend_from_slice(&at.to_le_bytes());
     }
-    let (code, rest) = bytes.split_at(usize::try_from(text).map_err(|_| "the image is too large")?);
-    out.extend_from_slice(code);
-    out.extend_from_slice(
-        rest.get((const_at - text) as usize..(const_at - text + consts) as usize)
-            .unwrap_or_default(),
+    crate::build::counted::add_n(
+        crate::build::counted::Count::ImageFixups,
+        (own.len() + in_host.len() + named.len() + imports.len()) as u64,
     );
-    out.extend_from_slice(
-        rest.get((data_at - text) as usize..(data_at + data - text) as usize)
-            .unwrap_or_default(),
-    );
+    out.resize(out.len().next_multiple_of(PAGE as usize), 0);
+    out.extend_from_slice(&bytes);
     Ok(out)
 }
 

@@ -244,6 +244,140 @@ fn a_damaged_object_in_the_cache_is_a_link_error() {
     passes(&scratch, &[], &[]);
 }
 
+/// `//lib/a` with `test` as its test source, built and run with
+/// `BURI_PROFILE=1` in a home of its own, its one test passing.
+fn profiled_suite(name: &str, test: &str) -> (Scratch, Run) {
+    let scratch = Scratch::repo(name);
+    scratch.write(
+        "lib/a/BUILD.buri",
+        "library {\n  test { sources: [\"test/a.buri\"] }\n}\n",
+    );
+    scratch.write("lib/a/lib.buri", "export fn one(): Int { 1 }\n");
+    scratch.write("lib/a/test/a.buri", test);
+    let home = scratch.path("home").display().to_string();
+    let run = scratch.run_with_env(
+        &["test", "//lib/a"],
+        &[("BURI_PROFILE", "1"), ("BURI_HOME", home.as_str())],
+    );
+    run.ok();
+    assert_eq!(run.tests_passed(), 1, "{}", indent(&run.all()));
+    (scratch, run)
+}
+
+/// What the profile counted as `name`.
+fn profiled(run: &Run, name: &str) -> u64 {
+    let prefix = format!("{name} ");
+    run.stderr
+        .lines()
+        .find_map(|l| l.strip_prefix(&prefix))
+        .and_then(|n| n.trim().parse().ok())
+        .unwrap_or_else(|| panic!("the profile has no `{name}` count:\n{}", indent(&run.all())))
+}
+
+/// A test that makes `calls` calls into the runtime, each allocating a list.
+fn allocating(calls: usize) -> String {
+    let body: String = (0..calls)
+        .map(|i| format!("    let l{i} = [n, {i}];\n    let total = total + l{i}.length();\n"))
+        .collect();
+    format!(
+        "from \"core/testing/assert\" import * as assert;\n\n\
+         fn body(n: Int): Int {{\n    let total = 0;\n{body}    total\n}}\n\n\
+         test \"calls\" {{ assert.isTrue(body(1) >= 0); }}\n"
+    )
+}
+
+/// **The host does one step for each runtime function an image calls, not one
+/// for each call.** Each call branched to the host through a fixup of its own,
+/// so the host patched every call before its first test, in every process.
+/// Now each call goes to its function's stub, which the host fills once.
+#[test]
+fn the_test_host_fills_one_stub_a_runtime_function_however_often_it_is_called() {
+    let (_, few) = profiled_suite("test-host-few-calls", &allocating(1));
+    let (_, many) = profiled_suite("test-host-many-calls", &allocating(200));
+    let (few, many) = (
+        profiled(&few, "image fixups"),
+        profiled(&many, "image fixups"),
+    );
+    assert!(
+        many < few + 20,
+        "200 calls into the runtime made {many} image fixups where 1 made {few}"
+    );
+}
+
+/// The one image under `scratch`'s cache, and the host in its home that loads
+/// it.
+fn image_and_host(scratch: &Scratch) -> (std::path::PathBuf, std::path::PathBuf) {
+    let images: Vec<_> = walk(&scratch.path(".buri/cache"))
+        .into_iter()
+        .filter(|p| std::fs::read(p).is_ok_and(|b| b.starts_with(b"BURIIMG\0")))
+        .collect();
+    let [image] = &images[..] else {
+        panic!("the cache held {} images", images.len());
+    };
+    let host = walk(&scratch.path("home"))
+        .into_iter()
+        .find(|p| p.file_name().is_some_and(|n| n == "test-host"))
+        .expect("the home holds a test host");
+    (image.clone(), host)
+}
+
+/// The fewest instructions the host takes to load `image` and stop before
+/// its first test, or `None` where nothing counts them.
+fn load_instructions((image, host): &(std::path::PathBuf, std::path::PathBuf)) -> Option<u64> {
+    use crate::harness::counted::{self, counted_output};
+    counted::fewest(|| {
+        let (out, count) = counted_output(
+            std::process::Command::new(host)
+                .env("BURI_TEST_IMAGE", image)
+                .env("BURI_TEST_FROM", "1000000"),
+        );
+        assert!(
+            out.status.success(),
+            "the host didn't load {}: {}",
+            image.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        ((), count)
+    })
+    .1
+}
+
+/// A test over a constant list of `n` strings, each an address the host
+/// fixes.
+fn words(n: usize) -> String {
+    let words: String = (0..n)
+        .map(|i| format!("    \"word number {i} in a long list\",\n"))
+        .collect();
+    format!(
+        "from \"core/testing/assert\" import * as assert;\n\n\
+         let WORDS: [Str] = [\n{words}];\n\n\
+         test \"words\" {{ assert.isTrue(WORDS.length() > 0); }}\n"
+    )
+}
+
+/// **Loading an image costs the host a few instructions for each address it
+/// fixes.** Each fixup was a record read field by field into a list, about
+/// 250 instructions, after the whole image was read into the heap to be
+/// copied again. Now the host adds to each address from a list it reads in
+/// place, and maps the constants from the file. Copying the code still costs
+/// about an instruction a byte, most of it the kernel's for each new page.
+#[test]
+fn loading_an_image_costs_a_few_instructions_an_address() {
+    let (few, _) = profiled_suite("test-host-few-addresses", &words(1));
+    let (many, run) = profiled_suite("test-host-many-addresses", &words(4000));
+    let fixups = profiled(&run, "image fixups");
+    let (few, many) = (image_and_host(&few), image_and_host(&many));
+    let bytes = std::fs::metadata(&many.0).unwrap().len();
+    let (Some(few), Some(many)) = (load_instructions(&few), load_instructions(&many)) else {
+        return;
+    };
+    let extra = many.saturating_sub(few);
+    assert!(
+        extra < 50 * fixups + 3 * bytes / 2,
+        "{fixups} image fixups in {bytes} bytes took {extra} more instructions to load"
+    );
+}
+
 /// Every file under `dir`.
 fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();

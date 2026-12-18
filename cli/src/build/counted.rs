@@ -52,6 +52,10 @@ pub enum Count {
     /// A suite's objects linked into an image for the test host
     /// (`build/image.rs`).
     ImagesLinked,
+    /// What the test host does to an image as it loads it
+    /// (`build/image.rs`): an address word it adds an address to, or an
+    /// import's stub it fills.
+    ImageFixups,
     /// A member of the baked archives handed to the linker, on a link that
     /// hands over only the members the program needs
     /// (`build/members.rs`).
@@ -132,6 +136,7 @@ const NAMES: [&str; COUNTS_LEN] = [
     "links",
     "link processes",
     "images linked",
+    "image fixups",
     "archive members linked",
     "toolchain archive bytes read",
     "archive member files checked",

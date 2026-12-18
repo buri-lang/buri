@@ -13,8 +13,11 @@
 //! it writable and therefore not executable, so no page is ever both. `mprotect`
 //! is refused on `MAP_JIT` memory, so the constants and the stack are ordinary
 //! mappings in the same reservation, which keeps every distance inside the
-//! image the one `buri` patched. What `buri` couldn't patch is a fixup here: an
-//! absolute address, or a reference into this executable or the C library.
+//! image the one `buri` patched. What `buri` couldn't patch is left here: each
+//! address word gets the image's, the host's or a C library import's address
+//! added, and each import's stub, which every call to it goes through, a jump
+//! to it. The constants and the data are mapped from the file, so only the
+//! pages an address word is in are copied.
 //!
 //! A failure ends the process with [`CANNOT_LOAD`] and a line on standard
 //! error, which `buri` reports as a runner that didn't start.
@@ -33,19 +36,12 @@ use std::ffi::{c_char, c_int, c_void};
 const MAGIC: &[u8; 8] = b"BURIIMG\0";
 /// The format both sides read. A host's key holds this archive's hash, so a
 /// host and the `buri` that built it agree.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
-/// An absolute address, eight bytes.
-const ABS64: u32 = 0;
-/// A `b`/`bl`, straight to its target where it reaches and through the
-/// import's stub where it doesn't.
-const BRANCH26: u32 = 1;
 /// An import that is an offset from the host's Mach header.
 const HOST: u32 = 0;
 /// An import the C library answers, by name.
 const NAMED: u32 = 1;
-/// A fixup whose target is the image's own first byte.
-const SELF: u32 = u32::MAX;
 
 /// The exit status of a host that couldn't load its image.
 const CANNOT_LOAD: i32 = 96;
@@ -92,9 +88,9 @@ pub unsafe extern "C" fn buri_rt_test_host(
             .unwrap_or_default()
             .with_extension("image"),
     };
-    let loaded = std::fs::read(&path)
+    let loaded = std::fs::File::open(&path)
         .map_err(|e| format!("cannot read {}: {e}", std::path::Path::new(&path).display()))
-        .and_then(|bytes| load(&bytes));
+        .and_then(|file| load(&file));
     match loaded {
         // SAFETY: the image's entry is the shim a linked runner starts at,
         // which takes what a C `main` takes.
@@ -118,7 +114,12 @@ fn probe() -> Result<(), String> {
     // `mov w0, #42; ret`.
     let code = 0x5280_0540u64 | (0xd65f_03c0 << 32);
     let jit = Jit::map(std::ptr::null_mut(), PAGE)?;
-    jit.writable(|text| put(text, 0, 8, |_| code))?;
+    jit.writable(|text| {
+        text.get_mut(..8)
+            .ok_or("the probe doesn't fit")?
+            .copy_from_slice(&code.to_le_bytes());
+        Ok(())
+    })?;
     // SAFETY: the two instructions above, a C function of no arguments.
     let f = unsafe { std::mem::transmute::<*mut u8, unsafe extern "C" fn() -> c_int>(jit.base) };
     // SAFETY: as above.
@@ -160,14 +161,16 @@ impl<'a> Reader<'a> {
     fn size(&mut self) -> Result<usize, String> {
         usize::try_from(self.u64()?).map_err(|_| "a size in the image is too large".to_string())
     }
-}
 
-/// One reference the image makes that `buri` couldn't patch.
-struct Fixup {
-    at: usize,
-    kind: u32,
-    import: u32,
-    addend: i64,
+    /// `n` words of four bytes, read in place.
+    fn words(&mut self, n: u32) -> Result<&'a [[u8; 4]], String> {
+        let bytes = self.take(
+            (n as usize)
+                .checked_mul(4)
+                .ok_or("the image is cut short")?,
+        )?;
+        Ok(bytes.as_chunks::<4>().0)
+    }
 }
 
 /// The image's layout, out of its header.
@@ -182,8 +185,26 @@ struct Layout {
     stubs: usize,
 }
 
-fn load(bytes: &[u8]) -> Result<Main, String> {
-    let mut r = Reader { bytes, at: 0 };
+/// The image's address words: where each is, by what it holds an offset
+/// from.
+struct Words<'a> {
+    own: &'a [[u8; 4]],
+    host: &'a [[u8; 4]],
+    named: &'a [[[u8; 4]; 2]],
+}
+
+fn load(file: &std::fs::File) -> Result<Main, String> {
+    use std::os::fd::AsRawFd as _;
+    let size = file
+        .metadata()
+        .map_err(|e| format!("cannot read the image: {e}"))?
+        .len();
+    let size = usize::try_from(size).map_err(|_| "the image is too large")?;
+    let whole = Mapped::file(file.as_raw_fd(), size)?;
+    let mut r = Reader {
+        bytes: whole.bytes(),
+        at: 0,
+    };
     if r.take(8)? != MAGIC {
         return Err("the file is not a test image".into());
     }
@@ -206,8 +227,7 @@ fn load(bytes: &[u8]) -> Result<Main, String> {
         entry: r.size()?,
         stubs: r.size()?,
     };
-    let imports = r.u32()?;
-    let fixups = r.u32()?;
+    let [imports, own, host_words, named_words] = [r.u32()?, r.u32()?, r.u32()?, r.u32()?];
     let ordered = l.text <= l.const_at
         && l.const_at
             .checked_add(l.consts)
@@ -238,48 +258,65 @@ fn load(bytes: &[u8]) -> Result<Main, String> {
             other => return Err(format!("an import of kind {other}")),
         });
     }
-    let mut list = Vec::with_capacity(fixups as usize);
-    for _ in 0..fixups {
-        list.push(Fixup {
-            at: r.size()?,
-            kind: r.u32()?,
-            import: r.u32()?,
-            addend: r.u64()?.cast_signed(),
-        });
+    let words = Words {
+        own: r.words(own)?,
+        host: r.words(host_words)?,
+        named: r
+            .words(named_words.checked_mul(2).ok_or("the image is cut short")?)?
+            .as_chunks::<2>()
+            .0,
+    };
+    // The body: the image as it is in memory, from the next page on, to the
+    // page the data ends on.
+    let body = r.at.next_multiple_of(PAGE);
+    let in_file = (l.data_at + l.data).next_multiple_of(PAGE);
+    if body.checked_add(in_file).is_none_or(|end| end > size) {
+        return Err("the image is cut short".into());
     }
-    let text = r.take(l.text)?;
-    let consts = r.take(l.consts)?;
-    let data = r.take(l.data)?;
 
     let image = Image::map(host, l.const_at, l.total)?;
     let base = image.text.base as u64;
+    // The constants and the data, mapped from the file, so only a page an
+    // address word is in is copied.
+    image.map_file(file.as_raw_fd(), body + l.const_at, in_file - l.const_at)?;
     // SAFETY: the read-write mapping this value owns, `total - const_at` long,
     // which the header check above says holds the constants and the data.
     let rest = unsafe { std::slice::from_raw_parts_mut(image.rest, l.total - l.const_at) };
-    rest.get_mut(..l.consts)
-        .ok_or("the constants don't fit")?
-        .copy_from_slice(consts);
-    let data_at = l.data_at - l.const_at;
-    rest.get_mut(data_at..data_at + l.data)
-        .ok_or("the data doesn't fit")?
-        .copy_from_slice(data);
+    let text = whole.ahead(body, body + l.text)?;
     image.text.writable(|code| {
         code.get_mut(..l.text)
             .ok_or("the code doesn't fit")?
             .copy_from_slice(text);
-        for f in &list {
-            let target = match f.import {
-                SELF => base,
-                i => *targets.get(i as usize).ok_or("a fixup names no import")?,
+        let mut add = |at: &[u8; 4], to: u64| -> Result<(), String> {
+            let at = u32::from_le_bytes(*at) as usize;
+            let word = if at < l.const_at {
+                code.get_mut(at..at + 8).filter(|_| at + 8 <= l.text)
+            } else {
+                rest.get_mut(at - l.const_at..at - l.const_at + 8)
             };
-            fix(
-                code,
-                rest,
-                &l,
-                base,
-                f,
-                target.wrapping_add_signed(f.addend),
+            let word: &mut [u8; 8] = word
+                .and_then(|w| w.try_into().ok())
+                .ok_or("an address word is out of range")?;
+            *word = u64::from_le_bytes(*word).wrapping_add(to).to_le_bytes();
+            Ok(())
+        };
+        for at in words.own {
+            add(at, base)?;
+        }
+        for at in words.host {
+            add(at, host)?;
+        }
+        for [at, import] in words.named {
+            let import = u32::from_le_bytes(*import) as usize;
+            add(
+                at,
+                *targets
+                    .get(import)
+                    .ok_or("an address word names no import")?,
             )?;
+        }
+        for (i, &target) in targets.iter().enumerate() {
+            stub(code, l.stubs + STUB_BYTES * i, base, target)?;
         }
         Ok(())
     })?;
@@ -292,36 +329,24 @@ fn load(bytes: &[u8]) -> Result<Main, String> {
     Ok(unsafe { std::mem::transmute::<usize, Main>(main) })
 }
 
-/// Applies one fixup, whose place is in `code` (at the image's start) or in
-/// `rest` (from the constants on), for an image at `base`.
-fn fix(
-    code: &mut [u8],
-    rest: &mut [u8],
-    l: &Layout,
-    base: u64,
-    f: &Fixup,
-    target: u64,
-) -> Result<(), String> {
-    let place = base.wrapping_add(f.at as u64);
-    match f.kind {
-        ABS64 if f.at < l.text => put(code, f.at, 8, |_| target),
-        ABS64 if f.at >= l.const_at => put(rest, f.at - l.const_at, 8, |_| target),
-        BRANCH26 if f.at < l.text => {
-            let to = if reaches(place, target) {
-                target
-            } else {
-                let stub = l.stubs + STUB_BYTES * f.import as usize;
-                put(code, stub, 8, |_| STUB_CODE)?;
-                put(code, stub + 8, 8, |_| target)?;
-                base + stub as u64
-            };
-            let words = (to.wrapping_sub(place).cast_signed() >> 2).cast_unsigned();
-            put(code, f.at, 4, |insn| {
-                (insn & 0xfc00_0000) | (words & 0x03ff_ffff)
-            })
-        }
-        kind => Err(format!("a fixup of kind {kind} at {:#x}", f.at)),
+/// Fills the stub at `at` in `code`, for an image at `base`, with a jump to
+/// `target`: one `b` where it reaches, and a load and `br` where it doesn't.
+fn stub(code: &mut [u8], at: usize, base: u64, target: u64) -> Result<(), String> {
+    let place = base.wrapping_add(at as u64);
+    let words: [u64; 2] = if reaches(place, target) {
+        let words = (target.wrapping_sub(place).cast_signed() >> 2).cast_unsigned();
+        [0x1400_0000 | (words & 0x03ff_ffff), 0]
+    } else {
+        [STUB_CODE, target]
+    };
+    let stub = at
+        .checked_add(STUB_BYTES)
+        .and_then(|end| code.get_mut(at..end))
+        .ok_or("a stub is out of range")?;
+    for (word, value) in stub.as_chunks_mut::<8>().0.iter_mut().zip(words) {
+        word.copy_from_slice(&value.to_le_bytes());
     }
+    Ok(())
 }
 
 /// Whether a `b`/`bl` at `place` reaches `target`: 26 bits of words.
@@ -329,19 +354,51 @@ fn reaches(place: u64, target: u64) -> bool {
     (-(1i64 << 27)..(1i64 << 27)).contains(&target.wrapping_sub(place).cast_signed())
 }
 
-/// Rewrites `width` bytes at `at` with `f` of what they held.
-fn put(buffer: &mut [u8], at: usize, width: usize, f: impl Fn(u64) -> u64) -> Result<(), String> {
-    let field = at
-        .checked_add(width)
-        .and_then(|end| buffer.get_mut(at..end))
-        .ok_or("a fixup is out of range")?;
-    let mut old = [0u8; 8];
-    old.get_mut(..width)
-        .ok_or("a fixup is too wide")?
-        .copy_from_slice(field);
-    let new = f(u64::from_le_bytes(old)).to_le_bytes();
-    field.copy_from_slice(new.get(..width).ok_or("a fixup is too wide")?);
-    Ok(())
+/// A file mapped to be read.
+struct Mapped {
+    base: *mut u8,
+    len: usize,
+}
+
+impl Mapped {
+    fn file(fd: c_int, len: usize) -> Result<Mapped, String> {
+        if len == 0 {
+            return Err("the image is empty".into());
+        }
+        // SAFETY: a new private read-only mapping of the whole file.
+        let p = unsafe { mmap(std::ptr::null_mut(), len, PROT_READ, MAP_PRIVATE, fd, 0) };
+        if failed(p) {
+            return Err(format!(
+                "cannot map the image: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(Mapped {
+            base: p.cast(),
+            len,
+        })
+    }
+
+    /// The bytes from `at` to `end`, which are about to be read in order:
+    /// asked for ahead, which costs less than finding each page missing.
+    fn ahead(&self, at: usize, end: usize) -> Result<&[u8], String> {
+        let bytes = self.bytes().get(at..end).ok_or("the image is cut short")?;
+        // SAFETY: advice about pages of the mapping this value owns.
+        unsafe { madvise(bytes.as_ptr().cast_mut(), bytes.len(), MADV_WILLNEED) };
+        Ok(bytes)
+    }
+
+    fn bytes(&self) -> &[u8] {
+        // SAFETY: the mapping this value owns, readable for its life.
+        unsafe { std::slice::from_raw_parts(self.base, self.len) }
+    }
+}
+
+impl Drop for Mapped {
+    fn drop(&mut self) {
+        // SAFETY: the mapping this value owns, which nothing reads after it.
+        unsafe { munmap(self.base.cast(), self.len) };
+    }
 }
 
 unsafe extern "C" {
@@ -354,6 +411,7 @@ unsafe extern "C" {
         offset: i64,
     ) -> *mut c_void;
     fn munmap(addr: *mut c_void, len: usize) -> c_int;
+    fn madvise(addr: *mut u8, len: usize, advice: i32) -> i32;
     fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
     fn pthread_jit_write_protect_np(enabled: c_int);
     fn sys_icache_invalidate(start: *mut c_void, len: usize);
@@ -369,6 +427,7 @@ const MAP_PRIVATE: c_int = 0x2;
 const MAP_FIXED: c_int = 0x10;
 const MAP_ANON: c_int = 0x1000;
 const MAP_JIT: c_int = 0x800;
+const MADV_WILLNEED: c_int = 3;
 const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
 const LC_SEGMENT_64: u32 = 0x19;
 
@@ -559,6 +618,35 @@ impl Image {
         }
     }
 
+    /// Maps `len` bytes of `fd` from `offset` over the start of the
+    /// read-write part, privately: a page is copied only once it's written.
+    fn map_file(&self, fd: c_int, offset: usize, len: usize) -> Result<(), String> {
+        if len == 0 {
+            return Ok(());
+        }
+        let offset = i64::try_from(offset).map_err(|_| "the image is too large")?;
+        // SAFETY: over the start of the read-write mapping this value owns,
+        // which is at least `len` long: `len` ends on the page the data ends
+        // on, and `total` past it.
+        let p = unsafe {
+            mmap(
+                self.rest.cast(),
+                len.min(self.rest_len),
+                PROT_READ | PROT_WRITE,
+                MAP_PRIVATE | MAP_FIXED,
+                fd,
+                offset,
+            )
+        };
+        if failed(p) {
+            return Err(format!(
+                "cannot map the image's constants: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(())
+    }
+
     fn unmap(self) {
         // SAFETY: both mappings are this value's.
         unsafe {
@@ -586,19 +674,6 @@ impl Image {
 mod tests {
     use super::*;
 
-    fn layout() -> Layout {
-        Layout {
-            text: 0x100,
-            const_at: PAGE,
-            consts: 16,
-            data_at: 2 * PAGE,
-            data: 0,
-            total: 3 * PAGE,
-            entry: 0,
-            stubs: 0xe0,
-        }
-    }
-
     fn word(buffer: &[u8], at: usize) -> u32 {
         u32::from_le_bytes(
             buffer
@@ -608,68 +683,29 @@ mod tests {
         )
     }
 
-    /// A call the runtime is in reach of goes straight there.
+    /// A stub whose target is in reach is one branch there.
     #[test]
-    fn a_near_call_is_one_branch() {
-        let (mut code, mut rest) = (vec![0u8; 0x100], vec![0u8; 2 * PAGE]);
-        let bl = 0x9400_0000u32.to_le_bytes();
-        if let Some(w) = code.get_mut(8..12) {
-            w.copy_from_slice(&bl);
-        }
-        let f = Fixup {
-            at: 8,
-            kind: BRANCH26,
-            import: 1,
-            addend: 0,
-        };
-        assert!(
-            fix(
-                &mut code,
-                &mut rest,
-                &layout(),
-                0x1_0000_0000,
-                &f,
-                0x1_0000_1008
-            )
-            .is_ok()
-        );
-        assert_eq!(word(&code, 8), 0x9400_0400);
-        assert_eq!(word(&code, 0xe0 + 16), 0, "no stub");
+    fn a_near_stub_is_one_branch() {
+        let mut code = vec![0u8; 0x100];
+        assert!(stub(&mut code, 0xe0, 0x1_0000_0000, 0x1_0000_10e0).is_ok());
+        assert_eq!(word(&code, 0xe0), 0x1400_0400);
     }
 
-    /// One out of reach goes through the import's stub.
+    /// One out of reach loads its target and branches to it.
     #[test]
-    fn a_far_call_goes_through_a_stub() {
-        let (mut code, mut rest) = (vec![0u8; 0x100], vec![0u8; 2 * PAGE]);
-        if let Some(w) = code.get_mut(8..12) {
-            w.copy_from_slice(&0x9400_0000u32.to_le_bytes());
-        }
-        let f = Fixup {
-            at: 8,
-            kind: BRANCH26,
-            import: 1,
-            addend: 0,
-        };
-        let far = 0x2_0000_0000;
-        assert!(fix(&mut code, &mut rest, &layout(), 0x1_0000_0000, &f, far).is_ok());
-        // `bl` to the second stub, 0xf0 bytes on: 0xe8 bytes past the call.
-        assert_eq!(word(&code, 8), 0x9400_0000 | (0xe8 >> 2));
+    fn a_far_stub_loads_its_target() {
+        let mut code = vec![0u8; 0x100];
+        let far = 0x2_0000_0000u64;
+        assert!(stub(&mut code, 0xf0, 0x1_0000_0000, far).is_ok());
         assert_eq!(word(&code, 0xf0), 0x5800_0050);
         assert_eq!(word(&code, 0xf4), 0xd61f_0200);
         assert_eq!(code.get(0xf8..0x100), Some(&far.to_le_bytes()[..]));
     }
 
-    /// An address word gets the address.
+    /// A stub past the code is an error, not a write.
     #[test]
-    fn words() {
-        let (mut code, mut rest) = (vec![0u8; 0x100], vec![0u8; 2 * PAGE]);
-        let abs = Fixup {
-            at: PAGE + 8,
-            kind: ABS64,
-            import: SELF,
-            addend: 0,
-        };
-        assert!(fix(&mut code, &mut rest, &layout(), 0x1_0000_0000, &abs, 0x1234).is_ok());
-        assert_eq!(rest.get(8..16), Some(&0x1234u64.to_le_bytes()[..]));
+    fn a_stub_out_of_range_is_refused() {
+        let mut code = vec![0u8; 0x100];
+        assert!(stub(&mut code, 0xf8, 0x1_0000_0000, 0x1_0000_0000).is_err());
     }
 }
