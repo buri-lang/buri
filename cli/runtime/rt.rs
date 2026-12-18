@@ -2277,11 +2277,9 @@ enum On {
 struct Wait {
     id: u64,
     on: On,
-    /// When the wait answers by itself, if it does.
-    deadline: Option<std::time::Instant>,
-    /// What [`quiet`] wakes to end the wait now. Only a wait with a deadline
-    /// has one.
-    expire: Option<Arc<tokio::sync::Notify>>,
+    /// When the wait answers by itself, if it does, and what [`quiet`] wakes
+    /// to end it now.
+    expire: Option<(std::time::Instant, Arc<tokio::sync::Notify>)>,
     /// Woken by [`quiet`] and not yet back.
     expired: bool,
 }
@@ -2322,22 +2320,22 @@ impl Parked {
                 expire: None,
             };
         }
-        let expire = deadline.map(|_| Arc::new(tokio::sync::Notify::new()));
+        let expire = deadline.map(|d| (std::time::Instant::now() + d, Arc::default()));
         let mut w = waits();
         let id = w.next;
         w.next += 1;
+        let notify = expire.as_ref().map(|(_, n)| Arc::clone(n));
         w.held.push(Wait {
             id,
             on,
-            deadline: deadline.map(|d| std::time::Instant::now() + d),
-            expire: expire.clone(),
+            expire,
             expired: false,
         });
         CONTEXTS.fetch_add(ONE_HELD, Ordering::SeqCst);
         quiet(&mut w);
         Parked {
             id: Some(id),
-            expire,
+            expire: notify,
         }
     }
 }
@@ -2346,7 +2344,9 @@ impl Drop for Parked {
     fn drop(&mut self) {
         let Some(id) = self.id else { return };
         let mut w = waits();
-        w.held.retain(|wait| wait.id != id);
+        if let Some(at) = w.held.iter().position(|wait| wait.id == id) {
+            w.held.remove(at);
+        }
         CONTEXTS.fetch_sub(ONE_HELD, Ordering::SeqCst);
     }
 }
@@ -2402,13 +2402,21 @@ fn quiet(w: &mut Waits) {
     if w.held.iter().any(|wait| wait.expired) || !w.held.iter().all(|wait| stuck(&wait.on)) {
         return;
     }
-    let first = w
-        .held
-        .iter_mut()
-        .filter(|wait| wait.deadline.is_some())
-        .min_by_key(|wait| (wait.deadline, wait.id));
+    // The earliest deadline; `held` is in the order the waits began, so a tie
+    // goes to the one that began first.
+    let mut first: Option<&mut Wait> = None;
+    for wait in &mut w.held {
+        if let Some((at, _)) = &wait.expire
+            && first
+                .as_ref()
+                .and_then(|f| f.expire.as_ref())
+                .is_none_or(|(soonest, _)| at < soonest)
+        {
+            first = Some(wait);
+        }
+    }
     if let Some(wait) = first
-        && let Some(expire) = &wait.expire
+        && let Some((_, expire)) = &wait.expire
     {
         wait.expired = true;
         expire.notify_one();
