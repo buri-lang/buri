@@ -724,6 +724,10 @@ mod cross_unit_copies;
 // share them answer, and what reading one in a loop costs.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod constant_tables;
+// Records of constant fields passed as a default: what programs that take
+// one answer, and what a read that does not take it costs.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod record_defaults;
 // A list that `removeAt` empties and pushes refill: what such programs
 // answer, and how many blocks the refills take.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
