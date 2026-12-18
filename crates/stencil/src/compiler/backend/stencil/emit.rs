@@ -342,6 +342,10 @@ impl<'a> Jit<'a> {
     /// Loads a narrow field into a whole frame word, zero-extended — the
     /// invariant every frame slot holds.
     pub(crate) fn load_w(&mut self, dst: u32, src: u32, w: u32) {
+        // A field read where it is (`Jit::forward_fields`).
+        if dst == src {
+            return;
+        }
         match w {
             0 => {}
             1 | 2 | 4 => self.emit(
@@ -4157,7 +4161,10 @@ impl Jit<'_> {
             (false, false) => {
                 let wide = st.scratch + super::rtcall::SPARE_WORD * 8;
                 let at = self.widen(src, wide, fw, fsigned);
-                if tw >= 64 {
+                // An unsigned widening's word is already zero-extended, so it
+                // is a copy, and none where it is read in place
+                // (`Jit::word_of`).
+                if tw >= 64 || (at == src && fw <= tw) {
                     self.mv(dest, at, 8);
                 } else {
                     self.emit(

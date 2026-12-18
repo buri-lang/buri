@@ -689,6 +689,7 @@ struct Bufs {
     stack: Vec<(ir::BlockId, usize)>,
     aliased: ir::PerValue<bool>,
     fixed: ir::PerValue<bool>,
+    narrow: ir::PerValue<bool>,
     last: ir::PerValue<(u64, u32)>,
     touched: Vec<Option<usize>>,
     opnd: Operands,
@@ -3458,8 +3459,11 @@ impl<'a> Jit<'a> {
         parts: bool,
         end: u32,
     ) {
-        let get =
-            |i: &ir::Inst| matches!(i, ir::Inst::GetField { .. } | ir::Inst::GetPayload { .. });
+        let get = |i: &ir::Inst| match i {
+            ir::Inst::GetField { .. } | ir::Inst::GetPayload { .. } => true,
+            ir::Inst::Call { func, args, .. } => self.word_of(prog, *func, args).is_some(),
+            _ => false,
+        };
         if !code.blocks().iter().any(|b| b.insts.iter().any(get)) {
             return;
         }
@@ -3481,6 +3485,7 @@ impl<'a> Jit<'a> {
         // Written once, by its definition or by the caller, and never again.
         let mut fixed = code.per_value_in(&mut self.bufs.fixed, false);
         let mut life = std::mem::take(&mut self.bufs.life);
+        let narrow = self.narrow_reads(prog, code);
         for (v, f) in fixed.iter_mut() {
             *f = one(v)
                 && !(*is_param.get(v) && *def_block.get(v) != Some(ir::BlockId::ENTRY))
@@ -3489,13 +3494,26 @@ impl<'a> Jit<'a> {
         }
         for (bid, b) in code.iter() {
             for (j, i) in b.insts.iter().enumerate() {
-                let (dest, agg) = match i {
+                // A call that copies a word out of a slot (`Jit::word_of`)
+                // reads it where it is too: the word is the whole slot.
+                let (dest, agg, word) = match i {
                     ir::Inst::GetField { dest, agg, .. }
-                    | ir::Inst::GetPayload { dest, agg, .. } => (dest, agg),
+                    | ir::Inst::GetPayload { dest, agg, .. } => (dest, agg, None),
+                    ir::Inst::Call { dest, func, args } => match self.word_of(prog, *func, args) {
+                        Some((agg, off)) => (dest, agg, Some(off)),
+                        None => continue,
+                    },
                     _ => continue,
                 };
-                let w = self.width(prog, code.ty_of(*dest));
-                if w == 0 || !w.is_multiple_of(8) || !alone(*dest) {
+                let w = match word {
+                    Some(_) => 8,
+                    None => self.width(prog, code.ty_of(*dest)),
+                };
+                // A slot holds a narrow number zero-extended to a word, so a
+                // narrow field is read where it is only by readers of its own
+                // bytes.
+                let whole = w.is_multiple_of(8) || *narrow.get(*dest);
+                if w == 0 || !whole || !alone(*dest) {
                     continue;
                 }
                 // A field read where it is in its element
@@ -3506,6 +3524,7 @@ impl<'a> Jit<'a> {
                 // Where the part sits in its aggregate, and whether
                 // `middle::layout` put it behind a pointer there.
                 let (off, boxed) = match i {
+                    _ if let Some(off) = word => (off, false),
                     ir::Inst::GetField { ty, field, .. } => {
                         let id = ty.id();
                         let off = self.layout_of(prog, id).fields.get(*field).bytes();
@@ -3593,8 +3612,127 @@ impl<'a> Jit<'a> {
         }
         self.bufs.put_defs(defs);
         self.bufs.fixed = fixed;
+        self.bufs.narrow = narrow;
         self.bufs.aliased = held_parts;
         self.bufs.life = life;
+    }
+
+    /// Which values every reader of reads only the value's own bytes, rather
+    /// than the zero-extended word its slot holds: an arithmetic stencil reads
+    /// its operands at its type, and a record stores a field at its width.
+    /// Empty where no narrow field is read.
+    fn narrow_reads(&mut self, prog: &ir::Program, code: &ir::Code) -> ir::PerValue<bool> {
+        let mut narrow = code.per_value_in(&mut self.bufs.narrow, false);
+        let part = |i: &ir::Inst| match i {
+            ir::Inst::GetField { dest, .. } | ir::Inst::GetPayload { dest, .. } => {
+                matches!(
+                    code.ty_of(*dest),
+                    ir::Type::I1 | ir::Type::I8 | ir::Type::I16 | ir::Type::I32 | ir::Type::F32
+                )
+            }
+            _ => false,
+        };
+        if !code.blocks().iter().any(|b| b.insts.iter().any(part)) {
+            return narrow;
+        }
+        for (_, n) in narrow.iter_mut() {
+            *n = true;
+        }
+        let mut ops = Vec::new();
+        let bytes = |s| super::emit::prim_tag(s).1 / 8;
+        for b in code.blocks() {
+            for i in &b.insts {
+                // The bytes this instruction reads of each operand, where it
+                // reads no more than that operand's width.
+                let reads = match i {
+                    ir::Inst::Binary { prim, .. } => prim.scalar().map(|s| (bytes(s), bytes(s))),
+                    ir::Inst::Unary { op, prim, .. } => {
+                        let r = if matches!(op, ir::UnOp::FromBool | ir::UnOp::Not) {
+                            8
+                        } else {
+                            bytes(*prim)
+                        };
+                        Some((r, r))
+                    }
+                    ir::Inst::MakeStruct { .. } => Some((0, 0)),
+                    ir::Inst::Call { func, .. } => self.open_reads(prog, *func),
+                    _ => None,
+                };
+                ops.clear();
+                i.operands(&mut ops);
+                for (k, o) in ops.iter().enumerate() {
+                    // A `core/bits` count is a whole word.
+                    let r = reads.map(|(first, rest)| if k == 0 { first } else { rest });
+                    let ok = r.is_some_and(|r| r <= self.width(prog, code.ty_of(*o)));
+                    if !ok {
+                        *narrow.get_mut(*o) = false;
+                    }
+                }
+            }
+            ops.clear();
+            b.term.operands(&mut ops);
+            for t in b.term.targets() {
+                ops.extend_from_slice(&t.args);
+            }
+            for o in &ops {
+                *narrow.get_mut(*o) = false;
+            }
+        }
+        narrow
+    }
+
+    /// The value and the offset in its slot of the word a call that
+    /// [`Jit::open_body`] open-codes as a copy answers: a list's length, and
+    /// a conversion of an unsigned integer, or a whole word, to one at least
+    /// as wide, which a slot already holds zero-extended.
+    fn word_of<'c>(
+        &self,
+        prog: &ir::Program,
+        func: FuncIdx,
+        args: &'c [ir::ValueId],
+    ) -> Option<(&'c ir::ValueId, u32)> {
+        let ir::Body::Runtime(r) = &prog.funcs.get(func).body else {
+            return None;
+        };
+        let same = match *self.routes.bodies.get(r.key) {
+            super::route::Body::ListLength => return Some((args.first()?, 8)),
+            super::route::Body::Number(num, super::route::Number::Convert(to)) => {
+                let from = num.scalar();
+                let (_, fw, signed) = super::emit::prim_tag(from);
+                let (_, tw, _) = super::emit::prim_tag(to);
+                !matches!(r.answer, ir::Answer::InlineRes(_))
+                    && !from.is_float()
+                    && !to.is_float()
+                    && fw <= tw
+                    && tw <= 64
+                    && (!signed || fw == 64)
+            }
+            _ => false,
+        };
+        same.then(|| args.first().map(|a| (a, 0))).flatten()
+    }
+
+    /// The bytes a call that [`Jit::open_body`] always open-codes reads of
+    /// its first operand and of the rest: a number's `wrapping<Op>`, operator
+    /// or negation at its type, and a `core/bits` operation at its width with
+    /// its count a whole word. `None` for any other call.
+    fn open_reads(&self, prog: &ir::Program, func: FuncIdx) -> Option<(u32, u32)> {
+        let ir::Body::Runtime(r) = &prog.funcs.get(func).body else {
+            return None;
+        };
+        match *self.routes.bodies.get(r.key) {
+            super::route::Body::Number(
+                num,
+                super::route::Number::Wrapping(_)
+                | super::route::Number::Bin(_)
+                | super::route::Number::Negate,
+            ) => {
+                let b = super::emit::prim_tag(num.scalar()).1 / 8;
+                Some((b, b))
+            }
+            super::route::Body::Bits { width, .. } => Some((width / 8, 8)),
+            _ => None,
+        }
     }
 
     /// Whether `make` reads `read`, a field of `agg` read where it is (`w`
