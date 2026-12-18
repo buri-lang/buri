@@ -2360,6 +2360,7 @@ pub fn prepare_for_native(program: &mut monomorphize::Program) -> middle::Planne
 /// [key](middle::keys) is taken.
 fn derive_for_native(program: &mut monomorphize::Program, profile: Profile) {
     let _phase = crate::profile::enter(crate::profile::Phase::Middle);
+    middle::use_runtime_seeks(program, profile == Profile::Release);
     middle::run(program, &middle::Options { split_lazy: false });
     middle::derive(program, profile == Profile::Release);
 }

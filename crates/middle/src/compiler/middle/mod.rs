@@ -114,6 +114,22 @@ pub fn use_engine(program: &mut Program) {
     }
 }
 
+/// Makes `core/orderedmap`'s `seek` at `Int` and at `Str` keys the runtime's
+/// scan of a node ([`Program::runtime_seeks`]), for a native build. A debug
+/// build runs the body a step at a time through the frame, where the runtime
+/// scans the node in one native loop. A release build inlines the body at
+/// `Int` keys, which a call would only cost, so `release` keeps the `Str` one
+/// alone: its comparisons are calls either way.
+///
+/// Before [`run`], so the body is inlined nowhere first.
+pub fn use_runtime_seeks(program: &mut Program, release: bool) {
+    for (slot, key) in std::mem::take(&mut program.runtime_seeks) {
+        if !release || key == "orderedmap.seekStr" {
+            program.funcs.get_mut(slot).kind = monomorphize::FuncKind::Intrinsic(key);
+        }
+    }
+}
+
 /// Layer A: the passes every backend's input has been through.
 ///
 /// Called once per compilation, on the monomorphized program, before any

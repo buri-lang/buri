@@ -145,6 +145,7 @@ fn lowered(
         monomorphize::Roots::Main(entry),
     );
     assert!(!diagnostics.has_errors(), "monomorphization failed");
+    middle::use_runtime_seeks(&mut program, false);
     middle::run(&mut program, &middle::Options::default());
     // The native branch: derives, closure conversion, reference counting.
     // A real build calls this from `build/actions.rs`; here the test does, and
@@ -2138,6 +2139,7 @@ fn compile_corpus(path: &str) -> Compiled {
     // `conformance.rs`'s `linked` takes it: it is written beside the binary,
     // where `stylesheet()` looks for it when no runner named a file.
     let sheet = program.stylesheet.clone();
+    middle::use_runtime_seeks(&mut program, false);
     middle::run(&mut program, &middle::Options::default());
     middle::native(&mut program);
     let missing = Stencil::default().missing_intrinsics(&program, &analysis.checked.tables);
@@ -4129,6 +4131,7 @@ fn build_tests_with(name: &str, source: &str, probe: Option<&str>) -> PathBuf {
         monomorphize::Roots::Tests,
     );
     assert!(!diagnostics.has_errors(), "monomorphization failed");
+    middle::use_runtime_seeks(&mut program, false);
     middle::run(&mut program, &middle::Options::default());
     middle::native(&mut program);
 

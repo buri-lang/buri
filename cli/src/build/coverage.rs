@@ -248,6 +248,11 @@ impl Run {
         program: &mut monomorphize::Program,
     ) {
         let (mcdc, std) = (self.mcdc, self.std);
+        // Counting the library runs its bodies as written, `seek`'s too, so a
+        // debug build counts what a release one does.
+        if std {
+            program.runtime_seeks.clear();
+        }
         let user: HashSet<FileId> = analysis
             .loaded
             .modules

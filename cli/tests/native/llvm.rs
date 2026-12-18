@@ -110,6 +110,7 @@ fn lower(source: &str) -> Lowered {
     );
     assert!(!diagnostics.has_errors(), "{}", render(&diagnostics, &map));
 
+    middle::use_runtime_seeks(&mut program, true);
     middle::run(&mut program, &middle::Options::default());
     middle::native(&mut program);
     let ir = middle::lower::run(&program, &analysis.checked.tables);
@@ -404,6 +405,7 @@ fn build_tests_at(
         middle::monomorphize::Roots::Tests,
     );
     assert!(!diagnostics.has_errors(), "{}", render(&diagnostics, &map));
+    middle::use_runtime_seeks(&mut program, true);
     middle::run(&mut program, &middle::Options::default());
     middle::native(&mut program);
 

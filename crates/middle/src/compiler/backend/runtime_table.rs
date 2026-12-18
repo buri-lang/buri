@@ -777,6 +777,12 @@ pub const ENTRIES: &[Entry] = &[
             Ret::Out,
         ),
     ),
+    // `core/orderedmap`'s scan of a node's keys at `Int` and at `Str`, which a
+    // native build calls for those instances of `seek`
+    // (`middle::use_runtime_seeks`). Its arguments are `seek`'s, and the
+    // answer is `(Int, Bool)`: where the key belongs, and whether it is there.
+    e("orderedmap.seekInt", &[List, Scalar, Scalar], Ret::Out),
+    e("orderedmap.seekStr", &[List, Str, Scalar], Ret::Out),
     // -- core/bytes ---------------------------------------------------------
     //
     // Seven of `bytes.buri`'s surface, and the rest of that module is Buri:

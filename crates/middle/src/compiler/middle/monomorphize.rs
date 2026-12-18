@@ -38,6 +38,7 @@ mod early_reads;
 mod erase;
 mod hand_written;
 mod narrow;
+mod seeks;
 mod upsert;
 
 /// What a concrete function *is*.
@@ -490,6 +491,11 @@ pub struct Program {
     /// [`crate::compiler::middle::use_engine`] is what makes each an
     /// intrinsic, for the JavaScript build only.
     pub engine: Vec<(FuncIdx, String)>,
+    /// `core/orderedmap`'s `seek` at `Int` and at `Str` keys, by slot and
+    /// with the runtime key of the scan that answers it: see
+    /// [`crate::compiler::middle::use_runtime_seeks`], which makes them
+    /// intrinsics for a native build.
+    pub runtime_seeks: Vec<(FuncIdx, String)>,
 }
 
 /// A program built for a repository platform, as far as its `js` file is
@@ -810,6 +816,8 @@ pub struct Monomorphizer<'a> {
     js_implemented: std::collections::BTreeSet<String>,
     /// See [`Program::engine`].
     engine: Vec<(FuncIdx, String)>,
+    /// See [`Program::runtime_seeks`].
+    runtime_seeks: Vec<(FuncIdx, String)>,
     /// What the walks of [`hand_written`] found, kept so a type is walked
     /// once however many derives ask about it.
     walks: hand_written::Walks,
@@ -839,6 +847,9 @@ pub struct Monomorphizer<'a> {
     ctx_canon: std::cell::RefCell<HashMap<Vec<(TraitId, Ty)>, Ty>>,
     /// What `upsert.rs` rewrites a map's read and write back into.
     upserts: upsert::Upserts,
+    /// `core/orderedmap`'s `seek`, which a native build answers from the
+    /// runtime at `Int` and `Str` keys.
+    seeks: seeks::Seeks,
     /// The collection reads `early_reads.rs` moves.
     early: early_reads::EarlyReads,
     /// Whether the body being built is outside the standard library, the only
@@ -990,6 +1001,7 @@ pub fn run_unfinished<'a>(
 ) -> (Program, Unfinished<'a>) {
     let _phase = crate::profile::enter(crate::profile::Phase::Monomorphize);
     let upserts = upsert::Upserts::find(checked, &module_paths);
+    let seeks = seeks::Seeks::find(checked, &module_paths);
     let early = early_reads::EarlyReads::find(checked, &module_paths);
     let mut m = Monomorphizer {
         checked,
@@ -1016,6 +1028,7 @@ pub fn run_unfinished<'a>(
         locals: typed::Locals::new(),
         js_implemented: std::collections::BTreeSet::new(),
         engine: Vec::new(),
+        runtime_seeks: Vec::new(),
         walks: hand_written::Walks::default(),
         cell_equal: HashMap::default(),
         erase,
@@ -1031,6 +1044,7 @@ pub fn run_unfinished<'a>(
         },
         ctx_canon: Default::default(),
         upserts,
+        seeks,
         early,
         upsert_here: false,
         site_module: None,
@@ -1101,6 +1115,7 @@ pub fn run_unfinished<'a>(
     let program = Program {
         instances: HashMap::default(),
         engine: m.engine,
+        runtime_seeks: m.runtime_seeks,
         funcs,
         roots: program_roots,
         descriptors: m.descriptors.into_values().collect(),
@@ -1852,6 +1867,9 @@ impl Monomorphizer<'_> {
                 ));
             }
             Key::Fn(id, targs) => {
+                if let Some(key) = self.runtime_seek(id, &targs) {
+                    self.runtime_seeks.push((slot, key.to_string()));
+                }
                 self.build_fn(id, targs, f);
                 if f.body().is_some() && self.engine_answers(id) {
                     let key = self.runtime_key(self.checked.tables.fn_info(id));

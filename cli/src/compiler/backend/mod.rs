@@ -632,6 +632,7 @@ mod tests {
             hosted: Default::default(),
             instances: Default::default(),
             engine: Vec::new(),
+            runtime_seeks: Vec::new(),
         }
     }
 

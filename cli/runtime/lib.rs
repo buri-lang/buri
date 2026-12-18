@@ -646,6 +646,8 @@ mod math;
 pub mod memory;
 #[cfg(test)]
 mod net;
+/// `core/orderedmap`'s scan of a node's keys, at `Int` and `Str` keys.
+mod orderedmap;
 mod overflow;
 /// The renderer: a scene document and a stylesheet in, PNG bytes out. Behind
 /// the `paint` feature because its three crates are, and it is in `default`

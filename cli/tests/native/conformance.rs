@@ -1201,6 +1201,7 @@ fn build(name: &str, source: &str, dir: &Path) -> Built {
     // the way `commands::test` takes it before the link. It is written beside
     // the binary below, where the runtime's `stylesheet()` looks for it.
     let sheet = program.stylesheet.clone();
+    middle::use_runtime_seeks(&mut program, false);
     middle::run(&mut program, &middle::Options::default());
     middle::native(&mut program);
     let blocks = program.roots.tests().len();
@@ -1363,6 +1364,7 @@ fn refusal(name: &str, source: &str) -> Result<String, String> {
     if diagnostics.has_errors() {
         return Err(String::from("monomorphization failed"));
     }
+    middle::use_runtime_seeks(&mut program, false);
     middle::run(&mut program, &middle::Options::default());
     middle::native(&mut program);
     let missing = Stencil::default().missing_intrinsics(&program, &analysis.checked.tables);
@@ -1425,6 +1427,7 @@ fn missing_for(name: &str, source: &str) -> Result<Vec<String>, String> {
     if diagnostics.has_errors() {
         return Err(String::from("monomorphization failed"));
     }
+    middle::use_runtime_seeks(&mut program, false);
     middle::run(&mut program, &middle::Options::default());
     middle::native(&mut program);
     Ok(Stencil::default().missing_intrinsics(&program, &analysis.checked.tables))

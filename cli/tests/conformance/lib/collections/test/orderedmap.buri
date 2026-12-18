@@ -575,6 +575,141 @@ test "a thousand mixed operations agree with a sorted list" {
     assert.equal(scanned, model.filterCtx(ctx, fn(_c, k) => k >= 100 && k < 300));
 }
 
+// --- where a key goes in a node -------------------------------------------------------
+
+/// The first key from `k` to below `high` that `m` answers differently from a
+/// map holding the even keys from `-300` to `298`, by `has`, `floor` or
+/// `ceiling`.
+fn wrongEven(m: OrderedMap<Int, Int>, k: Int, high: Int): Option<Int> {
+    if (k >= high) {
+        .None
+    } else {
+        let even = k % 2 == 0;
+        let held = even && k >= -300 && k <= 298;
+        let below = if (even) { k } else { k - 1 };
+        let above = if (even) { k } else { k + 1 };
+        let floor: Option<Int> = if (below < -300) {
+            .None
+        } else {
+            .Some(if (below > 298) { 298 } else { below })
+        };
+        let ceiling: Option<Int> = if (above > 298) {
+            .None
+        } else {
+            .Some(if (above < -300) { -300 } else { above })
+        };
+        let right = m.has(k) == held
+            && m.floor(k).map(fn(e) => keyOf(e)) == floor
+            && m.ceiling(k).map(fn(e) => keyOf(e)) == ceiling;
+        if (right) { wrongEven(m, k + 1, high) } else { .Some(k) }
+    }
+}
+
+test "a deep map at Int keys answers for every place a key can go" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let m = list
+        .range(ctx, 0, 300)
+        .foldCtx(
+            ctx,
+            fn(c, acc: OrderedMap<Int, Int>, i) => {
+                acc.insert(c, i * 137 % 300 * 2 - 300, i)
+            },
+            orderedmap.empty<Int, Int>(),
+        );
+    assert.equal(m.length(), 300);
+    assert.isTrue(wrongEven(m, -310, 310).isNone());
+    let removed = list
+        .range(ctx, 0, 150)
+        .foldCtx(
+            ctx,
+            fn(c, acc: OrderedMap<Int, Int>, i) => acc.remove(c, i * 4 - 300),
+            m,
+        );
+    assert.equal(
+        removed.keys(ctx),
+        list.range(ctx, 0, 150).map(ctx, fn(i) => i * 4 - 298),
+    );
+}
+
+test "the ends of Int are keys like any other" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let max = 9223372036854775807;
+    let min = -max - 1;
+    let m = orderedmap.of(ctx, [
+        (max, "max"),
+        (0, "zero"),
+        (min, "min"),
+        (-1, "minus one"),
+        (1, "one"),
+    ]);
+    assert.equal(m.keys(ctx), [min, -1, 0, 1, max]);
+    assert.equal(assert.some(m.get(min)), "min");
+    assert.equal(assert.some(m.get(max)), "max");
+    assert.isFalse(m.has(min + 1));
+    assert.isFalse(m.has(max - 1));
+    assert.equal(keyOf(assert.some(m.floor(max - 1))), 1);
+    assert.equal(keyOf(assert.some(m.ceiling(min + 1))), -1);
+    assert.equal(m.range(ctx, min, max).map(ctx, fn(e) => keyOf(e)), [min, -1, 0, 1]);
+    assert.equal(m.remove(ctx, min).remove(ctx, max).keys(ctx), [-1, 0, 1]);
+}
+
+test "Str keys go where their scalar values put them" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let keys = ["😀", "zz", "", "\u{e000}", "ab", "é", "b", "a"];
+    let m = orderedmap.of(ctx, keys.map(ctx, fn(k) => (k, k.length())));
+    assert.equal(m.keys(ctx), ["", "a", "ab", "b", "zz", "é", "\u{e000}", "😀"]);
+    assert.isTrue(keys.all(fn(k) => m.get(k) == .Some(k.length())));
+    assert.isFalse(m.has("aa"));
+    assert.isFalse(m.has("\u{ffff}"));
+    assert.equal(textOf(assert.some(m.floor("aa"))), "a");
+    assert.equal(textOf(assert.some(m.ceiling("c"))), "zz");
+    assert.equal(textOf(assert.some(m.floor("\u{ffff}"))), "\u{e000}");
+    assert.equal(textOf(assert.some(m.ceiling("\u{e001}"))), "😀");
+    assert.isTrue(m.ceiling("😁").isNone());
+    assert.equal(m.range(ctx, "ab", "é").map(ctx, fn(e) => textOf(e)), [
+        "ab",
+        "b",
+        "zz",
+    ]);
+    assert.equal(m.remove(ctx, "").remove(ctx, "😀").length(), 6);
+}
+
+test "a deep map at Str keys answers for keys that are there and keys that are not" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let named = fn(c, i) => str.format(c, "key-${i * 137 % 300}");
+    let m = list
+        .range(ctx, 0, 300)
+        .foldCtx(
+            ctx,
+            fn(c, acc: OrderedMap<Str, Int>, i) => acc.insert(c, named(c, i), i),
+            orderedmap.empty<Str, Int>(),
+        );
+    let names = list.range(ctx, 0, 300).mapCtx(ctx, named);
+    assert.isTrue(names.all(fn(k) => m.has(k)));
+    let absent = names.mapCtx(ctx, fn(c, k) => str.format(c, "${k}!"));
+    assert.isFalse(absent.any(fn(k) => m.has(k)));
+    assert.equal(textOf(assert.some(m.floor("key-19!"))), "key-19");
+    assert.equal(textOf(assert.some(m.ceiling("key-19!"))), "key-190");
+    let kept = names.foldCtx(
+        ctx,
+        fn(c, acc: OrderedMap<Str, Int>, k) => {
+            if (k.endsWith("7")) { acc.remove(c, k) } else { acc }
+        },
+        m,
+    );
+    assert.equal(kept.length(), 270);
+    assert.isFalse(kept.has("key-7"));
+    assert.isTrue(kept.has("key-8"));
+}
+
 // --- the set ------------------------------------------------------------------------
 
 test "an empty set holds nothing" {

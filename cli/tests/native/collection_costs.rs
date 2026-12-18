@@ -346,6 +346,85 @@ fn an_ordered_lookup_over_str_keys_costs_about_what_a_binary_search_does() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// [`STR_LOOKUPS`] at `Int` keys: the same `size` keys in an ordered map and
+/// in a sorted list, and whether each holds a key asked 100,000 times.
+const INT_LOOKUPS: &str = r#"
+from "core/env" import * as env;
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "core/orderedmap" import * as orderedmap;
+from "core/orderedmap" import { OrderedMap };
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Environment, Stdout };
+
+fn holds(ks: [Int], k: Int, lo: Int, hi: Int): Bool {
+  if (lo >= hi) { false } else {
+    let mid = (lo + hi) / 2;
+    match (ks[mid]) {
+      .Some(m) => if (m == k) { true } else if (m < k) { holds(ks, k, mid + 1, hi) } else { holds(ks, k, lo, mid) },
+      .None => false,
+    }
+  }
+}
+
+fn mapped(m: OrderedMap<Int, Int>, ks: [Int], i: Int, n: Int, acc: Int): Int {
+  if (i >= n) { acc } else {
+    let k = ks[i % ks.length()].withDefault(0);
+    mapped(m, ks, i + 1, n, acc + (if (m.has(k)) { 1 } else { 0 }))
+  }
+}
+
+fn searched(sorted: [Int], ks: [Int], i: Int, n: Int, acc: Int): Int {
+  if (i >= n) { acc } else {
+    let k = ks[i % ks.length()].withDefault(0);
+    searched(sorted, ks, i + 1, n, acc + (if (holds(sorted, k, 0, sorted.length())) { 1 } else { 0 }))
+  }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Environment: host.env, Stdout: host.stdout };
+  let args = env.arguments(ctx);
+  let size = args[1].andThen(fn(s) => s.toInt()).withDefault(1);
+  let ks = list.range(ctx, 0, size).mapCtx(ctx, fn(_c, i) => i * 7919 % size * 3);
+  let m = orderedmap.of(ctx, ks.mapCtx(ctx, fn(_c, k) => (k, k)));
+  let sorted = ks.sort(ctx);
+  let answer = match (args.first()) {
+    .Some("map") => mapped(m, ks, 0, 100000, 0),
+    .Some("list") => searched(sorted, ks, 0, 100000, 0),
+    _ => 0,
+  };
+  io.println(ctx, "${answer}").mapErr(fn(_e) => "stdout")
+}
+"#;
+
+/// **An ordered lookup over `Int` keys costs about what a binary search over a
+/// sorted list does.** A node's keys are scanned by `seek`, which a debug
+/// build ran a step at a time through the frame: over 2,000 keys a lookup
+/// cost 637 instructions on the copy-and-patch backend, against 381 for the
+/// binary search. The runtime scans a node at `Int` and `Str` keys in one
+/// native loop, and a lookup costs 379.
+#[test]
+fn an_ordered_lookup_over_int_keys_costs_about_what_a_binary_search_does() {
+    let mut failures = Vec::new();
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("int-lookups", INT_LOOKUPS);
+        let want = format!("{LOOKUPS}\n");
+        let (map, _) = per_op(backend, &binary, "map", &["2000"], LOOKUPS, &want);
+        let (list, _) = per_op(backend, &binary, "list", &["2000"], LOOKUPS, &want);
+        eprintln!("{backend}: map {map:?}, list {list:?} instructions a lookup");
+        let (Some(map), Some(list)) = (map, list) else {
+            continue;
+        };
+        if map * 10 > list * 14 {
+            failures.push(format!(
+                "{backend}: an ordered lookup over 2,000 `Int` keys is {map} instructions \
+                 against {list} for a binary search"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// A chain of `depth` nodes below a root, each the one child of the one
 /// above, and `mode` walked over it until about `ops` steps have been taken:
 /// `down` steps from each node into its child, and `across` reads each node's
