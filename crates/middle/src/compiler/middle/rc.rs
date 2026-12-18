@@ -1095,7 +1095,7 @@ pub fn answers(
     // because the mark it feeds is set once for the whole artifact and there
     // is no caller to attribute it to.
     let crosses_tasks = reaches_a_crossing(program);
-    let lent = infer_lent(program, counted, opts, &ownership, fixed, valued);
+    let lent = infer_lent(program, counted, opts, &ownership, fixed, &shapes, valued);
     Answers {
         ownership,
         purity,
@@ -1772,6 +1772,10 @@ struct Shape<'p> {
     /// Natively, [`Grew`]'s growths and updated locals, in walk order.
     grown: Vec<(LocalId, &'p Expr)>,
     bases: Vec<LocalId>,
+    /// For [`infer_lent`]: the functions the body uses as values, and
+    /// whether it holds a Result `?`.
+    valued: Vec<FuncIdx>,
+    throws: bool,
 }
 
 /// The one member of a component that is not recursive, which reads only rows
@@ -1873,6 +1877,11 @@ fn call_graph<'p>(
             ExprKind::Array { .. } | ExprKind::Template { .. } => {
                 fx.purity = worse(fx.purity, ir::Purity::Allocating);
             }
+            ExprKind::FuncRef(g) | ExprKind::Closure { func: g, .. } => shape.valued.push(*g),
+            ExprKind::Try {
+                kind: OptionOrResult::Result,
+                ..
+            } => shape.throws = true,
             _ => {}
         });
         *effects.get_mut(i) = Some(fx);
@@ -2109,6 +2118,7 @@ fn infer_lent(
     opts: &Options,
     own: &Own,
     fixed: &Fixed,
+    shapes: &Dense<FuncIdx, Shape<'_>>,
     used: &[FuncIdx],
 ) -> Dense<FuncIdx, Option<usize>> {
     let mut lent: Dense<FuncIdx, Option<usize>> = program.funcs.map(|_| None);
@@ -2127,17 +2137,12 @@ fn infer_lent(
     // what it answers. Neither is a candidate, and nor is a function in
     // `fixed`. `used` names those the bodies of `fixed`, which aren't here,
     // use as values.
-    let mut valued: HashSet<FuncIdx> = fixed.keys().chain(used).copied().collect();
-    for f in program.funcs.iter() {
-        if let Some(body) = f.body() {
-            typed::walk(body, &mut |e| match e.kind {
-                ExprKind::FuncRef(g) | ExprKind::Closure { func: g, .. } => {
-                    valued.insert(g);
-                }
-                _ => {}
-            });
-        }
-    }
+    let valued: HashSet<FuncIdx> = fixed
+        .keys()
+        .chain(used)
+        .chain(shapes.iter().flat_map(|s| &s.valued))
+        .copied()
+        .collect();
     let mut candidates: Vec<(FuncIdx, usize)> = Vec::new();
     let mut names: Vec<LocalId> = Vec::new();
     for (i, f) in program.funcs.entries() {
@@ -2159,17 +2164,7 @@ fn infer_lent(
         let Some(k) = found else {
             continue;
         };
-        let mut throws = false;
-        typed::walk(body, &mut |e| {
-            throws |= matches!(
-                e.kind,
-                ExprKind::Try {
-                    kind: OptionOrResult::Result,
-                    ..
-                }
-            );
-        });
-        if !throws {
+        if !shapes.get(i).throws {
             candidates.push((i, k));
             *lent.get_mut(i) = Some(k);
         }
