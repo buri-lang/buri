@@ -1467,9 +1467,17 @@ pub(crate) fn frame_sigs(
         let mut fs = FrameSig::default();
         let mut at = RET + round8(width(f.sig.ret)).max(8);
         fs.ret_size = at;
+        // A parameter of sixteen bytes or more starts on a multiple of
+        // sixteen, which is the scale of the `q` loads and stores that copy
+        // it: at an offset that is not, a copy past 256 bytes set the offset
+        // up in a register first.
         for t in &f.sig.params {
+            let w = round8(width(*t)).max(8);
+            if w >= 16 {
+                at = (at + 15) & !15;
+            }
             fs.params.push(at);
-            at += round8(width(*t)).max(8);
+            at += w;
         }
         fs.param_end = at;
         at += SCRATCH_WORDS as u32 * 8;

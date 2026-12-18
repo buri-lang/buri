@@ -238,3 +238,88 @@ fn an_offset_a_pair_load_overwrites_is_added_as_an_immediate() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// `k` steps of four calls that each take a list first and an index second,
+/// from a function whose frame is wider than 256 bytes. `main` takes `k` and
+/// prints a checksum of what the calls answer.
+const PICKS: &str = r#"
+from "core/env" import * as env;
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Environment, Stdout };
+
+fn pick(xs: [Int], i: Int): Int {
+  xs.get(i % 16).withDefault(0)
+}
+
+fn walk(xs: [Int], ys: [Int], i: Int, k: Int, acc: Int): Int {
+  if (i >= k) {
+    acc
+  } else {
+    let a = pick(xs, i);
+    let b = pick(ys, i + a);
+    let c = pick(xs, a + b);
+    let d = pick(ys, b + c);
+    walk(xs, ys, i + 1, k, (acc * 7 + a + b * 3 + c * 5 + d) % 1000000007)
+  }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Environment: host.env, Stdout: host.stdout };
+  let k = env.arguments(ctx).first().andThen(fn(s) => s.toInt()).withDefault(0);
+  let xs = list.generate(ctx, 16, fn(n) => n * 5 % 16);
+  let ys = list.generate(ctx, 16, fn(n) => n * 3 % 16);
+  io.println(ctx, "${walk(xs, ys, 0, k, 0)}").mapErr(fn(_e) => "stdout")
+}
+"#;
+
+/// What [`PICKS`] prints for `k` steps.
+fn picks_answer(k: u64) -> String {
+    let xs: Vec<i64> = (0..16).map(|n| n * 5 % 16).collect();
+    let ys: Vec<i64> = (0..16).map(|n| n * 3 % 16).collect();
+    let pick = |v: &[i64], i: i64| v[(i % 16) as usize];
+    let mut acc = 0i64;
+    for i in 0..k as i64 {
+        let a = pick(&xs, i);
+        let b = pick(&ys, i + a);
+        let c = pick(&xs, a + b);
+        let d = pick(&ys, b + c);
+        acc = (acc * 7 + a + b * 3 + c * 5 + d) % 1_000_000_007;
+    }
+    format!("{acc}\n")
+}
+
+/// The two counts of steps [`PICKS_BOUND`] is measured between.
+const PICKS_STEPS: (u64, u64) = (10_000, 40_000);
+
+/// What one step of [`PICKS`] costs on the copy-and-patch backend, in
+/// instructions. A list passed after the eight-byte answer began eight bytes
+/// past a multiple of sixteen, so each copy of it into the call, past 256
+/// bytes, set both offsets up in registers first. Measured 156.0
+/// instructions a step before, 148.1 after.
+const PICKS_BOUND: f64 = 152.0;
+
+/// **A list passed to a call is copied with its offsets in the load and
+/// store**, however wide the caller's frame.
+#[test]
+fn a_list_argument_is_copied_with_its_offsets_in_the_instructions() {
+    let (fewer, more) = PICKS_STEPS;
+    let steps = more - fewer;
+    let mut failures = Vec::new();
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("sixteen-byte-slots-picks", PICKS);
+        for k in [0, 1, 17] {
+            steps_cost(backend, &binary, (k, k), picks_answer);
+        }
+        let n = steps_cost(backend, &binary, PICKS_STEPS, picks_answer);
+        let each = n.map(|n| n as f64 / steps as f64);
+        eprintln!("{backend}: {each:?} instructions a step");
+        if backend == "stencil" && each.is_some_and(|e| e > PICKS_BOUND) {
+            failures.push(format!(
+                "{backend}: {each:?} instructions a step, over {PICKS_BOUND}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
