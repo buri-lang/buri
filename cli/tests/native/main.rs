@@ -820,6 +820,10 @@ mod halving_finds;
 // costs.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod short_shifts;
+// A large function called once inside a loop: what it answers, and what a
+// call costs.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod single_callers;
 // A record of lists placed on by a function while its caller keeps it: what
 // it answers, and what a placement costs.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]

@@ -7001,7 +7001,73 @@ fn ptr(v: BasicValueEnum<'_>) -> PointerValue<'_> {
     }
 }
 
+/// Whether `at` holds a loop: a cycle in its blocks, or a call to itself.
+fn looped(program: &ir::Program, at: FuncIdx) -> bool {
+    program.funcs.get(at).code().is_some_and(|code| {
+        let successors: Vec<Vec<usize>> = code
+            .blocks()
+            .iter()
+            .map(|b| b.term.targets().map(|t| t.block.index()).collect())
+            .collect();
+        reaches_a_cycle_in(&successors).first() == Some(&true)
+            || calls(code).any(|callee| callee == at)
+    })
+}
+
+/// The functions `code` calls or makes a closure of.
+fn calls(code: &ir::Code) -> impl Iterator<Item = FuncIdx> + '_ {
+    code.iter().flat_map(|(_, b)| {
+        b.insts.iter().filter_map(|i| match i {
+            ir::Inst::Call { func, .. } | ir::Inst::MakeClosure { func, .. } => Some(*func),
+            _ => None,
+        })
+    })
+}
+
+/// The most instructions a loop that only other loops call may hold and
+/// still be made internal. bfs_grid's 98-instruction search, called once
+/// inside the loop over its rounds, cost 2.4% more inlined there, as more
+/// values went to the stack; the loops below it, such as unionfind's
+/// 82-instruction `unions`, ran up to 11% faster.
+const LOOP_IN_A_LOOP: usize = 90;
+
 impl<'ctx, 'a> Unit<'ctx, 'a> {
+    /// Makes each of `members` that `kept` doesn't ask for internal to the
+    /// module, before the pipeline runs.
+    ///
+    /// No other unit and no entry point names such a function
+    /// (`linkage::named_elsewhere`), and the unit's key carries `kept`, so
+    /// nothing outside the object can reach it. Saying so lets the inliner
+    /// take a function called once whatever its size: life's per-square
+    /// closure, called once inside `list.generate`'s loop, cost 365 against
+    /// a threshold of 225 and stayed a call per square.
+    ///
+    /// A loop over [`LOOP_IN_A_LOOP`] instructions that only other loops of
+    /// the unit call stays external, so it isn't inlined into them.
+    pub fn internalize(&self, members: impl Iterator<Item = FuncIdx>, kept: &Dense<FuncIdx, bool>) {
+        let members: Vec<FuncIdx> = members.collect();
+        let program = self.program;
+        let from_straight: crate::hash::Set<FuncIdx> = members
+            .iter()
+            .filter(|&&m| !looped(program, m))
+            .filter_map(|&m| program.funcs.get(m).code())
+            .flat_map(calls)
+            .collect();
+        for at in members.into_iter().filter(|at| !*kept.get(*at)) {
+            let func = program.funcs.get(at);
+            let size: usize = func.code().map_or(0, |c| {
+                c.iter().map(|(_, b)| b.insts.len().saturating_add(1)).sum()
+            });
+            if size > LOOP_IN_A_LOOP && !from_straight.contains(&at) && looped(program, at) {
+                continue;
+            }
+            self.module
+                .get_function(func.symbol.as_str())
+                .or_ice("a unit defines each of its members")
+                .set_linkage(Linkage::Internal);
+        }
+    }
+
     /// Deletes each of `members` that nothing left in the module uses and
     /// `kept` doesn't ask for, until there are none.
     ///

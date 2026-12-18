@@ -750,6 +750,7 @@ fn emit_unit(
         return Ok((None, asked));
     };
     attrs::frames(&emitter.module, &shared.triple);
+    emitter.internalize(members.iter().map(|&(f, _)| f), &audience.kept);
     optimize(&emitter.module, &worker.machine, opts.profile);
     emitter.prune(members.iter().map(|&(f, _)| f), &audience.kept);
     let bytes = match render(&emitter.module, &worker.machine) {

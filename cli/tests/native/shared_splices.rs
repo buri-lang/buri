@@ -5,8 +5,8 @@
 
 use crate::collection_costs::steps_cost;
 
-/// `main` takes a count `k`, builds one list of 16 elements, and splices it
-/// `k` times, as `MODE` says, while the list itself stays alive, so every splice
+/// `main` takes a count `k`, builds one list of 16 elements, or 8 for
+/// `replace-few-ints`, and splices it `k` times, as `MODE` says, while the list itself stays alive, so every splice
 /// copies. It prints a sum over the answers that reads the spliced element
 /// and the list's length, then the first list, unchanged.
 const SPLICED: &str = r#"
@@ -28,6 +28,13 @@ fn replacedInts<C: Allocator>(ctx: C, xs: [Int], k: Int, acc: Int): Int {
   if (k == 0) { acc } else {
     let ys = xs.replaceAt(ctx, k % 16, k);
     replacedInts(ctx, xs, k - 1, acc + ys.length() + ys.get(k % 16).withDefault(0))
+  }
+}
+
+fn replacedFewInts<C: Allocator>(ctx: C, xs: [Int], k: Int, acc: Int): Int {
+  if (k == 0) { acc } else {
+    let ys = xs.replaceAt(ctx, k % 8, k);
+    replacedFewInts(ctx, xs, k - 1, acc + ys.length() + ys.get(k % 8).withDefault(0))
   }
 }
 
@@ -56,9 +63,11 @@ export fn main(host: NativeHost): Result<(), Str> {
   let ctx = context { Allocator: host.alloc, Environment: host.env, Stdout: host.stdout };
   let k = env.arguments(ctx).first().andThen(fn(s) => s.toInt()).withDefault(0);
   let nums = ints(ctx, 0, []);
+  let few = ints(ctx, 8, []);
   let ts = texts(ctx, 0, []);
   let line = match ("MODE") {
     "replace-ints" => str.format(ctx, "${replacedInts(ctx, nums, k, 0)} ${nums.mapCtx(ctx, fn(c, i) => str.format(c, "${i}")).join(ctx, ",")}"),
+    "replace-few-ints" => str.format(ctx, "${replacedFewInts(ctx, few, k, 0)} ${few.mapCtx(ctx, fn(c, i) => str.format(c, "${i}")).join(ctx, ",")}"),
     "insert-ints" => str.format(ctx, "${insertedInts(ctx, nums, k, 0)} ${nums.mapCtx(ctx, fn(c, i) => str.format(c, "${i}")).join(ctx, ",")}"),
     "replace-texts" => str.format(ctx, "${replacedTexts(ctx, ts, k, 0)} ${ts.join(ctx, ",")}"),
     "insert-texts" => str.format(ctx, "${insertedTexts(ctx, ts, k, 0)} ${ts.join(ctx, ",")}"),
@@ -69,8 +78,9 @@ export fn main(host: NativeHost): Result<(), Str> {
 "#;
 
 /// The modes [`SPLICED`] runs in.
-const MODES: [&str; 4] = [
+const MODES: [&str; 5] = [
     "replace-ints",
+    "replace-few-ints",
     "insert-ints",
     "replace-texts",
     "insert-texts",
@@ -79,11 +89,13 @@ const MODES: [&str; 4] = [
 /// What [`SPLICED`] prints for `k` steps of `mode`, worked out by hand.
 fn spliced(mode: &str, k: u64) -> String {
     let ints: Vec<String> = (0..16).map(|i| (i * 3).to_string()).collect();
+    let few: Vec<String> = (8..16).map(|i| (i * 3).to_string()).collect();
     let texts: Vec<String> = (0..16).map(|i| format!("w{i}")).collect();
     // Each step adds the answer's length and what sits at the spliced index:
     // the step's own count for `Int`s, and the text's 7 bytes for texts.
     let (sum, first) = match mode {
         "replace-ints" => ((1..=k).map(|s| 16 + s).sum::<u64>(), ints.join(",")),
+        "replace-few-ints" => ((1..=k).map(|s| 8 + s).sum::<u64>(), few.join(",")),
         "insert-ints" => ((1..=k).map(|s| 17 + s).sum::<u64>(), ints.join(",")),
         "replace-texts" => (k * (16 + 7), texts.join(",")),
         // "insert-texts", the last of [`MODES`].
@@ -110,6 +122,29 @@ fn a_splice_of_a_held_list_copies_it() {
             assert_eq!(ran.status, 0, "{backend} {mode}: {}", ran.stderr);
             assert_eq!(ran.stdout, spliced(mode, 40), "{backend} {mode}");
         }
+    }
+}
+
+/// **A replace of a held list answers the same in a program
+/// `buri build --release` made**, for a list of 64 bytes, of 128, and of
+/// more, which the runtime copies three ways.
+#[test]
+fn a_replace_of_a_held_list_copies_it_when_built_by_the_cli() {
+    if crate::e2e::build_modes().iter().all(|(b, _)| *b != "llvm") {
+        return;
+    }
+    for mode in ["replace-few-ints", "replace-ints", "replace-texts"] {
+        let (_dir, binary) = crate::shared::buri_built(
+            &format!("native-shared-splices-{mode}"),
+            "cli",
+            &SPLICED.replace("MODE", mode),
+            &["--release"],
+        );
+        let ran = crate::shared::ran_command(crate::shared::heap_checked(
+            std::process::Command::new(&binary).arg("40"),
+        ));
+        assert_eq!(ran.status, 0, "{mode}: {}", ran.stderr);
+        assert_eq!(ran.stdout, spliced(mode, 40), "{mode}");
     }
 }
 
@@ -160,6 +195,10 @@ const SPLICE_COUNTS: (u64, u64) = (100_000, 900_000);
 /// helper now calls the runtime's path past its write in place, which answers
 /// the list in registers, so the entry's own count test isn't made twice:
 /// 250 and 284.
+///
+/// A replace's copy of up to 128 bytes, such as the 16 `Int`s here, now
+/// takes no call: 208 to 175 on LLVM and 314 to 281 on copy-and-patch, so
+/// that row's bounds sit halfway, at 192 and 298.
 #[test]
 fn a_splice_of_a_held_list_costs_one_copy() {
     let (fewer, more) = SPLICE_COUNTS;
@@ -168,7 +207,7 @@ fn a_splice_of_a_held_list_costs_one_copy() {
     for (backend, build) in crate::e2e::probed_backends() {
         let llvm = backend == "llvm";
         for (mode, bound) in [
-            ("replace-ints", if llvm { 268.0 } else { 333.0 }),
+            ("replace-ints", if llvm { 192.0 } else { 298.0 }),
             ("insert-ints", if llvm { 312.0 } else { 371.0 }),
             ("replace-texts", if llvm { 872.0 } else { 1_208.0 }),
             ("insert-texts", if llvm { 978.0 } else { 1_373.0 }),

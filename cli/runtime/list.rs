@@ -87,6 +87,28 @@ pub(crate) unsafe fn copy_small(src: *const u8, dst: *mut u8, n: usize) {
     }
 }
 
+/// [`copy_small`] without a call up to 128 bytes, as two [`up_to_64`]s: a
+/// replace's copy of a list of up to 16 words, such as a row of nine `Int`s.
+/// Only the replace copies take it. Raising [`copy_small`] itself to 128
+/// cost revcomp 71% and bfs_grid 26%.
+///
+/// # Safety
+/// As [`std::ptr::copy_nonoverlapping`].
+#[inline(always)]
+pub(crate) unsafe fn copy_up_to_128(src: *const u8, dst: *mut u8, n: usize) {
+    // SAFETY: the caller promises both ranges; each half stays inside them.
+    unsafe {
+        if n > 128 {
+            std::ptr::copy_nonoverlapping(src, dst, n);
+        } else if n > 64 {
+            up_to_64(src, dst, 64);
+            up_to_64(src.add(64), dst.add(64), n.wrapping_sub(64));
+        } else {
+            up_to_64(src, dst, n);
+        }
+    }
+}
+
 /// [`copy_small`] for ranges that may overlap, as `std::ptr::copy`.
 ///
 /// # Safety

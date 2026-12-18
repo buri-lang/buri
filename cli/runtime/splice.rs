@@ -26,8 +26,8 @@
 )]
 
 use crate::list::{
-    Release, Retain, copied_block, copy_retaining, copy_small, move_small, regrown_capacity,
-    roomy_copy, shift_up, spare,
+    Release, Retain, copied_block, copy_retaining, copy_small, copy_up_to_128, move_small,
+    regrown_capacity, roomy_copy, shift_up, spare,
 };
 use crate::memory::{buri_rt_alloc, buri_rt_cap, buri_rt_free, buri_rt_unique_cap, decref_dies};
 use crate::value::BuriList;
@@ -683,7 +683,7 @@ unsafe fn copied_with(
     // takes a count; the item moves in over that one.
     unsafe {
         let f = fresh.ptr;
-        copy_small(ptr, f, n * s);
+        copy_up_to_128(ptr, f, n * s);
         if let Some(retain) = retain {
             for i in 0..at {
                 retain(f.add(i * s));
