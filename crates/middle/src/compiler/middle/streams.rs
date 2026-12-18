@@ -754,7 +754,7 @@ impl Pass {
             let f = program.funcs.get(func);
             let p = f.params.get(k).copied();
             f.body()
-                .is_some_and(|b| p.is_some_and(|p| answers_walk(&self.ops, b, p)))
+                .is_some_and(|b| p.is_some_and(|p| answers_walk(b, p)))
         })
     }
 
@@ -1068,7 +1068,9 @@ impl Site {
     /// it and the count `n`, of type `pair`.
     fn pair_tails(&self, e: &mut Expr, n: LocalId, int: Ty, pair: Ty) {
         match &mut e.kind {
-            ExprKind::Local(l) if *l == self.p => {
+            // The only local a builder's tail answers is `acc`
+            // (`accumulates`).
+            ExprKind::Local(_) => {
                 let acc = std::mem::replace(e, Expr::new(ExprKind::Unit, Ty::UNIT, self.span));
                 *e = Expr::new(
                     ExprKind::Tuple(vec![acc, self.local(n, int)]),
@@ -1132,12 +1134,12 @@ fn block_types(e: &mut Expr) {
 }
 
 /// Whether `body`'s tail, through blocks, is the one walk of `p`.
-fn answers_walk(ops: &Dense<FuncIdx, Option<Op>>, body: &Expr, p: LocalId) -> bool {
+///
+/// Only walks read `p`, so a call that takes it first is one.
+fn answers_walk(body: &Expr, p: LocalId) -> bool {
     match &body.kind {
-        ExprKind::Block { tail: Some(t), .. } => answers_walk(ops, t, p),
-        ExprKind::CallFunc { func, args } => {
-            ops.get(*func).is_some() && args.first().is_some_and(|a| local(a) == Some(p))
-        }
+        ExprKind::Block { tail: Some(t), .. } => answers_walk(t, p),
+        ExprKind::CallFunc { args, .. } => args.first().is_some_and(|a| local(a) == Some(p)),
         _ => false,
     }
 }
@@ -1345,17 +1347,8 @@ fn surely_reads(e: &Expr, hit: &impl Fn(&Expr) -> bool) -> bool {
         | ExprKind::And { lhs: first, .. }
         | ExprKind::Or { lhs: first, .. } => kids.push(&**first),
         ExprKind::Lambda { .. } | ExprKind::Loop { .. } => return false,
-        ExprKind::CallFunc { args, .. } if hit(e) => {
-            for a in args {
-                if surely_reads(a, hit) {
-                    return true;
-                }
-                if escapes_early(a) {
-                    return false;
-                }
-            }
-            return true;
-        }
+        // Its operands run first; one that may answer early may skip it.
+        ExprKind::CallFunc { args, .. } if hit(e) => return !args.iter().any(escapes_early),
         _ => typed::children(e, &mut |c| kids.push(c)),
     }
     for c in kids {

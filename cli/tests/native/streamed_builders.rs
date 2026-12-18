@@ -136,6 +136,18 @@ fn escaped<C: Allocator>(ctx: C, n: Int, k: Int): Option<Int> {
     .Some(xs.length() + m)
 }
 
+fn triedBoth<C: Allocator>(ctx: C, n: Int, k: Int): Option<Int> {
+    let xs = squares(ctx, 0, n, k, []);
+    let m: Option<Int> = if (n > 0) { .Some(n) } else { .None };
+    let m = m?;
+    .Some(xs.fold(plus, 0) + xs.length() + m)
+}
+
+fn based(m: Int, xs: [Int]): Int {
+    let base = m * 2;
+    xs.fold(fn(a, x) => a + x, base)
+}
+
 fn answer<C: Allocator>(ctx: C, name: Str, n: Int, k: Int): Str {
     match (name) {
         "length" => {
@@ -271,13 +283,22 @@ fn answer<C: Allocator>(ctx: C, name: Str, n: Int, k: Int): Str {
             let xs = matched(ctx, 0, n, []);
             str.format(ctx, "${xs.fold(plus, 0)} ${xs.length()}")
         },
+        "triedBoth" => str.format(ctx, "${triedBoth(ctx, n, k).withDefault(-1)}"),
+        "based" => {
+            let xs = squares(ctx, 0, n, k, []);
+            str.format(ctx, "${based(n, xs)} ${xs.length()}")
+        },
+        "basedAlone" => {
+            let xs = squares(ctx, 0, n, k, []);
+            str.format(ctx, "${based(k, xs)}")
+        },
         _ => "0",
     }
 }
 "#;
 
 /// The lists [`LISTS`] names.
-const NAMES: [&str; 33] = [
+const NAMES: [&str; 36] = [
     "length",
     "fold",
     "foldCtx",
@@ -311,6 +332,9 @@ const NAMES: [&str; 33] = [
     "stepped",
     "stepLate",
     "matched",
+    "triedBoth",
+    "based",
+    "basedAlone",
 ];
 
 /// What `spun(i, 40)` answers: the element [`LISTS`]' `slow` pushes for `i`.
@@ -335,6 +359,9 @@ fn expected(name: &str, n: i64, k: i64) -> String {
         "doubled" => format!("{} {n}", 2 * sum),
         "stepped" => format!("{} {n}", squares.iter().map(|x| x * k).sum::<i64>()),
         "stepLate" => format!("{} {n}", squares.iter().map(|x| x * (k + 1)).sum::<i64>()),
+        "triedBoth" => (if n > 0 { sum + 2 * n } else { -1 }).to_string(),
+        "based" => format!("{} {n}", 2 * n + sum),
+        "basedAlone" => (2 * k + sum).to_string(),
         "matched" => format!("{} {n}", n * (n - 1).max(0)),
         "length" | "renamed" | "unread" | "init" => n.max(0).to_string(),
         "evens" => {
@@ -571,6 +598,19 @@ fn lists_only_folds_read_answer_the_same_under_buri_test() {
             ));
         }
     }
+    // A test may let an assertion stand inside a block between the list
+    // and its reads.
+    cases.push(
+        "    let xs = squares(ctx, 0, 6, 1, []);\n\
+         \x20   let m = if (answer(ctx, \"length\", 6, 1) == \"6\") {\n\
+         \x20       assert.equal(1, 1);\n\
+         \x20       2\n\
+         \x20   } else {\n\
+         \x20       0\n\
+         \x20   };\n\
+         \x20   assert.equal(xs.fold(plus, 0) + xs.length() + m, 27);"
+            .to_string(),
+    );
     let test = format!(
         "{LISTS}\ntest \"lists only folds read\" {{\n\
          \x20   let ctx = context {{ Allocator: alloc() }};\n{}\n}}\n",
