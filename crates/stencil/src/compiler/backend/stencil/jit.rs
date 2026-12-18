@@ -1591,6 +1591,9 @@ pub(crate) struct Fn2 {
     /// (`exit_spills`), each beside the block whose start writes it, in
     /// block order.
     pub spills: Vec<(ir::BlockId, ir::ValueId)>,
+    /// The lists of constant numbers (`Jit::constant_list`), whose count is
+    /// `IMMORTAL`, so that counting them is no work at all.
+    pub immortal: Vec<ir::ValueId>,
 }
 
 /// A frame word, or a byte tag, that the last test emitted left in `r2`
@@ -1643,6 +1646,7 @@ impl Fn2 {
             carry: None,
             r2_for: None,
             spills: Vec::new(),
+            immortal: Vec::new(),
         }
     }
 
@@ -2112,7 +2116,14 @@ impl<'a> Jit<'a> {
                 std::mem::swap(&mut st.sunk, &mut self.bufs.sunk);
                 self.regalloc(code, &mut st.reg, &st.region, &st.uses, &opnd);
                 self.bufs.opnd = opnd;
-                self.constants(prog, code, &st.uses, &mut st.constants, &mut st.imm);
+                self.constants(
+                    prog,
+                    code,
+                    &st.uses,
+                    &mut st.constants,
+                    &mut st.imm,
+                    &mut st.immortal,
+                );
                 self.bufs.hoisted.clear();
                 if !self.bufs.loops.edges.is_empty() {
                     self.hoist(code, &mut st);
@@ -2655,6 +2666,7 @@ impl<'a> Jit<'a> {
         match *d {
             Datum::I(x) => self.region.pool_u64(x),
             // A byte inside this section, whose base the linker picks.
+            Datum::Ptr(x) if super::region::is_zero_handle(x) => self.region.pool_zero(x),
             Datum::Ptr(x) => self.region.pool_target(Target::Here(x)),
             Datum::Ext(n) => self.region.pool_target(Target::Symbol(n.into())),
             Datum::Sym(n) => {
@@ -4522,8 +4534,10 @@ impl<'a> Jit<'a> {
         total: &ir::PerValue<u32>,
         constants: &mut ir::PerValue<Option<u64>>,
         immediate: &mut ir::PerValue<bool>,
+        immortal: &mut Vec<ir::ValueId>,
     ) {
         *constants = code.per_value_in(constants, None);
+        immortal.clear();
         for block in code.blocks() {
             for i in &block.insts {
                 if let ir::Inst::Const { dest, value } = i {
@@ -4544,6 +4558,13 @@ impl<'a> Jit<'a> {
                 if let Some((key, operand)) = self.call_immediate(prog, i, constants) {
                     if constants.get(operand).is_some() && self.has(key.as_str()) {
                         *imm.get_mut(operand) += 1;
+                    }
+                    continue;
+                }
+                if let ir::Inst::MakeArray { dest, ty, elems } = i {
+                    if self.constant_list(prog, *ty, elems, constants).is_some() {
+                        elems.iter().for_each(|e| *imm.get_mut(*e) += 1);
+                        immortal.push(*dest);
                     }
                     continue;
                 }

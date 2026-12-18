@@ -3,8 +3,9 @@
 //! change and share them answer, and what reading one in a loop costs,
 //! counted rather than timed.
 //!
-//! On LLVM such a literal is a block of the program's data, never freed, so
-//! everything that writes to one must copy it first.
+//! Such a literal is a block that is never freed, so everything that writes
+//! to one must copy it first: on LLVM, a block of the program's data, and on
+//! copy-and-patch, a zero-filled block its first use copies the numbers into.
 
 use crate::collection_costs::per_op;
 use crate::shared::{heap_checked, ran_command};
@@ -96,11 +97,11 @@ export fn main(host: NativeHost): Result<(), Str> {
 /// How many reads [`READS`] does.
 const READ_COUNT: u64 = 1_000_000;
 
-/// **Reading a constant table in a loop allocates nothing on LLVM.** Each
-/// read built the table: an allocation, eight stores and a free, about 60
-/// instructions. Now no block is allocated, and a read costs under 12
-/// instructions; the bound is 20. Copy-and-patch still builds it, so its
-/// figures are printed, not bounded.
+/// **Reading a constant table in a loop allocates nothing**, on every
+/// backend. Each read built the table: an allocation, eight stores and a
+/// free, about 60 instructions on LLVM and 190 on copy-and-patch. Now no
+/// block is allocated and the table is never counted: LLVM reads one in
+/// under 12 instructions, and copy-and-patch in 51; the bounds are 20 and 55.
 #[test]
 fn reading_a_constant_table_in_a_loop_allocates_nothing() {
     let want = format!("{}\n", 36 * (READ_COUNT / 8));
@@ -109,15 +110,63 @@ fn reading_a_constant_table_in_a_loop_allocates_nothing() {
         let binary = build("constant-table-reads", READS);
         let (instructions, blocks) = per_op(backend, &binary, "table", &[&n], READ_COUNT, &want);
         eprintln!("{backend}: {instructions:?} instructions a read, {blocks} blocks");
-        if backend != "llvm" {
-            continue;
-        }
         assert_eq!(blocks, 0, "{backend}: blocks allocated reading a table");
+        let bound = if backend == "llvm" { 20 } else { 55 };
         if let Some(instructions) = instructions {
             assert!(
-                instructions <= 20,
-                "{backend}: {instructions} instructions a read, over 20"
+                instructions <= bound,
+                "{backend}: {instructions} instructions a read, over {bound}"
             );
         }
     }
+}
+
+/// **A test reads, changes and shares a library's constant table**: a debug
+/// suite on macOS arm64 is an image the test host loads, and the table is
+/// the library's, not the unit's that holds the tests.
+#[test]
+fn a_test_reading_a_librarys_constant_table_passes() {
+    if !crate::stencil::supported() {
+        return;
+    }
+    let dir = crate::sweep::owned("constant-tables", "suite");
+    std::fs::write(dir.join("REPO.buri"), "").unwrap();
+    std::fs::create_dir_all(dir.join("lib/table/test")).unwrap();
+    std::fs::write(
+        dir.join("lib/table/BUILD.buri"),
+        "library {\n  test { sources: [\"test/table.buri\"] }\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("lib/table/lib.buri"),
+        "export let TABLE: [U32] = [0x428a2f98, 0x71374491, 0xb5c0fbcf];\n\
+         export fn table(): [U32] { [5, 6, 7] }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("lib/table/test/table.buri"),
+        "from \"//lib/table\" import { TABLE, table };\n\
+         from \"core/testing/assert\" import * as assert;\n\
+         from \"platform/effect\" import { Allocator };\n\
+         from \"platform/effect/testing\" import { alloc };\n\n\
+         test \"reads\" { assert.equal(TABLE.getOr(2, 0), 3049323471); }\n\
+         test \"changes a copy\" {\n\
+         \x20 let ctx = context { Allocator: alloc() };\n\
+         \x20 let changed = TABLE.replaceAt(ctx, 0, 1);\n\
+         \x20 assert.equal(changed.getOr(0, 0) + TABLE.getOr(0, 0), 1116352409);\n\
+         }\n\
+         test \"shares\" {\n\
+         \x20 let kept = [table(), table()];\n\
+         \x20 assert.equal(kept.fold(fn(a, t) => a + t.getOr(1, 0), 0), 12);\n\
+         }\n",
+    )
+    .unwrap();
+    let ran = crate::shared::ran_command(
+        std::process::Command::new(env!("CARGO_BIN_EXE_buri"))
+            .current_dir(&dir)
+            .args(["test", "--color=never", "//lib/table"])
+            .env_remove("BURI_LINKER"),
+    );
+    assert_eq!(ran.status, 0, "{}{}", ran.stdout, ran.stderr);
+    assert!(ran.stdout.contains("3 passed, 0 failed"), "{}", ran.stdout);
 }

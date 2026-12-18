@@ -28,6 +28,26 @@ impl Jit<'_> {
 }
 
 impl Jit<'_> {
+    /// The element stride of a list literal that can be a constant block
+    /// (`list/const`): one or more elements, each a literal number as wide as
+    /// its stride, none reference counted.
+    pub(crate) fn constant_list(
+        &mut self,
+        prog: &ir::Program,
+        ty: ir::ListTy,
+        elems: &[ir::ValueId],
+        constants: &ir::PerValue<Option<u64>>,
+    ) -> Option<usize> {
+        if elems.is_empty()
+            || elems.iter().any(|e| constants.get(*e).is_none())
+            || !self.has("list/const")
+        {
+            return None;
+        }
+        let (stride, size, counted) = self.list_elem(prog, ty);
+        (!counted && stride == size && matches!(stride, 1 | 2 | 4 | 8)).then_some(stride as usize)
+    }
+
     /// `frame[dst] = *(frame[ptr] + off)`, `bytes` wide, zero-extended into a
     /// whole word below eight bytes. `dst` may share bytes with `ptr`: the
     /// pointer is read before anything is written.

@@ -611,6 +611,9 @@ impl<'a> Jit<'a> {
                     None => self.imm_to(d + super::glue::ENV_WORD, 0),
                 }
             }
+            // A list of constant numbers is `IMMORTAL` (`Inst::MakeArray`):
+            // counting it changes nothing.
+            Inst::IncRef { value } | Inst::DecRef { value, .. } if st.immortal.contains(value) => {}
             Inst::IncRef { value } => self.rc(prog, code, st, *value, Op::Retain),
             Inst::DecRef { value, .. } => self.rc(prog, code, st, *value, Op::Release),
             Inst::Abort { message } => {
@@ -628,8 +631,39 @@ impl<'a> Jit<'a> {
                 self.emit("abort", &[Word::M.ptr(p), Lit::N.of(b.len() as u64)]);
             }
             Inst::MakeArray { dest, ty, elems } => {
-                // One allocation and `n` stores.
                 let d0 = st.at(*dest);
+                // A list of constant numbers is a zero-filled block of the
+                // unit's, which its first use copies in from the pool and
+                // makes `IMMORTAL`, as LLVM's is a block of its data: nothing
+                // frees it or counts it, and anything that writes to it
+                // copies it first.
+                if let Some(stride) = self.constant_list(prog, *ty, elems, &st.constants) {
+                    let bytes = (elems.len() * stride) as u64;
+                    let mut template = Vec::with_capacity(16 + elems.len() * stride);
+                    template.extend_from_slice(&u64::MAX.to_le_bytes());
+                    template.extend_from_slice(&bytes.to_le_bytes());
+                    for e in elems {
+                        let k = st.constants.get(*e).unwrap_or(0).to_le_bytes();
+                        template.extend_from_slice(k.get(..stride).unwrap_or_default());
+                    }
+                    template.resize(template.len().next_multiple_of(8), 0);
+                    let words = (template.len() / 8 - 1) as u64;
+                    let from = self.region.pool_bytes(&template);
+                    let block = self.region.zero_block(8 + words * 8);
+                    self.emit(
+                        "list/const",
+                        &[
+                            Lit::D.of(u64::from(d0)),
+                            Lit::C.of(elems.len() as u64),
+                            Lit::N.of(words),
+                            Word::R.ptr(block),
+                            Word::M.ptr(from),
+                            Jump::Cont.to(V::Fall),
+                        ],
+                    );
+                    return;
+                }
+                // One allocation and `n` stores.
                 let stride = u64::from(self.list_elem(prog, *ty).0);
                 // One block of `n * stride` bytes with the 16-byte header,
                 // and the count beside it; the elements are stored

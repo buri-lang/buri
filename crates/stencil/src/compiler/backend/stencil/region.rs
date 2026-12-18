@@ -83,6 +83,11 @@ pub enum Target {
     Here(u64),
     /// The constant pool itself, at offset zero.
     Pool,
+    /// The unit's zero-filled blocks, at offset zero: one per list of
+    /// constant numbers, which its first use copies in from the pool
+    /// (`Jit::constant_list`). Writable, because `incref` stores an
+    /// `IMMORTAL` count back, and zero-filled, so they cost the file nothing.
+    Zero,
 }
 
 /// What the linker is asked to do at one place in the section.
@@ -118,6 +123,8 @@ pub struct Region {
     pub relocs: Vec<Reloc>,
     /// Relocations against the constant pool.
     pool_relocs: Vec<Reloc>,
+    /// The bytes of zero-filled blocks so far ([`Target::Zero`]).
+    zero: u64,
 }
 
 /// Writes `new` over the bytes at `at`: a patch to an instruction already
@@ -150,6 +157,14 @@ pub fn is_pool_handle(v: u64) -> bool {
     v & POOL_TAG != 0
 }
 
+/// A zero-filled block's tag, as [`POOL_TAG`] is a pool handle's.
+const ZERO_TAG: u64 = 1 << 41;
+
+/// Whether a `u64` the emitter is carrying is a zero-filled block's handle.
+pub fn is_zero_handle(v: u64) -> bool {
+    v & ZERO_TAG != 0
+}
+
 impl Default for Region {
     fn default() -> Region {
         Region::new()
@@ -164,6 +179,7 @@ impl Region {
             pool_index: HashMap::default(),
             relocs: Vec::new(),
             pool_relocs: Vec::new(),
+            zero: 0,
         }
     }
 
@@ -243,6 +259,28 @@ impl Region {
         let at = self.pool.len() as u64;
         self.pool.extend_from_slice(b);
         at
+    }
+
+    /// A zero-filled block of `bytes`, sixteen-aligned, by the handle that
+    /// [`Region::pool_zero`] takes.
+    pub fn zero_block(&mut self, bytes: u64) -> u64 {
+        let at = self.zero.next_multiple_of(PART_ALIGN as u64);
+        self.zero = at + bytes;
+        ZERO_TAG | at
+    }
+
+    /// A pool slot holding the address of the zero-filled block `handle`
+    /// names.
+    pub fn pool_zero(&mut self, handle: u64) -> u64 {
+        let at = self.align_pool();
+        self.pool.extend_from_slice(&0u64.to_le_bytes());
+        self.pool_relocs.push(Reloc {
+            at,
+            kind: RelKind::Abs64,
+            target: Target::Zero,
+            addend: (handle & !ZERO_TAG) as i64,
+        });
+        POOL_TAG | at
     }
 
     /// Bytes in the pool — a string literal's payload, an abort message.
@@ -360,14 +398,18 @@ impl Region {
             self.pool.push(0);
         }
         let code_base = self.code_addr();
-        let pool_base = self.pool.len() as u64;
+        let bases = (
+            self.pool.len() as u64,
+            self.zero.next_multiple_of(PART_ALIGN as u64),
+        );
         self.bytes.extend_from_slice(&body.code);
         self.pool.extend_from_slice(&body.pool);
+        self.zero = bases.1 + body.zero;
         for r in &body.code_relocs {
-            self.relocs.push(r.moved(code_base, pool_base));
+            self.relocs.push(r.moved(code_base, bases));
         }
         for r in &body.pool_relocs {
-            self.pool_relocs.push(r.moved(pool_base, pool_base));
+            self.pool_relocs.push(r.moved(bases.0, bases));
         }
         code_base
     }
@@ -379,6 +421,7 @@ impl Region {
             code_relocs: self.relocs,
             pool: self.pool,
             pool_relocs: self.pool_relocs,
+            zero: self.zero,
         }
     }
 }
@@ -390,6 +433,8 @@ pub struct Emitted {
     pub code_relocs: Vec<Reloc>,
     pub pool: Vec<u8>,
     pub pool_relocs: Vec<Reloc>,
+    /// The bytes of zero-filled blocks ([`Target::Zero`]).
+    pub zero: u64,
 }
 
 /// The alignment a part may be moved to when it is appended to another.
@@ -445,15 +490,19 @@ impl Emitted {
             self.pool.push(0);
         }
         let code_base = self.code.len() as u64;
-        let pool_base = self.pool.len() as u64;
+        let bases = (
+            self.pool.len() as u64,
+            self.zero.next_multiple_of(PART_ALIGN as u64),
+        );
         self.code.extend_from_slice(&other.code);
         self.pool.extend_from_slice(&other.pool);
+        self.zero = bases.1 + other.zero;
         for mut r in other.code_relocs {
-            r.rebase(code_base, pool_base);
+            r.rebase(code_base, bases);
             self.code_relocs.push(r);
         }
         for mut r in other.pool_relocs {
-            r.rebase(pool_base, pool_base);
+            r.rebase(bases.0, bases);
             self.pool_relocs.push(r);
         }
         code_base
@@ -461,23 +510,24 @@ impl Emitted {
 }
 
 impl Reloc {
-    /// Moved to a section `base` bytes further on, beside a pool `pool_base`
-    /// bytes further on.
-    fn rebase(&mut self, base: u64, pool_base: u64) {
+    /// Moved to a section `base` bytes further on, beside a pool and
+    /// zero-filled blocks `pool_base` and `zero_base` bytes further on.
+    fn rebase(&mut self, base: u64, (pool_base, zero_base): (u64, u64)) {
         self.at += base;
         match &mut self.target {
             // A pool offset, whether it is spelled as this relocation's
             // addend or as the `Here` a pool word holds.
             Target::Pool => self.addend += pool_base as i64,
             Target::Here(off) => *off += pool_base,
+            Target::Zero => self.addend += zero_base as i64,
             Target::Func(_) | Target::Symbol(_) => {}
         }
     }
 
     /// [`Reloc::rebase`], of a copy.
-    fn moved(&self, base: u64, pool_base: u64) -> Reloc {
+    fn moved(&self, base: u64, bases: (u64, u64)) -> Reloc {
         let mut r = self.clone();
-        r.rebase(base, pool_base);
+        r.rebase(base, bases);
         r
     }
 }

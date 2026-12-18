@@ -982,6 +982,7 @@ fn assemble_unit(
             region::Target::Here(_) | region::Target::Pool => {
                 std::borrow::Cow::Borrowed(POOL_ANCHOR)
             }
+            region::Target::Zero => std::borrow::Cow::Borrowed(ZERO_ANCHOR),
         }
     }
     // Mach-O carries an instruction's addend in a signed 24-bit field
@@ -1036,6 +1037,7 @@ fn assemble_unit(
                     .get_or_insert_with(|| want(&mut symbols, &mut index, &pool_anchor(k)));
                 (sym, r.addend.saturating_sub(at))
             }
+            region::Target::Zero => (want(&mut symbols, &mut index, ZERO_ANCHOR), r.addend),
             region::Target::Func(f) => (
                 *func_sym.entry(f).or_insert_with(|| {
                     want(&mut symbols, &mut index, &name_of(program, &r.target))
@@ -1117,6 +1119,7 @@ fn assemble_unit(
         group: None,
         data: emitted.pool,
     }];
+    let zero = emitted.zero;
 
     if !placed.is_empty() {
         let at = sections.len().saturating_add(1);
@@ -1144,7 +1147,8 @@ fn assemble_unit(
         }
     }
 
-    if !shims.is_empty() {
+    let shims_had = !shims.is_empty();
+    if shims_had {
         // The shims go after the bodies rather than before them, so that the
         // offsets the bodies' relocations name stay where they are, and so do
         // their relocations: after the code's and before the pool's, which
@@ -1191,6 +1195,32 @@ fn assemble_unit(
             offset: 0,
         };
         define(&mut symbols, stack, def, true, false);
+    }
+    // The constant lists' blocks (`region::Target::Zero`), zero-filled too:
+    // after the stack's guard where the unit has the stack, so that there is
+    // one zero-filled section either way.
+    if zero > 0 {
+        let offset = if shims_had { asm::STACK_BYTES } else { 0 };
+        if offset == 0 {
+            sections.push(object::Section {
+                name: bss,
+                segment: bss_seg,
+                align: 4,
+                attributes: 0,
+                zerofill: 0,
+                group: None,
+                data: Vec::new(),
+            });
+        }
+        if let Some(s) = sections.last_mut() {
+            s.zerofill = offset.saturating_add(zero);
+        }
+        let anchor = want(&mut symbols, &mut index, ZERO_ANCHOR);
+        let def = object::Definition {
+            section: sections.len(),
+            offset,
+        };
+        define(&mut symbols, anchor, def, false, false);
     }
     #[expect(
         clippy::indexing_slicing,
@@ -1322,6 +1352,10 @@ fn carve(
 /// it (`monomorphize::Func::symbol`).
 const POOL_ANCHOR: &str = "buri$stencil$pool";
 
+/// The local symbol every offset into the unit's zero-filled blocks is
+/// measured from (`region::Target::Zero`).
+const ZERO_ANCHOR: &str = "buri$stencil$zero";
+
 /// The pool's `k`th anchor: [`POOL_ANCHOR`] itself, then one per stretch of
 /// the pool past what an instruction's addend reaches.
 fn pool_anchor(k: usize) -> std::borrow::Cow<'static, str> {
@@ -1335,7 +1369,8 @@ fn pool_anchor(k: usize) -> std::borrow::Cow<'static, str> {
 /// The sections a unit's object has, in the order `object::write` takes them:
 /// the code, the constant pool, the places its aborts name ([`sites`]) where
 /// it has any, and — in the unit that owns `main` — the Buri stack, which has
-/// to be last because it is the zero-filled one.
+/// to be last because it is the zero-filled one. The constant lists' blocks
+/// are zero-filled too, after the stack or in a section of their own.
 const CODE: usize = 0;
 const POOL: usize = 1;
 
