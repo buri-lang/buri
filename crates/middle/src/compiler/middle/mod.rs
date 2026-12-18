@@ -177,7 +177,7 @@ pub fn run(program: &mut Program, opts: &Options) {
 /// runs in [`Planned::plan`], for the functions the build still has to lower.
 pub fn native(program: &mut Program) -> Planned {
     derive(program, true);
-    native_except(program, &mut rc::Fixed::default(), Replays::default())
+    native_except(program, &mut rc::Fixed::default(), Replays::default(), &[])
 }
 
 /// The first of [`native`]'s passes, and the last whose output depends on
@@ -237,7 +237,15 @@ pub type Replays = crate::hash::Map<FuncIdx, Replay>;
 /// What such a function minted where another program made it is minted from
 /// `replay` instead, in the place in the table the passes would have minted
 /// it, and goes in `fixed` with its answers.
-pub fn native_except(program: &mut Program, fixed: &mut rc::Fixed, replay: Replays) -> Planned {
+///
+/// `valued` names functions used as values ([`keys::functions`]), which
+/// `rc` can't see in the bodies of those in `fixed`.
+pub fn native_except(
+    program: &mut Program,
+    fixed: &mut rc::Fixed,
+    replay: Replays,
+    valued: &[FuncIdx],
+) -> Planned {
     // Out of the table while the passes run, so that each pass, which skips a
     // function with no body, skips these.
     let mut kept: Vec<(FuncIdx, typed::Expr)> = fixed
@@ -296,6 +304,7 @@ pub fn native_except(program: &mut Program, fixed: &mut rc::Fixed, replay: Repla
         &mut counted.clone(),
         &rc::Options::default(),
         fixed,
+        valued,
     );
     // Back, because lowering a caller reads how many loop entries it has.
     for (i, body) in kept.drain(..) {

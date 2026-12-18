@@ -2353,6 +2353,7 @@ pub fn prepare_for_native(program: &mut monomorphize::Program) -> middle::Planne
         program,
         &mut middle::rc::Fixed::default(),
         middle::Replays::default(),
+        &[],
     )
 }
 
@@ -3104,7 +3105,13 @@ fn lower_unbuilt<'a>(
     } else {
         Vec::new()
     };
-    let func_keys = (!units.is_empty()).then(|| middle::keys::functions(program));
+    let (func_keys, valued) = match units.is_empty() {
+        true => (None, Vec::new()),
+        false => {
+            let (keys, valued) = middle::keys::functions(program);
+            (Some(keys), valued)
+        }
+    };
     let unit_prints = match &func_keys {
         Some(keys) => middle::keys::units(program, keys, &units),
         None => Vec::new(),
@@ -3194,7 +3201,7 @@ fn lower_unbuilt<'a>(
         .collect();
     #[cfg(debug_assertions)]
     let derived = (!fixed.is_empty()).then(|| program.funcs.clone());
-    let mut planned = middle::native_except(program, &mut fixed, replay);
+    let mut planned = middle::native_except(program, &mut fixed, replay, &valued);
     // What the passes minted, which a second pass below doesn't mint again.
     let minted = std::mem::take(&mut planned.minted);
     // Each function taken from the memo, and each it minted, with the code
@@ -3332,7 +3339,7 @@ fn lower_unbuilt<'a>(
             .filter(|f| !redo.contains(f))
             .map(|f| (f, planned.answers.summary(f)))
             .collect();
-        planned = middle::native_except(program, &mut again, middle::Replays::default());
+        planned = middle::native_except(program, &mut again, middle::Replays::default(), &valued);
     }
 }
 
@@ -3457,6 +3464,7 @@ fn agrees_with_full_making(
         program,
         &mut middle::rc::Fixed::default(),
         middle::Replays::default(),
+        &[],
     );
     let plan = planned.plan(program, &|_| true);
     let full = lower::run_with(program, tables, &plan, lower::units(program));

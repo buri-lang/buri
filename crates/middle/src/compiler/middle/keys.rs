@@ -22,6 +22,8 @@
 //!   hash of the whole cycle.
 //! - whether its aborts name their places, file by file, and whether the
 //!   program's values cross tasks
+//! - whether anything in the program uses it as a value, because then it
+//!   doesn't lend its answer (`rc::infer_lent`)
 //! - `Tables`, which the memo is scoped to
 //!
 //! A type is hashed by its interned identity ([`Ty::identity`]), a name by
@@ -52,6 +54,8 @@ struct Hasher {
     /// Every function the hashed nodes name, and every one they jump into.
     named: Vec<FuncIdx>,
     jumps: Vec<FuncIdx>,
+    /// Every function the hashed nodes use as a value.
+    valued: Vec<FuncIdx>,
 }
 
 const K0: u64 = 0x9e37_79b9_7f4a_7c15;
@@ -73,6 +77,7 @@ impl Hasher {
             files: Vec::new(),
             named: Vec::new(),
             jumps: Vec::new(),
+            valued: Vec::new(),
         }
     }
 
@@ -204,12 +209,12 @@ impl std::hash::Hasher for Hasher {
     }
 }
 
-/// Each function's key.
+/// Each function's key, and every function the program uses as a value.
 ///
 /// Each body is hashed once, naming the functions it names by their symbols,
 /// and then each key is that hash with the keys of the functions it depends
 /// on, callees first.
-pub fn functions(program: &Program) -> Dense<FuncIdx, u128> {
+pub fn functions(program: &Program) -> (Dense<FuncIdx, u128>, Vec<FuncIdx>) {
     let seed = seed(program);
     // How a body names a function: by its symbol, which is the function's in
     // every program that has it.
@@ -224,7 +229,12 @@ pub fn functions(program: &Program) -> Dense<FuncIdx, u128> {
             .into_iter()
             .collect();
     let mut deps: Dense<FuncIdx, Vec<FuncIdx>> = program.funcs.map(|_| Vec::new());
+    // Whether anything in the program uses a function as a value, which its
+    // callers' code reads rather than its own: `rc::infer_lent` lets no such
+    // function lend.
+    let mut valued: Dense<FuncIdx, bool> = program.funcs.map(|_| false);
     for (i, own) in own.entries() {
+        own.valued.iter().for_each(|&g| *valued.get_mut(g) = true);
         deps.get_mut(i).extend(&own.named);
         for &target in &own.jumps {
             deps.get_mut(target).push(i);
@@ -244,6 +254,7 @@ pub fn functions(program: &Program) -> Dense<FuncIdx, u128> {
             if !deps.get(only).contains(&only) {
                 let mut h = Hasher::new();
                 h.u128(own.get(only).hash);
+                h.word(u64::from(*valued.get(only)));
                 for &g in deps.get(only) {
                     h.u128(*keys.get(g));
                 }
@@ -260,6 +271,7 @@ pub fn functions(program: &Program) -> Dense<FuncIdx, u128> {
         for &i in scc {
             let mut h = Hasher::new();
             h.u128(own.get(i).hash);
+            h.word(u64::from(*valued.get(i)));
             for &g in deps.get(i).iter().filter(|g| !*cycle.get(**g)) {
                 h.word(*names.get(g));
                 h.u128(*keys.get(g));
@@ -279,7 +291,12 @@ pub fn functions(program: &Program) -> Dense<FuncIdx, u128> {
             *cycle.get_mut(i) = false;
         }
     }
-    keys
+    let valued = valued
+        .entries()
+        .filter(|(_, v)| **v)
+        .map(|(i, _)| i)
+        .collect();
+    (keys, valued)
 }
 
 /// Each unit's key, in the order of `units`, from its members' [`functions`]
@@ -318,6 +335,8 @@ struct Own {
     named: Vec<FuncIdx>,
     /// Every other function it jumps into, which its jump changes too.
     jumps: Vec<FuncIdx>,
+    /// Every function it uses as a value.
+    valued: Vec<FuncIdx>,
 }
 
 /// One function, all of it, naming others by symbol.
@@ -378,6 +397,7 @@ fn func(s: &Names, seed: u64, program: &Program, i: FuncIdx, f: &Func) -> Own {
         hash: h.finish128(),
         named: std::mem::take(&mut h.named),
         jumps: std::mem::take(&mut h.jumps),
+        valued: std::mem::take(&mut h.valued),
     }
 }
 
@@ -427,7 +447,10 @@ fn expr(h: &mut Hasher, s: &Names, e: &Expr) {
             h.word(c.id.index() as u64);
             h.tys(&c.targs);
         }
-        ExprKind::FuncRef(f) => callee(h, s, *f),
+        ExprKind::FuncRef(f) => {
+            callee(h, s, *f);
+            h.valued.push(*f);
+        }
         ExprKind::CallValue { callee: c, args } => {
             expr(h, s, c);
             exprs(h, s, args);
@@ -563,6 +586,7 @@ fn expr(h: &mut Hasher, s: &Names, e: &Expr) {
         }
         ExprKind::Closure { func, env } => {
             callee(h, s, *func);
+            h.valued.push(*func);
             exprs(h, s, env);
         }
         ExprKind::Prim { op, prim, args } => {

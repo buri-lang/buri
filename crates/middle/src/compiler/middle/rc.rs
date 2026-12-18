@@ -1032,7 +1032,7 @@ pub fn analyze<C: Counted + Clone + Sync>(
     counted: &mut C,
     opts: &Options,
 ) -> Plan {
-    answers(program, counted, opts, &Fixed::default()).plan(program, counted, opts, &|_| true)
+    answers(program, counted, opts, &Fixed::default(), &[]).plan(program, counted, opts, &|_| true)
 }
 
 /// What a caller of a function reads of the whole-program answers: its
@@ -1067,6 +1067,7 @@ pub fn answers(
     counted: &mut dyn Counted,
     opts: &Options,
     fixed: &Fixed,
+    valued: &[FuncIdx],
 ) -> Answers {
     // One call graph and one callees-first order, shared by both fixpoints
     // that close over it.
@@ -1094,7 +1095,7 @@ pub fn answers(
     // because the mark it feeds is set once for the whole artifact and there
     // is no caller to attribute it to.
     let crosses_tasks = reaches_a_crossing(program);
-    let lent = infer_lent(program, counted, opts, &ownership, fixed);
+    let lent = infer_lent(program, counted, opts, &ownership, fixed, valued);
     Answers {
         ownership,
         purity,
@@ -2108,6 +2109,7 @@ fn infer_lent(
     opts: &Options,
     own: &Own,
     fixed: &Fixed,
+    used: &[FuncIdx],
 ) -> Dense<FuncIdx, Option<usize>> {
     let mut lent: Dense<FuncIdx, Option<usize>> = program.funcs.map(|_| None);
     if opts.sharing {
@@ -2123,8 +2125,9 @@ fn infer_lent(
     // A function used as a value is called through a code pointer, or
     // straight from a list's loop (`lower::lists`), by a caller that owns
     // what it answers. Neither is a candidate, and nor is a function in
-    // `fixed`.
-    let mut valued: HashSet<FuncIdx> = fixed.keys().copied().collect();
+    // `fixed`. `used` names those the bodies of `fixed`, which aren't here,
+    // use as values.
+    let mut valued: HashSet<FuncIdx> = fixed.keys().chain(used).copied().collect();
     for f in program.funcs.iter() {
         if let Some(body) = f.body() {
             typed::walk(body, &mut |e| match e.kind {
