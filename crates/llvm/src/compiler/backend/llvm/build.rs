@@ -205,6 +205,8 @@ impl<'ctx> At<'ctx> {
         add LLVMBuildAdd, sub LLVMBuildSub, mul LLVMBuildMul, and LLVMBuildAnd,
         /// A multiply whose signed answer doesn't wrap.
         nsw_mul LLVMBuildNSWMul,
+        /// An add whose unsigned answer doesn't wrap.
+        nuw_add LLVMBuildNUWAdd,
         or LLVMBuildOr, xor LLVMBuildXor, shl LLVMBuildShl,
         /// A logical (zero-filling) right shift.
         lshr LLVMBuildLShr,

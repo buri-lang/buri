@@ -828,6 +828,10 @@ mod short_shifts;
 // call costs.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod single_callers;
+// A brainfuck interpreter whose index steps past a `get`: what it answers,
+// and what an operation costs.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod stepped_indices;
 // A record of lists placed on by a function while its caller keeps it: what
 // it answers, and what a placement costs.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]

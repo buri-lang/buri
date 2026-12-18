@@ -81,6 +81,7 @@ use super::lent;
 use super::owned;
 use super::reserve;
 use super::route::{self, Route};
+use super::steps;
 use super::versioned;
 use crate::compiler::backend::intrinsic_keys::{
     char_of, checked_kind, conversion_target, json_arm, native_body, prim_trait_op, CheckedKind,
@@ -724,6 +725,9 @@ struct Function<'ctx> {
     /// The divisions and remainders that can't abort, by their result
     /// ([`versioned::Versioned::divisors`]).
     divisors: crate::hash::Set<ir::ValueId>,
+    /// The checked `+ 1`s on an index a test kept below a list's length,
+    /// which can't overflow ([`steps::find`]).
+    steps: crate::hash::Set<ir::ValueId>,
     /// The values a lent copy borrows ([`lent::find`]): a replace on one
     /// copies without taking its count.
     borrowed: Set<ir::ValueId>,
@@ -920,6 +924,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             divisors: (prepared.versioned.as_ref())
                 .map(|v| v.divisors.clone())
                 .unwrap_or_default(),
+            steps: steps::find(code),
             borrowed: borrowed.map(|b| (*b).clone()).unwrap_or_default(),
             lending: None,
             based: argument_based(
@@ -1418,6 +1423,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                     }
                     ir::BinOp::Rem if state.divisors.contains(dest) => {
                         state.b.srem(int(l), int(r), "srem").into()
+                    }
+                    ir::BinOp::AddChecked if state.steps.contains(dest) => {
+                        state.b.nuw_add(int(l), int(r), "step").into()
                     }
                     _ => self.binary(state, *op, *prim, operand, l, r),
                 };
@@ -7772,6 +7780,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             roomy_pushes: Map::default(),
             moves: Map::default(),
             divisors: crate::hash::Set::default(),
+            steps: crate::hash::Set::default(),
             borrowed: Set::default(),
             lending: None,
         };
