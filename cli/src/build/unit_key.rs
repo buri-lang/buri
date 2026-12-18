@@ -266,6 +266,7 @@ impl<'p> Keyer<'p> {
             params,
             purity,
             can_abort,
+            lends,
         } = facts;
         self.len(params.len());
         for p in params {
@@ -279,6 +280,7 @@ impl<'p> Keyer<'p> {
         }
         self.tag(*purity as u8);
         self.tag(u8::from(*can_abort));
+        self.tag(u8::from(*lends));
         self.tag(u8::from(*env));
         let code = match body {
             ir::Body::Runtime(ir::Runtime { key, answer }) => {

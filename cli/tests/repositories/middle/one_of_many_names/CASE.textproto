@@ -1,0 +1,7 @@
+doc: "a name any one of forty arms gives reads the same after a call keeps it"
+
+run {
+  args: ["test", "//lib/many", "--force"]
+  exit: 0
+  golden: "test.txt"
+}

@@ -43,6 +43,7 @@
 //! count there before, and it has only the struct's now.
 
 use crate::compiler::middle::ir::{Block, BlockId, Code, Inst, PerValue, Term, Type, ValueId};
+use crate::compiler::semantics::types::FuncIdx;
 use crate::hash::Map;
 
 /// One step of a path from a value to what it was read out of.
@@ -82,14 +83,14 @@ impl Path {
 
 /// Deletes every `incref`/`decref` pair in `code` that [the module
 /// docs](self) license.
-pub fn cancel(code: &mut Code) {
+pub fn cancel(code: &mut Code, lent: &dyn Fn(FuncIdx) -> Option<usize>) {
     join(code);
     // Most functions have no block with an `incref` before a `decref`, and
     // for those there is nothing to build.
     if !code.blocks().iter().any(pairable) {
         return;
     }
-    let paths = Paths::new(code);
+    let paths = Paths::new(code, lent);
     let mut scratch = Scratch::default();
     // The instructions already paired. An `incref` is never a `decref`
     // already paired: it pairs only with a `decref` after it.
@@ -426,7 +427,7 @@ impl Paths {
         false
     }
 
-    fn new(code: &Code) -> Paths {
+    fn new(code: &Code, lent: &dyn Fn(FuncIdx) -> Option<usize>) -> Paths {
         let mut held: Vec<(ValueId, ValueId)> = Vec::new();
         let mut defs: PerValue<Option<Def>> = code.per_value(None);
         for block in code.blocks() {
@@ -453,6 +454,15 @@ impl Paths {
                         (*dest, (*array, Some(Step::Elem), false))
                     }
                     Inst::ArraySlice { dest, array, .. } => (*dest, (*array, None, false)),
+                    // A call that lends its answer answers words of an
+                    // argument (`rc::infer_lent`), so releasing the argument
+                    // is a use of the answer.
+                    Inst::Call { dest, func, args } => {
+                        match lent(*func).and_then(|at| args.get(at)) {
+                            Some(from) => (*dest, (*from, None, false)),
+                            None => continue,
+                        }
+                    }
                     Inst::MakeStruct { dest, fields, .. } | Inst::MakeEnum { dest, fields, .. } => {
                         held.extend(fields.iter().map(|f| (*dest, *f)));
                         continue;

@@ -152,7 +152,10 @@
 //! at function entry for an owned parameter nothing reads. A functional update
 //! whose base dies in it takes the base's own count, and moves out of it a
 //! replaced field read once ([`FuncPlan::moved`]), so a push through the field
-//! finds the list unique (`Scan::update_dying`).
+//! finds the list unique (`Scan::update_dying`). A function that only hands
+//! back part of a borrowed argument **lends** its answer: it returns it
+//! uncounted, and each caller reads the result as a projection of that
+//! argument (`infer_lent`).
 //!
 //! **No cell reuse.** A struct, a tuple, an enum and a closure record are
 //! register or stack values in both backends (`stencil/emit.rs`'s `MakeStruct`
@@ -389,6 +392,8 @@ pub struct FuncPlan {
     pub params: Vec<ir::Ownership>,
     pub purity: ir::Purity,
     pub can_abort: bool,
+    /// [`Answers::lent`].
+    pub lent: Option<usize>,
     /// Sorted by `(node, position)`, and stable within one key.
     pub sites: Vec<Site>,
     /// Types [`Counted`] could not answer for, which is why they carry no
@@ -480,6 +485,7 @@ impl Default for FuncPlan {
             params: Vec::new(),
             purity: ir::Purity::Effectful,
             can_abort: true,
+            lent: None,
             sites: Vec::new(),
             unclassified: Vec::new(),
             inherits: Vec::new(),
@@ -1036,6 +1042,8 @@ pub struct Summary {
     pub params: Vec<ir::Ownership>,
     pub purity: ir::Purity,
     pub can_abort: bool,
+    /// [`Answers::lent`].
+    pub lent: Option<usize>,
 }
 
 /// Functions whose answers are already known, with those answers. [`answers`]
@@ -1086,11 +1094,13 @@ pub fn answers(
     // because the mark it feeds is set once for the whole artifact and there
     // is no caller to attribute it to.
     let crosses_tasks = reaches_a_crossing(program);
+    let lent = infer_lent(program, counted, opts, &ownership, fixed);
     Answers {
         ownership,
         purity,
         can_abort,
         crosses_tasks,
+        lent,
     }
 }
 
@@ -1101,6 +1111,7 @@ pub struct Answers {
     can_abort: Dense<FuncIdx, bool>,
     /// [`Plan::crosses_tasks`].
     pub crosses_tasks: bool,
+    lent: Dense<FuncIdx, Option<usize>>,
 }
 
 impl Answers {
@@ -1117,12 +1128,20 @@ impl Answers {
         *self.can_abort.get(f)
     }
 
+    /// The parameter `f` lends its answer out of, if it does: the value it
+    /// returns is words of that argument with no count of its own
+    /// ([`infer_lent`]).
+    pub fn lent(&self, f: FuncIdx) -> Option<usize> {
+        *self.lent.get(f)
+    }
+
     /// What a caller of `f` reads of these answers.
     pub fn summary(&self, f: FuncIdx) -> Summary {
         Summary {
             params: self.params(f).to_vec(),
             purity: self.purity(f),
             can_abort: self.can_abort(f),
+            lent: self.lent(f),
         }
     }
 
@@ -1192,6 +1211,7 @@ fn scan_func(
             params,
             purity: answers.purity(i),
             can_abort: answers.can_abort(i),
+            lent: answers.lent(i),
             sites: Vec::new(),
             unclassified: Vec::new(),
             inherits: Vec::new(),
@@ -1262,6 +1282,7 @@ fn scan_func(
                 held: std::mem::take(&mut scratch.held),
                 opts,
                 lent,
+                lends: &answers.lent,
             };
             let n = f.locals.len();
             scan.owned.reset(n);
@@ -1299,7 +1320,14 @@ fn scan_func(
                     }
                 }
             }
-            scan.expr(body, NodeId(0), &mut Live::default(), Mode::Own);
+            // A function that lends its answer hands back words of its
+            // argument, and takes no count for them.
+            let answers_with = if answers.lent(i).is_some() {
+                Mode::Borrow
+            } else {
+                Mode::Own
+            };
+            scan.expr(body, NodeId(0), &mut Live::default(), answers_with);
             // Anything a borrow left pending at the root is dropped before the
             // function returns.
             scan.flush(NodeId(0));
@@ -2032,6 +2060,199 @@ fn projection_root(e: &Expr) -> Option<LocalId> {
         | ExprKind::TupleIndex { base, .. }
         | ExprKind::Index { base, .. } => projection_root(base),
         _ => None,
+    }
+}
+
+/// Which functions **lend their answer**: each returns words of one parameter
+/// it borrows, with no count of its own, and the caller treats the call as a
+/// projection of that argument ([`Scan::lent_call`]). `OrderedMap.get`'s
+/// descent is the shape:
+///
+/// ```buri
+/// fn lookup(n: Node<K, V>, key: K): Option<V> {
+///     let (at, found) = seek(n.keys, key, 0);
+///     match (n.children[under(at, found)]) {
+///         .None => if (found) { n.values[at] } else { .None },
+///         .Some(child) => lookup(child, key),
+///     }
+/// }
+/// ```
+///
+/// It is a loop and is never inlined, so a retain at its return and a
+/// release in the caller were paid on every lookup, even one that only reads
+/// what it found.
+///
+/// A function lends its answer out of parameter `p` when `p` is borrowed, it
+/// answers a counted type, and every tail is one of:
+///
+/// - a projection of `p` or of a name a `match` binds out of one;
+/// - a call to a lending function, or a jump back to the top of its own
+///   loop, whose argument in the lending place is such a projection;
+/// - a variant with no counted payload.
+///
+/// None of those names is one the function owns, so nothing it releases
+/// before it returns holds what it answers. A `Result` `?` would hand back
+/// an error with a count of its own, so a body with one lends nothing, and
+/// neither does a merged group's loop, which is entered by a jump rather
+/// than a call, or a function used as a value, whose callers own what it
+/// answers.
+///
+/// Decided here, across the whole program, because a caller is lowered in a
+/// unit of its own and has to agree with the callee about who holds the
+/// count. It is the greatest answer: every candidate starts out lending, and
+/// stops when one of its tails needs a call that doesn't, until nothing
+/// changes. A function in `fixed` answers as `fixed` says.
+fn infer_lent(
+    program: &Program,
+    counted: &mut dyn Counted,
+    opts: &Options,
+    own: &Own,
+    fixed: &Fixed,
+) -> Dense<FuncIdx, Option<usize>> {
+    let mut lent: Dense<FuncIdx, Option<usize>> = program.funcs.map(|_| None);
+    if opts.sharing {
+        return lent;
+    }
+    for (i, s) in fixed {
+        *lent.get_mut(*i) = s.lent;
+    }
+    // The first answer trusts every call to lend from any argument, and
+    // picks the first borrowed parameter the other tails allow.
+    let trusting =
+        |_: FuncIdx, args: &[Expr], names: &[LocalId]| args.iter().any(|a| rooted(a, names));
+    // A function used as a value is called through a code pointer, or
+    // straight from a list's loop (`lower::lists`), by a caller that owns
+    // what it answers. Neither is a candidate, and nor is a function in
+    // `fixed`.
+    let mut valued: HashSet<FuncIdx> = fixed.keys().copied().collect();
+    for f in program.funcs.iter() {
+        if let Some(body) = f.body() {
+            typed::walk(body, &mut |e| match e.kind {
+                ExprKind::FuncRef(g) | ExprKind::Closure { func: g, .. } => {
+                    valued.insert(g);
+                }
+                _ => {}
+            });
+        }
+    }
+    let mut candidates: Vec<(FuncIdx, usize)> = Vec::new();
+    let mut names: Vec<LocalId> = Vec::new();
+    for (i, f) in program.funcs.entries() {
+        let Some(body) = f.body().filter(|_| !valued.contains(&i)) else {
+            continue;
+        };
+        if counted.counted(&f.ret) != Answer::Yes
+            || matches!(&body.kind, ExprKind::Loop { entries } if entries.len() > 1)
+        {
+            continue;
+        }
+        let row = own.get(i);
+        let found = f.params.iter().enumerate().position(|(k, p)| {
+            names.clear();
+            names.push(*p);
+            row.get(k).copied() == Some(ir::Ownership::Borrow)
+                && lends_tails(body, k, &mut names, counted, &trusting)
+        });
+        let Some(k) = found else {
+            continue;
+        };
+        let mut throws = false;
+        typed::walk(body, &mut |e| {
+            throws |= matches!(
+                e.kind,
+                ExprKind::Try {
+                    kind: OptionOrResult::Result,
+                    ..
+                }
+            );
+        });
+        if !throws {
+            candidates.push((i, k));
+            *lent.get_mut(i) = Some(k);
+        }
+    }
+    loop {
+        let mut dropped = Vec::new();
+        for &(i, k) in &candidates {
+            let f = program.funcs.get(i);
+            let (true, Some(body), Some(p)) = (lent.get(i).is_some(), f.body(), f.params.get(k))
+            else {
+                continue;
+            };
+            names.clear();
+            names.push(*p);
+            let lends = |g: FuncIdx, args: &[Expr], names: &[LocalId]| {
+                lent.get(g)
+                    .and_then(|q| args.get(q))
+                    .is_some_and(|a| rooted(a, names))
+            };
+            if !lends_tails(body, k, &mut names, counted, &lends) {
+                dropped.push(i);
+            }
+        }
+        if dropped.is_empty() {
+            return lent;
+        }
+        for i in dropped {
+            *lent.get_mut(i) = None;
+        }
+    }
+}
+
+/// Whether a call to a function with these arguments lends out of one of
+/// these names ([`lends_tails`]).
+type Lends<'a> = dyn Fn(FuncIdx, &[Expr], &[LocalId]) -> bool + 'a;
+
+/// Whether `e` is a projection of one of `names` ([`projection_root`]).
+fn rooted(e: &Expr, names: &[LocalId]) -> bool {
+    projection_root(e).is_some_and(|r| names.contains(&r))
+}
+
+/// Whether every tail of `e` lends out of parameter `at`, whose value and the
+/// names bound out of it so far are `names` ([`infer_lent`]). `calls`
+/// answers whether a call to a function with these arguments lends out of
+/// one of `names`.
+fn lends_tails(
+    e: &Expr,
+    at: usize,
+    names: &mut Vec<LocalId>,
+    counted: &mut dyn Counted,
+    calls: &Lends<'_>,
+) -> bool {
+    match &e.kind {
+        ExprKind::Block { tail: Some(t), .. } => lends_tails(t, at, names, counted, calls),
+        ExprKind::If { then, else_, .. } => {
+            lends_tails(then, at, names, counted, calls)
+                && lends_tails(else_, at, names, counted, calls)
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            let binds = rooted(scrutinee, names);
+            arms.iter().all(|a| {
+                let before = names.len();
+                if binds {
+                    let (mut bound, mut fresh) = (Vec::new(), Vec::new());
+                    a.pattern.binds(&mut bound);
+                    a.pattern.fresh_binds(&mut fresh);
+                    names.extend(bound.into_iter().filter(|b| !fresh.contains(b)));
+                }
+                let ok = lends_tails(&a.body, at, names, counted, calls);
+                names.truncate(before);
+                ok
+            })
+        }
+        ExprKind::Loop { entries } => entries
+            .iter()
+            .all(|x| lends_tails(x, at, names, counted, calls)),
+        ExprKind::Local(_)
+        | ExprKind::Field { .. }
+        | ExprKind::TupleIndex { .. }
+        | ExprKind::Index { .. } => rooted(e, names),
+        ExprKind::CallFunc { func, args } => calls(*func, args, names),
+        ExprKind::Continue {
+            func: None, args, ..
+        } => args.get(at).is_some_and(|a| rooted(a, names)),
+        ExprKind::EnumLit { args, .. } => args.iter().all(|a| counted.counted(&a.ty) == Answer::No),
+        _ => false,
     }
 }
 
@@ -2975,6 +3196,9 @@ struct Scan<'a> {
     /// The functions whose answer is a piece of an argument, unmarked: under
     /// `sharing`, each instance of `list.get`. Empty natively.
     lent: &'a Dense<FuncIdx, bool>,
+    /// [`Answers::lent`]: the functions whose answer is words of one of
+    /// their arguments, and which argument.
+    lends: &'a Dense<FuncIdx, Option<usize>>,
 }
 
 impl Scan<'_> {
@@ -3277,7 +3501,7 @@ impl Scan<'_> {
         // Asked again rather than passed in: it is a question about the base's
         // shape, the answer is the same both times, and a caller that could
         // pass a different one is a way for the mode and the count to disagree.
-        let takes = self.tail_shaped_base(base) || fresh(base);
+        let takes = self.tail_shaped_base(base) || fresh(base, self.lends);
         // A projection out of a value **no name reaches** is not a second
         // reference to anything: the base is a temporary this expression just
         // made, the projection is what survives it, and there is nobody left to
@@ -3290,7 +3514,9 @@ impl Scan<'_> {
         // `sharing` only. On the native branch the increment is a count
         // somebody has to give back, and [`fresh`] is one half of the pair
         // that says who; [`Scan::drop_temporary`] is the other.
-        let nameless = self.opts.sharing && fresh(base) && borrowed_root(base).is_none();
+        let nameless = self.opts.sharing
+            && fresh(base, self.lends)
+            && borrowed_root(base, self.lends).is_none();
         // A field a native functional update moves out of its dying base takes
         // the base's count for it rather than a new one ([`Scan::moves_out`]).
         let moved = mode == Mode::Own && !takes && self.moves_out(e, base);
@@ -3300,7 +3526,7 @@ impl Scan<'_> {
             // read out of a parent this expression is the last use of is a
             // second reference only if the parent was one.
             if self.opts.sharing {
-                if let Some(root) = borrowed_root(base) {
+                if let Some(root) = borrowed_root(base, self.lends) {
                     if self.owned.contains(&root) && (base_dead || self.hands_on(e, base)) {
                         self.inherits.push((id, root));
                     }
@@ -3451,7 +3677,7 @@ impl Scan<'_> {
         live: &mut Live,
     ) {
         self.enliven(live, root);
-        let (moved, lent) = moved_fields(root, updates);
+        let (moved, lent) = moved_fields(root, updates, self.lends);
         let mask = moved.iter().fold(0u64, |m, f| m | (1u64 << f.index()));
         self.moving.push((root, id, moved, lent));
         self.escape_except.push((root, mask));
@@ -4181,7 +4407,10 @@ impl Scan<'_> {
                 // handed back needs a count of its own. Where the operand is a
                 // local this function owns, the local's release on that path
                 // is that count; anywhere else the error is retained.
-                if bmode == Mode::Borrow && !fresh(base) && *kind == OptionOrResult::Result {
+                if bmode == Mode::Borrow
+                    && !fresh(base, self.lends)
+                    && *kind == OptionOrResult::Result
+                {
                     match base.kind {
                         ExprKind::Local(r) if self.owned.contains(&r) => {
                             self.escaped.insert((id, Target::Local(r)));
@@ -4239,7 +4468,7 @@ impl Scan<'_> {
                 } else {
                     Mode::Borrow
                 };
-                let base_dead = dead_after(borrowed_root(base), live);
+                let base_dead = dead_after(borrowed_root(base, self.lends), live);
                 let path_dead = dead_after(field_root(e), live);
                 self.expr(base, bid, live, bmode);
                 self.projected(e, base, id, bid, mode, base_dead);
@@ -4250,7 +4479,7 @@ impl Scan<'_> {
                 }
             }
             ExprKind::Index { base, index, .. } => {
-                let root = borrowed_root(base);
+                let root = borrowed_root(base, self.lends);
                 let base_dead = dead_after(root, live);
                 // The element is loaded after the index runs, so a read of
                 // the base's root inside the index, as in
@@ -4317,6 +4546,9 @@ impl Scan<'_> {
                     None => self.children(e, id, live),
                 }
             }
+            ExprKind::CallFunc { func, args } if self.lends.get(*func).is_some() => {
+                self.lent_call(e, args, id, live, mode, self.lends.get(*func).unwrap_or(0));
+            }
             // `list.get` on JavaScript hands back the element itself, unmarked,
             // where the native one retains it. So a caller that keeps what it
             // got marks it, as it would a field it read.
@@ -4328,6 +4560,36 @@ impl Scan<'_> {
             }
             _ => self.children(e, id, live),
         }
+    }
+
+    /// A call to a function that lends its answer out of argument `at`
+    /// ([`infer_lent`]), which is a projection of that argument.
+    ///
+    /// The answer has no count of its own, so the argument has to outlive
+    /// whoever reads it. Where the argument is a projection of a name, that
+    /// is [`Scan::project`]'s deferral: a borrowing parent reads the answer
+    /// and the drop of the name waits for it, and an owning one takes a count
+    /// first. Where it is anything else, a temporary the call's own scan
+    /// releases after it, the answer takes a count before that release, and
+    /// [`fresh`] calls it a temporary the parent drops.
+    fn lent_call(
+        &mut self,
+        e: &Expr,
+        args: &[Expr],
+        id: NodeId,
+        live: &mut Live,
+        mode: Mode,
+        at: usize,
+    ) {
+        let named = args
+            .get(at)
+            .is_some_and(|a| borrowed_root(a, self.lends).is_some());
+        // A lending function answers a counted type (`infer_lent`).
+        let counts = mode == Mode::Own || !named;
+        if counts {
+            self.push(id, Position::After, RcOp::IncRef, Target::Node(id));
+        }
+        self.children_then(e, id, live, counts);
     }
 
     /// Whether every value `e` can answer is `list.get`'s under `sharing`
@@ -4371,7 +4633,7 @@ impl Scan<'_> {
         // Under `sharing` the names then own what they bind, as a `let`'s
         // do, so `(.Some(x), rest) => drain(rest)` hands `rest` on unmarked.
         let built = (!owns
-            && (fresh(scrutinee) || compound(scrutinee))
+            && (fresh(scrutinee, self.lends) || compound(scrutinee))
             && !self.lent_value(scrutinee)
             && self.counted_ty(&scrutinee.ty.clone())
             && arms.iter().all(|a| {
@@ -4405,9 +4667,8 @@ impl Scan<'_> {
         let root = match token {
             Some(_) => None,
             None if owns || inline || !reads_words => None,
-            None => {
-                borrowed_root(scrutinee).filter(|r| self.is_counted(*r) && self.owned.contains(r))
-            }
+            None => borrowed_root(scrutinee, self.lends)
+                .filter(|r| self.is_counted(*r) && self.owned.contains(r)),
         };
         let kept = root.filter(|r| !live.contains(r));
         // Only the arms that read words need the root: each of those holds it
@@ -4555,7 +4816,7 @@ impl Scan<'_> {
         // fall-through, and only the second was disposing of the `Option`.
         if !owns
             && built.is_none()
-            && (fresh(scrutinee) || promoted)
+            && (fresh(scrutinee, self.lends) || promoted)
             && self.counted_ty(&scrutinee.ty.clone())
         {
             for (node, at) in &arm_jumps {
@@ -5231,6 +5492,13 @@ impl Scan<'_> {
     /// construction's field, an owned parameter), so the alias it holds carries
     /// a count and cannot be freed underneath it.
     fn children(&mut self, e: &Expr, id: NodeId, live: &mut Live) {
+        self.children_then(e, id, live, true);
+    }
+
+    /// [`Scan::children`], leaving the drops of the names it held open
+    /// pending where `flush` is false, for the parent that reads what the
+    /// construct answers out of them ([`Scan::lent_call`]).
+    fn children_then(&mut self, e: &Expr, id: NodeId, live: &mut Live, flush: bool) {
         let kids = kids(e);
         let modes = child_modes(e, self.ownership);
         let mut kept: Vec<LocalId> = Vec::new();
@@ -5244,7 +5512,7 @@ impl Scan<'_> {
             if self.no_reference_path(kid).is_some() || self.inline_read(kid) {
                 continue;
             }
-            let Some(l) = borrowed_root(kid) else {
+            let Some(l) = borrowed_root(kid, self.lends) else {
                 continue;
             };
             if self.is_counted(l)
@@ -5303,7 +5571,9 @@ impl Scan<'_> {
         for l in kept {
             self.pending.push(l);
         }
-        self.flush(id);
+        if flush {
+            self.flush(id);
+        }
     }
 
     /// A value the construct `id` will take, held while the children to the
@@ -5476,7 +5746,7 @@ impl Scan<'_> {
     /// `g` returned is dropped after `f` returns, and it is named by the node
     /// that produced it because it has no binding.
     fn drop_temporary(&mut self, kid: &Expr, kid_id: NodeId, at: NodeId) {
-        if !fresh(kid) {
+        if !fresh(kid, self.lends) {
             return;
         }
         if self.counted_ty(&kid.ty.clone()) {
@@ -5828,6 +6098,19 @@ fn handed_on_fields(root: LocalId, updates: &[(FieldId, Expr)]) -> Option<Vec<Fi
     )
 }
 
+/// Whether `e` hands a read of `root.f` to a call that lends its answer out
+/// of it ([`moved_fields`]).
+fn lent_out_of(root: LocalId, f: FieldId, e: &Expr, lends: &Dense<FuncIdx, Option<usize>>) -> bool {
+    let lent = match &e.kind {
+        ExprKind::CallFunc { func, args } => lends
+            .get(*func)
+            .and_then(|at| args.get(at))
+            .is_some_and(|a| reads_of(root, f, a) > 0),
+        _ => false,
+    };
+    lent || kids(e).into_iter().any(|k| lent_out_of(root, f, k, lends))
+}
+
 /// One step of [`lent_reads`]'s walk: a read of `root.f`, with the call it is
 /// handed to whole or through fields, if any, and whether it is `root.f`
 /// itself; or a call, once its arguments have all run.
@@ -6040,7 +6323,15 @@ fn lent_reads(root: LocalId, f: FieldId, values: &[&Expr]) -> Option<Vec<*const 
 ///
 /// `get` has finished before `insert` runs, so the field moves and the insert
 /// writes in place, as it does when the `get` is a `let` before the update.
-fn moved_fields(root: LocalId, updates: &[(FieldId, Expr)]) -> (Vec<FieldId>, Vec<*const Expr>) {
+///
+/// A field read into a call that lends its answer ([`infer_lent`]) stays: the
+/// answer is words of the field, and whoever reads it may come after the
+/// call that takes the field.
+fn moved_fields(
+    root: LocalId,
+    updates: &[(FieldId, Expr)],
+    lends: &Dense<FuncIdx, Option<usize>>,
+) -> (Vec<FieldId>, Vec<*const Expr>) {
     /// How many times `e` reads `root.f` on every path through it, or `None`
     /// where two paths read it a different number of times.
     fn on_every_path(root: LocalId, f: FieldId, e: &Expr) -> Option<usize> {
@@ -6164,6 +6455,7 @@ fn moved_fields(root: LocalId, updates: &[(FieldId, Expr)]) -> (Vec<FieldId>, Ve
         .iter()
         .map(|(f, _)| *f)
         .filter(|f| f.index() < 64)
+        .filter(|f| !values.iter().any(|v| lent_out_of(root, *f, v, lends)))
         .filter(|f| {
             values
                 .iter()
@@ -6200,14 +6492,18 @@ fn field_root(e: &Expr) -> Option<LocalId> {
     }
 }
 
-fn borrowed_root(e: &Expr) -> Option<LocalId> {
+/// The local whose blocks the words `e` answers live in, where they are a
+/// projection of one: a chain of reads, `?`s and calls that lend their
+/// answer ([`infer_lent`]) down to a local.
+fn borrowed_root(e: &Expr, lends: &Dense<FuncIdx, Option<usize>>) -> Option<LocalId> {
     match &e.kind {
         ExprKind::Local(l) => Some(*l),
         ExprKind::Field { base, .. }
         | ExprKind::TupleIndex { base, .. }
         | ExprKind::CtxGet { base, .. }
         | ExprKind::Index { base, .. }
-        | ExprKind::Try { base, .. } => borrowed_root(base),
+        | ExprKind::Try { base, .. } => borrowed_root(base, lends),
+        ExprKind::CallFunc { func, args } => borrowed_root(args.get((*lends.get(*func))?)?, lends),
         _ => None,
     }
 }
@@ -6271,15 +6567,15 @@ fn collect_locals(e: &Expr, out: &mut Vec<LocalId>) {
 /// where this says a temporary was made, and [`Scan::drop_temporary`] releases
 /// it exactly where this says so too. [`fresh_leaf`]'s projection case is where
 /// the two once disagreed.
-pub fn fresh(e: &Expr) -> bool {
+pub fn fresh(e: &Expr, lends: &Dense<FuncIdx, Option<usize>>) -> bool {
     let mut any = false;
     all_tails(e, &mut |t| {
         any = true;
-        fresh_leaf(t)
+        fresh_leaf(t, lends)
     }) && any
 }
 
-fn fresh_leaf(e: &Expr) -> bool {
+fn fresh_leaf(e: &Expr, lends: &Dense<FuncIdx, Option<usize>>) -> bool {
     // A projection is an alias, so it is a new reference exactly when its base
     // is a temporary: [`Scan::projected`] increfs the field and releases the
     // base there, and what comes out is an owned reference with no name.
@@ -6303,7 +6599,7 @@ fn fresh_leaf(e: &Expr) -> bool {
         // countedness the promotion also asks for is not asked again — a
         // counted field implies a counted aggregate (`join`), so a drop that
         // fires here is a drop of a count the promotion took.
-        return fresh(base) || compound(base);
+        return fresh(base, lends) || compound(base);
     }
     // `x?` hands back the payload out of the value it was given, and the
     // payload **inherits** that value's count: nothing releases the `Result`
@@ -6320,7 +6616,17 @@ fn fresh_leaf(e: &Expr) -> bool {
     //
     // A tail-shaped operand is owned for the projection's reason above.
     if let ExprKind::Try { base, .. } = &e.kind {
-        return fresh(base) || compound(base);
+        return fresh(base, lends) || compound(base);
+    }
+    // A call that lends its answer is a projection of the argument it lends
+    // out of, and takes a count of its own where that argument is not one
+    // of a name ([`Scan::lent_call`]).
+    if let ExprKind::CallFunc { func, args } = &e.kind {
+        if let Some(at) = *lends.get(*func) {
+            return args
+                .get(at)
+                .is_none_or(|a| borrowed_root(a, lends).is_none());
+        }
     }
     matches!(
         e.kind,

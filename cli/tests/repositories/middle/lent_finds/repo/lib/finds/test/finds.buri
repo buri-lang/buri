@@ -1,0 +1,68 @@
+from "core/str" import * as str;
+from "core/testing/assert" import * as assert;
+from "platform/effect" import { Allocator };
+from "platform/effect/testing" import { alloc };
+
+struct Rec {
+    name: Str,
+    n: Int,
+}
+
+struct Shelf {
+    rs: [Rec],
+    at: Int,
+    label: Str,
+}
+
+fn rec<C: Allocator>(ctx: C, i: Int): Rec {
+    Rec { name: str.fromInt(ctx, i).concat(ctx, "-name"), n: i }
+}
+
+fn first(rs: [Rec], d: Int): Option<Rec> {
+    if (d > 0) { first(rs, d - 1) } else { rs[0] }
+}
+
+fn put<C: Allocator>(ctx: C, rs: [Rec], o: Option<Rec>, d: Int): [Rec] {
+    if (d > 0) {
+        put(ctx, rs, o, d - 1)
+    } else {
+        let grown = rs.push(ctx, rec(ctx, 99)).push(ctx, rec(ctx, 98));
+        match (o) {
+            .Some(r) => {
+                grown.push(ctx, Rec { name: r.name.concat(ctx, "+"), n: r.n + 100 })
+            },
+            .None => grown,
+        }
+    }
+}
+
+fn restock<C: Allocator>(ctx: C, o: Option<Shelf>, d: Int): Option<Shelf> {
+    if (d > 0) {
+        restock(ctx, o, d - 1)
+    } else {
+        match (o) {
+            .Some(s) => .Some(Shelf { ..s, rs: put(ctx, [], first(s.rs, d), d) }),
+            .None => .None,
+        }
+    }
+}
+
+fn names<C: Allocator>(ctx: C, o: Option<Shelf>): Str {
+    o
+        .map(fn(s) => s.rs)
+        .withDefault([])
+        .mapCtx(ctx, fn(c, r) => r.name.concat(c, str.fromInt(c, r.n)))
+        .join(ctx, ",")
+}
+
+test "a record found in a replaced field is read before the field is released" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let shelf = Shelf { rs: [rec(ctx, 5), rec(ctx, 6)], at: 0, label: "shelf" };
+    assert.equal(
+        names(ctx, restock(ctx, .Some(shelf), 2)),
+        "99-name99,98-name98,5-name+105",
+    );
+    assert.equal(names(ctx, restock(ctx, .None, 2)), "")
+}

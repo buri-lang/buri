@@ -166,6 +166,7 @@ mod tests {
                 params: Vec::new(),
                 purity: Purity::Pure,
                 can_abort: false,
+                lends: false,
             },
             env: false,
             unit,

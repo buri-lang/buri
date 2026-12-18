@@ -1,0 +1,70 @@
+from "core/str" import * as str;
+from "core/testing/assert" import * as assert;
+from "platform/effect" import { Allocator };
+from "platform/effect/testing" import { alloc };
+
+struct Box {
+    s: Str,
+    n: Int,
+}
+
+fn wrap(s: Str, d: Int): Box {
+    if (d > 0) { wrap(s, d - 1) } else { Box { s: s, n: d } }
+}
+
+fn kept<C: Allocator>(ctx: C, i: Int, d: Int): Int {
+    let s = match (i) {
+        0 => str.fromInt(ctx, 0).concat(ctx, "-0"),
+        1 => str.fromInt(ctx, 3).concat(ctx, "-1"),
+        2 => str.fromInt(ctx, 6).concat(ctx, "-2"),
+        3 => str.fromInt(ctx, 9).concat(ctx, "-3"),
+        4 => str.fromInt(ctx, 12).concat(ctx, "-4"),
+        5 => str.fromInt(ctx, 15).concat(ctx, "-5"),
+        6 => str.fromInt(ctx, 18).concat(ctx, "-6"),
+        7 => str.fromInt(ctx, 21).concat(ctx, "-7"),
+        8 => str.fromInt(ctx, 24).concat(ctx, "-8"),
+        9 => str.fromInt(ctx, 27).concat(ctx, "-9"),
+        10 => str.fromInt(ctx, 30).concat(ctx, "-10"),
+        11 => str.fromInt(ctx, 33).concat(ctx, "-11"),
+        12 => str.fromInt(ctx, 36).concat(ctx, "-12"),
+        13 => str.fromInt(ctx, 39).concat(ctx, "-13"),
+        14 => str.fromInt(ctx, 42).concat(ctx, "-14"),
+        15 => str.fromInt(ctx, 45).concat(ctx, "-15"),
+        16 => str.fromInt(ctx, 48).concat(ctx, "-16"),
+        17 => str.fromInt(ctx, 51).concat(ctx, "-17"),
+        18 => str.fromInt(ctx, 54).concat(ctx, "-18"),
+        19 => str.fromInt(ctx, 57).concat(ctx, "-19"),
+        20 => str.fromInt(ctx, 60).concat(ctx, "-20"),
+        21 => str.fromInt(ctx, 63).concat(ctx, "-21"),
+        22 => str.fromInt(ctx, 66).concat(ctx, "-22"),
+        23 => str.fromInt(ctx, 69).concat(ctx, "-23"),
+        24 => str.fromInt(ctx, 72).concat(ctx, "-24"),
+        25 => str.fromInt(ctx, 75).concat(ctx, "-25"),
+        26 => str.fromInt(ctx, 78).concat(ctx, "-26"),
+        27 => str.fromInt(ctx, 81).concat(ctx, "-27"),
+        28 => str.fromInt(ctx, 84).concat(ctx, "-28"),
+        29 => str.fromInt(ctx, 87).concat(ctx, "-29"),
+        30 => str.fromInt(ctx, 90).concat(ctx, "-30"),
+        31 => str.fromInt(ctx, 93).concat(ctx, "-31"),
+        32 => str.fromInt(ctx, 96).concat(ctx, "-32"),
+        33 => str.fromInt(ctx, 99).concat(ctx, "-33"),
+        34 => str.fromInt(ctx, 102).concat(ctx, "-34"),
+        35 => str.fromInt(ctx, 105).concat(ctx, "-35"),
+        36 => str.fromInt(ctx, 108).concat(ctx, "-36"),
+        37 => str.fromInt(ctx, 111).concat(ctx, "-37"),
+        38 => str.fromInt(ctx, 114).concat(ctx, "-38"),
+        39 => str.fromInt(ctx, 117).concat(ctx, "-39"),
+        _ => str.fromInt(ctx, i),
+    };
+    let b = wrap(s, d);
+    b.s.length() * 100 + s.length()
+}
+
+test "a name one of many arms gives is read after a call keeps it" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    assert.equal(kept(ctx, 0, 2), 303);
+    assert.equal(kept(ctx, 39, 2), 606);
+    assert.equal(kept(ctx, 1000, 2), 404)
+}

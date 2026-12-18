@@ -1502,6 +1502,9 @@ pub struct Facts {
     pub purity: Purity,
     /// Whether the function, or anything it calls, can reach `buri_abort`.
     pub can_abort: bool,
+    /// Whether the answer is part of a borrowed argument, handed back with no
+    /// count of its own (`rc::infer_lent`), rather than a block of its own.
+    pub lends: bool,
 }
 
 /// What a function *is*: blocks, or a symbol the runtime supplies.
@@ -2473,6 +2476,7 @@ mod tests {
                     params: vec![Passing::Own, Passing::Own],
                     purity: Purity::Effectful,
                     can_abort: true,
+                    lends: false,
                 },
                 env: false,
                 unit: 0,

@@ -686,6 +686,7 @@ fn a_plan_site_becomes_an_instruction_at_its_node() {
             params,
             purity: ir::Purity::Pure,
             can_abort: false,
+            lent: None,
             sites,
             unclassified: Vec::new(),
             inherits: Vec::new(),
@@ -858,4 +859,85 @@ export fn sum(m: Map<Int, Rec>, i: Int, n: Int, acc: Int): Int {
         })
         .count();
     assert_eq!(counted, 0, "the record found was counted\n{text}");
+}
+
+/// A value an ordered map's `get` finds, matched on and read, is lent: the
+/// lookup answers it without a count of its own, and the caller takes none
+/// and gives none back.
+#[test]
+fn a_value_an_ordered_lookup_finds_and_only_reads_takes_no_count() {
+    let p = lower(&program(
+        "
+from \"core/orderedmap\" import * as orderedmap;
+from \"core/orderedmap\" import { OrderedMap };
+struct Rec { name: Str, note: Str, n: Int }
+
+export fn sum(m: OrderedMap<Int, Rec>, i: Int, n: Int, acc: Int): Int {
+  if (i >= n) { acc } else {
+    let got = match (m.get(i % 64)) { .Some(r) => r.n + r.name.length(), .None => 0 };
+    sum(m, i + 1, n, acc + got)
+  }
+}
+",
+        "  let r = Rec { name: \"a\", note: \"b\", n: 1 };\n  let m = orderedmap.empty<Int, Rec>().insert(host.alloc, 1, r);\n  let _ = sum(m, 0, 10, 0);",
+    ));
+    let counts = |name: &str| {
+        let text = render(&p, name);
+        let n = text
+            .lines()
+            .filter(|l| {
+                ["incref", "decref"]
+                    .iter()
+                    .any(|op| l.trim_start().starts_with(op))
+            })
+            .count();
+        (n, text)
+    };
+    let (caller, text) = counts("test:sum");
+    assert_eq!(caller, 0, "the record found was counted\n{text}");
+    let (callee, text) = counts("orderedmap:lookup");
+    assert_eq!(callee, 0, "the lookup counted its answer\n{text}");
+}
+
+/// A field an update replaces, read once into a function that lends what it
+/// finds, is still released after the update: the record the lookup found is
+/// read by `put` until then.
+#[test]
+fn a_field_a_lookup_lends_out_of_is_released_after_what_it_found() {
+    let p = lower(&program(
+        "
+struct Rec { name: Str, n: Int }
+struct Shelf { rs: [Rec], at: Int, label: Str }
+
+fn first(rs: [Rec], d: Int): Option<Rec> {
+  if (d > 0) { first(rs, d - 1) } else { rs[0] }
+}
+
+fn put(rs: [Rec], o: Option<Rec>, d: Int): [Rec] {
+  if (d > 0) { put(rs, o, d - 1) } else {
+    match (o) { .Some(r) => [Rec { name: \"y\", n: r.n + 100 }], .None => rs }
+  }
+}
+
+export fn restock(o: Option<Shelf>, d: Int): Option<Shelf> {
+  if (d > 0) { restock(o, d - 1) } else {
+    match (o) {
+      .Some(s) => .Some(Shelf { ..s, rs: put([], first(s.rs, d), d) }),
+      .None => .None,
+    }
+  }
+}
+",
+        "  let _ = restock(.None, 0);",
+    ));
+    let text = render(&p, "test:restock");
+    let lines: Vec<&str> = text.lines().map(str::trim_start).collect();
+    let at = |op: &str| lines.iter().position(|l| l.contains(op));
+    let (Some(found), Some(put)) = (at("call fn test$first"), at("call fn test$put")) else {
+        panic!("no lookup and put\n{text}");
+    };
+    assert!(
+        lines[found..put].iter().all(|l| !l.starts_with("decref")),
+        "the list was released before what was found in it was read\n{text}"
+    );
 }

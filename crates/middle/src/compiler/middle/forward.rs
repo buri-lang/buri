@@ -1,5 +1,5 @@
-//! A `let` that names a field path, `let held = acc.items;`, replaced by the
-//! path at every read of the name.
+//! A `let` that names a field path, `let held = acc.items;`, or another name,
+//! replaced by the path at every read of the name.
 //!
 //! Values are immutable and a `LocalId` is bound once, so `held` and
 //! `acc.items` are the same value wherever `held` is in scope, and reading a
@@ -14,6 +14,12 @@
 //! **The native branch only**, after `closures`: a lambda is a lifted function
 //! by then, so a name is never read from inside another function's body, and
 //! JavaScript stays the reference the agreement tests compare against.
+//!
+//! First, a block a statement matches on, or reads a field of, gives the
+//! `let`s it starts with to the enclosing block ([`hoist`]). The inliner
+//! pastes a call as `{ let self = m; let key = k; lookup(self.root, key) }`,
+//! and `rc` reads `match (lookup(m.root, key))` as a read out of `m`, where a
+//! block is a value it has to own.
 
 use crate::compiler::middle::monomorphize::Program;
 use crate::compiler::semantics::typed::{self, Expr, ExprKind, PatKind, Stmt};
@@ -23,6 +29,7 @@ use crate::hash::{Map, Set};
 pub fn run(program: &mut Program) {
     for f in &mut program.funcs {
         if let Some(body) = f.body_mut() {
+            hoist(body);
             forward_body(body);
         }
     }
@@ -105,13 +112,92 @@ fn forward(e: &mut Expr, bases: &Set<LocalId>, paths: &mut Map<LocalId, Expr>) {
     }
 }
 
+/// Moves the leading `let`s out of every block that a statement or a block's
+/// tail evaluates first, in front of it: `let got = match ({ let k = i; f(k)
+/// })` becomes `let k = i; let got = match (f(k))`. Each `LocalId` is bound
+/// once, so no name is captured, and the `let`s still run first.
+fn hoist(e: &mut Expr) {
+    visited(1);
+    if let ExprKind::Block { stmts, tail } = &mut e.kind {
+        let mut out = Vec::with_capacity(stmts.len());
+        for mut s in std::mem::take(stmts) {
+            lift_under(value_mut(&mut s), &mut out);
+            out.push(s);
+        }
+        if let Some(t) = tail {
+            lift_under(t, &mut out);
+        }
+        *stmts = out;
+    }
+    typed::children_mut(e, &mut hoist);
+}
+
+/// Lifts the block `e` evaluates first, unless `e` is that block: a block a
+/// `let` binds whole keeps its names, which `elements` reads to find the
+/// index of a `getOr`.
+fn lift_under(e: &mut Expr, out: &mut Vec<Stmt>) {
+    match &mut e.kind {
+        ExprKind::Match { scrutinee: x, .. }
+        | ExprKind::Field { base: x, .. }
+        | ExprKind::TupleIndex { base: x, .. }
+        | ExprKind::If { cond: x, .. } => lift(x, out),
+        _ => {}
+    }
+}
+
+/// Moves the leading `let`s that bind a name in the block `e` is to `out`,
+/// and when nothing else is left of the block, does the same for the block
+/// its tail evaluates first. A block that keeps statements keeps them where
+/// they are: `vacate` finds a map's read by the statement that takes the map
+/// apart, `let Map { table, slots, .. } = self;`, inside the match's
+/// scrutinee.
+fn lift(e: &mut Expr, out: &mut Vec<Stmt>) {
+    let (ty, span) = (e.ty, e.span);
+    let ExprKind::Block {
+        stmts,
+        tail: Some(t),
+    } = &mut e.kind
+    else {
+        return lift_under(e, out);
+    };
+    let names = stmts.iter().take_while(|s| named(s)).count();
+    out.extend(stmts.drain(..names));
+    if stmts.is_empty() {
+        let empty = Expr::new(ExprKind::Tuple(Vec::new()), ty, span);
+        *e = std::mem::replace(&mut **t, empty);
+        lift(e, out);
+    }
+}
+
+/// `let name = value;`.
+fn named(s: &Stmt) -> bool {
+    matches!(
+        s,
+        Stmt::Let {
+            pattern: typed::Pattern {
+                kind: PatKind::Bind { sub: None, .. },
+                ..
+            },
+            ..
+        }
+    )
+}
+
+fn value_mut(s: &mut Stmt) -> &mut Expr {
+    match s {
+        Stmt::Let { value, .. } => value,
+        Stmt::Expr(e) => e,
+    }
+}
+
 /// Counts `n` nodes this pass visited, `forward nodes visited` in
 /// `BURI_PROFILE`.
 fn visited(n: usize) {
     crate::profile::work(crate::profile::Work::ForwardNodesVisited, n);
 }
 
-/// `let name = path;` with `path` a chain of field and tuple reads off a local.
+/// `let name = path;` with `path` a local or a chain of field and tuple reads
+/// off one.
 fn path_let(s: &Stmt) -> Option<(LocalId, &Expr)> {
     let Stmt::Let { pattern, value, .. } = s else {
         return None;
@@ -119,11 +205,7 @@ fn path_let(s: &Stmt) -> Option<(LocalId, &Expr)> {
     let PatKind::Bind { local, sub: None } = &pattern.kind else {
         return None;
     };
-    let projects = matches!(
-        value.kind,
-        ExprKind::Field { .. } | ExprKind::TupleIndex { .. }
-    );
-    (projects && is_path(value)).then_some((*local, value))
+    is_path(value).then_some((*local, value))
 }
 
 fn is_path(e: &Expr) -> bool {

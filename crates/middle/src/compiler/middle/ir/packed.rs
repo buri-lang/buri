@@ -513,6 +513,7 @@ impl Writer {
                     params: passing,
                     purity,
                     can_abort,
+                    lends,
                 },
             env,
             unit: _,
@@ -532,6 +533,7 @@ impl Writer {
         }
         self.byte(*purity as u8);
         self.flag(*can_abort);
+        self.flag(*lends);
         self.flag(*env);
         self.span(*span);
         match body {
@@ -1178,6 +1180,7 @@ impl Reader<'_> {
         let passing = (0..n).map(|_| self.passing()).collect();
         let purity = PURITIES[usize::from(self.byte())];
         let can_abort = self.flag();
+        let lends = self.flag();
         let env = self.flag();
         let span = self.span();
         let body = if self.byte() == 0 {
@@ -1196,6 +1199,7 @@ impl Reader<'_> {
                 params: passing,
                 purity,
                 can_abort,
+                lends,
             },
             env,
             unit: 0,

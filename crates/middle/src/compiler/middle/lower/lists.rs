@@ -390,7 +390,7 @@ impl FnLower<'_> {
         };
         self.set_term(Term::Return(v));
         self.code.retain_reachable();
-        pairs::cancel(&mut self.code);
+        pairs::cancel(&mut self.code, &|f| self.plan.func(f).lent);
         self.code
     }
 

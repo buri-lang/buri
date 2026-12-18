@@ -12804,6 +12804,7 @@ mod cycles {
                         params: Vec::new(),
                         purity: ir::Purity::Pure,
                         can_abort: false,
+                        lends: false,
                     },
                     env: false,
                     unit: 0,

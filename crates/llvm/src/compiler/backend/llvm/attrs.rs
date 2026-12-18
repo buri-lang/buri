@@ -677,10 +677,11 @@ pub fn decorate(
     }
     // A pointer return is a freshly allocated block on every path that
     // produces one — every allocating runtime entry returns a block nothing
-    // else has a reference to — so `noalias` on the return is unconditional,
-    // and it is what lets LLVM keep a just-built aggregate's fields in
-    // registers across a call.
-    if let [one] = sig.rets.as_slice() {
+    // else has a reference to — so `noalias` on the return is what lets LLVM
+    // keep a just-built aggregate's fields in registers across a call. A
+    // function that lends its answer hands back part of its argument, which
+    // the caller still reaches through the argument, so it gets neither.
+    if let ([one], false) = (sig.rets.as_slice(), facts.lends) {
         if one.ty.is_pointer() {
             enum_attr_at(ctx, f, AttributeLoc::Return, known().noalias, 0);
             enum_attr_at(
@@ -878,6 +879,7 @@ mod tests {
             params: Vec::new(),
             purity,
             can_abort,
+            lends: false,
         }
     }
 

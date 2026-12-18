@@ -480,6 +480,7 @@ fn facts(plan: &rc::FuncPlan, dispatch: bool, sig: &Signature) -> Facts {
         params,
         purity: plan.purity,
         can_abort: plan.can_abort,
+        lends: plan.lent.is_some(),
     }
 }
 
@@ -1072,12 +1073,12 @@ impl FnLower<'_> {
 
         self.code.retain_reachable();
         slices::apart(&mut self.code, &self.tuples);
-        pairs::cancel(&mut self.code);
+        pairs::cancel(&mut self.code, &|f| self.plan.func(f).lent);
         slices::sink(&mut self.code);
         slices::offsets(&mut self.code);
         // A count a thread meets with its release in one block.
         if known_tags::run(&mut self.code) {
-            pairs::cancel(&mut self.code);
+            pairs::cancel(&mut self.code, &|f| self.plan.func(f).lent);
         }
         narrow::run(&mut self.code);
         edge_values::sink(&mut self.code);

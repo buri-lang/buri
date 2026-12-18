@@ -14,6 +14,7 @@ use super::local_id;
 use crate::compiler::middle::ir;
 use crate::compiler::middle::monomorphize::{self, Func, Program};
 use crate::compiler::middle::rc::*;
+use crate::compiler::semantics::layered::Dense;
 use crate::compiler::semantics::typed::{self, Expr, ExprKind, PatKind, Stmt};
 use crate::compiler::semantics::types::{FuncIdx, LocalId, Ty, TyKind};
 use crate::diagnostics::{Diagnostics, SourceMap};
@@ -187,6 +188,8 @@ struct Balance<'a> {
     sizes: Vec<u32>,
     counted: Syntactic,
     own: &'a Own,
+    /// Which functions lend their answer, and out of which argument.
+    lends: &'a Dense<FuncIdx, Option<usize>>,
     /// A node whose `After` operations are held back, because the binding
     /// they belong to does not exist until the value has been computed.
     suppress: Option<NodeId>,
@@ -345,7 +348,8 @@ impl Balance<'_> {
                                 self.walk(value, sid, Mode::Borrow, st);
                                 self.suppress = held;
                                 let ty = value.ty;
-                                if fresh(value) && matches!(self.counted.counted(&ty), Answer::Yes)
+                                if fresh(value, self.lends)
+                                    && matches!(self.counted.counted(&ty), Answer::Yes)
                                 {
                                     st.bump_temp(sid, 1);
                                 }
@@ -369,7 +373,9 @@ impl Balance<'_> {
                         Stmt::Expr(x) => {
                             self.walk(x, sid, Mode::Borrow, st);
                             let ty = x.ty;
-                            if fresh(x) && matches!(self.counted.counted(&ty), Answer::Yes) {
+                            if fresh(x, self.lends)
+                                && matches!(self.counted.counted(&ty), Answer::Yes)
+                            {
                                 st.bump_temp(sid, 1);
                             }
                             self.sites(sid, Position::After, st);
@@ -418,7 +424,7 @@ impl Balance<'_> {
                 if promoted {
                     st.bump_temp(sid, 1);
                 } else if !consumed
-                    && fresh(scrutinee)
+                    && fresh(scrutinee, self.lends)
                     && matches!(self.counted.counted(&scrutinee.ty.clone()), Answer::Yes)
                 {
                     // A scrutinee the match *built* is a temporary with a
@@ -512,7 +518,7 @@ impl Balance<'_> {
                         _ => Mode::Own,
                     };
                     self.walk(arg, aid, m, st);
-                    if m == Mode::Borrow && fresh(arg) {
+                    if m == Mode::Borrow && fresh(arg, self.lends) {
                         let ty = arg.ty;
                         if matches!(self.counted.counted(&ty), Answer::Yes) {
                             st.bump_temp(aid, 1);
@@ -574,17 +580,20 @@ impl Balance<'_> {
                         continue;
                     }
                     self.walk(kid, kid_id, m, st);
-                    if m == Mode::Borrow && fresh(kid) && counted {
+                    if m == Mode::Borrow && fresh(kid, self.lends) && counted {
                         st.bump_temp(kid_id, 1);
                     }
                 }
             }
         }
         self.sites(id, Position::After, st);
-        if mode == Mode::Own {
+        let lent =
+            matches!(&e.kind, ExprKind::CallFunc { func, .. } if self.lends.get(*func).is_some());
+        if mode == Mode::Own || lent {
             // A value this node produced with a count of its own — a field
-            // read in an owning position — is taken by whatever asked for
-            // it, which is this node's parent.
+            // read in an owning position, or a lent answer held past its
+            // argument — is taken by whatever asked for it, which is this
+            // node's parent.
             let taken: Vec<Site> = self
                 .plan
                 .at(id, Position::After)
@@ -640,6 +649,7 @@ fn check_balance(program: &Program) -> Vec<String> {
     let mut counted = Syntactic::new(program);
     let plan = analyze(program, &mut counted, &Options::default());
     let own: Own = plan.funcs.map(|f| f.params.clone());
+    let lends = plan.funcs.map(|f| f.lent);
     let mut errors = Vec::new();
     for (i, f) in program.funcs.entries() {
         let Some(body) = f.body() else { continue };
@@ -652,6 +662,7 @@ fn check_balance(program: &Program) -> Vec<String> {
             sizes,
             counted: Syntactic::new(program),
             own: &own,
+            lends: &lends,
             suppress: None,
             header: State::default(),
             fresh_at: HashMap::default(),
@@ -666,7 +677,12 @@ fn check_balance(program: &Program) -> Vec<String> {
         }
         st.normalize();
         b.header = st.clone();
-        b.walk(body, NodeId(0), Mode::Own, &mut st);
+        let root = if fp.lent.is_some() {
+            Mode::Borrow
+        } else {
+            Mode::Own
+        };
+        b.walk(body, NodeId(0), root, &mut st);
         st.normalize();
         if st.diverged {
             // Every path jumped, and each jump was checked against the

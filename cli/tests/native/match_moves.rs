@@ -1074,6 +1074,12 @@ export fn main(host: NativeHost): Result<(), Str> {
 /// copy-and-patch backend. Taken apart, `last` is 78. LLVM is 26 against 22
 /// either way. Since `get` lends, the walks match on what `element` builds,
 /// and they are 90 against 87.
+///
+/// Since `element` lends what it finds too, `skipped` takes no count at all,
+/// 49 instructions on the copy-and-patch backend and none on LLVM, which
+/// drops the walk. `last` still takes the one count keeping an element needs,
+/// so it is held under what `skipped` cost before: 75 against 85, and 32
+/// against 39.
 #[test]
 fn keeping_part_of_a_value_the_match_built_costs_no_extra_count() {
     // Steps are the elements walked: 500 walks of 1,000.
@@ -1104,10 +1110,19 @@ fn keeping_part_of_a_value_the_match_built_costs_no_extra_count() {
         let (Some(last), Some(skipped)) = (last, skipped) else {
             continue;
         };
-        if last > skipped + 10 {
+        let (most_last, most_skipped) = if backend == "llvm" {
+            (39, 10)
+        } else {
+            (85, 55)
+        };
+        if last > most_last {
             failures.push(format!(
-                "{backend}: keeping an element is {last} instructions a step against {skipped} \
-                 for keeping none"
+                "{backend}: keeping an element is {last} instructions a step, over {most_last}"
+            ));
+        }
+        if skipped > most_skipped {
+            failures.push(format!(
+                "{backend}: keeping none is {skipped} instructions a step, over {most_skipped}"
             ));
         }
     }

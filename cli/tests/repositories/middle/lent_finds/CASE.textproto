@@ -1,0 +1,7 @@
+doc: "a record found in a field a functional update replaces reads the same after the update"
+
+run {
+  args: ["test", "//lib/finds", "--force"]
+  exit: 0
+  golden: "test.txt"
+}
