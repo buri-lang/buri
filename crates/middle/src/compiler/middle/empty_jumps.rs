@@ -33,7 +33,7 @@ pub fn skip(code: &mut Code) {
         let Term::Jump(on) = &e.term else {
             continue;
         };
-        if t.args.is_empty() && e.insts.is_empty() && on.block != t.block {
+        if t.args.is_empty() && e.insts.is_empty() {
             let on = on.clone();
             code.get_mut(b).term = Term::Jump(on);
             skipped = true;

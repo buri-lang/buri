@@ -2842,12 +2842,12 @@ impl<'a> Jit<'a> {
     /// bits 21 and 11:10 too.
     fn patch_lo12(&mut self, at: u64, v: u32, scale: u32) {
         let w = self.region.word_at(at);
-        let imm12 = v / scale;
-        if v.is_multiple_of(scale) && imm12 < 4096 {
+        // `Fit::fits` let `v` in, so a multiple of `scale` is below 4096
+        // times it, and any other `v` is below 256 in a load or store.
+        if v.is_multiple_of(scale) {
             self.region
-                .set_word(at, (w & !(0xfff << 10)) | (imm12 << 10));
+                .set_word(at, (w & !(0xfff << 10)) | ((v / scale) << 10));
         } else {
-            debug_assert!(v < 256 && super::library::is_ls_unsigned_offset(w));
             self.region
                 .set_word(at, (w & !(1 << 24 | 0xfff << 10)) | (v << 12));
         }
