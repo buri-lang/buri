@@ -3,6 +3,8 @@
 //! what a read costs, counted rather than timed.
 
 use crate::collection_costs::steps_cost;
+use crate::shared::ran_command;
+use std::process::Command;
 
 /// `k` reads of `xs.get(i % 40).withDefault(7)` from a list of 32, summed.
 /// `main` takes `k` and prints the sum.
@@ -128,13 +130,14 @@ fn shared_defaults_answer(k: u64) -> String {
 }
 
 /// **A default read on both sides of a `match`, or after it, is the
-/// default on every path.**
+/// default on every path**, in a program `buri build` made.
 #[test]
 fn a_default_read_on_both_sides_or_after_answers_the_same() {
-    for (backend, build) in crate::e2e::probed_backends() {
-        let binary = build("default-reads-shared", SHARED_DEFAULTS);
-        for k in [0, 1, 32, 37, 81] {
-            steps_cost(backend, &binary, (k, k), shared_defaults_answer);
-        }
+    let (_dir, binary) =
+        crate::shared::buri_built("native-default-reads", "shared", SHARED_DEFAULTS, &[]);
+    for k in [0u64, 1, 32, 37, 81] {
+        let ran = ran_command(Command::new(&binary).arg(k.to_string()));
+        assert_eq!(ran.status, 0, "{k}: {}", ran.stderr);
+        assert_eq!(ran.stdout, shared_defaults_answer(k), "{k}: {}", ran.stderr);
     }
 }
