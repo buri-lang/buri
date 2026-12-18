@@ -61,6 +61,34 @@ fn nested<C: Allocator>(ctx: C, i: Int, n: Int, acc: [Int]): [Int] {
     }
 }
 
+fn spun(i: Int, left: Int): Int {
+    if (left == 0) {
+        i
+    } else {
+        spun((i * 31 + 7) % 1000003, left - 1)
+    }
+}
+
+fn slow<C: Allocator>(ctx: C, i: Int, n: Int, acc: [Int]): [Int] {
+    if (i >= n) {
+        acc
+    } else {
+        slow(ctx, i + 1, n, acc.push(ctx, spun(i, 40)))
+    }
+}
+
+fn matched<C: Allocator>(ctx: C, i: Int, n: Int, acc: [Int]): [Int] {
+    match (i >= n) {
+        true => acc,
+        false => matched(ctx, i + 1, n, acc.push(ctx, i * 2)),
+    }
+}
+
+fn doubled(xs: [Int]): Int {
+    let t = xs.fold(fn(a, x) => a + x, 0);
+    t * 2
+}
+
 fn offset(n: Int, xs: [Int]): Int {
     xs.fold(fn(a, x) => a + x, n)
 }
@@ -97,6 +125,13 @@ fn peeked(xs: [Int]): Int {
 fn tried<C: Allocator>(ctx: C, n: Int, k: Int): Option<Int> {
     let xs = squares(ctx, 0, n, k, []);
     let m: Option<Int> = if (n > 0) { .Some(n) } else { .None };
+    let m = m?;
+    .Some(xs.length() + m)
+}
+
+fn escaped<C: Allocator>(ctx: C, n: Int, k: Int): Option<Int> {
+    let xs = squares(ctx, 0, n, k, []);
+    let m: Option<Int> = if (n > 100) { .Some(n) } else { .None };
     let m = m?;
     .Some(xs.length() + m)
 }
@@ -188,23 +223,119 @@ fn answer<C: Allocator>(ctx: C, name: Str, n: Int, k: Int): Str {
         },
         "shifted" => str.format(ctx, "${shifted(ctx, n, k).withDefault(-1)}"),
         "summed" => str.format(ctx, "${summed(ctx, n, k).withDefault(-1)}"),
+        "slow" => {
+            let xs = slow(ctx, 0, n, []);
+            str.format(ctx, "${total(xs)}")
+        },
+        "slowCounted" => {
+            let xs = slow(ctx, 0, n, []);
+            let t = total(xs);
+            str.format(ctx, "${t} ${xs.length()}")
+        },
+        "slowFolded" => {
+            let xs = slow(ctx, 0, n, []);
+            str.format(ctx, "${xs.fold(plus, 0)} ${xs.length()} ${xs.length() + 1}")
+        },
+        "slowLengths" => {
+            let xs = slow(ctx, 0, n, []);
+            str.format(ctx, "${xs.length()} ${xs.length() + 1}")
+        },
+        "twoFolds" => {
+            let xs = squares(ctx, 0, n, k, []);
+            str.format(ctx, "${xs.fold(plus, 0)} ${total(xs)}")
+        },
+        "branched" => {
+            let xs = squares(ctx, 0, n, k, []);
+            let t = if (n > 2) { total(xs) } else { 0 };
+            str.format(ctx, "${t} ${xs.length()}")
+        },
+        "late" => {
+            let xs = squares(ctx, 0, n, k, []);
+            let m = n + 1;
+            str.format(ctx, "${offset(m, xs)} ${xs.length()}")
+        },
+        "doubled" => {
+            let xs = squares(ctx, 0, n, k, []);
+            str.format(ctx, "${doubled(xs)} ${xs.length()}")
+        },
+        "stepped" => {
+            let xs = squares(ctx, 0, n, k, []);
+            str.format(ctx, "${xs.fold(fn(a, x) => a + x * k, 0)} ${xs.length()}")
+        },
+        "stepLate" => {
+            let xs = squares(ctx, 0, n, k, []);
+            let j = k + 1;
+            str.format(ctx, "${xs.fold(fn(a, x) => a + x * j, 0)} ${xs.length()}")
+        },
+        "matched" => {
+            let xs = matched(ctx, 0, n, []);
+            str.format(ctx, "${xs.fold(plus, 0)} ${xs.length()}")
+        },
         _ => "0",
     }
 }
 "#;
 
 /// The lists [`LISTS`] names.
-const NAMES: [&str; 22] = [
-    "length", "fold", "foldCtx", "handed", "words", "named", "seeded", "captured", "twice",
-    "peeked", "tried", "kept", "renamed", "unread", "evens", "forked", "offset", "init", "later",
-    "shifted", "summed", "nested",
+const NAMES: [&str; 33] = [
+    "length",
+    "fold",
+    "foldCtx",
+    "handed",
+    "words",
+    "named",
+    "seeded",
+    "captured",
+    "twice",
+    "peeked",
+    "tried",
+    "kept",
+    "renamed",
+    "unread",
+    "evens",
+    "forked",
+    "offset",
+    "init",
+    "later",
+    "shifted",
+    "summed",
+    "nested",
+    "slow",
+    "slowCounted",
+    "slowFolded",
+    "slowLengths",
+    "twoFolds",
+    "branched",
+    "late",
+    "doubled",
+    "stepped",
+    "stepLate",
+    "matched",
 ];
+
+/// What `spun(i, 40)` answers: the element [`LISTS`]' `slow` pushes for `i`.
+fn spun(i: i64) -> i64 {
+    (0..40).fold(i, |i, _| (i * 31 + 7) % 1_000_003)
+}
 
 /// What `answer(name, n, k)` says, for a small `n`.
 fn expected(name: &str, n: i64, k: i64) -> String {
     let squares: Vec<i64> = (0..n).map(|i| i * i % 7 + k).collect();
     let texts: Vec<String> = (0..n).map(|i| (i % 13).to_string()).collect();
+    let slow: i64 = (0..n).map(spun).sum();
+    let sum: i64 = squares.iter().sum();
     match name {
+        "slow" => slow.to_string(),
+        "slowCounted" => format!("{slow} {n}"),
+        "slowFolded" => format!("{slow} {n} {}", n + 1),
+        "slowLengths" => format!("{n} {}", n + 1),
+        "twoFolds" => format!("{sum} {sum}"),
+        "branched" => format!("{} {n}", if n > 2 { sum } else { 0 }),
+        "late" => format!("{} {n}", n + 1 + sum),
+        "doubled" => format!("{} {n}", 2 * sum),
+        "stepped" => format!("{} {n}", squares.iter().map(|x| x * k).sum::<i64>()),
+        "stepLate" => format!("{} {n}", squares.iter().map(|x| x * (k + 1)).sum::<i64>()),
+        "matched" => format!("{} {n}", n * (n - 1).max(0)),
         "length" | "renamed" | "unread" | "init" => n.max(0).to_string(),
         "evens" => {
             let evens: Vec<i64> = (0..n).filter(|i| i % 2 == 0).collect();
@@ -266,7 +397,9 @@ from "platform/effect/testing" import { alloc };
 /// The program: `<name> <n> <k>` prints what [`LISTS`]' `answer` says, and
 /// `effect <n> <k>` builds a list, prints `built`, then its length, and
 /// `maybe <n> <k>` builds one and reads it only past 100 elements, and
-/// `told <n> <k>` hands one, twice, to a function that also prints.
+/// `told <n> <k>` hands one, twice, to a function that also prints, and
+/// `escaped <n> <k>` builds one and reads it only after a `?` that answers
+/// at 100 elements or fewer.
 const PROGRAM: &str = r#"
 from "core/env" import * as env;
 from "core/io" import * as io;
@@ -292,6 +425,8 @@ export fn main(host: NativeHost): Result<(), Str> {
         let a = totalled(ctx, xs)?;
         let b = totalled(ctx, xs)?;
         io.println(ctx, "${a + b}").mapErr(fn(_e) => "stdout")
+    } else if (name == "escaped") {
+        io.println(ctx, "${escaped(host.alloc, n, k).withDefault(-1)}").mapErr(fn(_e) => "stdout")
     } else if (name == "maybe") {
         let xs = squares(host.alloc, 0, n, k, []);
         let m = if (n > 100) { xs.length() } else { 0 };
@@ -328,8 +463,9 @@ fn answers(backend: &str, binary: &std::path::Path) {
         }
     }
     // A list whose building overflows stops before the line printed after
-    // it, as it was built first, and stops even when nothing reads it.
-    for name in ["effect", "maybe"] {
+    // it, as it was built first, and stops even when nothing reads it or a
+    // `?` answers before anything does.
+    for name in ["effect", "maybe", "escaped"] {
         let args = [name, "5", &i64::MAX.to_string()];
         let r = ran_command(heap_checked(std::process::Command::new(binary).args(args)));
         assert_ne!(r.status, 0, "{backend} {args:?}: printed {}", r.stdout);
@@ -467,6 +603,43 @@ fn a_list_only_folds_read_allocates_nothing() {
             failures.push(format!(
                 "{backend}: {blocks} blocks for {ELEMENTS} elements"
             ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Elements the walked-once runs' list would hold.
+const SLOW: u64 = 20_000;
+
+/// **A list a length and one other walk read is walked once**: a builder
+/// whose every element takes 40 steps to make costs, natively, on every
+/// backend, about the same handed to a function that folds it and also
+/// counted, folded and counted twice, or only counted twice, as only folded,
+/// and none of those runs builds the list.
+#[test]
+fn a_list_counted_and_folded_is_walked_once() {
+    let mut failures = Vec::new();
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("streamed-builders-once", &program());
+        let n = SLOW.to_string();
+        let cost = |mode: &str| {
+            let want = format!("{}\n", expected(mode, SLOW as i64, 0));
+            crate::collection_costs::per_op(backend, &binary, mode, &[&n, "0"], SLOW, &want)
+        };
+        let (folded, _) = cost("slow");
+        for mode in ["slowCounted", "slowFolded", "slowLengths"] {
+            let (instructions, blocks) = cost(mode);
+            eprintln!("{backend} {mode}: {instructions:?} instructions an element against {folded:?}, {blocks} blocks");
+            if blocks > 1 {
+                failures.push(format!("{backend} {mode}: {blocks} blocks"));
+            }
+            if let Some((c, one)) = instructions.zip(folded) {
+                if c.saturating_mul(4) > one.saturating_mul(5) {
+                    failures.push(format!(
+                        "{backend} {mode}: {c} instructions an element, only folding {one}"
+                    ));
+                }
+            }
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

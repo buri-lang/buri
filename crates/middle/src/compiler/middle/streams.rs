@@ -13,16 +13,22 @@
 //! So where `let xs = g(.., [], ..)` calls a builder and every later read of
 //! `xs` is the list of a `length`, `fold` or `foldCtx`, or is handed to a
 //! function whose parameter is only ever that, the `let` binds `g`'s other
-//! arguments instead. Each read then calls a copy of `g` that does what it
-//! did, and a function handed the list is called as a copy that takes those
-//! arguments. The list is never built; each copy walks again what `g` walked.
+//! arguments instead. A read then calls a copy of `g` that does what it did,
+//! and a function handed the list is called as a copy that takes those
+//! arguments. The list is never built.
 //!
-//! That is only invisible when nothing in between can be seen. The walks run
-//! later, and once a read, so no expression from the `let` to the last read
-//! may have a type that hands over an effect, an allocator's aside (SPEC
-//! 10.2), and neither may a parameter of `g` or of a function handed the list.
-//! Then nothing can act on the world in between, and the walks, which can't
-//! either, answer the same each time.
+//! A copy walks again what `g` walked, which costs about what building did,
+//! so `g` runs once. Every `length` reads a count that one walk makes where
+//! the `let` was: a walk that only counts, or the one other read, moved there
+//! and counting as it goes, answering a pair. A list two other reads walk, or
+//! a function handed it walks twice, is still built.
+//!
+//! That is only invisible when nothing in between can be seen. A walk runs
+//! where the list was built or later, so no expression from the `let` to the
+//! last read may have a type that hands over an effect, an allocator's aside
+//! (SPEC 10.2), and neither may a parameter of `g` or of a function handed the
+//! list. Then nothing can act on the world in between, and the walk, which
+//! can't either, answers the same wherever it runs.
 //!
 //! # Where it runs
 //!
@@ -37,7 +43,7 @@ use crate::compiler::semantics::name::Name;
 use crate::compiler::semantics::typed::{
     self, Expr, ExprKind, Local, Magnitude, PatKind, Pattern, PrimOp, Stmt,
 };
-use crate::compiler::semantics::types::{FuncIdx, LocalId, Prim, Ty, TyKind};
+use crate::compiler::semantics::types::{FieldId, FuncIdx, LocalId, Prim, Ty, TyKind};
 use crate::diagnostics::{Invariant as _, Span};
 use crate::hash::Map;
 
@@ -123,18 +129,36 @@ struct Pass {
     effects: Effects,
     /// Each function asked about, and its `acc` parameter if it is a builder.
     builders: Map<FuncIdx, Option<usize>>,
-    /// Each function and parameter asked about, and whether every read of the
-    /// parameter is the list of a walk.
-    handed: Map<(FuncIdx, usize), bool>,
+    /// Each function and parameter asked about, and how many walks read the
+    /// parameter if walks are all that read it.
+    handed: Map<(FuncIdx, usize), Option<usize>>,
 }
 
-/// One read of the list: where it is, by the path of child indices from the
-/// statement that holds it, is found again by walking.
+/// One read of the list.
 enum Read {
-    /// The list of `length`, `fold` or `foldCtx`.
-    Walk,
-    /// An argument to a function whose parameter is only walked.
-    Handed,
+    /// The list of `length`.
+    Length,
+    /// The list of `fold` or `foldCtx`.
+    Fold,
+    /// An argument to a function whose parameter only this many walks read.
+    Handed(usize),
+}
+
+/// The reads of a list, by kind.
+#[derive(Default)]
+struct Tally {
+    lengths: usize,
+    /// How many times the builder would run for the reads other than
+    /// `length`s.
+    scans: usize,
+    /// The type a `length` answers.
+    int: Option<Ty>,
+}
+
+impl Tally {
+    fn reads(&self) -> usize {
+        self.lengths.saturating_add(self.scans)
+    }
 }
 
 /// A builder call a `let` binds, and what replaces its list.
@@ -144,6 +168,10 @@ struct Built {
     /// The locals the builder's other arguments are bound to, by position;
     /// `None` at `acc`.
     args: Vec<Option<(LocalId, Ty)>>,
+    /// What each `length` of the list becomes, once one walk counts it.
+    counted: Option<Expr>,
+    /// The `Int` type each walk also counts in, answering a pair, if any.
+    count: Option<Ty>,
     span: Span,
 }
 
@@ -203,43 +231,55 @@ impl Pass {
         // Every later read, and the last statement holding one.
         let mut last = None;
         let mut ok = true;
+        let mut tally = Tally::default();
         for (k, st) in stmts.iter().enumerate().skip(s.saturating_add(1)) {
             if is_alias(st, xs) {
                 continue;
             }
-            let mut reads = 0usize;
+            let before = tally.reads();
             each_stmt_expr(st, &mut |e| {
-                ok &= self.reads(program, e, xs, false, &mut reads)
+                ok &= self.reads(program, e, xs, false, &mut tally)
             });
-            if reads > 0 {
+            if tally.reads() > before {
                 last = Some(k);
             }
         }
-        let mut in_tail = 0usize;
+        let before = tally.reads();
         if let Some(t) = tail.as_deref() {
-            ok &= self.reads(program, t, xs, false, &mut in_tail);
+            ok &= self.reads(program, t, xs, false, &mut tally);
         }
-        if !ok || (last.is_none() && in_tail == 0) {
+        let in_tail = tally.reads() > before;
+        // The builder runs once: for the one read that isn't a `length`,
+        // which also counts for every `length`, or for the `length`s alone.
+        if !ok || tally.reads() == 0 || tally.scans > 1 {
+            return s.saturating_add(1);
+        }
+        let paired = tally.scans == 1 && tally.lengths > 0;
+        if paired && !self.hoistable(program, stmts, tail.as_deref(), s, xs) {
             return s.saturating_add(1);
         }
         // A read surely runs, so whatever building would have stopped at,
         // the first walk still stops at, before anything can be seen.
-        let mut sure = false;
+        let (mut sure, mut escapes) = (false, false);
         for st in stmts.iter().skip(s.saturating_add(1)) {
-            let mut escapes = false;
             each_stmt_expr(st, &mut |e| {
-                sure = surely_reads(e, xs);
+                sure = surely_reads(e, &|c| reads_list(c, xs));
                 escapes = escapes_early(e);
             });
             if sure || escapes {
                 break;
             }
         }
-        if !sure && !tail.as_deref().is_some_and(|t| surely_reads(t, xs)) {
+        if !sure
+            && (escapes
+                || !tail
+                    .as_deref()
+                    .is_some_and(|t| surely_reads(t, &|c| reads_list(c, xs))))
+        {
             return s.saturating_add(1);
         }
         // Nothing from the `let` to the last read hands over an effect.
-        let end = if in_tail > 0 {
+        let end = if in_tail {
             stmts.len()
         } else {
             last.map_or(s, |l| l.saturating_add(1))
@@ -248,7 +288,7 @@ impl Pass {
         for st in stmts.iter().take(end).skip(s) {
             each_stmt_expr(st, &mut |e| quiet &= self.quiet(e));
         }
-        if in_tail > 0 {
+        if in_tail {
             quiet &= tail.as_deref().is_none_or(|t| self.quiet(t));
         }
         if !quiet {
@@ -295,12 +335,46 @@ impl Pass {
                 span,
             });
         }
-        let built = Built {
+        let mut built = Built {
             g,
             acc,
             args: bound,
+            counted: None,
+            count: None,
             span,
         };
+        // One walk, where the list was built, counts for every `length`: a
+        // count alone, or the one other read, hoisted, answering a pair.
+        if let Some(int) = tally.int.filter(|_| tally.lengths > 0) {
+            let l = program.funcs.get_mut(i).locals.push(Local {
+                name: Name::new("walked"),
+                ty: int,
+                span,
+            });
+            let (value, ty) = if paired {
+                let host = take_host(&self.ops, stmts, tail, s, xs, l, int)
+                    .or_ice("a hoistable read is in the block");
+                self.call_host(program, i, host, &mut built, int)
+            } else {
+                let unit = Expr::new(ExprKind::Unit, Ty::UNIT, span);
+                self.walk_call(program, i, vec![unit], &built, int, span)
+            };
+            program.funcs.get_mut(i).locals.get_mut(l).ty = ty;
+            lets.push(Stmt::Let {
+                pattern: Pattern {
+                    kind: PatKind::Bind {
+                        local: l,
+                        sub: None,
+                    },
+                    ty,
+                    span,
+                },
+                value: Expr::new(value, ty, span),
+                span,
+            });
+            let n = Expr::new(ExprKind::Local(l), ty, span);
+            built.counted = Some(if paired { tuple_index(n, 1, int) } else { n });
+        }
         let next = s.saturating_add(lets.len());
         stmts.splice(s..=s, lets);
         let mut k = 0usize;
@@ -325,7 +399,7 @@ impl Pass {
         e: &Expr,
         xs: &[LocalId],
         lambda: bool,
-        n: &mut usize,
+        n: &mut Tally,
     ) -> bool {
         match &e.kind {
             ExprKind::Local(l) if xs.contains(l) => return false,
@@ -350,7 +424,12 @@ impl Pass {
                 for (k, a) in args.iter().enumerate() {
                     if is_name(a, xs) {
                         match self.read(program, *func, k) {
-                            Some(_) => *n = n.saturating_add(1),
+                            Some(Read::Length) => {
+                                n.lengths = n.lengths.saturating_add(1);
+                                n.int = Some(e.ty);
+                            }
+                            Some(Read::Fold) => n.scans = n.scans.saturating_add(1),
+                            Some(Read::Handed(walks)) => n.scans = n.scans.saturating_add(walks),
                             None => ok = false,
                         }
                     } else {
@@ -370,20 +449,21 @@ impl Pass {
     /// rewrites.
     fn read(&mut self, program: &Program, func: FuncIdx, k: usize) -> Option<Read> {
         match (self.ops.get(func), k) {
-            (Some(Op::Length | Op::Fold | Op::FoldCtx), 0) => Some(Read::Walk),
+            (Some(Op::Length), 0) => Some(Read::Length),
+            (Some(Op::Fold | Op::FoldCtx), 0) => Some(Read::Fold),
             (Some(_), _) => None,
-            (None, _) => self.walked_only(program, func, k).then_some(Read::Handed),
+            (None, _) => self.walks(program, func, k).map(Read::Handed),
         }
     }
 
-    /// Whether every read of `f`'s parameter `k` is the list of a walk, and
-    /// none of `f`'s parameters hands over an effect.
-    fn walked_only(&mut self, program: &Program, f: FuncIdx, k: usize) -> bool {
+    /// How many walks read `f`'s parameter `k`, if every read of it is the
+    /// list of a walk and none of `f`'s parameters hands over an effect.
+    fn walks(&mut self, program: &Program, f: FuncIdx, k: usize) -> Option<usize> {
         if let Some(known) = self.handed.get(&(f, k)) {
             return *known;
         }
         let func = program.funcs.get(f);
-        let answer = func.body().is_some_and(|body| {
+        let answer = func.body().and_then(|body| {
             let p = func.params.get(k).copied();
             let quiet = func.params.iter().all(|q| {
                 !self
@@ -407,11 +487,12 @@ impl Pass {
                 }
                 _ => {}
             });
-            quiet
+            (quiet
                 && !captured
                 && walks > 0
                 && walks == all
-                && p.is_some_and(|p| surely_reads(body, &[p]))
+                && p.is_some_and(|p| surely_reads(body, &|c| reads_list(c, &[p]))))
+            .then_some(walks)
         });
         self.handed.insert((f, k), answer);
         answer
@@ -513,13 +594,21 @@ impl Pass {
             let func = *func;
             let at = args.iter().position(|a| is_name(a, xs));
             if let Some(k) = at {
-                let call = match self.ops.get(func) {
-                    Some(_) => {
-                        self.walk_call(program, i, std::mem::take(args), built, e.ty, e.span)
-                    }
-                    None => self.handed_call(program, func, k, std::mem::take(args), built),
+                if let Some(n) = built
+                    .counted
+                    .as_ref()
+                    .filter(|_| *self.ops.get(func) == Some(Op::Length))
+                {
+                    *e = n.clone();
+                    return;
+                }
+                let args = std::mem::take(args);
+                let (call, ty) = match self.ops.get(func) {
+                    Some(_) => self.walk_call(program, i, args, built, e.ty, e.span),
+                    None => self.handed_call(program, func, k, args, built),
                 };
                 e.kind = call;
+                e.ty = ty;
                 typed::children_mut(e, &mut |c| self.replace(program, i, c, xs, built));
                 return;
             }
@@ -528,7 +617,8 @@ impl Pass {
     }
 
     /// The call of a copy of the builder that does the walk `walk(xs, ..)`
-    /// is, in function `i`, whose `rest` operands follow the list.
+    /// is, in function `i`, whose `rest` operands follow the list, and its
+    /// type.
     fn walk_call(
         &mut self,
         program: &mut Program,
@@ -537,7 +627,7 @@ impl Pass {
         built: &Built,
         ty: Ty,
         span: Span,
-    ) -> ExprKind {
+    ) -> (ExprKind, Ty) {
         let mut rest = walk.into_iter().skip(1);
         let mut args: Vec<Expr> = built
             .args
@@ -567,7 +657,8 @@ impl Pass {
             }
         };
         let (init, mut more) = extra;
-        let (copy, captured) = self.copy(program, i, built.g, built.acc, step, init.ty);
+        let (copy, captured) = self.copy(program, i, built, step, init.ty);
+        let ty = program.funcs.get(copy).ret;
         *args
             .get_mut(built.acc)
             .or_ice("a builder's list is an argument") = init;
@@ -577,11 +668,98 @@ impl Pass {
                 .into_iter()
                 .map(|(l, t)| Expr::new(ExprKind::Local(l), t, span)),
         );
-        ExprKind::CallFunc { func: copy, args }
+        args.extend(
+            built
+                .count
+                .map(|int| Expr::new(ExprKind::Int(Magnitude::new(0), false), int, span)),
+        );
+        (ExprKind::CallFunc { func: copy, args }, ty)
+    }
+
+    /// The call that does `host`, the one read of the list other than its
+    /// `length`s, in function `i`, and also counts the list: [`take_host`].
+    fn call_host(
+        &mut self,
+        program: &mut Program,
+        i: FuncIdx,
+        host: (FuncIdx, usize, Vec<Expr>, Ty),
+        built: &mut Built,
+        int: Ty,
+    ) -> (ExprKind, Ty) {
+        let (func, k, args, ty) = host;
+        built.count = Some(int);
+        let call = match self.ops.get(func) {
+            Some(_) => self.walk_call(program, i, args, built, ty, built.span),
+            None => self.handed_call(program, func, k, args, built),
+        };
+        built.count = None;
+        call
+    }
+
+    /// Whether the one read of the list at `stmts[s]` other than its
+    /// `length`s may run where the list is built, answering its own result
+    /// and the count: it surely runs, a handed function answers its walk,
+    /// and its other operands read neither the list nor a local bound after.
+    fn hoistable(
+        &mut self,
+        program: &Program,
+        stmts: &[Stmt],
+        tail: Option<&Expr>,
+        s: usize,
+        xs: &[LocalId],
+    ) -> bool {
+        let mut later = Vec::new();
+        for st in stmts.iter().skip(s.saturating_add(1)) {
+            match st {
+                Stmt::Let { pattern, value, .. } => {
+                    pattern.binds(&mut later);
+                    binds(value, &mut later);
+                }
+                Stmt::Expr(value) => binds(value, &mut later),
+            }
+        }
+        if let Some(t) = tail {
+            binds(t, &mut later);
+        }
+        let ops = &self.ops;
+        let hit = |c: &Expr| host_of(ops, c, xs).is_some();
+        let mut host = None;
+        let mut find = |e: &Expr| {
+            typed::walk(e, &mut |c| {
+                if host.is_none() {
+                    host = host_of(ops, c, xs)
+                        .map(|(f, k, args)| (f, k, operands_free(args, k, &later, xs)));
+                }
+            });
+        };
+        let (mut sure, mut escapes) = (false, false);
+        for st in stmts.iter().skip(s.saturating_add(1)) {
+            each_stmt_expr(st, &mut |e| {
+                sure = surely_reads(e, &hit);
+                escapes = escapes_early(e);
+                find(e);
+            });
+            if sure || escapes {
+                break;
+            }
+        }
+        if !sure && !escapes {
+            sure = tail.is_some_and(|t| surely_reads(t, &hit));
+            tail.into_iter().for_each(&mut find);
+        }
+        let Some((func, k, free)) = host.filter(|_| sure) else {
+            return false;
+        };
+        free && (self.ops.get(func).is_some() || {
+            let f = program.funcs.get(func);
+            let p = f.params.get(k).copied();
+            f.body()
+                .is_some_and(|b| p.is_some_and(|p| answers_walk(&self.ops, b, p)))
+        })
     }
 
     /// The call of `f`'s copy that takes the builder's arguments where `f`
-    /// took the list, at `k`.
+    /// took the list, at `k`, and its type.
     fn handed_call(
         &mut self,
         program: &mut Program,
@@ -589,7 +767,8 @@ impl Pass {
         k: usize,
         mut args: Vec<Expr>,
         built: &Built,
-    ) -> ExprKind {
+    ) -> (ExprKind, Ty) {
+        let count = built.count;
         let span = built.span;
         let params: Vec<(LocalId, Ty)> = built.args.iter().flatten().copied().collect();
         let mut copy = program.funcs.get(f).clone();
@@ -620,9 +799,16 @@ impl Pass {
                 .iter()
                 .map(|a| a.and_then(|_| inner.next()))
                 .collect(),
+            counted: None,
+            count,
             span,
         };
         self.replace(program, index, &mut body, &[p], &inner_built);
+        // The walk the body answers now answers a pair, and so does the copy.
+        if count.is_some() {
+            block_types(&mut body);
+            program.funcs.get_mut(index).ret = body.ty;
+        }
         program.funcs.get_mut(index).set_body(body);
         args.splice(
             k..=k,
@@ -630,26 +816,29 @@ impl Pass {
                 .iter()
                 .map(|(l, t)| Expr::new(ExprKind::Local(*l), *t, span)),
         );
-        ExprKind::CallFunc { func: index, args }
+        let ty = program.funcs.get(index).ret;
+        (ExprKind::CallFunc { func: index, args }, ty)
     }
 
-    /// Mints the copy of builder `g` that does `step` with its `acc` at
-    /// `acc_ty`, in place of each push, for a walk in function `i`; answers
-    /// it, and the locals of `i` the step captured, which the copy takes last.
+    /// Mints the copy of `built`'s builder that does `step` with its `acc` at
+    /// `acc_ty`, in place of each push, and counts too if `built` says to,
+    /// for a walk in function `i`; answers it, and the locals of `i` the step
+    /// captured, which the copy takes before the count.
     fn copy(
         &mut self,
         program: &mut Program,
         i: FuncIdx,
-        g: FuncIdx,
-        acc: usize,
+        built: &Built,
         step: Step,
         acc_ty: Ty,
     ) -> (FuncIdx, Vec<(LocalId, Ty)>) {
+        let (g, acc, count) = (built.g, built.acc, built.count);
         let mut f = program.funcs.get(g).clone();
         f.symbol = format!("{}$walk{}", f.symbol, program.funcs.len());
         let span = f.span;
         let list_ty = f.ret;
-        f.ret = acc_ty;
+        let ret = count.map_or(acc_ty, |int| Ty::tuple([acc_ty, int]));
+        f.ret = ret;
         let p = *f.params.get(acc).or_ice("a builder's list is a parameter");
         f.locals.get_mut(p).ty = acc_ty;
         // The step's own parameters and the locals it names, moved into the
@@ -704,6 +893,16 @@ impl Pass {
             }
         };
         f.params.extend(extra.iter().map(|(l, _)| *l));
+        // A walk that also counts takes the count so far last.
+        let count = count.map(|int| {
+            let n = f.locals.push(Local {
+                name: Name::new("count"),
+                ty: int,
+                span,
+            });
+            f.params.push(n);
+            (n, int)
+        });
         let mut body = f.take_body().or_ice("a builder has a body");
         let index = program.funcs.push(f);
         let site = Site {
@@ -711,11 +910,15 @@ impl Pass {
             p,
             acc_ty,
             extra,
+            count,
             paste,
             span,
         };
         site.rewrite(&mut body);
-        retype_tails(&mut body, list_ty, acc_ty);
+        retype_tails(&mut body, list_ty, ret);
+        if let Some((n, int)) = count {
+            site.pair_tails(&mut body, n, int, ret);
+        }
         program.funcs.get_mut(index).set_body(body);
         (index, captured)
     }
@@ -751,6 +954,8 @@ struct Site {
     acc_ty: Ty,
     /// The parameters the copy takes after `g`'s.
     extra: Vec<(LocalId, Ty)>,
+    /// The count so far, if the copy also counts, which it takes last.
+    count: Option<(LocalId, Ty)>,
     paste: Paste,
     span: Span,
 }
@@ -767,20 +972,27 @@ impl Site {
         let extra = || self.extra.iter().map(|(l, t)| self.local(*l, *t));
         match &mut e.kind {
             ExprKind::Continue { args, .. } => {
-                self.step_at(args);
+                let pushed = self.step_at(args);
                 args.extend(extra());
+                if let Some((n, int)) = self.count {
+                    let mut c = self.local(n, int);
+                    if pushed {
+                        c = plus_one(c, int, self.span);
+                    }
+                    args.push(c);
+                }
             }
             ExprKind::Local(l) if *l == self.p => e.ty = self.acc_ty,
             _ => {}
         }
     }
 
-    /// Makes the push at `args[acc]` a step.
-    fn step_at(&self, args: &mut [Expr]) {
+    /// Makes the push at `args[acc]` a step, answering whether there was one.
+    fn step_at(&self, args: &mut [Expr]) -> bool {
         let slot = args.get_mut(self.acc).or_ice("a jump back passes the list");
         // A jump back that passes the list on as is has no push.
         let ExprKind::CallFunc { args: push, .. } = &mut slot.kind else {
-            return;
+            return false;
         };
         let element = push.pop().or_ice("a push has an element");
         let acc = self.local(self.p, self.acc_ty);
@@ -796,16 +1008,7 @@ impl Site {
                     value: element,
                     span,
                 };
-                let one = Expr::new(ExprKind::Int(Magnitude::new(1), false), *int, span);
-                let sum = Expr::new(
-                    ExprKind::Prim {
-                        op: PrimOp::Add,
-                        prim: Prim::I64,
-                        args: Box::new([acc, one]),
-                    },
-                    *int,
-                    span,
-                );
+                let sum = plus_one(acc, *int, span);
                 Expr::new(
                     ExprKind::Block {
                         stmts: vec![kept],
@@ -858,7 +1061,199 @@ impl Site {
                 )
             }
         };
+        true
     }
+
+    /// Makes each answer of the accumulator in `e`'s tail positions a pair of
+    /// it and the count `n`, of type `pair`.
+    fn pair_tails(&self, e: &mut Expr, n: LocalId, int: Ty, pair: Ty) {
+        match &mut e.kind {
+            ExprKind::Local(l) if *l == self.p => {
+                let acc = std::mem::replace(e, Expr::new(ExprKind::Unit, Ty::UNIT, self.span));
+                *e = Expr::new(
+                    ExprKind::Tuple(vec![acc, self.local(n, int)]),
+                    pair,
+                    self.span,
+                );
+            }
+            ExprKind::Block { tail: Some(t), .. } => self.pair_tails(t, n, int, pair),
+            ExprKind::If { then, else_, .. } => {
+                self.pair_tails(then, n, int, pair);
+                self.pair_tails(else_, n, int, pair);
+            }
+            ExprKind::Match { arms, .. } => {
+                for a in arms {
+                    self.pair_tails(&mut a.body, n, int, pair);
+                }
+            }
+            ExprKind::Loop { entries } => {
+                for en in entries {
+                    self.pair_tails(en, n, int, pair);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `e + 1`, of `Int` type `int`.
+fn plus_one(e: Expr, int: Ty, span: Span) -> Expr {
+    let one = Expr::new(ExprKind::Int(Magnitude::new(1), false), int, span);
+    Expr::new(
+        ExprKind::Prim {
+            op: PrimOp::Add,
+            prim: Prim::I64,
+            args: Box::new([e, one]),
+        },
+        int,
+        span,
+    )
+}
+
+/// Element `k` of the pair `e`, of type `ty`.
+fn tuple_index(e: Expr, k: usize, ty: Ty) -> Expr {
+    let span = e.span;
+    Expr::new(
+        ExprKind::TupleIndex {
+            base: Box::new(e),
+            index: FieldId::declared(k),
+        },
+        ty,
+        span,
+    )
+}
+
+/// Gives each block on `e`'s tail path its tail's type.
+fn block_types(e: &mut Expr) {
+    if let ExprKind::Block { tail: Some(t), .. } = &mut e.kind {
+        block_types(t);
+        e.ty = t.ty;
+    }
+}
+
+/// Whether `body`'s tail, through blocks, is the one walk of `p`.
+fn answers_walk(ops: &Dense<FuncIdx, Option<Op>>, body: &Expr, p: LocalId) -> bool {
+    match &body.kind {
+        ExprKind::Block { tail: Some(t), .. } => answers_walk(ops, t, p),
+        ExprKind::CallFunc { func, args } => {
+            ops.get(*func).is_some() && args.first().is_some_and(|a| local(a) == Some(p))
+        }
+        _ => false,
+    }
+}
+
+/// Whether `e` is a call handed one of `xs`.
+fn reads_list(e: &Expr, xs: &[LocalId]) -> bool {
+    matches!(&e.kind, ExprKind::CallFunc { args, .. } if args.iter().any(|a| is_name(a, xs)))
+}
+
+/// The function, the list's position and the operands, if `e` is a read of
+/// one of `xs` other than a `length`.
+fn host_of<'e>(
+    ops: &Dense<FuncIdx, Option<Op>>,
+    e: &'e Expr,
+    xs: &[LocalId],
+) -> Option<(FuncIdx, usize, &'e [Expr])> {
+    match &e.kind {
+        ExprKind::CallFunc { func, args } => {
+            host_at(ops, *func, args, xs).map(|k| (*func, k, args.as_slice()))
+        }
+        _ => None,
+    }
+}
+
+/// The position of the list, if `func(args)` reads one of `xs` other than
+/// by `length`.
+fn host_at(
+    ops: &Dense<FuncIdx, Option<Op>>,
+    func: FuncIdx,
+    args: &[Expr],
+    xs: &[LocalId],
+) -> Option<usize> {
+    let k = args.iter().position(|a| is_name(a, xs))?;
+    (*ops.get(func) != Some(Op::Length)).then_some(k)
+}
+
+/// Takes the one read of `xs` other than a `length` out of the statements
+/// after `stmts[s]` and `tail`, leaving the first of the pair `l` will hold
+/// in its place, a pair of its result and an `int`. Answers its function, the
+/// list's position, its operands and its type.
+fn take_host(
+    ops: &Dense<FuncIdx, Option<Op>>,
+    stmts: &mut [Stmt],
+    tail: &mut Option<Box<Expr>>,
+    s: usize,
+    xs: &[LocalId],
+    l: LocalId,
+    int: Ty,
+) -> Option<(FuncIdx, usize, Vec<Expr>, Ty)> {
+    fn find(
+        ops: &Dense<FuncIdx, Option<Op>>,
+        e: &mut Expr,
+        xs: &[LocalId],
+        l: LocalId,
+        int: Ty,
+        out: &mut Option<(FuncIdx, usize, Vec<Expr>, Ty)>,
+    ) {
+        if out.is_some() {
+            return;
+        }
+        if let ExprKind::CallFunc { func, args } = &mut e.kind {
+            if let Some(k) = host_at(ops, *func, args, xs) {
+                let (func, args, ty) = (*func, std::mem::take(args), e.ty);
+                let walked = Expr::new(ExprKind::Local(l), Ty::tuple([ty, int]), e.span);
+                *e = tuple_index(walked, 0, ty);
+                *out = Some((func, k, args, ty));
+                return;
+            }
+        }
+        typed::children_mut(e, &mut |c| find(ops, c, xs, l, int, out));
+    }
+    let mut out = None;
+    for st in stmts.iter_mut().skip(s.saturating_add(1)) {
+        each_stmt_expr_mut(st, &mut |e| find(ops, e, xs, l, int, &mut out));
+    }
+    if let Some(t) = tail.as_deref_mut() {
+        find(ops, t, xs, l, int, &mut out);
+    }
+    out
+}
+
+/// Whether the operands `args` of a call, but the list at `k`, read neither
+/// one of `xs` nor a local in `later` bound outside them.
+fn operands_free(args: &[Expr], k: usize, later: &[LocalId], xs: &[LocalId]) -> bool {
+    args.iter().enumerate().all(|(j, a)| {
+        if j == k {
+            return true;
+        }
+        let mut own = Vec::new();
+        binds(a, &mut own);
+        let outer = |l: &LocalId| own.contains(l) || !later.contains(l) && !xs.contains(l);
+        let mut ok = true;
+        typed::walk(a, &mut |c| match &c.kind {
+            ExprKind::Local(l) => ok &= outer(l),
+            ExprKind::Lambda { captures, .. } => ok &= captures.iter().all(outer),
+            _ => {}
+        });
+        ok
+    })
+}
+
+/// Adds to `out` each local `e` binds: in a `let`, a `match` arm or a
+/// lambda's parameters.
+fn binds(e: &Expr, out: &mut Vec<LocalId>) {
+    typed::walk(e, &mut |c| match &c.kind {
+        ExprKind::Block { stmts, .. } => {
+            for st in stmts {
+                if let Stmt::Let { pattern, .. } = st {
+                    pattern.binds(out);
+                }
+            }
+        }
+        ExprKind::Match { arms, .. } => arms.iter().for_each(|a| a.pattern.binds(out)),
+        ExprKind::Lambda { params, .. } => out.extend(params.iter().copied()),
+        _ => {}
+    });
 }
 
 /// Gives each expression in `e`'s tail positions that had the list's type
@@ -938,9 +1333,9 @@ fn call_of_mut(value: &mut Expr) -> Option<&mut Expr> {
     }
 }
 
-/// Whether evaluating `e` surely reaches a call handed `xs`, unless
+/// Whether evaluating `e` surely reaches a call `hit` picks, unless
 /// something aborts first.
-fn surely_reads(e: &Expr, xs: &[LocalId]) -> bool {
+fn surely_reads(e: &Expr, hit: &impl Fn(&Expr) -> bool) -> bool {
     let mut kids = Vec::new();
     match &e.kind {
         ExprKind::If { cond: first, .. }
@@ -950,23 +1345,21 @@ fn surely_reads(e: &Expr, xs: &[LocalId]) -> bool {
         | ExprKind::And { lhs: first, .. }
         | ExprKind::Or { lhs: first, .. } => kids.push(&**first),
         ExprKind::Lambda { .. } | ExprKind::Loop { .. } => return false,
-        ExprKind::CallFunc { args, .. } if args.iter().any(|a| is_name(a, xs)) => {
+        ExprKind::CallFunc { args, .. } if hit(e) => {
             for a in args {
-                if is_name(a, xs) {
-                    return true;
-                }
-                if surely_reads(a, xs) {
+                if surely_reads(a, hit) {
                     return true;
                 }
                 if escapes_early(a) {
                     return false;
                 }
             }
+            return true;
         }
         _ => typed::children(e, &mut |c| kids.push(c)),
     }
     for c in kids {
-        if surely_reads(c, xs) {
+        if surely_reads(c, hit) {
             return true;
         }
         if escapes_early(c) {
