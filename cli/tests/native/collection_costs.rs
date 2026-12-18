@@ -492,9 +492,11 @@ export fn main(host: NativeHost): Result<(), Str> {
 /// 69 instructions a step against 70 across the list on the copy-and-patch
 /// backend, and 27 against 16 on LLVM. The caller's count holds the whole
 /// chain for the whole walk, so the walk borrows all the way down: 28 against
-/// 52 on copy-and-patch, and 6.1 against 8.0 on LLVM. Each count is rounded
-/// down, and 8.0 can read as 7, so a step may cost 90% of a read on LLVM and
-/// 80% on copy-and-patch, where retaining cost only 1 more than it.
+/// 52 on copy-and-patch, and 6.1 against 8.0 on LLVM. On copy-and-patch, a
+/// read with a `match` on it later went straight to the element or the
+/// `.None` arm, without building the option: 25 against 31. Each count is
+/// rounded down, and 8.0 can read as 7, so a step may cost 90% of a read,
+/// where retaining cost 40 more on copy-and-patch.
 #[test]
 fn stepping_down_a_lent_chain_costs_less_than_reading_it_from_a_list() {
     const DEPTH: u64 = 1000;
@@ -511,8 +513,7 @@ fn stepping_down_a_lent_chain_costs_less_than_reading_it_from_a_list() {
         let (Some(down), Some(across)) = (down, across) else {
             continue;
         };
-        let tenths = if backend == "llvm" { 9 } else { 8 };
-        if down * 10 > across * tenths {
+        if down * 10 > across * 9 {
             failures.push(format!(
                 "{backend}: a step down a chain is {down} instructions against {across} \
                  for reading the same child from a list"

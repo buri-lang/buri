@@ -216,6 +216,12 @@ pub struct Stencil {
 /// A field of scale `s` takes `v` when `v % s == 0` and `v / s < 4096`. Every
 /// scale is a power of two, so a literal fits every field of the hole when it
 /// is a multiple of the largest scale and below 4096 times the smallest.
+///
+/// A load or store also has an unscaled form, `ldur`/`stur`, whose signed
+/// `imm9` takes any byte offset below 256 (`Jit::patch_lo12` rewrites to it).
+/// So where every field is a load or store, a literal below 256 fits too: a
+/// sixteen-byte value eight bytes into a frame, which `ldr q`'s scale of
+/// sixteen can't reach.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fit {
     /// The hole's [`Hole::key`], which names its bind.
@@ -224,13 +230,21 @@ pub struct Fit {
     pub align: u64,
     /// 4096 times the smallest scale.
     pub below: u64,
+    /// 256 where every field is a load or store, and 0 where one is not.
+    pub unscaled: u64,
 }
 
 impl Fit {
     /// Whether `v` fits every `imm12` field of the hole.
     pub fn takes(&self, v: u64) -> bool {
-        v & self.align == 0 && v < self.below
+        v < self.unscaled || (v & self.align == 0 && v < self.below)
     }
+}
+
+/// Whether `w` is a load or store with an unsigned `imm12` offset, the form
+/// `extract::fold_addressing` leaves, which has an unscaled `imm9` twin.
+pub fn is_ls_unsigned_offset(w: u32) -> bool {
+    w & 0x3b00_0000 == 0x3900_0000
 }
 
 impl Stencil {
@@ -797,27 +811,34 @@ fn read_stencil(bytes: &[u8], record: u32, code: u32) -> Result<Stencil, String>
             .filter(|i| holes.get(*i as usize).is_some_and(field))
             .collect()
     };
+    let lo12_fits = holes
+        .iter()
+        .filter(|h| !h.lo12.is_empty())
+        .map(|h| {
+            let (most, least) = h
+                .lo12
+                .iter()
+                .fold((1, u64::MAX), |(most, least), (_, scale)| {
+                    let scale = u64::from(*scale);
+                    (scale.max(most), scale.min(least))
+                });
+            let ls = h.lo12.iter().all(|(at, _)| {
+                let w = code.get(*at as usize..*at as usize + 4);
+                w.and_then(|w| w.try_into().ok())
+                    .is_some_and(|w| is_ls_unsigned_offset(u32::from_le_bytes(w)))
+            });
+            Fit {
+                key: h.key,
+                align: most.saturating_sub(1),
+                below: least.saturating_mul(4096),
+                unscaled: if ls { 256 } else { 0 },
+            }
+        })
+        .collect();
     Ok(Stencil {
         name,
         code,
-        lo12_fits: holes
-            .iter()
-            .filter(|h| !h.lo12.is_empty())
-            .map(|h| {
-                let (most, least) =
-                    h.lo12
-                        .iter()
-                        .fold((1, u64::MAX), |(most, least), (_, scale)| {
-                            let scale = u64::from(*scale);
-                            (scale.max(most), scale.min(least))
-                        });
-                Fit {
-                    key: h.key,
-                    align: most.saturating_sub(1),
-                    below: least.saturating_mul(4096),
-                }
-            })
-            .collect(),
+        lo12_fits,
         movz_holes: having(|h| !h.movz.is_empty()),
         folds: Vec::new(),
         holes,
@@ -1080,7 +1101,8 @@ mod tests {
             vec![Fit {
                 key: h.key,
                 align: 7,
-                below: 8 * 4096
+                below: 8 * 4096,
+                unscaled: 0,
             }]
         );
         assert_eq!(s.movz_holes, vec![0]);

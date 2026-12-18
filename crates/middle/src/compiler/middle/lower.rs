@@ -84,7 +84,9 @@ use crate::compiler::middle::ir::{
 };
 use crate::compiler::middle::layout::{self, EnumHead};
 use crate::compiler::middle::monomorphize::{FuncKind, Program, ProgramRoots};
-use crate::compiler::middle::{edge_values, known_tags, narrow, pairs, rc, slices, steps, unboxes};
+use crate::compiler::middle::{
+    arm_consts, edge_values, empty_jumps, known_tags, narrow, pairs, rc, slices, steps, unboxes,
+};
 use crate::compiler::semantics::layered::{Dense, DenseId};
 use crate::compiler::semantics::typed::{
     self, Arm, ArrayRest, Expr, ExprKind, FieldPat, Magnitude, NumberLit, OptionOrResult, PatKind,
@@ -1076,10 +1078,12 @@ impl FnLower<'_> {
         pairs::cancel(&mut self.code, &|f| self.plan.func(f).lent);
         slices::sink(&mut self.code);
         slices::offsets(&mut self.code);
+        arm_consts::sink(&mut self.code);
         // A count a thread meets with its release in one block.
         if known_tags::run(&mut self.code) {
             pairs::cancel(&mut self.code, &|f| self.plan.func(f).lent);
         }
+        empty_jumps::skip(&mut self.code);
         narrow::run(&mut self.code);
         edge_values::sink(&mut self.code);
         if self.boxing {

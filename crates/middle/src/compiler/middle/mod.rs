@@ -54,6 +54,7 @@
 //! pipeline above can be read against it: a pass no arrow mentions, or an arrow
 //! with no module behind it, is visible from this file alone.
 
+pub mod arm_consts;
 pub mod chunks;
 pub mod closures;
 pub mod coverage;
@@ -62,6 +63,7 @@ pub mod decision;
 pub mod derives;
 pub mod edge_values;
 pub mod elements;
+pub mod empty_jumps;
 pub mod flags;
 pub mod forward;
 pub mod fuse;

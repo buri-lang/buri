@@ -1517,6 +1517,14 @@ fn gprs(w: u32) -> Option<(u32, u32)> {
 /// `r` is dead from there on. Only the encodings a stencil actually contains;
 /// everything else answers `false` and the scan keeps going.
 fn kills(w: u32, r: u32) -> bool {
+    // What `gprs` decodes, a load pair's two destinations among them: `ldp x8,
+    // x1, [x10]` ends `x8` as surely as `ldr x8` does.
+    if let Some((reads, writes)) = gprs(w) {
+        let bit = 1u32.checked_shl(r).unwrap_or(0);
+        if r != 31 && writes & bit != 0 && reads & bit == 0 {
+            return true;
+        }
+    }
     let rd = w & 0x1f;
     let rn = (w >> 5) & 0x1f;
     if rd != r {

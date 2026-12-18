@@ -732,6 +732,15 @@ mod record_defaults;
 // way answer, and what a round that reads them at their own type costs.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod narrow_fields;
+// Sixteen-byte values at frame offsets that are not a multiple of sixteen:
+// what programs that copy them answer, and what a step costs.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod sixteen_byte_slots;
+
+// Reads of a list element with a default: what programs answer, and what a
+// read costs.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod default_reads;
 // A list that `removeAt` empties and pushes refill: what such programs
 // answer, and how many blocks the refills take.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]

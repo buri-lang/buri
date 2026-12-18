@@ -2828,13 +2828,21 @@ impl<'a> Jit<'a> {
 
     /// The `imm12` field of a load or store the library builder folded the hole
     /// into. See `extract::fold_addressing`.
+    ///
+    /// An offset the field's scale doesn't divide goes in the unscaled form's
+    /// `imm9` instead (`library::Fit`): `ldur`/`stur` have bit 24 clear, and
+    /// bits 21 and 11:10 too.
     fn patch_lo12(&mut self, at: u64, v: u32, scale: u32) {
-        debug_assert_eq!(v % scale, 0);
-        let imm12 = v / scale;
-        debug_assert!(imm12 < 4096);
         let w = self.region.word_at(at);
-        self.region
-            .set_word(at, (w & !(0xfff << 10)) | (imm12 << 10));
+        let imm12 = v / scale;
+        if v.is_multiple_of(scale) && imm12 < 4096 {
+            self.region
+                .set_word(at, (w & !(0xfff << 10)) | (imm12 << 10));
+        } else {
+            debug_assert!(v < 256 && super::library::is_ls_unsigned_offset(w));
+            self.region
+                .set_word(at, (w & !(1 << 24 | 0xfff << 10)) | (v << 12));
+        }
     }
 
     /// A call to a function, as the relocation it is.
@@ -3460,7 +3468,9 @@ impl<'a> Jit<'a> {
         end: u32,
     ) {
         let get = |i: &ir::Inst| match i {
-            ir::Inst::GetField { .. } | ir::Inst::GetPayload { .. } => true,
+            ir::Inst::GetField { .. } | ir::Inst::GetPayload { .. } | ir::Inst::ArrayLen { .. } => {
+                true
+            }
             ir::Inst::Call { func, args, .. } => self.word_of(prog, *func, args).is_some(),
             _ => false,
         };
@@ -3495,10 +3505,13 @@ impl<'a> Jit<'a> {
         for (bid, b) in code.iter() {
             for (j, i) in b.insts.iter().enumerate() {
                 // A call that copies a word out of a slot (`Jit::word_of`)
-                // reads it where it is too: the word is the whole slot.
+                // reads it where it is too: the word is the whole slot. So
+                // does a list's length that `alias_parts` left in a slot of
+                // its own, where the list may be written while it lives.
                 let (dest, agg, word) = match i {
                     ir::Inst::GetField { dest, agg, .. }
                     | ir::Inst::GetPayload { dest, agg, .. } => (dest, agg, None),
+                    ir::Inst::ArrayLen { dest, array } => (dest, array, Some(8)),
                     ir::Inst::Call { dest, func, args } => match self.word_of(prog, *func, args) {
                         Some((agg, off)) => (dest, agg, Some(off)),
                         None => continue,
