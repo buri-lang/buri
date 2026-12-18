@@ -30,9 +30,11 @@
 //! that jumps. Past a jump, the jump into the block carries no arguments, so
 //! the block has no parameters, and a value its jump passes is defined where
 //! it dominates every block that jumps to the block. Past a branch, the
-//! block's one parameter is what it tests, and the jump passes a constant
-//! `Bool` for it, which also takes the parameter's place in the arguments
-//! the branch passes. Neither leads a block back to itself.
+//! block's one parameter is what it tests, and no other block reads it, and
+//! the jump passes a constant `Bool` for it, which also takes the parameter's
+//! place in the arguments the branch passes. A parameter read further on,
+//! such as a `counted` that two `&&`s after its `||` test, keeps the block.
+//! Neither leads a block back to itself.
 
 use crate::compiler::middle::ir::{BlockId, Code, Const, Inst, PerValue, Term, ValueId};
 
@@ -40,15 +42,33 @@ use crate::compiler::middle::ir::{BlockId, Code, Const, Inst, PerValue, Term, Va
 /// module docs](self)), and drops the blocks nothing enters any more.
 pub fn skip(code: &mut Code) {
     let mut bools: PerValue<Option<bool>> = code.per_value(None);
-    for (_, block) in code.iter() {
+    // The block of each value's one read, or `None` where several blocks
+    // read it.
+    let mut reader: PerValue<Option<Option<BlockId>>> = code.per_value(None);
+    let mut ops = Vec::new();
+    for (b, block) in code.iter() {
+        ops.clear();
         for inst in &block.insts {
+            inst.operands(&mut ops);
             if let Inst::Const {
                 dest,
-                value: Const::Bool(b),
+                value: Const::Bool(c),
             } = inst
             {
-                *bools.get_mut(*dest) = Some(*b);
+                *bools.get_mut(*dest) = Some(*c);
             }
+        }
+        block.term.operands(&mut ops);
+        for t in block.term.targets() {
+            ops.extend_from_slice(&t.args);
+        }
+        for o in &ops {
+            let r = reader.get_mut(*o);
+            *r = match *r {
+                None => Some(Some(b)),
+                Some(Some(x)) if x == b => Some(Some(b)),
+                Some(_) => Some(None),
+            };
         }
     }
     let blocks: Vec<BlockId> = code.iter().map(|(b, _)| b).collect();
@@ -65,7 +85,9 @@ pub fn skip(code: &mut Code) {
         }
         let on = match &e.term {
             Term::Jump(on) if t.args.is_empty() => on.clone(),
-            Term::Branch { cond, then, else_ } if e.params == [*cond] => {
+            Term::Branch { cond, then, else_ }
+                if e.params == [*cond] && *reader.get(*cond) == Some(Some(t.block)) =>
+            {
                 let Some(&arg) = t.args.first() else {
                     continue;
                 };
