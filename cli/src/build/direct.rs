@@ -1503,11 +1503,14 @@ impl<'r> Link<'r> {
         put_bytes(&mut bytes, 0, &head)?;
 
         // Each page's hash; the pages past what each segment holds are zeros.
+        // From the code page on, the program's pages are the program's to
+        // hash, the runtime's tail sharing the first of them included
+        // (`splice.rs`), so the runtime stops at that page.
         let zero = zero_page_hash();
         let page = SIGNED_PAGE as u64;
         let mut hashes = Vec::with_capacity(file_base as usize / SIGNED_PAGE);
         for (from, to) in [
-            (0, self.text_end.next_multiple_of(page)),
+            (0, self.code.0),
             (self.data_at, self.data_file_end.next_multiple_of(page)),
         ] {
             hashes.resize((from / page) as usize, zero);

@@ -5522,8 +5522,8 @@ async function $actorWait(list, deadline) {
 // that answer sets moving may end the others; the hook runs again when the
 // loop is dry again. A browser has no such event, so there a wait keeps its
 // timer. With a top-level `await` pending, Bun never runs the hook and Node
-// exits after it once, so no entry awaits there (`generate.rs`,
-// `cli/src/commands/test.rs`).
+// exits after it once, so a program run as itself awaits nothing there
+// (`generate.rs`, `cli/src/commands/test.rs`).
 //
 // Each waiting resolver, to its deadline, in the order the waits began, so
 // the first of two equal deadlines is the one that began first.

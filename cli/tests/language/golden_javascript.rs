@@ -39,11 +39,12 @@ fn program_only(artifact: &str) -> String {
     ) {
         rest = rest.replacen(src.trim(), "", 1);
     }
-    // The entry epilogue is the same fifteen lines of `try`/`catch` in every
-    // case, modulo the name it calls, and nothing here changes it.
+    // The entry epilogue is the same line in every case, modulo the name it
+    // calls and whether `main` parks, and nothing here changes it.
     let body: Vec<&str> = rest
         .lines()
         .filter(|l| !l.starts_with("try{const r="))
+        .filter(|l| !l.starts_with("const $m="))
         .filter(|l| !l.starts_with("import{createRequire"))
         .filter(|l| !l.starts_with("const $require="))
         .collect();
@@ -422,7 +423,7 @@ export fn main(host: NodeHost): Result<(), Str> {
     // function that builds `main`'s host and calls `main` with it, so this
     // `await` is also what says a host call is still awaited through it.
     assert!(
-        artifact.contains("try{const r=await "),
+        artifact.contains("await $m;"),
         "`main` reaches `load`, so the epilogue awaits it\n\n{artifact}"
     );
 
