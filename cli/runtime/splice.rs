@@ -581,6 +581,34 @@ pub unsafe extern "C" fn buri_rt_list_reserve(
         return ptr.cast_mut();
     }
     let more = (count as u64).min(RESERVED_AT_MOST / stride);
+    // An empty list of scalars, as a loop building a list from `[]` starts
+    // with, has no block to test or copy: a null block of sized elements is
+    // empty, and a fresh block of scalars needs no zeroing.
+    if ptr.is_null() && retain.is_none() {
+        let needed = more.saturating_mul(stride);
+        return buri_rt_alloc(regrown_capacity(
+            needed.checked_next_power_of_two().unwrap_or(needed),
+            0,
+        ));
+    }
+    // SAFETY: forwarded.
+    unsafe { reserve_copy(ptr, len, more, stride, retain, release) }
+}
+
+/// [`buri_rt_list_reserve`] past its empty list of scalars, kept out of line
+/// so that path saves no registers.
+///
+/// # Safety
+/// As [`buri_rt_list_owned`], with `more` and `stride` positive.
+#[inline(never)]
+unsafe fn reserve_copy(
+    ptr: *const u8,
+    len: u64,
+    more: u64,
+    stride: u64,
+    retain: Retain,
+    release: Release,
+) -> *mut u8 {
     let needed = len.saturating_add(more).saturating_mul(stride);
     // SAFETY: the caller promises a live block or null.
     let unique = unsafe { buri_rt_unique_cap(ptr) };

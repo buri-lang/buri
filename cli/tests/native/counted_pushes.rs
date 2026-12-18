@@ -288,9 +288,11 @@ export fn main(host: NativeHost): Result<(), Str> {
 const ROUNDS: u64 = 100_000;
 
 /// How many instructions a word of [`BUILDS`] may cost in release, where
-/// its pushes test nothing: 395 on arm64. Testing each push's count and room,
-/// and dropping the list it read through the count's own test, cost 525.
-const LLVM_WORD_BOUND: u64 = 440;
+/// its pushes test nothing and its block comes straight from the allocator:
+/// 347 on arm64. Setting room aside for a list from `[]` through the copying
+/// path cost 395, and testing each push's count and room, and dropping the
+/// list it read through the count's own test, 525.
+const LLVM_WORD_BOUND: u64 = 365;
 
 /// **A list a loop pushes a known number of times onto takes one block**,
 /// in release, where the loop's entry sets the room aside, and its pushes
