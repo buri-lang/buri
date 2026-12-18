@@ -783,6 +783,18 @@ pub const ENTRIES: &[Entry] = &[
     // answer is `(Int, Bool)`: where the key belongs, and whether it is there.
     e("orderedmap.seekInt", &[List, Scalar, Scalar], Ret::Out),
     e("orderedmap.seekStr", &[List, Str, Scalar], Ret::Out),
+    // The same scan at a struct key whose fields come down to `Int`s alone or
+    // `Str`s alone, read through its address. The stride says how many.
+    e(
+        "orderedmap.seekInts",
+        &[Elems, Spilled, Scalar, Stride, Retain],
+        Ret::Out,
+    ),
+    e(
+        "orderedmap.seekStrs",
+        &[Elems, Spilled, Scalar, Stride, Retain],
+        Ret::Out,
+    ),
     // -- core/bytes ---------------------------------------------------------
     //
     // Seven of `bytes.buri`'s surface, and the rest of that module is Buri:
