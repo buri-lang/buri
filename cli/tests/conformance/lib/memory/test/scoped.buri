@@ -27,6 +27,7 @@ from "core/env" import * as env;
 from "core/fs" import * as fs;
 from "core/fs" import { FileSystemRead, FileSystemWrite };
 from "core/io" import * as io;
+from "core/list" import * as list;
 from "core/net/http" import * as http;
 from "core/net/server" import * as server;
 from "core/path" import * as path;
@@ -720,4 +721,19 @@ test "a request handler wrapped in a scope is an ordinary call" {
     assert.equal(out.captured(), "serving\nserving\n");
     // And nothing it charged reached the caller's allocator.
     assert.equal(gp.stats().allocations, 0);
+}
+
+fn zeroIs(n: Int): Bool {
+    match (n) {
+        0 => false,
+        _ => true,
+    }
+}
+
+test "a false copied across from a match stays false" {
+    let ctx = context {
+        Allocator: alloc.generalPurpose(),
+    };
+    let n = list.range(ctx, 0, 5).length() - 5;
+    assert.isFalse(alloc.copyAcross(zeroIs(n)));
 }

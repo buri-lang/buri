@@ -2927,15 +2927,15 @@ impl<'a> Jit<'a> {
                         }
                     }
                     // A scalar or a unit: the move above is the whole copy,
-                    // and there is no source type to walk.
+                    // and there is no source type to walk. The whole slot
+                    // moves, so a narrow scalar lands zero-extended, as every
+                    // frame slot holds it, and not over the word's old bytes.
                     None => {
-                        let size = prog
-                            .funcs
-                            .get(fi)
-                            .sig
-                            .params
-                            .first()
-                            .map_or(0, |t| self.width_of(prog, *t));
+                        let t = prog.funcs.get(fi).sig.params.first().copied();
+                        let size = match t {
+                            Some(t) if self.width_of(prog, t) > 0 => self.slot_bytes_of(prog, t),
+                            _ => 0,
+                        };
                         self.mv(ret0, p(0), size);
                     }
                 }

@@ -475,3 +475,85 @@ test "copyOut charges the allocator nothing" {
     assert.equal(alloc.copyOut(value), ["zzz", "yy"]);
     assert.equal(gp.stats().allocations, before);
 }
+
+// -----------------------------------------------------------------------------
+// A narrow scalar
+// -----------------------------------------------------------------------------
+//
+// Each copy follows a call that answered `-1`, so the word the copy lands in
+// held every bit set before it.
+
+fn allOnes(n: Int): Int {
+    match (n) {
+        0 => -1,
+        _ => allOnes(n - 1),
+    }
+}
+
+fn zeroIs(n: Int): Bool {
+    match (n) {
+        0 => false,
+        _ => true,
+    }
+}
+
+fn copiedFlag(n: Int): Int {
+    let flag = zeroIs(n);
+    let dirt = allOnes(n);
+    let copy = alloc.copyOut(flag);
+    copy.toInt() + dirt + 1
+}
+
+fn copiedU8(n: Int, small: U8): Int {
+    let dirt = allOnes(n);
+    let copy = alloc.copyOut(small);
+    copy.toI64() + dirt + 1
+}
+
+fn copiedU16(n: Int, small: U16): Int {
+    let dirt = allOnes(n);
+    let copy = alloc.copyOut(small);
+    copy.toI64() + dirt + 1
+}
+
+fn copiedU32(n: Int, small: U32): Int {
+    let dirt = allOnes(n);
+    let copy = alloc.copyOut(small);
+    copy.toI64() + dirt + 1
+}
+
+fn copiedI32(n: Int, small: I32): Int {
+    let dirt = allOnes(n);
+    let copy = alloc.copyOut(small);
+    copy.toI64() + dirt + 1
+}
+
+fn copiedF32(n: Int, small: F32): Float {
+    let dirt = allOnes(n);
+    let copy = alloc.copyOut(small);
+    copy.toF64() + (dirt + 1).toF64()
+}
+
+test "a copied false stays false" {
+    assert.equal(copiedFlag(0), 0);
+}
+
+test "a copied U8 keeps its value" {
+    assert.equal(copiedU8(0, 7), 7);
+}
+
+test "a copied U16 keeps its value" {
+    assert.equal(copiedU16(0, 700), 700);
+}
+
+test "a copied U32 keeps its value" {
+    assert.equal(copiedU32(0, 70000), 70000);
+}
+
+test "a copied I32 keeps its value" {
+    assert.equal(copiedI32(0, 70000), 70000);
+}
+
+test "a copied F32 keeps its value" {
+    assert.equal(copiedF32(0, 1.5), 1.5);
+}
