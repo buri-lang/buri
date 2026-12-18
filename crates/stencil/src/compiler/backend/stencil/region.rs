@@ -483,12 +483,10 @@ impl Emitted {
     /// sections — so a `Target::Pool` addend takes the pool's and every
     /// relocation site takes its own section's.
     pub fn append(&mut self, other: Emitted) -> u64 {
-        while !self.code.len().is_multiple_of(PART_ALIGN) {
-            self.code.push(0);
-        }
-        while !self.pool.len().is_multiple_of(PART_ALIGN) {
-            self.pool.push(0);
-        }
+        self.code
+            .resize(self.code.len().next_multiple_of(PART_ALIGN), 0);
+        self.pool
+            .resize(self.pool.len().next_multiple_of(PART_ALIGN), 0);
         let code_base = self.code.len() as u64;
         let bases = (
             self.pool.len() as u64,
