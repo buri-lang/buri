@@ -107,9 +107,18 @@ jobs:
   # job of a pull request uploads the runtime archives and compiled crates it
   # used (.github/actions/build-cache), and this job saves those of the tree's
   # passing CI and Memcheck runs: one cache per architecture, holding
-  # what the tree uses. Then it deletes main's older ones. It runs on Linux
-  # for macOS too: the cache holds files, and its paths are the same relative
-  # to the checkout on both.
+  # what the tree uses. It runs on Linux for macOS too: the cache holds
+  # files, and its paths are the same relative to the checkout on both.
+  #
+  # **Room first, then the save.** The three build caches come to about
+  # 6.5 GB of the repository's 10 GB. Saved while main's older ones were
+  # still there, they took it past 10 GB on every landing, and GitHub then
+  # evicted whatever was least recently used: the Lean toolchain, the
+  # protobuf runner and rust-cache's dependencies, which caches.yml had just
+  # saved. Every landing's `lean` job then downloaded the toolchain again
+  # (run 50425399853 failed on that download). So each architecture's older
+  # caches go before its new one is saved; a save that fails after that
+  # costs one landing a cold build.
   cache:
     needs: tested
     if: needs.tested.outputs.skip == 'true'
@@ -118,6 +127,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       actions: write
+      contents: read
     steps:
       - name: What the tree's pull request runs used
         env:
@@ -141,6 +151,7 @@ jobs:
       - name: Stage Linux-X64
         id: x64
         env:
+          GH_TOKEN: ${{ github.token }}
           ARCH: Linux-X64
         run: &stage |
           set -euo pipefail
@@ -156,7 +167,14 @@ jobs:
           find "$runtime" -name used -exec touch {} +
           echo "$ARCH: $(ls "$runtime" | wc -l) runtime archive(s), $(du -sh "$runtime" | cut -f1); $(find "$crates" -type f | wc -l) compiled crate(s), $(du -sh "$crates" | cut -f1)" \
             | tee -a "$GITHUB_STEP_SUMMARY"
-          if [ -n "$(find "$runtime" "$crates" -type f -print -quit)" ]; then echo "any=true" >> "$GITHUB_OUTPUT"; fi
+          if [ -z "$(find "$runtime" "$crates" -type f -print -quit)" ]; then exit 0; fi
+          echo "any=true" >> "$GITHUB_OUTPUT"
+          # One cache per architecture; the runtime-only caches these replaced go too.
+          for prefix in buri-build buri-runtime; do
+            gh cache list -R "$GITHUB_REPOSITORY" --ref refs/heads/main --key "$prefix-$ARCH-" --limit 100 --json id,key \
+              --jq ".[] | select(.key != \"buri-build-$ARCH-$GITHUB_SHA\") | .id" \
+              | while read -r id; do gh cache delete -R "$GITHUB_REPOSITORY" "$id"; done
+          done
       - if: steps.x64.outputs.any
         uses: actions/cache/save@v6
         with:
@@ -167,6 +185,7 @@ jobs:
       - name: Stage Linux-ARM64
         id: arm64
         env:
+          GH_TOKEN: ${{ github.token }}
           ARCH: Linux-ARM64
         run: *stage
       - if: steps.arm64.outputs.any
@@ -177,6 +196,7 @@ jobs:
       - name: Stage macOS-ARM64
         id: macos
         env:
+          GH_TOKEN: ${{ github.token }}
           ARCH: macOS-ARM64
         run: *stage
       - if: steps.macos.outputs.any
@@ -184,22 +204,32 @@ jobs:
         with:
           path: *paths
           key: buri-build-macOS-ARM64-${{ github.sha }}
-      # One cache per architecture: main's older ones go once a newer one is
-      # saved, and so do the runtime-only caches these replaced.
-      - name: Delete main's older build caches
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          for arch in Linux-X64 Linux-ARM64 macOS-ARM64; do
-            saved=$(gh cache list -R "$GITHUB_REPOSITORY" --ref refs/heads/main --key "buri-build-$arch-$GITHUB_SHA" --json id --jq length)
-            if [ "$saved" = 0 ]; then continue; fi
-            for prefix in buri-build buri-runtime; do
-              gh cache list -R "$GITHUB_REPOSITORY" --ref refs/heads/main --key "$prefix-$arch-" --limit 100 --json id,key \
-                --jq ".[] | select(.key != \"buri-build-$arch-$GITHUB_SHA\") | .id" \
-                | while read -r id; do gh cache delete -R "$GITHUB_REPOSITORY" "$id"; done
-            done
-          done
+      # **The Lean toolchain, put back when it is gone.** The `lean` job saves
+      # it on main only when caches.yml runs, and an eviction can still take
+      # it between those runs. The download is allowed to fail here: it
+      # warms a cache and checks nothing, and the next landing tries again.
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: formal/lean-toolchain
+          sparse-checkout-cone-mode: false
+      - id: elan-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.elan
+          key: elan-${{ runner.os }}-${{ hashFiles('formal/lean-toolchain') }}
+          lookup-only: true
+      - id: elan
+        if: steps.elan-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: &elan |
+          curl -sSfL https://github.com/leanprover/elan/releases/latest/download/elan-x86_64-unknown-linux-gnu.tar.gz | tar xz
+          ./elan-init -y --default-toolchain none
+          "$HOME/.elan/bin/elan" toolchain install "$(cat formal/lean-toolchain)"
+      - if: steps.elan.outcome == 'success'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.elan
+          key: ${{ steps.elan-cache.outputs.cache-primary-key }}
 
   # The whole suite, on every host this toolchain supports. Compiled programs are
   # executed with `bun`, and the constant-stack tail-call tests additionally run
@@ -951,7 +981,8 @@ jobs:
       # outage at releases.lean-lang.org can't fail the job; only a toolchain
       # bump reaches the network. These caches are restored here and saved
       # on main only, by the run caches.yml makes when their keys move: a pull
-      # request's cache is its own, which no other pull request can read.
+      # request's cache is its own, which no other pull request can read. The
+      # `cache` job puts the toolchain back if an eviction took it.
       - id: elan-cache
         uses: actions/cache/restore@v6
         with:
@@ -959,10 +990,7 @@ jobs:
           key: elan-${{ runner.os }}-${{ hashFiles('formal/lean-toolchain') }}
       - name: Install elan and the toolchain
         if: steps.elan-cache.outputs.cache-hit != 'true'
-        run: |
-          curl -sSfL https://github.com/leanprover/elan/releases/latest/download/elan-x86_64-unknown-linux-gnu.tar.gz | tar xz
-          ./elan-init -y --default-toolchain none
-          "$HOME/.elan/bin/elan" toolchain install "$(cat formal/lean-toolchain)"
+        run: *elan
       - if: github.ref == 'refs/heads/main' && steps.elan-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:

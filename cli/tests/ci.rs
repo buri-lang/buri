@@ -1241,6 +1241,30 @@ fn every_job_is_skipped_for_a_tree_that_already_passed() {
     }
 }
 
+/// **Main's build caches make room before they are saved, and the Lean
+/// toolchain is put back when it's gone.**
+///
+/// The three build caches are about 6.5 GB of the repository's 10 GB. Saved
+/// while main's older ones were still there, they took it past 10 GB on every
+/// landing, so GitHub evicted the toolchain cache, and every `lean` job
+/// downloaded the toolchain again. Run 50425399853 failed on that download.
+#[test]
+fn main_build_caches_make_room_before_they_are_saved() {
+    let jobs = jobs(&workflow());
+    let cache = &jobs["cache"];
+    let delete = cache.find("gh cache delete");
+    let save = cache.find("actions/cache/save");
+    assert!(
+        matches!((delete, save), (Some(d), Some(s)) if d < s),
+        "ci.yml's `cache` job saves a build cache before it deletes main's older ones:\n{cache}"
+    );
+    let key = "key: elan-${{ runner.os }}-${{ hashFiles('formal/lean-toolchain') }}";
+    assert!(
+        jobs["lean"].contains(key) && cache.contains(key),
+        "ci.yml's `cache` job no longer puts back the `lean` job's toolchain cache (`{key}`)"
+    );
+}
+
 /// **The nightly packages a build tree it can't write to.**
 ///
 /// The Linux legs built in a container as root, so `target/` belonged to root
