@@ -7,8 +7,8 @@
 //! shows as "not run here".
 //!
 //! The cross runtime needs the target's Rust standard library
-//! (`rustup target add x86_64-unknown-linux-musl`, which the dev shell has);
-//! without it the test fails.
+//! (`rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl`,
+//! which the dev shell has); without it the test fails.
 
 use crate::hang::Capped;
 use std::path::Path;
@@ -29,18 +29,13 @@ export fn main(host: NativeHost): Result<(), Str> {
 }
 "#;
 
-/// Whether this host can produce a `x86_64-unknown-linux-musl` artifact: it needs
-/// that target's self-contained standard library, which is the same probe
+/// Whether this host can produce a `triple` artifact: it needs that target's
+/// self-contained standard library, which is the same probe
 /// `build/runtime_cross.rs` and `cli/build.rs` use.
-fn cross_ready() -> bool {
+fn cross_ready(triple: &str) -> bool {
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| String::from("rustc"));
     let out = Command::new(&rustc)
-        .args([
-            "--print",
-            "target-libdir",
-            "--target",
-            "x86_64-unknown-linux-musl",
-        ])
+        .args(["--print", "target-libdir", "--target", triple])
         .capped_output();
     let Ok(out) = out else { return false };
     if !out.status.success() {
@@ -55,13 +50,15 @@ fn cross_ready() -> bool {
         .is_file()
 }
 
-/// Fails the test unless [`cross_ready`].
+/// Fails the test unless [`cross_ready`] for x86_64.
 fn require_cross() {
-    if !cross_ready() {
-        crate::ci::missing(
-            "cross",
-            "rustc has no x86_64-unknown-linux-musl standard library",
-        );
+    require_cross_for("x86_64-unknown-linux-musl");
+}
+
+/// Fails the test unless [`cross_ready`] for `triple`.
+fn require_cross_for(triple: &str) {
+    if !cross_ready(triple) {
+        crate::ci::missing("cross", &format!("rustc has no {triple} standard library"));
     }
 }
 
@@ -71,12 +68,20 @@ const RUNS_HERE: bool = cfg!(all(target_os = "linux", target_arch = "x86_64"));
 /// Lays out a one-binary repository under `dir` that declares a `linux/x86_64`
 /// output and prints `native`.
 fn write_repo(dir: &Path) {
+    write_repo_for(dir, "linux-x86_64");
+}
+
+/// Lays out a one-binary repository under `dir` that declares a `variant`
+/// output and prints `native`.
+fn write_repo_for(dir: &Path, variant: &str) {
     let pkg = dir.join("cmd").join("hello");
     std::fs::create_dir_all(&pkg).expect("create the package directory");
     std::fs::write(dir.join("REPO.buri"), b"").expect("write REPO.buri");
     std::fs::write(
         pkg.join("BUILD.buri"),
-        b"binary {\n    outputs: [\n        { platform: \"native\", variant: \"linux-x86_64\" },\n    ]\n}\n",
+        format!(
+            "binary {{\n    outputs: [\n        {{ platform: \"native\", variant: \"{variant}\" }},\n    ]\n}}\n"
+        ),
     )
     .expect("write BUILD.buri");
     std::fs::write(pkg.join("main.buri"), HELLO).expect("write main.buri");
@@ -168,13 +173,22 @@ fn hello_case() {
 /// macOS one does: the symbolizer's crates were most of a small program's
 /// code. Their names are in the binary whenever their code is.
 #[test]
-fn a_linux_release_binary_carries_no_backtrace_symbolizer() {
-    require_cross();
+fn a_linux_x86_64_release_binary_carries_no_backtrace_symbolizer() {
+    symbolizer_case("linux-x86_64", "x86_64-unknown-linux-musl");
+}
+
+#[test]
+fn a_linux_arm64_release_binary_carries_no_backtrace_symbolizer() {
+    symbolizer_case("linux-arm64", "aarch64-unknown-linux-musl");
+}
+
+fn symbolizer_case(variant: &str, triple: &str) {
+    require_cross_for(triple);
     let scratch = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("cross-symbolizer-{}", std::process::id()));
+        .join(format!("cross-symbolizer-{variant}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
     let repo = scratch.join("repo");
-    write_repo(&repo);
+    write_repo_for(&repo, variant);
     let home = crate::sweep::kept::shared_cross_home();
     crate::sweep::kept::warm_cross_runtime();
 
@@ -183,22 +197,22 @@ fn a_linux_release_binary_carries_no_backtrace_symbolizer() {
             "build",
             "//cmd/hello",
             "--release",
-            "--output=native/linux-x86_64",
+            &format!("--output=native/{variant}"),
         ])
         .capped_output()
         .expect("run buri build");
     assert!(
         out.status.success(),
-        "the cross release build failed:\n{}\n{}",
+        "the {variant} release build failed:\n{}\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    let artifact = repo.join(".buri/out/native/linux-x86_64/cmd/hello/hello");
-    let bytes = std::fs::read(&artifact).expect("the cross-built artifact");
+    let artifact = repo.join(format!(".buri/out/native/{variant}/cmd/hello/hello"));
+    let bytes = std::fs::read(&artifact).expect("the release artifact");
     for name in ["gimli", "addr2line", "rustc_demangle"] {
         assert!(
             !bytes.windows(name.len()).any(|w| w == name.as_bytes()),
-            "the release binary still links {name}"
+            "the {variant} release binary still links {name}"
         );
     }
     let _ = std::fs::remove_dir_all(&scratch);

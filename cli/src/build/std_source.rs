@@ -44,11 +44,12 @@ pub struct StdSource {
 }
 
 impl StdSource {
-    /// The flags for `target`, given `rustc --print sysroot` and `rustc -vV`.
+    /// The flags, given `rustc --print sysroot`, `rustc -vV` and the
+    /// target's own flags, which the caller picks as above.
     ///
     /// `None` on a toolchain without `rust-src`, which builds against the
     /// prebuilt `std`: the programs work and are larger.
-    pub fn new(sysroot: &str, version: &str, target: &str, valgrind: bool) -> Option<Self> {
+    pub fn new(sysroot: &str, version: &str, target_flags: &[&str]) -> Option<Self> {
         let library = Path::new(sysroot.trim()).join("lib/rustlib/src/rust/library");
         if !library.join("Cargo.lock").is_file() {
             return None;
@@ -59,11 +60,9 @@ impl StdSource {
         let mut flags = OsString::from("--remap-path-prefix=");
         flags.push(library.as_os_str());
         flags.push(format!("=/rustc/{commit}/library"));
-        if target.starts_with("aarch64-") && target.contains("-linux-") {
-            flags.push("\x1f-Ctarget-feature=-outline-atomics");
-        }
-        if target.contains("-linux-") && !valgrind {
-            flags.push("\x1f-Cforce-unwind-tables=no");
+        for flag in target_flags {
+            flags.push("\x1f");
+            flags.push(flag);
         }
         Some(Self { flags })
     }

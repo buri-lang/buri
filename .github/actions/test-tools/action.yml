@@ -29,7 +29,9 @@ runs:
     # cross tests (#194), which needs the Linux target's standard library.
     - if: runner.os == 'macOS'
       shell: bash
-      run: rustup target add x86_64-unknown-linux-musl
+      run: |
+        rustup target add x86_64-unknown-linux-musl
+        rustup target add aarch64-unknown-linux-musl
     # The ELF tools `cli/tests/native/stencil.rs::cross_tools` probes, alone on
     # `PATH`: the keg's LLVM tools and the lld of the same version. Not the whole
     # llvm `bin`, whose clang would shadow Apple's.
