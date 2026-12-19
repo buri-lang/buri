@@ -1875,11 +1875,11 @@ fn no_reference_count_store_sits_under_a_read_only_claim() {
     let ir = optimized_ir(&program(
         r#"
 // Recursive, so `middle::inline` leaves it alone and it survives to be
-// inspected. `s` is used twice in the result, which is what `middle::rc`
-// plans an `incref` for — of a value the tail-call loop turns into a block
-// parameter whose incoming values are the entry parameter and itself.
+// inspected. Every path keeps `s` in its result, so `twice` owns it, and
+// using it again after handing it on is what `middle::rc` plans an `incref`
+// for.
 fn twice(s: Str, n: Int): (Str, Str) {
-  if (n <= 0) { (s, s) } else { twice(s, n - 1) }
+  if (n <= 0) { (s, s) } else { let p = twice(s, n - 1); (p.0, s) }
 }
 
 from "native" import { NativeHost };
@@ -1962,7 +1962,7 @@ fn counting_a_parameter_is_argmem_readwrite_and_purity_survives() {
     let ir = optimized_ir(&program(
         r#"
 fn twice(s: Str, n: Int): (Str, Str) {
-  if (n <= 0) { (s, s) } else { twice(s, n - 1) }
+  if (n <= 0) { (s, s) } else { let p = twice(s, n - 1); (p.0, s) }
 }
 
 // No pointer, no allocation, no abort — `n % 2` by a literal is a mask — so

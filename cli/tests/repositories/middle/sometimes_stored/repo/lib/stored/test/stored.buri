@@ -1,0 +1,258 @@
+from "core/str" import * as str;
+from "core/testing/assert" import * as assert;
+from "platform/effect" import { Allocator };
+from "platform/effect/testing" import { alloc };
+
+enum Term {
+    Var(Str),
+    Lit(Int),
+    Pair(Str, Int),
+}
+
+struct Rec {
+    name: Str,
+    n: Int,
+}
+
+enum Tree {
+    Leaf,
+    Node(Tree, Str, Tree),
+}
+
+struct Wrap {
+    xs: [Int],
+    tag: Int,
+}
+
+fn wrapped(xs: [Int], tag: Int): Wrap {
+    if (tag > 0) {
+        Wrap { xs: xs, tag: tag }
+    } else {
+        let w = wrapped(xs, tag + 1);
+        Wrap { xs: xs, tag: w.tag }
+    }
+}
+
+fn word<C: Allocator>(ctx: C, n: Int): Str {
+    str.fromInt(ctx, n).concat(ctx, "-word")
+}
+
+fn pushNew<C: Allocator>(ctx: C, xs: [Str], x: Str, d: Int): [Str] {
+    if (d > 0) {
+        pushNew(ctx, xs, x, d - 1)
+    } else if (xs.contains(x)) {
+        xs
+    } else {
+        xs.push(ctx, x)
+    }
+}
+
+fn termName(t: Term, k: Int, d: Int): Option<Str> {
+    if (d > 0) {
+        termName(t, k, d - 1)
+    } else {
+        match (t) {
+            .Var(v) if k > 0 && v.length() > 1 || k > 5 => {
+                let w = v;
+                .Some(w)
+            },
+            .Pair(p, n) => if (n > k) { .Some(p) } else { .None },
+            _ => .None,
+        }
+    }
+}
+
+fn renamed(r: Rec, x: Str, d: Int): Rec {
+    if (d > 0) {
+        renamed(r, x, d - 1)
+    } else if (r.n > 0) {
+        Rec { ..r, name: x }
+    } else {
+        r
+    }
+}
+
+fn named(r: Rec, k: Int, d: Int): Option<Str> {
+    if (d > 0) { named(r, k, d - 1) } else if (k > 0) { .Some(r.name) } else { .None }
+}
+
+fn both(x: Str, k: Int, d: Int): (Str, Str) {
+    if (d > 0) { both(x, k, d - 1) } else if (k > 0) { (x, x) } else { (x, "b") }
+}
+
+fn orDefault(x: Str, k: Int, d: Int): Str {
+    if (d > 0) { orDefault(x, k, d - 1) } else if (k > 0) { x } else { "d" }
+}
+
+fn applied(f: fn(Str) => Int, x: Str, k: Int, d: Int): Int {
+    if (d > 0) { applied(f, x, k, d - 1) } else if (k > 0) { f(x) } else { 0 }
+}
+
+fn kept(x: Str, k: Int, d: Int): Option<Str> {
+    if (d > 0) {
+        kept(x, k, d - 1)
+    } else {
+        let n = x.length();
+        if (n > k) { .Some(x) } else { .None }
+    }
+}
+
+fn keptLong(x: Str, k: Int, d: Int): Option<Str> {
+    if (d > 0) {
+        keptLong(x, k, d - 1)
+    } else if (x.length() > k) {
+        .Some(x)
+    } else {
+        .None
+    }
+}
+
+fn grown<C: Allocator>(ctx: C, t: Tree, k: Int): Tree {
+    match (t) {
+        .Leaf => .Leaf,
+        .Node(l, s, r) => {
+            if (k > 0) {
+                .Node(grown(ctx, l, k - 1), s, r)
+            } else {
+                .Node(l, s.concat(ctx, "!"), r)
+            }
+        },
+    }
+}
+
+fn names<C: Allocator>(ctx: C, t: Tree): Str {
+    match (t) {
+        .Leaf => ".",
+        .Node(l, s, r) => names(ctx, l).concat(ctx, s).concat(ctx, names(ctx, r)),
+    }
+}
+
+test "a name pushed only when it is new reads the same afterwards" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let a = word(ctx, 1);
+    let xs = pushNew(ctx, pushNew(ctx, pushNew(ctx, [], a, 2), a, 1), word(ctx, 2), 1);
+    assert.equal(xs.join(ctx, ","), "1-word,2-word");
+    assert.equal(a, "1-word")
+}
+
+test "a piece of a term kept only sometimes reads the same afterwards" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let v = Term.Var(word(ctx, 3));
+    let kept = Term.Pair(word(ctx, 4), 9);
+    let dropped = Term.Pair(word(ctx, 5), 0);
+    let lit = Term.Lit(6);
+    assert.equal(termName(v, 1, 2).withDefault("-"), "3-word");
+    assert.equal(termName(v, 0, 2).withDefault("-"), "-");
+    assert.equal(termName(kept, 1, 2).withDefault("-"), "4-word");
+    assert.equal(termName(dropped, 1, 2).withDefault("-"), "-");
+    assert.equal(termName(lit, 7, 2).withDefault("-"), "-");
+    assert.equal(termName(.Var(word(ctx, 8)), 7, 0).withDefault("-"), "8-word")
+}
+
+test "a field written only sometimes reads the same afterwards" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let x = word(ctx, 10);
+    let r = Rec { name: word(ctx, 11), n: 1 };
+    assert.equal(renamed(r, x, 2).name, "10-word");
+    assert.equal(renamed(Rec { ..r, n: 0 }, x, 2).name, "11-word");
+    assert.equal(
+        renamed(Rec { name: word(ctx, 12), n: 1 }, word(ctx, 13), 1).name,
+        "13-word",
+    );
+    assert.equal(x, "10-word")
+}
+
+test "values a function stores, answers or hands on read the same afterwards" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let x = word(ctx, 20);
+    let r = Rec { name: word(ctx, 21), n: 1 };
+    assert.equal(named(r, 1, 2).withDefault("-"), "21-word");
+    assert.equal(named(r, 0, 2).withDefault("-"), "-");
+    assert.equal(both(x, 1, 2).1, "20-word");
+    assert.equal(both(x, 0, 2).1, "b");
+    assert.equal(orDefault(x, 1, 2), "20-word");
+    assert.equal(orDefault(word(ctx, 22), 0, 2), "d");
+    assert.equal(applied(fn(s) => s.length(), x, 1, 2), 7);
+    assert.equal(applied(fn(s) => s.length(), word(ctx, 23), 0, 2), 0);
+    assert.equal(kept(x, 1, 2).withDefault("-"), "20-word");
+    assert.equal(kept(word(ctx, 24), 99, 2).withDefault("-"), "-");
+    assert.equal(x, "20-word")
+}
+
+test "a value made for a call that keeps it only sometimes reads the same afterwards" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    assert.equal(keptLong(word(ctx, 40), 1, 0).withDefault("-"), "40-word");
+    assert.equal(keptLong(word(ctx, 41), 99, 0).withDefault("-"), "-");
+    assert.equal(keptLong(word(ctx, 42), 1, 1).withDefault("-"), "42-word")
+}
+
+test "a tree rebuilt on the way down reads the same afterwards" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let t = Tree.Node(.Node(.Leaf, word(ctx, 30), .Leaf), word(ctx, 31), .Leaf);
+    assert.equal(names(ctx, grown(ctx, t, 1)), ".30-word!.31-word.");
+    assert.equal(names(ctx, t), ".30-word.31-word.")
+}
+
+test "a list of many values stored and read again reads the same" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let n = word(ctx, 1).length();
+    let big = [
+        n + 0,
+        n + 1,
+        n + 2,
+        n + 3,
+        n + 4,
+        n + 5,
+        n + 6,
+        n + 7,
+        n + 8,
+        n + 9,
+        n + 10,
+        n + 11,
+        n + 12,
+        n + 13,
+        n + 14,
+        n + 15,
+        n + 16,
+        n + 17,
+        n + 18,
+        n + 19,
+        n + 20,
+        n + 21,
+        n + 22,
+        n + 23,
+        n + 24,
+        n + 25,
+        n + 26,
+        n + 27,
+        n + 28,
+        n + 29,
+        n + 30,
+        n + 31,
+        n + 32,
+        n + 33,
+        n + 34,
+        n + 35,
+        n + 36,
+        n + 37,
+        n + 38,
+        n + 39,
+    ];
+    let w = wrapped(big, n - 6);
+    assert.equal(big.length() + w.xs.length() + w.tag, 81);
+    assert.equal(big.sum(), w.xs.sum())
+}

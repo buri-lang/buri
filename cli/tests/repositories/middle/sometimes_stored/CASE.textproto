@@ -1,0 +1,7 @@
+doc: "a value a function stores on only some of its paths reads the same afterwards"
+
+run {
+  args: ["test", "//lib/stored", "--force"]
+  exit: 0
+  golden: "test.txt"
+}

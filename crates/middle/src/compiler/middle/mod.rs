@@ -179,7 +179,13 @@ pub fn run(program: &mut Program, opts: &Options) {
 /// runs in [`Planned::plan`], for the functions the build still has to lower.
 pub fn native(program: &mut Program) -> Planned {
     derive(program, true);
-    native_except(program, &mut rc::Fixed::default(), Replays::default(), &[])
+    native_except(
+        program,
+        &mut rc::Fixed::default(),
+        Replays::default(),
+        &[],
+        false,
+    )
 }
 
 /// The first of [`native`]'s passes, and the last whose output depends on
@@ -241,12 +247,15 @@ pub type Replays = crate::hash::Map<FuncIdx, Replay>;
 /// it, and goes in `fixed` with its answers.
 ///
 /// `valued` names functions used as values ([`keys::functions`]), which
-/// `rc` can't see in the bodies of those in `fixed`.
+/// `rc` can't see in the bodies of those in `fixed`. `shared` says
+/// the build shares units between programs, where a function's answers must
+/// follow from its key alone ([`rc::answers`]).
 pub fn native_except(
     program: &mut Program,
     fixed: &mut rc::Fixed,
     replay: Replays,
     valued: &[FuncIdx],
+    shared: bool,
 ) -> Planned {
     // Out of the table while the passes run, so that each pass, which skips a
     // function with no body, skips these.
@@ -307,6 +316,7 @@ pub fn native_except(
         &rc::Options::default(),
         fixed,
         valued,
+        shared,
     );
     // Back, because lowering a caller reads how many loop entries it has.
     for (i, body) in kept.drain(..) {

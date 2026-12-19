@@ -902,3 +902,8 @@ mod lent_builds;
 // on every backend built in.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod tuple_matches;
+// Parameters a function stores on some paths and drops on the others: what
+// their callers read, and what a fold that hands one on costs, counted
+// rather than timed, on every backend built in.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod sometimes_stored;

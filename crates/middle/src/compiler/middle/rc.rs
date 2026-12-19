@@ -1032,7 +1032,12 @@ pub fn analyze<C: Counted + Clone + Sync>(
     counted: &mut C,
     opts: &Options,
 ) -> Plan {
-    answers(program, counted, opts, &Fixed::default(), &[]).plan(program, counted, opts, &|_| true)
+    answers(program, counted, opts, &Fixed::default(), &[], false).plan(
+        program,
+        counted,
+        opts,
+        &|_| true,
+    )
 }
 
 /// What a caller of a function reads of the whole-program answers: its
@@ -1062,12 +1067,17 @@ pub type Fixed = crate::hash::Map<FuncIdx, Summary>;
 /// solved a part at a time, each part against the others' solutions, is the
 /// fixpoint of the whole (Bekić's lemma), so the answers are the ones the
 /// whole program would get as long as `fixed`'s are.
+///
+/// `shared` says the build shares units between programs, where a
+/// function's answers must follow from its key alone, so what its callers
+/// hand it ([`Handed`]) is left out.
 pub fn answers(
     program: &Program,
     counted: &mut dyn Counted,
     opts: &Options,
     fixed: &Fixed,
     valued: &[FuncIdx],
+    shared: bool,
 ) -> Answers {
     // One call graph and one callees-first order, shared by both fixpoints
     // that close over it.
@@ -1077,10 +1087,15 @@ pub fn answers(
         .funcs
         .map(|f| matches!(&f.kind, FuncKind::Intrinsic(k) if grows(k)));
     let pieces = (!opts.sharing).then_some(&growers);
-    let (deps, effects, shapes) = call_graph(program, fixed, pieces);
+    // Natively, what callers hand each parameter, but not where the build
+    // shares units: [`Handed`] says why.
+    let mut handed = (pieces.is_some() && !shared).then(|| Handed::new(program));
+    let (deps, effects, shapes) = call_graph(program, fixed, pieces, handed.as_mut());
+    let held = handed.map(|h| h.held());
+    let held = held.as_ref().map_or(&[][..], Dense::as_slice);
     let order = super::strongly_connected(&deps);
     let mut ownership = infer_ownership(
-        program, counted, opts, &deps, &order, fixed, &shapes, pieces,
+        program, counted, opts, &deps, &order, fixed, &shapes, pieces, held,
     );
     let (purity, can_abort) = infer_effects(program, &deps, &effects, &order, fixed);
     // A `Continue` into a fixed function promotes its row against the jumping
@@ -1669,6 +1684,7 @@ fn infer_ownership(
     fixed: &Fixed,
     shapes: &Dense<FuncIdx, Shape<'_>>,
     pieces: Option<&Dense<FuncIdx, bool>>,
+    held: &[u64],
 ) -> Own {
     let mut own: Own = program.funcs.map(|f| {
         f.params
@@ -1739,6 +1755,7 @@ fn infer_ownership(
                     func,
                     body,
                     shape: shapes.get(index),
+                    held: held.get(index.index()).copied().unwrap_or(0),
                 })
         }));
         // A non-recursive singleton reads only rows that are already final, so
@@ -1762,6 +1779,8 @@ struct Member<'p> {
     func: &'p Func,
     body: &'p Expr,
     shape: &'p Shape<'p>,
+    /// [`Handed::held`]'s mask for it.
+    held: u64,
 }
 
 /// What [`call_graph`]'s walk of a body reads for the ownership rules, so
@@ -1810,14 +1829,19 @@ fn call_graph<'p>(
     program: &'p Program,
     fixed: &Fixed,
     pieces: Option<&Dense<FuncIdx, bool>>,
+    mut handed: Option<&mut Handed>,
 ) -> (Deps, Effects, Dense<FuncIdx, Shape<'p>>) {
     let mut deps: Deps = program.funcs.map(|_| Vec::new());
     let mut effects: Effects = program.funcs.map(|_| None);
     let mut shapes: Dense<FuncIdx, Shape<'p>> = program.funcs.map(|_| Shape::default());
+    let mut made = LocalSet::default();
     for (i, f) in program.funcs.entries() {
         let Some(body) = f.body().filter(|_| !fixed.contains_key(&i)) else {
             continue;
         };
+        if handed.is_some() {
+            made.reset(f.locals.len());
+        }
         crate::profile::work(crate::profile::Work::BodiesWalkedForCallsAndEffects, 1);
         let mut fx = BodyEffects {
             purity: ir::Purity::Pure,
@@ -1826,9 +1850,12 @@ fn call_graph<'p>(
         };
         let shape = shapes.get_mut(i);
         typed::walk(body, &mut |e| match &e.kind {
-            ExprKind::CallFunc { func, .. } => {
+            ExprKind::CallFunc { func, args } => {
                 deps.get_mut(i).push(*func);
                 fx.calls.push(*func);
+                if let Some(h) = handed.as_deref_mut() {
+                    h.add(*func, args, &made);
+                }
             }
             ExprKind::Continue { func, .. } => {
                 let target = func.unwrap_or(i);
@@ -1840,7 +1867,8 @@ fn call_graph<'p>(
             // `let n = r.push(..);`, as `(n, r)`, for [`Grew`].
             ExprKind::Block { stmts, .. } => {
                 if let Some(g) = pieces {
-                    grown_in(stmts, g, &mut shape.grown);
+                    let made = handed.is_some().then_some(&mut made);
+                    grown_in(stmts, g, &mut shape.grown, made);
                 }
             }
             ExprKind::StructUpdate { base, .. } => {
@@ -1897,10 +1925,14 @@ fn call_graph<'p>(
 
 /// Each `let n = r.push(..);` among `stmts`, as `(n, r)`: a name for the
 /// result of a growth, and what was grown.
+///
+/// Each `let x = ..;` among them that names a value just made, rather than
+/// a name or a read out of one, also puts `x` in `made`, for [`kept`].
 fn grown_in<'p>(
     stmts: &'p [Stmt],
     growers: &Dense<FuncIdx, bool>,
     out: &mut Vec<(LocalId, &'p Expr)>,
+    mut made: Option<&mut LocalSet>,
 ) {
     for st in stmts {
         let Stmt::Let { pattern, value, .. } = st else {
@@ -1909,6 +1941,9 @@ fn grown_in<'p>(
         let typed::PatKind::Bind { local, sub: None } = &pattern.kind else {
             continue;
         };
+        if let (Some(m), false) = (made.as_deref_mut(), is_name_or_read(&value.kind)) {
+            m.insert(*local);
+        }
         if let ExprKind::CallFunc { func, args } = &value.kind {
             if let (true, Some(r)) = (grower(growers, *func), args.first()) {
                 out.push((*local, r));
@@ -1927,6 +1962,7 @@ fn promote_consuming(
         func: f,
         body,
         shape,
+        held,
     }: Member,
     own: &mut Own,
     pieces: Option<&Dense<FuncIdx, bool>>,
@@ -1949,8 +1985,28 @@ fn promote_consuming(
         .params
         .iter()
         .zip(row.iter())
-        .map(|(p, o)| {
-            if *o == ir::Ownership::Borrow && consumed.contains(p) {
+        .enumerate()
+        .map(|(k, (p, o))| {
+            // Only worth asking where callers mostly hand it a value they
+            // keep: [`Handed`] says why.
+            let mut stored_sometimes = || {
+                let kept = held.checked_shr(k as u32).unwrap_or(0) & 1 == 1;
+                pieces.filter(|_| kept).is_some_and(|g| {
+                    let mut walk = Stores {
+                        names: vec![*p],
+                        locals: &f.locals,
+                        counted: &mut *counted,
+                        own,
+                        growers: g,
+                        self_index: i,
+                        stores: 0,
+                        other: false,
+                    };
+                    let always = walk.go(body, Use::Bail);
+                    (walk.stores > 0) & !walk.other & !always
+                })
+            };
+            if *o == ir::Ownership::Borrow && consumed.contains(p) && !stored_sometimes() {
                 ir::Ownership::Own
             } else {
                 *o
@@ -1963,6 +2019,278 @@ fn promote_consuming(
     }
     *slot = promoted;
     true
+}
+
+/// What a program's direct calls hand each parameter, for [`Stores`]: a
+/// parameter stored on only some paths stays borrowed only when its callers
+/// mostly hand it a value they keep.
+///
+/// Borrowed, a caller handing a value that dies at the call releases it
+/// after the call, and the store retains it: two operations of code where
+/// handing it owned takes none. `report(ctx, p, span, "message")` is called
+/// with a fresh message at every site, and borrowing `message` only added
+/// code. `appendUnique(ctx, values, term)` is handed a name for a piece of
+/// the caller's parameter, which owned it had to retain.
+///
+/// A build sharing units doesn't ask: a function's answers there follow from
+/// its key alone, and what its callers hand it isn't in the key.
+struct Handed {
+    /// Where each function's parameters start in `net`, and how many of them
+    /// it tallies: the first 64, and none of a function without a body, whose
+    /// answers are given rather than inferred.
+    at: Dense<FuncIdx, (usize, usize)>,
+    /// For each parameter, the calls handing it a value they keep less the
+    /// calls handing it one that dies at the call.
+    net: Vec<i32>,
+}
+
+impl Handed {
+    fn new(program: &Program) -> Handed {
+        let mut n = 0;
+        let at = program.funcs.map(|f| {
+            let len = f.body().map_or(0, |_| f.params.len().min(64));
+            n += len;
+            (n - len, len)
+        });
+        Handed {
+            at,
+            net: vec![0; n],
+        }
+    }
+
+    /// One call of `func` with `args`: see [`kept`].
+    fn add(&mut self, func: FuncIdx, args: &[Expr], made: &LocalSet) {
+        let (at, len) = *self.at.get(func);
+        let net = self.net.get_mut(at..at + len).unwrap_or_default();
+        for (n, a) in net.iter_mut().zip(args) {
+            *n += if kept(a, made) { 1 } else { -1 };
+        }
+    }
+
+    /// Each function's mask: bit `k` where more calls hand parameter `k` a
+    /// value they keep than one that dies at the call.
+    fn held(&self) -> Dense<FuncIdx, u64> {
+        self.at.map(|&(at, len)| {
+            self.net
+                .iter()
+                .skip(at)
+                .take(len)
+                .enumerate()
+                .fold(0, |m, (k, n)| m | (u64::from(*n > 0) << k))
+        })
+    }
+}
+
+/// Whether the caller keeps an argument past the call: a read out of a
+/// name, or a name, but not one `made` holds: a `let` naming a value just
+/// made, which is most often made for the call.
+fn kept(a: &Expr, made: &LocalSet) -> bool {
+    match &a.kind {
+        ExprKind::Local(l) => !made.contains(l),
+        k => is_name_or_read(k),
+    }
+}
+
+/// Whether an expression is a name, or a read out of one.
+fn is_name_or_read(k: &ExprKind) -> bool {
+    matches!(
+        k,
+        ExprKind::Local(_)
+            | ExprKind::Field { .. }
+            | ExprKind::TupleIndex { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::CtxGet { .. }
+    )
+}
+
+/// How the value an expression answers is used, for [`Stores`].
+#[derive(Clone, Copy, PartialEq)]
+enum Use {
+    /// Put into something that outlives the expression: a construction, an
+    /// update, or the element a push adds.
+    Store,
+    /// Only read.
+    Read,
+    /// Anything else that takes it: returned, bound by a `let`, taken apart
+    /// by a `match`, captured, or handed to an owning parameter.
+    Bail,
+}
+
+/// Natively, whether a parameter is **stored on some paths and dropped on
+/// the others**, which keeps it borrowed although the body consumes it.
+///
+/// `appendUnique(ctx, values, value)` pushes `value` only when `values`
+/// doesn't hold it yet. Owned, every caller hands it a count, so a caller
+/// passing a piece of its own parameter owned that one too, and a fold over
+/// records owned each record it passed a field of: it retained each whole
+/// record to release it again. Borrowed, the push retains `value`, and only
+/// a caller passing a value it no longer needs pays for that, with a release
+/// after the call. So only a parameter its callers mostly hand a value they
+/// keep is asked about ([`Handed`]).
+///
+/// Only a parameter whose every taking use is a store, and that some path
+/// through the body never stores, stays borrowed. A store is a name for the
+/// parameter as an element of a construction, an update's field, or what a
+/// push adds. A name for it is the parameter, a name a `match` on a name
+/// binds out of it, or a `let` of a name: the inliner pastes
+/// `appendUnique` into its caller as `match (term) { .Var(v) => { let value
+/// = v; .. } }`. Anything else that takes one promotes the parameter as
+/// before: a growth or an update of it wants it unique, which a borrow
+/// can't be. So does building a value of the type of a name for it, whose
+/// block a dying name would give ([`Stores::rebuilt`]).
+struct Stores<'a> {
+    /// The parameter, then each name for it, as the walk meets them.
+    names: Vec<LocalId>,
+    locals: &'a typed::Locals,
+    counted: &'a mut dyn Counted,
+    own: &'a Own,
+    growers: &'a Dense<FuncIdx, bool>,
+    self_index: FuncIdx,
+    /// How many stores of the parameter the walk met.
+    stores: usize,
+    /// Whether it met a use that takes the parameter other than a store.
+    other: bool,
+}
+
+impl Stores<'_> {
+    /// Walks `e`, whose value is used as `how`. Answers whether every path
+    /// through `e` stores the parameter.
+    fn go(&mut self, e: &Expr, how: Use) -> bool {
+        // Once another use is met the answer is known: the rest is not
+        // walked.
+        if self.other {
+            return false;
+        }
+        let named = |e: &Expr, names: &[LocalId]| matches!(e.kind, ExprKind::Local(l) if names.contains(&l));
+        // A piece of a name, handed on: `.Some(r.name)`.
+        self.other |= (how != Use::Read)
+            & !named(e, &self.names)
+            & field_root(e).is_some_and(|r| self.names.contains(&r));
+        match &e.kind {
+            ExprKind::Local(l) if self.names.contains(l) => {
+                self.stores += usize::from(how == Use::Store);
+                self.other |= how == Use::Bail;
+                how == Use::Store
+            }
+            ExprKind::Block { stmts, tail } => {
+                let mut always = false;
+                for st in stmts {
+                    always |= match st {
+                        Stmt::Let { pattern, value, .. } if named(value, &self.names) => {
+                            self.name(pattern);
+                            false
+                        }
+                        Stmt::Let { value: x, .. } | Stmt::Expr(x) => self.go(x, Use::Bail),
+                    };
+                }
+                tail.iter().fold(always, |a, t| self.go(t, how) | a)
+            }
+            ExprKind::If { cond, then, else_ } => {
+                let c = self.go(cond, Use::Read);
+                let t = self.go(then, how);
+                c | (t & self.go(else_, how))
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                let s = if named(scrutinee, &self.names) {
+                    arms.iter().for_each(|a| self.name(&a.pattern));
+                    false
+                } else {
+                    self.go(scrutinee, Use::Bail)
+                };
+                let mut every = true;
+                for a in arms {
+                    a.guard.iter().for_each(|g| {
+                        self.go(g, Use::Read);
+                    });
+                    every &= self.go(&a.body, how);
+                }
+                s | every
+            }
+            // Later entries run only when a jump reaches them.
+            ExprKind::Loop { entries } => {
+                let always: Vec<bool> = entries.iter().map(|x| self.go(x, how)).collect();
+                always.first() == Some(&true)
+            }
+            // The right side runs only sometimes.
+            ExprKind::And { lhs, rhs } | ExprKind::Or { lhs, rhs } => {
+                let always = self.go(lhs, Use::Read);
+                self.go(rhs, Use::Read);
+                always
+            }
+            ExprKind::CallFunc { func, args } => {
+                let row = self.own.get(*func);
+                let grows = grower(self.growers, *func);
+                self.args(args, |k| match row.get(k) {
+                    Some(ir::Ownership::Borrow) => Use::Read,
+                    _ if grows && k > 0 => Use::Store,
+                    _ => Use::Bail,
+                })
+            }
+            ExprKind::Continue { func, args, .. } => {
+                let row = self.own.get(func.unwrap_or(self.self_index));
+                self.args(args, |k| match row.get(k) {
+                    Some(ir::Ownership::Borrow) => Use::Read,
+                    _ => Use::Bail,
+                })
+            }
+            ExprKind::StructLit { fields: args, .. }
+            | ExprKind::EnumLit { args, .. }
+            | ExprKind::Tuple(args)
+            | ExprKind::Array { elems: args, .. } => {
+                self.other |= self.rebuilt(e);
+                self.args(args, |_| Use::Store)
+            }
+            ExprKind::StructUpdate { base, updates, .. } => {
+                self.other |= self.rebuilt(e);
+                let based = self.go(base, Use::Bail);
+                updates
+                    .iter()
+                    .fold(based, |a, (_, u)| self.go(u, Use::Store) | a)
+            }
+            // What an indirect call, a closure, a context or a `?` is
+            // handed, it takes.
+            ExprKind::CallValue { .. }
+            | ExprKind::Closure { .. }
+            | ExprKind::CtxLit { .. }
+            | ExprKind::Try { .. } => kids(e).iter().fold(false, |a, k| self.go(k, Use::Bail) | a),
+            _ => kids(e).iter().fold(false, |a, k| self.go(k, Use::Read) | a),
+        }
+    }
+
+    /// Whether `e` builds a value of the type of a name for the parameter.
+    /// Owned, a name that dies there gives the new value its block, so a
+    /// step down a tree that rebuilds the node it took apart allocates
+    /// nothing: borrowed, `treap`'s `increment` copied every node on the
+    /// path and ran 2.8 times as long.
+    fn rebuilt(&self, e: &Expr) -> bool {
+        self.names.iter().any(|n| self.locals.get(*n).ty == e.ty)
+    }
+
+    /// Adds the names `p` binds out of a name for the parameter. One with no
+    /// count holds nothing of the parameter, so it stays out.
+    fn name(&mut self, p: &Pattern) {
+        let mut bound = Vec::new();
+        p.binds(&mut bound);
+        let Stores {
+            names,
+            locals,
+            counted,
+            ..
+        } = self;
+        names.extend(
+            bound
+                .into_iter()
+                .filter(|b| counted.counted(&locals.get(*b).ty) != Answer::No),
+        );
+    }
+
+    /// Walks each argument, used as `how` says for its place. Answers
+    /// whether any of them stores the parameter on every path.
+    fn args(&mut self, args: &[Expr], how: impl Fn(usize) -> Use) -> bool {
+        args.iter()
+            .enumerate()
+            .fold(false, |a, (k, x)| self.go(x, how(k)) | a)
+    }
 }
 
 /// The local fixpoint over one strongly connected component, against the
