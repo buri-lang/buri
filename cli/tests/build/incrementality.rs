@@ -4041,3 +4041,62 @@ fn an_edit_inside_a_long_literal_re_runs_its_suite() {
     edited.exits(1);
     assert_eq!(status(&edited, "test //lib/long"), "run");
 }
+
+/// Two packages may each hold a file at the same path inside them. A suite
+/// reaching both sees each one's own code, before and after an edit to one.
+#[test]
+fn like_named_files_in_two_packages_stay_apart() {
+    let scratch = Scratch::repo("like-named-files");
+    for (package, deps) in [("a", "    dependencies: [\"//lib/b\"]\n"), ("b", "")] {
+        scratch.write(
+            &format!("lib/{package}/BUILD.buri"),
+            &format!(
+                "library {{\n    sources: [\"src/util/m.buri\"]\n{deps}    \
+                 visibility: [\"//visibility:public\"]\n\n    \
+                 test {{\n        sources: [\"test/t.buri\"]\n    }}\n}}\n"
+            ),
+        );
+        scratch.write(
+            &format!("lib/{package}/lib.buri"),
+            &format!(
+                "from \"//lib/{package}/src/util/m.buri\" import {{ value }};\n\n\
+                 export fn {package}(): Int {{\n    value()\n}}\n"
+            ),
+        );
+    }
+    let value = |package: &str, n: i32| {
+        scratch.write(
+            &format!("lib/{package}/src/util/m.buri"),
+            &format!("export fn value(): Int {{\n    {n}\n}}\n"),
+        )
+    };
+    scratch.write(
+        "lib/a/test/t.buri",
+        "from \"core/testing/assert\" import * as assert;\n\
+         from \"//lib/a\" import { a };\n\
+         from \"//lib/b\" import { b };\n\n\
+         test \"t\" {\n    assert.equal(a() * 10 + b(), 12);\n}\n",
+    );
+    scratch.write(
+        "lib/b/test/t.buri",
+        "from \"core/testing/assert\" import * as assert;\n\
+         from \"//lib/b\" import { b };\n\n\
+         test \"t\" {\n    assert.equal(b(), b());\n}\n",
+    );
+    for (a, b, passes) in [
+        (1, 2, true),
+        (1, 3, false),
+        (1, 2, true),
+        (4, 2, false),
+        (1, 2, true),
+    ] {
+        value("a", a);
+        value("b", b);
+        let run = scratch.run(&["test", "//lib/a"]);
+        if passes {
+            run.ok();
+        } else {
+            run.exits(1).silent_about("cached");
+        }
+    }
+}
