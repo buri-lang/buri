@@ -1981,7 +1981,7 @@ fn converge_scc(
         for &m in scc {
             changed |= promote_consuming(counted, m, own, pieces, consumed);
         }
-        for (target, k) in loop_variables_taken(own, scc) {
+        for (target, k) in loop_variables_taken(own, scc, pieces.is_some()) {
             match own.get_mut(target).get_mut(k) {
                 Some(o) if *o == ir::Ownership::Borrow => {
                     *o = ir::Ownership::Own;
@@ -2015,7 +2015,11 @@ fn converge_scc(
 /// call, and the next iteration's borrowed variable is held the same way, so a
 /// descent down a tree borrows the whole way rather than retaining each node
 /// it passes through and releasing the one before.
-fn loop_variables_taken(own: &Own, scc: &[Member]) -> Vec<(FuncIdx, usize)> {
+///
+/// Natively, so is a name bound out of an element of a tuple the `match` is
+/// on, where that element is such a read: `(.N(x), .N(y)) => order(x, y)`
+/// in a comparison that matches on `(a, b)` ([`Scan::lent_tuple`]).
+fn loop_variables_taken(own: &Own, scc: &[Member], native: bool) -> Vec<(FuncIdx, usize)> {
     let mut out: Vec<(FuncIdx, usize)> = Vec::new();
     // A body with no `Continue` hands nothing on, so it isn't walked.
     for &Member {
@@ -2038,12 +2042,26 @@ fn loop_variables_taken(own: &Own, scc: &[Member]) -> Vec<(FuncIdx, usize)> {
         // reads them.
         typed::walk(body, &mut |e| match &e.kind {
             ExprKind::Match { scrutinee, arms } => {
+                let lend = |p: &Pattern, lent: &mut HashSet<LocalId>| {
+                    let (mut bound, mut fresh) = (Vec::new(), Vec::new());
+                    p.binds(&mut bound);
+                    p.fresh_binds(&mut fresh);
+                    lent.extend(bound.into_iter().filter(|b| !fresh.contains(b)));
+                };
                 if projection_root(scrutinee).is_some_and(|r| lent.contains(&r)) {
                     for a in arms {
-                        let (mut bound, mut fresh) = (Vec::new(), Vec::new());
-                        a.pattern.binds(&mut bound);
-                        a.pattern.fresh_binds(&mut fresh);
-                        lent.extend(bound.into_iter().filter(|b| !fresh.contains(b)));
+                        lend(&a.pattern, &mut lent);
+                    }
+                } else if let (ExprKind::Tuple(elems), true) = (&scrutinee.kind, native) {
+                    for a in arms {
+                        let PatKind::Tuple(ps) = &a.pattern.kind else {
+                            continue;
+                        };
+                        for (p, e) in ps.iter().zip(elems) {
+                            if projection_root(e).is_some_and(|r| lent.contains(&r)) {
+                                lend(p, &mut lent);
+                            }
+                        }
                     }
                 }
             }
@@ -2330,6 +2348,9 @@ struct Grew<'a, 'e> {
 enum Waiting<'e> {
     Let(&'e typed::Pattern, &'e Expr),
     Match(&'e [typed::Arm], &'e Expr),
+    /// Element `k` of a match's tuple scrutinee, taken once an arm keeps a
+    /// name its pattern binds out of that element.
+    Part(&'e [typed::Arm], usize, &'e Expr),
 }
 
 impl<'e> Waiting<'e> {
@@ -2345,6 +2366,13 @@ impl<'e> Waiting<'e> {
             Waiting::Match(arms, scrutinee) => {
                 arms.iter().any(|a| keeps(&a.pattern)).then_some(scrutinee)
             }
+            Waiting::Part(arms, k, element) => arms
+                .iter()
+                .any(|a| match &a.pattern.kind {
+                    PatKind::Tuple(ps) => ps.get(k).is_some_and(keeps),
+                    _ => keeps(&a.pattern),
+                })
+                .then_some(element),
         }
     }
 }
@@ -2366,6 +2394,9 @@ fn collect_consuming<'e>(
     // after the walk, again each time the set grows. Nothing else the walk
     // adds depends on the set, so the body is walked once.
     let mut waiting: Vec<Waiting<'e>> = Vec::new();
+    // The addresses of the tuples a match takes apart, whose elements are
+    // each taken as a `match` takes its value, natively.
+    let mut scrutinees: Vec<usize> = Vec::new();
     let Grew { grown, bases } = *grew;
     // The tail of a function is returned, and a `let` transfers into a local
     // whose own last use decides the rest, so both count as consuming.
@@ -2424,6 +2455,8 @@ fn collect_consuming<'e>(
         });
     };
     typed::walk(body, &mut |e| match &e.kind {
+        // Outermost first, so the match below has listed it.
+        ExprKind::Tuple(_) if scrutinees.contains(&std::ptr::from_ref(e).addr()) => {}
         ExprKind::StructLit { fields: args, .. }
         | ExprKind::EnumLit { args, .. }
         | ExprKind::Tuple(args)
@@ -2470,7 +2503,22 @@ fn collect_consuming<'e>(
         // Taking a value apart and keeping a piece takes the whole: the piece
         // is a reference into it, and it outlives the match. This is where a
         // uniquely-owned value becomes a dying one.
-        ExprKind::Match { scrutinee, arms } => waiting.push(Waiting::Match(arms, scrutinee)),
+        //
+        // Natively, a tuple the match is on is taken element by element: an
+        // element no arm keeps a name of is only read ([`Scan::lent_tuple`]),
+        // so `match ((a, b))` in a comparison leaves both parameters
+        // borrowed. Taken whole, as a construction takes its parts, each
+        // caller took a count of both to pass them, and the comparison
+        // released both.
+        ExprKind::Match { scrutinee, arms } => match &scrutinee.kind {
+            ExprKind::Tuple(elems) if pieces.is_some() => {
+                scrutinees.push(std::ptr::from_ref(&**scrutinee).addr());
+                for (k, element) in elems.iter().enumerate() {
+                    waiting.push(Waiting::Part(arms, k, element));
+                }
+            }
+            _ => waiting.push(Waiting::Match(arms, scrutinee)),
+        },
         // Natively, a value grown twice in a row — `items.push(ctx, a).push(ctx,
         // b)`, or the same through a `let` — is taken by the first growth. Lent,
         // the first push grew it in place and answered a second count on the
@@ -4726,8 +4774,19 @@ impl Scan<'_> {
         // too ([`Scan::arm`]). Only where no arm needs the whole value kept.
         // Under `sharing` the names then own what they bind, as a `let`'s
         // do, so `(.Some(x), rest) => drain(rest)` hands `rest` on unmarked.
+        // A tuple of such reads is read the same way, element by element
+        // ([`Scan::lent_tuple`]): `match ((a, b))` over two parameters, or
+        // `match ((keys[i], keys[j]))`. Built and owned, it took a count of
+        // every element, released them all after the arms, and made a
+        // parameter it named owned, so every caller took a count to pass it.
+        let lent_tuple = if owns {
+            None
+        } else {
+            self.lent_tuple(scrutinee, id)
+        };
         let built = (!owns
             && peeled.is_none()
+            && lent_tuple.is_none()
             && (fresh(scrutinee, self.lends) || compound(scrutinee))
             && !self.lent_value(scrutinee)
             && self.counted_ty(&scrutinee.ty.clone())
@@ -4759,31 +4818,41 @@ impl Scan<'_> {
         let reads_words = arms
             .iter()
             .any(|a| a.guard.is_some() || binds_something(&a.pattern));
-        let root = match token {
-            Some(_) => None,
-            None if owns || inline || !reads_words => None,
-            None => borrowed_root(peeled.unwrap_or(scrutinee), self.lends)
-                .filter(|r| self.is_counted(*r) && self.owned.contains(r)),
+        // The roots: one for a projection, one per local a lent tuple's
+        // elements are read out of.
+        let roots: Vec<LocalId> = match (token, &lent_tuple) {
+            (Some(_), _) => Vec::new(),
+            _ if owns || inline || !reads_words => Vec::new(),
+            (None, Some(roots)) => roots.clone(),
+            (None, None) => borrowed_root(peeled.unwrap_or(scrutinee), self.lends)
+                .filter(|r| self.is_counted(*r) && self.owned.contains(r))
+                .into_iter()
+                .collect(),
         };
-        let kept = root.filter(|r| !live.contains(r));
+        let kept: Vec<LocalId> = roots
+            .iter()
+            .copied()
+            .filter(|r| !live.contains(r))
+            .collect();
         // Only the arms that read words need the root: each of those holds it
         // and drops it after its own body. One that binds nothing and has no
         // guard is left to dispose of it like any other local, so `.None =>
         // note(log)` hands `log` on unshared beside `.Some(n) => …`. Under a
         // jump the arms are kept whole and the root is held across all of
         // them, as below.
-        let per_arm = kept.filter(|_| !self.jumps_within(id));
+        let jumps = self.jumps_within(id);
+        let per_arm: &[LocalId] = if jumps { &[] } else { &kept };
         let held = self.held.len();
-        if let (Some(r), None) = (kept, per_arm) {
-            self.enliven(live, r);
-        }
-        // Held under a jump even when something after the match keeps the
-        // root live: an enclosing `&&` that defers its drop past the whole
-        // expression, say. The jump forgets that liveness all the same, and
-        // `balance` would drop the root at the jumping arm's entry, before
-        // the jump retains the payload it hands on.
-        if let Some(r) = root.filter(|_| self.jumps_within(id)) {
-            self.held.push(r);
+        if jumps {
+            for r in &kept {
+                self.enliven(live, *r);
+            }
+            // Held under a jump even when something after the match keeps
+            // the root live: an enclosing `&&` that defers its drop past the
+            // whole expression, say. The jump forgets that liveness all the
+            // same, and `balance` would drop the root at the jumping arm's
+            // entry, before the jump retains the payload it hands on.
+            self.held.extend(roots.iter().copied());
         }
         let mut gids: Vec<Option<NodeId>> = Vec::new();
         let mut ids: Vec<NodeId> = Vec::new();
@@ -4811,20 +4880,21 @@ impl Scan<'_> {
         let outer_diverged = std::mem::replace(&mut self.diverged, true);
         let tick = live.tick();
         let left = self.branches(id, live, &mut rows, &mut |me, (a, bid, gid), live| {
-            let holds = per_arm.filter(|_| a.guard.is_some() || binds_something(&a.pattern));
-            // An arm that hands the root on, `.Some(l) => send(ctx, c, l)`,
+            let reads = a.guard.is_some() || binds_something(&a.pattern);
+            let holds: &[LocalId] = if reads { per_arm } else { &[] };
+            // An arm that hands a root on, `.Some(l) => send(ctx, c, l)`,
             // would find it held and every part of it shared. So its names
-            // take counts of their own at its entry instead, and the root
-            // is its own to hand on. Not under a guard, whose names are
+            // take counts of their own at its entry instead, and the roots
+            // are its own to hand on. Not under a guard, whose names are
             // lent and whose arm may not run.
-            let retains = holds.is_some_and(|r| a.guard.is_none() && me.takes(&a.body, r));
-            let holds = holds.filter(|_| !retains);
-            if let Some(r) = holds {
-                me.enliven(live, r);
+            let retains = a.guard.is_none() && holds.iter().any(|r| me.takes(&a.body, *r));
+            let holds: &[LocalId] = if retains { &[] } else { holds };
+            for r in holds {
+                me.enliven(live, *r);
             }
             me.arm(a, *gid, *bid, live, mode, (token, &parts), built, retains);
-            if let Some(r) = holds {
-                me.push(*bid, Position::After, RcOp::DecRef, Target::Local(r));
+            for r in holds {
+                me.push(*bid, Position::After, RcOp::DecRef, Target::Local(*r));
             }
         });
         let arm_jumps = std::mem::replace(&mut self.jumps, outer_jumps);
@@ -4860,6 +4930,7 @@ impl Scan<'_> {
         // arms read the payload.
         let promoted = !owns
             && peeled.is_none()
+            && lent_tuple.is_none()
             && compound(scrutinee)
             && self.counted_ty(&scrutinee.ty.clone());
         let smode = if owns || promoted {
@@ -4869,8 +4940,11 @@ impl Scan<'_> {
         };
         // The scrutinee's read of the root held open is never its last: the
         // arms, or the code after them, dispose of it.
-        if let Some(r) = kept {
-            self.enliven(live, r);
+        for r in &kept {
+            self.enliven(live, *r);
+        }
+        if lent_tuple.is_some() {
+            self.lent_builds.push(std::ptr::from_ref(scrutinee).addr());
         }
         self.expr(scrutinee, sid, live, smode);
         // A scrutinee read for the last time is dropped after the arms, which
@@ -4889,8 +4963,8 @@ impl Scan<'_> {
         // one that reads it at its last read, one that doesn't at its back
         // edges above. Dropping it again before every jump released it twice
         // in an arm that handed it on, as in `.A => loop(xs.push(ctx, r))`.
-        if let (Some(r), None, true) = (kept, per_arm, falls_through) {
-            self.pending.push(r);
+        if jumps && falls_through {
+            self.pending.extend(kept.iter().copied());
         }
         if falls_through {
             self.flush(id);
@@ -4914,6 +4988,7 @@ impl Scan<'_> {
         // fall-through, and only the second was disposing of the `Option`.
         if !owns
             && built.is_none()
+            && lent_tuple.is_none()
             && (fresh(scrutinee, self.lends) || promoted)
             && self.counted_ty(&scrutinee.ty.clone())
         {
@@ -4929,6 +5004,42 @@ impl Scan<'_> {
         // Removing it made a second consuming `match` on the same local — a
         // shape the standard library does not have and a program can — look
         // like a first use, so both matches emitted a drop.
+    }
+
+    /// The locals this function owns that a tuple scrutinee's counted
+    /// elements are words of, where every one of them is a projection of a
+    /// local ([`borrowed_root`]): a match reads such a tuple element by
+    /// element, as it reads a single projection, and holds each root across
+    /// the arms that read words. `None` where the scrutinee is anything
+    /// else, where no element is counted, and under `sharing`.
+    ///
+    /// An element in a block with nothing but a tail is that tail, as for a
+    /// whole scrutinee, and not under a jump, for the same reason.
+    fn lent_tuple(&mut self, scrutinee: &Expr, id: NodeId) -> Option<Vec<LocalId>> {
+        let ExprKind::Tuple(elems) = &scrutinee.kind else {
+            return None;
+        };
+        if self.opts.sharing {
+            return None;
+        }
+        let mut roots: Vec<LocalId> = Vec::new();
+        let mut counted = false;
+        for e in elems {
+            if !self.counted_ty(&e.ty.clone()) {
+                continue;
+            }
+            let t = tail_of(e);
+            if fresh(t, self.lends) || (!std::ptr::eq(t, e) && self.jumps_within(id)) {
+                return None;
+            }
+            let r = borrowed_root(t, self.lends)?;
+            counted = true;
+            // `owned` holds counted locals only.
+            if self.owned.contains(&r) && !roots.contains(&r) {
+                roots.push(r);
+            }
+        }
+        counted.then_some(roots)
     }
 
     /// One arm of [`Scan::match_`], scanned from what is live after the match:

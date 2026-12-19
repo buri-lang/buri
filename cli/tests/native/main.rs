@@ -885,3 +885,8 @@ mod called_lambdas;
 // than timed, on every backend built in.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod lent_builds;
+// Matches on a tuple of values read out of other values: what their arms
+// read, and what a step of a loop over them costs, counted rather than timed,
+// on every backend built in.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod tuple_matches;
