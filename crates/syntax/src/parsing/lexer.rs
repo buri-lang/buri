@@ -830,31 +830,74 @@ impl<'a> Lexed<'a> {
 }
 
 /// What a source file says to the compiler: each token's kind and spelling,
-/// whether a line break comes before it, and every doc comment. Ordinary
-/// comments and other whitespace are left out, so editing them leaves this
-/// unchanged. Appended to `out`; `false`, with `out` unchanged, when lexing
-/// reports an error, since then the bytes matter.
+/// whether a line break comes before it, and every `//!` line. Comments,
+/// `///` lines and other whitespace are left out, so editing them leaves this
+/// unchanged: no program reads a `///` line, only `buri docs`, the language
+/// server and `buri lint`, which key their own work. A `//!` line is kept,
+/// because one after the first item is a compile error that points into it.
+/// Appended to `out`; `false`, with `out` unchanged, when lexing reports an
+/// error, since then the bytes matter.
 pub fn program_text(text: &str, out: &mut Vec<u8>) -> bool {
+    let lexed = lex(text, FileId::NONE);
+    lexed.errors.is_empty() && {
+        program_text_of(&lexed, text, out);
+        true
+    }
+}
+
+/// [`program_text`], then where each token starts: the line breaks since the
+/// token before, and the text before it on its own line. A native program
+/// prints some tokens' line and column when it aborts, so this changes when
+/// a token moves, and not when a comment, a `///` line or trailing blanks do.
+pub fn located_text(text: &str, out: &mut Vec<u8>) -> bool {
     let lexed = lex(text, FileId::NONE);
     if !lexed.errors.is_empty() {
         return false;
     }
+    program_text_of(&lexed, text, out);
+    let src = text.as_bytes();
+    let mut previous_end = 0usize;
+    for record in &lexed.tokens.records {
+        let start = record.loc.start as usize;
+        let gap = src.get(previous_end..start).unwrap_or(&[]);
+        let breaks = gap.iter().filter(|b| **b == b'\n').count();
+        let line = gap
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .map_or(gap, |at| gap.get(at.saturating_add(1)..).unwrap_or(&[]));
+        push_len(out, breaks);
+        push_len(out, line.len());
+        out.extend_from_slice(line);
+        previous_end = record.loc.end as usize;
+    }
+    true
+}
+
+/// `len` in seven-bit groups, low first, each but the last with its high bit set.
+fn push_len(out: &mut Vec<u8>, mut len: usize) {
+    while len >= 0x80 {
+        out.push((len as u8) | 0x80);
+        len >>= 7;
+    }
+    out.push(len as u8);
+}
+
+/// [`program_text`] of a file lexed without an error.
+fn program_text_of(lexed: &Lexed<'_>, text: &str, out: &mut Vec<u8>) {
     let tokens = &lexed.tokens;
     let src = text.as_bytes();
     // A token's spelling is at most its source; each adds a separator, a kind
     // and usually a one-byte length.
     out.reserve(text.len().saturating_add(tokens.len().saturating_mul(3)));
-    let mut trivia = lexed.trivia.iter().peekable();
     let mut module_docs = lexed.module_docs.iter().peekable();
     let records = &tokens.records;
-    // The first token after the next `//!` line, and the next token with doc
-    // lines above it: the tokens before both need nothing but their own bytes.
+    // The first token after the next `//!` line: the tokens before it need
+    // nothing but their own bytes.
     let after = |doc: Option<&&(Location, Span)>| {
         let begins = doc.map_or(u32::MAX, |(_, s)| s.start);
         records.partition_point(|r| r.loc.start < begins)
     };
     let mut next_module_doc = after(module_docs.peek());
-    let mut next_trivia = trivia.peek().map_or(usize::MAX, |(at, _)| *at as usize);
     // Tokens are written to a buffer on the stack and moved to `out` a chunk
     // at a time: a write to a local array is a store, where a push re-reads
     // the vector's length and capacity from memory.
@@ -873,20 +916,8 @@ pub fn program_text(text: &str, out: &mut Vec<u8>) -> bool {
             }
             next_module_doc = after(module_docs.peek());
         }
-        if next_trivia == i {
-            flush(out, &chunk, at);
-            at = 0;
-            while let Some((_, above)) = trivia.next_if(|(t, _)| *t as usize == i) {
-                for line in lexed.doc_lines(above.docs) {
-                    out.extend_from_slice(b"\0///");
-                    out.extend_from_slice(line.as_bytes());
-                    out.push(b'\n');
-                }
-            }
-            next_trivia = trivia.peek().map_or(usize::MAX, |(t, _)| *t as usize);
-        }
         // At least the token at `i`, so the loop moves on.
-        let stop = next_trivia.min(next_module_doc).max(i.saturating_add(1));
+        let stop = next_module_doc.max(i.saturating_add(1));
         let run = records.get(i..stop.min(records.len())).unwrap_or(&[]);
         let at_start = i == 0;
         for (n, record) in run.iter().enumerate() {
@@ -937,12 +968,7 @@ pub fn program_text(text: &str, out: &mut Vec<u8>) -> bool {
             at = 0;
             out.extend_from_slice(&[separator, kind as u8]);
             // Length-prefixed, so two token streams can't spell the same bytes.
-            let mut len = len;
-            while len >= 0x80 {
-                out.push((len as u8) | 0x80);
-                len >>= 7;
-            }
-            out.push(len as u8);
+            push_len(out, len);
             out.extend_from_slice(src.get(start..end).unwrap_or(&[]));
         }
         i = i.saturating_add(run.len());
@@ -951,7 +977,6 @@ pub fn program_text(text: &str, out: &mut Vec<u8>) -> bool {
     for (doc, _) in module_docs {
         out.extend_from_slice(format!("\0//!end:{}\n", lexed.doc(*doc)).as_bytes());
     }
-    true
 }
 
 /// [`program_text`]'s stack buffer, and the room a token's write needs in it:
@@ -2459,7 +2484,6 @@ mod tests {
         let lexed = lex(text, FileId::NONE);
         let (tokens, src) = (&lexed.tokens, text.as_bytes());
         let mut out = Vec::new();
-        let mut trivia = lexed.trivia.iter().peekable();
         let mut module_docs = lexed.module_docs.iter().peekable();
         let mut previous_end = 0usize;
         for i in 0..tokens.len() {
@@ -2467,11 +2491,6 @@ mod tests {
             let (start, end) = (loc.start as usize, loc.end as usize);
             while let Some((at, _)) = module_docs.next_if(|(_, span)| span.start <= loc.start) {
                 out.extend_from_slice(format!("\0//!{i}:{}\n", lexed.doc(*at)).as_bytes());
-            }
-            while let Some((_, above)) = trivia.next_if(|(at, _)| *at as usize == i) {
-                for line in lexed.doc_lines(above.docs) {
-                    out.extend_from_slice(format!("\0///{line}\n").as_bytes());
-                }
             }
             let gap = src.get(previous_end..start).unwrap_or(&[]);
             let broken = i == 0 || kind == TokenKind::Eof || gap.contains(&b'\n');

@@ -19,6 +19,7 @@
 //! | [`cache_cleanup`] | scratch | That a build removes cache entries no build has used for days, at most once a day, and keeps what it or a build beside it uses. |
 //! | [`build_rules`] | scratch | The build graph's rarer shapes — misplaced platform rules, imports that name no module, outputs that collide — and what `gen` leaves alone or keeps from an unsaved editor buffer. |
 //! | [`closed_stdout`] | `example/` | That a reader leaving early, as `head -1` does, ends every command by `SIGPIPE`, quietly, and that a pipe left open prints what a file would. |
+//! | [`edit_loop`] | scratch | What an edit that changes no behaviour costs the next build or test run: a doc comment re-runs no suite, a comment or trailing blanks lowers no body, and an output this host refused is not built again. |
 //! | [`example`] | `example/` | The worked monorepo — the largest body of Buri here — builds, tests, lints and formats clean. |
 //! | [`incrementality`] | scratch | What the cache may and may not do, read off the `--explain` transcript. |
 //! | [`hermeticity`] | scratch | That a spawn is deterministic, that a perturbed environment changes neither bytes nor verdicts, and that concurrent builds leave the cache intact. |
@@ -96,6 +97,7 @@ mod coverage_runs;
 mod cross_runtime;
 mod custom_platforms;
 mod diagnostics_paths;
+mod edit_loop;
 mod example;
 mod executable_identity;
 mod fix_refusals;

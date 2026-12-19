@@ -244,7 +244,7 @@ fn a_damaged_build_record_is_passed_over() {
             }
         }
     }
-    assert_eq!(damaged, 1, "no native build record was found to damage");
+    assert!(damaged > 0, "no native build record was found to damage");
     scratch.run(&["build", "//cmd/app"]).ok().says("cached");
     scratch.run(&["run", "//cmd/app"]).ok().says("native");
 }

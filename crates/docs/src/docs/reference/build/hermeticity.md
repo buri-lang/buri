@@ -123,6 +123,15 @@ past. The build stages a link's objects under `.buri/link/<link-key>/`, with a
 cache produced it. `buri clean` drops that directory; `buri clean --outputs`
 doesn't.
 
+An edit within a comment, a `///` line or the blanks at a line's end leaves
+every token on its line and column, so a build takes the executable or the
+JavaScript module from the cache without lowering a body. An edit that moves a
+token to another line or column lowers again, because an abort names its line
+and column.
+
+A plain build remembers an output it skipped because this host can't build it,
+and skips it again without compiling until one of its sources changes.
+
 No shipping linker links incrementally, so the link itself is always full.
 Instead, an unchanged unit never recompiles, and when no unit's key moved the
 link is skipped, because the link key is the ordered list of unit keys.

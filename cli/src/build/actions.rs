@@ -112,8 +112,12 @@ impl Front {
     reason = "only ever inside a boxed `Front`, so the size is paid once per output"
 )]
 enum Rest {
-    /// A JavaScript artifact, filed under `key`.
-    Js { key: ActionKey },
+    /// A JavaScript artifact, filed under `key` and under `located`, its
+    /// second key ([`located_key`]).
+    Js {
+        key: ActionKey,
+        located: Option<ActionKey>,
+    },
     /// A native one, with its linker.
     Native(Linker),
     /// A native one for a cross target whose runtime is still being built:
@@ -252,27 +256,41 @@ pub fn prepare_output(
     // of, and the module *fetches* its chunks by name at run time: a hit that
     // reproduced the module and not its chunks would be a program that loads
     // and then cannot find half of itself.
+    let hit = |record: Vec<u8>, diagnostics: &mut Diagnostics| {
+        let parts = decode_parts(&record)?;
+        // A module no rule lists that has changed since makes it a miss.
+        let [reads, module, stylesheet, chunks @ ..] = parts.as_slice() else {
+            return None;
+        };
+        if !reads_hold(&session.root, reads) {
+            return None;
+        }
+        crate::build::create_parent(&path);
+        (write_output(&path, module.as_bytes()).is_ok()
+            && write_companions(&path, stylesheet, chunks, diagnostics))
+        .then_some(module.len())
+    };
+    let located = located_key(session, target, output, flags, Action::Link);
     if !flags.force {
-        if let Some(parts) = cache.get(&key).and_then(|b| decode_parts(&b)) {
-            // A module no rule lists that has changed since makes it a miss.
-            let held = match parts.as_slice() {
-                [reads, rest @ ..] if reads_hold(&session.root, reads) => rest,
-                _ => &[],
-            };
-            if let [module, stylesheet, chunks @ ..] = held {
-                crate::build::create_parent(&path);
-                if write_output(&path, module.as_bytes()).is_ok()
-                    && write_companions(&path, stylesheet, chunks, &mut diagnostics)
-                {
-                    explain_link(crate::build::cache::Status::Cached);
-                    return Prepared::Done(Ok(Artifact {
-                        target,
-                        path,
-                        bytes: module.len(),
-                        cached: true,
-                    }));
+        let mut found = cache.get(&key).and_then(|r| hit(r, &mut diagnostics));
+        if found.is_none() {
+            if let Some((located, record)) = located.as_ref().and_then(|l| Some((l, cache.get(l)?)))
+            {
+                found = hit(record.clone(), &mut diagnostics);
+                // Filed under these bytes too, so the next build skips this lookup.
+                if found.is_some() && located != &key {
+                    cache.put(&key, &record);
                 }
             }
+        }
+        if let Some(bytes) = found {
+            explain_link(crate::build::cache::Status::Cached);
+            return Prepared::Done(Ok(Artifact {
+                target,
+                path,
+                bytes,
+                cached: true,
+            }));
         }
     }
     explain_link(crate::build::cache::Status::Run);
@@ -281,7 +299,7 @@ pub fn prepare_output(
         diagnostics,
         cache,
         path,
-        rest: Rest::Js { key },
+        rest: Rest::Js { key, located },
     }))
 }
 
@@ -301,8 +319,8 @@ pub fn finish_output(
         rest,
         ..
     } = *front;
-    let key = match rest {
-        Rest::Js { key } => key,
+    let (key, located) = match rest {
+        Rest::Js { key, located } => (key, located),
         Rest::Native(linker) => {
             let native = Native {
                 linker,
@@ -350,7 +368,10 @@ pub fn finish_output(
     let parts = [&reads, &compiled.module, &compiled.stylesheet]
         .into_iter()
         .chain(&compiled.chunks);
-    cache.put(&key, &encode_parts(parts.map(String::as_str)));
+    let record = encode_parts(parts.map(String::as_str));
+    for key in std::iter::once(&key).chain(&located) {
+        cache.put(key, &record);
+    }
     crate::build::create_parent(&path);
     if let Err(e) = write_output(&path, compiled.module.as_bytes()) {
         diagnostics.push(
@@ -861,6 +882,24 @@ pub fn action_key(
     action: Action,
 ) -> ActionKey {
     action_key_as(session, target, output, flags, action, Content::Bytes)
+}
+
+/// An artifact's second key: [`action_key`] over each source's tokens and
+/// where each starts ([`Content::Located`]).
+///
+/// An artifact names a place in its source by line and column, never by byte
+/// offset, and reads no comment. So an edit to a comment, a `///` line or
+/// trailing blanks finds it without lowering a body. None for a coverage build,
+/// whose counters are named by byte offset.
+fn located_key(
+    session: &Session,
+    target: TargetId,
+    output: &Output,
+    flags: &Flags,
+    action: Action,
+) -> Option<ActionKey> {
+    (!flags.coverage)
+        .then(|| action_key_as(session, target, output, flags, action, Content::Located))
 }
 
 /// [`action_key`], with how the closure's sources are read named.
@@ -1618,16 +1657,24 @@ pub enum Content {
     /// What the compiler sees ([`crate::parsing::lexer::program_text`]). A test
     /// verdict's key, so a comment or whitespace edit reuses the cached pass.
     Program,
+    /// What the compiler sees and where each token is
+    /// ([`crate::parsing::lexer::located_text`]). A native artifact's second
+    /// key ([`located_front_key`]).
+    Located,
 }
 
 /// A file's contents as [`Content::Program`] reads them: a `.buri` file's
 /// program text, any other file's bytes, tagged so the two readings never meet.
 pub fn read_as(rel: &str, bytes: &[u8]) -> Vec<u8> {
+    read_with(rel, bytes, b'p', crate::parsing::lexer::program_text)
+}
+
+/// [`read_as`] with how a `.buri` file is read, and the tag that reading is
+/// told apart by.
+fn read_with(rel: &str, bytes: &[u8], tag: u8, text_of: fn(&str, &mut Vec<u8>) -> bool) -> Vec<u8> {
     if rel.ends_with(".buri") {
-        let mut out = vec![b'p'];
-        if std::str::from_utf8(bytes)
-            .is_ok_and(|text| crate::parsing::lexer::program_text(text, &mut out))
-        {
+        let mut out = vec![tag];
+        if std::str::from_utf8(bytes).is_ok_and(|text| text_of(text, &mut out)) {
             crate::profile::work(crate::profile::Work::ProgramBytesKeyed, out.len());
             return out;
         }
@@ -1751,6 +1798,12 @@ fn digests(
         let digest = crate::build::read_source(&dir.join(rel), |bytes| match content {
             Content::Bytes => hash_bytes(bytes),
             Content::Program => hash_bytes(&read_as(rel, bytes)),
+            Content::Located => hash_bytes(&read_with(
+                rel,
+                bytes,
+                b'l',
+                crate::parsing::lexer::located_text,
+            )),
         })
         .ok()?;
         crate::profile::work(work, 1);
@@ -4363,6 +4416,30 @@ fn objects_named(
     // calls, after which no call reads `actor.start` any more.
     let cross_calls = cross_calls(program, back_target);
     derive_for_native(program, profile);
+    // The **target's** runtime capabilities, which are the host's for a host
+    // build and the cross archive's for a cross one. The host's own gaps are
+    // the seam `WithRuntime` has always had, and a cross target is against an
+    // archive with fewer features — net-off and crypto-off on the first one
+    // (`runtime_cross`) — so its gaps are folded in here, where the target is
+    // known. On a host build `net`/`crypto` are the host's and the two halves
+    // are the same keys. Refused before lowering, which a refused program
+    // would only waste.
+    let (net, crypto) = runtime_features_for(back_target);
+    let cross = (!link::is_host_target(back_target)).then(|| variant_of(back_target));
+    let mut gaps = backend::networking_gap(program);
+    gaps.extend(backend::cryptography_gap(program));
+    gaps.extend(backend::networking_gap_when(program, net));
+    gaps.extend(backend::cryptography_gap_when(program, crypto));
+    if !gaps.is_empty() {
+        return Err(refuse_missing(
+            &name,
+            gaps,
+            program,
+            (net, crypto),
+            cross.as_deref().map(|output| (output, &cross_calls)),
+            diagnostics,
+        ));
+    }
     let cache = Cache::open(root);
     // Lowered once, here: for the unit *keys*, for the backend to resolve its
     // intrinsic keys against, and for the bytes. Lowering it a second time was
@@ -4400,23 +4477,9 @@ fn objects_named(
         crate::build::counted::Count::FunctionsReused,
         fixed.len() as u64,
     );
-    // The **target's** runtime capabilities, which are the host's for a host
-    // build and the cross archive's for a cross one. The host's own gaps are
-    // the seam `WithRuntime` has always had, and a cross target is against an
-    // archive with fewer features — net-off and crypto-off on the first one
-    // (`runtime_cross`) — so its gaps are folded in here, where the target is
-    // known. On a host build `net`/`crypto` are the host's and the two halves
-    // are the same keys.
-    let (net, crypto) = runtime_features_for(back_target);
-    let cross = (!link::is_host_target(back_target)).then(|| variant_of(back_target));
-    let mut gaps = backend::networking_gap(program);
-    gaps.extend(backend::cryptography_gap(program));
-    gaps.extend(backend::networking_gap_when(program, net));
-    gaps.extend(backend::cryptography_gap_when(program, crypto));
     let mut backend = match backend.resolve(&lowered) {
         Ok(ready) => ready,
-        Err((name, mut keys)) => {
-            keys.extend(gaps);
+        Err((name, keys)) => {
             return Err(refuse_missing(
                 name,
                 keys,
@@ -4427,17 +4490,6 @@ fn objects_named(
             ));
         }
     };
-    if !gaps.is_empty() {
-        let name = backend.backend().name();
-        return Err(refuse_missing(
-            name,
-            gaps,
-            program,
-            (net, crypto),
-            cross.as_deref().map(|output| (output, &cross_calls)),
-            diagnostics,
-        ));
-    }
 
     // Rendering and hashing every unit is codegen's work whether or not a unit
     // turns out to be cached, so `BURI_PROFILE` bills it to `emit`.
@@ -4695,11 +4747,14 @@ enum Recorded {
     Miss(Box<Linker>),
 }
 
-/// A native output's linker, with the key its record is filed under and its
+/// A native output's linker, with the keys its record is filed under and its
 /// label.
 struct Linker {
     driver: link::CDriver,
     front: ActionKey,
+    /// The record's second key, over where each token is rather than every
+    /// byte, or none for a coverage build ([`located_front_key`]).
+    located: Option<ActionKey>,
     label: String,
 }
 
@@ -4717,10 +4772,11 @@ fn native_record(
     let linker = linker_for(output, flags, diagnostics).ok_or(())?;
     explain_closure(session, target, output, flags);
     let label = session.workspace.label(target);
-    let front = native_front_key(session, target, output, flags, &linker);
+    let front = native_front_key(session, target, output, flags, &linker, Content::Bytes);
+    let hit =
+        |key: &ActionKey| native_from_record(session, cache, key, &label, output, flags, path);
     if !flags.force {
-        if let Some(bytes) = native_from_record(session, cache, &front, &label, output, flags, path)
-        {
+        if let Some(bytes) = hit(&front) {
             return Ok(Recorded::Hit(Artifact {
                 target,
                 path: path.to_path_buf(),
@@ -4729,11 +4785,93 @@ fn native_record(
             }));
         }
     }
+    let located = located_front_key(session, target, output, flags, &linker);
+    if let Some(located) = located.as_ref().filter(|_| !flags.force) {
+        if let Some(bytes) = hit(located) {
+            // Filed under these bytes too, so the next build skips this lookup.
+            if let Some(record) = cache.get(located) {
+                cache.put(&front, &record);
+            }
+            return Ok(Recorded::Hit(Artifact {
+                target,
+                path: path.to_path_buf(),
+                bytes,
+                cached: true,
+            }));
+        }
+    }
+    // A cross program this host's runtime for it can't build, refused before:
+    // a build that only skips the output needs no more than the refusal.
+    if flags.output.is_none() && !flags.force {
+        let refused = std::iter::once(&front)
+            .chain(&located)
+            .find_map(|key| refusals_from_record(session, cache, key));
+        if let Some(codes) = refused {
+            let at = target_of(output);
+            for code in codes {
+                diagnostics.push(
+                    Diagnostic::templated(&code, Span::NONE)
+                        .with_bind("output", variant_of(at))
+                        .with_bind("host", host_name())
+                        .with_bind("call", "the program"),
+                );
+            }
+            return Err(());
+        }
+    }
     Ok(Recorded::Miss(Box::new(Linker {
         driver: linker,
         front,
+        located,
         label,
     })))
+}
+
+/// The refusals a cross build is filed with, when they are all it said: only
+/// the cross runtime, not the program, can change them.
+const CROSS_REFUSALS: [&str; 2] = [
+    "cross-networking-unavailable",
+    "cross-cryptography-unavailable",
+];
+
+/// The record of a cross build refused for what its runtime lacks: each
+/// refusal's code, then the reads [`native_from_record`] checks. None when the
+/// build said anything else.
+fn refusal_record(target: Target, refused: &Diagnostics, reads: &str) -> Option<Vec<u8>> {
+    if link::is_host_target(target) {
+        return None;
+    }
+    let codes: Option<Vec<&str>> = refused
+        .items
+        .iter()
+        .filter(|d| d.is_error())
+        .map(|d| d.code.as_deref().filter(|c| CROSS_REFUSALS.contains(c)))
+        .collect();
+    let codes = codes.filter(|codes| !codes.is_empty())?.join("\n");
+    Some(encode_parts(["refused", &codes, reads].into_iter()))
+}
+
+/// The codes a [`refusal_record`] under `key` holds, when every read it lists
+/// is unchanged.
+fn refusals_from_record(session: &Session, cache: &Cache, key: &ActionKey) -> Option<Vec<String>> {
+    let [refused, codes, reads] = decode_parts(&cache.get(key)?)?.try_into().ok()?;
+    (refused == "refused" && reads_hold(&session.root, &reads))
+        .then(|| codes.lines().map(str::to_string).collect())
+}
+
+/// A native artifact's record's second key: [`native_front_key`] over each
+/// source's tokens and where each starts, as [`located_key`] is. A unit's key
+/// holds everything a function holds but its span, and its aborts' places as
+/// line and column ([`unit_hashes`]).
+fn located_front_key(
+    session: &Session,
+    target: TargetId,
+    output: &Output,
+    flags: &Flags,
+    linker: &link::CDriver,
+) -> Option<ActionKey> {
+    (!flags.coverage)
+        .then(|| native_front_key(session, target, output, flags, linker, Content::Located))
 }
 
 /// What [`finish_native`] links with and files under.
@@ -4754,11 +4892,13 @@ fn finish_native(
     mut diagnostics: Diagnostics,
 ) -> Result<Artifact, Diagnostics> {
     let Native {
-        linker: Linker {
-            driver: linker,
-            front,
-            label,
-        },
+        linker:
+            Linker {
+                driver: linker,
+                front,
+                located,
+                label,
+            },
         cache,
         path,
     } = native;
@@ -4781,7 +4921,14 @@ fn finish_native(
         &mut program,
         tables,
         &mut diagnostics,
-    )?;
+    )
+    .inspect_err(|refused| {
+        if let Some(record) = refusal_record(target_of(output), refused, &reads) {
+            for front in std::iter::once(&front).chain(&located) {
+                cache.put(front, &record);
+            }
+        }
+    })?;
     let prefix = session.workspace.package(target.package).path.clone();
     let hit = match link_cached(
         &session.root,
@@ -4794,7 +4941,10 @@ fn finish_native(
         &prefix,
     ) {
         Ok((key, hit)) => {
-            cache.put(&front, &encode_native_record(&key, &objects.rows, &reads));
+            let record = encode_native_record(&key, &objects.rows, &reads);
+            for front in std::iter::once(&front).chain(&located) {
+                cache.put(front, &record);
+            }
             hit
         }
         Err(errors) => {
@@ -4837,8 +4987,9 @@ fn native_front_key(
     output: &Output,
     flags: &Flags,
     linker: &link::CDriver,
+    content: Content,
 ) -> ActionKey {
-    let sources = action_key_as(session, target, output, flags, Action::Link, Content::Bytes);
+    let sources = action_key_as(session, target, output, flags, Action::Link, content);
     let mut k = KeyBuilder::new(Action::Build, flags.mode);
     k.input("native-artifact", b"");
     k.dependency(&sources);

@@ -268,8 +268,8 @@ fn a_warm_run_builds_nothing_and_runs_only_the_failures() {
 /// passing suite and builds nothing at all, and an edit that changes what it
 /// computes re-runs every suite above it.
 ///
-/// The edit adds a comment line, a trailing comment and indentation. A doc
-/// comment is not in it, because a doc comment is part of what a suite reads.
+/// The edit adds a comment line, a doc comment, a trailing comment and
+/// indentation.
 #[test]
 fn a_comment_edit_to_the_shared_library_re_runs_no_passing_suite() {
     let scratch = monorepo("monorepo-comment");
@@ -277,7 +277,7 @@ fn a_comment_edit_to_the_shared_library_re_runs_no_passing_suite() {
 
     scratch.write(
         BASE,
-        "// Where every value starts.\nexport fn base(): Int {\n        20 // twenty\n}\n",
+        "// Where every value starts.\n/// The base.\nexport fn base(): Int {\n        20 // twenty\n}\n",
     );
     let commented = scratch.run(&["test", "//...", "--explain"]);
     ran_only_the_failures(&first, &commented, "a comment edit");
