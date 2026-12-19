@@ -1080,10 +1080,11 @@ from "core/io" import * as io;
 struct Pair { n: Int, tags: [Str] }
 
 /// The projection shape: `stale` is words copied out of `pair`, and nothing
-/// reads it.
-export fn projected(pair: Pair): Int {
+/// reads it. Returning `pair` makes it owned: a borrowed one binds `stale`
+/// with no count at all.
+export fn projected(pair: Pair): Pair {
   let stale = pair.tags;
-  pair.n
+  pair
 }
 
 /// The alias shape: `stale` is a second name for `tags`, which is read again
@@ -1097,7 +1098,7 @@ export fn aliased(tags: [Str]): [Str] {
 export fn main(host: NodeHost): Result<(), Str> {
   let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
   let p = Pair { n: 1, tags: ["a"] };
-  let _ = io.println(ctx, "${projected(p)} ${aliased(["b"]).length()}").ignore();
+  let _ = io.println(ctx, "${projected(p).n} ${aliased(["b"]).length()}").ignore();
   .Ok(())
 }
 "#;

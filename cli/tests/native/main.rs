@@ -873,3 +873,8 @@ mod streamed_builders;
 // timed, on every backend built in.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod called_lambdas;
+// Functions that answer a value built from parts of a borrowed argument: what
+// their callers read, and what a lookup through one costs, counted rather
+// than timed, on every backend built in.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod lent_builds;

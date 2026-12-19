@@ -1284,6 +1284,7 @@ fn scan_func(
                 opts,
                 lent,
                 lends: &answers.lent,
+                lent_builds: Vec::new(),
             };
             let n = f.locals.len();
             scan.owned.reset(n);
@@ -1324,6 +1325,7 @@ fn scan_func(
             // A function that lends its answer hands back words of its
             // argument, and takes no count for them.
             let answers_with = if answers.lent(i).is_some() {
+                lent_builds(body, &mut scan.lent_builds);
                 Mode::Borrow
             } else {
                 Mode::Own
@@ -2218,13 +2220,35 @@ fn lends_tails(
     calls: &Lends<'_>,
 ) -> bool {
     match &e.kind {
-        ExprKind::Block { tail: Some(t), .. } => lends_tails(t, at, names, counted, calls),
+        ExprKind::Block {
+            stmts,
+            tail: Some(t),
+        } => {
+            // A `let` of a projection of one of `names`, or of a call that
+            // lends out of one, binds more of them: `Scan::aliases` holds
+            // each with no count of its own.
+            let before = names.len();
+            for s in stmts {
+                let Stmt::Let { pattern, value, .. } = s else {
+                    continue;
+                };
+                if lent_value(value, names, calls) {
+                    let (mut bound, mut fresh) = (Vec::new(), Vec::new());
+                    pattern.binds(&mut bound);
+                    pattern.fresh_binds(&mut fresh);
+                    names.extend(bound.into_iter().filter(|b| !fresh.contains(b)));
+                }
+            }
+            let ok = lends_tails(t, at, names, counted, calls);
+            names.truncate(before);
+            ok
+        }
         ExprKind::If { then, else_, .. } => {
             lends_tails(then, at, names, counted, calls)
                 && lends_tails(else_, at, names, counted, calls)
         }
         ExprKind::Match { scrutinee, arms } => {
-            let binds = rooted(scrutinee, names);
+            let binds = lent_value(scrutinee, names, calls);
             arms.iter().all(|a| {
                 let before = names.len();
                 if binds {
@@ -2249,8 +2273,49 @@ fn lends_tails(
         ExprKind::Continue {
             func: None, args, ..
         } => args.get(at).is_some_and(|a| rooted(a, names)),
-        ExprKind::EnumLit { args, .. } => args.iter().all(|a| counted.counted(&a.ty) == Answer::No),
+        // A value built here out of what the other tails may answer: its
+        // words are those of `names`, and it holds no count of its own. Not
+        // where a part is boxed, which is a block this function allocates.
+        ExprKind::StructLit { .. } | ExprKind::EnumLit { .. } | ExprKind::Tuple(_) => {
+            kids(e).into_iter().all(|a| {
+                counted.counted(&a.ty) == Answer::No
+                    || (!counted.boxes(&e.ty, &a.ty) && lends_tails(a, at, names, counted, calls))
+            })
+        }
         _ => false,
+    }
+}
+
+/// The values a lending function builds on its tails, by address: the
+/// constructs [`lends_tails`] let through, and those nested in them.
+fn lent_builds(e: &Expr, out: &mut Vec<usize>) {
+    match &e.kind {
+        ExprKind::Block { tail: Some(t), .. } => lent_builds(t, out),
+        ExprKind::If { then, else_, .. } => {
+            lent_builds(then, out);
+            lent_builds(else_, out);
+        }
+        ExprKind::Match { arms, .. } => arms.iter().for_each(|a| lent_builds(&a.body, out)),
+        ExprKind::Loop { entries } => entries.iter().for_each(|x| lent_builds(x, out)),
+        ExprKind::StructLit { .. } | ExprKind::EnumLit { .. } | ExprKind::Tuple(_) => {
+            out.push(std::ptr::from_ref(e).addr());
+            kids(e).into_iter().for_each(|k| lent_builds(k, out));
+        }
+        _ => {}
+    }
+}
+
+/// Whether a `let` of `value` binds words of one of `names` with no count
+/// of its own: a projection of one, or a call that lends out of one, seen
+/// through blocks with nothing but a tail ([`lends_tails`]).
+fn lent_value(value: &Expr, names: &[LocalId], calls: &Lends<'_>) -> bool {
+    match &value.kind {
+        ExprKind::Block {
+            stmts,
+            tail: Some(t),
+        } if stmts.is_empty() => lent_value(t, names, calls),
+        ExprKind::CallFunc { func, args } => calls(*func, args, names),
+        _ => rooted(value, names),
     }
 }
 
@@ -3197,6 +3262,10 @@ struct Scan<'a> {
     /// [`Answers::lent`]: the functions whose answer is words of one of
     /// their arguments, and which argument.
     lends: &'a Dense<FuncIdx, Option<usize>>,
+    /// The addresses of the values a lending function builds on its tails
+    /// ([`lent_builds`]): each holds words of the argument it lends out of,
+    /// so its parts are read rather than taken. Empty in any other function.
+    lent_builds: Vec<usize>,
 }
 
 impl Scan<'_> {
@@ -4556,6 +4625,18 @@ impl Scan<'_> {
                     self.push(id, Position::After, RcOp::IncRef, Target::Node(id));
                 }
             }
+            // A value a lending function answers, built out of words of the
+            // argument it lends out of: its parts are read, not taken.
+            ExprKind::StructLit { .. } | ExprKind::EnumLit { .. } | ExprKind::Tuple(_)
+                if mode == Mode::Borrow
+                    && self.lent_builds.contains(&std::ptr::from_ref(e).addr()) =>
+            {
+                for (k, kid) in kids(e).iter().enumerate().rev() {
+                    let kid_id = self.child(id, k);
+                    self.expr(kid, kid_id, live, Mode::Borrow);
+                }
+                self.flush(id);
+            }
             _ => self.children(e, id, live),
         }
     }
@@ -4626,11 +4707,27 @@ impl Scan<'_> {
             None => self.split(scrutinee, arms, live),
         };
         let owns = token.is_some() || !parts.is_empty();
+        // A block with nothing but a tail that reads words of a local is
+        // that read: `middle::inline` writes `match ({ lookup(m.root, k) })`
+        // for `match (m.get(k))`, and `match ({ { lookup(s.slots.root, id) } })`
+        // for a method that calls `get`. It binds words of the local, as the
+        // bare read would, so it is neither built nor owned here, and the
+        // local is held across the arms as it is for the bare read.
+        //
+        // Not under a jump. A loop that matched on a lookup in its state and
+        // handed the state on to its next round, `.Some(x) => loop(ctx,
+        // step(ctx, rest(ctx, s), x))`, crashed that way; it is owned, as
+        // before.
+        let peeled = Some(tail_of(scrutinee))
+            .filter(|t| !std::ptr::eq(*t, scrutinee) && !self.opts.sharing)
+            .filter(|t| borrowed_root(t, self.lends).is_some())
+            .filter(|_| !self.jumps_within(id));
         // A scrutinee the match built dies with it, so its arms take it apart
         // too ([`Scan::arm`]). Only where no arm needs the whole value kept.
         // Under `sharing` the names then own what they bind, as a `let`'s
         // do, so `(.Some(x), rest) => drain(rest)` hands `rest` on unmarked.
         let built = (!owns
+            && peeled.is_none()
             && (fresh(scrutinee, self.lends) || compound(scrutinee))
             && !self.lent_value(scrutinee)
             && self.counted_ty(&scrutinee.ty.clone())
@@ -4665,7 +4762,7 @@ impl Scan<'_> {
         let root = match token {
             Some(_) => None,
             None if owns || inline || !reads_words => None,
-            None => borrowed_root(scrutinee, self.lends)
+            None => borrowed_root(peeled.unwrap_or(scrutinee), self.lends)
                 .filter(|r| self.is_counted(*r) && self.owned.contains(r)),
         };
         let kept = root.filter(|r| !live.contains(r));
@@ -4761,7 +4858,10 @@ impl Scan<'_> {
         // A counted compound scrutinee is owned for `Scan::children`'s reason:
         // borrowed, its tail's alias would be dropped inside it, before the
         // arms read the payload.
-        let promoted = !owns && compound(scrutinee) && self.counted_ty(&scrutinee.ty.clone());
+        let promoted = !owns
+            && peeled.is_none()
+            && compound(scrutinee)
+            && self.counted_ty(&scrutinee.ty.clone());
         let smode = if owns || promoted {
             Mode::Own
         } else {
@@ -5637,8 +5737,21 @@ impl Scan<'_> {
             let Stmt::Let { pattern, value, .. } = s else {
                 continue;
             };
-            let ExprKind::Local(x) = value.kind else {
-                continue;
+            let x = match value.kind {
+                ExprKind::Local(x) => x,
+                // Natively, a projection of a name or a call that lends out
+                // of one is words of that name's blocks, so it is held the
+                // same way ([`alias_root`]) — but only where that name holds
+                // no count of this function's. One it owns may be dying, and
+                // then a field it hands on is moved out of it rather than
+                // shared: `Cluster { ..c, links: bump(ctx, c.links, k) }`
+                // with `bump` pasted in binds `let m = c.links`, and an
+                // alias there put the map at two as it was changed.
+                _ if !self.opts.sharing => match alias_root(value, self.lends) {
+                    Some(x) if !self.owned.contains(&x) => x,
+                    _ => continue,
+                },
+                _ => continue,
             };
             // JavaScript keeps the first case alone, for a plain `let`: its
             // marks are a different question.
@@ -6474,6 +6587,37 @@ fn moved_fields(
         .filter(|f| before.as_ref().is_none_or(|b| b.contains(f)))
         .collect();
     (moved, lent)
+}
+
+/// `e` without the blocks around it that hold nothing but a tail.
+fn tail_of(e: &Expr) -> &Expr {
+    match &e.kind {
+        ExprKind::Block {
+            stmts,
+            tail: Some(t),
+        } if stmts.is_empty() => tail_of(t),
+        _ => e,
+    }
+}
+
+/// The local a `let`'s value is words of, with no count of its own: a
+/// chain of field, tuple index and element reads and calls that lend their
+/// answer ([`infer_lent`]) down to a local, seen through blocks with nothing
+/// but a tail. [`Scan::aliases`] holds what such a `let` binds the way it
+/// holds a borrowed parameter.
+fn alias_root(e: &Expr, lends: &Dense<FuncIdx, Option<usize>>) -> Option<LocalId> {
+    match &e.kind {
+        ExprKind::Local(l) => Some(*l),
+        ExprKind::Field { base, .. }
+        | ExprKind::TupleIndex { base, .. }
+        | ExprKind::Index { base, .. } => alias_root(base, lends),
+        ExprKind::CallFunc { func, args } => alias_root(args.get((*lends.get(*func))?)?, lends),
+        ExprKind::Block {
+            stmts,
+            tail: Some(t),
+        } if stmts.is_empty() => alias_root(t, lends),
+        _ => None,
+    }
 }
 
 /// The local a **field path** starts at: `s`, `s.a`, `s.a.1`, and nothing that
