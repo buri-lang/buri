@@ -3016,6 +3016,73 @@ fn a_suites_read_is_looked_up_once() {
     assert_eq!(looked_up(8), few, "read paths looked up");
 }
 
+/// A suite over a library of `n` modules besides its `lib.buri`.
+fn one_suite_over_a_library_of(n: usize) -> Scratch {
+    let scratch = Scratch::repo("profile-one-suite-over-a-library-of-many-files");
+    let mut imports = String::new();
+    let mut sum = Vec::new();
+    for i in 0..n {
+        scratch.write(
+            &format!("lib/many/m{i}.buri"),
+            &format!("export fn one{i}(): Int {{\n    1\n}}\n"),
+        );
+        imports.push_str(&format!(
+            "from \"//lib/many/m{i}.buri\" import {{ one{i} }};\n"
+        ));
+        sum.push(format!("one{i}()"));
+    }
+    let sources: Vec<String> = (0..n).map(|i| format!("\"m{i}.buri\"")).collect();
+    scratch.write(
+        "lib/many/BUILD.buri",
+        &format!(
+            "library {{\n    sources: [\"lib.buri\", {}]\n    \
+             visibility: [\"//visibility:public\"]\n}}\n",
+            sources.join(", ")
+        ),
+    );
+    scratch.write(
+        "lib/many/lib.buri",
+        &format!(
+            "{imports}\nexport fn count(): Int {{\n    {}\n}}\n",
+            sum.join(" + ")
+        ),
+    );
+    scratch.write(
+        "lib/t/BUILD.buri",
+        "library {\n    dependencies: [\"//lib/many\"]\n\n    \
+         test {\n        sources: [\"test/count.buri\"]\n    }\n}\n",
+    );
+    scratch.write("lib/t/lib.buri", "export fn one(): Int {\n    1\n}\n");
+    scratch.write(
+        "lib/t/test/count.buri",
+        &format!(
+            "from \"core/testing/assert\" import * as assert;\n\
+             from \"//lib/many\" import {{ count }};\n\n\
+             test \"t\" {{\n    assert.equal(count(), {n});\n}}\n"
+        ),
+    );
+    scratch
+}
+
+/// **A test run reads a package's rules once for the files of it a load
+/// read, however many there are.** Each file read the rules of its package
+/// again.
+#[test]
+fn a_package_s_rules_are_read_once_however_many_of_its_files_are_read() {
+    let read = |n: usize| {
+        let run = one_suite_over_a_library_of(n).run_with_env(
+            &["test", "//..."],
+            &[("BURI_PROFILE", "1"), ("BURI_THREADS", "1")],
+        );
+        run.ok();
+        assert_eq!(run.tests_passed(), 1, "{}", indent(&run.all()));
+        work_count(&run.all(), "package rules read for reads")
+    };
+    let few = read(2);
+    assert!(few > Some(0.0), "no package's rules were read");
+    assert_eq!(read(8), few, "package rules read for reads");
+}
+
 /// **A test run looks a generating rule's files up once, however many suites
 /// read its code.** Each suite's record of its reads looked every file the
 /// rule's code was worked out from up among its rules' files again.

@@ -953,8 +953,7 @@ fn unkeyed_reads_over(
     rule_paths: &mut RulePaths,
 ) -> Vec<PathBuf> {
     let workspace = &session.workspace;
-    let mut members: std::collections::HashSet<TargetId> =
-        workspace.closure(target).into_iter().collect();
+    let mut members: crate::hash::Set<TargetId> = workspace.closure(target).into_iter().collect();
     let mut extra: crate::hash::Set<PathBuf> = crate::hash::Set::default();
     for platform in workspace.custom_platforms(target) {
         let (files, platform_members) = platform_inputs(workspace, &platform);
@@ -983,8 +982,7 @@ pub fn suite_unkeyed_reads(
     rule_paths: &mut RulePaths,
 ) -> Vec<PathBuf> {
     let workspace = &session.workspace;
-    let mut members: std::collections::HashSet<TargetId> =
-        workspace.closure(target).into_iter().collect();
+    let mut members: crate::hash::Set<TargetId> = workspace.closure(target).into_iter().collect();
     for (dep, _) in workspace.test_dep_edges(target) {
         members.extend(workspace.closure(dep));
     }
@@ -1099,8 +1097,7 @@ pub fn tool_unkeyed_reads<'p>(
     read: impl Iterator<Item = &'p Path>,
 ) -> Vec<PathBuf> {
     let workspace = &session.workspace;
-    let members: std::collections::HashSet<TargetId> =
-        workspace.closure(tool).into_iter().collect();
+    let members: crate::hash::Set<TargetId> = workspace.closure(tool).into_iter().collect();
     let files = read.map(|p| (p.to_path_buf(), workspace.owning_package(p)));
     let none = crate::hash::Set::default();
     unlisted(
@@ -1160,7 +1157,7 @@ fn worked_out_over<'m>(
 )]
 fn unlisted(
     session: &Session,
-    members: &std::collections::HashSet<TargetId>,
+    members: &crate::hash::Set<TargetId>,
     extra: &crate::hash::Set<PathBuf>,
     files: impl Iterator<Item = (PathBuf, Option<crate::build::workspace::PackageId>)>,
     worked: Vec<TargetId>,
@@ -1177,18 +1174,24 @@ fn unlisted(
         (rule_paths.listers_of(path)).is_some_and(|listers| keyed_by(listers, package))
     };
     let mut unkeyed = Vec::new();
+    // The packages whose member rules are read: a package's files are many,
+    // and its rules need reading once.
+    let mut packages_read: crate::hash::Set<Option<PackageId>> = crate::hash::Set::default();
     for (path, package) in files {
         if extra.contains(&path) {
             continue;
         }
-        match package {
-            Some(package) => rule_paths.read(
-                workspace,
-                workspace
-                    .targets_of(package)
-                    .filter(|m| members.contains(m)),
-            ),
-            None => rule_paths.read(workspace, members.iter().copied()),
+        if packages_read.insert(package) {
+            crate::profile::work(crate::profile::Work::PackageRulesRead, 1);
+            match package {
+                Some(package) => rule_paths.read(
+                    workspace,
+                    workspace
+                        .targets_of(package)
+                        .filter(|m| members.contains(m)),
+                ),
+                None => rule_paths.read(workspace, members.iter().copied()),
+            }
         }
         if !listed(rule_paths, &path, package) {
             unkeyed.push(path);
@@ -1247,8 +1250,8 @@ pub fn held_record<'b>(root: &Path, record: &'b [u8]) -> Option<(String, &'b [u8
 #[derive(Default)]
 pub struct RulePaths {
     read: crate::hash::Set<TargetId>,
-    /// Where in `lists` each path's listers are.
-    listers: crate::hash::Map<PathBuf, u32>,
+    /// Where in `lists` the latest path with each [`path_hash`] is.
+    listers: crate::hash::Map<u64, u32>,
     /// The rules that list each path, in the order the paths were found.
     lists: Vec<Listers>,
     /// Where each generating rule's files ([`crate::build::generators::worked_out_from`])
@@ -1258,9 +1261,12 @@ pub struct RulePaths {
     worked: crate::hash::Map<usize, Worked>,
 }
 
-/// The rules read so far that list one path, and the path's hash.
+/// The rules read so far that list one path, the path, and its hash.
 struct Listers {
     hash: u64,
+    path: PathBuf,
+    /// The path before this one with the same hash.
+    next: Option<u32>,
     rules: Vec<TargetId>,
 }
 
@@ -1278,10 +1284,35 @@ struct Worked {
     seen: usize,
 }
 
-/// A path's hash, as [`RulePaths`]' tables take it.
+/// A path's hash, as [`RulePaths`]' tables take it: its last three
+/// components. Paths equal as paths have equal components, so they hash the
+/// same however they are spelled. `Path`'s own hash reads every byte, a
+/// component at a time, and each loaded module's path is looked up once per
+/// program that holds it.
 fn path_hash(path: &Path) -> u64 {
-    use std::hash::BuildHasher as _;
-    std::hash::BuildHasherDefault::<crate::hash::FxHasher>::default().hash_one(path)
+    use std::hash::Hasher as _;
+    let mut hasher = crate::hash::FxHasher::default();
+    for part in path.components().rev().take(3) {
+        hasher.write(part.as_os_str().as_encoded_bytes());
+    }
+    hasher.finish()
+}
+
+/// Where `path`, whose [`path_hash`] is `hash`, is in `lists`.
+fn listed_at(
+    listers: &crate::hash::Map<u64, u32>,
+    lists: &[Listers],
+    path: &Path,
+    hash: u64,
+) -> Option<u32> {
+    let mut at = listers.get(&hash).copied();
+    while let Some(l) = at.and_then(|at| lists.get(at as usize)) {
+        if l.path == path {
+            return at;
+        }
+        at = l.next;
+    }
+    None
 }
 
 impl RulePaths {
@@ -1291,7 +1322,7 @@ impl RulePaths {
 
     /// The rules read so far that list `path`.
     fn listers_of(&self, path: &Path) -> Option<&[TargetId]> {
-        let at = *self.listers.get(path)?;
+        let at = listed_at(&self.listers, &self.lists, path, path_hash(path))?;
         self.lists.get(at as usize).map(|l| l.rules.as_slice())
     }
 
@@ -1301,18 +1332,20 @@ impl RulePaths {
             if self.read.insert(rule) {
                 let dir = &workspace.package(rule.package).dir;
                 for rel in rule_files(workspace, rule) {
+                    let path = dir.join(rel);
+                    let hash = path_hash(&path);
                     let lists = &mut self.lists;
-                    let at = *self
-                        .listers
-                        .entry(dir.join(rel))
-                        .or_insert_with_key(|path| {
-                            let at = lists.len() as u32;
-                            lists.push(Listers {
-                                hash: path_hash(path),
-                                rules: Vec::new(),
-                            });
-                            at
+                    let at = listed_at(&self.listers, lists, &path, hash).unwrap_or_else(|| {
+                        let at = lists.len() as u32;
+                        let next = self.listers.insert(hash, at);
+                        lists.push(Listers {
+                            hash,
+                            path,
+                            next,
+                            rules: Vec::new(),
                         });
+                        at
+                    });
                     let listers = lists.get_mut(at as usize);
                     listers.into_iter().for_each(|l| l.rules.push(rule));
                 }
@@ -1331,7 +1364,7 @@ impl RulePaths {
         } = self;
         let look_up = |path: &PathBuf| {
             crate::profile::work(crate::profile::Work::GeneratedReadsLookedUp, 1);
-            listers.get(path).copied()
+            listed_at(listers, lists, path, path_hash(path))
         };
         let address = std::sync::Arc::as_ptr(files).cast::<PathBuf>() as usize;
         let known = worked.entry(address).or_insert_with(|| {
@@ -1643,8 +1676,8 @@ fn contribute_all(session: &Session, members: &[TargetId], k: &mut KeyBuilder, c
 fn parts(session: &Session, members: &[TargetId], content: Content) -> Vec<ActionKey> {
     let workspace = &session.workspace;
     let id = |m: &TargetId| {
-        let dir = workspace.package(m.package).dir.clone();
-        (dir, m.kind.name(), content)
+        let dir = workspace.package(m.package).dir.as_os_str();
+        (dir.as_encoded_bytes().to_vec(), m.kind.name(), content)
     };
     let mut parts: Vec<Option<ActionKey>> = {
         let memo = READS
@@ -1723,7 +1756,7 @@ fn digests(
         crate::profile::work(work, 1);
         Some(digest.into())
     };
-    let path = |(dir, rel): &(&std::path::Path, &str)| (dir.join(rel), content);
+    let path = |(dir, rel): &(&std::path::Path, &str)| (path_bytes(dir.join(rel)), content);
     let mut digests: Vec<Option<Option<std::sync::Arc<str>>>> = {
         let memo = READS
             .lock()
@@ -1802,9 +1835,21 @@ const SERIAL_READS: usize = 32;
 #[derive(Default)]
 struct Reads {
     /// The digest of every source a key has read, by path and reading.
-    reads: crate::hash::Map<(PathBuf, Content), Option<std::sync::Arc<str>>>,
-    /// Every rule's [`parts`], by package, kind and reading.
-    parts: crate::hash::Map<(PathBuf, &'static str, Content), ActionKey>,
+    reads: crate::hash::Map<(PathBytes, Content), Option<std::sync::Arc<str>>>,
+    /// Every rule's [`parts`], by package directory, kind and reading.
+    parts: crate::hash::Map<(PathBytes, &'static str, Content), ActionKey>,
+}
+
+/// A path as a map key: its bytes, hashed in one call. `Path`'s own hash
+/// reads it a byte at a time for its separators and hashes each component on
+/// its own, and looking up a key's sources and the units a build claims that
+/// way was a tenth of a large build's `other`. Every path such a map holds is
+/// spelled one way, so two spellings of one file never meet in it.
+type PathBytes = Vec<u8>;
+
+/// `path` as a [`PathBytes`] key.
+fn path_bytes(path: PathBuf) -> PathBytes {
+    path.into_os_string().into_encoded_bytes()
 }
 
 static READS: std::sync::Mutex<Option<Reads>> = std::sync::Mutex::new(None);
@@ -4068,14 +4113,14 @@ impl Flight {
 /// The units one build claimed. Dropping it releases them, emitted or not.
 struct Claimed<'a> {
     units: Vec<Coded<'a>>,
-    names: Vec<PathBuf>,
+    names: Vec<PathBytes>,
     flights: Vec<std::sync::Arc<Flight>>,
 }
 
-type FlightMap = crate::hash::Map<PathBuf, std::sync::Arc<Flight>>;
+type FlightMap = crate::hash::Map<PathBytes, std::sync::Arc<Flight>>;
 
 /// The round each unit was last emitted in, by cache path.
-type LandedMap = crate::hash::Map<PathBuf, u64>;
+type LandedMap = crate::hash::Map<PathBytes, u64>;
 
 /// The round this process is building in. A watch loop's pass, or a language
 /// server's test run, starts a new one.
@@ -4104,7 +4149,7 @@ impl Flights {
     /// Notes that this round emitted the unit at `key`.
     fn land(cache: &Cache, key: &ActionKey) {
         let round = ROUND.load(std::sync::atomic::Ordering::Relaxed);
-        Flights::landed_map().insert(cache.path(key), round);
+        Flights::landed_map().insert(path_bytes(cache.path(key)), round);
     }
 
     /// Whether this round emitted the unit at `key`, for whichever program.
@@ -4114,7 +4159,7 @@ impl Flights {
     /// and `cached` only for one an earlier round or process left.
     fn landed(cache: &Cache, key: &ActionKey) -> bool {
         let round = ROUND.load(std::sync::atomic::Ordering::Relaxed);
-        Flights::landed_map().get(&cache.path(key)) == Some(&round)
+        Flights::landed_map().get(&path_bytes(cache.path(key))) == Some(&round)
     }
 
     fn map() -> std::sync::MutexGuard<'static, FlightMap> {
@@ -4145,7 +4190,7 @@ impl Flights {
         let mut flights = Flights::map();
         for &unit in missing {
             let (_, key) = unit;
-            let name = cache.path(key);
+            let name = path_bytes(cache.path(key));
             let held = flights.get(&name).map(std::sync::Arc::clone).or_else(|| {
                 Flights::landed(cache, key).then(|| std::sync::Arc::new(Flight::new(true)))
             });

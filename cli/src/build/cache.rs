@@ -663,7 +663,9 @@ mod open {
     #[derive(Default)]
     struct Held {
         round: u64,
-        files: crate::hash::Map<PathBuf, std::sync::Arc<Open>>,
+        /// By path bytes, hashed in one call rather than a component at a
+        /// time, as `Path`'s hash does.
+        files: crate::hash::Map<Vec<u8>, std::sync::Arc<Open>>,
     }
 
     /// This round's entries: a new round drops the last one's.
@@ -683,8 +685,11 @@ mod open {
         held
     }
 
-    pub fn held(path: &PathBuf) -> Option<std::sync::Arc<Open>> {
-        table().files.get(path).cloned()
+    pub fn held(path: &std::path::Path) -> Option<std::sync::Arc<Open>> {
+        table()
+            .files
+            .get(path.as_os_str().as_encoded_bytes())
+            .cloned()
     }
 
     /// Holds `file` open as `path`'s entry, while this process may open a
@@ -692,6 +697,7 @@ mod open {
     pub fn hold(path: PathBuf, file: Open) {
         let mut held = table();
         if held.files.len() < most() {
+            let path = path.into_os_string().into_encoded_bytes();
             held.files.insert(path, std::sync::Arc::new(file));
         }
     }
