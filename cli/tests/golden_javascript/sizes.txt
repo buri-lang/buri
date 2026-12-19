@@ -22,7 +22,7 @@ narrow_division_folded: 3316 bytes artifact, 357 generated
 nested_match: 3162 bytes artifact, 1195 generated
 nested_option: 10802 bytes artifact, 6713 generated
 number_spellings: 3328 bytes artifact, 977 generated
-option_result: 4439 bytes artifact, 2538 generated
+option_result: 4421 bytes artifact, 2505 generated
 or_patterns: 3095 bytes artifact, 1068 generated
 rebound_scrutinee: 2966 bytes artifact, 631 generated
 shared_constants: 3496 bytes artifact, 1439 generated
@@ -37,16 +37,16 @@ tail_rebound_tuple: 3761 bytes artifact, 1601 generated
 tail_self: 3887 bytes artifact, 1894 generated
 tail_short_circuit: 3969 bytes artifact, 2124 generated
 traits: 2997 bytes artifact, 737 generated
-ui_animation: 51776 bytes artifact, 10748 generated
-ui_animation_dynamic: 54470 bytes artifact, 9300 generated
-ui_counter: 52817 bytes artifact, 12937 generated
+ui_animation: 51797 bytes artifact, 10786 generated
+ui_animation_dynamic: 54477 bytes artifact, 9315 generated
+ui_counter: 52845 bytes artifact, 12994 generated
 ui_signals: 13718 bytes artifact, 8713 generated
-ui_styles: 55932 bytes artifact, 11751 generated
-ui_styles_dynamic: 54852 bytes artifact, 10201 generated
-ui_styles_handed: 65138 bytes artifact, 46036 generated
-ui_theme: 56039 bytes artifact, 14922 generated
-ui_theme_and_computed: 56375 bytes artifact, 9696 generated
+ui_styles: 55946 bytes artifact, 11779 generated
+ui_styles_dynamic: 55038 bytes artifact, 10229 generated
+ui_styles_handed: 65152 bytes artifact, 46064 generated
+ui_theme: 56067 bytes artifact, 14979 generated
+ui_theme_and_computed: 56561 bytes artifact, 9724 generated
 unused_closure: 3279 bytes artifact, 642 generated
 
-total: 632303 bytes artifact, 200358 generated
+total: 632769 bytes artifact, 200604 generated
 largest function: 12140 bytes, ui_animation/$tree_render

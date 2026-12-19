@@ -60,7 +60,7 @@ function ui_node$stack$npfqdy(config_0){
       $abort('no arm matched');
     }
     const decorative_6=$t4;
-    return [[3,$share(config_0[0]),$share(config_0[1]),current_2,decorative_6,focus_3,events_1]];
+    return [[3,$fromShared(config_0,config_0[0]),$fromShared(config_0,config_0[1]),current_2,decorative_6,focus_3,events_1]];
   }else{
     $abort('no arm matched');
   }

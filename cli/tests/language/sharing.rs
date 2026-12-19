@@ -13,7 +13,8 @@
 //!    conformance corpus (`conformance/lib/data/test/lists.buri`, "aliasing"),
 //!    where both backends run it and the answers have to match.
 //!  * **Cost.** Growing a list in a loop is linear — whether the list is the
-//!    last field its record's literal writes or not, and `core/buri/ast`'s
+//!    last field its record's literal writes or not, whether the loop rebuilds
+//!    the record, reads it first, or hands it to a helper, and `core/buri/ast`'s
 //!    printer, which the build runs for every `.proto` in a repository, is
 //!    linear because of it. Asserted as a ratio between the same *total*
 //!    work done in small runs and in large ones: linear work makes those
@@ -1139,4 +1140,141 @@ fn a_value_taken_out_of_a_map_copies_nothing() {
         copied < 40_000,
         "twelve thousand pushes onto map values copied {copied} elements"
     );
+}
+
+/// Four ways a loop reaches the list it grows through a record, each out of
+/// the runtime benchmarks, with the names changed. `SHAPE` picks one.
+///
+///  * `edges`: a literal rebuilt from the fields of the record it replaces,
+///    each pushed (`bfs_grid`, `dijkstra`).
+///  * `counts`: a map read and then written (`hashmap`, `lru`, `trie`).
+///  * `drawn`: a helper that hands the list back in a new record beside a new
+///    seed, and a caller that pushes onto it (`tokenizer`, `csv`).
+///  * `drained`: a heap popped out of one field of a record whose other field
+///    is read afterwards (`dijkstra_shared`).
+///
+/// Each marked the list as held twice, so every write copied it whole, and
+/// each benchmark ran for minutes on JavaScript where native took a second.
+const REBUILT: &str = r#"
+from "core/heap" import * as heap;
+from "core/heap" import { Heap };
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "core/map" import * as map;
+from "core/map" import { Map };
+from "node" import { NodeHost };
+from "platform/effect" import { Allocator, Stdout };
+
+struct Graph { to: [Int], weight: [Int] }
+
+fn edges<C: Allocator>(ctx: C, i: Int, n: Int, g: Graph): Graph {
+  if (i >= n) {
+    g
+  } else {
+    edges(ctx, i + 1, n, Graph { to: g.to.push(ctx, i), weight: g.weight.push(ctx, i * 2) })
+  }
+}
+
+fn counted<C: Allocator>(ctx: C, i: Int, n: Int, m: Map<Int, Int>): Map<Int, Int> {
+  if (i >= n) {
+    m
+  } else {
+    let seen = m.get(i / 2).withDefault(0);
+    counted(ctx, i + 1, n, m.insert(ctx, i, seen + 1))
+  }
+}
+
+struct Gen { items: [Int], seed: Int }
+
+fn draw(g: Gen): (Gen, Int) {
+  let next = g.seed * 48271 % 2147483647;
+  (Gen { items: g.items, seed: next }, next % 100)
+}
+
+fn put<C: Allocator>(ctx: C, g: Gen, x: Int): Gen {
+  let Gen { items, seed } = g;
+  Gen { items: items.push(ctx, x), seed }
+}
+
+fn drawing<C: Allocator>(ctx: C, i: Int, n: Int, g: Gen): Gen {
+  if (i >= n) {
+    g
+  } else {
+    let (g, a) = draw(g);
+    let (g, b) = draw(g);
+    let (g, c) = draw(g);
+    drawing(ctx, i + 1, n, put(ctx, g, a + b + c))
+  }
+}
+
+struct Search { seen: [Int], queue: Heap<Int> }
+
+fn drain<C: Allocator>(ctx: C, s: Search): [Int] {
+  let (top, rest) = s.queue.pop(ctx);
+  match (top) {
+    .None => s.seen,
+    .Some(x) => drain(ctx, Search { seen: s.seen.push(ctx, x), queue: rest }),
+  }
+}
+
+fn queued<C: Allocator>(ctx: C, i: Int, n: Int, h: Heap<Int>): Heap<Int> {
+  if (i >= n) { h } else { queued(ctx, i + 1, n, h.push(ctx, i * 7919 % n)) }
+}
+
+fn edgesOf<C: Allocator>(ctx: C, n: Int): Int {
+  let g = edges(ctx, 0, n, Graph { to: list.empty<Int>(), weight: list.empty<Int>() });
+  g.to.length() + g.weight.last().withDefault(0)
+}
+
+fn countsOf<C: Allocator>(ctx: C, n: Int): Int {
+  let m = counted(ctx, 0, n, map.empty<Int, Int>());
+  m.size + m.get(n - 1).withDefault(0)
+}
+
+fn drawnOf<C: Allocator>(ctx: C, n: Int): Int {
+  let g = drawing(ctx, 0, n, Gen { items: list.empty<Int>(), seed: 7 });
+  g.items.length() + g.items.last().withDefault(0)
+}
+
+fn drainedOf<C: Allocator>(ctx: C, n: Int): Int {
+  let seen = drain(ctx, Search { seen: list.empty<Int>(), queue: queued(ctx, 0, n, heap.empty<Int>()) });
+  seen.length() + seen.last().withDefault(0)
+}
+
+export fn main(host: NodeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
+  let _ = io.println(ctx, "${SHAPE(ctx, 4000)}").ignore();
+  .Ok(())
+}
+"#;
+
+/// Four thousand writes through a record copy a handful of elements, not the
+/// eight million a copy per write costs, whichever way the loop reaches the
+/// list. What each prints is the same on every backend.
+#[test]
+fn a_list_reached_through_a_rebuilt_record_grows_in_place() {
+    let shapes = [
+        ("edgesOf", "11998"),
+        ("countsOf", "4013"),
+        ("drawnOf", "4199"),
+        ("drainedOf", "7999"),
+    ];
+    let scratch = Scratch::repo("js-sharing-rebuilt");
+    for (shape, _) in shapes {
+        scratch.write(&format!("cmd/{shape}/BUILD.buri"), JS_BINARY);
+        scratch.write(
+            &format!("cmd/{shape}/main.buri"),
+            &REBUILT.replace("SHAPE", shape),
+        );
+    }
+    scratch.run(&["build", "//cmd/...", "--force"]).ok();
+
+    for (shape, printed) in shapes {
+        let (copied, stdout) = copied_by_slice(&scratch, &format!("cmd/{shape}"));
+        assert_eq!(stdout.trim(), printed, "`{shape}` printed");
+        assert!(
+            copied < 40_000,
+            "four thousand writes through `{shape}`'s record copied {copied} elements"
+        );
+    }
 }

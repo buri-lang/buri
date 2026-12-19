@@ -1840,6 +1840,9 @@ fn what_the_classifier_cannot_answer_is_recorded_rather_than_guessed() {
         fn counted(&mut self, _ty: &Ty) -> Answer {
             Answer::Unknown
         }
+        fn width(&mut self, _ty: &Ty) -> Option<usize> {
+            None
+        }
     }
     let program = compile(PROGRAM);
     let plan = analyze(&program, &mut Nothing, &Options::default());

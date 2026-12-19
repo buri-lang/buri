@@ -608,6 +608,10 @@ pub trait Counted {
         let _ = (owner, field);
         false
     }
+
+    /// How many fields a record or tuple of this type has, and `None` for
+    /// any other type.
+    fn width(&mut self, ty: &Ty) -> Option<usize>;
 }
 
 /// The answer from what a program carries about its own types.
@@ -851,6 +855,17 @@ fn join(parts: &[Answer]) -> Answer {
 }
 
 impl Counted for Syntactic {
+    fn width(&mut self, ty: &Ty) -> Option<usize> {
+        match ty.kind() {
+            TyKind::Tuple(ts) => Some(ts.len()),
+            TyKind::Con(con, _) => match self.shapes.cons.get(con.index()) {
+                Some(monomorphize::ConShape::Struct(declared)) => Some(declared.len()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     fn boxes(&mut self, owner: &Ty, field: &Ty) -> bool {
         let shapes = &self.shapes;
         self.cycles
@@ -1336,6 +1351,11 @@ fn scan_func(
                         scan.owned.insert(p);
                     }
                 }
+            }
+            // What the body reads of each owned local only field by field,
+            // whatever it reads of each field once: [`sole_reads`].
+            if opts.sharing {
+                scan.handed_on = sole_reads(body, &scan.owned);
             }
             // A function that lends its answer hands back words of its
             // argument, and takes no count for them.
@@ -2729,14 +2749,22 @@ fn collect_consuming<'e>(
     // The tail of a function is returned, and a `let` transfers into a local
     // whose own last use decides the rest, so both count as consuming.
     //
-    // Natively (`pieces`), so is handing on a **counted piece** of a local —
-    // `nl(ctx, acc.0)`, `raw(ctx, o.inner, t)` — for the tail rule's reason
-    // below: the piece is taken, so the whole is. Borrowed, the piece needs a
-    // count of its own while the caller's count on the whole still holds it,
-    // so a list in it is at two when the callee pushes and the push copies.
-    // Owned, the whole is released as the piece is taken, and the list is at
-    // one. Not under `sharing`, whose marks are a different question and
-    // whose answers `language::sharing` pins.
+    // So is handing on a **counted piece** of a local — `nl(ctx, acc.0)`,
+    // `raw(ctx, o.inner, t)` — for the tail rule's reason below: the piece is
+    // taken, so the whole is. Borrowed, the piece needs a count of its own
+    // while the caller's count on the whole still holds it, so a list in it
+    // is at two when the callee pushes and the push copies. Owned, the whole
+    // is released as the piece is taken, and the list is at one.
+    //
+    // On JavaScript only a local the body reads every field of
+    // ([`taken_apart`]), because there the count is a mark that never comes
+    // off, and either answer leaves one somewhere. Borrowed, the piece is
+    // marked: `draw(g)` answering `Gen { src: g.src, seed }` marked `src` on
+    // every call, and every push onto it afterwards copied it. Owned, a
+    // caller that keeps the local marks all of it: `cursor(lx)` takes one of
+    // a lexer's eight fields, and marking the lexer marked its token list.
+    // A body that reads every field rebuilds the local, so marking all of it
+    // is what borrowing would have cost anyway.
     //
     // Natively, taking a growth takes what it grew: `f(ctx, acc.push(ctx, x))`
     // with `f` owning its list takes `acc`. Lent, `acc`'s lender still held
@@ -2746,6 +2774,10 @@ fn collect_consuming<'e>(
     // over is moved into the growth instead, as below. And taking a block, an
     // `if` or a `match` takes what it answers: the inliner turns
     // `add(ctx, add(ctx, acc))` into a `let` of a block whose tail is a push.
+    let apart = match pieces {
+        Some(_) => Vec::new(),
+        None => taken_apart(body, counted),
+    };
     let consume_one = |e: &Expr, out: &mut LocalSet, counted: &mut dyn Counted| match &e.kind {
         // A name with no count holds nothing of anything, so keeping it
         // takes nothing either: `.Some(val)` out of a tree node is a
@@ -2756,8 +2788,10 @@ fn collect_consuming<'e>(
                 out.insert(*l);
             }
         }
-        ExprKind::Field { .. } | ExprKind::TupleIndex { .. } if pieces.is_some() => {
-            if let Some(root) = field_root(e) {
+        ExprKind::Field { .. } | ExprKind::TupleIndex { .. } => {
+            if let Some(root) =
+                field_root(e).filter(|r| pieces.is_some() || apart.binary_search(r).is_ok())
+            {
                 if counted.counted(&e.ty) == Answer::Yes {
                     out.insert(root);
                 }
@@ -5013,6 +5047,16 @@ impl Scan<'_> {
                 }
                 self.flush(id);
             }
+            ExprKind::StructLit { .. } | ExprKind::EnumLit { .. } | ExprKind::Tuple(_)
+                if self.opts.sharing =>
+            {
+                let handed = rebuilt_from(&kids(e), &self.owned, live);
+                let n = handed.len();
+                self.handed_on.extend(handed);
+                self.children(e, id, live);
+                self.handed_on
+                    .truncate(self.handed_on.len().saturating_sub(n));
+            }
             _ => self.children(e, id, live),
         }
     }
@@ -6143,8 +6187,8 @@ impl Scan<'_> {
         }
     }
 
-    /// The `let y = x;` and `let (a, b) = x;` statements of a block that bind
-    /// names for `x`, or for pieces of it, while something else holds `x`'s
+    /// The `let y = x;` and `let (a, b) = x;` statements of a block — and on
+    /// JavaScript `let y = x.f;` — that bind names for `x`, or for pieces of it, while something else holds `x`'s
     /// count, so each name can be held the way a borrowed parameter is: no
     /// count of its own, nothing to release where it dies, and a retain
     /// wherever something takes it.
@@ -6190,12 +6234,20 @@ impl Scan<'_> {
                     Some(x) if !self.owned.contains(&x) => x,
                     _ => continue,
                 },
-                _ => continue,
+                // On JavaScript, a path of fields and tuple positions: the
+                // names are the same objects the path reaches. Not a field a
+                // functional update hands on ([`Scan::hands_on`]), which the
+                // name would otherwise take with its parent's mark.
+                _ => match field_root(value) {
+                    Some(x) if !self.handed_on.iter().any(|(r, _)| *r == x) => x,
+                    _ => continue,
+                },
             };
-            // JavaScript keeps the first case alone, for a plain `let`: its
-            // marks are a different question.
+            // On JavaScript the second case is asked only of a parameter or
+            // a `let`'s name ([`Scan::plain`]): a `match` arm's name may not
+            // be owned yet when its arm's blocks are scanned.
             let lent = if self.opts.sharing {
-                matches!(pattern.kind, PatKind::Bind { sub: None, .. }) && live.contains(&x)
+                live.contains(&x) || (!self.owned.contains(&x) && self.plain.contains(&x))
             } else {
                 live.contains(&x) || !self.owned.contains(&x)
             };
@@ -6620,6 +6672,23 @@ fn dies_here(e: &Expr, owned: &LocalSet, live: &Live) -> bool {
 /// once per token, where every push copied its whole list because the scan
 /// reaching one field saw `acc` still read by the next.
 fn handed_on_fields(root: LocalId, updates: &[(FieldId, Expr)]) -> Option<Vec<FieldId>> {
+    let read = fields_read(root, updates.iter().map(|(_, value)| value))?;
+    let once = |f: &FieldId| read.iter().filter(|r| *r == f).count() == 1;
+    Some(
+        updates
+            .iter()
+            .map(|(f, _)| *f)
+            .filter(|f| once(f))
+            .collect(),
+    )
+}
+
+/// Every field of `root` that `values` read straight out of it, once per
+/// read, or `None` when they read `root` any other way: whole, or captured.
+fn fields_read<'e>(
+    root: LocalId,
+    values: impl IntoIterator<Item = &'e Expr>,
+) -> Option<Vec<FieldId>> {
     fn reads(root: LocalId, e: &Expr, out: &mut Vec<FieldId>) -> bool {
         match &e.kind {
             ExprKind::Field { base, index } if matches!(base.kind, ExprKind::Local(l) if l == root) =>
@@ -6633,19 +6702,127 @@ fn handed_on_fields(root: LocalId, updates: &[(FieldId, Expr)]) -> Option<Vec<Fi
         }
     }
     let mut read = Vec::new();
-    for (_, value) in updates {
+    for value in values {
         if !reads(root, value, &mut read) {
             return None;
         }
     }
-    let once = |f: &FieldId| read.iter().filter(|r| *r == f).count() == 1;
-    Some(
-        updates
-            .iter()
-            .map(|(f, _)| *f)
-            .filter(|f| once(f))
-            .collect(),
-    )
+    Some(read)
+}
+
+/// The locals a construction is **rebuilt from**: each one this function
+/// owns, that nothing after the construction reads, and whose fields its
+/// parts read, with the fields they read exactly once.
+///
+/// [`handed_on_fields`]'s question asked of a literal, which replaces every
+/// field. `Graph { to: g.to.push(ctx, a), weight: g.weight.push(ctx, b) }`
+/// reads `g.weight` while `g` is still read by `g.to`, and that is no second
+/// reference to the list in `g.to`: `g` dies with the literal, and nothing
+/// else reads that field. Marked instead, each push copied its whole list,
+/// once per step of the loop that grows them.
+fn rebuilt_from(parts: &[&Expr], owned: &LocalSet, live: &Live) -> Vec<(LocalId, Vec<FieldId>)> {
+    let mut roots: Vec<LocalId> = Vec::new();
+    for part in parts {
+        typed::walk(part, &mut |e| {
+            if let ExprKind::Field { base, .. } = &e.kind {
+                if let ExprKind::Local(r) = base.kind {
+                    if owned.contains(&r) && !live.contains(&r) && !roots.contains(&r) {
+                        roots.push(r);
+                    }
+                }
+            }
+        });
+    }
+    roots
+        .into_iter()
+        .filter_map(|r| {
+            let read = fields_read(r, parts.iter().copied())?;
+            let once: Vec<FieldId> = read
+                .iter()
+                .copied()
+                .filter(|f| read.iter().filter(|g| *g == f).count() == 1)
+                .collect();
+            (!once.is_empty()).then_some((r, once))
+        })
+        .collect()
+}
+
+/// The owned locals `body` only ever reads field by field, each with the
+/// fields it reads exactly once.
+///
+/// [`rebuilt_from`]'s question asked of a whole body. A local nothing reads
+/// whole and nothing captures is held by no one else, so the one read of a
+/// field is the last reference to what the field holds, however much of the
+/// rest of the local is still to be read. `search`, taking the queue out of
+/// its `Search { dist, queue }` and reading `dist` afterwards, popped the
+/// queue in place only this way: marked, every pop copied the whole heap.
+///
+/// A read is counted once wherever it sits. That is once per binding: a
+/// `let` binds again each time its block runs, and a loop is always a whole
+/// body whose back edge binds every parameter again.
+fn sole_reads(body: &Expr, owned: &LocalSet) -> Vec<(LocalId, Vec<FieldId>)> {
+    fn walk(
+        e: &Expr,
+        owned: &LocalSet,
+        whole: &mut Vec<LocalId>,
+        read: &mut Vec<(LocalId, FieldId)>,
+    ) {
+        match &e.kind {
+            ExprKind::Field { base, index } => match base.kind {
+                ExprKind::Local(r) if owned.contains(&r) => read.push((r, *index)),
+                _ => walk(base, owned, whole, read),
+            },
+            ExprKind::Local(l) => whole.push(*l),
+            ExprKind::Lambda { captures, body, .. } => {
+                whole.extend(captures.iter().copied());
+                walk(body, owned, whole, read);
+            }
+            _ => kids(e)
+                .into_iter()
+                .for_each(|k| walk(k, owned, whole, read)),
+        }
+    }
+    let mut whole = Vec::new();
+    let mut read = Vec::new();
+    walk(body, owned, &mut whole, &mut read);
+    whole.sort_unstable();
+    read.sort_unstable();
+    let mut out: Vec<(LocalId, Vec<FieldId>)> = Vec::new();
+    for run in read.chunk_by(|a, b| a == b) {
+        let [(r, f)] = run else { continue };
+        if whole.binary_search(r).is_ok() {
+            continue;
+        }
+        match out.last_mut() {
+            Some((x, fields)) if x == r => fields.push(*f),
+            _ => out.push((*r, vec![*f])),
+        }
+    }
+    out
+}
+
+/// The locals `body` reads every field of, straight out of the local: the
+/// ones it takes apart whole, each once, in order.
+fn taken_apart(body: &Expr, counted: &mut dyn Counted) -> Vec<LocalId> {
+    let mut reads: Vec<(LocalId, FieldId, Ty)> = Vec::new();
+    typed::walk(body, &mut |e| {
+        if let ExprKind::Field { base, index } | ExprKind::TupleIndex { base, index } = &e.kind {
+            if let ExprKind::Local(r) = base.kind {
+                reads.push((r, *index, base.ty));
+            }
+        }
+    });
+    reads.sort_unstable_by_key(|(r, f, _)| (*r, *f));
+    reads.dedup_by_key(|(r, f, _)| (*r, *f));
+    let mut out = Vec::new();
+    for run in reads.chunk_by(|a, b| a.0 == b.0) {
+        if let Some((r, _, ty)) = run.first() {
+            if counted.width(ty) == Some(run.len()) {
+                out.push(*r);
+            }
+        }
+    }
+    out
 }
 
 /// Whether `e` hands a read of `root.f` to a call that lends its answer out

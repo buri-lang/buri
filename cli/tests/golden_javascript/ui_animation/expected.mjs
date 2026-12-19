@@ -35,7 +35,7 @@ function __cmd_x_main_buri$main$withHost(host_0){
     $abort('no arm matched');
   }
   const events_8=ui_node$listen$npfqdy(void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0);
-  const $t7=$share($k13);
+  const $t7=$fromShared($k14,$k13);
   const children_9=$fromShared($k14,void 0);
   let $t3;
   if(children_9!==void 0){
@@ -77,7 +77,7 @@ function ui_node$stack$npfqdy(config_0){
       $abort('no arm matched');
     }
     const decorative_6=$t4;
-    return [[3,$share(config_0[0]),$share(config_0[1]),current_2,decorative_6,focus_3,events_1]];
+    return [[3,$fromShared(config_0,config_0[0]),$fromShared(config_0,config_0[1]),current_2,decorative_6,focus_3,events_1]];
   }else{
     $abort('no arm matched');
   }

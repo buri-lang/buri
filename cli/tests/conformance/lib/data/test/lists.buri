@@ -2099,6 +2099,82 @@ test "a list a match arm takes out of a kept record inside a new pair is not wri
     assert.equal(kept.items, [1]);
 }
 
+// A record rebuilt from its own fields, a field taken out of a record whose
+// other fields are read after it, and a field a function hands back inside a
+// new record all reach a list nothing else holds while the record they came
+// from is gone. Each has to answer what a copy would when it is kept.
+
+fn rebuilt<C: Allocator>(ctx: C, t: Two): Two {
+    Two { left: t.left.push(ctx, 9), right: t.right.push(ctx, 10) }
+}
+
+fn rebuiltFromOne<C: Allocator>(ctx: C, t: Two): Two {
+    Two { left: t.left.push(ctx, 9), right: t.left }
+}
+
+fn takenOut<C: Allocator>(ctx: C, b: Basket, x: Int): (Str, [Int]) {
+    let items = b.items;
+    (b.label, items.push(ctx, x))
+}
+
+fn takenOutBeside<C: Allocator>(ctx: C, b: Basket, x: Int): (Str, [Int]) {
+    let items = b.items;
+    let label = fn() => b.label;
+    (label(), items.push(ctx, x))
+}
+
+fn relabelled(b: Basket, label: Str): Basket {
+    Basket { label, items: b.items }
+}
+
+test "a record rebuilt from its own fields leaves a kept record alone" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let kept = Two { left: [1].concat(ctx, [2]), right: [3].concat(ctx, [4]) };
+    let grown = rebuilt(ctx, kept);
+    let again = rebuilt(ctx, grown);
+    assert.equal((again.left, again.right), ([1, 2, 9, 9], [3, 4, 10, 10]));
+    assert.equal((grown.left, grown.right), ([1, 2, 9], [3, 4, 10]));
+    assert.equal((kept.left, kept.right), ([1, 2], [3, 4]));
+}
+
+test "a field a rebuilt record reads twice is not written through" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let t = rebuiltFromOne(ctx, Two { left: [1].concat(ctx, [2]), right: [] });
+    assert.equal((t.left, t.right), ([1, 2, 9], [1, 2]));
+}
+
+test "a list taken out of a kept record whose other field is read after is not written through" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let kept = basketApart(ctx, Basket { label: "k", items: list.empty<Int>() }, 1);
+    assert.equal(takenOut(ctx, kept, 2), ("k", [1, 2]));
+    assert.equal(takenOutBeside(ctx, kept, 3), ("k", [1, 3]));
+    assert.equal(kept.items, [1]);
+    let items = kept.items;
+    assert.equal(items.push(ctx, 4), [1, 4]);
+    assert.equal(kept.items, [1]);
+}
+
+test "a list a function hands back in a new record leaves the kept one alone" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let kept = basketApart(ctx, Basket { label: "k", items: list.empty<Int>() }, 1);
+    let renamed = relabelled(kept, "r");
+    let grown = basketApart(ctx, renamed, 2);
+    assert.equal((grown.label, grown.items), ("r", [1, 2]));
+    assert.equal(renamed.items, [1]);
+    assert.equal((kept.label, kept.items), ("k", [1]));
+    let moved = basketApart(ctx, relabelled(grown, "m"), 3);
+    assert.equal(moved.items, [1, 2, 3]);
+    assert.equal(grown.items, [1, 2]);
+}
+
 // --- an update whose record dies in it --------------------------------------
 //
 // Natively, an update that is the last use of its record takes the record's own

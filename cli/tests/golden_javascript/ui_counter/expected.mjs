@@ -42,7 +42,7 @@ function __cmd_x_main_buri$counter$npfqdy(ctx_0,label_1){
     $t1=[[14,config_11[0],$fromShared(config_11,config_11[1]),config_11[5],focus_13,events_12]];
   }else{
     const $t5=config_11[0];
-    const $t6=$share(config_11[1]);
+    const $t6=$fromShared(config_11,config_11[1]);
     const children_14=$fromShared(config_11,config_11[2]);
     let $t3;
     if(children_14!==void 0){
@@ -126,7 +126,7 @@ function ui_node$stack$npfqdy(config_0){
       $abort('no arm matched');
     }
     const decorative_6=$t4;
-    return [[3,$share(config_0[0]),$share(config_0[1]),current_2,decorative_6,focus_3,events_1]];
+    return [[3,$fromShared(config_0,config_0[0]),$fromShared(config_0,config_0[1]),current_2,decorative_6,focus_3,events_1]];
   }else{
     $abort('no arm matched');
   }
@@ -137,7 +137,7 @@ function ui_node$listen$npfqdy(onHover_0,onFocus_1,onScroll_2,onKey_3,onPressOut
 function ui_node$text$npfqdy(config_0){
   const $t1=config_0[1];
   if($t1!==void 0){
-    const styles_2=$share(config_0[2]);
+    const styles_2=$fromShared(config_0,config_0[2]);
     let $t2;
     if(styles_2!==void 0){
       $t2=styles_2;
