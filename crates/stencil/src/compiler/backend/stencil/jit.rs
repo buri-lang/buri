@@ -5478,10 +5478,11 @@ fn bool_thread(code: &ir::Code, st: &Fn2, from: ir::BlockId, t: &ir::Target) -> 
         return None;
     };
     // The position of the `Bool` the jump passes, its constant, and the arm.
-    let (i, arg, arm) = (e.params.iter().zip(&t.args).enumerate())
+    let (i, arg, (arm, to)) = (e.params.iter().zip(&t.args).enumerate())
         .find_map(|(i, (p, a))| (p == cond).then_some((i, *a)))
-        .and_then(|(i, a)| (*st.constants.get(a)).map(|k| (i, a, usize::from(k == 0))))?;
-    let to = [then, else_][arm];
+        .and_then(|(i, a)| {
+            (*st.constants.get(a)).map(|k| (i, a, if k == 0 { (1, else_) } else { (0, then) }))
+        })?;
     let region = *st.region.get(from);
     let ok = e.insts.is_empty()
         & (t.block != from)

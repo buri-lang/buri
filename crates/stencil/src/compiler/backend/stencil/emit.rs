@@ -2219,7 +2219,9 @@ impl<'a> Jit<'a> {
                     if let Some((i, _)) = th.pick {
                         // The branch is the `Bool`'s one reader, and the
                         // jump goes past it, so nothing is copied into it.
-                        x.args[i] = first.params[i];
+                        for (a, p) in x.args.iter_mut().zip(&first.params).skip(i).take(1) {
+                            *a = *p;
+                        }
                     }
                     self.edge(prog, code, st, &x);
                     let on = std::iter::successors(forward(code.get(x.block)), |e| {
