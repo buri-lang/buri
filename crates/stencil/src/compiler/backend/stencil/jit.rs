@@ -2211,6 +2211,7 @@ impl<'a> Jit<'a> {
                     self.slots(prog, code, frame, &st.uses, &opnd, &order, &mut st.slot);
                 std::mem::swap(&mut st.sunk, &mut self.bufs.sunk);
                 self.regalloc(code, &mut st.reg, &st.region, &st.uses, &opnd);
+                checked_index_in_r2(code, &mut st);
                 self.bufs.opnd = opnd;
                 self.constants(
                     prog,
@@ -6683,6 +6684,67 @@ fn keeps_callee_frame(i: &ir::Inst, routes: &super::route::Routes<'_>) -> bool {
         | ir::Inst::DecRef { .. }
         | ir::Inst::Unbox { .. } => true,
         _ => false,
+    }
+}
+
+/// An index worked out just before its bounds check and read again only by
+/// the element read the check guards, as `xs.get(i * n + k).withDefault(0)`
+/// is, goes to `r2` and not to its slot: the check and the read both take it
+/// from there, so it is neither stored nor loaded back.
+///
+/// `regalloc` keeps a value in a register only within its block. This one
+/// lives past the block's branch into the arm that reads the element, which
+/// is safe because nothing in between writes `r2`: after the index come only
+/// the list's length (a field read where it lies), literals and the
+/// comparison, the branch writes no register, and the element read is the
+/// first thing that arm does, whose one way in is the branch. A value
+/// `regalloc` put in `r2` in this block is read by the index's own
+/// definition or not after it, and the comparison's other operand is kept
+/// out of `r2`.
+fn checked_index_in_r2(code: &ir::Code, st: &mut Fn2) {
+    for (id, block) in code.iter() {
+        let ir::Term::Branch { cond, then, else_ } = &block.term else {
+            continue;
+        };
+        let Some(k) = (block.insts.iter()).rposition(|i| !matches!(i, ir::Inst::Const { .. }))
+        else {
+            continue;
+        };
+        let Some(&ir::Inst::Binary {
+            dest, op, lhs, rhs, ..
+        }) = block.insts.get(k)
+        else {
+            continue;
+        };
+        if (dest != *cond) | !op.is_comparison() {
+            continue;
+        }
+        let Some(j) = (block.insts.get(..k).unwrap_or_default().iter())
+            .rposition(|i| !matches!(i, ir::Inst::Const { .. } | ir::Inst::ArrayLen { .. }))
+        else {
+            continue;
+        };
+        let Some(def @ &ir::Inst::Binary { dest: index, .. }) = block.insts.get(j) else {
+            continue;
+        };
+        let read = |b: ir::BlockId| match code.get(b).insts.first() {
+            Some(&ir::Inst::ArrayGet { index: i, .. }) => i == index,
+            _ => false,
+        };
+        let arm = [then, else_].into_iter().find(|t| {
+            t.args.is_empty() & (t.block != id) & (*st.npred.get(t.block) == 1) & read(t.block)
+        });
+        let ok = arm.is_some()
+            & (index == lhs)
+            & (code.ty_of(index) == ir::Type::I64)
+            & !is_barrier(def)
+            & (uses(st, index) == 2)
+            & (*st.cross.get(index) == 0)
+            & st.reg.get(index).is_none()
+            & (*st.reg.get(rhs) != Some(Reg::R2));
+        if ok {
+            *st.reg.get_mut(index) = Some(Reg::R2);
+        }
     }
 }
 

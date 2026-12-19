@@ -774,6 +774,10 @@ mod compare_joins;
 // and what a step of a dev build costs.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod order_branches;
+// A list read at an index worked out just before its bounds check: what
+// programs answer and what a step of a dev build costs.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod checked_indices;
 // What a step of a loop costs in a dev build `buri build` made.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod dev_steps;
