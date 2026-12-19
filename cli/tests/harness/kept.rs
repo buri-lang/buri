@@ -188,8 +188,9 @@ pub fn built_once(key: &str, name: &str, build: impl FnOnce(&Path)) -> PathBuf {
 
 /// The code that builds a cross runtime and its sysroot. `include_str!`, so a
 /// change to any of it is a new [`cross_home`] key and a build from cold.
-const BUILDER: [&str; 3] = [
+const BUILDER: [&str; 4] = [
     include_str!("../../src/build/runtime_cross.rs"),
+    include_str!("../../src/build/std_source.rs"),
     include_str!("../../src/build/runtime_src.rs"),
     include_str!("../../src/build/musl.rs"),
 ];
