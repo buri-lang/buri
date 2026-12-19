@@ -669,13 +669,21 @@ pub(crate) fn buri_home() -> Result<PathBuf, link_refusal::Refusal> {
     ))
 }
 
-/// `std` from the toolchain's `rust-src`, as for the host's archive
-/// (`std_source`), or `None` when the toolchain has none and the archive links
-/// the prebuilt `std` with its backtrace symbolizer.
+/// `std` from the toolchain's `rust-src`, with a Linux host's flags for
+/// `triple` (`std_source`), or `None` when the toolchain has none and the
+/// archive links the prebuilt `std` with its backtrace symbolizer.
+///
+/// Every cross target is a Linux one, and none is built for Valgrind.
 fn std_source(rustc: &str, triple: &str) -> Option<StdSource> {
     let sysroot = tool_version(rustc, &["--print", "sysroot"])?;
     let version = tool_version(rustc, &["-vV"])?;
-    StdSource::new(&sysroot, &version, triple, false)
+    let unwind = "-Cforce-unwind-tables=no";
+    let flags: &[&str] = if triple.starts_with("aarch64-") {
+        &["-Ctarget-feature=-outline-atomics", unwind]
+    } else {
+        &[unwind]
+    };
+    StdSource::new(&sysroot, &version, flags)
 }
 
 /// A program named by an environment variable, or a default off `PATH`.
