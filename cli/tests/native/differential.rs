@@ -201,7 +201,9 @@ fn javascript(name: &str, source: &str) -> Result<Vec<(String, Verdict)>, String
     text.push_str("\n$write(1,JSON.stringify(await $run(null)));\n");
     std::fs::write(&artifact, &text).unwrap();
     let engine = crate::shared::js_engine();
-    let out = Command::new(&engine)
+    // The stack `buri test` gives the engine.
+    let mut command = Command::new(&engine);
+    let out = buri::build::js_stack::engine(&mut command, &engine)
         .arg(&artifact)
         .capped_output()
         .unwrap();
