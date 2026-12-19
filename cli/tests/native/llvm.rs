@@ -5937,6 +5937,33 @@ fn coverage_changes_no_verdict_under_release() {
     crate::coverage_agrees::agrees("llvm", true, &["--release"]);
 }
 
+/// **An ordered map at a struct key keeps its order under `--release`.**
+///
+/// The corpus case `middle/ordered_struct_keys` runs the repository on the
+/// development backend. Release scans a node in the runtime only where the key
+/// compares `Str`s and inlines the scan at `Int` keys, so it gets its own run.
+#[test]
+fn ordered_struct_keys_under_release() {
+    skip_unless_executable!();
+    let case =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/repositories/middle/ordered_struct_keys");
+    let repo = workspace().join("ordered-struct-keys-under-release");
+    let _ = std::fs::remove_dir_all(&repo);
+    crate::shared::copy_tree(&case.join("repo"), &repo);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_buri"));
+    cmd.current_dir(&repo)
+        .args(["test", "//lib/keys", "--force", "--release"]);
+    let ran = crate::shared::ran_command(crate::shared::heap_checked(&mut cmd));
+    let golden = std::fs::read_to_string(case.join("expected/test.txt")).unwrap();
+    let summary = |s: &str| s.split(" (").next().unwrap_or_default().to_string();
+    assert!(
+        ran.status == 0 && summary(&ran.stdout) == summary(&golden),
+        "{}\n{}",
+        ran.stdout,
+        ran.stderr
+    );
+}
+
 /// **`--release --verbose` times every test LLVM built, a failing one too.**
 ///
 /// The corpus case `testing/verbose` records the list on the development
