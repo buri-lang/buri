@@ -413,12 +413,11 @@ impl Store {
         parts: &Parts,
     ) {
         self.say(Status::Run, session, target);
-        let mut ids: Vec<u32> = closure
+        let ids: Vec<u32> = closure
             .iter()
             .map(|path| self.id_of_path(session, path))
             .collect();
-        ids.sort_unstable();
-        ids.dedup();
+        let ids = in_order(&ids, self.names.len());
         let mut findings = Vec::new();
         for list in [&parts.analysis, &parts.target] {
             put_u32(&mut findings, list.len() as u32);
@@ -569,6 +568,27 @@ impl Node {
             set: std::cell::OnceCell::new(),
         }
     }
+}
+
+/// `ids`, each a name's number and so below `names`, in order and each once.
+///
+/// Marked in a bitset of every name and read back in order. A closure names a
+/// large share of the files the store knows, so one pass over a bit per name
+/// costs less than sorting the closure.
+fn in_order(ids: &[u32], names: usize) -> Vec<u32> {
+    let mut words = vec![0u64; names.div_ceil(64)];
+    for &id in ids {
+        let word = words.get_mut(id as usize / 64);
+        word.into_iter().for_each(|w| *w |= 1 << (id % 64));
+    }
+    let mut out = Vec::with_capacity(ids.len());
+    for (base, mut word) in (0u32..).step_by(64).zip(words) {
+        while word != 0 {
+            out.push(base | word.trailing_zeros());
+            word &= word - 1;
+        }
+    }
+    out
 }
 
 /// The hash the index ends with, over every byte before it, so that an index
@@ -822,6 +842,23 @@ pub(crate) fn read_diagnostic_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn in_order_sorts_and_drops_repeats() {
+        let cases: [(&[u32], usize); 5] = [
+            (&[], 0),
+            (&[0], 1),
+            (&[63, 64, 0, 64, 1], 65),
+            (&[200, 7, 7, 128, 127, 3], 201),
+            (&[5, 4, 3, 2, 1, 0, 0], 6),
+        ];
+        for (ids, names) in cases {
+            let mut sorted = ids.to_vec();
+            sorted.sort_unstable();
+            sorted.dedup();
+            assert_eq!(in_order(ids, names), sorted, "{ids:?}");
+        }
+    }
 
     /// A map with one file, and a scratch directory holding that file, so that
     /// `place` can find it by name the way a second run would.
