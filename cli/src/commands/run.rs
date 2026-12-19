@@ -173,7 +173,9 @@ pub fn command_run(args: &arguments::Args) -> i32 {
     let mut command = if native {
         std::process::Command::new(&artifact.path)
     } else {
-        let mut c = std::process::Command::new(crate::commands::test::js_runtime());
+        let engine = crate::commands::test::js_runtime();
+        let mut c = std::process::Command::new(&engine);
+        crate::build::js_stack::engine(&mut c, &engine);
         crate::build::spawn::pass_ignored_signals(c.arg(&artifact.path));
         c
     };

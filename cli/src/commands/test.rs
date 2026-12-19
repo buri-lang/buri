@@ -6397,6 +6397,7 @@ fn execute(
         ));
     };
     if let Some(module) = module {
+        crate::build::js_stack::engine(&mut cmd, program);
         crate::build::spawn::pass_ignored_signals(cmd.arg(module));
     }
     // Added to the explicit environment `spawn::command` built rather than

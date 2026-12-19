@@ -227,6 +227,9 @@ mod started;
 // natively and on JavaScript.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod dispositions;
+// A JavaScript program run through `buri` recurses as deep as it does natively.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod js_stack;
 // Cross-compilation to Linux, end to end through the `buri` binary: a
 // linux/x86_64 executable built from whatever host runs this, proven to be a
 // real ELF and, on an x86_64 Linux host, to run.

@@ -1314,8 +1314,11 @@ fn execute(name: &str, source: &str, chunks: &[String]) -> Result<String, Diagno
             ));
         }
     }
+    let engine = crate::commands::test::js_runtime();
+    let mut command = Command::new(&engine);
+    crate::build::js_stack::engine(&mut command, &engine);
     let out = match crate::build::spawn::output(crate::build::spawn::pass_ignored_signals(
-        Command::new(crate::commands::test::js_runtime()).arg(&path),
+        command.arg(&path),
     )) {
         Ok(o) => o,
         Err(e) => {

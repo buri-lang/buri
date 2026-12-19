@@ -36,6 +36,11 @@ Under `buri run` and `buri test`, the program's children inherit the signals
 it was started ignoring, such as `nohup`'s `SIGHUP`, as a native program's do.
 Started with `bun` or `node` directly, they don't.
 
+The program also recurses as deep there as it would natively: its engine gets
+the 64 MiB stack a native `main` has (17 MiB under `bun` on macOS, whose
+executable fixes its own). Started directly, it gets the engine's default of
+about 1 MiB.
+
 A binary that declares no `outputs` at all builds `node`, which is why
 `buri run` works in a fresh `buri init` repository.
 
