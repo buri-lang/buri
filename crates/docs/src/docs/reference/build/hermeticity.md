@@ -123,9 +123,9 @@ past. The build stages a link's objects under `.buri/link/<link-key>/`, with a
 cache produced it. `buri clean` drops that directory; `buri clean --outputs`
 doesn't.
 
-An edit within a comment, a `///` line or the blanks at a line's end leaves
-every token on its line and column, so a build takes the executable or the
-JavaScript module from the cache without lowering a body. An edit that moves a
+An edit within a `//` comment, a `///` line or the blanks at a line's end
+leaves every token on its line and column, so a build takes the executable or
+the JavaScript module from the cache without lowering a body. An edit that moves a
 token to another line or column lowers again, because an abort names its line
 and column.
 

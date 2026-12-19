@@ -83,15 +83,14 @@ impl Cache {
         if let Some(hit) = self.entries.get(&file) {
             return hit.clone();
         }
-        let parsed = parse_inner(
+        let parsed = keeping_trivia(parse_inner(
             text,
             text.clone(),
             file,
             allow_bodyless,
             Pass::First,
             self.lexical,
-        )
-        .0;
+        ));
         let entry = (
             std::sync::Arc::new(parsed.module),
             std::sync::Arc::new(parsed.errors),
@@ -184,13 +183,36 @@ pub fn parse_kept(text: &str, file: FileId, allow_bodyless: bool) -> (Parsed, Ke
 /// [`parse`] of text held elsewhere, which the tree shares rather than copies,
 /// keeping [`Module::lexical`] where `lexical` says to, as [`Cache::lexical`].
 pub fn parse_shared(text: &SourceText, file: FileId, lexical: bool) -> Parsed {
-    parse_inner(text, text.clone(), file, false, Pass::First, lexical).0
+    keeping_trivia(parse_inner(
+        text,
+        text.clone(),
+        file,
+        false,
+        Pass::First,
+        lexical,
+    ))
 }
 
 /// [`parse_stdlib`] of text held elsewhere, which the tree shares rather than
 /// copies.
 pub fn parse_stdlib_shared(text: &SourceText, file: FileId, lexical: bool) -> Parsed {
-    parse_inner(text, text.clone(), file, true, Pass::First, lexical).0
+    keeping_trivia(parse_inner(
+        text,
+        text.clone(),
+        file,
+        true,
+        Pass::First,
+        lexical,
+    ))
+}
+
+/// A parse with [`Module::trivia`] kept when it found no error, for a build
+/// to key its artifacts by.
+fn keeping_trivia((mut parsed, kept): (Parsed, Kept<'_>)) -> Parsed {
+    if parsed.errors.is_empty() {
+        parsed.module.trivia = Some(kept.trivia);
+    }
+    parsed
 }
 
 fn parse_with(text: &str, file: FileId, allow_bodyless: bool) -> Parsed {
@@ -3018,6 +3040,7 @@ impl<'a> Parser<'a> {
             tree: std::mem::take(&mut self.tree),
             stranded_docs: Vec::new(),
             lexical: None,
+            trivia: None,
         }
     }
 

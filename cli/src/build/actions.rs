@@ -113,7 +113,7 @@ impl Front {
 )]
 enum Rest {
     /// A JavaScript artifact, filed under `key` and under `located`, its
-    /// second key ([`located_key`]).
+    /// second key ([`located_key`]), once worked out.
     Js {
         key: ActionKey,
         located: Option<ActionKey>,
@@ -270,10 +270,12 @@ pub fn prepare_output(
             && write_companions(&path, stylesheet, chunks, diagnostics))
         .then_some(module.len())
     };
-    let located = located_key(session, target, output, flags, Action::Link);
+    // The second key, for an output on disk only, as [`native_record`] says.
+    let mut located = None;
     if !flags.force {
         let mut found = cache.get(&key).and_then(|r| hit(r, &mut diagnostics));
-        if found.is_none() {
+        if found.is_none() && path.exists() {
+            located = located_key(session, target, output, flags, Action::Link);
             if let Some(record) = located.as_ref().and_then(|l| cache.get(l)) {
                 found = hit(record.clone(), &mut diagnostics);
                 // Filed under these bytes too, so the next build skips this lookup.
@@ -319,7 +321,13 @@ pub fn finish_output(
         ..
     } = *front;
     let (key, located) = match rest {
-        Rest::Js { key, located } => (key, located),
+        Rest::Js { key, located } => (
+            key,
+            located.or_else(|| {
+                located_after_check(program);
+                located_key(session, target, output, flags, Action::Link)
+            }),
+        ),
         Rest::Native(linker) => {
             let native = Native {
                 linker,
@@ -883,8 +891,8 @@ pub fn action_key(
     action_key_as(session, target, output, flags, action, Content::Bytes)
 }
 
-/// An artifact's second key: [`action_key`] over each source's tokens and
-/// where each starts ([`Content::Located`]).
+/// An artifact's second key: [`action_key`] over each source less what no
+/// program reads ([`Content::Located`]).
 ///
 /// An artifact names a place in its source by line and column, never by byte
 /// offset, and reads no comment. So an edit to a comment, a `///` line or
@@ -899,6 +907,35 @@ fn located_key(
 ) -> Option<ActionKey> {
     (!flags.coverage)
         .then(|| action_key_as(session, target, output, flags, action, Content::Located))
+}
+
+/// Each module `program` loaded from disk, read as [`Content::Located`]
+/// reads its file, for the keys worked out next: from its parse, rather than
+/// by lexing the file again. Nothing for a process that keeps no reads
+/// ([`remember_reads`]).
+fn located_after_check((analysis, _): Checked<'_>) {
+    let mut memo = READS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(memo) = memo.as_mut() else { return };
+    // A repository module: what a key reads is its rules' sources.
+    for module in analysis.loaded.modules.iter().filter(|m| m.pkg.is_some()) {
+        let Some(disk) = module
+            .disk
+            .as_ref()
+            .filter(|d| d.extension() == Some("buri".as_ref()))
+        else {
+            continue;
+        };
+        let read = (path_bytes(disk.clone()), Content::Located);
+        if memo.reads.contains_key(&read) {
+            continue;
+        }
+        let mut out = vec![LOCATED];
+        if module.ast.located_text(&mut out) {
+            memo.reads.insert(read, Some(hash_bytes(&out).into()));
+        }
+    }
 }
 
 /// [`action_key`], with how the closure's sources are read named.
@@ -1656,11 +1693,14 @@ pub enum Content {
     /// What the compiler sees ([`crate::parsing::lexer::program_text`]). A test
     /// verdict's key, so a comment or whitespace edit reuses the cached pass.
     Program,
-    /// What the compiler sees and where each token is
-    /// ([`crate::parsing::lexer::located_text`]). A native artifact's second
-    /// key ([`located_front_key`]).
+    /// The file less its line comments, `///` lines and trailing blanks
+    /// ([`crate::parsing::lexer::located_text`]). An artifact's second key
+    /// ([`located_key`], [`located_front_key`]).
     Located,
 }
+
+/// What a `.buri` file's [`Content::Located`] reading starts with.
+const LOCATED: u8 = b'l';
 
 /// A file's contents as [`Content::Program`] reads them: a `.buri` file's
 /// program text, any other file's bytes, tagged so the two readings never meet.
@@ -1800,7 +1840,7 @@ fn digests(
             Content::Located => hash_bytes(&read_with(
                 rel,
                 bytes,
-                b'l',
+                LOCATED,
                 crate::parsing::lexer::located_text,
             )),
         })
@@ -4751,8 +4791,8 @@ enum Recorded {
 struct Linker {
     driver: link::CDriver,
     front: ActionKey,
-    /// The record's second key, over where each token is rather than every
-    /// byte, or none for a coverage build ([`located_front_key`]).
+    /// The record's second key, over each source less what no program reads
+    /// ([`located_front_key`]), when worked out before the check.
     located: Option<ActionKey>,
     label: String,
 }
@@ -4784,10 +4824,15 @@ fn native_record(
             }));
         }
     }
-    let located = located_front_key(session, target, output, flags, &linker);
-    if let Some(located) = located.as_ref().filter(|_| !flags.force) {
-        let found = cache
-            .get(located)
+    // An output on disk may have been made from sources that differ only
+    // where no program reads, and is found by its second key. One that was
+    // never made has nothing filed there, and the key is worked out after the
+    // check without lexing a source again ([`located_after_check`]).
+    let mut located = None;
+    if !flags.force && path.exists() {
+        located = located_front_key(session, target, output, flags, &linker);
+        let found = (located.as_ref())
+            .and_then(|located| cache.get(located))
             .and_then(|record| Some((hit(&record)?, record)));
         if let Some((bytes, record)) = found {
             // Filed under these bytes too, so the next build skips this lookup.
@@ -4803,10 +4848,7 @@ fn native_record(
     // A cross program this host's runtime for it can't build, refused before:
     // a build that only skips the output needs no more than the refusal.
     if flags.output.is_none() && !flags.force {
-        let refused = std::iter::once(&front)
-            .chain(&located)
-            .find_map(|key| refusals_from_record(session, cache, key));
-        if let Some(codes) = refused {
+        if let Some(codes) = refusals_from_record(session, cache, &front) {
             let at = target_of(output);
             for code in codes {
                 diagnostics.push(
@@ -4860,7 +4902,7 @@ fn refusals_from_record(session: &Session, cache: &Cache, key: &ActionKey) -> Op
 }
 
 /// A native artifact's record's second key: [`native_front_key`] over each
-/// source's tokens and where each starts, as [`located_key`] is. A unit's key
+/// source less what no program reads, as [`located_key`] is. A unit's key
 /// holds everything a function holds but its span, and its aborts' places as
 /// line and column ([`unit_hashes`]).
 fn located_front_key(
@@ -4924,11 +4966,13 @@ fn finish_native(
     )
     .inspect_err(|refused| {
         if let Some(record) = refusal_record(target_of(output), refused, &reads) {
-            for front in std::iter::once(&front).chain(&located) {
-                cache.put(front, &record);
-            }
+            cache.put(&front, &record);
         }
     })?;
+    let located = located.or_else(|| {
+        located_after_check((analysis, share));
+        located_front_key(session, target, output, flags, &linker)
+    });
     let prefix = session.workspace.package(target.package).path.clone();
     let hit = match link_cached(
         &session.root,

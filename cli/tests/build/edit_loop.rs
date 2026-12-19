@@ -17,6 +17,16 @@ fn count(run: &Run, work: &str) -> u64 {
     count.trim().parse().unwrap()
 }
 
+/// The bytes of program text the keys of `run` lexed a source for: none at
+/// all when the report has no such line.
+fn keyed(run: &Run) -> u64 {
+    let report = run.all();
+    report
+        .lines()
+        .find_map(|l| l.strip_prefix("program bytes keyed ")?.trim().parse().ok())
+        .unwrap_or(0)
+}
+
 /// This machine's `variant` for a native output.
 fn host_variant() -> String {
     let os = if cfg!(target_os = "macos") {
@@ -42,8 +52,8 @@ fn base(doc: &str, above: &str, after: &str) -> String {
 }
 
 /// A repository with `//lib/base`, its suite, a suite of `//lib/user` over
-/// it, and a native binary `//cmd/app` printing `base()` and then
-/// overflowing in `bump`.
+/// it, a native binary `//cmd/app` printing `base()` and `user()` and then
+/// overflowing in `bump`, and `//cmd/web`, the same under Node.
 fn repo(name: &str) -> Scratch {
     let scratch = Scratch::repo(name);
     scratch.write(
@@ -58,7 +68,7 @@ fn repo(name: &str) -> Scratch {
     );
     scratch.write(
         "lib/user/BUILD.buri",
-        "library {\n    dependencies: [\"//lib/base\"]\n    test {\n        sources: [\"test/user.buri\"]\n    }\n}\n",
+        "library {\n    visibility: [\"//...\"]\n    dependencies: [\"//lib/base\"]\n    test {\n        sources: [\"test/user.buri\"]\n    }\n}\n",
     );
     scratch.write(
         "lib/user/lib.buri",
@@ -72,7 +82,7 @@ fn repo(name: &str) -> Scratch {
     scratch.write(
         "cmd/app/BUILD.buri",
         &format!(
-            "binary {{\n    dependencies: [\"//lib/base\"]\n    outputs: [\n        \
+            "binary {{\n    dependencies: [\"//lib/base\", \"//lib/user\"]\n    outputs: [\n        \
              {{ platform: \"native\", variant: \"{}\" }},\n    ]\n}}\n",
             host_variant()
         ),
@@ -82,26 +92,30 @@ fn repo(name: &str) -> Scratch {
         "from \"platform/effect\" import { Allocator, Stdout };\n\
          from \"native\" import { NativeHost };\n\
          from \"core/io\" import * as io;\n\
-         from \"//lib/base\" import { base, bump };\n\n\
+         from \"//lib/base\" import { base, bump };\n\
+         from \"//lib/user\" import { user };\n\n\
          export fn main(host: NativeHost): Result<(), Str> {\n    \
          let ctx = context { Allocator: host.alloc, Stdout: host.stdout };\n    \
          let _ = io.println(ctx, \"${base()}\").ignore();\n    \
+         let _ = io.println(ctx, \"${user()}\").ignore();\n    \
          let _ = io.println(ctx, \"${bump(9223372036854775807)}\").ignore();\n    \
          .Ok(())\n}\n",
     );
     scratch.write(
         "cmd/web/BUILD.buri",
-        "binary {\n    dependencies: [\"//lib/base\"]\n    outputs: [{ platform: \"node\" }]\n}\n",
+        "binary {\n    dependencies: [\"//lib/base\", \"//lib/user\"]\n    outputs: [{ platform: \"node\" }]\n}\n",
     );
     scratch.write(
         "cmd/web/main.buri",
         "from \"platform/effect\" import { Allocator, Stdout };\n\
          from \"node\" import { NodeHost };\n\
          from \"core/io\" import * as io;\n\
-         from \"//lib/base\" import { base, bump };\n\n\
+         from \"//lib/base\" import { base, bump };\n\
+         from \"//lib/user\" import { user };\n\n\
          export fn main(host: NodeHost): Result<(), Str> {\n    \
          let ctx = context { Allocator: host.alloc, Stdout: host.stdout };\n    \
          let _ = io.println(ctx, \"${base()}\").ignore();\n    \
+         let _ = io.println(ctx, \"${user()}\").ignore();\n    \
          let _ = io.println(ctx, \"${bump(9223372036854775807)}\").ignore();\n    \
          .Ok(())\n}\n",
     );
@@ -114,7 +128,7 @@ fn app(scratch: &Scratch) -> (i32, String) {
     let out = std::process::Command::new(&exe)
         .output()
         .unwrap_or_else(|e| panic!("{} runs: {e}", exe.display()));
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "20\n");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "20\n21\n");
     (
         out.status.code().unwrap_or(-1),
         String::from_utf8_lossy(&out.stderr).into_owned(),
@@ -182,6 +196,8 @@ fn editing_a_doc_comment_re_runs_no_suite() {
 /// every place an abort in it names, so the build takes the executable it
 /// made before. An edit that moves the overflowing add to the next line
 /// moves the place its abort names, so that build makes the executable again.
+/// The first build files the executable for that from its own parse, and
+/// lexes no source a second time to do it.
 #[test]
 fn a_comment_or_trailing_blank_edit_lowers_nothing() {
     let scratch = repo("edit-loop-comment-build");
@@ -196,6 +212,12 @@ fn a_comment_or_trailing_blank_edit_lowers_nothing() {
     };
     let cold = build(&scratch);
     assert!(count(&cold, "function bodies lowered") > 0);
+    assert_eq!(
+        keyed(&cold),
+        0,
+        "a first build lexed a source for its keys:\n{}",
+        indent(&cold.all())
+    );
     let aborted = (
         70,
         "abort: integer overflow\n  at lib/base/lib.buri:6:31\n".to_string(),
@@ -322,7 +344,7 @@ fn web(scratch: &Scratch) -> (i32, String) {
         .arg(scratch.artifact("cmd/web"))
         .capped_output()
         .expect("node runs");
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "20\n");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "20\n21\n");
     (
         out.status.code().unwrap_or(-1),
         String::from_utf8_lossy(&out.stderr).into_owned(),
@@ -332,6 +354,7 @@ fn web(scratch: &Scratch) -> (i32, String) {
 /// **The same edits rebuild no JavaScript.** A module names a place in its
 /// source by line and column too, so the build takes the module it wrote
 /// before, and writes it again once the overflowing add moves a line down.
+/// The first build lexes no source a second time for that either.
 #[test]
 fn a_comment_or_trailing_blank_edit_rebuilds_no_javascript() {
     let scratch = repo("edit-loop-comment-javascript");
@@ -340,7 +363,13 @@ fn a_comment_or_trailing_blank_edit_rebuilds_no_javascript() {
         run.ok();
         run
     };
-    build(&scratch);
+    let cold = build(&scratch);
+    assert_eq!(
+        keyed(&cold),
+        0,
+        "a first build lexed a source for its keys:\n{}",
+        indent(&cold.all())
+    );
     let aborted = web(&scratch);
     assert!(aborted.1.contains("lib/base/lib.buri:6:31"), "{aborted:?}");
 

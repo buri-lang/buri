@@ -56,6 +56,11 @@ pub struct Module {
     /// What the linter's token rules read of the file, on a parse asked to
     /// keep it ([`Cache::lexical`](crate::parsing::parser::Cache::lexical)).
     pub lexical: Option<Box<crate::parsing::lexical::Lexical>>,
+    /// What was written above each token, for a file a build parsed without
+    /// an error ([`Lexed::trivia`](crate::parsing::lexer::Lexed::trivia)):
+    /// a build keys its artifacts by the file less its comments
+    /// ([`located_of`](crate::parsing::lexer::located_of)).
+    pub trivia: Option<Vec<(u32, crate::parsing::lexer::Trivia)>>,
 }
 
 /// A declaration.
@@ -87,6 +92,17 @@ pub enum Item {
 const _: () = assert!(std::mem::size_of::<Item>() == 72);
 
 impl Module {
+    /// [`located_text`](crate::parsing::lexer::located_text) of the file this
+    /// was parsed from, appended to `out`, without lexing it again; `false`,
+    /// with `out` unchanged, as there.
+    pub fn located_text(&self, out: &mut Vec<u8>) -> bool {
+        self.trivia.as_ref().is_some_and(|trivia| {
+            let docs = |d| self.tree.doc_locations(d);
+            crate::parsing::lexer::located_of(self.tree.source(), trivia, docs, out);
+            true
+        })
+    }
+
     /// Moves this module to `to`: what parsing it as file `to` would have
     /// given. A loader parses a file before it knows the id the file will
     /// have, and this is the one place that has to know every span a module

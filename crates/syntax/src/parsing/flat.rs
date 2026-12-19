@@ -732,6 +732,11 @@ impl Tree {
         self.file
     }
 
+    /// The whole of the text the spans index.
+    pub fn source(&self) -> &str {
+        &self.src
+    }
+
     /// The text under a location. Empty if it does not describe one — every
     /// offset here came from the lexer, so in a correct front end that cannot
     /// happen, and a total accessor makes the one arrangement of bytes where

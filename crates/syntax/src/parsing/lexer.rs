@@ -839,51 +839,9 @@ impl<'a> Lexed<'a> {
 /// error, since then the bytes matter.
 pub fn program_text(text: &str, out: &mut Vec<u8>) -> bool {
     let lexed = lex(text, FileId::NONE);
-    lexed.errors.is_empty() && {
-        program_text_of(&lexed, text, out);
-        true
-    }
-}
-
-/// [`program_text`], then where each token starts: the line breaks since the
-/// token before, and the text before it on its own line. A native program
-/// prints some tokens' line and column when it aborts, so this changes when
-/// a token moves, and not when a comment, a `///` line or trailing blanks do.
-pub fn located_text(text: &str, out: &mut Vec<u8>) -> bool {
-    let lexed = lex(text, FileId::NONE);
     if !lexed.errors.is_empty() {
         return false;
     }
-    program_text_of(&lexed, text, out);
-    let src = text.as_bytes();
-    let mut previous_end = 0usize;
-    for record in &lexed.tokens.records {
-        let start = record.loc.start as usize;
-        let gap = src.get(previous_end..start).unwrap_or(&[]);
-        let breaks = gap.iter().filter(|b| **b == b'\n').count();
-        let line = gap
-            .iter()
-            .rposition(|b| *b == b'\n')
-            .map_or(gap, |at| gap.get(at.saturating_add(1)..).unwrap_or(&[]));
-        push_len(out, breaks);
-        push_len(out, line.len());
-        out.extend_from_slice(line);
-        previous_end = record.loc.end as usize;
-    }
-    true
-}
-
-/// `len` in seven-bit groups, low first, each but the last with its high bit set.
-fn push_len(out: &mut Vec<u8>, mut len: usize) {
-    while len >= 0x80 {
-        out.push((len as u8) | 0x80);
-        len >>= 7;
-    }
-    out.push(len as u8);
-}
-
-/// [`program_text`] of a file lexed without an error.
-fn program_text_of(lexed: &Lexed<'_>, text: &str, out: &mut Vec<u8>) {
     let tokens = &lexed.tokens;
     let src = text.as_bytes();
     // A token's spelling is at most its source; each adds a separator, a kind
@@ -968,7 +926,12 @@ fn program_text_of(lexed: &Lexed<'_>, text: &str, out: &mut Vec<u8>) {
             at = 0;
             out.extend_from_slice(&[separator, kind as u8]);
             // Length-prefixed, so two token streams can't spell the same bytes.
-            push_len(out, len);
+            let mut len = len;
+            while len >= 0x80 {
+                out.push((len as u8) | 0x80);
+                len >>= 7;
+            }
+            out.push(len as u8);
             out.extend_from_slice(src.get(start..end).unwrap_or(&[]));
         }
         i = i.saturating_add(run.len());
@@ -976,6 +939,114 @@ fn program_text_of(lexed: &Lexed<'_>, text: &str, out: &mut Vec<u8>) {
     flush(out, &chunk, at);
     for (doc, _) in module_docs {
         out.extend_from_slice(format!("\0//!end:{}\n", lexed.doc(*doc)).as_bytes());
+    }
+    true
+}
+
+/// The source without its `//` comments, the text of its `///` lines and
+/// trailing blanks: what decides each token and the line and column it starts
+/// at. A native program prints some tokens' line and column when it aborts,
+/// so this changes when a token moves, and not when a comment, a `///` line's
+/// text or the blanks after a line do. `//!` lines and `/* */` comments are
+/// kept.
+/// Appended to `out`; `false`, with `out` unchanged, when lexing reports an
+/// error, since then the bytes matter.
+pub fn located_text(text: &str, out: &mut Vec<u8>) -> bool {
+    let lexed = lex(text, FileId::NONE);
+    lexed.errors.is_empty() && {
+        let docs = |d: Docs| {
+            let lines = lexed.docs.get(d.start as usize..);
+            lines
+                .and_then(|rest| rest.get(..d.len as usize))
+                .unwrap_or(&[])
+        };
+        located_of(text, &lexed.trivia, docs, out);
+        true
+    }
+}
+
+/// [`located_text`] of a file that lexed without an error, given what was
+/// written above its tokens ([`Lexed::trivia`]) and where the `///` lines of
+/// each run are (`docs`).
+///
+/// Each `//` comment and each `///` line's text is cut, then the blanks left
+/// before a cut or a line break. No token spans a line break, so those blanks
+/// are never inside one.
+pub fn located_of<'d>(
+    text: &str,
+    trivia: &[(u32, Trivia)],
+    docs: impl Fn(Docs) -> &'d [Location],
+    out: &mut Vec<u8>,
+) {
+    let src = text.as_bytes();
+    let mut cuts: Vec<(u32, u32)> = Vec::new();
+    for (_, run) in trivia {
+        // A `///` line's text starts after the marker and at most one space.
+        let marker = |at: u32| {
+            3u32.wrapping_add(u32::from(
+                src.get((at as usize).wrapping_sub(1)) == Some(&b' '),
+            ))
+        };
+        cuts.extend(
+            (docs(run.docs).iter()).map(|at| (at.start.saturating_sub(marker(at.start)), at.end)),
+        );
+        cuts.extend(
+            (run.comments.iter())
+                .filter(|c| {
+                    src.get(c.at.start as usize..)
+                        .is_some_and(|rest| rest.starts_with(b"//"))
+                })
+                .map(|c| (c.at.start, c.at.end)),
+        );
+    }
+    blank_line_ends(src, &mut cuts);
+    cuts.sort_unstable();
+    out.reserve(src.len());
+    let floor = out.len();
+    let mut at = 0usize;
+    let ends = cuts.iter().map(|&(from, to)| (from as usize, to as usize));
+    for (from, to) in ends.chain([(src.len(), src.len())]) {
+        out.extend_from_slice(src.get(at..from).unwrap_or(&[]));
+        trim_blanks(out, floor);
+        at = to;
+    }
+}
+
+/// An empty cut at each line break a blank comes before, so the copy drops
+/// those blanks. The breaks are found sixteen bytes at a time, as [`line_end`]
+/// finds them eight at a time; a borrow can mark a lane above a break, so each
+/// is checked.
+fn blank_line_ends(src: &[u8], cuts: &mut Vec<(u32, u32)>) {
+    let mut check = |at: usize| {
+        if src.get(at) == Some(&b'\n') && src.get(at.wrapping_sub(1)).is_some_and(|&c| is_blank(c))
+        {
+            cuts.push((at as u32, at as u32));
+        }
+    };
+    const BREAKS: u128 = u128::from_le_bytes([b'\n'; 16]);
+    const ONES: u128 = u128::from_le_bytes([1; 16]);
+    const TOPS: u128 = u128::from_le_bytes([0x80; 16]);
+    let (words, _) = src.as_chunks::<16>();
+    for (word, at) in words.iter().zip((0usize..).step_by(16)) {
+        let x = u128::from_le_bytes(*word) ^ BREAKS;
+        let mut breaks = x.wrapping_sub(ONES) & !x & TOPS;
+        while breaks != 0 {
+            check(at.wrapping_add((breaks.trailing_zeros() / 8) as usize));
+            breaks &= breaks.wrapping_sub(1);
+        }
+    }
+    (words.len().wrapping_mul(16)..src.len()).for_each(check);
+}
+
+/// Whether `c` is a space, a tab or a carriage return.
+fn is_blank(c: u8) -> bool {
+    matches!(c, b' ' | b'\t' | b'\r')
+}
+
+/// Drops the blanks `out` ends with, down to `floor`.
+fn trim_blanks(out: &mut Vec<u8>, floor: usize) {
+    while out.len() > floor && out.last().is_some_and(|&c| is_blank(c)) {
+        out.pop();
     }
 }
 
@@ -2539,6 +2610,75 @@ mod tests {
             let mut wanted = vec![7];
             wanted.extend(spelled_one_token_at_a_time(text));
             assert_eq!(out, wanted, "{text:?}");
+        }
+    }
+
+    /// A token's kind, spelling, line and column.
+    type Located<'a> = (TokenKind, &'a str, usize, usize);
+
+    /// Each token's kind, spelling, line and column, and each `//!` line. The
+    /// end of the file is left out: what follows the last token on its line
+    /// moves it, and nothing a program does names it.
+    fn located_tokens(text: &str) -> (Vec<Located<'_>>, Vec<&str>) {
+        let lexed = lex(text, FileId::NONE);
+        assert!(lexed.errors.is_empty(), "{text:?} lexes");
+        let tokens = (0..lexed.tokens.len())
+            .filter(|&i| lexed.tokens.kind(i) != TokenKind::Eof)
+            .map(|i| {
+                let start = lexed.tokens.loc(i).start as usize;
+                let before = text.get(..start).unwrap_or("");
+                let line = before.matches('\n').count();
+                let column = before.rsplit('\n').next().map_or(0, str::len);
+                (lexed.tokens.kind(i), lexed.tokens.text(i), line, column)
+            })
+            .collect();
+        let docs = (lexed.module_docs.iter())
+            .map(|(at, _)| lexed.doc(*at))
+            .collect();
+        (tokens, docs)
+    }
+
+    /// `located_text` leaves out only what no token, no token's line and
+    /// column, and no `//!` line depends on: what it keeps lexes to the same
+    /// of each. Comment edits leave it alone; a token that moves changes it.
+    #[test]
+    fn located_text_keeps_every_token_where_it_was() {
+        let located = |text: &str| {
+            let mut out = Vec::new();
+            assert!(located_text(text, &mut out), "{text:?} lexes");
+            String::from_utf8(out).unwrap()
+        };
+        let cases = [
+            "",
+            "x",
+            "//! Module.\n\n/// Doc.\nlet a = 1 // note   \n//! Late.\nlet b = 2\t \n",
+            "let s = \"// not a comment\" // one\nlet t = \"${u // v\n}\"\n",
+            "/* a\n   b */ x /* c */ y   \r\n  z // end",
+            "fn f() {\n    // inside\n    1 + /* mid */ 2   \n}\n\n\n   ",
+            "let c = ' '\nlet d = '/'// e\n////// many\n",
+        ];
+        for text in cases {
+            let kept = located(text);
+            assert_eq!(
+                located_tokens(&kept),
+                located_tokens(text),
+                "{text:?} as {kept:?}"
+            );
+        }
+        let base = "/// Doc.\nfn f(): Int {\n    1 + 2\n}\n";
+        for edited in [
+            "/// Another doc, and longer.\nfn f(): Int {\n    1 + 2\n}\n",
+            "// Plain.\nfn f(): Int { // here\n    1 + 2   \n}\n",
+        ] {
+            assert_eq!(located(edited), located(base), "{edited:?}");
+        }
+        for moved in [
+            "/// Doc.\nfn f(): Int {\n     1 + 2\n}\n",
+            "/// Doc.\n\nfn f(): Int {\n    1 + 2\n}\n",
+            "/// Doc.\nfn f(): Int {\n    1 /* x */ + 2\n}\n",
+            "//! Doc.\nfn f(): Int {\n    1 + 2\n}\n",
+        ] {
+            assert_ne!(located(moved), located(base), "{moved:?}");
         }
     }
 }
