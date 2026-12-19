@@ -735,6 +735,9 @@ struct Link<'a> {
     /// The names, discarded sections and GOT slots looked up in a table:
     /// [`Count::LinkLookups`](crate::build::counted::Count::LinkLookups).
     lookups: std::cell::Cell<u64>,
+    /// The sections whose names an address was worked out from:
+    /// [`Count::LinkSectionNames`](crate::build::counted::Count::LinkSectionNames).
+    names_read: std::cell::Cell<u64>,
 }
 
 fn align_up(v: u64, a: u64) -> u64 {
@@ -1424,18 +1427,26 @@ impl<'a> Link<'a> {
         };
         Ok(match to {
             To::Sec(f, s, v) => {
-                let name = self
-                    .file(f)?
-                    .sections
-                    .get(s as usize)
-                    .map_or(&b""[..], |s| s.name);
                 let at = self.addr.get(f as usize).and_then(|a| a.get(s as usize));
-                let eh_frame = (name == b".eh_frame")
-                    .then(|| self.placed.iter().find(|p| p.out == Out::EhFrame))
-                    .flatten();
-                match eh_frame {
-                    Some(empty) => empty.addr,
-                    None => placed(at, name)? + v,
+                match at.filter(|&&a| a != NOT_PLACED) {
+                    Some(a) => a + v,
+                    // An `.eh_frame` is left out, and what reaches it reaches
+                    // the empty one in its place.
+                    None => {
+                        self.names_read.set(self.names_read.get() + 1);
+                        let name = self
+                            .file(f)?
+                            .sections
+                            .get(s as usize)
+                            .map_or(&b""[..], |s| s.name);
+                        let eh_frame = (name == b".eh_frame")
+                            .then(|| self.placed.iter().find(|p| p.out == Out::EhFrame))
+                            .flatten();
+                        match eh_frame {
+                            Some(empty) => empty.addr,
+                            None => placed(at, name)? + v,
+                        }
+                    }
                 }
             }
             To::Abs(v) => v,
@@ -1455,7 +1466,9 @@ impl<'a> Link<'a> {
     }
 
     /// Copies every kept section into `buf` and applies its relocations;
-    /// returns the `RELATIVE` entries, as place and value.
+    /// returns the `RELATIVE` entries, as place and value. They come in
+    /// address order where each section's relocations are in the order of
+    /// their places, as a compiler writes them; a loader needs no order.
     fn apply(
         &self,
         buf: &mut [u8],
@@ -1464,6 +1477,20 @@ impl<'a> Link<'a> {
     ) -> Result<Vec<(u64, u64)>, String> {
         let mut relative = Vec::with_capacity(self.relative);
         for p in self.placed.iter().filter(|p| p.out.in_file()) {
+            // The GOT's slots, in their place among the sections.
+            let got: &[To<'a>] = if p.out == Out::Got {
+                &self.got_order
+            } else {
+                &[]
+            };
+            for (i, &to) in got.iter().enumerate() {
+                let place = got_addr + 8 * i as u64;
+                let v = self.value(to, layout)?;
+                put64(buf, (p.offset + 8 * i as u64) as usize, v)?;
+                if moves(to) {
+                    relative.push((place, v));
+                }
+            }
             for &(f, s) in p.pieces.iter().filter(|(f, _)| *f != u32::MAX) {
                 let obj = self.file(f)?;
                 let sec = obj.sections.get(s as usize).ok_or_else(cut)?;
@@ -1511,20 +1538,6 @@ impl<'a> Link<'a> {
                 }
             }
         }
-        for (i, &to) in self.got_order.iter().enumerate() {
-            let place = got_addr + 8 * i as u64;
-            let v = self.value(to, layout)?;
-            let got = self
-                .placed
-                .iter()
-                .find(|p| p.out == Out::Got)
-                .ok_or_else(cut)?;
-            put64(buf, (got.offset + 8 * i as u64) as usize, v)?;
-            if moves(to) {
-                relative.push((place, v));
-            }
-        }
-        relative.sort_unstable();
         Ok(relative)
     }
 
@@ -1994,6 +2007,7 @@ pub fn link(
         tls: (0, 0, 1),
         relocations: 0,
         lookups: std::cell::Cell::new(0),
+        names_read: std::cell::Cell::new(0),
     };
     // The archive members a program pulls add about as many globals as its
     // own objects name, so twice those fits the table without growing it.
@@ -2041,7 +2055,9 @@ pub fn link(
         .mode(0o755)
         .open(out)
         .map_err(io)?;
-    let write = || -> Result<(), String> {
+    // `RELATIVE` entries after one at a higher address.
+    let mut disorder = 0u64;
+    let mut write = || -> Result<(), String> {
         file.set_len(total).map_err(io)?;
         let mut buf = crate::build::direct::Mapped::new(&file, 0, total as usize).map_err(io)?;
         let buf: &mut [u8] = &mut buf;
@@ -2053,7 +2069,10 @@ pub fn link(
         } else {
             R_X86_64_RELATIVE
         };
+        let mut last = 0;
         for (i, &(place, value)) in relative.iter().enumerate() {
+            disorder += u64::from(place < last);
+            last = place;
             let at = rela.offset as usize + 24 * i;
             put64(buf, at, place)?;
             put64(buf, at + 8, rela_kind)?;
@@ -2221,6 +2240,8 @@ pub fn link(
     use crate::build::counted::{add_n, Count};
     add_n(Count::LinkRelocations, link.relocations);
     add_n(Count::LinkLookups, link.lookups.get());
+    add_n(Count::RelativeDisorder, disorder);
+    add_n(Count::LinkSectionNames, link.names_read.get());
     Ok(())
 }
 
@@ -2309,6 +2330,7 @@ mod tests {
             tls: (0, 0, 1),
             relocations: 0,
             lookups: std::cell::Cell::new(0),
+            names_read: std::cell::Cell::new(0),
         };
         let page = if machine == EM_AARCH64 {
             0x10000

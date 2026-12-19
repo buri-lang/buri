@@ -2038,6 +2038,10 @@ impl Loops {
     }
 }
 
+/// The bytes of code a part has room for at the start, per IR value of its
+/// members ([`Jit::compile_part`]).
+const CODE_PER_VALUE: usize = 80;
+
 impl<'a> Jit<'a> {
     /// One **part** of a codegen unit: the members' bodies, back to back, the
     /// glue they asked for behind them, and the function-local branches
@@ -2058,6 +2062,16 @@ impl<'a> Jit<'a> {
     /// a relocation.
     pub fn compile_part(&mut self, prog: &ir::Program, members: &[FuncIdx]) {
         self.plan(prog);
+        // A part's code comes to 8 to 76 bytes an IR value, glue included,
+        // so room for `CODE_PER_VALUE`, or a page for a part of runtime
+        // bodies, lays it out without growing the buffer a doubling at a time.
+        let values: usize = members
+            .iter()
+            .filter_map(|&i| prog.funcs.get(i).code())
+            .map(ir::Code::values)
+            .sum();
+        let room = (CODE_PER_VALUE * values).max(4096);
+        self.region.bytes.reserve_exact(room);
         for i in members {
             self.in_reach(|j| j.function(prog, *i));
         }
@@ -2081,6 +2095,10 @@ impl<'a> Jit<'a> {
             self.helper_at.push((at, self.region.code_addr()));
             i += 1;
         }
+        crate::profile::work(
+            crate::profile::Work::PartCodeRegrown,
+            usize::from(self.region.bytes.capacity() > room),
+        );
     }
 
     /// One drop or copy glue body ([`super::glue::shared_symbol`]), laid out

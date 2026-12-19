@@ -76,6 +76,13 @@ pub enum Count {
     /// process looked up in a table: a few per symbol, and none for most
     /// relocations.
     LinkLookups,
+    /// An `R_*_RELATIVE` entry an in-process ELF link writes after one at a
+    /// higher address.
+    RelativeDisorder,
+    /// A section's name an in-process ELF link read to work out an address:
+    /// only for a section it left out, which no kept one reaches but for an
+    /// `.eh_frame`.
+    LinkSectionNames,
     /// A libSystem symbol a macOS link's cut `libSystem.tbd` named
     /// (`build/libsystem.rs`).
     SystemSymbols,
@@ -143,6 +150,8 @@ const NAMES: [&str; COUNTS_LEN] = [
     "toolchain archive members linked",
     "relocations linked in process",
     "lookups linking in process",
+    "relative relocations out of order",
+    "section names read linking in process",
     "system library symbols linked",
     "new executables launched",
     "test processes",

@@ -488,6 +488,36 @@ fn an_object_is_written_without_copying_it() {
     assert_eq!(work_count(&run.all(), "object bytes copied"), Some(0.0));
 }
 
+/// **A part's code is laid out in room made for it up front.** The code
+/// buffer started empty and doubled as stencils went in, copying what it held
+/// each time, megabytes for a large part. Now it starts with room for the
+/// code the part's IR comes to, so no part of a program of many functions
+/// grows it. The program runs.
+#[test]
+fn a_part_s_code_is_laid_out_without_growing_its_buffer() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::profile", &why);
+        return;
+    }
+    let n = 600;
+    let (items, body) = many_recursive(n);
+    let scratch = large_shape("native", &items, &body);
+    let run = scratch.run_with_env(&["build", "//app"], &[("BURI_PROFILE", "1")]);
+    run.ok();
+    let binary = scratch.path(&format!(".buri/out/native/{}/app/app", host_variant()));
+    let ran = std::process::Command::new(binary).output().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&ran.stdout),
+        format!("{}\n", n * (n + 1) / 2)
+    );
+    assert_eq!(
+        work_count(&run.all(), "parts whose code outgrew its room"),
+        Some(0.0),
+        "{}",
+        indent(&run.all())
+    );
+}
+
 /// **A unit's symbols are put in their table in one pass.** An ELF object
 /// lists its local symbols before its global ones, and each keeps the order
 /// it was asked for in, so two builds of a program write the same bytes. A
@@ -636,6 +666,77 @@ fn a_linux_link_looks_a_symbol_up_a_few_times_not_every_relocation() {
     assert!(
         lookups < relocations * 3.0,
         "{lookups} lookups for {relocations} relocations"
+    );
+}
+
+/// **A Linux link writes its `RELATIVE` entries in address order, sorting
+/// none.** The in-process ELF linker wrote the GOT's entries after every
+/// section's and then sorted them all, since the GOT sits before the data.
+/// Now it writes the GOT's where the GOT is laid out, so every entry follows
+/// the one before it and no sort is needed. The program runs.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "not run here: only a Linux link is written in process as ELF"
+)]
+fn a_linux_link_writes_its_relative_entries_in_order() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::profile", &why);
+        return;
+    }
+    let scratch = large_shape("native", "", "");
+    let run = scratch.run_with_env(&["build", "//app"], &[("BURI_PROFILE", "1")]);
+    run.ok();
+    let binary = scratch.path(&format!(".buri/out/native/{}/app/app", host_variant()));
+    let ran = std::process::Command::new(binary).output().unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    let report = run.all();
+    assert!(
+        work_count(&report, "relocations linked in process").unwrap() > 0.0,
+        "nothing linked in process:\n{}",
+        indent(&report)
+    );
+    assert_eq!(
+        work_count(&report, "relative relocations out of order"),
+        Some(0.0),
+        "{}",
+        indent(&report)
+    );
+}
+
+/// **A Linux link works an address out without reading a section's name.**
+/// Every relocation's target address was worked out by reading the name of
+/// the section it reaches, to catch an `.eh_frame`, which is left out. Now the
+/// name is read only for a section that has no address, so a link reads a
+/// handful of names for its thousands of relocations: under one in a hundred
+/// is the bound. The program runs.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "not run here: only a Linux link is written in process as ELF"
+)]
+fn a_linux_link_reads_a_section_s_name_only_for_one_it_left_out() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::profile", &why);
+        return;
+    }
+    let scratch = large_shape("native", "", "");
+    let run = scratch.run_with_env(&["build", "//app"], &[("BURI_PROFILE", "1")]);
+    run.ok();
+    let binary = scratch.path(&format!(".buri/out/native/{}/app/app", host_variant()));
+    let ran = std::process::Command::new(binary).output().unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    let report = run.all();
+    let relocations = work_count(&report, "relocations linked in process").unwrap();
+    let names = work_count(&report, "section names read linking in process").unwrap();
+    assert!(
+        relocations > 0.0,
+        "nothing linked in process:\n{}",
+        indent(&report)
+    );
+    assert!(
+        names * 100.0 < relocations,
+        "{names} section names read for {relocations} relocations"
     );
 }
 

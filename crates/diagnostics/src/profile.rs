@@ -286,6 +286,9 @@ pub enum Work {
     /// Bytes the stencil backend copied to write a unit's object, past
     /// writing each byte where it ends up (`stencil/elf.rs`, `object.rs`).
     ObjectBytesCopied,
+    /// A part whose code outgrew the room the stencil backend made for it
+    /// from its IR, and was copied to grow (`stencil/jit.rs`).
+    PartCodeRegrown,
     /// Results a fold over the cores held until every one was made
     /// (`parallel.rs`).
     ResultsHeldForAFold,
@@ -497,6 +500,7 @@ const WORK_NAMES: [&str; WORKS] = [
     "runtime keys spelled",
     "unit code bytes copied",
     "object bytes copied",
+    "parts whose code outgrew its room",
     "results held for a fold",
     "names looked up for lint",
     "type layouts keyed",
