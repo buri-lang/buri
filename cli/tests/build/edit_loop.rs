@@ -260,12 +260,9 @@ fn a_comment_or_trailing_blank_edit_lowers_nothing() {
 #[cfg_attr(not(target_os = "macos"), ignore = "not run here: needs a macOS host")]
 fn a_skipped_output_is_refused_without_lowering() {
     let scratch = Scratch::repo("edit-loop-skipped-output");
-    let arch = host_variant().replace("macos-", "");
     scratch.write(
         "cmd/server/BUILD.buri",
-        &format!(
-            "binary {{\n    outputs: [{{ platform: \"native\", variant: \"linux-{arch}\" }}]\n}}\n"
-        ),
+        "binary {\n    outputs: [{ platform: \"native\", variant: \"linux-x86_64\" }]\n}\n",
     );
     let main = |port: u32| {
         format!(
