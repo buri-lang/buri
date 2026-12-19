@@ -413,7 +413,9 @@ fn messages(diagnostics: &Diagnostics) -> String {
 pub(crate) fn run_js(row: &str, checked: &Checked, paths: &[String]) -> Ran {
     let artifact = emit_js(row, checked, paths);
     let engine = crate::shared::js_engine();
-    let out = Command::new(&engine)
+    // The stack `buri run` gives the engine.
+    let mut command = Command::new(&engine);
+    let out = buri::build::js_stack::engine(&mut command, &engine)
         .arg(&artifact)
         .capped_output()
         .unwrap();
