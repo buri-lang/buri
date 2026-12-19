@@ -840,6 +840,10 @@ mod stepped_indices;
 // costs.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod divided_indices;
+// A map of `Int` keys counted with `alter`: what it answers after counts and
+// removals, and what a count costs.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod counted_keys;
 // A record of lists placed on by a function while its caller keeps it: what
 // it answers, and what a placement costs.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]

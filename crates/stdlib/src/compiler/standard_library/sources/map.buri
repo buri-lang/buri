@@ -98,15 +98,6 @@ fn wordOf(tag: U64, position: Int): U64 {
     bits.shiftLeftU64(tag, 32) | (position + 1).wrapToU64()
 }
 
-/// The position in `slots` that index place `at` names, or `-1` for a
-/// negative `at` or an empty place.
-fn positionAt(table: [U64], at: Int): Int {
-    match (table.get(at)) {
-        .None => -1,
-        .Some(word) => (word & LOW).wrapToI64() - 1,
-    }
-}
-
 /// How many entries an index of `room` places holds before it doubles.
 fn limitOf(room: Int): Int {
     room - room / 4
@@ -123,29 +114,39 @@ fn wordAt(table: [U64], at: Int): U64 {
 /// The first place from `at` on that is empty or holds a word with `tag`. An
 /// `at` outside the index stays as it is.
 fn probe(table: [U64], mask: Int, tag: U64, at: Int): Int {
-    let word = wordAt(table, at);
-    if (word == 0 || bits.shiftRightU64(word, 32) == tag) {
-        at
-    } else {
-        probe(table, mask, tag, at + 1 & mask)
+    match (table.get(at)) {
+        .None => at,
+        .Some(word) => {
+            if (word == 0 || bits.shiftRightU64(word, 32) == tag) {
+                at
+            } else {
+                probe(table, mask, tag, at + 1 & mask)
+            }
+        },
     }
 }
 
-/// Where a search goes after the word at `place` named an entry: to
-/// `-1 - place`, which names no place, when that entry holds the key, and to
-/// the next place otherwise. It takes no index: inlined into `seek`'s loop, a
-/// function that did would bind a second name to it, which JavaScript then
-/// copies at the next write.
-fn stepOf(same: Bool, place: Int, mask: Int): Int {
-    if (same) { -1 - place } else { place + 1 & mask }
+/// Where a search goes after the word at `place` named the entry at
+/// `position`: to `-1 - position`, which names no place, when that entry
+/// holds the key, and to the next place otherwise. `place` is inside the
+/// index, so the step can't overflow. It takes no index: inlined
+/// into `seek`'s loop, a function that did would bind a second name to it,
+/// which JavaScript then copies at the next write.
+fn stepOf(same: Bool, place: Int, position: Int, mask: Int): Int {
+    if (same) { -1 - position } else { place.wrappingAdd(1) & mask }
 }
 
-/// Where `key` sits in the index, from the place `place` that `probe` stopped
-/// at, or `-1 - p` for the empty place `p` the search ends at.
+/// The position in `slots` of `key`, whose tag is `tag`, searching the index
+/// from `place`, or `-1 - p` for the empty place `p` the search ends at.
 ///
-/// A search that finds `key` steps once more with `-1 - place`, which is
-/// outside the index, so the only branches here are whether there is a word
-/// and whether it names an entry. An empty index has no word at any place.
+/// A search that finds `key` at position `q` steps once more with
+/// `-1 - q`, which is outside the index, so it answers `q`, and the only
+/// branch here is whether the place `probe` stopped at names an entry. An
+/// empty index has no word at any place. Every decision is in a function
+/// that isn't generic, so each key and value type adds none.
+/// It reads the entry's position from the word itself: a helper that took
+/// the index would bind a second name to it once inlined, and JavaScript
+/// would then copy the index at the next write.
 fn seek<K: Equal, V>(
     table: [U64],
     slots: [Slot<K, V>],
@@ -154,25 +155,21 @@ fn seek<K: Equal, V>(
     key: K,
     place: Int,
 ): Int {
-    match (table.get(place)) {
-        .None => -1 - place,
-        .Some(word) => {
-            match (slots.get((word & LOW).wrapToI64() - 1)) {
-                .None => -1 - place,
-                .Some(Slot(k, _v)) => {
-                    let next = probe(table, mask, tag, stepOf(k == key, place, mask));
-                    seek(table, slots, mask, tag, key, next)
-                },
-            }
+    let at = probe(table, mask, tag, place);
+    let position = (wordAt(table, at) & LOW).wrapToI64() - 1;
+    match (slots.get(position)) {
+        .None => -1 - at,
+        .Some(Slot(k, _v)) => {
+            seek(table, slots, mask, tag, key, stepOf(k == key, at, position, mask))
         },
     }
 }
 
-/// Where `key`, whose tag is `tag`, sits in the map's index, or a negative
-/// number when it isn't there.
+/// The position in `slots` of `key`, whose tag is `tag`, or `-1 - p` when it
+/// isn't there, for the empty place `p` of the index a new entry takes.
 fn find<K: Equal, V>(table: [U64], slots: [Slot<K, V>], tag: U64, key: K): Int {
     let mask = table.length() - slots.length() - 1;
-    seek(table, slots, mask, tag, key, probe(table, mask, tag, tag.wrapToI64() & mask))
+    seek(table, slots, mask, tag, key, tag.wrapToI64() & mask)
 }
 
 /// The value of the entry at `position`, or `.None` for `-1`.
@@ -254,12 +251,13 @@ fn moved<C: Allocator>(
     }
 }
 
-/// The table of `n` entries after the entry the index names at `at` left
-/// `slots`, and the last entry moved into its position.
-fn vacated<C: Allocator>(ctx: C, table: [U64], n: Int, at: Int): [U64] {
+/// The table of `n` entries after the entry at `position` left `slots`, and
+/// the last entry moved into its position.
+fn vacated<C: Allocator>(ctx: C, table: [U64], n: Int, position: Int): [U64] {
     let room = table.length() - n;
     let mask = room - 1;
-    let position = positionAt(table, at);
+    let want = (position + 1).wrapToU64();
+    let at = placeOf(table, mask, want, homeOf(wordAt(table, room + position), mask));
     let last = n - 1;
     let tag = wordAt(table, room + last);
     let shifted = vacate(ctx, table, mask, at, at + 1 & mask);
@@ -291,8 +289,8 @@ fn swapRemove<T, C: Allocator>(ctx: C, xs: [T], at: Int): [T];
 fn takeAt<T, C: Allocator>(ctx: C, xs: [T], at: Int): ([T], T);
 
 /// The map with `value` under `key`, after the search that answered `at`. A
-/// found key's entry is written over, and a new key is added. The position a
-/// found key names may be a hole `takeAt` left.
+/// found key's entry, at position `at`, is written over, and a new key is
+/// added. The position a found key names may be a hole `takeAt` left.
 fn put<K, V, C: Allocator>(
     ctx: C,
     table: [U64],
@@ -302,9 +300,8 @@ fn put<K, V, C: Allocator>(
     key: K,
     value: V,
 ): Map<K, V> {
-    let position = positionAt(table, at);
     let n = slots.length();
-    let written = putAt(ctx, slots, position, Slot(key, value));
+    let written = putAt(ctx, slots, at, Slot(key, value));
     Map {
         table: entered(ctx, table, n, at, tag),
         slots: written,
@@ -312,17 +309,16 @@ fn put<K, V, C: Allocator>(
     }
 }
 
-/// The map without the entry the search that answered `at` found.
+/// The map without the entry at `position`.
 fn cut<K, V, C: Allocator>(
     ctx: C,
     table: [U64],
     slots: [Slot<K, V>],
-    at: Int,
+    position: Int,
 ): Map<K, V> {
-    let position = positionAt(table, at);
     let n = slots.length();
     let rest = swapRemove(ctx, slots, position);
-    Map { table: vacated(ctx, table, n, at), slots: rest, size: rest.length() }
+    Map { table: vacated(ctx, table, n, position), slots: rest, size: rest.length() }
 }
 
 /// `m.insert(ctx, key, change(ctx, m.get(key).withDefault(fallback), arg))`
@@ -343,10 +339,9 @@ fn upserted<K: Hash + Equal, V, C: Allocator, A>(
     if (at < 0) {
         put(ctx, table, slots, at, tag, key, change(ctx, fallback, arg))
     } else {
-        let position = positionAt(table, at);
-        let (rest, Slot(_, v)) = takeAt(ctx, slots, position);
+        let (rest, Slot(_, v)) = takeAt(ctx, slots, at);
         let changed = change(ctx, v, arg);
-        Map { table, slots: rest.replaceAt(ctx, position, Slot(key, changed)), size }
+        Map { table, slots: rest.replaceAt(ctx, at, Slot(key, changed)), size }
     }
 }
 
@@ -366,10 +361,9 @@ fn remade<K: Hash + Equal, V, C: Allocator, A>(
     if (at < 0) {
         put(ctx, table, slots, at, tag, key, make(ctx, .None, arg))
     } else {
-        let position = positionAt(table, at);
-        let (rest, Slot(_, v)) = takeAt(ctx, slots, position);
+        let (rest, Slot(_, v)) = takeAt(ctx, slots, at);
         let made = make(ctx, .Some(v), arg);
-        Map { table, slots: rest.replaceAt(ctx, position, Slot(key, made)), size }
+        Map { table, slots: rest.replaceAt(ctx, at, Slot(key, made)), size }
     }
 }
 
@@ -394,7 +388,7 @@ impl<K: Hash + Equal, V> Map<K, V> {
     /// The value stored under `key`, if there is one.
     export fn get(self, key: K): Option<V> {
         let Map { table, slots, size: _size } = self;
-        valueAt(slots, positionAt(table, find(table, slots, tagOf(key.hash()), key)))
+        valueAt(slots, find(table, slots, tagOf(key.hash()), key))
     }
 
     export fn has(self, key: K): Bool {
@@ -495,15 +489,10 @@ impl<K: Hash + Equal, V> Map<K, V> {
         } else {
             // A found entry's value moves out, so `update` gets it held once,
             // and the hole it leaves is written over or removed below.
-            let position = positionAt(table, at);
-            let (rest, Slot(_k, v)) = takeAt(ctx, slots, position);
+            let (rest, Slot(_k, v)) = takeAt(ctx, slots, at);
             match (update(.Some(v))) {
                 .Some(w) => {
-                    Map {
-                        table,
-                        slots: rest.replaceAt(ctx, position, Slot(key, w)),
-                        size,
-                    }
+                    Map { table, slots: rest.replaceAt(ctx, at, Slot(key, w)), size }
                 },
                 .None => cut(ctx, table, rest, at),
             }
@@ -585,7 +574,7 @@ impl<K: Hash + Equal, V> Map<K, V> {
         change: fn(C, V) => V,
     ): Map<K, V> {
         let Map { table, slots, size } = self;
-        let position = positionAt(table, find(table, slots, tagOf(key.hash()), key));
+        let position = find(table, slots, tagOf(key.hash()), key);
         if (position < 0) {
             Map { table, slots, size }
         } else {
@@ -748,15 +737,14 @@ impl<K: Hash + Equal, V> Map<K, V> {
     /// ```
     export fn pop<C: Allocator>(self, ctx: C, key: K): (Option<V>, Map<K, V>) {
         let Map { table, slots, size: _size } = self;
-        let at = find(table, slots, tagOf(key.hash()), key);
-        let position = positionAt(table, at);
+        let position = find(table, slots, tagOf(key.hash()), key);
         if (position < 0) {
             (.None, Map { table, slots, size: slots.length() })
         } else {
             // The value moves out rather than being read, so nothing else
             // holds it and a write to it needn't copy.
             let (rest, Slot(_k, v)) = takeAt(ctx, slots, position);
-            (.Some(v), cut(ctx, table, rest, at))
+            (.Some(v), cut(ctx, table, rest, position))
         }
     }
 

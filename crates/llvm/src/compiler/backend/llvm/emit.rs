@@ -3848,6 +3848,10 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let item = item.map(|i| self.get(state, i));
         let (dslots, size, dalign) = self.dest_shape(code, dest);
         let buf = moves_out.then(|| self.scratch(state, size, dalign));
+        // The fast path writes its answer to a buffer of its own, which
+        // never leaves the function, so LLVM keeps an answer that fits in
+        // registers there; only the runtime's call writes `buf`.
+        let fast_buf = buf.map(|_| self.scratch(state, size, dalign));
         let stride_v = word.const_int(u64::from(stride), false);
         let one = word.const_int(1, false);
 
@@ -4074,7 +4078,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             }
             Splice::Replace | Splice::Exchange => {
                 let slot = self.elem_at(b, base, at, stride, "splice.slot");
-                if let Some(buf) = buf {
+                if let Some(buf) = fast_buf {
                     // An exchange: the old element moves out with the count
                     // its slot held.
                     let old = b.byte_offset(buf, EXCHANGED_AT, "splice.old");
@@ -4120,7 +4124,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 // some is zeroed, as the block's glue walks its whole
                 // capacity.
                 let slot = self.elem_at(b, base, at, stride, "splice.slot");
-                let buf = buf.or_ice("a takeAt moves its element out through a buffer");
+                let buf = fast_buf.or_ice("a takeAt moves its element out through a buffer");
                 let old = b.byte_offset(buf, EXCHANGED_AT, "splice.old");
                 b.memcpy(old, Align::of(dalign), slot, elem_align, stride_v);
                 if release.is_some() {
@@ -4130,11 +4134,12 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             }
         };
         let b = state.b;
-        if let Some(buf) = buf {
+        if let Some(buf) = fast_buf {
             let len_at = b.byte_offset(buf, 8, "splice.lenp");
             b.store(buf, base, Align::of(8));
             b.store(len_at, new_len, Align::of(8));
         }
+        let fast_value = fast_buf.map(|f| self.adopt(b, f, &dslots, dalign));
         let fast_end = b.block();
         b.br(join);
 
@@ -4187,6 +4192,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             state.observed.opaque = true;
         }
         let b = state.b;
+        let slow_value = buf.map(|buf| self.adopt(b, buf, &dslots, dalign));
         let slow_end = b.block();
         b.br(join);
 
@@ -4220,9 +4226,13 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             });
             lent = Some((list, pushed));
         }
-        let value = match (buf, called) {
-            (Some(buf), _) => self.adopt(b, buf, &dslots, dalign),
-            (None, called) => {
+        let value = match (called, fast_value.zip(slow_value)) {
+            (_, Some((f, s))) => {
+                let v = b.phi(f.get_type(), "splice.answer");
+                v.add_incoming(&[(&f, fast_end), (&s, slow_end)]);
+                v.as_basic_value()
+            }
+            (called, None) => {
                 let (called_ptr, called_len) =
                     called.or_ice("a splice with no buffer calls out of line");
                 let p = b.phi(self.ptr_ty(), "splice.ptr");
