@@ -2214,16 +2214,17 @@ impl<'a> Jit<'a> {
                     // The copies of each block on the way, then the
                     // `Const`s the first test's block defines, as running
                     // those blocks would have made them.
-                    let mut x = x.clone();
                     let first = code.get(th.first);
-                    if let Some((i, _)) = th.pick {
-                        // The branch is the `Bool`'s one reader, and the
-                        // jump goes past it, so nothing is copied into it.
+                    // The branch is the `Bool`'s one reader, and the jump
+                    // goes past it, so nothing is copied into it.
+                    let picked = th.pick.map(|(i, _)| {
+                        let mut x = x.clone();
                         for (a, p) in x.args.iter_mut().zip(&first.params).skip(i).take(1) {
                             *a = *p;
                         }
-                    }
-                    self.edge(prog, code, st, &x);
+                        x
+                    });
+                    self.edge(prog, code, st, picked.as_ref().unwrap_or(x));
                     let on = std::iter::successors(forward(code.get(x.block)), |e| {
                         forward(code.get(e.block))
                     });
