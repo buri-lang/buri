@@ -762,6 +762,14 @@ mod default_reads;
 // what programs answer.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod bool_joins;
+// A comparison an `if` tests where two sides meet: what programs answer and
+// what a step of a dev build costs.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod compare_joins;
+// An `if` on the `Order` `compare` answers at a number: what programs answer
+// and what a step of a dev build costs.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod order_branches;
 // What a step of a loop costs in a dev build `buri build` made.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod dev_steps;

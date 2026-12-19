@@ -2239,10 +2239,22 @@ impl<'a> Jit<'a> {
                 // more way in, which the layout did not count.
                 st.threads.clear();
                 for (id, _) in code.iter() {
-                    if let Some(t) = thread(code, &st, id) {
-                        *st.npred.get_mut(t.to) += 1;
-                        st.threads.push(t);
+                    let Some(mut t) = thread(code, &st, id) else {
+                        continue;
+                    };
+                    // A comparison the library has no test for stays where
+                    // it is.
+                    if let Some(x) = t.test.as_mut() {
+                        // Where its operands are read is the jump's block's.
+                        st.cur = id;
+                        let Some(at) = self.brcmp_at(&st, x) else {
+                            continue;
+                        };
+                        x.at = at;
+                        *st.npred.get_mut(x.else_) += 1;
                     }
+                    *st.npred.get_mut(t.to) += 1;
+                    st.threads.push(t);
                 }
                 if !st.threads.is_empty() {
                     let live = live(code, &st);
@@ -2260,7 +2272,7 @@ impl<'a> Jit<'a> {
                     // block is on. See [`Fn2::loc`].
                     st.cur = id;
                     let block = code.get(id);
-                    let mut plan = self.plan_block(code, &st, block);
+                    let mut plan = self.plan_block(prog, code, &st, block);
                     if let Some(t) = st.threads.iter().find(|t| t.from == id) {
                         plan.thread = Some(*t);
                         if let Some(s) = t.skip.and_then(|k| plan.skip.get_mut(k)) {
@@ -5138,8 +5150,75 @@ impl<'a> Jit<'a> {
         matches!(self.routes.bodies.get(r.key), super::route::Body::Row(_))
     }
 
+    /// The library index of the `brcmp` stencil that makes `x`'s comparison
+    /// and branches on it, where the library has one.
+    fn brcmp_at(&self, st: &Fn2, x: &Test) -> Option<usize> {
+        let s = x.prim.scalar()?;
+        let (tag, _, _) = super::emit::prim_tag(s);
+        let (a, b) = (st.loc(x.lhs).tag(), st.loc(x.rhs).tag());
+        self.at(&key!["brcmp/", x.op.name(), "/", tag, "/", a, b])
+    }
+
+    /// Where the tag a branch tests against `variant` (`ne`: for being some
+    /// other variant) was made just before, at instruction `k`, by `compare`
+    /// at an integer whose answer nothing else reads: that `compare`'s two
+    /// operands and the `brcmp` stencil that tests them for that variant.
+    /// `Less`, `Equal` and `Greater` are tags 0, 1 and 2 (`emit.rs`'s
+    /// `compare_prim`).
+    ///
+    /// Not at a float, whose `compare` orders a NaN where `fcmp` does not.
+    fn order_branch(
+        &self,
+        prog: &ir::Program,
+        st: &Fn2,
+        block: &ir::Block,
+        (k, agg): (usize, ir::ValueId),
+        (variant, ne): (u64, bool),
+    ) -> Option<(ir::ValueId, ir::ValueId, usize)> {
+        // `compare` takes two operands, so the slice pattern only restates it.
+        let call = block.insts.get(k).and_then(|i| match i {
+            ir::Inst::Call { dest, func, args } => Some((*dest, *func, args.as_slice())),
+            _ => None,
+        });
+        let Some((dest, func, &[a, b])) = call else {
+            return None;
+        };
+        let ir::Body::Runtime(r) = &prog.funcs.get(func).body else {
+            return None;
+        };
+        let super::route::Body::Number(num, super::route::Number::Compare) =
+            *self.routes.bodies.get(r.key)
+        else {
+            return None;
+        };
+        let (tag, _, _) = super::emit::prim_tag(num.scalar());
+        let op = match (variant, ne) {
+            (0, false) => "lt",
+            (1, false) => "eq",
+            (2, false) => "gt",
+            (0, true) => "ge",
+            (1, true) => "ne",
+            (2, true) => "le",
+            _ => return None,
+        };
+        let ok = (dest == agg)
+            & (uses(st, agg) == 1)
+            & !num.scalar().is_float()
+            & st.sunk.get(a).is_none()
+            & st.sunk.get(b).is_none();
+        let (la, lb) = (st.loc(a).tag(), st.loc(b).tag());
+        let at = ok.then(|| self.at(&key!["brcmp/", op, "/", tag, "/", la, lb]))??;
+        Some((a, b, at))
+    }
+
     /// Fusions the terminator can absorb.
-    pub(super) fn plan_block(&mut self, code: &ir::Code, st: &Fn2, block: &ir::Block) -> Plan {
+    pub(super) fn plan_block(
+        &mut self,
+        prog: &ir::Program,
+        code: &ir::Code,
+        st: &Fn2,
+        block: &ir::Block,
+    ) -> Plan {
         let n = block.insts.len();
         let mut skip = std::mem::take(&mut self.bufs.skip);
         skip.clear();
@@ -5174,7 +5253,7 @@ impl<'a> Jit<'a> {
         }
         // The instructions the fusions below absorb, skipped once they are all
         // known: the comparison check reads the `Const`s' flags alone.
-        let (mut cmp_at, mut inc_at, mut tag_test_at) = (None, None, None);
+        let (mut cmp_at, mut inc_at, mut tag_test_at, mut order_at) = (None, None, None, None);
         // (d) The comparison immediately before a branch on its result.
         if let ir::Term::Branch { cond, .. } = &block.term {
             if let Some(k) = block.insts.iter().rposition(|i| i.results().contains(cond)) {
@@ -5235,6 +5314,32 @@ impl<'a> Jit<'a> {
                                 if let Some(ir::Inst::GetTag { agg, ty, .. }) = block.insts.get(j) {
                                     p.tagbr = Some((*agg, *ty, c, *op == ir::BinOp::Ne));
                                     tag_test_at = Some(j);
+                                    // (d'') The tag an integer `compare` made
+                                    // just before: the branch compares the
+                                    // operands, and neither the call nor the
+                                    // tag is emitted.
+                                    let made = block.insts.get(..j).and_then(|before| {
+                                        before.iter().rposition(|i| i.results().contains(agg))
+                                    });
+                                    let order = made
+                                        .filter(|i| (i + 1..j).all(|x| ent(&p.skip, x, false)))
+                                        .and_then(|i| {
+                                            let ne = *op == ir::BinOp::Ne;
+                                            let o = self.order_branch(
+                                                prog,
+                                                st,
+                                                block,
+                                                (i, *agg),
+                                                (c, ne),
+                                            );
+                                            Some((i, o?))
+                                        });
+                                    if let Some((i, (a, b, at))) = order {
+                                        p.tagbr = None;
+                                        p.eqk = None;
+                                        p.cmpbr = Some((a, b, at));
+                                        order_at = Some(i);
+                                    }
                                 }
                             }
                         }
@@ -5264,7 +5369,7 @@ impl<'a> Jit<'a> {
             tag_at = p.tagsw.map(|_| k);
         }
         for (k, s) in p.skip.iter_mut().enumerate() {
-            *s |= [cmp_at, inc_at, tag_at, tag_test_at].contains(&Some(k));
+            *s |= [cmp_at, inc_at, tag_at, tag_test_at, order_at].contains(&Some(k));
         }
         p
     }
@@ -5359,6 +5464,22 @@ pub(crate) struct Thread {
     /// ([`bool_thread`]): the position of the `Bool` among the block's
     /// parameters, and the arm it picks, 0 for `then` and 1 for `else`.
     pub pick: Option<(usize, usize)>,
+    /// For a jump that passes the comparison it ends in as the `Bool` the
+    /// branch tests ([`compare_thread`]): the comparison, which the jump
+    /// makes as a test that goes to `to` or to its `else_`.
+    pub test: Option<Test>,
+}
+
+/// [`Thread::test`].
+#[derive(Clone, Copy)]
+pub(crate) struct Test {
+    pub op: ir::BinOp,
+    pub prim: crate::compiler::semantics::types::Prim,
+    pub lhs: ir::ValueId,
+    pub rhs: ir::ValueId,
+    pub else_: ir::BlockId,
+    /// The library index of the `brcmp` stencil that makes it.
+    pub at: usize,
 }
 
 /// The target of a block that holds nothing and only jumps.
@@ -5459,6 +5580,7 @@ pub(crate) fn thread(code: &ir::Code, st: &Fn2, from: ir::BlockId) -> Option<Thr
         skip: only.then_some(made),
         alone: (a.insts.len() == 1) & (t.args.len() == 1) & (hops == 0) & (prefix == 0),
         pick: None,
+        test: None,
     })
 }
 
@@ -5477,24 +5599,24 @@ fn bool_thread(code: &ir::Code, st: &Fn2, from: ir::BlockId, t: &ir::Target) -> 
     let ir::Term::Branch { cond, then, else_ } = &e.term else {
         return None;
     };
-    // The position of the `Bool` the jump passes, its constant, and the arm.
-    let (i, arg, (arm, to)) = (e.params.iter().zip(&t.args).enumerate())
-        .find_map(|(i, (p, a))| (p == cond).then_some((i, *a)))
-        .and_then(|(i, a)| {
-            (*st.constants.get(a)).map(|k| (i, a, if k == 0 { (1, else_) } else { (0, then) }))
-        })?;
+    // The position of the `Bool` the jump passes.
+    let (i, arg) = (e.params.iter().zip(&t.args).enumerate())
+        .find_map(|(i, (p, a))| (p == cond).then_some((i, *a)))?;
     let region = *st.region.get(from);
     let ok = e.insts.is_empty()
         & (t.block != from)
         & (uses(st, *cond) == 1)
-        & (*st.region.get(t.block) == region)
-        & (*st.region.get(to.block) == region);
+        & (*st.region.get(t.block) == region);
     let insts = &code.get(from).insts;
+    let Some(k) = *st.constants.get(arg) else {
+        return ok.then(|| compare_thread(code, st, from, t, (i, arg), (then, else_)))?;
+    };
+    let (arm, to) = if k == 0 { (1, else_) } else { (0, then) };
     let skip = insts.iter().position(|i| match i {
         ir::Inst::Const { dest, .. } => (*dest == arg) & (uses(st, arg) == 1),
         _ => false,
     });
-    ok.then_some(Thread {
+    (ok & (*st.region.get(to.block) == region)).then_some(Thread {
         from,
         to: to.block,
         first: t.block,
@@ -5505,6 +5627,70 @@ fn bool_thread(code: &ir::Code, st: &Fn2, from: ir::BlockId, t: &ir::Target) -> 
             & (t.args.len() == 1)
             & to.args.is_empty(),
         pick: Some((i, arm)),
+        test: None,
+    })
+}
+
+/// [`bool_thread`]'s jump where the `Bool` is the comparison `from` ends
+/// with, such as each side of an `||` makes for the `if` it is the
+/// condition of: the jump makes the comparison as the branch would, and the
+/// `Bool` is neither written nor read back.
+///
+/// The `Bool` is all the jump passes, so no copy on the way can overwrite an
+/// operand, and the arms take no arguments, so the test goes to them
+/// straight. Every instruction after the comparison is a `Const` that isn't
+/// made where it is defined.
+fn compare_thread(
+    code: &ir::Code,
+    st: &Fn2,
+    from: ir::BlockId,
+    t: &ir::Target,
+    (i, arg): (usize, ir::ValueId),
+    (then, else_): (&ir::Target, &ir::Target),
+) -> Option<Thread> {
+    let insts = &code.get(from).insts;
+    let k = insts.iter().rposition(|i| i.results().contains(&arg))?;
+    let Some(&ir::Inst::Binary {
+        op, prim, lhs, rhs, ..
+    }) = insts.get(k)
+    else {
+        return None;
+    };
+    let region = *st.region.get(from);
+    let after = insts
+        .get(k + 1..)
+        .unwrap_or_default()
+        .iter()
+        .all(|i| match i {
+            ir::Inst::Const { dest, .. } => dropped(st, *dest),
+            _ => false,
+        });
+    let ok = op.is_comparison()
+        & after
+        & (uses(st, arg) == 1)
+        & (t.args.len() == 1)
+        & then.args.is_empty()
+        & else_.args.is_empty()
+        & (then.block != else_.block)
+        & (*st.region.get(then.block) == region)
+        & (*st.region.get(else_.block) == region);
+    ok.then_some(Thread {
+        from,
+        to: then.block,
+        first: t.block,
+        hops: 0,
+        prefix: 0,
+        skip: Some(k),
+        alone: false,
+        pick: Some((i, 0)),
+        test: Some(Test {
+            op,
+            prim,
+            lhs,
+            rhs,
+            else_: else_.block,
+            at: 0,
+        }),
     })
 }
 
@@ -5525,6 +5711,9 @@ fn live(code: &ir::Code, st: &Fn2) -> ir::PerBlock<bool> {
         };
         if let Some(t) = st.threads.iter().find(|t| t.from == b) {
             go(t.to);
+            if let Some(x) = t.test {
+                go(x.else_);
+            }
             continue;
         }
         for t in code.get(b).term.targets() {

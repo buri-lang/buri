@@ -2237,6 +2237,33 @@ impl<'a> Jit<'a> {
                     for inst in defs {
                         self.inst(prog, code, st, inst);
                     }
+                    if let Some(x) = th.test {
+                        let to = |b: ir::BlockId| {
+                            if Some(b) == next {
+                                V::Fall
+                            } else {
+                                V::Blk(Label::of(hop(st, b)))
+                            }
+                        };
+                        let (tv, fv) = (to(th.to), to(x.else_));
+                        let fall = if matches!(tv, V::Fall) {
+                            Jump::T
+                        } else {
+                            Jump::F
+                        };
+                        let key = self.arm_key(x.at, fall);
+                        self.emit(
+                            key,
+                            &[
+                                Lit::A.of(st.at(x.lhs) as u64),
+                                Lit::B.of(st.at(x.rhs) as u64),
+                                Word::K.lit(constant(st, x.rhs)),
+                                Jump::T.to(tv),
+                                Jump::F.to(fv),
+                            ],
+                        );
+                        return;
+                    }
                     if let Some((_, arm)) = th.pick {
                         let arm = first.term.targets().nth(arm);
                         self.edge(prog, code, st, arm.or_ice("a picked arm is a branch's"));
@@ -2249,7 +2276,7 @@ impl<'a> Jit<'a> {
                     self.emit("jump", &[Jump::T.to(to)]);
                     return;
                 }
-                if !fall && self.jump_into_test(code, st, x) {
+                if !fall && self.jump_into_test(prog, code, st, x) {
                     return;
                 }
                 if self.jump_fused(prog, code, st, x, fall) {
@@ -2621,12 +2648,18 @@ impl<'a> Jit<'a> {
     /// common case for a loop's index, and where nothing the test reads lives
     /// in a register: the register half of an edge is [`Jit::edge`]'s, and a
     /// read here is from the jumping block's side of a promotion's region.
-    fn jump_into_test(&mut self, code: &ir::Code, st: &mut Fn2, t: &Target) -> bool {
+    fn jump_into_test(
+        &mut self,
+        prog: &ir::Program,
+        code: &ir::Code,
+        st: &mut Fn2,
+        t: &Target,
+    ) -> bool {
         let Some((header, cond, then, else_)) = copyless_test(code, st, t) else {
             return false;
         };
         let frame = |v: ir::ValueId| matches!(st.home(v), Loc::Frame);
-        let plan = self.plan_block(code, st, header);
+        let plan = self.plan_block(prog, code, st, header);
         let Some((lhs, rhs, _)) = plan.cmpbr.filter(|_| plan.tagbr.is_none()) else {
             return false;
         };
