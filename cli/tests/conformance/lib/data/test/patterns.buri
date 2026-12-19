@@ -1200,6 +1200,23 @@ test "a tuple pattern nested inside an array pattern" {
     assert.equal(out, "a");
 }
 
+enum Nest {
+    Leaf(Str),
+    Wrap(Nest),
+}
+
+fn innermost(pair: ((Nest, Str), Int)): Int {
+    match (pair) {
+        ((.Wrap(inner), s), n) => innermost(((inner, s), n + 1)),
+        ((.Leaf(x), s), n) => x.length() * 100 + s.length() * 10 + n,
+    }
+}
+
+test "a tuple pattern inside a tuple pattern takes a boxed variant apart" {
+    assert.equal(innermost(((Nest.Leaf("ab"), "c"), 0)), 210);
+    assert.equal(innermost(((Nest.Wrap(Nest.Wrap(Nest.Leaf("ab"))), "c"), 0)), 212);
+}
+
 // --- arm order ----------------------------------------------------------------
 
 test "the first matching arm wins" {

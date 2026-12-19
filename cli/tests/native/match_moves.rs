@@ -1221,3 +1221,63 @@ test "an arm reads the payload" {
 "#;
     passes("joined-matches", test, 4);
 }
+
+/// A tree a loop unwraps down to its leaf, from a tree alone and from a
+/// tuple of a tree and a text. `main` takes the depth and prints both
+/// leaves.
+const UNWRAPS: &str = r#"
+from "core/env" import * as env;
+from "core/io" import * as io;
+from "core/str" import * as str;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Environment, Stdout };
+
+enum Tree { Leaf(Str), Node(Tree) }
+
+fn tree<C: Allocator>(ctx: C, depth: Int): Tree {
+  if (depth == 0) { .Leaf(str.fromInt(ctx, depth)) } else { .Node(tree(ctx, depth - 1)) }
+}
+
+fn leaf(t: Tree): Str {
+  match (t) {
+    .Node(t) => leaf(t),
+    .Leaf(x) => x,
+  }
+}
+
+fn paired<C: Allocator>(ctx: C, pair: (Tree, Str)): Str {
+  match (pair) {
+    (.Node(t), s) => paired(ctx, (t, s)),
+    (.Leaf(x), s) => x.concat(ctx, s),
+  }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Environment: host.env, Stdout: host.stdout };
+  let depth = env.arguments(ctx).first().andThen(fn(a) => a.toInt()).withDefault(0);
+  let alone = leaf(tree(ctx, depth));
+  let beside = paired(ctx, (tree(ctx, depth), str.fromInt(ctx, depth + 1)));
+  io.println(ctx, alone.concat(ctx, "/").concat(ctx, beside)).mapErr(fn(_e) => "stdout")
+}
+"#;
+
+/// **A loop that unwraps a tree frees every node it took apart, on every
+/// backend.** The loop returns from a block it reaches before the arm that
+/// takes a node apart, at every depth, under the heap check.
+#[test]
+fn a_loop_that_unwraps_a_tree_frees_every_node_it_took_apart() {
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("unwraps", UNWRAPS);
+        for depth in [0, 1, 2, 5] {
+            let ran = crate::shared::ran_command(crate::shared::heap_checked(
+                std::process::Command::new(&binary).arg(depth.to_string()),
+            ));
+            assert_eq!(ran.status, 0, "{backend} {depth}: {}", ran.stderr);
+            assert_eq!(
+                ran.stdout,
+                format!("0/0{}\n", depth + 1),
+                "{backend} {depth}"
+            );
+        }
+    }
+}

@@ -200,9 +200,8 @@ fn a_match_on_two_reads_out_of_a_list_takes_no_count_of_them() {
 /// Matches on tuples of values read out of a record, a dying local and a
 /// list: an arm that answers a part, one that puts a part into an update of
 /// the record, one under a guard, and one that steps a loop. Beside them, a
-/// match on a tuple of two values made on the spot, one of them a variant
-/// holding a boxed tree. `main` takes a
-/// number and prints one line per function.
+/// match on a tuple parameter whose first part is a tuple holding a boxed
+/// tree. `main` takes a number and prints one line per function.
 const SHAPES_SOURCE: &str = r#"
 from "core/env" import * as env;
 from "core/io" import * as io;
@@ -274,10 +273,10 @@ fn tree<C: Allocator>(ctx: C, k: Int): Tree {
   if (k % 2 == 0) { .Node(.Leaf(str.fromInt(ctx, k))) } else { .Leaf(str.fromInt(ctx, k)) }
 }
 
-fn unwrapped<C: Allocator>(ctx: C, k: Int): Str {
-  match ((tree(ctx, k), str.fromInt(ctx, k + 1))) {
-    (.Node(t), s) => match (t) { .Leaf(x) => x.concat(ctx, s), .Node(_) => s },
-    (.Leaf(x), s) => s.concat(ctx, x),
+fn unwrapped<C: Allocator>(ctx: C, pair: ((Tree, Str), Int)): Str {
+  match (pair) {
+    ((.Node(t), s), n) => unwrapped(ctx, ((t, s), n + 1)),
+    ((.Leaf(x), s), n) => x.concat(ctx, s).concat(ctx, str.fromInt(ctx, n)),
   }
 }
 
@@ -291,7 +290,7 @@ export fn main(host: NativeHost): Result<(), Str> {
     r.note.concat(ctx, "/").concat(ctx, show(ctx, r.left)),
     guarded(ctx, pair(ctx, k)),
     joined(ctx, [val(ctx, k), val(ctx, k + 1), val(ctx, k + 2)], 0, ""),
-    unwrapped(ctx, k),
+    unwrapped(ctx, ((tree(ctx, k), str.fromInt(ctx, k + 1)), 0)),
   ];
   io.println(ctx, lines.join(ctx, "\n")).mapErr(fn(_e) => "stdout")
 }
@@ -328,19 +327,15 @@ fn shapes_answer(k: i64) -> String {
         (false, _) => format!("{}{}", show(k + 1), k * 10),
     };
     let joined = [0, 1, 1, 2, 2].map(|j| show(k + j)).concat();
-    let unwrapped = if even {
-        format!("{k}{}", k + 1)
-    } else {
-        format!("{}{k}", k + 1)
-    };
+    let unwrapped = format!("{k}{}{}", k + 1, i64::from(even));
     format!("{pick}\n{local}\n{renamed}\n{guarded}\n{joined}\n{unwrapped}\n")
 }
 
 /// **What a match on a tuple of reads binds reads the same in every arm.**
 /// Read out of a record a temporary holds, out of a local that dies at the
 /// match, kept past it, put into an update of the record, read under a
-/// guard, handed on by a loop, and taken out of a tuple of values made on
-/// the spot. Under the heap check, on every native backend built in.
+/// guard, handed on by a loop, and taken out of a tuple inside a tuple
+/// parameter. Under the heap check, on every native backend built in.
 #[test]
 fn what_a_match_on_a_tuple_of_reads_binds_reads_the_same_in_every_arm() {
     for (backend, build) in crate::e2e::probed_backends() {

@@ -2287,16 +2287,18 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     }
 
     /// Frees each spare box the function still holds, before it returns.
+    /// Every size's slots, built here when no `Unbox` has built them yet: a
+    /// return block can come before the block of the `Unbox` that fills them.
     fn free_spares(&mut self, b: At<'ctx>) {
         let func = b.block().get_parent().or_ice("a block is in a function");
-        let slots: Vec<PointerValue<'ctx>> = self
-            .reuse
-            .iter()
+        let sizes: Vec<u32> = (self.reuse.iter())
             .filter(|r| r.func == func)
-            .flat_map(|r| r.slots.iter().flat_map(|(_, s)| s.clone()))
+            .flat_map(|r| r.sizes.iter().map(|(s, _)| *s))
             .collect();
-        for slot in slots {
-            self.free_spare(b, slot);
+        for size in sizes {
+            for slot in self.spare_slots(b, size).unwrap_or_default() {
+                self.free_spare(b, slot);
+            }
         }
     }
 
