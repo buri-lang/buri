@@ -1205,8 +1205,9 @@ fn a_valgrind_error_fails_its_job() {
 /// so in `ci.yml` and `memcheck.yml` every job waits for
 /// `tested` and is skipped when it found that tree's passing run. A job that
 /// waits for another is skipped with it. A new job without either would run
-/// the whole check again on every landing. The one job that runs only for
-/// such a tree, ci.yml's `cache`, checks nothing: it saves main's caches.
+/// the whole check again on every landing. The two jobs that run only for
+/// such a tree, ci.yml's `cache` and `tools`, check nothing: they save main's
+/// caches.
 #[test]
 fn every_job_is_skipped_for_a_tree_that_already_passed() {
     let guard = "    needs: tested\n    if: needs.tested.outputs.skip != 'true'\n";
@@ -1231,7 +1232,9 @@ fn every_job_is_skipped_for_a_tree_that_already_passed() {
             let waits = body
                 .lines()
                 .any(|l| l.starts_with("    needs: ") && !l.contains("tested"));
-            let saves_only = file == "ci.yml" && name == "cache" && body.contains(only_then);
+            let saves_only = file == "ci.yml"
+                && (name == "cache" || name == "tools")
+                && body.contains(only_then);
             assert!(
                 body.contains(guard) || waits || saves_only,
                 "{file}'s `{name}` job runs on every push to main even when its tree already \
@@ -1256,6 +1259,127 @@ fn main_build_caches_make_room_before_they_are_saved() {
         matches!((delete, save), (Some(d), Some(s)) if d < s),
         "ci.yml's `cache` job saves a build cache before it deletes main's older ones:\n{cache}"
     );
+}
+
+/// **Main's caches fit in GitHub's 10 GB with room to spare.**
+///
+/// Past 10 GB, GitHub evicts the least recently used caches. rust-cache's
+/// twenty dependency caches came to about 2.7 GB on top of the 4.7 GB of build
+/// caches, and once the old caches.yml saved them, GitHub evicted the protobuf runner
+/// with them. Every landing then built the runner again, 468 s in run
+/// 50438144583. sccache in the build cache compiles the dependencies too, so
+/// rust-cache saved no time there (233 compile requests in that run with no
+/// rust-cache, 279 in run 50217860589 with it).
+///
+/// Each cache a workflow saves is listed below with its size as of
+/// 2026-12-18. A new one fails this test until it is listed here, and the
+/// total must stay at 8 GB or less, which leaves 2 GB for a pull request
+/// that saves before main has the cache.
+#[test]
+fn main_caches_fit_in_githubs_ten_gigabytes() {
+    // (key prefix, MB for all of that cache's keys together)
+    let budget: [(&str, u32); 6] = [
+        // Linux-X64 2190, Linux-ARM64 1930, macOS-ARM64 600.
+        ("buri-build-", 4750),
+        ("proto-conformance-runner-", 16),
+        // The nightly's lld, on three targets.
+        ("linker-", 131),
+        ("v0-rust-nightly-", 99),
+        // The bun and Nix installers, one key for each of the three runners.
+        ("bun-", 131),
+        ("determinatesystem-nix-installer-", 129),
+    ];
+    let total: u32 = budget.iter().map(|(_, mb)| mb).sum();
+    assert!(
+        total <= 8000,
+        "main's caches add up to {total} MB, over the 8 GB budget"
+    );
+    // Actions that only restore, or keep their cache on the runner's disk.
+    let readers = [
+        "actions/cache/restore@",
+        "./.github/actions/build-cache",
+        "mozilla-actions/sccache-action@",
+    ];
+    let mut found = 0;
+    for (path, text) in workflow_files() {
+        let lines: Vec<&str> = text.lines().collect();
+        for (at, line) in lines.iter().enumerate() {
+            let Some(action) = line.trim().trim_start_matches("- ").strip_prefix("uses: ") else {
+                continue;
+            };
+            let param = |name: &str| {
+                lines[at + 1..]
+                    .iter()
+                    .take(8)
+                    .find_map(|l| l.trim().strip_prefix(name))
+                    .map(|v| v.split("${{").next().unwrap().trim().to_string())
+                    .unwrap_or_else(|| panic!("{}: `{action}` has no `{name}`", path.display()))
+            };
+            let key = if action.starts_with("actions/cache@")
+                || action.starts_with("actions/cache/save@")
+            {
+                param("key: ")
+            } else if action.starts_with("Swatinem/rust-cache@") {
+                format!("v0-rust-{}", param("shared-key: "))
+            } else if action.starts_with("oven-sh/setup-bun@") {
+                "bun-".to_string()
+            } else if action.starts_with("DeterminateSystems/nix-installer-action@") {
+                "determinatesystem-nix-installer-".to_string()
+            } else if action.contains("cache") && !readers.iter().any(|r| action.starts_with(r)) {
+                panic!(
+                    "{}: `{action}` looks like it caches; add what it saves to this test's \
+                     budget, or add it to the readers if it saves nothing",
+                    path.display()
+                )
+            } else {
+                continue;
+            };
+            found += 1;
+            assert!(
+                budget.iter().any(|(prefix, _)| key.starts_with(prefix)),
+                "{}: `{action}` saves a cache keyed `{key}…`, which isn't in the budget. List it \
+                 there with its size; the total must stay at 8 GB or less.",
+                path.display()
+            );
+        }
+    }
+    assert!(
+        found >= 10,
+        "only {found} cache-saving step(s) were found, and there were more when this was \
+         written; the reading above has stopped seeing them"
+    );
+}
+
+/// **Main saves the caches pull requests restore.**
+///
+/// A job that misses the bun or Nix installer's cache, or the protobuf
+/// runner's, saves it. A pull request's save is its own, which no other pull
+/// request can read, and it counts against the 10 GB all the same: about
+/// 260 MB a landing while main had none. So when main moves, ci.yml's `tools`
+/// job saves on each runner the ones main lacks.
+#[test]
+fn main_saves_the_tool_caches() {
+    let only_then = "    needs: tested\n    if: needs.tested.outputs.skip == 'true'\n";
+    let tools = jobs(&workflow())
+        .remove("tools")
+        .unwrap_or_else(|| panic!("ci.yml has no `tools` job"));
+    assert!(
+        tools.contains(only_then),
+        "ci.yml's `tools` job runs on more than a push to main:\n{tools}"
+    );
+    for want in [
+        "uses: oven-sh/setup-bun@",
+        "uses: DeterminateSystems/nix-installer-action@",
+        "uses: ./.github/actions/conformance-runner",
+        "os: ubuntu-24.04 ",
+        "os: ubuntu-24.04-arm ",
+        "os: macos-26 ",
+    ] {
+        assert!(
+            tools.contains(want),
+            "ci.yml's `tools` job lacks `{want}`:\n{tools}"
+        );
+    }
 }
 
 /// **The `lean` job takes Lean from the flake.**
@@ -1664,21 +1788,20 @@ fn build_scripts_do_not_assume_the_cargo_registry() {
 
 /// **The protobuf conformance runner is cached under its derivation's path.**
 ///
-/// Building it was most of the `proto-conformance` job, now the `test` job's
-/// x86_64 steps. The `.drv` path
+/// Building it was most of the `proto-conformance` job, now a step of the
+/// `test` job's x86_64 leg. The `.drv` path
 /// hashes every input of the build, so it changes exactly when the runner
 /// could. A key made of anything else, like a hash of `flake.lock` or
 /// `flake.nix`, either misses on edits that can't change the runner or hits
 /// on a stale one.
 #[test]
 fn the_conformance_runner_is_cached_by_its_derivation() {
-    let text = workflow();
-    let body = jobs(&text)
-        .remove("test")
-        .unwrap_or_else(|| panic!("ci.yml has no `test` job"));
+    let body =
+        std::fs::read_to_string(repo_root().join(".github/actions/conformance-runner/action.yml"))
+            .unwrap();
     assert!(
         body.contains("nix eval --raw .#conformance-runner.drvPath"),
-        "the `test` job no longer reads the runner's derivation path"
+        "the conformance-runner action no longer reads the runner's derivation path"
     );
     let keys: Vec<&str> = body
         .lines()
@@ -1689,7 +1812,7 @@ fn the_conformance_runner_is_cached_by_its_derivation() {
             && keys
                 .iter()
                 .all(|key| *key == "proto-conformance-runner-${{ steps.runner.outputs.drv }}"),
-        "the `test` job's cache keys are {keys:?}; the runner's must be its \
+        "the conformance-runner action's cache keys are {keys:?}; the runner's must be its \
          derivation path and nothing else"
     );
 }
@@ -1812,6 +1935,29 @@ fn the_build_cache_is_one_per_architecture() {
 /// main, or by ci.yml's `cache` job, which runs only on main.
 #[test]
 fn a_pull_request_saves_no_cache() {
+    for (path, text) in workflow_files() {
+        if !path.ends_with("action.yml") {
+            continue;
+        }
+        let lines: Vec<&str> = text.lines().collect();
+        for (at, line) in lines.iter().enumerate() {
+            let line = line.trim().trim_start_matches("- ");
+            assert!(
+                !line.starts_with("uses: actions/cache@"),
+                "{} uses actions/cache, which saves on a pull request's miss",
+                path.display()
+            );
+            if line.starts_with("uses: actions/cache/save@") {
+                assert!(
+                    lines[..at]
+                        .last()
+                        .is_some_and(|l| l.contains("github.ref == 'refs/heads/main'")),
+                    "{} saves a cache on a pull request",
+                    path.display()
+                );
+            }
+        }
+    }
     for file in ["ci.yml", "memcheck.yml"] {
         let text =
             std::fs::read_to_string(repo_root().join(".github/workflows").join(file)).unwrap();

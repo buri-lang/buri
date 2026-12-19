@@ -30,11 +30,11 @@ runs:
           ~/.cache/sccache
         key: buri-build-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
         restore-keys: buri-build-${{ runner.os }}-${{ runner.arch }}-
-    # **sccache for the workspace crates.** rust-cache brings back the
-    # dependencies, which cargo finds fresh, so rustc runs only for the
-    # workspace's own crates, and sccache answers for each one no change
-    # reached. It goes in after rust-cache, whose key hashes the `RUST*`
-    # variables. The server starts here with no idle timeout, so the nested
+    # **sccache for every crate**, the dependencies and the workspace's own:
+    # it answers for each one no change reached. A dependency cache of
+    # cargo's `target/` beside it saved no time, as `cli/tests/ci.rs`'s
+    # `main_caches_fit_in_githubs_ten_gigabytes` says, and cost 2.7 GB of
+    # GitHub's 10. The server starts here with no idle timeout, so the nested
     # runtime build, which gets only the variables `cli/build.rs` passes it,
     # reaches this server and this store.
     - if: inputs.step == 'restore'

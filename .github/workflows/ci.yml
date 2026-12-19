@@ -39,12 +39,9 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
-  # caches.yml runs it in full on main.
-  workflow_call:
 
 # A newer push cancels a branch's or a pull request's run. On main each commit
-# has its own group, so every commit there keeps its own run and result. A run
-# caches.yml calls is named after caches.yml, so it has a group of its own too.
+# has its own group, so every commit there keeps its own run and result.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: true
@@ -67,9 +64,7 @@ jobs:
   # passed on it, so a push to main is usually a tree a pull request run
   # already passed. Then every other job is skipped and the run is still
   # green, which is what the nightly reads. A push of any other tree, or a
-  # failed lookup, runs every job. A pull request run never skips, and
-  # neither does a run caches.yml calls: its lookup is of caches.yml, which
-  # never runs on a pull request.
+  # failed lookup, runs every job. A pull request run never skips.
   #
   # A pull request run checks out the merge of its head into main. That
   # merge's tree is the head's own whenever the head contains main, and a
@@ -111,14 +106,15 @@ jobs:
   # files, and its paths are the same relative to the checkout on both.
   #
   # **Room first, then the save.** The three build caches come to about
-  # 6.5 GB of the repository's 10 GB. Saved while main's older ones were
+  # 4.7 GB of the repository's 10 GB. Saved while main's older ones were
   # still there, they took it past 10 GB on every landing, and GitHub then
-  # evicted whatever was least recently used: the Lean toolchain, the
-  # protobuf runner and rust-cache's dependencies, which caches.yml had just
-  # saved. Every landing's `lean` job then downloaded the toolchain again
-  # (run 50425399853 failed on that download). So each architecture's older
-  # caches go before its new one is saved; a save that fails after that
-  # costs one landing a cold build.
+  # evicted whatever was least recently used: the Lean toolchain and the
+  # protobuf runner among them. Every landing's `lean` job then downloaded
+  # the toolchain again (run 50425399853 failed on that download). So each
+  # architecture's older caches go before its new one is saved; a save that
+  # fails after that costs one landing a cold build. `cli/tests/ci.rs` holds
+  # every cache the workflows save to a budget
+  # (`main_caches_fit_in_githubs_ten_gigabytes`).
   cache:
     needs: tested
     if: needs.tested.outputs.skip == 'true'
@@ -205,6 +201,38 @@ jobs:
           path: *paths
           key: buri-build-macOS-ARM64-${{ github.sha }}
 
+  # **Main's tool caches, saved when main moves.** The bun and Nix
+  # installers and the protobuf conformance runner each save a cache when a
+  # job misses one, and a pull request's save is its own, which no other pull
+  # request can read: about 260 MB a landing while main had none, which
+  # pushed main's caches past GitHub's 10 GB. Here each runner saves on main
+  # the ones main lacks, and restores the rest, which keeps them recently
+  # used. The runner is built here when its derivation changed, a
+  # `flake.lock` bump among them, so a pull request finds it.
+  tools:
+    needs: tested
+    if: needs.tested.outputs.skip == 'true'
+    name: save the tool caches (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04 }
+          - { os: ubuntu-24.04-arm }
+          - { os: macos-26 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: DeterminateSystems/nix-installer-action@v23
+        with:
+          determinate: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - if: matrix.os == 'ubuntu-24.04'
+        uses: ./.github/actions/conformance-runner
+
   # The whole suite, on every host this toolchain supports. Compiled programs are
   # executed with `bun`, and the constant-stack tail-call tests additionally run
   # under `node`, because JavaScriptCore has proper tail calls and V8 does not.
@@ -231,11 +259,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          # Two architectures must not share a key: the artifacts are the host's.
-          shared-key: ${{ matrix.os }}-${{ matrix.arch }}
       # **protobuf's own conformance suite** against the codecs the proto
       # generator writes, on x86_64. The runner is a C++ test binary nixpkgs
       # doesn't package, so the flake builds it from the pinned release
@@ -243,52 +266,15 @@ jobs:
       # `vectors::proto::the_conformance_runner_passes`. Every other leg and
       # job defers that test here and replays the recording of it instead.
       # It had a job of its own, which built `buri`'s tests a second time
-      # (about 6 runner-minutes a run).
-      #
-      # **The runner is cached under its derivation's path**, because building
-      # it took 254-486 s (runs 42330592979 to 42365863889). The key is
-      # exactly right. A `.drv` path hashes every input of the build: the
-      # source tarball's hash, the build script and flags, the system, and
-      # every dependency's own `.drv`, compiler and abseil included. So any
-      # change that could change the runner, a `flake.lock` bump among them,
-      # is a new key, and nothing else is: an edit elsewhere in `flake.nix`
-      # leaves the path alone, where `hashFiles('flake.nix')` would miss. The
-      # output path is a function of that same derivation, so whatever is
-      # stored under a key is a build of exactly it. The cache holds the
-      # runner and its run-time closure, as a `file://` binary cache.
+      # (about 6 runner-minutes a run). Its cache is keyed by the runner's
+      # derivation (.github/actions/conformance-runner).
       - if: matrix.arch == 'x86_64'
         uses: DeterminateSystems/nix-installer-action@v23
         with:
           determinate: false
       - if: matrix.arch == 'x86_64'
-        id: runner
-        run: |
-          set -euo pipefail
-          echo "drv=$(basename "$(nix eval --raw .#conformance-runner.drvPath)" .drv)" >> "$GITHUB_OUTPUT"
-          echo "out=$(nix eval --raw .#conformance-runner.outPath)" >> "$GITHUB_OUTPUT"
-      # Restored here and saved on main only, as rust-cache's are.
-      - if: matrix.arch == 'x86_64'
-        id: runner-cache
-        uses: actions/cache/restore@v6
-        with:
-          path: proto-runner
-          key: proto-conformance-runner-${{ steps.runner.outputs.drv }}
-      # Unsigned, because this job wrote it; the runner user is trusted.
-      - if: matrix.arch == 'x86_64' && steps.runner-cache.outputs.cache-hit == 'true'
-        run: nix copy --from "file://$PWD/proto-runner" --no-check-sigs '${{ steps.runner.outputs.out }}'
-      - if: matrix.arch == 'x86_64'
         name: protobuf conformance
-        run: |
-          set -euo pipefail
-          nix build .#conformance-runner -o runner
-          echo "CONFORMANCE_TEST_RUNNER=$PWD/runner/bin/conformance_test_runner" >> "$GITHUB_ENV"
-      - if: matrix.arch == 'x86_64' && steps.runner-cache.outputs.cache-hit != 'true'
-        run: nix copy --to "file://$PWD/proto-runner?compression=zstd" ./runner
-      - if: github.ref == 'refs/heads/main' && matrix.arch == 'x86_64' && steps.runner-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: proto-runner
-          key: proto-conformance-runner-${{ steps.runner.outputs.drv }}
+        uses: ./.github/actions/conformance-runner
       - if: runner.os == 'Linux'
         uses: ./.github/actions/apt-install
         with:
@@ -520,10 +506,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          shared-key: ubuntu-2404-x86_64-grammars
       # `cargo install buri` on a machine with nothing installed on it.
       # `--no-default-features` is the dependency-free build `cli/Cargo.toml`'s
       # bar is about, so it builds before anything below installs a C
@@ -579,10 +561,6 @@ jobs:
       - run: rustup toolchain install
       # Every Rust file is as `cargo fmt` writes it.
       - run: cargo fmt --all --check
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          shared-key: ${{ matrix.os }}-${{ matrix.arch }}-clippy
       - uses: ./.github/actions/build-cache
         with:
           step: restore
@@ -619,10 +597,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          shared-key: ${{ matrix.os }}-${{ matrix.arch }}-validate
       - uses: ./.github/actions/build-cache
         with:
           step: restore
@@ -656,10 +630,6 @@ jobs:
         with:
           determinate: false
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          shared-key: ubuntu-2404-arm-goals
       # The build cache, as in the `test` job.
       - uses: ./.github/actions/build-cache
         with:
@@ -715,10 +685,6 @@ jobs:
         with:
           determinate: false
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          shared-key: llvm-conformance-${{ matrix.arch }}
       # The build cache, as in the `test` job.
       - uses: ./.github/actions/build-cache
         with:
@@ -762,10 +728,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          shared-key: ubuntu-2404-arm-release
       - uses: ./.github/actions/build-cache
         with:
           step: restore
@@ -809,10 +771,6 @@ jobs:
         with:
           determinate: false
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          shared-key: ubuntu-2404-x86_64-instructions
       # The build cache, as in the `test` job.
       - uses: ./.github/actions/build-cache
         with:
@@ -872,13 +830,6 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          shared-key: coverage-${{ matrix.platform }}
-          workspaces: |
-            . -> target/coverage
-            . -> target/coverage-buri
       # The build cache, as in the `test` job.
       - uses: ./.github/actions/build-cache
         with:
@@ -1049,10 +1000,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          shared-key: ubuntu-2404-x86_64-stdlib-coverage
       - uses: ./.github/actions/build-cache
         with:
           step: restore

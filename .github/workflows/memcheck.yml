@@ -35,12 +35,9 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
-  # caches.yml runs it in full on main.
-  workflow_call:
 
 # A newer push cancels a branch's or a pull request's run. On main each commit
-# has its own group, so every commit there keeps its own run and result. A run
-# caches.yml calls is named after caches.yml, so it has a group of its own too.
+# has its own group, so every commit there keeps its own run and result.
 concurrency:
   group: memcheck-${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: true
@@ -60,9 +57,7 @@ jobs:
   # passed on it, so a push to main is usually a tree a pull request run
   # already passed. Then every other job is skipped and the run is still
   # green, which is what the nightly reads. A push of any other tree, or a
-  # failed lookup, runs every job. A pull request run never skips, and
-  # neither does a run caches.yml calls: its lookup is of caches.yml, which
-  # never runs on a pull request.
+  # failed lookup, runs every job. A pull request run never skips.
   #
   # A pull request run checks out the merge of its head into main. That
   # merge's tree is the head's own whenever the head contains main, and a
@@ -118,10 +113,6 @@ jobs:
         with:
           determinate: false
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          shared-key: memcheck-${{ matrix.arch }}
       # The build cache, as in ci.yml's `test` job.
       - uses: ./.github/actions/build-cache
         with:
