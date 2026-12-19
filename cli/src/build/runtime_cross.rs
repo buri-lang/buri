@@ -31,6 +31,7 @@
 use crate::build::musl;
 use crate::build::runtime_src;
 use crate::build::sha256::hash_bytes;
+use crate::build::std_source::StdSource;
 use crate::compiler::backend::{self, Target};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -40,7 +41,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 /// builds in a way an old cache entry would not otherwise reflect (the feature
 /// decision, the command line). The sources, triple and toolchain are already
 /// terms, so this is only for changes to *how* they are combined.
-const RECIPE: &str = "buri-cross-runtime 1";
+const RECIPE: &str = "buri-cross-runtime 2";
 
 /// A resolved cross runtime: the cached archive and sysroot for one target, and
 /// the facts a link and its cache key are built from.
@@ -295,19 +296,12 @@ struct Plan {
     features: Vec<String>,
     rustc: String,
     cargo: String,
+    std: Option<StdSource>,
 }
 
 impl Plan {
     fn build(self) -> Answer {
-        build_into(
-            &self.root,
-            &self.dir,
-            &self.triple,
-            &self.sysroot_src,
-            &self.features,
-            &self.rustc,
-            &self.cargo,
-        )
+        build_into(&self)
     }
 }
 
@@ -336,8 +330,9 @@ fn locate(home: &Path, target: Target) -> Result<Located, link_refusal::Refusal>
         )
     })?;
     let features = cross_features();
+    let std = std_source(&rustc, &triple);
 
-    let key = cache_key(&triple, &features, &rustc, &cargo);
+    let key = cache_key(&triple, &features, &rustc, &cargo, std.is_some());
     let root = home.join("cross");
     let dir = root.join(&key);
 
@@ -355,6 +350,7 @@ fn locate(home: &Path, target: Target) -> Result<Located, link_refusal::Refusal>
         features,
         rustc,
         cargo,
+        std,
     }))
 }
 
@@ -366,34 +362,29 @@ fn locate(home: &Path, target: Target) -> Result<Located, link_refusal::Refusal>
 /// The rename is within `~/.buri/cross`, so it is atomic on every filesystem the
 /// cache can live on. A build that fails takes its directory with it, since
 /// no later process, with another id, would.
-fn build_into(
-    root: &Path,
-    dir: &Path,
-    triple: &str,
-    sysroot_src: &Path,
-    features: &[String],
-    rustc: &str,
-    cargo: &str,
-) -> Result<Cross, link_refusal::Refusal> {
+fn build_into(plan: &Plan) -> Result<Cross, link_refusal::Refusal> {
+    let root = &plan.root;
     std::fs::create_dir_all(root).map_err(io_refusal("create the cross cache directory"))?;
     let tmp = root.join(format!(".build.{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
-    let built = build_in(&tmp, dir, triple, sysroot_src, features, rustc, cargo);
+    let built = build_in(&tmp, plan);
     // Gone already when the build was published.
     let _ = std::fs::remove_dir_all(&tmp);
     built
 }
 
 /// [`build_into`] in `tmp`.
-fn build_in(
-    tmp: &Path,
-    dir: &Path,
-    triple: &str,
-    sysroot_src: &Path,
-    features: &[String],
-    rustc: &str,
-    cargo: &str,
-) -> Result<Cross, link_refusal::Refusal> {
+fn build_in(tmp: &Path, plan: &Plan) -> Result<Cross, link_refusal::Refusal> {
+    let Plan {
+        dir,
+        triple,
+        sysroot_src,
+        features,
+        rustc,
+        cargo,
+        std,
+        ..
+    } = plan;
     std::fs::create_dir_all(tmp).map_err(io_refusal("create a cross build directory"))?;
 
     // The sources, written back out of the embedded blob.
@@ -423,7 +414,15 @@ fn build_in(
     // the same reasons: a warm registry pays no network, and the network is a
     // fallback rather than the first move.
     let target_dir = tmp.join("rt");
-    let built = run_cargo(cargo, rustc, &src, triple, features, &target_dir)?;
+    let built = run_cargo(
+        cargo,
+        rustc,
+        &src,
+        triple,
+        features,
+        &target_dir,
+        std.as_ref(),
+    )?;
     let archive_bytes =
         std::fs::read(&built).map_err(io_refusal("read the built cross archive"))?;
     let archive_hash = hash_bytes(&archive_bytes);
@@ -488,7 +487,9 @@ fn publish(
 /// The nested cargo, mirroring `cli/build.rs`'s: the parent invocation's own
 /// `CARGO_*` state removed so the child does not deadlock on the outer target
 /// directory's lock, `RUSTFLAGS` emptied for reproducibility, and the flags
-/// after `--` applied to the runtime crate alone. Offline first, then network.
+/// after `--` applied to the runtime crate alone. `std` is built from source
+/// like the host's (`std_source`), so a Linux program is as small as one
+/// built on Linux. Offline first, then network.
 fn run_cargo(
     cargo: &str,
     rustc: &str,
@@ -496,6 +497,7 @@ fn run_cargo(
     triple: &str,
     features: &[String],
     target_dir: &Path,
+    std: Option<&StdSource>,
 ) -> Result<PathBuf, link_refusal::Refusal> {
     let release = target_dir.join(triple).join("release");
     // What the last attempt said; both attempts run before this is read.
@@ -524,6 +526,9 @@ fn run_cargo(
         command.arg("--locked");
         if offline {
             command.arg("--offline");
+        }
+        if let Some(std) = std {
+            std.apply(&mut command);
         }
         command.args([
             "--",
@@ -615,7 +620,13 @@ fn read_cache(dir: &Path, features: &[String]) -> Option<Cross> {
 /// `cli/build.rs`'s stamp keeps for the host archive, minus the terms that are
 /// about *this machine's* directories rather than the bytes. A change to any of
 /// them is a fresh entry; nothing else is.
-fn cache_key(triple: &str, features: &[String], rustc: &str, cargo: &str) -> String {
+fn cache_key(
+    triple: &str,
+    features: &[String],
+    rustc: &str,
+    cargo: &str,
+    std_from_source: bool,
+) -> String {
     let mut parts = String::new();
     parts.push_str(RECIPE);
     parts.push('\u{0}');
@@ -628,6 +639,12 @@ fn cache_key(triple: &str, features: &[String], rustc: &str, cargo: &str) -> Str
     parts.push_str(&tool_version(rustc, &["-vV"]).unwrap_or_default());
     parts.push('\u{0}');
     parts.push_str(&tool_version(cargo, &["-V"]).unwrap_or_default());
+    parts.push('\u{0}');
+    parts.push_str(if std_from_source {
+        "std from source"
+    } else {
+        "prebuilt std"
+    });
     hash_bytes(parts.as_bytes())
 }
 
@@ -650,6 +667,15 @@ pub(crate) fn buri_home() -> Result<PathBuf, link_refusal::Refusal> {
         "no home directory to cache the cross runtime under",
         "set `HOME`, or `BURI_HOME`, to a writable directory",
     ))
+}
+
+/// `std` from the toolchain's `rust-src`, as for the host's archive
+/// (`std_source`), or `None` when the toolchain has none and the archive links
+/// the prebuilt `std` with its backtrace symbolizer.
+fn std_source(rustc: &str, triple: &str) -> Option<StdSource> {
+    let sysroot = tool_version(rustc, &["--print", "sysroot"])?;
+    let version = tool_version(rustc, &["-vV"])?;
+    StdSource::new(&sysroot, &version, triple, false)
 }
 
 /// A program named by an environment variable, or a default off `PATH`.
@@ -772,12 +798,14 @@ mod tests {
             &[String::from("paint")],
             "rustc",
             "cargo",
+            true,
         );
         let b = cache_key(
             "x86_64-unknown-linux-musl",
             &[String::from("paint")],
             "rustc",
             "cargo",
+            true,
         );
         assert_eq!(a, b, "the same inputs give the same key");
         let c = cache_key(
@@ -785,10 +813,19 @@ mod tests {
             &[String::from("paint")],
             "rustc",
             "cargo",
+            true,
         );
         assert_ne!(a, c, "a different triple is a different key");
-        let d = cache_key("x86_64-unknown-linux-musl", &[], "rustc", "cargo");
+        let d = cache_key("x86_64-unknown-linux-musl", &[], "rustc", "cargo", true);
         assert_ne!(a, d, "a different feature set is a different key");
+        let e = cache_key(
+            "x86_64-unknown-linux-musl",
+            &[String::from("paint")],
+            "rustc",
+            "cargo",
+            false,
+        );
+        assert_ne!(a, e, "a prebuilt std is a different key");
     }
 
     /// `BURI_HOME` wins over `HOME`, which is the seam that keeps a test off a

@@ -85,6 +85,7 @@ pub mod spawn;
 /// Debug programs on macOS arm64 spliced into a host linked once, with no
 /// linker process. Opt-in while it's a prototype.
 pub mod splice;
+pub mod std_source;
 /// The one executable debug test processes start as on macOS arm64, so macOS
 /// checks it once rather than a runner per edit.
 pub mod test_host;
