@@ -4884,6 +4884,8 @@ function $passedSignals() {
   if (typeof process === "undefined" || !process.env) return $passed;
   const named = process.env.BURI_IGNORED_SIGNALS;
   delete process.env.BURI_IGNORED_SIGNALS;
+  // How deep `buri` let bun recurse (`cli/src/build/js_stack.rs`), read at its start.
+  delete process.env.BUN_JSC_maxPerThreadStackUsage;
   if (typeof named !== "string") return $passed;
   // `SIGPIPE`, which a native child gets the default of whatever its program
   // has.

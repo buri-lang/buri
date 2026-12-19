@@ -12,4 +12,6 @@ cfold aborted with `stack exhausted` on node: its folded chain recurses 65,536 d
 - Started directly (`node out.mjs`), a program still gets the engine default. The runtime-bench measurement ran node directly, so it needs `ulimit -s 65520; node --stack-size=64000` or `buri run`.
 - Known differences: a JS program's children inherit the raised soft limit, where a native program's don't. Engine frames are bigger than native ones, so depth at the limit differs.
 - A `node:worker_threads` Worker with `resourceLimits.stackSizeMb` would also work for a direct `node out.mjs` run. It wasn't used: bun ignores it, and stdin, `beforeExit` and exit codes behave differently in a worker.
-- Tests: `cli/tests/native/js_stack.rs` (`buri run` and `buri test` on node and bun against native, plus a runaway recursion that still aborts cleanly).
+- `runtime.js`'s `$passedSignals()` deletes `BUN_JSC_maxPerThreadStackUsage` from the environment, so a program and its children never see it.
+- `codegen/test/tail_calls.buri` depths went from 200,000 to 2,000,000: node fits about 680,000 small frames in 64 MiB, so 200,000 no longer caught a missing elimination.
+- Tests: `codegen/test/tail_calls.buri`'s non-tail `sumTo(50_000)` (engine defaults hold 8,500 to 40,000 levels), and `cli/tests/native/js_stack.rs` (`buri run` and `buri test` on node and bun against native, plus a runaway recursion that still aborts cleanly, and the variable staying out of the environment).

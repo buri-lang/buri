@@ -5,8 +5,8 @@
 //  * a *value*, where an elimination that captured the wrong binding returns a
 //    plausible but wrong answer;
 //  * a *depth*, where an elimination that did not happen at all overflows the
-//    JavaScript stack. Every depth here is past what an engine gives a
-//    recursive function, so the failure is a crash, not a slow test.
+//    JavaScript stack. Every depth here is past the 64 MiB stack `buri` gives
+//    an engine, so the failure is a crash, not a slow test.
 
 from "core/list" import * as list;
 from "core/testing/assert" import * as assert;
@@ -15,7 +15,7 @@ from "platform/effect/testing" import { alloc };
 from "//lib/codegen" import {
     adders, addersEven, allBelow, anyPositiveGuarded, countDownAnd, countDownGuarded,
     countDownOr, dropped, evenAnd, hexDigitsFrom, lastBelow, lengthNever, pairs,
-    positives, positivesNoTail, scalers, toSeven, walkSkipping,
+    positives, positivesNoTail, scalers, sumTo, toSeven, walkSkipping,
 };
 
 // -----------------------------------------------------------------------------
@@ -81,15 +81,15 @@ test "two closures made in one iteration agree about it" {
 // -----------------------------------------------------------------------------
 
 test "a tail call under && runs in constant stack" {
-    assert.isTrue(countDownAnd(200000));
+    assert.isTrue(countDownAnd(2_000_000));
 }
 
 test "a tail call under || runs in constant stack" {
-    assert.isTrue(countDownOr(200000));
+    assert.isTrue(countDownOr(2_000_000));
 }
 
 test "a tail call under && inside a merged group runs in constant stack" {
-    assert.isTrue(evenAnd(200000));
+    assert.isTrue(evenAnd(2_000_000));
 }
 
 test "&& in tail position still answers what the operator means" {
@@ -172,11 +172,17 @@ test "a guarded arm with a call that is not a tail call, and no tail call" {
     assert.equal(positivesNoTail([1, 2, 3]), 3);
 }
 
+// An engine's own stack, about 1 MiB, holds a few thousand of these levels; a
+// native `main`'s holds this many, and so does the stack `buri` gives an engine.
+test "a recursion that is not a tail call goes as deep as natively" {
+    assert.equal(sumTo(50_000), 1_250_025_000);
+}
+
 test "a guarded arm answers with the scrutinee of the call it is in" {
     assert.equal(lastBelow(0, 3), 3);
     assert.equal(lastBelow(5, 0), 5);
 }
 
 test "a tail call out of a guarded match runs in constant stack" {
-    assert.isTrue(countDownGuarded(200000));
+    assert.isTrue(countDownGuarded(2_000_000));
 }
