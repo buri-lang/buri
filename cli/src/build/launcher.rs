@@ -344,6 +344,8 @@ fn read_all(mut pipe: PipeReader) -> std::io::Result<Vec<u8>> {
 /// it wasn't.
 pub fn serve_if_asked() -> Option<std::process::ExitCode> {
     let group = std::env::var(VARIABLE).ok()?.parse().unwrap_or(0);
+    // A JavaScript runner's engine needs the native stack (`js_stack.rs`).
+    crate::build::js_stack::raise();
     server::serve(group);
     Some(std::process::ExitCode::SUCCESS)
 }

@@ -50,6 +50,8 @@ mod unit_key;
 pub mod hosted;
 /// A debug test suite's objects, linked into an image the test host maps.
 pub mod image;
+/// A JavaScript program's stack: as deep as a native `main`'s.
+pub mod js_stack;
 /// A `libSystem.tbd` of only the symbols a macOS link needs.
 pub mod launcher;
 pub mod libsystem;
