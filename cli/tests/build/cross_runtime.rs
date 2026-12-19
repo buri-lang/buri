@@ -53,14 +53,9 @@ struct Cold {
 
 impl Cold {
     fn new(scratch: &Scratch) -> Cold {
-        crate::harness::sweep::kept::warm_cross_runtime();
-        let shared = crate::harness::sweep::kept::shared_cross_home().join("cross");
-        let archive = std::fs::read_dir(&shared)
-            .unwrap()
-            .flatten()
-            .map(|e| e.path().join("libburi_rt.a"))
-            .find(|p| p.is_file())
-            .expect("no warm cross runtime");
+        let archive = crate::harness::sweep::kept::warm_cross_runtime()
+            .expect("no warm cross runtime")
+            .to_path_buf();
         let cargo = scratch.write_executable("fake/cargo", STAND_IN_CARGO);
         let path = |p: std::path::PathBuf| p.display().to_string();
         Cold {

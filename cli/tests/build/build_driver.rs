@@ -1742,14 +1742,9 @@ mkdir -p "$dir/$target/release/deps" && cp "$STAND_IN_ARCHIVE" "$dir/$target/rel
 #[cfg_attr(not(target_os = "macos"), ignore = "not run here: needs a macOS host")]
 #[test]
 fn a_cross_runtime_is_built_once_with_cargo() {
-    crate::harness::sweep::kept::warm_cross_runtime();
-    let shared = crate::harness::sweep::kept::shared_cross_home().join("cross");
-    let archive = std::fs::read_dir(&shared)
-        .unwrap()
-        .flatten()
-        .map(|e| e.path().join("libburi_rt.a"))
-        .find(|p| p.is_file())
-        .expect("no warm cross runtime");
+    let archive = crate::harness::sweep::kept::warm_cross_runtime()
+        .expect("no warm cross runtime")
+        .to_path_buf();
     let scratch = repository(
         "        { platform: \"native\", variant: \"linux-x86_64\" },\n",
         NATIVE_MAIN,

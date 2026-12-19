@@ -236,13 +236,18 @@ pub fn shared_cross_home() -> &'static Path {
 /// then find the entry. A refusal, such as a host without the target's
 /// standard library, is left for the `buri` step to report.
 ///
+/// Returns the `linux-x86_64` archive, or `None` when it was refused. The
+/// home holds one entry per target, so a test that wants this archive takes
+/// it from here rather than from the first entry it finds there: a run that
+/// also linked for `linux-arm64` leaves an arm64 archive beside it.
+///
 /// Only a macOS host builds anything here. A Linux host's corpus cross variant
 /// is `macos-x86_64`, which it refuses (`case::platforms_for`).
-pub fn warm_cross_runtime() {
-    static DONE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+pub fn warm_cross_runtime() -> Option<&'static Path> {
+    static DONE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     DONE.get_or_init(|| {
         if !cfg!(target_os = "macos") {
-            return;
+            return None;
         }
         use buri::build::buildfile::{Arch, Platform};
         use buri::compiler::backend::Target;
@@ -264,8 +269,11 @@ pub fn warm_cross_runtime() {
             platform: Platform::Linux,
             arch: Some(Arch::X86_64),
         };
-        let _ = buri::build::runtime_cross::resolve_in(home, target);
-    });
+        buri::build::runtime_cross::resolve_in(home, target)
+            .ok()
+            .map(|cross| cross.archive())
+    })
+    .as_deref()
 }
 
 /// Makes `binary` run as the kept file with its bytes.
