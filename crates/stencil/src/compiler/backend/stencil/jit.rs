@@ -961,8 +961,8 @@ fn ent<T: Copy>(t: &[T], i: usize, d: T) -> T {
 /// guard that could not have fired.
 fn zero_divisor(name: &str, tag: &str, k: u64) -> bool {
     let int = !matches!(tag, "f32" | "f64");
-    // `-1` too, at a signed division: its `MIN / -1` guard compares with the
-    // hole the same way.
+    // `-1` too, at a signed division: the immediate variant has no `MIN / -1`
+    // guard (`sources.rs`), so only a slot's `-1` is checked.
     let minus_one = name == "div"
         && matches!(tag, "i64" | "i32" | "i16" | "i8")
         && matches!(k, u64::MAX | 0xFFFF_FFFF | 0xFFFF | 0xFF);

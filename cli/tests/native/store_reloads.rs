@@ -1,8 +1,9 @@
 //! A value one stencil stores and the next reads straight back, natively, on
-//! every native backend built in: what the program answers, and what a step
-//! costs, counted rather than timed.
+//! every native backend built in and in a dev build: what the program
+//! answers, and what a step costs, counted rather than timed.
 
 use crate::collection_costs::steps_cost;
+use crate::dev_steps::{dev_built, dev_step_cost};
 
 /// `k` steps of a loop that computes a value, stores it, and tests it at
 /// once. `main` takes `k` and prints the loop's answer.
@@ -70,4 +71,67 @@ fn a_value_stored_and_read_straight_back_is_not_loaded_again() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// `k` steps of a loop that computes a `Float`, stores it, and tests it at
+/// once. `main` takes `k` and prints how many steps took the first arm.
+const FLOATS: &str = r#"
+from "core/env" import * as env;
+from "core/io" import * as io;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Environment, Stdout };
+
+fn walk(i: Int, k: Int, x: Float, n: Int): Int {
+  if (i >= k) {
+    n
+  } else {
+    let d = x * 1.5 - 2.0;
+    if (d < 0.0) { walk(i + 1, k, x + 1.25, n + 1) } else { walk(i + 1, k, d * 0.25, n) }
+  }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Environment: host.env, Stdout: host.stdout };
+  let k = env.arguments(ctx).first().andThen(fn(s) => s.toInt()).withDefault(0);
+  io.println(ctx, "${walk(0, k, 0.0, 0)}").mapErr(fn(_e) => "stdout")
+}
+"#;
+
+/// What [`FLOATS`] prints for `k` steps.
+fn floats_answer(k: u64) -> String {
+    let (mut x, mut n) = (0.0f64, 0u64);
+    for _ in 0..k {
+        let d = x * 1.5 - 2.0;
+        if d < 0.0 {
+            x += 1.25;
+            n += 1;
+        } else {
+            x = d * 0.25;
+        }
+    }
+    format!("{n}\n")
+}
+
+/// The two counts of steps [`FLOATS_BOUND`] is measured between.
+const FLOATS_STEPS: (u64, u64) = (100_000, 1_100_000);
+
+/// What one step of [`FLOATS`] costs in a dev build, in instructions. The
+/// test of `d` loaded it from the slot the step had just stored it in: 25.7
+/// instructions a step. Read from the register the store left it in, 24.7.
+const FLOATS_BOUND: f64 = 25.2;
+
+/// **A `Float` stored and read straight back is read from the register that
+/// held it** in a dev build, not loaded again.
+#[test]
+fn a_float_stored_and_read_straight_back_is_not_loaded_again() {
+    if !crate::stencil::supported() {
+        return;
+    }
+    let (_dir, binary) = dev_built("floats", FLOATS);
+    let each = dev_step_cost(&binary, FLOATS_STEPS, floats_answer);
+    eprintln!("dev: {each:?} instructions a step");
+    assert!(
+        each.is_none_or(|e| e <= FLOATS_BOUND),
+        "{each:?} instructions a step, over {FLOATS_BOUND}"
+    );
 }

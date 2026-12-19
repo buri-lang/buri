@@ -1275,7 +1275,9 @@ fn arithmetic(o: &mut Out) -> Result<(), String> {
                         } else {
                             String::new()
                         };
-                        if name == "div" && t.signed && !t.float {
+                        // An immediate divisor is never -1 (`zero_divisor` in
+                        // `jit.rs` keeps it in a slot), so its quotient fits.
+                        if name == "div" && t.signed && !t.float && !matches!(b, Loc::Imm) {
                             guard.push_str(&min_over_minus_one(t, &ra, &rb));
                         }
                         let w = write(rt, *d, &expr)?;

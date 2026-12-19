@@ -217,7 +217,7 @@ pub struct Stencil {
     /// The head's first instruction may be dropped: nothing in the stencil
     /// branches back to it, and the only holes in it are `imm12` offsets. The
     /// tail's instruction before its tail branch is a 64-bit or `q` store
-    /// with no hole but an `imm12` offset, and every path through the stencil
+    /// (`x`, `d` or `q`) with no hole but an `imm12` offset, and every path through the stencil
     /// ends at it. A head whose mark is the tail's before it reloads that
     /// store's register, from the same base, but for the offset.
     pub seam: [u32; 2],
@@ -235,7 +235,9 @@ pub fn reload_mark(w: u32) -> u32 {
 /// every path to the dropped tail branch, so a reload of what that store wrote,
 /// right after it, reads what the register already holds. Only a 64-bit
 /// register or a `q` register: a narrower load would clear bits a narrower
-/// store left as they were.
+/// store left as they were. A `d` load clears the top half of its `q`
+/// register too, so a head that loads a `d` register is dropped only when
+/// nothing in its stencil can read a top half ([`reads_top_half`]).
 pub fn seam(code: &[u8], holes: &[Hole], tail: Option<usize>) -> [u32; 2] {
     let words: Vec<u32> = code
         .as_chunks::<4>()
@@ -278,7 +280,10 @@ pub fn seam(code: &[u8], holes: &[Hole], tail: Option<usize>) -> [u32; 2] {
         })
     };
     let to = |t: i64| targets.iter().any(|(to, from)| (*to == t) & (*from != t));
-    let head = !other_hole(0) & !to(0);
+    let d_head = words
+        .first()
+        .is_some_and(|w| w & 0xc4c0_0000 == 0xc440_0000);
+    let head = !other_hole(0) & !to(0) & !(d_head & words.iter().any(|w| reads_top_half(*w)));
     let last = words.len().wrapping_sub(1);
     let at = (last as u32).wrapping_sub(1).wrapping_mul(4);
     let store = words
@@ -300,13 +305,30 @@ pub fn seam(code: &[u8], holes: &[Hole], tail: Option<usize>) -> [u32; 2] {
     ]
 }
 
-/// A store of an `x` or a `q` register at an unsigned `imm12` or an unscaled
-/// `imm9` offset. Its reload is the same word with bit 22 set.
+/// A store of an `x`, a `d` or a `q` register at an unsigned `imm12` or an
+/// unscaled `imm9` offset. Its reload is the same word with bit 22 set.
 pub fn is_wide_store(w: u32) -> bool {
     let form = (w & 0x3b00_0000 == 0x3900_0000) | (w & 0x3b20_0c00 == 0x3800_0000);
-    let x = w & 0xc4c0_0000 == 0xc000_0000;
+    let x_or_d = w & 0xc0c0_0000 == 0xc000_0000;
     let q = w & 0xc4c0_0000 == 0x0480_0000;
-    form & (x | q)
+    form & (x_or_d | q)
+}
+
+/// Whether A64 instruction `w` might read the top half of a SIMD register:
+/// a vector instruction, a SIMD structure load or store, a `q` load or
+/// store, or the `fmov` of a top half. Only scalar floating point and
+/// narrower loads and stores answer no.
+pub fn reads_top_half(w: u32) -> bool {
+    let simd = w & 0x0e00_0000 == 0x0e00_0000;
+    let scalar = w & 0x5e00_0000 == 0x1e00_0000;
+    let top = w >> 22 & 3 == 2;
+    let memory = w & 0x0a00_0000 == 0x0800_0000;
+    let v = w & 1 << 26 != 0;
+    let structure = w & 0x3000_0000 == 0;
+    let one_q = (w & 0x3800_0000 == 0x3800_0000) & (w >> 30 == 0) & (w & 1 << 23 != 0);
+    let pair_q = (w & 0x3800_0000 == 0x2800_0000) & (w >> 30 == 2);
+    let literal_q = (w & 0x3b00_0000 == 0x1800_0000) & (w >> 30 == 2);
+    (simd & !(scalar & !top)) | (memory & v & (structure | one_q | pair_q | literal_q))
 }
 
 /// A hole with `imm12` fields, and the literals that fit all of them.

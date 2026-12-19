@@ -762,6 +762,13 @@ mod default_reads;
 // what programs answer.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod bool_joins;
+// What a step of a loop costs in a dev build `buri build` made.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod dev_steps;
+// An `Int` divided by a literal: what a program answers and what a step of a
+// dev build costs.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod literal_divisors;
 // A list that `removeAt` empties and pushes refill: what such programs
 // answer, and how many blocks the refills take.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]

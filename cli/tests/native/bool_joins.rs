@@ -2,7 +2,7 @@
 //! sides meet, natively, on every native backend built in: what the programs
 //! answer, and what a step of a dev build costs, counted rather than timed.
 
-use crate::collection_costs::measured;
+use crate::dev_steps::{dev_built, dev_step_cost};
 use crate::shared::{heap_checked, ran_command};
 use std::path::PathBuf;
 use std::process::Command;
@@ -47,32 +47,6 @@ const LOWS_STEPS: (u64, u64) = (10_000, 40_000);
 /// second test picks, and writing no `Bool`, about 51.5.
 const LOWS_BOUND: f64 = 53.0;
 
-/// `source` as the one file of a program `buri build` builds in dev mode: the
-/// directory, which goes when the test passes, and the binary in it.
-fn dev_built(name: &str, source: &str) -> (crate::sweep::Owned, PathBuf) {
-    let dir = crate::sweep::owned("bool-joins", name);
-    std::fs::create_dir_all(dir.join("prog")).unwrap();
-    std::fs::write(dir.join("REPO.buri"), "").unwrap();
-    std::fs::write(
-        dir.join("prog/BUILD.buri"),
-        "binary {\n    outputs: [{ platform: \"native\" }]\n}\n",
-    )
-    .unwrap();
-    std::fs::write(dir.join("prog/main.buri"), source).unwrap();
-    let ran = ran_command(
-        Command::new(env!("CARGO_BIN_EXE_buri"))
-            .current_dir(&dir)
-            .args(["build", "--color=never", "//prog"])
-            .env_remove("BURI_LINKER"),
-    );
-    assert_eq!(ran.status, 0, "{}{}", ran.stdout, ran.stderr);
-    // The one platform directory under `.buri/out/native`: the host's.
-    let native = dir.join(".buri/out/native");
-    let host = std::fs::read_dir(&native).unwrap().next().unwrap().unwrap();
-    let binary = host.path().join("prog/prog");
-    (dir, binary)
-}
-
 /// **A test of a `Bool` each side of an earlier test made goes straight to
 /// the arm it picks** in a dev build, and writes no `Bool`.
 #[test]
@@ -81,22 +55,7 @@ fn a_bool_tested_where_it_was_made_is_not_made() {
         return;
     }
     let (_dir, binary) = dev_built("lows", LOWS);
-    let run = |k: u64| {
-        let arg = k.to_string();
-        let (ran, count) = measured(&binary, &[&arg]);
-        let checked = ran_command(heap_checked(Command::new(&binary).arg(&arg)));
-        for r in [&ran, &checked] {
-            assert_eq!(r.status, 0, "{k}: {}", r.stderr);
-            assert_eq!(r.stdout, lows_answer(k), "{k}: {}", r.stderr);
-        }
-        count
-    };
-    for k in [0, 1, 2, 100] {
-        run(k);
-    }
-    let (fewer, more) = LOWS_STEPS;
-    let n = run(fewer).zip(run(more)).map(|(a, b)| b.saturating_sub(a));
-    let each = n.map(|n| n as f64 / (more - fewer) as f64);
+    let each = dev_step_cost(&binary, LOWS_STEPS, lows_answer);
     eprintln!("dev: {each:?} instructions a step");
     assert!(
         each.is_none_or(|e| e <= LOWS_BOUND),
