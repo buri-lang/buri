@@ -259,9 +259,9 @@ pub fn prepare_output(
     let hit = |record: Vec<u8>, diagnostics: &mut Diagnostics| {
         let parts = decode_parts(&record)?;
         // A module no rule lists that has changed since makes it a miss.
-        let [reads, module, stylesheet, chunks @ ..] = parts.as_slice() else {
-            return None;
-        };
+        let (reads, rest) = parts.split_first()?;
+        let (module, rest) = rest.split_first()?;
+        let (stylesheet, chunks) = rest.split_first()?;
         if !reads_hold(&session.root, reads) {
             return None;
         }
@@ -274,11 +274,10 @@ pub fn prepare_output(
     if !flags.force {
         let mut found = cache.get(&key).and_then(|r| hit(r, &mut diagnostics));
         if found.is_none() {
-            if let Some((located, record)) = located.as_ref().and_then(|l| Some((l, cache.get(l)?)))
-            {
+            if let Some(record) = located.as_ref().and_then(|l| cache.get(l)) {
                 found = hit(record.clone(), &mut diagnostics);
                 // Filed under these bytes too, so the next build skips this lookup.
-                if found.is_some() && located != &key {
+                if found.is_some() {
                     cache.put(&key, &record);
                 }
             }
@@ -4774,9 +4773,9 @@ fn native_record(
     let label = session.workspace.label(target);
     let front = native_front_key(session, target, output, flags, &linker, Content::Bytes);
     let hit =
-        |key: &ActionKey| native_from_record(session, cache, key, &label, output, flags, path);
+        |record: &[u8]| native_from_record(session, cache, record, &label, output, flags, path);
     if !flags.force {
-        if let Some(bytes) = hit(&front) {
+        if let Some(bytes) = cache.get(&front).and_then(|record| hit(&record)) {
             return Ok(Recorded::Hit(Artifact {
                 target,
                 path: path.to_path_buf(),
@@ -4787,11 +4786,12 @@ fn native_record(
     }
     let located = located_front_key(session, target, output, flags, &linker);
     if let Some(located) = located.as_ref().filter(|_| !flags.force) {
-        if let Some(bytes) = hit(located) {
+        let found = cache
+            .get(located)
+            .and_then(|record| Some((hit(&record)?, record)));
+        if let Some((bytes, record)) = found {
             // Filed under these bytes too, so the next build skips this lookup.
-            if let Some(record) = cache.get(located) {
-                cache.put(&front, &record);
-            }
+            cache.put(&front, &record);
             return Ok(Recorded::Hit(Artifact {
                 target,
                 path: path.to_path_buf(),
@@ -5021,13 +5021,13 @@ fn encode_native_record(link: &ActionKey, rows: &[link::Row], reads: &str) -> Ve
 fn native_from_record(
     session: &Session,
     cache: &Cache,
-    front: &ActionKey,
+    record: &[u8],
     label: &str,
     output: &Output,
     flags: &Flags,
     path: &std::path::Path,
 ) -> Option<usize> {
-    let [link, units, reads] = decode_parts(&cache.get(front)?)?.try_into().ok()?;
+    let [link, units, reads] = decode_parts(record)?.try_into().ok()?;
     let link = ActionKey::parse(&link)?;
     let mut keys = Vec::new();
     for line in units.lines() {
