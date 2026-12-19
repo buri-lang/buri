@@ -464,6 +464,30 @@ fn a_unit_is_joined_without_copying_its_first_part() {
     assert!(copied(600) > 0.0, "a unit of two parts joins them");
 }
 
+/// **A unit's object is written where it ends up.** Every byte of the object
+/// file has its place in one buffer sized up front, so writing it copies
+/// nothing: not a buffer grown a doubling at a time, and not a body copied
+/// behind its header. A program of many functions builds and runs.
+#[test]
+fn an_object_is_written_without_copying_it() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::profile", &why);
+        return;
+    }
+    let n = 300;
+    let (items, body) = many_recursive(n);
+    let scratch = large_shape("native", &items, &body);
+    let run = scratch.run_with_env(&["build", "//app"], &[("BURI_PROFILE", "1")]);
+    run.ok();
+    let binary = scratch.path(&format!(".buri/out/native/{}/app/app", host_variant()));
+    let ran = std::process::Command::new(binary).output().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&ran.stdout),
+        format!("{}\n", n * (n + 1) / 2)
+    );
+    assert_eq!(work_count(&run.all(), "object bytes copied"), Some(0.0));
+}
+
 /// **A unit's relocations come out in address order, so writing its object
 /// sorts none.** Each call's relocation is recorded where the call is laid
 /// out, each pool word's where its slot is, and an entry's shims' between the

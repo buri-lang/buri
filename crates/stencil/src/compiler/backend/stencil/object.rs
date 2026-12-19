@@ -318,7 +318,8 @@ pub fn write(
 
     let (nlocal, nextdef, nundef) = symbol_groups(&sorted);
 
-    let mut out: Vec<u8> = Vec::with_capacity(strtab_off as usize + strings.len());
+    let room = strtab_off as usize + strings.len();
+    let mut out: Vec<u8> = Vec::with_capacity(room);
 
     // -- header ---------------------------------------------------------------
     out.extend_from_slice(&MH_MAGIC_64.to_le_bytes());
@@ -460,6 +461,10 @@ pub fn write(
     pad_to(&mut out, strtab_off);
     out.extend_from_slice(&strings);
 
+    crate::profile::work(
+        crate::profile::Work::ObjectBytesCopied,
+        usize::from(out.capacity() > room) * out.len(),
+    );
     Ok(out)
 }
 
