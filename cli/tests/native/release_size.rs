@@ -9,6 +9,10 @@
 //! A program also links no unwinder or symbol demangler, which `std`'s
 //! backtrace hook had kept, and on Linux no unwind tables: `panic = "abort"`
 //! unwinds nothing.
+//!
+//! The table of four-digit groups that renders integers starts zeroed and is
+//! filled when first asked for, so it takes no bytes of the file. On macOS the
+//! link leaves out the `__DATA_CONST` segment, a 16 KiB page of every program.
 
 use crate::shared::{buri_built, buri_built_with, ran, ran_command};
 use std::process::Command;
@@ -42,9 +46,13 @@ export fn main(host: NativeHost): Result<(), Str> {
 /// above it: 252 368 bytes on arm64 macOS, where it was 574 640, and 360 408
 /// on arm64 Linux, where it was 747 392. With no unwinder, arm64 macOS
 /// measured 219 056, and arm64 Linux, with no unwind tables either, 218 288.
-/// x86-64 Linux keeps the earlier bound until it is measured.
-const BOUND: u64 = if cfg!(any(target_os = "macos", target_arch = "aarch64")) {
-    229_376
+/// With the four-digit table in zeroed memory rather than in the file, and on
+/// macOS no `__DATA_CONST` segment, arm64 macOS measured 152 992 and arm64
+/// Linux 179 376. x86-64 Linux keeps the earlier bound until it is measured.
+const BOUND: u64 = if cfg!(target_os = "macos") {
+    163_840
+} else if cfg!(target_arch = "aarch64") {
+    196_608
 } else {
     376_832
 };
@@ -102,6 +110,53 @@ fn a_small_release_program_stays_small_and_says_the_same() {
     );
 }
 
+/// Prints one line and renders no number.
+const HELLO: &str = r#"from "core/io" import * as io;
+from "native" import { NativeHost };
+
+export fn main(host: NativeHost): Result<(), Str> {
+  io.println(host.stdout, "hello").mapErr(fn(_e) => "stdout")
+}
+"#;
+
+/// The most a release build of [`HELLO`] may take, in bytes, by host, rounded
+/// like [`BOUND`]. arm64 macOS measured 119 280 once a release link merged
+/// `__DATA_CONST` into `__DATA`, where it was 135 808, and arm64 Linux 94 504.
+/// x86-64 Linux is held to [`BOUND`] until it is measured.
+const HELLO_BOUND: u64 = if cfg!(target_os = "macos") {
+    131_072
+} else if cfg!(target_arch = "aarch64") {
+    114_688
+} else {
+    BOUND
+};
+
+/// **Hello world in release stays under its bound**, and prints its line.
+#[test]
+fn a_release_hello_world_stays_within_its_bound() {
+    if let Some(why) = crate::llvm::can_execute() {
+        crate::ci::missing("llvm", why);
+        return;
+    }
+    let (_dir, binary) = buri_built("release-size", "hello", HELLO, &["--release"]);
+    let size = std::fs::metadata(&binary).unwrap().len();
+    println!("hello world, release: {size} bytes");
+
+    let out = ran(&binary);
+    assert_eq!(
+        (out.status, out.stdout.as_str(), out.stderr.as_str()),
+        (0, "hello\n", "")
+    );
+    if cfg!(feature = "valgrind") {
+        // A toolchain built for Valgrind keeps every symbol.
+        return;
+    }
+    assert!(
+        size <= HELLO_BOUND,
+        "hello world's release build is {size} bytes, over its bound of {HELLO_BOUND}"
+    );
+}
+
 /// **`BURI_KEEP_SYMBOLS=1` keeps a release program's symbols**, so a
 /// profiler names its functions, and the program runs the same.
 #[test]
@@ -138,13 +193,14 @@ const BENCH: &str = include_str!("../../benches/runtime/knucleotide/main.buri");
 /// benchmark builds it: 414 688 bytes on arm64 macOS and 447 152 on arm64
 /// Linux.
 ///
-/// Measured at 285 184 bytes on arm64 macOS and 294 224 on arm64 Linux, and
-/// rounded up like [`BOUND`]. x86-64 Linux is held to the goal itself until it
-/// is measured.
+/// Measured at 285 184 bytes on arm64 macOS and 294 224 on arm64 Linux, then
+/// at 235 632 and 258 080 once [`BOUND`]'s two changes landed, and rounded up
+/// like [`BOUND`]. x86-64 Linux is held to the goal itself until it is
+/// measured.
 const BENCH_BOUND: u64 = if cfg!(target_os = "macos") {
-    294_912
+    245_760
 } else if cfg!(target_arch = "aarch64") {
-    311_296
+    278_528
 } else {
     491_520
 };

@@ -466,6 +466,19 @@ pub struct CDriver {
     store: Option<Cache>,
     /// Whether the artifact leaves out local symbols ([`strips_locals`]).
     strip_locals: bool,
+    /// Whether a Mach-O artifact keeps its read-only-after-fixups data in
+    /// `__DATA` ([`merges_data_const`]).
+    merge_data_const: bool,
+}
+
+/// Whether a link under `profile` leaves out the `__DATA_CONST` segment, on
+/// macOS: `-no_data_const` puts the GOT and the constants that need fixups in
+/// `__DATA` instead. A segment is page-aligned, so its 16 KiB page was 16 528
+/// bytes of every release program, 12% of hello world. What is lost is that
+/// those words are no longer made read-only once the fixups are done; a
+/// release program is the one whose size counts.
+fn merges_data_const(profile: Profile) -> bool {
+    profile == Profile::Release
 }
 
 /// Whether a link under `profile` leaves local symbols out of the artifact.
@@ -891,6 +904,7 @@ pub fn select(target: Target, profile: Profile) -> Result<CDriver, Refusal> {
         version,
         store: None,
         strip_locals: strips_locals(profile),
+        merge_data_const: merges_data_const(profile),
     })
 }
 
@@ -991,6 +1005,7 @@ fn select_cross(target: Target, driver: PathBuf, profile: Profile) -> Result<CDr
         version,
         store: None,
         strip_locals: strips_locals(profile),
+        merge_data_const: merges_data_const(profile),
     })
 }
 
@@ -2072,6 +2087,9 @@ impl CDriver {
                 flags.push("-Wl,-oso_prefix,.".into());
                 if self.strip_locals {
                     flags.push("-Wl,-x".into());
+                }
+                if self.merge_data_const {
+                    flags.push("-Wl,-no_data_const".into());
                 }
                 // `-platform_version` is deliberately *not* passed. The driver
                 // computes it from the selected SDK and passes its own, and a

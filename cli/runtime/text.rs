@@ -1879,10 +1879,12 @@ pub unsafe extern "C" fn buri_rt_str_from_chars(ptr: *const u8, count: u64, out:
 /// `out` is writable and aligned for a [`BuriStr`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn buri_rt_str_from_int(n: i64, out: *mut BuriStr) {
-    if let Some(s) = quad(n) {
+    match small_int(n) {
         // SAFETY: the caller promises a writable, aligned destination.
-        unsafe { out.write(s) };
-        return;
+        Some(SmallInt::View(s)) => return unsafe { out.write(s) },
+        // SAFETY: forwarded.
+        Some(SmallInt::First) => return unsafe { small_int_first(n, out) },
+        None => {}
     }
     let len = int_len(n);
     // A miss is a tail call, so a hit saves no registers.
@@ -1891,25 +1893,61 @@ pub unsafe extern "C" fn buri_rt_str_from_int(n: i64, out: *mut BuriStr) {
         return unsafe { str_from_int_missed(n, out) };
     };
     // SAFETY: `base` is a fresh block of `len` bytes; `out` is forwarded.
-    unsafe { write_int(n, len, base, out) }
+    unsafe { write_int::<false>(n, len, base, out) }
 }
 
-/// A number below 10000 as a view of its digits in [`crate::fmt::QUADS`], as a
-/// literal is a view of static bytes: a null `base`, which takes no count, is
-/// never freed, and is never unique, so no append writes into the table. A
-/// negative `n` is past the table's end as a `usize`, so one compare sends
-/// every other number on.
+/// A number below 10000 as a view of its digits in `fmt`'s four-digit table,
+/// as a literal is a view of static bytes: a null `base`, which takes no
+/// count, is never freed, and is never unique, so no append writes into the
+/// table. A negative `n` is past the table's end as a `u64`, so one compare
+/// sends every other number on.
 #[inline(always)]
-fn quad(n: i64) -> Option<BuriStr> {
-    let digits = crate::fmt::QUADS.get(n as usize)?;
-    let len = 1 + usize::from(n >= 10) + usize::from(n >= 100) + usize::from(n >= 1000);
-    Some(BuriStr {
-        base: std::ptr::null_mut(),
-        // SAFETY: the digits end at the entry's end, and `len` of them fit in
-        // its four bytes.
-        ptr: unsafe { digits.as_ptr().add(digits.len() - len) },
-        len: len as u64 | BURI_RT_STR_ASCII,
+fn small_int(n: i64) -> Option<SmallInt> {
+    if n as u64 >= 10_000 {
+        return None;
+    }
+    Some(match crate::fmt::quad_at(n as usize) {
+        Some(quad) => SmallInt::View(view_of(quad, n)),
+        None => SmallInt::First,
     })
+}
+
+/// What [`small_int`] found for a number below 10000.
+enum SmallInt {
+    /// The number's view.
+    View(BuriStr),
+    /// The table isn't filled yet: [`small_int_first`] fills it.
+    First,
+}
+
+/// `n`'s digits, from its entry `quad`.
+#[inline(always)]
+fn view_of(quad: *const u8, n: i64) -> BuriStr {
+    let len = 1 + usize::from(n >= 10) + usize::from(n >= 100) + usize::from(n >= 1000);
+    BuriStr {
+        base: std::ptr::null_mut(),
+        // The digits end at the entry's end, and `len` of them fit in its four
+        // bytes.
+        ptr: quad.wrapping_add(4 - len),
+        len: len as u64 | BURI_RT_STR_ASCII,
+    }
+}
+
+/// [`small_int`]'s view the first time, when the table must be filled.
+///
+/// # Safety
+/// `out` is writable and aligned for a [`BuriStr`].
+#[cold]
+#[inline(never)]
+unsafe fn small_int_first(n: i64, out: *mut BuriStr) {
+    crate::fmt::fill_quads();
+    match small_int(n) {
+        // SAFETY: the caller promises a writable, aligned destination.
+        Some(SmallInt::View(s)) => unsafe { out.write(s) },
+        // Filled, every entry is; a block is the right answer all the same.
+        // SAFETY: forwarded.
+        _ => unsafe { str_from_int_missed(n, out) },
+    }
 }
 
 /// How many numbers one template can hold in [`DIGITS`] at once: a template
@@ -1967,10 +2005,12 @@ pub unsafe extern "C" fn buri_rt_str_from_int_at(n: i64, slot: u64, out: *mut Bu
 /// As [`buri_rt_str_from_int_in`].
 #[inline(always)]
 unsafe fn digits_in(n: i64, slot: u64, out: *mut BuriStr) {
-    if let Some(s) = quad(n) {
+    match small_int(n) {
         // SAFETY: the caller promises a writable, aligned destination.
-        unsafe { out.write(s) };
-        return;
+        Some(SmallInt::View(s)) => return unsafe { out.write(s) },
+        // SAFETY: forwarded.
+        Some(SmallInt::First) => return unsafe { small_int_first(n, out) },
+        None => {}
     }
     // SAFETY: forwarded.
     unsafe { digits_written(n, slot, out) }
@@ -1990,7 +2030,7 @@ unsafe fn digits_written(n: i64, slot: u64, out: *mut BuriStr) {
     // `out` is the caller's.
     unsafe {
         let end = DIGITS.with(|d| d.get().cast::<[u8; DIGITS_MAX]>().add(at + 1).cast::<u8>());
-        let mut start = crate::fmt::write_decimal(n.unsigned_abs(), end);
+        let mut start = crate::fmt::write_decimal::<true>(n.unsigned_abs(), end);
         if n < 0 {
             start = start.sub(1);
             *start = b'-';
@@ -2012,7 +2052,7 @@ unsafe fn str_from_int_missed(n: i64, out: *mut BuriStr) {
     let len = int_len(n);
     let base = buri_rt_alloc(len as u64);
     // SAFETY: `base` is a fresh block of `len` bytes; `out` is forwarded.
-    unsafe { write_int(n, len, base, out) }
+    unsafe { write_int::<true>(n, len, base, out) }
 }
 
 /// The bytes `n` takes in decimal, its sign included.
@@ -2021,19 +2061,21 @@ fn int_len(n: i64) -> usize {
     usize::from(n < 0) + crate::fmt::decimal_len(n.unsigned_abs())
 }
 
-/// Write `n` in decimal into `base`'s `len` bytes, and its `Str` to `out`.
+/// Write `n` in decimal into `base`'s `len` bytes, and its `Str` to `out`,
+/// filling the four-digit table on the way with `FILL` (see
+/// [`crate::fmt::write_decimal`]).
 ///
 /// # Safety
 /// `base` is a fresh block of `len` bytes, `len` is `int_len(n)`, and `out`
 /// is writable and aligned for a [`BuriStr`].
 #[inline(always)]
-unsafe fn write_int(n: i64, len: usize, base: *mut u8, out: *mut BuriStr) {
+unsafe fn write_int<const FILL: bool>(n: i64, len: usize, base: *mut u8, out: *mut BuriStr) {
     // The digits go straight into the block: no buffer, no copy.
     // SAFETY: `base` is a fresh block of `len` bytes: the sign, if there is
     // one, then the digits, which end at its end. `out` is the caller's
     // writable, aligned destination.
     unsafe {
-        crate::fmt::write_decimal(n.unsigned_abs(), base.add(len));
+        crate::fmt::write_decimal::<FILL>(n.unsigned_abs(), base.add(len));
         if n < 0 {
             *base = b'-';
         }

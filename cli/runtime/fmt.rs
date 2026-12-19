@@ -41,6 +41,7 @@
 )]
 
 use crate::value::{BURI_RT_STR_LEN_MASK, BuriStr, str_of};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 // ---------------------------------------------------------------------------
 // ECMA-262 §6.1.6.1.20 — Number::toString(x, 10)
@@ -99,7 +100,7 @@ impl Buf {
         let end = self.len + decimal_len(v);
         if let Some(dst) = self.bytes.get_mut(self.len..end) {
             // SAFETY: `dst` is the `decimal_len(v)` bytes that end at its end.
-            unsafe { write_decimal(v, dst.as_mut_ptr_range().end) };
+            unsafe { write_decimal::<true>(v, dst.as_mut_ptr_range().end) };
             self.len = end;
         }
     }
@@ -135,25 +136,51 @@ const PAIRS: &[u8; 200] = b"\
 /// Four digits at a time, `"0000"` through `"9999"`: entry `i` is `i` padded
 /// with leading zeros, so a number below 10000 is the last of its entry's
 /// bytes.
-#[expect(
-    clippy::indexing_slicing,
-    reason = "`i` counts below 10000 and `at` from 4 down past each digit, inside the table"
-)]
-pub(crate) static QUADS: [[u8; 4]; 10_000] = {
-    let mut t = [[b'0'; 4]; 10_000];
-    let mut i = 0;
-    while i < 10_000 {
-        let mut v = i;
-        let mut at = 4;
-        while v > 0 {
-            at -= 1;
-            t[i][at] = b'0' + (v % 10) as u8;
-            v /= 10;
+///
+/// It starts zeroed and [`fill_quads`] writes it, so it takes no bytes of the
+/// program's file. As a constant it was 40 000 bytes of every program that
+/// rendered an integer. A reader loads the entry it needs, which no entry's
+/// digits leave zero, so one compare says whether the table is filled.
+///
+/// The first number below 10000 to be rendered fills it, and so does the
+/// first of five digits or more on a path that can afford a call. The one
+/// that can't, `str.fromInt`'s block path, renders two digits a step until
+/// something else has filled it.
+static QUADS: [AtomicU32; 10_000] = [const { AtomicU32::new(0) }; 10_000];
+
+/// [`QUADS`]' entry `n`, its digits in memory order, or zero until the table
+/// is filled.
+#[inline(always)]
+pub(crate) fn quad(n: usize) -> u32 {
+    QUADS.get(n).map_or(0, |q| q.load(Ordering::Relaxed))
+}
+
+/// Where [`QUADS`]' entry `n` is, `n` below 10000, once it is filled: an
+/// entry seen filled is never written again, so its bytes may be read from
+/// then on. `None` until then.
+#[inline(always)]
+pub(crate) fn quad_at(n: usize) -> Option<*const u8> {
+    let q = QUADS.get(n)?;
+    (q.load(Ordering::Acquire) != 0).then(|| q.as_ptr().cast_const().cast())
+}
+
+/// Fills [`QUADS`], once. Out of line and called only in tail position or
+/// once per process, so the paths that find the table filled save no
+/// registers for it.
+#[cold]
+#[inline(never)]
+pub(crate) fn fill_quads() {
+    static FILLED: std::sync::Once = std::sync::Once::new();
+    FILLED.call_once(|| {
+        let pairs = PAIRS.as_chunks::<2>().0;
+        for (&[a, b], run) in pairs.iter().zip(QUADS.as_chunks::<100>().0) {
+            for (&[c, d], quad) in pairs.iter().zip(run) {
+                // Release, so a reader that sees the entry may read its bytes.
+                quad.store(u32::from_ne_bytes([a, b, c, d]), Ordering::Release);
+            }
         }
-        i += 1;
-    }
-    t
-};
+    });
+}
 
 /// How many decimal digits `v` has.
 pub(crate) fn decimal_len(v: u64) -> usize {
@@ -185,10 +212,13 @@ pub(crate) fn decimal_len(v: u64) -> usize {
 /// integer come here, and a call that checked each byte against its slice cost
 /// more than the digits did.
 ///
+/// With `FILL`, a number of five digits or more fills the four-digit table if
+/// it isn't yet: [`QUADS`] says why that is the caller's choice.
+///
 /// # Safety
 /// The `decimal_len(v)` bytes below `end` are writable.
 #[inline(always)]
-pub(crate) unsafe fn write_decimal(mut v: u64, end: *mut u8) -> *mut u8 {
+pub(crate) unsafe fn write_decimal<const FILL: bool>(mut v: u64, end: *mut u8) -> *mut u8 {
     let pairs = PAIRS.as_ptr();
     let mut at = end;
     // SAFETY: each step writes just below `at`, and the steps write
@@ -196,12 +226,21 @@ pub(crate) unsafe fn write_decimal(mut v: u64, end: *mut u8) -> *mut u8 {
     // index is `v % 10000`, and a pair's offset is `2 * (v % 100)`, or `2 * v`
     // with `v < 100`: inside their tables.
     unsafe {
+        // Four digits a step once the table is filled. Until then a caller
+        // that fills it does, and the rest go two digits a step: a call
+        // would make every caller save registers for it.
         while v >= 10_000 {
-            let quad = (v % 10_000) as usize;
+            let quad = quad((v % 10_000) as usize);
+            if quad == 0 {
+                if FILL {
+                    fill_quads();
+                    continue;
+                }
+                break;
+            }
             v /= 10_000;
             at = at.sub(4);
-            at.cast::<[u8; 4]>()
-                .write_unaligned(QUADS.as_ptr().add(quad).read());
+            at.cast::<[u8; 4]>().write_unaligned(quad.to_ne_bytes());
         }
         while v >= 100 {
             let pair = (v % 100) as usize * 2;
