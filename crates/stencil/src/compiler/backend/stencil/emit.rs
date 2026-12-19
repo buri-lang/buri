@@ -1963,8 +1963,13 @@ impl<'a> Jit<'a> {
             } => {
                 // A literal count, or else a literal left operand of a left
                 // shift, is the stencil's immediate (`Jit::call_immediate`).
+                // A count is, too, where it also has a slot for another use:
+                // `Jit::calls_out` counted on it.
                 let imm = |a: &&ir::ValueId| st.loc(**a) == Loc::Imm;
-                let n = args.get(1).filter(imm).map(|a| constant(st, *a));
+                let n = args
+                    .get(1)
+                    .and_then(|a| *st.constants.get(*a))
+                    .filter(|k| self.bits_count_key(stem, width, Some(*k)).is_some());
                 let lit = args.first().filter(imm).map(|a| constant(st, *a));
                 let below = match n {
                     Some(_) => None,

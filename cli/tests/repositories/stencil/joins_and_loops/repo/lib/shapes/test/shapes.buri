@@ -19,6 +19,21 @@ fn swapInts(a: Int, b: Int, n: Int): Int {
     if (n == 0) { a * 10 + b } else { swapInts(b, a, n - 1) }
 }
 
+fn swapBoth(a: Int, b: Int, x: Float, y: Float, n: Int): Float {
+    if (n <= 0) {
+        x * 3.0 - y
+    } else {
+        let s = if (
+            a * a - b * b + a * b - a - b > (a + b) * 3 && x * x - y > y * 2.0
+        ) {
+            1
+        } else {
+            2
+        };
+        swapBoth(b, a, y, x, n - s)
+    }
+}
+
 fn lastOf(acc: Int, xs: [Int]): Int {
     match (xs) {
         [a, ..rest] => lastOf(a, rest),
@@ -53,6 +68,10 @@ test "two ways back into one loop" {
 test "two integers swap on each pass" {
     assert.equal(swapInts(1, 2, 3), 21);
     assert.equal(swapInts(1, 2, 4), 12);
+    assert.equal(swapBoth(5, 2, 0.5, 4.0, 3), -2.5);
+    assert.equal(swapBoth(2, 9, 1.5, 3.0, 6), 1.5);
+    assert.equal(swapBoth(9, 2, 4.0, 1.0, 7), -1.0);
+    assert.equal(swapBoth(9, 2, 4.0, 1.0, 8), 11.0);
 }
 
 test "a list loop keeps the element it took last" {
@@ -217,9 +236,21 @@ fn stepInLoopLater(b: U64, n: U64, x: U64, acc: Int): Int {
     }
 }
 
+fn stepInLoopReadOften(b: U64, n: U64, x: U64, acc: U64): U64 {
+    if (n == 0) {
+        acc
+    } else {
+        let a = if (x < n) { x + 1 } else { n };
+        let r = if (a >= b) { b + b } else { b * b };
+        stepInLoopReadOften(b, n - 1, x, acc * 3 + r)
+    }
+}
+
 test "a step below a bound inside a loop" {
     assert.equal(stepInLoop(3, 4, 1, 0), 2 * 27 + 2 * 9 + 2 * 3 + 2);
     assert.equal(stepInLoopLater(3, 4, 2, 0), 1 * 27 + 1 * 9 + 2 * 3 + 2);
+    assert.equal(stepInLoopReadOften(3, 4, 1, 0), 9 * 27 + 9 * 9 + 9 * 3 + 9);
+    assert.equal(stepInLoopReadOften(3, 4, 2, 0), 6 * 27 + 6 * 9 + 9 * 3 + 9);
 }
 
 test "a step below a bound, tested after a join" {

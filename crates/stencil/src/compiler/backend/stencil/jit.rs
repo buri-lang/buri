@@ -804,6 +804,9 @@ struct Var {
     /// take the frame slot. A variable read mostly from its slot is one the
     /// edges write twice for little.
     gain: i32,
+    /// The ways back to its header that hand it a next value that can't be
+    /// made in its register, each a store and a reload a step.
+    stuck: i32,
     /// Whether every read can take a register: one inside its own region.
     reg_ok: bool,
     /// Whether a read inside its own region takes the frame slot.
@@ -2259,6 +2262,7 @@ impl<'a> Jit<'a> {
                 if !st.threads.is_empty() {
                     let live = live(code, &st);
                     order.retain(|b| *live.get(*b));
+                    fall_into_else(code, &st.threads, &mut order);
                 }
                 st.cur = ir::BlockId::ENTRY;
                 let base = self.fixups.len();
@@ -2300,7 +2304,8 @@ impl<'a> Jit<'a> {
                         }
                         #[cfg(debug_assertions)]
                         {
-                            self.may_call = self.calls_out(prog, code, inst);
+                            self.may_call =
+                                self.calls_out(prog, code, inst, |v| *st.constants.get(v));
                         }
                         pass = match inst {
                             ir::Inst::MakeStruct { .. }
@@ -4640,7 +4645,8 @@ impl<'a> Jit<'a> {
                     },
                     _ => false,
                 };
-                u8::from(self.calls_out(prog, code, i)) | (TAKES_R2 * u8::from(takes_r2))
+                let lit = |v| literal_before(insts, k, v, code);
+                u8::from(self.calls_out(prog, code, i, lit)) | (TAKES_R2 * u8::from(takes_r2))
             }));
         }
         self.bufs.calls = calls;
@@ -4648,8 +4654,15 @@ impl<'a> Jit<'a> {
     }
 
     /// Whether `i`'s code calls a function on some path: the runtime, a
-    /// generated glue body or a Buri function.
-    pub(crate) fn calls_out(&mut self, prog: &ir::Program, code: &ir::Code, i: &ir::Inst) -> bool {
+    /// generated glue body or a Buri function. `lit` answers a value's literal
+    /// where the caller knows it.
+    pub(crate) fn calls_out(
+        &mut self,
+        prog: &ir::Program,
+        code: &ir::Code,
+        i: &ir::Inst,
+        lit: impl Fn(ir::ValueId) -> Option<u64>,
+    ) -> bool {
         match i {
             ir::Inst::MakeStruct { .. } | ir::Inst::MakeEnum { .. } => {
                 boxes_a_field(prog, self.tables, &self.layouts, i)
@@ -4665,10 +4678,22 @@ impl<'a> Jit<'a> {
             },
             // `str.length`, which `emit.rs::call` emits as the `strlen`
             // stencil, whose runtime call keeps the CPS registers.
-            ir::Inst::Call { func, .. } => match &prog.funcs.get(*func).body {
-                ir::Body::Runtime(r) => {
-                    !matches!(self.routes.bodies.get(r.key), super::route::Body::StrLength)
-                }
+            // A `core/bits` operation is one stencil, and only a shift's
+            // range check calls, to abort: not a rotate's count, nor a
+            // literal count `Emit::bits_at` takes as the immediate.
+            ir::Inst::Call { func, args, .. } => match &prog.funcs.get(*func).body {
+                ir::Body::Runtime(r) => match *self.routes.bodies.get(r.key) {
+                    super::route::Body::StrLength => false,
+                    super::route::Body::Bits {
+                        stem,
+                        width,
+                        counted,
+                    } => {
+                        let n = args.get(1).and_then(|a| lit(*a));
+                        counted && self.bits_count_key(stem, width, n).is_none()
+                    }
+                    _ => true,
+                },
                 _ => true,
             },
             _ => is_barrier(i),
@@ -5138,6 +5163,15 @@ impl<'a> Jit<'a> {
         }
     }
 
+    /// The `bits/<stem>/<width>/n` stencil that takes count `n` as its
+    /// immediate: any count of a rotate, and a shift's inside the width, where
+    /// the library has the stencil.
+    pub(super) fn bits_count_key(&self, stem: &str, width: u32, n: Option<u64>) -> Option<Key> {
+        let in_range = stem.starts_with("rotate") || n? < u64::from(width);
+        let key = key!["bits/", stem, "/", width, "/n"];
+        (in_range && self.has(key.as_str())).then_some(key)
+    }
+
     /// Whether `i` calls a runtime row, which `emit.rs::call` emits as
     /// `rt_call`.
     fn row_call(&self, prog: &ir::Program, i: &ir::Inst) -> bool {
@@ -5373,6 +5407,15 @@ impl<'a> Jit<'a> {
         }
         p
     }
+}
+
+/// The literal `v` is, where a `Const` before instruction `k` of `insts`
+/// defines it.
+fn literal_before(insts: &[ir::Inst], k: usize, v: ir::ValueId, code: &ir::Code) -> Option<u64> {
+    insts.get(..k)?.iter().rev().find_map(|i| match i {
+        ir::Inst::Const { dest, value } if *dest == v => literal(value, code.ty_of(v)),
+        _ => None,
+    })
 }
 
 /// [`Fn2::sunk`]'s mark for a literal [`Jit::hoist`] writes at the start of
@@ -5616,7 +5659,7 @@ fn bool_thread(code: &ir::Code, st: &Fn2, from: ir::BlockId, t: &ir::Target) -> 
         ir::Inst::Const { dest, .. } => (*dest == arg) & (uses(st, arg) == 1),
         _ => false,
     });
-    (ok & (*st.region.get(to.block) == region)).then_some(Thread {
+    (ok & stays_or_leaves(st, region, to.block)).then_some(Thread {
         from,
         to: to.block,
         first: t.block,
@@ -5629,6 +5672,16 @@ fn bool_thread(code: &ir::Code, st: &Fn2, from: ir::BlockId, t: &ir::Target) -> 
         pick: Some((i, arm)),
         test: None,
     })
+}
+
+/// Whether a [`bool_thread`] in `region` may go on to `to`: inside the
+/// region, or out of every region, as the branch it goes past may. A
+/// register of the region still holds its variable there: the jump goes to
+/// a block of the region that isn't its header, so `promote` wrote no next
+/// value into one, and `exit_spills` writes the slots at `to`'s start.
+fn stays_or_leaves(st: &Fn2, region: u32, to: ir::BlockId) -> bool {
+    let r = *st.region.get(to);
+    (r == region) | (r == 0)
 }
 
 /// [`bool_thread`]'s jump where the `Bool` is the comparison `from` ends
@@ -5672,8 +5725,8 @@ fn compare_thread(
         & then.args.is_empty()
         & else_.args.is_empty()
         & (then.block != else_.block)
-        & (*st.region.get(then.block) == region)
-        & (*st.region.get(else_.block) == region);
+        & stays_or_leaves(st, region, then.block)
+        & stays_or_leaves(st, region, else_.block);
     ok.then_some(Thread {
         from,
         to: then.block,
@@ -5692,6 +5745,29 @@ fn compare_thread(
             at: 0,
         }),
     })
+}
+
+/// Lays out the `else_` of each test a [`thread`]ed jump makes right after
+/// the jump's block, so that a missed test falls into it rather than
+/// branching twice: the layout was fixed before the threads were known.
+/// Only forward, where the jump's block doesn't fall into the test's other
+/// arm, where the block before the `else_` doesn't go to it, and where the
+/// `else_` isn't a `Switch`, whose last case the layout put after it.
+fn fall_into_else(code: &ir::Code, threads: &[Thread], order: &mut Vec<ir::BlockId>) {
+    for t in threads {
+        let Some(x) = t.test else { continue };
+        let at = |b: ir::BlockId| order.iter().position(|y| *y == b);
+        let moved = at(t.from).zip(at(x.else_)).filter(|&(f, e)| {
+            let goes = |p: &ir::BlockId| code.get(*p).term.targets().any(|y| y.block == x.else_);
+            let before = order.get(e.wrapping_sub(1));
+            let switch = matches!(code.get(x.else_).term, ir::Term::Switch { .. });
+            (e > f + 1) & (order.get(f + 1) != Some(&t.to)) & !before.is_some_and(goes) & !switch
+        });
+        if let Some((f, e)) = moved {
+            let b = order.remove(e);
+            order.insert(f + 1, b);
+        }
+    }
 }
 
 /// The blocks a jump or branch still goes to once each [`thread`]ed jump goes
@@ -6137,6 +6213,7 @@ fn promote(
     let init = Var {
         owner: 0,
         gain: 0,
+        stuck: 0,
         reg_ok: true,
         slot_inside: false,
         outside: false,
@@ -6225,36 +6302,71 @@ fn promote(
     }
     outside.sort_unstable();
     outside.dedup();
+    // The next values the hand-over below can't put in the register: those
+    // read elsewhere too.
+    for (bi, b) in code.iter() {
+        let n = *body.get(bi);
+        let Some(header) = n.checked_sub(1).and_then(|k| headers.get(k as usize)) else {
+            continue;
+        };
+        for t in b.term.targets().filter(|t| t.block == *header) {
+            for (p, a) in code.get(t.block).params.iter().zip(t.args.iter()) {
+                let free = p == a || joins.contains(&(*a, *p));
+                if !free && next_value(tables, bi, *a).is_none() {
+                    vars.get_mut(*p).stuck += 1;
+                }
+            }
+        }
+    }
 
     // Each region numbers its registers from the first: none is live
-    // outside its own region, so two regions never meet in one.
+    // outside its own region, so two regions never meet in one. The
+    // registers go to the variables read most inside the loop, less two for
+    // each way back that stores and reloads one, the first parameter on a
+    // tie: matmul's `dot` reads `k` five times a step and `i` once, and `i`
+    // comes first.
     for (n, h) in (1u32..).zip(headers.iter()) {
         let (mut ki, mut kf) = (0usize, 0usize);
-        for p in &code.get(*h).params {
-            let ty = code.ty_of(*p);
-            let float = ty == ir::Type::F64;
-            let scalar = matches!(
-                ty,
-                ir::Type::I64
-                    | ir::Type::Ptr
-                    | ir::Type::I1
-                    | ir::Type::I8
-                    | ir::Type::I16
-                    | ir::Type::I32
-                    | ir::Type::F64
-            );
-            let v = vars.get(*p);
-            if !scalar || *uses.get(*p) == 0 || v.gain <= 0 {
-                continue;
+        for r in PROMOTABLE {
+            for float in [false, true] {
+                let mut best: Option<(ir::ValueId, i32)> = None;
+                for p in &code.get(*h).params {
+                    let ty = code.ty_of(*p);
+                    let scalar = matches!(
+                        ty,
+                        ir::Type::I64
+                            | ir::Type::Ptr
+                            | ir::Type::I1
+                            | ir::Type::I8
+                            | ir::Type::I16
+                            | ir::Type::I32
+                            | ir::Type::F64
+                    );
+                    let v = vars.get(*p);
+                    let rank = v.gain - 2 * v.stuck;
+                    if !scalar
+                        || (ty == ir::Type::F64) != float
+                        || out.get(*p).is_some()
+                        || *uses.get(*p) == 0
+                        || v.gain <= 0
+                        || best.is_some_and(|(_, r)| r >= rank)
+                    {
+                        continue;
+                    }
+                    best = Some((*p, rank));
+                }
+                let Some((p, _)) = best else {
+                    continue;
+                };
+                *out.get_mut(p) = Some(r);
+                *cross.get_mut(p) = n;
+                *wt.get_mut(p) = !vars.get(p).reg_ok;
+                if float {
+                    kf += 1;
+                } else {
+                    ki += 1;
+                }
             }
-            let k = if float { &mut kf } else { &mut ki };
-            let Some(r) = PROMOTABLE.get(*k) else {
-                continue;
-            };
-            *out.get_mut(*p) = Some(*r);
-            *cross.get_mut(*p) = n;
-            *wt.get_mut(*p) = !v.reg_ok;
-            *k += 1;
         }
         loops.taken.push((ki, kf));
     }

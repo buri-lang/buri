@@ -561,6 +561,10 @@ mod loop_records;
 // what it answers, on every backend built in, and what a step costs.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod loop_registers;
+// Loops whose values a dev build keeps in registers: what programs answer,
+// and what a step of a dev build costs.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod register_choice;
 // A match testing variants arm by arm: each variant's arm, at every tag width,
 // and its instructions counted rather than timed, on every backend.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
