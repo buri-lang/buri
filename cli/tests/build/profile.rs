@@ -4175,22 +4175,39 @@ fn the_line_count_counts_the_standard_library_once() {
     assert_eq!(both, first + 8, "the standard library was counted twice");
 }
 
-/// **Counting lines of code reads a file once, however many tokens it
-/// holds.** The count runs on every lexed file of a profiled run, and a search
-/// per token made it a ninth of the `other` row on a large test build.
+/// **A profiled run counts lines of code as it lexes them.** The count read
+/// each file again, a search per file for its tokens' lines, which was 7 to
+/// 9% of the `other` row on the goals' builds. A comment over several lines
+/// between tokens leaves the lines it ends on counted once each.
 #[test]
-fn the_line_count_reads_a_file_once() {
-    let searched = |expected: &str| {
-        let scratch = repo();
-        let to = format!("answer(), {expected}");
-        scratch.edit("lib/a/test/a.buri", "answer(), 42", &to);
-        let run = scratch.run_with_env(&["test", "//lib/a"], &[("BURI_PROFILE", "1")]);
-        assert_eq!(run.tests_passed(), 1, "{}", run.all());
-        work_count(&run.all(), "bytes searched for line ends").unwrap()
-    };
-    let many = format!("{} + 2", vec!["1"; 40].join(" + "));
-    let few = format!("{:<1$}", "40 + 2", many.len());
-    assert_eq!(searched(&many), searched(&few));
+fn the_line_count_reads_no_file_again() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::profile", &why);
+        return;
+    }
+    let scratch = Scratch::repo("profile-lines-lexed");
+    printing(&scratch, "app", "hi");
+    let bare = lines_built(&scratch, "//app");
+    let report = scratch
+        .run_with_env(&["build", "//app"], &[("BURI_PROFILE", "1")])
+        .all();
+    assert!(
+        !report.contains("bytes searched for line ends"),
+        "the line count searched the source again:\n{}",
+        indent(&report)
+    );
+    scratch.edit(
+        "app/main.buri",
+        "    .Ok(())",
+        "    /* Done,\n       at last. */ .Ok(())",
+    );
+    assert_eq!(lines_built(&scratch, "//app"), bare);
+    scratch.edit(
+        "app/main.buri",
+        "    /* Done,",
+        "    let _ = io.println(ctx, /* a\n word */ \"again\").ignore();\n    /* Done,",
+    );
+    assert_eq!(lines_built(&scratch, "//app"), bare + 2);
 }
 
 /// **A build told to count one phase for callgrind builds as usual outside

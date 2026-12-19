@@ -216,11 +216,7 @@ fn parse_inner(
 ) -> (Parsed, Kept<'_>) {
     let mut lexed = lex(text, file);
     if buri_diagnostics::profile::enabled() {
-        let tokens = &lexed.tokens;
-        buri_diagnostics::profile::lexed(
-            text,
-            (0..tokens.len()).map(|i| (tokens.span(i).start, tokens.span(i).end)),
-        );
+        buri_diagnostics::profile::lexed(text, lexed.code_lines);
     }
     // The linter's work, done while the tokens are in hand: it is counted
     // with the linter's, not with the parse's.

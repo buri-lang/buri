@@ -784,6 +784,8 @@ pub struct Lexer<'a> {
     module_docs: Vec<(Location, Span)>,
     blank_before: bool,
     detached: bool,
+    /// See [`Lexed::code_lines`].
+    code_lines: u32,
 }
 
 pub struct Lexed<'a> {
@@ -801,6 +803,10 @@ pub struct Lexed<'a> {
     /// whole comment, in source order. The parser keeps the ones before the
     /// first item and reports the rest.
     pub module_docs: Vec<(Location, Span)>,
+    /// The lines that hold part of a token: blank lines and lines of nothing
+    /// but comments don't count. No token spans a line break, so this is the
+    /// lines on which a token was read, counted as each line ends.
+    pub code_lines: u32,
 }
 
 impl<'a> Lexed<'a> {
@@ -980,6 +986,7 @@ pub fn lex(text: &str, file: FileId) -> Lexed<'_> {
         module_docs: Vec::new(),
         blank_before: false,
         detached: false,
+        code_lines: 0,
     };
     l.run();
     Lexed {
@@ -988,6 +995,7 @@ pub fn lex(text: &str, file: FileId) -> Lexed<'_> {
         errors: l.errors,
         docs: l.docs,
         module_docs: l.module_docs,
+        code_lines: l.code_lines,
     }
 }
 
@@ -1113,6 +1121,17 @@ impl<'a> Lexer<'a> {
         let mut gap = held(self.has_trivia);
         let mut pos = self.pos;
         let mut records = std::mem::take(&mut self.tokens.records);
+        // The tokens read before the current line began, and the lines before
+        // it that held one: a line holds a token when the count has moved by
+        // the time it ends. That is one comparison a line, not a search.
+        let mut line_began = 0usize;
+        let mut code_lines = 0u32;
+        macro_rules! line_ended {
+            () => {{
+                code_lines = code_lines.wrapping_add(u32::from(records.len() != line_began));
+                line_began = records.len();
+            }};
+        }
         // What was written above the token about to be read goes to the
         // trivia table first, keyed by the index the token is about to get.
         macro_rules! settled {
@@ -1175,6 +1194,7 @@ impl<'a> Lexer<'a> {
                     continue;
                 }
                 Class::Newline => {
+                    line_ended!();
                     gap = gap.wrapping_add(1);
                     pos = blanks(src, start.wrapping_add(1));
                     continue;
@@ -1189,7 +1209,10 @@ impl<'a> Lexer<'a> {
                     }
                     b'*' => {
                         self.pos = pos;
-                        self.block_comment(start, blank(gap));
+                        // The line the comment opens on ends inside it.
+                        if self.block_comment(start, blank(gap)) {
+                            line_ended!();
+                        }
                         pos = self.pos;
                         gap = held(self.has_trivia);
                         continue;
@@ -1200,6 +1223,9 @@ impl<'a> Lexer<'a> {
                     if gap >= 2 {
                         self.settle(blank(gap), records.len());
                     }
+                    // The last line, which no line break ends.
+                    self.code_lines =
+                        code_lines.wrapping_add(u32::from(records.len() != line_began));
                     push_plain(&mut records, Eof, start, start);
                     self.tokens.records = records;
                     self.pos = start;
@@ -1384,10 +1410,12 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// A `/* */` comment from `start`, nested ones included.
-    fn block_comment(&mut self, start: usize, blank: bool) {
+    /// A `/* */` comment from `start`, nested ones included. Whether it
+    /// spans a line break.
+    fn block_comment(&mut self, start: usize, blank: bool) -> bool {
         self.pos = self.pos.saturating_add(2);
         let mut depth = 1usize;
+        let mut broken = false;
         while self.pos < self.src.len() && depth > 0 {
             if self.peek() == b'/' && self.peek_at(1) == b'*' {
                 depth = depth.saturating_add(1);
@@ -1396,6 +1424,7 @@ impl<'a> Lexer<'a> {
                 depth = depth.saturating_sub(1);
                 self.pos = self.pos.saturating_add(2);
             } else {
+                broken |= self.peek() == b'\n';
                 self.pos = self.pos.saturating_add(1);
             }
         }
@@ -1418,6 +1447,7 @@ impl<'a> Lexer<'a> {
             offset: start as u32,
         });
         self.has_trivia = true;
+        broken
     }
 
     fn number(&mut self, start: usize) -> (TokenKind, u32) {
@@ -2201,6 +2231,42 @@ mod keyword_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The lines of code the lexer counts are the lines its tokens touch, as
+    /// a search of each token's lines finds them: comments over several
+    /// lines, a last line with no line break, and a text with no token.
+    #[test]
+    fn code_lines_are_the_lines_a_token_touches() {
+        let searched = |text: &str| {
+            let l = lex(text, FileId(0));
+            let starts: Vec<usize> = std::iter::once(0)
+                .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+                .collect();
+            let line_of = |at: usize| starts.partition_point(|&s| s <= at) - 1;
+            let mut code = vec![false; starts.len()];
+            for i in 0..l.tokens.len() {
+                let at = l.tokens.loc(i);
+                if at.start < at.end {
+                    code[line_of(at.start as usize)..=line_of(at.end as usize - 1)].fill(true);
+                }
+            }
+            (l.code_lines as usize, code.iter().filter(|&&c| c).count())
+        };
+        for text in [
+            "",
+            "\n\n",
+            "let a = 1\n\n// note\nlet s = \"x\"\n  \nb\n",
+            "a /* one\ntwo */ b\nc",
+            "/* one\ntwo */\n/* three */ d\n",
+            "a /* one */ b /* two\n\n*/\n",
+            "a /* /* nested\n */ still\n */ b\r\nc\r\n",
+            "let s = \"open\nx\n",
+            "/// doc\nfn f() {}\n//! late\n",
+        ] {
+            let (counted, wanted) = searched(text);
+            assert_eq!(counted, wanted, "{text:?}");
+        }
+    }
 
     /// `punctuation` reported the byte it had bumped past, and every character
     /// outside ASCII is more than one byte — so a stray `×`, an emoji, or a
