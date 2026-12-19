@@ -6815,12 +6815,13 @@ fn taken_apart(body: &Expr, counted: &mut dyn Counted) -> Vec<LocalId> {
     reads.sort_unstable_by_key(|(r, f, _)| (*r, *f));
     reads.dedup_by_key(|(r, f, _)| (*r, *f));
     let mut out = Vec::new();
-    for run in reads.chunk_by(|a, b| a.0 == b.0) {
-        if let Some((r, _, ty)) = run.first() {
-            if counted.width(ty) == Some(run.len()) {
-                out.push(*r);
-            }
+    let mut k = 0;
+    while let Some(&(r, _, ty)) = reads.get(k) {
+        let n = reads.iter().skip(k).take_while(|x| x.0 == r).count();
+        if counted.width(&ty) == Some(n) {
+            out.push(r);
         }
+        k += n;
     }
     out
 }
