@@ -199,7 +199,9 @@ fn placements_answer_as_written_when_built_by_the_cli() {
 /// **A placement on a kept board counts nothing it gives back**, counted
 /// rather than timed.
 ///
-/// In instructions a placement, scoring included, on LLVM on arm64.
+/// In instructions a placement, scoring included, on LLVM on arm64: 637
+/// while each replace called the runtime's lent copy, 566 with a list of
+/// `Int`s copied in line. The bound sits about halfway.
 #[test]
 fn a_placement_on_a_kept_board_takes_no_counts() {
     const WIDTH: i64 = 3;
@@ -229,4 +231,4 @@ fn a_placement_on_a_kept_board_takes_no_counts() {
 }
 
 /// [`a_placement_on_a_kept_board_takes_no_counts`]'s bound.
-const BOUND: u64 = 680;
+const BOUND: u64 = 600;

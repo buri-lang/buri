@@ -5892,7 +5892,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
 
     /// A replace on a list a lent copy borrows: always a copy, through
     /// `buri_rt_map_replace_at_lent`, which takes no count of the list and
-    /// answers one held once.
+    /// answers one held once. A list of scalars with the index inside it is
+    /// copied in line instead ([`Unit::copied_in_line`]), and the item
+    /// stored over its slot.
     fn lent_replace(
         &mut self,
         state: &mut Function<'ctx>,
@@ -5903,12 +5905,85 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         elem: &Ty,
     ) {
         let (dslots, size, dalign) = self.dest_shape(code, dest);
-        let past = (entry, Some("buri_rt_map_replace_at_lent"), Slow::Likely);
-        let (p, n) = self.splice_slow(state, code, past, args, elem, (size, dalign));
         state.observed.allocates = true;
         state.observed.opaque = true;
-        let value = self.assemble(state.b, &dslots, &[p.into(), n.into()]);
+        let (stride, slots, align) = {
+            let r = self.reprs.of_ty(elem);
+            (r.layout.stride, r.slots.clone(), r.layout.align)
+        };
+        let (mut list, mut at, mut item) = (None, None, None);
+        for param in c_params(entry, args) {
+            match param {
+                CParam::Arg(runtime::Arg::Elems, a) => list = Some(a),
+                CParam::Arg(runtime::Arg::Scalar, a) => at = Some(a),
+                CParam::Arg(runtime::Arg::Spilled, a) => item = Some(a),
+                _ => {}
+            }
+        }
+        let past = (entry, Some("buri_rt_map_replace_at_lent"), Slow::Likely);
+        // A list of zero-sized elements has no block, and keeps none.
+        let scalars = (stride != 0) & !self.reprs.counted_type(elem);
+        let (Some(list), Some(at), Some(item), true) = (list, at, item, scalars) else {
+            let (p, n) = self.splice_slow(state, code, past, args, elem, (size, dalign));
+            let value = self.assemble(state.b, &dslots, &[p.into(), n.into()]);
+            self.set(state, dest, value);
+            return;
+        };
+        let b = state.b;
+        let value = self.get(state, list);
+        let [base, len] = repr::disassemble_n(b, value);
+        let (base, len) = (ptr(base), int(len));
+        let at = int(self.get(state, at));
+        let item = self.get(state, item);
+        let copy = self.ctx.append_basic_block(state.value, "lent.copy");
+        let slow = self.ctx.append_basic_block(state.value, "lent.call");
+        let join = self.ctx.append_basic_block(state.value, "lent.join");
+        let inside = b.icmp(IntPredicate::ULT, at, len, "lent.in");
+        b.cond_br(inside, copy, slow);
+        b.to_end(copy);
+        let fresh = self.copied_in_line(state, base, len, stride);
+        let b = state.b;
+        let slot = self.elem_at(b, fresh, at, stride, "lent.slot");
+        self.store_value(b, slot, &slots, align, item);
+        let copied = b.block();
+        b.br(join);
+        b.to_end(slow);
+        let (p, n) = self.splice_slow(state, code, past, args, elem, (size, dalign));
+        let b = state.b;
+        let called = b.block();
+        b.br(join);
+        b.to_end(join);
+        let rptr = b.phi(self.ptr_ty(), "lent.rptr");
+        rptr.add_incoming(&[(&fresh, copied), (&p, called)]);
+        let rlen = b.phi(self.ctx.i64_type(), "lent.rlen");
+        rlen.add_incoming(&[(&len, copied), (&n, called)]);
+        let parts = [rptr.as_basic_value(), rlen.as_basic_value()];
+        let value = self.assemble(b, &dslots, &parts);
         self.set(state, dest, value);
+    }
+
+    /// A fresh block holding a copy of the list of `len` scalars of `stride`
+    /// bytes at `base`, which has at least one: `buri_rt_alloc_copy`, then
+    /// the bytes, in line up to [`SHIFTED_INLINE`]. The runtime's copy is a
+    /// call with the element's glue, its count test and its register saves
+    /// on top.
+    fn copied_in_line(
+        &mut self,
+        state: &mut Function<'ctx>,
+        base: PointerValue<'ctx>,
+        len: IntValue<'ctx>,
+        stride: u32,
+    ) -> PointerValue<'ctx> {
+        let b = state.b;
+        let word = self.ctx.i64_type();
+        let bytes = b.nsw_mul(len, word.const_int(u64::from(stride), false), "copy.bytes");
+        let answer = self.ptr_ty().as_basic_type_enum();
+        let f = self.declare_rt("buri_rt_alloc_copy", &[word.into()], Some(answer));
+        let call = b.call_answering(f, &[bytes.into()], "copy.fresh");
+        attrs::set_call_convention(call, attrs::C);
+        let fresh = b.pointer(call);
+        self.move_bytes(state, fresh, base, bytes, SHIFTED_INLINE);
+        fresh
     }
 
     /// The list `inst` replaces in, where a lent copy may borrow it: a
@@ -6336,8 +6411,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     }
 
     /// [`Unit::own_list`]'s body: the count test of an open-coded splice,
-    /// and the runtime's copy where it fails. A null block, an empty list,
-    /// fails it, and the runtime hands it back.
+    /// and a copy where it fails: in line for a list of scalars held more
+    /// than once ([`Unit::copied_in_line`]), and otherwise the runtime's. A
+    /// null block, an empty list, fails it, and the runtime hands it back.
     fn build_own(&mut self, state: &mut Function<'ctx>, value: FunctionValue<'ctx>, elem: &Ty) {
         let b = state.b;
         let word = self.ctx.i64_type();
@@ -6368,7 +6444,35 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         b.to_end(keep);
         b.ret(base.as_basic_value_enum());
         b.to_end(copy);
-        let carried = (self.reprs.of_ty(elem).layout.stride, Some(*elem));
+        let stride = self.reprs.of_ty(elem).layout.stride;
+        // A list of zero-sized elements has no block, so its header reads a
+        // count of zero and takes the call.
+        if !self.reprs.counted_type(elem) {
+            // A list of scalars with an element in it, which no other thread
+            // reaches, held more than once and not immortal: copied in line,
+            // and one of its counts given back, which leaves it alive.
+            let inline = self.ctx.append_basic_block(value, "own.inline");
+            let call = self.ctx.append_basic_block(value, "own.call");
+            let some = b.icmp(IntPredicate::NE, len, word.const_zero(), "own.some");
+            let two = word.const_int(2, false);
+            let spare = b.icmp(
+                IntPredicate::ULT,
+                b.sub(rc, two, "own.past"),
+                word.const_int(IMMORTAL - 2, false),
+                "own.spare",
+            );
+            let go = b.and(b.and(some, unmarked, "own.fine"), spare, "own.go");
+            b.cond_br(go, inline, call);
+            b.to_end(inline);
+            let fresh = self.copied_in_line(state, base, len, stride);
+            let b = state.b;
+            let one = word.const_int(1, false);
+            b.store(rc_at, b.sub(rc, one, "own.left"), Align::of(8));
+            b.ret(fresh.as_basic_value_enum());
+            b.to_end(call);
+        }
+        let b = state.b;
+        let carried = (stride, Some(*elem));
         let argv = [
             base.into(),
             len.into(),

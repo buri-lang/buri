@@ -17,7 +17,9 @@ use crate::shared::{heap_checked, ran_command};
 /// - `twice` reverses each permutation's front and then its back, the
 ///   second time on the first's answer, and adds up the result;
 /// - `grown` pushes 1, 2 and 3 onto each permutation in a loop of its own,
-///   then pushes 4 and 5 each onto the answer, and adds up both.
+///   then pushes 4 and 5 each onto the answer, and adds up both;
+/// - `literal` adds up the flips of a list written out in the program,
+///   twice, and the list itself.
 const PROGRAM: &str = r#"
 from "core/env" import * as env;
 from "core/io" import * as io;
@@ -70,6 +72,10 @@ fn rounds<C: Allocator>(ctx: C, mode: Str, n: Int, r: Int, k: Int, acc: Int): In
                 let (a, b) = (g.push(ctx, 4), g.push(ctx, 5));
                 sum(a) + sum(b) * 3
             },
+            "literal" => {
+                let ys = [3, 0, 2, 1];
+                flips(ctx, ys, 0) * 100 + flips(ctx, ys, r) * 10 + sum(ys)
+            },
             _ => 0,
         };
         rounds(ctx, mode, n, r + 1, k, (acc * 7 + step) % 1000000007)
@@ -120,6 +126,11 @@ fn expected(mode: &str, n: i64, k: i64) -> (i64, u64) {
         let step = match mode {
             "flips" => count,
             "kept" => count * 1000 + sum(&xs),
+            "literal" => {
+                let ys = vec![3, 0, 2, 1];
+                let (count, _) = flipped(ys.clone());
+                count * 100 + (count + r) * 10 + sum(&ys)
+            }
             "grown" => {
                 let pushed = |last| sum(&[xs.as_slice(), &[1, 2, 3, last]].concat());
                 pushed(4) + pushed(5) * 3
@@ -141,7 +152,7 @@ fn expected(mode: &str, n: i64, k: i64) -> (i64, u64) {
 /// the heap check.
 fn check(name: &str, binary: &std::path::Path) {
     let mut failures = Vec::new();
-    for mode in ["flips", "kept", "twice", "grown"] {
+    for mode in ["flips", "kept", "twice", "grown", "literal"] {
         for (n, k) in [(2, 1), (5, 20), (7, 42), (11, 110)] {
             let args = [mode.to_string(), n.to_string(), k.to_string()];
             let r = ran_command(heap_checked(std::process::Command::new(binary).args(&args)));
@@ -214,3 +225,42 @@ fn a_flip_tests_no_count() {
 
 /// [`a_flip_tests_no_count`]'s bound.
 const BOUND: u64 = 31;
+
+/// **A list held elsewhere is copied in line on its way into a loop**,
+/// counted rather than timed: `kept` hands `flips` a permutation it adds up
+/// afterwards, so `flips` copies it before its first flip.
+///
+/// In instructions a round, the permutation's making, flips and sum
+/// included, on LLVM on arm64: 704 while the runtime copied it, 647 copied
+/// in line. The bound sits about halfway.
+#[test]
+fn a_kept_list_is_copied_in_line() {
+    const N: i64 = 11;
+    const ROUNDS: i64 = 20_000;
+    let (want, _) = expected("kept", N, ROUNDS);
+    let (n, k) = (N.to_string(), ROUNDS.to_string());
+    let mut failures = Vec::new();
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("held-call-copies", PROGRAM);
+        let rounds = u64::try_from(ROUNDS).unwrap();
+        let (per, _) = per_op(
+            backend,
+            &binary,
+            "kept",
+            &[&n, &k],
+            rounds,
+            &format!("{want}\n"),
+        );
+        eprintln!("{backend}: {per:?} instructions a round");
+        let bounded = backend == "llvm" && cfg!(target_arch = "aarch64");
+        if let Some(per) = per.filter(|&p| bounded && p > KEPT_BOUND) {
+            failures.push(format!(
+                "{backend}: {per} instructions a round, over {KEPT_BOUND}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// [`a_kept_list_is_copied_in_line`]'s bound.
+const KEPT_BOUND: u64 = 675;

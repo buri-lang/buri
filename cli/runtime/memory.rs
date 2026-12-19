@@ -1207,6 +1207,14 @@ pub(crate) fn alloc_copy(payload: u64, copied: usize) -> *mut u8 {
     }
 }
 
+/// [`alloc_copy`] of a whole block's `payload` bytes, for LLVM code that
+/// copies a list of scalars in line: a lent replace, and a loop's entry
+/// taking a shared list over.
+#[unsafe(no_mangle)]
+pub extern "C" fn buri_rt_alloc_copy(payload: u64) -> *mut u8 {
+    alloc_copy(payload, payload as usize)
+}
+
 /// [`alloc_copy`] past the cache.
 #[inline(never)]
 fn alloc_copy_missed(payload: u64, copied: usize) -> *mut u8 {
