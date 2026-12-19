@@ -95,6 +95,20 @@ export fn main(host: HOST): Result<(), Str> {
 }
 "#;
 
+/// Whether the program sees the variable that sizes `bun`'s stack.
+const ENVIRONMENT: &str = r#"from "platform/effect" import { Environment };
+from "core/env" import * as env;
+from "core/io" import * as io;
+from "HOST_MODULE" import { HOST };
+
+export fn main(host: HOST): Result<(), Str> {
+    let ctx = context { Environment: host.env };
+    let seen = env.get(ctx, "BUN_JSC_maxPerThreadStackUsage").isSome();
+    let _ = io.println(host.stdout, "${seen}").ignore();
+    .Ok(())
+}
+"#;
+
 /// [`CFOLD`]'s functions as a library, and a suite that evaluates them.
 const CFOLD_SUITE: &str = r#"from "core/testing/assert" import * as assert;
 from "//lib/LIB" import { folded };
@@ -187,6 +201,14 @@ fn a_program_whose_recursion_fits_natively_fits_on_javascript() {
     if let Some(native) = agrees("cfold", CFOLD) {
         assert_eq!(native.status, 0, "{native:?}");
         assert_eq!(native.stdout, "192457 & 192457\n");
+    }
+}
+
+/// **The engine's stack setting is not part of the program's environment.**
+#[test]
+fn the_stack_setting_stays_out_of_the_environment() {
+    if let Some(native) = agrees("environment", ENVIRONMENT) {
+        assert_eq!(native.stdout, "false\n");
     }
 }
 

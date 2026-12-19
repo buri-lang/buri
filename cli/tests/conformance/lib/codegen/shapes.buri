@@ -79,9 +79,9 @@ export fn pairs<C: Allocator>(ctx: C, i: Int, acc: [fn(Int) => Int]): [fn(Int) =
 // are the shapes of `all` and `any`, so they are exactly the functions an
 // immutable language recurses through.
 //
-// The depths below are past what a JavaScript engine gives a recursive
-// function, so a compiler that leaves the call on the stack crashes here rather
-// than returning a wrong answer.
+// The depths below are past the 64 MiB stack `buri` gives a JavaScript engine,
+// so a compiler that leaves the call on the stack crashes here rather than
+// returning a wrong answer.
 
 /// `&&`: recurses while the guard holds, and the answer says how it left.
 export fn allBelow(xs: [Int], limit: Int, i: Int): Bool {
@@ -242,6 +242,12 @@ export fn positivesNoTail(xs: [Int]): Int {
     }
 }
 
+/// Not a tail call: each level waits on the next, so it needs a stack as deep
+/// as `n`.
+export fn sumTo(n: Int): Int {
+    if (n <= 0) { 0 } else { n + sumTo(n - 1) }
+}
+
 /// The answer is the scrutinee the guarded arm bound, so a match that read a
 /// stale one answers with the first call's `n` instead of the last.
 export fn lastBelow(n: Int, steps: Int): Int {
@@ -252,7 +258,7 @@ export fn lastBelow(n: Int, steps: Int): Int {
 }
 
 /// A guarded match whose tail call still runs in constant stack: the depth is
-/// past what an engine gives a recursive function.
+/// past the stack `buri` gives an engine.
 export fn countDownGuarded(n: Int): Bool {
     match (n % 2) {
         _ if n <= 0 => true,
