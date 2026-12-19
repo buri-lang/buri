@@ -204,32 +204,6 @@ jobs:
         with:
           path: *paths
           key: buri-build-macOS-ARM64-${{ github.sha }}
-      # **The Lean toolchain, put back when it is gone.** The `lean` job saves
-      # it on main only when caches.yml runs, and an eviction can still take
-      # it between those runs. The download is allowed to fail here: it
-      # warms a cache and checks nothing, and the next landing tries again.
-      - uses: actions/checkout@v7
-        with:
-          sparse-checkout: formal/lean-toolchain
-          sparse-checkout-cone-mode: false
-      - id: elan-cache
-        uses: actions/cache/restore@v6
-        with:
-          path: ~/.elan
-          key: elan-${{ runner.os }}-${{ hashFiles('formal/lean-toolchain') }}
-          lookup-only: true
-      - id: elan
-        if: steps.elan-cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        run: &elan |
-          curl -sSfL https://github.com/leanprover/elan/releases/latest/download/elan-x86_64-unknown-linux-gnu.tar.gz | tar xz
-          ./elan-init -y --default-toolchain none
-          "$HOME/.elan/bin/elan" toolchain install "$(cat formal/lean-toolchain)"
-      - if: steps.elan.outcome == 'success'
-        uses: actions/cache/save@v6
-        with:
-          path: ~/.elan
-          key: ${{ steps.elan-cache.outputs.cache-primary-key }}
 
   # The whole suite, on every host this toolchain supports. Compiled programs are
   # executed with `bun`, and the constant-stack tail-call tests additionally run
@@ -292,7 +266,7 @@ jobs:
           set -euo pipefail
           echo "drv=$(basename "$(nix eval --raw .#conformance-runner.drvPath)" .drv)" >> "$GITHUB_OUTPUT"
           echo "out=$(nix eval --raw .#conformance-runner.outPath)" >> "$GITHUB_OUTPUT"
-      # Restored here and saved on main only, as the Lean caches are.
+      # Restored here and saved on main only, as rust-cache's are.
       - if: matrix.arch == 'x86_64'
         id: runner-cache
         uses: actions/cache/restore@v6
@@ -976,32 +950,16 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      # elan and the toolchain named in `lean-toolchain` live in `~/.elan`.
-      # Caching it on that file means a warm run downloads nothing, so an
-      # outage at releases.lean-lang.org can't fail the job; only a toolchain
-      # bump reaches the network. These caches are restored here and saved
-      # on main only, by the run caches.yml makes when their keys move: a pull
-      # request's cache is its own, which no other pull request can read. The
-      # `cache` job puts the toolchain back if an eviction took it.
-      - id: elan-cache
-        uses: actions/cache/restore@v6
+      # Lean is the flake's `packages.lean`, which cache.nixos.org serves, so
+      # nothing here downloads from github.com but the checkout. The old
+      # toolchain download did whenever GitHub's 10 GB limit evicted its
+      # cache, and run 50431521562 failed on it.
+      - uses: DeterminateSystems/nix-installer-action@v23
         with:
-          path: ~/.elan
-          key: elan-${{ runner.os }}-${{ hashFiles('formal/lean-toolchain') }}
-      - name: Install elan and the toolchain
-        if: steps.elan-cache.outputs.cache-hit != 'true'
-        run: *elan
-      - if: github.ref == 'refs/heads/main' && steps.elan-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: ~/.elan
-          key: ${{ steps.elan-cache.outputs.cache-primary-key }}
-      - run: echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-      - id: lake-cache
-        uses: actions/cache/restore@v6
-        with:
-          path: formal/.lake
-          key: lake-${{ runner.os }}-${{ hashFiles('formal/lean-toolchain', 'formal/lakefile.toml') }}
+          determinate: false
+      - run: |
+          nix build .#lean -o "$RUNNER_TEMP/lean"
+          echo "$RUNNER_TEMP/lean/bin" >> "$GITHUB_PATH"
       # `shell: bash` adds pipefail, so a Lean error in the audit fails the step
       # rather than being hidden by `tee`. Each check exits on its own: under
       # `bash -e` a `!`-negated command never stops the script.
@@ -1019,11 +977,6 @@ jobs:
             echo "::error::sorry or admit appears in formal/Buri/ (listed above)"
             exit 1
           fi
-      - if: github.ref == 'refs/heads/main' && steps.lake-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: formal/.lake
-          key: ${{ steps.lake-cache.outputs.cache-primary-key }}
 
   # Packaging: the flake evaluates and the from-source toolchain builds. The
   # derivation carries its own runtime-archive assertion in `postBuild`, because

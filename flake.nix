@@ -462,6 +462,19 @@
             platforms = pkgs.lib.platforms.unix;
           };
         };
+
+        # Lean for `formal/`, from a nixpkgs-unstable release: nixos-25.11 has
+        # 4.25. cache.nixos.org serves it, so CI's `lean` job needs no GitHub
+        # download (elan's timed out in run 50431521562). That nixpkgs has
+        # dropped x86_64-darwin, so there is no Lean there.
+        lean =
+          if system == "x86_64-darwin" then
+            null
+          else
+            (import (builtins.fetchTarball {
+              url = "https://releases.nixos.org/nixpkgs/nixpkgs-27.05pre1144026.1e69be93f906/nixexprs.tar.xz";
+              sha256 = "0zm19p40ay9l93diqvkpsr6b5bdsr5nlhy21si21zgfyzcp0d9jf";
+            }) { inherit system; }).lean4;
       in
       {
         # The from-source build, kept as an escape hatch and unchanged from when
@@ -706,6 +719,9 @@
           meta = { inherit (cargoToml.package) description; };
         };
 
+        # Lean for `formal/`, the one CI checks it with.
+        packages.${if lean == null then null else "lean"} = lean;
+
         # protobuf's conformance runner, at the release `cli/tests/proto/`
         # vendors its schemas from. nixpkgs packages protobuf's library and
         # `protoc` and not this test binary, so it is built here from the
@@ -786,13 +802,6 @@
               # under node as well as bun, because V8 lacks the proper tail
               # calls JavaScriptCore has and the two disagree on some floats.
               node
-              # `elan`, not `lean4`: elan honours `formal/lean-toolchain`, which
-              # is how a Lean project pins its compiler. It fetches that
-              # toolchain on first use, so the Lean shell is not hermetic the
-              # way the Rust one is -- acceptable only because nothing in
-              # `formal/` is on the path to building a `buri` binary. See
-              # formal/README.md.
-              pkgs.elan
               # For building protobuf's `conformance_test_runner`, which
               # `cli/tests/proto/run.sh` drives and which nixpkgs does not
               # package -- `pkgs.protobuf` is the library and `protoc`, and the
@@ -830,7 +839,9 @@
           ++ pkgs.lib.optionals pkgs.stdenv.isLinux [
             pkgs.mold
             muslGcc
-          ];
+          ]
+          # Lean for `formal/`, the one CI checks it with.
+          ++ pkgs.lib.optional (lean != null) lean;
         }
         # On Linux, `cc` and `CC` are clang, as on macOS. The stdenv's are gcc,
         # which has no `--target=`: `cli/build.rs` then writes an empty stencil

@@ -1241,13 +1241,11 @@ fn every_job_is_skipped_for_a_tree_that_already_passed() {
     }
 }
 
-/// **Main's build caches make room before they are saved, and the Lean
-/// toolchain is put back when it's gone.**
+/// **Main's build caches make room before they are saved.**
 ///
 /// The three build caches are about 6.5 GB of the repository's 10 GB. Saved
 /// while main's older ones were still there, they took it past 10 GB on every
-/// landing, so GitHub evicted the toolchain cache, and every `lean` job
-/// downloaded the toolchain again. Run 50425399853 failed on that download.
+/// landing, and GitHub evicted the other caches.
 #[test]
 fn main_build_caches_make_room_before_they_are_saved() {
     let jobs = jobs(&workflow());
@@ -1258,11 +1256,27 @@ fn main_build_caches_make_room_before_they_are_saved() {
         matches!((delete, save), (Some(d), Some(s)) if d < s),
         "ci.yml's `cache` job saves a build cache before it deletes main's older ones:\n{cache}"
     );
-    let key = "key: elan-${{ runner.os }}-${{ hashFiles('formal/lean-toolchain') }}";
+}
+
+/// **The `lean` job takes Lean from the flake.**
+///
+/// It downloaded elan from github.com whenever GitHub's 10 GB limit had
+/// evicted the toolchain cache, and runs 50425399853 and 50431521562 failed
+/// on that download. cache.nixos.org serves the flake's `packages.lean`.
+#[test]
+fn the_lean_job_takes_lean_from_the_flake() {
+    let jobs = jobs(&workflow());
+    let lean = &jobs["lean"];
     assert!(
-        jobs["lean"].contains(key) && cache.contains(key),
-        "ci.yml's `cache` job no longer puts back the `lean` job's toolchain cache (`{key}`)"
+        lean.contains("nix build .#lean"),
+        "ci.yml's `lean` job no longer builds the flake's `packages.lean`:\n{lean}"
     );
+    for fetch in ["curl", "wget", "elan"] {
+        assert!(
+            !lean.contains(fetch),
+            "ci.yml's `lean` job mentions `{fetch}`; take Lean from the flake instead:\n{lean}"
+        );
+    }
 }
 
 /// **The nightly packages a build tree it can't write to.**

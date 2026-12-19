@@ -121,9 +121,9 @@ theorem Typing.subst {S : Signature} {P : Program} :
     intro Γ₁ Δ t σ h hσ
     have hi := Typing.var_inversion h
     by_cases hlt : i < Γ₁.length
-    · rw [Expr.subst, if_pos hlt]
+    · rw [Expr.subst, ite_eq_left hlt]
       exact .var (by rwa [List.getElem?_append_left hlt] at hi)
-    · rw [Expr.subst, if_neg hlt]
+    · rw [Expr.subst, ite_eq_right hlt]
       rw [List.getElem?_append_right (by omega)] at hi
       obtain ⟨a, ha, hta⟩ := hσ.getElem? _ _ hi
       rw [List.getD_eq_getElem?_getD, ha]

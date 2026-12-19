@@ -185,7 +185,7 @@ theorem specializeRow_matches {signature : Signature} {type : Ty} {types : List 
       Row.WellFormed.head_not_rest h n subpatterns rest (by rw [hn])
     have harity := Row.WellFormed.head_arity h (head := target) (subpatterns := subpatterns)
       (rest := rest) rfl
-    rw [specializeRow_constructor, if_pos rfl]
+    rw [specializeRow_constructor, ite_eq_left rfl]
     simp only [List.any_cons, List.any_nil, Bool.or_false]
     show Pattern.matchesAll (Pattern.constructor target subpatterns :: rest) (v :: vs)
         = Pattern.matchesAll
@@ -202,7 +202,7 @@ theorem specializeRow_matches {signature : Signature} {type : Ty} {types : List 
     intro h
     have hnotrest : ∀ n, c ≠ .arrayRest n := fun n hn =>
       Row.WellFormed.head_not_rest h n subpatterns rest (by rw [hn])
-    rw [specializeRow_constructor, if_neg hne]
+    rw [specializeRow_constructor, ite_eq_right hne]
     show Pattern.matchesAll (Pattern.constructor c subpatterns :: rest) (v :: vs) = _
     rw [Pattern.matchesAll_cons, Pattern.matches_constructor _ _ _ hnotrest, hasTarget]
     simp [Ne.symm hne]

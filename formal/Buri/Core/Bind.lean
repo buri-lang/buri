@@ -190,12 +190,12 @@ private theorem bind_isSome_constructor {head : Constructor} {subpatterns : List
   rw [Pattern.bind_constructor head subpatterns e hnotrest,
       Pattern.matches_constructor _ _ _ hnotrest, Expr.erase_constructorOf]
   by_cases hc : e.constructorOf = some head
-  · rw [if_pos hc, hc]
+  · rw [ite_eq_left hc, hc]
     simp only [decide_true, Bool.true_and]
     rcases hfields e hc with h | h
     · rw [h, hall e.fields]
     · subst h; simp [Pattern.bindAll]
-  · rw [if_neg hc]
+  · rw [ite_eq_right hc]
     simp [hc]
 
 theorem Pattern.bind_isSome {S : Signature} :

@@ -27,7 +27,7 @@ place: `cli/tests/vectors/lean.rs` reads checked-in vectors and needs no Lean.
 ## Running it
 
 ```sh
-nix develop                       # provides cargo, bun, and elan
+nix develop                       # provides cargo, bun, and Lean
 cd formal
 lake build                        # must succeed
 lake env lean Audit.lean          # must print no `sorryAx`
@@ -37,10 +37,9 @@ lake env lean --run Vectors.lean  # regenerates vectors/exhaustiveness.txt
 cd ../cli && cargo test --test vectors lean::
 ```
 
-`lean-toolchain` pins Lean 4.33.0 and `elan` reads that file. `elan` fetches a
-toolchain tarball on first use, which is weaker than the hermeticity standard
-`cli/` holds itself to, and only passes because this directory is a developer
-artefact rather than part of the build.
+Lean comes from the flake's `packages.lean`, a pinned nixpkgs release with
+Lean 4.35.0, and CI's `lean` job uses the same one. To move to a newer Lean,
+point `flake.nix` at a newer nixpkgs release.
 
 **No Mathlib, and no dependencies at all** — the same policy as
 `cli/Cargo.toml`'s empty `[dependencies]`. Everything here is core Lean: `List`,
