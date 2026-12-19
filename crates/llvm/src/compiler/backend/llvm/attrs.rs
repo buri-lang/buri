@@ -837,6 +837,12 @@ pub fn mark_out_of_line(ctx: &Context, f: FunctionValue<'_>) {
     enum_attr(ctx, f, known().nounwind, 0);
 }
 
+/// `noinline` on a function that keeps its callers small enough to inline:
+/// see `emit::Unit::own_list`.
+pub fn mark_noinline(ctx: &Context, f: FunctionValue<'_>) {
+    enum_attr(ctx, f, known().noinline, 0);
+}
+
 /// `inlinehint` on a function holding a versioned loop: see
 /// [`versioned`](super::versioned).
 pub fn hint_inline(ctx: &Context, f: FunctionValue<'_>) {

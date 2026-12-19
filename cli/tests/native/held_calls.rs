@@ -231,7 +231,7 @@ const BOUND: u64 = 31;
 /// afterwards, so `flips` copies it before its first flip.
 ///
 /// In instructions a round, the permutation's making, flips and sum
-/// included, on LLVM on arm64: 704 while the runtime copied it, 647 copied
+/// included, on LLVM on arm64: 704 while the runtime copied it, 635 copied
 /// in line. The bound sits about halfway.
 #[test]
 fn a_kept_list_is_copied_in_line() {
@@ -263,4 +263,4 @@ fn a_kept_list_is_copied_in_line() {
 }
 
 /// [`a_kept_list_is_copied_in_line`]'s bound.
-const KEPT_BOUND: u64 = 675;
+const KEPT_BOUND: u64 = 670;

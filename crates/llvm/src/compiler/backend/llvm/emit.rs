@@ -5893,8 +5893,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     /// A replace on a list a lent copy borrows: always a copy, through
     /// `buri_rt_map_replace_at_lent`, which takes no count of the list and
     /// answers one held once. A list of scalars with the index inside it is
-    /// copied in line instead ([`Unit::copied_in_line`]), and the item
-    /// stored over its slot.
+    /// copied by [`Unit::copy_list`]'s function instead, and the item stored
+    /// over its slot.
     fn lent_replace(
         &mut self,
         state: &mut Function<'ctx>,
@@ -5941,8 +5941,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let inside = b.icmp(IntPredicate::ULT, at, len, "lent.in");
         b.cond_br(inside, copy, slow);
         b.to_end(copy);
-        let fresh = self.copied_in_line(state, base, len, stride);
-        let b = state.b;
+        let fresh = self.copied(b, base, len, elem);
         let slot = self.elem_at(b, fresh, at, stride, "lent.slot");
         self.store_value(b, slot, &slots, align, item);
         let copied = b.block();
@@ -5962,20 +5961,57 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         self.set(state, dest, value);
     }
 
-    /// A fresh block holding a copy of the list of `len` scalars of `stride`
-    /// bytes at `base`, which has at least one: `buri_rt_alloc_copy`, then
-    /// the bytes, in line up to [`SHIFTED_INLINE`]. The runtime's copy is a
-    /// call with the element's glue, its count test and its register saves
-    /// on top.
-    fn copied_in_line(
+    /// A fresh block holding a copy of the list of `len` `elem`s at `base`,
+    /// scalars, with at least one: a call to [`Unit::copy_list`]'s function.
+    fn copied(
         &mut self,
-        state: &mut Function<'ctx>,
+        b: At<'ctx>,
         base: PointerValue<'ctx>,
         len: IntValue<'ctx>,
-        stride: u32,
+        elem: &Ty,
     ) -> PointerValue<'ctx> {
-        let b = state.b;
+        let f = self.copy_list(elem);
+        b.pointer(b.call_answering(f, &[base.into(), len.into()], "copy.fresh"))
+    }
+
+    /// The function that copies a list of `elem`s, scalars, with at least one
+    /// in it: `buri_rt_alloc_copy`, then the bytes, in line up to
+    /// [`SHIFTED_INLINE`]. The runtime's copy is a call with the element's
+    /// glue, its count test and its register saves on top. One per element
+    /// type in a unit, out of line, so that the functions calling it stay
+    /// small enough to inline.
+    fn copy_list(&mut self, elem: &Ty) -> FunctionValue<'ctx> {
+        let key = ("buri_rt_alloc_copy", *elem, false);
+        if let Some(f) = self.splices.get(&key) {
+            return *f;
+        }
         let word = self.ctx.i64_type();
+        let ty = self
+            .ptr_ty()
+            .fn_type(&[self.ptr_ty().into(), word.into()], false);
+        let name = format!("buri.copied.{}", self.helpers);
+        self.helpers = self.helpers.saturating_add(1);
+        let f = self.module.add_function(&name, ty, Some(Linkage::Private));
+        self.splices.insert(key, f);
+        self.pending.push(Job::Copy {
+            value: f,
+            elem: *elem,
+        });
+        f
+    }
+
+    /// [`Unit::copy_list`]'s body.
+    fn build_copy(&mut self, state: &mut Function<'ctx>, value: FunctionValue<'ctx>, elem: &Ty) {
+        let word = self.ctx.i64_type();
+        let base = value
+            .get_nth_param(0)
+            .and_then(|p| p.try_into().ok())
+            .unwrap_or_else(|| self.ptr_ty().const_null());
+        let len = value
+            .get_nth_param(1)
+            .map_or_else(|| word.const_zero(), BasicValueEnum::into_int_value);
+        let stride = self.reprs.of_ty(elem).layout.stride;
+        let b = state.b;
         let bytes = b.nsw_mul(len, word.const_int(u64::from(stride), false), "copy.bytes");
         let answer = self.ptr_ty().as_basic_type_enum();
         let f = self.declare_rt("buri_rt_alloc_copy", &[word.into()], Some(answer));
@@ -5983,7 +6019,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         attrs::set_call_convention(call, attrs::C);
         let fresh = b.pointer(call);
         self.move_bytes(state, fresh, base, bytes, SHIFTED_INLINE);
-        fresh
+        state.b.ret(fresh.as_basic_value_enum());
     }
 
     /// The list `inst` replaces in, where a lent copy may borrow it: a
@@ -6237,7 +6273,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             let elem = self
                 .list_element(code.ty_of(*p))
                 .or_ice("a parameter that takes a list over is a list");
-            let f = self.own_list(&elem);
+            let f = self.own_list(&elem, false);
             let value = self.get(state, *a);
             let b = state.b;
             let [base, len] = repr::disassemble_n(b, value);
@@ -6387,11 +6423,12 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     }
 
     /// The function that answers a list of `elem`s held once: its own block
-    /// where it already is, and otherwise the runtime's copy
-    /// (`buri_rt_list_owned`). One per element type in a unit, small enough
-    /// for LLVM to inline the test and leave the call out of line.
-    fn own_list(&mut self, elem: &Ty) -> FunctionValue<'ctx> {
-        let key = ("buri_rt_list_owned", *elem, false);
+    /// where it already is, and otherwise a copy, out of line. One per
+    /// element type in a unit, small enough for LLVM to inline the test and
+    /// leave the copy out of line. `shared` picks the out-of-line function
+    /// instead, which copies a list held more than once.
+    fn own_list(&mut self, elem: &Ty, shared: bool) -> FunctionValue<'ctx> {
+        let key = ("buri_rt_list_owned", *elem, shared);
         if let Some(f) = self.splices.get(&key) {
             return *f;
         }
@@ -6402,19 +6439,33 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let name = format!("buri.owned.{}", self.helpers);
         self.helpers = self.helpers.saturating_add(1);
         let f = self.module.add_function(&name, ty, Some(Linkage::Private));
+        if shared {
+            attrs::mark_noinline(self.ctx, f);
+        }
         self.splices.insert(key, f);
         self.pending.push(Job::Own {
             value: f,
             elem: *elem,
+            shared,
         });
         f
     }
 
-    /// [`Unit::own_list`]'s body: the count test of an open-coded splice,
-    /// and a copy where it fails: in line for a list of scalars held more
-    /// than once ([`Unit::copied_in_line`]), and otherwise the runtime's. A
-    /// null block, an empty list, fails it, and the runtime hands it back.
-    fn build_own(&mut self, state: &mut Function<'ctx>, value: FunctionValue<'ctx>, elem: &Ty) {
+    /// [`Unit::own_list`]'s body. Held once, the count test of an
+    /// open-coded splice, with a cold call where it fails: to the `shared`
+    /// function for a list of scalars, and otherwise to the runtime's copy
+    /// (`buri_rt_list_owned`). The `shared` function copies a list of
+    /// scalars with [`Unit::copy_list`]'s function where it has an element,
+    /// no other thread reaches it, and it isn't immortal, and gives back one
+    /// of its counts, which leaves it alive. Any other list takes the
+    /// runtime's copy, which hands a null block, an empty list, back.
+    fn build_own(
+        &mut self,
+        state: &mut Function<'ctx>,
+        value: FunctionValue<'ctx>,
+        elem: &Ty,
+        shared: bool,
+    ) {
         let b = state.b;
         let word = self.ctx.i64_type();
         let base = value
@@ -6424,6 +6475,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let len = value
             .get_nth_param(1)
             .map_or_else(|| word.const_zero(), BasicValueEnum::into_int_value);
+        let scalars = !self.reprs.counted_type(elem);
         let at = self.header_of(b, base);
         let rc_at = b.byte_offset(at, i64::from(HEADER_RC_OFFSET), "own.rcp");
         let cap_at = b.byte_offset(at, i64::from(HEADER_CAP_OFFSET), "own.capp");
@@ -6436,21 +6488,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             word.const_zero(),
             "own.unmarked",
         );
-        let sole = b.icmp(IntPredicate::EQ, rc, word.const_int(1, false), "own.one");
-        let held = b.and(sole, unmarked, "own.held");
-        let keep = self.ctx.append_basic_block(value, "own.keep");
-        let copy = self.ctx.append_basic_block(value, "own.copy");
-        b.cond_br(held, keep, copy);
-        b.to_end(keep);
-        b.ret(base.as_basic_value_enum());
-        b.to_end(copy);
-        let stride = self.reprs.of_ty(elem).layout.stride;
-        // A list of zero-sized elements has no block, so its header reads a
-        // count of zero and takes the call.
-        if !self.reprs.counted_type(elem) {
-            // A list of scalars with an element in it, which no other thread
-            // reaches, held more than once and not immortal: copied in line,
-            // and one of its counts given back, which leaves it alive.
+        if shared {
             let inline = self.ctx.append_basic_block(value, "own.inline");
             let call = self.ctx.append_basic_block(value, "own.call");
             let some = b.icmp(IntPredicate::NE, len, word.const_zero(), "own.some");
@@ -6464,15 +6502,29 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             let go = b.and(b.and(some, unmarked, "own.fine"), spare, "own.go");
             b.cond_br(go, inline, call);
             b.to_end(inline);
-            let fresh = self.copied_in_line(state, base, len, stride);
-            let b = state.b;
+            let fresh = self.copied(b, base, len, elem);
             let one = word.const_int(1, false);
             b.store(rc_at, b.sub(rc, one, "own.left"), Align::of(8));
             b.ret(fresh.as_basic_value_enum());
             b.to_end(call);
+        } else {
+            let sole = b.icmp(IntPredicate::EQ, rc, word.const_int(1, false), "own.one");
+            let held = b.and(sole, unmarked, "own.held");
+            let keep = self.ctx.append_basic_block(value, "own.keep");
+            let copy = self.ctx.append_basic_block(value, "own.copy");
+            b.cond_br(held, keep, copy);
+            b.to_end(keep);
+            b.ret(base.as_basic_value_enum());
+            b.to_end(copy);
+            if scalars {
+                let f = self.own_list(elem, true);
+                let call = b.call_answering(f, &[base.into(), len.into()], "own.copied");
+                attrs::cold_call(self.ctx, call);
+                b.ret(b.pointer(call).as_basic_value_enum());
+                return;
+            }
         }
-        let b = state.b;
-        let carried = (stride, Some(*elem));
+        let carried = (self.reprs.of_ty(elem).layout.stride, Some(*elem));
         let argv = [
             base.into(),
             len.into(),
@@ -6879,10 +6931,16 @@ enum Job<'ctx> {
         /// that answers the list in registers.
         out: Option<(u32, u32)>,
     },
+    /// [`Unit::copy_list`]'s function, for lists of `elem`s.
+    Copy {
+        value: FunctionValue<'ctx>,
+        elem: Ty,
+    },
     /// [`Unit::own_list`]'s function, for lists of `elem`s.
     Own {
         value: FunctionValue<'ctx>,
         elem: Ty,
+        shared: bool,
     },
     /// [`Unit::reserve_list`]'s function, for lists of `elem`s.
     Reserve {
@@ -7870,6 +7928,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             | Job::Kept { value, .. }
             | Job::Splice { value, .. }
             | Job::Own { value, .. }
+            | Job::Copy { value, .. }
             | Job::Reserve { value, .. } => *value,
             Job::Entry { value, .. } | Job::Equal { value, .. } => value.value(),
         };
@@ -7936,8 +7995,16 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 self.build_splice_slow(&mut state, value, &symbol, &args, out);
                 return;
             }
-            Job::Own { value, elem } => {
-                self.build_own(&mut state, value, &elem);
+            Job::Own {
+                value,
+                elem,
+                shared,
+            } => {
+                self.build_own(&mut state, value, &elem, shared);
+                return;
+            }
+            Job::Copy { value, elem } => {
+                self.build_copy(&mut state, value, &elem);
                 return;
             }
             Job::Reserve { value, elem } => {

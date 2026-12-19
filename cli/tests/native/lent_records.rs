@@ -200,7 +200,7 @@ fn placements_answer_as_written_when_built_by_the_cli() {
 /// rather than timed.
 ///
 /// In instructions a placement, scoring included, on LLVM on arm64: 637
-/// while each replace called the runtime's lent copy, 566 with a list of
+/// while each replace called the runtime's lent copy, 553 with a list of
 /// `Int`s copied in line. The bound sits about halfway.
 #[test]
 fn a_placement_on_a_kept_board_takes_no_counts() {
@@ -231,4 +231,4 @@ fn a_placement_on_a_kept_board_takes_no_counts() {
 }
 
 /// [`a_placement_on_a_kept_board_takes_no_counts`]'s bound.
-const BOUND: u64 = 600;
+const BOUND: u64 = 595;
