@@ -2214,7 +2214,14 @@ impl<'a> Jit<'a> {
                     // The copies of each block on the way, then the
                     // `Const`s the first test's block defines, as running
                     // those blocks would have made them.
-                    self.edge(prog, code, st, x);
+                    let mut x = x.clone();
+                    let first = code.get(th.first);
+                    if let Some((i, _)) = th.pick {
+                        // The branch is the `Bool`'s one reader, and the
+                        // jump goes past it, so nothing is copied into it.
+                        x.args[i] = first.params[i];
+                    }
+                    self.edge(prog, code, st, &x);
                     let on = std::iter::successors(forward(code.get(x.block)), |e| {
                         forward(code.get(e.block))
                     });
@@ -2226,6 +2233,10 @@ impl<'a> Jit<'a> {
                         .collect();
                     for inst in defs {
                         self.inst(prog, code, st, inst);
+                    }
+                    if let Some((_, arm)) = th.pick {
+                        let arm = first.term.targets().nth(arm);
+                        self.edge(prog, code, st, arm.or_ice("a picked arm is a branch's"));
                     }
                     let to = if Some(th.to) == next {
                         V::Fall

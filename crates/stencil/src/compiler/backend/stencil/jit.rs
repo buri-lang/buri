@@ -5355,6 +5355,10 @@ pub(crate) struct Thread {
     /// Whether the variant is all the block builds and all the jump passes,
     /// straight to a block that reads the tag first.
     pub alone: bool,
+    /// For a jump that passes a constant `Bool` past the branch on it
+    /// ([`bool_thread`]): the position of the `Bool` among the block's
+    /// parameters, and the arm it picks, 0 for `then` and 1 for `else`.
+    pub pick: Option<(usize, usize)>,
 }
 
 /// The target of a block that holds nothing and only jumps.
@@ -5391,6 +5395,9 @@ pub(crate) fn thread(code: &ir::Code, st: &Fn2, from: ir::BlockId) -> Option<Thr
     let ir::Term::Jump(t) = &a.term else {
         return None;
     };
+    if let Some(b) = bool_thread(code, st, from, t) {
+        return Some(b);
+    }
     // The block past those that only pass their arguments on. Bounded, since
     // nothing else stops a cycle of empty blocks.
     let (mut last, mut hops) = (t, 0);
@@ -5451,6 +5458,52 @@ pub(crate) fn thread(code: &ir::Code, st: &Fn2, from: ir::BlockId) -> Option<Thr
         prefix,
         skip: only.then_some(made),
         alone: (a.insts.len() == 1) & (t.args.len() == 1) & (hops == 0) & (prefix == 0),
+        pick: None,
+    })
+}
+
+/// The [`Thread`] of `from`'s jump to a block that holds nothing and branches
+/// on a parameter the jump passes a constant `Bool` for: an `==` of two tags,
+/// made on each side of its test and tested again where they meet, as
+/// `number.min` does. The jump makes the block's other copies and then the
+/// arm's, and goes on to the arm's block. Nothing is copied into the `Bool`,
+/// and its `Const` is left out where the jump is its one reader.
+///
+/// The branch is the parameter's one reader, and the jump, the block and the
+/// arm's block are in one promotion region, so a register the arm's block
+/// reads holds what the edges left there.
+fn bool_thread(code: &ir::Code, st: &Fn2, from: ir::BlockId, t: &ir::Target) -> Option<Thread> {
+    let e = code.get(t.block);
+    let ir::Term::Branch { cond, then, else_ } = &e.term else {
+        return None;
+    };
+    // The position of the `Bool` the jump passes, its constant, and the arm.
+    let (i, arg, arm) = (e.params.iter().zip(&t.args).enumerate())
+        .find_map(|(i, (p, a))| (p == cond).then_some((i, *a)))
+        .and_then(|(i, a)| (*st.constants.get(a)).map(|k| (i, a, usize::from(k == 0))))?;
+    let to = [then, else_][arm];
+    let region = *st.region.get(from);
+    let ok = e.insts.is_empty()
+        & (t.block != from)
+        & (uses(st, *cond) == 1)
+        & (*st.region.get(t.block) == region)
+        & (*st.region.get(to.block) == region);
+    let insts = &code.get(from).insts;
+    let skip = insts.iter().position(|i| match i {
+        ir::Inst::Const { dest, .. } => (*dest == arg) & (uses(st, arg) == 1),
+        _ => false,
+    });
+    ok.then_some(Thread {
+        from,
+        to: to.block,
+        first: t.block,
+        hops: 0,
+        prefix: 0,
+        skip,
+        alone: (insts.len() == usize::from(skip.is_some()))
+            & (t.args.len() == 1)
+            & to.args.is_empty(),
+        pick: Some((i, arm)),
     })
 }
 
@@ -5489,7 +5542,7 @@ fn live(code: &ir::Code, st: &Fn2) -> ir::PerBlock<bool> {
 pub(crate) fn hop(st: &Fn2, b: ir::BlockId) -> ir::BlockId {
     st.threads
         .iter()
-        .find(|t| (t.from == b) & t.alone & t.skip.is_some())
+        .find(|t| (t.from == b) & t.alone & (t.skip.is_some() | t.pick.is_some()))
         .map_or(b, |t| t.to)
 }
 
