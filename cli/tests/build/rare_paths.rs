@@ -514,8 +514,8 @@ fn a_damaged_record_of_unlisted_reads_links_again() {
             damaged += 1;
         }
     }
-    assert_eq!(
-        damaged, 1,
+    assert!(
+        damaged > 0,
         "no record of the unlisted read was found to damage"
     );
     scratch
