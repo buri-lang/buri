@@ -422,6 +422,8 @@ pub fn about_to_block() {
     buri_rt_flush();
     // And the blocks left to the process's end go back before the wait.
     crate::memory::late_resume_here();
+    // So do the cache's, if it holds more than a loop needs.
+    crate::memory::cache_trim_here();
     // A wait is also where pages the program stopped using go back, however
     // recently they went into the pool: no allocation ticks the pool's clock
     // while the program waits. Not in a test build, where the pool isn't the

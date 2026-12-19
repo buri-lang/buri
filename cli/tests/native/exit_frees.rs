@@ -297,3 +297,43 @@ fn a_tree_live_at_the_end_costs_nothing_to_give_back() {
 
 /// [`a_tree_live_at_the_end_costs_nothing_to_give_back`]'s bound.
 const BOUND: u64 = 320;
+
+/// **A tree built after the last one died takes that tree's blocks**, counted
+/// rather than timed, in a program `buri build --release` made. The count is
+/// what eight more trees of 2^16 nodes cost a node, each tree built after the
+/// one before it died.
+///
+/// In instructions a node, on LLVM on arm64, it measured 233 while the
+/// runtime gave each dead tree's blocks back during the free that killed it,
+/// and 183 once they waited in the cache for the next tree.
+#[test]
+fn a_tree_built_again_takes_the_dead_trees_blocks() {
+    const DEPTH: u32 = 16;
+    const MORE: u64 = 8;
+    if crate::e2e::build_modes().iter().all(|(b, _)| *b != "llvm") {
+        return;
+    }
+    let (_dir, binary) =
+        crate::shared::buri_built("native-exit-frees-again", "cli", PROGRAM, &["--release"]);
+    let depth = DEPTH.to_string();
+    let one = ["rounds", &depth, "1", "0"];
+    let many = ["rounds", &depth, &(MORE + 1).to_string(), "0"];
+    let (first, first_n) = measured(&binary, &one);
+    let (last, last_n) = measured(&binary, &many);
+    assert_eq!(first.stdout, expected(&one), "{}", first.stderr);
+    assert_eq!(last.stdout, expected(&many), "{}", last.stderr);
+    let (Some(first_n), Some(last_n)) = (first_n, last_n) else {
+        return;
+    };
+    let per = last_n.saturating_sub(first_n) / (MORE * ((1 << DEPTH) - 1));
+    eprintln!("{per} instructions a node");
+    if cfg!(target_arch = "aarch64") {
+        assert!(
+            per <= AGAIN_BOUND,
+            "{per} instructions a node, over {AGAIN_BOUND}"
+        );
+    }
+}
+
+/// [`a_tree_built_again_takes_the_dead_trees_blocks`]'s bound.
+const AGAIN_BOUND: u64 = 195;

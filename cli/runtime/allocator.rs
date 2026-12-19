@@ -116,6 +116,10 @@ const WINDOW: usize = 32;
 static START: AtomicUsize = AtomicUsize::new(0);
 static LOW: AtomicUsize = AtomicUsize::new(0);
 
+/// Whether a block cache grew since the window started: the program is
+/// freeing, as when the pool grows. See [`freeing`].
+static FREEING: AtomicBool = AtomicBool::new(false);
+
 /// Pages given back to the system, and released pages taken again, over the
 /// whole run, for [`pages_released_and_reused`].
 static RELEASES: AtomicUsize = AtomicUsize::new(0);
@@ -750,7 +754,8 @@ pub fn decay() {
     let excess = {
         let _held = lock(&POOL_LOCK);
         let pooled = POOLED.load(Relaxed);
-        let unused = if pooled > START.load(Relaxed) {
+        let freeing = FREEING.swap(false, Relaxed);
+        let unused = if pooled > START.load(Relaxed) || freeing {
             0
         } else {
             LOW.load(Relaxed).saturating_sub(KEEP)
@@ -762,6 +767,13 @@ pub fn decay() {
         excess
     };
     release(excess);
+}
+
+/// Tells [`decay`] the program is freeing into a block cache, which keeps
+/// the pool as a growing pool does: the blocks go back to their pages later,
+/// and the next structure is built from them.
+pub fn freeing() {
+    FREEING.store(true, Relaxed);
 }
 
 /// Takes the pool's `n` oldest pages off it, linked oldest first through

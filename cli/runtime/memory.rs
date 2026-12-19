@@ -1404,15 +1404,37 @@ const CACHE_MID_SWEEP_EVERY: u32 = 4;
 const CACHE_SLOTS: usize = CACHE_MAX_PAYLOAD as usize + 1;
 
 /// The whole process's cache budget in bytes, **before** it is divided between
-/// threads. Four mebibytes: large enough that a single-threaded program keeps
-/// its whole working set of small blocks, small enough to be invisible beside
-/// the heap of any program that allocates enough to care.
-const CACHE_BYTES: u64 = 4 << 20;
+/// threads. Sixteen mebibytes: large enough that a single-threaded program
+/// keeps the blocks of a tree it drops for the next one it builds. A
+/// constant-folding round of 131 thousand 48-byte nodes is 6 MB, and with 4 MB
+/// half its allocations missed. A slot nothing touches still goes back after
+/// [`CACHE_GRACE_SWEEPS`], and a cache that holds the same past
+/// [`CACHE_FLAT_BYTES`] for as long gives everything back, so the budget bounds
+/// a burst, not what a program keeps once it moves on.
+const CACHE_BYTES: u64 = 16 << 20;
+
+/// How much a cache grows between two sweeps for the page pool to count the
+/// program as freeing. A program freeing a tree into the cache gives its pages
+/// nothing, so without the word the pool would think them unused and give
+/// back the pages the next tree needs. A program running small moves its
+/// cache by far less than this a sweep.
+const CACHE_FREEING_BYTES: u64 = 16 << 10;
+
+/// What a cache may hold without moving for longer than
+/// [`CACHE_GRACE_SWEEPS`] before it gives everything back. A cache that
+/// neither fills nor drains is serving a loop that frees what it takes, and a
+/// sweep period of such a loop needs at most what it frees in one period. The
+/// rest is what an earlier burst left, such as a dropped tree whose block size
+/// a small loop still uses, and the pages under it belong back in the pool.
+const CACHE_FLAT_BYTES: u64 = 1 << 20;
 
 /// The floor a thread's share does not go under, however many threads there
 /// are. A cache too small to hold a loop's block is a cache that costs a branch
 /// and buys nothing.
 const CACHE_BYTES_FLOOR: u64 = 64 << 10;
+
+/// The threads whose caches are armed and not yet closed.
+static ARMED_CACHES: AtomicU64 = AtomicU64::new(0);
 
 /// One thread's share of [`CACHE_BYTES`].
 ///
@@ -1420,20 +1442,21 @@ const CACHE_BYTES_FLOOR: u64 = 64 << 10;
 /// process and divided, so that the cache's total footprint is a property of
 /// the program rather than of how wide the thread pool happens to be: sixteen
 /// threads get a sixteenth each rather than sixteen times the memory.
-/// `available_parallelism` is the thread count the `rt.rs` pool is built for,
-/// and is asked once.
+///
+/// **The count is of threads whose caches are armed**, not the cores the
+/// pool could use: a program that runs on one thread gets the whole budget.
+/// Divided by twelve cores, cfold's thread kept 341 KB and missed on half its
+/// allocations. A thread takes its share when it arms and again at each sweep
+/// ([`Cache::rebalance`]), so a thread that starts later shrinks the others'
+/// within a sweep period.
 fn cache_budget() -> u64 {
-    static BUDGET: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *BUDGET.get_or_init(|| {
-        // Under memcheck every block goes back to the allocator, where memcheck
-        // sees it freed.
-        if valgrind::reroutes() {
-            return 0;
-        }
-        let threads = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-        let share = CACHE_BYTES / (threads as u64).max(1);
-        share.max(CACHE_BYTES_FLOOR)
-    })
+    // Under memcheck every block goes back to the allocator, where memcheck
+    // sees it freed.
+    if valgrind::reroutes() {
+        return 0;
+    }
+    let threads = ARMED_CACHES.load(Ordering::Relaxed).max(1);
+    (CACHE_BYTES / threads).max(CACHE_BYTES_FLOOR)
 }
 
 /// How many cache operations pass between two sweeps of the decay below.
@@ -1483,6 +1506,14 @@ struct Cache {
     /// The drain is registered: a refused push with a zero `limit` is a
     /// closed cache, not a new one.
     armed: bool,
+    /// This thread is counted in [`ARMED_CACHES`].
+    counted: bool,
+    /// [`Cache::held`] at the last sweep, for [`Cache::sweep`]'s word to the
+    /// page pool that the program is freeing.
+    held_then: u64,
+    /// Sweeps in a row that found this cache past [`CACHE_FLAT_BYTES`] and
+    /// within [`CACHE_FREEING_BYTES`] of the sweep before.
+    flat: u8,
     /// What this thread last told [`RETAINED_BYTES`] it was holding.
     ///
     /// **The counter is published at sweep boundaries, not per operation**,
@@ -1551,15 +1582,23 @@ struct Slot {
     /// The first dead block, or null. The rest are chained through their own
     /// `rc` words.
     head: *mut u8,
-    /// **The whole of the decay state, and it is one byte zeroed by `pop`.**
+    /// **The whole of the decay state, and it is one byte zeroed by every
+    /// pop and push.**
     ///
-    /// How many sweeps have passed since the program last took a block of
-    /// this size. A sweep gives back the *whole* of every slot that has gone
-    /// [`CACHE_GRACE_SWEEPS`] periods untouched — blocks the workload
+    /// How many sweeps have passed since the program last took or gave back a
+    /// block of this size. A sweep gives back the *whole* of every slot that
+    /// has gone [`CACHE_GRACE_SWEEPS`] periods untouched — blocks the workload
     /// demonstrably did not want — and leaves a recently touched slot entirely
     /// alone. So a ping-pong workload, which pops from its slot in every
     /// period, pays nothing at all for this mechanism, and a drained cache
-    /// empties itself.
+    /// empties itself once the program moves on to other sizes.
+    ///
+    /// **A push counts as a touch.** A program that drops a tree and builds
+    /// the next frees for many periods without taking a block, and when only
+    /// pops counted, each sweep in the drop gave the slot's blocks back just
+    /// before the build asked for them again: cfold and binarytrees missed on
+    /// half their allocations. The store sits beside the `head` the push
+    /// writes, in the same cache line.
     ///
     /// **It replaced a length and a low-water mark, and that was worth 4.5% of
     /// an allocation-bound program.** Tracking how *many* blocks a slot could
@@ -1601,6 +1640,8 @@ impl Cache {
         // A thread too far into its exit to register the drain keeps nothing,
         // because nothing would give it back.
         if CACHE_DRAIN.try_with(|_| ()).is_ok() {
+            ARMED_CACHES.fetch_add(1, Ordering::Relaxed);
+            self.counted = true;
             self.limit = cache_budget();
             self.room = self.limit;
             self.until_sweep = CACHE_SWEEP_OPS;
@@ -1622,9 +1663,24 @@ impl Cache {
         }
         big_close();
         self.publish();
+        if std::mem::replace(&mut self.counted, false) {
+            ARMED_CACHES.fetch_sub(1, Ordering::Relaxed);
+        }
         self.armed = true;
         self.limit = 0;
         self.room = 0;
+    }
+
+    /// Take this thread's share of the budget again, for the threads armed
+    /// now. A cache holding more than its new share keeps what it holds, and
+    /// takes no block until a sweep has given some back.
+    fn rebalance(&mut self) {
+        if self.limit == 0 {
+            return;
+        }
+        let held = self.held();
+        self.limit = cache_budget().max(held);
+        self.room = self.limit - held;
     }
 
     /// The bytes the cache holds.
@@ -1672,6 +1728,19 @@ impl Cache {
     #[inline(never)]
     fn sweep(&mut self) {
         self.until_sweep = CACHE_SWEEP_OPS;
+        self.rebalance();
+        let held = self.held();
+        if held > self.held_then + CACHE_FREEING_BYTES {
+            #[cfg(not(test))]
+            crate::allocator::freeing();
+        }
+        let flat = held > CACHE_FLAT_BYTES && held.abs_diff(self.held_then) <= CACHE_FREEING_BYTES;
+        self.held_then = held;
+        self.flat = if flat { self.flat + 1 } else { 0 };
+        if self.flat > CACHE_GRACE_SWEEPS {
+            self.flat = 0;
+            self.release_all();
+        }
         let end = if self.sweeps.is_multiple_of(CACHE_MID_SWEEP_EVERY) {
             CACHE_SLOTS
         } else {
@@ -1696,6 +1765,18 @@ impl Cache {
         // it.
         #[cfg(not(test))]
         crate::allocator::decay();
+    }
+
+    /// Give every slot's blocks back, for [`Cache::sweep`].
+    #[cold]
+    #[inline(never)]
+    fn release_all(&mut self) {
+        for idx in 0..CACHE_SLOTS {
+            if self.slots.get(idx).is_some_and(|s| !s.head.is_null()) {
+                self.release_slot(idx);
+            }
+        }
+        self.held_then = self.held();
     }
 
     /// Return up to `n` blocks of slot `idx` to the global allocator.
@@ -1823,6 +1904,9 @@ thread_local! {
                 room: 0,
                 limit: 0,
                 armed: false,
+                counted: false,
+                held_then: 0,
+                flat: 0,
                 published: 0,
                 until_sweep: 0,
                 sweeps: 0,
@@ -2319,6 +2403,7 @@ unsafe fn free_cached(p: *mut u8, t: *const ThreadHeap) {
     // storage.
     unsafe { (*header(p)).rc = slot.head as u64 };
     slot.head = p;
+    slot.idle = 0;
     #[expect(clippy::indexing_slicing, reason = "as above")]
     bump(&t.tally.slots[cap as usize].given);
 }
@@ -2530,6 +2615,7 @@ unsafe fn cache_push_counted(p: *mut u8, cap: u64) -> bool {
             (*header(p)).rc = slot.head as u64;
         }
         slot.head = p;
+        slot.idle = 0;
         #[expect(clippy::indexing_slicing, reason = "as above")]
         bump(&t.tally.slots[cap as usize].given);
         true
@@ -2585,6 +2671,7 @@ unsafe fn cache_push_slow(t: &ThreadHeap, p: *mut u8, cap: u64) -> bool {
         (*header(p)).rc = slot.head as u64;
     }
     slot.head = p;
+    slot.idle = 0;
     cache.room -= bytes;
     // SAFETY: this thread's own heap; `cache` is not used again.
     unsafe { tick_freed(t) };
@@ -3762,6 +3849,21 @@ unsafe fn late_grew(t: *const ThreadHeap) {
             }
         }
     }
+}
+
+/// Before a wait: this thread's cache gives its blocks back if it holds more
+/// than [`CACHE_FLAT_BYTES`], so their pages can leave with the pool's. Not
+/// inlined, as [`late_resume_here`].
+#[inline(never)]
+pub(crate) fn cache_trim_here() {
+    let _ = CACHE.try_with(|t| {
+        // SAFETY: this thread's own cell, and the caller holds no reference
+        // into it.
+        let cache = unsafe { &mut *t.cache.get() };
+        if cache.held() > CACHE_FLAT_BYTES {
+            cache.release_all();
+        }
+    });
 }
 
 /// [`late_resume`] where the heap has to be found. Not inlined: a task may
@@ -7781,7 +7883,6 @@ mod tests {
             b <= CACHE_BYTES,
             "a thread's share exceeded the whole budget: {b}"
         );
-        assert_eq!(b, cache_budget(), "the budget is not stable across calls");
     }
 
     // === G2 end ============================================================
@@ -8088,16 +8189,17 @@ mod tests {
     }
 
     /// **A burst and a drain leave the cache holding a sweep period, not a
-    /// budget.**
+    /// budget, once the program moves on.**
     ///
     /// This is the acceptance row's heap half. Before G6 the free lists only
     /// ever grew — a program that allocated a hundred thousand blocks and gave
     /// them all back kept `cache_budget()` bytes of them for the rest of the
     /// process, because nothing in the cache could shrink. The decay sweep
-    /// makes the residue a property of the *sweep period* instead: after the
-    /// first sweep a slot that is only being pushed into keeps at most one
-    /// period's pushes, so two periods is the bound including whatever the
-    /// last, unswept period accumulated.
+    /// makes the residue a property of the *sweep period* instead: a slot the
+    /// program neither takes from nor gives to for [`CACHE_GRACE_SWEEPS`]
+    /// periods goes back whole. The drain itself keeps its blocks, since a
+    /// program that drops a tree mostly builds another; here the program goes
+    /// on with blocks of another size for three periods.
     ///
     /// The leak counters are asserted unmoved on the same reading, because the
     /// point of the retained/live split is that returning cached blocks to the
@@ -8127,6 +8229,11 @@ mod tests {
             }
             for p in held {
                 // SAFETY: each pointer is a live block this test holds alone.
+                unsafe { buri_rt_free(p) };
+            }
+            for _ in 0..3 * CACHE_SWEEP_OPS {
+                let p = buri_rt_alloc(PAYLOAD / 2);
+                // SAFETY: a live block this test holds alone.
                 unsafe { buri_rt_free(p) };
             }
 
