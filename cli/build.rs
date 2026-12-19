@@ -666,7 +666,14 @@ impl StdSource {
     fn find(rustc: &str, target: &str, valgrind: bool) -> Option<Self> {
         let sysroot = tool_version(rustc, &["--print", "sysroot"])?;
         let version = tool_version(rustc, &["-vV"])?;
-        Self::new(&sysroot, &version, target, valgrind)
+        let mut flags = Vec::new();
+        if target.starts_with("aarch64-") && target.contains("-linux-") {
+            flags.push("-Ctarget-feature=-outline-atomics");
+        }
+        if target.contains("-linux-") && !valgrind {
+            flags.push("-Cforce-unwind-tables=no");
+        }
+        Self::new(&sysroot, &version, &flags)
     }
 }
 

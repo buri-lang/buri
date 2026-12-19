@@ -516,7 +516,8 @@ docker run --rm -it -v "$PWD":/w -w /w rust:latest bash -c '
   apt-get update &&
   apt-get install -y --no-install-recommends clang lld mold llvm binutils musl-dev musl-tools &&
   rustup toolchain install &&
-  rustup target add "$(uname -m)-unknown-linux-musl" &&
+  rustup target add x86_64-unknown-linux-musl &&
+  rustup target add aarch64-unknown-linux-musl &&
   CC=clang cargo test -p buri'
 ```
 
