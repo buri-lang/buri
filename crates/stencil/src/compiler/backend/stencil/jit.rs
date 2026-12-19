@@ -5630,7 +5630,8 @@ pub(crate) fn thread(code: &ir::Code, st: &Fn2, from: ir::BlockId) -> Option<Thr
 /// The [`Thread`] of `from`'s jump to a block that holds nothing and branches
 /// on a parameter the jump passes a constant `Bool` for: an `==` of two tags,
 /// made on each side of its test and tested again where they meet, as
-/// `number.min` does. The jump makes the block's other copies and then the
+/// `number.min` does. Or that holds only the `!` of that parameter and
+/// branches on it, as a `!=` of two tags makes. The jump makes the block's other copies and then the
 /// arm's, and goes on to the arm's block. Nothing is copied into the `Bool`,
 /// and its `Const` is left out where the jump is its one reader.
 ///
@@ -5642,19 +5643,38 @@ fn bool_thread(code: &ir::Code, st: &Fn2, from: ir::BlockId, t: &ir::Target) -> 
     let ir::Term::Branch { cond, then, else_ } = &e.term else {
         return None;
     };
+    // The `Bool` whose `!` the branch tests, where the block makes one.
+    let not = match e.insts.as_slice() {
+        [ir::Inst::Unary {
+            dest,
+            op: ir::UnOp::Not,
+            arg,
+            ..
+        }] => Some((*dest, *arg)),
+        _ => None,
+    }
+    .filter(|(dest, _)| dest == cond)
+    .map(|(_, arg)| arg);
+    let tested = not.unwrap_or(*cond);
     // The position of the `Bool` the jump passes.
     let (i, arg) = (e.params.iter().zip(&t.args).enumerate())
-        .find_map(|(i, (p, a))| (p == cond).then_some((i, *a)))?;
+        .find_map(|(i, (p, a))| (*p == tested).then_some((i, *a)))?;
     let region = *st.region.get(from);
-    let ok = e.insts.is_empty()
+    let ok = (e.insts.is_empty() | not.is_some())
         & (t.block != from)
         & (uses(st, *cond) == 1)
+        & (uses(st, tested) == 1)
         & (*st.region.get(t.block) == region);
     let insts = &code.get(from).insts;
     let Some(k) = *st.constants.get(arg) else {
-        return ok.then(|| compare_thread(code, st, from, t, (i, arg), (then, else_)))?;
+        let plain = ok & not.is_none();
+        return plain.then(|| compare_thread(code, st, from, t, (i, arg), (then, else_)))?;
     };
-    let (arm, to) = if k == 0 { (1, else_) } else { (0, then) };
+    let (arm, to) = if (k != 0) == not.is_none() {
+        (0, then)
+    } else {
+        (1, else_)
+    };
     let skip = insts.iter().position(|i| match i {
         ir::Inst::Const { dest, .. } => (*dest == arg) & (uses(st, arg) == 1),
         _ => false,
@@ -6971,6 +6991,7 @@ mod tests {
         let mut spare = code.per_value(Var {
             owner: 0,
             gain: 0,
+            stuck: 0,
             reg_ok: true,
             slot_inside: false,
             outside: false,

@@ -146,3 +146,127 @@ fn a_bool_made_on_each_side_answers_every_later_test() {
         }
     }
 }
+
+/// Counts the steps below `k` whose two numbers a function passed in does not
+/// order `.Greater`. The `!=` makes a `Bool` on each side of the tag's test
+/// and tests its `!` where they meet. `main` takes `k` and prints the count.
+const UNEQUAL: &str = r#"
+from "core/env" import * as env;
+from "core/io" import * as io;
+from "core/order" import { Order };
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Environment, Stdout };
+
+fn ups(i: Int, k: Int, order: fn(Int, Int) => Order, n: Int): Int {
+  if (i >= k) {
+    n
+  } else if (order(i * 7 % 13, i * 5 % 11) != .Greater) {
+    ups(i + 1, k, order, n + 1)
+  } else {
+    ups(i + 1, k, order, n)
+  }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Environment: host.env, Stdout: host.stdout };
+  let k = env.arguments(ctx).first().andThen(fn(s) => s.toInt()).withDefault(0);
+  io.println(ctx, "${ups(0, k, fn(a, b) => a.compare(b), 0)}").mapErr(fn(_e) => "stdout")
+}
+"#;
+
+/// What [`UNEQUAL`] prints for `k` steps.
+fn unequal_answer(k: u64) -> String {
+    let n = (0..k).filter(|i| i * 7 % 13 <= i * 5 % 11).count();
+    format!("{n}\n")
+}
+
+/// What one step of [`UNEQUAL`] costs in a dev build, in instructions. Each
+/// side of the tag's test wrote its `Bool` to a slot, and the `!` of it was
+/// made and tested: about 62.8. Each side going straight to the arm the `!`
+/// picks: about 59.8.
+const UNEQUAL_BOUND: f64 = 61.3;
+
+/// **A test of the `!` of a `Bool` each side of an earlier test made goes
+/// straight to the arm it picks** in a dev build, and makes neither.
+#[test]
+fn a_not_of_a_bool_tested_where_it_was_made_is_not_made() {
+    if !crate::stencil::supported() {
+        return;
+    }
+    let (_dir, binary) = dev_built("unequal", UNEQUAL);
+    let each = dev_step_cost(&binary, LOWS_STEPS, unequal_answer);
+    eprintln!("dev: {each:?} instructions a step");
+    assert!(
+        each.is_none_or(|e| e <= UNEQUAL_BOUND),
+        "{each:?} instructions a step, over {UNEQUAL_BOUND}"
+    );
+}
+
+/// Counts, over the steps below `k`, each `!=` of the `Order` a function
+/// passed in answers, and the `!` of a `Bool` made on each side of an `||`.
+/// `main` takes `k` and prints the four counts.
+const NOTS: &str = r#"
+from "core/env" import * as env;
+from "core/io" import * as io;
+from "core/order" import { Order };
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Environment, Stdout };
+
+fn nots(i: Int, k: Int, order: fn(Int, Int) => Order, c: (Int, Int, Int, Int)): (Int, Int, Int, Int) {
+  if (i >= k) {
+    c
+  } else {
+    let (a, b) = (i * 7 % 13, i * 5 % 11);
+    let o = order(a, b);
+    let either = a < 3 || b > 8;
+    let d = (
+      if (o != .Less) { c.0 + 1 } else { c.0 },
+      if (o != .Equal) { c.1 + 1 } else { c.1 },
+      if (o != .Greater) { c.2 + 1 } else { c.2 },
+      if (!either) { c.3 + 1 } else { c.3 },
+    );
+    nots(i + 1, k, order, d)
+  }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Environment: host.env, Stdout: host.stdout };
+  let k = env.arguments(ctx).first().andThen(fn(s) => s.toInt()).withDefault(0);
+  let (w, x, y, z) = nots(0, k, fn(a, b) => a.compare(b), (0, 0, 0, 0));
+  io.println(ctx, "${w} ${x} ${y} ${z}").mapErr(fn(_e) => "stdout")
+}
+"#;
+
+/// What [`NOTS`] prints for `k` steps.
+fn nots_answer(k: i64) -> String {
+    let mut c = [0; 4];
+    for i in 0..k {
+        let (a, b) = (i * 7 % 13, i * 5 % 11);
+        let n = [a >= b, a != b, a <= b, !(a < 3 || b > 8)];
+        for (e, t) in c.iter_mut().zip(n) {
+            *e += i64::from(t);
+        }
+    }
+    format!("{} {} {} {}\n", c[0], c[1], c[2], c[3])
+}
+
+/// **The `!` of a `Bool` made on each side of a test answers as the `Bool`
+/// does**, for each `!=` of an `Order` and for an `||`.
+#[test]
+fn a_not_of_a_bool_made_on_each_side_answers_as_it_does() {
+    let mut built: Vec<(&str, PathBuf)> = crate::e2e::probed_backends()
+        .into_iter()
+        .map(|(backend, build)| (backend, build("bool-joins-nots", NOTS)))
+        .collect();
+    let dev = crate::stencil::supported().then(|| dev_built("nots", NOTS));
+    if let Some((_, binary)) = &dev {
+        built.push(("dev", binary.clone()));
+    }
+    for (backend, binary) in built {
+        for k in [0, 1, 7, 100] {
+            let ran = ran_command(heap_checked(Command::new(&binary).arg(k.to_string())));
+            assert_eq!(ran.status, 0, "{backend} {k}: {}", ran.stderr);
+            assert_eq!(ran.stdout, nots_answer(k), "{backend} {k}: {}", ran.stderr);
+        }
+    }
+}
