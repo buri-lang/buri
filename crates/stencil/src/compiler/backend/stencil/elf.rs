@@ -333,7 +333,8 @@ pub fn write(
     let shstrtab_name = shstr.add(".shstrtab");
 
     // ---- the symbol table ------------------------------------------------
-    let mut symtab: Vec<u8> = vec![0; SYM as usize]; // the null symbol
+    let mut symtab: Vec<u8> = Vec::with_capacity((order.len() + 1) * SYM as usize);
+    symtab.resize(SYM as usize, 0); // the null symbol
     for (_, s) in &order {
         let name = strtab.add(s.name.as_str());
         let (shndx, value, kind) = match &s.defined {
@@ -405,7 +406,28 @@ pub fn write(
     // Section headers last, so that every body's offset is known before any of
     // them is written. Everything is eight-aligned in the file, which is the
     // widest `entsize` here and costs at most seven bytes a section.
-    let mut body: Vec<u8> = Vec::new();
+    //
+    // Written straight into the file after a header filled in last, with room
+    // for all of it up front: an object grown a doubling at a time and then
+    // copied behind its header was most of the bytes the compiler moved.
+    let headers =
+        1 + groups + sections.len() + relatabs.iter().filter(|t| !t.is_empty()).count() + 4;
+    let room = EHDR as usize
+        + groups * 16
+        + sections
+            .iter()
+            .filter(|s| s.zerofill == 0)
+            .map(|s| s.data.len() + (1usize << s.align))
+            .sum::<usize>()
+        + relatabs.iter().map(|t| t.len() + 8).sum::<usize>()
+        + symtab.len()
+        + 8
+        + strtab.bytes.len()
+        + shstr.bytes.len()
+        + 8
+        + headers * SHDR as usize;
+    let mut body: Vec<u8> = Vec::with_capacity(room);
+    body.resize(EHDR as usize, 0);
     let mut at = EHDR;
     let mut shdrs: Vec<Shdr> = Vec::new();
     // Index 0: the null section header, all zeros.
@@ -606,17 +628,16 @@ pub fn write(
     }
     let shoff = at;
 
-    let mut out =
-        Vec::with_capacity((EHDR + body.len() as u64 + shdrs.len() as u64 * SHDR) as usize);
-    out.extend_from_slice(b"\x7fELF");
-    out.push(2); // ELFCLASS64
-    out.push(1); // ELFDATA2LSB
-    out.push(1); // EV_CURRENT
-    out.push(0); // ELFOSABI_SYSV
-    out.push(0); // ABI version
-    out.extend_from_slice(&[0u8; 7]); // e_ident padding
-    out.extend_from_slice(&ET_REL.to_le_bytes());
-    out.extend_from_slice(
+    let mut ehdr = Vec::with_capacity(EHDR as usize);
+    ehdr.extend_from_slice(b"\x7fELF");
+    ehdr.push(2); // ELFCLASS64
+    ehdr.push(1); // ELFDATA2LSB
+    ehdr.push(1); // EV_CURRENT
+    ehdr.push(0); // ELFOSABI_SYSV
+    ehdr.push(0); // ABI version
+    ehdr.extend_from_slice(&[0u8; 7]); // e_ident padding
+    ehdr.extend_from_slice(&ET_REL.to_le_bytes());
+    ehdr.extend_from_slice(
         &if target.is_arm64() {
             EM_AARCH64
         } else {
@@ -624,22 +645,28 @@ pub fn write(
         }
         .to_le_bytes(),
     );
-    out.extend_from_slice(&1u32.to_le_bytes()); // e_version
-    out.extend_from_slice(&0u64.to_le_bytes()); // e_entry
-    out.extend_from_slice(&0u64.to_le_bytes()); // e_phoff
-    out.extend_from_slice(&shoff.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes()); // e_flags
-    out.extend_from_slice(&(EHDR as u16).to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes()); // e_phentsize
-    out.extend_from_slice(&0u16.to_le_bytes()); // e_phnum
-    out.extend_from_slice(&(SHDR as u16).to_le_bytes());
-    out.extend_from_slice(&(shdrs.len() as u16).to_le_bytes());
-    out.extend_from_slice(&((shdrs.len() - 1) as u16).to_le_bytes()); // e_shstrndx
-    out.extend_from_slice(&body);
-    for h in &shdrs {
-        h.write(&mut out);
+    ehdr.extend_from_slice(&1u32.to_le_bytes()); // e_version
+    ehdr.extend_from_slice(&0u64.to_le_bytes()); // e_entry
+    ehdr.extend_from_slice(&0u64.to_le_bytes()); // e_phoff
+    ehdr.extend_from_slice(&shoff.to_le_bytes());
+    ehdr.extend_from_slice(&0u32.to_le_bytes()); // e_flags
+    ehdr.extend_from_slice(&(EHDR as u16).to_le_bytes());
+    ehdr.extend_from_slice(&0u16.to_le_bytes()); // e_phentsize
+    ehdr.extend_from_slice(&0u16.to_le_bytes()); // e_phnum
+    ehdr.extend_from_slice(&(SHDR as u16).to_le_bytes());
+    ehdr.extend_from_slice(&(shdrs.len() as u16).to_le_bytes());
+    ehdr.extend_from_slice(&((shdrs.len() - 1) as u16).to_le_bytes()); // e_shstrndx
+    for (at, byte) in body.iter_mut().zip(ehdr) {
+        *at = byte;
     }
-    Ok(out)
+    for h in &shdrs {
+        h.write(&mut body);
+    }
+    crate::profile::work(
+        crate::profile::Work::ObjectBytesCopied,
+        usize::from(body.capacity() > room) * body.len(),
+    );
+    Ok(body)
 }
 
 #[cfg(test)]
