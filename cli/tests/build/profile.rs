@@ -488,6 +488,32 @@ fn an_object_is_written_without_copying_it() {
     assert_eq!(work_count(&run.all(), "object bytes copied"), Some(0.0));
 }
 
+/// **A unit's symbols are put in their table in one pass.** An ELF object
+/// lists its local symbols before its global ones, and each keeps the order
+/// it was asked for in, so two builds of a program write the same bytes. A
+/// program of many functions, local and shared glue among them, builds twice
+/// to the same bytes and runs.
+#[test]
+fn an_object_s_symbols_keep_their_order_and_the_build_is_reproducible() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::profile", &why);
+        return;
+    }
+    let n = 600;
+    let (items, body) = many_recursive(n);
+    let scratch = large_shape("native", &items, &body);
+    scratch
+        .run(&["build", "//app", "--check-reproducible"])
+        .ok();
+    scratch.run(&["build", "//app"]).ok();
+    let binary = scratch.path(&format!(".buri/out/native/{}/app/app", host_variant()));
+    let ran = std::process::Command::new(binary).output().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&ran.stdout),
+        format!("{}\n", n * (n + 1) / 2)
+    );
+}
+
 /// **A unit's relocations come out in address order, so writing its object
 /// sorts none.** Each call's relocation is recorded where the call is laid
 /// out, each pool word's where its slot is, and an entry's shims' between the

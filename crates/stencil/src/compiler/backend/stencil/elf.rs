@@ -144,13 +144,10 @@ struct Strtab<'a> {
 }
 
 impl<'a> Strtab<'a> {
-    /// Room for `names` names up front, so the map never grows.
-    fn new(names: usize) -> Strtab<'a> {
-        let mut seen = crate::hash::Map::default();
-        seen.reserve(names);
+    fn new() -> Strtab<'a> {
         Strtab {
             bytes: vec![0],
-            seen,
+            seen: crate::hash::Map::default(),
         }
     }
     /// Every name asked for is a section's or a symbol's, and none is empty.
@@ -267,24 +264,27 @@ pub fn write(
 ) -> Result<Vec<u8>, String> {
     // ELF requires every `STB_LOCAL` symbol to precede every other one, and
     // `sh_info` to say where the boundary is. The caller's indices mean nothing
-    // after that sort, so they are remapped here — the same rewrite
+    // after that partition, so they are remapped here — the same rewrite
     // `object.rs` does for `LC_DYSYMTAB`, for the same reason.
     //
-    // A *stable* partition rather than a sort, so that two symbols of the same
-    // binding keep the order the caller pushed them in and the output stays a
-    // function of the input.
-    let mut order: Vec<(usize, &Symbol)> = symbols.iter().enumerate().collect();
-    order.sort_by_key(|(_, s)| s.global);
-    let nlocal = order.iter().filter(|(_, s)| !s.global).count() + 1; // +1 for the null symbol at index 0.
-                                                                      // Each caller index's slot in the table, past the null symbol: the inverse
-                                                                      // permutation.
-    let mut slots: Vec<(usize, usize)> = order
+    // A *stable* partition, so that two symbols of the same binding keep the
+    // order the caller pushed them in and the output stays a function of the
+    // input. Two passes rather than a sort: the keys are one bit.
+    let mut order: Vec<(usize, &Symbol)> = Vec::with_capacity(symbols.len());
+    order.extend(symbols.iter().enumerate().filter(|(_, s)| !s.global));
+    let nlocal = order.len() + 1; // +1 for the null symbol at index 0.
+    order.extend(symbols.iter().enumerate().filter(|(_, s)| s.global));
+    // Each caller index's slot in the table, past the null symbol: the next
+    // free one among its binding's.
+    let (mut local, mut global) = (1, nlocal);
+    let slot: Vec<usize> = symbols
         .iter()
-        .enumerate()
-        .map(|(new, (old, _))| (*old, new + 1))
+        .map(|s| {
+            let next = if s.global { &mut global } else { &mut local };
+            *next += 1;
+            *next - 1
+        })
         .collect();
-    slots.sort_unstable();
-    let slot: Vec<usize> = slots.into_iter().map(|(_, new)| new).collect();
 
     // Section numbering: 0 is the mandatory null section, then one `.group` per
     // grouped section (the gABI wants a group before its members), then the
@@ -308,10 +308,13 @@ pub fn write(
     }
 
     // ---- names -----------------------------------------------------------
-    // Section names repeat (every carved glue section is `.text`), so only
-    // the symbol names, which are unique, size their table up front.
-    let mut shstr = Strtab::new(0);
-    let mut strtab = Strtab::new(symbols.len());
+    // Section names repeat (every carved glue section is `.text`), so their
+    // table looks each one up. Symbol names are unique, so theirs is each
+    // name in turn, sized up front and looked up never.
+    let mut shstr = Strtab::new();
+    let mut strtab: Vec<u8> =
+        Vec::with_capacity(1 + symbols.iter().map(|s| s.name.len() + 1).sum::<usize>());
+    strtab.push(0);
     // Laid out in the order the headers are written, so that the string table
     // is a function of the section list alone.
     let sec_name: Vec<u32> = sections.iter().map(|s| shstr.add(s.name)).collect();
@@ -336,7 +339,9 @@ pub fn write(
     let mut symtab: Vec<u8> = Vec::with_capacity((order.len() + 1) * SYM as usize);
     symtab.resize(SYM as usize, 0); // the null symbol
     for (_, s) in &order {
-        let name = strtab.add(s.name.as_str());
+        let name = strtab.len() as u32;
+        strtab.extend_from_slice(s.name.as_bytes());
+        strtab.push(0);
         let (shndx, value, kind) = match &s.defined {
             None => (0u16, 0u64, STT_NOTYPE),
             Some(d) => {
@@ -422,7 +427,7 @@ pub fn write(
         + relatabs.iter().map(|t| t.len() + 8).sum::<usize>()
         + symtab.len()
         + 8
-        + strtab.bytes.len()
+        + strtab.len()
         + shstr.bytes.len()
         + 8
         + headers * SHDR as usize;
@@ -582,7 +587,7 @@ pub fn write(
     });
 
     let symtab_off = place(&mut body, &mut at, &symtab, 8);
-    let strtab_off = place(&mut body, &mut at, &strtab.bytes, 1);
+    let strtab_off = place(&mut body, &mut at, &strtab, 1);
     let shstrtab_off = place(&mut body, &mut at, &shstr.bytes, 1);
     // The string table `.symtab` names is the one written immediately after it.
     let strtab_index = symtab_index + 1;
@@ -602,7 +607,7 @@ pub fn write(
         kind: SHT_STRTAB,
         flags: 0,
         offset: strtab_off,
-        size: strtab.bytes.len() as u64,
+        size: strtab.len() as u64,
         link: 0,
         info: 0,
         align: 1,
@@ -694,7 +699,7 @@ mod tests {
     /// table is the names in the order first asked for.
     #[test]
     fn a_string_table_writes_each_name_once() {
-        let mut t = Strtab::new(0);
+        let mut t = Strtab::new();
         let a = t.add("f");
         let b = t.add("f2");
         assert_eq!((t.add("f"), t.add("f2")), (a, b));
