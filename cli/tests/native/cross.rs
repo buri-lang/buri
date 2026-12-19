@@ -164,6 +164,46 @@ fn hello_case() {
     }
 }
 
+/// A Linux release binary links `std` without its backtrace symbolizer, as a
+/// macOS one does: the symbolizer's crates were most of a small program's
+/// code. Their names are in the binary whenever their code is.
+#[test]
+fn a_linux_release_binary_carries_no_backtrace_symbolizer() {
+    require_cross();
+    let scratch = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("cross-symbolizer-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    let repo = scratch.join("repo");
+    write_repo(&repo);
+    let home = crate::sweep::kept::shared_cross_home();
+    crate::sweep::kept::warm_cross_runtime();
+
+    let out = buri(&repo, home)
+        .args([
+            "build",
+            "//cmd/hello",
+            "--release",
+            "--output=native/linux-x86_64",
+        ])
+        .capped_output()
+        .expect("run buri build");
+    assert!(
+        out.status.success(),
+        "the cross release build failed:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let artifact = repo.join(".buri/out/native/linux-x86_64/cmd/hello/hello");
+    let bytes = std::fs::read(&artifact).expect("the cross-built artifact");
+    for name in ["gimli", "addr2line", "rustc_demangle"] {
+        assert!(
+            !bytes.windows(name.len()).any(|w| w == name.as_bytes()),
+            "the release binary still links {name}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
 /// A generator writing the module `word`, which exports `word`: the text of
 /// its one input.
 const WORD_TOOL: &str = r#"from "core/buri/ast" import * as ast;
