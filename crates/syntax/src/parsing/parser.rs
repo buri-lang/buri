@@ -83,14 +83,21 @@ impl Cache {
         if let Some(hit) = self.entries.get(&file) {
             return hit.clone();
         }
-        let parsed = keeping_trivia(parse_inner(
+        let (parsed, kept) = parse_inner(
             text,
             text.clone(),
             file,
             allow_bodyless,
             Pass::First,
             self.lexical,
-        ));
+        );
+        // A bodyless file is mostly the standard library's, which no build
+        // keys by its comments.
+        let parsed = if allow_bodyless {
+            parsed
+        } else {
+            keeping_trivia((parsed, kept))
+        };
         let entry = (
             std::sync::Arc::new(parsed.module),
             std::sync::Arc::new(parsed.errors),
@@ -196,14 +203,7 @@ pub fn parse_shared(text: &SourceText, file: FileId, lexical: bool) -> Parsed {
 /// [`parse_stdlib`] of text held elsewhere, which the tree shares rather than
 /// copies.
 pub fn parse_stdlib_shared(text: &SourceText, file: FileId, lexical: bool) -> Parsed {
-    keeping_trivia(parse_inner(
-        text,
-        text.clone(),
-        file,
-        true,
-        Pass::First,
-        lexical,
-    ))
+    parse_inner(text, text.clone(), file, true, Pass::First, lexical).0
 }
 
 /// A parse with [`Module::trivia`] kept when it found no error, for a build
