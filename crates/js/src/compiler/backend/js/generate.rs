@@ -179,61 +179,34 @@ pub struct Gen<'a> {
 type Expansion = Box<[Vec<(usize, bool)>]>;
 
 /// The runtime's exports, so a missing one is a build error rather than a
-/// `ReferenceError` at run time. Scanned once per process.
-fn runtime_names() -> &'static HashSet<String> {
-    static NAMES: OnceLock<HashSet<String>> = OnceLock::new();
-    NAMES.get_or_init(scan_runtime_names)
+/// `ReferenceError` at run time. Sorted, by `build.rs`.
+fn runtime_names() -> &'static [&'static str] {
+    include!(concat!(env!("OUT_DIR"), "/runtime_names.rs"))
 }
 
-/// The runtime's top-level declarations, as written or stripped. Split,
-/// stripped and scanned for identifiers once per process.
+/// The runtime's top-level declarations, as written or stripped, each cut out
+/// by `build.rs`.
 fn runtime_declarations(pretty: bool) -> &'static [RuntimeDecl] {
-    static SPLIT: OnceLock<Vec<(String, String)>> = OnceLock::new();
+    // `(name, written start, written end, stripped start, stripped end)`.
+    const DECLS: &[(&str, usize, usize, usize, usize)] =
+        include!(concat!(env!("OUT_DIR"), "/runtime_decls.rs"));
+    const STRIPPED: &str = include_str!(concat!(env!("OUT_DIR"), "/runtime.stripped.js"));
     static WRITTEN: OnceLock<Vec<RuntimeDecl>> = OnceLock::new();
-    static STRIPPED: OnceLock<Vec<RuntimeDecl>> = OnceLock::new();
-    let split = || {
-        SPLIT.get_or_init(|| {
-            javascript::split_declarations(crate::compiler::backend::js::runtime_source())
-        })
+    static SHORT: OnceLock<Vec<RuntimeDecl>> = OnceLock::new();
+    let (text, which) = if pretty {
+        (crate::compiler::backend::js::runtime_source(), &WRITTEN)
+    } else {
+        (STRIPPED, &SHORT)
     };
-    if pretty {
-        return WRITTEN.get_or_init(|| {
-            split()
-                .iter()
-                .map(|(name, src)| RuntimeDecl::new(name.clone(), src.clone()))
-                .collect()
-        });
-    }
-    STRIPPED.get_or_init(|| {
-        split()
+    which.get_or_init(|| {
+        DECLS
             .iter()
-            .map(|(name, src)| RuntimeDecl::new(name.clone(), javascript::strip(src)))
+            .map(|&(name, a, b, c, d)| {
+                let at = if pretty { a..b } else { c..d };
+                RuntimeDecl::new(name, text.get(at).unwrap_or_default())
+            })
             .collect()
     })
-}
-
-fn scan_runtime_names() -> HashSet<String> {
-    let src = crate::compiler::backend::js::runtime_source();
-    // A declared name is the run of identifier bytes from a `$` that a keyword
-    // stands right before. One pass over the `$`s finds them all, where a
-    // search of the whole source per keyword read it three times.
-    src.match_indices('$')
-        .filter_map(|(at, _)| {
-            let (before, from) = src.split_at(at);
-            ["function ", "const ", "let "]
-                .iter()
-                .any(|kw| before.ends_with(kw))
-                .then_some(from)
-        })
-        .map(|from| {
-            let name = from
-                .bytes()
-                .skip(1)
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'$')
-                .count();
-            String::from(from.split_at(1 + name).0)
-        })
-        .collect()
 }
 
 impl<'a> Gen<'a> {
@@ -968,9 +941,8 @@ fn split_chunks(
     let declared: HashSet<String> = kept
         .iter()
         .filter_map(|s| match s {
-            Stmt::Func { name, .. }
-            | Stmt::Var { name, .. }
-            | Stmt::RawDecl(RuntimeDecl { name, .. }) => Some(name.clone()),
+            Stmt::Func { name, .. } | Stmt::Var { name, .. } => Some(name.clone()),
+            Stmt::RawDecl(decl) => Some(decl.name.to_string()),
             _ => None,
         })
         .collect();
@@ -1202,7 +1174,7 @@ fn local_name(i: usize, original: &str) -> String {
 
 impl<'a> Gen<'a> {
     pub(crate) fn runtime_has(&self, name: &str) -> bool {
-        runtime_names().contains(name)
+        runtime_names().binary_search(&name).is_ok()
     }
 
     /// The primitive a value of `ty` is: its own, or the word a `derive
@@ -3937,7 +3909,10 @@ pub fn check_intrinsics(missing: &[String]) -> Vec<String> {
     let known = runtime_names();
     missing
         .iter()
-        .filter(|m| !known.contains(&format!("${}", m.replace('.', "_"))))
+        .filter(|m| {
+            let name = format!("${}", m.replace('.', "_"));
+            known.binary_search(&name.as_str()).is_err()
+        })
         .cloned()
         .collect()
 }
@@ -3961,6 +3936,29 @@ mod tests {
         let mut out = Vec::new();
         survey_args(e, false, &mut out);
         out
+    }
+
+    /// `build.rs` bakes the runtime's declarations and names; they are what
+    /// splitting and stripping it here would answer.
+    #[test]
+    fn the_baked_runtime_is_the_runtime_split_and_stripped() {
+        let src = crate::compiler::backend::js::runtime_source();
+        let split = javascript::split_declarations(src);
+        let baked = |pretty: bool| {
+            runtime_declarations(pretty)
+                .iter()
+                .map(|d| (d.name.to_string(), d.src.to_string()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(baked(true), split);
+        let stripped: Vec<_> = (split.iter())
+            .map(|(name, src)| (name.clone(), javascript::strip(src)))
+            .collect();
+        assert_eq!(baked(false), stripped);
+        assert_eq!(
+            runtime_names(),
+            super::super::runtime_text::declared_names(src)
+        );
     }
 
     /// The shape every runtime forwarder has: each argument once, in order,
@@ -4041,7 +4039,7 @@ mod tests {
         let names = runtime_names();
         for name in names.iter().filter_map(|n| n.strip_suffix("Await")) {
             assert!(
-                names.iter().any(|n| n == name),
+                names.contains(&name),
                 "`{name}Await` has no `{name}` beside it, so nothing ever reaches it"
             );
             let key = name.trim_start_matches('$').replace('_', ".");
@@ -4061,7 +4059,7 @@ mod tests {
             assert!(crate::compiler::backend::intrinsic_keys::ctx_step_key(key));
             let name = format!("${}Await", key.replace('.', "_"));
             assert!(
-                names.contains(&name),
+                names.contains(&name.as_str()),
                 "`{key}` hands its step the context, so the runtime needs `{name}`"
             );
         }

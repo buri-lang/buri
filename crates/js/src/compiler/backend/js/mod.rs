@@ -15,6 +15,7 @@ pub mod generate;
 pub mod intrinsics;
 pub mod javascript;
 pub mod park;
+mod runtime_text;
 
 use crate::compiler::backend::{Backend, Emitted, Options, Profile};
 use crate::compiler::middle::monomorphize::Program;
