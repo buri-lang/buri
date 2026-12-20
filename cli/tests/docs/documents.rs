@@ -75,7 +75,6 @@ fn heap_ok(what: &str, out: &std::process::Output) {
 const STANDALONE: &[&str] = &[
     "README.md",
     "crates/docs/src/docs/SPEC.md",
-    ".notes/non-goals.md",
     "cli/tests/README.md",
 ];
 
@@ -962,9 +961,8 @@ fn no_document_invents_a_flag() {
     let known: Vec<&str> = buri::commands::FLAGS.iter().map(|f| f.name).collect();
     let mut invented = Vec::new();
     for doc in &documents() {
-        // `.notes/` audits the gaps, so naming an absent flag is its job.
         // `cli/tests/README.md` documents `cargo`, not `buri`.
-        if doc.starts_with(".notes/") || doc.as_str() == "cli/tests/README.md" {
+        if doc.as_str() == "cli/tests/README.md" {
             continue;
         }
         let text = read(doc);
