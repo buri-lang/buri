@@ -12,12 +12,17 @@ const USABLE: u64 = 64 << 20;
 /// The headroom left below the engine's limit, as a native stack's guard.
 const GUARD: u64 = 1 << 20;
 
-/// `bun`'s executable fixes its main thread's stack on macOS at 18 MiB,
-/// whatever the soft limit, so it gets no more than that less its guard.
+/// The stack `bun` gets out of `usable`. Its executable fixes its main
+/// thread's stack on macOS at 18 MiB, whatever the soft limit, so there it
+/// gets no more than that less its guard.
 #[cfg(target_os = "macos")]
-const BUN: u64 = 17 << 20;
+fn bun(usable: u64) -> u64 {
+    usable.min(17 << 20)
+}
 #[cfg(not(target_os = "macos"))]
-const BUN: u64 = u64::MAX;
+fn bun(usable: u64) -> u64 {
+    usable
+}
 
 /// `command`, which starts the engine `program`, told to use the stack.
 pub fn engine<'c>(command: &'c mut Command, program: &str) -> &'c mut Command {
@@ -29,10 +34,7 @@ pub fn engine<'c>(command: &'c mut Command, program: &str) -> &'c mut Command {
         command.arg(format!("--stack-size={}", usable >> 10));
     }
     if name.starts_with("bun") {
-        command.env(
-            "BUN_JSC_maxPerThreadStackUsage",
-            usable.min(BUN).to_string(),
-        );
+        command.env("BUN_JSC_maxPerThreadStackUsage", bun(usable).to_string());
     }
     command
 }
