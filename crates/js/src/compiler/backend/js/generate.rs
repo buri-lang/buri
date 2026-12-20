@@ -1399,8 +1399,63 @@ fn shareable(e: &Expr) -> bool {
     }
 }
 
+/// Whether [`Gen::test`] can say anything about this pattern, so building the
+/// subject it would be asked about is worth it.
+fn tested(p: &typed::Pattern) -> bool {
+    match &p.kind {
+        PatKind::Wild | PatKind::Unit | PatKind::Error | PatKind::Int(..) | PatKind::Float(_) => {
+            false
+        }
+        PatKind::Bind { sub, .. } => sub.as_ref().is_some_and(|s| tested(s)),
+        _ => true,
+    }
+}
+
+/// Whether [`Gen::bind`] or [`Gen::bind_assignments`] does anything for this
+/// pattern, so building the subject they would be handed is worth it. An
+/// or-pattern's bindings are its test's to assign.
+fn binds(p: &typed::Pattern) -> bool {
+    !matches!(
+        &p.kind,
+        PatKind::Wild
+            | PatKind::Unit
+            | PatKind::Error
+            | PatKind::Int(..)
+            | PatKind::Float(_)
+            | PatKind::Bool(_)
+            | PatKind::Number { .. }
+            | PatKind::Str(_)
+            | PatKind::Char(_)
+            | PatKind::Or(_)
+    )
+}
+
 fn const_name(i: usize) -> String {
-    format!("$k{i}")
+    // By hand rather than `format!`: one is made for every constant a
+    // function uses, and the formatting machinery costs more than the name.
+    let mut digits = [0u8; 20];
+    let mut at = digits.len();
+    let mut n = i;
+    loop {
+        at = at.saturating_sub(1);
+        if let Some(d) = digits.get_mut(at) {
+            *d = b'0'.saturating_add(u8::try_from(n % 10).unwrap_or(0));
+        }
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    let mut name = String::with_capacity(22);
+    name.push_str("$k");
+    name.extend(
+        digits
+            .get(at..)
+            .unwrap_or_default()
+            .iter()
+            .map(|&d| char::from(d)),
+    );
+    name
 }
 
 /// The `i` whose [`const_name`] `name` is, if it is one. Nothing else the
@@ -2237,11 +2292,13 @@ impl<'a> Gen<'a> {
             PatKind::Tuple(ps) => self.all_tests(
                 ps.iter()
                     .enumerate()
+                    .filter(|(_, p)| tested(p))
                     .map(|(i, p)| (p, Expr::index(subject.clone(), Expr::Num(F64(i as f64))))),
             ),
             PatKind::Struct { con, fields } => {
                 let parts: Vec<(&typed::Pattern, Expr)> = fields
                     .iter()
+                    .filter(|f| tested(&f.pattern))
                     .map(|f| (&f.pattern, self.field_of(*con, subject, f.index.index())))
                     .collect();
                 self.all_tests(parts.into_iter())
@@ -2266,8 +2323,12 @@ impl<'a> Gen<'a> {
                         return Some(present);
                     }
                     let inner = self.option_value(subject.clone(), nested);
-                    return match self.all_tests(fields.iter().map(|f| (&f.pattern, inner.clone())))
-                    {
+                    return match self.all_tests(
+                        fields
+                            .iter()
+                            .filter(|f| tested(&f.pattern))
+                            .map(|f| (&f.pattern, inner.clone())),
+                    ) {
                         Some(t) => Some(Expr::bin(BinOp::And, present, t)),
                         None => Some(present),
                     };
@@ -2282,7 +2343,7 @@ impl<'a> Gen<'a> {
                     Expr::bin(BinOp::StrictEq, tag, Expr::Num(F64(variant.index() as f64)));
                 // A single-variant enum needs no tag test.
                 if self.tables.tycon(*con).variants().len() == 1 {
-                    return self.all_tests(fields.iter().map(|f| {
+                    return self.all_tests(fields.iter().filter(|f| tested(&f.pattern)).map(|f| {
                         (
                             &f.pattern,
                             Expr::index(
@@ -2292,15 +2353,17 @@ impl<'a> Gen<'a> {
                         )
                     }));
                 }
-                if let Some(inner) = self.all_tests(fields.iter().map(|f| {
-                    (
-                        &f.pattern,
-                        Expr::index(
-                            subject.clone(),
-                            Expr::Num(F64((f.index.index() + 1) as f64)),
-                        ),
-                    )
-                })) {
+                if let Some(inner) =
+                    self.all_tests(fields.iter().filter(|f| tested(&f.pattern)).map(|f| {
+                        (
+                            &f.pattern,
+                            Expr::index(
+                                subject.clone(),
+                                Expr::Num(F64((f.index.index() + 1) as f64)),
+                            ),
+                        )
+                    }))
+                {
                     cond = Expr::bin(BinOp::And, cond, inner);
                 }
                 Some(cond)
@@ -2316,6 +2379,7 @@ impl<'a> Gen<'a> {
                     elems
                         .iter()
                         .enumerate()
+                        .filter(|(_, p)| tested(p))
                         .map(|(i, p)| (p, Expr::index(subject.clone(), Expr::Num(F64(i as f64))))),
                 ) {
                     cond = Expr::bin(BinOp::And, cond, inner);
@@ -2385,7 +2449,7 @@ impl<'a> Gen<'a> {
                 }
             }
             PatKind::Tuple(ps) => {
-                for (i, p) in ps.iter().enumerate() {
+                for (i, p) in ps.iter().enumerate().filter(|(_, p)| binds(p)) {
                     self.bind(
                         p,
                         &Expr::index(subject.clone(), Expr::Num(F64(i as f64))),
@@ -2394,7 +2458,7 @@ impl<'a> Gen<'a> {
                 }
             }
             PatKind::Struct { con, fields } => {
-                for f in fields {
+                for f in fields.iter().filter(|f| binds(&f.pattern)) {
                     let field = self.field_of(*con, subject, f.index.index());
                     self.bind(&f.pattern, &field, out);
                 }
@@ -2407,7 +2471,7 @@ impl<'a> Gen<'a> {
                     }
                     return;
                 }
-                for f in fields {
+                for f in fields.iter().filter(|f| binds(&f.pattern)) {
                     self.bind(
                         &f.pattern,
                         &Expr::index(
@@ -2419,7 +2483,7 @@ impl<'a> Gen<'a> {
                 }
             }
             PatKind::Array { elems, rest, .. } => {
-                for (i, p) in elems.iter().enumerate() {
+                for (i, p) in elems.iter().enumerate().filter(|(_, p)| binds(p)) {
                     self.bind(
                         p,
                         &Expr::index(subject.clone(), Expr::Num(F64(i as f64))),
@@ -2521,7 +2585,7 @@ impl<'a> Gen<'a> {
                 }
             }
             PatKind::Tuple(ps) => {
-                for (i, p) in ps.iter().enumerate() {
+                for (i, p) in ps.iter().enumerate().filter(|(_, p)| binds(p)) {
                     self.bind_assignments(
                         p,
                         &Expr::index(subject.clone(), Expr::Num(F64(i as f64))),
@@ -2530,7 +2594,7 @@ impl<'a> Gen<'a> {
                 }
             }
             PatKind::Struct { con, fields } => {
-                for f in fields {
+                for f in fields.iter().filter(|f| binds(&f.pattern)) {
                     let field = self.field_of(*con, subject, f.index.index());
                     self.bind_assignments(&f.pattern, &field, out);
                 }
@@ -2543,7 +2607,7 @@ impl<'a> Gen<'a> {
                     }
                     return;
                 }
-                for f in fields {
+                for f in fields.iter().filter(|f| binds(&f.pattern)) {
                     self.bind_assignments(
                         &f.pattern,
                         &Expr::index(
@@ -2555,7 +2619,7 @@ impl<'a> Gen<'a> {
                 }
             }
             PatKind::Array { elems, rest, .. } => {
-                for (i, p) in elems.iter().enumerate() {
+                for (i, p) in elems.iter().enumerate().filter(|(_, p)| binds(p)) {
                     self.bind_assignments(
                         p,
                         &Expr::index(subject.clone(), Expr::Num(F64(i as f64))),
@@ -3936,6 +4000,14 @@ mod tests {
         let mut out = Vec::new();
         survey_args(e, false, &mut out);
         out
+    }
+
+    #[test]
+    fn a_constant_name_spells_its_index() {
+        for i in [0, 7, 10, 99, 1234, usize::MAX] {
+            assert_eq!(const_name(i), format!("$k{i}"));
+            assert_eq!(const_index(&const_name(i)), Some(i));
+        }
     }
 
     /// `build.rs` bakes the runtime's declarations and names; they are what
