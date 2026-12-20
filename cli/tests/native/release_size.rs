@@ -244,7 +244,7 @@ fn a_release_benchmark_program_stays_within_its_bound() {
 
 /// A Linux release binary links `std` without its backtrace symbolizer, as a
 /// macOS one does: the symbolizer's crates were most of a small program's
-/// code. Their names are in the binary whenever their code is.
+/// code. Their names are in what the binary loads whenever their code is.
 #[test]
 fn a_linux_x86_64_release_binary_carries_no_backtrace_symbolizer() {
     symbolizer_case("linux-x86_64", "x86_64-unknown-linux-musl");
@@ -282,11 +282,36 @@ fn symbolizer_case(variant: &str, triple: &str) {
     );
     let artifact = repo.join(format!(".buri/out/native/{variant}/cmd/hello/hello"));
     let bytes = std::fs::read(&artifact).expect("the release artifact");
+    let loaded = loaded_sections(&bytes);
     for name in ["gimli", "addr2line", "rustc_demangle"] {
         assert!(
-            !bytes.windows(name.len()).any(|w| w == name.as_bytes()),
+            !loaded
+                .iter()
+                .any(|s| s.windows(name.len()).any(|w| w == name.as_bytes())),
             "the {variant} release binary still links {name}"
         );
     }
     let _ = std::fs::remove_dir_all(&scratch);
+}
+
+/// The contents of every section an ELF64 little-endian image loads when it
+/// runs (`SHF_ALLOC`), which is where linked code and its strings are.
+///
+/// `std` always compiles `rustc_demangle`, and the link drops its code, but
+/// not its debug information: a toolchain built for Valgrind keeps
+/// `.debug_*`, which names it, and nothing of it runs.
+fn loaded_sections(bytes: &[u8]) -> Vec<&[u8]> {
+    let u16_at = |at: usize| usize::from(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
+    let u64_at = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap()) as usize;
+    assert!(
+        bytes.len() > 64 && bytes[..4] == *b"\x7fELF" && bytes[4] == 2 && bytes[5] == 1,
+        "the artifact is not a little-endian ELF64 image"
+    );
+    let (table, entry, count) = (u64_at(40), u16_at(58), u16_at(60));
+    (0..count)
+        .map(|i| table + i * entry)
+        // SHF_ALLOC, and not SHT_NOBITS, which has no bytes in the file.
+        .filter(|&at| u64_at(at + 8) & 2 != 0 && bytes[at + 4..at + 8] != 8u32.to_le_bytes())
+        .map(|at| &bytes[u64_at(at + 24)..u64_at(at + 24) + u64_at(at + 32)])
+        .collect()
 }
