@@ -128,9 +128,7 @@ export fn main(host: NativeHost): Result<(), Str> {
 /// arm64 macOS measured 102 688 once the line a failing `test` block writes
 /// was linked only into test binaries. x86-64 Linux is held to [`BOUND`]
 /// until it is measured.
-const HELLO_BOUND: u64 = if cfg!(target_os = "macos") {
-    114_688
-} else if cfg!(target_arch = "aarch64") {
+const HELLO_BOUND: u64 = if cfg!(any(target_os = "macos", target_arch = "aarch64")) {
     114_688
 } else {
     BOUND
@@ -200,10 +198,11 @@ const BENCH: &str = include_str!("../../benches/runtime/knucleotide/main.buri");
 ///
 /// Measured at 285 184 bytes on arm64 macOS and 294 224 on arm64 Linux, then
 /// at 235 632 and 258 080 once [`BOUND`]'s two changes landed, and rounded up
-/// like [`BOUND`]. x86-64 Linux is held to the goal itself until it is
-/// measured.
+/// like [`BOUND`]. arm64 macOS measured 219 088 once the line a failing
+/// `test` block writes was linked only into test binaries. x86-64 Linux is
+/// held to the goal itself until it is measured.
 const BENCH_BOUND: u64 = if cfg!(target_os = "macos") {
-    245_760
+    229_376
 } else if cfg!(target_arch = "aarch64") {
     278_528
 } else {
