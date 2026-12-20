@@ -41,7 +41,7 @@ use crate::compiler::middle::monomorphize;
 use crate::compiler::modules::Unit;
 use crate::compiler::semantics::layered::Dense;
 use crate::compiler::semantics::types::FuncIdx;
-use crate::diagnostics::{Diagnostic, Diagnostics, FileId, Span};
+use crate::diagnostics::{Diagnostic, Diagnostics, FileId, SourceMap, Span};
 use crate::json::Value;
 use crate::progress::{self, Kind};
 use std::io::Write;
@@ -2358,7 +2358,8 @@ struct JsSuite {
 /// The suite's answer, from what running its bundle came to.
 ///
 /// A bundle this run emitted that ran to a verdict, or out of time, is worth
-/// running again next time, unless the verdict is one the cache now serves. A
+/// running again next time, unless the verdict is one the cache now serves.
+/// Under `--force` it is kept either way, for the next forced run. A
 /// recorded bundle that could not be run sends its suite to be built, and the
 /// build reports what went wrong.
 fn answer_js(suite: &JsSuite, ran: JsRan, shared: &Shared) -> Done {
@@ -2373,7 +2374,8 @@ fn answer_js(suite: &JsSuite, ran: JsRan, shared: &Shared) -> Done {
     };
     match (&suite.origin, ran) {
         (JsOrigin::Emitted(bundle), JsRan::Ran(ran)) => {
-            let served = matches!(&ran, Ok(cases) if may_cache(cases, &shared.flags));
+            let served =
+                !shared.flags.rerun && matches!(&ran, Ok(cases) if may_cache(cases, &shared.flags));
             let built = (!served).then(|| {
                 let bundle = actions::put_test_bundle(&shared.root, bundle);
                 Built::Bundled(Box::new(Bundled {
@@ -6229,12 +6231,13 @@ fn locate(session: &Session, roots: &[Root], cases: &mut [Case]) {
 /// makes, as `<file>:<line>:<col>` in the file as it is now. The site names
 /// the call's node in the file's syntax tree, which a comment or whitespace
 /// edit since the build does not move. A short site is in `test_file`, the
-/// failing test's; a long one is in the one loaded file with its module tag,
-/// or nowhere.
+/// failing test's; a long one is in the one file with its module tag, or
+/// nowhere.
 fn site_location(session: &Session, site: &str, test_file: Option<FileId>) -> Option<String> {
     use crate::parsing::flat::{ExprId, Kind};
     let site: u64 = site.parse().ok()?;
     let (tag, node) = (site >> 32, ExprId(site as u32));
+    let read;
     let f = if tag == 0 {
         session.map.get(test_file?)
     } else {
@@ -6242,7 +6245,13 @@ fn site_location(session: &Session, site: &str, test_file: Option<FileId>) -> Op
             .map
             .entries()
             .filter(|(_, f)| monomorphize::module_tag(&format!("//{}", f.name)) == tag);
-        tagged.next().filter(|_| tagged.next().is_none())?.1
+        match tagged.next() {
+            Some((_, f)) => tagged.next().is_none().then_some(f)?,
+            None => {
+                read = declared_file(session, tag)?;
+                read.0.get(read.1)
+            }
+        }
     };
     let tree = crate::parsing::parser::parse(&f.text, FileId::NONE)
         .module
@@ -6250,6 +6259,27 @@ fn site_location(session: &Session, site: &str, test_file: Option<FileId>) -> Op
     let call = tree.nodes().get(node.index()).map(|n| n.kind) == Some(Kind::Call);
     let (line, col) = f.line_col(call.then(|| tree.span(node).start)?);
     Some(format!("{}:{line}:{col}", f.name))
+}
+
+/// The one file a package declares whose module tag is `tag`, read from
+/// disk.
+///
+/// A build the cache recalled loaded only the suite's own test files, so a
+/// site in another module of the repository has no loaded file to name it.
+fn declared_file(session: &Session, tag: u64) -> Option<(SourceMap, FileId)> {
+    let ws = &session.workspace;
+    let declared = ws.ids().flat_map(|id| {
+        let dir = &ws.package(id).dir;
+        ws.declared_sources(id)
+            .into_iter()
+            .map(move |s| dir.join(s))
+    });
+    let mut tagged =
+        declared.filter(|p| monomorphize::module_tag(&format!("//{}", ws.rel_of(p))) == tag);
+    let path = tagged.next().filter(|_| tagged.next().is_none())?;
+    let mut map = SourceMap::default();
+    let id = map.load(&ws.rel_of(&path), &path).ok()?;
+    Some((map, id))
 }
 
 /// The diagnostic a suite that ran past its own `timeout_seconds` gets.

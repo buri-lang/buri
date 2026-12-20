@@ -13,3 +13,17 @@ run {
   golden: "again.txt"
   stream: OUT
 }
+
+run {
+  args: ["test", "//lib/money", "--force", "--explain", "--output=js"]
+  exit: 0
+  golden: "first_js.txt"
+  stream: OUT
+}
+
+run {
+  args: ["test", "//lib/money", "--force", "--explain", "--output=js"]
+  exit: 0
+  golden: "again_js.txt"
+  stream: OUT
+}

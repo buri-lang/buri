@@ -1,0 +1,3 @@
+run    test //lib/money node <key>
+run    build //lib/money node <key>
+2 passed, 0 failed, 0 skipped (0.0s)
