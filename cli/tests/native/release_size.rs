@@ -312,8 +312,10 @@ fn symbolizer_case(variant: &str, triple: &str) {
         );
         let size = bytes.len() as u64;
         println!("hello world, release, cross-built for {variant}: {size} bytes");
+        // A toolchain built for Valgrind keeps every symbol and debug section,
+        // so a report names each frame: its size isn't held to the bound.
         assert!(
-            size <= CROSS_HELLO_BOUND,
+            cfg!(feature = "valgrind") || size <= CROSS_HELLO_BOUND,
             "the cross-built {variant} hello world is {size} bytes, over its bound of \
              {CROSS_HELLO_BOUND}"
         );
