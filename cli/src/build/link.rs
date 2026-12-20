@@ -3277,6 +3277,13 @@ impl CDriver {
                 captured
             }
         };
+        // Trimmed on each process's first use, whether the command was just
+        // captured or read back, so the kept record is the driver's whole
+        // command and every process that links for Linux trims the same way.
+        let found = found.map(|replay| match self.target.platform {
+            Platform::Linux => replay.searching_only_where_it_finds(),
+            _ => replay,
+        });
         table.push((key.as_str().to_string(), found.clone()));
         found
     }
@@ -3291,10 +3298,6 @@ impl CDriver {
         }
         Replay::from_dry_run(&String::from_utf8_lossy(&out.stderr), objects)
             .filter(|replay| replay.stands_alone(&self.dir))
-            .map(|replay| match self.target.platform {
-                Platform::Linux => replay.searching_only_where_it_finds(),
-                _ => replay,
-            })
     }
 
     /// Stops replaying this link's command, in this process and, where `keep`
