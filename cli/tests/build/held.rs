@@ -2,9 +2,10 @@
 //! until the test lets it go, so the test decides a race and the scheduler
 //! doesn't.
 
+use crate::harness::hang::Running;
 use crate::harness::{buri_command, indent, Scratch};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 /// A directory of held points, outside the repository so no sweep lists it.
@@ -85,12 +86,18 @@ impl Held {
     }
 
     /// Starts `buri <args>` in `scratch`, held here, its output in files here.
-    pub fn start(&self, scratch: &Scratch, args: &[&str]) -> Child {
+    /// A test that ends first, as one that fails does, kills it.
+    pub fn start(&self, scratch: &Scratch, args: &[&str]) -> Running {
         self.start_with_env(scratch, args, &[])
     }
 
     /// The same, with variables added to its environment.
-    pub fn start_with_env(&self, scratch: &Scratch, args: &[&str], env: &[(&str, &str)]) -> Child {
+    pub fn start_with_env(
+        &self,
+        scratch: &Scratch,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> Running {
         let mut command = buri_command();
         command.envs(env.iter().copied());
         command
@@ -100,7 +107,7 @@ impl Held {
             .stdin(Stdio::null())
             .stdout(std::fs::File::create(self.dir().join("stdout")).unwrap())
             .stderr(std::fs::File::create(self.dir().join("stderr")).unwrap());
-        command.spawn().expect("`buri` starts")
+        Running::new(command.spawn().expect("`buri` starts"))
     }
 
     /// What a run [`Held::start`]ed printed.
@@ -123,4 +130,93 @@ impl Holding {
         // The byte lets `buri` go (`cli/src/hold.rs`).
         std::io::Write::write_all(&mut self.0, b"\n").expect("the held point takes its byte");
     }
+}
+
+/// Whether a process `pid` names is still there.
+fn alive(pid: u32) -> bool {
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    // SAFETY: signal 0 sends nothing; it asks whether `pid` is there.
+    unsafe { kill(i32::try_from(pid).unwrap(), 0) == 0 }
+}
+
+/// Runs `body`, which panics, as a test that fails does.
+fn failing(body: impl FnOnce()) {
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
+    assert!(failed.is_err(), "the failing test passed");
+}
+
+/// A test that fails while `buri` is held leaves no `buri` behind.
+#[test]
+fn a_failed_test_leaves_no_held_buri_running() {
+    let scratch = Scratch::repo("held-failed-buri");
+    scratch.write(
+        "cmd/a/BUILD.buri",
+        "binary {\n    outputs: [{ platform: \"node\" }]\n}\n",
+    );
+    scratch.write(
+        "cmd/a/main.buri",
+        "from \"node\" import { NodeHost };\n\n\
+         export fn main(host: NodeHost): Result<(), Str> {\n    .Ok(())\n}\n",
+    );
+    let held = Held::new("held-failed-buri");
+    held.hold("building", 1);
+    let mut pid = 0;
+    failing(|| {
+        let run = held.start(&scratch, &["build", "//..."]);
+        pid = run.id();
+        let _holding = held.reached("building", 1);
+        panic!("the test fails while `buri` is held");
+    });
+    assert!(
+        !alive(pid),
+        "`buri` {pid} outlived the test that started it"
+    );
+}
+
+/// A test that fails while one of its tests is held leaves no test process
+/// behind.
+#[test]
+fn a_failed_test_leaves_no_held_test_process_running() {
+    let scratch = Scratch::repo("held-failed-runner");
+    scratch.write(
+        "lib/a/BUILD.buri",
+        "library {\n  test { sources: [\"test/a.buri\"] }\n}\n",
+    );
+    scratch.write("lib/a/lib.buri", "export fn one(): Int { 1 }\n");
+    scratch.write(
+        "lib/a/test/a.buri",
+        "from \"//lib/a\" import { one };\n\
+         from \"core/testing/assert\" import * as assert;\n\
+         \ntest \"one\" { assert.equal(one(), 1); }\n",
+    );
+    let held = Held::new("held-failed-runner");
+    held.hold("gate", 1);
+    let gate = held.dir().join("gate-1");
+    let pid_file = held.dir().join("runner");
+    let runner = scratch.write_executable(
+        "gated",
+        &format!(
+            "#!/bin/sh\necho $$ > \"{}\"\nread _ < \"{}\"\nexec \"$@\"\n",
+            pid_file.display(),
+            gate.display()
+        ),
+    );
+    let runner = runner.display().to_string();
+    failing(|| {
+        let _run = held.start_with_env(
+            &scratch,
+            &["test", "//lib/a"],
+            &[("BURI_TEST_RUNNER", &runner), crate::harness::LINKED],
+        );
+        let _holding = held.reached("gate", 1);
+        panic!("the test fails while its test process is held");
+    });
+    let pid: u32 = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(!alive(pid), "test process {pid} outlived the test");
 }

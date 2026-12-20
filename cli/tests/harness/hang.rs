@@ -401,9 +401,10 @@ fn watched(
         }
         let idle = now.saturating_duration_since(progress.at);
         if idle >= cap {
+            let waits = waits(pid);
             stop(child);
             let spent = progress.spent;
-            return Err((start.elapsed(), Why::Stuck { idle, spent }));
+            return Err((start.elapsed(), Why::Stuck { idle, spent, waits }));
         }
         std::thread::sleep(nap.min(cap.saturating_sub(idle)));
         nap = (nap * 2).min(Duration::from_millis(10));
@@ -446,7 +447,7 @@ fn has_run(_pid: u32) -> bool {
 ///
 /// The tree is stopped before it is killed: a killed parent's children move to
 /// `init` and drop out of the walk, and a stopped one cannot fork.
-fn stop(child: &mut Child) {
+fn stop(child: &mut Child) -> Vec<u32> {
     let mut seen: Vec<u32> = Vec::new();
     for _ in 0..TREE_LIMIT {
         let found = tree(child.id());
@@ -465,6 +466,47 @@ fn stop(child: &mut Child) {
     }
     let _ = child.kill();
     let _ = child.wait();
+    seen
+}
+
+/// A child that is killed, with every process under it, if the test that
+/// started it ends first, as a test that fails does: a `buri` held at a point
+/// would otherwise wait for the test for ever.
+pub struct Running(Child);
+
+impl Running {
+    pub fn new(child: Child) -> Running {
+        Running(child)
+    }
+}
+
+impl std::ops::Deref for Running {
+    type Target = Child;
+    fn deref(&self) -> &Child {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Running {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.0
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if matches!(self.0.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        // The processes under the child are not this test's to reap, so the
+        // drop waits until whoever does has, which a later look relies on.
+        let killed = stop(&mut self.0);
+        let start = Instant::now();
+        while killed.iter().any(|&pid| signal(pid, 0)) && start.elapsed() < Duration::from_secs(60)
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 }
 
 const SIGKILL: i32 = 9;
@@ -473,14 +515,13 @@ const SIGSTOP: i32 = 17;
 #[cfg(not(target_os = "macos"))]
 const SIGSTOP: i32 = 19;
 
-fn signal(pid: u32, sig: i32) {
+/// Sends `sig` to `pid`, and answers whether it was there to take it.
+fn signal(pid: u32, sig: i32) -> bool {
     unsafe extern "C" {
         fn kill(pid: i32, sig: i32) -> i32;
     }
-    if let Ok(pid) = i32::try_from(pid) {
-        // SAFETY: `kill` takes two integers; a pid that is gone is an error.
-        unsafe { kill(pid, sig) };
-    }
+    // SAFETY: `kill` takes two integers; a pid that is gone is an error.
+    i32::try_from(pid).is_ok_and(|pid| unsafe { kill(pid, sig) } == 0)
 }
 
 /// Spawn, drain both pipes, and wait under the cap — `Command::output` with a
@@ -766,6 +807,8 @@ enum Why {
     Stuck {
         idle: Duration,
         spent: Option<Duration>,
+        /// Where each process in the tree was waiting, from [`waits`].
+        waits: String,
     },
     /// Past the ceiling on processor time: what the tree had spent, and the
     /// ceiling it went past.
@@ -788,6 +831,7 @@ impl Killed {
             Why::Stuck {
                 idle,
                 spent: Some(spent),
+                ..
             } => format!(
                 "`{what}` was asleep and spending nothing for {:.1}s, so it was killed. It had \
                  been running {ran:.1}s, and its process tree had used {:.1}s of processor time. \
@@ -798,7 +842,9 @@ impl Killed {
                 idle.as_secs_f64(),
                 spent.as_secs_f64()
             ),
-            Why::Stuck { idle, spent: None } => format!(
+            Why::Stuck {
+                idle, spent: None, ..
+            } => format!(
                 "`{what}` did not stop within {:.1}s, so it was killed. This host reports neither \
                  a process's run state nor its processor time, so the bound here is a plain wall \
                  clock and a machine slow enough can trip it.",
@@ -843,10 +889,84 @@ fn report(killed: &Killed) -> String {
          \n\
          The test is `{who}`. Reproduce it with that argv alone; `BURI_HANG_SECS` moves the cap. \
          Without this the job would have run to its `timeout-minutes` and been killed by GitHub \
-         with no test named at all.{}",
+         with no test named at all.{}{}",
         killed.verdict(),
-        killed.said
+        killed.said,
+        match &killed.why {
+            Why::Stuck { waits, .. } => waits.as_str(),
+            _ => "",
+        }
     )
+}
+
+/// Where each process in `pid`'s tree is waiting, for the report of a tree
+/// that stopped: a hang seen once on a machine nobody can look at again is
+/// named by this or by nothing.
+fn waits(pid: u32) -> String {
+    const PROCESSES: usize = 16;
+    let mut out = String::new();
+    for pid in tree(pid).into_iter().take(PROCESSES) {
+        out.push_str(&format!("\n\nprocess {pid}, `{}`:\n", named(pid)));
+        out.push_str(&indent_lines(&waiting(pid)));
+    }
+    out
+}
+
+fn indent_lines(text: &str) -> String {
+    text.lines().map(|line| format!("    {line}\n")).collect()
+}
+
+/// `sample`'s call graph of each thread, cut to the lines a reader needs.
+#[cfg(target_os = "macos")]
+fn waiting(pid: u32) -> String {
+    const LINES: usize = 80;
+    const WIDTH: usize = 160;
+    let Ok(out) = std::process::Command::new("/usr/bin/sample")
+        .args([&pid.to_string(), "1"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return String::from("`sample` did not start");
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .skip_while(|line| !line.starts_with("Call graph:"))
+        .skip(1)
+        .take_while(|line| !line.trim().is_empty())
+        .take(LINES)
+        .map(|line| line.chars().take(WIDTH).collect::<String>() + "\n")
+        .collect()
+}
+
+/// Each thread's kernel wait and system call, from `/proc`.
+#[cfg(target_os = "linux")]
+fn waiting(pid: u32) -> String {
+    let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+        return String::from("gone");
+    };
+    let read = |task: &std::path::Path, name: &str| {
+        std::fs::read_to_string(task.join(name))
+            .map_or_else(|_| String::from("?"), |text| text.trim().to_string())
+    };
+    tasks
+        .flatten()
+        .map(|task| {
+            let task = task.path();
+            let task = task.as_path();
+            format!(
+                "thread {}: waiting in {}, system call {}\n",
+                read(task, "comm"),
+                read(task, "wchan"),
+                read(task, "syscall")
+            )
+        })
+        .collect()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn waiting(_pid: u32) -> String {
+    String::from("this host does not say")
 }
 
 // ---------------------------------------------------------------------------
@@ -1358,6 +1478,16 @@ mod hang_tests {
             said.contains("the_cap_fires_and_names_what_it_killed"),
             "the cap fired and did not name the test it fired in, which is the one thing a \
              job-level timeout cannot do: {said:?}"
+        );
+        // Where it was waiting, for a hang nobody can look at again.
+        let waiting = if cfg!(target_os = "macos") {
+            "nanosleep"
+        } else {
+            "system call"
+        };
+        assert!(
+            said.contains(&format!("process {id}, `")) && said.contains(waiting),
+            "the cap fired and did not say where `sleep` was waiting: {said:?}"
         );
 
         // Killed, not merely abandoned: `wait_capped` reaps the child before it

@@ -43,7 +43,7 @@ fn clock(held: &Held, secs: u64) {
 
 /// `buri` running on a pseudo-terminal.
 struct Terminal {
-    child: std::process::Child,
+    child: crate::harness::hang::Running,
     bytes: Arc<Mutex<Vec<u8>>>,
     reader: Option<std::thread::JoinHandle<()>>,
 }
@@ -148,7 +148,7 @@ impl Terminal {
             }
         });
         Terminal {
-            child,
+            child: crate::harness::hang::Running::new(child),
             bytes,
             reader: Some(reader),
         }
@@ -835,4 +835,28 @@ fn buri_build_shows_its_builds() {
     let (status, screen) = term.finish();
     assert!(status.success(), "{}", indent(&screen.text()));
     assert!(!screen.has_block(), "{}", indent(&screen.text()));
+}
+
+/// A test that fails while `buri` is held on its terminal leaves no `buri`
+/// behind.
+#[test]
+fn a_failed_test_leaves_no_buri_running_on_its_terminal() {
+    if !native() {
+        return;
+    }
+    let scratch = Scratch::repo("progress-failed");
+    suite(&scratch, "a", 1);
+    let held = Held::new("progress-failed");
+    held.hold("begun", "test-lib_a");
+    let mut pid = 0;
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let term = Terminal::start(&held, &scratch, &["test"], &[], ROOMY);
+        pid = term.child.id();
+        let _running = held.reached("begun", "test-lib_a");
+        panic!("the test fails while `buri` is held");
+    }));
+    assert!(failed.is_err(), "the failing test passed");
+    // SAFETY: signal 0 sends nothing; it asks whether `pid` is there.
+    let alive = unsafe { kill(pid as i32, 0) } == 0;
+    assert!(!alive, "`buri` {pid} outlived the test that started it");
 }
