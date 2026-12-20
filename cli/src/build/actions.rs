@@ -5717,11 +5717,10 @@ fn image_cached(
             &key,
         )
     };
-    if !flags.force {
-        if let Some(entry) = cache.entry(&key) {
-            explain(crate::build::cache::Status::Cached);
-            return Ok((key, entry));
-        }
+    // Only `buri test` links an image, and its `--force` keeps the build cache.
+    if let Some(entry) = cache.entry(&key) {
+        explain(crate::build::cache::Status::Cached);
+        return Ok((key, entry));
     }
     let bytes = {
         let _phase = crate::profile::enter(crate::profile::Phase::Link);
