@@ -282,6 +282,11 @@ pub struct State {
     /// read at — which is why the two can be warm at once with no lock between
     /// them. See `super::sweep`.
     pub sweeps: super::sweep::Sweeps,
+    /// Where analyses allocate: see [`crate::allocator::Lane`].
+    lane: crate::allocator::Lane,
+    /// Where the work of one publish allocates, apart from the analyses it
+    /// asks for: see [`State::in_scratch`].
+    scratch: crate::allocator::Lane,
 }
 
 /// The edits this server has asked the client to write, and the command each
@@ -604,6 +609,8 @@ impl State {
             build_file_edits: BTreeMap::new(),
             work: Work::default(),
             sweeps: super::sweep::Sweeps::new(),
+            lane: crate::allocator::Lane::new(),
+            scratch: crate::allocator::Lane::new(),
         }
     }
 
@@ -659,6 +666,15 @@ impl State {
             sources.forget(path);
         }
         self.package_keys.clear();
+    }
+
+    /// Runs `work` in the server's scratch lane: see [`crate::allocator::Lane`].
+    /// What it keeps for good is made [`crate::allocator::at_home`].
+    pub fn in_scratch<R>(&mut self, work: impl FnOnce(&mut State) -> R) -> R {
+        let mut scratch = std::mem::replace(&mut self.scratch, crate::allocator::Lane::none());
+        let result = scratch.run(|| work(self));
+        self.scratch = scratch;
+        result
     }
 
     /// What the server has done since it started, its own counters and the
@@ -801,7 +817,7 @@ impl State {
     /// The files an analysis went on to read, kept for the next one.
     fn keep(&mut self, root: &Path, session: &Session) {
         let (sources, _) = self.sources_of(root);
-        sources.keep(session);
+        crate::allocator::at_home(|| sources.keep(session));
     }
 
     /// Queues the message, led by the repository it is about, unless this state of the repository has already been
@@ -1205,12 +1221,14 @@ impl State {
         // only answer that if the toolchain itself is broken — which is a
         // question `buri version --self-check` asks once rather than one an
         // open pays for every time. See `driver::analyze_program`.
-        let analysis = crate::compiler::driver::analyze_program(
-            Some(&session.workspace),
-            &mut session.map,
-            &mut session.parsed,
-            &unit,
-        );
+        let analysis = self.lane.run(|| {
+            crate::compiler::driver::analyze_program(
+                Some(&session.workspace),
+                &mut session.map,
+                &mut session.parsed,
+                &unit,
+            )
+        });
         let closure = closure_of(&session.workspace, &analysis);
         self.keep(root, &session);
         let analyzed = Rc::new(Analyzed { session, analysis });
@@ -1281,13 +1299,15 @@ impl State {
                 .add(name, path.to_path_buf(), self.text_of(path)?),
         };
         self.work.analyses = self.work.analyses.saturating_add(1);
-        let analysis = crate::compiler::driver::analyze_bodies_in(
-            Some(&session.workspace),
-            &mut session.map,
-            &mut session.parsed,
-            &unit,
-            &[file],
-        );
+        let analysis = self.lane.run(|| {
+            crate::compiler::driver::analyze_bodies_in(
+                Some(&session.workspace),
+                &mut session.map,
+                &mut session.parsed,
+                &unit,
+                &[file],
+            )
+        });
         // The loading phase is the whole closure either way, so this is the
         // same set of files [`State::analyze`] would have keyed on — plus the
         // queried file itself, which a scoped analysis reads the bodies of and
@@ -1348,12 +1368,14 @@ impl State {
             })
             .collect();
         self.work.analyses = self.work.analyses.saturating_add(1);
-        let analysis = crate::compiler::driver::analyze_all(
-            Some(&session.workspace),
-            &mut session.map,
-            &mut session.parsed,
-            &units,
-        );
+        let analysis = self.lane.run(|| {
+            crate::compiler::driver::analyze_all(
+                Some(&session.workspace),
+                &mut session.map,
+                &mut session.parsed,
+                &units,
+            )
+        });
         self.keep(root, &session);
         let analyzed = Rc::new(Analyzed { session, analysis });
         self.cache.whole = Some((root.to_path_buf(), fingerprint, Rc::clone(&analyzed)));
@@ -1388,11 +1410,13 @@ impl State {
             return None;
         }
         self.work.lints = self.work.lints.saturating_add(1);
-        let diagnostics = crate::commands::lint::findings_for_target(
-            &analyzed.session,
-            target,
-            &analyzed.analysis,
-        );
+        let diagnostics = self.lane.run(|| {
+            crate::commands::lint::findings_for_target(
+                &analyzed.session,
+                target,
+                &analyzed.analysis,
+            )
+        });
         let closure = Rc::new(closure_of(&analyzed.session.workspace, &analyzed.analysis));
         let linted = Rc::new(Linted {
             analyzed,
@@ -1697,12 +1721,13 @@ impl State {
             return;
         };
         let key = self.closure_key(&root, target, &closure);
+        let found = crate::allocator::at_home(|| found.clone());
         self.publish_findings.insert(
             (root, target),
             TargetFindings {
                 key,
                 closure,
-                found: found.clone(),
+                found,
             },
         );
     }

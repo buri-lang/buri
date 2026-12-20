@@ -2333,13 +2333,15 @@ fn language_findings(state: &mut State, path: &std::path::Path, text: &str) -> O
 /// buffers cost is a hash of their closures — a hundred restored tabs are a
 /// hundred opens, and each of them is the one target it opened.
 fn full_diagnostics(state: &mut State, path: &std::path::Path) -> Vec<Value> {
-    // The file that prompted this always gets a message, empty or not.
-    let mut published = seeded(state, Some(path));
-    findings_for(state, path, &mut published);
-    open_findings(state, &mut published);
-    // Forgotten so that `remember` does not hold it back as already shown.
-    state.published.remove(&convert::uri_of(path));
-    remember(state, published)
+    state.in_scratch(|state| {
+        // The file that prompted this always gets a message, empty or not.
+        let mut published = seeded(state, Some(path));
+        findings_for(state, path, &mut published);
+        open_findings(state, &mut published);
+        // Forgotten so that `remember` does not hold it back as already shown.
+        state.published.remove(&convert::uri_of(path));
+        remember(state, published)
+    })
 }
 
 /// The same, for every buffer the editor has open and no file in particular.
@@ -2351,9 +2353,11 @@ fn full_diagnostics(state: &mut State, path: &std::path::Path) -> Vec<Value> {
 /// each open buffer's own target is asked again and the answers merge into one
 /// publish per file.
 fn republish_open(state: &mut State) -> Vec<Value> {
-    let mut published = seeded(state, None);
-    open_findings(state, &mut published);
-    remember(state, published)
+    state.in_scratch(|state| {
+        let mut published = seeded(state, None);
+        open_findings(state, &mut published);
+        remember(state, published)
+    })
 }
 
 /// Each open buffer's own target, asked again and merged.
@@ -2601,7 +2605,17 @@ fn remember(state: &mut State, published: Published) -> Vec<Value> {
             out.push(publish(&uri, items.clone()));
         }
         state.showing_parse_errors.remove(&uri);
-        state.published.insert(uri, items);
+        // Kept until the next publish, so made where the server keeps what it
+        // keeps: `uri` and `items` may have been made in the lane, amid an
+        // analysis's work, and one block kept from that work pins its page.
+        match state.published.get_mut(&uri) {
+            Some(_) if held => {}
+            Some(kept) => *kept = crate::allocator::at_home(|| items.clone()),
+            None => {
+                let kept = crate::allocator::at_home(|| (uri.clone(), items.clone()));
+                state.published.insert(kept.0, kept.1);
+            }
+        }
     }
     out
 }

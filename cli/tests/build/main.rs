@@ -126,6 +126,7 @@ mod many_findings;
 mod memory_counts;
 mod middle;
 mod monorepo;
+mod open_files;
 mod profile;
 mod programs_at_once;
 mod progress;

@@ -708,6 +708,134 @@ unsafe fn retire(heap: *mut Heap, page: *mut Page) {
     }
 }
 
+/// A heap of its own for one kind of work on one thread: what [`Lane::run`]
+/// allocates comes from the lane's pages, not the thread's.
+///
+/// Blocks that outlive a burst of work pin the pages they sit in, and a page
+/// goes back to the system only once it is empty. A language server that keeps
+/// a few blocks for each file it opens, made amid the analysis of that file,
+/// ends up holding the analysis's pages for those few blocks. Running the
+/// analysis in a lane keeps its pages apart from the thread's own, so what the
+/// thread keeps is packed together and what the analysis frees empties whole
+/// pages.
+///
+/// A block freed outside the lane that made it goes back as a free from
+/// another thread does, and the other way round. A lane dropped is a heap
+/// abandoned: the next thread that starts adopts it, pages and all.
+pub struct Lane(*mut Heap);
+
+impl Lane {
+    /// A lane with no pages yet, or none at all when the thread has no heap of
+    /// its own (it is starting or exiting, or a Valgrind tool runs this), in
+    /// which case [`Lane::run`] just runs.
+    pub fn new() -> Lane {
+        let here = heap_inline();
+        if here == UNSTARTED && start_thread() == SYSTEM || here == SYSTEM {
+            return Lane(SYSTEM);
+        }
+        // SAFETY: a non-zero size; the heap is written in full before it's used.
+        let fresh = unsafe { System.alloc(Layout::new::<Heap>()) }.cast::<Heap>();
+        if fresh.is_null() {
+            return Lane(SYSTEM);
+        }
+        // SAFETY: just allocated with this type's layout.
+        unsafe {
+            fresh.write(Heap {
+                pages: [null_mut(); CLASSES],
+                next_abandoned: null_mut(),
+                queued: Queued(AtomicPtr::new(null_mut())),
+            });
+        }
+        Lane(fresh)
+    }
+
+    /// Runs `work` with this lane as the thread's heap.
+    ///
+    /// The thread's own heap comes back when `work` returns or unwinds. A
+    /// lane runs on the thread that made it and on no other, and not inside
+    /// itself: `&mut` is what holds both.
+    pub fn run<R>(&mut self, work: impl FnOnce() -> R) -> R {
+        struct Back(*mut Heap);
+        impl Drop for Back {
+            fn drop(&mut self) {
+                set_heap(self.0);
+            }
+        }
+        let here = heap_inline();
+        if self.0 == SYSTEM || here == SYSTEM || here == UNSTARTED {
+            return work();
+        }
+        let _back = Back(here);
+        // The outermost lane's: a lane run inside another still has the
+        // thread's own heap as its home.
+        let outer = HOME.get();
+        let _home = Home(outer);
+        if outer.is_null() {
+            HOME.set(here);
+        }
+        set_heap(self.0);
+        work()
+    }
+
+    /// A lane that is no heap at all: [`Lane::run`] just runs. For the moment
+    /// a lane is lent out.
+    pub const fn none() -> Lane {
+        Lane(SYSTEM)
+    }
+}
+
+/// Runs `work` on the thread's own heap when the thread is in a [`Lane`], and
+/// just runs it otherwise: for what the work makes to keep after the lane's
+/// work is done, so that it sits with the rest of what the thread keeps.
+pub fn at_home<R>(work: impl FnOnce() -> R) -> R {
+    let home = HOME.get();
+    let lane = heap_inline();
+    if home.is_null() || lane == home {
+        return work();
+    }
+    struct Back(*mut Heap);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            set_heap(self.0);
+        }
+    }
+    let _back = Back(lane);
+    set_heap(home);
+    work()
+}
+
+/// Puts the home a [`Lane::run`] replaced back.
+struct Home(*mut Heap);
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        HOME.set(self.0);
+    }
+}
+
+thread_local! {
+    /// The heap the thread runs on outside the [`Lane`] it is in, or null.
+    static HOME: Cell<*mut Heap> = const { Cell::new(null_mut()) };
+}
+
+impl Default for Lane {
+    fn default() -> Lane {
+        Lane::new()
+    }
+}
+
+impl Drop for Lane {
+    fn drop(&mut self) {
+        if self.0 == SYSTEM {
+            return;
+        }
+        let _held = lock(&ABANDONED_LOCK);
+        // SAFETY: the lane's heap, which no thread runs on once the lane is gone.
+        unsafe { (*self.0).next_abandoned = ABANDONED.load(Relaxed) };
+        ABANDONED.store(self.0, Relaxed);
+    }
+}
+
 /// Gives the pool's pages past the first `KEEP` back to the system.
 ///
 /// For a process about to sit idle, such as `buri lsp` between requests or a
@@ -1702,6 +1830,103 @@ mod tests {
             unsafe { check(q, 40, 7) };
             unsafe { Allocator.dealloc(q, layout(40)) };
             set_heap(heap);
+        })
+        .join()
+        .unwrap();
+    }
+
+    /// The heap that owns the page `p` is on.
+    fn owner(p: usize) -> *mut Heap {
+        unsafe { (*page_of(p as *mut u8).unwrap()).owner }
+    }
+
+    #[test]
+    fn what_a_lane_makes_sits_apart_from_what_the_thread_keeps() {
+        let _one = serial();
+        std::thread::spawn(|| {
+            let mine = unsafe { Allocator.alloc(layout(48)) } as usize;
+            let home = heap_inline();
+            let mut lane = Lane::new();
+            let (made, kept) = lane.run(|| {
+                let made = unsafe { Allocator.alloc(layout(48)) } as usize;
+                let kept = at_home(|| unsafe { Allocator.alloc(layout(48)) } as usize);
+                (made, kept)
+            });
+            assert_eq!(heap_inline(), home);
+            assert_eq!(owner(mine), home);
+            assert_eq!(owner(kept), home);
+            assert_ne!(owner(made), home);
+            assert_ne!(page_of(made as *mut u8), page_of(mine as *mut u8));
+            // Outside a lane, `at_home` is just a call.
+            let plain = at_home(|| unsafe { Allocator.alloc(layout(48)) } as usize);
+            assert_eq!(owner(plain), home);
+            for p in [mine, made, kept, plain] {
+                unsafe { Allocator.dealloc(p as *mut u8, layout(48)) };
+            }
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn a_lane_inside_a_lane_still_keeps_at_the_threads_home() {
+        let _one = serial();
+        std::thread::spawn(|| {
+            let (mut outer, mut inner) = (Lane::new(), Lane::new());
+            // Read once the thread has started: `Lane::new` starts it.
+            let home = heap_inline();
+            let kept = outer
+                .run(|| inner.run(|| at_home(|| unsafe { Allocator.alloc(layout(48)) } as usize)));
+            assert_eq!(owner(kept), home);
+            assert_eq!(heap_inline(), home);
+            unsafe { Allocator.dealloc(kept as *mut u8, layout(48)) };
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn blocks_a_lane_made_and_the_thread_freed_are_used_again() {
+        let _one = serial();
+        const N: usize = 4 * PAGE / 48;
+        std::thread::spawn(|| {
+            let mut lane = Lane::new();
+            let blocks: Vec<usize> = lane.run(|| {
+                (0..N)
+                    .map(|i| {
+                        let p = unsafe { Allocator.alloc(layout(48)) };
+                        unsafe { fill(p, 48, i) };
+                        p as usize
+                    })
+                    .collect()
+            });
+            for (i, &p) in blocks.iter().enumerate() {
+                unsafe { check(p as *mut u8, 48, i) };
+                unsafe { Allocator.dealloc(p as *mut u8, layout(48)) };
+            }
+            let before = NEXT_PAGE.load(Relaxed);
+            let again: Vec<usize> = lane.run(|| {
+                (0..N)
+                    .map(|_| unsafe { Allocator.alloc(layout(48)) } as usize)
+                    .collect()
+            });
+            assert_eq!(NEXT_PAGE.load(Relaxed), before);
+            // A lane dropped with blocks still out: they stay intact and free
+            // as any other block does.
+            drop(lane);
+            for (i, &p) in again.iter().enumerate() {
+                unsafe { fill(p as *mut u8, 48, i) };
+            }
+            std::thread::spawn(|| {
+                let adopted = unsafe { Allocator.alloc(layout(48)) };
+                unsafe { Allocator.dealloc(adopted, layout(48)) };
+            })
+            .join()
+            .unwrap();
+            for (i, &p) in again.iter().enumerate() {
+                unsafe { check(p as *mut u8, 48, i) };
+                unsafe { Allocator.dealloc(p as *mut u8, layout(48)) };
+            }
         })
         .join()
         .unwrap();
