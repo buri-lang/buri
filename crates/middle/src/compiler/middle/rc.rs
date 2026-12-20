@@ -4046,6 +4046,10 @@ impl Scan<'_> {
         if let Some(k) = self.handed_on.iter().rposition(|(r, _)| *r == root) {
             return self.handed_on.get(k).map(|(_, fields)| fields.as_slice());
         }
+        // [`sole_reads`] answers only for what the scan started owning.
+        if !self.opts.sharing || !self.sole_owned.contains(&root) {
+            return None;
+        }
         let (body, owned) = (self.body, &self.sole_owned);
         let sole = self.sole.get_or_insert_with(|| sole_reads(body, owned));
         let k = sole.binary_search_by_key(&root, |(r, _)| *r).ok()?;
