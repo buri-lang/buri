@@ -23,6 +23,10 @@
 //! `BURI_BLESS=1 cargo test -p buri --test language golden_javascript::` records. Read the diff:
 //! blessing without reading it is the one way this suite proves nothing.
 use crate::harness::hang::Capped;
+
+/// The backend's runtime splitter, which `buri` runs only at its own build.
+#[path = "../../../crates/js/src/compiler/backend/js/runtime_text.rs"]
+mod runtime_text;
 use crate::harness::*;
 
 /// The generated half of an artifact.
@@ -34,9 +38,8 @@ use crate::harness::*;
 /// program reaching more or less of the runtime than its neighbours.
 fn program_only(artifact: &str) -> String {
     let mut rest = artifact.to_string();
-    for (_, src) in buri::compiler::backend::js::javascript::split_declarations(
-        buri::compiler::backend::js::runtime_source(),
-    ) {
+    for (_, src) in runtime_text::split_declarations(buri::compiler::backend::js::runtime_source())
+    {
         rest = rest.replacen(src.trim(), "", 1);
     }
     // The entry epilogue is the same line in every case, modulo the name it
@@ -116,7 +119,7 @@ const LARGEST_FUNCTION_LIMIT: usize = 32768;
 
 /// The largest single declaration in an artifact, and what it is called.
 fn largest_function(artifact: &str) -> (String, usize) {
-    buri::compiler::backend::js::javascript::split_declarations(artifact)
+    runtime_text::split_declarations(artifact)
         .into_iter()
         .map(|(name, src)| (name, src.len()))
         .max_by_key(|(_, n)| *n)

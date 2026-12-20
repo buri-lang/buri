@@ -4015,7 +4015,7 @@ mod tests {
     #[test]
     fn the_baked_runtime_is_the_runtime_split_and_stripped() {
         let src = crate::compiler::backend::js::runtime_source();
-        let split = javascript::split_declarations(src);
+        let split = super::super::runtime_text::split_declarations(src);
         let baked = |pretty: bool| {
             runtime_declarations(pretty)
                 .iter()
@@ -4024,7 +4024,7 @@ mod tests {
         };
         assert_eq!(baked(true), split);
         let stripped: Vec<_> = (split.iter())
-            .map(|(name, src)| (name.clone(), javascript::strip(src)))
+            .map(|(name, src)| (name.clone(), super::super::runtime_text::strip(src)))
             .collect();
         assert_eq!(baked(false), stripped);
         assert_eq!(
