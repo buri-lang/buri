@@ -785,6 +785,10 @@ mod order_branches;
 // programs answer and what a step of a dev build costs.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod checked_indices;
+// A push onto a list held once with room: what programs answer for every
+// element width, and what a push costs in a dev build.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod inline_pushes;
 // What a step of a loop costs in a dev build `buri build` made.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod dev_steps;

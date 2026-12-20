@@ -362,6 +362,12 @@ void buri_rt_map_put_at(uint64_t, uint64_t, int64_t, const void *, uint64_t, voi
                         void *, void *);
 void buri_rt_map_swap_remove(uint64_t, uint64_t, int64_t, uint64_t, void *, void *, void *,
                              void *);
+// `list.push`, for every case the `push/*` stencils leave to it.
+void buri_rt_list_push(uint64_t, uint64_t, const void *, uint64_t, void *, void *);
+// `list.push` and then the release of the list it was handed, for the
+// `push/*/dies` stencils.
+void buri_rt_list_push_dies(uint64_t, uint64_t, const void *, uint64_t, void *, void *,
+                            void *);
 // 128-bit division, which is a call on every backend: clang would otherwise
 // reach compiler-rt's `__divti3`, and a Buri artifact links `libburi_rt.a` and
 // the C library and nothing else. The runtime's entry also owns the
@@ -626,6 +632,7 @@ pub fn sources(target: StencilTarget) -> Result<Vec<Out2>, String> {
     regmoves(&mut o);
     memory(&mut o);
     splices(&mut o);
+    pushes(&mut o);
     supernodes(&mut o);
     Ok(shard(o))
 }
@@ -2405,6 +2412,92 @@ fn splices(o: &mut Out) {
                  }} else {{ buri_rt_map_swap_remove(p, n, a, s, 0, 0, 0, d); }} TAIL0; }}"
             ),
         );
+    }
+}
+
+/// `list.push` of an element of one, two or four bytes, or of one to eight
+/// whole words (`rtcall.rs::push`), each with a `/shared` twin as the splices
+/// have. `A` is the list, `C` the item, `D` the answer, `R` the shared mask on
+/// the twin and `M` the element's retain glue on a `/spare` stencil.
+///
+/// Each is `buri_rt_list_push`'s path that calls nothing: a block held once,
+/// with no flag set and room for one more. With no flag set, the capacity
+/// word is the capacity. An arena block takes the entry, which claims it as
+/// any other. The claim `buri_rt_claim_unique` makes is the count going from
+/// one to two, since the push answers a second reference to the block and
+/// the list it was handed is released after it. An element that holds counts
+/// (`/spare`) also needs its slot past the end to be all zero, as the entry's
+/// `spare` test asks. Everything else is the entry. The list and the item are
+/// read before the answer is written, which may share the list's slot.
+///
+/// A `/dies` twin is the push and the release of the list it was handed,
+/// which comes right after it: in place, the count goes neither up nor down,
+/// so nothing is written to it. Otherwise it is `buri_rt_list_push_dies`,
+/// handed the list's release glue, in `R` where the elements hold counts. Its `/shared` twin needs `R` for the mask, so there is none
+/// for elements that hold counts.
+fn pushes(o: &mut Out) {
+    let head = "const uint64_t *l = &AT(uint64_t, _JIT_A); uint64_t p = l[0], n = l[1]; \
+                uint64_t *d = &AT(uint64_t, _JIT_D); uint64_t *h = (uint64_t *)(p - 16);";
+    for (suffix, mask) in [
+        ("", "0"),
+        (
+            "/shared",
+            "__atomic_load_n((uint64_t *)(uintptr_t)_JIT_R, __ATOMIC_RELAXED)",
+        ),
+    ] {
+        let sole = format!("p && h[0] == 1 && (h[1] | {mask}) >> 61 == 0 && h[1] >= (n + 1) * s");
+        for (dies, claim, release) in [("", "h[0] = 2; ", "0"), ("/dies", "", "RELEASE")] {
+            let call = |retain: &str| match release {
+                "0" => format!("buri_rt_list_push(p, n, x, s, {retain}, d);"),
+                _ => format!("buri_rt_list_push_dies(p, n, x, s, {retain}, d, RELEASE);"),
+            };
+            for (bytes, ty) in [(1u32, "uint8_t"), (2, "uint16_t"), (4, "uint32_t")] {
+                let call = call("0").replace("RELEASE", "0");
+                o.push(
+                    &format!("push{suffix}/{bytes}{dies}"),
+                    format!(
+                        "void $NAME(ARGS0) {{ {head} uint64_t s = {bytes}; \
+                         const {ty} *x = &AT({ty}, _JIT_C); \
+                         if (__builtin_expect_with_probability({sole}, 1, 0.9)) {{ \
+                           {claim}(({ty} *)p)[n] = *x; d[0] = p; d[1] = n + 1; \
+                         }} else {{ {call} }} TAIL0; }}"
+                    ),
+                );
+            }
+            for (w, bytes) in (1..=8u32).zip((8..=64u32).step_by(8)) {
+                let copy: String = (0..w).map(|k| format!("at[{k}] = x[{k}]; ")).collect();
+                let zero: Vec<String> = (0..w).map(|k| format!("at[{k}]")).collect();
+                for (spare, test, glue) in [
+                    ("", String::new(), "0"),
+                    (
+                        "/spare",
+                        format!(" && !({})", zero.join(" | ")),
+                        "(void *)_JIT_M",
+                    ),
+                ] {
+                    if suffix == "/shared" && dies == "/dies" && spare == "/spare" {
+                        continue;
+                    }
+                    let freed = if spare.is_empty() {
+                        "0"
+                    } else {
+                        "(void *)_JIT_R"
+                    };
+                    let call = call(glue).replace("RELEASE", freed);
+                    o.push(
+                        &format!("push{suffix}/{bytes}{spare}{dies}"),
+                        format!(
+                            "void $NAME(ARGS0) {{ {head} uint64_t s = {w} * 8; \
+                             const uint64_t *x = &AT(uint64_t, _JIT_C); \
+                             uint64_t *at = (uint64_t *)(p + n * s); \
+                             if (__builtin_expect_with_probability({sole}{test}, 1, 0.9)) {{ \
+                               {claim}{copy}d[0] = p; d[1] = n + 1; \
+                             }} else {{ {call} }} TAIL0; }}"
+                        ),
+                    );
+                }
+            }
+        }
     }
 }
 

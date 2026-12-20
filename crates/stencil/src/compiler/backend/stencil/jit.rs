@@ -596,6 +596,11 @@ pub struct Jit<'a> {
     /// Whether the program can fan out (`runtime::shares_counts`), so every
     /// count reads `buri_rt_shared_mask` (`emit.rs`'s `count_stencil`).
     pub(crate) shares: bool,
+    /// The list a `list.push` being emitted is handed is released by the
+    /// instruction after it, which the push may take over
+    /// (`rtcall.rs::push`): set before the push, and cleared by a push that
+    /// did.
+    pub(crate) dies_next: bool,
     /// Holes this part's stencils patched, added to [`HOLES_PATCHED`] when
     /// the part is done rather than once per hole.
     pub(crate) patched: u64,
@@ -1154,6 +1159,7 @@ impl<'a> Jit<'a> {
             bufs: scratch.bufs,
             part,
             shares: false,
+            dies_next: false,
             patched: 0,
             #[cfg(debug_assertions)]
             may_call: true,
@@ -2321,7 +2327,14 @@ impl<'a> Jit<'a> {
                             _ => 0,
                         };
                         if pass == 0 {
+                            let dies = released_next(&block.insts, k, &plan.skip)
+                                .is_some_and(|v| !st.immortal.contains(&v));
+                            self.dies_next = dies;
                             self.inst(prog, code, &mut st, inst);
+                            // A push that took the release over cleared it.
+                            if dies && !std::mem::replace(&mut self.dies_next, false) {
+                                pass = 1;
+                            }
                         }
                         #[cfg(debug_assertions)]
                         {
@@ -6685,6 +6698,18 @@ fn keeps_callee_frame(i: &ir::Inst, routes: &super::route::Routes<'_>) -> bool {
         | ir::Inst::Unbox { .. } => true,
         _ => false,
     }
+}
+
+/// The list a call at `k` is handed first, where the instruction after it
+/// releases that list and is not skipped: what a `list.push` there may take
+/// over (`Jit::dies_next`).
+fn released_next(insts: &[ir::Inst], k: usize, skip: &[bool]) -> Option<ir::ValueId> {
+    let (Some(ir::Inst::Call { args, .. }), Some(&ir::Inst::DecRef { value })) =
+        (insts.get(k), insts.get(k + 1))
+    else {
+        return None;
+    };
+    (args.first() == Some(&value) && skip.get(k + 1) == Some(&false)).then_some(value)
 }
 
 /// An index worked out just before its bounds check and read again only by

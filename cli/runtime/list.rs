@@ -740,6 +740,31 @@ pub unsafe extern "C" fn buri_rt_list_push(
     unsafe { push_fresh(ptr, n, item, s, retain, out) }
 }
 
+/// [`buri_rt_list_push`], then the release of the list it was handed: the
+/// slow path of a dev build's push that the release follows (the stencil
+/// backend's `push/*/dies`), as one call so that the push in place keeps no
+/// value alive across a call and saves no registers.
+///
+/// # Safety
+/// As [`buri_rt_list_push`], with the caller owning a count of `ptr`'s block,
+/// and `release` as [`buri_rt_decref`]'s glue for it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buri_rt_list_push_dies(
+    ptr: *const u8,
+    len: u64,
+    item: *const u8,
+    stride: u64,
+    retain: Retain,
+    out: *mut BuriList,
+    release: Option<extern "C" fn(*mut u8)>,
+) {
+    // SAFETY: forwarded.
+    unsafe {
+        buri_rt_list_push(ptr, len, item, stride, retain, out);
+        crate::memory::buri_rt_decref(ptr.cast_mut(), release);
+    }
+}
+
 /// [`buri_rt_list_push`] onto a claimed block with no room: [`append_dest`]'s
 /// path 2, then the item.
 ///

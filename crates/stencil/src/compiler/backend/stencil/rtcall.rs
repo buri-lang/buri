@@ -165,7 +165,9 @@ impl Jit<'_> {
         tail: Vec<Src>,
     ) {
         let (dslot, dty) = dest;
-        if answer == Answer::Out && self.splice(prog, entry, dest, args) {
+        if answer == Answer::Out
+            && (self.splice(prog, entry, dest, args) || self.push(prog, entry, dest, args))
+        {
             return;
         }
         let mut ints: Vec<Src> = Vec::new();
@@ -1210,6 +1212,83 @@ impl Jit<'_> {
                 Jump::Cont0.to(V::Fall),
             ],
         );
+        true
+    }
+
+    /// `list.push` of an element of one, two or four bytes or of up to eight
+    /// whole words, as a stencil that pushes in place when the block is held
+    /// once and has room, and calls the entry otherwise
+    /// (`sources.rs::pushes`). Answers whether it emitted one.
+    fn push(
+        &mut self,
+        prog: &ir::Program,
+        entry: &Entry,
+        (dslot, dty): (u32, ir::Type),
+        args: &[(u32, ir::Type)],
+    ) -> bool {
+        if entry.runs != "list.push" {
+            return false;
+        }
+        let (mut list, mut item) = (None, None);
+        let shapes = entry.args.iter().copied().filter(|a| a.consumes());
+        for (shape, (slot, _)) in shapes.zip(args.iter().copied()) {
+            match shape {
+                Arg::Elems => list = Some(slot),
+                Arg::Spilled => item = Some(slot),
+                _ => {}
+            }
+        }
+        // One decision: a list push always has an element type.
+        let Some((elem, stride, list, item)) = self
+            .element_ty(prog, dty, args)
+            .zip(list.zip(item))
+            .map(|(elem, (list, item))| (elem, self.layouts_of(elem).stride, list, item))
+            .filter(|&(_, stride, _, _)| {
+                matches!(stride, 1 | 2 | 4 | 8 | 16 | 24 | 32 | 40 | 48 | 56 | 64)
+            })
+        else {
+            return false;
+        };
+        let glue = self.element_glue(elem);
+        // The release the instruction after this one would make, taken over
+        // where its glue has a hole: `R`, which a `/shared` stencil needs for
+        // the mask.
+        let dies = self.dies_next && !(self.shares && glue.is_some());
+        let freed = if dies && glue.is_some() {
+            Some(self.helper(super::glue::Helper::Elems {
+                ty: elem,
+                op: Op::Release,
+            }))
+        } else {
+            None
+        };
+        let key = key![
+            "push",
+            if self.shares { "/shared" } else { "" },
+            "/",
+            stride,
+            if glue.is_some() { "/spare" } else { "" },
+            if dies { "/dies" } else { "" },
+        ];
+        let mut binds = vec![
+            Lit::A.of(u64::from(list)),
+            Lit::C.of(u64::from(item)),
+            Lit::D.of(u64::from(dslot)),
+            Jump::Cont0.to(V::Fall),
+        ];
+        if self.shares {
+            binds.push(Word::R.ext(runtime::SHARED_MASK));
+        }
+        if let Some(name) = freed {
+            binds.push(Word::R.sym(name));
+        }
+        if let Some(name) = glue {
+            binds.push(Word::M.sym(name));
+        }
+        self.emit(KeyArg::Spelled(key.as_str()), &binds);
+        if dies {
+            self.dies_next = false;
+        }
         true
     }
 
