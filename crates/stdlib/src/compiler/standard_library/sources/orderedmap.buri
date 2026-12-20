@@ -16,7 +16,8 @@
 //! between a half and a third of a binary tree's depth, and so that fraction of
 //! its allocations, for roughly two to three times the entries moved. It is also
 //! short enough that the linear scan within a node beats a binary search's
-//! branches.
+//! branches at `Int` keys. A native build bisects a node's `Str` keys instead,
+//! because a `Str` comparison costs more than those branches.
 //!
 //! **`range` is half-open**: `start` is in, `end` is out, so adjacent ranges
 //! tile without overlapping and `range(ctx, k, k)` is empty.
@@ -663,6 +664,13 @@ fn overfull<K, V, C: Allocator>(ctx: C, n: Node<K, V>): Grown<K, V> {
 /// Answers the subtree after the insert, and whether the key was a new one.
 ///
 /// The `Bool` keeps `size` right without a second descent.
+///
+/// The child on the path down is taken out of `children` before the insert
+/// reaches it, and an empty leaf, which allocates nothing, holds its place. So
+/// a tree nothing else shares hands every node on the path down unshared, and
+/// each one is written in place rather than copied. The descent is this
+/// function calling itself, with no other call between, so `value` is handed
+/// down once a level.
 fn insertInto<K: Ordered, V, C: Allocator>(
     ctx: C,
     n: Node<K, V>,
@@ -671,46 +679,29 @@ fn insertInto<K: Ordered, V, C: Allocator>(
 ): (Grown<K, V>, Bool) {
     let (seen, found) = seek(n.keys, key, 0);
     let at = under(seen, found);
-    // `get` hands the child out as a value of its own, where `n.children[at]`
-    // would read it in place and keep `n` alive across the arm. So the branch
-    // can still hand `children` on unshared.
-    match (n.children.get(at)) {
+    let Node { keys, values, children } = n;
+    match (children.get(at)) {
         .None => {
             if (found) {
                 let replaced = leaf(
-                    replaceAt(ctx, n.keys, seen, key),
-                    replaceAt(ctx, n.values, seen, value),
+                    replaceAt(ctx, keys, seen, key),
+                    replaceAt(ctx, values, seen, value),
                 );
                 (.Fit(replaced), false)
             } else {
                 let added = leaf(
-                    insertAt(ctx, n.keys, seen, key),
-                    insertAt(ctx, n.values, seen, value),
+                    insertAt(ctx, keys, seen, key),
+                    insertAt(ctx, values, seen, value),
                 );
                 (overfull(ctx, added), true)
             }
         },
-        .Some(_) => descend(ctx, n.keys, n.children, at, key, value),
+        .Some(_) => {
+            let (rest, child) = exchangeAt(ctx, children, at, leaf([], []));
+            let (grown, added) = insertInto(ctx, child, key, value);
+            (regrown(ctx, keys, rest, at, grown), added)
+        },
     }
-}
-
-/// The insert into the branch's child `at`.
-///
-/// The child is taken out of `children` before the insert reaches it, and an
-/// empty leaf, which allocates nothing, holds its place. So a tree nothing
-/// else shares hands every node on the path down unshared, and each one is
-/// written in place rather than copied.
-fn descend<K: Ordered, V, C: Allocator>(
-    ctx: C,
-    keys: [K],
-    children: [Node<K, V>],
-    at: Int,
-    key: K,
-    value: V,
-): (Grown<K, V>, Bool) {
-    let (rest, child) = exchangeAt(ctx, children, at, leaf([], []));
-    let (grown, added) = insertInto(ctx, child, key, value);
-    (regrown(ctx, keys, rest, at, grown), added)
 }
 
 /// The branch with `grown`, what became of its child `at`, back in `rest`, the
@@ -946,8 +937,8 @@ fn without<K, V, C: Allocator>(ctx: C, n: Node<K, V>, at: Int): Node<K, V> {
 /// empty leaf, which allocates nothing, in its place; and the child.
 ///
 /// So a tree nothing else shares hands every node on the path down unshared,
-/// and a removal writes each one in place rather than copying it, as `descend`
-/// does for an insert.
+/// and a removal writes each one in place rather than copying it, as
+/// `insertInto` does for an insert.
 fn taken<K, V, C: Allocator>(
     ctx: C,
     keys: [K],

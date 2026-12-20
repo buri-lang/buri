@@ -7,6 +7,11 @@
 //! for those instances of `seek` (`middle::use_runtime_seeks`),
 //! because a node's scan is most of a lookup, and a debug build would run the
 //! body a step at a time through the frame.
+//!
+//! `Int` keys are scanned in order, as the body scans them. `Str` keys are
+//! bisected instead: a `Str` comparison costs more than the steps a binary
+//! search adds, and it asks fewer of them. A node's keys are in order, each
+//! once, so both find the same place.
 
 use crate::text::buri_rt_str_compare;
 use crate::value::BuriStr;
@@ -23,8 +28,16 @@ pub struct Sought {
 /// The first place from `at` among `len` keys whose key `before` doesn't put
 /// the sought one above, and whether that key is the sought one. An `at`
 /// outside the keys is the answer, as `seek` reads no key there.
-fn sought(len: usize, at: i64, before: impl Fn(usize) -> Ordering) -> Sought {
+///
+/// `BISECT` asks for a binary search rather than a scan in order. Both answer
+/// the same, because the keys are in order and each is there once: the place
+/// is where they stop being below the sought one, and a key equal to it is
+/// that place.
+fn sought<const BISECT: bool>(len: usize, at: i64, before: impl Fn(usize) -> Ordering) -> Sought {
     let from = usize::try_from(at).unwrap_or(usize::MAX);
+    if BISECT {
+        return bisected(from, len, at, before);
+    }
     let first = (from..len).find_map(|i| match before(i) {
         Ordering::Greater => None,
         order => Some((i, order)),
@@ -38,6 +51,31 @@ fn sought(len: usize, at: i64, before: impl Fn(usize) -> Ordering) -> Sought {
             at: if from < len { len as i64 } else { at },
             found: false,
         },
+    }
+}
+
+/// [`sought`] as a binary search over the keys from `from`.
+fn bisected(from: usize, len: usize, at: i64, before: impl Fn(usize) -> Ordering) -> Sought {
+    if from >= len {
+        return Sought { at, found: false };
+    }
+    let (mut low, mut high) = (from, len);
+    while low < high {
+        let mid = low.midpoint(high);
+        match before(mid) {
+            Ordering::Greater => low = mid.wrapping_add(1),
+            Ordering::Less => high = mid,
+            Ordering::Equal => {
+                return Sought {
+                    at: mid as i64,
+                    found: true,
+                };
+            }
+        }
+    }
+    Sought {
+        at: low as i64,
+        found: false,
     }
 }
 
@@ -63,7 +101,7 @@ unsafe fn str_order(a: &BuriStr, b: &BuriStr) -> Ordering {
 ///
 /// # Safety
 /// `ptr` holds `len` keys of `width` fields, and `key` points at one.
-unsafe fn by_width<T>(
+unsafe fn by_width<T, const BISECT: bool>(
     width: usize,
     ptr: *const T,
     len: u64,
@@ -74,9 +112,9 @@ unsafe fn by_width<T>(
     // SAFETY: forwarded.
     unsafe {
         match width {
-            1 => fixed::<T, 1>(ptr, len, key, at, order),
-            2 => fixed::<T, 2>(ptr, len, key, at, order),
-            _ => sought(len as usize, at, |i| {
+            1 => fixed::<T, 1, BISECT>(ptr, len, key, at, order),
+            2 => fixed::<T, 2, BISECT>(ptr, len, key, at, order),
+            _ => sought::<BISECT>(len as usize, at, |i| {
                 fields(ptr.add(i.wrapping_mul(width)), key, width, &order)
             }),
         }
@@ -87,7 +125,7 @@ unsafe fn by_width<T>(
 ///
 /// # Safety
 /// As [`by_width`]'s.
-unsafe fn fixed<T, const W: usize>(
+unsafe fn fixed<T, const W: usize, const BISECT: bool>(
     ptr: *const T,
     len: u64,
     key: *const T,
@@ -95,7 +133,7 @@ unsafe fn fixed<T, const W: usize>(
     order: impl Fn(&T, &T) -> Ordering,
 ) -> Sought {
     // SAFETY: forwarded.
-    sought(len as usize, at, |i| unsafe {
+    sought::<BISECT>(len as usize, at, |i| unsafe {
         fields(ptr.add(i.wrapping_mul(W)), key, W, &order)
     })
 }
@@ -135,7 +173,7 @@ pub unsafe extern "C" fn buri_rt_orderedmap_seek_int(
     out: *mut Sought,
 ) {
     // SAFETY: the caller promises `len` keys, and `sought` reads below it.
-    let answer = sought(len as usize, at, |i| key.cmp(unsafe { &*ptr.add(i) }));
+    let answer = sought::<false>(len as usize, at, |i| key.cmp(unsafe { &*ptr.add(i) }));
     // SAFETY: the caller promises `out`.
     unsafe { out.write(answer) };
 }
@@ -163,7 +201,7 @@ pub unsafe extern "C" fn buri_rt_orderedmap_seek_str(
     };
     // SAFETY: the caller promises `len` live `Str`s, and `sought` reads
     // below it.
-    let answer = sought(len as usize, at, |i| unsafe {
+    let answer = sought::<true>(len as usize, at, |i| unsafe {
         str_order(&key, &*ptr.add(i))
     });
     // SAFETY: the caller promises `out`.
@@ -189,7 +227,8 @@ pub unsafe extern "C" fn buri_rt_orderedmap_seek_ints(
     out: *mut Sought,
 ) {
     // SAFETY: forwarded.
-    let answer = unsafe { by_width((stride / 8) as usize, ptr, len, key, at, |a, b| a.cmp(b)) };
+    let answer =
+        unsafe { by_width::<_, false>((stride / 8) as usize, ptr, len, key, at, |a, b| a.cmp(b)) };
     // SAFETY: the caller promises `out`.
     unsafe { out.write(answer) };
 }
@@ -213,7 +252,7 @@ pub unsafe extern "C" fn buri_rt_orderedmap_seek_strs(
     const STR: u64 = std::mem::size_of::<BuriStr>() as u64;
     let width = (stride / STR) as usize;
     // SAFETY: forwarded, and every field is a live `Str`.
-    let answer = unsafe { by_width(width, ptr, len, key, at, |a, b| str_order(a, b)) };
+    let answer = unsafe { by_width::<_, true>(width, ptr, len, key, at, |a, b| str_order(a, b)) };
     // SAFETY: the caller promises `out`.
     unsafe { out.write(answer) };
 }

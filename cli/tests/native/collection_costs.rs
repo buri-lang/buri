@@ -265,6 +265,109 @@ fn an_ordered_map_lookup_costs_the_same_for_any_value_type() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+const REPLACES: u64 = 20_000;
+
+/// A map of `size` `Int` keys to values of type `Value`, nothing else holding
+/// it, and each key in turn replaced, 20,000 times. `main` takes the mode and
+/// the size.
+fn replaces(value: &str, make: &str) -> String {
+    format!(
+        r#"
+from "core/env" import * as env;
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "core/orderedmap" import * as orderedmap;
+from "core/orderedmap" import {{ OrderedMap }};
+from "native" import {{ NativeHost }};
+from "platform/effect" import {{ Allocator, Environment, Stdout }};
+
+{value}
+
+fn make(i: Int): Value {{
+  {make}
+}}
+
+fn sets<C: Allocator>(ctx: C, m: OrderedMap<Int, Value>, i: Int, n: Int): OrderedMap<Int, Value> {{
+  if (i >= n) {{ m }} else {{ sets(ctx, m.insert(ctx, i * 3 % m.size, make(i)), i + 1, n) }}
+}}
+
+export fn main(host: NativeHost): Result<(), Str> {{
+  let ctx = context {{ Allocator: host.alloc, Environment: host.env, Stdout: host.stdout }};
+  let args = env.arguments(ctx);
+  let size = args.get(1).andThen(fn(s) => s.toInt()).withDefault(1);
+  let m = orderedmap.of(ctx, list.range(ctx, 0, size).mapCtx(ctx, fn(_c, i) => (i, make(i))));
+  let answer = match (args.first()) {{
+    .Some("set") => sets(ctx, m, 0, {REPLACES}).size,
+    _ => 0,
+  }};
+  io.println(ctx, "${{answer}}").mapErr(fn(_e) => "stdout")
+}}
+"#
+    )
+}
+
+/// **An insert hands its value down the tree once a level.** The value went
+/// from the node's insert to a function for the branch and from there to the
+/// child's insert, so a large one was copied twice a level on the way to the
+/// leaf that takes it.
+///
+/// What a 64-`Int` value adds to a replace over a one-`Int` one, three levels
+/// down, is held under twice what it adds in one leaf. Copied twice a level, it
+/// added about three and a half times as much on the stencil backend.
+#[test]
+fn an_insert_copies_a_large_value_once_a_level() {
+    let fields =
+        |n: usize, f: &dyn Fn(usize) -> String| (0..n).map(f).collect::<Vec<_>>().join(", ");
+    let shapes = [1usize, 64];
+    let sizes = [7u64, 2000];
+    let mut failures = Vec::new();
+    for (backend, build) in crate::e2e::probed_backends() {
+        // (fields, size) -> instructions a replace
+        let mut costs = std::collections::BTreeMap::new();
+        for n in shapes {
+            let source = replaces(
+                &format!(
+                    "struct Value {{ {} }}",
+                    fields(n, &|i| format!("f{i}: Int"))
+                ),
+                &format!("Value {{ {} }}", fields(n, &|i| format!("f{i}: i"))),
+            );
+            let binary = build(&format!("orderedmap-replace-{n}"), &source);
+            for size in sizes {
+                let at = size.to_string();
+                let (cost, blocks) = per_op(
+                    backend,
+                    &binary,
+                    "set",
+                    &[&at],
+                    REPLACES,
+                    &format!("{size}\n"),
+                );
+                assert_eq!(
+                    blocks, 0,
+                    "{backend}, {n} fields, {size} keys: a replace allocated"
+                );
+                eprintln!("{backend}, {n} fields, {size} keys: {cost:?} instructions a replace");
+                costs.insert((n, size), cost);
+            }
+        }
+        let value = |size| match (costs[&(1, size)], costs[&(64, size)]) {
+            (Some(small), Some(large)) => Some(large.saturating_sub(small)),
+            _ => None,
+        };
+        let (Some(shallow), Some(deep)) = (value(7), value(2000)) else {
+            continue;
+        };
+        if deep > shallow * 2 {
+            failures.push(format!(
+                "{backend}: 64 Ints add {deep} instructions to a replace three levels deep, \
+                 and {shallow} in one leaf"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// The same `size` `Str` keys in an ordered map and in a sorted list, and
 /// whether each holds a key asked 100,000 times: of the map with `has`, and of
 /// the list with a binary search. `main` takes the mode and the size.
@@ -318,14 +421,17 @@ export fn main(host: NativeHost): Result<(), Str> {
 }
 "#;
 
-/// **An ordered lookup over `Str` keys costs about what a binary search over a
+/// **An ordered lookup over `Str` keys costs less than a binary search over a
 /// sorted list does.** Each node read its keys and children with `list.get`,
 /// which retains the element it answers, so the search retained and released
 /// every key it compared and every node it passed through: 2,000 keys cost
 /// 1.72 times the binary search on the copy-and-patch backend. Read by index,
-/// a key or a child is a word of its node, and that's 1.31.
+/// a key or a child is a word of its node, and that's 1.31. Scanned in the
+/// runtime, a node's keys cost 0.85 of it. Bisected there rather than read in
+/// order, they cost 0.69, because a lookup compares about as many `Str`s as
+/// the binary search does.
 #[test]
-fn an_ordered_lookup_over_str_keys_costs_about_what_a_binary_search_does() {
+fn an_ordered_lookup_over_str_keys_costs_less_than_a_binary_search_does() {
     let mut failures = Vec::new();
     for (backend, build) in crate::e2e::probed_backends() {
         let binary = build("str-lookups", STR_LOOKUPS);
@@ -336,7 +442,7 @@ fn an_ordered_lookup_over_str_keys_costs_about_what_a_binary_search_does() {
         let (Some(map), Some(list)) = (map, list) else {
             continue;
         };
-        if map * 10 > list * 14 {
+        if map * 10 > list * 8 {
             failures.push(format!(
                 "{backend}: an ordered lookup over 2,000 `Str` keys is {map} instructions \
                  against {list} for a binary search"
