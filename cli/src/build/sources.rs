@@ -161,6 +161,14 @@ impl Sources {
         self.round = Round::default();
     }
 
+    /// One file's bytes moved in the editor: its hash is stale, and the warm
+    /// session has to be brought up to date again. Nothing else read this
+    /// round is.
+    pub fn forget(&mut self, path: &Path) {
+        self.round.contents.remove(path);
+        self.round.refreshed = false;
+    }
+
     /// The root's [`Listing`], walked once a round.
     pub fn listing(&mut self) -> Rc<Listing> {
         let root = &self.root;

@@ -1,0 +1,9 @@
+doc: "a client that refuses the server's file watcher will say nothing when a file changes on disk, so every question looks again: the hover on `price` turns from `I64` to `Str` after the file it is declared in is replaced, with no notification in between"
+
+run {
+  args: ["lsp"]
+  exit: 0
+  stdin: "session.jsonl"
+  stream: OUT
+  golden: "session.txt"
+}

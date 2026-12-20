@@ -699,7 +699,7 @@ fn dispatch(state: &mut State, msg: &Value) -> Vec<Value> {
                 );
             }
             for folder in &named {
-                state.add_root(folder);
+                state.name_folder(folder);
             }
             // Which schedule the whole-repository sweep runs on. The
             // environment names the default and a client may name its own —
@@ -883,6 +883,9 @@ fn dispatch(state: &mut State, msg: &Value) -> Vec<Value> {
             let Some(path) = uri_param(&params) else {
                 return vec![];
             };
+            // The buffer is on disk now, which a watcher reports too, but
+            // maybe after this message.
+            state.disk_moved();
             let mut out = full_diagnostics(state, &path);
             out.extend(refreshes(state));
             out
@@ -911,6 +914,7 @@ fn dispatch(state: &mut State, msg: &Value) -> Vec<Value> {
             if !changed.is_empty() && changed.iter().all(|path| state.never_read(path)) {
                 return vec![];
             }
+            state.disk_moved();
             let mut out = republish_open(state);
             out.extend(refreshes(state));
             out
@@ -940,12 +944,14 @@ fn dispatch(state: &mut State, msg: &Value) -> Vec<Value> {
         // gets, for the same reason: a file appearing, moving or going away
         // changes what every open buffer means, and nothing else says so.
         ("workspace/didCreateFiles", _) => {
+            state.disk_moved();
             let mut out = republish_open(state);
             out.extend(refreshes(state));
             out
         }
 
         ("workspace/didRenameFiles", _) => {
+            state.disk_moved();
             file_operations::moved(state, &params);
             let mut out = republish_open(state);
             out.extend(refreshes(state));
@@ -953,6 +959,7 @@ fn dispatch(state: &mut State, msg: &Value) -> Vec<Value> {
         }
 
         ("workspace/didDeleteFiles", _) => {
+            state.disk_moved();
             let mut out = file_operations::gone(state, &params);
             out.extend(republish_open(state));
             out.extend(refreshes(state));
@@ -963,7 +970,7 @@ fn dispatch(state: &mut State, msg: &Value) -> Vec<Value> {
         // each open file, so the same re-publish is the honest answer.
         ("workspace/didChangeWorkspaceFolders", _) => {
             for folder in folders(params.at("event.added")) {
-                state.add_root(&folder);
+                state.name_folder(&folder);
             }
             for folder in folders(params.at("event.removed")) {
                 state.remove_root(&folder);
@@ -2011,8 +2018,14 @@ fn client_response(state: &mut State, msg: &Value) -> Vec<Value> {
     let id = msg.get("id").and_then(|i| i.as_str()).unwrap_or("");
     if id == FOLDERS {
         for folder in folders(msg.get("result")) {
-            state.add_root(&folder);
+            state.name_folder(&folder);
         }
+        return Vec::new();
+    }
+    if id == WATCHERS {
+        // A refusal comes back as an `error`, and then nothing will say when
+        // a file changes on disk.
+        state.watching = msg.get("error").is_none();
         return Vec::new();
     }
     if let Some(command) = state.applying.waiting.remove(id) {

@@ -8,41 +8,41 @@
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered notification textDocument/didOpen","verbose":"answered in 0ms; analyses 1, lints 1, sessions opened 1, files hashed 13, published 1, bytes written N"}}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"received notification textDocument/didOpen"}}
 {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"diagnostics":[],"uri":"file://<scratch>/lib/words/lib.buri"}}
-{"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered notification textDocument/didOpen","verbose":"answered in 0ms; analyses 1, lints 1, sessions opened 0, files hashed 13, published 1, bytes written N"}}
+{"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered notification textDocument/didOpen","verbose":"answered in 0ms; analyses 1, lints 1, sessions opened 0, files hashed 1, published 1, bytes written N"}}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"received notification textDocument/didOpen"}}
 {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"diagnostics":[],"uri":"file://<scratch>/lib/other/lib.buri"}}
-{"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered notification textDocument/didOpen","verbose":"answered in 0ms; analyses 1, lints 1, sessions opened 0, files hashed 13, published 1, bytes written N"}}
+{"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered notification textDocument/didOpen","verbose":"answered in 0ms; analyses 1, lints 1, sessions opened 0, files hashed 1, published 1, bytes written N"}}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"received request textDocument/diagnostic (2)"}}
 {"id":2,"jsonrpc":"2.0","result":{"items":[],"kind":"full","resultId":"1"}}
-{"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered request textDocument/diagnostic (2)","verbose":"answered in 0ms; analyses 0, lints 0, sessions opened 0, files hashed 11, published 0, bytes written N"}}
+{"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered request textDocument/diagnostic (2)","verbose":"answered in 0ms; analyses 0, lints 0, sessions opened 0, files hashed 0, published 0, bytes written N"}}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"received notification workspace/didChangeWatchedFiles"}}
 {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"diagnostics":[{"code":"unused-source","message":"lib/words/extra.lines belongs to no library or binary, so nothing builds it","range":{"end":{"character":0,"line":0},"start":{"character":0,"line":0}},"relatedInformation":[{"location":{"range":{"end":{"character":0,"line":0},"start":{"character":0,"line":0}},"uri":"file://<scratch>/lib/words/BUILD.buri"},"message":"fix: add it to the library's or the binary's `generators`, or delete it — `buri gen` leaves `generators` alone, so write the entry by hand"}],"severity":1,"source":"buri"}],"uri":"file://<scratch>/lib/words/BUILD.buri"}}
 {"id":"buri/diagnosticRefresh/1","jsonrpc":"2.0","method":"workspace/diagnostic/refresh"}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered notification workspace/didChangeWatchedFiles","verbose":"answered in 0ms; analyses 1, lints 1, sessions opened 0, files hashed 13, published 1, bytes written N"}}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"received request textDocument/diagnostic (3)"}}
 {"id":3,"jsonrpc":"2.0","result":{"items":[{"code":"unused-source","message":"lib/words/extra.lines belongs to no library or binary, so nothing builds it","range":{"end":{"character":0,"line":0},"start":{"character":0,"line":0}},"relatedInformation":[{"location":{"range":{"end":{"character":0,"line":0},"start":{"character":0,"line":0}},"uri":"file://<scratch>/lib/words/BUILD.buri"},"message":"fix: add it to the library's or the binary's `generators`, or delete it — `buri gen` leaves `generators` alone, so write the entry by hand"}],"severity":1,"source":"buri"}],"kind":"full","resultId":"2"}}
-{"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered request textDocument/diagnostic (3)","verbose":"answered in 0ms; analyses 0, lints 0, sessions opened 0, files hashed 13, published 0, bytes written N"}}
+{"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered request textDocument/diagnostic (3)","verbose":"answered in 0ms; analyses 0, lints 0, sessions opened 0, files hashed 0, published 0, bytes written N"}}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"received notification workspace/didChangeWatchedFiles"}}
 {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"diagnostics":[],"uri":"file://<scratch>/lib/words/BUILD.buri"}}
 {"id":"buri/diagnosticRefresh/2","jsonrpc":"2.0","method":"workspace/diagnostic/refresh"}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered notification workspace/didChangeWatchedFiles","verbose":"answered in 0ms; analyses 1, lints 1, sessions opened 0, files hashed 13, published 1, bytes written N"}}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"received request textDocument/diagnostic (4)"}}
 {"id":4,"jsonrpc":"2.0","result":{"items":[],"kind":"full","resultId":"3"}}
-{"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered request textDocument/diagnostic (4)","verbose":"answered in 0ms; analyses 0, lints 0, sessions opened 0, files hashed 11, published 0, bytes written N"}}
+{"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered request textDocument/diagnostic (4)","verbose":"answered in 0ms; analyses 0, lints 0, sessions opened 0, files hashed 0, published 0, bytes written N"}}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"received notification workspace/didChangeWatchedFiles"}}
 {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"diagnostics":[{"code":"unknown-source","message":"a.txt does not exist\n\nevery source is declared one path at a time; there are no globs","range":{"end":{"character":58,"line":2},"start":{"character":51,"line":2}},"relatedInformation":[{"location":{"range":{"end":{"character":58,"line":2},"start":{"character":51,"line":2}},"uri":"file://<scratch>/lib/schemas/BUILD.buri"},"message":"fix: create the file, or remove it from `generators`"}],"severity":1,"source":"buri"}],"uri":"file://<scratch>/lib/schemas/BUILD.buri"}}
 {"id":"buri/diagnosticRefresh/3","jsonrpc":"2.0","method":"workspace/diagnostic/refresh"}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered notification workspace/didChangeWatchedFiles","verbose":"answered in 0ms; analyses 1, lints 1, sessions opened 0, files hashed 13, published 1, bytes written N"}}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"received request textDocument/diagnostic (5)"}}
 {"id":5,"jsonrpc":"2.0","result":{"items":[],"kind":"full","resultId":"4"}}
-{"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered request textDocument/diagnostic (5)","verbose":"answered in 0ms; analyses 0, lints 0, sessions opened 0, files hashed 12, published 0, bytes written N"}}
+{"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered request textDocument/diagnostic (5)","verbose":"answered in 0ms; analyses 0, lints 0, sessions opened 0, files hashed 0, published 0, bytes written N"}}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"received notification workspace/didChangeWatchedFiles"}}
 {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"diagnostics":[],"uri":"file://<scratch>/lib/schemas/BUILD.buri"}}
 {"id":"buri/diagnosticRefresh/4","jsonrpc":"2.0","method":"workspace/diagnostic/refresh"}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered notification workspace/didChangeWatchedFiles","verbose":"answered in 0ms; analyses 1, lints 1, sessions opened 0, files hashed 13, published 1, bytes written N"}}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"received request textDocument/diagnostic (6)"}}
 {"id":6,"jsonrpc":"2.0","result":{"items":[],"kind":"full","resultId":"5"}}
-{"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered request textDocument/diagnostic (6)","verbose":"answered in 0ms; analyses 0, lints 0, sessions opened 0, files hashed 12, published 0, bytes written N"}}
+{"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered request textDocument/diagnostic (6)","verbose":"answered in 0ms; analyses 0, lints 0, sessions opened 0, files hashed 0, published 0, bytes written N"}}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"received notification workspace/didChangeWatchedFiles"}}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered notification workspace/didChangeWatchedFiles","verbose":"answered in 0ms; analyses 0, lints 0, sessions opened 0, files hashed 13, published 0, bytes written N"}}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"received request shutdown (7)"}}

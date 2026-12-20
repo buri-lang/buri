@@ -8,7 +8,7 @@
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered notification textDocument/didOpen","verbose":"answered in 0ms; analyses 1, lints 1, sessions opened 1, files hashed 4, published 1, bytes written N"}}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"received notification textDocument/didOpen"}}
 {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"diagnostics":[],"uri":"file:///nowhere/loose.buri"}}
-{"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered notification textDocument/didOpen","verbose":"answered in 0ms; analyses 0, lints 0, sessions opened 0, files hashed 4, published 1, bytes written N"}}
+{"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered notification textDocument/didOpen","verbose":"answered in 0ms; analyses 0, lints 0, sessions opened 0, files hashed 0, published 1, bytes written N"}}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"received notification workspace/didChangeWatchedFiles"}}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered notification workspace/didChangeWatchedFiles","verbose":"answered in 0ms; analyses 0, lints 0, sessions opened 0, files hashed 0, published 0, bytes written N"}}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"received notification workspace/didChangeWatchedFiles"}}

@@ -1,0 +1,9 @@
+doc: "a client watching only the folder it named, `lib/cart`, reports nothing about `lib/price` beside it, so a change there is still seen: the hover on `price` turns from `I64` to `Str` after its file is replaced, with no notification in between"
+
+run {
+  args: ["lsp"]
+  exit: 0
+  stdin: "session.jsonl"
+  stream: OUT
+  golden: "session.txt"
+}

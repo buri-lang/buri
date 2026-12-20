@@ -1,0 +1,4 @@
+/// What one item costs.
+export fn price(): I64 {
+    3
+}

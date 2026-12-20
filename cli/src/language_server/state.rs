@@ -150,6 +150,12 @@ pub struct State {
     /// to reject, and the server would then be waiting for notifications that
     /// are never coming without knowing it.
     pub can_register_watchers: bool,
+    /// Whether the client accepted that registration, so a file changing on
+    /// disk under one of [`State::folders`] arrives as a message.
+    pub watching: bool,
+    /// The folders the client named, as it named them: what its watcher
+    /// covers. A root above one of them has files no watcher reports.
+    folders: Vec<PathBuf>,
     /// Whether the client knows about folders and named none, which is the one
     /// case where asking it for them is worth a round trip.
     pub must_ask_for_folders: bool,
@@ -570,6 +576,8 @@ impl State {
             lifecycle: Lifecycle::New,
             roots: Vec::new(),
             can_register_watchers: false,
+            watching: false,
+            folders: Vec::new(),
             must_ask_for_folders: false,
             related_documents_supported: false,
             related_reported: BTreeMap::new(),
@@ -612,16 +620,43 @@ impl State {
         self.begin_message();
     }
 
-    /// A new message has arrived, so nothing read for the last one may be
-    /// reused.
+    /// A new message has arrived: what was read off the disk for the last one
+    /// is reused only where the client would have said if it had moved.
     ///
     /// The server answers one message at a time and nothing under it writes to
     /// the repository, which is what makes reading a file twice while serving
     /// one message waste rather than caution. Between two messages the client
-    /// may have written anything, so this is where that reasoning stops.
+    /// may have written anything, and a client watching every file under a
+    /// root says so in a message, which calls [`State::disk_moved`]. A root no
+    /// watcher covers is read again on every message.
     pub fn begin_message(&mut self) {
+        let mut any = false;
+        for (root, sources) in &mut self.sources {
+            let watched = self.watching && self.folders.iter().any(|f| root.starts_with(f));
+            if !watched {
+                sources.begin_round();
+                any = true;
+            }
+        }
+        if any {
+            self.package_keys.clear();
+        }
+    }
+
+    /// The client said files changed on disk, so nothing read off it may be
+    /// reused.
+    pub fn disk_moved(&mut self) {
         for sources in self.sources.values_mut() {
             sources.begin_round();
+        }
+        self.package_keys.clear();
+    }
+
+    /// One buffer moved: what is known of that file's bytes is stale, and
+    /// nothing else is.
+    fn buffer_moved(&mut self, path: &Path) {
+        for sources in self.sources.values_mut() {
+            sources.forget(path);
         }
         self.package_keys.clear();
     }
@@ -653,16 +688,16 @@ impl State {
     /// Files a buffer the editor opened or edited.
     ///
     /// Not a bare `open.insert`: the overlay is what a fingerprint hashes, so
-    /// a buffer that moved invalidates everything this message has read.
+    /// a buffer that moved invalidates the hash of its file.
     pub fn set_buffer(&mut self, path: PathBuf, text: String) {
+        self.buffer_moved(&path);
         self.open.insert(path, text);
-        self.begin_message();
     }
 
     /// Drops one, by the same rule.
     pub fn drop_buffer(&mut self, path: &Path) -> Option<String> {
         let was = self.open.remove(path);
-        self.begin_message();
+        self.buffer_moved(path);
         was
     }
 
@@ -820,8 +855,17 @@ impl State {
         }
     }
 
+    /// Adds a folder the client named, which its watcher covers.
+    pub fn name_folder(&mut self, folder: &Path) {
+        if !self.folders.iter().any(|f| f == folder) {
+            self.folders.push(folder.to_path_buf());
+        }
+        self.add_root(folder);
+    }
+
     /// Drops a folder, by the same normalisation [`State::add_root`] applied.
     pub fn remove_root(&mut self, folder: &Path) {
+        self.folders.retain(|f| f != folder);
         let Some(root) = crate::build::workspace::find_root(folder) else {
             return;
         };

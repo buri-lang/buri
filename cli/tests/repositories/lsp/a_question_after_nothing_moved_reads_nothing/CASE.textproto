@@ -1,0 +1,9 @@
+doc: "with the client watching every file, a question asked while nothing has changed reads no file again (`files hashed 0`), and a change on disk the client reports is in the next answer: the hover on `price` turns from `I64` to `Str`"
+
+run {
+  args: ["lsp"]
+  exit: 0
+  stdin: "session.jsonl"
+  stream: OUT
+  golden: "session.txt"
+}

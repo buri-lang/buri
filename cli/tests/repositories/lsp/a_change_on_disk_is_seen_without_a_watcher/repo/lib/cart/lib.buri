@@ -1,0 +1,6 @@
+from "//lib/price" import { price };
+
+/// What the cart costs.
+export fn total(): I64 {
+    price()
+}

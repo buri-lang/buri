@@ -1,0 +1,4 @@
+/// What one item costs, spelled out.
+export fn price(): Str {
+    "three"
+}

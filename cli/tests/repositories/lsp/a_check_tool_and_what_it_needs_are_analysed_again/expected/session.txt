@@ -8,31 +8,31 @@
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered notification textDocument/didOpen","verbose":"answered in 0ms; analyses 1, lints 1, sessions opened 1, files hashed 9, published 1, bytes written N"}}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"received request textDocument/diagnostic (2)"}}
 {"id":2,"jsonrpc":"2.0","result":{"items":[],"kind":"full","resultId":"1"}}
-{"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered request textDocument/diagnostic (2)","verbose":"answered in 0ms; analyses 0, lints 0, sessions opened 0, files hashed 9, published 0, bytes written N"}}
+{"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered request textDocument/diagnostic (2)","verbose":"answered in 0ms; analyses 0, lints 0, sessions opened 0, files hashed 0, published 0, bytes written N"}}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"received notification workspace/didChangeWatchedFiles"}}
 {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"diagnostics":[{"code":"tool-diagnostic","message":"`blue` is not in the dictionary\n\nthe tool reported this as `lines-unknown-word`, which is not a code this toolchain has a page for","range":{"end":{"character":4,"line":3},"start":{"character":0,"line":3}},"relatedInformation":[{"location":{"range":{"end":{"character":4,"line":3},"start":{"character":0,"line":3}},"uri":"file://<scratch>/lib/colors/colors.lines"},"message":"fix: add it to tools/lines/dictionary.txt"}],"severity":1,"source":"buri"}],"uri":"file://<scratch>/lib/colors/colors.lines"}}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered notification workspace/didChangeWatchedFiles","verbose":"answered in 0ms; analyses 1, lints 1, sessions opened 0, files hashed 9, published 1, bytes written N"}}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"received request textDocument/diagnostic (3)"}}
 {"id":3,"jsonrpc":"2.0","result":{"items":[],"kind":"full","resultId":"2"}}
-{"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered request textDocument/diagnostic (3)","verbose":"answered in 0ms; analyses 0, lints 0, sessions opened 0, files hashed 9, published 0, bytes written N"}}
+{"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered request textDocument/diagnostic (3)","verbose":"answered in 0ms; analyses 0, lints 0, sessions opened 0, files hashed 0, published 0, bytes written N"}}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"received notification workspace/didChangeWatchedFiles"}}
 {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"diagnostics":[],"uri":"file://<scratch>/lib/colors/colors.lines"}}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered notification workspace/didChangeWatchedFiles","verbose":"answered in 0ms; analyses 1, lints 1, sessions opened 0, files hashed 9, published 1, bytes written N"}}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"received request textDocument/diagnostic (4)"}}
 {"id":4,"jsonrpc":"2.0","result":{"items":[],"kind":"full","resultId":"3"}}
-{"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered request textDocument/diagnostic (4)","verbose":"answered in 0ms; analyses 0, lints 0, sessions opened 0, files hashed 9, published 0, bytes written N"}}
+{"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered request textDocument/diagnostic (4)","verbose":"answered in 0ms; analyses 0, lints 0, sessions opened 0, files hashed 0, published 0, bytes written N"}}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"received notification workspace/didChangeWatchedFiles"}}
 {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"diagnostics":[{"code":"tool-entry-point-not-exported","message":"`tool.buri` exports no `check`\n\na `check {}` block declares the function of that name, and the toolchain calls it","range":{"end":{"character":12,"line":1},"start":{"character":10,"line":1}},"relatedInformation":[{"location":{"range":{"end":{"character":12,"line":1},"start":{"character":10,"line":1}},"uri":"file://<scratch>/tools/lines/BUILD.buri"},"message":"fix: export `check` from `tool.buri`, or delete the block"}],"severity":1,"source":"buri"}],"uri":"file://<scratch>/tools/lines/BUILD.buri"}}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered notification workspace/didChangeWatchedFiles","verbose":"answered in 0ms; analyses 1, lints 1, sessions opened 0, files hashed 9, published 1, bytes written N"}}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"received request textDocument/diagnostic (5)"}}
 {"id":5,"jsonrpc":"2.0","result":{"items":[],"kind":"full","resultId":"4"}}
-{"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered request textDocument/diagnostic (5)","verbose":"answered in 0ms; analyses 0, lints 0, sessions opened 0, files hashed 8, published 0, bytes written N"}}
+{"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered request textDocument/diagnostic (5)","verbose":"answered in 0ms; analyses 0, lints 0, sessions opened 0, files hashed 0, published 0, bytes written N"}}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"received notification workspace/didChangeWatchedFiles"}}
 {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"diagnostics":[],"uri":"file://<scratch>/tools/lines/BUILD.buri"}}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered notification workspace/didChangeWatchedFiles","verbose":"answered in 0ms; analyses 1, lints 1, sessions opened 0, files hashed 9, published 1, bytes written N"}}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"received request textDocument/diagnostic (6)"}}
 {"id":6,"jsonrpc":"2.0","result":{"items":[],"kind":"full","resultId":"5"}}
-{"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered request textDocument/diagnostic (6)","verbose":"answered in 0ms; analyses 0, lints 0, sessions opened 0, files hashed 9, published 0, bytes written N"}}
+{"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered request textDocument/diagnostic (6)","verbose":"answered in 0ms; analyses 0, lints 0, sessions opened 0, files hashed 0, published 0, bytes written N"}}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"received request shutdown (7)"}}
 {"id":7,"jsonrpc":"2.0","result":null}
 {"jsonrpc":"2.0","method":"$/logTrace","params":{"message":"answered request shutdown (7)","verbose":"answered in 0ms; analyses 0, lints 0, sessions opened 0, files hashed 0, published 0, bytes written N"}}
