@@ -329,3 +329,57 @@ fn changing_a_golden_runs_the_test_that_reads_it() {
         indent(&run.all())
     );
 }
+
+/// `//lib/core` with `slot` and `two`, and suites `//lib/a` and `//lib/b`,
+/// each with one test calling each, all built in one run.
+fn suites_sharing_a_library(name: &str, slot: &str) -> Scratch {
+    let scratch = Scratch::repo(name);
+    scratch.write(
+        "lib/core/BUILD.buri",
+        "library {\n  visibility: [\"//visibility:public\"]\n}\n",
+    );
+    scratch.write(
+        "lib/core/lib.buri",
+        &format!("export fn slot(x: I64): I64 {{ {slot} }}\n\nexport fn two(): I64 {{ 2 }}\n"),
+    );
+    for suite in ["a", "b"] {
+        scratch.write(
+            &format!("lib/{suite}/BUILD.buri"),
+            "library {\n    test {\n        sources: [\"test/t.buri\"]\n        \
+             dependencies: [\"//lib/core\"]\n    }\n}\n",
+        );
+        scratch.write(&format!("lib/{suite}/lib.buri"), "export fn id(x: I64): I64 { x }\n");
+        scratch.write(
+            &format!("lib/{suite}/test/t.buri"),
+            &format!(
+                "from \"//lib/core\" import * as core;\n\
+                 from \"//lib/{suite}\" import * as s;\n\
+                 from \"core/testing/assert\" import * as assert;\n\n\
+                 test \"{suite} slot\" {{\n    assert.equal(s.id(core.slot(3)), 4);\n}}\n\n\
+                 test \"{suite} two\" {{\n    assert.equal(s.id(core.two()), 2);\n}}\n"
+            ),
+        );
+    }
+    scratch
+}
+
+#[test]
+fn editing_a_shared_library_runs_only_the_tests_that_reach_it_in_every_suite() {
+    let scratch = suites_sharing_a_library("select-shared", "x + 1");
+    let first = scratch.run(&["test", "//..."]);
+    first.ok();
+    assert_eq!(first.tests_passed(), 4, "{}", indent(&first.all()));
+    scratch.write(
+        "lib/core/lib.buri",
+        "export fn slot(x: I64): I64 { x + 2 }\n\nexport fn two(): I64 { 2 }\n",
+    );
+    let run = scratch.run(&["test", "//..."]);
+    run.exits(1);
+    let failed = failed(&run);
+    assert!(
+        failed.len() == 2 && failed.iter().all(|l| l.contains(" slot\"")),
+        "the edit should fail the two slot tests alone:\n{}",
+        indent(&run.all())
+    );
+    assert_eq!(cached(&run), 2, "{}", indent(&run.all()));
+}
