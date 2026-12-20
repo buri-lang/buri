@@ -172,16 +172,22 @@ fn hello_case() {
 /// A Linux release binary links `std` without its backtrace symbolizer, as a
 /// macOS one does: the symbolizer's crates were most of a small program's
 /// code. Their names are in the binary whenever their code is.
+///
+/// A release build needs the optimizing backend, so these run where the suite
+/// is built with `backend-llvm`, as `release_size` does.
+#[cfg(feature = "backend-llvm")]
 #[test]
 fn a_linux_x86_64_release_binary_carries_no_backtrace_symbolizer() {
     symbolizer_case("linux-x86_64", "x86_64-unknown-linux-musl");
 }
 
+#[cfg(feature = "backend-llvm")]
 #[test]
 fn a_linux_arm64_release_binary_carries_no_backtrace_symbolizer() {
     symbolizer_case("linux-arm64", "aarch64-unknown-linux-musl");
 }
 
+#[cfg(feature = "backend-llvm")]
 fn symbolizer_case(variant: &str, triple: &str) {
     require_cross_for(triple);
     let scratch = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
