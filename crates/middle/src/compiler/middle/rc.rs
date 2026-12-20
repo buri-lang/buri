@@ -1262,7 +1262,8 @@ fn scan_func(
                 binders,
                 let_bound: bound,
                 addresses,
-            } = BodyIndex::of(body, &f.locals, scratch);
+                field_reads,
+            } = BodyIndex::of(body, &f.locals, scratch, opts.sharing);
             let mut child_at = std::mem::take(&mut scratch.child_at);
             let mut child_ids = std::mem::take(&mut scratch.child_ids);
             child_index(sizes.as_slice(), &mut child_at, &mut child_ids);
@@ -1298,10 +1299,8 @@ fn scan_func(
                 chain_link: None,
                 jumps_before,
                 handed_on: Vec::new(),
-                body,
-                sole: None,
+                field_reads,
                 sole_owned: LocalSet::default(),
-                field_bases: None,
                 moving: Vec::new(),
                 escape_except: Vec::new(),
                 moved: Vec::new(),
@@ -3627,16 +3626,11 @@ struct Scan<'a> {
     /// The fields of a dying base each functional update being scanned hands
     /// on whole — see [`handed_on_fields`]. Innermost last. `sharing` only.
     handed_on: Vec<(LocalId, Vec<FieldId>)>,
-    /// The body being scanned.
-    body: &'a Expr,
-    /// [`sole_reads`] of [`Scan::body`], below every [`Scan::handed_on`]
-    /// entry, worked out the first time a read asks. `sharing` only.
-    sole: Option<Vec<(LocalId, Vec<FieldId>)>>,
-    /// [`Scan::owned`] as the scan starts, which [`Scan::sole`] asks of.
+    /// Each field the body reads straight out of a local, as many times as
+    /// it does, in order. `sharing` only.
+    field_reads: Vec<(LocalId, FieldId)>,
+    /// [`Scan::owned`] as the scan starts, which [`Scan::read_once`] asks of.
     sole_owned: LocalSet,
-    /// The locals [`Scan::body`] reads a field straight out of, in order,
-    /// worked out the first time a literal asks. `sharing` only.
-    field_bases: Option<Vec<LocalId>>,
     /// The fields of a dying base each functional update being scanned may
     /// move out of it ([`moved_fields`]), with the update's node and the reads
     /// of those fields that lend them ([`lent_reads`]), which never move.
@@ -4032,28 +4026,46 @@ impl Scan<'_> {
     /// functional update being scanned hands on whole ([`handed_on_fields`]),
     /// so that `root` being live — read again by the update's *other* fields —
     /// is no second reference to what this field holds.
-    fn hands_on(&mut self, e: &Expr, base: &Expr) -> bool {
+    fn hands_on(&self, e: &Expr, base: &Expr) -> bool {
         let (ExprKind::Field { index, .. }, ExprKind::Local(root)) = (&e.kind, &base.kind) else {
             return false;
         };
-        self.handed(*root)
-            .is_some_and(|fields| fields.contains(index))
+        match self.handed_on.iter().rev().find(|(r, _)| r == root) {
+            Some((_, fields)) => fields.contains(index),
+            None => self.read_once(*root, Some(*index)),
+        }
     }
 
-    /// The fields of `root` the innermost [`Scan::handed_on`] entry hands on,
-    /// or else those the body reads once ([`sole_reads`]).
-    fn handed(&mut self, root: LocalId) -> Option<&[FieldId]> {
-        if let Some(k) = self.handed_on.iter().rposition(|(r, _)| *r == root) {
-            return self.handed_on.get(k).map(|(_, fields)| fields.as_slice());
-        }
-        // [`sole_reads`] answers only for what the scan started owning.
+    /// Whether `root` is a local this function owned from the start that the
+    /// body only ever reads field by field, and reads field `index` of once —
+    /// any field, for `None`.
+    ///
+    /// [`rebuilt_from`]'s question asked of a whole body. A local nothing reads
+    /// whole and nothing captures is held by no one else, so the one read of a
+    /// field is the last reference to what the field holds, however much of
+    /// the rest of the local is still to be read. `search`, taking the queue
+    /// out of its `Search { dist, queue }` and reading `dist` afterwards,
+    /// popped the queue in place only this way: marked, every pop copied the
+    /// whole heap.
+    ///
+    /// A read is counted once wherever it sits. That is once per binding: a
+    /// `let` binds again each time its block runs, and a loop is always a
+    /// whole body whose back edge binds every parameter again.
+    fn read_once(&self, root: LocalId, index: Option<FieldId>) -> bool {
         if !self.opts.sharing || !self.sole_owned.contains(&root) {
-            return None;
+            return false;
         }
-        let (body, owned) = (self.body, &self.sole_owned);
-        let sole = self.sole.get_or_insert_with(|| sole_reads(body, owned));
-        let k = sole.binary_search_by_key(&root, |(r, _)| *r).ok()?;
-        sole.get(k).map(|(_, fields)| fields.as_slice())
+        let reads = &self.field_reads;
+        let from = reads.partition_point(|(r, _)| *r < root);
+        let to = reads.partition_point(|(r, _)| *r <= root);
+        let of_root = reads.get(from..to).unwrap_or_default();
+        // Every other place the body names it reads it whole.
+        if self.mentions.of(root, 0).count() != of_root.len() {
+            return false;
+        }
+        of_root
+            .chunk_by(|a, b| a == b)
+            .any(|run| matches!(run, [(_, f)] if index.is_none_or(|i| i == *f)))
     }
 
     /// Whether `e` is the one read of a field the innermost native update over
@@ -5077,11 +5089,10 @@ impl Scan<'_> {
             {
                 // Only a local read field by field can be rebuilt from, so
                 // most literals have none to look for.
-                let body = self.body;
-                let bases = self.field_bases.get_or_insert_with(|| field_bases(body));
-                let handed = if bases
+                let handed = if self
+                    .field_reads
                     .iter()
-                    .any(|r| self.owned.contains(r) && !live.contains(r))
+                    .any(|(r, _)| self.owned.contains(r) && !live.contains(r))
                 {
                     rebuilt_from(&kids(e), &self.owned, live)
                 } else {
@@ -6275,7 +6286,12 @@ impl Scan<'_> {
                 // functional update hands on ([`Scan::hands_on`]), which the
                 // name would otherwise take with its parent's mark.
                 _ => match field_root(value) {
-                    Some(x) if self.handed(x).is_none() => x,
+                    Some(x)
+                        if !self.handed_on.iter().any(|(r, _)| *r == x)
+                            && !self.read_once(x, None) =>
+                    {
+                        x
+                    }
                     _ => continue,
                 },
             };
@@ -6457,6 +6473,9 @@ struct BodyIndex {
     let_bound: Vec<LocalId>,
     /// Each node's address, in pre-order.
     addresses: Vec<usize>,
+    /// Each field read straight out of a local, as many times as it is read,
+    /// in order. `sharing` only.
+    field_reads: Vec<(LocalId, FieldId)>,
 }
 
 /// Where each local is named, by local, each local's places in pre-order:
@@ -6529,12 +6548,15 @@ struct Indexing {
     /// What one pattern binds, reused from one pattern to the next.
     bound: Vec<LocalId>,
     addresses: Vec<usize>,
+    /// Whether to fill [`Indexing::field_reads`].
+    sharing: bool,
+    field_reads: Vec<(LocalId, FieldId)>,
 }
 
 impl BodyIndex {
     /// The index of `body`, in buffers taken from `scratch`, which
     /// [`Scratch::empty`] hands back emptied.
-    fn of(body: &Expr, locals: &typed::Locals, scratch: &mut Scratch) -> BodyIndex {
+    fn of(body: &Expr, locals: &typed::Locals, scratch: &mut Scratch, sharing: bool) -> BodyIndex {
         let mut binders = std::mem::take(&mut scratch.binders);
         binders.refill(locals.len(), None);
         let mut jumps_before = std::mem::take(&mut scratch.jumps_before);
@@ -6548,6 +6570,8 @@ impl BodyIndex {
             let_bound: std::mem::take(&mut scratch.let_bound),
             bound: std::mem::take(&mut scratch.bound),
             addresses: std::mem::take(&mut scratch.addresses),
+            sharing,
+            field_reads: Vec::new(),
         };
         let room = ix.addresses.capacity();
         // The lambdas around the node being visited, innermost last.
@@ -6564,6 +6588,7 @@ impl BodyIndex {
         scratch.named = ix.named;
         scratch.named.clear();
         scratch.bound = ix.bound;
+        ix.field_reads.sort_unstable();
         BodyIndex {
             sizes: ix.sizes,
             jumps_before: ix.jumps_before,
@@ -6571,6 +6596,7 @@ impl BodyIndex {
             binders: ix.binders,
             let_bound: ix.let_bound,
             addresses: ix.addresses,
+            field_reads: ix.field_reads,
         }
     }
 }
@@ -6617,6 +6643,11 @@ impl Indexing {
                 self.bound = bound;
             }
             ExprKind::Continue { .. } => jump = 1,
+            ExprKind::Field { base, index } if self.sharing => {
+                if let ExprKind::Local(r) = base.kind {
+                    self.field_reads.push((r, *index));
+                }
+            }
             _ => {}
         }
         self.jumps_before.push(jump);
@@ -6746,21 +6777,6 @@ fn fields_read<'e>(
     Some(read)
 }
 
-/// The locals `body` reads a field straight out of, in order.
-fn field_bases(body: &Expr) -> Vec<LocalId> {
-    let mut out = Vec::new();
-    typed::walk(body, &mut |e| {
-        if let ExprKind::Field { base, .. } = &e.kind {
-            if let ExprKind::Local(r) = base.kind {
-                out.push(r);
-            }
-        }
-    });
-    out.sort_unstable();
-    out.dedup();
-    out
-}
-
 /// The locals a construction is **rebuilt from**: each one this function
 /// owns, that nothing after the construction reads, and whose fields its
 /// parts read, with the fields they read exactly once.
@@ -6796,61 +6812,6 @@ fn rebuilt_from(parts: &[&Expr], owned: &LocalSet, live: &Live) -> Vec<(LocalId,
             (!once.is_empty()).then_some((r, once))
         })
         .collect()
-}
-
-/// The owned locals `body` only ever reads field by field, each with the
-/// fields it reads exactly once.
-///
-/// [`rebuilt_from`]'s question asked of a whole body. A local nothing reads
-/// whole and nothing captures is held by no one else, so the one read of a
-/// field is the last reference to what the field holds, however much of the
-/// rest of the local is still to be read. `search`, taking the queue out of
-/// its `Search { dist, queue }` and reading `dist` afterwards, popped the
-/// queue in place only this way: marked, every pop copied the whole heap.
-///
-/// A read is counted once wherever it sits. That is once per binding: a
-/// `let` binds again each time its block runs, and a loop is always a whole
-/// body whose back edge binds every parameter again.
-fn sole_reads(body: &Expr, owned: &LocalSet) -> Vec<(LocalId, Vec<FieldId>)> {
-    // A name read as anything but a field's base is read whole, so a local is
-    // read whole when it is named more often than it is a field's base.
-    let mut read: Vec<(LocalId, FieldId)> = Vec::new();
-    let mut named: Vec<LocalId> = Vec::new();
-    let mut captured: Vec<LocalId> = Vec::new();
-    typed::walk(body, &mut |e| match &e.kind {
-        ExprKind::Field { base, index } => match base.kind {
-            ExprKind::Local(r) if owned.contains(&r) => read.push((r, *index)),
-            _ => {}
-        },
-        ExprKind::Local(l) if owned.contains(l) => named.push(*l),
-        ExprKind::Lambda { captures, .. } => captured.extend(captures.iter().copied()),
-        _ => {}
-    });
-    read.sort_unstable();
-    named.sort_unstable();
-    captured.sort_unstable();
-    let mut out: Vec<(LocalId, Vec<FieldId>)> = Vec::new();
-    let mut k = 0;
-    while let Some(&(r, _)) = read.get(k) {
-        let n = read.iter().skip(k).take_while(|x| x.0 == r).count();
-        let of_root = read.get(k..k + n).unwrap_or_default();
-        k += n;
-        let names = named.partition_point(|l| *l <= r) - named.partition_point(|l| *l < r);
-        if names > of_root.len() || captured.binary_search(&r).is_ok() {
-            continue;
-        }
-        let fields: Vec<FieldId> = of_root
-            .chunk_by(|a, b| a == b)
-            .filter_map(|run| match run {
-                [(_, f)] => Some(*f),
-                _ => None,
-            })
-            .collect();
-        if !fields.is_empty() {
-            out.push((r, fields));
-        }
-    }
-    out
 }
 
 /// The locals `body` reads every field of, straight out of the local: the
