@@ -3169,12 +3169,18 @@ impl<'a> Jit<'a> {
         // Each value's width, and each class's: the widest of its values.
         let mut width = code.per_value_in(&mut self.bufs.width, 0);
         let mut wide = code.per_value_in(&mut self.bufs.wide, 0);
-        let (mut all, mut widest) = (0, 0);
+        let mut all = 0;
+        // The widest call result that may lie where its callee's frame
+        // starts ([`Jit::top_result`]).
+        let mut top: Option<(ir::ValueId, u32)> = None;
         for (v, w) in width.iter_mut() {
             let c = self.slot_code(prog, code.ty_of(v));
             *w = c & !SLOT_PHASE;
             all += *w;
-            widest = widest.max(*w);
+            if *w >= top.map_or(TOP_FROM, |t| t.1 + 1) && self.top_result(prog, code, &uf, &pin, v)
+            {
+                top = Some((v, *w));
+            }
             let x = wide.get_mut(find(&uf, v));
             *x = (*x).max(c);
         }
@@ -3197,11 +3203,7 @@ impl<'a> Jit<'a> {
         let size = (at + SCRATCH_WORDS as u32 * 8 + 15) & !15;
         // The widest call result past the scratch words, where its callee's
         // frame starts: the callee writes it in place (`Fn2::top`).
-        let top = if widest >= TOP_FROM {
-            self.top_result(prog, code, &uf, &pin, &width, uses)
-        } else {
-            None
-        };
+        let top = top.map(|t| t.0).filter(|d| !self.handed_on(code, *d, uses));
         let (size, top) = match top {
             Some(d) => {
                 *pin.get_mut(d) = Some(size);
@@ -3244,73 +3246,49 @@ impl<'a> Jit<'a> {
         (at, size, top.map(|(d, _)| d))
     }
 
-    /// The result [`Jit::slots`] lays past the scratch words, where the
-    /// frame of the call that defines it starts, so the callee writes it in
-    /// place rather than the caller copying it out: the widest of at least
-    /// [`TOP_FROM`] bytes. A call answering a large value cost a copy of it
-    /// out of the callee's frame, two hundred instructions for an ordered
-    /// map's 1,288-byte element.
+    /// Whether `v` is a result [`Jit::slots`] may lay past the scratch
+    /// words, where the frame of the call that defines it starts, so the
+    /// callee writes it in place rather than the caller copying it out. The
+    /// widest of at least [`TOP_FROM`] bytes is laid there. A call answering
+    /// a large value cost a copy of it out of the callee's frame, two hundred
+    /// instructions for an ordered map's 1,288-byte element.
     ///
     /// The slot holds that one value, a class of its own nothing pinned,
     /// which only its call writes. Every other call's frame starts past it.
-    /// A result read once, as an argument, is left to
-    /// [`Jit::pin_call_values`], which writes it into the frame it is handed
-    /// to instead.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the tables `slots` already built"
-    )]
     fn top_result(
         &self,
         prog: &ir::Program,
         code: &ir::Code,
         uf: &ir::PerValue<ir::ValueId>,
         pin: &ir::PerValue<Option<u32>>,
-        width: &ir::PerValue<u32>,
-        uses: &ir::PerValue<u32>,
-    ) -> Option<ir::ValueId> {
-        let wide = |v: ir::ValueId| *width.get(v) >= TOP_FROM;
-        let mut best: Option<ir::ValueId> = None;
-        let mut handed = false;
-        for b in code.blocks() {
-            for i in &b.insts {
-                let (dest, args) = match i {
-                    ir::Inst::Call { dest, func, args } => {
-                        let code_body = matches!(prog.funcs.get(*func).body, ir::Body::Code(_));
-                        (code_body.then_some(*dest), args)
-                    }
-                    ir::Inst::CallIndirect { dest, args, .. } => (Some(*dest), args),
-                    _ => continue,
-                };
-                handed |= args.iter().any(|a| wide(*a) && *uses.get(*a) == 1);
-                let Some(d) = dest.filter(|d| wide(*d)) else {
-                    continue;
-                };
-                if single(uf, &self.bufs.grown, d)
-                    && pin.get(d).is_none()
-                    && best.is_none_or(|x| *width.get(x) < *width.get(d))
-                {
-                    best = Some(d);
-                }
+        v: ir::ValueId,
+    ) -> bool {
+        // A parameter's `after_def` is zero, which names no instruction.
+        let b = self.bufs.def_block.get(v).unwrap_or(ir::BlockId::ENTRY);
+        let at = (*self.bufs.after_def.get(v) as usize).wrapping_sub(1);
+        let call = match code.get(b).insts.get(at) {
+            Some(ir::Inst::Call { func, .. }) => {
+                matches!(prog.funcs.get(*func).body, ir::Body::Code(_))
             }
+            Some(ir::Inst::CallIndirect { .. }) => true,
+            _ => false,
+        };
+        call && single(uf, &self.bufs.grown, v) && pin.get(v).is_none()
+    }
+
+    /// Whether `d`, read once, is read as an argument of a later call in its
+    /// block, which [`Jit::pin_call_values`] writes it into the frame of
+    /// instead of [`Jit::top_result`]'s slot.
+    fn handed_on(&self, code: &ir::Code, d: ir::ValueId, uses: &ir::PerValue<u32>) -> bool {
+        if *uses.get(d) != 1 {
+            return false;
         }
-        let d = best?;
-        if handed && *uses.get(d) == 1 {
-            let feeds = code
-                .blocks()
-                .iter()
-                .flat_map(|b| &b.insts)
-                .any(|i| match i {
-                    ir::Inst::Call { args, .. } | ir::Inst::CallIndirect { args, .. } => {
-                        args.contains(&d)
-                    }
-                    _ => false,
-                });
-            if feeds {
-                return None;
-            }
-        }
-        Some(d)
+        let b = self.bufs.def_block.get(d).unwrap_or(ir::BlockId::ENTRY);
+        let from = *self.bufs.after_def.get(d) as usize;
+        code.get(b).insts.iter().skip(from).any(|i| match i {
+            ir::Inst::Call { args, .. } | ir::Inst::CallIndirect { args, .. } => args.contains(&d),
+            _ => false,
+        })
     }
 
     /// [`Jit::slots`]' fresh slots: one for each class `of_root` has no
