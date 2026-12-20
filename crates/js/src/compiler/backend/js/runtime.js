@@ -11631,7 +11631,7 @@ function $host_testing_noteFsCall(h, name, path, body) {
 // which is what `buri_rt_test_enter` marks natively. The table grows for the
 // life of the process, so without that watermark this would report the block
 // before this one.
-function $test_leave(index) {
+function $test_leave() {
   const unconsumed = [];
   for (let i = $t.from; i < $t.h.length; i++) {
     const s = $t.h[i];
@@ -11863,7 +11863,7 @@ function $taskOrderNote() {
 // It moves the watermark up, which is the question `$test_leave` leaves open:
 // every run installs its own doubles, so a plan the *next* run declares is the
 // only plan the next `$test_leave` is asking about.
-function $test_replay(index) {
+function $test_replay() {
   if ($t.pass + 1n >= $t.total) return false;
   $t.pass += 1n;
   $t.note = null;

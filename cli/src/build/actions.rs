@@ -2860,46 +2860,52 @@ fn unit_hashes(
         &units,
         || {
             let mut keyer = super::unit_key::Keyer::new(program, tables);
-            keyer.refs = printing.then(Vec::new);
-            keyer
+            keyer.names = printing.then(Default::default);
+            (keyer, super::test_prints::Scratch::default())
         },
-        |keyer, _, &(unit, known)| {
+        |(keyer, scratch), _, &(unit, known)| {
             if known.is_some() {
                 return (String::new(), Vec::new(), Vec::new(), None);
             }
             keyer.begin();
             let mut compared = Vec::new();
             let mut copied = Vec::new();
-            let mut prints = Vec::with_capacity(if printing { unit.funcs.len() } else { 0 });
+            let mut prints = super::test_prints::UnitPrints::default();
             // The types each function's print names, in the order it first
-            // names them, one function after another.
+            // names them, one function after another, and how many each.
             let mut named = Vec::new();
-            // A function's own bytes, the next function's after.
-            let mut own = Vec::new();
+            let mut counts = Vec::new();
             for &at in &unit.funcs {
-                let start = keyer.bytes.len();
-                if let Some(refs) = &mut keyer.refs {
-                    refs.clear();
-                }
-                keyer.function(program.funcs.get(at), at);
-                // The LLVM backend drops a function no other unit names
-                // (`backend::linkage`), so who names it is part of the object.
-                let elsewhere = elsewhere.as_ref().is_some_and(|named| *named.get(at));
-                keyer.tag(u8::from(elsewhere));
+                let start = keyer.function(program.funcs.get(at), at);
+                let end = keyer.bytes.len();
+                let compares = compared.len();
                 beyond_rendering(program, &owned, at, declared, keyer, &mut compared);
-                if let (Some(refs), Some(symbols)) = (&keyer.refs, symbols) {
-                    let before = named.len();
-                    let print = super::test_prints::func_print(
+                if let (Some(names), Some(symbols)) = (&keyer.names, symbols) {
+                    let compares = (compared.get(compares..).unwrap_or_default().iter())
+                        .filter_map(|ty| program.cell_equal.get(ty))
+                        .map(|&f| *symbols.get(f));
+                    // What `beyond_rendering` wrote is how the object reaches
+                    // other units, which differ from binary to binary, so a
+                    // print stops at the function's own bytes.
+                    let refs = names
+                        .funcs
+                        .get(..names.funcs.partition_point(|r| r.end <= end));
+                    prints.push(
+                        scratch,
                         symbols,
                         at,
-                        &keyer.bytes,
-                        start,
-                        refs,
-                        &mut own,
-                        &mut named,
+                        keyer.bytes.get(..end).unwrap_or_default(),
+                        (start, refs.unwrap_or_default()),
+                        compares,
                     );
-                    prints.push((print, named.len().saturating_sub(before)));
+                    named.extend_from_slice(&names.types);
+                    counts.push(names.types.len());
                 }
+                // The LLVM backend drops a function no other unit names
+                // (`backend::linkage`), so who names it is part of the object.
+                // Not of a print: which other units there are is the binary's.
+                let elsewhere = elsewhere.as_ref().is_some_and(|named| *named.get(at));
+                keyer.tag(u8::from(elsewhere));
                 if linkage {
                     crate::compiler::backend::linkage::copied_into(
                         program,
@@ -2915,7 +2921,7 @@ fn unit_hashes(
                 keyer.tag(5);
                 keyer.len(copied.len());
                 for (at, _) in copied {
-                    keyer.function(program.funcs.get(at), at);
+                    let _ = keyer.function(program.funcs.get(at), at);
                     beyond_rendering(program, &owned, at, declared, keyer, &mut compared);
                 }
             }
@@ -2927,7 +2933,7 @@ fn unit_hashes(
                 hash_bytes(&keyer.bytes),
                 types,
                 compared,
-                printing.then_some((prints, named)),
+                printing.then_some((prints, named, counts)),
             )
         },
     );
@@ -2956,15 +2962,14 @@ fn unit_hashes(
                 // Each function's print with the types it names, rather than
                 // its unit's: an edit that adds a type to a unit moves only
                 // the functions that name it.
-                prints: prints.map(|(prints, named)| {
+                prints: prints.map(|(mut prints, named, counts)| {
                     let mut named = named.into_iter();
-                    (prints.into_iter())
-                        .map(|(print, count)| {
-                            let types = (named.by_ref().take(count))
-                                .map(|id| type_print(program, &mut shapes, &mut type_prints, id));
-                            print.with_types(types)
-                        })
-                        .collect()
+                    for (print, count) in prints.funcs.iter_mut().zip(counts) {
+                        let types = (named.by_ref().take(count))
+                            .map(|id| type_print(program, &mut shapes, &mut type_prints, id));
+                        print.with_types(types);
+                    }
+                    std::sync::Arc::new(prints)
                 }),
             },
         })
@@ -3013,7 +3018,7 @@ fn beyond_rendering(
     compared: &mut Vec<crate::compiler::semantics::types::Ty>,
 ) {
     use crate::compiler::semantics::types::TyKind;
-    let runtime = |f: &ir::Func| f.runtime().is_some_and(|r| *owned.get(r.key));
+    let runtime = |f: &ir::Func| f.runtime().is_some_and(|r| *owned.runtimes.get(r.key));
     let mut carried = |types: &mut dyn Iterator<Item = ir::Type>| {
         for t in types {
             let ir::Type::Agg(agg) = t else { continue };
@@ -3044,6 +3049,16 @@ fn beyond_rendering(
                 }
                 *callee
             }
+            // A backend calls an intrinsic's row as it calls a runtime
+            // function's, so a row that keeps what it's given compares it.
+            ir::Inst::CallIntrinsic {
+                dest, key, args, ..
+            } => {
+                if *owned.intrinsics.get(*key) {
+                    carried(&mut std::iter::once(dest).chain(args).map(|v| code.ty_of(*v)));
+                }
+                continue;
+            }
             ir::Inst::MakeClosure { func: target, .. } => {
                 // A closure's parameter passing, one tag each, after the
                 // count: the bytes stay injective however many there are.
@@ -3070,18 +3085,24 @@ fn beyond_rendering(
     keyer.tag(4);
 }
 
-/// Whether each runtime key a program names is a row that keeps what it's
-/// given ([`Extra::Owned`]), asked once per key rather than once per call. No
-/// such key is an `ir::Inst::CallIntrinsic`'s: `middle` writes those itself.
+/// Whether each runtime and intrinsic key a program names is a row that keeps
+/// what it's given ([`Extra::Owned`]), asked once per key rather than once per
+/// call. No `ir::Inst::Parallel` or `ir::Inst::Handover` row keeps what it's
+/// given.
 ///
 /// [`Extra::Owned`]: crate::compiler::backend::runtime_table::Extra::Owned
-type Owned = crate::compiler::semantics::layered::Dense<ir::RuntimeId, bool>;
+struct Owned {
+    runtimes: crate::compiler::semantics::layered::Dense<ir::RuntimeId, bool>,
+    intrinsics: crate::compiler::semantics::layered::Dense<ir::IntrinsicId, bool>,
+}
 
 fn owned_rows(program: &ir::Program) -> Owned {
     use crate::compiler::backend::runtime_table::{entry, Extra};
-    program
-        .runtimes
-        .map(|key| entry(key).is_some_and(|e| e.extra() == Extra::Owned))
+    let owned = |key: &str| entry(key).is_some_and(|e| e.extra() == Extra::Owned);
+    Owned {
+        runtimes: program.runtimes.map(|key| owned(key)),
+        intrinsics: program.intrinsics.map(|key| owned(key)),
+    }
 }
 
 /// A unit's [`unit_hashes`]: its IR hash, its layout term, and the types
@@ -3100,7 +3121,7 @@ struct UnitHashes {
     /// Each member's print, in order, where the unit was keyed for a test
     /// binary ([`super::test_prints`]). Kept with the rest, so a program that
     /// takes the unit from the memo has them too.
-    prints: Option<std::sync::Arc<[super::test_prints::FuncPrint]>>,
+    prints: Option<std::sync::Arc<super::test_prints::UnitPrints>>,
 }
 
 /// What the native programs over one `Tables` have made: the [`UnitHashes`]
@@ -4743,18 +4764,12 @@ fn objects_named(
         printed.as_ref().map(|(_, symbols)| symbols),
     );
     let tests = printed.as_ref().map_or_else(Vec::new, |(roots, symbols)| {
-        let units: Vec<Option<&[super::test_prints::FuncPrint]>> =
+        let units: Vec<Option<&super::test_prints::UnitPrints>> =
             hashes.iter().map(|h| h.prints.as_deref()).collect();
-        let mut shared = super::test_prints::Wide::new();
-        shared.u128(super::test_prints::program_part(
-            &lowered,
-            symbols,
-            unit_keys.shares,
-        ));
         // The output, the mode, the backend and the toolchain.
         let tag = codegen_key(output, flags, &name, &identity, "", "");
-        shared.bytes(tag.as_str().as_bytes());
-        super::test_prints::tests(&lowered, symbols, roots, &units, shared.finish())
+        let shared = super::test_prints::wide(tag.as_str().as_bytes());
+        super::test_prints::tests(symbols, roots, &units, shared)
     });
     let mut keys: Vec<(String, ActionKey)> = lowered
         .units

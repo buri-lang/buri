@@ -3202,9 +3202,7 @@ impl<'a> Gen<'a> {
                     // `middle::monomorphize` emits after every `test` body so
                     // that one implementation serves all three backends. It is
                     // an inline node rather than an intrinsic *function*
-                    // because no Buri declaration produces it, and it is here
-                    // rather than in `$run` because `$run` is handed a compiled
-                    // body and would not know the block's index.
+                    // because no Buri declaration produces it.
                     "test.leave" => Expr::call(Expr::ident("$test_leave"), a),
                     "test.at" => Expr::call(Expr::ident("$test_at"), a),
                     // The other half of the same lowering: whether to run this

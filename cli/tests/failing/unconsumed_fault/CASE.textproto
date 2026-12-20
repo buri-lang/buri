@@ -6,7 +6,7 @@
 #
 # Nothing inside a `test` block can check that claim — the block has returned by
 # the time the answer matters — so `middle::monomorphize` emits
-# `buri_rt_test_leave(index)` after every body and the runner answers it. This
+# `buri_rt_test_leave()` after every body and the runner answers it. This
 # case is the report it writes, with the unconsumed fault's own spelling in it.
 #
 # Two blocks, because a post-condition is only evidence with its negative twin

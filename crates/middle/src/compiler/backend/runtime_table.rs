@@ -1786,13 +1786,13 @@ pub const ENTRIES: &[Entry] = &[
     // `buri_rt_test_enter` is called from those entry points instead, because it
     // is the *runner's* protocol — which block to run — and this is the
     // *program's* rule.
-    e("test.leave", &[Scalar], Ret::Void),
+    e("test.leave", &[], Ret::Void),
     // The other half of the same lowering, emitted after it: whether to run this
     // body again. `TestTasks.everyOrder` reruns the body once per completion
     // order, and answering yes here is how — the body calls itself, so the
     // reruns are one tree on all three backends rather than a loop in each of
     // three entry points.
-    e("test.replay", &[Scalar], Ret::Scalar(U8)),
+    e("test.replay", &[], Ret::Scalar(U8)),
     // Where the assertion now running was written, so a failure points at it.
     // An assertion called from outside the standard library starts with it:
     // `middle::monomorphize`'s `Key::Sited`.
@@ -2247,7 +2247,7 @@ pub const ABORT_ASSERT: &str = "buri_rt_abort_assert";
 /// `test` block at `index`, and a note of which one it is for the record an
 /// abort writes. `cli/runtime/testing.rs` states the protocol.
 pub const TEST_ENTER: &str = "buri_rt_test_enter";
-/// `buri_rt_test_leave(index)` — the end of a `test` block: every fault the
+/// `buri_rt_test_leave()` — the end of a `test` block: every fault the
 /// block planned has happened, or the block fails now with the ones that did
 /// not. Reached through the table above rather than from `test_entry_point`,
 /// because `middle::monomorphize` emits the call inside the body's own function

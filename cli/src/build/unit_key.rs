@@ -29,10 +29,14 @@
 //! moves when an unrelated declaration is added, so writing one would move the
 //! key of every unit for no reason.
 //!
-//! A symbol or a type name is written in full the first time a unit names it,
-//! and as its number in order of first use after that. That stays injective:
-//! a reader of the bytes rebuilds the table as it goes. It depends only on the
-//! unit's own content, so two programs that lower a unit alike write it alike.
+//! A symbol is written in full the first time a unit names it, and a type
+//! name the first time a function does, and each as its number in order of
+//! first use after that. That stays injective: a reader of the bytes rebuilds
+//! the tables as it goes. It depends only on the unit's own content, so two
+//! programs that lower a unit alike write it alike. Types are numbered afresh
+//! in each function so that a function's bytes spell its types alike whatever
+//! comes before it in the unit, which is what a test's print hashes
+//! ([`super::test_prints`]).
 //!
 //! Every variable-length part is prefixed by its length, and every choice by a
 //! tag, so no two different units write the same bytes.
@@ -51,31 +55,35 @@ pub(super) struct Keyer<'p> {
     round: u32,
     /// By `FuncIdx`: the round a symbol was last numbered in, and its number.
     funcs: Vec<(u32, u32)>,
-    /// The same, by `TypeId`.
-    types: Vec<(u32, u32)>,
     next: u32,
+    /// Which function is being written, as `round` is for units.
+    func_round: u32,
+    /// By `TypeId`: the round a type was last named in, the function round it
+    /// was last numbered in, and its number.
+    types: Vec<(u32, u32, u32)>,
+    next_type: u32,
     /// Every aggregate type the unit's functions name, once each, for the
     /// layout term.
     pub(super) named: Vec<ir::TypeId>,
-    /// Every function and type written since it was last emptied, at each
-    /// use, when it's kept: what a function's own bytes name, in full or by
-    /// number ([`super::test_prints`]).
-    pub(super) refs: Option<Vec<Ref>>,
+    /// What the current function's bytes name, when it's kept
+    /// ([`super::test_prints`]).
+    pub(super) names: Option<Names>,
 }
 
-/// A name the bytes hold, and where in `bytes` it's written.
+/// What a function's bytes name: each function at each use, in full or by
+/// number, and each type once, in order of first use.
+#[derive(Default)]
+pub(super) struct Names {
+    pub(super) funcs: Vec<Ref>,
+    pub(super) types: Vec<ir::TypeId>,
+}
+
+/// A function the bytes name, and where in `bytes` it's written.
 #[derive(Clone, Copy)]
 pub(super) struct Ref {
-    pub(super) name: Name,
+    pub(super) func: FuncIdx,
     pub(super) start: usize,
     pub(super) end: usize,
-}
-
-/// A function's name or a type's.
-#[derive(Clone, Copy)]
-pub(super) enum Name {
-    Func(FuncIdx),
-    Type(ir::TypeId),
 }
 
 /// The tag before a name: written in full, or a number already given.
@@ -90,10 +98,12 @@ impl<'p> Keyer<'p> {
             bytes: Vec::new(),
             round: 0,
             funcs: Vec::new(),
-            types: Vec::new(),
             next: 0,
+            func_round: 0,
+            types: Vec::new(),
+            next_type: 0,
             named: Vec::new(),
-            refs: None,
+            names: None,
         }
     }
 
@@ -174,33 +184,44 @@ impl<'p> Keyer<'p> {
                 self.str(&program.funcs.get(f).symbol);
             }
         }
-        self.named_at(Name::Func(f), start);
-    }
-
-    /// Notes the name written from `start` on, where names are kept.
-    fn named_at(&mut self, name: Name, start: usize) {
         let end = self.bytes.len();
-        if let Some(refs) = &mut self.refs {
-            refs.push(Ref { name, start, end });
+        if let Some(names) = &mut self.names {
+            names.funcs.push(Ref {
+                func: f,
+                start,
+                end,
+            });
         }
     }
 
     /// An aggregate type, by its name.
     fn type_id(&mut self, id: ir::TypeId) {
-        let start = self.bytes.len();
-        match Self::number(self.round, &mut self.next, &mut self.types, id.index()) {
-            Some(n) => {
-                self.tag(AGAIN);
-                self.u32(n);
-            }
-            None => {
-                self.tag(FIRST);
-                self.named.push(id);
-                let program = self.program;
-                self.str(&program.type_info(id).name);
-            }
+        let at = id.index();
+        if self.types.len() <= at {
+            self.types.resize(at.saturating_add(1), (0, 0, 0));
         }
-        self.named_at(Name::Type(id), start);
+        let Some(row) = self.types.get_mut(at) else {
+            return;
+        };
+        if row.1 == self.func_round {
+            let n = row.2;
+            self.tag(AGAIN);
+            self.u32(n);
+            return;
+        }
+        row.1 = self.func_round;
+        row.2 = self.next_type;
+        self.next_type = self.next_type.wrapping_add(1);
+        if row.0 != self.round {
+            row.0 = self.round;
+            self.named.push(id);
+        }
+        if let Some(names) = &mut self.names {
+            names.types.push(id);
+        }
+        self.tag(FIRST);
+        let program = self.program;
+        self.str(&program.type_info(id).name);
     }
 
     fn ty(&mut self, t: ir::Type) {
@@ -273,8 +294,17 @@ impl<'p> Keyer<'p> {
         }
     }
 
-    /// One function: everything it holds but its span.
-    pub(super) fn function(&mut self, func: &ir::Func, at: FuncIdx) {
+    /// One function: everything it holds but its span. Answers where the
+    /// bytes after its names start: what a test's print covers of it
+    /// ([`super::test_prints::UnitPrints::push`]). Its types are numbered
+    /// afresh, and what it names is kept in place of the last function's.
+    pub(super) fn function(&mut self, func: &ir::Func, at: FuncIdx) -> usize {
+        self.func_round = self.func_round.wrapping_add(1);
+        self.next_type = 0;
+        if let Some(names) = &mut self.names {
+            names.funcs.clear();
+            names.types.clear();
+        }
         let ir::Func {
             symbol: _,
             debug_name,
@@ -288,6 +318,7 @@ impl<'p> Keyer<'p> {
         let program = self.program;
         self.str(debug_name);
         self.str(program.unit_name(*unit));
+        let named = self.bytes.len();
         self.func(at);
         self.len(sig.params.len());
         for t in &sig.params {
@@ -319,7 +350,7 @@ impl<'p> Keyer<'p> {
                 self.tag(0);
                 self.str(program.runtime(*key));
                 self.answer(*answer);
-                return;
+                return named;
             }
             ir::Body::Code(code) => code,
         };
@@ -346,6 +377,7 @@ impl<'p> Keyer<'p> {
             }
             self.term(term);
         }
+        named
     }
 
     fn target(&mut self, t: &ir::Target) {

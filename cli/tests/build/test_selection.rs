@@ -230,6 +230,38 @@ fn editing_a_trait_implementation_runs_the_tests_that_use_it() {
     only_broken_ran(&scratch, "area", 1);
 }
 
+/// A cell's comparison is called by the runtime, not by the test, when the
+/// test writes the cell.
+#[test]
+fn editing_a_cells_comparison_runs_the_tests_that_write_the_cell() {
+    let lib = |equal: &str| {
+        format!(
+            "export struct Pair {{\n    export a: I64,\n    export b: I64,\n}}\n\n\
+             impl Equal for Pair {{\n    fn equal(self, other: Pair): Bool {{ {equal} }}\n}}\n\n\
+             export fn two(): I64 {{ 2 }}\n"
+        )
+    };
+    let scratch = package(
+        "select-cell",
+        &lib("self.a == other.a"),
+        "from \"platform/effect\" import { Ui, Watch };\n\
+         from \"platform/effect/testing\" import { headless, observer };\n\
+         from \"ui/signal\" import { signal };\n\n\
+         test \"cell\" {\n    \
+           let ctx = context { Ui: headless(), Watch: observer() };\n    \
+           let pair = signal(ctx, p.Pair { a: 1, b: 1 });\n    \
+           pair.set(ctx, p.Pair { a: 1, b: 2 });\n    \
+           assert.equal(pair.get(ctx).b, 1);\n}\n\n\
+         test \"two\" {\n    assert.equal(p.two(), 2);\n}\n",
+    );
+    passed_once(&scratch, 2);
+    scratch.write(
+        "lib/p/lib.buri",
+        &lib("self.a == other.a && self.b == other.b"),
+    );
+    only_broken_ran(&scratch, "cell", 1);
+}
+
 #[test]
 fn a_failing_test_runs_again_beside_cached_ones() {
     let lib = |three: u8| {
@@ -330,8 +362,10 @@ fn changing_a_golden_runs_the_test_that_reads_it() {
     );
 }
 
-/// `//lib/core` with `slot` and `two`, and suites `//lib/a` and `//lib/b`,
-/// each with one test calling each, all built in one run.
+/// `//lib/core` with `slot` and `two`, and suites `//lib/b` and `//lib/c`,
+/// each with one test calling each, the second comparing a record. `//lib/a`'s
+/// suite reaches neither, comes first in the binary they all share, runs
+/// tasks, and compares a record of the same shape.
 fn suites_sharing_a_library(name: &str, slot: &str) -> Scratch {
     let scratch = Scratch::repo(name);
     scratch.write(
@@ -342,13 +376,37 @@ fn suites_sharing_a_library(name: &str, slot: &str) -> Scratch {
         "lib/core/lib.buri",
         &format!("export fn slot(x: I64): I64 {{ {slot} }}\n\nexport fn two(): I64 {{ 2 }}\n"),
     );
-    for suite in ["a", "b"] {
+    scratch.write(
+        "lib/a/BUILD.buri",
+        "library {\n    test {\n        sources: [\"test/t.buri\"]\n    }\n}\n",
+    );
+    scratch.write(
+        "lib/a/lib.buri",
+        "export struct Three {\n    export n: I64,\n}\n\nderive Equal for Three;\n\n\
+         export fn three(): I64 { 3 }\n",
+    );
+    scratch.write(
+        "lib/a/test/t.buri",
+        "from \"//lib/a\" import * as a;\n\
+         from \"core/tasks\" import * as tasks;\n\
+         from \"core/testing/assert\" import * as assert;\n\
+         from \"platform/effect\" import { Allocator, Tasks };\n\
+         from \"platform/effect/testing\" import { alloc, tasks };\n\n\
+         test \"a three\" {\n    assert.equal(a.Three { n: a.three() } == a.Three { n: 3 }, true);\n}\n\n\
+         test \"a six\" {\n    let ctx = context { Allocator: alloc(), Tasks: tasks() };\n    \
+         assert.equal(tasks.parallel(ctx, [1, 2], fn(_c, _i, x) => x * a.three()), [3, 6]);\n}\n",
+    );
+    for suite in ["b", "c"] {
         scratch.write(
             &format!("lib/{suite}/BUILD.buri"),
             "library {\n    test {\n        sources: [\"test/t.buri\"]\n        \
              dependencies: [\"//lib/core\"]\n    }\n}\n",
         );
-        scratch.write(&format!("lib/{suite}/lib.buri"), "export fn id(x: I64): I64 { x }\n");
+        scratch.write(
+            &format!("lib/{suite}/lib.buri"),
+            "export struct Two {\n    export n: I64,\n}\n\nderive Equal for Two;\n\n\
+             export fn id(x: I64): I64 { x }\n",
+        );
         scratch.write(
             &format!("lib/{suite}/test/t.buri"),
             &format!(
@@ -356,19 +414,23 @@ fn suites_sharing_a_library(name: &str, slot: &str) -> Scratch {
                  from \"//lib/{suite}\" import * as s;\n\
                  from \"core/testing/assert\" import * as assert;\n\n\
                  test \"{suite} slot\" {{\n    assert.equal(s.id(core.slot(3)), 4);\n}}\n\n\
-                 test \"{suite} two\" {{\n    assert.equal(s.id(core.two()), 2);\n}}\n"
+                 test \"{suite} two\" {{\n    \
+                 assert.equal(s.Two {{ n: s.id(core.two()) }} == s.Two {{ n: 2 }}, true);\n}}\n"
             ),
         );
     }
     scratch
 }
 
+/// The edit rebuilds `//lib/b` and `//lib/c` into a binary without
+/// `//lib/a`, which numbers their tests another way, holds its comparisons
+/// another way, and runs no task.
 #[test]
 fn editing_a_shared_library_runs_only_the_tests_that_reach_it_in_every_suite() {
     let scratch = suites_sharing_a_library("select-shared", "x + 1");
     let first = scratch.run(&["test", "//..."]);
     first.ok();
-    assert_eq!(first.tests_passed(), 4, "{}", indent(&first.all()));
+    assert_eq!(first.tests_passed(), 6, "{}", indent(&first.all()));
     scratch.write(
         "lib/core/lib.buri",
         "export fn slot(x: I64): I64 { x + 2 }\n\nexport fn two(): I64 { 2 }\n",
@@ -381,5 +443,5 @@ fn editing_a_shared_library_runs_only_the_tests_that_reach_it_in_every_suite() {
         "the edit should fail the two slot tests alone:\n{}",
         indent(&run.all())
     );
-    assert_eq!(cached(&run), 2, "{}", indent(&run.all()));
+    assert_eq!(cached(&run), 4, "{}", indent(&run.all()));
 }

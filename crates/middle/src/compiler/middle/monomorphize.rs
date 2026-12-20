@@ -1885,11 +1885,11 @@ impl Monomorphizer<'_> {
                 f.locals = std::mem::take(&mut self.locals);
                 f.set_body(expr);
             }
-            Key::Test(i, case) => {
+            Key::Test(_, case) => {
                 let checked = self.checked;
                 let body = (checked.bodies.get(&case.func)).or_ice("a checked test has a body");
                 let rewritten = self.rewrite_body(body, &[]);
-                let expr = self.leaving(i, slot, rewritten);
+                let expr = self.leaving(slot, rewritten);
                 // No parameters, which is what makes a test a `Root`: a
                 // `test` block declares none, so its body binds none.
                 f.locals = std::mem::take(&mut self.locals);
@@ -1918,7 +1918,7 @@ impl Monomorphizer<'_> {
 
     /// A `test` body, with the runner's end-of-block hook after it.
     ///
-    /// `buri_rt_test_leave(index)` is the other half of `platform/effect/testing`'s
+    /// `buri_rt_test_leave()` is the other half of `platform/effect/testing`'s
     /// fault plan: *a fault whose call never happens fails the test*, which is a
     /// claim only something that outlives the block can check. Its twin
     /// `buri_rt_test_enter` is emitted by the two native test entry points
@@ -1932,9 +1932,9 @@ impl Monomorphizer<'_> {
     /// A block that aborts never reaches the hook, which is the order a reader
     /// wants: the failed assertion is the failure, and an unused plan is a
     /// consequence of stopping early rather than a second complaint.
-    fn leaving(&self, index: usize, slot: FuncIdx, body: typed::Expr) -> typed::Expr {
+    fn leaving(&self, slot: FuncIdx, body: typed::Expr) -> typed::Expr {
         let span = body.span;
-        let leave = self.hook("test.leave", index, Ty::UNIT, span);
+        let leave = self.hook("test.leave", Ty::UNIT, span);
         // And then: is there another order to try? `TestTasks.everyOrder` runs
         // the body once per completion order, and this is where a rerun
         // happens — the block calls **itself**, in tail position, so a rerun is
@@ -1964,12 +1964,7 @@ impl Monomorphizer<'_> {
         );
         let replay = typed::Expr::new(
             ExprKind::If {
-                cond: Box::new(self.hook(
-                    "test.replay",
-                    index,
-                    self.tables().prim(Prim::Bool),
-                    span,
-                )),
+                cond: Box::new(self.hook("test.replay", self.tables().prim(Prim::Bool), span)),
                 then: Box::new(again),
                 else_: Box::new(typed::Expr::new(ExprKind::Unit, Ty::UNIT, span)),
             },
@@ -2036,28 +2031,19 @@ impl Monomorphizer<'_> {
         )
     }
 
-    /// One of the two runner hooks around a `test` body, called with the
-    /// block's index.
+    /// One of the two runner hooks around a `test` body.
     ///
     /// Neither is produced by a Buri declaration — both runtime tables say so —
     /// so this is where their argument list is written down, once for the two of
-    /// them.
-    fn hook(
-        &self,
-        name: &str,
-        index: usize,
-        ret: Ty,
-        span: crate::diagnostics::Span,
-    ) -> typed::Expr {
+    /// them. It is empty: the runtime knows which block is running from
+    /// `buri_rt_test_enter`, and a body that doesn't hold its place in the
+    /// binary compiles to the same code whichever suites share the binary.
+    fn hook(&self, name: &str, ret: Ty, span: crate::diagnostics::Span) -> typed::Expr {
         typed::Expr::new(
             ExprKind::Intrinsic {
                 name: Name::new(name),
                 targs: Box::default(),
-                args: vec![typed::Expr::new(
-                    ExprKind::Int(typed::Magnitude::new(index as u128), false),
-                    self.tables().prim(Prim::I64),
-                    span,
-                )],
+                args: Vec::new(),
             },
             ret,
             span,

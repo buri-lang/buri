@@ -68,7 +68,9 @@ fn repo(name: &str) -> Scratch {
 fn b_main(n: i64) -> String {
     program(
         "fn twice(k: Int, x: Int): Int {\n    apply(fn(y) => y * 2 + k, x)\n}\n",
-        &format!("apply(fn(y) => y + {n}, twice(1, apply(fn(y) => y * y, scaled(1, scaled(1, shifted(1, 2))))))"),
+        &format!(
+            "apply(fn(y) => y + {n}, twice(1, apply(fn(y) => y * y, scaled(1, scaled(1, shifted(1, 2))))))"
+        ),
     )
 }
 
@@ -1749,6 +1751,105 @@ fn a_release_suite_writes_with_its_own_comparison_after_another_suites_build() {
         .run(&["test", "--release", "//lib/b"])
         .ok()
         .says("2 passed, 0 failed");
+}
+
+/// `//lib/lists`, for [`equal_sorts`].
+const SORTS_LIB: &str = r#"from "platform/effect" import { Allocator };
+from "//lib/people" import { Person };
+
+export fn byAge<C: Allocator>(ctx: C, people: [Person]): [Person] {
+    let young = people.filter(ctx, fn(p) => p.1 < 18);
+    let old = people.filter(ctx, fn(p) => p.1 >= 18);
+    let first = young.sortBy(ctx, fn(a, b) => a.1.compare(b.1));
+    let then = old.sortBy(ctx, fn(a, b) => b.1.compare(a.1));
+    first.concat(ctx, then)
+}
+"#;
+
+/// A suite of [`equal_sorts`], with its own type `Cat`.
+const SORTS_SUITE: &str = r#"from "core/testing/assert" import * as assert;
+from "platform/effect" import { Allocator, Ui };
+from "platform/effect/testing" import { alloc, headless };
+from "ui/signal" import { signal };
+from "//lib/lists" import { byAge };
+from "//lib/people" import { Person };
+
+derive Equal for Cat;
+struct Cat(Str, Int);
+
+test "a local record compares by shape" {
+    assert.isTrue(Cat("tom", 3) == Cat("tom", 3));
+}
+
+test "a sorted list starts with the youngest" {
+    let ctx = context { Ui: headless(), Allocator: alloc() };
+    let _ = signal(ctx, Person("ada", 36));
+    let sorted = byAge(ctx, [Person("cy", 7), Person("bo", 2)]);
+    assert.equal(sorted.map(ctx, fn(p) => p.0), ["bo", "cy"]);
+}
+
+test "a sorted list puts the eldest adult after the children" {
+    let ctx = context { Ui: headless(), Allocator: alloc() };
+    let _ = signal(ctx, Person("ada", 36));
+    let sorted = byAge(ctx, [Person("al", 40), Person("cy", 7), Person("di", 50)]);
+    assert.equal(sorted.map(ctx, fn(p) => p.0), ["cy", "di", "al"]);
+}
+
+test "an empty list sorts to an empty list" {
+    let ctx = context { Ui: headless(), Allocator: alloc() };
+    assert.equal(byAge(ctx, []).length(), 0);
+}
+"#;
+
+/// `//lib/lists` sorts a list of `Person`s. A sort keeps the block it sorts,
+/// so its object compares the elements with the program's comparison for a
+/// `Person`. The suites of `//lib/a` and `//lib/b` each write a signal of a
+/// `Person` and derive `Equal` for a type of their own with its shape, so each
+/// program names that comparison after a different type.
+fn equal_sorts(name: &str) -> Scratch {
+    let scratch = Scratch::repo(name);
+    let public = "library {\n    visibility: [\"//visibility:public\"]\n}\n";
+    scratch.write("lib/people/BUILD.buri", public);
+    scratch.write(
+        "lib/people/lib.buri",
+        "derive Equal for Person;\nexport struct Person(export Str, export Int);\n",
+    );
+    scratch.write(
+        "lib/lists/BUILD.buri",
+        "library {\n    dependencies: [\"//lib/people\"]\n    \
+         visibility: [\"//visibility:public\"]\n}\n",
+    );
+    scratch.write("lib/lists/lib.buri", SORTS_LIB);
+    for (suite, own) in [("a", "Cat"), ("b", "Animal")] {
+        scratch.write(
+            &format!("lib/{suite}/BUILD.buri"),
+            "library {\n    sources: []\n    dependencies: [\"//lib/lists\", \"//lib/people\"]\n\n    \
+             test {\n        sources: [\"test/sorts.buri\"]\n    }\n}\n",
+        );
+        scratch.write(&format!("lib/{suite}/lib.buri"), "");
+        scratch.write(
+            &format!("lib/{suite}/test/sorts.buri"),
+            &SORTS_SUITE.replace("Cat", own),
+        );
+    }
+    scratch
+}
+
+/// **Programs built in one process sort with each one's own comparison.**
+/// Each suite is a program of its own, so the second restores `//lib/lists`'s
+/// unit from what the first lowered, and the unit must name the comparison
+/// the second program defines rather than the first's.
+#[test]
+fn suites_built_together_sort_with_each_ones_own_comparison() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::codegen_sharing", &why);
+        return;
+    }
+    let scratch = equal_sorts("codegen-sharing-equal-sorts");
+    scratch
+        .run_with_env(&["test", "//lib/..."], &[("BURI_TEST_BATCH_BYTES", "1")])
+        .ok()
+        .says("8 passed, 0 failed");
 }
 
 /// A library with one function for each kind of thing a unit's object reads

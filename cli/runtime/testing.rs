@@ -4188,10 +4188,9 @@ static WATERMARK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsiz
 /// watermark up before the next one — which is the question this comment used to
 /// leave open, answered in the direction that keeps each run's promise its own.
 #[unsafe(no_mangle)]
-pub extern "C" fn buri_rt_test_leave(_test: i64) {
+pub extern "C" fn buri_rt_test_leave() {
     // The block as [`buri_rt_test_enter`] numbered it, which is the runner's
-    // numbering. The argument is the test's place in the checked program,
-    // which differs once `--filter` leaves tests out of the binary.
+    // numbering.
     let index = runner().at;
     note_left(index);
     let unconsumed = unconsumed_since(WATERMARK.load(std::sync::atomic::Ordering::Relaxed));
@@ -4968,7 +4967,7 @@ pub fn task_order_note() -> Option<String> {
 /// only plan the next `leave` is asking about. The runs before it have each been
 /// asked already.
 #[unsafe(no_mangle)]
-pub extern "C" fn buri_rt_test_replay(index: i64) -> u8 {
+pub extern "C" fn buri_rt_test_replay() -> u8 {
     let mut replay = replay();
     if replay.pass + 1 >= replay.total {
         return 0;
@@ -4977,7 +4976,6 @@ pub extern "C" fn buri_rt_test_replay(index: i64) -> u8 {
     replay.note = None;
     drop(replay);
     if resume_at().is_some() {
-        runner().at = index;
         FAILURE_LINE.get_or_init(|| write_failure);
     }
     WATERMARK.store(lock().len(), std::sync::atomic::Ordering::Relaxed);
@@ -5575,12 +5573,12 @@ mod tests {
 
         let mut seen = vec![vec![0, 1, 2]];
         for run in 2..=6 {
-            assert_eq!(buri_rt_test_replay(0), 1, "run {run}");
+            assert_eq!(buri_rt_test_replay(), 1, "run {run}");
             assert_eq!(buri_rt_host_testing_test_tasks_runs(every), run);
             seen.push(task_order(every, 3));
         }
         // Six runs, six orders, each of them once.
-        assert_eq!(buri_rt_test_replay(0), 0);
+        assert_eq!(buri_rt_test_replay(), 0);
         assert_eq!(
             seen,
             (0..6).map(|rank| permutation(3, rank)).collect::<Vec<_>>()
@@ -5588,7 +5586,7 @@ mod tests {
 
         // And a block that orders nothing is run once.
         buri_rt_test_enter(0);
-        assert_eq!(buri_rt_test_replay(0), 0);
+        assert_eq!(buri_rt_test_replay(), 0);
         assert_eq!(buri_rt_host_testing_test_tasks_runs(every), 1);
     }
 
@@ -5619,7 +5617,7 @@ mod tests {
         buri_rt_test_enter(0);
         let every = tasks_at(plain, ORDER_EVERY, -1);
         let _ = task_order(every, 3);
-        assert_eq!(buri_rt_test_replay(0), 1);
+        assert_eq!(buri_rt_test_replay(), 1);
         let _ = task_order(every, 3);
         assert_eq!(
             task_order_note(),
