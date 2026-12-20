@@ -316,3 +316,46 @@ fn a_cross_link_whose_rust_lld_does_not_start_uses_the_lld_on_path() {
     }
     assert!(builds[0] == builds[1], "the two links wrote other bytes");
 }
+
+/// Programs linking for another machine ask `rustc` each question once per
+/// build, however many of them link: its version, its sysroot and the
+/// target's library directory.
+#[test]
+fn cross_programs_ask_rustc_each_question_once() {
+    let tool = "binary {\n    outputs: [\n        { platform: \"native\", variant: \"linux-x86_64\" },\n    ]\n}\n";
+    let scratch = repository("cross-rustc-asked-once", BOTH, NATIVE_MAIN);
+    scratch.write("cmd/tool/BUILD.buri", tool);
+    scratch.write("cmd/third/BUILD.buri", tool);
+    scratch.write("cmd/third/main.buri", NATIVE_MAIN);
+    let real = std::env::var("RUSTC").unwrap_or_else(|_| String::from("rustc"));
+    let log = scratch.path("rustc.log");
+    let rustc = scratch.write_executable(
+        "fake/rustc",
+        &format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\nexec '{real}' \"$@\"\n",
+            log.display()
+        ),
+    );
+    let rustc = rustc.display().to_string();
+    let cold = Cold::new(&scratch);
+    cold.run(&scratch, &["build", "//..."], &[("RUSTC", &rustc)])
+        .ok();
+    for program in ["cmd/app/app", "cmd/tool/tool", "cmd/third/third"] {
+        let path = scratch.path(&format!(".buri/out/native/linux-x86_64/{program}"));
+        assert!(path.is_file(), "{} was not built", path.display());
+    }
+    let mut asked: Vec<String> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(String::from)
+        .collect();
+    asked.sort();
+    assert_eq!(
+        asked,
+        [
+            "--print sysroot",
+            "--print target-libdir --target x86_64-unknown-linux-musl",
+            "-vV",
+        ]
+    );
+}

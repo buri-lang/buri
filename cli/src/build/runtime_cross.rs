@@ -697,24 +697,38 @@ fn tool(var: &str, default: &str) -> String {
 /// was never installed, so the `libc.a` inside is the answer rather than the
 /// path.
 fn self_contained(rustc: &str, triple: &str) -> Option<PathBuf> {
-    let out = crate::build::spawn::output(Command::new(rustc).args([
-        "--print",
-        "target-libdir",
-        "--target",
-        triple,
-    ]))
-    .ok()
-    .filter(|o| o.status.success())?;
-    let libdir = PathBuf::from(String::from_utf8(out.stdout).ok()?.trim().to_string());
+    let libdir = tool_version(rustc, &["--print", "target-libdir", "--target", triple])?;
+    let libdir = PathBuf::from(libdir.trim());
     let dir = libdir.join("self-contained");
     dir.join("libc.a").is_file().then_some(dir)
 }
 
-/// A tool's version banner, or `None` when it could not be asked.
+/// What a tool prints when asked `args`, or `None` when it could not be asked.
+///
+/// Asked once per process for each program and question: every program that
+/// links for another machine asks rustc its sysroot and host, and a build of
+/// a dozen such programs started rustc 45 times for three answers. The key
+/// is the program as named, so a different `RUSTC` or `CARGO` asks afresh.
+/// The scope is the process, as for `link`'s linker identity: a toolchain
+/// changed under a running `--watch` loop is picked up when the loop restarts,
+/// as the cross runtime [`resolve`] memoizes already is.
 fn tool_version(program: &str, args: &[&str]) -> Option<String> {
-    let out = crate::build::spawn::output(Command::new(program).args(args)).ok()?;
-    out.status.success().then_some(())?;
-    String::from_utf8(out.stdout).ok()
+    static ASKED: Mutex<Vec<(Vec<String>, Option<String>)>> = Mutex::new(Vec::new());
+    let key: Vec<String> = std::iter::once(program)
+        .chain(args.iter().copied())
+        .map(String::from)
+        .collect();
+    // Held while asking, so threads asking side by side start one process.
+    let mut asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, answer)) = asked.iter().find(|(k, _)| *k == key) {
+        return answer.clone();
+    }
+    let answer = crate::build::spawn::output(Command::new(program).args(args))
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| String::from_utf8(out.stdout).ok());
+    asked.push((key, answer.clone()));
+    answer
 }
 
 /// The directory holding rust's bundled `ld.lld` shim, so a **cross** link can
