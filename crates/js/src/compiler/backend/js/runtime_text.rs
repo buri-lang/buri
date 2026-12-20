@@ -2,8 +2,13 @@
 //! listing the names it declares.
 //!
 //! `runtime.js` is a constant, so `build.rs` includes this file and does the
-//! work once per build of `buri` rather than once per process.
+//! work once per build of `buri` rather than once per process. `buri` itself
+//! never runs it: only tests compile it in beside `build.rs`.
 
+#![allow(
+    dead_code,
+    reason = "`build.rs`, the crate's tests and the golden tests each call a different part"
+)]
 #![allow(
     clippy::arithmetic_side_effects,
     reason = "byte positions within the source being walked, every read of \
@@ -11,6 +16,15 @@
 )]
 
 use std::ops::Range;
+
+#[path = "ident.rs"]
+#[allow(
+    dead_code,
+    clippy::duplicate_mod,
+    reason = "this file reads only `ident_byte`; the crate's tests load it beside the crate's own"
+)]
+mod ident;
+use ident::ident_byte;
 
 /// Splits the runtime into one byte range per top-level declaration, so dead
 /// code elimination can drop the ones a program does not reach. Brace depth is
@@ -178,22 +192,8 @@ fn copy_char(src: &str, i: usize, out: &mut String) -> usize {
     }
 }
 
-/// What `b` is to an identifier: [`IDENT_START`] for a byte that can begin
-/// one, `1` for a digit, which can only continue it, and `0` for anything else.
-#[inline]
-pub fn ident_byte(b: u8) -> u8 {
-    match b {
-        b'0'..=b'9' => 1,
-        b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'$' => IDENT_START,
-        _ => 0,
-    }
-}
-
-pub const IDENT_START: u8 = 2;
-
 /// Every `$` name the runtime declares with `function`, `const` or `let`,
 /// nested ones included, sorted and without repeats.
-#[allow(dead_code, reason = "`build.rs` and a test call it")]
 pub fn declared_names(src: &str) -> Vec<String> {
     let mut names: Vec<String> = src
         .match_indices('$')
@@ -216,4 +216,13 @@ pub fn declared_names(src: &str) -> Vec<String> {
     names.sort_unstable();
     names.dedup();
     names
+}
+
+/// The runtime's top-level declarations, each with its source.
+/// See [`declaration_ranges`].
+pub fn split_declarations(src: &str) -> Vec<(String, String)> {
+    declaration_ranges(src)
+        .into_iter()
+        .map(|(name, at)| (name, src.get(at).unwrap_or_default().to_string()))
+        .collect()
 }

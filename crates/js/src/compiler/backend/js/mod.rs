@@ -12,9 +12,11 @@
 
 pub mod crossing;
 pub mod generate;
+mod ident;
 pub mod intrinsics;
 pub mod javascript;
 pub mod park;
+#[cfg(test)]
 mod runtime_text;
 
 use crate::compiler::backend::{Backend, Emitted, Options, Profile};

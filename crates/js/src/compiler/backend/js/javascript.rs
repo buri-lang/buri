@@ -19,8 +19,7 @@ use crate::compiler::semantics::types::Prim;
 use crate::diagnostics::Invariant as _;
 use crate::hash::{Map as HashMap, Set as HashSet};
 
-pub use super::runtime_text::strip;
-use super::runtime_text::{declaration_ranges, ident_byte, IDENT_START};
+use super::ident::{ident_byte, IDENT_START};
 
 // ---------------------------------------------------------------------------
 // The tree
@@ -4837,19 +4836,6 @@ fn rename_scope(
     out
 }
 
-// ---------------------------------------------------------------------------
-// Whitespace stripping, for the hand-written runtime
-// ---------------------------------------------------------------------------
-
-/// The runtime's top-level declarations, each with its source.
-/// See [`declaration_ranges`].
-pub fn split_declarations(src: &str) -> Vec<(String, String)> {
-    declaration_ranges(src)
-        .into_iter()
-        .map(|(name, at)| (name, src.get(at).unwrap_or_default().to_string()))
-        .collect()
-}
-
 /// Whether these statements hold an `await` of their own.
 ///
 /// "Of their own" is the whole of it: a nested function or arrow carries its
@@ -4931,6 +4917,7 @@ pub fn awaits_outside_async(stmts: &[Stmt], is_async: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::runtime_text::{split_declarations, strip};
     use super::*;
 
     fn p(e: Expr) -> String {
