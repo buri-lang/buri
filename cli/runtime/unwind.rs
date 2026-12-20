@@ -15,10 +15,10 @@
 //! demangler goes too. The default hook only runs before `buri_rt_argv_init`
 //! replaces it, so no program prints a backtrace either way.
 //!
-//! Only with `std` built from source, where `cli/build.rs` sets
-//! `buri_rt_no_unwinder`. The prebuilt `std` (a toolchain without `rust-src`,
-//! or a cross build) unwinds through its own code, so it links the real
-//! unwinder. A release program exports none of these, so the system's own
+//! Only with `std` built from source, where `cli/build.rs` and
+//! `build/runtime_cross.rs` set `buri_rt_no_unwinder`. The prebuilt `std` (a
+//! toolchain without `rust-src`) unwinds through its own code, so it links the
+//! real unwinder. A release program exports none of these, so the system's own
 //! unwinder on macOS is untouched.
 
 use std::ffi::{c_int, c_void};

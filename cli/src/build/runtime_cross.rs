@@ -41,7 +41,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 /// builds in a way an old cache entry would not otherwise reflect (the feature
 /// decision, the command line). The sources, triple and toolchain are already
 /// terms, so this is only for changes to *how* they are combined.
-const RECIPE: &str = "buri-cross-runtime 2";
+const RECIPE: &str = "buri-cross-runtime 3";
 
 /// A resolved cross runtime: the cached archive and sysroot for one target, and
 /// the facts a link and its cache key are built from.
@@ -536,6 +536,12 @@ fn run_cargo(
             "-Cmetadata=buri_rt",
             "-Cextra-filename=",
         ]);
+        // As for the host's archive (`cli/build.rs`): a `std` built from
+        // source needs no unwinder, so the runtime answers for it and a
+        // program links none.
+        if std.is_some() {
+            command.arg("--cfg=buri_rt_no_unwinder");
+        }
         match crate::build::spawn::output(&mut command) {
             Ok(out) if out.status.success() => return Ok(built_archive(&release)),
             Ok(out) => last = String::from_utf8_lossy(&out.stderr).into_owned(),
