@@ -4694,9 +4694,13 @@ fn objects_named(
                         .collect(),
                     keys: Vec::new(),
                 });
-                if !made.keys.contains(key) {
-                    made.keys.push(key.clone());
-                }
+                // Listed once. A program finds the unit already listed under
+                // its key only when its guess at that key missed, or when a
+                // program built for another output stored it meanwhile, which
+                // depends on how the threads ran; `retain` rather than an `if`
+                // keeps that out of which branches a build takes.
+                made.keys.retain(|k| k != key);
+                made.keys.push(key.clone());
             }
         }
     }
