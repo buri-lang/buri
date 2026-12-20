@@ -93,7 +93,8 @@ edit {
   with: "n % 10"
 }
 
-# The edited suite runs and fails; the other two are served from the cache.
+# The edited suite runs the test the edit reaches, which fails; its other tests
+# and the other two suites are served from the cache.
 run {
   args: ["test", "//...", "--verbose"]
   exit: 1

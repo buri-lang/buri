@@ -193,10 +193,8 @@ fn an_image_the_test_host_cannot_load_is_reported_once() {
         }
     }
     assert_eq!(spoiled, 1, "the cache held {spoiled} images");
-    // A golden is in the verdict's key and not in the build's, so the suite
-    // runs again from the image it has.
-    scratch.write("lib/a/test/__snapshots__/unused.png", "not a picture\n");
-    let run = scratch.run(&["test", "//lib/a"]);
+    // `--force` runs the suite again and takes its build from the cache.
+    let run = scratch.run(&["test", "//lib/a", "--force"]);
     run.exits(1)
         .says("could not start")
         .says("buri test host: the image is format 4294967295");

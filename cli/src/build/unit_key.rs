@@ -57,6 +57,25 @@ pub(super) struct Keyer<'p> {
     /// Every aggregate type the unit's functions name, once each, for the
     /// layout term.
     pub(super) named: Vec<ir::TypeId>,
+    /// Every function and type written since it was last emptied, at each
+    /// use, when it's kept: what a function's own bytes name, in full or by
+    /// number ([`super::test_prints`]).
+    pub(super) refs: Option<Vec<Ref>>,
+}
+
+/// A name the bytes hold, and where in `bytes` it's written.
+#[derive(Clone, Copy)]
+pub(super) struct Ref {
+    pub(super) name: Name,
+    pub(super) start: usize,
+    pub(super) end: usize,
+}
+
+/// A function's name or a type's.
+#[derive(Clone, Copy)]
+pub(super) enum Name {
+    Func(FuncIdx),
+    Type(ir::TypeId),
 }
 
 /// The tag before a name: written in full, or a number already given.
@@ -74,6 +93,7 @@ impl<'p> Keyer<'p> {
             types: Vec::new(),
             next: 0,
             named: Vec::new(),
+            refs: None,
         }
     }
 
@@ -142,6 +162,7 @@ impl<'p> Keyer<'p> {
     /// A function, by its symbol.
     pub(super) fn func(&mut self, f: FuncIdx) {
         use crate::compiler::semantics::layered::DenseId as _;
+        let start = self.bytes.len();
         match Self::number(self.round, &mut self.next, &mut self.funcs, f.to_index()) {
             Some(n) => {
                 self.tag(AGAIN);
@@ -153,10 +174,20 @@ impl<'p> Keyer<'p> {
                 self.str(&program.funcs.get(f).symbol);
             }
         }
+        self.named_at(Name::Func(f), start);
+    }
+
+    /// Notes the name written from `start` on, where names are kept.
+    fn named_at(&mut self, name: Name, start: usize) {
+        let end = self.bytes.len();
+        if let Some(refs) = &mut self.refs {
+            refs.push(Ref { name, start, end });
+        }
     }
 
     /// An aggregate type, by its name.
     fn type_id(&mut self, id: ir::TypeId) {
+        let start = self.bytes.len();
         match Self::number(self.round, &mut self.next, &mut self.types, id.index()) {
             Some(n) => {
                 self.tag(AGAIN);
@@ -169,6 +200,7 @@ impl<'p> Keyer<'p> {
                 self.str(&program.type_info(id).name);
             }
         }
+        self.named_at(Name::Type(id), start);
     }
 
     fn ty(&mut self, t: ir::Type) {

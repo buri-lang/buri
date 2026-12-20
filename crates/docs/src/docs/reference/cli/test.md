@@ -23,8 +23,9 @@ The default is one per core. Builds in flight stay within half the machine's
 memory, each budgeted by how much source it compiles, but a suite that has
 finished building runs beside the others whatever the memory. Set
 `BURI_TEST_MEMORY_BYTES` to budget against a different amount of memory. A suite
-whose code is unchanged, comments and whitespace aside, reports as cached.
-`--force` runs every suite again, and still takes the builds from the cache:
+whose code is unchanged, comments and whitespace aside, reports as cached, and
+so does each test of an edited suite that the edit can't reach. `--force` runs
+every suite again, and still takes the builds from the cache:
 
 ```sh
 buri test --force

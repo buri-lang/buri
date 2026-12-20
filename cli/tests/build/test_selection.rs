@@ -139,23 +139,25 @@ fn adding_a_field_runs_the_tests_that_hold_the_record() {
     };
     let scratch = package(
         "select-layout",
-        &lib("    a: I64,\n", "Pair { a: 1 }"),
+        &lib("    export a: I64,\n", "Pair { a: 1 }"),
         "test \"pair\" {\n    assert.equal(p.made().a, 1);\n}\n\n\
          test \"two\" {\n    assert.equal(p.two(), 2);\n}\n",
     );
     passed_once(&scratch, 2);
     scratch.write(
         "lib/p/lib.buri",
-        &lib("    b: I8,\n    a: I64,\n", "Pair { b: 1, a: 3 }"),
+        &lib(
+            "    export b: I8,\n    export a: I64,\n",
+            "Pair { b: 1, a: 3 }",
+        ),
     );
     only_broken_ran(&scratch, "pair", 1);
 }
 
 #[test]
 fn editing_a_constant_runs_the_tests_that_read_it() {
-    let lib = |limit: u8| {
-        format!("export let LIMIT: I64 = {limit};\n\nexport fn two(): I64 {{ 2 }}\n")
-    };
+    let lib =
+        |limit: u8| format!("export let LIMIT: I64 = {limit};\n\nexport fn two(): I64 {{ 2 }}\n");
     let scratch = package(
         "select-constant",
         &lib(3),
@@ -303,18 +305,21 @@ fn changing_a_golden_runs_the_test_that_reads_it() {
            snapshot(\n        ctx,\n        \"panel\",\n        \
              ui.text({ content: .Const(\"p\"), headingLevel: .None, styles: .Some([]) }),\n        \
              .Hover,\n        [],\n    );\n}\n\n\
+         test \"other\" {\n    \
+           let ctx = context { Allocator: alloc(), Ui: headless() };\n    \
+           snapshot(\n        ctx,\n        \"other\",\n        \
+             ui.text({ content: .Const(\"a longer line\"), headingLevel: .None, styles: .Some([]) }),\n        \
+             .Hover,\n        [],\n    );\n}\n\n\
          test \"two\" {\n    assert.equal(p.two(), 2);\n}\n",
     );
     scratch
         .run(&["test", "//lib/p", "--update"])
         .ok()
-        .says("2 passed, 0 failed, 0 skipped");
-    passed_once(&scratch, 2);
-    let golden = scratch.path("lib/p/test/__snapshots__/panel.png");
-    let mut bytes = std::fs::read(&golden).expect("the golden was recorded");
-    let last = bytes.len() - 1;
-    bytes[last] ^= 1;
-    std::fs::write(&golden, bytes).expect("the golden is writable");
+        .says("3 passed, 0 failed, 0 skipped");
+    passed_once(&scratch, 3);
+    let goldens = scratch.path("lib/p/test/__snapshots__");
+    std::fs::copy(goldens.join("other.png"), goldens.join("panel.png"))
+        .expect("the goldens were recorded");
     let run = scratch.run(&["test", "//lib/p"]);
     run.exits(1);
     let failed = failed(&run);

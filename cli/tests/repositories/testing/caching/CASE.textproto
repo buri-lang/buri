@@ -13,7 +13,7 @@
 # Schema: the repository-case manifest, cli/tests/harness/case.rs. Textproto,
 # but not a Buri file: only repo/ below is a Buri repository.
 
-doc: "a suite whose inputs are unchanged reports as cached, --force re-runs it, and an edit to a test source uncaches it"
+doc: "a suite whose inputs are unchanged reports as cached, --force re-runs it, and an edit to a test source reruns the edited test"
 
 run {
   args: ["test", "//lib/money"]
@@ -45,7 +45,7 @@ run {
   stream: OUT
 }
 
-# And the negative twin: the suite's own source is one of its inputs.
+# The renamed test runs again; the other is still served from the cache.
 edit {
   file: "lib/money/test/cents.buri"
   replace: "test \"zero formats as zero\""

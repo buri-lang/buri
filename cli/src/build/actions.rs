@@ -2835,13 +2835,18 @@ pub fn no_native_artifact(gap: &NativeGap, span: Span) -> Diagnostic {
 /// backend reads them.
 ///
 /// [`linkage::copied_into`]: crate::compiler::backend::linkage::copied_into
+///
+/// With `symbols`, each unit's hashes hold its functions' prints too
+/// ([`super::test_prints`]), taken from the same bytes.
 fn unit_hashes(
     program: &ir::Program,
     tables: &Tables,
     linkage: bool,
     declared: Option<&crate::compiler::semantics::layered::Dense<FuncIdx, String>>,
     known: &[Option<UnitHashes>],
+    symbols: Option<&super::test_prints::Symbols>,
 ) -> Vec<UnitHashes> {
+    let printing = symbols.is_some();
     let elsewhere = linkage.then(|| crate::compiler::backend::linkage::named_elsewhere(program));
     // First each unit's IR bytes and the aggregates it names, a unit at a
     // time over the cores this machine has. Both are a pure function of the
@@ -2853,21 +2858,48 @@ fn unit_hashes(
     let owned = owned_rows(program);
     let named = crate::parallel::map_items_with(
         &units,
-        || super::unit_key::Keyer::new(program, tables),
+        || {
+            let mut keyer = super::unit_key::Keyer::new(program, tables);
+            keyer.refs = printing.then(Vec::new);
+            keyer
+        },
         |keyer, _, &(unit, known)| {
             if known.is_some() {
-                return (String::new(), Vec::new(), Vec::new());
+                return (String::new(), Vec::new(), Vec::new(), None);
             }
             keyer.begin();
             let mut compared = Vec::new();
             let mut copied = Vec::new();
+            let mut prints = Vec::with_capacity(if printing { unit.funcs.len() } else { 0 });
+            // The types each function's print names, in the order it first
+            // names them, one function after another.
+            let mut named = Vec::new();
+            // A function's own bytes, the next function's after.
+            let mut own = Vec::new();
             for &at in &unit.funcs {
+                let start = keyer.bytes.len();
+                if let Some(refs) = &mut keyer.refs {
+                    refs.clear();
+                }
                 keyer.function(program.funcs.get(at), at);
                 // The LLVM backend drops a function no other unit names
                 // (`backend::linkage`), so who names it is part of the object.
                 let elsewhere = elsewhere.as_ref().is_some_and(|named| *named.get(at));
                 keyer.tag(u8::from(elsewhere));
                 beyond_rendering(program, &owned, at, declared, keyer, &mut compared);
+                if let (Some(refs), Some(symbols)) = (&keyer.refs, symbols) {
+                    let before = named.len();
+                    let print = super::test_prints::func_print(
+                        symbols,
+                        at,
+                        &keyer.bytes,
+                        start,
+                        refs,
+                        &mut own,
+                        &mut named,
+                    );
+                    prints.push((print, named.len().saturating_sub(before)));
+                }
                 if linkage {
                     crate::compiler::backend::linkage::copied_into(
                         program,
@@ -2891,7 +2923,12 @@ fn unit_hashes(
             compared
                 .sort_unstable_by_key(|ty: &crate::compiler::semantics::types::Ty| ty.identity());
             compared.dedup();
-            (hash_bytes(&keyer.bytes), types, compared)
+            (
+                hash_bytes(&keyer.bytes),
+                types,
+                compared,
+                printing.then_some((prints, named)),
+            )
         },
     );
     // Then each unit's layout term, on this thread, against the one
@@ -2905,18 +2942,54 @@ fn unit_hashes(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut shapes = Shapes::new(tables, &mut memo);
+    // Each type's print, by its index, once a print names it.
+    let mut type_prints = vec![None; if printing { program.types.len() } else { 0 }];
     known
         .iter()
         .zip(named)
-        .map(|(known, (ir, types, compared))| match known {
+        .map(|(known, (ir, types, compared, prints))| match known {
             Some(known) => known.clone(),
             None => UnitHashes {
                 ir,
                 layout: shapes.closure_signature(types.iter().map(|id| program.types.get(*id).ty)),
                 compared,
+                // Each function's print with the types it names, rather than
+                // its unit's: an edit that adds a type to a unit moves only
+                // the functions that name it.
+                prints: prints.map(|(prints, named)| {
+                    let mut named = named.into_iter();
+                    (prints.into_iter())
+                        .map(|(print, count)| {
+                            let types = (named.by_ref().take(count))
+                                .map(|id| type_print(program, &mut shapes, &mut type_prints, id));
+                            print.with_types(types)
+                        })
+                        .collect()
+                }),
             },
         })
         .collect()
+}
+
+/// The print of type `id`: its name and its layout, closed over the types it
+/// reaches ([`Shapes::closure`]), taken once per program into `memo`, which
+/// has a place for each of the program's types.
+fn type_print(
+    program: &ir::Program,
+    shapes: &mut Shapes,
+    memo: &mut [Option<u128>],
+    id: ir::TypeId,
+) -> u128 {
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`memo` has a place for each of the program's types"
+    )]
+    let at = &mut memo[id.index()];
+    *at.get_or_insert_with(|| {
+        let info = program.types.get(id);
+        let closure = shapes.closures(std::iter::once(info.ty));
+        super::test_prints::type_print(&info.name, closure.as_flattened())
+    })
 }
 
 /// Appends to the unit's bytes what function `at`'s object reads that the
@@ -3024,6 +3097,10 @@ struct UnitHashes {
     /// type that reached its shape. So [`UnitKeys::key`] folds in this
     /// program's comparison for each, memo hit or not.
     compared: Vec<crate::compiler::semantics::types::Ty>,
+    /// Each member's print, in order, where the unit was keyed for a test
+    /// binary ([`super::test_prints`]). Kept with the rest, so a program that
+    /// takes the unit from the memo has them too.
+    prints: Option<std::sync::Arc<[super::test_prints::FuncPrint]>>,
 }
 
 /// What the native programs over one `Tables` have made: the [`UnitHashes`]
@@ -3728,13 +3805,19 @@ fn agrees_with_full_making(
             "a function's key matched another program's, but its `rc` answers did not"
         );
     }
+    // Less the prints, which a unit from the memo has where the program that
+    // made it took them.
     let named = |p: &ir::Program, hashes: Vec<UnitHashes>| -> Vec<(String, UnitHashes)> {
+        let hashes = hashes.into_iter().map(|h| UnitHashes { prints: None, ..h });
         p.units.iter().map(|u| u.name.clone()).zip(hashes).collect()
     };
     let none = vec![None; full.units.len()];
     assert_eq!(
-        named(lowered, unit_hashes(lowered, tables, false, None, known)),
-        named(&full, unit_hashes(&full, tables, false, None, &none)),
+        named(
+            lowered,
+            unit_hashes(lowered, tables, false, None, known, None)
+        ),
+        named(&full, unit_hashes(&full, tables, false, None, &none, None)),
         "a unit's key matched another program's, but its code did not"
     );
     assert_eq!(
@@ -3901,15 +3984,23 @@ impl<'a, 'm> Shapes<'a, 'm> {
         &mut self,
         seeds: impl Iterator<Item = crate::compiler::semantics::types::Ty>,
     ) -> String {
+        let mut h = crate::build::cache::Sha256::new();
+        h.update(self.closures(seeds).as_flattened());
+        h.finish()
+    }
+
+    /// The [`Self::closure`] digests of `seeds`, sorted, each once.
+    fn closures(
+        &mut self,
+        seeds: impl Iterator<Item = crate::compiler::semantics::types::Ty>,
+    ) -> Vec<[u8; 32]> {
         let mut digests: Vec<[u8; 32]> = seeds
             .filter(|ty| shaped(*ty))
             .map(|ty| self.closure(ty))
             .collect();
         digests.sort_unstable();
         digests.dedup();
-        let mut h = crate::build::cache::Sha256::new();
-        h.update(digests.as_flattened());
-        h.finish()
+        digests
     }
 
     /// The digest of every line `root` reaches, itself included: type
@@ -4433,6 +4524,9 @@ pub struct Objects {
     pub units: Vec<Emitted>,
     pub rows: Vec<link::Row>,
     pub keys: Vec<ActionKey>,
+    /// A test binary's prints, by root, each with the backend and output
+    /// folded in ([`super::test_prints`]). Empty for any other program.
+    pub tests: Vec<Option<u128>>,
 }
 
 /// The front end, the middle end, the codegen keys, and the objects.
@@ -4632,7 +4726,36 @@ fn objects_named(
     if declared.is_some() {
         unit_keys.equals = equals(&lowered, declared.as_ref());
     }
-    let hashes = unit_hashes(&lowered, tables, linkage, declared.as_ref(), &known);
+    // A test binary's units are keyed with each function's print, for its
+    // tests' ([`super::test_prints`]). An instrumented build's verdicts are
+    // never kept per test.
+    let roots = match &lowered.roots {
+        ir::Roots::Tests(roots) if !flags.coverage => Some(roots),
+        _ => None,
+    };
+    let printed = roots.map(|roots| (roots, super::test_prints::symbols(&lowered)));
+    let hashes = unit_hashes(
+        &lowered,
+        tables,
+        linkage,
+        declared.as_ref(),
+        &known,
+        printed.as_ref().map(|(_, symbols)| symbols),
+    );
+    let tests = printed.as_ref().map_or_else(Vec::new, |(roots, symbols)| {
+        let units: Vec<Option<&[super::test_prints::FuncPrint]>> =
+            hashes.iter().map(|h| h.prints.as_deref()).collect();
+        let mut shared = super::test_prints::Wide::new();
+        shared.u128(super::test_prints::program_part(
+            &lowered,
+            symbols,
+            unit_keys.shares,
+        ));
+        // The output, the mode, the backend and the toolchain.
+        let tag = codegen_key(output, flags, &name, &identity, "", "");
+        shared.bytes(tag.as_str().as_bytes());
+        super::test_prints::tests(&lowered, symbols, roots, &units, shared.finish())
+    });
     let mut keys: Vec<(String, ActionKey)> = lowered
         .units
         .iter()
@@ -4739,6 +4862,7 @@ fn objects_named(
         units,
         rows,
         keys: keys.into_iter().map(|(_, k)| k).collect(),
+        tests,
     })
 }
 
@@ -5516,12 +5640,31 @@ pub fn link_test_binary(
     program: &mut monomorphize::Program,
     tables: &Tables,
     diagnostics: &mut Diagnostics,
-) -> Result<(TestBinary, ActionKey), Diagnostics> {
+) -> Result<LinkedTests, Diagnostics> {
     let prefix = "";
     let Some(linker) = linker_for(output, flags, diagnostics) else {
         return Err(std::mem::take(diagnostics));
     };
     let objects = objects_named(root, label, output, flags, program, tables, diagnostics)?;
+    // The linker is in each print too: `ld64` and `mold` don't link alike.
+    let prints = {
+        let identity = linker.identity();
+        let mut h = super::test_prints::Wide::new();
+        for part in [&identity.name, &identity.version, &identity.link] {
+            h.bytes(part.as_bytes());
+        }
+        let linked = h.finish();
+        (objects.tests.iter())
+            .map(|print| {
+                print.map(|print| {
+                    let mut h = super::test_prints::Wide::new();
+                    h.u128(linked);
+                    h.u128(print);
+                    h.finish()
+                })
+            })
+            .collect()
+    };
     // Why the host couldn't load these objects, for a runner that can't link
     // them either: the objects themselves, maybe damaged in the cache.
     let mut refused = None;
@@ -5539,7 +5682,11 @@ pub fn link_test_binary(
                     claim: None,
                     loaded: Some((host.path.clone(), image)),
                 };
-                return Ok((binary, key));
+                return Ok(LinkedTests {
+                    binary,
+                    link: key,
+                    prints,
+                });
             }
             Err(why) => super::fell_back::note(super::fell_back::Way::Runners, &why),
         }
@@ -5575,7 +5722,11 @@ pub fn link_test_binary(
     ) {
         Ok((key, _)) => {
             super::programs::settle(binary.path());
-            Ok((binary, key))
+            Ok(LinkedTests {
+                binary,
+                link: key,
+                prints,
+            })
         }
         Err(mut errors) => {
             // A `for`, so a runner the host never refused isn't a branch.
@@ -5591,6 +5742,15 @@ pub fn link_test_binary(
             Err(std::mem::take(diagnostics))
         }
     }
+}
+
+/// A test binary [`link_test_binary`] made: where it runs from, its `link`
+/// key, and each test's print, by root, or none where the program's tests
+/// aren't printed ([`super::test_prints`]).
+pub struct LinkedTests {
+    pub binary: TestBinary,
+    pub link: ActionKey,
+    pub prints: Vec<Option<u128>>,
 }
 
 /// Where a test link stands just before it asks for the shared runner file, and

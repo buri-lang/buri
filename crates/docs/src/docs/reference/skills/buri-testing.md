@@ -281,7 +281,7 @@ FAIL //lib/money  test/cents.buri  "pads the cents place"
 
 - A suite that didn't compile is counted separately.
 - An unchanged suite (sources, target, dependencies, toolchain) reports as
-  **cached** without running.
+  **cached** without running, as does each passing test an edit can't reach.
 - The runner always shards and reorders.
 - Suites run natively unless `test { backends: [JS] }` or `--output=js`. A
   missing backend body or an unbuildable host is an **error**

@@ -2034,7 +2034,11 @@ fn run_solo(
         notes: String::new(),
         built: None,
     };
-    let (binary, link) = match built {
+    let actions::LinkedTests {
+        binary,
+        link,
+        prints,
+    } = match built {
         Ok(built) => built,
         Err(d) => return answer(Err(d)),
     };
@@ -2059,6 +2063,8 @@ fn run_solo(
         label,
         alone: true,
         build,
+        prints,
+        cases: Vec::new(),
     };
     if spec.limit.is_some() {
         let program = binary.program().display().to_string();
@@ -2195,6 +2201,7 @@ fn run_alone(
         }
     };
     let cases = recorded(shared, &spec.key, tests, blocks.iter(), spec.build);
+    keep_cases(shared, spec, blocks.iter(), &[]);
     let ran = Ran {
         cases,
         skipped: skipped.clone(),
@@ -3247,6 +3254,8 @@ struct Linked {
     ranges: Vec<(usize, usize)>,
     /// The suite's tests, in block order.
     roots: Vec<Root>,
+    /// Each test's print, in block order, or empty ([`MemberSpec::prints`]).
+    prints: Vec<Option<u128>>,
 }
 
 /// A record read back ([`recall`]).
@@ -3259,7 +3268,7 @@ enum Recalled {
 
 /// The shape of a build record, so that a change to the encoding is a miss
 /// rather than a misreading.
-const BUILD_FORMAT: &[u8] = b"buri-test-build-4\n";
+const BUILD_FORMAT: &[u8] = b"buri-test-build-5\n";
 
 /// Writes down what a suite's build left, under `at`.
 ///
@@ -3302,6 +3311,13 @@ fn remember(
                 put_u32(&mut out, count(to));
             }
             put_roots(&mut out, &session.map, &mut anchors, &l.roots);
+            put_u32(&mut out, count(l.prints.len()));
+            for print in &l.prints {
+                put_text(
+                    &mut out,
+                    &print.map_or(String::new(), |p| format!("{p:032x}")),
+                );
+            }
         }
         Built::Bundled(b) => {
             out.push(3);
@@ -3582,6 +3598,14 @@ fn recall(
                 ranges.push((count(&mut r)?, count(&mut r)?));
             }
             let roots = read_roots(&mut r, &mut session.map, &mut anchors, &root)?;
+            let mut prints = Vec::new();
+            for _ in 0..r.u32()? {
+                let print = r.text()?;
+                prints.push(match print.as_str() {
+                    "" => None,
+                    hex => Some(u128::from_str_radix(hex, 16).ok()?),
+                });
+            }
             Some(Recalled::Linked(Box::new(Linked {
                 link,
                 at,
@@ -3590,6 +3614,7 @@ fn recall(
                 skipped,
                 ranges,
                 roots,
+                prints,
             })))
         }
         3 => {
@@ -3669,6 +3694,7 @@ fn rerun(
             skipped,
             ranges,
             roots,
+            prints,
         } = *linked;
         let output = crate::build::buildfile::Output::for_platform(slot.platform, Span::NONE);
         let spec = MemberSpec {
@@ -3689,6 +3715,8 @@ fn rerun(
             label: session.workspace.label(target),
             alone: false,
             build: None,
+            prints,
+            cases: Vec::new(),
         };
         match found.iter_mut().find(|(j, ..)| j.link == link) {
             Some((job, ..)) => job.members.push(spec),
@@ -5087,6 +5115,8 @@ fn submit_group(
                     label: info.labels.get(i)?.clone(),
                     alone: false,
                     build: None,
+                    prints: Vec::new(),
+                    cases: Vec::new(),
                 },
             ))
         })
@@ -5188,6 +5218,12 @@ struct MemberSpec {
     alone: bool,
     /// How the member was built, or put back, for this run.
     build: Option<Build>,
+    /// Each test's print, in block order, or empty where the binary's tests
+    /// have none ([`actions::LinkedTests`]).
+    prints: Vec<Option<u128>>,
+    /// Each test's case, in block order, where its verdict is kept on its own
+    /// ([`cases`]), or empty. Filled in as the member is queued.
+    cases: Vec<Option<u128>>,
 }
 
 impl MemberSpec {
@@ -5196,8 +5232,123 @@ impl MemberSpec {
     /// blocks, so the other members' blocks need none, and one entry keeps
     /// what each process is handed the same size however many tests the
     /// binary holds.
+    ///
+    /// A member whose tests have cases is seeded from its label instead, so a
+    /// verdict kept for a case was scheduled the way the test would be run
+    /// again: an edit elsewhere in the suite doesn't move the seed. Verdicts
+    /// are kept by suite ([`kept_key`]), so no served verdict ran under
+    /// another label.
     fn seed(&self) -> String {
-        seed_of(&self.key).to_string()
+        if self.cases.iter().all(Option::is_none) {
+            return seed_of(&self.key).to_string();
+        }
+        let digest = crate::build::cache::hash_bytes(self.label.as_bytes());
+        u128::from_str_radix(digest.get(..32).unwrap_or("0"), 16)
+            .unwrap_or(0)
+            .to_string()
+    }
+}
+
+/// Each of `spec`'s tests' **case**, in block order: its print, with its
+/// module and name, which a passing verdict is kept for ([`kept_key`]). An
+/// edit that leaves a test's print where it was finds its verdict, and the
+/// test isn't run again (`build/test_prints.rs` says what a print covers).
+///
+/// `None` for a test with no print, which always runs, and none at all where
+/// a test's verdict isn't the test's alone:
+///
+/// - under `--update`, `--filter` or `--coverage`, whose runs aren't kept;
+/// - for a suite with a `timeout_seconds`, which limits all its tests at once;
+/// - for a suite that paints, where the first test to name a snapshot takes
+///   its golden, and a golden is not in any print.
+fn cases(shared: &Shared, spec: &MemberSpec) -> Vec<Option<u128>> {
+    let flags = &shared.flags;
+    let kept_apart = !flags.update && flags.filter.is_none() && !flags.coverage;
+    if !kept_apart || spec.limit.is_some() || spec.paints {
+        return Vec::new();
+    }
+    (spec.prints.iter().zip(&spec.tests))
+        .map(|(print, (name, module))| Some(crate::build::test_case(module, name, (*print)?)))
+        .collect()
+}
+
+/// Where the cache keeps the cases of `spec`'s suite that passed, with the
+/// toolchain and the mode: one entry per suite, which a run that runs any of
+/// its tests writes again. Each case is 16 bytes, then its time in
+/// nanoseconds in 16 more, all ones for a test with no time. A case is a hash
+/// of the code its test ran, so a verdict kept for one is the verdict of any
+/// test with that case.
+fn kept_key(shared: &Shared, spec: &MemberSpec) -> crate::build::cache::ActionKey {
+    let mut k =
+        crate::build::cache::KeyBuilder::new(crate::build::cache::Action::Test, shared.flags.mode);
+    k.input("cases", spec.label.as_bytes());
+    k.finish()
+}
+
+/// The prints of a member's blocks, `ranges`, from `prints`, the binary's by
+/// block.
+fn member_prints(prints: &[Option<u128>], ranges: &[(usize, usize)]) -> Vec<Option<u128>> {
+    let blocks = ranges.iter().flat_map(|&(from, to)| from..to);
+    blocks.map(|b| prints.get(b).copied().flatten()).collect()
+}
+
+/// The verdict the cache keeps for each of `spec`'s tests' cases
+/// ([`kept_key`]), in block order, or empty where nothing is served: under
+/// `--force`, or where no test has a case. A test is served only a pass.
+fn served_cases(shared: &Shared, spec: &MemberSpec) -> Vec<Option<Block>> {
+    if shared.flags.rerun || spec.cases.iter().all(Option::is_none) {
+        return Vec::new();
+    }
+    let cache = crate::build::cache::Cache::open(&shared.root);
+    let record = cache.get(&kept_key(shared, spec)).unwrap_or_default();
+    let words: Vec<u128> = (record.as_chunks::<16>().0.iter())
+        .map(|w| u128::from_le_bytes(*w))
+        .collect();
+    let passed: crate::hash::Map<u128, Option<u64>> = (words.iter().step_by(2))
+        .zip(words.iter().skip(1).step_by(2))
+        .map(|(&case, &ns)| (case, u64::try_from(ns).ok()))
+        .collect();
+    (spec.cases.iter())
+        .map(|case| {
+            Some(Block::Passed {
+                ns: *passed.get(&(*case)?)?,
+            })
+        })
+        .collect()
+}
+
+/// Keeps the cases of `spec`'s tests that passed in `blocks`, `spec`'s by
+/// position, where any test ran rather than being served from the cache, as
+/// `served` says, unless the cache has them already. A test that ran and
+/// failed drops out of the entry, so it runs again.
+fn keep_cases<'b>(
+    shared: &Shared,
+    spec: &MemberSpec,
+    blocks: impl Iterator<Item = &'b Block>,
+    served: &[bool],
+) {
+    let mut ran = false;
+    let mut record = Vec::new();
+    for (at, (block, case)) in blocks.zip(&spec.cases).enumerate() {
+        ran |= served.get(at) != Some(&true);
+        let ns = match block {
+            Block::Passed { ns } => Some(*ns),
+            _ => None,
+        };
+        for (case, ns) in case.iter().zip(ns) {
+            record.extend_from_slice(&case.to_le_bytes());
+            record.extend_from_slice(&ns.map_or(u128::MAX, u128::from).to_le_bytes());
+        }
+    }
+    if !ran {
+        return;
+    }
+    // A run of failing tests alone, as a rerun of a failing suite is, keeps
+    // what was kept.
+    let cache = crate::build::cache::Cache::open(&shared.root);
+    let key = kept_key(shared, spec);
+    if cache.get(&key).unwrap_or_default() != record {
+        cache.put(&key, &record);
     }
 }
 
@@ -5238,7 +5389,12 @@ fn build_group(job: GroupJob, held: Held, queue: &Queue, tell: &Tell, shared: &S
     drop(tables);
     drop(held);
     drop(work);
-    let Ok((binary, link)) = built else {
+    let Ok(actions::LinkedTests {
+        binary,
+        link,
+        prints,
+    }) = built
+    else {
         tell.tell(Done::Shared {
             ns: since(step.began),
         });
@@ -5258,6 +5414,7 @@ fn build_group(job: GroupJob, held: Held, queue: &Queue, tell: &Tell, shared: &S
         .map(|mut m| {
             m.remember = Some((link.clone(), std::sync::Arc::clone(&sheet), at.clone()));
             m.build = Some(build);
+            m.prints = member_prints(&prints, &m.ranges);
             m
         })
         .collect();
@@ -5309,7 +5466,8 @@ fn queue_members(
 ) {
     let binary = std::sync::Arc::new(binary);
     let width = jobs_of(&shared.flags);
-    for spec in members {
+    for mut spec in members {
+        spec.cases = cases(shared, &spec);
         let ordered = spec.limit.is_some() || spec.paints;
         let blocks: Vec<usize> = spec
             .ranges
@@ -5348,14 +5506,25 @@ fn queue_members(
         } else {
             starts.iter().take(jobs).map(|&at| rank(at)).collect()
         };
+        // A test the cache serves is handed to no process.
+        let served = served_cases(shared, &spec);
+        let taken: Vec<bool> = (0..blocks.len())
+            .map(|at| served.get(at).is_some_and(Option::is_some))
+            .collect();
+        let mut state = Gathered {
+            served: taken.clone(),
+            taken,
+            blocks,
+            starts,
+            ..Gathered::default()
+        };
+        state.verdicts = (served.into_iter().zip(&state.blocks))
+            .flat_map(|(block, &number)| block.map(|block| (number, block)))
+            .collect();
+        state.handed = state.verdicts.len();
         let spec = std::sync::Arc::new(spec);
         let gathered = std::sync::Arc::new(Gathering {
-            state: std::sync::Mutex::new(Gathered {
-                taken: vec![false; blocks.len()],
-                blocks,
-                starts,
-                ..Gathered::default()
-            }),
+            state: std::sync::Mutex::new(state),
             changed: std::sync::Condvar::new(),
         });
         for rank in ranks {
@@ -5432,8 +5601,10 @@ struct Gathered {
     starts: Vec<usize>,
     /// Which of `blocks` have been handed to a process, by position.
     taken: Vec<bool>,
-    /// How many of `blocks` have been handed to a process.
+    /// How many of `blocks` have been handed to a process, or served.
     handed: usize,
+    /// Which of `blocks` the cache served, by position ([`served_cases`]).
+    served: Vec<bool>,
     /// The member's processes still running.
     running: usize,
     /// Each block's verdict with its index, and each process's notes with
@@ -5522,6 +5693,14 @@ fn gathered_of(gathered: &Gathering) -> std::sync::MutexGuard<'_, Gathered> {
 /// of its own runs again in it, one process at a time ([`run_alone`]).
 fn run_member(job: MemberJob, queue: &Queue, shared: &Shared) -> Done {
     if !gathered_of(&job.gathered).waiting() {
+        // A member the cache served every test of has no process to answer
+        // for it, so its first job does.
+        let all = gathered_of(&job.gathered);
+        let every_served = all.served.iter().all(|s| *s);
+        drop(all);
+        if every_served {
+            return answer_member(&job.gathered, &job.spec, shared);
+        }
         return Done::Progress;
     }
     if job.spec.paints && !shared.claim(&job.spec.snapshot_dir, job.spec.slot) {
@@ -5673,13 +5852,24 @@ fn answer_member(gathered: &Gathering, spec: &MemberSpec, shared: &Shared) -> Do
         };
     }
     all.verdicts.sort_by_key(|(i, _)| *i);
-    let cases = recorded(
+    let mut cases = recorded(
         shared,
         &spec.key,
         &spec.tests,
         all.verdicts.iter().map(|(_, block)| block),
         spec.build,
     );
+    keep_cases(
+        shared,
+        spec,
+        all.verdicts.iter().map(|(_, block)| block),
+        &all.served,
+    );
+    for (case, served) in cases.iter_mut().zip(&all.served) {
+        if *served {
+            case.provenance = Provenance::Cache;
+        }
+    }
     Done::Answer {
         slot: spec.slot,
         answer: Ok(Ran {
@@ -5934,6 +6124,7 @@ fn linked_of(spec: &MemberSpec) -> Option<Built> {
         skipped: spec.skipped.clone(),
         ranges: spec.ranges.clone(),
         roots: spec.roots.clone(),
+        prints: spec.prints.clone(),
     })))
 }
 

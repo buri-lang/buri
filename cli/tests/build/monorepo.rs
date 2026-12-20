@@ -198,7 +198,9 @@ fn cold(scratch: &Scratch) -> Option<Run> {
 }
 
 /// A second run over the tree the first reported on ran the failing suites
-/// and no passing one, and reported exactly what the first did.
+/// and no passing one, and reported exactly what the first did. The native
+/// failing suite's two passing tests are served too; the JavaScript one runs
+/// whole.
 fn ran_only_the_failures(first: &Run, then: &Run, what: &str) {
     then.exits(1);
     for name in PASSING {
@@ -213,8 +215,8 @@ fn ran_only_the_failures(first: &Run, then: &Run, what: &str) {
         assert_eq!(status(then, "test", name), "run", "{}", indent(&then.all()));
     }
     assert!(
-        then.stdout.contains("19 cached)"),
-        "{what} did not serve the nineteen passing tests from the cache:\n{}",
+        then.stdout.contains("21 cached)"),
+        "{what} did not serve the twenty-one passing tests from the cache:\n{}",
         indent(&then.all())
     );
     assert_eq!(

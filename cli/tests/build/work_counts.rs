@@ -269,17 +269,19 @@ const LOADED_NATIVE: [&str; 8] = [
     "suites built 3, objects compiled 6, links 1, images linked 1, new executables launched 1, test processes 3",
     "suites reused 3, files written 0",
     "suites built 1, suites reused 2, objects compiled 2, objects restored 2, images linked 1, test processes 1, \
-     files written 6",
+     files written 7",
     "suites built 2, suites reused 1, objects compiled 3, objects restored 2, images linked 1, test processes 2, \
-     files written 9",
+     files written 11",
     "suites built 1, objects compiled 1, objects restored 3, images linked 1, test processes 1, files written 4",
     "suites restored 1, test processes 1, files written 1",
-    "suites built 1, objects compiled 1, objects restored 3, images linked 1, test processes 1, files written 5",
+    "suites built 1, objects compiled 1, objects restored 3, images linked 1, test processes 1, files written 6",
     "suites reused 1, files written 0",
 ];
 
 /// A native run links every suite it builds into one runner. A cold run's
-/// files written are left out: on Linux it also writes the musl sysroot.
+/// files written are left out: on Linux it also writes the musl sysroot. Each
+/// passing test a run runs writes its verdict on its own as well, which the
+/// JavaScript runs don't keep.
 fn native(release: bool, linked: bool) -> [String; 8] {
     if LOADED && !release && !linked {
         return LOADED_NATIVE.map(String::from);
@@ -294,12 +296,12 @@ fn native(release: bool, linked: bool) -> [String; 8] {
         format!(
             "suites built 1, suites reused 2, objects compiled 2, objects restored 2, links 1, \
              new executables launched 1, test processes 1, files written {}",
-            7 + runner
+            8 + runner
         ),
         format!(
             "suites built 2, suites reused 1, objects compiled 3, objects restored 2, links 1, \
              new executables launched 1, test processes 2, files written {}",
-            10 + runner
+            12 + runner
         ),
         format!(
             "suites built 1, objects compiled 1, objects restored 3, links 1, new executables launched {filtered}, \
@@ -308,7 +310,7 @@ fn native(release: bool, linked: bool) -> [String; 8] {
         ),
         "suites restored 1, test processes 1, files written 1".into(),
         // The runner's bytes match the filtered run's, so it isn't a new file.
-        "suites built 1, objects compiled 1, objects restored 3, links 1, test processes 1, files written 6".into(),
+        "suites built 1, objects compiled 1, objects restored 3, links 1, test processes 1, files written 7".into(),
         "suites reused 1, files written 0".into(),
     ];
     if release {

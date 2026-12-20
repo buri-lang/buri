@@ -43,6 +43,8 @@ pub mod fell_back;
 /// wire it speaks, the action that runs it, and the store the compiler reads
 /// what it produced through.
 pub mod generators;
+mod test_prints;
+pub(crate) use test_prints::case as test_case;
 /// A unit's IR as the bytes its `codegen` key hashes.
 mod unit_key;
 // A repository platform's `js` file: its exports, the host-file check, and the
