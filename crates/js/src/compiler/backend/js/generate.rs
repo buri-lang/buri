@@ -2684,12 +2684,21 @@ impl<'a> Gen<'a> {
             None => Expr::call(Expr::ident("$share"), vec![value]),
             Some(l) => {
                 let name = self.local_name_of(&l);
+                let from_shared =
+                    |value| Expr::call(Expr::ident("$fromShared"), vec![Expr::ident(name), value]);
                 match value {
-                    // A field of the parent itself, spelled once.
-                    Expr::Index { obj, index } if matches!(&*obj, Expr::Ident(n) if *n == name) => {
-                        Expr::call(Expr::ident("$pieceOf"), vec![*obj, *index])
-                    }
-                    value => Expr::call(Expr::ident("$fromShared"), vec![Expr::ident(name), value]),
+                    // A field read out of a named value, which is the
+                    // parent's: the parent spelled once.
+                    Expr::Index { obj, index } => match *obj {
+                        Expr::Ident(n) => {
+                            Expr::call(Expr::ident("$pieceOf"), vec![Expr::Ident(n), *index])
+                        }
+                        obj => from_shared(Expr::Index {
+                            obj: Box::new(obj),
+                            index,
+                        }),
+                    },
+                    value => from_shared(value),
                 }
             }
         }

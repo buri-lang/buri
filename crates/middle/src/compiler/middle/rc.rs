@@ -4052,15 +4052,13 @@ impl Scan<'_> {
     /// `let` binds again each time its block runs, and a loop is always a
     /// whole body whose back edge binds every parameter again.
     fn read_once(&self, root: LocalId, index: Option<FieldId>) -> bool {
-        if !self.opts.sharing || !self.sole_owned.contains(&root) {
-            return false;
-        }
+        // Only `sharing` fills [`Scan::field_reads`], and [`Scan::sole_owned`].
         let reads = &self.field_reads;
         let from = reads.partition_point(|(r, _)| *r < root);
         let to = reads.partition_point(|(r, _)| *r <= root);
         let of_root = reads.get(from..to).unwrap_or_default();
         // Every other place the body names it reads it whole.
-        if self.mentions.of(root, 0).count() != of_root.len() {
+        if self.mentions.of(root, 0).count() != of_root.len() || !self.sole_owned.contains(&root) {
             return false;
         }
         of_root
