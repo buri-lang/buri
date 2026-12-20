@@ -13,3 +13,10 @@ run {
   golden: "fail.txt"
   stream: OUT
 }
+
+run {
+  args: ["test", "//lib/site"]
+  exit: 1
+  golden: "fail.txt"
+  stream: OUT
+}

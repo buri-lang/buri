@@ -479,6 +479,8 @@ FAIL //lib/mixed  test/b.buri  \"b fails\"
             String::new()
         )
     );
+    // `--force` reruns the suite on the first run's build, so no build is
+    // shared this time.
     let verbose = report(&["test", "//lib/mixed", "--force", "--verbose"]);
     let list = "\
 //lib/mixed  native  6 tests  <time>  built in <time>
@@ -488,7 +490,6 @@ FAIL //lib/mixed  test/b.buri  \"b fails\"
   FAIL  a.buri  a fails again             <time>
   ok    b.buri  b passes                  <time>
   FAIL  b.buri  b fails                   <time>
-shared build  <time>
 ";
     assert_eq!(
         verbose,
