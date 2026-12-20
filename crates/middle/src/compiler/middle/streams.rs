@@ -99,7 +99,7 @@ pub fn run(program: &mut Program) {
         .collect();
     let mut pass = Pass {
         ops,
-        effects: std::mem::take(&mut program.shapes.effects),
+        effects: std::mem::take(&mut std::sync::Arc::make_mut(&mut program.shapes).effects),
         builders: Map::default(),
         handed: Map::default(),
     };
@@ -112,7 +112,7 @@ pub fn run(program: &mut Program) {
         pass.function(program, i, &mut body);
         program.funcs.get_mut(i).set_body(body);
     }
-    program.shapes.effects = pass.effects;
+    std::sync::Arc::make_mut(&mut program.shapes).effects = pass.effects;
 }
 
 /// Whether `a` is an empty list.

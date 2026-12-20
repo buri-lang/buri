@@ -633,7 +633,7 @@ pub trait Counted {
 /// a rename would be an edit to two files for a word.
 #[derive(Clone)]
 pub struct Syntactic {
-    shapes: monomorphize::Shapes,
+    shapes: std::sync::Arc<monomorphize::Shapes>,
     /// Each answer the depth bound didn't cut short, with the depth its walk
     /// needed. See [`Syntactic::answer`].
     memo: HashMap<Ty, (Answer, usize)>,
