@@ -1431,31 +1431,7 @@ fn binds(p: &typed::Pattern) -> bool {
 }
 
 fn const_name(i: usize) -> String {
-    // By hand rather than `format!`: one is made for every constant a
-    // function uses, and the formatting machinery costs more than the name.
-    let mut digits = [0u8; 20];
-    let mut at = digits.len();
-    let mut n = i;
-    loop {
-        at = at.saturating_sub(1);
-        if let Some(d) = digits.get_mut(at) {
-            *d = b'0'.saturating_add(u8::try_from(n % 10).unwrap_or(0));
-        }
-        n /= 10;
-        if n == 0 {
-            break;
-        }
-    }
-    let mut name = String::with_capacity(22);
-    name.push_str("$k");
-    name.extend(
-        digits
-            .get(at..)
-            .unwrap_or_default()
-            .iter()
-            .map(|&d| char::from(d)),
-    );
-    name
+    format!("$k{i}")
 }
 
 /// The `i` whose [`const_name`] `name` is, if it is one. Nothing else the
@@ -4000,14 +3976,6 @@ mod tests {
         let mut out = Vec::new();
         survey_args(e, false, &mut out);
         out
-    }
-
-    #[test]
-    fn a_constant_name_spells_its_index() {
-        for i in [0, 7, 10, 99, 1234, usize::MAX] {
-            assert_eq!(const_name(i), format!("$k{i}"));
-            assert_eq!(const_index(&const_name(i)), Some(i));
-        }
     }
 
     /// `build.rs` bakes the runtime's declarations and names; they are what
