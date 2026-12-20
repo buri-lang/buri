@@ -24,6 +24,11 @@ memory, each budgeted by how much source it compiles, but a suite that has
 finished building runs beside the others whatever the memory. Set
 `BURI_TEST_MEMORY_BYTES` to budget against a different amount of memory. A suite
 whose code is unchanged, comments and whitespace aside, reports as cached.
+`--force` runs every suite again, and still takes the builds from the cache:
+
+```sh
+buri test --force
+```
 
 ## While it runs
 

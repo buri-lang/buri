@@ -65,8 +65,8 @@ even at the same version, invalidates every entry.
 
 ## When the cache is the suspect
 
-`--force` runs the actions and ignores the entries. `buri clean` drops the
-cache:
+`--force` runs the actions and ignores the entries. `buri test --force` reruns
+the suites but keeps the cached builds. `buri clean` drops the cache:
 
 ```text
 $ buri build //apps/hello --force

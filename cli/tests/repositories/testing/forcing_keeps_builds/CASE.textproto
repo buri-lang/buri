@@ -1,0 +1,15 @@
+doc: "--force runs every suite again but builds nothing the cache already holds"
+
+run {
+  args: ["test", "//lib/money", "--force", "--explain"]
+  exit: 0
+  golden: "first.txt"
+  stream: OUT
+}
+
+run {
+  args: ["test", "//lib/money", "--force", "--explain"]
+  exit: 0
+  golden: "again.txt"
+  stream: OUT
+}
