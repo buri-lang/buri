@@ -554,7 +554,7 @@ const RUNTIME_TEST_FLAGS: [&str; 7] = [
 ];
 
 /// The runtime built with no features as a test binary, once per distinct
-/// input (`kept::built_once`).
+/// input ([`shared_build`], or `kept::built_once` without a home).
 ///
 /// The key covers everything the build reads: every file under `cli/runtime`
 /// (the modules, the assembly and the fonts it embeds), the flags, and the
@@ -598,7 +598,7 @@ fn runtime_test_binary() -> PathBuf {
     let digest = buri::build::sha256::hash_bytes(&key);
     let key = format!("runtime-unit-tests-{}", digest.get(..16).unwrap_or(&digest));
     crate::sweep::once();
-    crate::sweep::kept::built_once(&key, "runtime-tests", |binary| {
+    let build = |binary: &Path| {
         let built = Command::new(&rustc)
             .args(RUNTIME_TEST_FLAGS)
             .arg("-o")
@@ -611,5 +611,41 @@ fn runtime_test_binary() -> PathBuf {
             "the runtime did not build as a test binary:\n{}",
             String::from_utf8_lossy(&built.stderr)
         );
-    })
+    };
+    shared_build(&key, &build)
+        .unwrap_or_else(|| crate::sweep::kept::built_once(&key, "runtime-tests", build))
+}
+
+/// The binary for `key` in `~/.buri/toolchain-build/runtime/`, the store
+/// `cli/build.rs` keeps its runtime archives in, built there when missing.
+///
+/// Every target directory on the machine shares that store, and CI keeps it
+/// from one run to the next, so the runtime builds once per input rather than
+/// once per target directory. `None` without a writable home.
+fn shared_build(key: &str, build: &dyn Fn(&Path)) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = PathBuf::from(std::env::var_os("HOME")?).join(".buri/toolchain-build/runtime");
+    std::fs::create_dir_all(&root).ok()?;
+    let lock = std::fs::File::create(root.join(format!("{key}.lock"))).ok()?;
+    lock.lock().ok()?;
+    let entry = root.join(key);
+    let binary = entry.join("runtime-tests");
+    let digest = |path: &Path| {
+        std::fs::read(path)
+            .ok()
+            .map(|bytes| buri::build::sha256::hash_bytes(&bytes))
+    };
+    let kept = std::fs::read_to_string(entry.join("sha256")).ok();
+    if kept.is_none() || kept != digest(&binary) {
+        std::fs::create_dir_all(&entry).ok()?;
+        let partial = entry.join(format!(".runtime-tests.{}", std::process::id()));
+        build(&partial);
+        std::fs::rename(&partial, &binary).ok()?;
+        std::fs::write(entry.join("sha256"), digest(&binary)?).ok()?;
+    }
+    // CI carries the store as an artifact, which drops the executable bit.
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).ok()?;
+    // Kept fresh for `cli/build.rs`'s prune, and for CI to keep.
+    std::fs::write(entry.join("used"), b"").ok()?;
+    Some(binary)
 }

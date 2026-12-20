@@ -235,6 +235,16 @@ impl Out {
 }
 
 pub fn command_test(args: &arguments::Args) -> i32 {
+    let args = &arguments::Args {
+        command: args.command.clone(),
+        targets: args.targets.clone(),
+        flags: arguments::Flags {
+            force: false,
+            rerun: args.flags.force,
+            ..args.flags.clone()
+        },
+        passthrough: args.passthrough.clone(),
+    };
     // A selector naming no platform is the thing you asked *with* being wrong,
     // and it is refused here rather than per suite: a run that silently used
     // the default because the selector matched nothing would report a pass for
@@ -989,9 +999,9 @@ fn plan(
                 &key,
             );
             let at = actions::test_build_key(session, target, suite, &output, &args.flags, linkers);
-            // `--force` builds again, as it links again. So does `--coverage`:
-            // a recorded build may put its probes on lines an edit has moved.
-            let recalled = if args.flags.force || args.flags.coverage {
+            // `--coverage` builds again: a recorded build may put its probes
+            // on lines an edit has moved.
+            let recalled = if args.flags.coverage {
                 None
             } else {
                 recall(session, &at, &key)
@@ -3134,7 +3144,7 @@ fn served(
     // nothing. The sources did not move, so the key is the same and the record
     // a recording run stores is the record a later plain run wants.
     // `--coverage` runs again too: a cached verdict holds no counts.
-    if args.flags.force || args.flags.update || args.flags.filter.is_some() || args.flags.coverage {
+    if args.flags.rerun || args.flags.update || args.flags.filter.is_some() || args.flags.coverage {
         return None;
     }
     let bytes = crate::build::cache::Cache::open(&session.root).get(key)?;

@@ -65,6 +65,9 @@ pub struct Flags {
     /// Apply the findings that have one mechanical answer. `buri lint` only.
     pub fix: bool,
     pub force: bool,
+    /// Run every suite again, even one whose verdicts the cache holds. `buri
+    /// test` turns `--force` into this, so its builds still come from the cache.
+    pub rerun: bool,
     /// Build twice — a fresh session each time, the cache bypassed, into two
     /// separate output directories — and compare the artifacts byte for byte.
     /// `buri build` only.

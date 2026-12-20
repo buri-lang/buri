@@ -1,0 +1,8 @@
+run    test //lib/money native <key>
+run    build //lib/money native <key>
+run    codegen //lib/money:__lib_money_test_cents_buri native <key>
+run    codegen //lib/money:core_testing_assert native <key>
+run    codegen //lib/money:core_str native <key>
+run    codegen //lib/money:root native <key>
+run    link //lib/money native <key>
+2 passed, 0 failed, 0 skipped (0.0s)
