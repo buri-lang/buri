@@ -1301,6 +1301,7 @@ fn scan_func(
                 body,
                 sole: None,
                 sole_owned: LocalSet::default(),
+                field_bases: None,
                 moving: Vec::new(),
                 escape_except: Vec::new(),
                 moved: Vec::new(),
@@ -3633,6 +3634,9 @@ struct Scan<'a> {
     sole: Option<Vec<(LocalId, Vec<FieldId>)>>,
     /// [`Scan::owned`] as the scan starts, which [`Scan::sole`] asks of.
     sole_owned: LocalSet,
+    /// The locals [`Scan::body`] reads a field straight out of, in order,
+    /// worked out the first time a literal asks. `sharing` only.
+    field_bases: Option<Vec<LocalId>>,
     /// The fields of a dying base each functional update being scanned may
     /// move out of it ([`moved_fields`]), with the update's node and the reads
     /// of those fields that lend them ([`lent_reads`]), which never move.
@@ -5067,7 +5071,18 @@ impl Scan<'_> {
             ExprKind::StructLit { .. } | ExprKind::EnumLit { .. } | ExprKind::Tuple(_)
                 if self.opts.sharing =>
             {
-                let handed = rebuilt_from(&kids(e), &self.owned, live);
+                // Only a local read field by field can be rebuilt from, so
+                // most literals have none to look for.
+                let body = self.body;
+                let bases = self.field_bases.get_or_insert_with(|| field_bases(body));
+                let handed = if bases
+                    .iter()
+                    .any(|r| self.owned.contains(r) && !live.contains(r))
+                {
+                    rebuilt_from(&kids(e), &self.owned, live)
+                } else {
+                    Vec::new()
+                };
                 let n = handed.len();
                 self.handed_on.extend(handed);
                 self.children(e, id, live);
@@ -6725,6 +6740,21 @@ fn fields_read<'e>(
         }
     }
     Some(read)
+}
+
+/// The locals `body` reads a field straight out of, in order.
+fn field_bases(body: &Expr) -> Vec<LocalId> {
+    let mut out = Vec::new();
+    typed::walk(body, &mut |e| {
+        if let ExprKind::Field { base, .. } = &e.kind {
+            if let ExprKind::Local(r) = base.kind {
+                out.push(r);
+            }
+        }
+    });
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// The locals a construction is **rebuilt from**: each one this function
