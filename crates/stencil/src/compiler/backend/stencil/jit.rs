@@ -3169,11 +3169,12 @@ impl<'a> Jit<'a> {
         // Each value's width, and each class's: the widest of its values.
         let mut width = code.per_value_in(&mut self.bufs.width, 0);
         let mut wide = code.per_value_in(&mut self.bufs.wide, 0);
-        let mut all = 0;
+        let (mut all, mut widest) = (0, 0);
         for (v, w) in width.iter_mut() {
             let c = self.slot_code(prog, code.ty_of(v));
             *w = c & !SLOT_PHASE;
             all += *w;
+            widest = widest.max(*w);
             let x = wide.get_mut(find(&uf, v));
             *x = (*x).max(c);
         }
@@ -3196,7 +3197,11 @@ impl<'a> Jit<'a> {
         let size = (at + SCRATCH_WORDS as u32 * 8 + 15) & !15;
         // The widest call result past the scratch words, where its callee's
         // frame starts: the callee writes it in place (`Fn2::top`).
-        let top = self.top_result(prog, code, &uf, &pin, &width, uses);
+        let top = if widest >= TOP_FROM {
+            self.top_result(prog, code, &uf, &pin, &width, uses)
+        } else {
+            None
+        };
         let (size, top) = match top {
             Some(d) => {
                 *pin.get_mut(d) = Some(size);
