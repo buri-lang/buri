@@ -1117,6 +1117,11 @@ function $fromShared(p, v) {
   return v;
 }
 
+// `$fromShared(p, p[i])`, with the parent spelled once.
+function $pieceOf(p, i) {
+  return $fromShared(p, p[i]);
+}
+
 // --- core/list ----------------------------------------------------------------
 //
 // Indexing yields Option<T>, so `get` is where the absence shows up.

@@ -2684,7 +2684,13 @@ impl<'a> Gen<'a> {
             None => Expr::call(Expr::ident("$share"), vec![value]),
             Some(l) => {
                 let name = self.local_name_of(&l);
-                Expr::call(Expr::ident("$fromShared"), vec![Expr::ident(name), value])
+                match value {
+                    // A field of the parent itself, spelled once.
+                    Expr::Index { obj, index } if matches!(&*obj, Expr::Ident(n) if *n == name) => {
+                        Expr::call(Expr::ident("$pieceOf"), vec![*obj, *index])
+                    }
+                    value => Expr::call(Expr::ident("$fromShared"), vec![Expr::ident(name), value]),
+                }
             }
         }
     }
@@ -2774,9 +2780,10 @@ impl<'a> Gen<'a> {
                     init: Some(b),
                 });
                 let read_base = || Expr::ident(name.clone());
-                let read = |i: FieldId| Expr::index(read_base(), Expr::Num(F64(i.index() as f64)));
+                let field = |i: FieldId| Expr::Num(F64(i.index() as f64));
+                let read = |i: FieldId| Expr::index(read_base(), field(i));
                 let shared =
-                    |i: FieldId| Expr::call(Expr::ident("$fromShared"), vec![read_base(), read(i)]);
+                    |i: FieldId| Expr::call(Expr::ident("$pieceOf"), vec![read_base(), field(i)]);
 
                 // Past a certain width, naming every field costs more than a
                 // bulk copy does, in output and in work — so a wide struct is

@@ -106,7 +106,7 @@ function __cmd_x_main_buri$parseSum(c_0){
     return $t1;
   }
   const first_1=$t1[1];
-  return __cmd_x_main_buri$parseSumFrom(first_1[0],$fromShared(first_1,first_1[1]));
+  return __cmd_x_main_buri$parseSumFrom(first_1[0],$pieceOf(first_1,1));
 }
 function __cmd_x_main_buri$eval(e_0){
   switch(e_0[0]){
@@ -229,30 +229,30 @@ function __cmd_x_main_buri$parseProduct(c_0){
     return $t1;
   }
   const first_1=$t1[1];
-  return __cmd_x_main_buri$parseProductFrom(first_1[0],$fromShared(first_1,first_1[1]));
+  return __cmd_x_main_buri$parseProductFrom(first_1[0],$pieceOf(first_1,1));
 }
 function __cmd_x_main_buri$parseSumFrom(left_0,c_1){
   while(true){
     const $t1=__cmd_x_main_buri$peek(c_1);
     if($t1[0]===1){
       const c_4=c_1;
-      const $t3=__cmd_x_main_buri$parseProduct([$fromShared(c_4,c_4[0]),$ovI64(c_4[1]+1n,'cmd/x/main.buri:69:23')]);
+      const $t3=__cmd_x_main_buri$parseProduct([$pieceOf(c_4,0),$ovI64(c_4[1]+1n,'cmd/x/main.buri:69:23')]);
       if($t3[0]!==0){
         return $t3;
       }
       const rhs_2=$t3[1];
       left_0=[1,left_0,rhs_2[0]];
-      c_1=$fromShared(rhs_2,rhs_2[1]);
+      c_1=$pieceOf(rhs_2,1);
       continue;
     }else if($t1[0]===2){
       const c_5=c_1;
-      const $t5=__cmd_x_main_buri$parseProduct([$fromShared(c_5,c_5[0]),$ovI64(c_5[1]+1n,'cmd/x/main.buri:69:23')]);
+      const $t5=__cmd_x_main_buri$parseProduct([$pieceOf(c_5,0),$ovI64(c_5[1]+1n,'cmd/x/main.buri:69:23')]);
       if($t5[0]!==0){
         return $t5;
       }
       const rhs_3=$t5[1];
       left_0=[2,left_0,rhs_3[0]];
-      c_1=$fromShared(rhs_3,rhs_3[1]);
+      c_1=$pieceOf(rhs_3,1);
       continue;
     }else{
       return [0,[left_0,c_1]];
@@ -274,11 +274,11 @@ function __cmd_x_main_buri$parsePrimary(c_0){
   switch($t1[0]){
     case 0:
       {
-        return [0,[[0,$t1[1]],[$fromShared(c_0,c_0[0]),$ovI64(c_0[1]+1n,'cmd/x/main.buri:69:23')]]];
+        return [0,[[0,$t1[1]],[$pieceOf(c_0,0),$ovI64(c_0[1]+1n,'cmd/x/main.buri:69:23')]]];
       }
     case 5:
       {
-        const $t5=__cmd_x_main_buri$parseSum([$fromShared(c_0,c_0[0]),$ovI64(c_0[1]+1n,'cmd/x/main.buri:69:23')]);
+        const $t5=__cmd_x_main_buri$parseSum([$pieceOf(c_0,0),$ovI64(c_0[1]+1n,'cmd/x/main.buri:69:23')]);
         if($t5[0]!==0){
           return $t5;
         }
@@ -286,8 +286,8 @@ function __cmd_x_main_buri$parsePrimary(c_0){
         const $t6=__cmd_x_main_buri$peek(inner_2[1]);
         if($t6[0]===6){
           const $t8=inner_2[0];
-          const c_6=$fromShared(inner_2,inner_2[1]);
-          return [0,[$t8,[$fromShared(c_6,c_6[0]),$ovI64(c_6[1]+1n,'cmd/x/main.buri:69:23')]]];
+          const c_6=$pieceOf(inner_2,1);
+          return [0,[$t8,[$pieceOf(c_6,0),$ovI64(c_6[1]+1n,'cmd/x/main.buri:69:23')]]];
         }else{
           return $k17;
         }
@@ -295,12 +295,12 @@ function __cmd_x_main_buri$parsePrimary(c_0){
       break;
     case 2:
       {
-        const $t10=__cmd_x_main_buri$parsePrimary([$fromShared(c_0,c_0[0]),$ovI64(c_0[1]+1n,'cmd/x/main.buri:69:23')]);
+        const $t10=__cmd_x_main_buri$parsePrimary([$pieceOf(c_0,0),$ovI64(c_0[1]+1n,'cmd/x/main.buri:69:23')]);
         if($t10[0]!==0){
           return $t10;
         }
         const inner_3=$t10[1];
-        return [0,[[2,$k18,inner_3[0]],$fromShared(inner_3,inner_3[1])]];
+        return [0,[[2,$k18,inner_3[0]],$pieceOf(inner_3,1)]];
       }
     default:
       {
@@ -313,23 +313,23 @@ function __cmd_x_main_buri$parseProductFrom(left_0,c_1){
     const $t1=__cmd_x_main_buri$peek(c_1);
     if($t1[0]===3){
       const c_4=c_1;
-      const $t3=__cmd_x_main_buri$parsePrimary([$fromShared(c_4,c_4[0]),$ovI64(c_4[1]+1n,'cmd/x/main.buri:69:23')]);
+      const $t3=__cmd_x_main_buri$parsePrimary([$pieceOf(c_4,0),$ovI64(c_4[1]+1n,'cmd/x/main.buri:69:23')]);
       if($t3[0]!==0){
         return $t3;
       }
       const rhs_2=$t3[1];
       left_0=[3,left_0,rhs_2[0]];
-      c_1=$fromShared(rhs_2,rhs_2[1]);
+      c_1=$pieceOf(rhs_2,1);
       continue;
     }else if($t1[0]===4){
       const c_5=c_1;
-      const $t5=__cmd_x_main_buri$parsePrimary([$fromShared(c_5,c_5[0]),$ovI64(c_5[1]+1n,'cmd/x/main.buri:69:23')]);
+      const $t5=__cmd_x_main_buri$parsePrimary([$pieceOf(c_5,0),$ovI64(c_5[1]+1n,'cmd/x/main.buri:69:23')]);
       if($t5[0]!==0){
         return $t5;
       }
       const rhs_3=$t5[1];
       left_0=[4,left_0,rhs_3[0]];
-      c_1=$fromShared(rhs_3,rhs_3[1]);
+      c_1=$pieceOf(rhs_3,1);
       continue;
     }else{
       return [0,[left_0,c_1]];

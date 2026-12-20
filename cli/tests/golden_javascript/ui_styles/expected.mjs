@@ -55,7 +55,7 @@ function __cmd_x_main_buri$main$withHost(host_0){
   let $t3;
   const $t4=config_8[1];
   if($t4!==void 0){
-    const styles_10=$fromShared(config_8,config_8[2]);
+    const styles_10=$pieceOf(config_8,2);
     let $t5;
     if(styles_10!==void 0){
       $t5=styles_10;
@@ -113,7 +113,7 @@ function ui_node$stack$npfqdy(config_0){
       $abort('no arm matched');
     }
     const decorative_6=$t4;
-    return [[3,$fromShared(config_0,config_0[0]),$fromShared(config_0,config_0[1]),current_2,decorative_6,focus_3,events_1]];
+    return [[3,$pieceOf(config_0,0),$pieceOf(config_0,1),current_2,decorative_6,focus_3,events_1]];
   }else{
     $abort('no arm matched');
   }

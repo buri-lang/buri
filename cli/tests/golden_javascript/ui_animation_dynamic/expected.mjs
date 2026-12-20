@@ -50,7 +50,7 @@ function __cmd_x_main_buri$main$withHost(host_0){
       $abort('no arm matched');
     }
     const decorative_18=$t7;
-    $t5=[[3,$fromShared(config_12,config_12[0]),$fromShared(config_12,config_12[1]),current_14,decorative_18,focus_15,events_13]];
+    $t5=[[3,$pieceOf(config_12,0),$pieceOf(config_12,1),current_14,decorative_18,focus_15,events_13]];
   }else{
     $abort('no arm matched');
   }

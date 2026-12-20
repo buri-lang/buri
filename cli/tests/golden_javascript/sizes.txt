@@ -13,7 +13,7 @@ guards: 2981 bytes artifact, 616 generated
 instantiation_tags: 3513 bytes artifact, 1028 generated
 int_match: 3123 bytes artifact, 861 generated
 interpolation: 3124 bytes artifact, 1079 generated
-interpreter: 7355 bytes artifact, 8421 generated
+interpreter: 7310 bytes artifact, 8269 generated
 json_derive: 18537 bytes artifact, 6182 generated
 lazy_load: 3390 bytes artifact, 746 generated
 list_pattern_reused: 5158 bytes artifact, 2367 generated
@@ -28,7 +28,7 @@ rebound_scrutinee: 2966 bytes artifact, 631 generated
 shared_constants: 3496 bytes artifact, 1439 generated
 stdlib_chain: 5515 bytes artifact, 1158 generated
 str_match: 3078 bytes artifact, 748 generated
-structs: 3858 bytes artifact, 895 generated
+structs: 3897 bytes artifact, 879 generated
 tail_closure: 5159 bytes artifact, 3156 generated
 tail_folded_nested_match: 3227 bytes artifact, 772 generated
 tail_mutual: 3388 bytes artifact, 988 generated
@@ -37,16 +37,16 @@ tail_rebound_tuple: 3761 bytes artifact, 1601 generated
 tail_self: 3887 bytes artifact, 1894 generated
 tail_short_circuit: 3969 bytes artifact, 2124 generated
 traits: 2997 bytes artifact, 737 generated
-ui_animation: 51797 bytes artifact, 10786 generated
-ui_animation_dynamic: 54477 bytes artifact, 9315 generated
-ui_counter: 52845 bytes artifact, 12994 generated
+ui_animation: 51825 bytes artifact, 10746 generated
+ui_animation_dynamic: 54516 bytes artifact, 9287 generated
+ui_counter: 52860 bytes artifact, 12913 generated
 ui_signals: 13718 bytes artifact, 8713 generated
-ui_styles: 55946 bytes artifact, 11779 generated
-ui_styles_dynamic: 55038 bytes artifact, 10229 generated
-ui_styles_handed: 65152 bytes artifact, 46064 generated
-ui_theme: 56067 bytes artifact, 14979 generated
-ui_theme_and_computed: 56561 bytes artifact, 9724 generated
+ui_styles: 55979 bytes artifact, 11740 generated
+ui_styles_dynamic: 55077 bytes artifact, 10203 generated
+ui_styles_handed: 65191 bytes artifact, 46038 generated
+ui_theme: 56082 bytes artifact, 14898 generated
+ui_theme_and_computed: 56600 bytes artifact, 9698 generated
 unused_closure: 3279 bytes artifact, 642 generated
 
-total: 632769 bytes artifact, 200604 generated
+total: 633010 bytes artifact, 200089 generated
 largest function: 12140 bytes, ui_animation/$tree_render
