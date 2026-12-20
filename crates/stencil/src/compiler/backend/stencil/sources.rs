@@ -552,13 +552,20 @@ static inline float u128_f32(u128_t m) {
 }
 // A copy whose width is a hole: the `/n` stencils' body. Inline rather than a
 // `memcpy` call, which cost about 33 instructions a copy plus saving the CPS
-// registers around it. Runs of 32 bytes, then one test a power of two below
-// that for the tail, so no byte past `n` is written. The empty `asm` keeps
-// clang's loop-idiom pass from turning the loop back into a call.
+// registers around it. Runs of 128 bytes, as `mov/128n`'s, then one test a
+// power of two below that for the tail, so no byte past `n` is written. Runs
+// of 32 took about 9 instructions each, so a 1,280-byte element cost 360. A
+// copy under 32 bytes, most of a text's pieces, skips the wide tests in one
+// branch. The empty `asm` keeps clang's loop-idiom pass from turning the loop
+// back into a call.
 static inline void copy_n(char *d, const char *s, uint64_t n) {
-  for (; n >= 32; n -= 32, d += 32, s += 32) {
-    memcpy(d, s, 32);
-    __asm__ volatile("" : "+r"(d), "+r"(s) :: "memory");
+  if (__builtin_expect(n >= 32, 0)) {
+    for (; n >= 128; n -= 128, d += 128, s += 128) {
+      memcpy(d, s, 128);
+      __asm__ volatile("" : "+r"(d), "+r"(s) :: "memory");
+    }
+    if (n & 64) { memcpy(d, s, 64); d += 64; s += 64; }
+    if (n & 32) { memcpy(d, s, 32); d += 32; s += 32; }
   }
   if (n & 16) { memcpy(d, s, 16); d += 16; s += 16; }
   if (n & 8) { memcpy(d, s, 8); d += 8; s += 8; }

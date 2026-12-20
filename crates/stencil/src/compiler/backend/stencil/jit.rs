@@ -1554,6 +1554,10 @@ pub(crate) fn frame_sigs(
 /// `rtcall::RESERVED_WORDS`). The C argument area is not optional: a `crt`
 /// stencil's arguments have to live **inside** this frame, because the first
 /// byte past it is where a Buri callee's frame starts.
+/// How wide a call result has to be for [`Jit::top_result`] to lay it where
+/// its callee writes it. Narrower ones cost a few moves to copy out.
+const TOP_FROM: u32 = 64;
+
 pub(crate) const SCRATCH_WORDS: usize = super::rtcall::RESERVED_WORDS as usize;
 
 // ---------------------------------------------------------------------------
@@ -1615,6 +1619,9 @@ pub(crate) struct Fn2 {
     pub blk: Labels,
     pub frame: FrameSig,
     pub scratch: u32,
+    /// The call result laid past the scratch words, where its callee's frame
+    /// starts ([`Jit::top_result`]).
+    pub top: Option<ir::ValueId>,
     /// The CPS register the level assigned a value, if any.
     pub reg: ir::PerValue<Option<Reg>>,
     /// Whether a value is a `Const` whose every use is an immediate operand,
@@ -1714,6 +1721,7 @@ impl Fn2 {
             blk: Labels::default(),
             frame,
             scratch,
+            top: None,
             reg: ir::PerValue::default(),
             imm: ir::PerValue::default(),
             wt: ir::PerValue::default(),
@@ -1750,6 +1758,9 @@ impl Fn2 {
     /// or where [`Jit::pin_call_values`] pinned the result in a later call's
     /// frame, so the callee writes it there.
     pub fn callee_base(&self, dest: ir::ValueId) -> u32 {
+        if self.top == Some(dest) {
+            return self.at(dest) - RET;
+        }
         (self.at(dest) - RET).max(self.frame.size)
     }
     /// Where a value **lives**: a CPS register if one was assigned, the frame
@@ -2213,7 +2224,7 @@ impl<'a> Jit<'a> {
                     &mut st.region,
                     &mut st.spills,
                 );
-                (st.scratch, st.frame.size) =
+                (st.scratch, st.frame.size, st.top) =
                     self.slots(prog, code, frame, &st.uses, &opnd, &order, &mut st.slot);
                 std::mem::swap(&mut st.sunk, &mut self.bufs.sunk);
                 self.regalloc(code, &mut st.reg, &st.region, &st.uses, &opnd);
@@ -3146,7 +3157,7 @@ impl<'a> Jit<'a> {
         opnd: &Operands,
         order: &[ir::BlockId],
         slot: &mut ir::PerValue<u32>,
-    ) -> (u32, u32) {
+    ) -> (u32, u32, Option<ir::ValueId>) {
         let mut pin = code.per_value_in(&mut self.bufs.pin, None);
         for (v, off) in code.entry().params.iter().zip(&frame.params) {
             *pin.get_mut(*v) = Some(*off);
@@ -3183,7 +3194,17 @@ impl<'a> Jit<'a> {
             self.lay_out(code, opnd, order, &uf, &wide, &mut of_root, frame.param_end)
         };
         let size = (at + SCRATCH_WORDS as u32 * 8 + 15) & !15;
-        self.pin_call_values(prog, code, &uf, &mut pin, size, &width, uses, opnd);
+        // The widest call result past the scratch words, where its callee's
+        // frame starts: the callee writes it in place (`Fn2::top`).
+        let top = self.top_result(prog, code, &uf, &pin, &width, uses);
+        let (size, top) = match top {
+            Some(d) => {
+                *pin.get_mut(d) = Some(size);
+                ((size + *width.get(d) + 15) & !15, Some((d, size)))
+            }
+            None => (size, None),
+        };
+        self.pin_call_values(prog, code, &uf, &mut pin, size, top, &width, uses, opnd);
         // A value pinned in a callee's frame lives there, not in the slot its
         // class was laid out in.
         let Bufs {
@@ -3206,13 +3227,85 @@ impl<'a> Jit<'a> {
             *s = of_root.get(r).unwrap_or(0) + start;
         }
         let parts = self.alias_parts(prog, code, &uf, &pin, &width, slot, uses, opnd);
-        self.forward_fields(prog, code, &uf, &pin, &width, slot, uses, opnd, parts, at);
+        let top_bytes = top.map_or((0, 0), |(d, t)| (t, t + *width.get(d)));
+        self.forward_fields(
+            prog, code, &uf, &pin, &width, slot, uses, opnd, parts, at, top_bytes,
+        );
         self.bufs.pin = pin;
         self.bufs.width = width;
         self.bufs.uf = uf;
         self.bufs.of_root = of_root;
         self.bufs.wide = wide;
-        (at, size)
+        (at, size, top.map(|(d, _)| d))
+    }
+
+    /// The result [`Jit::slots`] lays past the scratch words, where the
+    /// frame of the call that defines it starts, so the callee writes it in
+    /// place rather than the caller copying it out: the widest of at least
+    /// [`TOP_FROM`] bytes. A call answering a large value cost a copy of it
+    /// out of the callee's frame, two hundred instructions for an ordered
+    /// map's 1,288-byte element.
+    ///
+    /// The slot holds that one value, a class of its own nothing pinned,
+    /// which only its call writes. Every other call's frame starts past it.
+    /// A result read once, as an argument, is left to
+    /// [`Jit::pin_call_values`], which writes it into the frame it is handed
+    /// to instead.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the tables `slots` already built"
+    )]
+    fn top_result(
+        &self,
+        prog: &ir::Program,
+        code: &ir::Code,
+        uf: &ir::PerValue<ir::ValueId>,
+        pin: &ir::PerValue<Option<u32>>,
+        width: &ir::PerValue<u32>,
+        uses: &ir::PerValue<u32>,
+    ) -> Option<ir::ValueId> {
+        let wide = |v: ir::ValueId| *width.get(v) >= TOP_FROM;
+        let mut best: Option<ir::ValueId> = None;
+        let mut handed = false;
+        for b in code.blocks() {
+            for i in &b.insts {
+                let (dest, args) = match i {
+                    ir::Inst::Call { dest, func, args } => {
+                        let code_body = matches!(prog.funcs.get(*func).body, ir::Body::Code(_));
+                        (code_body.then_some(*dest), args)
+                    }
+                    ir::Inst::CallIndirect { dest, args, .. } => (Some(*dest), args),
+                    _ => continue,
+                };
+                handed |= args.iter().any(|a| wide(*a) && *uses.get(*a) == 1);
+                let Some(d) = dest.filter(|d| wide(*d)) else {
+                    continue;
+                };
+                if single(uf, &self.bufs.grown, d)
+                    && pin.get(d).is_none()
+                    && best.is_none_or(|x| *width.get(x) < *width.get(d))
+                {
+                    best = Some(d);
+                }
+            }
+        }
+        let d = best?;
+        if handed && *uses.get(d) == 1 {
+            let feeds = code
+                .blocks()
+                .iter()
+                .flat_map(|b| &b.insts)
+                .any(|i| match i {
+                    ir::Inst::Call { args, .. } | ir::Inst::CallIndirect { args, .. } => {
+                        args.contains(&d)
+                    }
+                    _ => false,
+                });
+            if feeds {
+                return None;
+            }
+        }
+        Some(d)
     }
 
     /// [`Jit::slots`]' fresh slots: one for each class `of_root` has no
@@ -3620,8 +3713,9 @@ impl<'a> Jit<'a> {
     ///    never qualifies.
     ///
     /// The field is whole frame words wide and not boxed, the result is a
-    /// class of its own, and the struct lives inside this frame, below `end`:
-    /// past it is the callee's frame, which every call rewrites.
+    /// class of its own, and the struct lives inside this frame, below `end`,
+    /// or in the `top` bytes [`Jit::top_result`] laid past it: past those is
+    /// the callee's frame, which every call rewrites.
     #[allow(
         clippy::too_many_arguments,
         reason = "the tables `slots` already built"
@@ -3638,6 +3732,7 @@ impl<'a> Jit<'a> {
         opnd: &Operands,
         parts: bool,
         end: u32,
+        top: (u32, u32),
     ) {
         let get = |i: &ir::Inst| match i {
             ir::Inst::GetField { .. } | ir::Inst::GetPayload { .. } | ir::Inst::ArrayLen { .. } => {
@@ -3672,7 +3767,9 @@ impl<'a> Jit<'a> {
             *f = one(v)
                 && !(*is_param.get(v) && *def_block.get(v) != Some(ir::BlockId::ENTRY))
                 && !is_aliased(v)
-                && (pin.get(v).is_none() || entry.contains(&v));
+                && (pin.get(v).is_none()
+                    || entry.contains(&v)
+                    || *slot.get(v) == top.0 && top.0 != top.1);
         }
         for (bid, b) in code.iter() {
             for (j, i) in b.insts.iter().enumerate() {
@@ -3736,7 +3833,7 @@ impl<'a> Jit<'a> {
                     continue;
                 }
                 let src = *slot.get(*agg) + off;
-                if src + w > end {
+                if src + w > end && !(top.0 <= src && src + w <= top.1) {
                     continue;
                 }
                 let held = if *fixed.get(*agg) {
@@ -4172,6 +4269,7 @@ impl<'a> Jit<'a> {
         uf: &ir::PerValue<ir::ValueId>,
         pin: &mut ir::PerValue<Option<u32>>,
         frame_size: u32,
+        top: Option<(ir::ValueId, u32)>,
         width: &ir::PerValue<u32>,
         uses: &ir::PerValue<u32>,
         opnd: &Operands,
@@ -4272,7 +4370,13 @@ impl<'a> Jit<'a> {
                 });
                 if let Some(e) = e {
                     let once = |args: &[ir::ValueId]| args.iter().filter(|a| **a == d).count() == 1;
+                    // The top result's frame is not past `frame_size`.
                     let at = match b.insts.get(e) {
+                        Some(ir::Inst::Call { dest, .. } | ir::Inst::CallIndirect { dest, .. })
+                            if top.is_some_and(|(t, _)| t == *dest) =>
+                        {
+                            None
+                        }
                         Some(ir::Inst::Call { func, args, .. }) if once(args) => {
                             // A read after the call needs a parameter the
                             // callee's entry block passes on nowhere, so
@@ -4364,7 +4468,14 @@ impl<'a> Jit<'a> {
                     _ => continue,
                 };
                 let unwritten = |p: usize| entry.is_some_and(|e| passes_nowhere(e, p));
-                let off_base = frame_size + ent(&shift, j, 0);
+                let base = match (i, top) {
+                    (
+                        ir::Inst::Call { dest, .. } | ir::Inst::CallIndirect { dest, .. },
+                        Some((t, at)),
+                    ) if t == *dest => at,
+                    _ => frame_size,
+                };
+                let off_base = base + ent(&shift, j, 0);
                 for (p, (a, off)) in args.iter().zip(offs.iter()).enumerate() {
                     let Some(k) = def_at(*a).filter(|k| *k < j) else {
                         continue;
