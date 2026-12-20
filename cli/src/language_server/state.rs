@@ -857,9 +857,7 @@ impl State {
 
     /// Adds a folder the client named, which its watcher covers.
     pub fn name_folder(&mut self, folder: &Path) {
-        if !self.folders.iter().any(|f| f == folder) {
-            self.folders.push(folder.to_path_buf());
-        }
+        self.folders.push(folder.to_path_buf());
         self.add_root(folder);
     }
 
