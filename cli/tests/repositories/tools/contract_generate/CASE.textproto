@@ -12,6 +12,11 @@ run {
 }
 
 run {
+  args: ["build", "//cmd/app", "--check-reproducible"]
+  exit: 0
+}
+
+run {
   args: ["lint", "//..."]
   exit: 0
 }
