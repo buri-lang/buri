@@ -600,6 +600,10 @@ fn a_written_link_hashes_each_page_once() {
 /// 1% larger, though it shares no tail of one symbol's name with another's.
 /// Each symbol name is written once, and the code of a weak definition
 /// another object's definition replaced is left out, as linkers leave it out.
+/// Sizes are of what the file holds, less the padding that rounds each
+/// segment up to a page: the two lay their segments out apart, so a kilobyte
+/// less code moved the link's file down a whole 16 KiB page and left the
+/// written one where it was, 3.6% larger.
 #[test]
 fn a_written_program_is_about_the_size_of_a_link() {
     if !crate::stencil::supported() {
@@ -607,14 +611,55 @@ fn a_written_program_is_about_the_size_of_a_link() {
     }
     let dir = repo("size");
     build(&dir, "//cmd/app", false, &[]);
-    let linked = std::fs::metadata(executable(&dir)).unwrap().len();
+    let linked = contents(&executable(&dir));
     build(&dir, "//cmd/app", true, &[]);
-    let written = std::fs::metadata(executable(&dir)).unwrap().len();
+    let written = contents(&executable(&dir));
     eprintln!("{written} bytes written, {linked} linked");
     assert!(
         written * 100 <= linked * 101,
         "{written} bytes written, {linked} linked"
     );
+}
+
+/// The bytes the executable at `path` holds, less padding: its sections'
+/// sizes, those that take none of the file left out, and on macOS its
+/// `__LINKEDIT` segment's.
+fn contents(path: &Path) -> u64 {
+    let bytes = std::fs::read(path).unwrap();
+    let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let u64_at = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+    let u16_at = |at: usize| u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap());
+    if bytes.starts_with(b"\x7fELF") {
+        // Section headers: `e_shoff`, `e_shentsize`, `e_shnum`; a section's
+        // type at 4 and size at 32. `SHT_NOBITS` takes no file.
+        let (table, size, count) = (u64_at(0x28) as usize, u16_at(0x3a) as usize, u16_at(0x3c));
+        return (0..count as usize)
+            .map(|i| table + i * size)
+            .filter(|&h| u32_at(h + 4) != 8)
+            .map(|h| u64_at(h + 32))
+            .sum();
+    }
+    // `mach_header_64`, then each load command; an `LC_SEGMENT_64` (0x19)
+    // names its segment at 8, gives its file size at 48 and its section
+    // count at 64, and its sections follow at 72, 80 bytes each, a section's
+    // size at 40 and its flags at 64. Zero-fill sections take no file.
+    let mut at = 32;
+    let mut total = 0;
+    for _ in 0..u32_at(16) {
+        if u32_at(at) == 0x19 {
+            if bytes[at + 8..at + 24].starts_with(b"__LINKEDIT\0") {
+                total += u64_at(at + 48);
+            }
+            for s in 0..u32_at(at + 64) as usize {
+                let section = at + 72 + s * 80;
+                if ![0x1, 0xc, 0x12].contains(&(u32_at(section + 64) & 0xff)) {
+                    total += u64_at(section + 40);
+                }
+            }
+        }
+        at += u32_at(at + 4) as usize;
+    }
+    total
 }
 
 /// A program that maps and folds lists of 200 struct types: each type's copy
