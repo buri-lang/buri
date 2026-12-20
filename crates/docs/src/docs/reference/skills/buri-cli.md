@@ -52,7 +52,7 @@ passing it elsewhere is an error that names them.
 |---|---|---|
 | `--release` / `--debug` | build, test, run | optimize and minify, or the readable default. Exclusive. |
 | `--output=<selector>` | build, test, run | which output to build — `--output=node`, `--output=native/linux-x86_64` — or, on `test`, which backend a suite runs on: `js` or `native` |
-| `--force` | build, test, run | ignore the cache and run the action |
+| `--force` | build, test, run | ignore the cache and run the action; on `test`, rerun the suites but keep the cached builds |
 | `--explain` | build, test, run | one line per action: whether it ran or the cache served it, and the key |
 | `--check-reproducible` | build | build twice in separate directories and compare byte for byte |
 | `--filter=<substring>` | test | run only the tests whose name contains this |
