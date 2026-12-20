@@ -26,6 +26,10 @@ name: Memcheck
 #   binaries, and memcheck's and races' shards run them. Each shard used to
 #   build them itself: about 200 s of each of memcheck's 15 jobs (run
 #   42365863930), and of races' three.
+# * **The shards start beside `build`, not after it.** Each sets up its
+#   runner and its Nix shell, about 80 s, while `build` builds, then waits
+#   for the binaries it runs (`.github/actions/memcheck-tests`). Started after
+#   `build`, they began about 260 s into the run and spent those 80 s after.
 # * **A test's own failure is reported on its own.** Valgrind's errors never
 #   change a program's exit status, so a failed test is the test's, and
 #   `failed` writes it up from the step's output.
@@ -125,7 +129,11 @@ jobs:
       # the library instead of compiling the workspace a second time (65 s).
       # `target/memcheck-tests/` lists each test executable, relative to the
       # checkout.
-      - name: Build
+      #
+      # **Two artifacts, the native suite's first.** Most shards run only the
+      # native suite, so it goes up before the runtime's tests are built, and
+      # those shards start about 40 s sooner.
+      - name: Build the native suite
         run: |
           set -euo pipefail
           mkdir -p target/memcheck-tests
@@ -133,26 +141,44 @@ jobs:
           nix develop .#perf -c env NIX_HARDENING_ENABLE= cargo test -p buri --features backend-llvm,valgrind --test native --no-run --message-format=json-render-diagnostics \
             | executables > target/memcheck-tests/native
           nix develop .#perf -c env NIX_HARDENING_ENABLE= cargo build --profile test -p buri --features backend-llvm,valgrind --example valgrind
-          nix develop .#perf -c env NIX_HARDENING_ENABLE= cargo test -p buri-rt-tests --features valgrind --no-run --message-format=json-render-diagnostics \
-            | executables > target/memcheck-tests/runtime
-          if [ "${{ matrix.arch }}" = arm64 ]; then
-            nix develop .#perf -c env NIX_HARDENING_ENABLE= CARGO_PROFILE_TEST_OPT_LEVEL=0 cargo test -p buri-rt-tests --features valgrind --no-run --message-format=json-render-diagnostics \
-              | executables > target/memcheck-tests/runtime-unoptimized
-          fi
           test "$(wc -l < target/memcheck-tests/native)" = 1
-          mapfile -t tests < <(cat target/memcheck-tests/*)
-          tar -I 'zstd -T0' -cf memcheck-tests.tar.zst target/memcheck-tests target/debug/buri target/debug/examples/valgrind "${tests[@]}"
-          ls -l memcheck-tests.tar.zst
-      - uses: ./.github/actions/build-cache
+          tar -I 'zstd -T0' -cf memcheck-tests-native.tar.zst target/memcheck-tests/native target/debug/buri target/debug/examples/valgrind \
+            "$(cat target/memcheck-tests/native)"
+          ls -l memcheck-tests-native.tar.zst
+      - name: Upload the native suite
+        uses: actions/upload-artifact@v7
         with:
-          step: keep
-      - uses: actions/upload-artifact@v7
-        with:
-          name: tests-memcheck-${{ matrix.arch }}
-          path: memcheck-tests.tar.zst
+          name: tests-memcheck-native-${{ matrix.arch }}
+          path: memcheck-tests-native.tar.zst
           compression-level: 0
           retention-days: 1
           if-no-files-found: error
+      - name: Build the runtime's tests
+        run: |
+          set -euo pipefail
+          executables() { jq -r --arg root "$PWD/" 'select(.profile.test == true) | .executable | select(. != null) | ltrimstr($root)'; }
+          nix develop .#perf -c env NIX_HARDENING_ENABLE= cargo test -p buri-rt-tests --features valgrind --no-run --message-format=json-render-diagnostics \
+            | executables > target/memcheck-tests/runtime
+          lists=(target/memcheck-tests/runtime)
+          if [ "${{ matrix.arch }}" = arm64 ]; then
+            nix develop .#perf -c env NIX_HARDENING_ENABLE= CARGO_PROFILE_TEST_OPT_LEVEL=0 cargo test -p buri-rt-tests --features valgrind --no-run --message-format=json-render-diagnostics \
+              | executables > target/memcheck-tests/runtime-unoptimized
+            lists+=(target/memcheck-tests/runtime-unoptimized)
+          fi
+          mapfile -t tests < <(cat "${lists[@]}")
+          tar -I 'zstd -T0' -cf memcheck-tests-runtime.tar.zst "${lists[@]}" "${tests[@]}"
+          ls -l memcheck-tests-runtime.tar.zst
+      - name: Upload the runtime's tests
+        uses: actions/upload-artifact@v7
+        with:
+          name: tests-memcheck-runtime-${{ matrix.arch }}
+          path: memcheck-tests-runtime.tar.zst
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - uses: ./.github/actions/build-cache
+        with:
+          step: keep
 
   # **Each shard is a list of runs**, and each run is one of the invocations
   # below, in `runs`. Each architecture has its own lists, balanced on the
@@ -194,7 +220,8 @@ jobs:
   # `memcheck.supp`'s `tokio-wheel-debug-assert-arm64`.
   memcheck:
     name: memcheck (${{ matrix.shard }}, ${{ matrix.arch }})
-    needs: build
+    needs: tested
+    if: needs.tested.outputs.skip != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -221,6 +248,9 @@ jobs:
           - { arch: arm64, shard: conformance, runs: stencil-debug llvm-release llvm-debug e2e }
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read
     env:
       BURI_MEMCHECK: ${{ github.workspace }}/target/memcheck
     steps:
@@ -232,10 +262,13 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
-      - uses: actions/download-artifact@v8
+      # About a minute, while `build` is still building.
+      - name: The Nix shell
+        run: nix develop .#perf -c true
+      - uses: ./.github/actions/memcheck-tests
         with:
-          name: tests-memcheck-${{ matrix.arch }}
-      - run: tar -I zstd -xf memcheck-tests.tar.zst && rm memcheck-tests.tar.zst
+          arch: ${{ matrix.arch }}
+          runtime: ${{ contains(matrix.runs, 'runtime') || contains(matrix.runs, 'paint') }}
       # Each run as `cargo test` would start it: from `cli/`, the package's
       # directory. Every run is started whatever happened to the one before it,
       # and writes its own log, named for the run, which `failed` reads below.
@@ -348,7 +381,8 @@ jobs:
   # Helgrind, on x86_64's build, run as `cargo test` would, from `cli/`.
   races:
     name: races (${{ matrix.shard }})
-    needs: build
+    needs: tested
+    if: needs.tested.outputs.skip != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -370,6 +404,9 @@ jobs:
           - { shard: runtime }
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read
     env:
       BURI_HELGRIND: ${{ github.workspace }}/target/helgrind
     steps:
@@ -380,10 +417,12 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
-      - uses: actions/download-artifact@v8
+      - name: The Nix shell
+        run: nix develop .#perf -c true
+      - uses: ./.github/actions/memcheck-tests
         with:
-          name: tests-memcheck-x86_64
-      - run: tar -I zstd -xf memcheck-tests.tar.zst && rm memcheck-tests.tar.zst
+          arch: x86_64
+          runtime: ${{ matrix.shard == 'runtime' }}
       # Four at a time: a program under helgrind holds gigabytes.
       - name: Programs that run on more than one thread
         if: matrix.shard != 'runtime'

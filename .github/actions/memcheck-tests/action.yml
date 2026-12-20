@@ -1,0 +1,73 @@
+name: Memcheck's test binaries
+description: >
+  Waits for memcheck.yml's `build` job to upload this architecture's test
+  binaries, then downloads and unpacks them into the checkout. The shards
+  start beside `build` rather than after it, so their setup, the Nix shell
+  above all, overlaps the build instead of following it. The native suite is
+  always unpacked, with `target/debug/buri` and the `valgrind` tool; the
+  runtime's unit tests only when `runtime` is true.
+
+inputs:
+  arch:
+    description: "`x86_64` or `arm64`: whose `build` job to wait for."
+    required: true
+  runtime:
+    description: "`true` to unpack the runtime's unit tests too."
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # `build` names the step that uploads each artifact, and the run's job
+    # list says when that step finished, one call a poll: the token's API
+    # limit is 1,000 calls an hour for the repository, shared by every job.
+    # A step that failed, or a `build` that ended before it, fails the shard.
+    # An answer the API didn't give is asked again; the job's timeout bounds
+    # the wait.
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        BUILD: build (${{ inputs.arch }})
+        RUNTIME: ${{ inputs.runtime }}
+      run: |
+        set -uo pipefail
+        api="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100"
+        steps=("Upload the native suite")
+        if [ "$RUNTIME" = true ]; then steps+=("Upload the runtime's tests"); fi
+        started=$SECONDS
+        for step in "${steps[@]}"; do
+          while :; do
+            state=$(gh api "$api" --jq ".jobs[] | select(.name == \"$BUILD\")
+              | \"\(.status) \([.steps[]? | select(.name == \"$step\") | .conclusion // empty][0] // \"pending\")\"")
+            case $state in
+              *" success")
+                echo "$BUILD: $step, after $((SECONDS - started)) s"
+                break
+                ;;
+              "completed "*)
+                echo "::error::$BUILD ended, and its step \"$step\" did not succeed: $state"
+                exit 1
+                ;;
+              "" | *" pending") ;;
+              *)
+                echo "::error::$BUILD's step \"$step\" did not succeed: $state"
+                exit 1
+                ;;
+            esac
+            sleep 15
+          done
+        done
+    - uses: actions/download-artifact@v8
+      with:
+        name: tests-memcheck-native-${{ inputs.arch }}
+    - if: inputs.runtime == 'true'
+      uses: actions/download-artifact@v8
+      with:
+        name: tests-memcheck-runtime-${{ inputs.arch }}
+    - shell: bash
+      run: |
+        set -euo pipefail
+        for archive in memcheck-tests-*.tar.zst; do
+          tar -I zstd -xf "$archive"
+          rm "$archive"
+        done
