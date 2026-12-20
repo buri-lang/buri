@@ -1298,6 +1298,9 @@ fn scan_func(
                 chain_link: None,
                 jumps_before,
                 handed_on: Vec::new(),
+                body,
+                sole: None,
+                sole_owned: LocalSet::default(),
                 moving: Vec::new(),
                 escape_except: Vec::new(),
                 moved: Vec::new(),
@@ -1351,11 +1354,7 @@ fn scan_func(
                         scan.owned.insert(p);
                     }
                 }
-            }
-            // What the body reads of each owned local only field by field,
-            // whatever it reads of each field once: [`sole_reads`].
-            if opts.sharing {
-                scan.handed_on = sole_reads(body, &scan.owned);
+                scan.sole_owned = scan.owned.clone();
             }
             // A function that lends its answer hands back words of its
             // argument, and takes no count for them.
@@ -2774,10 +2773,8 @@ fn collect_consuming<'e>(
     // over is moved into the growth instead, as below. And taking a block, an
     // `if` or a `match` takes what it answers: the inliner turns
     // `add(ctx, add(ctx, acc))` into a `let` of a block whose tail is a push.
-    let apart = match pieces {
-        Some(_) => Vec::new(),
-        None => taken_apart(body, counted),
-    };
+    // [`taken_apart`], worked out the first time a piece asks.
+    let apart: std::cell::OnceCell<Vec<LocalId>> = std::cell::OnceCell::new();
     let consume_one = |e: &Expr, out: &mut LocalSet, counted: &mut dyn Counted| match &e.kind {
         // A name with no count holds nothing of anything, so keeping it
         // takes nothing either: `.Some(val)` out of a tree node is a
@@ -2789,10 +2786,14 @@ fn collect_consuming<'e>(
             }
         }
         ExprKind::Field { .. } | ExprKind::TupleIndex { .. } => {
-            if let Some(root) =
-                field_root(e).filter(|r| pieces.is_some() || apart.binary_search(r).is_ok())
-            {
-                if counted.counted(&e.ty) == Answer::Yes {
+            if let Some(root) = field_root(e) {
+                if counted.counted(&e.ty) == Answer::Yes
+                    && (pieces.is_some()
+                        || apart
+                            .get_or_init(|| taken_apart(body, counted))
+                            .binary_search(&root)
+                            .is_ok())
+                {
                     out.insert(root);
                 }
             }
@@ -3625,6 +3626,13 @@ struct Scan<'a> {
     /// The fields of a dying base each functional update being scanned hands
     /// on whole — see [`handed_on_fields`]. Innermost last. `sharing` only.
     handed_on: Vec<(LocalId, Vec<FieldId>)>,
+    /// The body being scanned.
+    body: &'a Expr,
+    /// [`sole_reads`] of [`Scan::body`], below every [`Scan::handed_on`]
+    /// entry, worked out the first time a read asks. `sharing` only.
+    sole: Option<Vec<(LocalId, Vec<FieldId>)>>,
+    /// [`Scan::owned`] as the scan starts, which [`Scan::sole`] asks of.
+    sole_owned: LocalSet,
     /// The fields of a dying base each functional update being scanned may
     /// move out of it ([`moved_fields`]), with the update's node and the reads
     /// of those fields that lend them ([`lent_reads`]), which never move.
@@ -4020,15 +4028,24 @@ impl Scan<'_> {
     /// functional update being scanned hands on whole ([`handed_on_fields`]),
     /// so that `root` being live — read again by the update's *other* fields —
     /// is no second reference to what this field holds.
-    fn hands_on(&self, e: &Expr, base: &Expr) -> bool {
+    fn hands_on(&mut self, e: &Expr, base: &Expr) -> bool {
         let (ExprKind::Field { index, .. }, ExprKind::Local(root)) = (&e.kind, &base.kind) else {
             return false;
         };
-        self.handed_on
-            .iter()
-            .rev()
-            .find(|(r, _)| r == root)
-            .is_some_and(|(_, fields)| fields.contains(index))
+        self.handed(*root)
+            .is_some_and(|fields| fields.contains(index))
+    }
+
+    /// The fields of `root` the innermost [`Scan::handed_on`] entry hands on,
+    /// or else those the body reads once ([`sole_reads`]).
+    fn handed(&mut self, root: LocalId) -> Option<&[FieldId]> {
+        if let Some(k) = self.handed_on.iter().rposition(|(r, _)| *r == root) {
+            return self.handed_on.get(k).map(|(_, fields)| fields.as_slice());
+        }
+        let (body, owned) = (self.body, &self.sole_owned);
+        let sole = self.sole.get_or_insert_with(|| sole_reads(body, owned));
+        let k = sole.binary_search_by_key(&root, |(r, _)| *r).ok()?;
+        sole.get(k).map(|(_, fields)| fields.as_slice())
     }
 
     /// Whether `e` is the one read of a field the innermost native update over
@@ -6239,7 +6256,7 @@ impl Scan<'_> {
                 // functional update hands on ([`Scan::hands_on`]), which the
                 // name would otherwise take with its parent's mark.
                 _ => match field_root(value) {
-                    Some(x) if !self.handed_on.iter().any(|(r, _)| *r == x) => x,
+                    Some(x) if self.handed(x).is_none() => x,
                     _ => continue,
                 },
             };
