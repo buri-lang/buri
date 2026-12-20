@@ -6812,41 +6812,42 @@ fn rebuilt_from(parts: &[&Expr], owned: &LocalSet, live: &Live) -> Vec<(LocalId,
 /// `let` binds again each time its block runs, and a loop is always a whole
 /// body whose back edge binds every parameter again.
 fn sole_reads(body: &Expr, owned: &LocalSet) -> Vec<(LocalId, Vec<FieldId>)> {
-    fn walk(
-        e: &Expr,
-        owned: &LocalSet,
-        whole: &mut Vec<LocalId>,
-        read: &mut Vec<(LocalId, FieldId)>,
-    ) {
-        match &e.kind {
-            ExprKind::Field { base, index } => match base.kind {
-                ExprKind::Local(r) if owned.contains(&r) => read.push((r, *index)),
-                _ => walk(base, owned, whole, read),
-            },
-            ExprKind::Local(l) => whole.push(*l),
-            ExprKind::Lambda { captures, body, .. } => {
-                whole.extend(captures.iter().copied());
-                walk(body, owned, whole, read);
-            }
-            _ => kids(e)
-                .into_iter()
-                .for_each(|k| walk(k, owned, whole, read)),
-        }
-    }
-    let mut whole = Vec::new();
-    let mut read = Vec::new();
-    walk(body, owned, &mut whole, &mut read);
-    whole.sort_unstable();
+    // A name read as anything but a field's base is read whole, so a local is
+    // read whole when it is named more often than it is a field's base.
+    let mut read: Vec<(LocalId, FieldId)> = Vec::new();
+    let mut named: Vec<LocalId> = Vec::new();
+    let mut captured: Vec<LocalId> = Vec::new();
+    typed::walk(body, &mut |e| match &e.kind {
+        ExprKind::Field { base, index } => match base.kind {
+            ExprKind::Local(r) if owned.contains(&r) => read.push((r, *index)),
+            _ => {}
+        },
+        ExprKind::Local(l) if owned.contains(l) => named.push(*l),
+        ExprKind::Lambda { captures, .. } => captured.extend(captures.iter().copied()),
+        _ => {}
+    });
     read.sort_unstable();
+    named.sort_unstable();
+    captured.sort_unstable();
     let mut out: Vec<(LocalId, Vec<FieldId>)> = Vec::new();
-    for run in read.chunk_by(|a, b| a == b) {
-        let [(r, f)] = run else { continue };
-        if whole.binary_search(r).is_ok() {
+    let mut k = 0;
+    while let Some(&(r, _)) = read.get(k) {
+        let n = read.iter().skip(k).take_while(|x| x.0 == r).count();
+        let of_root = read.get(k..k + n).unwrap_or_default();
+        k += n;
+        let names = named.partition_point(|l| *l <= r) - named.partition_point(|l| *l < r);
+        if names > of_root.len() || captured.binary_search(&r).is_ok() {
             continue;
         }
-        match out.last_mut() {
-            Some((x, fields)) if x == r => fields.push(*f),
-            _ => out.push((*r, vec![*f])),
+        let fields: Vec<FieldId> = of_root
+            .chunk_by(|a, b| a == b)
+            .filter_map(|run| match run {
+                [(_, f)] => Some(*f),
+                _ => None,
+            })
+            .collect();
+        if !fields.is_empty() {
+            out.push((r, fields));
         }
     }
     out
