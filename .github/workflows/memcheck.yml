@@ -164,10 +164,16 @@ jobs:
   # * **arm64:** the four `modules` runs take 250-300 s each, two to a shard.
   #   `coverage` 225 s, `llvm` with `stencil` 310 s, `agreement` 60 s,
   #   `runtime-no-paint` 215 s and `paint-unoptimized` 105 s.
+  # * **`modules` grew again** to 1060-1680 s on x86_64 and 1040 s on arm64
+  #   (runs 50554626016 and 50561940228), the critical path of every
+  #   landing. `modules-4` to `modules-6` take its slow modules: 350-570 s,
+  #   320-510 s and 230-440 s on x86_64, leaving `modules` 300-470 s. On arm64
+  #   they pair up to at most 500 s a shard, under `conformance`'s 580 s.
   #
-  # **`modules-1` to `modules-3` pick the slow modules,** and `modules` runs the
+  # **`modules-1` to `modules-6` pick the slow modules,** and `modules` runs the
   # rest. The slowest are `tail_jumps`'s six ten-million-deep tail calls,
-  # 250-590 s each on x86_64, split between `modules-1` and `modules-2`.
+  # 250-590 s each on x86_64, split between `modules-1` and `modules-2`, and
+  # `pair_loops`'s, 350-570 s, which sets `modules-4`.
   # libtest starts tests in name order, so a slow test that sorts last ends
   # its run late: the balance was simulated with that order.
   #
@@ -197,13 +203,18 @@ jobs:
           - { arch: x86_64, shard: modules-1, runs: modules-1 }
           - { arch: x86_64, shard: modules-2, runs: modules-2 }
           - { arch: x86_64, shard: modules-3, runs: modules-3 }
+          - { arch: x86_64, shard: modules-4, runs: modules-4 }
+          - { arch: x86_64, shard: modules-5, runs: modules-5 }
+          - { arch: x86_64, shard: modules-6, runs: modules-6 }
           - { arch: x86_64, shard: coverage, runs: coverage }
           - { arch: x86_64, shard: llvm, runs: llvm }
           - { arch: x86_64, shard: stencil, runs: stencil e2e }
           - { arch: x86_64, shard: conformance, runs: stencil-debug llvm-release agreement }
           - { arch: x86_64, shard: runtime, runs: runtime llvm-debug }
-          - { arch: arm64, shard: modules, runs: modules-3 modules }
+          - { arch: arm64, shard: modules, runs: modules-6 modules }
           - { arch: arm64, shard: modules-1, runs: modules-1 modules-2 }
+          - { arch: arm64, shard: modules-3, runs: modules-3 modules-4 }
+          - { arch: arm64, shard: modules-5, runs: modules-5 }
           - { arch: arm64, shard: coverage, runs: coverage paint-unoptimized }
           - { arch: arm64, shard: llvm, runs: llvm agreement }
           - { arch: arm64, shard: stencil, runs: stencil runtime-no-paint }
@@ -267,6 +278,13 @@ jobs:
                 run "$r" cli "$native" collection_costs:: coverage_counts:: glue_counts:: growth:: loop_registers:: ownership:: \
                   started::
                 ;;
+              modules-4) run "$r" cli "$native" bounded_loops:: pair_loops:: ;;
+              modules-5) run "$r" cli "$native" counted_ranges:: deferred_overflow:: streamed_builders:: upto_loops:: ;;
+              modules-6)
+                run "$r" cli "$native" alloc_churn:: countdown_loops:: field_moves:: from_json:: growing_steps:: \
+                  growing_strings:: join_edges:: list_ends:: loop_literals:: loop_temps:: page_decay:: short_shifts:: \
+                  stack_bursts:: streamed_lists::
+                ;;
               modules)
                 run "$r" cli "$native" --skip conformance:: --skip agreement:: --skip at_scale:: --skip e2e:: --skip llvm:: \
                   --skip stencil:: --skip coverage_agrees::coverage_changes_no_verdict_on_stencil \
@@ -276,7 +294,13 @@ jobs:
                   --skip tail_jumps::a_tail_call_that --skip tail_jumps::a_tail_call_with --skip list_steps:: \
                   --skip shared_splices:: \
                   --skip collection_costs:: --skip coverage_counts:: --skip glue_counts:: --skip growth:: \
-                  --skip loop_registers:: --skip ownership:: --skip started::
+                  --skip loop_registers:: --skip ownership:: --skip started:: \
+                  --skip bounded_loops:: --skip pair_loops:: \
+                  --skip counted_ranges:: --skip deferred_overflow:: --skip streamed_builders:: --skip upto_loops:: \
+                  --skip alloc_churn:: --skip countdown_loops:: --skip field_moves:: --skip from_json:: \
+                  --skip growing_steps:: --skip growing_strings:: --skip join_edges:: --skip list_ends:: \
+                  --skip loop_literals:: --skip loop_temps:: --skip page_decay:: --skip short_shifts:: \
+                  --skip stack_bursts:: --skip streamed_lists::
                 ;;
               # Ten thousand parked tasks' stacks are more address space than
               # Valgrind gives a program; a thousand still asks the same question.
