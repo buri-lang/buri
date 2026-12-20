@@ -2009,3 +2009,45 @@ fn each_kind_of_edit_to_a_type_reaches_the_objects_sized_from_it() {
         build(&scratch, "//cmd/shapes", false);
     }
 }
+
+/// **Programs built side by side lower each unit they share once, as one at a
+/// time do.** While one program lowers what two share, the other waits for it
+/// and restores it, so the build lowers as many function bodies under
+/// `BURI_THREADS=2` as under `BURI_THREADS=1`, and both programs print the same.
+#[test]
+fn programs_built_side_by_side_lower_what_they_share_once() {
+    if let Some(why) = ci::native_host_gap() {
+        ci::missing("build::codegen_sharing", &why);
+        return;
+    }
+    let scratch = repo("codegen-sharing-side-by-side");
+    let lowered = |all: &str| -> u64 {
+        all.lines()
+            .find_map(|l| l.trim_start().strip_prefix("function bodies lowered "))
+            .unwrap_or_else(|| panic!("no count in\n{all}"))
+            .parse()
+            .unwrap()
+    };
+    let one = scratch.run_with_env(
+        &["build", "//..."],
+        &[("BURI_PROFILE", "1"), ("BURI_THREADS", "1")],
+    );
+    one.ok();
+    scratch.run(&["clean"]).ok();
+
+    let held = crate::held::Held::new("codegen-sharing-side-by-side");
+    held.hold("units-claimed", 1);
+    held.hold("units-waiting", 1);
+    let mut build = held.start_with_env(
+        &scratch,
+        &["build", "//..."],
+        &[("BURI_PROFILE", "1"), ("BURI_THREADS", "2")],
+    );
+    let claimed = held.reached("units-claimed", 1);
+    held.at("units-waiting", 1, || {});
+    claimed.go();
+    assert!(build.wait().unwrap().success(), "{}", held.printed());
+    assert_eq!(lowered(&held.printed()), lowered(&one.all()));
+    assert_eq!(printed(&scratch, "cmd/a"), "20\n");
+    assert_eq!(printed(&scratch, "cmd/b"), "29\n");
+}

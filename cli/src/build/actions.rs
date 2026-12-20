@@ -3043,6 +3043,8 @@ struct UnitHashes {
 struct UnitMemo {
     shared: std::sync::atomic::AtomicBool,
     made: std::sync::Mutex<Made>,
+    /// Woken when a program gives up the units it claimed ([`Claims`]).
+    given_up: std::sync::Condvar,
     /// Every program's layout terms read it ([`Shapes`]), shared or not.
     shapes: std::sync::Mutex<ShapeMemo>,
 }
@@ -3068,6 +3070,40 @@ struct Made {
     /// The [`UnitKeys::equals`] term of each comparison a program has
     /// lowered, by its symbol.
     equals: crate::hash::Map<String, String>,
+    /// The units programs are lowering and haven't remembered yet, by key,
+    /// each with the id of the [`Claims`] that holds it, for each
+    /// [`KeyBase`]'s key ([`Claims::tag`]).
+    claimed: Vec<(ActionKey, crate::hash::Map<u128, u64>)>,
+    /// The id of the last [`Claims`].
+    claims: u64,
+}
+
+/// The units one program claimed to lower, which programs built beside it
+/// wait for rather than lower too. Given up when dropped: once the program
+/// has remembered them, or when it stops short of that.
+///
+/// A program waits only before it claims anything, and claims every unit
+/// nobody else holds in the step that ends its wait, so a program holding
+/// claims never waits on another's, and no two programs wait on each other.
+struct Claims<'t> {
+    memo: &'t UnitMemo,
+    /// The codegen key of the program's output with no unit in it: a program
+    /// built for another output can't restore the unit, so it doesn't wait.
+    tag: ActionKey,
+    id: u64,
+}
+
+impl Drop for Claims<'_> {
+    fn drop(&mut self) {
+        let mut made = self.memo.lock();
+        for (tag, claimed) in &mut made.claimed {
+            if *tag == self.tag {
+                claimed.retain(|_, id| *id != self.id);
+            }
+        }
+        drop(made);
+        self.memo.given_up.notify_all();
+    }
 }
 
 /// One function a program made: its `rc` answers, its lowered code, and what
@@ -3202,7 +3238,20 @@ struct Lowered<'a> {
     known_keys: Vec<Option<ActionKey>>,
     /// The object of each unit restored before lowering, from the cache.
     restored: Vec<Option<Vec<u8>>>,
+    /// The units this program lowers that programs beside it wait for.
+    claims: Option<Claims<'a>>,
 }
+
+/// Where a test holds a program that has claimed its units, outside the
+/// memo's lock ([`crate::hold`]).
+#[cfg(feature = "test-hooks")]
+static UNITS_CLAIMED: crate::hold::Point = crate::hold::Point::new("units-claimed");
+
+/// Where a test holds a program about to wait for another's claimed units,
+/// inside the memo's lock, so the program that claimed them can't give them up
+/// before it waits.
+#[cfg(feature = "test-hooks")]
+static UNITS_WAITING: crate::hold::Point = crate::hold::Point::new("units-waiting");
 
 /// Runs the rest of the native middle end on `program`, after
 /// [`derive_for_native`], and lowers it, but for each unit with a key in the
@@ -3220,13 +3269,17 @@ struct Lowered<'a> {
 /// out to be missing after all goes through the passes it skipped and is
 /// lowered with the rest on a second pass.
 ///
+/// A unit a program beside this one claimed for the same output ([`Claims`])
+/// is waited for first, so a unit is lowered once per build at any thread
+/// count. This program claims the rest until its objects are stored.
+///
 /// Each other function with a key in the memo skips the passes and `rc`'s
 /// scan too, and takes its code from the memo rather than being lowered,
 /// along with what its body minted. Each function this program lowers that
 /// the memo doesn't have yet goes in it, for the programs after.
 fn lower_unbuilt<'a>(
     program: &mut monomorphize::Program,
-    tables: &Tables,
+    tables: &'a Tables,
     cache: &Cache,
     reuse: bool,
     base: KeyBase<'a>,
@@ -3265,13 +3318,51 @@ fn lower_unbuilt<'a>(
     // key the memo doesn't have, that another program made or that is in a
     // unit another program lowered ([`Made`]), and what each minted.
     let mut keep: crate::hash::Set<FuncIdx> = crate::hash::Set::default();
+    let mut claims = None;
     // A unit is restored only where its object is stored under the key this
     // program will give it. Another program may have stored it for another
     // output, or for a program that shares counts where this one doesn't, and
     // finding that out after lowering means lowering again.
     if let Some(func_keys) = &func_keys {
-        let mut memo = tables.later::<UnitMemo>().lock();
+        let unit_memo = tables.later::<UnitMemo>();
+        let tag = codegen_key(base.output, base.flags, base.name, base.identity, "", "");
+        let mut memo = unit_memo.lock();
+        // A unit a program beside this one is lowering for the same output is
+        // waited for, then restored, rather than lowered twice at once.
+        let held = |made: &Made| {
+            made.claimed.iter().any(|(t, claimed)| {
+                *t == tag && unit_prints.iter().any(|p| claimed.contains_key(p))
+            })
+        };
+        while held(&memo) {
+            #[cfg(feature = "test-hooks")]
+            UNITS_WAITING.held();
+            memo = unit_memo
+                .given_up
+                .wait(memo)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
         let memo = &mut *memo;
+        memo.claims = memo.claims.wrapping_add(1);
+        let id = memo.claims;
+        let at = match memo.claimed.iter().position(|(t, _)| *t == tag) {
+            Some(at) => at,
+            None => {
+                memo.claimed
+                    .push((tag.clone(), crate::hash::Map::default()));
+                memo.claimed.len().saturating_sub(1)
+            }
+        };
+        if let Some((_, claimed)) = memo.claimed.get_mut(at) {
+            for print in unit_prints.iter().filter(|p| !memo.units.contains_key(p)) {
+                claimed.insert(*print, id);
+            }
+        }
+        claims = Some(Claims {
+            memo: unit_memo,
+            tag,
+            id,
+        });
         let guess = UnitKeys {
             base,
             entry: test_entry_signature(program, &units, middle::rc::reaches_a_crossing(program)),
@@ -3332,6 +3423,10 @@ fn lower_unbuilt<'a>(
             let children = made.minted.iter().map(|c| memo.store.get(c.made));
             taken.insert(f, (memo.store.get(made.made), children.collect()));
         }
+    }
+    #[cfg(feature = "test-hooks")]
+    if claims.is_some() {
+        UNITS_CLAIMED.held();
     }
     let prints: crate::hash::Map<String, (u128, Vec<FuncIdx>)> = units
         .into_iter()
@@ -3460,6 +3555,7 @@ fn lower_unbuilt<'a>(
                 known: unit_known,
                 known_keys,
                 restored,
+                claims,
             };
         }
         // The missing units' members go through the passes they skipped,
@@ -4507,6 +4603,7 @@ fn objects_named(
         known,
         known_keys,
         restored,
+        claims,
     } = lower_unbuilt(program, tables, &cache, reuse, base);
     crate::build::counted::add_n(
         crate::build::counted::Count::UnitsRestoredUnlowered,
@@ -4605,6 +4702,7 @@ fn objects_named(
             }
         }
     }
+    drop(claims);
 
     let mut units = Vec::with_capacity(emitted.len());
     let mut rows = Vec::with_capacity(emitted.len());

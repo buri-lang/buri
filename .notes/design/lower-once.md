@@ -30,6 +30,11 @@ The memo lives on `Tables::later`, like `UnitMemo`, for one process's build. A p
 Lowering and emission still work per unit. A unit is restored when every member is a hit and the cache holds its
 object, so `UnitMemo` keys on the members' keys instead of the post-middle fingerprint.
 
+Programs built side by side claim units. A program first waits for any of its units another program claimed for the
+same output, then claims every unit nobody has made, and gives its claims up once its objects are stored. It never waits
+while holding claims, so two programs can't wait on each other. On `full`, bodies lowered stay at 20,432 at 1, 4 and 12
+threads (before: 49k at 4, 106k–118k at 12).
+
 ## Why not a whole-build union pass
 
 A union pass would monomorphize every program's roots into one `Program`, run the middle once, and let each link pick
