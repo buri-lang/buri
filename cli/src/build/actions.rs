@@ -3345,17 +3345,15 @@ fn lower_unbuilt<'a>(
         let memo = &mut *memo;
         memo.claims = memo.claims.wrapping_add(1);
         let id = memo.claims;
-        let at = match memo.claimed.iter().position(|(t, _)| *t == tag) {
-            Some(at) => at,
-            None => {
-                memo.claimed
-                    .push((tag.clone(), crate::hash::Map::default()));
-                memo.claimed.len().saturating_sub(1)
-            }
-        };
-        if let Some((_, claimed)) = memo.claimed.get_mut(at) {
-            for print in unit_prints.iter().filter(|p| !memo.units.contains_key(p)) {
-                claimed.insert(*print, id);
+        if !memo.claimed.iter().any(|(t, _)| *t == tag) {
+            memo.claimed
+                .push((tag.clone(), crate::hash::Map::default()));
+        }
+        for (t, claimed) in &mut memo.claimed {
+            if *t == tag {
+                for print in unit_prints.iter().filter(|p| !memo.units.contains_key(p)) {
+                    claimed.insert(*print, id);
+                }
             }
         }
         claims = Some(Claims {
