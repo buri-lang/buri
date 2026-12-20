@@ -638,7 +638,11 @@ fn an_elf_unit_places_its_code_past_its_glue_by_a_search() {
 /// unwinder, 2,719 relocations were left for the same fixed cost; now a symbol
 /// is worked out only when a relocation asks, and the symbol table reads the
 /// winners off the globals once, rather than asking for each by name: about
-/// 5,400. Three lookups a relocation is the bound. The program runs.
+/// 5,400. Most of those are the runtime's globals being resolved, a cost a
+/// link pays once whatever the program, so a smaller runtime (1,884
+/// relocations, 6,150 lookups) could cross a bound on the two's ratio. The
+/// bound is on what the program adds instead: 80 more functions add at most
+/// three lookups for each relocation they add. Each program runs.
 #[test]
 #[cfg_attr(
     not(target_os = "linux"),
@@ -649,23 +653,31 @@ fn a_linux_link_looks_a_symbol_up_a_few_times_not_every_relocation() {
         ci::missing("build::profile", &why);
         return;
     }
-    let scratch = large_shape("native", "", "");
-    let run = scratch.run_with_env(&["build", "//app"], &[("BURI_PROFILE", "1")]);
-    run.ok();
-    let binary = scratch.path(&format!(".buri/out/native/{}/app/app", host_variant()));
-    let ran = std::process::Command::new(binary).output().unwrap();
-    assert!(ran.status.success(), "{ran:?}");
-    let report = run.all();
-    let relocations = work_count(&report, "relocations linked in process").unwrap();
-    let lookups = work_count(&report, "lookups linking in process").unwrap();
+    let linked = |n: usize| {
+        let (items, body) = nested_lists_dropped(n);
+        let scratch = large_shape("native", &items, &body);
+        let run = scratch.run_with_env(&["build", "//app"], &[("BURI_PROFILE", "1")]);
+        run.ok();
+        let binary = scratch.path(&format!(".buri/out/native/{}/app/app", host_variant()));
+        let ran = std::process::Command::new(binary).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&ran.stdout), "0\n");
+        let report = run.all();
+        let relocations = work_count(&report, "relocations linked in process").unwrap();
+        let lookups = work_count(&report, "lookups linking in process").unwrap();
+        (relocations, lookups)
+    };
+    let (small, large) = (linked(1), linked(81));
+    println!("relocations, lookups: {small:?} for 1 function, {large:?} for 81");
+    let added = (large.0 - small.0, large.1 - small.1);
     assert!(
-        relocations > 0.0,
-        "nothing linked in process:\n{}",
-        indent(&report)
+        added.0 > 0.0,
+        "80 more functions linked no more relocations in process"
     );
     assert!(
-        lookups < relocations * 3.0,
-        "{lookups} lookups for {relocations} relocations"
+        added.1 <= added.0 * 3.0,
+        "80 more functions added {} lookups for {} relocations",
+        added.1,
+        added.0
     );
 }
 
