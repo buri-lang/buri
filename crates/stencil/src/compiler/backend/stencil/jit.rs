@@ -3838,7 +3838,9 @@ impl<'a> Jit<'a> {
                     continue;
                 }
                 let src = *slot.get(*agg) + off;
-                if src + w > end && !(top.0 <= src && src + w <= top.1) {
+                // Past `end` are the scratch words, then the top result,
+                // then the callee's frame.
+                if src + w > end.max(top.1) {
                     continue;
                 }
                 let held = if *fixed.get(*agg) {
