@@ -922,3 +922,7 @@ mod tuple_matches;
 // rather than timed, on every backend built in.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod sometimes_stored;
+// Calls between a program's own functions: what they answer for parameters
+// of every width, and what a call costs in a dev build.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod call_costs;

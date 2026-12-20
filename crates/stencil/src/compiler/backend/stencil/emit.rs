@@ -1906,7 +1906,7 @@ impl<'a> Jit<'a> {
             self.mv_at(CopySite::Arguments, base + *off, st.at(*a), n);
         }
         self.emit(
-            "call",
+            if st.lr { "call/bare" } else { "call" },
             &[
                 Lit::N.of(base as u64),
                 Lit::P.of(base as u64),
@@ -2079,7 +2079,7 @@ impl<'a> Jit<'a> {
             self.mv_at(CopySite::Arguments, base + *off, st.at(*a), n);
         }
         self.emit(
-            "calli",
+            if st.lr { "calli/bare" } else { "calli" },
             &[
                 Lit::A.of(c as u64),
                 Lit::N.of(base as u64),
@@ -2460,7 +2460,7 @@ impl<'a> Jit<'a> {
             Term::Return(v) => {
                 let n = self.slot_bytes_of(prog, code.ty_of(*v));
                 self.mv_at(CopySite::Returns, RET, st.at(*v), n);
-                self.emit("ret", &[]);
+                self.emit(if st.lr { "ret/lr" } else { "ret" }, &[]);
             }
             Term::Unreachable => self.emit("unreachable", &[]),
         }

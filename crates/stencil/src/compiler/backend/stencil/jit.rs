@@ -1674,6 +1674,9 @@ pub(crate) struct Fn2 {
     /// rather than where it is made, so the way that does not take it, such as
     /// `getOr`'s with the index in range, does not build it.
     pub late: Vec<Late>,
+    /// Whether the function keeps its return address on entry (`enter`), so
+    /// its calls are the `/bare` stencils and its returns `ret/lr`.
+    pub lr: bool,
 }
 
 /// A record [`Fn2::late`] holds back: the `MakeStruct` that makes it, or,
@@ -1738,6 +1741,7 @@ impl Fn2 {
             spills: Vec::new(),
             immortal: Vec::new(),
             late: Vec::new(),
+            lr: false,
         }
     }
 
@@ -2207,7 +2211,7 @@ impl<'a> Jit<'a> {
                 std::mem::swap(&mut st.npred, &mut self.bufs.seen);
                 st.carry = None;
                 // Before `slots`, whose `forward_fields` reads `Bufs::in_place`.
-                self.mark_calls(prog, code, &st.uses);
+                st.lr = self.mark_calls(prog, code, &st.uses) && self.target.is_arm64();
                 st.reg = code.per_value_in(&mut st.reg, None);
                 st.wt = code.per_value_in(&mut st.wt, true);
                 st.cross = code.per_value_in(&mut st.cross, 0);
@@ -2284,6 +2288,11 @@ impl<'a> Jit<'a> {
                 }
                 st.cur = ir::BlockId::ENTRY;
                 let base = self.fixups.len();
+                // Before the entry block's label, so a jump back to it keeps
+                // the address once.
+                if st.lr {
+                    self.emit("enter", &[Jump::Cont0.to(V::Fall)]);
+                }
                 for (oi, id) in order.iter().copied().enumerate() {
                     let here = self.label_here();
                     st.place(Label::of(id), here);
@@ -4731,7 +4740,16 @@ impl<'a> Jit<'a> {
     /// fields are read where they are (`Jit::fields_in_place`): a barrier to
     /// the local allocator alone. The reads of such an element go into
     /// [`Bufs::in_place`].
-    fn mark_calls(&mut self, prog: &ir::Program, code: &ir::Code, total: &ir::PerValue<u32>) {
+    ///
+    /// Answers whether the function calls a function of its own convention:
+    /// a Buri function, directly or through a closure.
+    fn mark_calls(
+        &mut self,
+        prog: &ir::Program,
+        code: &ir::Code,
+        total: &ir::PerValue<u32>,
+    ) -> bool {
+        let mut lr = false;
         let mut calls = std::mem::take(&mut self.bufs.calls);
         calls.clear();
         let mut in_place = std::mem::take(&mut self.bufs.in_place);
@@ -4755,12 +4773,20 @@ impl<'a> Jit<'a> {
                     },
                     _ => false,
                 };
+                lr |= match i {
+                    ir::Inst::Call { func, .. } => {
+                        matches!(prog.funcs.get(*func).body, ir::Body::Code(_))
+                    }
+                    ir::Inst::CallIndirect { .. } => true,
+                    _ => false,
+                };
                 let lit = |v| literal_before(insts, k, v, code);
                 u8::from(self.calls_out(prog, code, i, lit)) | (TAKES_R2 * u8::from(takes_r2))
             }));
         }
         self.bufs.calls = calls;
         self.bufs.in_place = in_place;
+        lr
     }
 
     /// Whether `i`'s code calls a function on some path: the runtime, a

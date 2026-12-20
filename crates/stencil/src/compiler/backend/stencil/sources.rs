@@ -388,6 +388,17 @@ H32(_JIT_G0) H32(_JIT_G1)
 extern uint64_t *_JIT_T(ARGS) HID;
 extern uint64_t *_JIT_F(ARGS) HID;
 extern uint64_t *_JIT_CALLEE(uint64_t *) HID;
+// `call/bare`'s branch, spelled with each object format's symbol prefix, and
+// what a callee may write: every caller-saved register but `x30`.
+#if defined(__APPLE__)
+#define BL_CALLEE "bl __JIT_CALLEE"
+#else
+#define BL_CALLEE "bl _JIT_CALLEE"
+#endif
+#define CALL_CLOBBERS "memory", "cc", "x1", "x2", "x3", "x4", "x5", "x6", "x7", \
+  "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "v0", "v1", \
+  "v2", "v3", "v4", "v5", "v6", "v7", "v16", "v17", "v18", "v19", "v20", "v21", \
+  "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31"
 "#;
 
 struct Out {
@@ -2227,6 +2238,62 @@ fn calls(o: &mut Out) {
         "void $NAME(ARGS0) { fp = (uint64_t *)((char *)\
          ((uint64_t *(*)(uint64_t *))AT(uint64_t, _JIT_A))\
          ((uint64_t *)((char *)fp + OFF(_JIT_N))) - OFF(_JIT_P)); TAIL0; }"
+            .into(),
+    );
+    // The same two calls in a function that kept its return address on the
+    // machine stack when it was entered (`enter`), so the call need not keep
+    // it again. Clang saves `x30` around any call it sees, so on A64 the
+    // branch is written by hand, and `x30` is left out of what it clobbers:
+    // `ret/lr` takes the kept address back before the function returns.
+    // Nothing is live across either call (the zero-register prototype), so
+    // the clobbers only say what the callee may write. x86-64 pushes the
+    // return address with the call itself and keeps the plain stencils.
+    o.push(
+        "call/bare",
+        "void $NAME(ARGS0) {\n\
+         #if defined(__aarch64__)\n\
+         register uint64_t *x0 __asm__(\"x0\") = (uint64_t *)((char *)fp + OFF(_JIT_N));\n\
+         __asm__ volatile(BL_CALLEE : \"+r\"(x0) : : CALL_CLOBBERS);\n\
+         fp = (uint64_t *)((char *)x0 - OFF(_JIT_P));\n\
+         #else\n\
+         fp = (uint64_t *)((char *)_JIT_CALLEE((uint64_t *)((char *)fp + OFF(_JIT_N))) - OFF(_JIT_P));\n\
+         #endif\n\
+         TAIL0; }"
+            .into(),
+    );
+    o.push(
+        "calli/bare",
+        "void $NAME(ARGS0) {\n\
+         #if defined(__aarch64__)\n\
+         uint64_t target = AT(uint64_t, _JIT_A);\n\
+         register uint64_t *x0 __asm__(\"x0\") = (uint64_t *)((char *)fp + OFF(_JIT_N));\n\
+         __asm__ volatile(\"blr %1\" : \"+r\"(x0) : \"r\"(target) : CALL_CLOBBERS);\n\
+         fp = (uint64_t *)((char *)x0 - OFF(_JIT_P));\n\
+         #else\n\
+         fp = (uint64_t *)((char *)((uint64_t *(*)(uint64_t *))AT(uint64_t, _JIT_A))\
+         ((uint64_t *)((char *)fp + OFF(_JIT_N))) - OFF(_JIT_P));\n\
+         #endif\n\
+         TAIL0; }"
+            .into(),
+    );
+    // A function that makes such a call keeps its return address once, on
+    // entry, and takes it back on the way out.
+    o.push(
+        "enter",
+        "void $NAME(ARGS0) {\n\
+         #if defined(__aarch64__)\n\
+         __asm__ volatile(\"str x30, [sp, #-16]!\" : : : \"memory\");\n\
+         #endif\n\
+         TAIL0; }"
+            .into(),
+    );
+    o.push(
+        "ret/lr",
+        "void $NAME(ARGS0) {\n\
+         #if defined(__aarch64__)\n\
+         __asm__ volatile(\"ldr x30, [sp], #16\" : : : \"memory\");\n\
+         #endif\n\
+         return fp; }"
             .into(),
     );
 }
