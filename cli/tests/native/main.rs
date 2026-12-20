@@ -172,6 +172,10 @@ mod hang;
 #[path = "../harness/counted.rs"]
 mod counted;
 
+// A loopback port a dial is refused on, as the runtime's own tests use.
+#[path = "../harness/refused_port.rs"]
+mod refused_port;
+
 // Why this host can't run a stencil program, which `stencil` and `agreement`
 // skip on.
 #[cfg(feature = "backend-stencil")]
