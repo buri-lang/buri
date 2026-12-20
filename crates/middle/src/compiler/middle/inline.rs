@@ -1049,7 +1049,7 @@ mod tests {
                 ]))),
             );
             let mut p = program(vec![main, rebuild, helper]);
-            p.shapes.cons = vec![ConShape::Enum(vec![tree])];
+            std::sync::Arc::make_mut(&mut p.shapes).cons = vec![ConShape::Enum(vec![tree])];
             for f in p.funcs.iter_mut() {
                 f.ret = ret;
             }

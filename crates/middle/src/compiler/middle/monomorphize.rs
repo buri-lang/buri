@@ -414,7 +414,7 @@ pub struct Program {
     /// would be nothing for the pass to generate from.
     pub cell_equal: HashMap<Ty, FuncIdx>,
     /// What every declared type is made of. See [`Shapes`].
-    pub shapes: Shapes,
+    pub shapes: std::sync::Arc<Shapes>,
     /// The stylesheet the static `ui/style` literals in this program extracted
     /// to, merged and deduped across every module it links.
     ///
@@ -1122,7 +1122,7 @@ pub fn run_unfinished<'a>(
         desc_modules: m.desc_modules,
         desc_index: m.desc_index,
         cell_equal: m.cell_equal,
-        shapes,
+        shapes: std::sync::Arc::new(shapes),
         stylesheet: String::new(),
         inline_styles: false,
         inline_animations: false,
