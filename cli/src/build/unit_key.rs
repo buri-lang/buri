@@ -200,9 +200,8 @@ impl<'p> Keyer<'p> {
         if self.types.len() <= at {
             self.types.resize(at.saturating_add(1), (0, 0, 0));
         }
-        let Some(row) = self.types.get_mut(at) else {
-            return;
-        };
+        #[expect(clippy::indexing_slicing, reason = "`types` was resized to hold `at`")]
+        let row = &mut self.types[at];
         if row.1 == self.func_round {
             let n = row.2;
             self.tag(AGAIN);
