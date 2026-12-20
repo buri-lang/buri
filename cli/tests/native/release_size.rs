@@ -14,6 +14,7 @@
 //! filled when first asked for, so it takes no bytes of the file. On macOS the
 //! link leaves out the `__DATA_CONST` segment, a 16 KiB page of every program.
 
+use crate::hang::Capped;
 use crate::shared::{buri_built, buri_built_with, ran, ran_command};
 use std::process::Command;
 
@@ -239,4 +240,53 @@ fn a_release_benchmark_program_stays_within_its_bound() {
         size <= BENCH_BOUND,
         "knucleotide's release build is {size} bytes, over its bound of {BENCH_BOUND}"
     );
+}
+
+/// A Linux release binary links `std` without its backtrace symbolizer, as a
+/// macOS one does: the symbolizer's crates were most of a small program's
+/// code. Their names are in the binary whenever their code is.
+#[test]
+fn a_linux_x86_64_release_binary_carries_no_backtrace_symbolizer() {
+    symbolizer_case("linux-x86_64", "x86_64-unknown-linux-musl");
+}
+
+#[test]
+fn a_linux_arm64_release_binary_carries_no_backtrace_symbolizer() {
+    symbolizer_case("linux-arm64", "aarch64-unknown-linux-musl");
+}
+
+fn symbolizer_case(variant: &str, triple: &str) {
+    crate::cross::require_cross_for(triple);
+    let scratch = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("cross-symbolizer-{variant}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    let repo = scratch.join("repo");
+    crate::cross::write_repo_for(&repo, variant);
+    let home = crate::sweep::kept::shared_cross_home();
+    crate::sweep::kept::warm_cross_runtime();
+
+    let out = crate::cross::buri(&repo, home)
+        .args([
+            "build",
+            "//cmd/hello",
+            "--release",
+            &format!("--output=native/{variant}"),
+        ])
+        .capped_output()
+        .expect("run buri build");
+    assert!(
+        out.status.success(),
+        "the {variant} release build failed:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let artifact = repo.join(format!(".buri/out/native/{variant}/cmd/hello/hello"));
+    let bytes = std::fs::read(&artifact).expect("the release artifact");
+    for name in ["gimli", "addr2line", "rustc_demangle"] {
+        assert!(
+            !bytes.windows(name.len()).any(|w| w == name.as_bytes()),
+            "the {variant} release binary still links {name}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&scratch);
 }
