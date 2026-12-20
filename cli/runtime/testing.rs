@@ -4131,6 +4131,7 @@ pub extern "C" fn buri_rt_test_enter(index: i64) -> i32 {
     runner().at = index;
     BLOCK_STARTED.store(now(), std::sync::atomic::Ordering::Relaxed);
     BLOCK_TIMER.get_or_init(|| block_time);
+    FAILURE_LINE.get_or_init(|| write_failure);
     1
 }
 
@@ -4138,10 +4139,15 @@ pub extern "C" fn buri_rt_test_enter(index: i64) -> i32 {
 /// runner has handed the block over, so a test's time is its own.
 static BLOCK_STARTED: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
-/// [`block_time`], for [`note_failure`]. Reached through this rather than by
+/// [`block_time`], for [`write_failure`]. Reached through this rather than by
 /// name because every program links the abort path, and only a test binary
 /// needs the clock: a hello world stays the size it was.
 static BLOCK_TIMER: std::sync::OnceLock<fn() -> i64> = std::sync::OnceLock::new();
+
+/// [`write_failure`], for [`note_failure`], set where a block is entered, for
+/// [`BLOCK_TIMER`]'s reason: only a test binary writes the line, and a program
+/// with no `test` block links none of it.
+static FAILURE_LINE: std::sync::OnceLock<fn(&[&[u8]])> = std::sync::OnceLock::new();
 
 /// The process's monotonic clock, in nanoseconds.
 fn now() -> i64 {
@@ -4368,6 +4374,13 @@ fn note_left(index: i64) {
 /// call here attributes all of them, and the message the runner prints is the
 /// one the process was going to print anyway.
 pub(crate) fn note_failure(parts: &[&[u8]]) {
+    if let Some(write) = FAILURE_LINE.get() {
+        write(parts);
+    }
+}
+
+/// [`note_failure`]'s line, once a block has been entered.
+fn write_failure(parts: &[&[u8]]) {
     if resume_at().is_none() {
         return;
     }
@@ -4965,6 +4978,7 @@ pub extern "C" fn buri_rt_test_replay(index: i64) -> u8 {
     drop(replay);
     if resume_at().is_some() {
         runner().at = index;
+        FAILURE_LINE.get_or_init(|| write_failure);
     }
     WATERMARK.store(lock().len(), std::sync::atomic::Ordering::Relaxed);
     1

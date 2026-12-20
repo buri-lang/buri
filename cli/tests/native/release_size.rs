@@ -13,6 +13,8 @@
 //! The table of four-digit groups that renders integers starts zeroed and is
 //! filled when first asked for, so it takes no bytes of the file. On macOS the
 //! link leaves out the `__DATA_CONST` segment, a 16 KiB page of every program.
+//! The line a failing `test` block writes, and the formatting it needs, link
+//! only into a test binary.
 
 use crate::hang::Capped;
 use crate::shared::{buri_built, buri_built_with, ran, ran_command};
@@ -123,9 +125,11 @@ export fn main(host: NativeHost): Result<(), Str> {
 /// The most a release build of [`HELLO`] may take, in bytes, by host, rounded
 /// like [`BOUND`]. arm64 macOS measured 119 280 once a release link merged
 /// `__DATA_CONST` into `__DATA`, where it was 135 808, and arm64 Linux 94 504.
-/// x86-64 Linux is held to [`BOUND`] until it is measured.
+/// arm64 macOS measured 102 688 once the line a failing `test` block writes
+/// was linked only into test binaries. x86-64 Linux is held to [`BOUND`]
+/// until it is measured.
 const HELLO_BOUND: u64 = if cfg!(target_os = "macos") {
-    131_072
+    114_688
 } else if cfg!(target_arch = "aarch64") {
     114_688
 } else {
@@ -244,7 +248,9 @@ fn a_release_benchmark_program_stays_within_its_bound() {
 
 /// A Linux release binary links `std` without its backtrace symbolizer, as a
 /// macOS one does: the symbolizer's crates were most of a small program's
-/// code. Their names are in what the binary loads whenever their code is.
+/// code. Their names are in what the binary loads whenever their code is. One
+/// built on another host also links no unwinder, and stays within
+/// [`CROSS_HELLO_BOUND`].
 #[test]
 fn a_linux_x86_64_release_binary_carries_no_backtrace_symbolizer() {
     symbolizer_case("linux-x86_64", "x86_64-unknown-linux-musl");
@@ -291,8 +297,36 @@ fn symbolizer_case(variant: &str, triple: &str) {
             "the {variant} release binary still links {name}"
         );
     }
+    let native = match (cfg!(target_os = "linux"), cfg!(target_arch = "x86_64")) {
+        (true, true) => "linux-x86_64",
+        (true, false) => "linux-arm64",
+        (false, _) => "",
+    };
+    if variant != native {
+        // Built on another host, it links no unwinder, as a build on Linux
+        // doesn't: `libunwind`'s messages name it.
+        assert!(
+            !loaded
+                .iter()
+                .any(|s| s.windows(9).any(|w| w == b"libunwind")),
+            "the cross-built {variant} release binary links an unwinder"
+        );
+        let size = bytes.len() as u64;
+        println!("hello world, release, cross-built for {variant}: {size} bytes");
+        assert!(
+            size <= CROSS_HELLO_BOUND,
+            "the cross-built {variant} hello world is {size} bytes, over its bound of \
+             {CROSS_HELLO_BOUND}"
+        );
+    }
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+/// The most a release hello world built for Linux on another host may take,
+/// in bytes. Built on arm64 macOS it measured 213 808 for x86-64 and 210 096
+/// for arm64 while the cross runtime linked an unwinder, and 77 744 and 78 840
+/// once it linked none. Rounded like [`BOUND`].
+const CROSS_HELLO_BOUND: u64 = 98_304;
 
 /// The contents of every section an ELF64 little-endian image loads when it
 /// runs (`SHF_ALLOC`), which is where linked code and its strings are.
