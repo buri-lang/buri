@@ -19,7 +19,10 @@
 //! POW5_INV_SPLIT[i] = floor(2^(bits(5^i) - 1 + 125) / 5^i) + 1
 //! ```
 //!
-//! `the_tables_are_the_powers_of_five` recomputes every entry.
+//! `the_tables_are_the_powers_of_five` recomputes every entry. Each table
+//! stops at the last entry a double reaches, which
+//! `the_tables_end_where_doubles_do` checks; the reference `d2s.c` carries 51
+//! more inverse entries than an `f64` uses.
 #![expect(
     clippy::arithmetic_side_effects,
     reason = "the arithmetic here is Ryū's: fixed-width multiplies and shifts over one `f64`'s \
@@ -532,8 +535,9 @@ static POW5_SPLIT: [[u64; 2]; 326] = [
     [0x78e1316e60a48310, 0x18b40a4eec437c52],
 ];
 
-/// `floor(2^(bits(5^i) - 1 + 125) / 5^i) + 1`, low word first.
-static POW5_INV_SPLIT: [[u64; 2]; 342] = [
+/// `floor(2^(bits(5^i) - 1 + 125) / 5^i) + 1`, low word first. The largest
+/// double's exponent reaches entry 290.
+static POW5_INV_SPLIT: [[u64; 2]; 291] = [
     [0x0000000000000001, 0x2000000000000000],
     [0x999999999999999a, 0x1999999999999999],
     [0x47ae147ae147ae15, 0x147ae147ae147ae1],
@@ -825,57 +829,6 @@ static POW5_INV_SPLIT: [[u64; 2]; 342] = [
     [0xe9dc6cff28615d87, 0x137d99cc506d58ae],
     [0xa960ae650d6895a4, 0x1f2f5c7a1a488de4],
     [0xbab3beb73ded4483, 0x18f2b061aea07183],
-    [0x2ef6322c318a9d36, 0x13f559e7bee6c136],
-    [0xe4bd1d13827761f0, 0x1feef63f97d79b89],
-    [0x83ca7da9352c4e5a, 0x198bf832dfdfafa1],
-    [0x9ca1fe20f756a515, 0x146ff9c24cb2f2e7],
-    [0x4a1b31b3f9121daa, 0x1059949b708f28b9],
-    [0x435eb5ecc1b695dd, 0x1a28edc580e50df5],
-    [0x35e55e57015ede4a, 0x14ed8b04671da4c4],
-    [0xc4b77eac0118b1d5, 0x10be08d0527e1d69],
-    [0xa12597799b5ab622, 0x1ac9a7b3b7302f0f],
-    [0x4db7ac6149155e81, 0x156e1fc2f8f358d9],
-    [0xd7c6238107444b9b, 0x1124e63593f5e0ad],
-    [0x593d059b3ed3ac2b, 0x1b6e3d2286563449],
-    [0xe0fd9e15cbdc89bc, 0x15f1ca820511c36d],
-    [0xb3fe18116fe3a163, 0x118e3b9b37416924],
-    [0x866359b57fd29bd1, 0x1c16c5c525357507],
-    [0xd1e91491330ee30e, 0x16789e3750f790d2],
-    [0x74ba76da8f3f1c0b, 0x11fa182c40c60d75],
-    [0xedf72490e531c678, 0x1cc359e067a348bb],
-    [0x8b2c1d40b75b052d, 0x1702ae4d1fb5d3c9],
-    [0x6f567dcd5f7c0424, 0x12688b70e62b0fd4],
-    [0x7ef0c94898c66d06, 0x1d74124e3d11b2ed],
-    [0x98c0a106e09ebd9f, 0x17900ea4fda7c257],
-    [0x470080d24d4bcae6, 0x12d9a550caec9b79],
-    [0xd800ce1d487944a2, 0x1e29088144adc58e],
-    [0x1333d8176d2dd082, 0x1820d39a9d57d13f],
-    [0xa8f646792424a6ce, 0x134d76154aaca765],
-    [0x74bd3d8ea03aa47d, 0x1ee25688777aa56f],
-    [0x5d64313ee6955064, 0x18b51206c5fbb78c],
-    [0x4ab68dcbebaaa6b7, 0x13c40e6bd1962c70],
-    [0x1124161312aaa457, 0x1fa01712e8f0471a],
-    [0xda8344dc0eeee9df, 0x194cdf4253f36c14],
-    [0xe2029d7cd8bf2180, 0x143d7f6843292343],
-    [0x4e687dfd7a328133, 0x103132b9cf541c36],
-    [0x4a40c9959050ceb8, 0x19e851294bb9c6bd],
-    [0x0833d477a6a70bc6, 0x14b9da876fc7d231],
-    [0xa02976c61eec096b, 0x1094aed2bfd30e8d],
-    [0x004257a364acdbdf, 0x1a877e1dffb81749],
-    [0xcd01dfb5ea23e319, 0x153931b1996012a0],
-    [0x70ce4c91881cb5ae, 0x10fa8e27ade6754d],
-    [0x1ae3adb5a69455e2, 0x1b2a7d0c4970bbaf],
-    [0x7be957c4854377e8, 0x15bb973d078d62f2],
-    [0xc987796a0435f987, 0x1162df64060ab58e],
-    [0x75a58f1006bcc271, 0x1bd1656cd67788e4],
-    [0xf7b7a5a66bca3527, 0x16411df0ab92d3e9],
-    [0x5fc61e1ebca1c41f, 0x11cdb18d560f0fee],
-    [0xffa363646102d365, 0x1c7c4f4889b1b316],
-    [0x32e91c504d9bdc51, 0x16c9d906d48e28df],
-    [0x8f20e37371497d0e, 0x123b140576d820b2],
-    [0x7e9b0585820f2e7c, 0x1d2b533bf159cdea],
-    [0xcbaf379e01a5beca, 0x1755dc2ff447d7ee],
-    [0x0958f94b348498a1, 0x12ab168cc36cacbf],
 ];
 
 #[cfg(test)]
@@ -966,11 +919,15 @@ mod tests {
     #[test]
     fn the_tables_are_the_powers_of_five() {
         let mut p = Big::one();
-        for (i, inverse) in POW5_INV_SPLIT.iter().enumerate() {
+        for i in 0..POW5_SPLIT.len().max(POW5_INV_SPLIT.len()) {
             let n = p.bits();
             if let Some(entry) = POW5_SPLIT.get(i) {
                 assert_eq!(*entry, split(p.window(n as i64 - 125)), "POW5_SPLIT[{i}]");
             }
+            let Some(inverse) = POW5_INV_SPLIT.get(i) else {
+                p.times5();
+                continue;
+            };
             // floor(2^j / p) + 1, by long division a bit at a time.
             let j = n - 1 + 125;
             let (mut rem, mut quot) = (Big(vec![0]), 0u128);
@@ -985,6 +942,24 @@ mod tests {
             assert_eq!(*inverse, split(quot + 1), "POW5_INV_SPLIT[{i}]");
             p.times5();
         }
+    }
+
+    /// Every biased exponent, as `shortest` indexes the tables with it: the
+    /// last entry of each is one a double reaches.
+    #[test]
+    fn the_tables_end_where_doubles_do() {
+        let (mut inverse, mut direct) = (0, 0);
+        for ieee_exponent in 0..0x7ff {
+            let e2 = ieee_exponent.max(1) - BIAS - MANTISSA_BITS as i32 - 2;
+            if e2 >= 0 {
+                inverse = inverse.max(log10_pow2(e2) - u32::from(e2 > 3));
+            } else {
+                let q = log10_pow5(-e2) - u32::from(-e2 > 1);
+                direct = direct.max(-e2 - q as i32);
+            }
+        }
+        assert_eq!(inverse as usize, POW5_INV_SPLIT.len() - 1);
+        assert_eq!(direct as usize, POW5_SPLIT.len() - 1);
     }
 
     #[test]
