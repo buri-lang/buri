@@ -56,7 +56,7 @@ fn require_cross() {
 }
 
 /// Fails the test unless [`cross_ready`] for `triple`.
-fn require_cross_for(triple: &str) {
+pub(crate) fn require_cross_for(triple: &str) {
     if !cross_ready(triple) {
         crate::ci::missing("cross", &format!("rustc has no {triple} standard library"));
     }
@@ -73,7 +73,7 @@ fn write_repo(dir: &Path) {
 
 /// Lays out a one-binary repository under `dir` that declares a `variant`
 /// output and prints `native`.
-fn write_repo_for(dir: &Path, variant: &str) {
+pub(crate) fn write_repo_for(dir: &Path, variant: &str) {
     let pkg = dir.join("cmd").join("hello");
     std::fs::create_dir_all(&pkg).expect("create the package directory");
     std::fs::write(dir.join("REPO.buri"), b"").expect("write REPO.buri");
@@ -89,7 +89,7 @@ fn write_repo_for(dir: &Path, variant: &str) {
 
 /// The `buri` binary this workspace built, its cross cache pointed at a scratch
 /// `~/.buri` so the test does not touch the developer's real one.
-fn buri(repo: &Path, home: &Path) -> Command {
+pub(crate) fn buri(repo: &Path, home: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_buri"));
     command.current_dir(repo);
     command.env("BURI_HOME", home);
@@ -167,61 +167,6 @@ fn hello_case() {
             "the cross-built binary printed the wrong thing"
         );
     }
-}
-
-/// A Linux release binary links `std` without its backtrace symbolizer, as a
-/// macOS one does: the symbolizer's crates were most of a small program's
-/// code. Their names are in the binary whenever their code is.
-///
-/// A release build needs the optimizing backend, so these run where the suite
-/// is built with `backend-llvm`, as `release_size` does.
-#[cfg(feature = "backend-llvm")]
-#[test]
-fn a_linux_x86_64_release_binary_carries_no_backtrace_symbolizer() {
-    symbolizer_case("linux-x86_64", "x86_64-unknown-linux-musl");
-}
-
-#[cfg(feature = "backend-llvm")]
-#[test]
-fn a_linux_arm64_release_binary_carries_no_backtrace_symbolizer() {
-    symbolizer_case("linux-arm64", "aarch64-unknown-linux-musl");
-}
-
-#[cfg(feature = "backend-llvm")]
-fn symbolizer_case(variant: &str, triple: &str) {
-    require_cross_for(triple);
-    let scratch = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("cross-symbolizer-{variant}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&scratch);
-    let repo = scratch.join("repo");
-    write_repo_for(&repo, variant);
-    let home = crate::sweep::kept::shared_cross_home();
-    crate::sweep::kept::warm_cross_runtime();
-
-    let out = buri(&repo, home)
-        .args([
-            "build",
-            "//cmd/hello",
-            "--release",
-            &format!("--output=native/{variant}"),
-        ])
-        .capped_output()
-        .expect("run buri build");
-    assert!(
-        out.status.success(),
-        "the {variant} release build failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let artifact = repo.join(format!(".buri/out/native/{variant}/cmd/hello/hello"));
-    let bytes = std::fs::read(&artifact).expect("the release artifact");
-    for name in ["gimli", "addr2line", "rustc_demangle"] {
-        assert!(
-            !bytes.windows(name.len()).any(|w| w == name.as_bytes()),
-            "the {variant} release binary still links {name}"
-        );
-    }
-    let _ = std::fs::remove_dir_all(&scratch);
 }
 
 /// A generator writing the module `word`, which exports `word`: the text of
