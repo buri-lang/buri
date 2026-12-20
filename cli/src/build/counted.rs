@@ -96,6 +96,9 @@ pub enum Count {
     TestProcessBytes,
     /// A process running a generator's tool, kept or answering once.
     ToolProcesses,
+    /// A byte of a tool's answer, as the tool wrote it: one answer for each
+    /// request no cache entry answered.
+    ToolAnswerBytes,
     /// An anchor of a tool's answer read from a JSON value rather than
     /// straight from the answer's text, which only an answer that is not the
     /// usual shape costs (`generators::read_answer`).
@@ -157,6 +160,7 @@ const NAMES: [&str; COUNTS_LEN] = [
     "test processes",
     "bytes handed to test processes",
     "tool processes",
+    "bytes answered by tools",
     "anchors read as JSON values",
     "anchors read",
     "bytes keyed",

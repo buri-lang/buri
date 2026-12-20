@@ -71,7 +71,14 @@ impl Char {
     /// `' '` is. That is Python's `str.isprintable`, and it is the useful
     /// division: what you can put in a diagnostic and read back.
     export fn isPrintable(self): Bool {
-        inRanges(PRINTABLE, self.toU32(), 0, PRINTABLE.length().wrapToU32() / 8)
+        let cp = self.toU32().toI64();
+        // ASCII is answered without the table: its printable run is the
+        // table's first range, U+0020 to U+007E.
+        if (cp < 0x80) {
+            cp >= 0x20 && cp < 0x7f
+        } else {
+            inRanges(PRINTABLE, self.toU32(), 0, PRINTABLE.length().wrapToU32() / 8)
+        }
     }
 
     /// Whether a line ends here: LF, VT, FF, CR, NEL, and the line and

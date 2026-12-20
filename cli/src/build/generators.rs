@@ -799,10 +799,15 @@ pub fn tool_target(workspace: &Workspace, tool: &str) -> Option<TargetId> {
 /// here, of a process of the request's own, so a tool that fails says what it
 /// would have said alone.
 pub fn run_artifact(artifact: &std::path::Path, request: &str) -> Result<String, String> {
-    if let Some(line) = ask_kept(artifact, request) {
-        return Ok(line);
-    }
-    run_once(artifact, request)
+    let line = match ask_kept(artifact, request) {
+        Some(line) => line,
+        None => run_once(artifact, request)?,
+    };
+    crate::build::counted::add_n(
+        crate::build::counted::Count::ToolAnswerBytes,
+        u64::try_from(line.len()).unwrap_or(u64::MAX),
+    );
+    Ok(line)
 }
 
 /// Tool processes between requests, while anyone holds a [`Keep`].

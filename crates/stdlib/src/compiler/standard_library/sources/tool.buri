@@ -112,6 +112,11 @@ export struct Entries<C> {
 /// asks once and closes the stream is served as it always was, and one that
 /// keeps the process asks its next question without starting another.
 ///
+/// A `generate` request's `asked` lists every path an earlier answer to the
+/// same question needed. An answer that needs a path not on it is written
+/// without its modules: the toolchain asks again with that file, and reads
+/// the modules of the last answer alone.
+///
 /// The whole of the `main` the toolchain writes for a tool.
 export fn serve<C: Allocator + Stdin + Stdout>(
     ctx: C,
@@ -155,7 +160,20 @@ fn answerOne<C: Allocator + Stdin + Stdout>(
         },
         "generate" => {
             let run = entries.generate.okOr("tool: this tool has no `generate`")?;
-            generatedJson(ctx, run(ctx, generateRequest(ctx, request)?))
+            let generated = run(ctx, generateRequest(ctx, request)?);
+            let asked = strings(ctx, request, "asked");
+            if (generated.needs.all(fn(path) => asked.contains(path))) {
+                generatedJson(ctx, generated)
+            } else {
+                // The toolchain asks again with what this answer needs, and
+                // only that answer's modules are read. Writing these would
+                // be work for nothing.
+                generatedJson(ctx, Generated {
+                    modules: [],
+                    diagnostics: generated.diagnostics,
+                    needs: generated.needs,
+                })
+            }
         },
         _ => Json.Null,
     };
@@ -256,6 +274,14 @@ fn typeSchema(value: Json): Option<TypeSchema> {
 
 fn field(item: Json, name: Str): Option<Str> {
     item.get(name).andThen(fn(v) => v.asStr())
+}
+
+/// The strings of the array the request holds under `name`, if it holds one.
+fn strings<C: Allocator>(ctx: C, request: Json, name: Str): [Str] {
+    match (request.get(name).andThen(fn(v) => v.asArray())) {
+        .None => [],
+        .Some(items) => items.filterMap(ctx, fn(item) => item.asStr()),
+    }
 }
 
 fn files<C: Allocator>(ctx: C, request: Json): Result<[(Str, Str)], Str> {

@@ -295,3 +295,55 @@ fn a_release_build_without_the_switch_counts_no_retains() {
     let run = run.ok();
     assert!(!run.stderr.contains("retains="), "{}", run.stderr);
 }
+
+/// Writes one string of `REPEAT` plain characters around a quote, a
+/// backslash, a `$` and a tab, as JSON and as a Buri string literal.
+const QUOTED: &str = r#"from "native" import { NativeHost };
+from "core/buri/ast" import * as ast;
+from "core/io" import * as io;
+from "core/json" import * as json;
+from "core/str" import * as str;
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = host.alloc;
+    let plain = "a".repeat(ctx, REPEAT);
+    let text = str.format(ctx, "${plain}\"${plain}\\${plain}\$${plain}\t${plain}");
+    let quoted = json.stringify(ctx, .Str(text));
+    let decl = ast.LetDecl {
+        name: ast.Name { text: "text", origin: ast.nowhere() },
+        ty: ast.Type { kind: .Named(ast.Name { text: "Str", origin: ast.nowhere() }, []), origin: ast.nowhere() },
+        value: ast.Expr { kind: .Str(text), origin: ast.nowhere() },
+        exported: true,
+        docs: [],
+    };
+    let printed = ast.print(ctx, ast.Module { items: [ast.Item { kind: .Let(decl), origin: ast.nowhere() }], docs: [] });
+    let _ = io.println(host.stdout, "${quoted.length()} ${printed.text.length()}").ignore();
+    .Ok(())
+}
+"#;
+
+/// The allocations a count line names.
+fn allocations(line: &str) -> u64 {
+    line.split_whitespace()
+        .find_map(|w| w.strip_prefix("allocations="))
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("no allocations in {line}"))
+}
+
+/// **Writing a string as JSON or as Buri source allocates the same however
+/// long it is.** The plain characters between escapes are copied as one run
+/// rather than a character at a time, so a string a hundred times longer
+/// costs no more allocations.
+#[test]
+fn quoting_a_string_allocates_the_same_however_long_it_is() {
+    let short = counts("counts-quoted-short", &QUOTED.replace("REPEAT", "4"));
+    let long = counts("counts-quoted-long", &QUOTED.replace("REPEAT", "400"));
+    if short.is_empty() || long.is_empty() {
+        return;
+    }
+    let (short, long) = (allocations(&short), allocations(&long));
+    assert!(
+        long < short + 20,
+        "a string a hundred times longer took {long} allocations to quote, against {short}"
+    );
+}

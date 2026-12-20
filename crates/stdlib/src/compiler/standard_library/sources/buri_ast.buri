@@ -2165,21 +2165,52 @@ fn quote<C: Allocator>(ctx: C, text: Str): Str {
 /// as itself where an emoji sequence holds it, and each `$` escaped too when
 /// `dollar` says so.
 fn escapeText<C: Allocator>(ctx: C, text: Str, dollar: Bool): Str {
-    let cs = text.chars(ctx);
-    cs
-        .mapIndexedCtx(ctx, fn(c, i, ch) => {
-            if (dollar && ch == '$') {
-                "\\$"
-            } else if (inEmojiSequence(cs, i)) {
-                str.fromChars(c, [ch])
-            } else {
-                escapeChar(c, ch)
-            }
-        })
-        .join(ctx, "")
+    escapedFrom(ctx, text, text.chars(ctx), dollar, 0, 0, []).join(ctx, "")
 }
 
-/// The escape a character takes inside a literal, or the character itself.
+/// `pieces`, then `text` from `start` on as [`escapeText`] writes it: each run
+/// of characters that stand for themselves as one slice of `text`, and each
+/// other character as its escape. `at` is the character being looked at.
+fn escapedFrom<C: Allocator>(
+    ctx: C,
+    text: Str,
+    cs: [Char],
+    dollar: Bool,
+    start: Int,
+    at: Int,
+    pieces: [Str],
+): [Str] {
+    match (cs.get(at)) {
+        .None => pieces.push(ctx, text.slice(start, at)),
+        .Some(ch) => {
+            if (dollar && ch == '$') {
+                let run = pieces.push(ctx, text.slice(start, at));
+                escapedFrom(ctx, text, cs, dollar, at + 1, at + 1, run.push(ctx, "\\$"))
+            } else if (standsForItself(ch) || inEmojiSequence(cs, at)) {
+                escapedFrom(ctx, text, cs, dollar, start, at + 1, pieces)
+            } else {
+                let run = pieces.push(ctx, text.slice(start, at));
+                escapedFrom(
+                    ctx,
+                    text,
+                    cs,
+                    dollar,
+                    at + 1,
+                    at + 1,
+                    run.push(ctx, escapeChar(ctx, ch)),
+                )
+            }
+        },
+    }
+}
+
+/// Whether a literal writes the character as itself wherever it stands.
+fn standsForItself(ch: Char): Bool {
+    ch != '"' && ch != '\\' && ch.isPrintable()
+}
+
+/// The escape a character takes inside a literal: one [`standsForItself`]
+/// says no to, and no emoji sequence holds.
 ///
 /// A literal writes every character `Char.isPrintable` says no to as an escape
 /// and every other scalar as itself, the rule `buri format` follows. `\n`,
@@ -2198,11 +2229,9 @@ fn escapeChar<C: Allocator>(ctx: C, ch: Char): Str {
         "\\t"
     } else if (ch == '\0') {
         "\\0"
-    } else if (isUnprintable(ch)) {
+    } else {
         let digits = number.toHex(ctx, ch.toU32().toI64(), 1);
         str.format(ctx, "\\u{${digits}}")
-    } else {
-        str.fromChars(ctx, [ch])
     }
 }
 

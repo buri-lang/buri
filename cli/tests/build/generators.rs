@@ -1077,3 +1077,136 @@ fn on_one_thread_generator_rules_run_one_at_a_time() {
         "the two rules' requests overlapped"
     );
 }
+
+// ---------------------------------------------------------------------------
+// A tool asked again for files
+// ---------------------------------------------------------------------------
+
+/// A generator that follows a chain of files: its input names the first, and
+/// each file's first line names the next, or says `end`. Its module `chain`
+/// exports every text it read, one after another, as a string. While a file is
+/// missing it answers with what it has so far and needs that file.
+const CHAIN_TOOL: &str = r#"from "core/buri/ast" import * as ast;
+from "core/str" import * as str;
+from "core/tool" import { Generated, GenerateRequest };
+from "platform/effect" import { Allocator };
+
+export fn generate<C: Allocator>(ctx: C, request: GenerateRequest<Str>): Generated {
+    let first = request.inputs.get(0).map(fn(i) => i.value.trim()).withDefault("");
+    follow(ctx, request.files, first, "")
+}
+
+fn follow<C: Allocator>(ctx: C, files: [(Str, Str)], path: Str, read: Str): Generated {
+    match (files.find(fn(f) => f.0 == path)) {
+        .None => Generated { modules: [("chain", chain(read))], diagnostics: [], needs: [path] },
+        .Some(file) => {
+            let text = str.format(ctx, "${read}${file.1}");
+            let next = file.1.splitOnce("\n").map(fn(s) => s.0).withDefault(file.1);
+            if (next == "end") {
+                Generated { modules: [("chain", chain(text))], diagnostics: [], needs: [] }
+            } else {
+                follow(ctx, files, next, text)
+            }
+        },
+    }
+}
+
+fn chain(text: Str): ast.Module {
+    let ty = ast.Type {
+        kind: .Named(ast.Name { text: "Str", origin: ast.nowhere() }, []),
+        origin: ast.nowhere(),
+    };
+    let decl = ast.LetDecl {
+        name: ast.Name { text: "chain", origin: ast.nowhere() },
+        ty: ty,
+        value: ast.Expr { kind: .Str(text), origin: ast.nowhere() },
+        exported: true,
+        docs: [],
+    };
+    ast.Module { items: [ast.Item { kind: .Let(decl), origin: ast.nowhere() }], docs: [] }
+}
+"#;
+
+/// The last file of the chain: every character a string literal has to write
+/// as an escape, or may write as itself.
+const CHAIN_END: &str = "end\nquote \" backslash \\ interpolation ${x} dollar $ tab\t \
+                         control \u{1} zero-width \u{200B} family \u{1F469}\u{200D}\u{1F467} é\n";
+
+/// A repository whose library's module is what `CHAIN_TOOL` read from
+/// `lib/wire/a.txt`, `b.txt` and `c.txt`, each of `filler` bytes past its
+/// first line but the last, and a program printing it.
+fn chained(name: &str, filler: usize) -> Scratch {
+    let scratch = Scratch::repo(name);
+    scratch.write("tools/gen/BUILD.buri", "tool {\n    generate {}\n}\n");
+    scratch.write("tools/gen/tool.buri", CHAIN_TOOL);
+    scratch.write(
+        "lib/wire/BUILD.buri",
+        "library {\n    generators: [{ tool: \"//tools/gen\", inputs: [\"start.txt\"] }]\n\n    \
+         visibility: [\"//visibility:public\"]\n}\n",
+    );
+    scratch.write("lib/wire/start.txt", "lib/wire/a.txt\n");
+    let fill = "x".repeat(filler);
+    scratch.write("lib/wire/a.txt", &format!("lib/wire/b.txt\n{fill}\n"));
+    scratch.write("lib/wire/b.txt", &format!("lib/wire/c.txt\n{fill}\n"));
+    scratch.write("lib/wire/c.txt", CHAIN_END);
+    scratch.write(
+        "lib/wire/lib.buri",
+        "from \"//lib/wire/chain\" export { chain };\n",
+    );
+    scratch.write(
+        "cmd/app/BUILD.buri",
+        "binary {\n    dependencies: [\"//lib/wire\"]\n\n    outputs: [{ platform: \"node\" }]\n}\n",
+    );
+    scratch.write(
+        "cmd/app/main.buri",
+        "from \"platform/effect\" import { Allocator, Stdout };\n\
+         from \"node\" import { NodeHost };\n\
+         from \"core/io\" import * as io;\n\
+         from \"//lib/wire\" import { chain };\n\n\
+         export fn main(host: NodeHost): Result<(), Str> {\n  \
+         let ctx = context { Allocator: host.alloc, Stdout: host.stdout };\n  \
+         let _ = io.print(ctx, \"${chain}\").ignore();\n  \
+         .Ok(())\n\
+         }\n",
+    );
+    scratch
+}
+
+/// **A string a tool's module holds reaches the program as the tool had it.**
+/// Quotes, a backslash, a `${` and a lone `$`, a tab, a control character, a
+/// zero-width space and an emoji sequence joined by one all go through the
+/// printer's escapes and come back out of the program unchanged, and so does
+/// the text after a file the tool read changes.
+#[test]
+fn a_string_a_tool_wrote_reaches_the_program_unchanged() {
+    let scratch = chained("generators-chain-escapes", 3);
+    let expected = format!("lib/wire/b.txt\nxxx\nlib/wire/c.txt\nxxx\n{CHAIN_END}");
+    scratch.run(&["run", "//cmd/app"]).ok().says(&expected);
+    let edited = CHAIN_END.replace("dollar $", "dollar $$ {");
+    scratch.write("lib/wire/c.txt", &edited);
+    let expected = format!("lib/wire/b.txt\nxxx\nlib/wire/c.txt\nxxx\n{edited}");
+    scratch.run(&["run", "//cmd/app"]).ok().says(&expected);
+}
+
+/// **A tool asked again for the files it needs writes its module once.**
+/// Following three files takes four requests, and the three answers that
+/// still need a file are thrown away; a tool told what it was already asked
+/// for leaves their modules out. So the bytes the tool answers with are its
+/// last module's and not much more, rather than that module's again for every
+/// file it needed.
+#[test]
+fn a_tool_asked_again_for_files_writes_its_module_once() {
+    const FILLER: usize = 4000;
+    let scratch = chained("generators-chain-answered", FILLER);
+    let built = scratch.run_with_env(&["build", "//lib/wire"], &[("BURI_PROFILE", "1")]);
+    built.ok();
+    assert_eq!(counted(&built, "tool processes"), 1);
+    let answered = counted(&built, "bytes answered by tools");
+    let module = 2 * FILLER as u64;
+    assert!(
+        answered < module * 3 / 2,
+        "four answers to a tool following three files came to {answered} bytes, \
+         for a module of about {module}:\n{}",
+        indent(&built.all())
+    );
+}

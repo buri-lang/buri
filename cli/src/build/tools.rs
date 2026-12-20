@@ -17,7 +17,9 @@
 //! <- {"diagnostics":[...],"needs":[]}
 //! ```
 //!
-//! An answer that `needs` a file is asked again with that file in `files`.
+//! An answer that `needs` a file is asked again with that file in `files`, and
+//! every path needed so far in `asked`. A `generate` answer that needs a path
+//! not in `asked` leaves its modules out, since only the last answer's are read.
 //! Every exchange is cached under the tool's program key and the request, so
 //! editing the tool, the file, or a file it read asks again, and nothing else
 //! does.
@@ -1073,7 +1075,7 @@ fn exchanged(
     // Each round reads at least one file it had not, and a repository holds
     // finitely many; the bound is for a tool whose names never repeat.
     for _round in 0..64 {
-        let request = request(ask, &files);
+        let request = request(ask, &files, &outside);
         let action = match ask.entry {
             "generate" => Action::Generate,
             "format" => Action::Format,
@@ -1110,10 +1112,13 @@ fn exchanged(
             if files.contains_key(need) || outside.iter().any(|o| o == need) {
                 continue;
             }
+            // A path new to this exchange is asked about again, even one that
+            // leaves the repository: an answer that needs a path its request
+            // did not list as asked is written without its modules.
+            fresh = true;
             match local(need) {
                 Some(rel) => {
                     files.insert(need.to_string(), read(&rel));
-                    fresh = true;
                 }
                 None => outside.push(need.to_string()),
             }
@@ -1132,18 +1137,23 @@ fn exchanged(
     Err("the tool kept asking for more files".to_string().into())
 }
 
-/// One round's request line: `entry`, the ask's fields, and each file handed
-/// so far as a `[path, text]` pair, written as [`Value::object`] of them
+/// One round's request line: `entry`, the ask's fields, each file handed so
+/// far as a `[path, text]` pair, and after the first round `asked`, every path
+/// an earlier answer needed, found or not. Written as [`Value::object`] of them
 /// writes, in key order with a later field over an earlier one of its name.
 /// Written straight from the ask, so a round copies none of its inputs.
-fn request(ask: &Ask<'_>, files: &BTreeMap<String, Option<String>>) -> String {
+fn request(ask: &Ask<'_>, files: &BTreeMap<String, Option<String>>, outside: &[String]) -> String {
     use crate::diagnostics::json_str_into;
     enum Field<'v> {
+        Asked,
         Entry,
         Value(&'v Value),
         Files,
     }
     let mut fields = BTreeMap::new();
+    if !files.is_empty() || !outside.is_empty() {
+        fields.insert("asked", Field::Asked);
+    }
     fields.insert("entry", Field::Entry);
     fields.extend(ask.fields.iter().map(|(k, v)| (*k, Field::Value(v))));
     fields.insert("files", Field::Files);
@@ -1156,6 +1166,18 @@ fn request(ask: &Ask<'_>, files: &BTreeMap<String, Option<String>>) -> String {
         json_str_into(&mut out, key);
         out.push(':');
         match field {
+            Field::Asked => {
+                let asked: BTreeSet<&str> =
+                    files.keys().chain(outside).map(String::as_str).collect();
+                out.push('[');
+                for (i, path) in asked.into_iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    json_str_into(&mut out, path);
+                }
+                out.push(']');
+            }
             Field::Entry => json_str_into(&mut out, ask.entry),
             Field::Value(v) => v.write(&mut out),
             Field::Files => {
@@ -1526,15 +1548,24 @@ mod tests {
             ("c.json".to_string(), None),
             ("d.json".to_string(), Some(String::new())),
         ]);
-        for found in [BTreeMap::new(), files] {
+        let outside = ["https://a.example/z.json".to_string()];
+        for (found, outside) in [(BTreeMap::new(), &[][..]), (files, &outside[..])] {
             let mut object = vec![("entry", Value::str(ask.entry))];
+            let asked: BTreeSet<&str> = found.keys().chain(outside).map(String::as_str).collect();
+            if !asked.is_empty() {
+                let asked = asked.into_iter().map(Value::str).collect();
+                object.push(("asked", Value::Array(asked)));
+            }
             object.extend(ask.fields.iter().map(|(k, v)| (*k, v.clone())));
             let present = found.iter().filter_map(|(p, t)| {
                 let t = t.as_ref()?;
                 Some(Value::Array(vec![Value::str(p), Value::str(t)]))
             });
             object.push(("files", Value::Array(present.collect())));
-            assert_eq!(request(&ask, &found), Value::object(object).to_string());
+            assert_eq!(
+                request(&ask, &found, outside),
+                Value::object(object).to_string()
+            );
         }
     }
 

@@ -675,10 +675,27 @@ export fn stringifySorted<C: Allocator>(ctx: C, value: Json): Str {
 
 /// A quoted, escaped string literal.
 export fn quote<C: Allocator>(ctx: C, text: Str): Str {
-    let inner = text.chars(ctx).mapCtx(ctx, fn(c, ch) => escape(c, ch)).join(ctx, "");
-    str.format(ctx, "\"${inner}\"")
+    quoted(ctx, text, 0, 0, ["\""]).push(ctx, "\"").join(ctx, "")
 }
 
+/// `pieces`, then `text` from `start` on with its escapes: each run of
+/// characters that need none as one slice of `text`, and each other character
+/// as its escape. `at` is the character being looked at.
+fn quoted<C: Allocator>(ctx: C, text: Str, start: Int, at: Int, pieces: [Str]): [Str] {
+    match (text.charAt(at)) {
+        .None => pieces.push(ctx, text.slice(start, at)),
+        .Some(c) => {
+            if (c == '"' || c == '\\' || c.toU32().toI64() < 32) {
+                let run = pieces.push(ctx, text.slice(start, at));
+                quoted(ctx, text, at + 1, at + 1, run.push(ctx, escape(ctx, c)))
+            } else {
+                quoted(ctx, text, start, at + 1, pieces)
+            }
+        },
+    }
+}
+
+/// The escape of a character [`quoted`] does not write as itself.
 fn escape<C: Allocator>(ctx: C, c: Char): Str {
     if (c == '"') {
         "\\\""
@@ -690,7 +707,7 @@ fn escape<C: Allocator>(ctx: C, c: Char): Str {
         "\\r"
     } else if (c == '\t') {
         "\\t"
-    } else if (c.toU32().toI64() < 32) {
+    } else {
         // JSON forbids a raw control character in a string, and `\u00XX` is the
         // only way to write the ones without a short spelling.
         let n = c.toU32().toI64();
@@ -698,8 +715,6 @@ fn escape<C: Allocator>(ctx: C, c: Char): Str {
             ctx,
             "\\u00${HEX2.slice(n / 16, n / 16 + 1)}${HEX2.slice(n % 16, n % 16 + 1)}",
         )
-    } else {
-        str.fromChars(ctx, [c])
     }
 }
 
