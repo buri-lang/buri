@@ -230,7 +230,7 @@ pub fn run_making<'m>(
             if let Make::Restore(made) = how {
                 return restored(made, &items, &symbols, *unit_of.get(i));
             }
-            let mut types = Types::default();
+            let mut types = Types::for_function();
             let mut keys = Keys::default();
             let body = f.body().filter(|_| !matches!(how, Make::Stub));
             let (func, steps) = lower_one(
@@ -243,7 +243,7 @@ pub fn run_making<'m>(
             let made = (keep | cfg!(debug_assertions))
                 .then(|| Box::new(pack(program, &func, &types.list, &keys, &steps)))
                 .filter(|_| keep);
-            (func, Local::List(types.list), keys, steps, made)
+            (func, Local::List(types.into_list()), keys, steps, made)
         },
         |(mut func, local, local_keys, steps, made): Lowered1| {
             let remap = match local {
@@ -683,7 +683,30 @@ pub(super) struct Types {
     named: bool,
 }
 
+thread_local! {
+    /// The maps of the last function's table this thread lowered, emptied.
+    static SPARE: std::cell::Cell<Option<Types>> = const { std::cell::Cell::new(None) };
+}
+
 impl Types {
+    /// A function's own table. It reuses the maps the thread's last function
+    /// grew, so they don't grow again from nothing for every function.
+    fn for_function() -> Types {
+        SPARE.take().unwrap_or_default()
+    }
+
+    /// The function's types, handing its emptied maps to the next function.
+    fn into_list(mut self) -> TypeList {
+        let list = std::mem::take(&mut self.list);
+        self.records.clear();
+        self.enums.clear();
+        self.lists.clear();
+        self.fns.clear();
+        self.shapes.clear();
+        SPARE.set(Some(self));
+        list
+    }
+
     /// The program's table, which names what it interns.
     fn named() -> Types {
         Types {
