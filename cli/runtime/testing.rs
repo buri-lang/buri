@@ -4130,8 +4130,14 @@ pub extern "C" fn buri_rt_test_enter(index: i64) -> i32 {
     }
     runner().at = index;
     BLOCK_STARTED.store(now(), std::sync::atomic::Ordering::Relaxed);
-    BLOCK_TIMER.get_or_init(|| block_time);
-    FAILURE_LINE.get_or_init(|| write_failure);
+    BURI_RT_BLOCK_TIMER.store(
+        block_time as *const () as *mut (),
+        std::sync::atomic::Ordering::Release,
+    );
+    BURI_RT_FAILURE_LINE.store(
+        write_failure as *const () as *mut (),
+        std::sync::atomic::Ordering::Release,
+    );
     1
 }
 
@@ -4142,12 +4148,20 @@ static BLOCK_STARTED: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI6
 /// [`block_time`], for [`write_failure`]. Reached through this rather than by
 /// name because every program links the abort path, and only a test binary
 /// needs the clock: a hello world stays the size it was.
-static BLOCK_TIMER: std::sync::OnceLock<fn() -> i64> = std::sync::OnceLock::new();
+/// [`block_time`], for [`write_failure`]. `no_mangle` prevents LTO/GlobalOpt
+/// from devirtualizing the indirect call in [`note_failure`] into a direct
+/// reference to [`write_failure`], keeping test-runner formatting out of
+/// non-test binaries.
+#[unsafe(no_mangle)]
+static BURI_RT_BLOCK_TIMER: std::sync::atomic::AtomicPtr<()> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 
 /// [`write_failure`], for [`note_failure`], set where a block is entered, for
-/// [`BLOCK_TIMER`]'s reason: only a test binary writes the line, and a program
-/// with no `test` block links none of it.
-static FAILURE_LINE: std::sync::OnceLock<fn(&[&[u8]])> = std::sync::OnceLock::new();
+/// [`BURI_RT_BLOCK_TIMER`]'s reason: only a test binary writes the line, and a
+/// program with no `test` block links none of it.
+#[unsafe(no_mangle)]
+static BURI_RT_FAILURE_LINE: std::sync::atomic::AtomicPtr<()> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 
 /// The process's monotonic clock, in nanoseconds.
 fn now() -> i64 {
@@ -4373,7 +4387,10 @@ fn note_left(index: i64) {
 /// call here attributes all of them, and the message the runner prints is the
 /// one the process was going to print anyway.
 pub(crate) fn note_failure(parts: &[&[u8]]) {
-    if let Some(write) = FAILURE_LINE.get() {
+    let f = core::hint::black_box(BURI_RT_FAILURE_LINE.load(std::sync::atomic::Ordering::Acquire));
+    if !f.is_null() {
+        // SAFETY: `BURI_RT_FAILURE_LINE` only stores `write_failure as fn(&[&[u8]])`.
+        let write: fn(&[&[u8]]) = unsafe { std::mem::transmute(f) };
         write(parts);
     }
 }
@@ -4397,7 +4414,11 @@ fn write_failure(parts: &[&[u8]]) {
         message.push_str(&String::from_utf8_lossy(part));
     }
     let mut line = format!("{{\"i\":{at},");
-    if let Some(time) = BLOCK_TIMER.get() {
+    let timer =
+        core::hint::black_box(BURI_RT_BLOCK_TIMER.load(std::sync::atomic::Ordering::Acquire));
+    if !timer.is_null() {
+        // SAFETY: `BURI_RT_BLOCK_TIMER` only stores `block_time as fn() -> i64`.
+        let time: fn() -> i64 = unsafe { std::mem::transmute(timer) };
         line.push_str(&format!("\"ns\":{},", time()));
     }
     line.push_str("\"message\":");
@@ -4976,7 +4997,10 @@ pub extern "C" fn buri_rt_test_replay() -> u8 {
     replay.note = None;
     drop(replay);
     if resume_at().is_some() {
-        FAILURE_LINE.get_or_init(|| write_failure);
+        BURI_RT_FAILURE_LINE.store(
+            write_failure as *const () as *mut (),
+            std::sync::atomic::Ordering::Release,
+        );
     }
     WATERMARK.store(lock().len(), std::sync::atomic::Ordering::Relaxed);
     1

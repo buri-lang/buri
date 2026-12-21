@@ -52,7 +52,7 @@ pub static buri_rt_releases: AtomicU64 = AtomicU64::new(0);
 
 /// Whether this process was asked to count.
 pub(crate) fn asked() -> bool {
-    std::env::var_os("BURI_RT_COUNTS").is_some_and(|v| v == "1")
+    crate::memory::env_eq(c"BURI_RT_COUNTS", b"1")
 }
 
 /// A copy of `bytes` bytes, seen while counting.
@@ -68,39 +68,31 @@ pub(crate) fn map_copied() {
 
 /// Prints the counts. Registered with `atexit` when counting starts.
 pub(crate) extern "C" fn report() {
-    use std::io::Write as _;
     crate::host::buri_rt_flush();
-    let err = std::io::stderr();
-    let mut err = err.lock();
-    #[cfg(not(feature = "rc-counts"))]
-    let _ = writeln!(
-        err,
-        "buri counts: allocations={} copies={} copied-bytes={} map-copies={}",
-        crate::memory::allocated_blocks(),
-        COPIES.load(Ordering::Relaxed),
-        COPIED_BYTES.load(Ordering::Relaxed),
-        MAP_COPIES.load(Ordering::Relaxed),
-    );
+    let allocs = crate::memory::HeapDigits::of(crate::memory::allocated_blocks());
+    let copies = crate::memory::HeapDigits::of(COPIES.load(Ordering::Relaxed));
+    let copied_bytes = crate::memory::HeapDigits::of(COPIED_BYTES.load(Ordering::Relaxed));
+    let map_copies = crate::memory::HeapDigits::of(MAP_COPIES.load(Ordering::Relaxed));
+    crate::overflow::write_all(2, b"buri counts: allocations=");
+    crate::overflow::write_all(2, allocs.as_bytes());
+    crate::overflow::write_all(2, b" copies=");
+    crate::overflow::write_all(2, copies.as_bytes());
+    crate::overflow::write_all(2, b" copied-bytes=");
+    crate::overflow::write_all(2, copied_bytes.as_bytes());
+    crate::overflow::write_all(2, b" map-copies=");
+    crate::overflow::write_all(2, map_copies.as_bytes());
     #[cfg(feature = "rc-counts")]
-    let _ = writeln!(
-        err,
-        "buri counts: allocations={} copies={} copied-bytes={} map-copies={}{}",
-        crate::memory::allocated_blocks(),
-        COPIES.load(Ordering::Relaxed),
-        COPIED_BYTES.load(Ordering::Relaxed),
-        MAP_COPIES.load(Ordering::Relaxed),
-        retains_and_releases(),
-    );
-    let _ = err.flush();
-}
-
-/// The line's end: nothing, unless `rc-counts` code counted something.
-#[cfg(feature = "rc-counts")]
-fn retains_and_releases() -> String {
-    let retains = buri_rt_retains.load(Ordering::Relaxed);
-    let releases = buri_rt_releases.load(Ordering::Relaxed);
-    if retains == 0 && releases == 0 {
-        return String::new();
+    {
+        let retains = buri_rt_retains.load(Ordering::Relaxed);
+        let releases = buri_rt_releases.load(Ordering::Relaxed);
+        if retains != 0 || releases != 0 {
+            let r = crate::memory::HeapDigits::of(retains);
+            let d = crate::memory::HeapDigits::of(releases);
+            crate::overflow::write_all(2, b" retains=");
+            crate::overflow::write_all(2, r.as_bytes());
+            crate::overflow::write_all(2, b" releases=");
+            crate::overflow::write_all(2, d.as_bytes());
+        }
     }
-    format!(" retains={retains} releases={releases}")
+    crate::overflow::write_all(2, b"\n");
 }

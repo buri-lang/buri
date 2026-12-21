@@ -6,7 +6,297 @@
 //! lock-order inversions. Without it these are `std`'s types themselves.
 
 #[cfg(not(feature = "valgrind"))]
-pub use std::sync::{Condvar, Mutex, MutexGuard};
+pub use posix::{Condvar, Mutex, MutexGuard};
+
+#[cfg(not(feature = "valgrind"))]
+mod posix {
+    use std::cell::UnsafeCell;
+    use std::ffi::c_void;
+    use std::ops::{Deref, DerefMut};
+    use std::sync::atomic::{AtomicPtr, Ordering};
+    use std::sync::{LockResult, TryLockError, TryLockResult};
+    use std::time::Duration;
+
+    /// Enough space for `pthread_mutex_t` on macOS (64B) and Linux x86_64/arm64 (40/48B).
+    const MUTEX_BYTES: usize = 64;
+    /// Enough space for `pthread_cond_t` on macOS (48B) and Linux x86_64/arm64 (48B).
+    const COND_BYTES: usize = 64;
+    const CLOCK_REALTIME: i32 = 0;
+    #[cfg(target_os = "macos")]
+    const ETIMEDOUT: i32 = 60;
+    #[cfg(target_os = "linux")]
+    const ETIMEDOUT: i32 = 110;
+
+    #[repr(C)]
+    struct Timespec {
+        tv_sec: i64,
+        tv_nsec: i64,
+    }
+
+    unsafe extern "C" {
+        fn calloc(count: usize, size: usize) -> *mut c_void;
+        fn free(ptr: *mut c_void);
+        fn pthread_mutex_init(mutex: *mut c_void, attr: *const c_void) -> i32;
+        fn pthread_mutex_destroy(mutex: *mut c_void) -> i32;
+        fn pthread_mutex_lock(mutex: *mut c_void) -> i32;
+        fn pthread_mutex_trylock(mutex: *mut c_void) -> i32;
+        fn pthread_mutex_unlock(mutex: *mut c_void) -> i32;
+        fn pthread_cond_init(cond: *mut c_void, attr: *const c_void) -> i32;
+        fn pthread_cond_destroy(cond: *mut c_void) -> i32;
+        fn pthread_cond_wait(cond: *mut c_void, mutex: *mut c_void) -> i32;
+        fn pthread_cond_timedwait(
+            cond: *mut c_void,
+            mutex: *mut c_void,
+            abstime: *const Timespec,
+        ) -> i32;
+        fn pthread_cond_signal(cond: *mut c_void) -> i32;
+        fn pthread_cond_broadcast(cond: *mut c_void) -> i32;
+        fn clock_gettime(clock_id: i32, tp: *mut Timespec) -> i32;
+    }
+
+    /// Returned by [`Condvar::wait_timeout`].
+    pub struct WaitTimeoutResult(bool);
+
+    impl WaitTimeoutResult {
+        #[allow(dead_code)]
+        pub fn timed_out(&self) -> bool {
+            self.0
+        }
+    }
+
+    /// Movable, `const`-constructible POSIX mutex backed by a lazily `calloc`ed
+    /// `pthread_mutex_t`, avoiding `std::sync`'s `OnceBox` -> `handle_alloc_error`
+    /// -> `std::backtrace_rs` dependency chain.
+    pub struct Mutex<T: ?Sized> {
+        raw: AtomicPtr<c_void>,
+        data: UnsafeCell<T>,
+    }
+
+    // SAFETY: `Mutex<T>` synchronizes all access to `data`.
+    unsafe impl<T: ?Sized + Send> Send for Mutex<T> {}
+    // SAFETY: `Mutex<T>` synchronizes all access to `data`.
+    unsafe impl<T: ?Sized + Send> Sync for Mutex<T> {}
+
+    pub struct MutexGuard<'a, T: ?Sized> {
+        lock: &'a Mutex<T>,
+        raw: *mut c_void,
+    }
+
+    // SAFETY: `MutexGuard` is only `Sync` when `T: Sync`, matching `std::sync::MutexGuard`.
+    unsafe impl<T: ?Sized + Sync> Sync for MutexGuard<'_, T> {}
+
+    impl<T> Mutex<T> {
+        pub const fn new(value: T) -> Self {
+            Self {
+                raw: AtomicPtr::new(std::ptr::null_mut()),
+                data: UnsafeCell::new(value),
+            }
+        }
+    }
+
+    impl<T: ?Sized> Mutex<T> {
+        fn get_raw(&self) -> *mut c_void {
+            let p = self.raw.load(Ordering::Acquire);
+            if !p.is_null() {
+                return p;
+            }
+            // SAFETY: allocates zeroed storage for `pthread_mutex_t`.
+            let fresh = unsafe { calloc(1, MUTEX_BYTES) };
+            if fresh.is_null() {
+                crate::abort::buri_rt_abort_oom(MUTEX_BYTES as u64);
+            }
+            // SAFETY: `fresh` is freshly allocated and valid for `MUTEX_BYTES`.
+            unsafe { pthread_mutex_init(fresh, std::ptr::null()) };
+            match self.raw.compare_exchange(
+                std::ptr::null_mut(),
+                fresh,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => fresh,
+                Err(existing) => {
+                    // SAFETY: `fresh` was never published to another thread.
+                    unsafe {
+                        pthread_mutex_destroy(fresh);
+                        free(fresh);
+                    }
+                    existing
+                }
+            }
+        }
+
+        pub fn lock(&self) -> LockResult<MutexGuard<'_, T>> {
+            let raw = self.get_raw();
+            // SAFETY: `raw` is an initialized `pthread_mutex_t`.
+            unsafe { pthread_mutex_lock(raw) };
+            Ok(MutexGuard { lock: self, raw })
+        }
+
+        pub fn try_lock(&self) -> TryLockResult<MutexGuard<'_, T>> {
+            let raw = self.get_raw();
+            // SAFETY: `raw` is an initialized `pthread_mutex_t`.
+            if unsafe { pthread_mutex_trylock(raw) } == 0 {
+                Ok(MutexGuard { lock: self, raw })
+            } else {
+                Err(TryLockError::WouldBlock)
+            }
+        }
+    }
+
+    impl<T: ?Sized> Drop for Mutex<T> {
+        fn drop(&mut self) {
+            let raw = *self.raw.get_mut();
+            if !raw.is_null() {
+                // SAFETY: `&mut self` guarantees exclusive ownership at drop.
+                unsafe {
+                    pthread_mutex_destroy(raw);
+                    free(raw);
+                }
+            }
+        }
+    }
+
+    impl<T: ?Sized> Deref for MutexGuard<'_, T> {
+        type Target = T;
+        fn deref(&self) -> &T {
+            // SAFETY: the mutex is held by this guard.
+            unsafe { &*self.lock.data.get() }
+        }
+    }
+
+    impl<T: ?Sized> DerefMut for MutexGuard<'_, T> {
+        fn deref_mut(&mut self) -> &mut T {
+            // SAFETY: the mutex is held exclusively by this guard.
+            unsafe { &mut *self.lock.data.get() }
+        }
+    }
+
+    impl<T: ?Sized> Drop for MutexGuard<'_, T> {
+        fn drop(&mut self) {
+            // SAFETY: this guard holds `self.raw`.
+            unsafe { pthread_mutex_unlock(self.raw) };
+        }
+    }
+
+    /// Movable, `const`-constructible POSIX condvar backed by a lazily `calloc`ed
+    /// `pthread_cond_t`.
+    pub struct Condvar {
+        raw: AtomicPtr<c_void>,
+    }
+
+    // SAFETY: `pthread_cond_t` is thread-safe once initialized.
+    unsafe impl Send for Condvar {}
+    // SAFETY: `pthread_cond_t` is thread-safe once initialized.
+    unsafe impl Sync for Condvar {}
+
+    impl Condvar {
+        pub const fn new() -> Self {
+            Self {
+                raw: AtomicPtr::new(std::ptr::null_mut()),
+            }
+        }
+
+        fn get_raw(&self) -> *mut c_void {
+            let p = self.raw.load(Ordering::Acquire);
+            if !p.is_null() {
+                return p;
+            }
+            // SAFETY: allocates zeroed storage for `pthread_cond_t`.
+            let fresh = unsafe { calloc(1, COND_BYTES) };
+            if fresh.is_null() {
+                crate::abort::buri_rt_abort_oom(COND_BYTES as u64);
+            }
+            // SAFETY: `fresh` is freshly allocated and valid for `COND_BYTES`.
+            unsafe { pthread_cond_init(fresh, std::ptr::null()) };
+            match self.raw.compare_exchange(
+                std::ptr::null_mut(),
+                fresh,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => fresh,
+                Err(existing) => {
+                    // SAFETY: `fresh` was never published to another thread.
+                    unsafe {
+                        pthread_cond_destroy(fresh);
+                        free(fresh);
+                    }
+                    existing
+                }
+            }
+        }
+
+        pub fn wait<'a, T>(&self, guard: MutexGuard<'a, T>) -> LockResult<MutexGuard<'a, T>> {
+            let raw = self.get_raw();
+            // SAFETY: `raw` is an initialized condvar and `guard.raw` is locked by this thread.
+            unsafe { pthread_cond_wait(raw, guard.raw) };
+            Ok(guard)
+        }
+
+        #[allow(dead_code)]
+        pub fn wait_timeout<'a, T>(
+            &self,
+            guard: MutexGuard<'a, T>,
+            timeout: Duration,
+        ) -> LockResult<(MutexGuard<'a, T>, WaitTimeoutResult)> {
+            let raw = self.get_raw();
+            let mut ts = Timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
+            // SAFETY: `ts` is a valid writable `Timespec`.
+            unsafe { clock_gettime(CLOCK_REALTIME, &raw mut ts) };
+            let add_secs = i64::try_from(timeout.as_secs()).unwrap_or(i64::MAX);
+            let total_nsec = ts.tv_nsec.saturating_add(i64::from(timeout.subsec_nanos()));
+            let (carry, nsec) = if total_nsec >= 1_000_000_000 {
+                (1, total_nsec.saturating_sub(1_000_000_000))
+            } else {
+                (0, total_nsec)
+            };
+            ts.tv_nsec = nsec;
+            ts.tv_sec = ts.tv_sec.saturating_add(add_secs).saturating_add(carry);
+            // SAFETY: `raw`, `guard.raw`, and `ts` are valid.
+            let rc = unsafe { pthread_cond_timedwait(raw, guard.raw, &raw const ts) };
+            Ok((guard, WaitTimeoutResult(rc == ETIMEDOUT)))
+        }
+
+        #[allow(dead_code)]
+        pub fn notify_one(&self) {
+            let raw = self.raw.load(Ordering::Acquire);
+            if !raw.is_null() {
+                // SAFETY: `raw` is an initialized condvar.
+                unsafe { pthread_cond_signal(raw) };
+            }
+        }
+
+        pub fn notify_all(&self) {
+            let raw = self.raw.load(Ordering::Acquire);
+            if !raw.is_null() {
+                // SAFETY: `raw` is an initialized condvar.
+                unsafe { pthread_cond_broadcast(raw) };
+            }
+        }
+    }
+
+    impl Default for Condvar {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    impl Drop for Condvar {
+        fn drop(&mut self) {
+            let raw = *self.raw.get_mut();
+            if !raw.is_null() {
+                // SAFETY: `&mut self` guarantees exclusive ownership at drop.
+                unsafe {
+                    pthread_cond_destroy(raw);
+                    free(raw);
+                }
+            }
+        }
+    }
+}
 
 #[cfg(feature = "valgrind")]
 pub use reported::{Condvar, Mutex, MutexGuard, close};

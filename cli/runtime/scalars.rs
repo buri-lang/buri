@@ -89,6 +89,43 @@ const STRIDE: usize = 64;
 /// How many indices are kept at once.
 const SLOTS: usize = 4;
 
+unsafe extern "C" {
+    fn malloc(size: usize) -> *mut core::ffi::c_void;
+    fn free(ptr: *mut core::ffi::c_void);
+}
+
+/// Heap-backed `u32` slice allocated via `malloc`, avoiding `alloc::vec::Vec`
+/// capacity-overflow panic machinery in small native binaries.
+struct Marks {
+    ptr: *mut u32,
+    len: usize,
+}
+
+// SAFETY: `Marks` owns its `malloc`ed buffer exclusively; `Kept` guards access
+// with `KEPT`.
+unsafe impl Send for Marks {}
+
+impl Marks {
+    fn as_slice(&self) -> &[u32] {
+        if self.ptr.is_null() || self.len == 0 {
+            return &[];
+        }
+        // SAFETY: `self.ptr` points to `self.len` initialised `u32`s until drop.
+        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+    }
+}
+
+impl Drop for Marks {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            // SAFETY: `self.ptr` came from `malloc` in `Index::build`.
+            unsafe { free(self.ptr.cast()) };
+            self.ptr = std::ptr::null_mut();
+            self.len = 0;
+        }
+    }
+}
+
 /// What one pass over a view recorded.
 struct Index {
     /// The block the view is in, as an address.
@@ -99,7 +136,7 @@ struct Index {
     len: usize,
     /// `marks[k]` is how many scalars start in the first `k * STRIDE` bytes,
     /// for every `k` from `0` to `len / STRIDE`.
-    marks: Vec<u32>,
+    marks: Marks,
 }
 
 struct Kept {
@@ -172,20 +209,32 @@ fn count_starts(bytes: &[u8]) -> usize {
 impl Index {
     fn build(base: usize, bytes: &[u8]) -> Index {
         scanned(bytes.len());
-        let mut marks = Vec::with_capacity(bytes.len() / STRIDE + 1);
+        let count = bytes.len() / STRIDE + 1;
+        let alloc_bytes = count.saturating_mul(size_of::<u32>());
+        // SAFETY: `alloc_bytes > 0` because `count >= 1`.
+        let raw = unsafe { malloc(alloc_bytes) }.cast::<u32>();
+        if raw.is_null() {
+            crate::abort::buri_rt_abort_oom(alloc_bytes as u64);
+        }
         let mut seen = 0u32;
-        marks.push(0);
+        // SAFETY: `raw` has room for `count` `u32`s (`count >= 1`).
+        unsafe { raw.write(0) };
+        let mut i = 1usize;
         for run in bytes.as_chunks::<STRIDE>().0 {
             // At most `STRIDE` per run, and the caller refused a view whose
             // byte count does not fit a `u32`.
             seen = seen.wrapping_add(count_starts(run) as u32);
-            marks.push(seen);
+            if i < count {
+                // SAFETY: `i < count`, inside the allocated buffer.
+                unsafe { raw.add(i).write(seen) };
+                i += 1;
+            }
         }
         Index {
             base,
             start: bytes.as_ptr() as usize,
             len: bytes.len(),
-            marks,
+            marks: Marks { ptr: raw, len: i },
         }
     }
 
@@ -210,7 +259,7 @@ impl Index {
     /// As [`Index::bytes`].
     unsafe fn scalars_before(&self, at: usize) -> usize {
         let k = at / STRIDE;
-        let mark = self.marks.get(k).copied().unwrap_or(0) as usize;
+        let mark = self.marks.as_slice().get(k).copied().unwrap_or(0) as usize;
         // SAFETY: forwarded.
         let bytes = unsafe { self.bytes() };
         mark + count_starts(bytes.get(k * STRIDE..at).unwrap_or(&[]))
@@ -224,11 +273,11 @@ impl Index {
     unsafe fn offset_of(&self, g: usize) -> usize {
         // The last run whose count before it is at most `g`: the run after it
         // has more than `g` scalars before it, so scalar `g` starts in this one.
-        let k = self
-            .marks
+        let marks = self.marks.as_slice();
+        let k = marks
             .partition_point(|m| *m as usize <= g)
             .saturating_sub(1);
-        let mut seen = self.marks.get(k).copied().unwrap_or(0) as usize;
+        let mut seen = marks.get(k).copied().unwrap_or(0) as usize;
         // SAFETY: forwarded.
         let bytes = unsafe { self.bytes() };
         let from = k * STRIDE;
@@ -276,6 +325,7 @@ fn with_index<T>(base: *mut u8, bytes: &[u8], answer: impl FnOnce(&Index, usize)
             if let Some(s) = kept.slots.get_mut(slot) {
                 *s = Some(Index::build(key, bytes));
             }
+            BURI_RT_SCALARS_FORGET.store(forget_slow as *const () as *mut (), Ordering::Release);
             INDEXED.store(true, Ordering::Relaxed);
             crate::memory::gate(crate::memory::GATE_INDEXED);
             if let Some(k) = KEYS.get(slot) {
@@ -370,6 +420,11 @@ fn walk(bytes: &[u8], index: usize) -> usize {
     bytes.len()
 }
 
+/// Indirect hook for [`forget_slow`], installed when a scalar index is built.
+#[unsafe(no_mangle)]
+static BURI_RT_SCALARS_FORGET: std::sync::atomic::AtomicPtr<()> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
 /// Drop every index of the block at `p`, because its bytes are about to change
 /// or the block is about to go back. The module header lists the callers.
 ///
@@ -378,7 +433,12 @@ fn walk(bytes: &[u8], index: usize) -> usize {
 #[inline]
 pub(crate) fn forget(p: *mut u8) {
     if indexed(p) {
-        forget_slow(p as usize);
+        let f = core::hint::black_box(BURI_RT_SCALARS_FORGET.load(Ordering::Acquire));
+        if !f.is_null() {
+            // SAFETY: `BURI_RT_SCALARS_FORGET` only stores `forget_slow as fn(usize)`.
+            let slow: fn(usize) = unsafe { std::mem::transmute(f) };
+            slow(p as usize);
+        }
     }
 }
 

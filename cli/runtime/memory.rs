@@ -15,8 +15,27 @@ use crate::abort::buri_rt_abort_oom;
 use crate::allocator::valgrind;
 use crate::sync::{Mutex, MutexGuard};
 use std::alloc::{GlobalAlloc, Layout};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+
+/// Look up an environment variable via POSIX `getenv`, avoiding `std::env`
+/// (which pulls `Vec`/`String`/`alloc` error paths into every binary).
+pub(crate) fn env_bytes(name: &core::ffi::CStr) -> Option<&'static [u8]> {
+    unsafe extern "C" {
+        fn getenv(name: *const core::ffi::c_char) -> *const core::ffi::c_char;
+    }
+    // SAFETY: `name` is a valid NUL-terminated C string.
+    let ptr = unsafe { getenv(name.as_ptr()) };
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: `getenv` returns a NUL-terminated string valid for the process.
+    Some(unsafe { core::ffi::CStr::from_ptr(ptr) }.to_bytes())
+}
+
+/// Whether environment variable `name` is set to `want`.
+pub(crate) fn env_eq(name: &core::ffi::CStr, want: &[u8]) -> bool {
+    env_bytes(name) == Some(want)
+}
 
 /// The installed allocator, with the calling thread's heap looked up inline
 /// rather than through the call `allocator::TaskAllocator` makes for it.
@@ -189,13 +208,137 @@ fn maps(size: usize) -> bool {
     size >= MAPPED_MIN && !valgrind::reroutes()
 }
 
+/// Minimal sorted `usize` list backed by `realloc`, avoiding `std::sync::Mutex<Vec<usize>>`.
+struct MappedList {
+    ptr: *mut usize,
+    len: usize,
+    cap: usize,
+}
+
+// SAFETY: `MappedList` uniquely owns its `realloc` allocation and is guarded by `MAPPED`.
+unsafe impl Send for MappedList {}
+
+impl MappedList {
+    const fn new() -> Self {
+        Self {
+            ptr: std::ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        }
+    }
+
+    fn as_slice(&self) -> &[usize] {
+        if self.ptr.is_null() || self.len == 0 {
+            &[]
+        } else {
+            // SAFETY: `self.len <= self.cap` initialized `usize` entries.
+            unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+        }
+    }
+
+    fn binary_search(&self, needle: usize) -> Result<usize, usize> {
+        let s = self.as_slice();
+        let mut lo = 0usize;
+        let mut hi = s.len();
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            // SAFETY: `mid < hi <= s.len()`.
+            let v = unsafe { *s.as_ptr().add(mid) };
+            if v < needle {
+                lo = mid + 1;
+            } else if v > needle {
+                hi = mid;
+            } else {
+                return Ok(mid);
+            }
+        }
+        Err(lo)
+    }
+
+    fn insert_sorted(&mut self, value: usize) {
+        unsafe extern "C" {
+            fn realloc(ptr: *mut core::ffi::c_void, size: usize) -> *mut core::ffi::c_void;
+        }
+        let at = match self.binary_search(value) {
+            Ok(i) | Err(i) => i,
+        };
+        if self.len == self.cap {
+            let next_cap = if self.cap == 0 { 16 } else { self.cap * 2 };
+            let bytes = next_cap * size_of::<usize>();
+            // SAFETY: `self.ptr` is null or came from `realloc`.
+            let next = unsafe { realloc(self.ptr.cast(), bytes) }.cast::<usize>();
+            if next.is_null() {
+                buri_rt_abort_oom(bytes as u64);
+            }
+            self.ptr = next;
+            self.cap = next_cap;
+        }
+        // SAFETY: `at <= self.len < self.cap`.
+        unsafe {
+            if at < self.len {
+                std::ptr::copy(self.ptr.add(at), self.ptr.add(at + 1), self.len - at);
+            }
+            self.ptr.add(at).write(value);
+        }
+        self.len += 1;
+    }
+
+    fn push(&mut self, value: usize) {
+        unsafe extern "C" {
+            fn realloc(ptr: *mut core::ffi::c_void, size: usize) -> *mut core::ffi::c_void;
+        }
+        if self.len == self.cap {
+            let next_cap = if self.cap == 0 { 16 } else { self.cap * 2 };
+            let bytes = next_cap * size_of::<usize>();
+            // SAFETY: `self.ptr` is null or came from `realloc`.
+            let next = unsafe { realloc(self.ptr.cast(), bytes) }.cast::<usize>();
+            if next.is_null() {
+                buri_rt_abort_oom(bytes as u64);
+            }
+            self.ptr = next;
+            self.cap = next_cap;
+        }
+        // SAFETY: `self.len < self.cap`.
+        unsafe { self.ptr.add(self.len).write(value) };
+        self.len += 1;
+    }
+
+    fn retain_ne(&mut self, target: usize) {
+        let mut dst = 0usize;
+        for src in 0..self.len {
+            // SAFETY: `src < self.len <= self.cap`.
+            let v = unsafe { *self.ptr.add(src) };
+            if v != target {
+                if dst != src {
+                    // SAFETY: `dst < src < self.len`.
+                    unsafe { self.ptr.add(dst).write(v) };
+                }
+                dst += 1;
+            }
+        }
+        self.len = dst;
+    }
+
+    fn remove_value(&mut self, value: usize) {
+        if let Ok(at) = self.binary_search(value) {
+            self.len -= 1;
+            // SAFETY: `at <= self.len` after decrement.
+            unsafe {
+                if at < self.len {
+                    std::ptr::copy(self.ptr.add(at + 1), self.ptr.add(at), self.len - at);
+                }
+            }
+        }
+    }
+}
+
 /// Every mapped block's start, sorted. A process has a handful of them, and
 /// only a large block's allocation, growth and free look here.
-static MAPPED: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+static MAPPED: Mutex<MappedList> = Mutex::new(MappedList::new());
 
 /// [`MAPPED`], locked. Nothing panics while holding it, but a poisoned list
 /// is still right.
-fn mapped_list() -> std::sync::MutexGuard<'static, Vec<usize>> {
+fn mapped_list() -> MutexGuard<'static, MappedList> {
     MAPPED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -204,7 +347,7 @@ fn mapped_list() -> std::sync::MutexGuard<'static, Vec<usize>> {
 /// Whether the block of `size` bytes at `raw` is mapped.
 #[inline(always)]
 fn is_mapped(raw: *mut u8, size: usize) -> bool {
-    maps(size) && mapped_list().binary_search(&(raw as usize)).is_ok()
+    maps(size) && mapped_list().binary_search(raw as usize).is_ok()
 }
 
 /// Whether this thread's allocation is [`alloc_growing`]'s.
@@ -315,8 +458,7 @@ fn map_block(size: usize) -> *mut u8 {
         at.cast::<Mapping>().write(Mapping { len, clean: 0 });
         let raw = at.add(size_of::<Mapping>());
         let mut list = mapped_list();
-        let at = list.partition_point(|&b| b < raw as usize);
-        list.insert(at, raw as usize);
+        list.insert_sorted(raw as usize);
         drop(list);
         map_handed_out(raw, size);
         raw
@@ -331,9 +473,7 @@ fn map_block(size: usize) -> *mut u8 {
 #[inline(never)]
 unsafe fn unmap_block(raw: *mut u8) {
     let mut list = mapped_list();
-    if let Ok(at) = list.binary_search(&(raw as usize)) {
-        list.remove(at);
-    }
+    list.remove_value(raw as usize);
     drop(list);
     // SAFETY: the caller's contract: the whole mapping, from its start.
     unsafe {
@@ -952,9 +1092,9 @@ static RETIRED_TALLY: [AtomicU64; TALLY_WORDS] = [const { AtomicU64::new(0) }; T
 /// The address of every open tally's `words`. A thread leaves under this lock,
 /// folding its counts into [`RETIRED_TALLY`], so a sum taken under it counts
 /// each thread exactly once.
-static OPEN_TALLIES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+static OPEN_TALLIES: Mutex<MappedList> = Mutex::new(MappedList::new());
 
-fn open_tallies() -> MutexGuard<'static, Vec<usize>> {
+fn open_tallies() -> MutexGuard<'static, MappedList> {
     match OPEN_TALLIES.lock() {
         Ok(g) => g,
         Err(poisoned) => poisoned.into_inner(),
@@ -1040,7 +1180,7 @@ impl Tally {
         if self.state.get() == TALLY_NEW {
             // The drain closes the tally at thread exit, so a thread that can
             // no longer register one never opens it.
-            if CACHE_DRAIN.try_with(|_| ()).is_ok() {
+            if register_cache_drain() {
                 open_tallies().push(std::ptr::from_ref(self) as usize);
                 self.state.set(TALLY_OPEN);
                 return;
@@ -1072,7 +1212,7 @@ fn close_tally(t: &Tally) {
             retired.fetch_add(w, Ordering::Relaxed);
         }
         let me = std::ptr::from_ref(t) as usize;
-        open.retain(|&a| a != me);
+        open.retain_ne(me);
     }
     t.state.set(TALLY_CLOSED);
 }
@@ -1094,7 +1234,7 @@ fn tallied() -> [u64; TALLY_WORDS] {
 fn summed() -> [u64; TALLY_WORDS] {
     let open = open_tallies();
     let mut sum: [u64; TALLY_WORDS] = RETIRED_TALLY.each_ref().map(|w| w.load(Ordering::Relaxed));
-    for &a in open.iter() {
+    for &a in open.as_slice() {
         // SAFETY: an address stays in the list only while its thread is alive,
         // and it leaves under the lock this holds.
         let tally = unsafe { &*(a as *const Tally) };
@@ -1238,12 +1378,24 @@ pub extern "C" fn buri_rt_alloc_zeroed(payload: u64) -> *mut u8 {
 /// [`alloc_cached`] where the cache's fast path must not run: a scope is open,
 /// the heap check is on or undecided, or the cache can't be read without a
 /// call.
+/// Indirect hook for [`scoped_alloc`], installed by `buri_rt_scope_open`.
+/// `no_mangle` prevents LTO from devirtualizing it so binaries that never use
+/// `core/alloc::scoped` do not link the arena subsystem.
+#[unsafe(no_mangle)]
+static BURI_RT_SCOPED_ALLOC: std::sync::atomic::AtomicPtr<()> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
 #[inline(never)]
 fn alloc_uncached(payload: u64, zeroed: bool) -> *mut u8 {
     // G5: a process that has opened a scope asks which one it is in.
     if scopes_exist() {
-        if let Some(p) = scoped_alloc(payload, zeroed) {
-            return p;
+        let f = core::hint::black_box(BURI_RT_SCOPED_ALLOC.load(Ordering::Acquire));
+        if !f.is_null() {
+            // SAFETY: `BURI_RT_SCOPED_ALLOC` only stores `scoped_alloc as fn(u64, bool) -> Option<*mut u8>`.
+            let alloc_fn: fn(u64, bool) -> Option<*mut u8> = unsafe { std::mem::transmute(f) };
+            if let Some(p) = alloc_fn(payload, zeroed) {
+                return p;
+            }
         }
     } else {
         // G2: this thread's cache first, and the block counted in the same
@@ -1647,7 +1799,7 @@ impl Cache {
         self.armed = true;
         // A thread too far into its exit to register the drain keeps nothing,
         // because nothing would give it back.
-        if CACHE_DRAIN.try_with(|_| ()).is_ok() {
+        if register_cache_drain() {
             ARMED_CACHES.fetch_add(1, Ordering::Relaxed);
             self.counted = true;
             self.limit = cache_budget();
@@ -1849,30 +2001,93 @@ impl Cache {
 /// access — on `CACHE`, twice per allocation. Hanging the destructor on a
 /// zero-sized neighbour that is touched **once per thread** keeps `CACHE`
 /// itself in the cheap form. [`Cache::arm`] is that one touch.
+#[cfg(test)]
 struct CacheDrain;
 
+#[cfg(test)]
 impl Drop for CacheDrain {
     fn drop(&mut self) {
-        // `try_with` cannot fail here — `CACHE`'s type has no destructor, so
-        // it has no destroyed state to be in — but asking is free and a panic
-        // out of a thread-local destructor would abort the process.
-        // First, so a free from a later destructor takes the slow path and
-        // finds the cache closed.
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        heap_slot::set(std::ptr::null());
-        // Blocks a glue walk put off go back with the rest, and so do the
-        // ones left to the end of a thread other than the program's.
-        walks_resume_here();
-        if !MAIN_RETURNED.load(Ordering::Relaxed) {
-            late_resume_here();
+        drain_this_thread_cache();
+    }
+}
+
+fn drain_this_thread_cache() {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    heap_slot::set(std::ptr::null());
+    walks_resume_here();
+    if !MAIN_RETURNED.load(Ordering::Relaxed) {
+        late_resume_here();
+    }
+    let _ = CACHE.try_with(|c| {
+        // SAFETY: this thread's own cell, on the way out; nothing else can
+        // hold a reference derived from it.
+        let cache = unsafe { &mut *c.cache.get() };
+        cache.close();
+        close_tally(&c.tally);
+    });
+}
+
+#[cfg(not(test))]
+unsafe extern "C" fn cache_drain_drop(_val: *mut core::ffi::c_void) {
+    drain_this_thread_cache();
+}
+
+#[cfg(not(test))]
+static CACHE_DRAIN_KEY: AtomicUsize = AtomicUsize::new(0);
+
+fn register_cache_drain() -> bool {
+    #[cfg(test)]
+    {
+        CACHE_DRAIN.try_with(|_| ()).is_ok()
+    }
+    #[cfg(not(test))]
+    {
+        use core::ffi::c_void;
+        #[cfg(target_os = "macos")]
+        type PthreadKey = usize;
+        #[cfg(not(target_os = "macos"))]
+        type PthreadKey = u32;
+        unsafe extern "C" {
+            fn pthread_key_create(
+                key: *mut PthreadKey,
+                destructor: Option<unsafe extern "C" fn(*mut c_void)>,
+            ) -> i32;
+            fn pthread_setspecific(key: PthreadKey, value: *const c_void) -> i32;
         }
-        let _ = CACHE.try_with(|c| {
-            // SAFETY: this thread's own cell, on the way out; nothing else can
-            // hold a reference derived from it.
-            let cache = unsafe { &mut *c.cache.get() };
-            cache.close();
-            close_tally(&c.tally);
-        });
+        const UNINIT: usize = 0;
+        const INIT: usize = 1;
+        const NONE: usize = 2;
+        let key: PthreadKey = loop {
+            match CACHE_DRAIN_KEY.load(Ordering::Acquire) {
+                UNINIT => {
+                    if CACHE_DRAIN_KEY
+                        .compare_exchange(UNINIT, INIT, Ordering::Acquire, Ordering::Relaxed)
+                        .is_ok()
+                    {
+                        let mut k: PthreadKey = 0;
+                        // SAFETY: `k` is writable and `cache_drain_drop` is a valid destructor.
+                        let next =
+                            if unsafe { pthread_key_create(&raw mut k, Some(cache_drain_drop)) }
+                                == 0
+                            {
+                                (k as usize).wrapping_add(3)
+                            } else {
+                                NONE
+                            };
+                        CACHE_DRAIN_KEY.store(next, Ordering::Release);
+                        if next >= 3 {
+                            break next.wrapping_sub(3) as PthreadKey;
+                        }
+                        return false;
+                    }
+                }
+                INIT => core::hint::spin_loop(),
+                NONE => return false,
+                v => break v.wrapping_sub(3) as PthreadKey,
+            }
+        };
+        // SAFETY: `key` is a live pthread key.
+        unsafe { pthread_setspecific(key, std::ptr::without_provenance::<c_void>(1)) == 0 }
     }
 }
 
@@ -1954,6 +2169,7 @@ thread_local! {
 
     /// Touched once per thread, by [`Cache::arm`], purely so that its
     /// destructor is registered.
+    #[cfg(test)]
     static CACHE_DRAIN: CacheDrain = const { CacheDrain };
 }
 
@@ -2783,11 +2999,24 @@ const BIG_GRACE_SWEEPS: u8 = 16;
 
 /// One thread's share of [`BIG_BYTES`].
 fn big_budget() -> u64 {
-    static BUDGET: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *BUDGET.get_or_init(|| {
-        let threads = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-        (BIG_BYTES / (threads as u64).max(1)).max(BIG_BYTES_FLOOR)
-    })
+    static BUDGET: AtomicU64 = AtomicU64::new(0);
+    let cached = BUDGET.load(Ordering::Relaxed);
+    if cached != 0 {
+        return cached;
+    }
+    unsafe extern "C" {
+        fn sysconf(name: core::ffi::c_int) -> core::ffi::c_long;
+    }
+    #[cfg(target_os = "macos")]
+    const SC_NPROCESSORS_ONLN: core::ffi::c_int = 58;
+    #[cfg(target_os = "linux")]
+    const SC_NPROCESSORS_ONLN: core::ffi::c_int = 84;
+    // SAFETY: POSIX `sysconf(_SC_NPROCESSORS_ONLN)` has no memory preconditions.
+    let n = unsafe { sysconf(SC_NPROCESSORS_ONLN) };
+    let threads = if n > 0 { n as u64 } else { 1 };
+    let value = (BIG_BYTES / threads).max(BIG_BYTES_FLOOR);
+    BUDGET.store(value, Ordering::Relaxed);
+    value
 }
 
 /// One kept large block, or none where `p` is null.
@@ -3301,6 +3530,90 @@ struct Pending {
 /// is a pointer, null until a walk goes deep. The list is given back once it
 /// is run, and never dropped otherwise, so the thread-local holding it needs
 /// no destructor (see [`CacheDrain`]).
+/// Raw malloc-backed growable list of [`Pending`] entries, so deferred drop
+/// walks never pull `alloc::raw_vec::handle_error` -> `std::backtrace_rs`.
+struct PendingList {
+    ptr: *mut Pending,
+    len: usize,
+    cap: usize,
+}
+
+impl PendingList {
+    unsafe fn alloc_new() -> *mut PendingList {
+        unsafe extern "C" {
+            fn malloc(size: usize) -> *mut core::ffi::c_void;
+        }
+        // SAFETY: allocates space for one `PendingList`.
+        let raw = unsafe { malloc(size_of::<PendingList>()) }.cast::<PendingList>();
+        if raw.is_null() {
+            buri_rt_abort_oom(size_of::<PendingList>() as u64);
+        }
+        // SAFETY: `raw` is non-null and aligned for `PendingList`.
+        unsafe {
+            raw.write(PendingList {
+                ptr: std::ptr::null_mut(),
+                len: 0,
+                cap: 0,
+            });
+        }
+        raw
+    }
+
+    fn push(&mut self, item: Pending) {
+        unsafe extern "C" {
+            fn realloc(ptr: *mut core::ffi::c_void, size: usize) -> *mut core::ffi::c_void;
+        }
+        if self.len == self.cap {
+            let next_cap = if self.cap == 0 { 16 } else { self.cap * 2 };
+            let bytes = next_cap * size_of::<Pending>();
+            // SAFETY: `self.ptr` is null or came from `realloc`.
+            let next = unsafe { realloc(self.ptr.cast(), bytes) }.cast::<Pending>();
+            if next.is_null() {
+                buri_rt_abort_oom(bytes as u64);
+            }
+            self.ptr = next;
+            self.cap = next_cap;
+        }
+        // SAFETY: `self.len < self.cap`.
+        unsafe { self.ptr.add(self.len).write(item) };
+        self.len += 1;
+    }
+
+    fn pop(&mut self) -> Option<Pending> {
+        if self.len == 0 {
+            return None;
+        }
+        self.len -= 1;
+        // SAFETY: `self.len` was in bounds.
+        Some(unsafe { self.ptr.add(self.len).read() })
+    }
+
+    fn as_slice(&self) -> &[Pending] {
+        if self.ptr.is_null() || self.len == 0 {
+            &[]
+        } else {
+            // SAFETY: `self.len <= self.cap` initialized `Pending` entries.
+            unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+        }
+    }
+
+    unsafe fn free_raw(raw: *mut PendingList) {
+        unsafe extern "C" {
+            fn free(ptr: *mut core::ffi::c_void);
+        }
+        if raw.is_null() {
+            return;
+        }
+        // SAFETY: `raw` came from `alloc_new` and `(*raw).ptr` came from `realloc` or is null.
+        unsafe {
+            if !(*raw).ptr.is_null() {
+                free((*raw).ptr.cast());
+            }
+            free(raw.cast());
+        }
+    }
+}
+
 #[repr(C, align(64))]
 struct Walks {
     /// `!floor`, where a walk whose stack pointer is at or under `floor` puts
@@ -3308,7 +3621,7 @@ struct Walks {
     /// form one add of the stack pointer, whose carry is "above the floor",
     /// answers both.
     floor_not: usize,
-    pending: *mut Vec<Pending>,
+    pending: *mut PendingList,
     /// The cache's `until_sweep` while [`walks_hold`] holds it at zero.
     until_sweep: u64,
     /// How deep the walks are on a stack with no floor.
@@ -3321,7 +3634,7 @@ struct Walks {
     /// their depth instead.
     floorless: bool,
     /// The blocks [`buri_rt_drop_late`] left, null while there are none.
-    late: *mut Vec<Pending>,
+    late: *mut PendingList,
     /// How many sweeps and growths since a block was left there.
     late_grown: u32,
 }
@@ -3695,7 +4008,7 @@ unsafe fn put_off(t: *const ThreadHeap, p: *mut u8, glue: extern "C" fn(*mut u8)
     unsafe {
         let w = (*t).walks.get();
         if (*w).pending.is_null() {
-            (*w).pending = Box::into_raw(Box::new(Vec::new()));
+            (*w).pending = PendingList::alloc_new();
         }
         (*(*w).pending).push(Pending { p, glue, free });
         if !(*w).running && !(*w).held {
@@ -3770,7 +4083,7 @@ unsafe fn walks_run(t: *const ThreadHeap) {
         while let Some(e) = (*(*w).pending).pop() {
             run_pending(e);
         }
-        drop(Box::from_raw((*w).pending));
+        PendingList::free_raw((*w).pending);
         (*w).pending = std::ptr::null_mut();
         (*w).running = false;
     }
@@ -3817,7 +4130,7 @@ pub unsafe extern "C" fn buri_rt_drop_late(p: *mut u8, drop_glue: extern "C" fn(
     unsafe {
         let w = (*t).walks.get();
         if (*w).late.is_null() {
-            (*w).late = Box::into_raw(Box::new(Vec::new()));
+            (*w).late = PendingList::alloc_new();
             (*w).late_grown = 0;
         }
         (*(*w).late).push(Pending {
@@ -3897,11 +4210,12 @@ unsafe fn late_run(t: *const ThreadHeap) {
     // walk.
     unsafe {
         let w = (*t).walks.get();
-        let list = Box::from_raw((*w).late);
+        let list = (*w).late;
         (*w).late = std::ptr::null_mut();
-        for e in list.iter() {
+        for e in (*list).as_slice() {
             walk_block(e.p, e.glue, e.free);
         }
+        PendingList::free_raw(list);
     }
 }
 
@@ -4593,8 +4907,41 @@ static HEAP_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new
 #[cold]
 #[inline(never)]
 fn heap_check_decided() -> HeapCheck {
-    static MODE: OnceLock<HeapCheck> = OnceLock::new();
-    let mode = heap_check_once(&MODE);
+    const INIT: u8 = 5;
+    loop {
+        match HEAP_MODE.compare_exchange(0, INIT, Ordering::Acquire, Ordering::Acquire) {
+            Ok(_) => break,
+            Err(1) => return HeapCheck::Off,
+            Err(2) => return HeapCheck::Leak,
+            Err(3) => return HeapCheck::Full,
+            Err(4) => return HeapCheck::Trace,
+            Err(_) => core::hint::spin_loop(),
+        }
+    }
+    let mode = match env_bytes(c"BURI_RT_HEAP_CHECK") {
+        Some(b"leak") => HeapCheck::Leak,
+        Some(b"1" | b"full" | b"quarantine") => HeapCheck::Full,
+        Some(b"trace") => HeapCheck::Trace,
+        _ => HeapCheck::Off,
+    };
+    // Under memcheck a freed block goes back to the allocator rather than
+    // into the quarantine, which would hide a read of it from memcheck.
+    let mode = if mode == HeapCheck::Full && valgrind::reroutes() {
+        HeapCheck::Leak
+    } else {
+        mode
+    };
+    if mode != HeapCheck::Off {
+        // SAFETY: `heap_audit` is an `extern "C" fn()` taking no arguments
+        // and returning normally, which is the whole of `atexit`'s
+        // contract.
+        unsafe { atexit(heap_audit) };
+    }
+    if crate::counts::asked() {
+        gate(GATE_COUNTS);
+        // SAFETY: as `heap_audit` above.
+        unsafe { atexit(crate::counts::report) };
+    }
     let byte = match mode {
         HeapCheck::Off => 1,
         HeapCheck::Leak => 2,
@@ -4603,7 +4950,7 @@ fn heap_check_decided() -> HeapCheck {
     };
     // A latch every allocation reads with a plain load.
     valgrind::atomic(&HEAP_MODE);
-    HEAP_MODE.store(byte, Ordering::Relaxed);
+    HEAP_MODE.store(byte, Ordering::Release);
     if mode == HeapCheck::Off {
         relatch(|| {
             valgrind::atomic(&GATE);
@@ -4611,36 +4958,6 @@ fn heap_check_decided() -> HeapCheck {
         });
     }
     mode
-}
-
-fn heap_check_once(cell: &OnceLock<HeapCheck>) -> HeapCheck {
-    *cell.get_or_init(|| {
-        let mode = match std::env::var("BURI_RT_HEAP_CHECK").as_deref() {
-            Ok("leak") => HeapCheck::Leak,
-            Ok("1" | "full" | "quarantine") => HeapCheck::Full,
-            Ok("trace") => HeapCheck::Trace,
-            _ => HeapCheck::Off,
-        };
-        // Under memcheck a freed block goes back to the allocator rather than
-        // into the quarantine, which would hide a read of it from memcheck.
-        let mode = if mode == HeapCheck::Full && valgrind::reroutes() {
-            HeapCheck::Leak
-        } else {
-            mode
-        };
-        if mode != HeapCheck::Off {
-            // SAFETY: `heap_audit` is an `extern "C" fn()` taking no arguments
-            // and returning normally, which is the whole of `atexit`'s
-            // contract.
-            unsafe { atexit(heap_audit) };
-        }
-        if crate::counts::asked() {
-            gate(GATE_COUNTS);
-            // SAFETY: as `heap_audit` above.
-            unsafe { atexit(crate::counts::report) };
-        }
-        mode
-    })
 }
 
 /// Registers the exit audit, if this process is running one, without
@@ -4663,29 +4980,25 @@ pub(crate) fn arm_heap_audit() {
 /// The buffered streams are flushed first for `abort.rs`'s reason — the last
 /// thing the program printed belongs above the reason it stopped.
 fn heap_bug(parts: &[&[u8]]) -> ! {
-    use std::io::Write as _;
     crate::host::buri_rt_flush();
-    let err = std::io::stderr();
-    let mut err = err.lock();
-    let _ = err.write_all(b"buri heap check: ");
+    crate::overflow::write_all(2, b"buri heap check: ");
     for part in parts {
-        let _ = err.write_all(part);
+        crate::overflow::write_all(2, part);
     }
-    let _ = err.write_all(b"\n");
-    let _ = err.flush();
+    crate::overflow::write_all(2, b"\n");
     // SAFETY: `_exit` is the C library's, takes a status, and does not return.
     unsafe { _exit(BURI_RT_HEAP_CHECK_STATUS) }
 }
 
 /// A `u64` as decimal, in a caller-owned buffer, allocating nothing —
 /// `abort.rs::Digits` for this file's messages.
-struct HeapDigits {
+pub(crate) struct HeapDigits {
     buf: [u8; 20],
     at: usize,
 }
 
 impl HeapDigits {
-    fn of(mut n: u64) -> HeapDigits {
+    pub(crate) fn of(mut n: u64) -> HeapDigits {
         let mut d = HeapDigits {
             buf: [b'0'; 20],
             at: 20,
@@ -4702,7 +5015,7 @@ impl HeapDigits {
         d
     }
 
-    fn as_bytes(&self) -> &[u8] {
+    pub(crate) fn as_bytes(&self) -> &[u8] {
         self.buf.get(self.at..).unwrap_or(&[])
     }
 }
@@ -4818,10 +5131,186 @@ unsafe fn is_quarantined(p: *mut u8) -> bool {
 /// because the order it iterates in is the address order a person reading a
 /// leak dump wants. `HashMap::new` is not const, and a lazily-built map behind
 /// an `Option` would be a second thing to get wrong for no gain here.
-static TRACED: Mutex<std::collections::BTreeMap<usize, u64>> =
-    Mutex::new(std::collections::BTreeMap::new());
+/// Open-addressed `mmap`-backed table for [`HeapCheck::Trace`], avoiding
+/// `std::collections::BTreeMap` / `Vec` / `format!` in every binary.
+struct TraceTable {
+    entries: *mut (usize, u64),
+    cap: usize,
+    len: usize,
+    used: usize,
+}
 
-fn traced<T>(f: impl FnOnce(&mut std::collections::BTreeMap<usize, u64>) -> T) -> T {
+// SAFETY: `TraceTable` uniquely owns its `mmap` backing array and is guarded by `TRACED`.
+unsafe impl Send for TraceTable {}
+
+const TRACE_EMPTY: usize = 0;
+const TRACE_TOMB: usize = 1;
+
+impl TraceTable {
+    const fn new() -> Self {
+        Self {
+            entries: std::ptr::null_mut(),
+            cap: 0,
+            len: 0,
+            used: 0,
+        }
+    }
+
+    fn hash(addr: usize) -> usize {
+        let mut x = addr as u64;
+        x ^= x >> 33;
+        x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
+        x ^= x >> 33;
+        x as usize
+    }
+
+    fn grow(&mut self, new_cap: usize) {
+        let bytes = new_cap * size_of::<(usize, u64)>();
+        // SAFETY: anonymous private zero-filled mapping.
+        let mem = unsafe {
+            mmap(
+                std::ptr::null_mut(),
+                bytes,
+                PROT_READ | PROT_WRITE,
+                MAP_PRIVATE | MAP_ANON,
+                -1,
+                0,
+            )
+        };
+        if mem.addr() == MAP_FAILED || mem.is_null() {
+            buri_rt_abort_oom(bytes as u64);
+        }
+        let next = mem.cast::<(usize, u64)>();
+        let old_entries = self.entries;
+        let old_cap = self.cap;
+        self.entries = next;
+        self.cap = new_cap;
+        self.len = 0;
+        self.used = 0;
+        if !old_entries.is_null() {
+            for i in 0..old_cap {
+                // SAFETY: `i < old_cap` is within the previous mapping.
+                let (addr, cap) = unsafe { *old_entries.add(i) };
+                if addr != TRACE_EMPTY && addr != TRACE_TOMB {
+                    self.insert_no_grow(addr, cap);
+                }
+            }
+            // SAFETY: `old_entries` came from `mmap` with `old_cap * size_of::<(usize, u64)>()`.
+            unsafe { munmap(old_entries.cast(), old_cap * size_of::<(usize, u64)>()) };
+        }
+    }
+
+    fn insert_no_grow(&mut self, addr: usize, cap: u64) {
+        let mask = self.cap - 1;
+        let mut idx = Self::hash(addr) & mask;
+        let mut first_tomb: Option<usize> = None;
+        loop {
+            // SAFETY: `idx < self.cap`.
+            let slot = unsafe { &mut *self.entries.add(idx) };
+            if slot.0 == TRACE_EMPTY {
+                let target = first_tomb.unwrap_or(idx);
+                if first_tomb.is_none() {
+                    self.used += 1;
+                }
+                // SAFETY: `target < self.cap`.
+                unsafe { *self.entries.add(target) = (addr, cap) };
+                self.len += 1;
+                return;
+            }
+            if slot.0 == addr {
+                slot.1 = cap;
+                return;
+            }
+            if slot.0 == TRACE_TOMB && first_tomb.is_none() {
+                first_tomb = Some(idx);
+            }
+            idx = (idx + 1) & mask;
+        }
+    }
+
+    fn insert(&mut self, addr: usize, cap: u64) {
+        if self.cap == 0 {
+            self.grow(256);
+        } else if (self.used + 1) * 10 >= self.cap * 7 {
+            let next_cap = if self.len * 4 < self.cap {
+                self.cap
+            } else {
+                self.cap * 2
+            };
+            self.grow(next_cap);
+        }
+        self.insert_no_grow(addr, cap);
+    }
+
+    fn remove(&mut self, addr: usize) {
+        if self.cap == 0 {
+            return;
+        }
+        let mask = self.cap - 1;
+        let mut idx = Self::hash(addr) & mask;
+        loop {
+            // SAFETY: `idx < self.cap`.
+            let slot = unsafe { &mut *self.entries.add(idx) };
+            if slot.0 == TRACE_EMPTY {
+                return;
+            }
+            if slot.0 == addr {
+                slot.0 = TRACE_TOMB;
+                slot.1 = 0;
+                self.len = self.len.saturating_sub(1);
+                return;
+            }
+            idx = (idx + 1) & mask;
+        }
+    }
+
+    fn compact_sorted(&mut self) -> &[(usize, u64)] {
+        if self.cap == 0 || self.len == 0 {
+            return &[];
+        }
+        let mut n = 0usize;
+        for i in 0..self.cap {
+            // SAFETY: `i < self.cap`.
+            let entry = unsafe { *self.entries.add(i) };
+            if entry.0 != TRACE_EMPTY && entry.0 != TRACE_TOMB {
+                // SAFETY: `n <= i < self.cap`.
+                unsafe { *self.entries.add(n) = entry };
+                n += 1;
+            }
+        }
+        // SAFETY: first `n <= self.cap` slots now hold all live entries.
+        let slice = unsafe { std::slice::from_raw_parts_mut(self.entries, n) };
+        // Simple in-place shell sort by payload address (no `core::slice::sort` panic paths).
+        let mut gap = n / 2;
+        while gap > 0 {
+            let mut i = gap;
+            while i < n {
+                // SAFETY: `i < n`.
+                let tmp = unsafe { *slice.as_ptr().add(i) };
+                let mut j = i;
+                while j >= gap {
+                    // SAFETY: `j - gap < n`.
+                    let prev = unsafe { *slice.as_ptr().add(j - gap) };
+                    if prev.0 <= tmp.0 {
+                        break;
+                    }
+                    // SAFETY: `j < n`.
+                    unsafe { *slice.as_mut_ptr().add(j) = prev };
+                    j -= gap;
+                }
+                // SAFETY: `j < n`.
+                unsafe { *slice.as_mut_ptr().add(j) = tmp };
+                i += 1;
+            }
+            gap /= 2;
+        }
+        slice
+    }
+}
+
+static TRACED: Mutex<TraceTable> = Mutex::new(TraceTable::new());
+
+fn traced<T>(f: impl FnOnce(&mut TraceTable) -> T) -> T {
     let mut guard = match TRACED.lock() {
         Ok(g) => g,
         Err(poisoned) => poisoned.into_inner(),
@@ -4830,15 +5319,6 @@ fn traced<T>(f: impl FnOnce(&mut std::collections::BTreeMap<usize, u64>) -> T) -
 }
 
 /// Remember a block, under [`HeapCheck::Trace`] and nowhere else.
-///
-/// An **arena** block is not registered, for the reason [`LIVE_ARENA_BLOCKS`]
-/// gives and for a second one: a released arena's pages go back to the pool
-/// and the next scope is handed the same addresses, so a register keyed by
-/// address would report the newest block under the oldest one's entry.
-///
-/// The register is out of line and cold, so that the allocation path it sits
-/// on does not save every callee-saved register for a `BTreeMap` it never
-/// touches. `finish_uncounted` makes the mode and arena tests.
 #[cold]
 #[inline(never)]
 fn trace_insert(p: *mut u8, cap: u64) {
@@ -4857,56 +5337,80 @@ fn trace_free(p: *mut u8) {
 #[cold]
 #[inline(never)]
 fn trace_remove(p: *mut u8) {
-    traced(|t| t.remove(&(p as usize)));
+    traced(|t| t.remove(p as usize));
 }
 
 /// What a leaked block looks like: its size, its count, and the first bytes of
 /// its payload as hex and as text.
-///
-/// The payload preview is what turns "one block of two bytes" into a name: a
-/// leaked `Str` shows its characters, and a leaked list of pointers shows that
-/// it is one.
-#[expect(
-    clippy::print_stderr,
-    reason = "the leak report is what `BURI_RT_HEAP_CHECK` asked for"
-)]
 fn trace_dump() {
-    let leaked = traced(|t| t.iter().map(|(a, c)| (*a, *c)).collect::<Vec<_>>());
-    if leaked.is_empty() {
-        return;
-    }
-    eprintln!(
-        "buri heap check: {} block(s) still live at exit:",
-        leaked.len()
-    );
-    for (addr, cap) in leaked {
-        let p = addr as *mut u8;
-        // SAFETY: the register only holds blocks this runtime allocated and
-        // has not freed, so the header and `cap` payload bytes are readable.
-        let (rc, bytes) = unsafe {
-            (
-                (*header(p)).rc,
-                std::slice::from_raw_parts(p.cast_const(), cap as usize),
-            )
-        };
-        let shown = bytes.get(..32).unwrap_or(bytes);
-        let hex: String = shown
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let text: String = shown
-            .iter()
-            .map(|b| {
-                if b.is_ascii_graphic() || *b == b' ' {
-                    *b as char
-                } else {
-                    '.'
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    traced(|t| {
+        let leaked = t.compact_sorted();
+        if leaked.is_empty() {
+            return;
+        }
+        let count = HeapDigits::of(leaked.len() as u64);
+        crate::overflow::write_all(2, b"buri heap check: ");
+        crate::overflow::write_all(2, count.as_bytes());
+        crate::overflow::write_all(2, b" block(s) still live at exit:\n");
+        for &(addr, cap) in leaked {
+            let p = addr as *mut u8;
+            // SAFETY: the register only holds blocks this runtime allocated and
+            // has not freed, so the header and `cap` payload bytes are readable.
+            let (rc, bytes) = unsafe {
+                (
+                    (*header(p)).rc,
+                    std::slice::from_raw_parts(p.cast_const(), cap as usize),
+                )
+            };
+            let shown = bytes.get(..32).unwrap_or(bytes);
+            let cap_d = HeapDigits::of(cap);
+            let rc_d = HeapDigits::of(rc);
+            crate::overflow::write_all(2, b"  ");
+            let cap_bytes = cap_d.as_bytes();
+            for _ in cap_bytes.len()..8 {
+                crate::overflow::write_all(2, b" ");
+            }
+            crate::overflow::write_all(2, cap_bytes);
+            crate::overflow::write_all(2, b" byte(s)  rc=");
+            let rc_bytes = rc_d.as_bytes();
+            crate::overflow::write_all(2, rc_bytes);
+            for _ in rc_bytes.len()..6 {
+                crate::overflow::write_all(2, b" ");
+            }
+            crate::overflow::write_all(2, b"  ");
+            let mut hex_buf = [0u8; 96];
+            let mut hlen = 0usize;
+            for (i, &b) in shown.iter().enumerate() {
+                if i != 0
+                    && let Some(slot) = hex_buf.get_mut(hlen)
+                {
+                    *slot = b' ';
+                    hlen += 1;
                 }
-            })
-            .collect();
-        eprintln!("  {cap:>8} byte(s)  rc={rc:<6}  {hex}  |{text}|");
-    }
+                if let Some(slot) = hex_buf.get_mut(hlen) {
+                    *slot = HEX.get((b >> 4) as usize).copied().unwrap_or(b'0');
+                    hlen += 1;
+                }
+                if let Some(slot) = hex_buf.get_mut(hlen) {
+                    *slot = HEX.get((b & 0x0f) as usize).copied().unwrap_or(b'0');
+                    hlen += 1;
+                }
+            }
+            crate::overflow::write_all(2, hex_buf.get(..hlen).unwrap_or(&[]));
+            crate::overflow::write_all(2, b"  |");
+            let mut text_buf = [0u8; 32];
+            for (dst, &b) in text_buf.iter_mut().zip(shown.iter()) {
+                *dst = if b.is_ascii_graphic() || b == b' ' {
+                    b
+                } else {
+                    b'.'
+                };
+            }
+            crate::overflow::write_all(2, text_buf.get(..shown.len()).unwrap_or(&[]));
+            crate::overflow::write_all(2, b"|\n");
+        }
+    });
 }
 
 /// Everything this section has to say, once, after `main` has returned.
@@ -4937,22 +5441,18 @@ extern "C" fn heap_audit() {
             b" byte(s) were allocated and never freed",
         ]);
     }
-    if std::env::var_os("BURI_RT_HEAP_REPORT").is_some() {
-        use std::io::Write as _;
+    if env_bytes(c"BURI_RT_HEAP_REPORT").is_some() {
         let seen = quarantine(|q| q.seen);
         let total = HeapDigits::of(total_blocks);
         let quarantined = HeapDigits::of(seen);
         let verified = HeapDigits::of(held);
-        let err = std::io::stderr();
-        let mut err = err.lock();
-        let _ = err.write_all(b"buri heap check: ok (allocated=");
-        let _ = err.write_all(total.as_bytes());
-        let _ = err.write_all(b" live=0 quarantined=");
-        let _ = err.write_all(quarantined.as_bytes());
-        let _ = err.write_all(b" verified-at-exit=");
-        let _ = err.write_all(verified.as_bytes());
-        let _ = err.write_all(b")\n");
-        let _ = err.flush();
+        crate::overflow::write_all(2, b"buri heap check: ok (allocated=");
+        crate::overflow::write_all(2, total.as_bytes());
+        crate::overflow::write_all(2, b" live=0 quarantined=");
+        crate::overflow::write_all(2, quarantined.as_bytes());
+        crate::overflow::write_all(2, b" verified-at-exit=");
+        crate::overflow::write_all(2, verified.as_bytes());
+        crate::overflow::write_all(2, b")\n");
     }
 }
 
@@ -5523,6 +6023,7 @@ fn arena_reserve(a: &mut Arena, bytes: usize) {
 pub extern "C" fn buri_rt_alloc_arena_create() -> i64 {
     // From here on this process's allocations ask which scope they are in.
     // A latch every allocation reads with a plain load.
+    BURI_RT_SCOPED_ALLOC.store(scoped_alloc as *const () as *mut (), Ordering::Release);
     valgrind::atomic(&SCOPES_EXIST);
     SCOPES_EXIST.store(true, Ordering::Relaxed);
     gate(GATE_SCOPES);
@@ -6857,20 +7358,20 @@ fn map_task_stack() -> *mut u8 {
         };
         a | b
     };
-    assert!(
-        freed == 0,
-        "a task stack's alignment slack could not be given back"
-    );
+    if freed != 0 {
+        crate::abort::die(&[b"a task stack's alignment slack could not be given back"]);
+    }
     let p = base as *mut u8;
     // Now an invariant rather than a hope, exactly as at the other stack.
-    assert!(
-        (p as usize).is_multiple_of(BURI_RT_STACK_ALIGN),
-        "a task stack was not trimmed to a 16 KiB boundary"
-    );
+    if !(p as usize).is_multiple_of(BURI_RT_STACK_ALIGN) {
+        crate::abort::die(&[b"a task stack was not trimmed to a 16 KiB boundary"]);
+    }
     // SAFETY: `p` names `BURI_RT_STACK_BYTES` of this process's own mapping
     // and the guard is the bottom `BURI_RT_STACK_GUARD` of it.
     let rc = unsafe { mprotect(p.cast(), BURI_RT_STACK_GUARD, PROT_NONE) };
-    assert!(rc == 0, "a task stack could not be given its guard");
+    if rc != 0 {
+        crate::abort::die(&[b"a task stack could not be given its guard"]);
+    }
     task_stack_open(p.wrapping_add(BURI_RT_STACK_GUARD), BURI_RT_STACK_USABLE);
     // SAFETY: the mapping just made, and the word is in its usable range.
     unsafe { task_watermark(p).write(BURI_RT_STACK_WATERMARK) };
