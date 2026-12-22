@@ -237,7 +237,12 @@ fn popN<C: Allocator>(ctx: C, q: Queue<Int>, n: Int, acc: [Int]): ([Int], Queue<
     }
 }
 
-fn popBackN<C: Allocator>(ctx: C, q: Queue<Int>, n: Int, acc: [Int]): ([Int], Queue<Int>) {
+fn popBackN<C: Allocator>(
+    ctx: C,
+    q: Queue<Int>,
+    n: Int,
+    acc: [Int],
+): ([Int], Queue<Int>) {
     if (n == 0) {
         (acc, q)
     } else {

@@ -96,7 +96,13 @@ fn grow<T, C: Allocator>(ctx: C, buf: [T], head: Int, item: T): [T] {
 
 /// Advances or compacts the ring after removing one element, keeping memory
 /// proportional to the live count and releasing popped elements.
-fn afterPop<T, C: Allocator>(ctx: C, buf: [T], head: Int, count: Int, cap: Int): Queue<T> {
+fn afterPop<T, C: Allocator>(
+    ctx: C,
+    buf: [T],
+    head: Int,
+    count: Int,
+    cap: Int,
+): Queue<T> {
     if (cap > 64 && count * 4 <= cap) {
         Queue { buf: sliceRing(ctx, buf, head, count), head: 0, count: count }
     } else {
@@ -139,7 +145,11 @@ impl<T> Queue<T> {
             let prev = if (head == 0) { cap - 1 } else { head - 1 };
             Queue { buf: buf.replaceAt(ctx, prev, item), head: prev, count: count + 1 }
         } else {
-            Queue { buf: grow(ctx, buf, head, item), head: cap * 2 - 1, count: count + 1 }
+            Queue {
+                buf: grow(ctx, buf, head, item),
+                head: cap * 2 - 1,
+                count: count + 1,
+            }
         }
     }
 
