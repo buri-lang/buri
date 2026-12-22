@@ -1,11 +1,13 @@
-// core/queue — the banker's deque.
+// core/queue — a circular-buffer double-ended queue.
 //
-// Every exported name is called at least once, and every one that can meet an
-// empty queue is given one: an empty queue is where the rebalance that makes
-// the amortized bound work is actually visible.
+// Every exported name is called at least once, and every ring state is
+// exercised: empty, single-element, wrapped, grown from both ends, compacted
+// past the shrinking threshold, and shared across independent branches.
 
 from "core/list" import * as list;
 from "core/queue" import * as queue;
+from "core/queue" import { Queue };
+from "core/str" import * as str;
 from "core/testing/assert" import * as assert;
 from "platform/effect" import { Allocator };
 from "platform/effect/testing" import { alloc };
@@ -215,4 +217,151 @@ test "toList of an empty queue is empty" {
         Allocator: alloc(),
     };
     assert.equal(queue.empty<Int>().toList(ctx), list.empty<Int>());
+}
+
+// --- ring wrap, growth, compaction, sharing, and counted elements ------------
+
+fn pushRange<C: Allocator>(ctx: C, q: Queue<Int>, at: Int, end: Int): Queue<Int> {
+    if (at >= end) { q } else { pushRange(ctx, q.push(ctx, at), at + 1, end) }
+}
+
+fn popN<C: Allocator>(ctx: C, q: Queue<Int>, n: Int, acc: [Int]): ([Int], Queue<Int>) {
+    if (n == 0) {
+        (acc, q)
+    } else {
+        let (found, rest) = q.pop(ctx);
+        match (found) {
+            .None => (acc, rest),
+            .Some(v) => popN(ctx, rest, n - 1, acc.push(ctx, v)),
+        }
+    }
+}
+
+fn popBackN<C: Allocator>(ctx: C, q: Queue<Int>, n: Int, acc: [Int]): ([Int], Queue<Int>) {
+    if (n == 0) {
+        (acc, q)
+    } else {
+        let (found, rest) = q.popBack(ctx);
+        match (found) {
+            .None => (acc, rest),
+            .Some(v) => popBackN(ctx, rest, n - 1, acc.push(ctx, v)),
+        }
+    }
+}
+
+test "wrapped ring grows cleanly from both ends and wraps head on pop" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    // Build a wrapped buffer: of([1, 2]) has head=0, count=2, cap=2.
+    // pushFront(0) doubles to cap=4 with head=3, count=3: [1, 2, 0, 0] -> [0, 1, 2].
+    let q1 = queue.of([1, 2]).pushFront(ctx, 0);
+    assert.equal(q1.toList(ctx), [0, 1, 2]);
+    assert.equal(assert.some(q1.peek()), 0);
+    assert.equal(assert.some(q1.peekBack()), 2);
+
+    // Fill the last free slot at index 2 (wrapped): count=4 == cap=4, head=3.
+    let q2 = q1.push(ctx, 3);
+    assert.equal(q2.toList(ctx), [0, 1, 2, 3]);
+    assert.equal(assert.some(q2.peekBack()), 3);
+
+    // Push onto a full wrapped buffer (head=3 != 0): grows to cap=8, head=0, count=5.
+    let q3 = q2.push(ctx, 4);
+    assert.equal(q3.toList(ctx), [0, 1, 2, 3, 4]);
+
+    // pushFront onto non-full buffer with head=0 wraps prev to cap-1=7, then head=7 -> 6.
+    let q4 = q3.pushFront(ctx, -1).pushFront(ctx, -2);
+    assert.equal(q4.toList(ctx), [-2, -1, 0, 1, 2, 3, 4]);
+
+    // Pop across the wrap boundary (head: 6 -> 7 -> 0 -> 1).
+    let (popped, q5) = popN(ctx, q4, 4, list.empty<Int>());
+    assert.equal(popped, [-2, -1, 0, 1]);
+    assert.equal(q5.toList(ctx), [2, 3, 4]);
+
+    // Also grow via pushFront when full and wrapped (head != 0).
+    let q6 = queue.of([10, 20]).pushFront(ctx, 5).pushFront(ctx, 1).pushFront(ctx, 0);
+    assert.equal(q6.toList(ctx), [0, 1, 5, 10, 20]);
+    assert.equal(q6.show(ctx), "[0, 1, 5, 10, 20]");
+}
+
+test "pop and popBack compact large buffers without losing order" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    // Fill past cap > 64 (80 elements), then pop down past count * 4 <= cap (64 pops -> 16 left).
+    let big = pushRange(ctx, queue.empty<Int>(), 0, 80);
+    let (frontPopped, small) = popN(ctx, big, 64, list.empty<Int>());
+    assert.equal(frontPopped.length(), 64);
+    assert.equal(assert.some(frontPopped.first()), 0);
+    assert.equal(assert.some(frontPopped.last()), 63);
+    assert.equal(small.length(), 16);
+    assert.equal(small.toList(ctx), list.range(ctx, 64, 80));
+
+    // Push more after compaction to verify subsequent growth and pops still work.
+    let refilled = pushRange(ctx, small, 80, 90);
+    assert.equal(refilled.toList(ctx), list.range(ctx, 64, 90));
+
+    // Compact via popBack as well, starting from a wrapped large queue.
+    let bigWrapped = pushRange(ctx, queue.empty<Int>(), 1, 80).pushFront(ctx, 0);
+    let (backPopped, smallBack) = popBackN(ctx, bigWrapped, 64, list.empty<Int>());
+    assert.equal(backPopped.length(), 64);
+    assert.equal(assert.some(backPopped.first()), 79);
+    assert.equal(assert.some(backPopped.last()), 16);
+    assert.equal(smallBack.toList(ctx), list.range(ctx, 0, 16));
+}
+
+test "shared queues preserve value semantics across push, pushFront, pop, and popBack" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    assert.isTrue(queue.empty<Str>().peekBack().isNone());
+    assert.isTrue(queue.empty<Str>().popBack(ctx).0.isNone());
+    assert.equal(queue.empty<Str>().toList(ctx), list.empty<Str>());
+
+    // Start with a non-full wrapped queue so both in-place replaceAt and grow paths are tested.
+    let base = queue.of(["b", "c"]).pushFront(ctx, "a");
+    let branchPush = base.push(ctx, "d").push(ctx, "e");
+    // branchPush just grew to cap=8 with head=0, count=5; two pushFronts exercise head==0 and head>0.
+    let branchPushThenFront = branchPush.pushFront(ctx, "0").pushFront(ctx, "-1");
+    let branchFront = base.pushFront(ctx, "z").pushFront(ctx, "y");
+    let (pFront, branchPop) = base.pop(ctx);
+    let (pBack, branchPopBack) = base.popBack(ctx);
+    let branchPopThenPush = branchPop.push(ctx, "x");
+
+    assert.equal(base.toList(ctx), ["a", "b", "c"]);
+    assert.equal(branchPush.toList(ctx), ["a", "b", "c", "d", "e"]);
+    assert.equal(branchPushThenFront.toList(ctx), ["-1", "0", "a", "b", "c", "d", "e"]);
+    assert.equal(branchFront.toList(ctx), ["y", "z", "a", "b", "c"]);
+    assert.equal(assert.some(pFront), "a");
+    assert.equal(branchPop.toList(ctx), ["b", "c"]);
+    assert.equal(assert.some(pBack), "c");
+    assert.equal(branchPopBack.toList(ctx), ["a", "b"]);
+    assert.equal(branchPopThenPush.toList(ctx), ["b", "c", "x"]);
+}
+
+fn fillStrings<C: Allocator>(ctx: C, q: Queue<Str>, i: Int, n: Int): Queue<Str> {
+    if (i == n) {
+        q
+    } else {
+        fillStrings(ctx, q.push(ctx, str.format(ctx, "item-${i}")), i + 1, n)
+    }
+}
+
+fn drainStrings<C: Allocator>(ctx: C, q: Queue<Str>, acc: Int): Int {
+    let (found, rest) = q.pop(ctx);
+    match (found) {
+        .None => acc,
+        .Some(s) => drainStrings(ctx, rest, acc + s.length()),
+    }
+}
+
+test "queues of counted strings release everything through wrap, grow, compact, and drain" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let qs = fillStrings(ctx, queue.empty<Str>(), 0, 100);
+    let qsShared = qs;
+    let total1 = drainStrings(ctx, qs, 0);
+    let total2 = drainStrings(ctx, qsShared.pushFront(ctx, "head"), 0);
+    assert.equal(total2, total1 + 4);
 }

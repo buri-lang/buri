@@ -175,3 +175,58 @@ fn a_queue_pop_costs_few_instructions() {
 
 /// [`a_queue_pop_costs_few_instructions`]'s bound.
 const BOUND: u64 = 79;
+
+/// **Shared queues of counted elements (`Str` and `[Int]`) preserve value
+/// semantics and release every allocation across wrap, growth, compaction, and
+/// drain.** Under the heap check on every native backend.
+#[test]
+fn shared_counted_queues_keep_value_semantics_and_leak_nothing() {
+    let program = r#"
+from "core/io" import * as io;
+from "core/queue" import * as queue;
+from "core/queue" import { Queue };
+from "core/str" import * as str;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Stdout };
+
+fn fillLists<C: Allocator>(ctx: C, q: Queue<[Int]>, i: Int, n: Int): Queue<[Int]> {
+    if (i == n) { q } else { fillLists(ctx, q.push(ctx, [i, i + 1]), i + 1, n) }
+}
+
+fn drainLists<C: Allocator>(ctx: C, q: Queue<[Int]>, acc: Int): Int {
+    let (found, rest) = q.pop(ctx);
+    match (found) {
+        .None => acc,
+        .Some(xs) => {
+            let grown = xs.push(ctx, 99);
+            drainLists(ctx, rest, acc + grown.first().withDefault(0) + grown.length())
+        },
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
+    let q = fillLists(ctx, queue.empty<[Int]>(), 0, 100).pushFront(ctx, [7, 8]);
+    let copy = q;
+    let (p1, r1) = q.pop(ctx);
+    let mutated = p1.withDefault([]).push(ctx, 42);
+    let s1 = drainLists(ctx, r1.push(ctx, [10, 20]), 0);
+    let s2 = drainLists(ctx, copy, 0);
+    let msg = str.format(ctx, "${mutated.length()} ${s1} ${s2}");
+    io.println(ctx, msg).mapErr(fn(_e) => "stdout")
+}
+"#;
+    let want = "3 5263 5260\n";
+    let mut failures = Vec::new();
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("queue-counted-sharing", program);
+        let r = ran_command(heap_checked(&mut std::process::Command::new(&binary)));
+        if r.status != 0 || r.stdout != want {
+            failures.push(format!(
+                "{backend}: {:?}, want {want:?}: {}",
+                r.stdout, r.stderr
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

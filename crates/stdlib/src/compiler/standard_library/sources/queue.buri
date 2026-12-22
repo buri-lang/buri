@@ -1,15 +1,13 @@
 //! core/queue — a double-ended queue.
 //!
-//! The banker's queue: two lists, each stored so that the end being worked on
-//! is the end of a list. `front` holds the head of the queue **reversed**, so
-//! its last element is the queue's first; `back` holds the tail in order, so
-//! its last element is the queue's last. Pushing at either end is therefore an
-//! append, and taking from an end whose list is empty reverses the other into
-//! it — O(n) once, then O(1) for the n elements that follow, so amortized O(1)
-//! either way.
+//! A circular buffer over `[T]`: `head` is the index of the first element and
+//! `count` is the active length. Pushing at either end writes into a free slot
+//! in place when the queue is unshared, doubling the buffer when full; popping
+//! from either end advances an index and compacts once the buffer is mostly
+//! empty. Every operation at either end is O(1) amortized.
 //!
-//! Everything that grows the queue names `Allocator`, and everything that only looks
-//! at it does not — the split SPEC 10.5 draws.
+//! Everything that grows or compacts the queue names `Allocator`, and
+//! everything that only looks at it does not — the split SPEC 10.5 draws.
 //!
 //! ```buri run
 //! from "core/io" import * as io;
@@ -43,135 +41,169 @@ from "core/list" import * as list;
 from "core/order" import { Show };
 from "platform/effect" import { Allocator };
 
-/// The head reversed, and the tail in order. See the module comment: the
-/// reversal is what makes both ends an append.
+/// Circular buffer over `[T]`: `head` is the index of the first element and
+/// `count` is the active length. When `count == 0`, `buf` is empty and
+/// `head == 0`.
 ///
-/// The fields stay private, because two different pairs can stand for the same
-/// queue. `derive Equal` would compare the representation, so equality is `equals`
-/// below instead.
+/// The fields stay private, because two different buffer rotations can stand
+/// for the same queue. `derive Equal` would compare the representation, so
+/// equality is `equals` below instead.
 export struct Queue<T> {
-    front: [T],
-    back: [T],
+    buf: [T],
+    head: Int,
+    count: Int,
 }
 
 /// The empty queue. Pure: no element exists yet to allocate for.
 export fn empty<T>(): Queue<T> {
-    Queue { front: list.empty<T>(), back: list.empty<T>() }
+    Queue { buf: list.empty<T>(), head: 0, count: 0 }
 }
 
 /// A queue holding the elements of a list, front first.
 ///
-/// They all go in `back`, in order, which is what `push`ing each in turn would
-/// have produced. Pure: this borrows the list rather than copying it.
+/// Pure: borrows the list without copying it.
 export fn of<T>(items: [T]): Queue<T> {
-    Queue { front: list.empty<T>(), back: items }
+    Queue { buf: items, head: 0, count: items.length() }
+}
+
+/// Wraps an index `i` in `0..2*cap` into `0..cap` without integer division.
+fn wrapIndex(i: Int, cap: Int): Int {
+    if (i >= cap) { i - cap } else { i }
+}
+
+/// Extracts `count > 0` elements starting at `head` in queue order.
+fn sliceRing<T, C: Allocator>(ctx: C, buf: [T], head: Int, count: Int): [T] {
+    let cap = buf.length();
+    if (head + count <= cap) {
+        buf.slice(ctx, head, head + count)
+    } else {
+        buf.drop(ctx, head).concat(ctx, buf.take(ctx, head + count - cap))
+    }
+}
+
+/// Doubles a full ring buffer (`count == buf.length() > 0`), laying its
+/// existing elements out from index 0 and filling the upper half with `item`,
+/// so `item` sits ready at `cap` (for `push`) and `cap * 2 - 1` (for `pushFront`).
+fn grow<T, C: Allocator>(ctx: C, buf: [T], head: Int, item: T): [T] {
+    let cap = buf.length();
+    let linear = if (head == 0) {
+        buf
+    } else {
+        buf.drop(ctx, head).concat(ctx, buf.take(ctx, head))
+    };
+    linear.concat(ctx, list.repeat(ctx, item, cap))
+}
+
+/// Advances or compacts the ring after removing one element, keeping memory
+/// proportional to the live count and releasing popped elements.
+fn afterPop<T, C: Allocator>(ctx: C, buf: [T], head: Int, count: Int, cap: Int): Queue<T> {
+    if (cap > 64 && count * 4 <= cap) {
+        Queue { buf: sliceRing(ctx, buf, head, count), head: 0, count: count }
+    } else {
+        Queue { buf: buf, head: head, count: count }
+    }
 }
 
 impl<T> Queue<T> {
     export fn length(self): Int {
-        self.front.length() + self.back.length()
+        self.count
     }
 
     export fn isEmpty(self): Bool {
-        self.length() == 0
+        self.count == 0
     }
 
-    /// Adds to the back.
+    /// Adds to the back. O(1) amortized.
     export fn push<C: Allocator>(self, ctx: C, item: T): Queue<T> {
-        let Queue { front, back } = self;
-        Queue { front: front, back: back.push(ctx, item) }
+        let Queue { buf, head, count } = self;
+        let cap = buf.length();
+        if (cap == 0) {
+            Queue { buf: [item], head: 0, count: 1 }
+        } else if (count < cap) {
+            let tail = wrapIndex(head + count, cap);
+            Queue { buf: buf.replaceAt(ctx, tail, item), head: head, count: count + 1 }
+        } else if (head == 0) {
+            Queue { buf: buf.push(ctx, item), head: 0, count: count + 1 }
+        } else {
+            Queue { buf: grow(ctx, buf, head, item), head: 0, count: count + 1 }
+        }
     }
 
-    /// Adds to the front.
+    /// Adds to the front. O(1) amortized.
     export fn pushFront<C: Allocator>(self, ctx: C, item: T): Queue<T> {
-        let Queue { front, back } = self;
-        Queue { front: front.push(ctx, item), back: back }
+        let Queue { buf, head, count } = self;
+        let cap = buf.length();
+        if (cap == 0) {
+            Queue { buf: [item], head: 0, count: 1 }
+        } else if (count < cap) {
+            let prev = if (head == 0) { cap - 1 } else { head - 1 };
+            Queue { buf: buf.replaceAt(ctx, prev, item), head: prev, count: count + 1 }
+        } else {
+            Queue { buf: grow(ctx, buf, head, item), head: cap * 2 - 1, count: count + 1 }
+        }
     }
 
     /// The first element, without removing it.
     export fn peek(self): Option<T> {
-        match (self.front.last()) {
-            .Some(v) => .Some(v),
-            .None => self.back.first(),
-        }
+        self.buf.get(self.head)
     }
 
     /// The last element, without removing it.
     export fn peekBack(self): Option<T> {
-        match (self.back.last()) {
-            .Some(v) => .Some(v),
-            .None => self.front.first(),
+        if (self.count == 0) {
+            .None
+        } else {
+            self.buf.get(wrapIndex(self.head + self.count - 1, self.buf.length()))
         }
     }
 
     /// Removes the first element, returning it and the rest. On an empty
-    /// queue, `.None` and the empty queue.
+    /// queue, `.None` and the empty queue. O(1) amortized.
     export fn pop<C: Allocator>(self, ctx: C): (Option<T>, Queue<T>) {
-        let Queue { front, back } = self;
-        match (front.last()) {
-            .Some(v) => {
-                (
-                    .Some(v),
-                    Queue {
-                        front: front.removeAt(ctx, front.length() - 1),
-                        back: back,
-                    },
-                )
-            },
-            // The front is spent, so the back becomes the front, reversed. This is
-            // the O(n) step, and it pays for the n pops that follow it.
-            .None => {
-                match (back.first()) {
-                    .Some(v) => {
-                        let rest = back.drop(ctx, 1).reverse(ctx);
-                        (.Some(v), Queue { front: rest, back: list.empty<T>() })
-                    },
-                    .None => (.None, Queue { front: front, back: back }),
-                }
-            },
+        let Queue { buf, head, count } = self;
+        if (count <= 1) {
+            (buf.get(head), empty<T>())
+        } else {
+            let cap = buf.length();
+            let elem = buf.get(head);
+            (elem, afterPop(ctx, buf, wrapIndex(head + 1, cap), count - 1, cap))
         }
     }
 
     /// Removes the last element, returning it and the rest. On an empty
-    /// queue, `.None` and the empty queue.
+    /// queue, `.None` and the empty queue. O(1) amortized.
     export fn popBack<C: Allocator>(self, ctx: C): (Option<T>, Queue<T>) {
-        let Queue { front, back } = self;
-        match (back.last()) {
-            .Some(v) => {
-                (
-                    .Some(v),
-                    Queue { front: front, back: back.removeAt(ctx, back.length() - 1) },
-                )
-            },
-            .None => {
-                match (front.first()) {
-                    .Some(v) => {
-                        let rest = front.drop(ctx, 1).reverse(ctx);
-                        (.Some(v), Queue { front: list.empty<T>(), back: rest })
-                    },
-                    .None => (.None, Queue { front: front, back: back }),
-                }
-            },
+        let Queue { buf, head, count } = self;
+        if (count <= 1) {
+            (buf.get(head), empty<T>())
+        } else {
+            let cap = buf.length();
+            let elem = buf.get(wrapIndex(head + count - 1, cap));
+            (elem, afterPop(ctx, buf, head, count - 1, cap))
         }
     }
 
     /// The elements, front first. What `Show` and `equals` are defined in terms
     /// of.
     export fn toList<C: Allocator>(self, ctx: C): [T] {
-        self.front.reverse(ctx).concat(ctx, self.back)
+        if (self.count == 0) {
+            list.empty<T>()
+        } else {
+            sliceRing(ctx, self.buf, self.head, self.count)
+        }
     }
 }
 
 impl<T: Equal> Queue<T> {
     /// Two queues are equal when they hold the same elements in the same order,
-    /// whatever split between front and back they happen to have.
+    /// whatever buffer rotation they happen to have.
     export fn equals<C: Allocator>(self, ctx: C, other: Queue<T>): Bool {
-        let a = self.toList(ctx);
-        let b = other.toList(ctx);
-        if (a.length() != b.length()) {
+        if (self.count != other.count) {
             false
         } else {
-            list.range(ctx, 0, a.length()).all(fn(i) => a.get(i) == b.get(i))
+            let a = self.toList(ctx);
+            let b = other.toList(ctx);
+            list.range(ctx, 0, self.count).all(fn(i) => a.get(i) == b.get(i))
         }
     }
 }
