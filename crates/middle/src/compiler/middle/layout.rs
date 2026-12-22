@@ -593,49 +593,88 @@ impl Cycles {
     }
 
     pub fn new(tables: &Tables) -> Cycles {
-        Cycles::from_fields_with_candidates(tables.tycons.entries().map(|(id, con)| {
-            let candidate = !tables.is_option(id)
-                && matches!(&con.def, TyDef::Enum { variants } if variants.len() == 2 && {
-                    let f0 = variants
-                        .as_slice()
-                        .first()
-                        .is_some_and(|v| v.fields.is_empty());
-                    let f1 = variants
-                        .as_slice()
-                        .get(1)
-                        .is_some_and(|v| v.fields.is_empty());
-                    f0 != f1
-                });
-            let tys = con
-                .fields()
+        let edges_with = |skip: Option<&Dense<TyConId, bool>>| -> Dense<TyConId, Vec<TyConId>> {
+            tables
+                .tycons
                 .iter()
-                .map(|f| f.ty)
-                .chain(
-                    con.variants()
-                        .iter()
-                        .flat_map(|v| v.fields.iter().map(|f| f.ty)),
-                )
-                .collect::<Vec<Ty>>();
-            (tys, candidate)
-        }))
+                .map(|con| {
+                    let mut out = Vec::new();
+                    for f in con.fields() {
+                        match skip {
+                            Some(niche) => inline_cons_skip_niche(&f.ty, niche, &mut out),
+                            None => inline_cons(&f.ty, &mut out),
+                        }
+                    }
+                    for v in con.variants() {
+                        for f in &v.fields {
+                            match skip {
+                                Some(niche) => inline_cons_skip_niche(&f.ty, niche, &mut out),
+                                None => inline_cons(&f.ty, &mut out),
+                            }
+                        }
+                    }
+                    out.sort_unstable();
+                    out.dedup();
+                    out
+                })
+                .collect()
+        };
+        Cycles::build(
+            edges_with(None),
+            |id| {
+                let con = tables.tycons.get(id);
+                !tables.is_option(id)
+                    && matches!(&con.def, TyDef::Enum { variants } if variants.len() == 2 && {
+                        let f0 = variants
+                            .as_slice()
+                            .first()
+                            .is_some_and(|v| v.fields.is_empty());
+                        let f1 = variants
+                            .as_slice()
+                            .get(1)
+                            .is_some_and(|v| v.fields.is_empty());
+                        f0 != f1
+                    })
+            },
+            |niche| edges_with(Some(niche)),
+        )
     }
 
     /// The same analysis from the declared field types `monomorphize::Shapes`
     /// records, for a pass that holds a `Program` and no `Tables`.
     pub fn from_shapes(shapes: &crate::compiler::middle::monomorphize::Shapes) -> Cycles {
         use crate::compiler::middle::monomorphize::ConShape;
-        Cycles::from_fields_with_candidates(shapes.cons.iter().enumerate().map(|(i, con)| {
-            let tys = match con {
-                ConShape::Struct(tys) | ConShape::Enum(tys) => tys.clone(),
-                ConShape::Prim(_) => Vec::new(),
-            };
-            let cand = shapes
-                .pointer_niche_candidates
-                .get(i)
-                .copied()
-                .unwrap_or(false);
-            (tys, cand)
-        }))
+        let edges_with = |skip: Option<&Dense<TyConId, bool>>| -> Dense<TyConId, Vec<TyConId>> {
+            shapes
+                .cons
+                .iter()
+                .map(|con| {
+                    let mut out = Vec::new();
+                    if let ConShape::Struct(tys) | ConShape::Enum(tys) = con {
+                        for ty in tys {
+                            match skip {
+                                Some(niche) => inline_cons_skip_niche(ty, niche, &mut out),
+                                None => inline_cons(ty, &mut out),
+                            }
+                        }
+                    }
+                    out.sort_unstable();
+                    out.dedup();
+                    out
+                })
+                .collect()
+        };
+        Cycles::build(
+            edges_with(None),
+            |id| {
+                shapes
+                    .pointer_niche_candidates
+                    .get(id.index())
+                    .copied()
+                    .unwrap_or(false)
+            },
+            |niche| edges_with(Some(niche)),
+        )
     }
 
     /// [`Cycles::recursive`] for one constructor, walking only the
@@ -674,54 +713,42 @@ impl Cycles {
         false
     }
 
-    /// Every constructor's declared field types and whether it is a
-    /// `PointerNiche` candidate, in `TyConId` order.
-    fn from_fields_with_candidates(cons: impl Iterator<Item = (Vec<Ty>, bool)>) -> Cycles {
-        let items: Vec<(Vec<Ty>, bool)> = cons.collect();
-        let full_edges: Dense<TyConId, Vec<TyConId>> = items
-            .iter()
-            .map(|(fields, _)| {
-                let mut out = Vec::new();
-                for ty in fields {
-                    inline_cons(ty, &mut out);
-                }
-                out.sort_unstable();
-                out.dedup();
-                out
-            })
-            .collect();
+    /// Builds inline recursion groups and `PointerNiche` markers without
+    /// allocating per-constructor field lists or running SCC a second time
+    /// when no recursive `PointerNiche` constructor exists.
+    fn build(
+        full_edges: Dense<TyConId, Vec<TyConId>>,
+        is_candidate: impl Fn(TyConId) -> bool,
+        rebuild_edges: impl FnOnce(&Dense<TyConId, bool>) -> Dense<TyConId, Vec<TyConId>>,
+    ) -> Cycles {
         let mut pointer_niche: Dense<TyConId, bool> = full_edges.map(|_| false);
-        for group in super::strongly_connected(&full_edges).iter() {
+        let mut groups = full_edges.map(|_| Group {
+            id: 0,
+            recursive: false,
+        });
+        let mut any_niche = false;
+        for (id, group) in super::strongly_connected(&full_edges).iter().enumerate() {
             let recursive = match group {
                 [only] => full_edges.get(*only).contains(only),
                 _ => true,
             };
-            if recursive {
-                for &con in group {
-                    if items.get(con.index()).is_some_and(|(_, cand)| *cand) {
-                        *pointer_niche.get_mut(con) = true;
-                    }
+            for &con in group {
+                *groups.get_mut(con) = Group { id, recursive };
+                if recursive && is_candidate(con) {
+                    *pointer_niche.get_mut(con) = true;
+                    any_niche = true;
                 }
             }
         }
+        if !any_niche {
+            return Cycles {
+                groups,
+                pointer_niche,
+            };
+        }
         // Recompute inline cycles after cutting at `PointerNiche` constructors
         // (which are 8-byte pointers inline and need no inner boxing).
-        let edges: Dense<TyConId, Vec<TyConId>> = items
-            .iter()
-            .map(|(fields, _)| {
-                let mut out = Vec::new();
-                for ty in fields {
-                    inline_cons_skip_niche(ty, &pointer_niche, &mut out);
-                }
-                out.sort_unstable();
-                out.dedup();
-                out
-            })
-            .collect();
-        let mut groups = edges.map(|_| Group {
-            id: 0,
-            recursive: false,
-        });
+        let edges = rebuild_edges(&pointer_niche);
         for (id, group) in super::strongly_connected(&edges).iter().enumerate() {
             // One constructor that mentions itself is a cycle; one that does
             // not is a group of one and nothing more.

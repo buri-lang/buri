@@ -1414,6 +1414,39 @@ impl<'a> Jit<'a> {
     }
 
     /// Counted payload fields inside a `PointerNiche` heap block.
+    /// When `ty` is a [`EnumRepr::PointerNiche`] enum, returns its box variant
+    /// and the field indices of its reference-counted payload fields.
+    pub(crate) fn pointer_niche_counted(
+        &mut self,
+        ty: &Ty,
+    ) -> Option<(
+        crate::compiler::semantics::types::VariantId,
+        Vec<crate::compiler::semantics::types::FieldId>,
+    )> {
+        let l = self.layouts.shared(ty);
+        let Repr::Enum {
+            repr: EnumRepr::PointerNiche { box_variant, .. },
+            ..
+        } = &l.repr
+        else {
+            return None;
+        };
+        let box_variant = *box_variant;
+        let fields =
+            crate::compiler::semantics::types::variant_types(self.tables, ty, box_variant.index())
+                .into_iter()
+                .enumerate()
+                .filter(|(_, fty)| self.rc_counted(fty))
+                .map(|(i, _)| crate::compiler::semantics::types::FieldId::declared(i))
+                .collect();
+        Some((box_variant, fields))
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn allow_call(&mut self) {
+        self.may_call = true;
+    }
+
     pub(crate) fn rc_pointer_niche_fields(
         &mut self,
         ty: &Ty,
@@ -2353,6 +2386,9 @@ impl<'a> Jit<'a> {
                                 Some(g) => self.fields_in_place(prog, code, &st, block, (k, g)),
                                 None => 0,
                             },
+                            ir::Inst::IncRef { .. } => self.try_pointer_niche_unpack(
+                                prog, code, &mut st, block, k, &plan.skip,
+                            ),
                             _ => 0,
                         };
                         if pass == 0 {

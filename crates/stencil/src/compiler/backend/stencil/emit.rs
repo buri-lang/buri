@@ -1576,6 +1576,103 @@ impl<'a> Jit<'a> {
         compound && depth >= RC_INLINE && !light
     }
 
+    /// Fuses `[IncRef(f1), ..., IncRef(fm), DecRef(agg)]` when `agg` is a
+    /// [`EnumRepr::PointerNiche`] value and `f1..fm` are every counted payload
+    /// field unpacked from `agg`'s box variant.
+    ///
+    /// When `agg` is uniquely owned (`rc == 1`, unmarked), its children keep
+    /// the counts the node already held and only the node's shell block is
+    /// freed — zero child RC traffic and no drop-helper call. When `agg` is
+    /// shared, the slow path retains each field and releases `agg` as usual.
+    ///
+    /// Returns the number of following non-skipped instructions consumed
+    /// (`m`, covering the remaining `m - 1` `IncRef`s and the `DecRef`), or
+    /// `0` when the sequence does not match.
+    pub(super) fn try_pointer_niche_unpack(
+        &mut self,
+        prog: &ir::Program,
+        code: &ir::Code,
+        st: &mut Fn2,
+        block: &ir::Block,
+        start: usize,
+        skip: &[bool],
+    ) -> usize {
+        let mut inc_values: Vec<ir::ValueId> = Vec::new();
+        let mut dec_agg: Option<ir::ValueId> = None;
+        for (inst, &s) in block.insts.iter().zip(skip.iter()).skip(start) {
+            match (s, inst) {
+                (false, ir::Inst::IncRef { value }) => inc_values.push(*value),
+                (false, ir::Inst::DecRef { value }) => {
+                    dec_agg = Some(*value);
+                    break;
+                }
+                _ => return 0,
+            }
+        }
+        let Some(agg) = dec_agg else {
+            return 0;
+        };
+        let ir::Type::Agg(agg_ty) = code.ty_of(agg) else {
+            return 0;
+        };
+        let ty = prog.type_info(agg_ty.id()).ty;
+        let Some((box_variant, counted_fields)) = self.pointer_niche_counted(&ty) else {
+            return 0;
+        };
+        if inc_values.len() != counted_fields.len() {
+            return 0;
+        }
+        let mut matched: Vec<FieldId> = Vec::with_capacity(inc_values.len());
+        for (_, blk) in code.iter() {
+            for inst in &blk.insts {
+                if let ir::Inst::GetPayload {
+                    dest,
+                    agg: src,
+                    variant,
+                    field,
+                    ..
+                } = *inst
+                {
+                    if src == agg
+                        && variant == box_variant
+                        && inc_values.contains(&dest)
+                        && !matched.contains(&field)
+                    {
+                        matched.push(field);
+                    }
+                }
+            }
+        }
+        if !counted_fields.iter().all(|f| matched.contains(f)) {
+            return 0;
+        }
+        #[cfg(debug_assertions)]
+        self.allow_call();
+        let ptr_slot = st.at(agg);
+        let (shared, done) = (st.label(), st.label());
+        let (key, mask) = self.count_key(UNIQUE, None);
+        self.emit(
+            key,
+            &[
+                Lit::A.of(u64::from(ptr_slot)),
+                mask,
+                Jump::T.to(V::Fall),
+                Jump::F.to(V::Blk(shared)),
+            ],
+        );
+        self.count_block(st, ptr_slot, None, Op::Release, None);
+        self.emit("jump", &[Jump::T.to(V::Blk(done))]);
+        let here = self.label_here();
+        st.place(shared, here);
+        for &v in &inc_values {
+            self.rc(prog, code, st, v, Op::Retain);
+        }
+        self.rc(prog, code, st, agg, Op::Release);
+        let here = self.label_here();
+        st.place(done, here);
+        inc_values.len()
+    }
+
     /// `op` on one nullable block pointer, with the glue its contents need. The
     /// pointer is at frame offset `at`, or with `field`, at that offset into
     /// the block whose address is at frame offset `at`.

@@ -651,8 +651,10 @@ fn a_balance_of_a_recursive_answer_reuses_its_blocks() {
         if backend != "llvm" {
             continue;
         }
-        // The first key's node is the root, held in registers.
-        if blocks != STEPS - 1 {
+        // With pointer-niche representation, every `Node` (including the root)
+        // is one heap block, so `STEPS` inserts allocate exactly `STEPS` blocks
+        // (zero wasted allocations on rebuilt paths).
+        if blocks != STEPS {
             failures.push(format!("{backend}: {blocks} blocks for {STEPS} steps"));
         }
         if let Some(i) = instructions.filter(|i| *i > INSERT_STEP) {

@@ -1164,7 +1164,10 @@ impl FnLower<'_> {
                     }
                 })
                 .collect();
-            if kinds.contains(&unboxes::Field::Boxed) {
+            if kinds.contains(&unboxes::Field::Boxed)
+                || (self.cycles.is_pointer_niche(&head.ty)
+                    && kinds.contains(&unboxes::Field::Counted))
+            {
                 shapes.insert((e, v), kinds);
             }
         }
@@ -1276,7 +1279,8 @@ impl FnLower<'_> {
 
     /// `ty`, an instance of the enum `con`, as the enum it is.
     fn enum_of(&mut self, ty: &Ty, con: TyConId) -> EnumTy {
-        self.boxing = self.boxing || self.cycles.recursive(con);
+        self.boxing =
+            self.boxing || self.cycles.recursive(con) || self.cycles.is_pointer_niche_con(con);
         self.types.enum_of(self.tables, ty, con)
     }
 
