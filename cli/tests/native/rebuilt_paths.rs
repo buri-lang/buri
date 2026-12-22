@@ -679,7 +679,7 @@ from "platform/effect/testing" import { alloc as testAlloc };
 
 enum RList { Cons(Int, RList, ()), Nil }
 enum BinTree { Leaf, Node(Bool, BinTree, Int, Str, BinTree) }
-struct WidePair { a: Str, b: Str }
+struct WidePair { a: Str, b: Str, c: Str, d: Str, e: Str }
 enum WideList { Empty, Cons(WidePair, WideList) }
 enum Even { Zero, Succ(Odd) }
 struct Odd { next: Even }
@@ -782,17 +782,27 @@ test "pointer niche rebuild, copy, share, and mutual cycle" {
     let mutChain: MutA = .More(MutB { back: .Leaf(4) });
     assert.equal(mutSum(mutChain), 5);
     let wide: WideList = alloc.copyOut(
-        .Cons(WidePair { a: str.format(ctx, "hi"), b: str.format(ctx, "there") }, .Empty),
+        .Cons(
+            WidePair {
+                a: str.format(ctx, "hi"),
+                b: str.format(ctx, "there"),
+                c: str.format(ctx, "a"),
+                d: str.format(ctx, "bb"),
+                e: str.format(ctx, "ccc"),
+            },
+            .Empty,
+        ),
     );
     let wideLen = match (wide) {
         .Empty => 0,
-        .Cons(wp, _) => wp.a.length() + wp.b.length(),
+        .Cons(wp, _) => wp.a.length() + wp.b.length() + wp.c.length() + wp.d.length() + wp.e.length(),
     };
-    assert.equal(wideLen, 7);
+    assert.equal(wideLen, 13);
 }
 "#;
     passes_with("pointer-niche-coverage", prelude, test, 1);
 
+    #[cfg(feature = "backend-llvm")]
     if crate::llvm::can_execute().is_none() {
         let release_src = r#"from "core/alloc" import * as alloc;
 from "core/io" import * as io;
@@ -811,10 +821,10 @@ fn bmake<C: Allocator>(ctx: C, d: Int, v: Int): BinTree {
     }
 }
 
-fn bdupLeft(t: BinTree): BinTree {
+fn bdupLeft(t: BinTree): (BinTree, BinTree, BinTree) {
     match (t) {
-        .Leaf => .Leaf,
-        .Node(f, l, k, s, _) => .Node(f, l, k, s, l),
+        .Leaf => (.Leaf, .Leaf, .Leaf),
+        .Node(_, l, _, _, _) => (l, l, l),
     }
 }
 
@@ -827,9 +837,9 @@ fn bsum(t: BinTree): Int {
 
 export fn main(host: NativeHost): Result<(), Str> {
     let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
-    let duped = bdupLeft(bmake(ctx, 2, 3));
+    let (a, b, c) = bdupLeft(bmake(ctx, 2, 3));
     let copied = alloc.copyOut(bmake(ctx, 2, 2));
-    io.println(ctx, "${bsum(duped)} ${bsum(copied)}").mapErr(fn(_e) => "stdout")
+    io.println(ctx, "${bsum(a) + bsum(b) + bsum(c)} ${bsum(copied)}").mapErr(fn(_e) => "stdout")
 }
 "#;
         let (_dir, binary) = crate::shared::buri_built(
@@ -840,7 +850,7 @@ export fn main(host: NativeHost): Result<(), Str> {
         );
         let out = crate::shared::ran(&binary);
         assert_eq!(out.status, 0, "stderr:\n{}", out.stderr);
-        assert_eq!(out.stdout, "21 17\n");
+        assert_eq!(out.stdout, "24 17\n");
     }
 }
 
@@ -867,7 +877,7 @@ enum OuterBoxed {
 
 fn isWrap(t: BoxedTree): Bool {
     match (t) {
-        .Wrap(_) => true,
+        .Branch { key: 1, .. } => true,
         _ => false,
     }
 }
@@ -1009,59 +1019,70 @@ test "three-variant boxed recursive enum unbox, sink, leap, and rotate" {
 "#;
     passes_with("boxed-three-variant", prelude, test, 1);
 
+    #[cfg(feature = "backend-llvm")]
     if crate::llvm::can_execute().is_none() {
         let release_src = r#"from "core/io" import * as io;
 from "core/str" import * as str;
 from "native" import { NativeHost };
 from "platform/effect" import { Allocator, Stdout };
 
-enum BoxedTree {
+enum Mark { On, Off }
+struct Pad8 { a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int }
+struct Pad32 { p1: Pad8, p2: Pad8, p3: Pad8, p4: Pad8 }
+
+enum HugeTree {
     Leaf,
-    Wrap(BoxedTree),
-    Branch { left: BoxedTree, key: Int, name: Str, pri: Int, right: BoxedTree },
+    Wrap(HugeTree),
+    Branch { mark: Mark, left: HugeTree, key: Int, pad: Pad32, right: HugeTree },
 }
 
-fn isWrap(t: BoxedTree): Bool {
+fn isOn(t: HugeTree): Bool {
     match (t) {
-        .Wrap(_) => true,
+        .Branch { mark: .On, .. } => true,
         _ => false,
     }
 }
 
-fn leapRebuild(t: BoxedTree, flag: Bool): BoxedTree {
+fn leapRebuild(t: HugeTree, flag: Bool): HugeTree {
     match (t) {
         .Leaf => .Leaf,
         .Wrap(inner) => .Wrap(inner),
-        .Branch { left, key, name, pri, right } => {
+        .Branch { mark, left, key, pad, right } => {
             let bump = if (flag) { 10 } else { 20 };
             if (key > 2) {
-                if (isWrap(right)) {
-                    .Branch { left, key: key + bump, name, pri, right: leapRebuild(right, !flag) }
+                if (isOn(right)) {
+                    .Branch { mark, left, key: key + bump, pad, right: leapRebuild(right, !flag) }
                 } else {
-                    .Branch { left, key: key + bump, name, pri, right: leapRebuild(right, !flag) }
+                    .Branch { mark, left, key: key + bump, pad, right: leapRebuild(right, !flag) }
                 }
             } else {
-                .Branch { left: leapRebuild(left, !flag), key: key + bump, name, pri, right }
+                if (isOn(left)) {
+                    .Branch { mark, left: leapRebuild(left, !flag), key: key + bump, pad, right }
+                } else {
+                    .Branch { mark, left: leapRebuild(left, !flag), key: key + bump, pad, right }
+                }
             }
         },
     }
 }
 
-fn total(t: BoxedTree): Int {
+fn total(t: HugeTree): Int {
     match (t) {
         .Leaf => 0,
         .Wrap(inner) => 100 + total(inner),
-        .Branch { left, key, name, pri, right } => key + pri + name.length() + total(left) + total(right),
+        .Branch { mark: _, left, key, pad, right } => key + pad.p1.a + total(left) + total(right),
     }
 }
 
 export fn main(host: NativeHost): Result<(), Str> {
     let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
-    let t: BoxedTree = .Branch {
-        left: .Branch { left: .Leaf, key: 1, name: str.format(ctx, "a"), pri: 2, right: .Leaf },
+    let z = Pad8 { a: 1, b: 0, c: 0, d: 0, e: 0, f: 0, g: 0, h: 0 };
+    let pad = Pad32 { p1: z, p2: z, p3: z, p4: z };
+    let t: HugeTree = .Branch {
+        mark: .On,
+        left: .Branch { mark: .Off, left: .Leaf, key: 1, pad, right: .Leaf },
         key: 3,
-        name: str.format(ctx, "b"),
-        pri: 5,
+        pad,
         right: .Wrap(.Leaf),
     };
     let t2 = leapRebuild(t, true);
@@ -1076,6 +1097,6 @@ export fn main(host: NativeHost): Result<(), Str> {
         );
         let out = crate::shared::ran(&binary);
         assert_eq!(out.status, 0, "stderr:\n{}", out.stderr);
-        assert_eq!(out.stdout, "123\n");
+        assert_eq!(out.stdout, "116\n");
     }
 }
