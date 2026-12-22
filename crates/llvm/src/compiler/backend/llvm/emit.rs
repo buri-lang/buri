@@ -3129,6 +3129,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             return candidates;
         }
         let mut operands = Vec::new();
+        let mut has_read: Set<ir::ValueId> = Set::default();
         for block in code.blocks() {
             for inst in &block.insts {
                 operands.clear();
@@ -3137,12 +3138,19 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                     continue;
                 }
                 let allowed = match inst {
-                    ir::Inst::DecRef { .. }
-                    | ir::Inst::ArrayLen { .. }
-                    | ir::Inst::ArrayGet { .. } => true,
+                    ir::Inst::DecRef { .. } | ir::Inst::ArrayLen { .. } => true,
+                    ir::Inst::ArrayGet { array, .. } => {
+                        has_read.insert(*array);
+                        true
+                    }
                     _ => match self.row_of(inst) {
                         Some((Route::OpenCoded("list.length"), _, _, _)) => true,
-                        Some((Route::Row(entry), _, _, _)) if entry.key == "str.fromChars" => true,
+                        Some((Route::Row(entry), _, _, _)) if entry.key == "str.fromChars" => {
+                            for v in &operands {
+                                has_read.insert(*v);
+                            }
+                            true
+                        }
                         _ => false,
                     },
                 };
@@ -3161,6 +3169,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 }
             }
         }
+        candidates.retain(|v| has_read.contains(v));
         candidates
     }
 
