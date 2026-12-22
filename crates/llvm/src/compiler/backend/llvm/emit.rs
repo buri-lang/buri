@@ -91,8 +91,9 @@ use crate::compiler::backend::runtime_native;
 use crate::compiler::backend::task_thread;
 use crate::compiler::middle::ir;
 use crate::compiler::middle::layout::{
-    self, EnumLayout, EnumRepr, Layouts, Repr as LayoutRepr, Scalar, CAP_MASK, CAP_SHARED_FLAG,
-    HEADER_BYTES, HEADER_CAP_OFFSET, HEADER_RC_OFFSET, IMMORTAL, STR_ASCII_FLAG, STR_LEN_MASK,
+    self, EnumLayout, EnumRepr, Layouts, Repr as LayoutRepr, Scalar, CAP_MASK, CAP_SETTLED_FLAG,
+    CAP_SHARED_FLAG, HEADER_BYTES, HEADER_CAP_OFFSET, HEADER_RC_OFFSET, IMMORTAL, STR_ASCII_FLAG,
+    STR_LEN_MASK,
 };
 use crate::compiler::middle::rc::{self, Counted as _};
 use crate::compiler::semantics::builtins::conversion_is_exact;
@@ -135,6 +136,26 @@ const SPARE_WORDS_UNROLLED: u32 = 512;
 /// chunks of 16 bytes, which a 64-bit target holds in vector registers.
 const SHIFTED_INLINE: u64 = 128;
 
+/// The most elements a strictly non-escaping `MakeArray` may hold to live on
+/// the stack rather than the heap.
+const STACK_ARRAY_MAX_ELEMS: usize = 8;
+
+/// The widest payload, in bytes, a stack-allocated `MakeArray` may have.
+const STACK_ARRAY_MAX_BYTES: u64 = 64;
+
+/// Whether `program` can ever populate `cli/runtime/scalars.rs`'s index table
+/// (`buri_rt_str_indexed`). Only `str.charAt`, `str.slice` and `str.indexOf`
+/// build a scalar index; when a program names none of them, open-coded
+/// `str.concat` can skip the atomic global load and cold `buri_rt_str_written`
+/// check.
+pub(super) fn has_scalar_index(program: &ir::Program) -> bool {
+    program
+        .runtimes
+        .iter()
+        .chain(program.intrinsics.iter())
+        .any(|k| matches!(&**k, "str.charAt" | "str.slice" | "str.indexOf"))
+}
+
 /// One module under construction.
 pub struct Unit<'ctx, 'a> {
     ctx: &'ctx Context,
@@ -162,6 +183,10 @@ pub struct Unit<'ctx, 'a> {
     /// (`runtime::shares_counts`), so every count's fork reads
     /// `buri_rt_shared_mask` — see [`Unit::shared_mask`].
     shares: bool,
+    /// Whether this program can ever populate `buri_rt_str_indexed`
+    /// ([`has_scalar_index`]), so open-coded `str.concat` must check it before
+    /// writing in place.
+    has_scalar_index: bool,
     /// The LLVM function for each `FuncIdx`, declared lazily: a unit declares
     /// only what it calls, so a module is not the whole program's symbol table.
     ///
@@ -320,6 +345,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         observed: &'a Dense<FuncIdx, Observed>,
         tails: &'a Dense<FuncIdx, bool>,
         shares: bool,
+        has_scalar_index: bool,
         cycles: std::sync::Arc<layout::Cycles>,
         rc: std::rc::Rc<std::cell::RefCell<rc::Syntactic>>,
     ) -> Unit<'ctx, 'a> {
@@ -333,6 +359,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             reprs: Reprs::new(tables, cycles),
             observed,
             shares,
+            has_scalar_index,
             funcs: Map::default(),
             runtime: Map::default(),
             literals: Map::default(),
@@ -733,6 +760,9 @@ struct Function<'ctx> {
     borrowed: Set<ir::ValueId>,
     /// The parameter the call being emitted lends its callee, where it does.
     lending: Option<usize>,
+    /// Small, non-escaping `MakeArray` results of uncounted elements allocated
+    /// on the stack ([`Unit::stack_arrays`]). Their `DecRef`s are skipped.
+    stack_arrays: Set<ir::ValueId>,
 }
 
 /// A block every check of one reason in a function branches to: a call to
@@ -927,6 +957,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             steps: steps::find(code),
             borrowed: borrowed.map(|b| (*b).clone()).unwrap_or_default(),
             lending: None,
+            stack_arrays: self.stack_arrays(code),
             based: argument_based(
                 code,
                 &Boxes::new(self.program, self.tables, self.reprs.layouts()),
@@ -3030,9 +3061,30 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             self.set(state, dest, value);
             return;
         }
-        state.observed.allocates = true;
-        let size = self.ctx.i64_type().const_int(bytes, false);
-        let block = self.alloc(state.b, size, "list");
+        let block = if state.stack_arrays.contains(&dest) {
+            // Entry-block buffer with an explicit 16-byte immortal/shared
+            // header immediately before the payload, so even if anything ever
+            // inspects `ptr - 16`, it sees `IMMORTAL` and `SHARED | SETTLED`.
+            let total = HEADER_BYTES.saturating_add(bytes as u32);
+            let raw = state.b.entry_buffer(total, Align::of(HEAP_ALIGN));
+            let word = self.ctx.i64_type();
+            let cap_ptr = state.b.byte_offset(raw, 8, "stack.cap");
+            state
+                .b
+                .store(raw, word.const_int(IMMORTAL, false), Align::of(16));
+            state.b.store(
+                cap_ptr,
+                word.const_int(bytes | CAP_SHARED_FLAG | CAP_SETTLED_FLAG, false),
+                Align::of(8),
+            );
+            state
+                .b
+                .byte_offset(raw, i64::from(HEADER_BYTES), "stack.list")
+        } else {
+            state.observed.allocates = true;
+            let size = self.ctx.i64_type().const_int(bytes, false);
+            self.alloc(state.b, size, "list")
+        };
         for (i, value) in values.into_iter().enumerate() {
             let at = u64::from(stride).saturating_mul(i as u64);
             let p = state.b.byte_offset(block, at as i64, "elem");
@@ -3042,6 +3094,74 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let values = [block.into(), len.into()];
         let value = self.assemble(state.b, &list_slots, &values);
         self.set(state, dest, value);
+    }
+
+    /// Small, fixed-size non-empty `MakeArray`s of uncounted elements whose
+    /// only uses in `code` are strictly read-only, non-escaping reads plus
+    /// local `DecRef`s.
+    ///
+    /// A candidate never escapes into a struct, enum, closure, list, return,
+    /// block argument, user call, `IncRef`, or mutating/escaping runtime call,
+    /// so it can live in an entry-block `alloca` with no heap allocation and no
+    /// `DecRef`.
+    fn stack_arrays(&mut self, code: &ir::Code) -> Set<ir::ValueId> {
+        let mut candidates: Set<ir::ValueId> = Set::default();
+        for block in code.blocks() {
+            for inst in &block.insts {
+                let ir::Inst::MakeArray { dest, ty, elems } = inst else {
+                    continue;
+                };
+                if elems.is_empty() || elems.len() > STACK_ARRAY_MAX_ELEMS {
+                    continue;
+                }
+                let element = self.program.types.elem(*ty);
+                if self.reprs.counted_type(&element) {
+                    continue;
+                }
+                let stride = self.reprs.of_ty(&element).layout.stride;
+                let bytes = u64::from(stride).saturating_mul(elems.len() as u64);
+                if bytes <= STACK_ARRAY_MAX_BYTES {
+                    candidates.insert(*dest);
+                }
+            }
+        }
+        if candidates.is_empty() {
+            return candidates;
+        }
+        let mut operands = Vec::new();
+        for block in code.blocks() {
+            for inst in &block.insts {
+                operands.clear();
+                inst.operands(&mut operands);
+                if !operands.iter().any(|v| candidates.contains(v)) {
+                    continue;
+                }
+                let allowed = match inst {
+                    ir::Inst::DecRef { .. }
+                    | ir::Inst::ArrayLen { .. }
+                    | ir::Inst::ArrayGet { .. } => true,
+                    _ => match self.row_of(inst) {
+                        Some((Route::OpenCoded("list.length"), _, _, _)) => true,
+                        Some((Route::Row(entry), _, _, _)) if entry.key == "str.fromChars" => true,
+                        _ => false,
+                    },
+                };
+                if !allowed {
+                    for v in &operands {
+                        candidates.remove(v);
+                    }
+                }
+            }
+            if let ir::Term::Return(v) = block.term {
+                candidates.remove(&v);
+            }
+            for target in block.term.targets() {
+                for v in &target.args {
+                    candidates.remove(v);
+                }
+            }
+        }
+        candidates
     }
 
     /// A list literal whose elements are all constant numbers, as a block of
@@ -5152,6 +5272,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     }
 
     fn decref(&mut self, state: &mut Function<'ctx>, code: &ir::Code, v: ir::ValueId) {
+        if state.stack_arrays.contains(&v) {
+            return;
+        }
         let Some((_, take)) = state.lent_before.filter(|(l, _)| *l == v) else {
             self.rc(state, code, v, Count::Release);
             return;
@@ -7962,6 +8085,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             steps: crate::hash::Set::default(),
             borrowed: Set::default(),
             lending: None,
+            stack_arrays: Set::default(),
         };
         let first: PointerValue<'ctx> = value
             .get_nth_param(0)
@@ -10019,6 +10143,16 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             // is below 0x80, so the count is the byte count and this is a
             // mask; clear means the runtime counts continuation bytes.
             ("str.length", &[a, ..]) => self.str_len(state, dest, a),
+            // `str.utf8Length()` is the byte length: the stored length word
+            // with the ASCII flag masked off.
+            ("str.utf8Length", &[a, ..]) => {
+                let value = self.get(state, a);
+                let [_, _, raw] = repr::disassemble_n(b, value);
+                let word = self.ctx.i64_type();
+                let bytes = b.and(int(raw), word.const_int(STR_LEN_MASK, false), "str.utf8len");
+                self.set(state, dest, bytes.into());
+                true
+            }
             // `str.format(ctx, template)` is the identity: a `Template` *is* a
             // `Str`, and `middle::lower` has already turned the holes
             // into a `str.concat` chain. The context is zero-sized and has
@@ -10577,27 +10711,29 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         // copy-and-patch backend calls instead, does the same. Until the
         // runtime has kept an index there is none to drop, so the call waits
         // on the flag the runtime's own test reads first.
-        let byte = self.ctx.i8_type();
-        let indexed = match self.module.get_global(runtime::STR_INDEXED) {
-            Some(g) => g,
-            None => {
-                let g = self.module.add_global(byte, None, runtime::STR_INDEXED);
-                g.set_linkage(Linkage::External);
-                g
-            }
-        };
-        let flag = b.load_monotonic(byte, indexed.as_pointer_value(), Align::of(1), "cat.ix");
-        let set = b.icmp(IntPredicate::NE, flag, byte.const_zero(), "cat.isix");
-        let forget = self.ctx.append_basic_block(state.value, "cat.forget");
-        let write = self.ctx.append_basic_block(state.value, "cat.write");
-        let br = b.cond_br(set, forget, write);
-        self.unlikely(br);
-        b.to_end(forget);
-        let ptr_ty = self.ptr_ty();
-        let written = self.declare_rt(runtime::STR_WRITTEN, &[ptr_ty.into()], None);
-        self.call_c(b, written, &[a_base.into()]);
-        b.br(write);
-        b.to_end(write);
+        if self.has_scalar_index {
+            let byte = self.ctx.i8_type();
+            let indexed = match self.module.get_global(runtime::STR_INDEXED) {
+                Some(g) => g,
+                None => {
+                    let g = self.module.add_global(byte, None, runtime::STR_INDEXED);
+                    g.set_linkage(Linkage::External);
+                    g
+                }
+            };
+            let flag = b.load_monotonic(byte, indexed.as_pointer_value(), Align::of(1), "cat.ix");
+            let set = b.icmp(IntPredicate::NE, flag, byte.const_zero(), "cat.isix");
+            let forget = self.ctx.append_basic_block(state.value, "cat.forget");
+            let write = self.ctx.append_basic_block(state.value, "cat.write");
+            let br = b.cond_br(set, forget, write);
+            self.unlikely(br);
+            b.to_end(forget);
+            let ptr_ty = self.ptr_ty();
+            let written = self.declare_rt(runtime::STR_WRITTEN, &[ptr_ty.into()], None);
+            self.call_c(b, written, &[a_base.into()]);
+            b.br(write);
+            b.to_end(write);
+        }
         self.move_bytes(state, at, b_ptr, b_len, 16);
         let b = state.b;
         // The join takes `a`'s count (`middle::rc`'s `TAKEN_NATIVELY`), so
@@ -11967,6 +12103,7 @@ pub(super) fn open_coded_key(key: &str) -> bool {
             | "str.concatRoom"
             | "str.format"
             | "str.length"
+            | "str.utf8Length"
             | "list.length"
             | "list.empty"
             | "host_testing.alloc"

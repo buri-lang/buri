@@ -239,13 +239,18 @@ impl Backend for Llvm {
             layout::Layouts::with_cycles(tables, std::sync::Arc::new(layout::Cycles::new(tables)));
         let observed = emit::observe(lowered, &emit::Boxes::new(lowered, tables, &layouts));
         let tails = late::tails(lowered);
+        let scalar_index = if emit::has_scalar_index(lowered) {
+            " scalar-index"
+        } else {
+            ""
+        };
         Some(
             lowered
                 .funcs
                 .entries()
                 .map(|(f, func)| {
                     let tail = if *tails.get(f) { " tail" } else { "" };
-                    format!("{:?} {:?}{tail}", func.facts, observed.get(f))
+                    format!("{:?} {:?}{tail}{scalar_index}", func.facts, observed.get(f))
                 })
                 .collect(),
         )
@@ -449,6 +454,9 @@ struct Shared<'p> {
     /// `runtime_table::shares_counts`: whether every count's fork reads
     /// `buri_rt_shared_mask`.
     shares: bool,
+    /// [`emit::has_scalar_index`]: whether open-coded `str.concat` needs to
+    /// check `buri_rt_str_indexed`.
+    has_scalar_index: bool,
     /// Who the units are for, with the roots kept and named.
     audience: For,
 }
@@ -542,6 +550,7 @@ fn emit_selected(
         observed,
         tails: late::tails(program),
         shares: crate::compiler::backend::runtime_table::shares_counts(program),
+        has_scalar_index: emit::has_scalar_index(program),
         audience,
     };
 
@@ -699,6 +708,7 @@ fn emit_unit(
         &shared.observed,
         &shared.tails,
         shared.shares,
+        shared.has_scalar_index,
         std::sync::Arc::clone(&shared.cycles),
         Rc::clone(&worker.counted),
     );
@@ -790,6 +800,7 @@ fn emit_glue(
         &shared.observed,
         &shared.tails,
         shared.shares,
+        shared.has_scalar_index,
         std::sync::Arc::clone(&shared.cycles),
         Rc::clone(&worker.counted),
     );
