@@ -391,17 +391,23 @@ impl Loops<'_> {
         };
         // The trips: every block of the loop that the exit doesn't lead to.
         // Every latch must lie in `trips` (ruling out a reversed guard where
-        // the `exit` edge is actually the loop body), the body must be entered
-        // only from the guard (ruling out `if (i < lim || extra)`), and none of
-        // `trips` may leave any other way than by aborting or through `exit`.
+        // the `exit` edge is actually the loop body), no non-header block of
+        // `trips` may be entered from outside `trips` (ruling out
+        // `if (i < lim || extra)`), and none of `trips` may leave any other
+        // way than by aborting or through `exit`.
         let trips: Set<usize> = (0..self.code.blocks().len())
             .filter(|b| inside(*b) && !self.dom.dominates(exit, *b))
             .collect();
         let leaves = !latch_blocks.iter().all(|b| trips.contains(b))
-            || self.preds.get(ir::BlockId::at(body)).as_slice() != [at]
             || trips.iter().any(|b| {
                 let term = &self.code.get(ir::BlockId::at(*b)).term;
-                matches!(term, ir::Term::Return(_))
+                (*b != header.index()
+                    && self
+                        .preds
+                        .get(ir::BlockId::at(*b))
+                        .iter()
+                        .any(|p| !trips.contains(&p.index())))
+                    || matches!(term, ir::Term::Return(_))
                     || term.targets().any(|t| {
                         let to = t.block.index();
                         !trips.contains(&to) && to != exit

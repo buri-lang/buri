@@ -910,7 +910,6 @@ pub fn decorate_rt(
         | "buri_rt_hash_u128"
         | "buri_rt_hash_f64"
         | "buri_rt_hash_char"
-        | "buri_rt_char_compare"
         | "buri_rt_math_round"
         | "buri_rt_math_square_root"
         | "buri_rt_math_absolute_float"
@@ -942,8 +941,6 @@ pub fn decorate_rt(
                     | "buri_rt_character_is_lower"
             ) {
                 add_range(ctx, f, AttributeLoc::Return, 8, 0, 2);
-            } else if symbol == "buri_rt_char_compare" {
-                add_range(ctx, f, AttributeLoc::Return, 32, 0, 3);
             } else if matches!(
                 symbol,
                 "buri_rt_character_to_upper" | "buri_rt_character_to_lower"
@@ -1428,11 +1425,6 @@ mod tests {
             Some(i64t.into())
         );
         let is_nan = add!("buri_rt_math_is_nan", &[f64t.into()], Some(i8t.into()));
-        let char_cmp = add!(
-            "buri_rt_char_compare",
-            &[i32t.into(), i32t.into()],
-            Some(i32t.into())
-        );
         let to_upper = add!(
             "buri_rt_character_to_upper",
             &[i32t.into()],
@@ -1554,13 +1546,12 @@ mod tests {
         assert!(has_at(written, AttributeLoc::Param(0), "captures"));
 
         // Pure math/hash/char helpers.
-        for f in [mix, is_nan, char_cmp, to_upper] {
+        for f in [mix, is_nan, to_upper] {
             assert_eq!(mem_bits(f), Some(MemoryEffects::none().bits()));
             assert!(has_at(f, AttributeLoc::Function, "speculatable"));
             assert!(has_at(f, AttributeLoc::Function, "willreturn"));
         }
         assert!(has_at(is_nan, AttributeLoc::Return, "range"));
-        assert!(has_at(char_cmp, AttributeLoc::Return, "range"));
         assert!(has_at(to_upper, AttributeLoc::Return, "range"));
 
         // Read-only string/hash helpers, `str_compare`, & `crc32c`.
