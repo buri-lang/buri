@@ -4677,8 +4677,9 @@ fn other_arm(j: Jump) -> Jump {
 }
 
 /// Encodes an ARM64 unsigned-offset load (`ldrb`/`ldrh`/`ldr w`/`ldr x`) into
-/// `x8`/`w8` from `[x0, #off]` for `w` in `{1, 2, 4, 8}`, when `off` is
-/// aligned to `w` and fits the scaled 12-bit immediate.
+/// `x8`/`w8` from `[x0, #off]` for `w` in `{1, 2, 4, 8}`, when `off` fits the
+/// scaled 12-bit immediate. `middle::layout` guarantees `off` is aligned to
+/// `w`.
 fn arm64_switch_load(off: u32, w: u32) -> Option<u32> {
     let shift = match w {
         1 => 0,
@@ -4687,48 +4688,43 @@ fn arm64_switch_load(off: u32, w: u32) -> Option<u32> {
         8 => 3,
         _ => return None,
     };
+    debug_assert_eq!(off & (w - 1), 0);
     let scaled = off >> shift;
-    ((off & (w - 1)) == 0 && scaled < 4096)
-        .then_some(((shift << 30) | 0x3940_0008) | (scaled << 10))
+    (scaled < 4096).then_some(((shift << 30) | 0x3940_0008) | (scaled << 10))
 }
 
 /// Plans a dense ARM64 jump table for a `Switch`: `(min_k, entries, default)`.
-/// Declines when there are fewer than 5 cases, any edge carries arguments,
-/// the keys are too sparse (`span > 2 * cases.len()`), any key repeats, or
-/// `min_k` / `span` exceeds the 12-bit immediate range.
+/// Declines when there are fewer than 5 cases, the keys are too sparse
+/// (`span > 2 * cases.len()`), or `min_k` / `span` exceeds the 12-bit
+/// immediate range. `middle::lower` guarantees `Switch` edges carry no
+/// arguments and case keys are distinct.
 #[expect(
     clippy::indexing_slicing,
-    reason = "cases.len() >= 5 and idx = (*k - min_k) < span == seen.len() == entries.len()"
+    reason = "cases.len() >= 5 and idx = (*k - min_k) < span == entries.len()"
 )]
 fn switch_table_plan(
     cases: &[(u64, Target)],
     default: Option<&Target>,
 ) -> Option<(u64, Vec<ir::BlockId>, Option<ir::BlockId>)> {
-    if cases.len() < 5
-        || default.is_some_and(|t| !t.args.is_empty())
-        || cases.iter().any(|(_, t)| !t.args.is_empty())
-    {
+    if cases.len() < 5 {
         return None;
     }
+    debug_assert!(default.is_none_or(|t| t.args.is_empty()));
+    debug_assert!(cases.iter().all(|(_, t)| t.args.is_empty()));
     let (mut min_k, mut max_k) = (u64::MAX, 0u64);
     for (k, _) in cases {
         min_k = min_k.min(*k);
         max_k = max_k.max(*k);
     }
     let span = max_k.saturating_sub(min_k).saturating_add(1);
-    if min_k >= 4096 || span > (cases.len() as u64) * 2 || span > 4096 {
+    if (min_k >= 4096) | (span > ((cases.len() as u64) * 2).min(4096)) {
         return None;
     }
     let def = default.map(|t| t.block);
     let fallback = def.unwrap_or(cases[0].1.block);
-    let mut seen = vec![false; span as usize];
     let mut entries = vec![fallback; span as usize];
     for (k, tgt) in cases {
         let idx = (*k - min_k) as usize;
-        if seen[idx] {
-            return None;
-        }
-        seen[idx] = true;
         entries[idx] = tgt.block;
     }
     Some((min_k, entries, def))
@@ -4745,7 +4741,6 @@ mod tests {
         assert_eq!(arm64_switch_load(16, 4), Some(0xb940_1008));
         assert_eq!(arm64_switch_load(16, 8), Some(0xf940_0808));
         assert_eq!(arm64_switch_load(16, 3), None);
-        assert_eq!(arm64_switch_load(3, 2), None);
         assert_eq!(arm64_switch_load(4096, 1), None);
         assert_eq!(arm64_switch_load(4096 * 8, 8), None);
     }
@@ -4753,7 +4748,6 @@ mod tests {
     #[test]
     fn switch_table_plan_handles_dense_sparse_offset_and_invalid_cases() {
         let mut code = ir::Code::new(&[ir::Type::I64]);
-        let arg = code.entry().params[0];
         let bs: Vec<ir::BlockId> = (0..7).map(|_| code.block(&[])).collect();
         let def_b = code.block(&[]);
         let mk = |keys: &[u64]| -> Vec<(u64, Target)> {
@@ -4779,13 +4773,5 @@ mod tests {
         assert!(switch_table_plan(&mk(&[0, 1, 2, 3, 10]), Some(&def_t)).is_none());
         // Base >= 4096.
         assert!(switch_table_plan(&mk(&[4096, 4097, 4098, 4099, 4100]), None).is_none());
-        // Duplicate key.
-        assert!(switch_table_plan(&mk(&[0, 1, 2, 3, 3]), None).is_none());
-        // Edge args on a case or default.
-        let mut with_arg = mk(&[0, 1, 2, 3, 4]);
-        with_arg[0].1 = Target::new(bs[0], vec![arg]);
-        assert!(switch_table_plan(&with_arg, None).is_none());
-        let def_arg = Target::new(def_b, vec![arg]);
-        assert!(switch_table_plan(&mk(&[0, 1, 2, 3, 4]), Some(&def_arg)).is_none());
     }
 }

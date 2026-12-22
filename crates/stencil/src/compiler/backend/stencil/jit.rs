@@ -4995,7 +4995,9 @@ impl<'a> Jit<'a> {
                         Some((f, _)) => (f, *dest),
                         None => continue,
                     },
-                    ir::Inst::Call { dest, .. } if is_math_unary(prog, self.routes, i) => {
+                    ir::Inst::Call { dest, func, .. }
+                        if is_math_unary(prog, self.routes, *func) =>
+                    {
                         (true, *dest)
                     }
                     // The last read of an element's fields where they are
@@ -6740,7 +6742,7 @@ fn next_value(tables: Reads<'_>, bi: ir::BlockId, a: ir::ValueId) -> Option<usiz
         }) => false,
         Some(ir::Inst::Binary { .. } | ir::Inst::Unary { .. }) => true,
         Some(ir::Inst::ArrayGet { dest, .. }) => elem_reg_ty(code.ty_of(*dest)).is_some(),
-        Some(i @ ir::Inst::Call { .. }) => math.is_some_and(|(p, r)| is_math_unary(p, r, i)),
+        Some(ir::Inst::Call { func, .. }) => math.is_some_and(|(p, r)| is_math_unary(p, r, *func)),
         _ => false,
     };
     writes_reg.then_some(di)
@@ -6976,14 +6978,11 @@ pub(crate) fn elem_reg_ty(ty: ir::Type) -> Option<(bool, u32)> {
     }
 }
 
-/// Whether `i` is a direct call to `math.squareRoot` or `math.absoluteFloat`,
-/// which open-codes to a register-aware `{sqrt,abs}/f64` stencil.
-fn is_math_unary(prog: &ir::Program, routes: &super::route::Routes<'_>, i: &ir::Inst) -> bool {
-    let ir::Inst::Call { func, .. } = i else {
-        return false;
-    };
+/// Whether `func` is `math.squareRoot` or `math.absoluteFloat`, which
+/// open-codes to a register-aware `{sqrt,abs}/f64` stencil.
+fn is_math_unary(prog: &ir::Program, routes: &super::route::Routes<'_>, func: FuncIdx) -> bool {
     matches!(
-        &prog.funcs.get(*func).body,
+        &prog.funcs.get(func).body,
         ir::Body::Runtime(r)
             if matches!(routes.bodies.get(r.key), super::route::Body::MathUnary(_))
     )
@@ -7012,7 +7011,7 @@ fn reads_register(
             value,
             ..
         } => o == *index || (o != *array && elem_reg_ty(code.ty_of(*value)).is_some()),
-        ir::Inst::Call { .. } => math.is_some_and(|(p, r)| is_math_unary(p, r, i)),
+        ir::Inst::Call { func, .. } => math.is_some_and(|(p, r)| is_math_unary(p, r, *func)),
         _ => false,
     }
 }

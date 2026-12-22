@@ -5660,6 +5660,21 @@ enum Op {
   F,
 }
 
+enum SparseOp {
+  S0,
+  S1,
+  S2,
+  S3,
+  S4,
+  S5,
+  S6,
+  S7,
+  S8,
+  S9,
+  S10,
+  S11,
+}
+
 fn evalOp(op: Op, x: Int): Int {
   match (op) {
     .A => x + 1,
@@ -5679,6 +5694,28 @@ fn evalOpDefault(op: Op, x: Int): Int {
     .D => x + 40,
     .E => x + 50,
     _ => x + 99,
+  }
+}
+
+fn evalSparse(op: SparseOp, x: Int): Int {
+  match (op) {
+    .S0 => x + 1,
+    .S1 => x + 2,
+    .S2 => x + 3,
+    .S3 => x + 4,
+    .S11 => x + 12,
+    _ => x,
+  }
+}
+
+fn evalOffset(op: SparseOp, x: Int): Int {
+  match (op) {
+    .S5 => x + 5,
+    .S6 => x + 6,
+    .S7 => x + 7,
+    .S9 => x + 9,
+    .S10 => x + 10,
+    _ => x,
   }
 }
 
@@ -5740,7 +5777,7 @@ fn pow2Signed(x: Int): Int {
   let qmax = x / 4611686018427387904;
   let rmax = x % 4611686018427387904;
   let even = if (x % 2 == 0) { 1 } else { 0 };
-  let qmin = x / (-9223372036854775807 - 1);
+  let qmin = x / -9223372036854775808;
   q1.wrappingAdd(q2)
     .wrappingAdd(r2)
     .wrappingAdd(q4)
@@ -5753,15 +5790,16 @@ fn pow2Signed(x: Int): Int {
     .wrappingAdd(qmin)
 }
 
-fn pow2Narrow(): Int {
-  let i8v: I8 = -5;
-  let i8min: I8 = -128;
-  let i16v: I16 = -5;
-  let i32v: I32 = -5;
-  let u8v: U8 = 203;
-  let u16v: U16 = 5003;
-  let u32v: U32 = 100003;
-  let u64v: U64 = 1000003;
+fn pow2Narrow(
+  i8v: I8,
+  i8min: I8,
+  i16v: I16,
+  i32v: I32,
+  u8v: U8,
+  u16v: U16,
+  u32v: U32,
+  u64v: U64,
+): Int {
   (i8v / 2).toI64()
     + (i8v % 2).toI64()
     + (i8v / 4).toI64()
@@ -5777,8 +5815,12 @@ fn pow2Narrow(): Int {
     + (u8v % 4).toI64()
     + (u16v / 8).toI64()
     + (u16v % 8).toI64()
+    + (u32v / 8).toI64()
+    + (u32v % 8).toI64()
     + (u32v / 16).toI64()
     + (u32v % 16).toI64()
+    + (u64v / 8).wrapToI64()
+    + (u64v % 8).wrapToI64()
     + (u64v / 32).wrapToI64()
     + (u64v % 32).wrapToI64()
 }
@@ -5823,7 +5865,9 @@ export fn main(host: NativeHost): Result<(), Str> {
   let nan = 0.0 / 0.0;
   let nan32: F32 = (0.0).wrapToF32() / (0.0).wrapToF32();
   let ops = [Op.A, Op.B, Op.C, Op.D, Op.E, Op.F];
-  let sw1 = ops.fold(fn(acc, o) => acc + evalOp(o, 10) + evalOpDefault(o, 1), 0);
+  let sops = [SparseOp.S0, SparseOp.S4, SparseOp.S5, SparseOp.S8, SparseOp.S10, SparseOp.S11];
+  let sw1 = ops.fold(fn(acc, o) => acc + evalOp(o, 10) + evalOpDefault(o, 1), 0)
+    + sops.fold(fn(acc, o) => acc + evalSparse(o, 2) + evalOffset(o, 3), 0);
   let sw2 = intSwitch(9) + intSwitch(10) + intSwitch(12) + intSwitch(14) + intSwitch(16);
   let zf = floatZeroFlags(-1.0)
     + floatZeroFlags(-0.0) * 100
@@ -5842,8 +5886,8 @@ export fn main(host: NativeHost): Result<(), Str> {
     + pow2Signed(-3)
     + pow2Signed(-5)
     + pow2Signed(5)
-    + pow2Signed(-9223372036854775807 - 1)
-    + pow2Narrow();
+    + pow2Signed(-9223372036854775808)
+    + pow2Narrow(-5, -128, -5, -5, 203, 5003, 100003, 1000003);
   let fs: [Float] = [-1.5, 2.5, -3.5, 4.5];
   let fs2 = fs.mapCtx(ctx, fn(_c, x) => math.absoluteFloat(x) + 1.0);
   let bs: [U8] = [1, 2, 250, 255];
@@ -5858,14 +5902,15 @@ export fn main(host: NativeHost): Result<(), Str> {
   io.println(ctx, line).mapErr(fn(_e) => "stdout")
 }
 "#;
-    let binary = build_with("dev-speed-stencils", source, None);
-    let ran = shared::ran_command(shared::heap_checked(&mut Command::new(&binary)));
+    let (_dir, binary) = shared::buri_built("dev-speed-stencils", "program", source, &[]);
+    let ran = shared::ran_built(&binary, "stencil debug");
     assert_eq!(ran.status, 0, "{}", ran.stderr);
     // Verify agreement with LLVM when available, or exact values on stencil.
     let parts: Vec<&str> = ran.stdout.trim().split(' ').collect();
     assert_eq!(parts.len(), 12, "unexpected output: {:?}", ran.stdout);
-    // sw1: sum_{i=1..=6}(10+i) + (11+21+31+41+51+100) = 81 + 255 = 336
-    assert_eq!(parts[0], "336");
+    // sw1: 336 + evalSparse([S0,S4,S5,S8,S10,S11], 2) + evalOffset([S0,S4,S5,S8,S10,S11], 3)
+    //    = 336 + (3+2+2+2+2+14) + (3+3+8+3+13+3) = 336 + 25 + 33 = 394
+    assert_eq!(parts[0], "394");
     // sw2: -1 + 1 + -1 + 4 + -1 = 2
     assert_eq!(parts[1], "2");
     // zf: -1.0 -> 2+4+8=14; -0.0 -> 1+8+32=41; +0.0 -> 41; +1.0 -> 2+16+32=50; NaN -> 2
@@ -5912,8 +5957,12 @@ export fn main(host: NativeHost): Result<(), Str> {
         + (203u8 % 4) as i64
         + (5003u16 / 8) as i64
         + (5003u16 % 8) as i64
+        + (100003u32 / 8) as i64
+        + (100003u32 % 8) as i64
         + (100003u32 / 16) as i64
         + (100003u32 % 16) as i64
+        + (1000003u64 / 8) as i64
+        + (1000003u64 % 8) as i64
         + (1000003u64 / 32) as i64
         + (1000003u64 % 32) as i64;
     let want_p2 = rust_pow2_signed(-1)
