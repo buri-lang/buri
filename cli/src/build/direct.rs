@@ -696,7 +696,10 @@ impl Runtime {
         for name in calls.clone() {
             let i = match link.import_of.get(name.as_bytes()).copied() {
                 Some(i) => i,
-                None if name == "_abort" => {
+                None => {
+                    (name == "_abort")
+                        .then_some(())
+                        .ok_or_else(|| format!("{name}, which the runtime doesn't call"))?;
                     let next = link.imports.len() as u32;
                     link.import_of.insert(b"_abort", next);
                     link.imports.push(Import {
@@ -707,7 +710,6 @@ impl Runtime {
                     });
                     next
                 }
-                None => return Err(format!("{name}, which the runtime doesn't call")),
             };
             let import = link.imports.get_mut(i as usize).ok_or("a lost import")?;
             import.weak = false;
