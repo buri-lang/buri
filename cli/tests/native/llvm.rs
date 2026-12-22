@@ -6957,18 +6957,18 @@ export fn main(host: NativeHost): Result<(), Str> {
 
 /// End-to-end verification of `str.chars`, `str.fromChars` (0-char, 1-char
 /// ASCII immortal view, 1-char non-ASCII, multi-char ASCII, multi-byte UTF-8),
-/// `str.utf8Length`, and stack-allocated `[ch]` in a loop under release codegen.
+/// `str.utf8Length`, `has_scalar_index` (both absent and present), and
+/// stack-allocated vs wide/escaping arrays via `buri build --release`.
 #[test]
 fn str_chars_from_chars_utf8_length_and_stack_arrays_run_cleanly() {
     skip_unless_executable!();
-    let (out, err, code) = build_and_run(
-        "str-chars-stack",
-        &program(
-            r#"
-from "native" import { NativeHost };
-from "core/io" import * as io;
+    let src_no_index = r#"from "core/io" import * as io;
 from "core/list" import * as list;
 from "core/str" import * as str;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Stdout };
+
+struct Pair { a: Int, b: Int }
 
 fn echo_list(xs: [Char]): Int {
   xs.length()
@@ -7004,18 +7004,48 @@ export fn main(host: NativeHost): Result<(), Str> {
     "loop ${built} utf8 ${"".utf8Length()} ${"abc".utf8Length()} ${"é".utf8Length()} ${"漢".utf8Length()} ${"😀".utf8Length()} ${built.utf8Length()}",
   ).ignore();
 
+  let xs = [built.utf8Length(), 5];
+  let n = xs.length();
+  let matched = match (xs) {
+    [x, y] => n + x + y,
+    _ => n,
+  };
+  let p = Pair { a: matched, b: 1 };
+  let wide = [p, p, p, p, p];
   let one_cat = from_one_ascii.concat(ctx, "!");
   let escaped = echo_list(['x', 'y']);
-  let _ = io.println(ctx, "cat ${one_cat} esc ${escaped}").ignore();
+  let _ = io.println(ctx, "cat ${one_cat} esc ${escaped} m ${matched} w ${wide.length()}").ignore();
   .Ok(())
 }
-"#,
-        ),
-    );
+"#;
+    let (_dir, binary) =
+        crate::shared::buri_built("str-chars-stack", "no-index", src_no_index, &["--release"]);
+    let out = crate::shared::ran(&binary);
+    assert_eq!(out.status, 0, "stderr was: {}", out.stderr);
     assert_eq!(
-        out,
-        "lens 0 3 4\nfrom [] [A] [é] [abc] [aé漢😀]\nloop hi!😀 utf8 0 3 2 3 4 7\ncat A! esc 2\n",
-        "stderr was: {err}"
+        out.stdout,
+        "lens 0 3 4\nfrom [] [A] [é] [abc] [aé漢😀]\nloop hi!😀 utf8 0 3 2 3 4 7\ncat A! esc 2 m 14 w 5\n",
     );
-    assert_eq!(code, Some(0));
+
+    let src_with_index = r#"from "core/io" import * as io;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Stdout };
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
+  let a = "hello".concat(ctx, "!");
+  let b = a.concat(ctx, " world");
+  let _ = io.println(ctx, b.slice(0, 6)).ignore();
+  .Ok(())
+}
+"#;
+    let (_dir2, binary2) = crate::shared::buri_built(
+        "str-chars-stack",
+        "with-index",
+        src_with_index,
+        &["--release"],
+    );
+    let out2 = crate::shared::ran(&binary2);
+    assert_eq!(out2.status, 0, "stderr was: {}", out2.stderr);
+    assert_eq!(out2.stdout, "hello!\n");
 }
