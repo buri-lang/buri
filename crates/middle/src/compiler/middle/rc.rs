@@ -883,19 +883,19 @@ impl Counted for Syntactic {
     }
 
     fn is_pointer_niche(&mut self, ty: &Ty) -> bool {
-        let Some(con) = ty.head() else {
-            return false;
-        };
-        if !self
-            .shapes
-            .pointer_niche_candidates
-            .get(con.index())
-            .copied()
-            .unwrap_or(false)
-        {
-            return false;
+        match ty.head() {
+            Some(con)
+                if self
+                    .shapes
+                    .pointer_niche_candidates
+                    .get(con.index())
+                    .copied()
+                    .unwrap_or(false) =>
+            {
+                crate::compiler::middle::layout::Cycles::reaches_itself(&self.shapes, con)
+            }
+            _ => false,
         }
-        crate::compiler::middle::layout::Cycles::reaches_itself(&self.shapes, con)
     }
 
     fn counted(&mut self, ty: &Ty) -> Answer {

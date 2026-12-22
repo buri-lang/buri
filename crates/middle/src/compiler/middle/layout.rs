@@ -725,21 +725,39 @@ impl Cycles {
             id: 0,
             recursive: false,
         });
-        let mut any_niche = false;
+        let mut needs_rebuild = false;
         for (id, group) in super::strongly_connected(&full_edges).iter().enumerate() {
-            let recursive = match group {
-                [only] => full_edges.get(*only).contains(only),
-                _ => true,
-            };
-            for &con in group {
-                *groups.get_mut(con) = Group { id, recursive };
-                if recursive && is_candidate(con) {
-                    *pointer_niche.get_mut(con) = true;
-                    any_niche = true;
+            match group {
+                [only] => {
+                    let self_loop = full_edges.get(*only).contains(only);
+                    if self_loop && is_candidate(*only) {
+                        *pointer_niche.get_mut(*only) = true;
+                        *groups.get_mut(*only) = Group {
+                            id,
+                            recursive: false,
+                        };
+                    } else {
+                        *groups.get_mut(*only) = Group {
+                            id,
+                            recursive: self_loop,
+                        };
+                    }
+                }
+                _ => {
+                    for &con in group {
+                        *groups.get_mut(con) = Group {
+                            id,
+                            recursive: true,
+                        };
+                        if is_candidate(con) {
+                            *pointer_niche.get_mut(con) = true;
+                            needs_rebuild = true;
+                        }
+                    }
                 }
             }
         }
-        if !any_niche {
+        if !needs_rebuild {
             return Cycles {
                 groups,
                 pointer_niche,

@@ -1604,8 +1604,9 @@ impl<'a> Jit<'a> {
                 _ => return 0,
             }
         };
-        let ir::Type::Agg(agg_ty) = code.ty_of(agg) else {
-            return 0;
+        let agg_ty = match code.ty_of(agg) {
+            ir::Type::Agg(agg_ty) => agg_ty,
+            _ => return 0,
         };
         let ty = prog.type_info(agg_ty.id()).ty;
         let Some((_, counted_fields)) = self.pointer_niche_counted(&ty) else {
