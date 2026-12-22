@@ -802,8 +802,7 @@ test "pointer niche rebuild, copy, share, and mutual cycle" {
 "#;
     passes_with("pointer-niche-coverage", prelude, test, 1);
 
-    #[cfg(feature = "backend-llvm")]
-    if crate::llvm::can_execute().is_none() {
+    if crate::e2e::build_modes().iter().any(|(b, _)| *b == "llvm") {
         let release_src = r#"from "core/alloc" import * as alloc;
 from "core/io" import * as io;
 from "core/str" import * as str;
@@ -1019,8 +1018,7 @@ test "three-variant boxed recursive enum unbox, sink, leap, and rotate" {
 "#;
     passes_with("boxed-three-variant", prelude, test, 1);
 
-    #[cfg(feature = "backend-llvm")]
-    if crate::llvm::can_execute().is_none() {
+    if crate::e2e::build_modes().iter().any(|(b, _)| *b == "llvm") {
         let release_src = r#"from "core/io" import * as io;
 from "core/str" import * as str;
 from "native" import { NativeHost };
