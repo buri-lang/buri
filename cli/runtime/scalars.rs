@@ -216,6 +216,9 @@ impl Index {
         if raw.is_null() {
             crate::abort::buri_rt_abort_oom(alloc_bytes as u64);
         }
+        if crate::allocator::valgrind::freshening() {
+            crate::allocator::valgrind::fresh(raw.cast(), alloc_bytes);
+        }
         let mut seen = 0u32;
         // SAFETY: `raw` has room for `count` `u32`s (`count >= 1`).
         unsafe { raw.write(0) };

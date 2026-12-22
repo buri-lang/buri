@@ -270,6 +270,9 @@ impl MappedList {
             if next.is_null() {
                 buri_rt_abort_oom(bytes as u64);
             }
+            if valgrind::freshening() {
+                valgrind::fresh(next.cast(), bytes);
+            }
             self.ptr = next;
             self.cap = next_cap;
         }
@@ -294,6 +297,9 @@ impl MappedList {
             let next = unsafe { realloc(self.ptr.cast(), bytes) }.cast::<usize>();
             if next.is_null() {
                 buri_rt_abort_oom(bytes as u64);
+            }
+            if valgrind::freshening() {
+                valgrind::fresh(next.cast(), bytes);
             }
             self.ptr = next;
             self.cap = next_cap;
@@ -3570,6 +3576,9 @@ impl PendingList {
             let next = unsafe { realloc(self.ptr.cast(), bytes) }.cast::<Pending>();
             if next.is_null() {
                 buri_rt_abort_oom(bytes as u64);
+            }
+            if valgrind::freshening() {
+                valgrind::fresh(next.cast(), bytes);
             }
             self.ptr = next;
             self.cap = next_cap;

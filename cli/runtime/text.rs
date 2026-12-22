@@ -273,6 +273,9 @@ impl RawPieces {
         if grown.is_null() {
             crate::abort::buri_rt_abort_oom(bytes as u64);
         }
+        if crate::allocator::valgrind::freshening() {
+            crate::allocator::valgrind::fresh(grown.cast(), bytes);
+        }
         self.ptr = grown;
         self.cap = next;
     }

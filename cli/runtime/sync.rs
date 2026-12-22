@@ -576,6 +576,12 @@ mod reported {
             self.0.notify_all();
         }
     }
+
+    impl Default for Condvar {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
 }
 
 /// Set as a thread is about to block on I/O that may never end, so a test

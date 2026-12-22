@@ -170,30 +170,42 @@ pub(crate) fn quad_at(n: usize) -> Option<*const u8> {
 #[cold]
 #[inline(never)]
 pub(crate) fn fill_quads() {
-    static FILLED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-    const UNINIT: u8 = 0;
-    const INIT: u8 = 1;
-    const DONE: u8 = 2;
-    loop {
-        match FILLED.load(Ordering::Acquire) {
-            DONE => return,
-            INIT => core::hint::spin_loop(),
-            _ => {
-                if FILLED
-                    .compare_exchange(UNINIT, INIT, Ordering::Acquire, Ordering::Relaxed)
-                    .is_ok()
-                {
-                    let pairs = PAIRS.as_chunks::<2>().0;
-                    for (&[a, b], run) in pairs.iter().zip(QUADS.as_chunks::<100>().0) {
-                        for (&[c, d], quad) in pairs.iter().zip(run) {
-                            // Release, so a reader that sees the entry may read its bytes.
-                            quad.store(u32::from_ne_bytes([a, b, c, d]), Ordering::Release);
-                        }
+    #[cfg(feature = "valgrind")]
+    {
+        static FILLED: std::sync::Once = std::sync::Once::new();
+        FILLED.call_once(write_quads);
+    }
+    #[cfg(not(feature = "valgrind"))]
+    {
+        static FILLED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+        const UNINIT: u8 = 0;
+        const INIT: u8 = 1;
+        const DONE: u8 = 2;
+        loop {
+            match FILLED.load(Ordering::Acquire) {
+                DONE => return,
+                INIT => core::hint::spin_loop(),
+                _ => {
+                    if FILLED
+                        .compare_exchange(UNINIT, INIT, Ordering::Acquire, Ordering::Relaxed)
+                        .is_ok()
+                    {
+                        write_quads();
+                        FILLED.store(DONE, Ordering::Release);
+                        return;
                     }
-                    FILLED.store(DONE, Ordering::Release);
-                    return;
                 }
             }
+        }
+    }
+}
+
+fn write_quads() {
+    let pairs = PAIRS.as_chunks::<2>().0;
+    for (&[a, b], run) in pairs.iter().zip(QUADS.as_chunks::<100>().0) {
+        for (&[c, d], quad) in pairs.iter().zip(run) {
+            // Release, so a reader that sees the entry may read its bytes.
+            quad.store(u32::from_ne_bytes([a, b, c, d]), Ordering::Release);
         }
     }
 }
@@ -339,8 +351,9 @@ fn ecma_number_into(x: f64, out: &mut Buf) {
         out.push_zeros(n.saturating_sub(k) as usize);
     } else if 0 < n && n <= 21 {
         // A point inside the digits: `1.5`.
-        let at = n.clamp(0, k) as usize;
-        let (head, tail) = digits.split_at_checked(at).unwrap_or((digits, &[]));
+        let at = (n as usize).min(digits.len());
+        // SAFETY: `at <= digits.len()` by construction.
+        let (head, tail) = unsafe { (digits.get_unchecked(..at), digits.get_unchecked(at..)) };
         out.push_bytes(head);
         out.push(b'.');
         out.push_bytes(tail);
@@ -354,7 +367,9 @@ fn ecma_number_into(x: f64, out: &mut Buf) {
         // Exponential. The exponent written is `n - 1`, and it always carries a
         // sign — `1e+21`, `1e-7`.
         let e = n.saturating_sub(1);
-        let (head, tail) = digits.split_at_checked(1).unwrap_or((digits, &[]));
+        let at = 1usize.min(digits.len());
+        // SAFETY: `at <= digits.len()` by construction.
+        let (head, tail) = unsafe { (digits.get_unchecked(..at), digits.get_unchecked(at..)) };
         out.push_bytes(head);
         if !tail.is_empty() {
             out.push(b'.');

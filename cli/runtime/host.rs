@@ -178,6 +178,9 @@ impl RawBuf {
         if ptr.is_null() {
             crate::abort::buri_rt_abort_oom(cap as u64);
         }
+        if crate::allocator::valgrind::freshening() {
+            crate::allocator::valgrind::fresh(ptr, cap);
+        }
         Self { ptr, len: 0, cap }
     }
 
@@ -491,9 +494,6 @@ pub(crate) fn flush_in_handler() {
 
 fn shown_in_handler(stream: &Stream, fd: i32) {
     use std::sync::TryLockError;
-    if stream.shown_len.load(Relaxed) == 0 && stream.holder.load(Relaxed) == 0 {
-        return;
-    }
     for _ in 0..1000 {
         let queued = match stream.queued.try_lock() {
             Ok(g) => g,

@@ -103,7 +103,8 @@ pub(crate) fn shortest(x: f64) -> (u64, i32) {
         e10 = q as i32;
         let k = POW5_INV_BITCOUNT + pow5_bits(q as i32) - 1;
         let i = -e2 + q as i32 + k;
-        let mul = POW5_INV_SPLIT.get(q as usize).copied().unwrap_or([0, 0]);
+        // SAFETY: an `f64`'s largest exponent (`e2 <= 971`) bounds `q < 291 == POW5_INV_SPLIT.len()`.
+        let mul = unsafe { *POW5_INV_SPLIT.get_unchecked(q as usize) };
         vr = mul_shift(4 * m2, mul, i);
         vp = mul_shift(4 * m2 + 2, mul, i);
         vm = mul_shift(4 * m2 - 1 - mm_shift, mul, i);
@@ -123,7 +124,8 @@ pub(crate) fn shortest(x: f64) -> (u64, i32) {
         let i = -e2 - q as i32;
         let k = pow5_bits(i) - POW5_BITCOUNT;
         let j = q as i32 - k;
-        let mul = POW5_SPLIT.get(i as usize).copied().unwrap_or([0, 0]);
+        // SAFETY: an `f64`'s smallest exponent (`-e2 <= 1074`) bounds `i < 326 == POW5_SPLIT.len()`.
+        let mul = unsafe { *POW5_SPLIT.get_unchecked(i as usize) };
         vr = mul_shift(4 * m2, mul, j);
         vp = mul_shift(4 * m2 + 2, mul, j);
         vm = mul_shift(4 * m2 - 1 - mm_shift, mul, j);
