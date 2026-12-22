@@ -1880,6 +1880,11 @@ function $str_lines(s, c) {
   return s.split("\n");
 }
 
+function $str_words(s, c) {
+  const trimmed = s.trim();
+  return trimmed === "" ? [] : trimmed.split(/\s+/);
+}
+
 function $str_replace(s, c, a, b) {
   return a === "" ? s : s.split(a).join(b);
 }
