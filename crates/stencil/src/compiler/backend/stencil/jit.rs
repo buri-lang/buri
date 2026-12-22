@@ -1413,6 +1413,15 @@ impl<'a> Jit<'a> {
         self.counts.sites(self.tables, &mut self.layouts, ty)
     }
 
+    /// Counted payload fields inside a `PointerNiche` heap block.
+    pub(crate) fn rc_pointer_niche_fields(
+        &mut self,
+        ty: &Ty,
+    ) -> Vec<crate::compiler::backend::counts::Field> {
+        self.counts
+            .pointer_niche_fields(self.tables, &mut self.layouts, ty)
+    }
+
     /// How big a walk of one value of this type is (`Counts::weight`).
     pub(crate) fn rc_weight(&mut self, ty: &Ty) -> u32 {
         self.counts.weight(self.tables, &mut self.layouts, ty)
@@ -3545,7 +3554,7 @@ impl<'a> Jit<'a> {
                         if matches!(
                             &l.repr,
                             Repr::Enum {
-                                repr: EnumRepr::Bare { .. },
+                                repr: EnumRepr::Bare { .. } | EnumRepr::PointerNiche { .. },
                                 ..
                             }
                         ) {
@@ -3808,15 +3817,11 @@ impl<'a> Jit<'a> {
                     ir::Inst::GetPayload {
                         ty, variant, field, ..
                     } => {
-                        let off = self
-                            .enum_layout(prog, *ty)
-                            .variants
-                            .get(*variant)
-                            .get(*field)
-                            .bytes();
+                        let l = self.enum_layout(prog, *ty);
+                        let off = l.variants.get(*variant).get(*field).bytes();
                         let head = prog.types.enum_head(*ty);
-                        let boxed =
-                            self.boxes(&head.ty, &head.payload(self.tables, *variant, *field));
+                        let boxed = matches!(l.repr, EnumRepr::PointerNiche { .. })
+                            || self.boxes(&head.ty, &head.payload(self.tables, *variant, *field));
                         (off, boxed)
                     }
                     _ => continue,
@@ -6938,10 +6943,11 @@ fn boxes_a_field(prog: &ir::Program, tables: &Tables, layouts: &Layouts<'_>, i: 
             ..
         } if !fields.is_empty() => {
             let owner = &prog.type_info(ty.id()).ty;
-            layouts.recursive(owner)
-                && variant_types(tables, owner, variant.index())
-                    .iter()
-                    .any(|t| layouts.boxes(owner, t))
+            layouts.is_pointer_niche(owner)
+                || (layouts.recursive(owner)
+                    && variant_types(tables, owner, variant.index())
+                        .iter()
+                        .any(|t| layouts.boxes(owner, t)))
         }
         _ => false,
     }

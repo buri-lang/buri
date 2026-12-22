@@ -358,6 +358,21 @@ pub enum EnumRepr {
     /// a `T`, and `.None` is that pointer set to null. `null_at` is its offset,
     /// and `payload` is `T`.
     Niche { null_at: Words, payload: Ty },
+    /// A 2-variant recursive enum with one empty (`null`) variant and one
+    /// heap-allocated variant (`>= 1` fields).
+    ///
+    /// Inline representation is one pointer (`Ptr`, size 8, align 8, stride 8,
+    /// `niche = None`). `empty_variant` is `null`; `box_variant` is a non-null
+    /// pointer to `[rc: u64, cap: u64 | payload_bytes...]` with `box_variant`'s
+    /// fields stored inline inside that heap block at `variants[box_variant]`
+    /// offsets (relative to payload start `0`), packed in ascending alignment
+    /// order to minimize heap node size.
+    PointerNiche {
+        empty_variant: VariantId,
+        box_variant: VariantId,
+        payload_size: u32,
+        payload_align: u32,
+    },
     /// `tag ++ payload`. The tag is at offset 0 and holds the variant's index
     /// in declaration order; the payload area starts at `payload`.
     ///
@@ -513,10 +528,16 @@ impl Layout {
 /// to every [`Layouts::with_cycles`].
 pub struct Cycles {
     /// Recursion group per type constructor: the strongly connected components
-    /// of "mentions, in a position that would be stored inline". Two
-    /// constructors share a group exactly when laying either out inline would
-    /// need the other, and that is what [`Layouts::boxes`] tests.
+    /// of "mentions, in a position that would be stored inline" (after cutting
+    /// at [`EnumRepr::PointerNiche`] constructors, which are already 8-byte
+    /// pointers inline). Two constructors share a group exactly when laying
+    /// either out inline would need the other, and that is what
+    /// [`Layouts::boxes`] tests.
     groups: Dense<TyConId, Group>,
+    /// Constructors qualifying for [`EnumRepr::PointerNiche`]: 2-variant enums
+    /// with one empty variant and one non-empty variant that participate in a
+    /// type cycle.
+    pointer_niche: Dense<TyConId, bool>,
 }
 
 /// One constructor's recursion group.
@@ -541,26 +562,52 @@ impl Cycles {
         self.groups.get(con).recursive
     }
 
+    /// Whether `con` qualifies for [`EnumRepr::PointerNiche`].
+    pub fn is_pointer_niche_con(&self, con: TyConId) -> bool {
+        con.index() < self.pointer_niche.len() && *self.pointer_niche.get(con)
+    }
+
+    /// Whether `ty` is an instantiation of an [`EnumRepr::PointerNiche`] enum.
+    pub fn is_pointer_niche(&self, ty: &Ty) -> bool {
+        ty.head().is_some_and(|con| self.is_pointer_niche_con(con))
+    }
+
     /// [`Layouts::boxes`], which is this analysis's answer alone: a pass with
     /// no layout table asks it here.
     pub fn boxes(&self, owner: &Ty, field: &Ty) -> bool {
         let Some(con) = owner.head() else {
             return false;
         };
+        if self.is_pointer_niche_con(con) {
+            return false;
+        }
         let group = self.groups.get(con);
         if !group.recursive {
             return false;
         }
         let mut mentioned = Vec::new();
-        inline_cons(field, &mut mentioned);
+        inline_cons_skip_niche(field, &self.pointer_niche, &mut mentioned);
         mentioned
             .into_iter()
             .any(|c| self.groups.get(c).id == group.id)
     }
 
     pub fn new(tables: &Tables) -> Cycles {
-        Cycles::from_fields(tables.tycons.iter().map(|con| {
-            con.fields()
+        Cycles::from_fields_with_candidates(tables.tycons.entries().map(|(id, con)| {
+            let candidate = !tables.is_option(id)
+                && matches!(&con.def, TyDef::Enum { variants } if variants.len() == 2 && {
+                    let f0 = variants
+                        .as_slice()
+                        .first()
+                        .is_some_and(|v| v.fields.is_empty());
+                    let f1 = variants
+                        .as_slice()
+                        .get(1)
+                        .is_some_and(|v| v.fields.is_empty());
+                    f0 != f1
+                });
+            let tys = con
+                .fields()
                 .iter()
                 .map(|f| f.ty)
                 .chain(
@@ -568,7 +615,8 @@ impl Cycles {
                         .iter()
                         .flat_map(|v| v.fields.iter().map(|f| f.ty)),
                 )
-                .collect::<Vec<Ty>>()
+                .collect::<Vec<Ty>>();
+            (tys, candidate)
         }))
     }
 
@@ -576,9 +624,17 @@ impl Cycles {
     /// records, for a pass that holds a `Program` and no `Tables`.
     pub fn from_shapes(shapes: &crate::compiler::middle::monomorphize::Shapes) -> Cycles {
         use crate::compiler::middle::monomorphize::ConShape;
-        Cycles::from_fields(shapes.cons.iter().map(|con| match con {
-            ConShape::Struct(tys) | ConShape::Enum(tys) => tys.clone(),
-            ConShape::Prim(_) => Vec::new(),
+        Cycles::from_fields_with_candidates(shapes.cons.iter().enumerate().map(|(i, con)| {
+            let tys = match con {
+                ConShape::Struct(tys) | ConShape::Enum(tys) => tys.clone(),
+                ConShape::Prim(_) => Vec::new(),
+            };
+            let cand = shapes
+                .pointer_niche_candidates
+                .get(i)
+                .copied()
+                .unwrap_or(false);
+            (tys, cand)
         }))
     }
 
@@ -618,13 +674,44 @@ impl Cycles {
         false
     }
 
-    /// Every constructor's declared field types, in `TyConId` order.
-    fn from_fields(cons: impl Iterator<Item = Vec<Ty>>) -> Cycles {
-        let edges: Dense<TyConId, Vec<TyConId>> = cons
-            .map(|fields| {
+    /// Every constructor's declared field types and whether it is a
+    /// `PointerNiche` candidate, in `TyConId` order.
+    fn from_fields_with_candidates(cons: impl Iterator<Item = (Vec<Ty>, bool)>) -> Cycles {
+        let items: Vec<(Vec<Ty>, bool)> = cons.collect();
+        let full_edges: Dense<TyConId, Vec<TyConId>> = items
+            .iter()
+            .map(|(fields, _)| {
                 let mut out = Vec::new();
-                for ty in &fields {
+                for ty in fields {
                     inline_cons(ty, &mut out);
+                }
+                out.sort_unstable();
+                out.dedup();
+                out
+            })
+            .collect();
+        let mut pointer_niche: Dense<TyConId, bool> = full_edges.map(|_| false);
+        for group in super::strongly_connected(&full_edges).iter() {
+            let recursive = match group {
+                [only] => full_edges.get(*only).contains(only),
+                _ => true,
+            };
+            if recursive {
+                for &con in group {
+                    if items.get(con.index()).is_some_and(|(_, cand)| *cand) {
+                        *pointer_niche.get_mut(con) = true;
+                    }
+                }
+            }
+        }
+        // Recompute inline cycles after cutting at `PointerNiche` constructors
+        // (which are 8-byte pointers inline and need no inner boxing).
+        let edges: Dense<TyConId, Vec<TyConId>> = items
+            .iter()
+            .map(|(fields, _)| {
+                let mut out = Vec::new();
+                for ty in fields {
+                    inline_cons_skip_niche(ty, &pointer_niche, &mut out);
                 }
                 out.sort_unstable();
                 out.dedup();
@@ -646,7 +733,10 @@ impl Cycles {
                 *groups.get_mut(con) = Group { id, recursive };
             }
         }
-        Cycles { groups }
+        Cycles {
+            groups,
+            pointer_niche,
+        }
     }
 }
 
@@ -790,6 +880,11 @@ impl<'a> Layouts<'a> {
             .is_some_and(|con| self.cycles.groups.get(con).recursive)
     }
 
+    /// Whether `ty` is an instantiation of an [`EnumRepr::PointerNiche`] enum.
+    pub fn is_pointer_niche(&self, ty: &Ty) -> bool {
+        self.cycles.is_pointer_niche(ty)
+    }
+
     fn compute(&mut self, ty: &Ty) -> Rc<Layout> {
         if let Some(layout) = self.memo.get(ty) {
             return Rc::clone(layout);
@@ -927,7 +1022,9 @@ impl<'a> Layouts<'a> {
         let mut align = 1u32;
         let mut offsets = Dense::new();
         for field in fields {
-            let (size, field_align) = if owner.is_some_and(|o| self.boxes(o, field)) {
+            let (size, field_align) = if owner.is_some_and(|o| self.boxes(o, field))
+                || self.cycles.is_pointer_niche(field)
+            {
                 (POINTER, POINTER)
             } else {
                 let l = self.compute(field);
@@ -974,6 +1071,66 @@ impl<'a> Layouts<'a> {
         // An enum with no variants is refused before layout, and would lay out
         // as a bare tag no value has anyway.
         let variants = tables.tycon(con).variants();
+
+        // 2-variant recursive enum with one empty (`null`) variant and one
+        // non-empty heap-allocated payload variant (`EnumRepr::PointerNiche`).
+        // Pack the box variant's fields in ascending alignment order (like
+        // `packed_enum`, without a tag) so small fields share one word.
+        if self.cycles.is_pointer_niche_con(con) && variants.len() == 2 {
+            let (empty_variant, box_variant) =
+                if variants.get(VariantId::declared(0)).fields.is_empty() {
+                    (VariantId::declared(0), VariantId::declared(1))
+                } else {
+                    (VariantId::declared(1), VariantId::declared(0))
+                };
+            let mut payload_size = 0u32;
+            let mut payload_align = 1u32;
+            let relative: Dense<VariantId, Dense<FieldId, At>> = variants.map(|variant| {
+                if variant.fields.is_empty() {
+                    return Dense::new();
+                }
+                let shapes: Vec<(u32, u32)> = variant
+                    .fields
+                    .iter()
+                    .map(|f| {
+                        let field = types::substitute(&f.ty, args, None);
+                        if self.boxes(ty, &field) || self.cycles.is_pointer_niche(&field) {
+                            (POINTER, POINTER)
+                        } else {
+                            let l = self.compute(&field);
+                            (l.size, l.align)
+                        }
+                    })
+                    .collect();
+                let mut order: Vec<(usize, (u32, u32))> = shapes.into_iter().enumerate().collect();
+                order.sort_by_key(|&(_, (_, field_align))| field_align);
+                let mut at = Vec::with_capacity(order.len());
+                let mut used = 0u32;
+                let mut align = 1u32;
+                for (i, (size, field_align)) in order {
+                    let placed = At::place(used, field_align);
+                    used = placed.bytes().saturating_add(size);
+                    align = align.max(field_align);
+                    at.push((i, placed));
+                }
+                payload_size = align_up(used, align);
+                payload_align = align;
+                at.sort_by_key(|&(i, _)| i);
+                at.into_iter().map(|(_, placed)| placed).collect()
+            });
+            return EnumLayout {
+                size: POINTER,
+                align: POINTER,
+                stride: POINTER,
+                repr: EnumRepr::PointerNiche {
+                    empty_variant,
+                    box_variant,
+                    payload_size,
+                    payload_align,
+                },
+                variants: relative,
+            };
+        }
 
         // Each variant is laid out independently, from the start of the payload
         // area. `record` answers one offset per field, in order.
@@ -1413,6 +1570,32 @@ fn inline_cons(ty: &Ty, out: &mut Vec<TyConId>) {
     }
 }
 
+fn inline_cons_skip_niche(ty: &Ty, pointer_niche: &Dense<TyConId, bool>, out: &mut Vec<TyConId>) {
+    match ty.kind() {
+        TyKind::Con(id, args) => {
+            if id.index() < pointer_niche.len() && *pointer_niche.get(*id) {
+                return;
+            }
+            out.push(*id);
+            for arg in args.iter() {
+                inline_cons_skip_niche(arg, pointer_niche, out);
+            }
+        }
+        TyKind::Tuple(elements) => {
+            for element in elements.iter() {
+                inline_cons_skip_niche(element, pointer_niche, out);
+            }
+        }
+        TyKind::Array(_) | TyKind::Fn(_, _) => {}
+        TyKind::Unit
+        | TyKind::Var(_)
+        | TyKind::Param(_)
+        | TyKind::Ctx(..)
+        | TyKind::SelfTy
+        | TyKind::Error => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1489,6 +1672,19 @@ mod tests {
                         EnumRepr::Tagged { tag, payload, .. } => {
                             let _ =
                                 writeln!(out, "  enum tag {} @0, payload @{payload}", tag.name());
+                        }
+                        EnumRepr::PointerNiche {
+                            empty_variant,
+                            box_variant,
+                            payload_size,
+                            payload_align,
+                        } => {
+                            let _ = writeln!(
+                                out,
+                                "  enum pointer-niche, empty #{} is null, box #{} payload {payload_size}B (align {payload_align})",
+                                empty_variant.index(),
+                                box_variant.index(),
+                            );
                         }
                     }
                     let names = self.variant_names(ty);
@@ -2465,8 +2661,9 @@ mod tests {
     // Recursive types
     // -----------------------------------------------------------------------
 
-    /// `enum Tree<T> { Leaf, Node(Tree<T>, T, Tree<T>) }` — SPEC.md:553's own
-    /// example, "boxed by the runtime".
+    /// `enum Tree<T> { Leaf, Node(Tree<T>, T, Tree<T>) }` — a two-variant
+    /// recursive enum gets `EnumRepr::PointerNiche`: one pointer inline, null
+    /// for `.Leaf`, and a heap block holding the `.Node` fields directly.
     #[test]
     fn a_recursive_enum_is_cut_by_a_pointer() {
         let mut t = tables();
@@ -2483,16 +2680,28 @@ mod tests {
         let mut l = Layouts::new(&t);
         let ty = at(tree, &[p(Prim::I64)]);
         let layout = l.of(ty);
-        // tag @0, then a pointer, the payload, and a pointer.
-        assert_eq!((layout.size, layout.align), (32, 8));
-        assert_eq!(offsets_of(&layout, 1), &[8, 16, 24]);
-        assert!(l.boxes(&ty, &ty));
+        assert_eq!((layout.size, layout.align), (8, 8));
+        assert_eq!(offsets_of(&layout, 1), &[0, 8, 16]);
+        assert!(matches!(
+            layout.repr,
+            Repr::Enum {
+                repr: EnumRepr::PointerNiche {
+                    empty_variant,
+                    box_variant,
+                    payload_size: 24,
+                    payload_align: 8,
+                },
+                ..
+            } if empty_variant.index() == 0 && box_variant.index() == 1
+        ));
+        assert!(!l.boxes(&ty, &ty));
         assert!(!l.boxes(&ty, &p(Prim::I64)));
     }
 
-    /// A red-black tree's `Node(Color, Tree, Int, Bool, Tree)`: the `Color`
-    /// and the `Bool` share the tag's word, so the value is four words, as
-    /// C's node is, where declaration order made it six.
+    /// A red-black tree's `Node(Color, Tree, Int, Bool, Tree)` uses
+    /// `PointerNiche` with ascending-alignment payload packing (32B payload,
+    /// 8B inline), while a 3+-variant recursive enum still packs small fields
+    /// beside its tag.
     #[test]
     fn a_recursive_enum_packs_small_fields_beside_the_tag() {
         let mut t = tables();
@@ -2513,6 +2722,7 @@ mod tests {
                     "Node",
                     &[con(color), self_ty, p(Prim::I64), p(Prim::Bool), self_ty],
                 ),
+                variant("Stub", &[p(Prim::I64)]),
             ],
         );
         let mut l = Layouts::new(&t);
@@ -2530,6 +2740,44 @@ mod tests {
                 head: 3
             }
         );
+        assert!(l.boxes(&self_ty, &self_ty));
+
+        // And the two-variant red-black tree gets PointerNiche with 32B payload.
+        let mut t2 = tables();
+        let color2 = add_enum(
+            &mut t2,
+            "Color",
+            &[],
+            vec![variant("Red", &[]), variant("Black", &[])],
+        );
+        let rb = declare(&mut t2, "RbTree", &[]);
+        let rb_ty = con(rb);
+        define_enum(
+            &mut t2,
+            rb,
+            vec![
+                variant("Leaf", &[]),
+                variant(
+                    "Node",
+                    &[con(color2), rb_ty, p(Prim::I64), p(Prim::Bool), rb_ty],
+                ),
+            ],
+        );
+        let mut l2 = Layouts::new(&t2);
+        let rbl = l2.of(rb_ty);
+        assert_eq!((rbl.size, rbl.align), (8, 8));
+        assert!(matches!(
+            rbl.repr,
+            Repr::Enum {
+                repr: EnumRepr::PointerNiche {
+                    payload_size: 32,
+                    payload_align: 8,
+                    ..
+                },
+                ..
+            }
+        ));
+        assert_eq!(offsets_of(&rbl, 1), &[0, 8, 16, 1, 24]);
     }
 
     /// A field that would reach past the tag's word starts at the next word,
@@ -2551,6 +2799,7 @@ mod tests {
             vec![
                 variant("Leaf", &[]),
                 variant("Node", &[con(pair), self_ty, p(Prim::Bool)]),
+                variant("Empty2", &[]),
             ],
         );
         let mut l = Layouts::new(&t);
@@ -2676,7 +2925,11 @@ mod tests {
             &mut t,
             "B",
             &[],
-            vec![variant("Stop", &[]), variant("Go", &[con(a)])],
+            vec![
+                variant("Stop", &[]),
+                variant("Go", &[con(a)]),
+                variant("Other", &[p(Prim::I64)]),
+            ],
         );
         t.tycon_mut(a).def = TyDef::Struct {
             fields: fields(&[("n", p(Prim::I64)), ("b", con(b))]),
@@ -2712,6 +2965,7 @@ mod tests {
             vec![
                 variant("Tip", &[]),
                 variant("Fork", &[at(pair, &[con(node)])]),
+                variant("Single", &[p(Prim::I64)]),
             ],
         );
         let mut l = Layouts::new(&t);
@@ -2735,6 +2989,7 @@ mod tests {
             vec![
                 variant("Stop", &[]),
                 variant("Go", &[Ty::tuple([p(Prim::I64), con(e)])]),
+                variant("Alt", &[p(Prim::I64)]),
             ],
         );
         let mut l = Layouts::new(&t);
@@ -3123,8 +3378,8 @@ HostFileSystem: size 0, align 1, stride 0
   zero-sized
 context { Fs }: size 0, align 1, stride 0
   zero-sized
-Chain: size 24, align 8, stride 24
-  enum tag i8 @0, payload @8
+Chain: size 8, align 8, stride 8
+  enum pointer-niche, empty #0 is null, box #1 payload 16B (align 8)
     .Nil
-    .Cons(@8, *@16)";
+    .Cons(@0, @8)";
 }

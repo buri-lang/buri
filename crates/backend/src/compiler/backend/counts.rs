@@ -41,6 +41,8 @@ pub enum Glue {
     Env,
     /// A `[T]` block, element by element.
     Elems(Ty),
+    /// A `PointerNiche` enum's heap-allocated `box_variant` block.
+    PointerNiche(Ty),
 }
 
 /// A field with counts in it, at an offset relative to its owner.
@@ -106,6 +108,10 @@ impl Counts {
         let l = layouts.shared(ty);
         let answer = match &l.repr {
             Repr::Str | Repr::List | Repr::Closure => true,
+            Repr::Enum {
+                repr: EnumRepr::PointerNiche { .. },
+                ..
+            } => true,
             Repr::Aggregate => self.any(tables, layouts, ty, &field_types(tables, ty)),
             Repr::Enum { variants, .. } => (0..variants.len())
                 .any(|v| self.any(tables, layouts, ty, &variant_types(tables, ty, v))),
@@ -219,6 +225,12 @@ impl Counts {
                         ty: payload,
                     })
                     .collect(),
+                // Top-level `PointerNiche` is a nullable pointer to its
+                // `box_variant` heap block (`Counted::Nullable` semantics).
+                EnumRepr::PointerNiche { .. } => vec![Site::Block {
+                    offset: Words::ZERO,
+                    glue: Glue::PointerNiche(*ty),
+                }],
                 EnumRepr::Tagged { tag, .. } => {
                     let arms: Box<[Arm]> = variants
                         .iter()
@@ -269,5 +281,28 @@ impl Counts {
             }
         }
         out
+    }
+
+    /// The counted fields inside the heap block of a `PointerNiche` enum's
+    /// `box_variant`, for generating its drop/retain/copy glue body without
+    /// treating the heap block as another top-level `PointerNiche`.
+    pub fn pointer_niche_fields(
+        &mut self,
+        tables: &Tables,
+        layouts: &mut Layouts<'_>,
+        ty: &Ty,
+    ) -> Vec<Field> {
+        let l = layouts.shared(ty);
+        let Repr::Enum {
+            repr: EnumRepr::PointerNiche { box_variant, .. },
+            variants,
+        } = &l.repr
+        else {
+            return Vec::new();
+        };
+        let v = box_variant.index();
+        let fields = variant_types(tables, ty, v);
+        let offsets = variants.get(v).map(Vec::as_slice).unwrap_or_default();
+        self.fields(tables, layouts, ty, &fields, offsets)
     }
 }

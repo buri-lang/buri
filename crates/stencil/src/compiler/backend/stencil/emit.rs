@@ -522,14 +522,16 @@ impl<'a> Jit<'a> {
                 variant,
                 field,
             } => {
-                let at = self
-                    .enum_layout(prog, *ty)
-                    .variants
-                    .get(*variant)
-                    .get(*field)
-                    .bytes();
-                let src = st.at(*agg) + at;
+                let l = self.enum_layout(prog, *ty);
+                let at = l.variants.get(*variant).get(*field).bytes();
                 let w = self.width_of(prog, code.ty_of(*dest));
+                if matches!(l.repr, EnumRepr::PointerNiche { .. }) {
+                    if w > 0 {
+                        self.ptr_load(st.at(*dest), st.at(*agg), at, w);
+                    }
+                    return;
+                }
+                let src = st.at(*agg) + at;
                 let head = prog.types.enum_head(*ty);
                 if self.boxes(&head.ty, &head.payload(self.tables, *variant, *field)) {
                     self.unbox_from(st.at(*dest), src, w);
@@ -1090,6 +1092,38 @@ impl<'a> Jit<'a> {
         fields: &[ir::ValueId],
     ) {
         let d = st.at(dest);
+        let l = self.enum_layout(prog, e);
+        if let EnumRepr::PointerNiche {
+            empty_variant,
+            payload_size,
+            ..
+        } = l.repr
+        {
+            if variant == empty_variant {
+                self.imm_to(d, 0);
+                return;
+            }
+            let offs: Vec<At> = l.variants.get(variant).as_slice().to_vec();
+            let (block, one) = (st.scratch, st.scratch + 8);
+            self.imm_to(one, 1);
+            self.emit(
+                "elemalloc",
+                &[
+                    Lit::D.of(u64::from(block)),
+                    Lit::A.of(u64::from(one)),
+                    Lit::P.of(u64::from(payload_size.max(1))),
+                    Jump::Cont0.to(V::Fall),
+                ],
+            );
+            for (f, o) in fields.iter().zip(offs) {
+                let w = self.width_of(prog, code.ty_of(*f));
+                if w > 0 {
+                    self.ptr_store(st.at(*f), block, o.bytes(), w);
+                }
+            }
+            self.mv(d, block, 8);
+            return;
+        }
         self.put_enum(prog, st, d, e, variant, |s, st, offs, owner, ftys| {
             for ((f, o), t) in fields.iter().zip(offs.iter().copied()).zip(ftys) {
                 let w = s.width_of(prog, code.ty_of(*f));
@@ -1130,6 +1164,11 @@ impl<'a> Jit<'a> {
                     self.imm_to(d + null_at.bytes(), 0);
                 } else {
                     payload(self, st, offs, owner, &ftys);
+                }
+            }
+            EnumRepr::PointerNiche { empty_variant, .. } => {
+                if variant == *empty_variant {
+                    self.imm_to(d, 0);
                 }
             }
         }
@@ -1306,6 +1345,22 @@ impl<'a> Jit<'a> {
                         Lit::A.of((a + null_at.bytes()) as u64),
                         Lit::N.of(VariantId::NONE.index() as u64),
                         Lit::P.of(VariantId::SOME.index() as u64),
+                        Jump::Cont.to(V::Fall),
+                    ],
+                );
+            }
+            EnumRepr::PointerNiche {
+                empty_variant,
+                box_variant,
+                ..
+            } => {
+                self.emit(
+                    "niche_tag",
+                    &[
+                        Lit::D.of(d as u64),
+                        Lit::A.of(a as u64),
+                        Lit::N.of(empty_variant.index() as u64),
+                        Lit::P.of(box_variant.index() as u64),
                         Jump::Cont.to(V::Fall),
                     ],
                 );
@@ -1546,6 +1601,9 @@ impl<'a> Jit<'a> {
             Glue::Env => (op != Op::Retain).then(|| self.helper(Helper::Env { op })),
             Glue::Elems(elem) => (op != Op::Retain && self.rc_counted(elem))
                 .then(|| self.helper(Helper::Elems { ty: *elem, op })),
+            Glue::PointerNiche(ty) => (op != Op::Retain
+                && !self.rc_pointer_niche_fields(ty).is_empty())
+            .then(|| self.helper(Helper::PointerNiche { ty: *ty, op })),
         };
         self.count_block(st, at, field, op, glue)
     }
@@ -2641,6 +2699,9 @@ impl<'a> Jit<'a> {
             // Only `Option` has the niche: a null pointer is `.None`.
             EnumRepr::Niche { null_at, .. } => {
                 (base + null_at.bytes(), VariantId::NONE.index() as u32, true)
+            }
+            EnumRepr::PointerNiche { empty_variant, .. } => {
+                (base, empty_variant.index() as u32, true)
             }
         }
     }

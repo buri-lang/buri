@@ -579,6 +579,10 @@ pub struct Shapes {
     /// `ui/node`'s `NodeKind`, whose module is the user interface tree a
     /// backend's runtime reads (`js::park::answers_too_late`).
     pub node: Option<TyConId>,
+    /// By `TyConId`: whether the constructor is a 2-variant non-`Option` enum
+    /// with one empty variant and one non-empty variant (candidate for
+    /// [`crate::compiler::middle::layout::EnumRepr::PointerNiche`]).
+    pub pointer_niche_candidates: Vec<bool>,
 }
 
 /// What one type constructor is made of.
@@ -737,12 +741,31 @@ fn shapes_of(tables: &Tables, module_paths: &[String]) -> Shapes {
             })
             .collect(),
     };
+    let pointer_niche_candidates = tables
+        .tycons
+        .entries()
+        .map(|(id, c)| {
+            !tables.is_option(id)
+                && matches!(&c.def, TyDef::Enum { variants } if variants.len() == 2 && {
+                    let f0 = variants
+                        .as_slice()
+                        .first()
+                        .is_some_and(|v| v.fields.is_empty());
+                    let f1 = variants
+                        .as_slice()
+                        .get(1)
+                        .is_some_and(|v| v.fields.is_empty());
+                    f0 != f1
+                })
+        })
+        .collect();
     Shapes {
         cons,
         ctxs,
         effects,
         option: None,
         node: None,
+        pointer_niche_candidates,
     }
 }
 

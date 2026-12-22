@@ -609,6 +609,13 @@ pub trait Counted {
         false
     }
 
+    /// Whether `ty` is an `EnumRepr::PointerNiche` enum (2-variant recursive
+    /// enum represented as a nullable heap block pointer).
+    fn is_pointer_niche(&mut self, ty: &Ty) -> bool {
+        let _ = ty;
+        false
+    }
+
     /// How many fields a record or tuple of this type has, and `None` for
     /// any other type.
     fn width(&mut self, ty: &Ty) -> Option<usize>;
@@ -873,6 +880,15 @@ impl Counted for Syntactic {
                 std::sync::Arc::new(crate::compiler::middle::layout::Cycles::from_shapes(shapes))
             })
             .boxes(owner, field)
+    }
+
+    fn is_pointer_niche(&mut self, ty: &Ty) -> bool {
+        let shapes = &self.shapes;
+        self.cycles
+            .get_or_insert_with(|| {
+                std::sync::Arc::new(crate::compiler::middle::layout::Cycles::from_shapes(shapes))
+            })
+            .is_pointer_niche(ty)
     }
 
     fn counted(&mut self, ty: &Ty) -> Answer {
@@ -2642,6 +2658,11 @@ fn lends_tails(
         // words are those of `names`, and it holds no count of its own. Not
         // where a part is boxed, which is a block this function allocates.
         ExprKind::StructLit { .. } | ExprKind::EnumLit { .. } | ExprKind::Tuple(_) => {
+            if matches!(e.kind, ExprKind::EnumLit { ref args, .. } if !args.is_empty())
+                && counted.is_pointer_niche(&e.ty)
+            {
+                return false;
+            }
             kids(e).into_iter().all(|a| {
                 counted.counted(&a.ty) == Answer::No
                     || (!counted.boxes(&e.ty, &a.ty) && lends_tails(a, at, names, counted, calls))
@@ -5858,6 +5879,7 @@ impl Scan<'_> {
             PatKind::Bind { sub: None, .. } => true,
             PatKind::Bind { sub: Some(s), .. } => !binds_something(s),
             PatKind::Tuple(ps) => ps.iter().all(|q| self.takes_apart(q)),
+            PatKind::Variant { .. } if self.counted.is_pointer_niche(&p.ty) => false,
             PatKind::Variant { fields, .. } if !self.opts.sharing => fields.iter().all(|f| {
                 if self.counted.boxes(&p.ty, &f.pattern.ty) {
                     self.boxed = true;

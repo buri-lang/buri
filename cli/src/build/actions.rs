@@ -3968,6 +3968,18 @@ fn layout_bytes(
                     word(out, *payload);
                     word(out, *head);
                 }
+                EnumRepr::PointerNiche {
+                    empty_variant,
+                    box_variant,
+                    payload_size,
+                    payload_align,
+                } => {
+                    out.push(3);
+                    word(out, empty_variant.index() as u32);
+                    word(out, box_variant.index() as u32);
+                    word(out, *payload_size);
+                    word(out, *payload_align);
+                }
             }
             word(out, variants.len() as u32);
             for fields in variants {

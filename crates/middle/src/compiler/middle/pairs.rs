@@ -85,6 +85,7 @@ impl Path {
 /// docs](self) license.
 pub fn cancel(code: &mut Code, lent: &dyn Fn(FuncIdx) -> Option<usize>) {
     join(code);
+    sink_increfs(code);
     // Most functions have no block with an `incref` before a `decref`, and
     // for those there is nothing to build.
     if !code.blocks().iter().any(pairable) {
@@ -200,6 +201,102 @@ fn join(code: &mut Code) {
         }
     }
     code.retain_reachable();
+}
+
+/// Whether `inst` is pure, cannot abort, and does not touch refcounts, so an
+/// `incref` can sink past it across a branch into single-predecessor targets.
+fn sink_pure(inst: &Inst) -> bool {
+    match inst {
+        Inst::Const { .. }
+        | Inst::GetField { .. }
+        | Inst::GetPayload { .. }
+        | Inst::GetTag { .. }
+        | Inst::ArrayLen { .. } => true,
+        Inst::Binary { op, prim, .. } => {
+            op.is_comparison()
+                && !matches!(
+                    prim,
+                    crate::compiler::semantics::types::Prim::Str
+                        | crate::compiler::semantics::types::Prim::Template
+                )
+        }
+        Inst::Unary { op, .. } => matches!(op, crate::compiler::middle::ir::UnOp::Not),
+        _ => false,
+    }
+}
+
+/// Sinks trailing `incref`s across a `Branch`/`Switch` into single-predecessor
+/// successors when at least one successor begins with a `decref`, so `cancel`
+/// or backend unpack-drop can fold them instead of touching refcounts on every
+/// branch.
+fn sink_increfs(code: &mut Code) {
+    let has_branch_inc = code.blocks().iter().any(|b| {
+        matches!(b.term, Term::Branch { .. } | Term::Switch { .. })
+            && b.insts.iter().any(|i| matches!(i, Inst::IncRef { .. }))
+    });
+    if !has_branch_inc {
+        return;
+    }
+    let preds = code.preds();
+    for a in 0..code.blocks().len() {
+        let term = &code.get(BlockId::at(a)).term;
+        if !matches!(term, Term::Branch { .. } | Term::Switch { .. }) {
+            continue;
+        }
+        let targets: Vec<BlockId> = term.targets().map(|t| t.block).collect();
+        if targets.len() < 2 {
+            continue;
+        }
+        let unique = targets.iter().enumerate().all(|(idx, &t)| {
+            preds.get(t).len() == 1 && targets.iter().take(idx).all(|&prev| prev != t)
+        });
+        if !unique {
+            continue;
+        }
+        let wants_sink = targets.iter().any(|&t| {
+            code.get(t)
+                .insts
+                .iter()
+                .take_while(|i| {
+                    matches!(i, Inst::DecRef { .. } | Inst::IncRef { .. }) || sink_pure(i)
+                })
+                .any(|i| matches!(i, Inst::DecRef { .. }))
+        });
+        if !wants_sink {
+            continue;
+        }
+        let mut sunk_indices = Vec::new();
+        let mut sunk_values = Vec::new();
+        for (i, inst) in code.get(BlockId::at(a)).insts.iter().enumerate().rev() {
+            match inst {
+                Inst::IncRef { value } => {
+                    sunk_indices.push(i);
+                    sunk_values.push(*value);
+                }
+                _ if sink_pure(inst) => {}
+                _ => break,
+            }
+        }
+        if sunk_indices.is_empty() {
+            continue;
+        }
+        sunk_values.reverse();
+        let mut drop_pos = sunk_indices.len();
+        let mut k = 0usize;
+        code.get_mut(BlockId::at(a)).insts.retain(|_| {
+            let remove = drop_pos.checked_sub(1).and_then(|i| sunk_indices.get(i)) == Some(&k);
+            if remove {
+                drop_pos = drop_pos.saturating_sub(1);
+            }
+            k = k.saturating_add(1);
+            !remove
+        });
+        for t in targets {
+            let insts = &mut code.get_mut(t).insts;
+            let prefix = sunk_values.iter().map(|&value| Inst::IncRef { value });
+            insts.splice(0..0, prefix);
+        }
+    }
 }
 
 /// Whether a block has an `incref` with a `decref` after it.

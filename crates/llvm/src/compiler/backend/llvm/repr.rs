@@ -207,6 +207,11 @@ impl<'a> Reprs<'a> {
         self.layouts.of_enum(&program.types.enum_head(e))
     }
 
+    /// Whether `ty` is a pointer-niche recursive enum.
+    pub fn is_pointer_niche(&self, ty: &Ty) -> bool {
+        self.layouts.is_pointer_niche(ty)
+    }
+
     /// The flattening of a type that is not interned in the IR — an enum's
     /// variant field, a list's element, a boxed payload.
     pub fn of_ty(&mut self, ty: &Ty) -> &Repr {
@@ -317,6 +322,16 @@ impl<'a> Reprs<'a> {
                     counted.extend(parts.iter().map(|_| None));
                     slots.extend(parts);
                 }
+                // A 2-variant recursive enum whose empty variant is `null` and
+                // whose non-empty variant lives behind a 16-byte heap header:
+                // inline value is one nullable pointer (`Counted::Nullable`).
+                EnumRepr::PointerNiche { .. } => {
+                    slots.push(Slot {
+                        offset: 0,
+                        ty: ptr(),
+                    });
+                    counted.push(Some(Counted::Nullable));
+                }
             },
         }
         Repr {
@@ -399,6 +414,15 @@ impl<'a> Reprs<'a> {
     /// See `Counts::weight`.
     pub fn rc_weight(&mut self, ty: &Ty) -> u32 {
         self.counts.weight(self.tables, &mut self.layouts, ty)
+    }
+
+    /// See `Counts::pointer_niche_fields`.
+    pub fn pointer_niche_fields(
+        &mut self,
+        ty: &Ty,
+    ) -> Vec<crate::compiler::backend::counts::Field> {
+        self.counts
+            .pointer_niche_fields(self.tables, &mut self.layouts, ty)
     }
 }
 

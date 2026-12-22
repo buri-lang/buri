@@ -8270,3 +8270,76 @@ export fn main(host: NativeHost): Result<(), Str> {
         "<empty:1|> <accent:x|caf\u{e9}> <quote:Pair(2.5, \"t\\tab\")|a\"b> <other:Pair(true, \"\")|zz> -+\n",
     );
 }
+
+#[test]
+fn a_pointer_niche_enum_rebuilds_copies_and_shares_on_every_backend() {
+    rows_or_skip!();
+    agree(
+        "pointer niche rebuild, copy, and share",
+        r#"
+from "native" import { NativeHost };
+from "core/io" import * as io;
+from "core/alloc" import * as alloc;
+
+enum RList { Cons(Int, RList, ()), Nil }
+enum BinTree { Leaf, Node(Bool, BinTree, Int, BinTree) }
+
+fn rbuild(n: Int, acc: RList): RList {
+  if (n <= 0) { acc } else { rbuild(n - 1, .Cons(n, acc, ())) }
+}
+
+fn rsum(xs: RList): Int {
+  match (xs) {
+    .Nil => 0,
+    .Cons(h, t, _) => h + rsum(t),
+  }
+}
+
+fn rdropFirst(xs: RList): RList {
+  match (xs) {
+    .Nil => .Nil,
+    .Cons(_, t, _) => t,
+  }
+}
+
+fn bmake(d: Int, v: Int): BinTree {
+  if (d <= 0) { .Leaf } else { .Node(d % 2 == 0, bmake(d - 1, v * 2), v, bmake(d - 1, v * 2 + 1)) }
+}
+
+fn binc(t: BinTree, delta: Int): BinTree {
+  match (t) {
+    .Leaf => .Leaf,
+    .Node(f, l, k, r) => if (delta == 0) { t } else { .Node(!f, binc(l, delta), k + delta, binc(r, delta)) },
+  }
+}
+
+fn bsum(t: BinTree): Int {
+  match (t) {
+    .Leaf => 0,
+    .Node(_, l, k, r) => k + bsum(l) + bsum(r),
+  }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let rl = rbuild(6, .Nil);
+  let rs1 = rsum(rl);
+  let rl2 = rdropFirst(rl);
+  let rs2 = rsum(rl2);
+
+  let shared = bmake(3, 1);
+  let updated_shared = binc(shared, 10);
+  let updated_unique = binc(bmake(3, 1), 10);
+  let kept = binc(bmake(2, 5), 0);
+
+  let copied = alloc.copyOut(bmake(3, 2));
+
+  let _ = io.println(
+    host.stdout,
+    "${rs1} ${rs2} ${bsum(shared)} ${bsum(updated_shared)} ${bsum(updated_unique)} ${bsum(kept)} ${bsum(copied)}",
+  ).ignore();
+  .Ok(())
+}
+"#,
+        "21 20 28 98 98 26 49\n",
+    );
+}
