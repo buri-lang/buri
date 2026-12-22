@@ -6032,6 +6032,7 @@ fn arena_reserve(a: &mut Arena, bytes: usize) {
 pub extern "C" fn buri_rt_alloc_arena_create() -> i64 {
     // From here on this process's allocations ask which scope they are in.
     // A latch every allocation reads with a plain load.
+    valgrind::atomic(&BURI_RT_SCOPED_ALLOC);
     BURI_RT_SCOPED_ALLOC.store(scoped_alloc as *const () as *mut (), Ordering::Release);
     valgrind::atomic(&SCOPES_EXIST);
     SCOPES_EXIST.store(true, Ordering::Relaxed);
