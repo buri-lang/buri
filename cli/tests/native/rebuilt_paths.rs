@@ -681,6 +681,8 @@ enum RList { Cons(Int, RList, ()), Nil }
 enum BinTree { Leaf, Node(Bool, BinTree, Int, Str, BinTree) }
 enum Even { Zero, Succ(Odd) }
 struct Odd { next: Even }
+enum MutA { Empty, Leaf(Int), More(MutB) }
+struct MutB { back: MutA }
 
 fn rbuild(n: Int, acc: RList): RList {
     if (n <= 0) { acc } else { rbuild(n - 1, .Cons(n, acc, ())) }
@@ -743,6 +745,14 @@ fn evenDepth(e: Even): Int {
         .Succ(o) => 1 + evenDepth(o.next),
     }
 }
+
+fn mutSum(a: MutA): Int {
+    match (a) {
+        .Empty => 0,
+        .Leaf(n) => n,
+        .More(b) => 1 + mutSum(b.back),
+    }
+}
 "#;
     let test = r#"
 test "pointer niche rebuild, copy, share, and mutual cycle" {
@@ -767,6 +777,8 @@ test "pointer niche rebuild, copy, share, and mutual cycle" {
 
     let chain: Even = .Succ(Odd { next: .Succ(Odd { next: .Zero }) });
     assert.equal(evenDepth(chain), 2);
+    let mutChain: MutA = .More(MutB { back: .Leaf(4) });
+    assert.equal(mutSum(mutChain), 5);
 }
 "#;
     passes_with("pointer-niche-coverage", prelude, test, 1);

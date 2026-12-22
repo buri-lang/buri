@@ -1265,7 +1265,7 @@ impl<'a> Layouts<'a> {
                 .iter()
                 .map(|f| {
                     let field = types::substitute(&f.ty, args, None);
-                    if self.boxes(ty, &field) {
+                    if self.boxes(ty, &field) || self.cycles.is_pointer_niche(&field) {
                         (POINTER, POINTER)
                     } else {
                         let l = self.compute(&field);
