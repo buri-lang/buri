@@ -71,14 +71,10 @@ fn wrapIndex(i: Int, cap: Int): Int {
     if (i >= cap) { i - cap } else { i }
 }
 
-/// Extracts `count > 0` elements starting at `head` in queue order.
+/// Extracts `count` elements starting at `head` in queue order.
 fn sliceRing<T, C: Allocator>(ctx: C, buf: [T], head: Int, count: Int): [T] {
     let cap = buf.length();
-    if (head + count <= cap) {
-        buf.slice(ctx, head, head + count)
-    } else {
-        buf.drop(ctx, head).concat(ctx, buf.take(ctx, head + count - cap))
-    }
+    buf.slice(ctx, head, head + count).concat(ctx, buf.take(ctx, head + count - cap))
 }
 
 /// Doubles a full ring buffer (`count == buf.length() > 0`), laying its
@@ -196,11 +192,7 @@ impl<T> Queue<T> {
     /// The elements, front first. What `Show` and `equals` are defined in terms
     /// of.
     export fn toList<C: Allocator>(self, ctx: C): [T] {
-        if (self.count == 0) {
-            list.empty<T>()
-        } else {
-            sliceRing(ctx, self.buf, self.head, self.count)
-        }
+        sliceRing(ctx, self.buf, self.head, self.count)
     }
 }
 
