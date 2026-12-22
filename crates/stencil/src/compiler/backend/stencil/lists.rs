@@ -158,12 +158,13 @@ impl Jit<'_> {
 }
 
 /// `{family}{bytes}`, with the index in the frame, or `{family}{bytes}/{reg}`
-/// with it in a register. Eight bytes from a register is the `Int` element's
-/// own stencil, `{family}8/{reg}f`, which copies the same word.
+/// with it in a register. Narrow (`1`, `2`, `4`) and 8-byte elements carry a
+/// second location tag for their frame/register destination or stored value,
+/// with `f` here for frame-backed accesses.
 fn indexed(family: &str, bytes: u32, reg: Option<Reg>) -> Key {
     match reg {
         None => key![family, bytes],
-        Some(r) if bytes == 8 => key![family, bytes, "/r", r, "f"],
+        Some(r) if matches!(bytes, 1 | 2 | 4 | 8) => key![family, bytes, "/r", r, "f"],
         Some(r) => key![family, bytes, "/r", r],
     }
 }

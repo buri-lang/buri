@@ -61,6 +61,8 @@ pub(crate) enum Body<'p> {
     ListLength,
     StrFormat,
     ListEmpty,
+    /// `math.squareRoot` and `math.absoluteFloat`, open-coded with hardware FP instructions.
+    MathUnary(MathUnary),
     /// The `Equal`/`Ordered`/`Hash`/`Show` leaves at `Bool` and `Char`,
     /// `Char::toU32` and `Str`'s `show`.
     PrimTrait(Prim, PrimOp),
@@ -73,6 +75,23 @@ pub(crate) enum Body<'p> {
     },
     /// As [`Call::Concat`].
     Concat(bool),
+}
+
+/// One hardware-backed `core/math` unary `Float -> Float` intrinsic.
+#[derive(Clone, Copy)]
+pub(crate) enum MathUnary {
+    Sqrt,
+    Abs,
+}
+
+impl MathUnary {
+    /// The stencil family stem (`sqrt/f64/...` or `abs/f64/...`).
+    pub(crate) fn stem(self) -> &'static str {
+        match self {
+            MathUnary::Sqrt => "sqrt",
+            MathUnary::Abs => "abs",
+        }
+    }
 }
 
 /// One `number.<T>.<op>` operation.
@@ -166,6 +185,8 @@ fn body(key: &str) -> Option<Body<'_>> {
         "alloc.copyOut" => Some(Body::CopyOut),
         "testing_assert.failExpected" => Some(Body::FailExpected),
         "testing_assert.failWith" => Some(Body::FailWith),
+        "math.squareRoot" => Some(Body::MathUnary(MathUnary::Sqrt)),
+        "math.absoluteFloat" => Some(Body::MathUnary(MathUnary::Abs)),
         _ => None,
     };
     let numeric = || {

@@ -2219,6 +2219,7 @@ impl<'a> Jit<'a> {
                 // Before `slots` too, which lays out a literal `hoist` may move
                 // out of a loop this finds where `hoist` will write it.
                 self.promote(
+                    prog,
                     code,
                     &opnd,
                     &st.uses,
@@ -2231,7 +2232,7 @@ impl<'a> Jit<'a> {
                 (st.scratch, st.frame.size, st.top) =
                     self.slots(prog, code, frame, &st.uses, &opnd, &order, &mut st.slot);
                 std::mem::swap(&mut st.sunk, &mut self.bufs.sunk);
-                self.regalloc(code, &mut st.reg, &st.region, &st.uses, &opnd);
+                self.regalloc(prog, code, &mut st.reg, &st.region, &st.uses, &opnd);
                 checked_index_in_r2(code, &mut st);
                 self.bufs.opnd = opnd;
                 self.constants(
@@ -2401,6 +2402,13 @@ impl<'a> Jit<'a> {
     /// own labels without seeing the ones a member left behind.
     pub(crate) fn fixups_len(&self) -> usize {
         self.fixups.len()
+    }
+
+    /// A hand-assembled unconditional branch at `at` whose target is `blk`, to
+    /// be resolved with the stencils' own.
+    #[inline]
+    pub(super) fn push_block_fix(&mut self, at: u64, blk: Label) {
+        self.fixups.push(Fix::Block { at, blk });
     }
 
     /// A hand-assembled conditional branch at `at` whose target is `blk`, to
@@ -4712,6 +4720,7 @@ impl<'a> Jit<'a> {
     )]
     fn promote(
         &mut self,
+        prog: &ir::Program,
         code: &ir::Code,
         opnd: &Operands,
         uses: &ir::PerValue<u32>,
@@ -4724,7 +4733,12 @@ impl<'a> Jit<'a> {
         let Bufs {
             loops, vars, calls, ..
         } = &mut *self.bufs;
-        let tables = Reads { code, opnd, uses };
+        let tables = Reads {
+            code,
+            opnd,
+            uses,
+            math: Some((prog, self.routes)),
+        };
         promote(loops, vars, tables, calls, out, wt, cross, region, spills)
     }
 
@@ -4819,7 +4833,24 @@ impl<'a> Jit<'a> {
             // literal count `Emit::bits_at` takes as the immediate.
             ir::Inst::Call { func, args, .. } => match &prog.funcs.get(*func).body {
                 ir::Body::Runtime(r) => match *self.routes.bodies.get(r.key) {
-                    super::route::Body::StrLength => false,
+                    super::route::Body::StrLength
+                    | super::route::Body::ListLength
+                    | super::route::Body::ListEmpty
+                    | super::route::Body::Alloc
+                    | super::route::Body::Allocate
+                    | super::route::Body::MathUnary(_) => false,
+                    super::route::Body::Number(num, op) => match op {
+                        super::route::Number::Bound(_)
+                        | super::route::Number::Wrapping(_)
+                        | super::route::Number::Negate => false,
+                        super::route::Number::Bin(name) => {
+                            num.scalar().bits() > 64 && matches!(name, "div" | "rem")
+                        }
+                        super::route::Number::Convert(_) => {
+                            matches!(r.answer, ir::Answer::InlineRes(_))
+                        }
+                        _ => true,
+                    },
                     super::route::Body::Bits {
                         stem,
                         width,
@@ -4849,6 +4880,7 @@ impl<'a> Jit<'a> {
     /// that crosses a call or a block boundary stays in the frame.
     fn regalloc(
         &mut self,
+        prog: &ir::Program,
         code: &ir::Code,
         out: &mut ir::PerValue<Option<Reg>>,
         region: &ir::PerBlock<u32>,
@@ -4959,8 +4991,12 @@ impl<'a> Jit<'a> {
                     {
                         (prim.is_float(), *dest)
                     }
-                    ir::Inst::ArrayGet { dest, .. } if code.ty_of(*dest) == ir::Type::I64 => {
-                        (false, *dest)
+                    ir::Inst::ArrayGet { dest, .. } => match elem_reg_ty(code.ty_of(*dest)) {
+                        Some((f, _)) => (f, *dest),
+                        None => continue,
+                    },
+                    ir::Inst::Call { dest, .. } if is_math_unary(prog, self.routes, i) => {
+                        (true, *dest)
                     }
                     // The last read of an element's fields where they are
                     // (`Jit::fields_in_place`): no later one needs `r2`.
@@ -4997,7 +5033,7 @@ impl<'a> Jit<'a> {
                     block
                         .insts
                         .get(at)
-                        .is_some_and(|i| reads_register(code, i, dest))
+                        .is_some_and(|i| reads_register(code, Some((prog, self.routes)), i, dest))
                 };
                 if !consumes {
                     continue;
@@ -5324,9 +5360,27 @@ impl<'a> Jit<'a> {
     /// and branches on it, where the library has one.
     fn brcmp_at(&self, st: &Fn2, x: &Test) -> Option<usize> {
         let s = x.prim.scalar()?;
+        self.brcmp_key(st, x.op.name(), s, x.lhs, x.rhs)
+    }
+
+    /// Looks up `brcmp/{op}/{tag}/{a}{b}`, choosing the zero-compare `z`
+    /// variant for floats compared against `+0.0`.
+    fn brcmp_key(
+        &self,
+        st: &Fn2,
+        op: &str,
+        s: crate::compiler::semantics::types::Scalar,
+        lhs: ir::ValueId,
+        rhs: ir::ValueId,
+    ) -> Option<usize> {
         let (tag, _, _) = super::emit::prim_tag(s);
-        let (a, b) = (st.loc(x.lhs).tag(), st.loc(x.rhs).tag());
-        self.at(&key!["brcmp/", x.op.name(), "/", tag, "/", a, b])
+        let a = st.loc(lhs).tag();
+        let b = if s.is_float() && *st.constants.get(rhs) == Some(0) {
+            "z"
+        } else {
+            st.loc(rhs).tag()
+        };
+        self.at(&key!["brcmp/", op, "/", tag, "/", a, b])
     }
 
     /// Where the tag a branch tests against `variant` (`ne`: for being some
@@ -5446,10 +5500,9 @@ impl<'a> Jit<'a> {
                         // builds one for every operand shape of every
                         // comparison of every scalar type, and none for an
                         // operator that is not a comparison or for a `Str`.
-                        let fused = prim.scalar().and_then(|s| {
-                            let (tag, _, _) = super::emit::prim_tag(s);
-                            self.at(&key!["brcmp/", op.name(), "/", tag, "/", a, b])
-                        });
+                        let fused = prim
+                            .scalar()
+                            .and_then(|s| self.brcmp_key(st, op.name(), s, *lhs, *rhs));
                         if let Some(at) = fused {
                             cmp_at = Some(k);
                             p.cmpbr = Some((*lhs, *rhs, at));
@@ -6271,6 +6324,7 @@ struct Reads<'t> {
     code: &'t ir::Code,
     opnd: &'t Operands,
     uses: &'t ir::PerValue<u32>,
+    math: Option<(&'t ir::Program, &'t super::route::Routes<'t>)>,
 }
 
 /// Whether no block of `code` can reach itself. Blocks come off in
@@ -6319,7 +6373,12 @@ fn promote(
     region: &mut ir::PerBlock<u32>,
     spills: &mut Vec<(ir::BlockId, ir::ValueId)>,
 ) {
-    let Reads { code, opnd, uses } = tables;
+    let Reads {
+        code,
+        opnd,
+        uses,
+        math,
+    } = tables;
     spills.clear();
     loops_buf.taken.clear();
     // Every register but the last: one has to be left for the expression
@@ -6426,7 +6485,7 @@ fn promote(
         let mut rows = opnd.rows(bi, b.insts.len());
         for (i, row) in b.insts.iter().zip(&mut rows) {
             for o in row {
-                note(*o, reads_register(code, i, *o));
+                note(*o, reads_register(code, math, i, *o));
             }
         }
         // The terminator's row is its own operands and then its edges'
@@ -6618,7 +6677,9 @@ fn join_feeds(
     p: ir::ValueId,
     joins: &mut Vec<(ir::ValueId, ir::ValueId)>,
 ) {
-    let Reads { code, opnd, uses } = tables;
+    let Reads {
+        code, opnd, uses, ..
+    } = tables;
     let reads_p = |b: ir::BlockId, from: usize| {
         (from..=code.get(b).insts.len()).any(|k| opnd.inst(b, k).contains(&p))
     };
@@ -6651,13 +6712,18 @@ fn join_feeds(
 /// loop's own test of `i + 1` does. A read anywhere else would find the slot,
 /// which nothing writes.
 fn next_value(tables: Reads<'_>, bi: ir::BlockId, a: ir::ValueId) -> Option<usize> {
-    let Reads { code, opnd, uses } = tables;
+    let Reads {
+        code,
+        opnd,
+        uses,
+        math,
+    } = tables;
     let b = code.get(bi);
     let di = b.insts.iter().position(|i| i.results().contains(&a))?;
     let mut here = 0;
     for (k, i) in b.insts.iter().enumerate().skip(di + 1) {
         let n = opnd.inst(bi, k).iter().filter(|o| **o == a).count() as u32;
-        if n != 0 && !reads_register(code, i, a) {
+        if n != 0 && !reads_register(code, math, i, a) {
             here = u32::MAX;
             break;
         }
@@ -6667,15 +6733,17 @@ fn next_value(tables: Reads<'_>, bi: ir::BlockId, a: ir::ValueId) -> Option<usiz
         return None;
     }
     let def = b.insts.get(di);
-    let arith = matches!(def, Some(ir::Inst::Binary { .. } | ir::Inst::Unary { .. }))
-        && !matches!(
-            def,
-            Some(ir::Inst::Unary {
-                op: ir::UnOp::FromBool,
-                ..
-            })
-        );
-    arith.then_some(di)
+    let writes_reg = match def {
+        Some(ir::Inst::Unary {
+            op: ir::UnOp::FromBool,
+            ..
+        }) => false,
+        Some(ir::Inst::Binary { .. } | ir::Inst::Unary { .. }) => true,
+        Some(ir::Inst::ArrayGet { dest, .. }) => elem_reg_ty(code.ty_of(*dest)).is_some(),
+        Some(i @ ir::Inst::Call { .. }) => math.is_some_and(|(p, r)| is_math_unary(p, r, i)),
+        _ => false,
+    };
+    writes_reg.then_some(di)
 }
 
 /// The loop variables of region `n`, headed by `h`, that are read outside the
@@ -6895,9 +6963,41 @@ fn checked_index_in_r2(code: &ir::Code, st: &mut Fn2) {
     }
 }
 
+/// Scalar element types that [`Inst::ArrayGet`] and [`Inst::ArraySet`] can
+/// transfer directly into or out of a CPS register: `(is_f64, byte_width)`.
+pub(crate) fn elem_reg_ty(ty: ir::Type) -> Option<(bool, u32)> {
+    match ty {
+        ir::Type::I1 | ir::Type::I8 => Some((false, 1)),
+        ir::Type::I16 => Some((false, 2)),
+        ir::Type::I32 => Some((false, 4)),
+        ir::Type::I64 | ir::Type::Ptr => Some((false, 8)),
+        ir::Type::F64 => Some((true, 8)),
+        _ => None,
+    }
+}
+
+/// Whether `i` is a direct call to `math.squareRoot` or `math.absoluteFloat`,
+/// which open-codes to a register-aware `{sqrt,abs}/f64` stencil.
+fn is_math_unary(prog: &ir::Program, routes: &super::route::Routes<'_>, i: &ir::Inst) -> bool {
+    let ir::Inst::Call { func, .. } = i else {
+        return false;
+    };
+    matches!(
+        &prog.funcs.get(*func).body,
+        ir::Body::Runtime(r)
+            if matches!(routes.bodies.get(r.key), super::route::Body::MathUnary(_))
+    )
+}
+
 /// Whether `i` can read its operand `o` from a CPS register: an arithmetic
-/// operand, any element's index, or the `Int` an element is set to.
-fn reads_register(code: &ir::Code, i: &ir::Inst, o: ir::ValueId) -> bool {
+/// operand, a hardware `MathUnary` argument, any element's index, or a scalar
+/// element stored by [`ir::Inst::ArraySet`].
+fn reads_register(
+    code: &ir::Code,
+    math: Option<(&ir::Program, &super::route::Routes<'_>)>,
+    i: &ir::Inst,
+    o: ir::ValueId,
+) -> bool {
     match i {
         ir::Inst::Unary {
             op: ir::UnOp::FromBool,
@@ -6911,7 +7011,8 @@ fn reads_register(code: &ir::Code, i: &ir::Inst, o: ir::ValueId) -> bool {
             index,
             value,
             ..
-        } => o == *index || (o != *array && code.ty_of(*value) == ir::Type::I64),
+        } => o == *index || (o != *array && elem_reg_ty(code.ty_of(*value)).is_some()),
+        ir::Inst::Call { .. } => math.is_some_and(|(p, r)| is_math_unary(p, r, i)),
         _ => false,
     }
 }
@@ -7216,6 +7317,7 @@ mod tests {
             code: &code,
             opnd: &opnd,
             uses: &uses,
+            math: None,
         };
         let calls: Vec<u8> = code
             .iter()

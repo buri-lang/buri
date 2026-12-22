@@ -612,6 +612,26 @@ static inline int bytes_order(const char *p, const char *q, uint64_t n) {
 }
 static inline double imm_f64(void) { return bits_f64((uint64_t)(uintptr_t)_JIT_K); }
 static inline float imm_f32(void) { return bits_f32((uint64_t)(uintptr_t)_JIT_K); }
+// Hardware IEEE-754 `f64::sqrt` and `f64::abs` (`math.squareRoot` and
+// `math.absoluteFloat`), avoiding libm/errno calls.
+static inline double buri_sqrt(double x) {
+  double r;
+#if defined(__aarch64__)
+  __asm__("fsqrt %d0, %d1" : "=w"(r) : "w"(x));
+#elif defined(__x86_64__)
+  __asm__("sqrtsd %1, %0" : "=x"(r) : "x"(x));
+#endif
+  return r;
+}
+static inline double buri_fabs(double x) {
+#if defined(__aarch64__)
+  double r;
+  __asm__("fabs %d0, %d1" : "=w"(r) : "w"(x));
+  return r;
+#else
+  return bits_f64(f64_bits(x) & 0x7fffffffffffffffULL);
+#endif
+}
 // Float `%`: C's `fmod`, which LLVM's `frem` and JavaScript's `%` both are.
 // musl's integer long division, inlined because a stencil may not call libm.
 // Exact, so every correct `fmod` answers the same bits; the sign is the dividend's.
@@ -866,22 +886,63 @@ fn moves(o: &mut Out) {
             );
         }
     }
-    // Any other element whose index is in a CPS register: a loop's index,
-    // reading or writing a record or a narrow element. Eight bytes is
-    // `eload/8/{r}f` and `estore/8/{r}f` above; any width with no fixed
-    // stencil is `eload/n/{r}` and `estore/n/{r}`, its size a hole.
-    for r in Reg::ALL {
-        let i = read(U64, Loc::Reg(r), "B");
-        for (n, ty) in [(1u32, "uint8_t"), (2, "uint16_t"), (4, "uint32_t")] {
+    // An `F64` element loaded into or stored from a float CPS register, with
+    // its index in the frame or an integer CPS register.
+    for b in locs_for() {
+        if matches!(b, Loc::Imm) {
+            continue;
+        }
+        let at = format!("(AT(uint64_t, _JIT_A) + {} * 8)", read(U64, b, "B"));
+        for r in Reg::ALL {
+            let d = Loc::Reg(r);
+            let Ok(load) = write(F64, d, &format!("*(const double *){at}")) else {
+                continue;
+            };
             o.push(
-                &format!("eloadz/{n}/{}", r.tag()),
-                format!(
-                    "void $NAME(ARGS) {{ AT(uint64_t, _JIT_D) = (uint64_t)*(const {ty} *)\
-                     (AT(uint64_t, _JIT_A) + {i} * {n}); TAIL; }}"
-                ),
+                &format!("eloadf/{}{}", b.tag(), d.tag()),
+                format!("void $NAME(ARGS) {{ {load} TAIL; }}"),
+            );
+            let value = read(F64, d, "D");
+            o.push(
+                &format!("estoref/{}{}", b.tag(), d.tag()),
+                format!("void $NAME(ARGS) {{ *(double *){at} = {value}; TAIL; }}"),
             );
         }
-        for n in ELEM_WIDTHS.into_iter().filter(|n| *n != 8) {
+    }
+    // Narrow scalar elements (`1`, `2`, `4` bytes) with index and/or
+    // destination/value in integer CPS registers; loads zero-extend to 64 bits.
+    for (n, ty) in [(1u32, "uint8_t"), (2, "uint16_t"), (4, "uint32_t")] {
+        for b in locs_for() {
+            for d in dsts_for() {
+                if matches!(b, Loc::Imm) || (b == Loc::Frame && d == Loc::Frame) {
+                    continue;
+                }
+                let at = format!("(AT(uint64_t, _JIT_A) + {} * {n})", read(U64, b, "B"));
+                let Ok(load) = write(U64, d, &format!("(uint64_t)*(const {ty} *){at}")) else {
+                    continue;
+                };
+                o.push(
+                    &format!("eloadz/{n}/{}{}", b.tag(), d.tag()),
+                    format!("void $NAME(ARGS) {{ {load} TAIL; }}"),
+                );
+                let value = read(U64, d, "D");
+                o.push(
+                    &format!("estore/{n}/{}{}", b.tag(), d.tag()),
+                    format!("void $NAME(ARGS) {{ *({ty} *){at} = ({ty})({value}); TAIL; }}"),
+                );
+            }
+        }
+    }
+    // Any wider element whose index is in a CPS register: a loop's index,
+    // reading or writing a record. Widths 1, 2, 4 and 8 are covered above; any
+    // width with no fixed stencil is `eload/n/{r}` and `estore/n/{r}`, its size
+    // a hole.
+    for r in Reg::ALL {
+        let i = read(U64, Loc::Reg(r), "B");
+        for n in ELEM_WIDTHS
+            .into_iter()
+            .filter(|n| !matches!(*n, 1 | 2 | 4 | 8))
+        {
             o.push(
                 &format!("eload/{n}/{}", r.tag()),
                 format!(
@@ -1351,6 +1412,74 @@ fn arithmetic(o: &mut Out) -> Result<(), String> {
     checks(o)?;
     compares(o);
     wide(o);
+    // Hardware IEEE-754 `f64::sqrt` and `f64::abs` (`math.squareRoot`,
+    // `math.absoluteFloat`).
+    for (name, helper) in [("sqrt", "buri_sqrt"), ("abs", "buri_fabs")] {
+        for a in &locs {
+            if matches!(a, Loc::Imm) {
+                continue;
+            }
+            for d in &dsts {
+                let expr = format!("{helper}({})", read(F64, *a, "A"));
+                let w = write(F64, *d, &expr)?;
+                o.push(
+                    &format!("{name}/f64/{}/{}", a.tag(), d.tag()),
+                    format!("void $NAME(ARGS) {{ {w} TAIL; }}"),
+                );
+            }
+        }
+    }
+    // Signed division and remainder by a positive power of two (2^s, with
+    // `_JIT_N = 64 - s` and `_JIT_P = s`, `1 <= s <= bits - 2`), matching
+    // truncation toward zero without a divide instruction.
+    for t in [I8, I16, I32, I64] {
+        for a in &locs {
+            if matches!(a, Loc::Imm) {
+                continue;
+            }
+            let ra = read(t, *a, "A");
+            for d in &dsts {
+                let w_div = write(t, *d, &format!("({})q", t.cty))?;
+                let w_rem = write(t, *d, &format!("({})r", t.cty))?;
+                o.push(
+                    &format!("sdiv2/{}/{}/{}", t.tag, a.tag(), d.tag()),
+                    format!(
+                        "void $NAME(ARGS) {{ int64_t x = (int64_t)({ra}); \
+                         int64_t q = (x + (int64_t)((uint64_t)x >> 63)) >> 1; \
+                         {w_div} TAIL; }}"
+                    ),
+                );
+                o.push(
+                    &format!("srem2/{}/{}/{}", t.tag, a.tag(), d.tag()),
+                    format!(
+                        "void $NAME(ARGS) {{ int64_t x = (int64_t)({ra}); \
+                         int64_t r = (int64_t)((uint64_t)x - \
+                         ((uint64_t)(x + (int64_t)((uint64_t)x >> 63)) & ~(uint64_t)1)); \
+                         {w_rem} TAIL; }}"
+                    ),
+                );
+                o.push(
+                    &format!("sdivp2/{}/{}/{}", t.tag, a.tag(), d.tag()),
+                    format!(
+                        "void $NAME(ARGS) {{ int64_t x = (int64_t)({ra}); \
+                         uint64_t bias = ((uint64_t)(x >> 63)) >> OFF(_JIT_N); \
+                         int64_t q = (x + (int64_t)bias) >> OFF(_JIT_P); \
+                         {w_div} TAIL; }}"
+                    ),
+                );
+                o.push(
+                    &format!("sremp2/{}/{}/{}", t.tag, a.tag(), d.tag()),
+                    format!(
+                        "void $NAME(ARGS) {{ int64_t x = (int64_t)({ra}); \
+                         uint64_t bias = ((uint64_t)(x >> 63)) >> OFF(_JIT_N); \
+                         int64_t q = (x + (int64_t)bias) >> OFF(_JIT_P); \
+                         int64_t r = (int64_t)((uint64_t)x - ((uint64_t)q << OFF(_JIT_P))); \
+                         {w_rem} TAIL; }}"
+                    ),
+                );
+            }
+        }
+    }
     // Boolean not, which the IR spells `UnOp::Not` on an `I1`.
     for a in &locs {
         if matches!(a, Loc::Imm) {
@@ -1865,6 +1994,19 @@ fn control(o: &mut Out) {
                     let test = binary_expr(t, name, cop, &ra, &rb);
                     o.push(
                         &format!("brcmp/{name}/{}/{}{}", t.tag, a.tag(), b.tag()),
+                        format!(
+                            "void $NAME(ARGS) {{ if ({test}) \
+                             {{ __attribute__((musttail)) return _JIT_T(PASS); }} \
+                             else {{ __attribute__((musttail)) return _JIT_F(PASS); }} }}"
+                        ),
+                    );
+                }
+                if t.float {
+                    let ra = read(t, *a, "A");
+                    let zero = if t.bits == 32 { "0.0f" } else { "0.0" };
+                    let test = binary_expr(t, name, cop, &ra, zero);
+                    o.push(
+                        &format!("brcmp/{name}/{}/{}z", t.tag, a.tag()),
                         format!(
                             "void $NAME(ARGS) {{ if ({test}) \
                              {{ __attribute__((musttail)) return _JIT_T(PASS); }} \

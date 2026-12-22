@@ -5633,3 +5633,309 @@ fn a_debug_program_and_suite_are_no_new_executables() {
         "executables linked for a program and a suite"
     );
 }
+
+/// **Hardware `math.squareRoot` & `math.absoluteFloat`, power-of-2 `Div`/`Rem`,
+/// float zero branches, dense switch jump tables, register-aware `F64`/narrow
+/// element accesses, and call-free loop intrinsics** all produce exact results
+/// under heap checking and link cleanly on both ARM64 and x86-64.
+#[test]
+fn dev_speed_stencils_and_jump_tables_preserve_semantics() {
+    if !supported() {
+        return;
+    }
+    let source = r#"
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "core/math" import * as math;
+from "core/str" import * as str;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Stdout };
+
+enum Op {
+  A,
+  B,
+  C,
+  D,
+  E,
+  F,
+}
+
+fn evalOp(op: Op, x: Int): Int {
+  match (op) {
+    .A => x + 1,
+    .B => x + 2,
+    .C => x + 3,
+    .D => x + 4,
+    .E => x + 5,
+    .F => x + 6,
+  }
+}
+
+fn evalOpDefault(op: Op, x: Int): Int {
+  match (op) {
+    .A => x + 10,
+    .B => x + 20,
+    .C => x + 30,
+    .D => x + 40,
+    .E => x + 50,
+    _ => x + 99,
+  }
+}
+
+fn intSwitch(k: Int): Int {
+  match (k) {
+    10 => 1,
+    11 => 2,
+    13 => 3,
+    14 => 4,
+    15 => 5,
+    _ => -1,
+  }
+}
+
+fn floatZeroFlags(x: Float): Int {
+  let a = if (x == 0.0) { 1 } else { 0 };
+  let b = if (x != 0.0) { 2 } else { 0 };
+  let c = if (x < 0.0) { 4 } else { 0 };
+  let d = if (x <= 0.0) { 8 } else { 0 };
+  let e = if (x > 0.0) { 16 } else { 0 };
+  let f = if (x >= 0.0) { 32 } else { 0 };
+  a + b + c + d + e + f
+}
+
+fn f32ZeroFlags(x: F32): Int {
+  let z: F32 = 0.0;
+  let a = if (x == z) { 1 } else { 0 };
+  let b = if (x != z) { 2 } else { 0 };
+  let c = if (x < z) { 4 } else { 0 };
+  let d = if (x <= z) { 8 } else { 0 };
+  let e = if (x > z) { 16 } else { 0 };
+  let f = if (x >= z) { 32 } else { 0 };
+  a + b + c + d + e + f
+}
+
+fn mathLoop(i: Int, n: Int, acc: Float): Float {
+  if (i >= n) {
+    acc
+  } else {
+    let x = i.toF64() - 3.5;
+    let v = math.squareRoot(math.absoluteFloat(x) + 1.0);
+    let next = if (x < 0.0) { acc - v } else { acc + v };
+    mathLoop(i + 1, n, next)
+  }
+}
+
+fn applyF(f: fn(Float) => Float, x: Float): Float {
+  f(x)
+}
+
+fn pow2Signed(x: Int): Int {
+  let q1 = x / 1;
+  let q2 = x / 2;
+  let r2 = x % 2;
+  let q4 = x / 4;
+  let r4 = x % 4;
+  let qbig = x / 8589934592;
+  let rbig = x % 8589934592;
+  let qmax = x / 4611686018427387904;
+  let rmax = x % 4611686018427387904;
+  let even = if (x % 2 == 0) { 1 } else { 0 };
+  let qmin = x / (-9223372036854775807 - 1);
+  q1.wrappingAdd(q2)
+    .wrappingAdd(r2)
+    .wrappingAdd(q4)
+    .wrappingAdd(r4)
+    .wrappingAdd(qbig)
+    .wrappingAdd(rbig)
+    .wrappingAdd(qmax)
+    .wrappingAdd(rmax)
+    .wrappingAdd(even)
+    .wrappingAdd(qmin)
+}
+
+fn pow2Narrow(): Int {
+  let i8v: I8 = -5;
+  let i8min: I8 = -128;
+  let i16v: I16 = -5;
+  let i32v: I32 = -5;
+  let u8v: U8 = 203;
+  let u16v: U16 = 5003;
+  let u32v: U32 = 100003;
+  let u64v: U64 = 1000003;
+  (i8v / 2).toI64()
+    + (i8v % 2).toI64()
+    + (i8v / 4).toI64()
+    + (i8v % 4).toI64()
+    + (i8min / 64).toI64()
+    + (i8min % 64).toI64()
+    + (i16v / 2).toI64()
+    + (i16v % 4).toI64()
+    + (i32v / 2).toI64()
+    + (i32v % 4).toI64()
+    + (u8v / 1).toI64()
+    + (u8v / 4).toI64()
+    + (u8v % 4).toI64()
+    + (u16v / 8).toI64()
+    + (u16v % 8).toI64()
+    + (u32v / 16).toI64()
+    + (u32v % 16).toI64()
+    + (u64v / 32).wrapToI64()
+    + (u64v % 32).wrapToI64()
+}
+
+fn sumF64(xs: [Float], i: Int, acc: Float): Float {
+  if (i >= xs.length()) {
+    acc
+  } else {
+    sumF64(xs, i + 1, acc + math.absoluteFloat(xs.get(i).withDefault(0.0)))
+  }
+}
+
+fn sumU8(xs: [U8], i: Int, acc: Int): Int {
+  if (i >= xs.length()) {
+    acc
+  } else {
+    let b: U8 = xs.get(i).withDefault(0);
+    sumU8(xs, i + 1, acc + b.toI64())
+  }
+}
+
+fn countTrue(xs: [Bool], i: Int, acc: Int): Int {
+  if (i >= xs.length()) {
+    acc
+  } else {
+    let acc2 = if (xs.get(i).withDefault(false)) { acc + 1 } else { acc };
+    countTrue(xs, i + 1, acc2)
+  }
+}
+
+fn sumF32(xs: [F32], i: Int, acc: Float): Float {
+  if (i >= xs.length()) {
+    acc
+  } else {
+    let z: F32 = 0.0;
+    sumF32(xs, i + 1, acc + xs.get(i).withDefault(z).toF64())
+  }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
+  let nan = 0.0 / 0.0;
+  let nan32: F32 = (0.0).wrapToF32() / (0.0).wrapToF32();
+  let ops = [Op.A, Op.B, Op.C, Op.D, Op.E, Op.F];
+  let sw1 = ops.fold(fn(acc, o) => acc + evalOp(o, 10) + evalOpDefault(o, 1), 0);
+  let sw2 = intSwitch(9) + intSwitch(10) + intSwitch(12) + intSwitch(14) + intSwitch(16);
+  let zf = floatZeroFlags(-1.0)
+    + floatZeroFlags(-0.0) * 100
+    + floatZeroFlags(0.0) * 10000
+    + floatZeroFlags(1.0) * 1000000
+    + floatZeroFlags(nan) * 100000000;
+  let zf32 = f32ZeroFlags((-1.0).wrapToF32())
+    + f32ZeroFlags((0.0).wrapToF32()) * 100
+    + f32ZeroFlags((1.0).wrapToF32()) * 10000
+    + f32ZeroFlags(nan32) * 1000000;
+  let fnVals = applyF(math.squareRoot, 9.0)
+    + applyF(math.absoluteFloat, -4.5)
+    + math.absoluteFloat(-0.0);
+  let ml = mathLoop(0, 8, 0.0);
+  let p2 = pow2Signed(-1)
+    + pow2Signed(-3)
+    + pow2Signed(-5)
+    + pow2Signed(5)
+    + pow2Signed(-9223372036854775807 - 1)
+    + pow2Narrow();
+  let fs: [Float] = [-1.5, 2.5, -3.5, 4.5];
+  let fs2 = fs.mapCtx(ctx, fn(_c, x) => math.absoluteFloat(x) + 1.0);
+  let bs: [U8] = [1, 2, 250, 255];
+  let bs2 = bs.mapCtx(ctx, fn(_c, x) => x.wrappingAdd(1));
+  let flags = [true, false, true, true, false];
+  let f32s: [F32] = [(1.5).wrapToF32(), (2.5).wrapToF32()];
+  let emptyLen = list.empty<Int>().length();
+  let line = str.format(
+    ctx,
+    "${sw1} ${sw2} ${zf} ${zf32} ${fnVals} ${ml} ${p2} ${sumF64(fs2, 0, 0.0)} ${sumU8(bs2, 0, 0)} ${countTrue(flags, 0, 0)} ${sumF32(f32s, 0, 0.0)} ${emptyLen}"
+  );
+  io.println(ctx, line).mapErr(fn(_e) => "stdout")
+}
+"#;
+    let binary = build_with("dev-speed-stencils", source, None);
+    let ran = shared::ran_command(shared::heap_checked(&mut Command::new(&binary)));
+    assert_eq!(ran.status, 0, "{}", ran.stderr);
+    // Verify agreement with LLVM when available, or exact values on stencil.
+    let parts: Vec<&str> = ran.stdout.trim().split(' ').collect();
+    assert_eq!(parts.len(), 12, "unexpected output: {:?}", ran.stdout);
+    // sw1: sum_{i=1..=6}(10+i) + (11+21+31+41+51+100) = 81 + 255 = 336
+    assert_eq!(parts[0], "336");
+    // sw2: -1 + 1 + -1 + 4 + -1 = 2
+    assert_eq!(parts[1], "2");
+    // zf: -1.0 -> 2+4+8=14; -0.0 -> 1+8+32=41; +0.0 -> 41; +1.0 -> 2+16+32=50; NaN -> 2
+    assert_eq!(parts[2], "250414114");
+    // zf32: -1.0 -> 14; 0.0 -> 41; 1.0 -> 50; NaN -> 2
+    assert_eq!(parts[3], "2504114");
+    // fnVals: 3.0 + 4.5 + 0.0 = 7.5
+    assert_eq!(parts[4], "7.5");
+    // sumF64(fs2): 2.5 + 3.5 + 4.5 + 5.5 = 16.0
+    assert_eq!(parts[7], "16.0");
+    // sumU8(bs2): 2 + 3 + 251 + 0 = 256
+    assert_eq!(parts[8], "256");
+    // countTrue: 3
+    assert_eq!(parts[9], "3");
+    // sumF32: 4.0
+    assert_eq!(parts[10], "4.0");
+    // emptyLen: 0
+    assert_eq!(parts[11], "0");
+    // Verify pow2Signed + pow2Narrow exact value via Rust i64/i8/u64 arithmetic.
+    let rust_pow2_signed = |x: i64| -> i64 {
+        x.wrapping_add(x / 2)
+            .wrapping_add(x % 2)
+            .wrapping_add(x / 4)
+            .wrapping_add(x % 4)
+            .wrapping_add(x / (1i64 << 33))
+            .wrapping_add(x % (1i64 << 33))
+            .wrapping_add(x / (1i64 << 62))
+            .wrapping_add(x % (1i64 << 62))
+            .wrapping_add(i64::from(x % 2 == 0))
+            .wrapping_add(x / i64::MIN)
+    };
+    let rust_pow2_narrow: i64 = (-5i8 / 2) as i64
+        + (-5i8 % 2) as i64
+        + (-5i8 / 4) as i64
+        + (-5i8 % 4) as i64
+        + (i8::MIN / 64) as i64
+        + (i8::MIN % 64) as i64
+        + (-5i16 / 2) as i64
+        + (-5i16 % 4) as i64
+        + (-5i32 / 2) as i64
+        + (-5i32 % 4) as i64
+        + 203u8 as i64
+        + (203u8 / 4) as i64
+        + (203u8 % 4) as i64
+        + (5003u16 / 8) as i64
+        + (5003u16 % 8) as i64
+        + (100003u32 / 16) as i64
+        + (100003u32 % 16) as i64
+        + (1000003u64 / 32) as i64
+        + (1000003u64 % 32) as i64;
+    let want_p2 = rust_pow2_signed(-1)
+        + rust_pow2_signed(-3)
+        + rust_pow2_signed(-5)
+        + rust_pow2_signed(5)
+        + rust_pow2_signed(i64::MIN)
+        + rust_pow2_narrow;
+    assert_eq!(parts[6], want_p2.to_string());
+    // Verify emitted object has no runtime math calls for squareRoot / absoluteFloat.
+    let objs = emitted("dev-speed-stencils-obj", source);
+    let combined: Vec<u8> = objs.into_iter().flat_map(|(_, b)| b).collect();
+    assert!(
+        !combined
+            .windows(b"buri_rt_math_square_root".len())
+            .any(|w| w == b"buri_rt_math_square_root"),
+        "math.squareRoot should lower to hardware stencil without runtime call"
+    );
+    assert!(
+        !combined
+            .windows(b"buri_rt_math_absolute_float".len())
+            .any(|w| w == b"buri_rt_math_absolute_float"),
+        "math.absoluteFloat should lower to hardware stencil without runtime call"
+    );
+}
