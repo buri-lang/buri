@@ -61,6 +61,9 @@ pub enum ListUse {
     /// A call into the runtime that takes `list` over, such as `take`, and
     /// tests its count itself.
     Gives(ir::ValueId),
+    /// A freshly allocated list (`rc == 1`, unmarked), such as a non-constant
+    /// `MakeArray`.
+    Fresh(ir::ValueId),
     /// An operation that only reads `list`, such as `list.length`.
     Reads(ir::ValueId),
     Other,
@@ -159,6 +162,10 @@ pub fn find(
                     list
                 }
                 ListUse::Reads(list) | ListUse::Gives(list) => Some(list),
+                ListUse::Fresh(dest) => {
+                    fresh.push(dest);
+                    None
+                }
                 ListUse::Other => None,
             };
             // The list once, and nothing else.
@@ -427,4 +434,55 @@ fn reaches(code: &ir::Code, from: usize, to: usize, home: Option<usize>) -> bool
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fresh_make_array_is_owned_when_unshared_and_excluded_when_shared() {
+        let mut types = ir::TypeList::default();
+        let i64_ty = crate::compiler::semantics::types::Ty::con(
+            crate::compiler::semantics::types::Prim::I64.con(),
+            [],
+        );
+        let list_ty = types.push_list(
+            "[Int]".into(),
+            crate::compiler::semantics::types::Ty::array(i64_ty),
+            i64_ty,
+        );
+        let list_ir = ir::Type::Agg(ir::Agg::List(list_ty));
+
+        let mut code = ir::Code::new(&[ir::Type::I64]);
+        let x = code.entry().params[0];
+        let fresh_arr = code.value(list_ir);
+        let shared_arr = code.value(list_ir);
+        let entry = code.get_mut(ir::BlockId::ENTRY);
+        entry.insts.push(ir::Inst::MakeArray {
+            dest: fresh_arr,
+            ty: list_ty,
+            elems: vec![x],
+        });
+        entry.insts.push(ir::Inst::MakeArray {
+            dest: shared_arr,
+            ty: list_ty,
+            elems: vec![x],
+        });
+        entry.insts.push(ir::Inst::IncRef { value: shared_arr });
+        entry.term = ir::Term::Return(fresh_arr);
+
+        let owned = find(
+            &code,
+            |inst| match inst {
+                ir::Inst::MakeArray { dest, .. } => ListUse::Fresh(*dest),
+                _ => ListUse::Other,
+            },
+            |v| matches!(code.ty_of(v), ir::Type::Agg(ir::Agg::List(_))),
+            None,
+        );
+        assert!(owned.safe.contains(&fresh_arr));
+        assert!(!owned.safe.contains(&shared_arr));
+        assert!(owned.answers);
+    }
 }

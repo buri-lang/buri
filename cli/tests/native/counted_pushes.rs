@@ -331,3 +331,92 @@ fn a_counted_push_loop_takes_one_block() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// Count-up (`i < lim`, `i == lim`), bounds-guarded (`match (b.get(j - 1))`),
+/// and fresh non-constant `[i]` literal loops: verifies exact answers on every
+/// backend under heap checking AND 1 block (0 extra reallocations) in LLVM
+/// release builds.
+const COUNT_UP_AND_FRESH: &str = r#"
+from "core/env" import * as env;
+from "core/io" import * as io;
+from "core/list" import * as list;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Environment, Stdout };
+
+fn upLt<C: Allocator>(ctx: C, i: Int, lim: Int, acc: [Int]): [Int] {
+  if (i < lim) { upLt(ctx, i + 1, lim, acc.push(ctx, i * 2)) } else { acc }
+}
+
+fn upEq<C: Allocator>(ctx: C, i: Int, lim: Int, acc: [Int]): [Int] {
+  if (i == lim) { acc } else { upEq(ctx, i + 1, lim, acc.push(ctx, i + 3)) }
+}
+
+fn byGetOff<C: Allocator>(ctx: C, src: [Int], j: Int, acc: [Int]): [Int] {
+  match (src.get(j - 1)) {
+    .None => acc,
+    .Some(v) => byGetOff(ctx, src, j + 1, acc.push(ctx, v + j)),
+  }
+}
+
+fn freshInit<C: Allocator>(ctx: C, seed: Int): [Int] {
+  let base = [seed];
+  let replaced = base.replaceAt(ctx, 0, seed + 10);
+  replaced.push(ctx, seed + 20)
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Environment: host.env, Stdout: host.stdout };
+  let args = env.arguments(ctx);
+  let n = args.get(1).andThen(fn(s) => s.toInt()).withDefault(0);
+  let out = match (args.first().withDefault("")) {
+    "up_lt" => upLt(ctx, 0, n, []).length(),
+    "up_eq" => upEq(ctx, 0, n, []).length(),
+    "get_off" => {
+      let src = list.range(ctx, 0, n);
+      byGetOff(ctx, src, 1, []).length()
+    },
+    "edge" => {
+      let a = upLt(ctx, 5, 3, []);
+      let b = upEq(ctx, 4, 4, []);
+      let c = byGetOff(ctx, [10, 20, 30], 0, []);
+      let d = byGetOff(ctx, [10, 20, 30], 1, []);
+      let e = freshInit(ctx, n);
+      a.length() + b.length() * 10 + c.length() * 100 + d.getOr(2, 0) * 1000 + e.getOr(0, 0) + e.getOr(1, 0)
+    },
+    _ => 0,
+  };
+  io.println(ctx, "${out}").mapErr(fn(_e) => "stdout")
+}
+"#;
+
+#[test]
+fn count_up_and_bounds_guarded_push_loops_take_one_block() {
+    let n = "10000";
+    let want = "10000\n";
+    let mut failures = Vec::new();
+    for (backend, build) in crate::e2e::probed_backends() {
+        let binary = build("count-up-reserve", COUNT_UP_AND_FRESH);
+        // Correctness including edge cases (`start > lim`, `j - 1 < 0`, fresh `[seed]`) under heap check.
+        let ran = ran_command(heap_checked(
+            std::process::Command::new(&binary).args(["edge", "7"]),
+        ));
+        // a=0, b=0, c=0, d=[11,22,33] -> d[2]=33, e=[17, 27] -> 33*1000 + 17 + 27 = 33044
+        assert_eq!(ran.status, 0, "{backend}: {}", ran.stderr);
+        assert_eq!(ran.stdout, "33044\n", "{backend}");
+
+        for mode in ["up_lt", "up_eq"] {
+            let (_, blocks) = per_op(backend, &binary, mode, &[n], 1, want);
+            eprintln!("{backend} {mode}: {blocks} blocks");
+            if backend == "llvm" && blocks > 1 {
+                failures.push(format!("{backend} {mode}: {blocks} blocks, want <= 1"));
+            }
+        }
+        // `get_off` allocates `src` (1 block) + reserved output (1 block) = 2 blocks total.
+        let (_, blocks) = per_op(backend, &binary, "get_off", &[n], 1, want);
+        eprintln!("{backend} get_off: {blocks} blocks");
+        if backend == "llvm" && blocks > 2 {
+            failures.push(format!("{backend} get_off: {blocks} blocks, want <= 2"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
