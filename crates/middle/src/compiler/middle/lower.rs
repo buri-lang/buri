@@ -1164,10 +1164,7 @@ impl FnLower<'_> {
                     }
                 })
                 .collect();
-            if kinds.contains(&unboxes::Field::Boxed)
-                || (self.cycles.is_pointer_niche(&head.ty)
-                    && kinds.contains(&unboxes::Field::Counted))
-            {
+            if kinds.contains(&unboxes::Field::Boxed) || self.cycles.is_pointer_niche(&head.ty) {
                 shapes.insert((e, v), kinds);
             }
         }

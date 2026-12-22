@@ -293,16 +293,17 @@ impl Counts {
         ty: &Ty,
     ) -> Vec<Field> {
         let l = layouts.shared(ty);
-        let Repr::Enum {
-            repr: EnumRepr::PointerNiche { box_variant, .. },
-            variants,
-        } = &l.repr
-        else {
-            return Vec::new();
-        };
-        let v = box_variant.index();
-        let fields = variant_types(tables, ty, v);
-        let offsets = variants.get(v).map(Vec::as_slice).unwrap_or_default();
-        self.fields(tables, layouts, ty, &fields, offsets)
+        match &l.repr {
+            Repr::Enum {
+                repr: EnumRepr::PointerNiche { box_variant, .. },
+                variants,
+            } => {
+                let v = box_variant.index();
+                let fields = variant_types(tables, ty, v);
+                let offsets = variants.get(v).map(Vec::as_slice).unwrap_or_default();
+                self.fields(tables, layouts, ty, &fields, offsets)
+            }
+            _ => Vec::new(),
+        }
     }
 }

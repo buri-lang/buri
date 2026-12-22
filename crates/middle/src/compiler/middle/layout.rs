@@ -564,7 +564,7 @@ impl Cycles {
 
     /// Whether `con` qualifies for [`EnumRepr::PointerNiche`].
     pub fn is_pointer_niche_con(&self, con: TyConId) -> bool {
-        con.index() < self.pointer_niche.len() && *self.pointer_niche.get(con)
+        *self.pointer_niche.get(con)
     }
 
     /// Whether `ty` is an instantiation of an [`EnumRepr::PointerNiche`] enum.
@@ -623,18 +623,17 @@ impl Cycles {
             edges_with(None),
             |id| {
                 let con = tables.tycons.get(id);
-                !tables.is_option(id)
-                    && matches!(&con.def, TyDef::Enum { variants } if variants.len() == 2 && {
-                        let f0 = variants
-                            .as_slice()
-                            .first()
-                            .is_some_and(|v| v.fields.is_empty());
-                        let f1 = variants
-                            .as_slice()
-                            .get(1)
-                            .is_some_and(|v| v.fields.is_empty());
-                        f0 != f1
-                    })
+                matches!(&con.def, TyDef::Enum { variants } if variants.len() == 2 && {
+                    let f0 = variants
+                        .as_slice()
+                        .first()
+                        .is_some_and(|v| v.fields.is_empty());
+                    let f1 = variants
+                        .as_slice()
+                        .get(1)
+                        .is_some_and(|v| v.fields.is_empty());
+                    f0 != f1
+                })
             },
             |niche| edges_with(Some(niche)),
         )
@@ -1103,7 +1102,7 @@ impl<'a> Layouts<'a> {
         // non-empty heap-allocated payload variant (`EnumRepr::PointerNiche`).
         // Pack the box variant's fields in ascending alignment order (like
         // `packed_enum`, without a tag) so small fields share one word.
-        if self.cycles.is_pointer_niche_con(con) && variants.len() == 2 {
+        if self.cycles.is_pointer_niche_con(con) {
             let (empty_variant, box_variant) =
                 if variants.get(VariantId::declared(0)).fields.is_empty() {
                     (VariantId::declared(0), VariantId::declared(1))
@@ -1121,7 +1120,7 @@ impl<'a> Layouts<'a> {
                     .iter()
                     .map(|f| {
                         let field = types::substitute(&f.ty, args, None);
-                        if self.boxes(ty, &field) || self.cycles.is_pointer_niche(&field) {
+                        if self.cycles.is_pointer_niche(&field) {
                             (POINTER, POINTER)
                         } else {
                             let l = self.compute(&field);
@@ -1600,7 +1599,7 @@ fn inline_cons(ty: &Ty, out: &mut Vec<TyConId>) {
 fn inline_cons_skip_niche(ty: &Ty, pointer_niche: &Dense<TyConId, bool>, out: &mut Vec<TyConId>) {
     match ty.kind() {
         TyKind::Con(id, args) => {
-            if id.index() < pointer_niche.len() && *pointer_niche.get(*id) {
+            if *pointer_niche.get(*id) {
                 return;
             }
             out.push(*id);

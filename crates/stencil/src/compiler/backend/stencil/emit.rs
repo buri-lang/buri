@@ -1166,11 +1166,7 @@ impl<'a> Jit<'a> {
                     payload(self, st, offs, owner, &ftys);
                 }
             }
-            EnumRepr::PointerNiche { empty_variant, .. } => {
-                if variant == *empty_variant {
-                    self.imm_to(d, 0);
-                }
-            }
+            EnumRepr::PointerNiche { .. } => {}
         }
     }
 
@@ -1597,47 +1593,47 @@ impl<'a> Jit<'a> {
         start: usize,
         skip: &[bool],
     ) -> usize {
-        let mut inc_values: Vec<ir::ValueId> = Vec::new();
-        let mut dec_agg: Option<ir::ValueId> = None;
-        for (inst, &s) in block.insts.iter().zip(skip.iter()).skip(start) {
-            match (s, inst) {
-                (false, ir::Inst::IncRef { value }) => inc_values.push(*value),
-                (false, ir::Inst::DecRef { value }) => {
-                    dec_agg = Some(*value);
-                    break;
-                }
+        // Zero-allocation scan: almost all `IncRef`s are not immediately
+        // followed by a `DecRef` of a `PointerNiche` enum.
+        let mut inc_count = 0usize;
+        let mut iter = block.insts.iter().zip(skip.iter()).skip(start);
+        let agg = loop {
+            match iter.next() {
+                Some((ir::Inst::IncRef { .. }, false)) => inc_count += 1,
+                Some((ir::Inst::DecRef { value }, false)) => break *value,
                 _ => return 0,
             }
-        }
-        let Some(agg) = dec_agg else {
-            return 0;
         };
         let ir::Type::Agg(agg_ty) = code.ty_of(agg) else {
             return 0;
         };
         let ty = prog.type_info(agg_ty.id()).ty;
-        let Some((box_variant, counted_fields)) = self.pointer_niche_counted(&ty) else {
+        let Some((_, counted_fields)) = self.pointer_niche_counted(&ty) else {
             return 0;
         };
-        if inc_values.len() != counted_fields.len() {
+        if inc_count != counted_fields.len() {
             return 0;
         }
-        let mut matched: Vec<FieldId> = Vec::with_capacity(inc_values.len());
+        let inc_insts = block
+            .insts
+            .get(start..start + inc_count)
+            .unwrap_or_default();
+        let is_inc = |v: ir::ValueId| {
+            inc_insts
+                .iter()
+                .any(|inst| matches!(inst, ir::Inst::IncRef { value } if *value == v))
+        };
+        let mut matched: Vec<FieldId> = Vec::with_capacity(inc_count);
         for (_, blk) in code.iter() {
             for inst in &blk.insts {
                 if let ir::Inst::GetPayload {
                     dest,
                     agg: src,
-                    variant,
                     field,
                     ..
                 } = *inst
                 {
-                    if src == agg
-                        && variant == box_variant
-                        && inc_values.contains(&dest)
-                        && !matched.contains(&field)
-                    {
+                    if src == agg && is_inc(dest) {
                         matched.push(field);
                     }
                 }
@@ -1664,13 +1660,13 @@ impl<'a> Jit<'a> {
         self.emit("jump", &[Jump::T.to(V::Blk(done))]);
         let here = self.label_here();
         st.place(shared, here);
-        for &v in &inc_values {
-            self.rc(prog, code, st, v, Op::Retain);
+        for inst in inc_insts {
+            self.inst(prog, code, st, inst);
         }
         self.rc(prog, code, st, agg, Op::Release);
         let here = self.label_here();
         st.place(done, here);
-        inc_values.len()
+        inc_count
     }
 
     /// `op` on one nullable block pointer, with the glue its contents need. The

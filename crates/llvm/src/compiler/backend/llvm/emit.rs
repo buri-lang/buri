@@ -1063,10 +1063,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                     continue;
                 }
                 if let Some(unpack) = unpacks.get(&at) {
-                    if let ir::Inst::DecRef { value } = inst {
-                        self.decref_pointer_niche_unpack(&mut state, code, *value, unpack);
-                        continue;
-                    }
+                    self.decref_pointer_niche_unpack(&mut state, code, unpack.agg, unpack);
+                    continue;
                 }
                 let lending = lends.get(&at).copied();
                 if lending == Some(None) {
@@ -2851,28 +2849,6 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let enum_repr = layout.repr.clone();
         let whole = self.get(state, of);
         let want = repr::ir_slots(&mut self.reprs, self.program, code.ty_of(dest));
-        if let EnumRepr::PointerNiche { payload_align, .. } = enum_repr {
-            let b = state.b;
-            let at_p = b.byte_offset(ptr(whole), i64::from(at), "pn.at");
-            let align = within(payload_align, at);
-            let value = if repr::in_memory(&want) {
-                let (_, size, falign) = self.dest_shape(code, dest);
-                let buf = self.value_buffer(b, &want);
-                let bytes = self.ctx.i64_type().const_int(u64::from(size), false);
-                b.memcpy(
-                    buf,
-                    Align::of(HEAP_ALIGN),
-                    at_p,
-                    Align::of(falign.min(align).max(1)),
-                    bytes,
-                );
-                buf.into()
-            } else {
-                self.load_value(b, at_p, &want, align)
-            };
-            self.set(state, dest, value);
-            return;
-        }
         let head = self.program.types.enum_head(e);
         let boxed = self
             .reprs
@@ -2932,28 +2908,6 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let enum_repr = layout.repr.clone();
         let whole = self.get(state, of);
         let want = repr::ir_slots(&mut self.reprs, self.program, code.ty_of(dest));
-        if let EnumRepr::PointerNiche { payload_align, .. } = enum_repr {
-            let b = state.b;
-            let at_p = b.byte_offset(ptr(whole), i64::from(at), "pn.at");
-            let align = within(payload_align, at);
-            let value = if repr::in_memory(&want) {
-                let (_, size, falign) = self.dest_shape(code, dest);
-                let buf = self.value_buffer(b, &want);
-                let bytes = self.ctx.i64_type().const_int(u64::from(size), false);
-                b.memcpy(
-                    buf,
-                    Align::of(HEAP_ALIGN),
-                    at_p,
-                    Align::of(falign.min(align).max(1)),
-                    bytes,
-                );
-                buf.into()
-            } else {
-                self.load_value(b, at_p, &want, align)
-            };
-            self.set(state, dest, value);
-            return;
-        }
         let head = self.program.types.enum_head(e);
         let field_ty = head.payload(self.tables, variant, field);
         let (_, size, align) = self.dest_shape(code, dest);
@@ -5387,12 +5341,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let mut sites = Vec::new();
         let mut taken: Vec<(FieldId, ir::ValueId)> = Vec::new();
         for (at, x) in run {
-            let Some(Member::Payload(_, v, index)) = member(*x) else {
+            let Some(Member::Payload(_, _, index)) = member(*x) else {
                 continue;
             };
-            if v != variant {
-                return None;
-            }
             if taken.iter().all(|(f, _)| *f != index) {
                 sites.push(*at);
                 taken.push((index, *x));
@@ -5401,6 +5352,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         (!taken.is_empty()).then_some((
             sites,
             NicheUnpack {
+                agg: w,
                 e,
                 variant,
                 payload_size,
@@ -13059,6 +13011,7 @@ type Projection = (ir::ValueId, Member);
 /// Deferred `IncRef`s of a `PointerNiche` enum's payload fields fused into its
 /// immediately following `DecRef`.
 struct NicheUnpack {
+    agg: ir::ValueId,
     e: ir::EnumTy,
     variant: VariantId,
     payload_size: u32,

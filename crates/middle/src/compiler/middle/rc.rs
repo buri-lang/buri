@@ -883,12 +883,19 @@ impl Counted for Syntactic {
     }
 
     fn is_pointer_niche(&mut self, ty: &Ty) -> bool {
-        let shapes = &self.shapes;
-        self.cycles
-            .get_or_insert_with(|| {
-                std::sync::Arc::new(crate::compiler::middle::layout::Cycles::from_shapes(shapes))
-            })
-            .is_pointer_niche(ty)
+        let Some(con) = ty.head() else {
+            return false;
+        };
+        if !self
+            .shapes
+            .pointer_niche_candidates
+            .get(con.index())
+            .copied()
+            .unwrap_or(false)
+        {
+            return false;
+        }
+        crate::compiler::middle::layout::Cycles::reaches_itself(&self.shapes, con)
     }
 
     fn counted(&mut self, ty: &Ty) -> Answer {
