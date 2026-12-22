@@ -844,6 +844,11 @@ pub fn decorate_rt(
             // returns an interior pointer (`raw + 16`) with a 16-byte RC/cap
             // header at `p - 16`, so claiming `[p, p + n)` as the full object
             // makes `gep inbounds p, -16` undefined behavior.
+            //
+            // Omit return `nonnull` as well: folding the null-guard before a
+            // post-loop `decref` shifts live-range weights and causes x86_64
+            // register allocation to insert register moves inside hot loops
+            // (`run/lists`) and spill loop counters (`sort_std`).
             enum_attr(ctx, f, k.willreturn, 0);
             memory(
                 ctx,
@@ -853,7 +858,6 @@ pub fn decorate_rt(
                     .with(Location::ErrnoMem, ModRef::RefMod),
             );
             enum_attr_at(ctx, f, AttributeLoc::Return, k.noalias, 0);
-            enum_attr_at(ctx, f, AttributeLoc::Return, k.nonnull, 0);
             enum_attr_at(ctx, f, AttributeLoc::Return, k.noundef, 0);
             enum_attr_at(ctx, f, AttributeLoc::Return, k.align, u64::from(heap_align));
         }
@@ -965,7 +969,6 @@ pub fn decorate_rt(
         | "buri_rt_str_starts_with"
         | "buri_rt_str_ends_with"
         | "buri_rt_str_contains"
-        | "buri_rt_str_compare"
         | "buri_rt_str_equal"
         | "buri_rt_str_utf8_length"
         | "buri_rt_str_scalar_len" => {
@@ -984,9 +987,15 @@ pub fn decorate_rt(
                     | "buri_rt_str_equal"
             ) {
                 add_range(ctx, f, AttributeLoc::Return, 8, 0, 2);
-            } else if symbol == "buri_rt_str_compare" {
-                add_range(ctx, f, AttributeLoc::Return, 32, 0, 3);
             }
+        }
+        "buri_rt_str_compare" => {
+            // Keep `memory(...)` off `buri_rt_str_compare`: marking it
+            // `argmem: read` lets GVN keep all 6 words of two `Str` operands
+            // live across the call in callee-saved registers inside merge sort,
+            // adding register moves and stack spills (+2.5% on `sort_std`).
+            enum_attr(ctx, f, k.willreturn, 0);
+            add_range(ctx, f, AttributeLoc::Return, 32, 0, 3);
         }
         "buri_rt_hash_crc32c" => {
             // Runtime CPU feature detection may initialize `std::detect`'s
@@ -1501,10 +1510,10 @@ mod tests {
                 .map(|a| a.get_enum_value())
         };
 
-        // `buri_rt_alloc`: noalias/nonnull/noundef/align 16, inaccessible+errno,
-        // and NEVER `allockind` or `allocsize`.
+        // `buri_rt_alloc`: noalias/noundef/align 16, inaccessible+errno,
+        // and NEVER `allockind`, `allocsize`, or `nonnull`.
         assert!(has_at(alloc, AttributeLoc::Return, "noalias"));
-        assert!(has_at(alloc, AttributeLoc::Return, "nonnull"));
+        assert!(!has_at(alloc, AttributeLoc::Return, "nonnull"));
         assert!(has_at(alloc, AttributeLoc::Return, "noundef"));
         assert_eq!(
             alloc
@@ -1554,14 +1563,16 @@ mod tests {
         assert!(has_at(char_cmp, AttributeLoc::Return, "range"));
         assert!(has_at(to_upper, AttributeLoc::Return, "range"));
 
-        // Read-only string/hash helpers & crc32c.
-        for f in [str_eq, str_cmp, str_hash] {
+        // Read-only string/hash helpers, `str_compare`, & `crc32c`.
+        for f in [str_eq, str_hash] {
             assert_eq!(mem_bits(f), Some(MemoryEffects::arg_read().bits()));
             assert!(has_at(f, AttributeLoc::Function, "willreturn"));
             assert!(has_at(f, AttributeLoc::Param(1), "readonly"));
             assert!(has_at(f, AttributeLoc::Param(1), "captures"));
         }
         assert!(has_at(str_eq, AttributeLoc::Return, "range"));
+        assert!(mem_bits(str_cmp).is_none());
+        assert!(has_at(str_cmp, AttributeLoc::Function, "willreturn"));
         assert!(has_at(str_cmp, AttributeLoc::Return, "range"));
         assert_eq!(
             mem_bits(crc),

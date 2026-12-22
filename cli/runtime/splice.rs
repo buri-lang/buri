@@ -27,7 +27,7 @@
 
 use crate::list::{
     Release, Retain, copied_block, copy_retaining, copy_small, copy_up_to_128, move_small,
-    regrown_capacity, roomy_copy, shift_up, spare,
+    regrown_capacity, roomy_copy, shift_up, spare, zero_small,
 };
 use crate::memory::{buri_rt_alloc, buri_rt_cap, buri_rt_free, buri_rt_unique_cap, decref_dies};
 use crate::value::BuriList;
@@ -586,10 +586,12 @@ pub unsafe extern "C" fn buri_rt_list_reserve(
     // empty, and a fresh block of scalars needs no zeroing.
     if ptr.is_null() && retain.is_none() {
         let needed = more.saturating_mul(stride);
-        return buri_rt_alloc(regrown_capacity(
-            needed.checked_next_power_of_two().unwrap_or(needed),
-            0,
-        ));
+        let room = regrown_capacity(needed.checked_next_power_of_two().unwrap_or(needed), 0);
+        return if crate::memory::may_be_mapped(room) {
+            crate::memory::alloc_growing(room).0
+        } else {
+            buri_rt_alloc(room)
+        };
     }
     // SAFETY: forwarded.
     unsafe { reserve_copy(ptr, len, more, stride, retain, release) }
@@ -616,6 +618,7 @@ unsafe fn reserve_copy(
         return ptr.cast_mut();
     }
     let n = len as usize;
+    let s = stride as usize;
     // SAFETY: the block covers `n` elements, and the fresh one has room for
     // them: the copy takes a count on each, and the count the call owns goes
     // back.
@@ -623,8 +626,29 @@ unsafe fn reserve_copy(
         let shared = !ptr.is_null() && unique.is_none();
         let doubled = needed.checked_next_power_of_two().unwrap_or(needed);
         let room = regrown_capacity(doubled, unique.unwrap_or(0));
-        let fresh = roomy_copy(ptr, n, n, stride as usize, room, retain, shared);
-        give_back(ptr, stride as usize, release);
+        if crate::memory::may_be_mapped(room) && !shared {
+            let used = n.saturating_mul(s);
+            if let Some(cap) = unique
+                && crate::memory::may_be_mapped(cap)
+            {
+                if (retain.is_none() || spare(ptr.add(used), (cap as usize).saturating_sub(used)))
+                    && crate::memory::grow_in_place(ptr.cast_mut(), room, retain.is_some())
+                {
+                    return ptr.cast_mut();
+                }
+                crate::memory::outgrown(ptr.cast_mut());
+            }
+            let (fresh, zeros_from) = crate::memory::alloc_growing(room);
+            copy_retaining(fresh, ptr, n, s, retain);
+            if retain.is_some() {
+                let dirty = (buri_rt_cap(fresh) as usize).min(zeros_from);
+                zero_small(fresh.add(used), dirty.saturating_sub(used));
+            }
+            give_back(ptr, s, release);
+            return fresh;
+        }
+        let fresh = roomy_copy(ptr, n, n, s, room, retain, shared);
+        give_back(ptr, s, release);
         fresh.ptr
     }
 }

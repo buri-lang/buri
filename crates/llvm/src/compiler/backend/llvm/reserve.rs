@@ -72,20 +72,12 @@ pub(super) fn find(
     // Most functions push nothing, and those need no dominator tree.
     let mut pushes: Map<ir::ValueId, ir::ValueId> = Map::default();
     let mut defs: Map<ir::ValueId, &ir::Inst> = Map::default();
-    let mut def_block: Map<ir::ValueId, usize> = Map::default();
-    for (bid, block) in code.iter() {
-        let bi = bid.index();
-        for p in &block.params {
-            def_block.insert(*p, bi);
+    for inst in code.blocks().iter().flat_map(|b| &b.insts) {
+        if let Some((list, dest)) = pushed(inst) {
+            pushes.insert(dest, list);
         }
-        for inst in &block.insts {
-            if let Some((list, dest)) = pushed(inst) {
-                pushes.insert(dest, list);
-            }
-            for r in inst.results() {
-                defs.insert(*r, inst);
-                def_block.insert(*r, bi);
-            }
+        for r in inst.results() {
+            defs.insert(*r, inst);
         }
     }
     if pushes.is_empty() {
@@ -96,7 +88,6 @@ pub(super) fn find(
         dom: ir::dominators(code),
         preds: code.preds(),
         defs,
-        def_block,
         pushes,
     };
     (1..code.blocks().len())
@@ -109,29 +100,22 @@ struct Loops<'c> {
     dom: ir::Dominance,
     preds: ir::PerBlock<Vec<ir::BlockId>>,
     defs: Map<ir::ValueId, &'c ir::Inst>,
-    def_block: Map<ir::ValueId, usize>,
     /// Each push's answer, and the list it reads.
     pushes: Map<ir::ValueId, ir::ValueId>,
 }
 
-/// Constant signed `i64` encoded by an `ir::Const::Int`.
+/// Non-negative constant signed `i64` encoded by an `ir::Const::Int`.
 fn const_i64(inst: &ir::Inst) -> Option<i64> {
-    let ir::Inst::Const {
-        value: ir::Const::Int { bits, negative },
-        ..
-    } = inst
-    else {
-        return None;
-    };
-    let mag = bits.get();
-    if *negative {
-        if mag == (1u128 << 63) {
-            Some(i64::MIN)
-        } else {
-            i64::try_from(mag).ok().and_then(i64::checked_neg)
-        }
-    } else {
-        i64::try_from(mag).ok()
+    match inst {
+        ir::Inst::Const {
+            value:
+                ir::Const::Int {
+                    bits,
+                    negative: false,
+                },
+            ..
+        } => i64::try_from(bits.get()).ok(),
+        _ => None,
     }
 }
 
@@ -147,59 +131,49 @@ impl Loops<'_> {
     }
 
     fn const_offset(&self, v: ir::ValueId) -> Option<u64> {
-        let ir::Inst::Const {
-            value:
-                ir::Const::Int {
-                    bits,
-                    negative: false,
-                },
-            ..
-        } = self.defs.get(&v)?
-        else {
-            return None;
-        };
-        u32::try_from(bits.get()).ok().map(u64::from)
+        match self.defs.get(&v) {
+            Some(ir::Inst::Const {
+                value:
+                    ir::Const::Int {
+                        bits,
+                        negative: false,
+                    },
+                ..
+            }) => u32::try_from(bits.get()).ok().map(u64::from),
+            _ => None,
+        }
     }
 
-    /// Resolves a loop-invariant value `v` to a value available at `entry`:
-    /// either a header parameter passed unchanged on every latch, or a value
-    /// defined in a block that dominates `entry`.
+    /// Resolves a loop-invariant header parameter `v` to the value `into`
+    /// passes at loop entry.
     fn invariant_value(
         &self,
         v: ir::ValueId,
         params: &[ir::ValueId],
         into: &ir::Target,
         latches: &[&[ir::ValueId]],
-        entry: usize,
     ) -> Option<ir::ValueId> {
-        if let Some(k) = params.iter().position(|p| *p == v) {
-            return latches
-                .iter()
-                .all(|args| args.get(k) == Some(&v))
-                .then(|| into.args.get(k).copied())
-                .flatten();
-        }
-        self.def_block
-            .get(&v)
-            .copied()
-            .filter(|b| self.dom.dominates(*b, entry))
-            .map(|_| v)
+        let k = params.iter().position(|p| *p == v)?;
+        latches
+            .iter()
+            .all(|args| args.get(k) == Some(&v))
+            .then(|| into.args.get(k).copied())
+            .flatten()
     }
 
-    /// Resolves a loop-invariant bound to either a constant `i64` (even if
-    /// materialized inside the loop header) or a value dominating `entry`.
+    /// Resolves a loop-invariant bound to either a non-negative constant `i64`
+    /// or an invariant header parameter.
     fn invariant_bound(
         &self,
         v: ir::ValueId,
         params: &[ir::ValueId],
         into: &ir::Target,
         latches: &[&[ir::ValueId]],
-        entry: usize,
     ) -> Option<Bound> {
         if let Some(c) = self.defs.get(&v).and_then(|inst| const_i64(inst)) {
             return Some(Bound::Const(c));
         }
-        self.invariant_value(v, params, into, latches, entry)
+        self.invariant_value(v, params, into, latches)
             .map(Bound::Value)
     }
 
@@ -264,7 +238,6 @@ impl Loops<'_> {
         params: &[ir::ValueId],
         into: &ir::Target,
         latches: &[&[ir::ValueId]],
-        entry: usize,
     ) -> Option<(usize, usize, Count)> {
         let &ir::Inst::Binary {
             op, prim, lhs, rhs, ..
@@ -289,51 +262,55 @@ impl Loops<'_> {
                 }
                 // Count-up to an invariant limit: `i == lim` / `i >= lim`
                 // (or `lim <= i`) exits via `then`; `i != lim` / `i < lim`
-                // (or `lim > i`) exits via `else_`.
-                let (ki, iv, lim_v, exit, body) =
-                    if let Some(ki) = params.iter().position(|p| *p == lhs) {
-                        let (exit, body) = match op {
-                            ir::BinOp::Eq | ir::BinOp::Ge => (then, else_),
-                            ir::BinOp::Ne | ir::BinOp::Lt => (else_, then),
-                            _ => return None,
-                        };
-                        (ki, lhs, rhs, exit, body)
-                    } else {
-                        let ki = params.iter().position(|p| *p == rhs)?;
-                        let (exit, body) = match op {
-                            ir::BinOp::Eq | ir::BinOp::Le => (then, else_),
-                            ir::BinOp::Ne | ir::BinOp::Gt => (else_, then),
-                            _ => return None,
-                        };
-                        (ki, rhs, lhs, exit, body)
-                    };
-                if !self.steps_by_one(latches, ki, iv, true) {
-                    return None;
-                }
-                let start = *into.args.get(ki)?;
-                let limit = self.invariant_bound(lim_v, params, into, latches, entry)?;
-                Some((exit, body, Count::Up { start, limit }))
+                // (or `lim > i`) exits via `else_`. Both operands may be
+                // header parameters, so check whichever side steps by `+1`.
+                [
+                    (
+                        lhs,
+                        rhs,
+                        match op {
+                            ir::BinOp::Eq | ir::BinOp::Ge => Some((then, else_)),
+                            ir::BinOp::Ne | ir::BinOp::Lt => Some((else_, then)),
+                            _ => None,
+                        },
+                    ),
+                    (
+                        rhs,
+                        lhs,
+                        match op {
+                            ir::BinOp::Eq | ir::BinOp::Le => Some((then, else_)),
+                            ir::BinOp::Ne | ir::BinOp::Gt => Some((else_, then)),
+                            _ => None,
+                        },
+                    ),
+                ]
+                .into_iter()
+                .find_map(|(iv, lim_v, dirs)| {
+                    let (exit, body) = dirs?;
+                    let ki = params.iter().position(|p| *p == iv)?;
+                    if !self.steps_by_one(latches, ki, iv, true) {
+                        return None;
+                    }
+                    let start = *into.args.get(ki)?;
+                    let limit = self.invariant_bound(lim_v, params, into, latches)?;
+                    Some((exit, body, Count::Up { start, limit }))
+                })
             }
-            Prim::U64 => {
+            Prim::U64 if op == ir::BinOp::Ge => {
                 // Bounds-guarded count-up: `(i - c) >=_u array.len` exits via
-                // `then`, `(i - c) <_u array.len` exits via `else_`.
-                let (idx_v, len_v, exit, body) = match op {
-                    ir::BinOp::Ge => (lhs, rhs, then, else_),
-                    ir::BinOp::Lt => (lhs, rhs, else_, then),
-                    _ => return None,
-                };
-                let Some(ir::Inst::ArrayLen { array, .. }) = self.defs.get(&len_v) else {
+                // `then` and enters the body via `else_`.
+                let Some(ir::Inst::ArrayLen { array, .. }) = self.defs.get(&rhs) else {
                     return None;
                 };
-                let (ki, iv, offset) = self.header_index(idx_v, params)?;
+                let (ki, iv, offset) = self.header_index(lhs, params)?;
                 if !self.steps_by_one(latches, ki, iv, true) {
                     return None;
                 }
                 let start = *into.args.get(ki)?;
-                let array = self.invariant_value(*array, params, into, latches, entry)?;
+                let array = self.invariant_value(*array, params, into, latches)?;
                 Some((
-                    exit,
-                    body,
+                    then,
+                    else_,
                     Count::UpArray {
                         start,
                         array,
@@ -409,18 +386,19 @@ impl Loops<'_> {
             params,
             into,
             &latches,
-            entry.index(),
         ) else {
             return Vec::new();
         };
         // The trips: every block of the loop that the exit doesn't lead to.
         // Every latch must lie in `trips` (ruling out a reversed guard where
-        // the `exit` edge is actually the loop body), and none of `trips` may
-        // leave any other way than by aborting or through `exit`.
+        // the `exit` edge is actually the loop body), the body must be entered
+        // only from the guard (ruling out `if (i < lim || extra)`), and none of
+        // `trips` may leave any other way than by aborting or through `exit`.
         let trips: Set<usize> = (0..self.code.blocks().len())
             .filter(|b| inside(*b) && !self.dom.dominates(exit, *b))
             .collect();
         let leaves = !latch_blocks.iter().all(|b| trips.contains(b))
+            || self.preds.get(ir::BlockId::at(body)).as_slice() != [at]
             || trips.iter().any(|b| {
                 let term = &self.code.get(ir::BlockId::at(*b)).term;
                 matches!(term, ir::Term::Return(_))
@@ -432,7 +410,6 @@ impl Loops<'_> {
         if leaves {
             return Vec::new();
         }
-        let body_exclusive = self.preds.get(ir::BlockId::at(body)).as_slice() == [at];
         lists
             .into_iter()
             .filter(|(k, xs)| {
@@ -446,11 +423,7 @@ impl Loops<'_> {
                 entry: entry.index(),
                 at,
                 count,
-                pushes: if body_exclusive {
-                    self.sole_pushes(&trips, header, at, xs, body)
-                } else {
-                    Vec::new()
-                },
+                pushes: self.sole_pushes(&trips, header, at, xs, body),
             })
             .collect()
     }
@@ -593,12 +566,12 @@ mod tests {
                 code.entry().params[1],
                 code.entry().params[2],
             ];
-            let (hdr, [i, acc]) = code.block_of([ir::Type::I64, list_ty]);
+            let (hdr, [i, lim, acc]) = code.block_of([ir::Type::I64, ir::Type::I64, list_ty]);
             let body = code.block(&[]);
             let exit = code.block(&[]);
 
             code.get_mut(ir::BlockId::ENTRY).term =
-                ir::Term::Jump(ir::Target::new(hdr, vec![start, acc0]));
+                ir::Term::Jump(ir::Target::new(hdr, vec![start, lim_arg, acc0]));
 
             let lim_v = if use_const {
                 let c = code.value(ir::Type::I64);
@@ -608,7 +581,7 @@ mod tests {
                 });
                 c
             } else {
-                lim_arg
+                lim
             };
             let cond = code.value(ir::Type::I1);
             let (lhs, rhs) = if swap { (lim_v, i) } else { (i, lim_v) };
@@ -644,7 +617,7 @@ mod tests {
                 rhs: one,
             });
             b.insts.push(push_inst(next_acc, acc, i));
-            b.term = ir::Term::Jump(ir::Target::new(hdr, vec![next_i, next_acc]));
+            b.term = ir::Term::Jump(ir::Target::new(hdr, vec![next_i, lim, next_acc]));
             code.get_mut(exit).term = ir::Term::Return(acc);
 
             let res = find(&code, extract_push);
@@ -668,11 +641,7 @@ mod tests {
     #[test]
     fn plans_bounds_guarded_array_loops_with_and_without_offset() {
         let list_ty = list_ir_type();
-        for (offset, op) in [
-            (0u64, ir::BinOp::Ge),
-            (1u64, ir::BinOp::Ge),
-            (1u64, ir::BinOp::Lt),
-        ] {
+        for (offset, op) in [(0u64, ir::BinOp::Ge), (1u64, ir::BinOp::Ge)] {
             let mut code = ir::Code::new(&[list_ty, ir::Type::I64, list_ty]);
             let [arr0, start, acc0] = [
                 code.entry().params[0],
@@ -818,20 +787,20 @@ mod tests {
             assert_eq!(res[0].count, Count::Down(n0));
         }
 
-        // Negative constant bound `i == -5` and `i == i64::MIN` decode cleanly.
+        // Non-negative constant bounds decode cleanly; negative constants are skipped.
+        assert_eq!(
+            const_i64(&ir::Inst::Const {
+                dest: ir::ValueId::at(0),
+                value: int_c(16, false),
+            }),
+            Some(16)
+        );
         assert_eq!(
             const_i64(&ir::Inst::Const {
                 dest: ir::ValueId::at(0),
                 value: int_c(5, true),
             }),
-            Some(-5)
-        );
-        assert_eq!(
-            const_i64(&ir::Inst::Const {
-                dest: ir::ValueId::at(0),
-                value: int_c(1u128 << 63, true),
-            }),
-            Some(i64::MIN)
+            None
         );
 
         // Count-up with commutative `1 + i` and `lim == i` / `lim != i` qualifies.
@@ -842,18 +811,18 @@ mod tests {
                 code.entry().params[1],
                 code.entry().params[2],
             ];
-            let (hdr, [i, acc]) = code.block_of([ir::Type::I64, list_ty]);
+            let (hdr, [i, lim, acc]) = code.block_of([ir::Type::I64, ir::Type::I64, list_ty]);
             let body = code.block(&[]);
             let exit = code.block(&[]);
             code.get_mut(ir::BlockId::ENTRY).term =
-                ir::Term::Jump(ir::Target::new(hdr, vec![start, acc0]));
+                ir::Term::Jump(ir::Target::new(hdr, vec![start, lim_arg, acc0]));
             let cond = code.value(ir::Type::I1);
             code.get_mut(hdr).insts.push(ir::Inst::Binary {
                 site: ir::Site::NONE,
                 dest: cond,
                 op,
                 prim: Prim::I64,
-                lhs: lim_arg,
+                lhs: lim,
                 rhs: i,
             });
             let exits_then = op == ir::BinOp::Eq;
@@ -879,7 +848,7 @@ mod tests {
                 rhs: i,
             });
             b.insts.push(push_inst(next_acc, acc, i));
-            b.term = ir::Term::Jump(ir::Target::new(hdr, vec![next_i, next_acc]));
+            b.term = ir::Term::Jump(ir::Target::new(hdr, vec![next_i, lim, next_acc]));
             code.get_mut(exit).term = ir::Term::Return(acc);
             let res = find(&code, extract_push);
             assert_eq!(res.len(), 1);
@@ -900,11 +869,11 @@ mod tests {
                 code.entry().params[1],
                 code.entry().params[2],
             ];
-            let (hdr, [i, acc]) = code.block_of([ir::Type::I64, list_ty]);
+            let (hdr, [i, lim, acc]) = code.block_of([ir::Type::I64, ir::Type::I64, list_ty]);
             let body = code.block(&[]);
             let exit = code.block(&[]);
             code.get_mut(ir::BlockId::ENTRY).term =
-                ir::Term::Jump(ir::Target::new(hdr, vec![start, acc0]));
+                ir::Term::Jump(ir::Target::new(hdr, vec![start, lim_arg, acc0]));
             let cond = code.value(ir::Type::I1);
             code.get_mut(hdr).insts.push(ir::Inst::Binary {
                 site: ir::Site::NONE,
@@ -912,7 +881,7 @@ mod tests {
                 op: ir::BinOp::Eq,
                 prim: Prim::I64,
                 lhs: i,
-                rhs: lim_arg,
+                rhs: lim,
             });
             // Swapped: `then` goes to `body`, `else_` goes to `exit`.
             code.get_mut(hdr).term = ir::Term::Branch {
@@ -937,7 +906,7 @@ mod tests {
                 rhs: one,
             });
             b.insts.push(push_inst(next_acc, acc, i));
-            b.term = ir::Term::Jump(ir::Target::new(hdr, vec![next_i, next_acc]));
+            b.term = ir::Term::Jump(ir::Target::new(hdr, vec![next_i, lim, next_acc]));
             code.get_mut(exit).term = ir::Term::Return(acc);
             assert!(find(&code, extract_push).is_empty());
         }
@@ -950,11 +919,11 @@ mod tests {
                 code.entry().params[1],
                 code.entry().params[2],
             ];
-            let (hdr, [i, acc]) = code.block_of([ir::Type::I64, list_ty]);
+            let (hdr, [i, lim, acc]) = code.block_of([ir::Type::I64, ir::Type::I64, list_ty]);
             let body = code.block(&[]);
             let exit = code.block(&[]);
             code.get_mut(ir::BlockId::ENTRY).term =
-                ir::Term::Jump(ir::Target::new(hdr, vec![start, acc0]));
+                ir::Term::Jump(ir::Target::new(hdr, vec![start, lim_arg, acc0]));
             let next_acc = code.value(list_ty);
             let cond = code.value(ir::Type::I1);
             let hb = code.get_mut(hdr);
@@ -965,7 +934,7 @@ mod tests {
                 op: ir::BinOp::Eq,
                 prim: Prim::I64,
                 lhs: i,
-                rhs: lim_arg,
+                rhs: lim,
             });
             hb.term = ir::Term::Branch {
                 cond,
@@ -987,7 +956,7 @@ mod tests {
                 lhs: i,
                 rhs: one,
             });
-            b.term = ir::Term::Jump(ir::Target::new(hdr, vec![next_i, next_acc]));
+            b.term = ir::Term::Jump(ir::Target::new(hdr, vec![next_i, lim, next_acc]));
             code.get_mut(exit).term = ir::Term::Return(acc);
             let res = find(&code, extract_push);
             assert_eq!(res.len(), 1);
