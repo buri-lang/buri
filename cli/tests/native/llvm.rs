@@ -6808,3 +6808,244 @@ fn a_gcc_with_no_musl_driver_refuses_a_release_build() {
     let args = ["build", "--color=never", "--release", "//cmd/app"];
     crate::direct::assert_refused("release", crate::direct::buri(&dir, &args, &envs));
 }
+
+/// `str.utf8Length` is open-coded as a single mask of the length word rather
+/// than a call into `buri_rt_str_utf8_length`.
+#[test]
+fn str_utf8_length_is_open_coded() {
+    let src = program(
+        r#"
+from "native" import { NativeHost };
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
+  let s = "hello".concat(ctx, "😀");
+  let _ = io.println(ctx, "${s.utf8Length()}").ignore();
+  .Ok(())
+}
+"#,
+    );
+    let debug_ir = ir_at(&src, Profile::Debug);
+    let body = function_body(&debug_ir, r#"@"main_buri$main""#);
+    assert!(
+        !body.contains("buri_rt_str_utf8_length"),
+        "str.utf8Length should be open-coded:\n{body}"
+    );
+    assert!(
+        body.contains("%str.utf8len = and i64") && body.contains("9223372036854775807"),
+        "expected open-coded STR_LEN_MASK in str.utf8Length:\n{body}"
+    );
+    let release_ir = ir_at(&src, Profile::Release);
+    assert!(
+        !release_ir.contains("buri_rt_str_utf8_length"),
+        "str.utf8Length should remain open-coded under release:\n{release_ir}"
+    );
+}
+
+/// Open-coded `str.concat` skips the `buri_rt_str_indexed` global load when no
+/// scalar-indexing intrinsic (`str.charAt`, `str.slice`, `str.indexOf`) appears
+/// in the program, and keeps it when one does.
+#[test]
+fn str_concat_elides_scalar_index_check_without_scalar_indexing() {
+    let without = ir_at(
+        &program(
+            r#"
+from "native" import { NativeHost };
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
+  let a = "hello".concat(ctx, "!");
+  let b = a.concat(ctx, " world");
+  let _ = io.println(ctx, b).ignore();
+  .Ok(())
+}
+"#,
+        ),
+        Profile::Release,
+    );
+    assert!(
+        !without.contains("buri_rt_str_indexed"),
+        "str.concat without scalar indexing should omit buri_rt_str_indexed:\n{without}"
+    );
+
+    let with = ir_at(
+        &program(
+            r#"
+from "native" import { NativeHost };
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
+  let a = "hello".concat(ctx, "!");
+  let b = a.concat(ctx, " world");
+  let _ = io.println(ctx, b.slice(0, 4)).ignore();
+  .Ok(())
+}
+"#,
+        ),
+        Profile::Release,
+    );
+    assert!(
+        with.contains("buri_rt_str_indexed"),
+        "str.concat with str.slice should check buri_rt_str_indexed:\n{with}"
+    );
+}
+
+/// A small non-escaping `[Char]` literal passed to `str.fromChars` (or only
+/// read via `length` / pattern match `ArrayGet`) is stack-allocated rather than
+/// calling `buri_rt_alloc`, while an escaping one still allocates on the heap.
+#[test]
+fn non_escaping_small_array_is_stack_allocated() {
+    let stack_ir = ir_at(
+        &program(
+            r#"
+from "native" import { NativeHost };
+from "core/str" import * as str;
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
+  let c = match ("a".charAt(0)) { .Some(x) => x, .None => 'z' };
+  let s = str.fromChars(ctx, [c]);
+  let xs = [s.utf8Length(), 5];
+  let n = xs.length();
+  let k = match (xs) {
+    [x, y] => n + x + y,
+    _ => n,
+  };
+  let _ = io.println(ctx, "${k}").ignore();
+  .Ok(())
+}
+"#,
+        ),
+        Profile::Debug,
+    );
+    let body = function_body(&stack_ir, r#"@"main_buri$main""#);
+    assert!(
+        body.contains("%stack.list"),
+        "non-escaping [c] and [a, b] should stack-allocate:\n{body}"
+    );
+    assert!(
+        !body.contains("buri_rt_alloc"),
+        "non-escaping small arrays should not call buri_rt_alloc:\n{body}"
+    );
+
+    let escaping_ir = ir_at(
+        &program(
+            r#"
+from "native" import { NativeHost };
+
+struct Pair { a: Int, b: Int }
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
+  let c = match ("a".charAt(0)) { .Some(x) => x, .None => 'z' };
+  let xs = [c].push(ctx, '!');
+  let p = Pair { a: xs.length(), b: 1 };
+  let wide = [p, p, p, p, p];
+  let _ = io.println(ctx, "${xs.length()} ${wide.length()}").ignore();
+  .Ok(())
+}
+"#,
+        ),
+        Profile::Debug,
+    );
+    let escaping_body = function_body(&escaping_ir, r#"@"main_buri$main""#);
+    assert!(
+        escaping_body.contains("buri_rt_alloc"),
+        "escaping or wide (> 64B) arrays must still heap-allocate:\n{escaping_body}"
+    );
+}
+
+/// End-to-end verification of `str.chars`, `str.fromChars` (0-char, 1-char
+/// ASCII immortal view, 1-char non-ASCII, multi-char ASCII, multi-byte UTF-8),
+/// `str.utf8Length`, `has_scalar_index` (both absent and present), and
+/// stack-allocated vs wide/escaping arrays via `buri build --release`.
+#[test]
+fn str_chars_from_chars_utf8_length_and_stack_arrays_run_cleanly() {
+    skip_unless_executable!();
+    let src_no_index = r#"from "core/io" import * as io;
+from "core/list" import * as list;
+from "core/str" import * as str;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Stdout };
+
+struct Pair { a: Int, b: Int }
+
+fn echo_list(xs: [Char]): Int {
+  xs.length()
+}
+
+fn join_one_by_one<C: Allocator>(ctx: C, cs: [Char], i: Int, acc: Str): Str {
+  match (cs.get(i)) {
+    .Some(ch) => join_one_by_one(ctx, cs, i + 1, acc.concat(ctx, str.fromChars(ctx, [ch]))),
+    .None => acc,
+  }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
+  let empty_cs = "".chars(ctx);
+  let ascii_cs = "abc".chars(ctx);
+  let utf8_cs = "aé漢😀".chars(ctx);
+  let _ = io.println(ctx, "lens ${empty_cs.length()} ${ascii_cs.length()} ${utf8_cs.length()}").ignore();
+
+  let from_empty = str.fromChars(ctx, list.empty<Char>());
+  let from_one_ascii = str.fromChars(ctx, ['A']);
+  let from_one_utf8 = str.fromChars(ctx, ['é']);
+  let from_multi_ascii = str.fromChars(ctx, ascii_cs);
+  let from_utf8 = str.fromChars(ctx, utf8_cs);
+  let _ = io.println(
+    ctx,
+    "from [${from_empty}] [${from_one_ascii}] [${from_one_utf8}] [${from_multi_ascii}] [${from_utf8}]",
+  ).ignore();
+
+  let built = join_one_by_one(ctx, "hi!😀".chars(ctx), 0, "");
+  let _ = io.println(
+    ctx,
+    "loop ${built} utf8 ${"".utf8Length()} ${"abc".utf8Length()} ${"é".utf8Length()} ${"漢".utf8Length()} ${"😀".utf8Length()} ${built.utf8Length()}",
+  ).ignore();
+
+  let xs = [built.utf8Length(), 5];
+  let n = xs.length();
+  let matched = match (xs) {
+    [x, y] => n + x + y,
+    _ => n,
+  };
+  let p = Pair { a: matched, b: 1 };
+  let wide = [p, p, p, p, p];
+  let one_cat = from_one_ascii.concat(ctx, "!");
+  let escaped = echo_list(['x', 'y']);
+  let _ = io.println(ctx, "cat ${one_cat} esc ${escaped} m ${matched} w ${wide.length()}").ignore();
+  .Ok(())
+}
+"#;
+    let (_dir, binary) =
+        crate::shared::buri_built("str-chars-stack", "no-index", src_no_index, &["--release"]);
+    let out = crate::shared::ran(&binary);
+    assert_eq!(out.status, 0, "stderr was: {}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "lens 0 3 4\nfrom [] [A] [é] [abc] [aé漢😀]\nloop hi!😀 utf8 0 3 2 3 4 7\ncat A! esc 2 m 14 w 5\n",
+    );
+
+    let src_with_index = r#"from "core/io" import * as io;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Stdout };
+
+export fn main(host: NativeHost): Result<(), Str> {
+  let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
+  let a = "hello".concat(ctx, "!");
+  let b = a.concat(ctx, " world");
+  let _ = io.println(ctx, b.slice(0, 6)).ignore();
+  .Ok(())
+}
+"#;
+    let (_dir2, binary2) = crate::shared::buri_built(
+        "str-chars-stack",
+        "with-index",
+        src_with_index,
+        &["--release"],
+    );
+    let out2 = crate::shared::ran(&binary2);
+    assert_eq!(out2.status, 0, "stderr was: {}", out2.stderr);
+    assert_eq!(out2.stdout, "hello!\n");
+}

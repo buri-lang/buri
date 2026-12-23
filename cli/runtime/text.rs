@@ -2103,6 +2103,19 @@ pub unsafe extern "C" fn buri_rt_str_to_lower(
     unsafe { out.write(res) }
 }
 
+/// One static byte for every ASCII scalar (`0..128`), so a one-character ASCII
+/// [`buri_rt_str_from_chars`] answers an immortal view (`base: null`) with no
+/// allocation, just as [`small_int`] does from `fmt`'s digit table.
+static ASCII_BYTES: [u8; 128] = *b"\
+\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\
+\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\
+\x20\x21\x22\x23\x24\x25\x26\x27\x28\x29\x2a\x2b\x2c\x2d\x2e\x2f\
+\x30\x31\x32\x33\x34\x35\x36\x37\x38\x39\x3a\x3b\x3c\x3d\x3e\x3f\
+\x40\x41\x42\x43\x44\x45\x46\x47\x48\x49\x4a\x4b\x4c\x4d\x4e\x4f\
+\x50\x51\x52\x53\x54\x55\x56\x57\x58\x59\x5a\x5b\x5c\x5d\x5e\x5f\
+\x60\x61\x62\x63\x64\x65\x66\x67\x68\x69\x6a\x6b\x6c\x6d\x6e\x6f\
+\x70\x71\x72\x73\x74\x75\x76\x77\x78\x79\x7a\x7b\x7c\x7d\x7e\x7f";
+
 /// `str.chars(self, ctx) -> [Char]` — one `i32` scalar per element, stride 4.
 ///
 /// # Safety
@@ -2116,9 +2129,7 @@ pub unsafe extern "C" fn buri_rt_str_chars(
 ) {
     // SAFETY: the caller promises `len` readable bytes.
     let bytes = unsafe { view(ptr, len) };
-    let mut count = 0usize;
-    for_each_lossy_char(bytes, |_, _| count += 1);
-    if count == 0 {
+    if bytes.is_empty() {
         // SAFETY: the caller promises a writable, aligned destination.
         unsafe {
             out.write(BuriList {
@@ -2128,7 +2139,64 @@ pub unsafe extern "C" fn buri_rt_str_chars(
         };
         return;
     }
-    let block = buri_rt_alloc((count.saturating_mul(4)) as u64);
+    if len & BURI_RT_STR_ASCII != 0 {
+        let n = bytes.len();
+        let block = alloc_str_block((n.saturating_mul(4)) as u64);
+        let dst = block.cast::<u32>();
+        let src = bytes.as_ptr();
+        for i in 0..n {
+            // SAFETY: `i < n`, so `src.add(i)` is in `bytes` and `dst.add(i)`
+            // is inside the `n * 4`-byte 16-aligned block.
+            let b = unsafe { src.add(i).read() };
+            if b >= 128 {
+                break;
+            }
+            // SAFETY: `i < n`.
+            unsafe { dst.add(i).write(u32::from(b)) };
+        }
+        // SAFETY: the caller promises a writable, aligned destination.
+        unsafe {
+            out.write(BuriList {
+                ptr: block,
+                len: n as u64,
+            })
+        };
+        return;
+    }
+    // SAFETY: `bytes` is non-empty and `out` is forwarded.
+    unsafe { str_chars_utf8(bytes, out) }
+}
+
+/// Non-inlined wrapper around `buri_rt_alloc` shared by `buri_rt_str_chars`
+/// and `buri_rt_str_from_chars` so the allocator fast path is emitted once.
+#[inline(never)]
+fn alloc_str_block(bytes: u64) -> *mut u8 {
+    buri_rt_alloc(bytes)
+}
+
+/// Non-inlined wrapper around `buri_rt_free` for the cold non-ASCII fallback in
+/// `buri_rt_str_from_chars`.
+///
+/// # Safety
+/// `ptr` must be a uniquely owned block returned by `buri_rt_alloc`.
+#[cold]
+#[inline(never)]
+unsafe fn free_cold(ptr: *mut u8) {
+    // SAFETY: forwarded from caller.
+    unsafe { crate::memory::buri_rt_free(ptr) };
+}
+
+/// [`buri_rt_str_chars`] for a non-ASCII string: two passes via
+/// `for_each_lossy_char` straight into the result block, with no `Vec`.
+///
+/// # Safety
+/// `bytes` is non-empty; `out` is writable and aligned for a [`BuriList`].
+#[cold]
+#[inline(never)]
+unsafe fn str_chars_utf8(bytes: &[u8], out: *mut BuriList) {
+    let mut count = 0usize;
+    for_each_lossy_char(bytes, |_, _| count += 1);
+    let block = alloc_str_block((count.saturating_mul(4)) as u64);
     let mut i = 0usize;
     for_each_lossy_char(bytes, |c, _| {
         // SAFETY: `i * 4` is inside the block just allocated, and the payload
@@ -2141,8 +2209,43 @@ pub unsafe extern "C" fn buri_rt_str_chars(
         out.write(BuriList {
             ptr: block,
             len: count as u64,
-        })
+        });
     }
+}
+
+/// Encodes `raw` (or `U+FFFD` if invalid) into `dst` if non-null, returning
+/// the UTF-8 byte length (`1..=4`).
+///
+/// # Safety
+/// When `dst` is non-null, it must have room for the encoded UTF-8 bytes.
+#[inline(never)]
+unsafe fn encode_utf8_scalar(raw: u32, dst: *mut u8) -> usize {
+    let c = char::from_u32(raw).unwrap_or(char::REPLACEMENT_CHARACTER) as u32;
+    let mut buf = [0u8; 4];
+    let len = if c < 0x80 {
+        buf[0] = c as u8;
+        1
+    } else if c < 0x800 {
+        buf[0] = 0xC0 | ((c >> 6) as u8);
+        buf[1] = 0x80 | ((c & 0x3F) as u8);
+        2
+    } else if c < 0x10000 {
+        buf[0] = 0xE0 | ((c >> 12) as u8);
+        buf[1] = 0x80 | (((c >> 6) & 0x3F) as u8);
+        buf[2] = 0x80 | ((c & 0x3F) as u8);
+        3
+    } else {
+        buf[0] = 0xF0 | ((c >> 18) as u8);
+        buf[1] = 0x80 | (((c >> 12) & 0x3F) as u8);
+        buf[2] = 0x80 | (((c >> 6) & 0x3F) as u8);
+        buf[3] = 0x80 | ((c & 0x3F) as u8);
+        4
+    };
+    if !dst.is_null() {
+        // SAFETY: caller guarantees `dst` has room for `len` bytes.
+        unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), dst, len) };
+    }
+    len
 }
 
 /// `str.fromChars(ctx, cs) -> Str`.
@@ -2152,42 +2255,83 @@ pub unsafe extern "C" fn buri_rt_str_chars(
 /// writable and aligned for a [`BuriStr`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn buri_rt_str_from_chars(ptr: *const u8, count: u64, out: *mut BuriStr) {
-    if ptr.is_null() || count == 0 {
+    if count == 0 || ptr.is_null() {
         // SAFETY: the caller promises a writable, aligned destination.
         unsafe { out.write(BuriStr::empty()) };
         return;
     }
-    let mut total = 0usize;
-    let mut ascii = true;
-    for i in 0..count {
-        // SAFETY: the caller promises `count` `u32`s at `ptr`.
-        let raw = unsafe { ptr.add((i as usize).saturating_mul(4)).cast::<u32>().read() };
-        let c = char::from_u32(raw).unwrap_or(char::REPLACEMENT_CHARACTER);
-        if !c.is_ascii() {
-            ascii = false;
+    let src = ptr.cast::<u32>();
+    let n = count as usize;
+    if n == 1 {
+        // SAFETY: `n == 1` and `!ptr.is_null()`, so `src` points at one
+        // readable `u32`.
+        let raw = unsafe { src.read() };
+        if raw < 128 {
+            // SAFETY: `raw < 128` indexes `ASCII_BYTES`; `base` is null so the
+            // view is immortal and never freed or mutated in place.
+            unsafe {
+                out.write(BuriStr {
+                    base: std::ptr::null_mut(),
+                    ptr: ASCII_BYTES.as_ptr().add(raw as usize),
+                    len: 1 | BURI_RT_STR_ASCII,
+                });
+            }
+            return;
         }
-        total = total.saturating_add(c.len_utf8());
     }
-    let block = buri_rt_alloc(total as u64);
-    let mut at = 0usize;
-    let mut buf = [0u8; 4];
-    for i in 0..count {
+    let base = alloc_str_block(n as u64);
+    for i in 0..n {
         // SAFETY: the caller promises `count` `u32`s at `ptr`.
-        let raw = unsafe { ptr.add((i as usize).saturating_mul(4)).cast::<u32>().read() };
-        let c = char::from_u32(raw).unwrap_or(char::REPLACEMENT_CHARACTER);
-        let enc = c.encode_utf8(&mut buf).as_bytes();
-        // SAFETY: `at + enc.len() <= total`, inside `block`.
-        unsafe { std::ptr::copy_nonoverlapping(enc.as_ptr(), block.add(at), enc.len()) };
-        at += enc.len();
+        let raw = unsafe { src.add(i).read() };
+        if raw >= 128 {
+            // SAFETY: `base` was just allocated above and has not escaped.
+            unsafe {
+                free_cold(base);
+                str_from_chars_utf8(src, n, out);
+            }
+            return;
+        }
+        // SAFETY: `i < n` and `raw < 128`.
+        unsafe { base.add(i).write(raw as u8) };
     }
-    let flag = if ascii { BURI_RT_STR_ASCII } else { 0 };
     // SAFETY: the caller promises a writable, aligned destination.
     unsafe {
         out.write(BuriStr {
-            base: block,
-            ptr: block,
-            len: (total as u64) | flag,
-        })
+            base,
+            ptr: base,
+            len: n as u64 | BURI_RT_STR_ASCII,
+        });
+    }
+}
+
+/// [`buri_rt_str_from_chars`] when at least one scalar is non-ASCII: two passes
+/// over `src` directly into the allocated string block, with no intermediate
+/// `String`.
+///
+/// # Safety
+/// `src` covers `n` readable `u32`s; `out` is writable and aligned for a
+/// [`BuriStr`].
+#[cold]
+#[inline(never)]
+unsafe fn str_from_chars_utf8(src: *const u32, n: usize, out: *mut BuriStr) {
+    let mut byte_len = 0usize;
+    for i in 0..n {
+        // SAFETY: `src` covers `n` `u32`s; null `dst` measures length only.
+        byte_len += unsafe { encode_utf8_scalar(src.add(i).read(), std::ptr::null_mut()) };
+    }
+    let base = alloc_str_block(byte_len as u64);
+    let mut at = 0usize;
+    for i in 0..n {
+        // SAFETY: `base.add(at)` has room matching the first pass.
+        at += unsafe { encode_utf8_scalar(src.add(i).read(), base.add(at)) };
+    }
+    // SAFETY: the caller promises a writable, aligned destination.
+    unsafe {
+        out.write(BuriStr {
+            base,
+            ptr: base,
+            len: byte_len as u64,
+        });
     }
 }
 
@@ -2990,9 +3134,104 @@ mod tests {
     }
 
     #[test]
+    fn str_chars_handles_empty_ascii_utf8_and_invalid_bytes() {
+        let mut out = BuriList {
+            ptr: std::ptr::null_mut(),
+            len: 0,
+        };
+        // Empty
+        let (ep, el) = borrowed("");
+        unsafe { buri_rt_str_chars(std::ptr::null_mut(), ep, el, &raw mut out) };
+        assert!(out.ptr.is_null());
+        assert_eq!(out.len, 0);
+
+        // ASCII fast path (bit 63 set)
+        let (ap, al) = borrowed("abc");
+        unsafe { buri_rt_str_chars(std::ptr::null_mut(), ap, al, &raw mut out) };
+        assert_eq!(out.len, 3);
+        let got = unsafe { std::slice::from_raw_parts(out.ptr.cast::<u32>(), 3) };
+        assert_eq!(got, &['a' as u32, 'b' as u32, 'c' as u32]);
+        unsafe { crate::memory::buri_rt_free(out.ptr) };
+
+        // Multi-byte UTF-8
+        let (up, ul) = borrowed("aé漢😀");
+        unsafe { buri_rt_str_chars(std::ptr::null_mut(), up, ul, &raw mut out) };
+        assert_eq!(out.len, 4);
+        let got = unsafe { std::slice::from_raw_parts(out.ptr.cast::<u32>(), 4) };
+        assert_eq!(got, &['a' as u32, 'é' as u32, '漢' as u32, '😀' as u32]);
+        unsafe { crate::memory::buri_rt_free(out.ptr) };
+
+        // Invalid UTF-8 byte sequence becomes U+FFFD
+        let bad = [b'a', 0xFF, b'b'];
+        unsafe {
+            buri_rt_str_chars(
+                std::ptr::null_mut(),
+                bad.as_ptr(),
+                bad.len() as u64,
+                &raw mut out,
+            )
+        };
+        assert_eq!(out.len, 3);
+        let got = unsafe { std::slice::from_raw_parts(out.ptr.cast::<u32>(), 3) };
+        assert_eq!(
+            got,
+            &['a' as u32, char::REPLACEMENT_CHARACTER as u32, 'b' as u32]
+        );
+        unsafe { crate::memory::buri_rt_free(out.ptr) };
+    }
+
+    #[test]
+    fn str_from_chars_handles_empty_single_ascii_multi_ascii_utf8_and_invalid() {
+        let mut out = BuriStr::empty();
+
+        // Empty (0 count & null ptr)
+        unsafe { buri_rt_str_from_chars(std::ptr::null(), 0, &raw mut out) };
+        assert!(out.base.is_null());
+        assert_eq!(unsafe { out.bytes() }, b"");
+        assert_eq!(out.len, BURI_RT_STR_ASCII);
+
+        // Null ptr with non-zero count
+        unsafe { buri_rt_str_from_chars(std::ptr::null(), 2, &raw mut out) };
+        assert!(out.base.is_null());
+        assert_eq!(unsafe { out.bytes() }, b"");
+
+        // 1-char ASCII fast path: immortal static view, zero allocation
+        let one_ascii = ['Z' as u32];
+        unsafe { buri_rt_str_from_chars(one_ascii.as_ptr().cast(), 1, &raw mut out) };
+        assert!(out.base.is_null());
+        assert!(!out.ptr.is_null());
+        assert_eq!(out.len, 1 | BURI_RT_STR_ASCII);
+        assert_eq!(unsafe { out.bytes() }, b"Z");
+
+        // 1-char non-ASCII: allocated, ASCII flag clear
+        let one_utf8 = ['é' as u32];
+        unsafe { buri_rt_str_from_chars(one_utf8.as_ptr().cast(), 1, &raw mut out) };
+        assert!(!out.base.is_null());
+        assert_eq!(out.len & BURI_RT_STR_ASCII, 0);
+        assert_eq!(unsafe { out.bytes() }, "é".as_bytes());
+        unsafe { crate::memory::buri_rt_free(out.base) };
+
+        // Multi-char ASCII: single allocation, ASCII flag set
+        let multi_ascii = ['h' as u32, 'i' as u32, '!' as u32];
+        unsafe { buri_rt_str_from_chars(multi_ascii.as_ptr().cast(), 3, &raw mut out) };
+        assert!(!out.base.is_null());
+        assert_eq!(out.len, 3 | BURI_RT_STR_ASCII);
+        assert_eq!(unsafe { out.bytes() }, b"hi!");
+        unsafe { crate::memory::buri_rt_free(out.base) };
+
+        // Multi-char mixed UTF-8 + invalid surrogate scalar
+        let mixed = ['a' as u32, '漢' as u32, 0xD800, '😀' as u32];
+        unsafe { buri_rt_str_from_chars(mixed.as_ptr().cast(), 4, &raw mut out) };
+        assert!(!out.base.is_null());
+        assert_eq!(out.len & BURI_RT_STR_ASCII, 0);
+        assert_eq!(unsafe { out.bytes() }, "a漢\u{FFFD}😀".as_bytes());
+        unsafe { crate::memory::buri_rt_free(out.base) };
+    }
+
+    #[test]
     fn words_splits_on_js_whitespace_for_ascii_and_unicode() {
         let run = |input: &str| -> Vec<String> {
-            let owned = str_of(input);
+            let owned = crate::str_of(input);
             let mut out = BuriList {
                 ptr: std::ptr::null_mut(),
                 len: 0,
