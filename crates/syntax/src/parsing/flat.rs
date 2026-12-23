@@ -574,6 +574,20 @@ const _: () = assert!(std::mem::size_of::<PatPayloadData>() == 12);
 // The arenas
 // ---------------------------------------------------------------------------
 
+/// Cold arenas allocated only for files that declare contracts, invariants, or
+/// `forall` quantifiers. Keeping them behind one `Option<Box<...>>` avoids
+/// four `Vec` headers (96 bytes) and four drops on every contract-free file.
+#[derive(Clone, Default, Debug)]
+struct ContractArenas {
+    foralls: Vec<ForallData>,
+    contracts: Vec<Contract>,
+    contract_lists: Vec<List<Contract>>,
+    invariants: Vec<Invariant>,
+}
+
+static EMPTY_CONTRACTS: Vec<Contract> = Vec::new();
+static EMPTY_INVARIANTS: Vec<Invariant> = Vec::new();
+
 /// Everything below the declaration level of one file, plus the type
 /// expressions, lists, doc lines and source a declaration's own fields name.
 #[derive(Clone, Debug)]
@@ -618,7 +632,6 @@ pub struct Tree {
     ctxb: Vec<CtxBodyData>,
     ctxbind: Vec<CtxBindData>,
     ppay: Vec<PatPayloadData>,
-    foralls: Vec<ForallData>,
 
     types: Vec<TypeData>,
 
@@ -650,12 +663,11 @@ pub struct Tree {
     /// module's item list, not here.
     methods: Vec<FnDecl>,
     specs: Vec<ImportSpec>,
-    contracts: Vec<Contract>,
-    contract_lists: Vec<List<Contract>>,
-    invariants: Vec<Invariant>,
     /// Every doc comment line in the file, `///` and `//!` alike, as the
     /// location of its text. The lexer writes it and the tree adopts it whole.
     docs: Vec<Location>,
+    /// Lazily allocated arenas for contracts, invariants, and `forall`.
+    extras: Option<Box<ContractArenas>>,
 }
 
 impl Default for Tree {
@@ -727,7 +739,6 @@ impl Tree {
             ctxb: Vec::new(),
             ctxbind: Vec::new(),
             ppay: Vec::with_capacity(per(1, 96)),
-            foralls: Vec::new(),
             types: Vec::with_capacity(per(23, 100)),
             ints: Vec::new(),
             floats: Vec::new(),
@@ -740,10 +751,8 @@ impl Tree {
             variants: Vec::with_capacity(per(1, 220)),
             methods: Vec::with_capacity(per(1, 220)),
             specs: Vec::with_capacity(per(1, 87)),
-            contracts: Vec::new(),
-            contract_lists: Vec::new(),
-            invariants: Vec::new(),
             docs: Vec::new(),
+            extras: None,
         }
     }
 
@@ -900,15 +909,25 @@ impl Tree {
         self.slice(&self.tkids, l.start, l.len)
     }
 
+    /// Whether this file contains any contracts, struct invariants, or `forall`
+    /// expressions. Used to skip contract passes in O(1) on contract-free files.
+    #[inline]
+    pub fn has_contracts(&self) -> bool {
+        self.extras.is_some()
+    }
+
     /// The contracts attached to a function declaration.
     pub fn fn_contracts(&self, id: u32) -> &[Contract] {
         if id == NONE {
             return &[];
         }
-        let Some(&list) = self.contract_lists.get(id as usize) else {
+        let Some(extras) = self.extras.as_deref() else {
             return &[];
         };
-        self.list(list)
+        let Some(&list) = extras.contract_lists.get(id as usize) else {
+            return &[];
+        };
+        self.slice(&extras.contracts, list.start, list.len)
     }
 
     /// Record a non-empty contract list, returning [`NONE`] when empty.
@@ -916,14 +935,16 @@ impl Tree {
         if list.is_empty() {
             return NONE;
         }
-        let id = self.contract_lists.len() as u32;
-        self.contract_lists.push(list);
+        let extras = self.extras.get_or_insert_with(Default::default);
+        let id = extras.contract_lists.len() as u32;
+        extras.contract_lists.push(list);
         id
     }
 
     pub fn push_forall(&mut self, data: ForallData) -> u32 {
-        let id = self.foralls.len() as u32;
-        self.foralls.push(data);
+        let extras = self.extras.get_or_insert_with(Default::default);
+        let id = extras.foralls.len() as u32;
+        extras.foralls.push(data);
         id
     }
 
@@ -1169,8 +1190,9 @@ impl Tree {
             Kind::ReturnValue => ExprView::ReturnValue { span },
             Kind::Forall => {
                 let data = self
-                    .foralls
-                    .get(p[0] as usize)
+                    .extras
+                    .as_deref()
+                    .and_then(|e| e.foralls.get(p[0] as usize))
                     .copied()
                     .unwrap_or(ForallData {
                         name: MISSING_NAME,
@@ -1574,11 +1596,13 @@ impl Tree {
             }
             at(&mut s.span);
         }
-        for c in &mut self.contracts {
-            at(&mut c.span);
-        }
-        for inv in &mut self.invariants {
-            at(&mut inv.span);
+        if let Some(extras) = self.extras.as_deref_mut() {
+            for c in &mut extras.contracts {
+                at(&mut c.span);
+            }
+            for inv in &mut extras.invariants {
+                at(&mut inv.span);
+            }
         }
     }
 
@@ -1665,8 +1689,28 @@ arena!(TupleField, tfields);
 arena!(Variant, variants);
 arena!(FnDecl, methods);
 arena!(ImportSpec, specs);
-arena!(Contract, contracts);
-arena!(Invariant, invariants);
+
+impl Arena<Contract> for Tree {
+    fn arena(&self) -> &Vec<Contract> {
+        self.extras
+            .as_deref()
+            .map_or(&EMPTY_CONTRACTS, |e| &e.contracts)
+    }
+    fn arena_mut(&mut self) -> &mut Vec<Contract> {
+        &mut self.extras.get_or_insert_with(Default::default).contracts
+    }
+}
+
+impl Arena<Invariant> for Tree {
+    fn arena(&self) -> &Vec<Invariant> {
+        self.extras
+            .as_deref()
+            .map_or(&EMPTY_INVARIANTS, |e| &e.invariants)
+    }
+    fn arena_mut(&mut self) -> &mut Vec<Invariant> {
+        &mut self.extras.get_or_insert_with(Default::default).invariants
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Views

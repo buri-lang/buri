@@ -1477,6 +1477,8 @@ impl<'a> Checker<'a> {
                     impl_of: None,
                     ast: ast_ref,
                     intrinsic: d.body.is_none(),
+                    has_contracts: d.contracts != flat::NONE,
+                    has_requires: false,
                 });
                 self.declare(module, d.name, Sym::Fn(id), d.exported);
             }
@@ -3633,6 +3635,8 @@ impl<'a> Checker<'a> {
                     sub: sub as u32,
                 },
                 intrinsic: method.body.is_none(),
+                has_contracts: method.contracts != flat::NONE,
+                has_requires: false,
             });
             self.pending_ctx_rules.push(PendingCtxRule::Method(fid));
             // A method supplied twice is reported by `register_method` below,
@@ -3860,6 +3864,8 @@ impl<'a> Checker<'a> {
                     sub: sub as u32,
                 },
                 intrinsic: method.body.is_none(),
+                has_contracts: method.contracts != flat::NONE,
+                has_requires: false,
             });
             self.pending_ctx_rules.push(PendingCtxRule::Method(fid));
             match target {

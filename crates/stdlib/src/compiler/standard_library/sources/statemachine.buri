@@ -31,7 +31,7 @@
 //! `after` was already visited — a back-edge in a cycle can still break a
 //! monotonicity rule.
 //!
-//! **Cost.** Exploration uses `core/queue` (O(1) amortized push/pop) and
+//! **Cost.** Exploration indexes a flat BFS node list (O(1) push/pop) and a
 //! `core/set` (expected O(1) membership) over `stateKey`. Memory is O(V) in
 //! explored states up to `maxStates`; time is O(V + E) in explored states and
 //! checked transitions, plus invariant evaluation per state and transition.
@@ -41,8 +41,6 @@
 //! invariant name, depth, and shortest trace of states from `initialState` —
 //! through `State`'s `Show` when it has one, and field by field otherwise.
 
-from "core/queue" import * as queue;
-from "core/queue" import { Queue };
 from "core/set" import * as set;
 from "core/set" import { Set };
 from "core/testing/assert" import * as assert;
@@ -179,24 +177,16 @@ export fn run<State, Key: Equal + Hash, C: Allocator>(
             .None => {
                 let stateKey = spec.stateKey;
                 let initialKey = stateKey(ctx, spec.initialState);
-                let nodes = [Node { state: spec.initialState, parent: -1 }];
+                let nodes = [Node { state: spec.initialState, parent: -1, depth: 0 }];
                 let visited = set.empty<Key>().insert(ctx, initialKey);
-                let canExpand = spec.maxDepth > 0;
-                let frontier = if (canExpand) {
-                    queue.of([
-                        Frontier { index: 0, state: spec.initialState, depth: 0 },
-                    ])
-                } else {
-                    queue.empty<Frontier<State>>()
-                };
                 let search = Search {
                     nodes: nodes,
-                    frontier: frontier,
+                    head: 0,
                     visited: visited,
                     statesExplored: 1,
                     transitionsChecked: 0,
                     maxDepthReached: 0,
-                    hitDepthLimit: !canExpand,
+                    hitDepthLimit: false,
                 };
                 bfs(ctx, spec, search)
             },
@@ -204,23 +194,17 @@ export fn run<State, Key: Equal + Hash, C: Allocator>(
     }
 }
 
-/// Stored state and parent index in `nodes` (`-1` for `initialState`).
+/// Stored state, parent index (`-1` for `initialState`), and BFS depth.
 struct Node<State> {
     state: State,
     parent: Int,
-}
-
-/// Queued BFS entry carrying its index in `nodes`, state, and depth.
-struct Frontier<State> {
-    index: Int,
-    state: State,
     depth: Int,
 }
 
 /// Mutable-free BFS state threaded through tail-recursive steps.
 struct Search<State, Key> {
     nodes: [Node<State>],
-    frontier: Queue<Frontier<State>>,
+    head: Int,
     visited: Set<Key>,
     statesExplored: Int,
     transitionsChecked: Int,
@@ -233,15 +217,14 @@ enum StepOutcome<State, Key> {
     Done(Result<Summary, Violation<State>>),
 }
 
-/// Pops states breadth-first until the frontier empties, `maxStates` stops the
-/// search, or an invariant fails.
+/// Pops states breadth-first until `head` reaches the end of `nodes`,
+/// `maxStates` stops the search, or an invariant fails.
 fn bfs<State, Key: Equal + Hash, C: Allocator>(
     ctx: C,
     spec: Spec<State, Key, C>,
     search: Search<State, Key>,
 ): Result<Summary, Violation<State>> {
-    let (popped, rest) = search.frontier.pop(ctx);
-    match (popped) {
+    match (search.nodes.get(search.head)) {
         .None => {
             .Ok(Summary {
                 statesExplored: search.statesExplored,
@@ -252,20 +235,36 @@ fn bfs<State, Key: Equal + Hash, C: Allocator>(
             })
         },
         .Some(current) => {
-            let steps = spec.steps;
-            let successors = steps(ctx, current.state);
-            let updated = Search {
-                nodes: search.nodes,
-                frontier: rest,
-                visited: search.visited,
-                statesExplored: search.statesExplored,
-                transitionsChecked: search.transitionsChecked,
-                maxDepthReached: search.maxDepthReached,
-                hitDepthLimit: search.hitDepthLimit,
-            };
-            match (expand(ctx, spec, current, successors, 0, updated)) {
-                .Continue(nextSearch) => bfs(ctx, spec, nextSearch),
-                .Done(outcome) => outcome,
+            let nextHead = search.head + 1;
+            if (current.depth >= spec.maxDepth) {
+                let updated = Search {
+                    nodes: search.nodes,
+                    head: nextHead,
+                    visited: search.visited,
+                    statesExplored: search.statesExplored,
+                    transitionsChecked: search.transitionsChecked,
+                    maxDepthReached: search.maxDepthReached,
+                    hitDepthLimit: true,
+                };
+                bfs(ctx, spec, updated)
+            } else {
+                let steps = spec.steps;
+                let successors = steps(ctx, current.state);
+                let updated = Search {
+                    nodes: search.nodes,
+                    head: nextHead,
+                    visited: search.visited,
+                    statesExplored: search.statesExplored,
+                    transitionsChecked: search.transitionsChecked,
+                    maxDepthReached: search.maxDepthReached,
+                    hitDepthLimit: search.hitDepthLimit,
+                };
+                match (
+                    expand(ctx, spec, search.head, current, successors, 0, updated)
+                ) {
+                    .Continue(nextSearch) => bfs(ctx, spec, nextSearch),
+                    .Done(outcome) => outcome,
+                }
             }
         },
     }
@@ -276,7 +275,8 @@ fn bfs<State, Key: Equal + Hash, C: Allocator>(
 fn expand<State, Key: Equal + Hash, C: Allocator>(
     ctx: C,
     spec: Spec<State, Key, C>,
-    current: Frontier<State>,
+    parentIndex: Int,
+    current: Node<State>,
     successors: [State],
     at: Int,
     search: Search<State, Key>,
@@ -293,7 +293,7 @@ fn expand<State, Key: Equal + Hash, C: Allocator>(
                             kind: .StepInvariant,
                             name: name,
                             depth: nextDepth,
-                            trace: traceTo(ctx, search.nodes, current.index, [after]),
+                            trace: traceTo(ctx, search.nodes, parentIndex, [after]),
                             statesExplored: search.statesExplored,
                             transitionsChecked: checked,
                         }),
@@ -305,14 +305,22 @@ fn expand<State, Key: Equal + Hash, C: Allocator>(
                     if (search.visited.has(key)) {
                         let nextSearch = Search {
                             nodes: search.nodes,
-                            frontier: search.frontier,
+                            head: search.head,
                             visited: search.visited,
                             statesExplored: search.statesExplored,
                             transitionsChecked: checked,
                             maxDepthReached: search.maxDepthReached,
                             hitDepthLimit: search.hitDepthLimit,
                         };
-                        expand(ctx, spec, current, successors, at + 1, nextSearch)
+                        expand(
+                            ctx,
+                            spec,
+                            parentIndex,
+                            current,
+                            successors,
+                            at + 1,
+                            nextSearch,
+                        )
                     } else if (search.statesExplored >= spec.maxStates) {
                         .Done(
                             .Ok(Summary {
@@ -337,51 +345,36 @@ fn expand<State, Key: Equal + Hash, C: Allocator>(
                                         kind: .Invariant,
                                         name: name,
                                         depth: nextDepth,
-                                        trace: traceTo(
-                                            ctx,
-                                            search.nodes,
-                                            current.index,
-                                            [after],
-                                        ),
+                                        trace: traceTo(ctx, search.nodes, parentIndex, [
+                                            after,
+                                        ]),
                                         statesExplored: explored,
                                         transitionsChecked: checked,
                                     }),
                                 )
                             },
                             .None => {
-                                let nextIndex = search.nodes.length();
                                 let nodes = search
                                     .nodes
                                     .push(ctx, Node {
                                         state: after,
-                                        parent: current.index,
+                                        parent: parentIndex,
+                                        depth: nextDepth,
                                     });
                                 let visited = search.visited.insert(ctx, key);
-                                let canExpand = nextDepth < spec.maxDepth;
-                                let frontier = if (canExpand) {
-                                    search
-                                        .frontier
-                                        .push(ctx, Frontier {
-                                            index: nextIndex,
-                                            state: after,
-                                            depth: nextDepth,
-                                        })
-                                } else {
-                                    search.frontier
-                                };
-                                let hitDepthLimit = search.hitDepthLimit || !canExpand;
                                 let nextSearch = Search {
                                     nodes: nodes,
-                                    frontier: frontier,
+                                    head: search.head,
                                     visited: visited,
                                     statesExplored: explored,
                                     transitionsChecked: checked,
                                     maxDepthReached: maxDepthReached,
-                                    hitDepthLimit: hitDepthLimit,
+                                    hitDepthLimit: search.hitDepthLimit,
                                 };
                                 expand(
                                     ctx,
                                     spec,
+                                    parentIndex,
                                     current,
                                     successors,
                                     at + 1,

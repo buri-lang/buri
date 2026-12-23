@@ -1340,14 +1340,17 @@ impl<'a, 'b> Infer<'a, 'b> {
         // The parameter types live only as long as this call is checked, so
         // the list is borrowed from the body's spares and given back below.
         let mut params = self.ty_lists.pop().unwrap_or_default();
-        let ret = {
+        let (ret, has_requires) = {
             let info = self.c.tables.fn_info(f);
             params.extend(
                 info.params
                     .iter()
                     .map(|p| substitute(&p.ty, &targs, self_ty.as_ref())),
             );
-            substitute(&info.ret, &targs, self_ty.as_ref())
+            (
+                substitute(&info.ret, &targs, self_ty.as_ref()),
+                info.has_requires,
+            )
         };
 
         // Type information flows outside-in: unifying the return type with
@@ -1432,12 +1435,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         {
             self.templated("effect-in-contract", span);
         }
-        if self
-            .c
-            .fn_contracts
-            .get(&f)
-            .is_some_and(|fc| !fc.requires.is_empty())
-        {
+        if has_requires {
             self.needs_verify = true;
         }
         typed::Expr::new(
@@ -2891,7 +2889,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         fields: &[InitData],
         span: Span,
     ) -> typed::Expr {
-        if self.c.struct_invariants.contains_key(&con) {
+        if !self.c.struct_invariants.is_empty() && self.c.struct_invariants.contains_key(&con) {
             self.needs_verify = true;
         }
         // Which fields a body cut short declares is the parser's guess, so a

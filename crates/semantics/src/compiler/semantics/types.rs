@@ -717,6 +717,11 @@ pub struct FnInfo {
     /// Backed by the runtime rather than by Buri source. Only the embedded
     /// standard library declares these.
     pub intrinsic: bool,
+    /// Whether the declaration carries any contract clauses (`requires`,
+    /// `ensures`, `recurses`, `terminates`).
+    pub has_contracts: bool,
+    /// Whether the declaration carries at least one `requires` precondition.
+    pub has_requires: bool,
 }
 
 /// Where a declaration's syntax lives.

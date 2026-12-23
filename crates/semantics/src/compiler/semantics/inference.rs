@@ -36,11 +36,19 @@ pub fn check_all(c: &mut Checker) {
     }
     // Check struct invariants and function contracts before bodies so bodies
     // can mark `needs_verify` whenever they call a function with `requires` or
-    // construct a struct with invariants.
-    check_all_struct_invariants(c);
+    // construct a struct with invariants. Skip entirely when no own module
+    // declares any contract or invariant.
     let base_fns = c.base_fn_count();
-    for fid in c.tables.fns.ids().skip(base_fns) {
-        check_fn_contracts(c, fid);
+    let any_contracts = c
+        .own_module_ids()
+        .any(|m| c.module(m).ast.tree.has_contracts());
+    if any_contracts {
+        check_all_struct_invariants(c);
+        for fid in c.tables.fns.ids().skip(base_fns) {
+            if c.tables.fn_info(fid).has_contracts {
+                check_fn_contracts(c, fid);
+            }
+        }
     }
     // Function bodies check independently and in any order
     // (guides/compile-speed.md), which is what lets a scoped analysis check
@@ -53,13 +61,18 @@ pub fn check_all(c: &mut Checker) {
             check_fn(c, fid);
         }
     }
-    check_contract_termination(c, base_fns);
+    if any_contracts {
+        check_contract_termination(c, base_fns);
+    }
     check_tests(c);
     check_bodies_the_extractor_folds(c);
 }
 
 fn check_all_struct_invariants(c: &mut Checker) {
-    let mods: Vec<ModuleId> = c.own_module_ids().collect();
+    let mods: Vec<ModuleId> = c
+        .own_module_ids()
+        .filter(|&m| c.module(m).ast.tree.has_contracts())
+        .collect();
     for module in mods {
         let count = c.module(module).ast.items.len();
         for idx in 0..count {
@@ -274,6 +287,9 @@ fn check_fn_contracts_one(c: &mut Checker, fid: FnId) {
     drop(inf);
     c.self_scope = None;
 
+    if !requires.is_empty() {
+        c.tables.fn_info_mut(fid).has_requires = true;
+    }
     c.fn_contracts.insert(
         fid,
         std::sync::Arc::new(typed::FnContracts {
@@ -564,8 +580,13 @@ fn check_fn_body(c: &mut Checker, fid: FnId) -> Option<std::sync::Arc<typed::Bod
             == Some(&fid);
     // The parts the body is checked against, copied once: the checker is
     // borrowed mutably from here on, and the declaration lives in its tables.
-    let (module, self_ty, generics, expected) =
-        (info.module, info.self_ty, info.generics.clone(), info.ret);
+    let (module, self_ty, generics, expected, has_contracts) = (
+        info.module,
+        info.self_ty,
+        info.generics.clone(),
+        info.ret,
+        info.has_contracts,
+    );
     let params: Vec<(Name, Ty, Span, ParamRole)> = info
         .params
         .iter()
@@ -578,13 +599,14 @@ fn check_fn_body(c: &mut Checker, fid: FnId) -> Option<std::sync::Arc<typed::Bod
     inf.self_con = self_ty;
     inf.in_effect_impl = in_effect_impl;
     inf.in_main = in_main;
-    inf.needs_verify = inf.c.fn_contracts.contains_key(&fid)
-        || params.iter().any(|(_, ty, _, _)| {
-            matches!(
-                ty.kind(),
-                TyKind::Con(con, _) if inf.c.struct_invariants.contains_key(con)
-            )
-        });
+    inf.needs_verify = has_contracts
+        || (!inf.c.struct_invariants.is_empty()
+            && params.iter().any(|(_, ty, _, _)| {
+                matches!(
+                    ty.kind(),
+                    TyKind::Con(con, _) if inf.c.struct_invariants.contains_key(con)
+                )
+            }));
     let _body = inf.push_scope();
     inf.params.reserve_exact(params.len());
     for (name, ty, span, role) in params {
@@ -815,6 +837,8 @@ fn check_context_decl_body(
         impl_of: None,
         ast: AstRef::Builtin,
         intrinsic: false,
+        has_contracts: false,
+        has_requires: false,
     });
     let checked = CheckedContext { ty, ctor };
     c.tables.ctx_decl_mut(id).checked = Some(checked);
@@ -850,6 +874,8 @@ fn check_tests(c: &mut Checker) {
                     item: index as u32,
                 },
                 intrinsic: false,
+                has_contracts: false,
+                has_requires: false,
             });
             // The case is registered whatever this analysis was asked for, so
             // that `Checked::tests` — and the ids everything after it counts

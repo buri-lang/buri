@@ -1448,7 +1448,7 @@ states, checks every `stepInvariant` on every `(before, after)` transition
 (including back-edges into visited states), and fails with the shortest
 counterexample trace on the first violation. `exploreSummary` returns the
 `Summary` counts on success, and `run` returns `Result<Summary, Violation<State>>`
-without failing the test. Exploration uses `core/queue` and `core/set` over
+without failing the test. Exploration uses a flat BFS node list and `core/set` over
 `stateKey`: O(V) memory and O(V + E) time in explored states and checked
 transitions.
 

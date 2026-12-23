@@ -283,22 +283,14 @@ Lambdas capture by value. The one exception is the effect capture rule in the
 
 ## Contracts and invariants
 
-Functions accept `requires (cond)`, `ensures (cond)` (naming the result `return`), and paired `recurses (expr increases|decreases)` + `terminates (cond)`. Structs accept `invariant (cond)` inside `{ ... }` using `self`. Contracts can use `forall (i: Int) (cond => body)` and must be pure. `list.at(i)` requires `0 <= i && i < self.length()` and elides bounds checks in verified `--release` builds. Run `buri verify //...` or `buri docs guides/verification`.
+Functions accept `requires (cond)`, `ensures (cond)` (using `return`), and paired `recurses (expr increases|decreases)` + `terminates (cond)`. Structs accept `invariant (cond)` inside `{ ... }` using `self`. Contracts are pure and allow `forall`. `list.at(i)` requires in-bounds indices and elides checks in `--release`. Run `buri verify //...` or `buri docs guides/verification`.
 
 ## Conventions
 
-`UpperCamelCase` types and variants, `lowerCamelCase` functions and bindings,
-`SCREAMING_SNAKE_CASE` constants, `lowercase` modules — by convention, not
-grammar. `buri format` has one layout and no options: four-space indent, sorted
-leading imports, one struct field or enum variant per line.
+`UpperCamelCase` types and variants, `lowerCamelCase` functions and bindings, `SCREAMING_SNAKE_CASE` constants, `lowercase` modules. `buri format` uses four-space indent, sorted imports, one struct field or enum variant per line.
 
-**The third slash publishes.** `//` and nesting `/* */` are never rendered.
-`///` above a declaration documents it and `//!` at the top of a file documents
-the module, for `buri docs <module>`, hover and `buri docs search`. Put what a
-*caller* needs there. A `//!` below the first item is `module-doc-not-first`.
+**The third slash publishes.** `///` above a declaration and `//!` at the top of a file feed `buri docs` and hover (`module-doc-not-first` if `//!` isn't first).
 
 ## When something does not compile
 
-Every diagnostic ends with a bracketed code such as `[missing-impl]`.
-`buri docs error <code>` explains one with a program that provokes it, and
-`buri docs error` lists them all; `buri docs lint <code>` explains a lint.
+Every diagnostic ends with `[code]`; run `buri docs error <code>` or `buri docs lint <code>`.

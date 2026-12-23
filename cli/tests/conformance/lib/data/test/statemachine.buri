@@ -9,21 +9,6 @@ from "platform/effect/testing" import { alloc };
 
 // --- Passing state machines ---------------------------------------------------
 
-derive Equal, Show, Hash for Light;
-enum Light {
-    Red,
-    Green,
-    Yellow,
-}
-
-fn nextLight(light: Light): [Light] {
-    match (light) {
-        .Red => [.Green],
-        .Green => [.Yellow],
-        .Yellow => [.Red],
-    }
-}
-
 test "explore checks a bounded counter and returns unit" {
     let ctx = context {
         Allocator: alloc(),
@@ -42,28 +27,20 @@ test "explore checks a bounded counter and returns unit" {
     });
 }
 
-test "traffic light cycle explores exhaustively with exact counts" {
+test "cycle explores exhaustively with exact counts" {
     let ctx = context {
         Allocator: alloc(),
     };
     let summary = statemachine.exploreSummary(ctx, Spec {
-        initialState: Light.Red,
-        steps: fn(_c, light) => nextLight(light),
-        stateKey: fn(_c, light) => light,
+        initialState: 0,
+        steps: fn(_c, s) => [(s + 1) % 3],
+        stateKey: fn(_c, s) => s,
         maxStates: 3,
         maxDepth: 10,
-        invariants: [("valid light", fn(_l) => true)],
+        invariants: [("valid phase", fn(s) => s >= 0 && s < 3)],
         stepInvariants: [
             ("never stays same", fn(a, b) => a != b),
-            (
-                "no red to yellow",
-                fn(a, b) => {
-                    match (a) {
-                        .Red => b != .Yellow,
-                        _ => true,
-                    }
-                },
-            ),
+            ("no 0 to 2", fn(a, b) => !(a == 0 && b == 2)),
         ],
     });
     assert.equal(summary.statesExplored, 3);
@@ -73,15 +50,15 @@ test "traffic light cycle explores exhaustively with exact counts" {
     assert.isFalse(summary.hitDepthLimit);
 }
 
-// --- Raft-like 2-node leader election + commit monotonicity -------------------
+// --- Raft-like 2-node leader election (State intentionally without Show) ------
 
-derive Equal, Show, Hash for Role;
+derive Equal, Hash for Role;
 enum Role {
     Follower,
     Leader,
 }
 
-derive Equal, Show, Hash for Cluster;
+derive Equal, Hash for Cluster;
 struct Cluster {
     term: Int,
     roleA: Role,
@@ -139,13 +116,14 @@ test "two-node leader election preserves single leader and term/commit monotonic
     let ctx = context {
         Allocator: alloc(),
     };
+    let initial = Cluster {
+        term: 0,
+        roleA: .Follower,
+        roleB: .Follower,
+        commitIndex: 0,
+    };
     let summary = statemachine.exploreSummary(ctx, Spec {
-        initialState: Cluster {
-            term: 0,
-            roleA: .Follower,
-            roleB: .Follower,
-            commitIndex: 0,
-        },
+        initialState: initial,
         steps: fn(c, s) => clusterSteps(c, s),
         stateKey: fn(_c, s) => s,
         maxStates: 200,
@@ -168,28 +146,93 @@ test "two-node leader election preserves single leader and term/commit monotonic
     assert.isFalse(summary.hitDepthLimit);
 }
 
-// --- State without Show -------------------------------------------------------
-
-struct OpaqueState {
-    value: Int,
-}
-
-test "state type does not need Show" {
+test "two-node leader election detects broken invariants and enforces bounds" {
     let ctx = context {
         Allocator: alloc(),
     };
-    let summary = statemachine.exploreSummary(ctx, Spec {
-        initialState: OpaqueState { value: 0 },
-        steps: fn(_c, s) => {
-            if (s.value < 2) { [OpaqueState { value: s.value + 1 }] } else { [] }
-        },
-        stateKey: fn(_c, s) => s.value,
-        maxStates: 10,
-        maxDepth: 10,
-        invariants: [("small", fn(s) => s.value <= 2)],
+    let initial = Cluster {
+        term: 0,
+        roleA: .Follower,
+        roleB: .Follower,
+        commitIndex: 0,
+    };
+    // maxStates <= 0
+    let zero = statemachine.exploreSummary(ctx, Spec {
+        initialState: initial,
+        steps: fn(c, s) => clusterSteps(c, s),
+        stateKey: fn(_c, s) => s,
+        maxStates: 0,
+        maxDepth: 5,
+        invariants: [],
         stepInvariants: [],
     });
-    assert.equal(summary.statesExplored, 3);
+    assert.isTrue(zero.hitStateLimit);
+
+    // maxStates and maxDepth bounds
+    let stateBounded = statemachine.exploreSummary(ctx, Spec {
+        initialState: initial,
+        steps: fn(c, s) => clusterSteps(c, s),
+        stateKey: fn(_c, s) => s,
+        maxStates: 2,
+        maxDepth: 5,
+        invariants: [],
+        stepInvariants: [],
+    });
+    assert.isTrue(stateBounded.hitStateLimit);
+
+    let depthBounded = statemachine.exploreSummary(ctx, Spec {
+        initialState: initial,
+        steps: fn(c, s) => clusterSteps(c, s),
+        stateKey: fn(_c, s) => s,
+        maxStates: 50,
+        maxDepth: 1,
+        invariants: [],
+        stepInvariants: [],
+    });
+    assert.isTrue(depthBounded.hitDepthLimit);
+
+    // initial invariant failure, deeper invariant failure, and step invariant failure
+    let v0 = assert.err(
+        statemachine.run(ctx, Spec {
+            initialState: initial,
+            steps: fn(c, s) => clusterSteps(c, s),
+            stateKey: fn(_c, s) => s,
+            maxStates: 10,
+            maxDepth: 5,
+            invariants: [("term positive", fn(s) => s.term > 0)],
+            stepInvariants: [],
+        }),
+    );
+    assert.equal(v0.kind, .Invariant);
+    assert.equal(v0.depth, 0);
+
+    let v1 = assert.err(
+        statemachine.run(ctx, Spec {
+            initialState: initial,
+            steps: fn(c, s) => clusterSteps(c, s),
+            stateKey: fn(_c, s) => s,
+            maxStates: 50,
+            maxDepth: 5,
+            invariants: [("no leader", fn(s) => s.roleA != .Leader)],
+            stepInvariants: [],
+        }),
+    );
+    assert.equal(v1.kind, .Invariant);
+    assert.equal(v1.depth, 1);
+
+    let v2 = assert.err(
+        statemachine.run(ctx, Spec {
+            initialState: initial,
+            steps: fn(c, s) => clusterSteps(c, s),
+            stateKey: fn(_c, s) => s,
+            maxStates: 50,
+            maxDepth: 5,
+            invariants: [],
+            stepInvariants: [("term constant", fn(a, b) => a.term == b.term)],
+        }),
+    );
+    assert.equal(v2.kind, .StepInvariant);
+    assert.equal(v2.depth, 1);
 }
 
 // --- Failing state invariants -------------------------------------------------
@@ -213,6 +256,7 @@ test "failing invariant on initialState reports depth 0 and single-state trace" 
         }),
     );
     assert.equal(v.kind, .Invariant);
+    assert.notEqual(v.kind, .StepInvariant);
     assert.equal(v.name, "non-negative");
     assert.equal(v.depth, 0);
     assert.equal(v.trace, [-1]);
@@ -281,6 +325,7 @@ test "failing stepInvariant on a new transition reports shortest trace" {
         }),
     );
     assert.equal(v.kind, .StepInvariant);
+    assert.notEqual(v.kind, .Invariant);
     assert.equal(v.name, "step at most 2");
     assert.equal(v.depth, 2);
     assert.equal(v.trace, [0, 1, 5]);
@@ -314,31 +359,20 @@ test "failing stepInvariant on a cycle back-edge into a revisited state is caugh
 
 // --- State deduplication via stateKey projection ------------------------------
 
-derive Equal, Show for Tagged;
-struct Tagged {
-    bucket: Int,
-    tag: Int,
-}
-
 test "stateKey projection collapses equivalent states while checking every edge" {
     let ctx = context {
         Allocator: alloc(),
     };
-    // Every transition produces states with distinct tags but buckets in {0, 1, 2}.
-    // Keying by `bucket` collapses the space to 3 states.
+    // Every transition produces distinct states whose bucket (n % 3) cycles through {0, 1, 2}.
+    // Keying by `n % 3` collapses the space to 3 states while checking all 6 transitions.
     let summary = statemachine.exploreSummary(ctx, Spec {
-        initialState: Tagged { bucket: 0, tag: 0 },
-        steps: fn(_c, s) => {
-            [
-                Tagged { bucket: (s.bucket + 1) % 3, tag: s.tag + 10 },
-                Tagged { bucket: (s.bucket + 1) % 3, tag: s.tag + 20 },
-            ]
-        },
-        stateKey: fn(_c, s) => s.bucket,
+        initialState: 0,
+        steps: fn(_c, n) => [n + 4, n + 7],
+        stateKey: fn(_c, n) => n % 3,
         maxStates: 10,
         maxDepth: 10,
-        invariants: [("bucket in range", fn(s) => s.bucket >= 0 && s.bucket < 3)],
-        stepInvariants: [("tag increases", fn(a, b) => b.tag > a.tag)],
+        invariants: [("bucket in range", fn(n) => n % 3 >= 0 && n % 3 < 3)],
+        stepInvariants: [("value increases", fn(a, b) => b > a)],
     });
     assert.equal(summary.statesExplored, 3);
     assert.equal(summary.transitionsChecked, 6);

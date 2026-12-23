@@ -290,11 +290,22 @@ impl Word {
     /// its first eight bytes, zero above the last.
     fn of(src: &[u8], start: usize, len: usize, key: u64) -> Option<Word> {
         if len > 8 {
-            let word = src.get(start..start.saturating_add(len)).unwrap_or(&[]);
-            return match word {
-                b"invariant" => Some(Word::Kind(TokenKind::KeywordInvariant)),
-                b"terminates" => Some(Word::Kind(TokenKind::KeywordTerminates)),
-                b"unreachable" => Some(Word::Reserved),
+            return match len {
+                9 if key == word_key(b"invarian")
+                    && src.get(start.wrapping_add(8)) == Some(&b't') =>
+                {
+                    Some(Word::Kind(TokenKind::KeywordInvariant))
+                }
+                10 if key == word_key(b"terminat")
+                    && src.get(start.wrapping_add(8)..start.wrapping_add(10)) == Some(b"es") =>
+                {
+                    Some(Word::Kind(TokenKind::KeywordTerminates))
+                }
+                11 if key == word_key(b"unreacha")
+                    && src.get(start.wrapping_add(8)..start.wrapping_add(11)) == Some(b"ble") =>
+                {
+                    Some(Word::Reserved)
+                }
                 _ => None,
             };
         }

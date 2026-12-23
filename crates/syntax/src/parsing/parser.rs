@@ -3468,6 +3468,7 @@ impl<'a> Parser<'a> {
 
     /// Parse zero or more function contract clauses (`requires`, `ensures`,
     /// `recurses`, `terminates`) after the return type and before `{` or `;`.
+    #[cold]
     fn fn_contracts(&mut self) -> PResult<u32> {
         let at = self.tree.len_of::<Contract>();
         loop {
@@ -3537,7 +3538,17 @@ impl<'a> Parser<'a> {
         // (SPEC 9), which is what keeps inference local to a body.
         self.expect(Punctuation::Colon)?;
         let ret = self.ty()?;
-        let contracts = self.fn_contracts()?;
+        let contracts = if matches!(
+            self.peek(),
+            TokenKind::KeywordRequires
+                | TokenKind::KeywordEnsures
+                | TokenKind::KeywordRecurses
+                | TokenKind::KeywordTerminates
+        ) {
+            self.fn_contracts()?
+        } else {
+            NONE
+        };
 
         let body = if self.is(Punctuation::LBrace) {
             Some(self.block("function body")?)
@@ -3586,7 +3597,17 @@ impl<'a> Parser<'a> {
         self.expect_close(Punctuation::RParen, "parameter list", open)?;
         self.expect(Punctuation::Colon)?;
         let ret = self.ty()?;
-        let contracts = self.fn_contracts()?;
+        let contracts = if matches!(
+            self.peek(),
+            TokenKind::KeywordRequires
+                | TokenKind::KeywordEnsures
+                | TokenKind::KeywordRecurses
+                | TokenKind::KeywordTerminates
+        ) {
+            self.fn_contracts()?
+        } else {
+            NONE
+        };
         let end = self.expect_terminator("a method signature")?;
         Ok(FnDecl {
             name,
@@ -3657,11 +3678,13 @@ impl<'a> Parser<'a> {
         open: Span,
     ) -> PResult<(List<FieldDecl>, List<Invariant>)> {
         let fields_at = self.tree.len_of::<FieldDecl>();
-        let invs_at = self.tree.len_of::<Invariant>();
+        let mut invs_at: Option<u32> = None;
         while !self.list_ended(close) && !self.declaration_follows(TokenKind::Ident, open) {
             let docs = self.docs();
             let start = self.span();
-            let what = if self.eat_keyword(Keyword::Invariant) {
+            let what = if self.peek() == TokenKind::KeywordInvariant {
+                self.bump();
+                let _ = invs_at.get_or_insert_with(|| self.tree.len_of::<Invariant>());
                 let lparen = self.expect(Punctuation::LParen)?;
                 let expr = self.expr()?;
                 self.expect_close(Punctuation::RParen, "`invariant` clause", lparen)?;
@@ -3688,7 +3711,11 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        Ok((self.tree.since(fields_at), self.tree.since(invs_at)))
+        let invs = match invs_at {
+            Some(at) => self.tree.since(at),
+            None => List::default(),
+        };
+        Ok((self.tree.since(fields_at), invs))
     }
 
     /// A struct's fields carry their own `export`; a variant's payload fields

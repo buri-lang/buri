@@ -4985,7 +4985,7 @@ mod tests {
         host_testing.mount \
         json.decode \
         lazy.load \
-        list.all list.any list.concat list.count list.drop list.empty \
+        list.all list.any list.at list.concat list.count list.drop list.empty \
         list.filter list.filterCtx list.filterMap list.filterMapCtx list.find \
         list.findIndex list.flatten \
         list.fold list.foldCtx list.foldResult list.foldResultCtx list.get \
