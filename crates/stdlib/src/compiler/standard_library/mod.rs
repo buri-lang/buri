@@ -433,6 +433,13 @@ pub const MODULES: &[StdModule] = &[
     // The `testing` segment in the path is what keeps it out of a library
     // source, exactly as it does for `core/testing/assert`.
     m("core/testing/check", include_str!("sources/check.buri")),
+    // Bounded breadth-first state-space exploration. Same shape as
+    // `core/testing/check`: ordinary Buri over `core/queue` and `core/set`,
+    // reporting failures through `core/testing/assert`.
+    m(
+        "core/testing/statemachine",
+        include_str!("sources/statemachine.buri"),
+    ),
     // State for an effect's test implementation. Not a platform module: it
     // declares no effect. The `testing` segment keeps it out of production code,
     // and `platform-testing-only-import` keeps it out of ordinary tests too.

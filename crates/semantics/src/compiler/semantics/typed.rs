@@ -64,6 +64,50 @@ pub struct Body {
     /// written with, by parameter and then in order. A method's own parameters
     /// come after its `impl`'s in its generics, and those are not here.
     pub bounds_written: Vec<Vec<Span>>,
+    /// Whether static verification needs to inspect this body: true when the
+    /// function carries contracts, calls a function with `requires`, divides
+    /// integers, or constructs a struct with invariants.
+    pub needs_verify: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct ForallExpr {
+    pub var: LocalId,
+    pub cond: Option<Expr>,
+    pub body: Expr,
+}
+
+#[derive(Clone, Debug)]
+pub struct ContractClause {
+    pub expr: Expr,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct RecurseClause {
+    pub expr: Expr,
+    pub dir: crate::parsing::tree::RecurseDir,
+    pub span: Span,
+}
+
+/// Checked contract clauses attached to one function declaration.
+#[derive(Clone, Debug, Default)]
+pub struct FnContracts {
+    pub locals: Locals,
+    pub params: Vec<LocalId>,
+    pub ret_local: Option<LocalId>,
+    pub requires: Vec<ContractClause>,
+    pub ensures: Vec<ContractClause>,
+    pub recurses: Option<RecurseClause>,
+    pub terminates: Option<ContractClause>,
+}
+
+/// Checked invariant clauses attached to one record struct.
+#[derive(Clone, Debug, Default)]
+pub struct StructInvariants {
+    pub locals: Locals,
+    pub self_local: Option<LocalId>,
+    pub clauses: Vec<ContractClause>,
 }
 
 /// A node of a checked or monomorphized body.
@@ -318,6 +362,8 @@ pub enum ExprKind {
         base: Box<Expr>,
         kind: OptionOrResult,
     },
+    /// Quantified contract predicate: `forall (i: Int) (cond => body)`.
+    Forall(Box<ForallExpr>),
 
     /// A loop, and the only expression here that cannot be written down in the
     /// source language: `middle::tail_calls` produces it and nothing else
@@ -665,6 +711,12 @@ pub fn children<'a>(e: &'a Expr, f: &mut impl FnMut(&'a Expr)) {
             f(lhs);
             f(rhs);
         }
+        ExprKind::Forall(q) => {
+            if let Some(c) = &q.cond {
+                f(c);
+            }
+            f(&q.body);
+        }
         ExprKind::Template { parts } => {
             for p in parts {
                 if let TemplatePart::Hole(h) | TemplatePart::Shown { value: h, .. } = p {
@@ -759,6 +811,12 @@ pub fn children_mut<'a>(e: &'a mut Expr, f: &mut impl FnMut(&'a mut Expr)) {
         ExprKind::And { lhs, rhs } | ExprKind::Or { lhs, rhs } => {
             f(lhs);
             f(rhs);
+        }
+        ExprKind::Forall(q) => {
+            if let Some(c) = &mut q.cond {
+                f(c);
+            }
+            f(&mut q.body);
         }
         ExprKind::Template { parts } => {
             for p in parts {

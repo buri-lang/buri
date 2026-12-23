@@ -1,0 +1,450 @@
+//! core/testing/statemachine — bounded state-space exploration.
+//!
+//! Write a state machine's initial state, transition function, key projection,
+//! and invariants, then let [`explore`] walk reachable states breadth-first.
+//!
+//! ```buri role=test
+//! from "core/testing/statemachine" import * as statemachine;
+//! from "core/testing/statemachine" import { Spec };
+//! from "platform/effect" import { Allocator };
+//! from "platform/effect/testing" import { alloc };
+//!
+//! test "a bounded counter stays in range and only increments" {
+//!     let ctx = context {
+//!         Allocator: alloc(),
+//!     };
+//!     statemachine.explore(ctx, Spec {
+//!         initialState: 0,
+//!         steps: fn(_c, n) => if (n < 3) { [n + 1] } else { [] },
+//!         stateKey: fn(_c, n) => n,
+//!         maxStates: 10,
+//!         maxDepth: 10,
+//!         invariants: [("in range", fn(n) => n >= 0 && n <= 3)],
+//!         stepInvariants: [("monotonic", fn(before, after) => after >= before)],
+//!     });
+//! }
+//! ```
+//!
+//! **Breadth-first means shortest counterexamples.** Every state invariant runs
+//! on `initialState` and on each newly discovered state. Every `stepInvariant`
+//! runs on every `(before, after)` transition `steps` returns, even when
+//! `after` was already visited — a back-edge in a cycle can still break a
+//! monotonicity rule.
+//!
+//! **Cost.** Exploration uses `core/queue` (O(1) amortized push/pop) and
+//! `core/set` (expected O(1) membership) over `stateKey`. Memory is O(V) in
+//! explored states up to `maxStates`; time is O(V + E) in explored states and
+//! checked transitions, plus invariant evaluation per state and transition.
+//!
+//! [`explore`] and [`exploreSummary`] report failures through
+//! `core/testing/assert`, which renders [`Violation`] with the failing
+//! invariant name, depth, and shortest trace of states from `initialState` —
+//! through `State`'s `Show` when it has one, and field by field otherwise.
+
+from "core/queue" import * as queue;
+from "core/queue" import { Queue };
+from "core/set" import * as set;
+from "core/set" import { Set };
+from "core/testing/assert" import * as assert;
+from "platform/effect" import { Allocator };
+
+/// A bounded breadth-first state-space exploration problem.
+///
+/// `steps` returns every successor state reachable in one step. `stateKey`
+/// maps a state to a deduplication key: two states with equal keys count as
+/// one visited state, while `stepInvariants` still check every `(before,
+/// after)` edge `steps` returns.
+export struct Spec<State, Key, C> {
+    export initialState: State,
+    export steps: fn(C, State) => [State],
+    export stateKey: fn(C, State) => Key,
+    export maxStates: Int,
+    export maxDepth: Int,
+    export invariants: [(Str, fn(State) => Bool)],
+    export stepInvariants: [(Str, fn(State, State) => Bool)],
+}
+
+derive Equal, Show for Summary;
+/// Counts from an exploration where every checked invariant held.
+///
+/// `hitStateLimit` is `true` when BFS encountered an unvisited state while
+/// already at `maxStates` (or when `maxStates <= 0`). `hitDepthLimit` is
+/// `true` when BFS reached a state at `maxDepth` and stopped expanding from
+/// it.
+export struct Summary {
+    export statesExplored: Int,
+    export transitionsChecked: Int,
+    export maxDepthReached: Int,
+    export hitStateLimit: Bool,
+    export hitDepthLimit: Bool,
+}
+
+derive Equal, Show for ViolationKind;
+/// Whether a failing check was a single-state invariant or a two-state step
+/// invariant.
+export enum ViolationKind {
+    Invariant,
+    StepInvariant,
+}
+
+derive Equal, Show for Violation;
+/// The first failing check and the shortest trace reaching it from
+/// `initialState`.
+///
+/// For an initial-state failure `depth` is `0` and `trace` is `[initialState]`.
+/// For any deeper failure `trace` has length `depth + 1`, ending at the
+/// violating state.
+export struct Violation<State> {
+    export kind: ViolationKind,
+    export name: Str,
+    export depth: Int,
+    export trace: [State],
+    export statesExplored: Int,
+    export transitionsChecked: Int,
+}
+
+/// Explores reachable states breadth-first up to `maxStates` and `maxDepth`,
+/// failing the test via `core/testing/assert` on the first invariant or
+/// `stepInvariant` that returns `false`.
+export fn explore<State, Key: Equal + Hash, C: Allocator>(
+    ctx: C,
+    spec: Spec<State, Key, C>,
+): () {
+    let _ = assert.ok(run(ctx, spec));
+    ()
+}
+
+/// [`explore`], returning its [`Summary`] when every check passes so a test
+/// can assert on explored counts or confirm no limit was hit.
+///
+/// ```buri role=test
+/// from "core/testing/assert" import * as assert;
+/// from "core/testing/statemachine" import * as statemachine;
+/// from "core/testing/statemachine" import { Spec };
+/// from "platform/effect" import { Allocator };
+/// from "platform/effect/testing" import { alloc };
+///
+/// test "a two-state toggle explores exhaustively" {
+///     let ctx = context {
+///         Allocator: alloc(),
+///     };
+///     let summary = statemachine.exploreSummary(ctx, Spec {
+///         initialState: false,
+///         steps: fn(_c, on) => [!on],
+///         stateKey: fn(_c, on) => on,
+///         maxStates: 10,
+///         maxDepth: 10,
+///         invariants: [],
+///         stepInvariants: [("flips", fn(a, b) => a != b)],
+///     });
+///     assert.equal(summary.statesExplored, 2);
+///     assert.isFalse(summary.hitStateLimit);
+///     assert.isFalse(summary.hitDepthLimit);
+/// }
+/// ```
+export fn exploreSummary<State, Key: Equal + Hash, C: Allocator>(
+    ctx: C,
+    spec: Spec<State, Key, C>,
+): Summary {
+    assert.ok(run(ctx, spec))
+}
+
+/// Runs bounded breadth-first exploration and returns `.Ok(Summary)` when
+/// every check holds or `.Err(Violation)` on the first failure, without
+/// failing the test itself.
+export fn run<State, Key: Equal + Hash, C: Allocator>(
+    ctx: C,
+    spec: Spec<State, Key, C>,
+): Result<Summary, Violation<State>> {
+    if (spec.maxStates <= 0) {
+        .Ok(Summary {
+            statesExplored: 0,
+            transitionsChecked: 0,
+            maxDepthReached: 0,
+            hitStateLimit: true,
+            hitDepthLimit: false,
+        })
+    } else {
+        match (firstInvariantFailure(spec.invariants, spec.initialState, 0)) {
+            .Some(name) => {
+                .Err(Violation {
+                    kind: .Invariant,
+                    name: name,
+                    depth: 0,
+                    trace: [spec.initialState],
+                    statesExplored: 1,
+                    transitionsChecked: 0,
+                })
+            },
+            .None => {
+                let stateKey = spec.stateKey;
+                let initialKey = stateKey(ctx, spec.initialState);
+                let nodes = [Node { state: spec.initialState, parent: -1 }];
+                let visited = set.empty<Key>().insert(ctx, initialKey);
+                let canExpand = spec.maxDepth > 0;
+                let frontier = if (canExpand) {
+                    queue.of([
+                        Frontier { index: 0, state: spec.initialState, depth: 0 },
+                    ])
+                } else {
+                    queue.empty<Frontier<State>>()
+                };
+                let search = Search {
+                    nodes: nodes,
+                    frontier: frontier,
+                    visited: visited,
+                    statesExplored: 1,
+                    transitionsChecked: 0,
+                    maxDepthReached: 0,
+                    hitDepthLimit: !canExpand,
+                };
+                bfs(ctx, spec, search)
+            },
+        }
+    }
+}
+
+/// Stored state and parent index in `nodes` (`-1` for `initialState`).
+struct Node<State> {
+    state: State,
+    parent: Int,
+}
+
+/// Queued BFS entry carrying its index in `nodes`, state, and depth.
+struct Frontier<State> {
+    index: Int,
+    state: State,
+    depth: Int,
+}
+
+/// Mutable-free BFS state threaded through tail-recursive steps.
+struct Search<State, Key> {
+    nodes: [Node<State>],
+    frontier: Queue<Frontier<State>>,
+    visited: Set<Key>,
+    statesExplored: Int,
+    transitionsChecked: Int,
+    maxDepthReached: Int,
+    hitDepthLimit: Bool,
+}
+
+enum StepOutcome<State, Key> {
+    Continue(Search<State, Key>),
+    Done(Result<Summary, Violation<State>>),
+}
+
+/// Pops states breadth-first until the frontier empties, `maxStates` stops the
+/// search, or an invariant fails.
+fn bfs<State, Key: Equal + Hash, C: Allocator>(
+    ctx: C,
+    spec: Spec<State, Key, C>,
+    search: Search<State, Key>,
+): Result<Summary, Violation<State>> {
+    let (popped, rest) = search.frontier.pop(ctx);
+    match (popped) {
+        .None => {
+            .Ok(Summary {
+                statesExplored: search.statesExplored,
+                transitionsChecked: search.transitionsChecked,
+                maxDepthReached: search.maxDepthReached,
+                hitStateLimit: false,
+                hitDepthLimit: search.hitDepthLimit,
+            })
+        },
+        .Some(current) => {
+            let steps = spec.steps;
+            let successors = steps(ctx, current.state);
+            let updated = Search {
+                nodes: search.nodes,
+                frontier: rest,
+                visited: search.visited,
+                statesExplored: search.statesExplored,
+                transitionsChecked: search.transitionsChecked,
+                maxDepthReached: search.maxDepthReached,
+                hitDepthLimit: search.hitDepthLimit,
+            };
+            match (expand(ctx, spec, current, successors, 0, updated)) {
+                .Continue(nextSearch) => bfs(ctx, spec, nextSearch),
+                .Done(outcome) => outcome,
+            }
+        },
+    }
+}
+
+/// Checks each successor of `current` in order. Step invariants run before
+/// `stateKey` deduplication so revisited cycles cannot hide a bad transition.
+fn expand<State, Key: Equal + Hash, C: Allocator>(
+    ctx: C,
+    spec: Spec<State, Key, C>,
+    current: Frontier<State>,
+    successors: [State],
+    at: Int,
+    search: Search<State, Key>,
+): StepOutcome<State, Key> {
+    match (successors.get(at)) {
+        .None => .Continue(search),
+        .Some(after) => {
+            let checked = search.transitionsChecked + 1;
+            let nextDepth = current.depth + 1;
+            match (firstStepFailure(spec.stepInvariants, current.state, after, 0)) {
+                .Some(name) => {
+                    .Done(
+                        .Err(Violation {
+                            kind: .StepInvariant,
+                            name: name,
+                            depth: nextDepth,
+                            trace: traceTo(ctx, search.nodes, current.index, [after]),
+                            statesExplored: search.statesExplored,
+                            transitionsChecked: checked,
+                        }),
+                    )
+                },
+                .None => {
+                    let stateKey = spec.stateKey;
+                    let key = stateKey(ctx, after);
+                    if (search.visited.has(key)) {
+                        let nextSearch = Search {
+                            nodes: search.nodes,
+                            frontier: search.frontier,
+                            visited: search.visited,
+                            statesExplored: search.statesExplored,
+                            transitionsChecked: checked,
+                            maxDepthReached: search.maxDepthReached,
+                            hitDepthLimit: search.hitDepthLimit,
+                        };
+                        expand(ctx, spec, current, successors, at + 1, nextSearch)
+                    } else if (search.statesExplored >= spec.maxStates) {
+                        .Done(
+                            .Ok(Summary {
+                                statesExplored: search.statesExplored,
+                                transitionsChecked: checked,
+                                maxDepthReached: search.maxDepthReached,
+                                hitStateLimit: true,
+                                hitDepthLimit: search.hitDepthLimit,
+                            }),
+                        )
+                    } else {
+                        let explored = search.statesExplored + 1;
+                        let maxDepthReached = if (nextDepth > search.maxDepthReached) {
+                            nextDepth
+                        } else {
+                            search.maxDepthReached
+                        };
+                        match (firstInvariantFailure(spec.invariants, after, 0)) {
+                            .Some(name) => {
+                                .Done(
+                                    .Err(Violation {
+                                        kind: .Invariant,
+                                        name: name,
+                                        depth: nextDepth,
+                                        trace: traceTo(
+                                            ctx,
+                                            search.nodes,
+                                            current.index,
+                                            [after],
+                                        ),
+                                        statesExplored: explored,
+                                        transitionsChecked: checked,
+                                    }),
+                                )
+                            },
+                            .None => {
+                                let nextIndex = search.nodes.length();
+                                let nodes = search
+                                    .nodes
+                                    .push(ctx, Node {
+                                        state: after,
+                                        parent: current.index,
+                                    });
+                                let visited = search.visited.insert(ctx, key);
+                                let canExpand = nextDepth < spec.maxDepth;
+                                let frontier = if (canExpand) {
+                                    search
+                                        .frontier
+                                        .push(ctx, Frontier {
+                                            index: nextIndex,
+                                            state: after,
+                                            depth: nextDepth,
+                                        })
+                                } else {
+                                    search.frontier
+                                };
+                                let hitDepthLimit = search.hitDepthLimit || !canExpand;
+                                let nextSearch = Search {
+                                    nodes: nodes,
+                                    frontier: frontier,
+                                    visited: visited,
+                                    statesExplored: explored,
+                                    transitionsChecked: checked,
+                                    maxDepthReached: maxDepthReached,
+                                    hitDepthLimit: hitDepthLimit,
+                                };
+                                expand(
+                                    ctx,
+                                    spec,
+                                    current,
+                                    successors,
+                                    at + 1,
+                                    nextSearch,
+                                )
+                            },
+                        }
+                    }
+                },
+            }
+        },
+    }
+}
+
+/// The name of the first state invariant returning `false`, or `.None`.
+fn firstInvariantFailure<State>(
+    invariants: [(Str, fn(State) => Bool)],
+    state: State,
+    at: Int,
+): Option<Str> {
+    match (invariants.get(at)) {
+        .None => .None,
+        .Some(entry) => {
+            let (name, check) = entry;
+            if (check(state)) {
+                firstInvariantFailure(invariants, state, at + 1)
+            } else {
+                .Some(name)
+            }
+        },
+    }
+}
+
+/// The name of the first step invariant returning `false`, or `.None`.
+fn firstStepFailure<State>(
+    stepInvariants: [(Str, fn(State, State) => Bool)],
+    before: State,
+    after: State,
+    at: Int,
+): Option<Str> {
+    match (stepInvariants.get(at)) {
+        .None => .None,
+        .Some(entry) => {
+            let (name, check) = entry;
+            if (check(before, after)) {
+                firstStepFailure(stepInvariants, before, after, at + 1)
+            } else {
+                .Some(name)
+            }
+        },
+    }
+}
+
+/// Walks parent pointers from `index` back to `initialState` (`parent == -1`),
+/// returning the shortest counterexample path in forward order.
+fn traceTo<State, C: Allocator>(
+    ctx: C,
+    nodes: [Node<State>],
+    index: Int,
+    acc: [State],
+): [State] {
+    match (nodes.get(index)) {
+        .None => acc.reverse(ctx),
+        .Some(node) => traceTo(ctx, nodes, node.parent, acc.push(ctx, node.state)),
+    }
+}

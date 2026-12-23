@@ -1904,6 +1904,10 @@ impl FnLower<'_> {
                 let node = self.sites.id_of(e);
                 self.try_(ty, base, *kind, node)
             }
+            ExprKind::Forall(_) => self.emit(Type::I1, |dest| Inst::Const {
+                dest,
+                value: Const::Bool(true),
+            }),
 
             ExprKind::Prim { op, prim, args } => self.prim(ty, *op, *prim, args, e.span),
             ExprKind::Unary { op, prim, arg } => {

@@ -1034,7 +1034,11 @@ pub fn run_unfinished<'a>(
             .collect(),
         asserting: module_paths
             .iter()
-            .map(|p| p == "core/testing/assert" || p == "core/testing/check")
+            .map(|p| {
+                p == "core/testing/assert"
+                    || p == "core/testing/check"
+                    || p == "core/testing/statemachine"
+            })
             .collect(),
         module_paths,
         engine_fns: HashMap::default(),

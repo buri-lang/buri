@@ -346,6 +346,7 @@ pub const ERRORS: &[ErrorDoc] = &[
         "effect-carrying-bound",
         "A type that carries an effect satisfies no trait bound"
     ),
+    e!("effect-in-contract", "Contract expressions must be pure"),
     e!(
         "effect-method-call",
         "An effect is performed through a function, not a method",
@@ -449,6 +450,10 @@ pub const ERRORS: &[ErrorDoc] = &[
     e!(
         "float-tuple-index",
         "Two tuple indices in a row lex as a float"
+    ),
+    e!(
+        "forall-outside-contract",
+        "`forall` is legal only inside a contract clause"
     ),
     e!(
         "generator-duplicate-module",
@@ -743,6 +748,10 @@ pub const ERRORS: &[ErrorDoc] = &[
         "networking-unavailable",
         "The network needs a networking-enabled toolchain"
     ),
+    e!(
+        "non-terminating-in-contract",
+        "A recursive function called inside a contract must prove termination"
+    ),
     e!("not-callable", "A call names a function or a lambda"),
     e!("not-indexable", "Indexing is defined on arrays"),
     e!(
@@ -906,6 +915,10 @@ pub const ERRORS: &[ErrorDoc] = &[
         "result-discarded",
         "A `Result` may not be discarded",
         &["language/expressions"]
+    ),
+    e!(
+        "return-outside-ensures",
+        "`return` is legal only inside an `ensures` clause"
     ),
     e!(
         "schema-mismatch",
@@ -1226,6 +1239,10 @@ pub const ERRORS: &[ErrorDoc] = &[
         "A namespace import must be named"
     ),
     e!(
+        "unpaired-termination-clause",
+        "`recurses` and `terminates` must appear together"
+    ),
+    e!(
         "unreachable-alternative",
         "Every alternative of an or-pattern must be reachable"
     ),
@@ -1270,6 +1287,10 @@ pub const ERRORS: &[ErrorDoc] = &[
         "variant-export",
         "An exported enum exports every variant",
         &["language/types"]
+    ),
+    e!(
+        "verification-failed",
+        "Static verification could not prove a contract obligation"
     ),
     e!(
         "visibility-violation",

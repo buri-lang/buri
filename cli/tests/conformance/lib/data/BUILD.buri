@@ -10,6 +10,7 @@ library {
             "test/ordering.buri",
             "test/patterns.buri",
             "test/properties.buri",
+            "test/statemachine.buri",
             "test/steps.buri",
             "test/strings.buri",
             "test/unicode.buri",

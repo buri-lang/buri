@@ -7,7 +7,7 @@
 //! during parsing.
 
 use crate::diagnostics::Span;
-use crate::parsing::flat::{Docs, List, TypeId, TypeList, NONE};
+use crate::parsing::flat::{Docs, ExprId, List, TypeId, TypeList, NONE};
 
 /// A name a declaration introduces, or one segment of a written path.
 ///
@@ -282,12 +282,41 @@ impl Param {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RecurseDir {
+    Increases,
+    Decreases,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum ContractKind {
+    Requires(ExprId),
+    Ensures(ExprId),
+    Recurses { expr: ExprId, dir: RecurseDir },
+    Terminates(ExprId),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Contract {
+    pub kind: ContractKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Invariant {
+    pub expr: ExprId,
+    pub span: Span,
+}
+
 #[derive(Clone, Debug)]
 pub struct FnDecl {
     pub name: Name,
     pub generics: List<GenericParam>,
     pub params: List<Param>,
     pub ret: TypeId,
+    /// Index into `Tree`'s contract-list table, or [`NONE`] when this function
+    /// carries no contracts. Stored as one `u32` sentinel so `Item` stays 72 B.
+    pub contracts: u32,
     /// `None` for a trait or effect method signature, and for the
     /// signature-only declarations the embedded standard library uses for
     /// operations the backend supplies.
@@ -304,6 +333,7 @@ pub struct StructDecl {
     pub name: Name,
     pub generics: List<GenericParam>,
     pub body: StructBody,
+    pub invariants: List<Invariant>,
     pub exported: bool,
     pub span: Span,
     pub docs: Docs,

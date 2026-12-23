@@ -352,6 +352,7 @@ impl<'a> Folder<'a> {
             | ExprKind::Lambda { .. }
             | ExprKind::Closure { .. }
             | ExprKind::Try { .. }
+            | ExprKind::Forall(_)
             | ExprKind::Loop { .. }
             | ExprKind::Continue { .. }
             | ExprKind::CtxLit { .. }

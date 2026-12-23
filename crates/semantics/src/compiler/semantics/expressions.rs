@@ -501,18 +501,73 @@ impl<'a, 'b> Infer<'a, 'b> {
                     self.error_expr(span)
                 }
             },
-            V::Ctx { span } => match self.lookup_local("ctx") {
-                Some(l) => typed::Expr::new(typed::ExprKind::Local(l), self.local_ty(l), span),
-                None => {
-                    // A name nothing in scope declares, reported as one. `ctx`
-                    // is a keyword, so a parameter is the only thing that ever
-                    // puts it in scope, and that is what the fix says.
-                    self.templated("unknown-name", span)
-                        .bind("name", "ctx")
-                        .fix("declare `ctx` as a parameter of this function");
+            V::ReturnValue { span } => {
+                if self.in_ensures {
+                    match self.lookup_local("return") {
+                        Some(l) => {
+                            typed::Expr::new(typed::ExprKind::Local(l), self.local_ty(l), span)
+                        }
+                        None => self.error_expr(span),
+                    }
+                } else {
+                    self.templated("return-outside-ensures", span);
                     self.error_expr(span)
                 }
-            },
+            }
+            V::Forall {
+                name,
+                name_span,
+                ty,
+                cond,
+                body,
+                span,
+            } => {
+                if !self.in_contract {
+                    self.templated("forall-outside-contract", span);
+                }
+                let bound_ty = self.c.elaborate(self.module, &self.generics, ty);
+                let bool_ty = self.prim(Prim::Bool);
+                let scope = self.push_scope();
+                let var = self.new_local(name, bound_ty, name_span);
+                self.bind(name, var);
+                let checked_cond = cond.map(|c| {
+                    let ce = self.check_expr(c, Some(&bool_ty));
+                    let cs = ce.span;
+                    self.unify_at(cs, &ce.ty, &bool_ty, "`forall` condition expects");
+                    ce
+                });
+                let checked_body = self.check_expr(body, Some(&bool_ty));
+                let bs = checked_body.span;
+                self.unify_at(bs, &checked_body.ty, &bool_ty, "`forall` body expects");
+                self.pop_scope(scope);
+                typed::Expr::new(
+                    typed::ExprKind::Forall(Box::new(typed::ForallExpr {
+                        var,
+                        cond: checked_cond,
+                        body: checked_body,
+                    })),
+                    bool_ty,
+                    span,
+                )
+            }
+            V::Ctx { span } => {
+                if self.in_contract {
+                    self.templated("effect-in-contract", span);
+                    return self.error_expr(span);
+                }
+                match self.lookup_local("ctx") {
+                    Some(l) => typed::Expr::new(typed::ExprKind::Local(l), self.local_ty(l), span),
+                    None => {
+                        // A name nothing in scope declares, reported as one. `ctx`
+                        // is a keyword, so a parameter is the only thing that ever
+                        // puts it in scope, and that is what the fix says.
+                        self.templated("unknown-name", span)
+                            .bind("name", "ctx")
+                            .fix("declare `ctx` as a parameter of this function");
+                        self.error_expr(span)
+                    }
+                }
+            }
             V::DotVariant { name, span, .. } => self.check_dot_variant(name, &[], span, expected),
             V::Array { elems, span } => self.check_array(elems, span, expected),
             V::Tuple { elems, span } => {
@@ -577,6 +632,10 @@ impl<'a, 'b> Infer<'a, 'b> {
                 span,
             } => self.check_match(scrutinee, arms, span, expected),
             V::ContextExpr { body, span } => {
+                if self.in_contract {
+                    self.templated("effect-in-contract", span);
+                    return self.error_expr(span);
+                }
                 // A `context` declaration's placement is resolution's to
                 // report, so only the literal is checked here.
                 if !self.may_build_context() {
@@ -1367,6 +1426,25 @@ impl<'a, 'b> Infer<'a, 'b> {
         }] = hir_args.as_slice()
         {
             self.check_literal_operand(f, m.get(), *negative, *at);
+        }
+        if self.in_contract
+            && self
+                .c
+                .tables
+                .fn_info(f)
+                .params
+                .iter()
+                .any(|p| p.role == ParamRole::Ctx)
+        {
+            self.templated("effect-in-contract", span);
+        }
+        if self
+            .c
+            .fn_contracts
+            .get(&f)
+            .is_some_and(|fc| !fc.requires.is_empty())
+        {
+            self.needs_verify = true;
         }
         typed::Expr::new(
             typed::ExprKind::CallFn {
@@ -2819,6 +2897,9 @@ impl<'a, 'b> Infer<'a, 'b> {
         fields: &[InitData],
         span: Span,
     ) -> typed::Expr {
+        if self.c.struct_invariants.contains_key(&con) {
+            self.needs_verify = true;
+        }
         // Which fields a body cut short declares is the parser's guess, so a
         // field named here is neither unknown nor missing: the `}` is the one
         // error.
@@ -3430,11 +3511,12 @@ impl<'a, 'b> Infer<'a, 'b> {
                 let usable = prim
                     .filter(|p| (p.is_integer() || p.is_float()) && (!bitwise || p.is_integer()));
                 if let Some(p) = usable {
-                    if matches!(prim_op, typed::PrimOp::Div | typed::PrimOp::Rem)
-                        && p.is_integer()
-                        && is_zero(&r)
+                    if matches!(prim_op, typed::PrimOp::Div | typed::PrimOp::Rem) && p.is_integer()
                     {
-                        self.report_zero_divisor(r.span);
+                        self.needs_verify = true;
+                        if is_zero(&r) {
+                            self.report_zero_divisor(r.span);
+                        }
                     }
                     return typed::Expr::new(
                         typed::ExprKind::Prim {

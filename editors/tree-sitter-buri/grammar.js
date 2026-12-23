@@ -88,8 +88,27 @@ module.exports = grammar({
       ')',
       ':',
       field('return_type', $._type),
+      optional($._function_contracts),
       choice(field('body', $.block), ';')
     ),
+
+    _function_contracts: $ => repeat1($._function_contract),
+
+    _function_contract: $ => choice($.requires_clause, $.ensures_clause, $.recurses_clause, $.terminates_clause),
+
+    requires_clause: $ => seq('requires', '(', field('expr', $._expression), ')'),
+
+    ensures_clause: $ => seq('ensures', '(', field('expr', $._expression), ')'),
+
+    recurses_clause: $ => seq(
+      'recurses',
+      '(',
+      field('expr', $._expression),
+      field('direction', $.identifier),
+      ')'
+    ),
+
+    terminates_clause: $ => seq('terminates', '(', field('expr', $._expression), ')'),
 
     parameters: $ => choice(
       seq(
@@ -121,13 +140,17 @@ module.exports = grammar({
       choice($.field_declarations_block, $.tuple_fields_block)
     ),
 
-    field_declarations_block: $ => seq('{', optional($.field_declarations), '}'),
+    field_declarations_block: $ => seq('{', optional($.struct_members), '}'),
 
     tuple_fields_block: $ => seq('(', optional($.tuple_fields), ')', ';'),
 
-    field_declarations: $ => seq($.field_declaration, repeat(seq(',', $.field_declaration)), optional(',')),
+    struct_members: $ => seq($._struct_member, repeat(seq(',', $._struct_member)), optional(',')),
+
+    _struct_member: $ => choice($.field_declaration, $.invariant_clause),
 
     field_declaration: $ => seq(optional('export'), field('name', $.identifier), ':', field('type', $._type)),
+
+    invariant_clause: $ => seq('invariant', '(', field('expr', $._expression), ')'),
 
     tuple_fields: $ => seq($.tuple_field, repeat(seq(',', $.tuple_field)), optional(',')),
 
@@ -361,6 +384,8 @@ module.exports = grammar({
       $._literal,
       $.identifier,
       $.self_expression,
+      $.return_expression,
+      $.forall_expression,
       $.ctx_expression,
       $.variant_expression,
       $.unit_expression,
@@ -370,6 +395,21 @@ module.exports = grammar({
     ),
 
     self_expression: $ => 'self',
+
+    return_expression: $ => 'return',
+
+    forall_expression: $ => seq(
+      'forall',
+      '(',
+      field('name', $.identifier),
+      ':',
+      field('type', $._type),
+      ')',
+      '(',
+      field('expr', $._expression),
+      optional(seq('=>', field('consequent', $._expression))),
+      ')'
+    ),
 
     ctx_expression: $ => 'ctx',
 

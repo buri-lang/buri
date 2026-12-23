@@ -340,3 +340,50 @@ fn the_corpus_covers_the_nested_alternation() {
         "expected at least one exhaustive match built from a nested alternation"
     );
 }
+
+/// Replays every certificate vector exported by `formal/CertVectors.lean`
+/// against `buri_verify::cert::check` so the Rust checker and Lean 4
+/// formalization (`formal/Buri/Verify/Cert.lean`) never drift apart.
+#[test]
+fn lean_certificate_vectors_match() {
+    use buri::compiler::verify::cert::{self, sexpr};
+
+    let path = repo_root().join("formal/vectors/cert.txt");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+    let vectors = sexpr::parse_vectors(&text).unwrap_or_else(|e| panic!("parse cert vectors: {e}"));
+    assert!(
+        vectors.len() >= 90,
+        "expected >= 90 cert vectors, got {}",
+        vectors.len()
+    );
+    let mut ok_count = 0usize;
+    let mut err_count = 0usize;
+    for v in &vectors {
+        let got = cert::check(&v.env, &v.proof);
+        match &v.verdict {
+            sexpr::Verdict::Ok(expected) => {
+                assert_eq!(
+                    got.as_ref(),
+                    Some(expected),
+                    "vector #{} ({}) disagreed on OK verdict",
+                    v.id,
+                    v.name
+                );
+                ok_count += 1;
+            }
+            sexpr::Verdict::Err => {
+                assert_eq!(
+                    got, None,
+                    "vector #{} ({}) should have been rejected",
+                    v.id, v.name
+                );
+                err_count += 1;
+            }
+        }
+    }
+    assert!(
+        ok_count >= 40 && err_count >= 40,
+        "expected balanced OK/ERR vectors, got {ok_count} OK and {err_count} ERR"
+    );
+}

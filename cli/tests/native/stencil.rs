@@ -2221,6 +2221,7 @@ const CORPUS_COMPILES: &[&str] = &[
     "data/ordering.buri",
     "data/patterns.buri",
     "data/properties.buri",
+    "data/statemachine.buri",
     "data/steps.buri",
     "data/strings.buri",
     "data/unicode.buri",

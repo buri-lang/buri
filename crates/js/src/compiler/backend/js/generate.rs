@@ -3026,6 +3026,7 @@ impl<'a> Gen<'a> {
                 });
                 Expr::ident(name)
             }
+            ExprKind::Forall(_) => Expr::Bool(true),
             ExprKind::Try { base, .. } => {
                 // `?` is the only early exit in the language. `.Err(e)` and
                 // `.None` are both the value itself, so the failure case

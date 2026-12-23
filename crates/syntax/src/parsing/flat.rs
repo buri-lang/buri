@@ -48,7 +48,8 @@
 use crate::diagnostics::{FileId, SourceText, Span};
 use crate::parsing::lexer::{text_of, Literals};
 use crate::parsing::tree::{
-    BinOp, FieldDecl, FnDecl, GenericParam, ImportSpec, Param, TupleField, UnOp, Variant,
+    BinOp, Contract, FieldDecl, FnDecl, GenericParam, ImportSpec, Invariant, Param, TupleField,
+    UnOp, Variant,
 };
 
 /// `s`, moved to file `to`.
@@ -134,6 +135,8 @@ pub enum Kind {
     Template,
     Ident,
     SelfValue,
+    ReturnValue,
+    Forall,
     Ctx,
     DotVariant,
     Unit,
@@ -546,6 +549,16 @@ pub struct PatPayloadData {
     pub len: u32,
 }
 
+/// A `forall (name: Type) (cond => body)` quantifier expression.
+/// `cond` is [`NONE`] when no `=>` antecedent is written.
+#[derive(Clone, Copy, Debug)]
+pub struct ForallData {
+    pub name: Location,
+    pub ty: TypeId,
+    pub cond: u32,
+    pub body: ExprId,
+}
+
 const _: () = assert!(std::mem::size_of::<BlockData>() == 24);
 const _: () = assert!(std::mem::size_of::<StmtData>() == 24);
 const _: () = assert!(std::mem::size_of::<ArmData>() == 20);
@@ -605,6 +618,7 @@ pub struct Tree {
     ctxb: Vec<CtxBodyData>,
     ctxbind: Vec<CtxBindData>,
     ppay: Vec<PatPayloadData>,
+    foralls: Vec<ForallData>,
 
     types: Vec<TypeData>,
 
@@ -636,6 +650,9 @@ pub struct Tree {
     /// module's item list, not here.
     methods: Vec<FnDecl>,
     specs: Vec<ImportSpec>,
+    contracts: Vec<Contract>,
+    contract_lists: Vec<List<Contract>>,
+    invariants: Vec<Invariant>,
     /// Every doc comment line in the file, `///` and `//!` alike, as the
     /// location of its text. The lexer writes it and the tree adopts it whole.
     docs: Vec<Location>,
@@ -710,6 +727,7 @@ impl Tree {
             ctxb: Vec::new(),
             ctxbind: Vec::new(),
             ppay: Vec::with_capacity(per(1, 96)),
+            foralls: Vec::new(),
             types: Vec::with_capacity(per(23, 100)),
             ints: Vec::new(),
             floats: Vec::new(),
@@ -722,6 +740,9 @@ impl Tree {
             variants: Vec::with_capacity(per(1, 220)),
             methods: Vec::with_capacity(per(1, 220)),
             specs: Vec::with_capacity(per(1, 87)),
+            contracts: Vec::new(),
+            contract_lists: Vec::new(),
+            invariants: Vec::new(),
             docs: Vec::new(),
         }
     }
@@ -877,6 +898,33 @@ impl Tree {
 
     pub fn type_list(&self, l: TypeList) -> &[TypeId] {
         self.slice(&self.tkids, l.start, l.len)
+    }
+
+    /// The contracts attached to a function declaration.
+    pub fn fn_contracts(&self, id: u32) -> &[Contract] {
+        if id == NONE {
+            return &[];
+        }
+        let Some(&list) = self.contract_lists.get(id as usize) else {
+            return &[];
+        };
+        self.list(list)
+    }
+
+    /// Record a non-empty contract list, returning [`NONE`] when empty.
+    pub fn push_contract_list(&mut self, list: List<Contract>) -> u32 {
+        if list.is_empty() {
+            return NONE;
+        }
+        let id = self.contract_lists.len() as u32;
+        self.contract_lists.push(list);
+        id
+    }
+
+    pub fn push_forall(&mut self, data: ForallData) -> u32 {
+        let id = self.foralls.len() as u32;
+        self.foralls.push(data);
+        id
     }
 
     /// The elements of one of a declaration's lists.
@@ -1118,6 +1166,23 @@ impl Tree {
                 }
             }
             Kind::SelfValue => ExprView::SelfValue { span },
+            Kind::ReturnValue => ExprView::ReturnValue { span },
+            Kind::Forall => {
+                let data = self.foralls.get(p[0] as usize).copied().unwrap_or(ForallData {
+                    name: MISSING_NAME,
+                    ty: TypeId(0),
+                    cond: NONE,
+                    body: ExprId(0),
+                });
+                ExprView::Forall {
+                    name: self.text(data.name),
+                    name_span: self.span_of(data.name),
+                    ty: data.ty,
+                    cond: self.opt(data.cond),
+                    body: data.body,
+                    span,
+                }
+            }
             Kind::Ctx => ExprView::Ctx { span },
             Kind::DotVariant => {
                 let at = Location {
@@ -1505,6 +1570,12 @@ impl Tree {
             }
             at(&mut s.span);
         }
+        for c in &mut self.contracts {
+            at(&mut c.span);
+        }
+        for inv in &mut self.invariants {
+            at(&mut inv.span);
+        }
     }
 
     /// Take the lexer's literal tables as this tree's, so a literal token's
@@ -1590,6 +1661,8 @@ arena!(TupleField, tfields);
 arena!(Variant, variants);
 arena!(FnDecl, methods);
 arena!(ImportSpec, specs);
+arena!(Contract, contracts);
+arena!(Invariant, invariants);
 
 // ---------------------------------------------------------------------------
 // Views
@@ -1635,6 +1708,17 @@ pub enum ExprView<'t> {
         span: Span,
     },
     SelfValue {
+        span: Span,
+    },
+    ReturnValue {
+        span: Span,
+    },
+    Forall {
+        name: &'t str,
+        name_span: Span,
+        ty: TypeId,
+        cond: Option<ExprId>,
+        body: ExprId,
         span: Span,
     },
     Ctx {

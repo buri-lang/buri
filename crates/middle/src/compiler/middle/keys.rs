@@ -572,6 +572,16 @@ fn expr(h: &mut Hasher, s: &Names, e: &Expr) {
             expr(h, s, base);
             h.word(*kind as u64);
         }
+        ExprKind::Forall(q) => {
+            h.word(q.var.index() as u64);
+            if let Some(c) = &q.cond {
+                h.word(1);
+                expr(h, s, c);
+            } else {
+                h.word(0);
+            }
+            expr(h, s, &q.body);
+        }
         ExprKind::Continue { func, entry, args } => {
             match func {
                 Some(f) => {
