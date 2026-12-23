@@ -205,6 +205,8 @@ impl<'ctx> At<'ctx> {
         add LLVMBuildAdd, sub LLVMBuildSub, mul LLVMBuildMul, and LLVMBuildAnd,
         /// A multiply whose signed answer doesn't wrap.
         nsw_mul LLVMBuildNSWMul,
+        /// A multiply whose unsigned answer doesn't wrap.
+        nuw_mul LLVMBuildNUWMul,
         /// An add whose unsigned answer doesn't wrap.
         nuw_add LLVMBuildNUWAdd,
         or LLVMBuildOr, xor LLVMBuildXor, shl LLVMBuildShl,
@@ -213,6 +215,23 @@ impl<'ctx> At<'ctx> {
         /// An arithmetic (sign-filling) right shift.
         ashr LLVMBuildAShr,
         sdiv LLVMBuildSDiv, udiv LLVMBuildUDiv, srem LLVMBuildSRem, urem LLVMBuildURem,
+    }
+
+    /// A multiply whose answer wraps neither signed nor unsigned.
+    pub fn nuw_nsw_mul(self, l: IntValue<'ctx>, r: IntValue<'ctx>, name: &str) -> IntValue<'ctx> {
+        let (l, r) = (l.as_value_ref(), r.as_value_ref());
+        // SAFETY: `l` and `r` are integers of one type; `LLVMSetNUW` is called
+        // only on a non-constant instruction.
+        int(
+            unsafe {
+                let v = llvm::LLVMBuildNSWMul(self.raw(), l, r, NONE);
+                if !llvm::LLVMIsAInstruction(v).is_null() {
+                    llvm::LLVMSetNUW(v, 1);
+                }
+                v
+            },
+            name,
+        )
     }
     unary! { int, IntValue: neg LLVMBuildNeg, not LLVMBuildNot }
 
@@ -860,14 +879,18 @@ pub struct Intrinsic(u32);
 /// per version, so [`known`] looks each name up once per process.
 pub struct Known {
     pub align: u32,
+    pub captures: u32,
     pub cold: u32,
     pub memory: u32,
     pub mustprogress: u32,
     pub noalias: u32,
+    pub nonnull: u32,
     pub inlinehint: u32,
     pub noinline: u32,
     pub noreturn: u32,
+    pub noundef: u32,
     pub nounwind: u32,
+    pub range: u32,
     pub readonly: u32,
     pub speculatable: u32,
     pub sret: u32,
@@ -905,14 +928,18 @@ impl Known {
         };
         let known = Known {
             align: attr("align"),
+            captures: attr("captures"),
             cold: attr("cold"),
             memory: attr("memory"),
             mustprogress: attr("mustprogress"),
             noalias: attr("noalias"),
+            nonnull: attr("nonnull"),
             inlinehint: attr("inlinehint"),
             noinline: attr("noinline"),
             noreturn: attr("noreturn"),
+            noundef: attr("noundef"),
             nounwind: attr("nounwind"),
+            range: attr("range"),
             readonly: attr("readonly"),
             speculatable: attr("speculatable"),
             sret: attr("sret"),
@@ -937,14 +964,18 @@ impl Known {
         // new row can't be left out of the check.
         let Known {
             align,
+            captures,
             cold,
             memory,
             mustprogress,
             noalias,
+            nonnull,
             inlinehint,
             noinline,
             noreturn,
+            noundef,
             nounwind,
+            range,
             readonly,
             speculatable,
             sret,
@@ -967,14 +998,18 @@ impl Known {
         } = &known;
         let ids = [
             align,
+            captures,
             cold,
             memory,
             mustprogress,
             noalias,
+            nonnull,
             inlinehint,
             noinline,
             noreturn,
+            noundef,
             nounwind,
+            range,
             readonly,
             speculatable,
             sret,

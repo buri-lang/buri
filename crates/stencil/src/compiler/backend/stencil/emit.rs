@@ -522,14 +522,16 @@ impl<'a> Jit<'a> {
                 variant,
                 field,
             } => {
-                let at = self
-                    .enum_layout(prog, *ty)
-                    .variants
-                    .get(*variant)
-                    .get(*field)
-                    .bytes();
-                let src = st.at(*agg) + at;
+                let l = self.enum_layout(prog, *ty);
+                let at = l.variants.get(*variant).get(*field).bytes();
                 let w = self.width_of(prog, code.ty_of(*dest));
+                if matches!(l.repr, EnumRepr::PointerNiche { .. }) {
+                    if w > 0 {
+                        self.ptr_load(st.at(*dest), st.at(*agg), at, w);
+                    }
+                    return;
+                }
+                let src = st.at(*agg) + at;
                 let head = prog.types.enum_head(*ty);
                 if self.boxes(&head.ty, &head.payload(self.tables, *variant, *field)) {
                     self.unbox_from(st.at(*dest), src, w);
@@ -733,18 +735,34 @@ impl<'a> Jit<'a> {
             } => {
                 let (li, ld) = (st.loc(*index), st.home(*dest));
                 // `reads_register` lets any element's index be a register, and
-                // only an `Int` element's destination.
-                if code.ty_of(*dest) == ir::Type::I64 && (li != Loc::Frame || ld != Loc::Frame) {
-                    self.emit(
-                        &key!["eload/8/", li.tag(), ld.tag()],
-                        &[
-                            Lit::D.of(u64::from(st.at(*dest))),
-                            Lit::A.of(u64::from(st.at(*array))),
-                            Lit::B.of(u64::from(st.at(*index))),
-                            Jump::Cont.to(V::Fall),
-                        ],
-                    );
-                    return;
+                // scalar element loads (`F64` into `g0..g2`, integer/bool/char
+                // into `r0..r2`) write straight into their destination register.
+                if let Some((is_f64, w)) = super::jit::elem_reg_ty(code.ty_of(*dest)) {
+                    if is_f64 && matches!(ld, Loc::Reg(_)) {
+                        self.emit(
+                            &key!["eloadf/", li.tag(), ld.tag()],
+                            &[
+                                Lit::D.of(u64::from(st.at(*dest))),
+                                Lit::A.of(u64::from(st.at(*array))),
+                                Lit::B.of(u64::from(st.at(*index))),
+                                Jump::Cont.to(V::Fall),
+                            ],
+                        );
+                        return;
+                    }
+                    if li != Loc::Frame || ld != Loc::Frame {
+                        let fam = if w == 8 { "eload/" } else { "eloadz/" };
+                        self.emit(
+                            &key![fam, w, "/", li.tag(), ld.tag()],
+                            &[
+                                Lit::D.of(u64::from(st.at(*dest))),
+                                Lit::A.of(u64::from(st.at(*array))),
+                                Lit::B.of(u64::from(st.at(*index))),
+                                Jump::Cont.to(V::Fall),
+                            ],
+                        );
+                        return;
+                    }
                 }
                 let (_, w, _) = self.list_elem(prog, *ty);
                 self.elem_load(st.at(*dest), st.at(*array), st.at(*index), li.reg(), w);
@@ -786,17 +804,31 @@ impl<'a> Jit<'a> {
                 value,
             } => {
                 let (li, lv) = (st.loc(*index), st.loc(*value));
-                if code.ty_of(*value) == ir::Type::I64 && (li != Loc::Frame || lv != Loc::Frame) {
-                    self.emit(
-                        &key!["estore/8/", li.tag(), lv.tag()],
-                        &[
-                            Lit::D.of(u64::from(st.at(*value))),
-                            Lit::A.of(u64::from(st.at(*array))),
-                            Lit::B.of(u64::from(st.at(*index))),
-                            Jump::Cont.to(V::Fall),
-                        ],
-                    );
-                    return;
+                if let Some((is_f64, w)) = super::jit::elem_reg_ty(code.ty_of(*value)) {
+                    if is_f64 && matches!(lv, Loc::Reg(_)) {
+                        self.emit(
+                            &key!["estoref/", li.tag(), lv.tag()],
+                            &[
+                                Lit::D.of(u64::from(st.at(*value))),
+                                Lit::A.of(u64::from(st.at(*array))),
+                                Lit::B.of(u64::from(st.at(*index))),
+                                Jump::Cont.to(V::Fall),
+                            ],
+                        );
+                        return;
+                    }
+                    if li != Loc::Frame || lv != Loc::Frame {
+                        self.emit(
+                            &key!["estore/", w, "/", li.tag(), lv.tag()],
+                            &[
+                                Lit::D.of(u64::from(st.at(*value))),
+                                Lit::A.of(u64::from(st.at(*array))),
+                                Lit::B.of(u64::from(st.at(*index))),
+                                Jump::Cont.to(V::Fall),
+                            ],
+                        );
+                        return;
+                    }
                 }
                 let (_, w, _) = self.list_elem(prog, *ty);
                 // `reads_register` lets any element's index be a register.
@@ -1090,6 +1122,38 @@ impl<'a> Jit<'a> {
         fields: &[ir::ValueId],
     ) {
         let d = st.at(dest);
+        let l = self.enum_layout(prog, e);
+        if let EnumRepr::PointerNiche {
+            empty_variant,
+            payload_size,
+            ..
+        } = l.repr
+        {
+            if variant == empty_variant {
+                self.imm_to(d, 0);
+                return;
+            }
+            let offs: Vec<At> = l.variants.get(variant).as_slice().to_vec();
+            let (block, one) = (st.scratch, st.scratch + 8);
+            self.imm_to(one, 1);
+            self.emit(
+                "elemalloc",
+                &[
+                    Lit::D.of(u64::from(block)),
+                    Lit::A.of(u64::from(one)),
+                    Lit::P.of(u64::from(payload_size.max(1))),
+                    Jump::Cont0.to(V::Fall),
+                ],
+            );
+            for (f, o) in fields.iter().zip(offs) {
+                let w = self.width_of(prog, code.ty_of(*f));
+                if w > 0 {
+                    self.ptr_store(st.at(*f), block, o.bytes(), w);
+                }
+            }
+            self.mv(d, block, 8);
+            return;
+        }
         self.put_enum(prog, st, d, e, variant, |s, st, offs, owner, ftys| {
             for ((f, o), t) in fields.iter().zip(offs.iter().copied()).zip(ftys) {
                 let w = s.width_of(prog, code.ty_of(*f));
@@ -1132,6 +1196,7 @@ impl<'a> Jit<'a> {
                     payload(self, st, offs, owner, &ftys);
                 }
             }
+            EnumRepr::PointerNiche { .. } => {}
         }
     }
 
@@ -1306,6 +1371,22 @@ impl<'a> Jit<'a> {
                         Lit::A.of((a + null_at.bytes()) as u64),
                         Lit::N.of(VariantId::NONE.index() as u64),
                         Lit::P.of(VariantId::SOME.index() as u64),
+                        Jump::Cont.to(V::Fall),
+                    ],
+                );
+            }
+            EnumRepr::PointerNiche {
+                empty_variant,
+                box_variant,
+                ..
+            } => {
+                self.emit(
+                    "niche_tag",
+                    &[
+                        Lit::D.of(d as u64),
+                        Lit::A.of(a as u64),
+                        Lit::N.of(empty_variant.index() as u64),
+                        Lit::P.of(box_variant.index() as u64),
                         Jump::Cont.to(V::Fall),
                     ],
                 );
@@ -1521,6 +1602,104 @@ impl<'a> Jit<'a> {
         compound && depth >= RC_INLINE && !light
     }
 
+    /// Fuses `[IncRef(f1), ..., IncRef(fm), DecRef(agg)]` when `agg` is a
+    /// [`EnumRepr::PointerNiche`] value and `f1..fm` are every counted payload
+    /// field unpacked from `agg`'s box variant.
+    ///
+    /// When `agg` is uniquely owned (`rc == 1`, unmarked), its children keep
+    /// the counts the node already held and only the node's shell block is
+    /// freed — zero child RC traffic and no drop-helper call. When `agg` is
+    /// shared, the slow path retains each field and releases `agg` as usual.
+    ///
+    /// Returns the number of following non-skipped instructions consumed
+    /// (`m`, covering the remaining `m - 1` `IncRef`s and the `DecRef`), or
+    /// `0` when the sequence does not match.
+    pub(super) fn try_pointer_niche_unpack(
+        &mut self,
+        prog: &ir::Program,
+        code: &ir::Code,
+        st: &mut Fn2,
+        block: &ir::Block,
+        start: usize,
+        skip: &[bool],
+    ) -> usize {
+        // Zero-allocation scan: almost all `IncRef`s are not immediately
+        // followed by a `DecRef` of a `PointerNiche` enum.
+        let mut inc_count = 0usize;
+        let mut iter = block.insts.iter().zip(skip.iter()).skip(start);
+        let agg = loop {
+            match iter.next() {
+                Some((ir::Inst::IncRef { .. }, false)) => inc_count += 1,
+                Some((ir::Inst::DecRef { value }, false)) => break *value,
+                _ => return 0,
+            }
+        };
+        let agg_ty = match code.ty_of(agg) {
+            ir::Type::Agg(agg_ty) => agg_ty,
+            _ => return 0,
+        };
+        let ty = prog.type_info(agg_ty.id()).ty;
+        let Some((_, counted_fields)) = self.pointer_niche_counted(&ty) else {
+            return 0;
+        };
+        if inc_count != counted_fields.len() {
+            return 0;
+        }
+        let inc_insts = block
+            .insts
+            .get(start..start + inc_count)
+            .unwrap_or_default();
+        let is_inc = |v: ir::ValueId| {
+            inc_insts
+                .iter()
+                .any(|inst| matches!(inst, ir::Inst::IncRef { value } if *value == v))
+        };
+        let mut matched: Vec<FieldId> = Vec::with_capacity(inc_count);
+        for (_, blk) in code.iter() {
+            for inst in &blk.insts {
+                if let ir::Inst::GetPayload {
+                    dest,
+                    agg: src,
+                    field,
+                    ..
+                } = *inst
+                {
+                    if src == agg && is_inc(dest) {
+                        matched.push(field);
+                    }
+                }
+            }
+        }
+        if !counted_fields.iter().all(|f| matched.contains(f)) {
+            return 0;
+        }
+        #[cfg(debug_assertions)]
+        self.allow_call();
+        let ptr_slot = st.at(agg);
+        let (shared, done) = (st.label(), st.label());
+        let (key, mask) = self.count_key(UNIQUE, None);
+        self.emit(
+            key,
+            &[
+                Lit::A.of(u64::from(ptr_slot)),
+                mask,
+                Jump::T.to(V::Fall),
+                Jump::F.to(V::Blk(shared)),
+            ],
+        );
+        self.count_block(st, ptr_slot, None, Op::Release, None);
+        self.emit("jump", &[Jump::T.to(V::Blk(done))]);
+        let here = self.label_here();
+        st.place(shared, here);
+        for inst in inc_insts {
+            self.inst(prog, code, st, inst);
+        }
+        self.rc(prog, code, st, agg, Op::Release);
+        let here = self.label_here();
+        st.place(done, here);
+        inc_count
+    }
+
     /// `op` on one nullable block pointer, with the glue its contents need. The
     /// pointer is at frame offset `at`, or with `field`, at that offset into
     /// the block whose address is at frame offset `at`.
@@ -1546,6 +1725,9 @@ impl<'a> Jit<'a> {
             Glue::Env => (op != Op::Retain).then(|| self.helper(Helper::Env { op })),
             Glue::Elems(elem) => (op != Op::Retain && self.rc_counted(elem))
                 .then(|| self.helper(Helper::Elems { ty: *elem, op })),
+            Glue::PointerNiche(ty) => (op != Op::Retain
+                && !self.rc_pointer_niche_fields(ty).is_empty())
+            .then(|| self.helper(Helper::PointerNiche { ty: *ty, op })),
         };
         self.count_block(st, at, field, op, glue)
     }
@@ -1690,39 +1872,41 @@ impl<'a> Jit<'a> {
         // than loading the slot it was just stored to (`Fn2::r2_for`).
         let to_r2 = st.r2_for == Some(dest);
         let ld = if to_r2 { Loc::Reg(Reg::R2) } else { ld };
-        let key = key![
-            "bin/",
-            name,
-            "/",
-            tag,
-            "/",
-            la.tag(),
-            lb.tag(),
-            "/",
-            ld.tag()
-        ];
-        // `sources.rs` generates every operation at every type and location
-        // the IR can ask for, so the key is always in the library.
-        // At most one operand is an immediate (`Jit::constants`), and only a
-        // `k - x` has it on the left.
-        let k = constant(st, if la == Loc::Imm { lhs } else { rhs });
-        self.emit(
-            &key,
-            &[
-                Lit::A.of(a as u64),
-                Lit::B.of(b as u64),
-                Lit::D.of(d as u64),
-                Word::K.lit(k),
-                Jump::Cont.to(V::Fall),
-                // A 128-bit divide is a *call* — the runtime owns it
-                // (`sources.rs::wide`) — so its stencil has the
-                // zero-register prototype and names its continuation
-                // `JIT_CONT0`. Binding both costs nothing: `emit` looks a
-                // hole up by name and a stencil that has neither ignores
-                // the other.
-                Jump::Cont0.to(V::Fall),
-            ],
-        );
+        if !self.binary_pow2(st, op, scalar, (la, ld), (a, d), rhs) {
+            let key = key![
+                "bin/",
+                name,
+                "/",
+                tag,
+                "/",
+                la.tag(),
+                lb.tag(),
+                "/",
+                ld.tag()
+            ];
+            // `sources.rs` generates every operation at every type and location
+            // the IR can ask for, so the key is always in the library.
+            // At most one operand is an immediate (`Jit::constants`), and only a
+            // `k - x` has it on the left.
+            let k = constant(st, if la == Loc::Imm { lhs } else { rhs });
+            self.emit(
+                &key,
+                &[
+                    Lit::A.of(a as u64),
+                    Lit::B.of(b as u64),
+                    Lit::D.of(d as u64),
+                    Word::K.lit(k),
+                    Jump::Cont.to(V::Fall),
+                    // A 128-bit divide is a *call* — the runtime owns it
+                    // (`sources.rs::wide`) — so its stencil has the
+                    // zero-register prototype and names its continuation
+                    // `JIT_CONT0`. Binding both costs nothing: `emit` looks a
+                    // hole up by name and a stencil that has neither ignores
+                    // the other.
+                    Jump::Cont0.to(V::Fall),
+                ],
+            );
+        }
         if to_r2 {
             self.emit(
                 &key!["stw/r", Reg::R2],
@@ -1733,6 +1917,79 @@ impl<'a> Jit<'a> {
                 at: self.region.code_addr(),
             });
         }
+    }
+
+    /// Strength-reduces integer `Div`/`Rem` by a positive power-of-two constant
+    /// `rhs` (`bin/shr` / `bin/and` for unsigned; `sdiv2` / `srem2` / `sdivp2`
+    /// / `sremp2` for signed), preserving divide-by-zero and
+    /// truncation-toward-zero semantics.
+    fn binary_pow2(
+        &mut self,
+        st: &Fn2,
+        op: BinOp,
+        scalar: Scalar,
+        (la, ld): (Loc, Loc),
+        (a, d): (u32, u32),
+        rhs: ir::ValueId,
+    ) -> bool {
+        if !matches!(op, BinOp::Div | BinOp::Rem) {
+            return false;
+        }
+        let (tag, bits, signed) = prim_tag(scalar);
+        if scalar.is_float() || bits > 64 {
+            return false;
+        }
+        let Some(k) = (*st.constants.get(rhs)).filter(|k| k.is_power_of_two()) else {
+            return false;
+        };
+        let shift = k.trailing_zeros();
+        if !signed {
+            let (op_name, arg_k) = if op == BinOp::Div {
+                ("shr", u64::from(shift))
+            } else {
+                ("and", k - 1)
+            };
+            let key = key!["bin/", op_name, "/", tag, "/", la.tag(), "i/", ld.tag()];
+            self.emit(
+                &key,
+                &[
+                    Lit::A.of(u64::from(a)),
+                    Lit::D.of(u64::from(d)),
+                    Word::K.lit(arg_k),
+                    Jump::Cont.to(V::Fall),
+                ],
+            );
+            return true;
+        }
+        if k < 2 || shift >= bits - 1 {
+            return false;
+        }
+        if k == 2 {
+            let stem = if op == BinOp::Div { "sdiv2" } else { "srem2" };
+            let key = key![stem, "/", tag, "/", la.tag(), "/", ld.tag()];
+            self.emit(
+                &key,
+                &[
+                    Lit::A.of(u64::from(a)),
+                    Lit::D.of(u64::from(d)),
+                    Jump::Cont.to(V::Fall),
+                ],
+            );
+            return true;
+        }
+        let stem = if op == BinOp::Div { "sdivp2" } else { "sremp2" };
+        let key = key![stem, "/", tag, "/", la.tag(), "/", ld.tag()];
+        self.emit(
+            &key,
+            &[
+                Lit::A.of(u64::from(a)),
+                Lit::D.of(u64::from(d)),
+                Lit::N.of(u64::from(64 - shift)),
+                Lit::P.of(u64::from(shift)),
+                Jump::Cont.to(V::Fall),
+            ],
+        );
+        true
     }
 
     #[allow(
@@ -1947,6 +2204,19 @@ impl<'a> Jit<'a> {
             }
             route::Body::Alloc => self.imm_to(d, 0),
             route::Body::Allocate => self.mv(d, at(1), 8),
+            route::Body::MathUnary(op) => {
+                let la = args.first().map_or(Loc::Frame, |v| st.loc(*v)).tag();
+                let ld = st.home(dest).tag();
+                let key = key![op.stem(), "/f64/", la, "/", ld];
+                self.emit(
+                    &key,
+                    &[
+                        Lit::A.of(u64::from(at(0))),
+                        Lit::D.of(u64::from(d)),
+                        Jump::Cont.to(V::Fall),
+                    ],
+                );
+            }
             // `"text".concat(ctx, s)`: the `strcat` stencil, which needs to
             // know the left side is a literal, and only the caller knows.
             route::Body::Concat(room) if str_literal(code, st, args.first()) => {
@@ -2361,8 +2631,11 @@ impl<'a> Jit<'a> {
                 let mut src = st.at(*on);
                 let mut fusedw: Option<usize> = None;
                 let mut null_case: Option<u64> = None;
-                if let Some((agg, e)) = plan.tagsw {
-                    let (off, w, niche) = self.tag_field(prog, st, agg, e);
+                let tagsw_info = plan.tagsw.map(|(agg, e)| self.tag_field(prog, st, agg, e));
+                if self.try_switch_jump_table(st, *on, tagsw_info, cases, default.as_ref()) {
+                    return;
+                }
+                if let Some((off, w, niche)) = tagsw_info {
                     let s0 = st.scratch + 24;
                     if niche {
                         fusedw = Some(self.lib.known.tag_eq);
@@ -2464,6 +2737,75 @@ impl<'a> Jit<'a> {
             }
             Term::Unreachable => self.emit("unreachable", &[]),
         }
+    }
+
+    /// ARM64 dense `Switch` dispatch via an inline branch table: one indexed
+    /// load/move into `x8`, optional lower-bound subtraction and unsigned range
+    /// check to `default`, then `adr x9, .+12; add x9, x9, x8, lsl #2; br x9`
+    /// into a contiguous table of `b <case>` entries. Emits all words in a
+    /// single [`Jit::put_code`] call so branch islands never split the table.
+    fn try_switch_jump_table(
+        &mut self,
+        st: &Fn2,
+        on: ir::ValueId,
+        tagsw: Option<(u32, u32, bool)>,
+        cases: &[(u64, Target)],
+        default: Option<&Target>,
+    ) -> bool {
+        if !self.target.is_arm64() || matches!(tagsw, Some((_, _, true))) {
+            return false;
+        }
+        let Some((min_k, entries, def)) = switch_table_plan(cases, default) else {
+            return false;
+        };
+        let load_word = match tagsw {
+            Some((off, w, false)) => match arm64_switch_load(off, w) {
+                Some(word) => word,
+                None => return false,
+            },
+            _ => match st.read_reg(on) {
+                Some(r) => 0xaa00_03e8 | (((r as u32) + 1) << 16),
+                None => match arm64_switch_load(st.at(on), 8) {
+                    Some(word) => word,
+                    None => return false,
+                },
+            },
+        };
+        let span = entries.len() as u32;
+        let mut words: Vec<u32> = Vec::with_capacity(8 + entries.len());
+        words.push(load_word);
+        if min_k > 0 {
+            words.push(0xd100_0108 | ((min_k as u32) << 10));
+        }
+        let def_word = if def.is_some() {
+            words.push(0xf100_011f | (((span - 1) & 0xfff) << 10));
+            words.push(0x5400_0049);
+            let idx = words.len();
+            words.push(0x1400_0000);
+            Some(idx)
+        } else {
+            None
+        };
+        words.push(0x1000_0069);
+        words.push(0x8b08_0929);
+        words.push(0xd61f_0120);
+        let table_word = words.len();
+        words.resize(table_word + entries.len(), 0x1400_0000);
+        let mut bytes = Vec::with_capacity(words.len() * 4);
+        for w in &words {
+            bytes.extend_from_slice(&w.to_le_bytes());
+        }
+        let base = self.put_code(&bytes);
+        if let (Some(idx), Some(fallback)) = (def_word, def) {
+            self.push_block_fix(base + (idx as u64) * 4, Label::of(hop(st, fallback)));
+        }
+        for (i, entry) in entries.into_iter().enumerate() {
+            self.push_block_fix(
+                base + ((table_word + i) as u64) * 4,
+                Label::of(hop(st, entry)),
+            );
+        }
+        true
     }
 
     /// A branch on a condition: either the `br` stencil reading a materialised
@@ -2641,6 +2983,9 @@ impl<'a> Jit<'a> {
             // Only `Option` has the niche: a null pointer is `.None`.
             EnumRepr::Niche { null_at, .. } => {
                 (base + null_at.bytes(), VariantId::NONE.index() as u32, true)
+            }
+            EnumRepr::PointerNiche { empty_variant, .. } => {
+                (base, empty_variant.index() as u32, true)
             }
         }
     }
@@ -3043,6 +3388,14 @@ impl<'a> Jit<'a> {
                 self.imm_to(ret0, 0);
                 self.imm_to(ret0 + 8, 0);
             }
+            route::Body::MathUnary(op) => self.emit(
+                &key![op.stem(), "/f64/f/f"],
+                &[
+                    Lit::A.of(u64::from(p(0))),
+                    Lit::D.of(u64::from(ret0)),
+                    Jump::Cont.to(V::Fall),
+                ],
+            ),
             // The surfaces this backend open-codes, which reach it as a call
             // to the `Body::Runtime` function whose body this is.
             route::Body::PrimTrait(prim, op) => {
@@ -4475,5 +4828,105 @@ fn other_arm(j: Jump) -> Jump {
     match j {
         Jump::T => Jump::F,
         _ => Jump::T,
+    }
+}
+
+/// Encodes an ARM64 unsigned-offset load (`ldrb`/`ldrh`/`ldr w`/`ldr x`) into
+/// `x8`/`w8` from `[x0, #off]` for `w` in `{1, 2, 4, 8}`, when `off` fits the
+/// scaled 12-bit immediate. `middle::layout` guarantees `off` is aligned to
+/// `w`.
+fn arm64_switch_load(off: u32, w: u32) -> Option<u32> {
+    let shift = match w {
+        1 => 0,
+        2 => 1,
+        4 => 2,
+        8 => 3,
+        _ => return None,
+    };
+    debug_assert_eq!(off & (w - 1), 0);
+    let scaled = off >> shift;
+    (scaled < 4096).then_some(((shift << 30) | 0x3940_0008) | (scaled << 10))
+}
+
+/// Plans a dense ARM64 jump table for a `Switch`: `(min_k, entries, default)`.
+/// Declines when there are fewer than 5 cases, the keys are too sparse
+/// (`span > 2 * cases.len()`), or `min_k` / `span` exceeds the 12-bit
+/// immediate range. `middle::lower` guarantees `Switch` edges carry no
+/// arguments and case keys are distinct.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "cases.len() >= 5 and idx = (*k - min_k) < span == entries.len()"
+)]
+fn switch_table_plan(
+    cases: &[(u64, Target)],
+    default: Option<&Target>,
+) -> Option<(u64, Vec<ir::BlockId>, Option<ir::BlockId>)> {
+    if cases.len() < 5 {
+        return None;
+    }
+    debug_assert!(default.is_none_or(|t| t.args.is_empty()));
+    debug_assert!(cases.iter().all(|(_, t)| t.args.is_empty()));
+    let (mut min_k, mut max_k) = (u64::MAX, 0u64);
+    for (k, _) in cases {
+        min_k = min_k.min(*k);
+        max_k = max_k.max(*k);
+    }
+    let span = max_k.saturating_sub(min_k).saturating_add(1);
+    if (min_k >= 4096) | (span > ((cases.len() as u64) * 2).min(4096)) {
+        return None;
+    }
+    let def = default.map(|t| t.block);
+    let fallback = def.unwrap_or(cases[0].1.block);
+    let mut entries = vec![fallback; span as usize];
+    for (k, tgt) in cases {
+        let idx = (*k - min_k) as usize;
+        entries[idx] = tgt.block;
+    }
+    Some((min_k, entries, def))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arm64_switch_load_encodes_widths_and_rejects_invalid() {
+        assert_eq!(arm64_switch_load(16, 1), Some(0x3940_4008));
+        assert_eq!(arm64_switch_load(16, 2), Some(0x7940_2008));
+        assert_eq!(arm64_switch_load(16, 4), Some(0xb940_1008));
+        assert_eq!(arm64_switch_load(16, 8), Some(0xf940_0808));
+        assert_eq!(arm64_switch_load(16, 3), None);
+        assert_eq!(arm64_switch_load(4096, 1), None);
+        assert_eq!(arm64_switch_load(4096 * 8, 8), None);
+    }
+
+    #[test]
+    fn switch_table_plan_handles_dense_sparse_offset_and_invalid_cases() {
+        let mut code = ir::Code::new(&[ir::Type::I64]);
+        let bs: Vec<ir::BlockId> = (0..7).map(|_| code.block(&[])).collect();
+        let def_b = code.block(&[]);
+        let mk = |keys: &[u64]| -> Vec<(u64, Target)> {
+            keys.iter()
+                .enumerate()
+                .map(|(i, &k)| (k, Target::to(bs[i])))
+                .collect()
+        };
+
+        // Too few cases.
+        assert!(switch_table_plan(&mk(&[0, 1, 2, 3]), None).is_none());
+        // Dense exhaustive starting at 0.
+        let (min_k, entries, def) = switch_table_plan(&mk(&[0, 1, 2, 3, 4]), None).unwrap();
+        assert_eq!((min_k, def), (0, None));
+        assert_eq!(entries, bs[..5]);
+        // Non-zero base with a gap filled by default.
+        let def_t = Target::to(def_b);
+        let (min_k, entries, def) =
+            switch_table_plan(&mk(&[10, 11, 13, 14, 15]), Some(&def_t)).unwrap();
+        assert_eq!((min_k, def), (10, Some(def_b)));
+        assert_eq!(entries, vec![bs[0], bs[1], def_b, bs[2], bs[3], bs[4]]);
+        // Too sparse (span 11 > 2 * 5).
+        assert!(switch_table_plan(&mk(&[0, 1, 2, 3, 10]), Some(&def_t)).is_none());
+        // Base >= 4096.
+        assert!(switch_table_plan(&mk(&[4096, 4097, 4098, 4099, 4100]), None).is_none());
     }
 }

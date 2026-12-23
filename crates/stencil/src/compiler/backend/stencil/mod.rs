@@ -1397,6 +1397,11 @@ fn main_result(program: &ir::Program, tables: &Tables, e: ir::EnumTy) -> asm::Ma
             niche: Some(null_at.bytes()),
             message,
         },
+        EnumRepr::PointerNiche { .. } => asm::MainResult {
+            tag: (0, 8),
+            niche: Some(0),
+            message,
+        },
     }
 }
 

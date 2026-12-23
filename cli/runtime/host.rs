@@ -56,7 +56,167 @@ use crate::rng;
 use crate::sync::{Condvar, Mutex};
 use crate::value::{BuriList, BuriStr, list_of_bytes, list_of_headers, list_of_strs, str_of};
 use std::io::{BufRead, Read, Seek, Write};
-use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{
+    AtomicBool, AtomicI32, AtomicPtr, AtomicUsize,
+    Ordering::{Acquire, Relaxed, Release},
+};
+
+unsafe extern "C" {
+    fn malloc(size: usize) -> *mut core::ffi::c_void;
+    fn free(ptr: *mut core::ffi::c_void);
+    fn write(fd: i32, buf: *const core::ffi::c_void, len: usize) -> isize;
+    #[cfg(target_os = "macos")]
+    fn __error() -> *mut i32;
+    #[cfg(target_os = "linux")]
+    fn __errno_location() -> *mut i32;
+}
+
+fn last_errno() -> i32 {
+    #[cfg(target_os = "macos")]
+    // SAFETY: `__error` returns a valid pointer to this thread's `errno`.
+    unsafe {
+        *__error()
+    }
+    #[cfg(target_os = "linux")]
+    // SAFETY: `__errno_location` returns a valid pointer to this thread's `errno`.
+    unsafe {
+        *__errno_location()
+    }
+}
+
+/// Write `bytes` to `fd`, retrying `EINTR`. Returns `0` on success or raw `errno`.
+fn write_fd(fd: i32, bytes: &[u8]) -> i32 {
+    const EINTR: i32 = 4;
+    let mut off = 0usize;
+    while off < bytes.len() {
+        // SAFETY: `off < bytes.len()`, so `bytes.as_ptr().add(off)` is valid for `bytes.len() - off`.
+        let n = unsafe {
+            write(
+                fd,
+                bytes.as_ptr().add(off).cast::<core::ffi::c_void>(),
+                bytes.len().wrapping_sub(off),
+            )
+        };
+        if n > 0 {
+            off = off.wrapping_add(n as usize);
+        } else if n == 0 {
+            return 32; // EPIPE
+        } else {
+            let err = last_errno();
+            if err == EINTR {
+                continue;
+            }
+            return if err == 0 { 5 } else { err };
+        }
+    }
+    0
+}
+
+fn io_error_from_errno(errno: i32) -> i32 {
+    match errno {
+        2 => 0,      // ENOENT -> NotFound
+        1 | 13 => 1, // EPERM | EACCES -> PermissionDenied
+        30 => 2,     // EROFS -> ReadOnlyFilesystem
+        17 => 3,     // EEXIST -> AlreadyExists
+        20 => 4,     // ENOTDIR -> NotADirectory
+        18 => 5,     // EXDEV -> CrossesDevices
+        _ => 6,      // Other
+    }
+}
+
+/// Minimal malloc-backed byte buffer so stdout/stderr buffering never pulls
+/// `alloc::raw_vec::handle_error` -> `rust_oom` -> `std::backtrace_rs`.
+struct RawBuf {
+    ptr: *mut u8,
+    len: usize,
+    cap: usize,
+}
+
+// SAFETY: `RawBuf` uniquely owns its malloc allocation.
+unsafe impl Send for RawBuf {}
+
+impl RawBuf {
+    const fn new() -> Self {
+        Self {
+            ptr: std::ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        }
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        if self.ptr.is_null() || self.len == 0 {
+            &[]
+        } else {
+            // SAFETY: `self.ptr` owns `self.len <= self.cap` initialized bytes.
+            unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn capacity(&self) -> usize {
+        self.cap
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    fn with_capacity(cap: usize) -> Self {
+        if cap == 0 {
+            return Self::new();
+        }
+        // SAFETY: `malloc` returns a valid allocation of `cap` bytes or null.
+        let ptr = unsafe { malloc(cap) }.cast::<u8>();
+        if ptr.is_null() {
+            crate::abort::buri_rt_abort_oom(cap as u64);
+        }
+        if crate::allocator::valgrind::freshening() {
+            crate::allocator::valgrind::fresh(ptr, cap);
+        }
+        Self { ptr, len: 0, cap }
+    }
+
+    fn extend_from_slice(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        debug_assert!(self.cap.wrapping_sub(self.len) >= bytes.len());
+        // SAFETY: caller ensured capacity for `self.len + bytes.len()`.
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.ptr.add(self.len), bytes.len());
+        }
+        self.len = self.len.wrapping_add(bytes.len());
+    }
+
+    fn push(&mut self, byte: u8) {
+        debug_assert!(self.len < self.cap);
+        // SAFETY: caller ensured capacity for at least one more byte.
+        unsafe {
+            *self.ptr.add(self.len) = byte;
+        }
+        self.len = self.len.wrapping_add(1);
+    }
+}
+
+impl Drop for RawBuf {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            // SAFETY: `self.ptr` came from `malloc`.
+            unsafe { free(self.ptr.cast()) };
+            self.ptr = std::ptr::null_mut();
+            self.len = 0;
+            self.cap = 0;
+        }
+    }
+}
 
 /// Bytes buffered before a flush happens on its own. `$host` flushes after 64
 /// pushed strings; a byte count is the same idea against a runtime that has
@@ -84,7 +244,7 @@ struct Stream {
 }
 
 struct Queued {
-    bytes: Vec<u8>,
+    bytes: RawBuf,
     /// Turns handed out.
     taken: u64,
     /// Turns whose write is done.
@@ -95,7 +255,7 @@ impl Stream {
     const fn new() -> Stream {
         Stream {
             queued: Mutex::new(Queued {
-                bytes: Vec::new(),
+                bytes: RawBuf::new(),
                 taken: 0,
                 written: 0,
             }),
@@ -125,9 +285,12 @@ impl Stream {
         self.shown_len.store(bytes.len(), Relaxed);
     }
 }
-static ARGS: Mutex<Option<Vec<String>>> = Mutex::new(None);
+static RAW_ARGC: AtomicI32 = AtomicI32::new(0);
+static RAW_ARGV: AtomicPtr<*const u8> = AtomicPtr::new(std::ptr::null_mut());
+static ARGS_SET: AtomicBool = AtomicBool::new(false);
 
-/// The first stream failure nobody has been told about yet.
+/// The first stream failure nobody has been told about yet, as a raw `errno`
+/// (`0` means no failure).
 ///
 /// Output is buffered, so the write a program *calls* and the write the
 /// platform *performs* are two different moments: `println` fills a buffer, and
@@ -140,7 +303,7 @@ static ARGS: Mutex<Option<Vec<String>>> = Mutex::new(None);
 /// First rather than last: a closed pipe fails every write after the first, and
 /// the one worth reporting is the one that says what went wrong before the
 /// program was writing into nothing.
-static PENDING: Mutex<Option<std::io::Error>> = Mutex::new(None);
+static PENDING: AtomicI32 = AtomicI32::new(0);
 
 /// Lock, recovering from poisoning.
 ///
@@ -179,32 +342,12 @@ pub unsafe extern "C" fn buri_rt_argv_init(argc: i32, argv: *const *const u8) {
     crate::rt::enrol();
     ignore_sigpipe();
     crate::overflow::arm();
-    std::panic::set_hook(Box::new(|info| {
-        push(&ERR, b"internal runtime error: ", false);
-        push(&ERR, info.to_string().as_bytes(), true);
-        buri_rt_flush();
-    }));
 
-    if argv.is_null() || argc <= 0 {
-        return;
+    if !argv.is_null() && argc > 0 {
+        RAW_ARGC.store(argc, Relaxed);
+        RAW_ARGV.store(argv.cast_mut(), Relaxed);
+        ARGS_SET.store(true, Release);
     }
-    let mut args = Vec::new();
-    for i in 0..argc as isize {
-        // SAFETY: the caller promises `argc` readable pointers at `argv`.
-        let p = unsafe { *argv.offset(i) };
-        if p.is_null() {
-            continue;
-        }
-        // SAFETY: the caller promises a NUL-terminated string at `p`.
-        let bytes = unsafe { std::ffi::CStr::from_ptr(p.cast()) }.to_bytes();
-        args.push(String::from_utf8_lossy(bytes).into_owned());
-    }
-    // `process.argv.slice(2)` on JavaScript is the arguments *after* the script,
-    // so the program's own name is dropped on both backends.
-    if !args.is_empty() {
-        args.remove(0);
-    }
-    *lock(&ARGS) = Some(args);
 }
 
 /// Sets `PSTATE.DIT` on the calling thread. On an M3 or later Mac that also
@@ -298,27 +441,19 @@ fn ignore_sigpipe() {
 /// themselves.
 #[unsafe(no_mangle)]
 pub extern "C" fn buri_rt_flush() {
-    write_out(&OUT, |bytes| {
-        let stream = std::io::stdout();
-        let mut stream = stream.lock();
-        stream.write_all(bytes).and_then(|()| stream.flush())
-    });
-    write_out(&ERR, |bytes| {
-        let stream = std::io::stderr();
-        let mut stream = stream.lock();
-        stream.write_all(bytes).and_then(|()| stream.flush())
-    });
+    write_out(&OUT, 1);
+    write_out(&ERR, 2);
 }
 
 /// Write `stream`'s bytes through, after every flush before this one.
-fn write_out(stream: &Stream, write: impl FnOnce(&[u8]) -> std::io::Result<()>) {
+fn write_out(stream: &Stream, fd: i32) {
     let mut queued = stream.hold();
     if queued.bytes.is_empty() && queued.taken == queued.written {
         stream.release(queued);
         return;
     }
     stream.publish(&[]);
-    let mut bytes = std::mem::take(&mut queued.bytes);
+    let mut bytes = std::mem::replace(&mut queued.bytes, RawBuf::new());
     let turn = queued.taken;
     queued.taken = turn.wrapping_add(1);
     stream.holder.store(0, Relaxed);
@@ -332,7 +467,7 @@ fn write_out(stream: &Stream, write: impl FnOnce(&[u8]) -> std::io::Result<()>) 
     if !bytes.is_empty() {
         #[cfg(all(test, feature = "valgrind"))]
         crate::sync::BLOCKING.store(true, std::sync::atomic::Ordering::SeqCst);
-        note(write(&bytes));
+        note_errno(write_fd(fd, bytes.as_slice()));
         bytes.clear();
     }
     let mut queued = stream.hold();
@@ -340,7 +475,7 @@ fn write_out(stream: &Stream, write: impl FnOnce(&[u8]) -> std::io::Result<()>) 
     // Hands the allocation back, unless a print has since made another.
     if queued.bytes.is_empty() {
         queued.bytes = bytes;
-        stream.publish(&queued.bytes);
+        stream.publish(queued.bytes.as_slice());
     }
     stream.release(queued);
     stream.turn.notify_all();
@@ -380,7 +515,7 @@ fn shown_in_handler(stream: &Stream, fd: i32) {
                 continue;
             }
         };
-        crate::overflow::write_all(fd, &queued.bytes);
+        crate::overflow::write_all(fd, queued.bytes.as_slice());
         // The process ends: nothing else may print now.
         crate::sync::keep_to_the_exit(queued);
         return;
@@ -434,12 +569,11 @@ pub fn about_to_block() {
 
 /// Remember a stream failure for the next writer to answer with. The first one
 /// wins; see [`PENDING`].
-fn note(r: std::io::Result<()>) {
-    let Err(e) = r else { return };
-    let mut slot = lock(&PENDING);
-    if slot.is_none() {
-        *slot = Some(e);
+fn note_errno(errno: i32) {
+    if errno == 0 {
+        return;
     }
+    let _ = PENDING.compare_exchange(0, errno, Relaxed, Relaxed);
 }
 
 /// The `Result` arm this write answers, and the point at which a held failure
@@ -458,10 +592,11 @@ fn note(r: std::io::Result<()>) {
 /// all, and `backend/runtime_table.rs`'s `Ret::ResMsg` is where the two are
 /// told apart.
 fn reported() -> i32 {
-    let taken = lock(&PENDING).take();
-    match taken {
-        None => BURI_OK,
-        Some(e) => io_error(&e).0,
+    let taken = PENDING.swap(0, Relaxed);
+    if taken == 0 {
+        BURI_OK
+    } else {
+        io_error_from_errno(taken)
     }
 }
 
@@ -472,9 +607,9 @@ fn push(stream: &Stream, bytes: &[u8], newline: bool) {
     // Grown by hand, so the published bytes stay valid until the copy is.
     if buf.capacity().wrapping_sub(buf.len()) < need {
         let wanted = buf.len().saturating_add(need);
-        let mut grown = Vec::with_capacity(wanted.max(buf.capacity().saturating_mul(2)));
-        grown.extend_from_slice(buf);
-        stream.publish(&grown);
+        let mut grown = RawBuf::with_capacity(wanted.max(buf.capacity().saturating_mul(2)));
+        grown.extend_from_slice(buf.as_slice());
+        stream.publish(grown.as_slice());
         drop(std::mem::replace(buf, grown));
     }
     buf.extend_from_slice(bytes);
@@ -482,7 +617,7 @@ fn push(stream: &Stream, bytes: &[u8], newline: bool) {
         buf.push(b'\n');
     }
     let full = buf.len() >= FLUSH_AT;
-    stream.publish(buf);
+    stream.publish(buf.as_slice());
     stream.release(queued);
     if full {
         buri_rt_flush();
@@ -556,9 +691,7 @@ pub unsafe extern "C" fn buri_rt_host_stdout_write_bytes(ptr: *const u8, len: u6
     if !ptr.is_null() && len != 0 {
         // SAFETY: the caller promises `len` readable bytes.
         let bytes = unsafe { std::slice::from_raw_parts(ptr, len as usize) };
-        let stream = std::io::stdout();
-        let mut stream = stream.lock();
-        note(stream.write_all(bytes).and_then(|()| stream.flush()));
+        note_errno(write_fd(1, bytes));
     }
     reported()
 }
@@ -1374,16 +1507,120 @@ pub unsafe extern "C" fn buri_rt_host_environment_variable(
 ///
 /// # Safety
 /// `out` must be writable and aligned for a [`BuriList`].
+/// Encode raw OS bytes as a [`BuriStr`], substituting U+FFFD for invalid UTF-8
+/// without going through `String::from_utf8_lossy` (`RawVec`).
+fn str_from_lossy_bytes(bytes: &[u8]) -> BuriStr {
+    if bytes.is_empty() {
+        return BuriStr::empty();
+    }
+    if std::str::from_utf8(bytes).is_ok() {
+        return BuriStr::copy_from(bytes);
+    }
+    let mut total = 0usize;
+    for chunk in bytes.utf8_chunks() {
+        total = total.saturating_add(chunk.valid().len());
+        if !chunk.invalid().is_empty() {
+            total = total.saturating_add(3);
+        }
+    }
+    let block = crate::memory::buri_rt_alloc(total as u64);
+    let mut at = 0usize;
+    for chunk in bytes.utf8_chunks() {
+        let v = chunk.valid().as_bytes();
+        if !v.is_empty() {
+            // SAFETY: `at + v.len() <= total`, freshly allocated `block`.
+            unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), block.add(at), v.len()) };
+            at = at.saturating_add(v.len());
+        }
+        if !chunk.invalid().is_empty() {
+            const FFFD: [u8; 3] = [0xEF, 0xBF, 0xBD];
+            // SAFETY: `at + 3 <= total`, freshly allocated `block`.
+            unsafe { std::ptr::copy_nonoverlapping(FFFD.as_ptr(), block.add(at), 3) };
+            at = at.saturating_add(3);
+        }
+    }
+    BuriStr {
+        base: block,
+        ptr: block,
+        len: total as u64,
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn buri_rt_host_environment_arguments(out: *mut BuriList) {
-    let recorded = lock(&ARGS).clone();
-    let args = recorded.unwrap_or_else(|| {
-        std::env::args_os()
-            .skip(1)
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect()
-    });
-    let value = list_of_strs(&args);
+    let value = if ARGS_SET.load(Acquire) {
+        let argc = RAW_ARGC.load(Relaxed);
+        let argv = RAW_ARGV.load(Relaxed).cast_const();
+        let mut count = 0usize;
+        if !argv.is_null() && argc > 0 {
+            let mut skipped_program = false;
+            for i in 0..argc as isize {
+                // SAFETY: `buri_rt_argv_init` received `argc` readable pointers at `argv`.
+                let p = unsafe { *argv.offset(i) };
+                if p.is_null() {
+                    continue;
+                }
+                if !skipped_program {
+                    skipped_program = true;
+                    continue;
+                }
+                count = count.saturating_add(1);
+            }
+        }
+        if count == 0 {
+            BuriList {
+                ptr: std::ptr::null_mut(),
+                len: 0,
+            }
+        } else {
+            let stride = size_of::<BuriStr>();
+            let block = crate::memory::buri_rt_alloc((count.saturating_mul(stride)) as u64);
+            let mut at = 0usize;
+            let mut skipped_program = false;
+            for i in 0..argc as isize {
+                // SAFETY: `buri_rt_argv_init` received `argc` readable pointers at `argv`.
+                let p = unsafe { *argv.offset(i) };
+                if p.is_null() {
+                    continue;
+                }
+                if !skipped_program {
+                    skipped_program = true;
+                    continue;
+                }
+                // SAFETY: each non-null entry in `argv` is a NUL-terminated C string.
+                let bytes = unsafe { std::ffi::CStr::from_ptr(p.cast()) }.to_bytes();
+                let item = str_from_lossy_bytes(bytes);
+                // SAFETY: `at < count`, inside `block`, 16-byte aligned.
+                unsafe {
+                    block
+                        .add(at.saturating_mul(stride))
+                        .cast::<BuriStr>()
+                        .write(item)
+                };
+                at = at.saturating_add(1);
+            }
+            BuriList {
+                ptr: block,
+                len: count as u64,
+            }
+        }
+    } else {
+        #[cfg(test)]
+        {
+            let args: Vec<String> = std::env::args_os()
+                .skip(1)
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            list_of_strs(&args)
+        }
+        #[cfg(not(test))]
+        {
+            BuriList {
+                ptr: std::ptr::null_mut(),
+                len: 0,
+            }
+        }
+    };
     // SAFETY: the caller promises a writable, aligned destination.
     unsafe { out.write(value) }
 }

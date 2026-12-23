@@ -207,9 +207,8 @@ pub struct Unit<'ctx, 'a> {
     /// makes the walk over a recursive type terminate: `Release` for a `Tree`
     /// asks for `Release` for a `Tree`, and the second ask finds the first.
     thunks: Map<(u32, Option<ir::RecTy>), FunctionValue<'ctx>>,
-    /// [`Unit::made_glue`]'s functions, by type, `op` and whether they walk a
-    /// `[T]` block's elements.
-    glues: Map<(Ty, Op, bool), FunctionValue<'ctx>>,
+    /// [`Unit::made_glue`]'s functions, by type, `op` and kind.
+    glues: Map<(Ty, Op, GlueKind), FunctionValue<'ctx>>,
     /// The C-ABI entry thunks of [`Job::Entry`], one per step signature.
     entries: Map<(Vec<Ty>, Ty, Option<usize>, bool), FunctionValue<'ctx>>,
     /// The C-ABI equality thunks of [`Job::Equal`], one per cell type.
@@ -505,6 +504,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             .module
             .add_function(symbol, ty, Some(Linkage::External));
         self.platform_abi(f);
+        attrs::decorate_rt(self.ctx, f, symbol, params, HEAP_ALIGN);
         self.runtime.insert(symbol.to_string(), f);
         f
     }
@@ -740,12 +740,13 @@ struct Function<'ctx> {
     /// position among the block's edges, and the parameter's position.
     owned_args: Map<(usize, usize, usize), BasicValueEnum<'ctx>>,
     /// The count of pushes a loop makes onto the list its entry's jump passes
-    /// it ([`reserve::find`]): by the entry block and the list's position.
-    reserves: Map<(usize, usize), ir::ValueId>,
+    /// it ([`reserve::find`]): by the entry block and the list's position, with
+    /// the pushes inside the loop that find the block roomy.
+    reserves: Map<(usize, usize), (reserve::Count, Vec<ir::ValueId>)>,
     /// The pushes in those loops that find the block held once with room
-    /// ([`reserve::Reserve::pushes`]), each with the count its loop's entry
-    /// passed, which says whether the entry set the room aside.
-    roomy_pushes: Map<ir::ValueId, ir::ValueId>,
+    /// ([`reserve::Reserve::pushes`]), each with the LLVM count its loop's
+    /// entry computed, which says whether the entry set the room aside.
+    roomy_pushes: Map<ir::ValueId, IntValue<'ctx>>,
     /// The `unbox`es whose value only goes back into a box ([`Unit::moves`]),
     /// with the box each one read once it is emitted.
     moves: Map<ir::ValueId, Option<PointerValue<'ctx>>>,
@@ -923,7 +924,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         // are phis, created empty here and filled once every predecessor's
         // terminator exists.
         let b = At::end_of(self.builder, entry);
-        let (reserves, roomy_pushes) = self.reserves(code);
+        let reserves = self.reserves(code);
         let mut state = Function {
             value,
             b,
@@ -949,7 +950,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             ),
             owned_args: Map::default(),
             reserves,
-            roomy_pushes,
+            roomy_pushes: Map::default(),
             moves: self.moves(code),
             divisors: (prepared.versioned.as_ref())
                 .map(|v| v.divisors.clone())
@@ -966,21 +967,53 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
 
         self.bind_entry_params(&mut state, func, code);
         let mut freed: Vec<u32> = Vec::new();
+        let mut built_niche: Set<u32> = Set::default();
         for block in code.blocks() {
             for inst in &block.insts {
-                if let ir::Inst::Unbox {
-                    dest,
-                    ty,
-                    variant,
-                    field,
-                    ..
-                } = inst
-                {
-                    if state.moves.contains_key(dest) {
-                        continue;
+                if let ir::Inst::MakeEnum { ty, variant, .. } = inst {
+                    if let EnumRepr::PointerNiche {
+                        box_variant,
+                        payload_size,
+                        ..
+                    } = self.reprs.of_enum(self.program, *ty).repr
+                    {
+                        if *variant == box_variant {
+                            built_niche.insert(payload_size);
+                        }
                     }
-                    let shape = self.boxed_payload(ty.id(), *variant);
-                    freed.extend(shape.get(field.index()).map(|f| f.1));
+                }
+            }
+        }
+        for block in code.blocks() {
+            for inst in &block.insts {
+                match inst {
+                    ir::Inst::Unbox {
+                        dest,
+                        ty,
+                        variant,
+                        field,
+                        ..
+                    } => {
+                        if state.moves.contains_key(dest) {
+                            continue;
+                        }
+                        let shape = self.boxed_payload(ty.id(), *variant);
+                        freed.extend(shape.get(field.index()).map(|f| f.1));
+                    }
+                    ir::Inst::DecRef { value } => {
+                        if let Some(ty) = self.type_of(code.ty_of(*value)) {
+                            if let LayoutRepr::Enum {
+                                repr: EnumRepr::PointerNiche { payload_size, .. },
+                                ..
+                            } = self.reprs.of_ty(&ty).layout.repr
+                            {
+                                if built_niche.contains(&payload_size) {
+                                    freed.push(payload_size);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -1050,7 +1083,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             let block = code.get(id);
             self.late_block = cyclic.as_ref().and_then(|c| c.get(id.index())) == Some(&false);
             b.to_end(state.block(id).start);
-            let cancelled = self.cancelled_counts(&block.insts, &projections);
+            let (cancelled, unpacks) = self.cancelled_counts(&block.insts, &projections);
             let lends = self.lends(code, &block.insts, &cancelled);
             let drops = drops_next(&block.insts, &cancelled, &lends);
             state.sole = None;
@@ -1060,6 +1093,10 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 let lent = state.lent.take();
                 if cancelled {
                     self.observe_cancelled(&mut state, code, inst);
+                    continue;
+                }
+                if let Some(unpack) = unpacks.get(&at) {
+                    self.decref_pointer_niche_unpack(&mut state, code, unpack.agg, unpack);
                     continue;
                 }
                 let lending = lends.get(&at).copied();
@@ -2552,6 +2589,16 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 let none = i32t.const_int(VariantId::NONE.index() as u64, false);
                 b.select(is_null, none, some, "tag")
             }
+            EnumRepr::PointerNiche {
+                empty_variant,
+                box_variant,
+                ..
+            } => {
+                let is_null = b.is_null(ptr(whole), "isnil");
+                let empty = i32t.const_int(empty_variant.index() as u64, false);
+                let boxed = i32t.const_int(box_variant.index() as u64, false);
+                b.select(is_null, empty, boxed, "tag")
+            }
         }
     }
 
@@ -2589,11 +2636,16 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 (fs, pieces)
             })
             .collect();
-        // A boxed payload is a block, so a variant that has one allocates.
-        if self
-            .boxed_payload(e.id(), variant)
-            .iter()
-            .any(|(boxed, _, _, _)| *boxed)
+        // A boxed payload or a pointer-niche box variant is a heap block, so building it allocates.
+        let is_niche_box = matches!(
+            self.reprs.of_enum(self.program, e).repr,
+            EnumRepr::PointerNiche { box_variant, .. } if variant == box_variant
+        );
+        if is_niche_box
+            || self
+                .boxed_payload(e.id(), variant)
+                .iter()
+                .any(|(boxed, _, _, _)| *boxed)
         {
             state.observed.allocates = true;
         }
@@ -2658,6 +2710,27 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 Some((fs, pieces)) => self.assemble(b, fs, pieces),
                 None => repr::register_type(self.ctx, &slots).const_zero(),
             },
+            EnumRepr::PointerNiche {
+                empty_variant,
+                payload_size,
+                payload_align,
+                ..
+            } => {
+                if variant == empty_variant {
+                    self.ptr_ty().const_null().into()
+                } else {
+                    let block = self.alloc_block(b, payload_size);
+                    for ((fs, pieces), &at) in fields.iter().zip(&offsets) {
+                        let into = b.byte_offset(block, i64::from(at), "pn.f");
+                        let align = within(payload_align, at);
+                        match (repr::in_memory(fs), pieces.as_slice()) {
+                            (true, [one]) => self.store_value(b, into, fs, align, *one),
+                            _ => self.store_slots(b, into, fs, align, pieces),
+                        }
+                    }
+                    block.into()
+                }
+            }
             EnumRepr::Tagged { tag, .. } => {
                 let tag_value = match repr::slot_type(self.ctx, SlotTy::Scalar(tag)) {
                     BasicTypeEnum::IntType(t) => t.const_int(variant.index() as u64, false).into(),
@@ -2739,7 +2812,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         offsets: &[u32],
     ) -> BasicValueEnum<'ctx> {
         let payload = match *enum_repr {
-            EnumRepr::Niche { .. } => {
+            EnumRepr::Niche { .. } | EnumRepr::PointerNiche { .. } => {
                 return match fields.first() {
                     Some((fs, pieces)) => match (repr::in_memory(fs), pieces.as_slice()) {
                         (true, [one]) => *one,
@@ -2948,7 +3021,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         b.to_end(keep);
         self.rc(state, code, dest, Count::Retain);
         let glue = self.glue(Op::Release, &field_ty).map(function_pointer);
-        self.decref_pointer(state, block, Counted::NonNull, glue);
+        self.decref_pointer(state, block, Counted::NonNull, glue, None);
         state.b.br(done);
         state.b.to_end(done);
     }
@@ -2973,6 +3046,10 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             EnumRepr::Bare { .. } => self.assemble(b, want, &[]),
             // `.Some`'s payload is the whole value (`layout::build_enum`).
             EnumRepr::Niche { .. } => whole,
+            EnumRepr::PointerNiche { payload_align, .. } => {
+                let p = b.byte_offset(ptr(whole), i64::from(at), "pn.at");
+                self.load_value(b, p, want, within(payload_align, at))
+            }
             EnumRepr::Tagged { payload, head, .. } => {
                 // `get_payload` reads an enum held in memory there, so this
                 // one is in registers. A field past the packed ones is in the
@@ -3055,11 +3132,13 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         };
         let bytes = u64::from(stride).saturating_mul(elems.len() as u64);
         let values: Vec<BasicValueEnum<'ctx>> = elems.iter().map(|e| self.get(state, *e)).collect();
-        if let Some(block) = self.immortal_list(state.b, &element_slots, bytes, &values) {
-            let len = self.ctx.i64_type().const_int(elems.len() as u64, false);
-            let value = self.assemble(state.b, &list_slots, &[block.into(), len.into()]);
-            self.set(state, dest, value);
-            return;
+        if !state.owned.safe.contains(&dest) {
+            if let Some(block) = self.immortal_list(state.b, &element_slots, bytes, &values) {
+                let len = self.ctx.i64_type().const_int(elems.len() as u64, false);
+                let value = self.assemble(state.b, &list_slots, &[block.into(), len.into()]);
+                self.set(state, dest, value);
+                return;
+            }
         }
         let block = if state.stack_arrays.contains(&dest) {
             // Entry-block buffer with an explicit 16-byte immortal/shared
@@ -4038,7 +4117,6 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             .then(|| state.roomy_pushes.get(&dest).copied())
             .flatten()
             .map(|count| {
-                let count = int(self.get(state, count));
                 // A list of fieldless elements needs no room, but its count
                 // still says whether the entry made it its own.
                 let most = layout::RESERVED_AT_MOST
@@ -4074,8 +4152,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let owning = splice == Splice::Replace && state.owned.safe.contains(&dest);
         let room_for_one = |b: At<'ctx>, cap_raw: IntValue<'ctx>| {
             let cap = b.and(cap_raw, word.const_int(CAP_MASK, false), "splice.cap");
-            let grown = b.add(len, one, "splice.grown");
-            let needed = b.mul(grown, stride_v, "splice.needed");
+            let grown = b.nuw_add(len, one, "splice.grown");
+            let needed = b.nuw_mul(grown, stride_v, "splice.needed");
             b.icmp(IntPredicate::UGE, cap, needed, "splice.room")
         };
         // A push onto a list held once, by [`owned`]'s reckoning, tests its
@@ -4160,7 +4238,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 let slot = self.elem_at(b, base, len, stride, "splice.slot");
                 item.into_iter()
                     .for_each(|item| self.store_value(b, slot, &slots, align, item));
-                b.add(len, one, "splice.len")
+                b.nuw_add(len, one, "splice.len")
             }
             Splice::Insert => {
                 let zero = word.const_zero();
@@ -4170,13 +4248,13 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 let from = int(b.select(past, len, pos, "splice.from"));
                 let slot = self.elem_at(b, base, from, stride, "splice.slot");
                 let next = b.byte_offset(slot, i64::from(stride), "splice.next");
-                let tail = b.mul(b.sub(len, from, "splice.tailn"), stride_v, "splice.tail");
+                let tail = b.nuw_mul(b.sub(len, from, "splice.tailn"), stride_v, "splice.tail");
                 self.move_bytes(state, next, slot, tail, SHIFTED_INLINE);
                 let b = state.b;
                 // An insert and a replace always carry their item.
                 item.into_iter()
                     .for_each(|item| self.store_value(b, slot, &slots, align, item));
-                b.add(len, one, "splice.len")
+                b.nuw_add(len, one, "splice.len")
             }
             Splice::Remove => {
                 let slot = self.elem_at(b, base, at, stride, "splice.slot");
@@ -4186,7 +4264,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 let b = state.b;
                 let next = b.byte_offset(slot, i64::from(stride), "splice.next");
                 let last = b.sub(len, one, "splice.len");
-                let tail = b.mul(b.sub(last, at, "splice.tailn"), stride_v, "splice.tail");
+                let tail = b.nuw_mul(b.sub(last, at, "splice.tailn"), stride_v, "splice.tail");
                 // A remove from the end, as a queue's pop is, shifts nothing:
                 // skip the call.
                 let shift = self.ctx.append_basic_block(state.value, "splice.shift");
@@ -4233,7 +4311,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 let b = state.b;
                 item.into_iter()
                     .for_each(|item| self.store_value(b, slot, &slots, align, item));
-                let grown = b.add(len, one, "splice.grown");
+                let grown = b.nuw_add(len, one, "splice.grown");
                 int(b.select(within, len, grown, "splice.len"))
             }
             Splice::SwapRemove => {
@@ -5322,8 +5400,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         &mut self,
         insts: &[ir::Inst],
         projections: &Map<usize, Projection>,
-    ) -> Vec<bool> {
+    ) -> (Vec<bool>, Map<usize, NicheUnpack>) {
         let mut cancelled: Set<usize> = Set::default();
+        let mut unpacks: Map<usize, NicheUnpack> = Map::default();
         let mut run: Vec<(usize, ir::ValueId)> = Vec::new();
         for (i, inst) in insts.iter().enumerate() {
             let ir::Inst::IncRef { value: x } = inst else {
@@ -5355,9 +5434,197 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             if let Some(taken) = self.holds_only(&run, w, projections) {
                 cancelled.extend(taken);
                 cancelled.insert(j);
+            } else if !self.late_block {
+                if let Some((sites, unpack)) = self.pointer_niche_unpack(&run, w, projections) {
+                    cancelled.extend(sites);
+                    unpacks.insert(j, unpack);
+                }
             }
         }
-        (0..insts.len()).map(|at| cancelled.contains(&at)).collect()
+        (
+            (0..insts.len()).map(|at| cancelled.contains(&at)).collect(),
+            unpacks,
+        )
+    }
+
+    /// For a `PointerNiche` enum `w`, collects the distinct payload fields
+    /// retained by `run` immediately before `decref w`, so the drop can transfer
+    /// ownership without child RC traffic when `w` is unique.
+    fn pointer_niche_unpack(
+        &mut self,
+        run: &[(usize, ir::ValueId)],
+        w: ir::ValueId,
+        projections: &Map<usize, Projection>,
+    ) -> Option<(Vec<usize>, NicheUnpack)> {
+        let member = |x: ir::ValueId| {
+            projections
+                .get(&x.index())
+                .filter(|(agg, _)| *agg == w)
+                .map(|(_, m)| *m)
+        };
+        let Member::Payload(e, variant, _) = member(run.first()?.1)? else {
+            return None;
+        };
+        let EnumRepr::PointerNiche {
+            payload_size,
+            payload_align,
+            ..
+        } = self.reprs.of_enum(self.program, e).repr
+        else {
+            return None;
+        };
+        let mut by_field: std::collections::BTreeMap<FieldId, (usize, ir::ValueId)> =
+            std::collections::BTreeMap::new();
+        for (at, x) in run {
+            let Some(Member::Payload(_, _, index)) = member(*x) else {
+                continue;
+            };
+            by_field.entry(index).or_insert((*at, *x));
+        }
+        let mut sites = Vec::with_capacity(by_field.len());
+        let mut taken: Vec<(FieldId, ir::ValueId)> = Vec::with_capacity(by_field.len());
+        for (index, (at, x)) in by_field {
+            sites.push(at);
+            taken.push((index, x));
+        }
+        (!taken.is_empty()).then_some((
+            sites,
+            NicheUnpack {
+                agg: w,
+                e,
+                variant,
+                payload_size,
+                payload_align,
+                taken,
+            },
+        ))
+    }
+
+    /// Fused unpack-and-drop for a `PointerNiche` enum whose payload fields
+    /// `unpack.taken` were retained right before `decref w`.
+    ///
+    /// When `w` is uniquely owned (`rc == 1`, unshared), `taken` inherits `w`'s
+    /// child counts directly (zero child `incref`/`decref`), any remaining
+    /// counted fields are released, and `w`'s block is placed into `Reuse` (or
+    /// freed). When `w` is shared or immortal, `taken` is retained first and
+    /// `w` is decremented normally.
+    fn decref_pointer_niche_unpack(
+        &mut self,
+        state: &mut Function<'ctx>,
+        code: &ir::Code,
+        w: ir::ValueId,
+        unpack: &NicheUnpack,
+    ) {
+        let (e, variant, payload_size, payload_align, taken) = (
+            unpack.e,
+            unpack.variant,
+            unpack.payload_size,
+            unpack.payload_align,
+            unpack.taken.as_slice(),
+        );
+        let head = self.program.types.enum_head(e);
+        let ty = head.ty;
+        let enum_layout = self.reprs.of_enum(self.program, e);
+        let offsets: Vec<u32> = enum_layout
+            .variants
+            .get(variant)
+            .iter()
+            .map(|a| a.bytes())
+            .collect();
+        let p = ptr(self.get(state, w));
+        let b = state.b;
+        #[cfg(feature = "rc-counts")]
+        self.count_rc(b, Count::Release);
+        let word = self.ctx.i64_type();
+        let header = b.byte_offset(p, i64::from(HEADER_RC_OFFSET), "unp.rcp");
+        let shared = self.fork_on_shared(state, p, "unp");
+
+        let rc = state.b.load_int(word, header, Align::of(8), "unp.rc");
+        let one = word.const_int(1, false);
+        let sole = state.b.icmp(IntPredicate::EQ, rc, one, "unp.sole");
+        let unique_bb = self.ctx.append_basic_block(state.value, "unp.unique");
+        let live_bb = self.ctx.append_basic_block(state.value, "unp.live");
+        let join = self.ctx.append_basic_block(state.value, "unp.done");
+        state.b.cond_br(sole, unique_bb, live_bb);
+
+        // Unique path: `taken` inherits `w`'s counts; drop only untaken counted fields.
+        state.b.to_end(unique_bb);
+        let place = Place {
+            base: p,
+            align: payload_align,
+        };
+        let untaken: Vec<(u32, Ty)> = head
+            .payloads(self.tables, variant)
+            .filter(|(fid, _)| !taken.iter().any(|(f, _)| f == fid))
+            .filter(|(_, fty)| self.reprs.counted_type(fty))
+            .map(|(fid, fty)| (offsets.get(fid.index()).copied().unwrap_or(0), fty))
+            .collect();
+        for (off, fty) in untaken {
+            self.walk_rc(state, &fty, &place, off, Count::Release);
+        }
+        self.reuse_or_free(state.b, p, Some(payload_size));
+        state.b.br(join);
+
+        // Unshared but rc > 1 or IMMORTAL: retain `taken`, decrement `rc` if not immortal.
+        state.b.to_end(live_bb);
+        for &(_, val) in taken {
+            self.rc(state, code, val, Count::Retain);
+        }
+        let immortal = word.const_int(IMMORTAL, false);
+        let is_immortal = state.b.icmp(IntPredicate::EQ, rc, immortal, "unp.imm");
+        let dec_bb = self.ctx.append_basic_block(state.value, "unp.dec");
+        state.b.cond_br(is_immortal, join, dec_bb);
+        state.b.to_end(dec_bb);
+        let next = state.b.sub(rc, one, "unp.next");
+        state.b.store(header, next, Align::of(8));
+        state.b.br(join);
+
+        // Cross-thread shared path: retain `taken` while `w` is alive, then atomic decref.
+        state.b.to_end(shared);
+        for &(_, val) in taken {
+            self.rc(state, code, val, Count::Retain);
+        }
+        let decref = self.rt_decref();
+        let glue = function_pointer(self.pointer_niche_glue(Op::Release, &ty));
+        self.call_cold(state.b, decref, &[p.into(), glue.into()]);
+        state.b.br(join);
+
+        state.b.to_end(join);
+        self.rc_observed(state, w, Count::Release);
+        state.observed.opaque = true;
+    }
+
+    /// Saves a unique, flag-free block into [`Reuse`] when a slot exists for
+    /// `reuse_size`, or frees it through `buri_rt_free`.
+    fn reuse_or_free(&mut self, b: At<'ctx>, p: PointerValue<'ctx>, reuse_size: Option<u32>) {
+        let Some(slots) = reuse_size.and_then(|s| self.spare_slots(b, s)) else {
+            let free = self.rt_free();
+            self.call_cold(b, free, &[p.into()]);
+            return;
+        };
+        let word = self.ctx.i64_type();
+        let cap_at = b.byte_offset(p, i64::from(HEADER_CAP_OFFSET), "reuse.capp");
+        let cap = b.load_int(word, cap_at, Align::of(8), "reuse.cap");
+        let flags = word.const_int(!CAP_MASK, false);
+        let unmarked = b.icmp(
+            IntPredicate::EQ,
+            b.and(cap, flags, "reuse.mark"),
+            word.const_zero(),
+            "reuse.unmarked",
+        );
+        let func = b.block().get_parent().or_ice("a block is in a function");
+        let keep = self.ctx.append_basic_block(func, "reuse.save");
+        let drop = self.ctx.append_basic_block(func, "reuse.drop");
+        let done = self.ctx.append_basic_block(func, "reuse.after");
+        b.cond_br(unmarked, keep, drop);
+        b.to_end(keep);
+        self.keep_spare(b, &slots, p);
+        b.br(done);
+        b.to_end(drop);
+        let free = self.rt_free();
+        self.call_cold(b, free, &[p.into()]);
+        b.br(done);
+        b.to_end(done);
     }
 
     /// The `incref`s of `run` that together hold every count `w` holds, one
@@ -5401,6 +5668,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             }
             Member::Payload(e, variant, _) => {
                 let head = program.types.enum_head(e);
+                if self.reprs.is_pointer_niche(&head.ty) {
+                    return None;
+                }
                 self.only_counted(&head.ty, head.payloads(self.tables, variant), &fields)
             }
         };
@@ -5441,6 +5711,22 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         }
         let slots = repr::ir_slots(&mut self.reprs, self.program, code.ty_of(v));
         let value = self.get(state, v);
+        if let LayoutRepr::Enum {
+            repr: EnumRepr::PointerNiche { payload_size, .. },
+            ..
+        } = self.reprs.of_ty(&ty).layout.repr
+        {
+            let p = ptr(value);
+            match op {
+                Count::Retain => self.incref_pointer(state, p, Counted::Nullable),
+                Count::Release => {
+                    let g = Some(function_pointer(self.pointer_niche_glue(Op::Release, &ty)));
+                    self.decref_pointer(state, p, Counted::Nullable, g, Some(payload_size));
+                }
+            }
+            self.rc_observed(state, v, op);
+            return;
+        }
         // A value held in memory is walked where it is, and is already the
         // block its type's glue wants.
         if let (true, BasicValueEnum::PointerValue(base)) = (repr::in_memory(&slots), value) {
@@ -5596,7 +5882,20 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                                 Count::Retain => self.incref_pointer(state, p, Counted::Nullable),
                                 Count::Release => {
                                     let g = self.glue_pointer(Op::Release, glue);
-                                    self.decref_pointer(state, p, Counted::Nullable, g);
+                                    let reuse_size = match glue {
+                                        Glue::PointerNiche(t) => {
+                                            match self.reprs.of_ty(t).layout.repr {
+                                                LayoutRepr::Enum {
+                                                    repr:
+                                                        EnumRepr::PointerNiche { payload_size, .. },
+                                                    ..
+                                                } => Some(payload_size),
+                                                _ => None,
+                                            }
+                                        }
+                                        _ => None,
+                                    };
+                                    self.decref_pointer(state, p, Counted::Nullable, g, reuse_size);
                                 }
                             }
                         }
@@ -5682,7 +5981,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             Walk::Count(Count::Release, _) => {
                 let p = self.place_pointer(state.b, place, at);
                 let g = self.glue(Op::Release, &f.ty).map(function_pointer);
-                self.decref_pointer(state, p, Counted::NonNull, g);
+                self.decref_pointer(state, p, Counted::NonNull, g, None);
             }
             Walk::Copy { base, .. } => {
                 let p = b.byte_offset(*base, i64::from(at), "rc.at");
@@ -5694,7 +5993,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
 
     /// Runs `op` over the value of type `ty` at `p` through the type's glue.
     fn call_glue(&mut self, b: At<'ctx>, op: Op, ty: &Ty, p: PointerValue<'ctx>) {
-        let f = self.made_glue(op, false, ty);
+        let f = self.made_glue(op, GlueKind::Value, ty);
         self.call_c(b, f, &[p.into()]);
     }
 
@@ -5890,7 +6189,40 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             })?;
             (Splice::of(entry.runs) == Some(Splice::Push)).then_some((list, dest))
         });
+        let consts: Set<ir::ValueId> = code
+            .blocks()
+            .iter()
+            .flat_map(|b| &b.insts)
+            .filter_map(|inst| match inst {
+                ir::Inst::Const { dest, .. } => Some(*dest),
+                _ => None,
+            })
+            .collect();
         let classify = |unit: &mut Self, inst: &ir::Inst| {
+            if let ir::Inst::MakeArray { dest, ty, elems } = inst {
+                if !elems.is_empty() {
+                    let elem = unit.program.types.elem(*ty);
+                    let r = unit.reprs.of_ty(&elem);
+                    let may_immortal = matches!(
+                        r.slots.as_slice(),
+                        [Slot {
+                            offset: 0,
+                            ty: SlotTy::Scalar(
+                                Scalar::I8
+                                    | Scalar::I16
+                                    | Scalar::I32
+                                    | Scalar::I64
+                                    | Scalar::F32
+                                    | Scalar::F64
+                            ),
+                        }]
+                    ) && elems.iter().all(|e| consts.contains(e));
+                    if r.layout.stride != 0 && !may_immortal {
+                        return owned::ListUse::Fresh(*dest);
+                    }
+                }
+                return owned::ListUse::Other;
+            }
             let facts = match inst {
                 ir::Inst::Call { dest, func, args } if calls => {
                     unit.callee_facts(*func).map(|f| (f, *dest, args))
@@ -6144,7 +6476,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             .map_or_else(|| word.const_zero(), BasicValueEnum::into_int_value);
         let stride = self.reprs.of_ty(elem).layout.stride;
         let b = state.b;
-        let bytes = b.nsw_mul(len, word.const_int(u64::from(stride), false), "copy.bytes");
+        let bytes = b.nuw_nsw_mul(len, word.const_int(u64::from(stride), false), "copy.bytes");
         let answer = self.ptr_ty().as_basic_type_enum();
         let f = self.declare_rt("buri_rt_alloc_copy", &[word.into()], Some(answer));
         let call = b.call_answering(f, &[bytes.into()], "copy.fresh");
@@ -6314,16 +6646,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     }
 
     /// [`reserve::find`] over `code`, by the entry block and the list's
-    /// position; and [`Function::roomy_pushes`]. Only a jump sets room
-    /// aside ([`Unit::reserve_edge`]).
+    /// position. Only a jump sets room aside ([`Unit::reserve_edge`]).
     #[allow(clippy::type_complexity)]
-    fn reserves(
-        &self,
-        code: &ir::Code,
-    ) -> (
-        Map<(usize, usize), ir::ValueId>,
-        Map<ir::ValueId, ir::ValueId>,
-    ) {
+    fn reserves(&self, code: &ir::Code) -> Map<(usize, usize), (reserve::Count, Vec<ir::ValueId>)> {
         let pushed = |inst: &ir::Inst| {
             let (Route::Row(entry), _, dest, args) = self.row_of(inst)? else {
                 return None;
@@ -6334,17 +6659,48 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             })?;
             (Splice::of(entry.runs) == Some(Splice::Push)).then_some((list, dest))
         };
-        let mut roomy = Map::default();
-        let edges = reserve::find(code, pushed)
+        reserve::find(code, pushed)
             .into_iter()
-            .inspect(|r| {
-                if matches!(code.get(ir::BlockId::at(r.entry)).term, ir::Term::Jump(_)) {
-                    roomy.extend(r.pushes.iter().map(|p| (*p, r.count)));
-                }
-            })
-            .map(|r| ((r.entry, r.at), r.count))
-            .collect();
-        (edges, roomy)
+            .filter(|r| matches!(code.get(ir::BlockId::at(r.entry)).term, ir::Term::Jump(_)))
+            .map(|r| ((r.entry, r.at), (r.count, r.pushes)))
+            .collect()
+    }
+
+    /// Evaluates a loop's [`reserve::Count`] at its entry block.
+    fn reserve_count(&self, state: &Function<'ctx>, count: reserve::Count) -> IntValue<'ctx> {
+        let b = state.b;
+        let word = self.ctx.i64_type();
+        let zero = word.const_zero();
+        match count {
+            reserve::Count::Down(n) => int(self.get(state, n)),
+            reserve::Count::Up { start, limit } => {
+                let start = int(self.get(state, start));
+                let limit = match limit {
+                    reserve::Bound::Value(v) => int(self.get(state, v)),
+                    reserve::Bound::Const(c) => word.const_int(c as u64, true),
+                };
+                let has_trips = b.icmp(IntPredicate::SLT, start, limit, "reserve.up");
+                let diff = b.sub(limit, start, "reserve.diff");
+                int(b.select(has_trips, diff, zero, "reserve.cnt"))
+            }
+            reserve::Count::UpArray {
+                start,
+                array,
+                offset,
+            } => {
+                let start = int(self.get(state, start));
+                let list = self.get(state, array);
+                let [_, len] = repr::disassemble_n(b, list);
+                let len = int(len);
+                let off = word.const_int(offset, false);
+                let ge_off = b.icmp(IntPredicate::SGE, start, off, "reserve.ge");
+                let idx = b.sub(start, off, "reserve.idx");
+                let below = b.icmp(IntPredicate::ULT, idx, len, "reserve.in");
+                let has_trips = b.and(ge_off, below, "reserve.ok");
+                let diff = b.sub(len, idx, "reserve.rem");
+                int(b.select(has_trips, diff, zero, "reserve.cnt"))
+            }
+        }
     }
 
     /// Hands the runtime each list the jump from `from` passes into a counted
@@ -6361,7 +6717,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         target: &ir::Target,
     ) {
         for (at, a) in target.args.iter().enumerate() {
-            let Some(count) = state.reserves.get(&(from, at)).copied() else {
+            let Some((count, pushes)) = state.reserves.get(&(from, at)).cloned() else {
                 continue;
             };
             let elem = self
@@ -6369,7 +6725,10 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 .or_ice("a list a loop pushes onto is a list");
             let f = self.reserve_list(&elem);
             let value = self.get(state, *a);
-            let count = self.get(state, count);
+            let count = self.reserve_count(state, count);
+            for push in pushes {
+                state.roomy_pushes.insert(push, count);
+            }
             let b = state.b;
             let [base, len] = repr::disassemble_n(b, value);
             let reserved = b
@@ -6777,6 +7136,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         p: PointerValue<'ctx>,
         kind: Counted,
         glue: Option<PointerValue<'ctx>>,
+        reuse_size: Option<u32>,
     ) {
         let b = state.b;
         let join = self.ctx.append_basic_block(state.value, "dec.done");
@@ -6850,12 +7210,10 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 let call = b.indirect_call(ty, glue, &[p.into()]);
                 attrs::set_call_convention(call, attrs::C);
                 attrs::cold_call(self.ctx, call);
-                let free = self.rt_free();
-                self.call_cold(b, free, &[p.into()]);
+                self.reuse_or_free(b, p, reuse_size);
             }
             None => {
-                let free = self.rt_free();
-                self.call_cold(b, free, &[p.into()]);
+                self.reuse_or_free(b, p, reuse_size);
             }
         }
         b.br(join);
@@ -6981,14 +7339,23 @@ pub enum GlueHome {
     Shared,
 }
 
+/// Which kind of type-driven glue function [`Unit::made_glue`] builds.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GlueKind {
+    Value,
+    Elems,
+    PointerNiche,
+}
+
 /// One glue function a unit asked for: what [`Unit::define_glue`] makes.
 #[derive(Clone)]
 pub enum GlueAsk {
-    /// `op` over a value of `ty`, or over each element of a `[ty]` block.
+    /// `op` over a value of `ty`, over `[ty]` elements, or over a `PointerNiche`
+    /// block's payload fields.
     Walk {
         name: String,
         op: Op,
-        elems: bool,
+        kind: GlueKind,
         ty: Ty,
     },
     /// The glue every closure environment shares.
@@ -7086,12 +7453,12 @@ enum Job<'ctx> {
         func: FuncIdx,
         env: Option<ir::RecTy>,
     },
-    /// Run `op` over one value of `ty`, or over every element of a `[T]`
-    /// block of them.
+    /// Run `op` over one value of `ty`, over every element of a `[T]` block,
+    /// or over a `PointerNiche` block's payload fields.
     Glue {
         value: FunctionValue<'ctx>,
         op: Op,
-        elems: bool,
+        kind: GlueKind,
         ty: Ty,
     },
     /// Read a function pointer out of the block's word at `word` and call it
@@ -7531,8 +7898,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     /// Defines the glue `ask` names.
     pub fn define_glue(&mut self, ask: &GlueAsk) {
         match ask {
-            GlueAsk::Walk { op, elems, ty, .. } => {
-                self.made_glue(*op, *elems, ty);
+            GlueAsk::Walk { op, kind, ty, .. } => {
+                self.made_glue(*op, *kind, ty);
             }
             GlueAsk::Env { op, .. } => {
                 self.env_glue(*op);
@@ -7570,44 +7937,52 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     /// of scalars, and it reaches `cli/runtime/list.rs` as a null pointer, so
     /// the common case costs no per-element call at all.
     fn glue(&mut self, op: Op, ty: &Ty) -> Option<FunctionValue<'ctx>> {
-        self.glue_for(op, false, ty)
+        self.glue_for(op, GlueKind::Value, ty)
     }
 
     /// The same over every element of a `[T]` block, whose element count is
     /// `cap / stride`.
     fn elems_glue(&mut self, op: Op, elem: &Ty) -> Option<FunctionValue<'ctx>> {
-        self.glue_for(op, true, elem)
+        self.glue_for(op, GlueKind::Elems, elem)
     }
 
-    fn glue_for(&mut self, op: Op, elems: bool, ty: &Ty) -> Option<FunctionValue<'ctx>> {
+    /// The same over the payload fields of a `PointerNiche` heap block.
+    fn pointer_niche_glue(&mut self, op: Op, ty: &Ty) -> FunctionValue<'ctx> {
+        self.made_glue(op, GlueKind::PointerNiche, ty)
+    }
+
+    fn glue_for(&mut self, op: Op, kind: GlueKind, ty: &Ty) -> Option<FunctionValue<'ctx>> {
         if !self.reprs.counted_type(ty) {
             return None;
         }
-        Some(self.made_glue(op, elems, ty))
+        Some(self.made_glue(op, kind, ty))
     }
 
     /// [`Unit::glue_for`]'s function for a type the caller knows is counted: a
     /// closure, or a value it has just asked [`Reprs::counted_type`] about.
-    fn made_glue(&mut self, op: Op, elems: bool, ty: &Ty) -> FunctionValue<'ctx> {
-        if let Some(f) = self.glues.get(&(*ty, op, elems)) {
+    fn made_glue(&mut self, op: Op, kind: GlueKind, ty: &Ty) -> FunctionValue<'ctx> {
+        if let Some(f) = self.glues.get(&(*ty, op, kind)) {
             return *f;
         }
-        let what = match (op, elems) {
-            (Op::Retain, false) => "retain_elem",
-            (Op::Retain, true) => "retain_elems",
-            (Op::Release, false) => "release",
-            (Op::Release, true) => "release_elems",
-            (Op::Copy, false) => "copy",
-            (Op::Copy, true) => "copy_elems",
+        let what = match (op, kind) {
+            (Op::Retain, GlueKind::Value) => "retain_elem",
+            (Op::Retain, GlueKind::Elems) => "retain_elems",
+            (Op::Retain, GlueKind::PointerNiche) => "retain_niche",
+            (Op::Release, GlueKind::Value) => "release",
+            (Op::Release, GlueKind::Elems) => "release_elems",
+            (Op::Release, GlueKind::PointerNiche) => "release_niche",
+            (Op::Copy, GlueKind::Value) => "copy",
+            (Op::Copy, GlueKind::Elems) => "copy_elems",
+            (Op::Copy, GlueKind::PointerNiche) => "copy_niche",
         };
         let key = self.reprs.glue_key(ty);
         let (f, fresh) = self.glue_function(what, &key);
-        self.glues.insert((*ty, op, elems), f);
+        self.glues.insert((*ty, op, kind), f);
         if fresh {
             self.asked.push(GlueAsk::Walk {
                 name: glue_name(f),
                 op,
-                elems,
+                kind,
                 ty: *ty,
             });
             if self.glue_home == GlueHome::Elsewhere {
@@ -7616,7 +7991,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             self.pending.push(Job::Glue {
                 value: f,
                 op,
-                elems,
+                kind,
                 ty: *ty,
             });
         }
@@ -7625,7 +8000,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
 
     /// A closure's glue: a closure always holds a count, its environment.
     fn closure_glue(&mut self, op: Op, ty: &Ty) -> FunctionValue<'ctx> {
-        self.made_glue(op, false, ty)
+        self.made_glue(op, GlueKind::Value, ty)
     }
 
     /// [`Job::Kept`]: the `void(record)` release of a kept handler whose
@@ -8011,6 +8386,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             Glue::Str => None,
             Glue::Env => Some(function_pointer(self.env_glue(op))),
             Glue::Elems(t) => self.elems_glue(op, t).map(function_pointer),
+            Glue::PointerNiche(t) => Some(function_pointer(self.pointer_niche_glue(op, t))),
         }
     }
 
@@ -8146,7 +8522,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             }
             Job::Glue {
                 op,
-                elems: false,
+                kind: GlueKind::Value,
                 ty,
                 ..
             } => {
@@ -8164,7 +8540,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             // element is zeroed and skipped (`Unit::unless_spare`).
             Job::Glue {
                 op,
-                elems: true,
+                kind: GlueKind::Elems,
                 ty,
                 ..
             } => {
@@ -8172,6 +8548,32 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 let count = self.block_element_count(b, first, stride);
                 self.in_glue = true;
                 self.each_element(&mut state, first, count, stride, &ty, op);
+                self.in_glue = false;
+            }
+            Job::Glue {
+                op,
+                kind: GlueKind::PointerNiche,
+                ty,
+                ..
+            } => {
+                let align = match self.reprs.of_ty(&ty).layout.repr {
+                    LayoutRepr::Enum {
+                        repr: EnumRepr::PointerNiche { payload_align, .. },
+                        ..
+                    } => payload_align,
+                    _ => 8,
+                };
+                let fields = self.reprs.pointer_niche_fields(&ty);
+                let place = Place { base: first, align };
+                let walk = match op {
+                    Op::Retain => Walk::Count(Count::Retain, &place),
+                    Op::Release => Walk::Count(Count::Release, &place),
+                    Op::Copy => Walk::Copy { base: first, align },
+                };
+                self.in_glue = true;
+                for f in fields.iter() {
+                    self.walk_field(&mut state, &walk, &place, 0, f);
+                }
                 self.in_glue = false;
             }
             Job::Env { word, .. } => self.build_env_glue(&mut state, first, word),
@@ -9185,7 +9587,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             };
         match enum_layout.repr {
             EnumRepr::Bare { tag } => tag_const(self.ctx, tag),
-            EnumRepr::Niche { .. } => {
+            EnumRepr::Niche { .. } | EnumRepr::PointerNiche { .. } => {
                 if loaded {
                     let pieces = self.load_slots(b, buf, slots, align);
                     self.assemble(b, slots, &pieces)
@@ -9402,9 +9804,13 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 let payload = payload_at(enum_repr, *tag);
                 self.store_discriminant(b, buf, 0, *tag, payload, align, value);
             }
-            EnumRepr::Niche { null_at, .. } => {
+            EnumRepr::Niche { .. } | EnumRepr::PointerNiche { .. } => {
+                let offset = match enum_repr {
+                    EnumRepr::Niche { null_at, .. } => null_at.bytes(),
+                    _ => 0,
+                };
                 let slot = Slot {
-                    offset: null_at.bytes(),
+                    offset,
                     ty: SlotTy::Scalar(Scalar::Ptr),
                 };
                 let zero = self
@@ -10074,7 +10480,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let (slots, size, align) = self.dest_shape(code, dest);
         let buf = self.scratch(state, size, align);
         self.store_value(b, buf, &slots, align, value);
-        let f = self.made_glue(Op::Copy, false, &ty);
+        let f = self.made_glue(Op::Copy, GlueKind::Value, &ty);
         self.call_c(b, f, &[buf.into()]);
         state.observed.allocates = true;
         let out = self.adopt(b, buf, &slots, align);
@@ -10636,7 +11042,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let mask = word.const_int(STR_LEN_MASK, false);
         let a_len = b.and(a_raw, mask, "cat.alen");
         let b_len = b.and(b_raw, mask, "cat.blen");
-        let total = b.add(a_len, b_len, "cat.len");
+        let total = b.nuw_add(a_len, b_len, "cat.len");
 
         let probe = self.ctx.append_basic_block(state.value, "cat.probe");
         let check = self.ctx.append_basic_block(state.value, "cat.check");
@@ -10836,7 +11242,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         // The join took `a`'s count and its bytes are copied out, so the count
         // goes back here. A literal has no block, and a `Str`'s bytes hold
         // nothing to release.
-        self.decref_pointer(state, a_base, Counted::Nullable, None);
+        self.decref_pointer(state, a_base, Counted::Nullable, None, None);
         let from_fresh = b.block();
         b.br(join);
 
@@ -10890,7 +11296,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let word = self.ctx.i64_type();
         // Every index here is below the block's element count, and never
         // negative.
-        let scaled = b.nsw_mul(i, word.const_int(u64::from(stride), false), "list.off");
+        let scaled = b.nuw_nsw_mul(i, word.const_int(u64::from(stride), false), "list.off");
         b.forward_offset(base, scaled, name)
     }
 
@@ -11502,7 +11908,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             // spend — but the arm is written rather than refused, because which
             // encoding a type got is `middle::layout`'s answer and not this
             // function's assumption.
-            EnumRepr::Niche { .. } => (
+            EnumRepr::Niche { .. } | EnumRepr::PointerNiche { .. } => (
                 payload.as_basic_value_enum(),
                 repr::register_type(self.ctx, &slots).const_zero(),
             ),
@@ -12694,6 +13100,9 @@ fn argument_based(code: &ir::Code, boxes: &Boxes<'_>) -> ir::PerValue<bool> {
                     {
                         set(&mut based, *dest, false, &mut changed);
                     }
+                    ir::Inst::MakeEnum { dest, .. } if boxes.boxes(inst) => {
+                        set(&mut based, *dest, false, &mut changed);
+                    }
                     ir::Inst::ShowPrim { dest, .. }
                     | ir::Inst::Unbox { dest, .. }
                     | ir::Inst::Call { dest, .. }
@@ -12775,6 +13184,9 @@ impl<'a> Boxes<'a> {
             }
             ir::Inst::MakeEnum { ty, variant, .. } => {
                 let head = self.program.types.enum_head(*ty);
+                if self.layouts.is_pointer_niche(&head.ty) {
+                    return head.payloads(self.tables, *variant).next().is_some();
+                }
                 head.payloads(self.tables, *variant)
                     .any(|(_, f)| self.layouts.boxes(&head.ty, &f))
             }
@@ -12794,6 +13206,9 @@ impl<'a> Boxes<'a> {
                 ty, variant, field, ..
             } => {
                 let head = self.program.types.enum_head(*ty);
+                if self.layouts.is_pointer_niche(&head.ty) {
+                    return true;
+                }
                 let f = head.payload(self.tables, *variant, *field);
                 self.layouts.boxes(&head.ty, &f)
             }
@@ -12804,6 +13219,17 @@ impl<'a> Boxes<'a> {
 
 /// One `GetField` or `GetPayload`: the aggregate, and the member it reads.
 type Projection = (ir::ValueId, Member);
+
+/// Deferred `IncRef`s of a `PointerNiche` enum's payload fields fused into its
+/// immediately following `DecRef`.
+struct NicheUnpack {
+    agg: ir::ValueId,
+    e: ir::EnumTy,
+    variant: VariantId,
+    payload_size: u32,
+    payload_align: u32,
+    taken: Vec<(FieldId, ir::ValueId)>,
+}
 
 /// The member a projection reads: a record's field, or a field of one
 /// variant of an enum.

@@ -38,7 +38,6 @@
 
 use crate::memory::BURI_RT_STACK_GUARD as GUARD;
 use core::ffi::c_void as Void;
-use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 
 /// What every backend says, JavaScript included, in place of its engine's text.
@@ -173,6 +172,7 @@ impl AltLayout {
     /// least `minimum` bytes to deliver a signal. Both parts are whole pages,
     /// so the guard never eats into the stack above it.
     fn new(page: usize, minimum: usize) -> AltLayout {
+        let page = page.max(1);
         let pages = |bytes: usize| bytes.div_ceil(page).wrapping_mul(page);
         AltLayout {
             guard: pages(ALT_GUARD),
@@ -227,67 +227,109 @@ pub(crate) fn arm() {
     arm_thread();
 }
 
-/// The calling thread's alternate stack, mapped on first use and given back
-/// when the thread ends.
-struct AltStack(Cell<*mut u8>);
-
-impl Drop for AltStack {
-    fn drop(&mut self) {
-        let mapped = self.0.get();
-        if mapped.is_null() {
-            return;
-        }
-        let off = AltStackSpec {
-            sp: std::ptr::null_mut(),
-            size: 0,
-            flags: SS_DISABLE,
-        };
-        // SAFETY: the thread is ending, so it is not on this stack.
-        unsafe {
-            sigaltstack(&raw const off, std::ptr::null_mut());
-            munmap(mapped.cast(), AltLayout::here().len());
-        }
+/// Destructor registered with `pthread_key_create` for a thread's alternate stack,
+/// avoiding `std::sys::thread_local::destructors::list::register` -> `backtrace_rs`.
+unsafe extern "C" fn alt_stack_drop(mapped: *mut Void) {
+    if mapped.is_null() {
+        return;
+    }
+    let off = AltStackSpec {
+        sp: std::ptr::null_mut(),
+        size: 0,
+        flags: SS_DISABLE,
+    };
+    // SAFETY: the thread is ending, so it is not on this stack.
+    unsafe {
+        sigaltstack(&raw const off, std::ptr::null_mut());
+        munmap(mapped, AltLayout::here().len());
     }
 }
 
-thread_local! {
-    static ALT: AltStack = const { AltStack(Cell::new(std::ptr::null_mut())) };
+/// POSIX pthread key for the calling thread's alternate stack mapping.
+/// Encoded as `0` = uninit, `1` = initializing, `2` = failed, `k + 3` = key `k`.
+#[cfg(target_os = "macos")]
+type PthreadKey = usize;
+#[cfg(not(target_os = "macos"))]
+type PthreadKey = u32;
+
+static ALT_KEY: AtomicUsize = AtomicUsize::new(0);
+
+fn alt_key() -> Option<PthreadKey> {
+    unsafe extern "C" {
+        fn pthread_key_create(
+            key: *mut PthreadKey,
+            destructor: Option<unsafe extern "C" fn(*mut Void)>,
+        ) -> i32;
+    }
+    const UNINIT: usize = 0;
+    const INIT: usize = 1;
+    const NONE: usize = 2;
+    loop {
+        match ALT_KEY.load(Ordering::Acquire) {
+            UNINIT => {
+                if ALT_KEY
+                    .compare_exchange(UNINIT, INIT, Ordering::Acquire, Ordering::Relaxed)
+                    .is_ok()
+                {
+                    let mut key: PthreadKey = 0;
+                    // SAFETY: `key` is writable and `alt_stack_drop` is a valid destructor.
+                    let next =
+                        if unsafe { pthread_key_create(&raw mut key, Some(alt_stack_drop)) } == 0 {
+                            (key as usize).wrapping_add(3)
+                        } else {
+                            NONE
+                        };
+                    ALT_KEY.store(next, Ordering::Release);
+                    return (next >= 3).then(|| next.wrapping_sub(3) as PthreadKey);
+                }
+            }
+            INIT => core::hint::spin_loop(),
+            NONE => return None,
+            val => return Some(val.wrapping_sub(3) as PthreadKey),
+        }
+    }
 }
 
 /// Give the calling thread an alternate stack, so a fault on its full stack
 /// still has somewhere to run. Every thread that runs Buri code calls this.
 pub(crate) fn arm_thread() {
-    let _ = ALT.try_with(|alt| {
-        if !alt.0.get().is_null() {
+    unsafe extern "C" {
+        fn pthread_getspecific(key: PthreadKey) -> *mut Void;
+        fn pthread_setspecific(key: PthreadKey, value: *const Void) -> i32;
+    }
+    let Some(key) = alt_key() else {
+        return;
+    };
+    // SAFETY: `key` was created by `pthread_key_create`.
+    if !unsafe { pthread_getspecific(key) }.is_null() {
+        return;
+    }
+    let layout = AltLayout::here();
+    let len = layout.len();
+    // SAFETY: a fresh anonymous mapping, then a guard at its low end and the
+    // rest handed to the kernel as this thread's alternate stack.
+    unsafe {
+        let p: *mut u8 = mmap(
+            std::ptr::null_mut(),
+            len,
+            PROT_READ_WRITE,
+            MAP_PRIVATE_ANON,
+            -1,
+            0,
+        )
+        .cast();
+        if p.is_null() || p as usize == MAP_FAILED {
             return;
         }
-        let layout = AltLayout::here();
-        let len = layout.len();
-        // SAFETY: a fresh anonymous mapping, then a guard at its low end and the
-        // rest handed to the kernel as this thread's alternate stack.
-        unsafe {
-            let p: *mut u8 = mmap(
-                std::ptr::null_mut(),
-                len,
-                PROT_READ_WRITE,
-                MAP_PRIVATE_ANON,
-                -1,
-                0,
-            )
-            .cast();
-            if p.is_null() || p as usize == MAP_FAILED {
-                return;
-            }
-            mprotect(p.cast(), layout.guard, PROT_NONE);
-            let on = AltStackSpec {
-                sp: p.wrapping_add(layout.guard),
-                size: layout.usable,
-                flags: 0,
-            };
-            sigaltstack(&raw const on, std::ptr::null_mut());
-            alt.0.set(p);
-        }
-    });
+        mprotect(p.cast(), layout.guard, PROT_NONE);
+        let on = AltStackSpec {
+            sp: p.wrapping_add(layout.guard),
+            size: layout.usable,
+            flags: 0,
+        };
+        sigaltstack(&raw const on, std::ptr::null_mut());
+        pthread_setspecific(key, p.cast());
+    }
 }
 
 // ---------------------------------------------------------------------------

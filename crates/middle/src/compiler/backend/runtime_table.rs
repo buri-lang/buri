@@ -618,6 +618,7 @@ pub const ENTRIES: &[Entry] = &[
     e("str.split", &[Str, Dropped, Str], Ret::Out),
     e("str.splitAny", &[Str, Dropped, Str], Ret::Out),
     e("str.lines", &[Str, Dropped], Ret::Out),
+    e("str.words", &[Str, Dropped], Ret::Out),
     e("str.replace", &[Str, Dropped, Str, Str], Ret::Out),
     e("str.repeat", &[Str, Dropped, Scalar], Ret::Out),
     e("str.toUpper", &[Str, Dropped], Ret::Out),
@@ -2947,7 +2948,7 @@ mod tests {
             checked > 140,
             "only {checked} rows were read against a declaration"
         );
-        assert_eq!(contexts, 57);
+        assert_eq!(contexts, 58);
     }
 
     /// Every row's C scalars agree with the declaration: a `Float` parameter

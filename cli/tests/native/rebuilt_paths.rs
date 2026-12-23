@@ -651,8 +651,10 @@ fn a_balance_of_a_recursive_answer_reuses_its_blocks() {
         if backend != "llvm" {
             continue;
         }
-        // The first key's node is the root, held in registers.
-        if blocks != STEPS - 1 {
+        // With pointer-niche representation, every `Node` (including the root)
+        // is one heap block, so `STEPS` inserts allocate exactly `STEPS` blocks
+        // (zero wasted allocations on rebuilt paths).
+        if blocks != STEPS {
             failures.push(format!("{backend}: {blocks} blocks for {STEPS} steps"));
         }
         if let Some(i) = instructions.filter(|i| *i > INSERT_STEP) {
@@ -662,4 +664,437 @@ fn a_balance_of_a_recursive_answer_reuses_its_blocks() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Covers pointer-niche enums with unit (`0`-byte) fields, wide (`Str`) fields,
+/// shared/unique rebuilds, duplicate field uses, `alloc.copyOut`, and a
+/// mutually recursive pointer-niche cycle, across every backend.
+#[test]
+fn a_pointer_niche_enum_rebuilds_copies_and_shares_on_every_backend() {
+    let prelude = r#"from "core/alloc" import * as alloc;
+from "core/str" import * as str;
+from "core/testing/assert" import * as assert;
+from "platform/effect" import { Allocator };
+from "platform/effect/testing" import { alloc as testAlloc };
+
+enum RList { Cons(Int, RList, ()), Nil }
+enum BinTree { Leaf, Node(Bool, BinTree, Int, Str, BinTree) }
+struct WidePair { a: Str, b: Str, c: Str, d: Str, e: Str }
+enum WideList { Empty, Cons(WidePair, WideList) }
+enum Even { Zero, Succ(Odd) }
+struct Odd { next: Even }
+enum MutA { Empty, Leaf(Int), More(MutB) }
+struct MutB { back: MutA }
+
+fn rbuild(n: Int, acc: RList): RList {
+    if (n <= 0) { acc } else { rbuild(n - 1, .Cons(n, acc, ())) }
+}
+
+fn rrebuild(xs: RList): RList {
+    match (xs) {
+        .Nil => .Nil,
+        .Cons(h, t, u) => .Cons(h + 1, rrebuild(t), u),
+    }
+}
+
+fn rsum(xs: RList): Int {
+    match (xs) {
+        .Nil => 0,
+        .Cons(h, t, _) => h + rsum(t),
+    }
+}
+
+fn rdropFirst(xs: RList): RList {
+    match (xs) {
+        .Nil => .Nil,
+        .Cons(_, t, _) => t,
+    }
+}
+
+fn bmake<C: Allocator>(ctx: C, d: Int, v: Int): BinTree {
+    if (d <= 0) {
+        .Leaf
+    } else {
+        let label = str.format(ctx, "n${v}");
+        .Node(d % 2 == 0, bmake(ctx, d - 1, v * 2), v, label, bmake(ctx, d - 1, v * 2 + 1))
+    }
+}
+
+fn binc(t: BinTree, delta: Int): BinTree {
+    match (t) {
+        .Leaf => .Leaf,
+        .Node(f, l, k, s, r) => if (delta == 0) { t } else { .Node(!f, binc(l, delta), k + delta, s, binc(r, delta)) },
+    }
+}
+
+fn bdupLeft(t: BinTree): BinTree {
+    match (t) {
+        .Leaf => .Leaf,
+        .Node(f, l, k, s, _) => .Node(f, l, k, s, l),
+    }
+}
+
+fn bsum(t: BinTree): Int {
+    match (t) {
+        .Leaf => 0,
+        .Node(_, l, k, s, r) => k + s.length() + bsum(l) + bsum(r),
+    }
+}
+
+fn evenDepth(e: Even): Int {
+    match (e) {
+        .Zero => 0,
+        .Succ(o) => 1 + evenDepth(o.next),
+    }
+}
+
+fn mutSum(a: MutA): Int {
+    match (a) {
+        .Empty => 0,
+        .Leaf(n) => n,
+        .More(b) => 1 + mutSum(b.back),
+    }
+}
+"#;
+    let test = r#"
+test "pointer niche rebuild, copy, share, and mutual cycle" {
+    let ctx = context { Allocator: testAlloc() };
+    let rl = rrebuild(rbuild(6, .Nil));
+    assert.equal(rsum(rl), 27);
+    assert.equal(rsum(rdropFirst(rl)), 25);
+
+    let shared = bmake(ctx, 3, 1);
+    let updated_shared = binc(shared, 10);
+    let updated_unique = binc(bmake(ctx, 3, 1), 10);
+    let kept = binc(bmake(ctx, 2, 5), 0);
+    let duped = bdupLeft(bmake(ctx, 2, 3));
+    let copied = alloc.copyOut(bmake(ctx, 3, 2));
+
+    assert.equal(bsum(shared), 42);
+    assert.equal(bsum(updated_shared), 112);
+    assert.equal(bsum(updated_unique), 112);
+    assert.equal(bsum(kept), 34);
+    assert.equal(bsum(duped), 21);
+    assert.equal(bsum(copied), 65);
+
+    let chain: Even = .Succ(Odd { next: .Succ(Odd { next: .Zero }) });
+    assert.equal(evenDepth(chain), 2);
+    let mutChain: MutA = .More(MutB { back: .Leaf(4) });
+    assert.equal(mutSum(mutChain), 5);
+    let wide: WideList = alloc.copyOut(
+        .Cons(
+            WidePair {
+                a: str.format(ctx, "hi"),
+                b: str.format(ctx, "there"),
+                c: str.format(ctx, "a"),
+                d: str.format(ctx, "bb"),
+                e: str.format(ctx, "ccc"),
+            },
+            .Empty,
+        ),
+    );
+    let wideLen = match (wide) {
+        .Empty => 0,
+        .Cons(wp, _) => wp.a.length() + wp.b.length() + wp.c.length() + wp.d.length() + wp.e.length(),
+    };
+    assert.equal(wideLen, 13);
+}
+"#;
+    passes_with("pointer-niche-coverage", prelude, test, 1);
+
+    if crate::e2e::build_modes().iter().any(|(b, _)| *b == "llvm") {
+        let release_src = r#"from "core/alloc" import * as alloc;
+from "core/io" import * as io;
+from "core/str" import * as str;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Stdout };
+
+enum BinTree { Leaf, Node(Bool, BinTree, Int, Str, BinTree) }
+
+fn bmake<C: Allocator>(ctx: C, d: Int, v: Int): BinTree {
+    if (d <= 0) {
+        .Leaf
+    } else {
+        let label = str.format(ctx, "n${v}");
+        .Node(d % 2 == 0, bmake(ctx, d - 1, v * 2), v, label, bmake(ctx, d - 1, v * 2 + 1))
+    }
+}
+
+fn bdupLeft(t: BinTree): (BinTree, BinTree, BinTree) {
+    match (t) {
+        .Leaf => (.Leaf, .Leaf, .Leaf),
+        .Node(_, l, _, _, _) => (l, l, l),
+    }
+}
+
+fn bsum(t: BinTree): Int {
+    match (t) {
+        .Leaf => 0,
+        .Node(_, l, k, s, r) => k + s.length() + bsum(l) + bsum(r),
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
+    let (a, b, c) = bdupLeft(bmake(ctx, 2, 3));
+    let copied = alloc.copyOut(bmake(ctx, 2, 2));
+    io.println(ctx, "${bsum(a) + bsum(b) + bsum(c)} ${bsum(copied)}").mapErr(fn(_e) => "stdout")
+}
+"#;
+        let (_dir, binary) = crate::shared::buri_built(
+            "pointer-niche-coverage",
+            "release",
+            release_src,
+            &["--release"],
+        );
+        let out = crate::shared::ran(&binary);
+        assert_eq!(out.status, 0, "stderr:\n{}", out.stderr);
+        assert_eq!(out.stdout, "24 17\n");
+    }
+}
+
+/// Covers 3-variant boxed-field recursive enums (`size > FIELDLESS_BYTES`)
+/// across `unboxes::take_apart`, `unboxes::sink`, `unboxes::leap`, nested
+/// boxed tuple/variant patterns, and in-memory `Unbox`.
+#[test]
+fn a_three_variant_recursive_enum_unboxes_and_leaps_on_every_backend() {
+    let prelude = r#"from "core/str" import * as str;
+from "core/testing/assert" import * as assert;
+from "platform/effect" import { Allocator };
+from "platform/effect/testing" import { alloc };
+
+enum BoxedTree {
+    Leaf,
+    Wrap(BoxedTree),
+    Branch { left: BoxedTree, key: Int, name: Str, pri: Int, right: BoxedTree },
+}
+
+enum OuterBoxed {
+    Empty,
+    Held(BoxedTree),
+}
+
+fn isWrap(t: BoxedTree): Bool {
+    match (t) {
+        .Branch { key: 1, .. } => true,
+        _ => false,
+    }
+}
+
+fn outerLeftKey(o: OuterBoxed): Int {
+    match (o) {
+        .Held(.Branch { left: .Branch { key, .. }, .. }) => key,
+        .Held(.Branch { key, .. }) => key,
+        _ => 0,
+    }
+}
+
+fn split(t: BoxedTree, key: Int): (BoxedTree, BoxedTree) {
+    match (t) {
+        .Leaf => (.Leaf, .Leaf),
+        .Wrap(inner) => split(inner, key),
+        .Branch { left, key: k, name, pri, right } => {
+            if (k < key) {
+                let (lo, hi) = split(right, key);
+                (.Branch { left, key: k, name, pri, right: lo }, hi)
+            } else {
+                let (lo, hi) = split(left, key);
+                (lo, .Branch { left: hi, key: k, name, pri, right })
+            }
+        },
+    }
+}
+
+fn merge(low: BoxedTree, high: BoxedTree): BoxedTree {
+    match ((low, high)) {
+        (.Leaf, _) => high,
+        (_, .Leaf) => low,
+        (.Wrap(a), _) => merge(a, high),
+        (_, .Wrap(b)) => merge(low, b),
+        (.Branch { left: ll, key: lk, name: ln, pri: lp, right: lr }, .Branch { left: hl, key: hk, name: hn, pri: hp, right: hr }) => {
+            if (lp > hp) {
+                .Branch { left: ll, key: lk, name: ln, pri: lp, right: merge(lr, high) }
+            } else {
+                .Branch { left: merge(low, hl), key: hk, name: hn, pri: hp, right: hr }
+            }
+        },
+    }
+}
+
+fn insert(t: BoxedTree, key: Int, name: Str, pri: Int): BoxedTree {
+    match (t) {
+        .Leaf => .Branch { left: .Leaf, key, name, pri, right: .Leaf },
+        .Wrap(inner) => .Wrap(insert(inner, key, name, pri)),
+        .Branch { left, key: k, name: n, pri: p, right } => {
+            if (pri > p) {
+                let (lo, hi) = split(t, key);
+                .Branch { left: lo, key, name, pri, right: hi }
+            } else if (key < k) {
+                .Branch { left: insert(left, key, name, pri), key: k, name: n, pri: p, right }
+            } else {
+                .Branch { left: left, key: k, name: n, pri: p, right: insert(right, key, name, pri) }
+            }
+        },
+    }
+}
+
+fn erase(t: BoxedTree, key: Int): BoxedTree {
+    match (t) {
+        .Leaf => .Leaf,
+        .Wrap(inner) => .Wrap(erase(inner, key)),
+        .Branch { left, key: k, name, pri, right } => {
+            if (k == key) {
+                merge(left, right)
+            } else if (key < k) {
+                .Branch { left: erase(left, key), key: k, name, pri, right }
+            } else {
+                .Branch { left, key: k, name, pri, right: erase(right, key) }
+            }
+        },
+    }
+}
+
+fn leapRebuild(t: BoxedTree, flag: Bool): BoxedTree {
+    match (t) {
+        .Leaf => .Leaf,
+        .Wrap(inner) => .Wrap(inner),
+        .Branch { left, key, name, pri, right } => {
+            let bump = if (flag) { 10 } else { 20 };
+            if (key > 2) {
+                if (isWrap(right)) {
+                    .Branch { left, key: key + bump, name, pri, right: leapRebuild(right, !flag) }
+                } else {
+                    .Branch { left, key: key + bump, name, pri, right: leapRebuild(right, !flag) }
+                }
+            } else {
+                if (isWrap(left)) {
+                    .Branch { left: leapRebuild(left, !flag), key: key + bump, name, pri, right }
+                } else {
+                    .Branch { left: leapRebuild(left, !flag), key: key + bump, name, pri, right }
+                }
+            }
+        },
+    }
+}
+
+fn deepRotate(t: BoxedTree): BoxedTree {
+    match (t) {
+        .Branch { left: .Branch { left: a, key: lk, name: ln, pri: lp, right: b }, key: k, name: n, pri: p, right: c } =>
+            .Branch { left: a, key: lk, name: ln, pri: lp, right: .Branch { left: b, key: k, name: n, pri: p, right: c } },
+        _ => t,
+    }
+}
+
+fn total(t: BoxedTree): Int {
+    match (t) {
+        .Leaf => 0,
+        .Wrap(inner) => 100 + total(inner),
+        .Branch { left, key, name, pri, right } => key + pri + name.length() + total(left) + total(right),
+    }
+}
+"#;
+    let test = r#"
+test "three-variant boxed recursive enum unbox, sink, leap, and rotate" {
+    let ctx = context { Allocator: alloc() };
+    let t0: BoxedTree = .Leaf;
+    let t1 = insert(t0, 3, str.format(ctx, "a3"), 5);
+    let t2 = insert(t1, 1, str.format(ctx, "b1"), 2);
+    let t3 = insert(t2, 5, str.format(ctx, "c5"), 8);
+    let t4 = insert(t3, 2, str.format(ctx, "d2"), 1);
+    let t5 = insert(t4, 4, str.format(ctx, "e4"), 4);
+    let shared = t5;
+    let t6 = leapRebuild(t5, true);
+    let t7 = erase(shared, 3);
+    let t8 = deepRotate(shared);
+    let t9 = leapRebuild(.Wrap(insert(shared, 6, str.format(ctx, "f6"), 9)), false);
+    assert.equal(total(shared), 45);
+    assert.equal(total(t6), 55);
+    assert.equal(total(t7), 35);
+    assert.equal(total(t8), 45);
+    assert.equal(total(t9), 162);
+    assert.equal(outerLeftKey(.Held(shared)), 3);
+    assert.equal(outerLeftKey(.Empty), 0);
+}
+"#;
+    passes_with("boxed-three-variant", prelude, test, 1);
+
+    if crate::e2e::build_modes().iter().any(|(b, _)| *b == "llvm") {
+        let release_src = r#"from "core/io" import * as io;
+from "core/str" import * as str;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Stdout };
+
+enum Mark { On, Off }
+struct Pad8 { a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int }
+struct Pad32 { p1: Pad8, p2: Pad8, p3: Pad8, p4: Pad8 }
+
+enum HugeTree {
+    Leaf,
+    Wrap(HugeTree),
+    Branch { mark: Mark, left: HugeTree, key: Int, pad: Pad32, right: HugeTree },
+}
+
+fn isOn(t: HugeTree): Bool {
+    match (t) {
+        .Branch { mark: .On, .. } => true,
+        _ => false,
+    }
+}
+
+fn leapRebuild(t: HugeTree, flag: Bool): HugeTree {
+    match (t) {
+        .Leaf => .Leaf,
+        .Wrap(inner) => .Wrap(inner),
+        .Branch { mark, left, key, pad, right } => {
+            let bump = if (flag) { 10 } else { 20 };
+            if (key > 2) {
+                if (isOn(right)) {
+                    .Branch { mark, left, key: key + bump, pad, right: leapRebuild(right, !flag) }
+                } else {
+                    .Branch { mark, left, key: key + bump, pad, right: leapRebuild(right, !flag) }
+                }
+            } else {
+                if (isOn(left)) {
+                    .Branch { mark, left: leapRebuild(left, !flag), key: key + bump, pad, right }
+                } else {
+                    .Branch { mark, left: leapRebuild(left, !flag), key: key + bump, pad, right }
+                }
+            }
+        },
+    }
+}
+
+fn total(t: HugeTree): Int {
+    match (t) {
+        .Leaf => 0,
+        .Wrap(inner) => 100 + total(inner),
+        .Branch { mark: _, left, key, pad, right } => key + pad.p1.a + total(left) + total(right),
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
+    let z = Pad8 { a: 1, b: 0, c: 0, d: 0, e: 0, f: 0, g: 0, h: 0 };
+    let pad = Pad32 { p1: z, p2: z, p3: z, p4: z };
+    let t: HugeTree = .Branch {
+        mark: .On,
+        left: .Branch { mark: .Off, left: .Leaf, key: 1, pad, right: .Leaf },
+        key: 3,
+        pad,
+        right: .Wrap(.Leaf),
+    };
+    let t2 = leapRebuild(t, true);
+    io.println(ctx, "${total(t2)}").mapErr(fn(_e) => "stdout")
+}
+"#;
+        let (_dir, binary) = crate::shared::buri_built(
+            "boxed-three-variant",
+            "release",
+            release_src,
+            &["--release"],
+        );
+        let out = crate::shared::ran(&binary);
+        assert_eq!(out.status, 0, "stderr:\n{}", out.stderr);
+        assert_eq!(out.stdout, "116\n");
+    }
 }

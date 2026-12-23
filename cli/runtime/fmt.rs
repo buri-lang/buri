@@ -170,16 +170,44 @@ pub(crate) fn quad_at(n: usize) -> Option<*const u8> {
 #[cold]
 #[inline(never)]
 pub(crate) fn fill_quads() {
-    static FILLED: std::sync::Once = std::sync::Once::new();
-    FILLED.call_once(|| {
-        let pairs = PAIRS.as_chunks::<2>().0;
-        for (&[a, b], run) in pairs.iter().zip(QUADS.as_chunks::<100>().0) {
-            for (&[c, d], quad) in pairs.iter().zip(run) {
-                // Release, so a reader that sees the entry may read its bytes.
-                quad.store(u32::from_ne_bytes([a, b, c, d]), Ordering::Release);
+    #[cfg(feature = "valgrind")]
+    {
+        static FILLED: std::sync::Once = std::sync::Once::new();
+        FILLED.call_once(write_quads);
+    }
+    #[cfg(not(feature = "valgrind"))]
+    {
+        static FILLED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+        const UNINIT: u8 = 0;
+        const INIT: u8 = 1;
+        const DONE: u8 = 2;
+        loop {
+            match FILLED.load(Ordering::Acquire) {
+                DONE => return,
+                INIT => core::hint::spin_loop(),
+                _ => {
+                    if FILLED
+                        .compare_exchange(UNINIT, INIT, Ordering::Acquire, Ordering::Relaxed)
+                        .is_ok()
+                    {
+                        write_quads();
+                        FILLED.store(DONE, Ordering::Release);
+                        return;
+                    }
+                }
             }
         }
-    });
+    }
+}
+
+fn write_quads() {
+    let pairs = PAIRS.as_chunks::<2>().0;
+    for (&[a, b], run) in pairs.iter().zip(QUADS.as_chunks::<100>().0) {
+        for (&[c, d], quad) in pairs.iter().zip(run) {
+            // Release, so a reader that sees the entry may read its bytes.
+            quad.store(u32::from_ne_bytes([a, b, c, d]), Ordering::Release);
+        }
+    }
 }
 
 /// How many decimal digits `v` has.
@@ -323,8 +351,9 @@ fn ecma_number_into(x: f64, out: &mut Buf) {
         out.push_zeros(n.saturating_sub(k) as usize);
     } else if 0 < n && n <= 21 {
         // A point inside the digits: `1.5`.
-        let at = n.clamp(0, k) as usize;
-        let (head, tail) = digits.split_at(at.min(digits.len()));
+        let at = (n as usize).min(digits.len());
+        // SAFETY: `at <= digits.len()` by construction.
+        let (head, tail) = unsafe { (digits.get_unchecked(..at), digits.get_unchecked(at..)) };
         out.push_bytes(head);
         out.push(b'.');
         out.push_bytes(tail);
@@ -338,7 +367,9 @@ fn ecma_number_into(x: f64, out: &mut Buf) {
         // Exponential. The exponent written is `n - 1`, and it always carries a
         // sign — `1e+21`, `1e-7`.
         let e = n.saturating_sub(1);
-        let (head, tail) = digits.split_at(1.min(digits.len()));
+        let at = 1usize.min(digits.len());
+        // SAFETY: `at <= digits.len()` by construction.
+        let (head, tail) = unsafe { (digits.get_unchecked(..at), digits.get_unchecked(at..)) };
         out.push_bytes(head);
         if !tail.is_empty() {
             out.push(b'.');
@@ -450,11 +481,29 @@ pub(crate) fn show_f32_into(x: f32, out: &mut Buf) {
 ///
 /// # Safety
 /// As [`buri_rt_show_f64`].
+/// Write a `u128` in decimal into `buf` from the back, returning the slice.
+fn format_u128(mut v: u128, buf: &mut [u8; 40]) -> &[u8] {
+    let mut at = buf.len();
+    for slot in buf.iter_mut().rev() {
+        *slot = b'0' | (v % 10) as u8;
+        v /= 10;
+        at = at.wrapping_sub(1);
+        if v == 0 {
+            break;
+        }
+    }
+    buf.get(at..).unwrap_or(&[])
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn buri_rt_show_i128(lo: u64, hi: u64, out: *mut BuriStr) {
     let v = (u128::from(lo) | (u128::from(hi) << 64)) as i128;
+    let mut buf = [0u8; 40];
     let mut text = Buf::new();
-    let _ = std::fmt::Write::write_fmt(&mut text, format_args!("{v}"));
+    if v < 0 {
+        text.push(b'-');
+    }
+    text.push_bytes(format_u128(v.unsigned_abs(), &mut buf));
     // SAFETY: the caller promises a writable, aligned destination.
     unsafe { out.write(BuriStr::copy_from(text.as_bytes())) }
 }
@@ -466,10 +515,10 @@ pub unsafe extern "C" fn buri_rt_show_i128(lo: u64, hi: u64, out: *mut BuriStr) 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn buri_rt_show_u128(lo: u64, hi: u64, out: *mut BuriStr) {
     let v = u128::from(lo) | (u128::from(hi) << 64);
-    let mut text = Buf::new();
-    let _ = std::fmt::Write::write_fmt(&mut text, format_args!("{v}"));
+    let mut buf = [0u8; 40];
+    let digits = format_u128(v, &mut buf);
     // SAFETY: the caller promises a writable, aligned destination.
-    unsafe { out.write(BuriStr::copy_from(text.as_bytes())) }
+    unsafe { out.write(BuriStr::copy_from(digits)) }
 }
 
 /// A `Char` as a one-scalar `Str` — a template hole at `Char`, and
@@ -493,41 +542,75 @@ pub unsafe extern "C" fn buri_rt_char_to_str(c: u32, out: *mut BuriStr) {
 }
 
 /// `derive Show` of a `Char`: the character as a literal, in single quotes and
-/// escaped the way `buri format` writes one ([`escape_into`]).
+/// escaped the way `buri format` writes one ([`escape_len`]/[`escape_write`]).
 ///
 /// # Safety
 /// As [`buri_rt_show_f64`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn buri_rt_show_char(c: u32, out: *mut BuriStr) {
     let ch = char::from_u32(c).unwrap_or(char::REPLACEMENT_CHARACTER);
-    let mut quoted = String::with_capacity(12);
-    quoted.push('\'');
+    let mut buf = Buf::new();
+    buf.push(b'\'');
     match ch {
-        '\'' => quoted.push_str("\\'"),
-        c => escape_into(c, &mut quoted),
+        '\'' => buf.push_bytes(b"\\'"),
+        c => escape_into_buf(c, &mut buf),
     }
-    quoted.push('\'');
+    buf.push(b'\'');
     // SAFETY: the caller promises a writable, aligned destination.
-    unsafe { out.write(str_of(&quoted)) }
+    unsafe { out.write(BuriStr::copy_from(buf.as_bytes())) }
 }
 
-/// One character of a `Char` or `Str` literal as `buri format` spells it: a
-/// backslash, `\n`, `\r`, `\t` and `\0` by name, every other character
-/// `Char.isPrintable` refuses as `\u{...}` in lowercase hex, and anything
-/// else as itself. The quote
-/// is the caller's, because which one takes a backslash depends on the
-/// literal. `runtime.js`'s `$escape` is the same table.
-fn escape_into(c: char, out: &mut String) {
+fn hex_len(mut v: u32) -> usize {
+    let mut n = 1usize;
+    while v >= 16 {
+        v >>= 4;
+        n += 1;
+    }
+    n
+}
+
+fn escape_into_buf(c: char, out: &mut Buf) {
     match c {
-        '\\' => out.push_str("\\\\"),
-        '\n' => out.push_str("\\n"),
-        '\r' => out.push_str("\\r"),
-        '\t' => out.push_str("\\t"),
-        '\0' => out.push_str("\\0"),
+        '\\' => out.push_bytes(b"\\\\"),
+        '\n' => out.push_bytes(b"\\n"),
+        '\r' => out.push_bytes(b"\\r"),
+        '\t' => out.push_bytes(b"\\t"),
+        '\0' => out.push_bytes(b"\\0"),
         c if !crate::character::is_printable(c as u32) => {
-            out.push_str(&format!("\\u{{{:x}}}", c as u32));
+            out.push_bytes(b"\\u{");
+            let mut v = c as u32;
+            let mut digits = [0u8; 8];
+            let mut at = digits.len();
+            loop {
+                at -= 1;
+                let nib = (v & 0xF) as u8;
+                if let Some(slot) = digits.get_mut(at) {
+                    *slot = if nib < 10 {
+                        b'0' + nib
+                    } else {
+                        b'a' + (nib - 10)
+                    };
+                }
+                v >>= 4;
+                if v == 0 {
+                    break;
+                }
+            }
+            out.push_bytes(digits.get(at..).unwrap_or(&[]));
+            out.push(b'}');
         }
-        c => out.push(c),
+        c => {
+            let mut enc = [0u8; 4];
+            out.push_bytes(c.encode_utf8(&mut enc).as_bytes());
+        }
+    }
+}
+
+fn escape_byte_len(c: char) -> usize {
+    match c {
+        '\\' | '\n' | '\r' | '\t' | '\0' => 2,
+        c if !crate::character::is_printable(c as u32) => 4 + hex_len(c as u32),
+        c => c.len_utf8(),
     }
 }
 
@@ -554,31 +637,67 @@ fn escape_into(c: char, out: &mut String) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn buri_rt_show_list(xs: *const u8, count: u64, out: *mut BuriStr) {
     let stride = size_of::<BuriStr>();
-    let mut built: Vec<u8> = Vec::new();
-    built.push(b'[');
-    for i in 0..count {
-        if xs.is_null() {
-            break;
-        }
+    let n = if xs.is_null() { 0 } else { count as usize };
+    let mut total = 2usize; // '[' and ']'
+    let mut ascii = true;
+    for i in 0..n {
         if i > 0 {
-            built.extend_from_slice(b", ");
+            total = total.saturating_add(2);
         }
         // SAFETY: the caller promises `count` elements at `xs`.
-        let element = unsafe {
-            &*xs.add((i as usize).saturating_mul(stride))
-                .cast::<BuriStr>()
-        };
-        // SAFETY: an element of a live `[Str]` is a live view.
-        built.extend_from_slice(unsafe { element.bytes() });
+        let element = unsafe { &*xs.add(i.saturating_mul(stride)).cast::<BuriStr>() };
+        if element.len & crate::value::BURI_RT_STR_ASCII == 0 {
+            // SAFETY: an element of a live `[Str]` is a live view.
+            if !unsafe { element.bytes() }.is_ascii() {
+                ascii = false;
+            }
+        }
+        total = total.saturating_add((element.len & BURI_RT_STR_LEN_MASK) as usize);
     }
-    built.push(b']');
+    let block = crate::memory::buri_rt_alloc(total as u64);
+    let mut at = 0usize;
+    // SAFETY: `total >= 2`, inside `block`.
+    unsafe { block.add(at).write(b'[') };
+    at += 1;
+    for i in 0..n {
+        if i > 0 {
+            // SAFETY: `at + 2 <= total`, inside `block`.
+            unsafe {
+                block.add(at).write(b',');
+                block.add(at + 1).write(b' ');
+            }
+            at += 2;
+        }
+        // SAFETY: the caller promises `count` elements at `xs`.
+        let element = unsafe { &*xs.add(i.saturating_mul(stride)).cast::<BuriStr>() };
+        // SAFETY: an element of a live `[Str]` is a live view.
+        let eb = unsafe { element.bytes() };
+        if !eb.is_empty() {
+            // SAFETY: `at + eb.len() <= total`, disjoint from freshly allocated `block`.
+            unsafe { std::ptr::copy_nonoverlapping(eb.as_ptr(), block.add(at), eb.len()) };
+            at += eb.len();
+        }
+    }
+    // SAFETY: `at < total`, inside `block`.
+    unsafe { block.add(at).write(b']') };
+    let flag = if ascii {
+        crate::value::BURI_RT_STR_ASCII
+    } else {
+        0
+    };
     // SAFETY: the caller promises a writable, aligned destination.
-    unsafe { out.write(BuriStr::copy_from(&built)) }
+    unsafe {
+        out.write(BuriStr {
+            base: block,
+            ptr: block,
+            len: (total as u64) | flag,
+        })
+    }
 }
 
 /// `derive Show` of a `Str`: the string as a literal, in double quotes and
 /// escaped the way `buri format` writes one, so it pastes back into source.
-/// Besides [`escape_into`]'s table, `"` takes a backslash, and so does a `$`
+/// Besides [`escape_into_buf`]'s table, `"` takes a backslash, and so does a `$`
 /// before a `{`, which would otherwise open a hole.
 ///
 /// # Safety
@@ -600,20 +719,68 @@ pub unsafe extern "C" fn buri_rt_show_str(ptr: *const u8, len: u64, out: *mut Bu
         // SAFETY: the caller promises `n` readable bytes.
         unsafe { std::slice::from_raw_parts(ptr, n) }
     };
-    let text = String::from_utf8_lossy(src);
-    let mut quoted = String::with_capacity(text.len().saturating_add(2));
-    quoted.push('"');
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => quoted.push_str("\\\""),
-            '$' if chars.peek() == Some(&'{') => quoted.push_str("\\$"),
-            c => escape_into(c, &mut quoted),
+    fn visit_pairs(src: &[u8], mut f: impl FnMut(char, Option<char>)) {
+        let mut prev: Option<char> = None;
+        for chunk in src.utf8_chunks() {
+            for c in chunk.valid().chars() {
+                if let Some(p) = prev.replace(c) {
+                    f(p, Some(c));
+                }
+            }
+            if !chunk.invalid().is_empty()
+                && let Some(p) = prev.replace('\u{FFFD}')
+            {
+                f(p, Some('\u{FFFD}'));
+            }
+        }
+        if let Some(p) = prev {
+            f(p, None);
         }
     }
-    quoted.push('"');
+    let mut total = 2usize; // opening and closing '"'
+    let mut ascii = true;
+    visit_pairs(src, |c, next| {
+        if !c.is_ascii() && crate::character::is_printable(c as u32) {
+            ascii = false;
+        }
+        total = total.saturating_add(match c {
+            '"' => 2,
+            '$' if next == Some('{') => 2,
+            _ => escape_byte_len(c),
+        });
+    });
+    let block = crate::memory::buri_rt_alloc(total as u64);
+    let mut at = 0usize;
+    // SAFETY: `total >= 2`, inside `block`.
+    unsafe { block.add(at).write(b'"') };
+    at += 1;
+    visit_pairs(src, |c, next| {
+        let mut tmp = Buf::new();
+        match c {
+            '"' => tmp.push_bytes(b"\\\""),
+            '$' if next == Some('{') => tmp.push_bytes(b"\\$"),
+            _ => escape_into_buf(c, &mut tmp),
+        }
+        let b = tmp.as_bytes();
+        // SAFETY: `at + b.len() <= total`, inside `block`.
+        unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), block.add(at), b.len()) };
+        at += b.len();
+    });
+    // SAFETY: `at < total`, inside `block`.
+    unsafe { block.add(at).write(b'"') };
+    let flag = if ascii {
+        crate::value::BURI_RT_STR_ASCII
+    } else {
+        0
+    };
     // SAFETY: the caller promises a writable, aligned destination.
-    unsafe { out.write(str_of(&quoted)) }
+    unsafe {
+        out.write(BuriStr {
+            base: block,
+            ptr: block,
+            len: (total as u64) | flag,
+        })
+    }
 }
 
 #[cfg(test)]

@@ -49,7 +49,7 @@
     reason = "a class is below `CLASSES` by construction in `class`"
 )]
 
-use std::alloc::{GlobalAlloc, Layout, System};
+use std::alloc::{GlobalAlloc, Layout};
 use std::cell::Cell;
 use std::ptr::{self, null_mut};
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
@@ -216,9 +216,8 @@ const SYSTEM: *mut Heap = (&raw const SYSTEM_HEAP.0).cast_mut();
 thread_local! {
     /// `UNSTARTED` until the thread's first small allocation, then its heap or `SYSTEM`.
     static HEAP: Cell<*mut Heap> = const { Cell::new(UNSTARTED) };
-    static EXIT: Exit = const { Exit };
     /// A copy of [`HEAP`] its user keeps beside its own thread-local, which
-    /// [`Exit`] points at the system, or null ([`Allocator::mirror`]).
+    /// [`exit_drop`] points at the system, or null ([`Allocator::mirror`]).
     static MIRROR: Cell<*const Cell<HeapRef>> = const { Cell::new(ptr::null()) };
 }
 
@@ -254,7 +253,8 @@ pub(crate) mod slot {
     }
 
     pub(crate) struct Slot {
-        key: std::sync::OnceLock<Option<usize>>,
+        /// `0` = uninitialized, `1` = initializing, `2` = unavailable, `k + 3` = live key `k`.
+        key: AtomicUsize,
         /// The key's byte offset into the thread's data, or zero while there
         /// is no checked key. Key zero is the C library's own, so no key made
         /// here is.
@@ -286,7 +286,7 @@ pub(crate) mod slot {
     impl Slot {
         pub(crate) const fn new() -> Self {
             Slot {
-                key: std::sync::OnceLock::new(),
+                key: AtomicUsize::new(0),
                 offset: AtomicUsize::new(0),
             }
         }
@@ -303,53 +303,118 @@ pub(crate) mod slot {
 
         /// Sets this thread's value, allocating nothing.
         pub(crate) fn set(&self, value: *const c_void) {
-            let key = *self.key.get_or_init(|| {
-                let mut key = 0;
-                // SAFETY: `key` is writable, and a key with no destructor needs none.
-                if unsafe { pthread_key_create(&mut key, None) } != 0 || key == 0 {
-                    return None;
+            const UNINIT: usize = 0;
+            const INIT: usize = 1;
+            const NONE: usize = 2;
+            let state = loop {
+                match self.key.load(Ordering::Acquire) {
+                    UNINIT => {
+                        if self
+                            .key
+                            .compare_exchange(UNINIT, INIT, Ordering::Acquire, Ordering::Relaxed)
+                            .is_ok()
+                        {
+                            let mut key = 0;
+                            // SAFETY: `key` is writable, and a key with no destructor needs none.
+                            let ok = unsafe { pthread_key_create(&mut key, None) } == 0 && key != 0;
+                            let next = if ok {
+                                let probe = (&raw const self.offset).cast::<c_void>();
+                                // SAFETY: `key` was just made.
+                                unsafe { pthread_setspecific(key, probe) };
+                                let seen = read(key * 8);
+                                // SAFETY: as above.
+                                unsafe { pthread_setspecific(key, std::ptr::null()) };
+                                if seen == probe {
+                                    self.offset.store(key * 8, Ordering::Relaxed);
+                                    key + 3
+                                } else {
+                                    NONE
+                                }
+                            } else {
+                                NONE
+                            };
+                            self.key.store(next, Ordering::Release);
+                            break next;
+                        }
+                    }
+                    INIT => core::hint::spin_loop(),
+                    done => break done,
                 }
-                let probe = (&raw const self.offset).cast::<c_void>();
-                // SAFETY: `key` was just made.
-                unsafe { pthread_setspecific(key, probe) };
-                let seen = read(key * 8);
-                // SAFETY: as above.
-                unsafe { pthread_setspecific(key, std::ptr::null()) };
-                if seen != probe {
-                    return None;
-                }
-                self.offset.store(key * 8, Ordering::Relaxed);
-                Some(key)
-            });
-            if let Some(key) = key {
-                // SAFETY: `key` is a live key.
-                unsafe { pthread_setspecific(key, value) };
+            };
+            if state >= 3 {
+                // SAFETY: `state - 3` is a live key.
+                unsafe { pthread_setspecific(state - 3, value) };
             }
         }
     }
 }
 
-/// Hands the thread's heap to the abandoned list when the thread exits.
-struct Exit;
+/// Hands the thread's heap to the abandoned list when the thread exits, via a
+/// POSIX `pthread_key_create` destructor (avoiding `std`'s TLS destructor list).
+static EXIT_KEY: AtomicUsize = AtomicUsize::new(0);
 
-impl Drop for Exit {
-    fn drop(&mut self) {
-        let heap = HEAP.try_with(Cell::get).unwrap_or(SYSTEM);
-        set_heap(SYSTEM);
-        let _ = MIRROR.try_with(|m| {
-            let copy = m.get();
-            if !copy.is_null() {
-                // SAFETY: `mirror`'s caller promised the copy for the thread's life.
-                unsafe { (*copy).set(HeapRef(SYSTEM)) };
-            }
-        });
-        if heap != SYSTEM && heap != UNSTARTED {
-            let _held = lock(&ABANDONED_LOCK);
-            // SAFETY: the heap left this thread above, and the lock is held.
-            unsafe { (*heap).next_abandoned = ABANDONED.load(Relaxed) };
-            ABANDONED.store(heap, Relaxed);
+unsafe extern "C" fn exit_drop(_val: *mut std::ffi::c_void) {
+    let heap = HEAP.try_with(Cell::get).unwrap_or(SYSTEM);
+    set_heap(SYSTEM);
+    let _ = MIRROR.try_with(|m| {
+        let copy = m.get();
+        if !copy.is_null() {
+            // SAFETY: `mirror`'s caller promised the copy for the thread's life.
+            unsafe { (*copy).set(HeapRef(SYSTEM)) };
         }
+    });
+    if heap != SYSTEM && heap != UNSTARTED {
+        let _held = lock(&ABANDONED_LOCK);
+        // SAFETY: the heap left this thread above, and the lock is held.
+        unsafe { (*heap).next_abandoned = ABANDONED.load(Relaxed) };
+        ABANDONED.store(heap, Relaxed);
     }
+}
+
+fn register_exit_hook() -> bool {
+    use std::ffi::c_void;
+    #[cfg(target_os = "macos")]
+    type PthreadKey = usize;
+    #[cfg(not(target_os = "macos"))]
+    type PthreadKey = u32;
+    unsafe extern "C" {
+        fn pthread_key_create(
+            key: *mut PthreadKey,
+            destructor: Option<unsafe extern "C" fn(*mut c_void)>,
+        ) -> i32;
+        fn pthread_setspecific(key: PthreadKey, value: *const c_void) -> i32;
+    }
+    const UNINIT: usize = 0;
+    const INIT: usize = 1;
+    const NONE: usize = 2;
+    let key: PthreadKey = loop {
+        match EXIT_KEY.load(Acquire) {
+            UNINIT => {
+                if EXIT_KEY
+                    .compare_exchange(UNINIT, INIT, Acquire, Relaxed)
+                    .is_ok()
+                {
+                    let mut k: PthreadKey = 0;
+                    // SAFETY: `k` is writable and `exit_drop` is a valid destructor.
+                    let next = if unsafe { pthread_key_create(&raw mut k, Some(exit_drop)) } == 0 {
+                        (k as usize).wrapping_add(3)
+                    } else {
+                        NONE
+                    };
+                    EXIT_KEY.store(next, Release);
+                    if next >= 3 {
+                        break next.wrapping_sub(3) as PthreadKey;
+                    }
+                    return false;
+                }
+            }
+            INIT => core::hint::spin_loop(),
+            NONE => return false,
+            v => break v.wrapping_sub(3) as PthreadKey,
+        }
+    };
+    // SAFETY: `key` is a live pthread key; any non-null sentinel triggers `exit_drop` at thread exit.
+    unsafe { pthread_setspecific(key, ptr::without_provenance::<c_void>(1)) == 0 }
 }
 
 /// A spin lock's guard. Helgrind sees neither the lock's plain release store
@@ -396,13 +461,16 @@ fn class(layout: Layout) -> Option<usize> {
     if layout.size() > MAX_SMALL || layout.align() > STEP {
         return None;
     }
-    Some(CLASS_OF[layout.size().div_ceil(STEP)] as usize)
+    CLASS_OF
+        .get(layout.size().div_ceil(STEP))
+        .map(|&c| c as usize)
 }
 
 #[inline]
 fn class_layout(c: usize) -> Layout {
+    let size = SIZES.get(c).copied().unwrap_or(STEP);
     // SAFETY: a multiple of 16 no larger than `MAX_SMALL`, at a power-of-two alignment.
-    unsafe { Layout::from_size_align_unchecked(SIZES[c], STEP) }
+    unsafe { Layout::from_size_align_unchecked(size, STEP) }
 }
 
 /// The page holding `p`, if `p` is in the range.
@@ -486,7 +554,12 @@ fn new_page(heap: *mut Heap, c: usize) -> *mut Page {
             } else {
                 RELEASED_TOP.store(top - 1, Relaxed);
                 REUSES.store(REUSES.load(Relaxed) + 1, Relaxed);
-                (null_mut(), Some(RELEASED[top - 1].load(Relaxed) as usize))
+                (
+                    null_mut(),
+                    RELEASED
+                        .get(top - 1)
+                        .map(|slot| slot.load(Relaxed) as usize),
+                )
             }
         }
     };
@@ -516,13 +589,14 @@ fn new_page(heap: *mut Heap, c: usize) -> *mut Page {
         }
         page
     };
-    let blocks = (PAGE - HEADER) / SIZES[c];
+    let slot_size = SIZES.get(c).copied().unwrap_or(STEP);
+    let blocks = (PAGE - HEADER) / slot_size;
     // SAFETY: the page is fresh and ours, and the header fits before its first block.
     unsafe {
         page.cast::<Page>().write(Page {
             free: null_mut(),
             bump: page.add(HEADER),
-            end: page.add(HEADER + blocks * SIZES[c]),
+            end: page.add(HEADER + blocks * slot_size),
             next: null_mut(),
             prev: null_mut(),
             owner: heap,
@@ -599,7 +673,7 @@ fn start_thread() -> *mut Heap {
     if valgrind::reroutes() {
         return SYSTEM;
     }
-    if EXIT.try_with(|_| ()).is_err() {
+    if !register_exit_hook() {
         return SYSTEM;
     }
     let adopted = {
@@ -613,7 +687,7 @@ fn start_thread() -> *mut Heap {
     };
     let heap = if adopted.is_null() {
         // SAFETY: a non-zero size; the heap is written in full before it's used.
-        let fresh = unsafe { System.alloc(Layout::new::<Heap>()) }.cast::<Heap>();
+        let fresh = unsafe { raw_sys_alloc(Layout::new::<Heap>(), false) }.cast::<Heap>();
         if fresh.is_null() {
             return SYSTEM;
         }
@@ -642,7 +716,8 @@ unsafe fn revive(heap: *mut Heap, page: *mut Page) {
     // SAFETY: both are this thread's.
     unsafe {
         (*page).spent = false;
-        let head = &mut (*heap).pages[(*page).class];
+        // SAFETY: `(*page).class < CLASSES`.
+        let head = (*heap).pages.get_unchecked_mut((*page).class);
         if head.is_null() {
             *head = page;
             return;
@@ -666,7 +741,8 @@ unsafe fn unlink(heap: *mut Heap, page: *mut Page) {
     unsafe {
         let (prev, next) = ((*page).prev, (*page).next);
         if prev.is_null() {
-            (*heap).pages[(*page).class] = next;
+            // SAFETY: `(*page).class < CLASSES`.
+            *(*heap).pages.get_unchecked_mut((*page).class) = next;
         } else {
             (*prev).next = next;
         }
@@ -689,7 +765,9 @@ unsafe fn retire(heap: *mut Heap, page: *mut Page) {
     // SAFETY: both are this thread's, and no block of `page` is out, so no
     // other thread can touch it once it's off the queue.
     unsafe {
-        if (*heap).pages[(*page).class] == page || (*page).remote.queued.load(Acquire) {
+        if (*heap).pages.get((*page).class).copied() == Some(page)
+            || (*page).remote.queued.load(Acquire)
+        {
             return;
         }
         if !(*page).spent {
@@ -734,7 +812,7 @@ impl Lane {
             return Lane(SYSTEM);
         }
         // SAFETY: a non-zero size; the heap is written in full before it's used.
-        let fresh = unsafe { System.alloc(Layout::new::<Heap>()) }.cast::<Heap>();
+        let fresh = unsafe { raw_sys_alloc(Layout::new::<Heap>(), false) }.cast::<Heap>();
         if fresh.is_null() {
             return Lane(SYSTEM);
         }
@@ -939,8 +1017,10 @@ fn release(mut excess: *mut Page) {
         {
             let _held = lock(&POOL_LOCK);
             let top = RELEASED_TOP.load(Relaxed);
-            RELEASED[top].store(index as u32, Relaxed);
-            RELEASED_TOP.store(top + 1, Relaxed);
+            if let Some(slot) = RELEASED.get(top) {
+                slot.store(index as u32, Relaxed);
+                RELEASED_TOP.store(top + 1, Relaxed);
+            }
             RELEASES.store(RELEASES.load(Relaxed) + 1, Relaxed);
         }
         excess = next;
@@ -1028,8 +1108,81 @@ mod os {
 #[path = "valgrind.rs"]
 pub mod valgrind;
 
-/// [`System`], or on musl an annotated block for `chunk`, of which the caller
-/// asked for `size` bytes, when memcheck or helgrind runs this.
+/// Direct POSIX libc allocation, bypassing `std::alloc::System` so Linux ELF
+/// links do not pull `libstd`'s `.eh_frame` -> `rust_eh_personality` -> `gimli`.
+#[inline]
+unsafe fn raw_sys_alloc(layout: Layout, zeroed: bool) -> *mut u8 {
+    use core::ffi::c_void;
+    unsafe extern "C" {
+        fn malloc(size: usize) -> *mut c_void;
+        fn calloc(count: usize, size: usize) -> *mut c_void;
+        fn posix_memalign(memptr: *mut *mut c_void, align: usize, size: usize) -> i32;
+    }
+    let size = layout.size();
+    let align = layout.align();
+    if align <= STEP {
+        // SAFETY: `malloc`/`calloc` return 16-byte aligned memory on 64-bit macOS & Linux.
+        let p = unsafe {
+            if zeroed {
+                calloc(1, size)
+            } else {
+                malloc(size)
+            }
+        };
+        return p.cast::<u8>();
+    }
+    let mut out: *mut c_void = null_mut();
+    let req_align = align.max(size_of::<usize>());
+    // SAFETY: `req_align` is a power of two multiple of `sizeof(void*)`.
+    if unsafe { posix_memalign(&raw mut out, req_align, size) } != 0 {
+        return null_mut();
+    }
+    let p = out.cast::<u8>();
+    if zeroed && !p.is_null() {
+        // SAFETY: `p` is freshly allocated with `size` writable bytes.
+        unsafe { ptr::write_bytes(p, 0, size) };
+    }
+    p
+}
+
+#[inline]
+unsafe fn raw_sys_dealloc(p: *mut u8) {
+    use core::ffi::c_void;
+    unsafe extern "C" {
+        fn free(ptr: *mut c_void);
+    }
+    // SAFETY: `p` came from `raw_sys_alloc` / `raw_sys_realloc`.
+    unsafe { free(p.cast()) };
+}
+
+#[inline]
+unsafe fn raw_sys_realloc(p: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+    use core::ffi::c_void;
+    unsafe extern "C" {
+        fn realloc(ptr: *mut c_void, size: usize) -> *mut c_void;
+    }
+    if layout.align() <= STEP {
+        // SAFETY: `p` came from `malloc`/`calloc`/`realloc`.
+        return unsafe { realloc(p.cast(), new_size) }.cast::<u8>();
+    }
+    let Ok(new_layout) = Layout::from_size_align(new_size, layout.align()) else {
+        return null_mut();
+    };
+    // SAFETY: `new_layout` is valid.
+    let q = unsafe { raw_sys_alloc(new_layout, false) };
+    if !q.is_null() {
+        let keep = layout.size().min(new_size);
+        // SAFETY: `p` and `q` are disjoint allocations of at least `keep` bytes.
+        unsafe {
+            ptr::copy_nonoverlapping(p, q, keep);
+            raw_sys_dealloc(p);
+        }
+    }
+    q
+}
+
+/// Direct system allocation, or on musl an annotated block for `chunk`, of which
+/// the caller asked for `size` bytes, when memcheck or helgrind runs this.
 ///
 /// Out of line where it annotates, so `alloc` and `dealloc` stay small enough
 /// to inline into the cache's sweep.
@@ -1047,13 +1200,7 @@ unsafe fn system_alloc(chunk: Layout, size: usize, zeroed: bool) -> *mut u8 {
         return unsafe { valgrind::alloc(chunk, size, zeroed) };
     }
     // SAFETY: forwarded.
-    let p = unsafe {
-        if zeroed {
-            System.alloc_zeroed(chunk)
-        } else {
-            System.alloc(chunk)
-        }
-    };
+    let p = unsafe { raw_sys_alloc(chunk, zeroed) };
     if valgrind::MUSL && !p.is_null() && valgrind::helgrind() {
         valgrind::fresh(p, chunk.size());
     }
@@ -1075,7 +1222,7 @@ unsafe fn system_dealloc(p: *mut u8, chunk: Layout) {
         return unsafe { valgrind::dealloc(p, chunk) };
     }
     // SAFETY: forwarded.
-    unsafe { System.dealloc(p, chunk) }
+    unsafe { raw_sys_dealloc(p) }
 }
 
 impl Allocator {
@@ -1098,7 +1245,8 @@ impl Allocator {
             // SAFETY: this thread's heap and its pages, used by no other thread
             // except through the atomics.
             unsafe {
-                let page = (*heap).pages[c];
+                // SAFETY: `c < CLASSES`.
+                let page = *(*heap).pages.get_unchecked(c);
                 if page.is_null() {
                     if drained {
                         break;
@@ -1110,7 +1258,8 @@ impl Allocator {
                 let p = &mut *page;
                 if p.bump < p.end {
                     let block = p.bump;
-                    p.bump = block.add(SIZES[c]);
+                    // SAFETY: `c < CLASSES`.
+                    p.bump = block.add(*SIZES.get_unchecked(c));
                     p.used += 1;
                     return block;
                 }
@@ -1127,14 +1276,15 @@ impl Allocator {
         }
         let page = new_page(heap, c);
         if page.is_null() {
-            // SAFETY: a non-zero size.
-            return unsafe { system_alloc(class_layout(c), SIZES[c], false) };
+            // SAFETY: a non-zero size; `c < CLASSES`.
+            let sz = unsafe { *SIZES.get_unchecked(c) };
+            return unsafe { system_alloc(class_layout(c), sz, false) };
         }
-        // SAFETY: a fresh page, which has room for at least one block.
+        // SAFETY: a fresh page, which has room for at least one block, and `c < CLASSES`.
         unsafe {
-            (*heap).pages[c] = page;
+            *(*heap).pages.get_unchecked_mut(c) = page;
             let block = (*page).bump;
-            (*page).bump = block.add(SIZES[c]);
+            (*page).bump = block.add(*SIZES.get_unchecked(c));
             (*page).used = 1;
             block
         }
@@ -1359,7 +1509,7 @@ impl Allocator {
             }
             // SAFETY: the caller's contract, passed through.
             (None, None) if !valgrind::annotating() && !valgrind::freshening() => unsafe {
-                System.realloc(p, layout, new_size)
+                raw_sys_realloc(p, layout, new_size)
             },
             _ => {
                 // SAFETY: the caller's contract.
@@ -1386,7 +1536,8 @@ impl Allocator {
 unsafe fn first_page_block(heap: *mut Heap, c: usize) -> *mut u8 {
     // SAFETY: the caller's contract; the list holds free blocks of class `c`.
     unsafe {
-        let page = (*heap).pages[c];
+        // SAFETY: `c < CLASSES`.
+        let page = *(*heap).pages.get_unchecked(c);
         if !page.is_null() {
             let block = (*page).free;
             if !block.is_null() {
@@ -1399,7 +1550,7 @@ unsafe fn first_page_block(heap: *mut Heap, c: usize) -> *mut u8 {
             // blocks this way, and the call cost more than the bump.
             let block = (*page).bump;
             if block < (*page).end {
-                (*page).bump = block.add(SIZES[c]);
+                (*page).bump = block.add(*SIZES.get_unchecked(c));
                 (*page).used += 1;
                 return block;
             }
@@ -1424,7 +1575,8 @@ unsafe fn give_to(heap: *mut Heap, page: *mut Page, p: *mut u8) {
             if (*page).used == 0 {
                 // The page being allocated from stays, so a block that comes
                 // and goes alone there calls nothing.
-                if (*heap).pages[(*page).class] != page {
+                // SAFETY: `(*page).class < CLASSES`.
+                if *(*heap).pages.get_unchecked((*page).class) != page {
                     retire(heap, page);
                 }
             } else if (*page).spent {

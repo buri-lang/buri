@@ -51,17 +51,22 @@ fn named_from(program: &Program, own_unit: bool) -> Dense<FuncIdx, bool> {
 /// The most instructions a function may hold for [`copyable`] to take it.
 pub const COPIED: usize = 24;
 
+/// The most instructions a `core/*` stdlib leaf helper may hold for
+/// [`copyable`] to take it (Release/LLVM only: `reads_linkage()` is false on
+/// Stencil/dev).
+const CORE_COPIED: usize = 64;
+
 /// The body the LLVM backend copies into each other unit that calls `func`,
 /// `available_externally`, so the inliner can see through a call such as
-/// `number.min` across units; `None` where it copies nothing. At `-O0` the
-/// copies are dropped unread.
+/// `number.min` or `Queue.push`/`Queue.pop` across units; `None` where it
+/// copies nothing. At `-O0` the copies are dropped unread.
 ///
-/// A copy may only name what every object can reach, so the body is a leaf of
-/// at most [`COPIED`] instructions: no call of a Buri function, no closure, no
-/// count touched, nothing built but an enum of scalars, and no string literal.
-/// What's left is arithmetic, comparisons, reads, aborts, the `Option` a list's
-/// `get` answers, and the runtime's own operations, such as an `Int`'s
-/// `compare`, which each object reaches by itself.
+/// A copy may only name what every object can reach, so the body is a leaf: no
+/// call of a non-runtime Buri function and no closure. User functions stay
+/// within [`COPIED`] instructions of scalar/read-only leaves; small `core/*`
+/// stdlib helpers (excluding `core/testing/*`) may run up to [`CORE_COPIED`]
+/// instructions and construct structs/enums or adjust reference counts, since
+/// every runtime symbol and shared glue lives in `libburi_rt` or `buri.glue`.
 ///
 /// A body that never returns is no use to the inliner, and it's what a
 /// function another program lowered is stubbed with (`lower::Make::Stub`), so
@@ -78,10 +83,15 @@ pub fn copyable<'p>(program: &Program, func: &'p Func) -> Option<&'p Code> {
         .blocks()
         .iter()
         .any(|b| matches!(b.term, Term::Return(_)));
+    let is_core = program
+        .units
+        .get(func.unit as usize)
+        .is_some_and(|u| u.name.starts_with("core_") && !u.name.starts_with("core_testing_"));
+    let limit = if is_core { CORE_COPIED } else { COPIED };
     let mut insts = code.blocks().iter().flat_map(|b| &b.insts);
-    let small = insts.clone().nth(COPIED).is_none();
+    let small = insts.clone().nth(limit).is_none();
     let leaf = insts.all(|inst| match inst {
-        Inst::Const { value, .. } => !matches!(value, Const::Str(_)),
+        Inst::Const { value, .. } => is_core || !matches!(value, Const::Str(_)),
         Inst::Unary { .. }
         | Inst::Binary { .. }
         | Inst::GetField { .. }
@@ -91,9 +101,15 @@ pub fn copyable<'p>(program: &Program, func: &'p Func) -> Option<&'p Code> {
         | Inst::CallIntrinsic { .. }
         | Inst::Abort { .. } => true,
         // An enum of scalars, such as the `Option<U64>` a list's `get`
-        // answers, is built in registers and counts nothing.
-        Inst::MakeEnum { fields, .. } => fields.iter().all(|f| scalar(code.ty_of(*f))),
-        Inst::GetPayload { dest, .. } => scalar(code.ty_of(*dest)),
+        // answers, is built in registers and counts nothing. `core/*` helpers
+        // may also build structs, non-scalar enums, arrays, and adjust counts.
+        Inst::MakeEnum { fields, .. } => is_core || fields.iter().all(|f| scalar(code.ty_of(*f))),
+        Inst::GetPayload { dest, .. } => is_core || scalar(code.ty_of(*dest)),
+        Inst::MakeStruct { .. }
+        | Inst::Unbox { .. }
+        | Inst::MakeArray { .. }
+        | Inst::IncRef { .. }
+        | Inst::DecRef { .. } => is_core,
         Inst::Call { func, .. } => program.funcs.get(*func).runtime().is_some(),
         _ => false,
     });
@@ -204,5 +220,58 @@ mod tests {
             named_anywhere(&program).as_slice(),
             [true, true, true, false]
         );
+    }
+
+    #[test]
+    fn core_leaf_helpers_may_use_rc_and_structs_while_user_units_stay_scalar() {
+        let mut core_code = Code::new(&[Type::Ptr]);
+        let p = core_code.entry().params[0];
+        let s = core_code.value(Type::Ptr);
+        let b = core_code.get_mut(BlockId::ENTRY);
+        b.insts.push(Inst::IncRef { value: p });
+        b.insts.push(Inst::Const {
+            dest: s,
+            value: Const::Str("ok".into()),
+        });
+        b.term = Term::Return(p);
+
+        let user_code = core_code.clone();
+        let make_fn = |unit: u32, code: Code| Func {
+            symbol: String::new(),
+            debug_name: String::new(),
+            sig: Signature {
+                params: vec![Type::Ptr],
+                ret: Type::Ptr,
+            },
+            facts: Facts {
+                params: Vec::new(),
+                purity: Purity::Pure,
+                can_abort: false,
+                lends: false,
+            },
+            env: false,
+            unit,
+            body: Body::Code(code),
+            span: Span::NONE,
+        };
+        let program = Program {
+            funcs: [make_fn(0, core_code), make_fn(1, user_code)]
+                .into_iter()
+                .collect(),
+            units: ["core_queue", "app_main"]
+                .map(|name| Unit {
+                    name: name.into(),
+                    funcs: Vec::new(),
+                })
+                .into(),
+            types: TypeList::default(),
+            crosses_tasks: false,
+            cell_equal: Default::default(),
+            intrinsics: Default::default(),
+            runtimes: Default::default(),
+            roots: crate::compiler::middle::ir::Roots::Tests(Vec::new()),
+        };
+        assert!(copyable(&program, program.funcs.get(id(0))).is_some());
+        assert!(copyable(&program, program.funcs.get(id(1))).is_none());
     }
 }

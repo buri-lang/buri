@@ -169,10 +169,14 @@ fn hash_units(h: u64, bytes: &[u8]) -> u64 {
     if bytes.is_ascii() {
         return hash_bytes(h, bytes);
     }
-    let text = String::from_utf8_lossy(bytes);
     let mut acc = h;
-    for unit in text.encode_utf16() {
-        acc = buri_rt_mix(acc, u32::from(unit));
+    for chunk in bytes.utf8_chunks() {
+        for unit in chunk.valid().encode_utf16() {
+            acc = buri_rt_mix(acc, u32::from(unit));
+        }
+        if !chunk.invalid().is_empty() {
+            acc = buri_rt_mix(acc, u32::from(0xFFFDu16));
+        }
     }
     acc
 }
