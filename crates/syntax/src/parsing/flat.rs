@@ -1188,27 +1188,7 @@ impl Tree {
             }
             Kind::SelfValue => ExprView::SelfValue { span },
             Kind::ReturnValue => ExprView::ReturnValue { span },
-            Kind::Forall => {
-                let data = self
-                    .extras
-                    .as_deref()
-                    .and_then(|e| e.foralls.get(p[0] as usize))
-                    .copied()
-                    .unwrap_or(ForallData {
-                        name: MISSING_NAME,
-                        ty: TypeId(0),
-                        cond: NONE,
-                        body: ExprId(0),
-                    });
-                ExprView::Forall {
-                    name: self.text(data.name),
-                    name_span: self.span_of(data.name),
-                    ty: data.ty,
-                    cond: self.opt(data.cond),
-                    body: data.body,
-                    span,
-                }
-            }
+            Kind::Forall => self.forall_view(p[0], span),
             Kind::Ctx => ExprView::Ctx { span },
             Kind::DotVariant => {
                 let at = Location {
@@ -1322,6 +1302,29 @@ impl Tree {
             | Kind::Mul
             | Kind::Div
             | Kind::Rem => ExprView::Unit { span },
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn forall_view(&self, idx: u32, span: Span) -> ExprView<'_> {
+        let data = self
+            .extras
+            .as_deref()
+            .and_then(|e| e.foralls.get(idx as usize))
+            .copied()
+            .unwrap_or(ForallData {
+                name: MISSING_NAME,
+                ty: TypeId(0),
+                cond: NONE,
+                body: ExprId(0),
+            });
+        ExprView::Forall {
+            name: data.name,
+            ty: data.ty,
+            cond: self.opt(data.cond),
+            body: data.body,
+            span,
         }
     }
 
@@ -1762,8 +1765,7 @@ pub enum ExprView<'t> {
         span: Span,
     },
     Forall {
-        name: &'t str,
-        name_span: Span,
+        name: Location,
         ty: TypeId,
         cond: Option<ExprId>,
         body: ExprId,
@@ -1868,6 +1870,8 @@ pub enum ExprView<'t> {
         span: Span,
     },
 }
+
+const _: () = assert!(std::mem::size_of::<ExprView<'_>>() == 48);
 
 /// One piece of a template literal, decoded.
 #[derive(Clone, Copy, Debug)]
@@ -1986,6 +1990,8 @@ pub enum PatView<'t> {
         span: Span,
     },
 }
+
+const _: () = assert!(std::mem::size_of::<ExprView<'_>>() == 48);
 /// A side table of [`Tree`] that [`Tree::append`] can append to.
 pub trait Column: Copy {
     fn column(tree: &mut Tree) -> &mut Vec<Self>;

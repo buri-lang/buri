@@ -627,6 +627,8 @@ pub struct TyCon {
     /// `}`, so that which methods it has is the parser's guess. Nothing
     /// reports a method a call names that it lacks.
     pub methods_cut_short: bool,
+    /// Whether this struct declares at least one `invariant (...)` clause.
+    pub has_invariant: bool,
 }
 
 impl TyCon {
@@ -1147,6 +1149,7 @@ impl Default for Tables {
                 span: Span::NONE,
                 cut_short: false,
                 methods_cut_short: false,
+                has_invariant: false,
             });
         }
         t

@@ -600,13 +600,12 @@ fn check_fn_body(c: &mut Checker, fid: FnId) -> Option<std::sync::Arc<typed::Bod
     inf.in_effect_impl = in_effect_impl;
     inf.in_main = in_main;
     inf.needs_verify = has_contracts
-        || (!inf.c.struct_invariants.is_empty()
-            && params.iter().any(|(_, ty, _, _)| {
-                matches!(
-                    ty.kind(),
-                    TyKind::Con(con, _) if inf.c.struct_invariants.contains_key(con)
-                )
-            }));
+        || params.iter().any(|(_, ty, _, _)| {
+            matches!(
+                ty.kind(),
+                TyKind::Con(con, _) if inf.c.tables.tycon(*con).has_invariant
+            )
+        });
     let _body = inf.push_scope();
     inf.params.reserve_exact(params.len());
     for (name, ty, span, role) in params {

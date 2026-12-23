@@ -2722,6 +2722,7 @@ impl<'t> Build<'t> {
                 body,
                 ..
             } => {
+                let name = self.tree().text(name);
                 let mut v = vec![
                     text(format!("forall ({name}: ")),
                     self.type_doc(ty),

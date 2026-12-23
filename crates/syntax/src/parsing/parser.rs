@@ -3469,6 +3469,7 @@ impl<'a> Parser<'a> {
     /// Parse zero or more function contract clauses (`requires`, `ensures`,
     /// `recurses`, `terminates`) after the return type and before `{` or `;`.
     #[cold]
+    #[inline(never)]
     fn fn_contracts(&mut self) -> PResult<u32> {
         let at = self.tree.len_of::<Contract>();
         loop {
@@ -3538,7 +3539,9 @@ impl<'a> Parser<'a> {
         // (SPEC 9), which is what keeps inference local to a body.
         self.expect(Punctuation::Colon)?;
         let ret = self.ty()?;
-        let contracts = if matches!(
+        let contracts = if self.is(Punctuation::LBrace) || self.is(Punctuation::Semi) {
+            NONE
+        } else if matches!(
             self.peek(),
             TokenKind::KeywordRequires
                 | TokenKind::KeywordEnsures
@@ -3597,7 +3600,9 @@ impl<'a> Parser<'a> {
         self.expect_close(Punctuation::RParen, "parameter list", open)?;
         self.expect(Punctuation::Colon)?;
         let ret = self.ty()?;
-        let contracts = if matches!(
+        let contracts = if self.is(Punctuation::Semi) {
+            NONE
+        } else if matches!(
             self.peek(),
             TokenKind::KeywordRequires
                 | TokenKind::KeywordEnsures
@@ -3683,15 +3688,7 @@ impl<'a> Parser<'a> {
             let docs = self.docs();
             let start = self.span();
             let what = if self.peek() == TokenKind::KeywordInvariant {
-                self.bump();
-                let _ = invs_at.get_or_insert_with(|| self.tree.len_of::<Invariant>());
-                let lparen = self.expect(Punctuation::LParen)?;
-                let expr = self.expr()?;
-                self.expect_close(Punctuation::RParen, "`invariant` clause", lparen)?;
-                self.tree.add(Invariant {
-                    expr,
-                    span: start.to(self.prev_span()),
-                });
+                self.parse_struct_invariant(start, &mut invs_at)?;
                 "a struct invariant"
             } else {
                 let exported = self.eat_keyword(Keyword::Export);
@@ -3716,6 +3713,21 @@ impl<'a> Parser<'a> {
             None => List::default(),
         };
         Ok((self.tree.since(fields_at), invs))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn parse_struct_invariant(&mut self, start: Span, invs_at: &mut Option<u32>) -> PResult<()> {
+        self.bump();
+        let _ = invs_at.get_or_insert_with(|| self.tree.len_of::<Invariant>());
+        let lparen = self.expect(Punctuation::LParen)?;
+        let expr = self.expr()?;
+        self.expect_close(Punctuation::RParen, "`invariant` clause", lparen)?;
+        self.tree.add(Invariant {
+            expr,
+            span: start.to(self.prev_span()),
+        });
+        Ok(())
     }
 
     /// A struct's fields carry their own `export`; a variant's payload fields
@@ -4925,7 +4937,6 @@ impl<'a> Parser<'a> {
             TokenKind::KeywordTrue => Kind::True,
             TokenKind::KeywordFalse => Kind::False,
             TokenKind::KeywordSelfValue => Kind::SelfValue,
-            TokenKind::KeywordReturn => Kind::ReturnValue,
             TokenKind::KeywordCtx => Kind::Ctx,
             _ => return None,
         };
@@ -5226,6 +5237,37 @@ impl<'a> Parser<'a> {
         }
     }
 
+    #[cold]
+    #[inline(never)]
+    fn parse_forall(&mut self, start: Span, at: u32) -> PResult<Read<ExprId>> {
+        let (_, read) = self.take();
+        let open_bind = self.expect(Punctuation::LParen)?;
+        let name = self.expect_ident()?;
+        self.expect(Punctuation::Colon)?;
+        let ty = self.ty()?;
+        self.expect_close(Punctuation::RParen, "`forall` binder", open_bind)?;
+        let open_body = self.expect(Punctuation::LParen)?;
+        let first = self.expr()?;
+        let (cond, body) = if self.eat(Punctuation::FatArrow) {
+            let second = self.expr()?;
+            (first.0, second)
+        } else {
+            (NONE, first)
+        };
+        let end = self.expect_close(Punctuation::RParen, "`forall` body", open_body)?;
+        let idx = self.tree.push_forall(crate::parsing::flat::ForallData {
+            name: Location::of(name.span),
+            ty,
+            cond,
+            body,
+        });
+        Ok((
+            self.tree
+                .push(Kind::Forall, [idx, 0, 0, 0], start.to(end), at),
+            read,
+        ))
+    }
+
     fn primary_expr(&mut self) -> PResult<Read<ExprId>> {
         let at = self.tree.next_node();
         let start = self.span();
@@ -5295,34 +5337,7 @@ impl<'a> Parser<'a> {
                 let (span, read) = self.take();
                 Ok((self.tree.push(Kind::ReturnValue, [0; 4], span, at), read))
             }
-            TokenKind::KeywordForall => {
-                let (_, read) = self.take();
-                let open_bind = self.expect(Punctuation::LParen)?;
-                let name = self.expect_ident()?;
-                self.expect(Punctuation::Colon)?;
-                let ty = self.ty()?;
-                self.expect_close(Punctuation::RParen, "`forall` binder", open_bind)?;
-                let open_body = self.expect(Punctuation::LParen)?;
-                let first = self.expr()?;
-                let (cond, body) = if self.eat(Punctuation::FatArrow) {
-                    let second = self.expr()?;
-                    (first.0, second)
-                } else {
-                    (crate::parsing::flat::NONE, first)
-                };
-                let end = self.expect_close(Punctuation::RParen, "`forall` body", open_body)?;
-                let idx = self.tree.push_forall(crate::parsing::flat::ForallData {
-                    name: crate::parsing::flat::Location::of(name.span),
-                    ty,
-                    cond,
-                    body,
-                });
-                Ok((
-                    self.tree
-                        .push(Kind::Forall, [idx, 0, 0, 0], start.to(end), at),
-                    read,
-                ))
-            }
+            TokenKind::KeywordForall => self.parse_forall(start, at),
             TokenKind::KeywordCtx => {
                 let (span, read) = self.take();
                 Ok((self.tree.push(Kind::Ctx, [0; 4], span, at), read))

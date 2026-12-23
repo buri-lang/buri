@@ -1379,6 +1379,7 @@ impl<'a> Checker<'a> {
                     span: d.name.span,
                     cut_short: d.recovered,
                     methods_cut_short: false,
+                    has_invariant: !d.invariants.is_empty(),
                 });
                 self.declare(module, d.name, Sym::Ty(id), d.exported);
             }
@@ -1393,6 +1394,7 @@ impl<'a> Checker<'a> {
                     span: d.name.span,
                     cut_short: d.recovered,
                     methods_cut_short: false,
+                    has_invariant: false,
                 });
                 self.declare(module, d.name, Sym::Ty(id), d.exported);
                 // Refused here, before any signature names it, so that every

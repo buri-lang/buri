@@ -501,49 +501,14 @@ impl<'a, 'b> Infer<'a, 'b> {
                     self.error_expr(span)
                 }
             },
-            V::ReturnValue { span } => match self.lookup_local("return") {
-                Some(l) => typed::Expr::new(typed::ExprKind::Local(l), self.local_ty(l), span),
-                None => {
-                    self.templated("return-outside-ensures", span);
-                    self.error_expr(span)
-                }
-            },
+            V::ReturnValue { span } => self.check_return_value(span),
             V::Forall {
                 name,
-                name_span,
                 ty,
                 cond,
                 body,
                 span,
-            } => {
-                if !self.in_contract {
-                    self.templated("forall-outside-contract", span);
-                }
-                let bound_ty = self.c.elaborate(self.module, &self.generics, ty);
-                let bool_ty = self.prim(Prim::Bool);
-                let scope = self.push_scope();
-                let var = self.new_local(name, bound_ty, name_span);
-                self.bind(name, var);
-                let checked_cond = cond.map(|c| {
-                    let ce = self.check_expr(c, Some(&bool_ty));
-                    let cs = ce.span;
-                    self.unify_at(cs, &ce.ty, &bool_ty, "`forall` condition expects");
-                    ce
-                });
-                let checked_body = self.check_expr(body, Some(&bool_ty));
-                let bs = checked_body.span;
-                self.unify_at(bs, &checked_body.ty, &bool_ty, "`forall` body expects");
-                self.pop_scope(scope);
-                typed::Expr::new(
-                    typed::ExprKind::Forall(Box::new(typed::ForallExpr {
-                        var,
-                        cond: checked_cond,
-                        body: checked_body,
-                    })),
-                    bool_ty,
-                    span,
-                )
-            }
+            } => self.check_forall(name, ty, cond, body, span),
             V::Ctx { span } => {
                 if self.in_contract {
                     self.templated("effect-in-contract", span);
@@ -1424,16 +1389,8 @@ impl<'a, 'b> Infer<'a, 'b> {
         {
             self.check_literal_operand(f, m.get(), *negative, *at);
         }
-        if self.in_contract
-            && self
-                .c
-                .tables
-                .fn_info(f)
-                .params
-                .iter()
-                .any(|p| p.role == ParamRole::Ctx)
-        {
-            self.templated("effect-in-contract", span);
+        if self.in_contract {
+            self.check_contract_call_purity(f, span);
         }
         if has_requires {
             self.needs_verify = true;
@@ -1451,6 +1408,74 @@ impl<'a, 'b> Infer<'a, 'b> {
     // -----------------------------------------------------------------------
     // A call that does not pass what the declaration takes
     // -----------------------------------------------------------------------
+
+    #[cold]
+    #[inline(never)]
+    fn check_return_value(&mut self, span: Span) -> typed::Expr {
+        match self.lookup_local("return") {
+            Some(l) => typed::Expr::new(typed::ExprKind::Local(l), self.local_ty(l), span),
+            None => {
+                self.templated("return-outside-ensures", span);
+                self.error_expr(span)
+            }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn check_forall(
+        &mut self,
+        name_loc: crate::parsing::flat::Location,
+        ty: TypeId,
+        cond: Option<ExprId>,
+        body: ExprId,
+        span: Span,
+    ) -> typed::Expr {
+        if !self.in_contract {
+            self.templated("forall-outside-contract", span);
+        }
+        let name = self.tree().text(name_loc);
+        let name_span = self.tree().span_of(name_loc);
+        let bound_ty = self.c.elaborate(self.module, &self.generics, ty);
+        let bool_ty = self.prim(Prim::Bool);
+        let scope = self.push_scope();
+        let var = self.new_local(name, bound_ty, name_span);
+        self.bind(name, var);
+        let checked_cond = cond.map(|c| {
+            let ce = self.check_expr(c, Some(&bool_ty));
+            let cs = ce.span;
+            self.unify_at(cs, &ce.ty, &bool_ty, "`forall` condition expects");
+            ce
+        });
+        let checked_body = self.check_expr(body, Some(&bool_ty));
+        let bs = checked_body.span;
+        self.unify_at(bs, &checked_body.ty, &bool_ty, "`forall` body expects");
+        self.pop_scope(scope);
+        typed::Expr::new(
+            typed::ExprKind::Forall(Box::new(typed::ForallExpr {
+                var,
+                cond: checked_cond,
+                body: checked_body,
+            })),
+            bool_ty,
+            span,
+        )
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn check_contract_call_purity(&mut self, f: FnId, span: Span) {
+        if self
+            .c
+            .tables
+            .fn_info(f)
+            .params
+            .iter()
+            .any(|p| p.role == ParamRole::Ctx)
+        {
+            self.templated("effect-in-contract", span);
+        }
+    }
 
     /// The arguments of a call whose count is already wrong, each checked on
     /// its own.
@@ -2889,13 +2914,14 @@ impl<'a, 'b> Infer<'a, 'b> {
         fields: &[InitData],
         span: Span,
     ) -> typed::Expr {
-        if !self.c.struct_invariants.is_empty() && self.c.struct_invariants.contains_key(&con) {
-            self.needs_verify = true;
-        }
         // Which fields a body cut short declares is the parser's guess, so a
         // field named here is neither unknown nor missing: the `}` is the one
         // error.
-        if self.c.tables.tycon(con).cut_short {
+        let tc = self.c.tables.tycon(con);
+        if tc.has_invariant {
+            self.needs_verify = true;
+        }
+        if tc.cut_short {
             return self.error_expr(span);
         }
         let ty = Ty::con(con, targs.clone());
