@@ -60,7 +60,7 @@ use crate::list::{copy_small, move_small};
 use crate::memory::{
     BURI_RT_GROWTH_FLOOR, buri_rt_alloc, buri_rt_decref, buri_rt_incref, buri_rt_unique_cap,
 };
-use crate::value::{BURI_RT_STR_ASCII, BURI_RT_STR_LEN_MASK, BuriList, BuriStr, str_of};
+use crate::value::{BURI_RT_STR_ASCII, BURI_RT_STR_LEN_MASK, BuriList, BuriStr};
 use crate::{BURI_OK, scalars};
 use std::mem::MaybeUninit;
 
@@ -83,27 +83,6 @@ unsafe fn view<'a>(ptr: *const u8, len: u64) -> &'a [u8] {
     }
     // SAFETY: the caller promises `n` readable bytes at `ptr`.
     unsafe { std::slice::from_raw_parts(ptr, n) }
-}
-
-/// The same, as text. Lossless in practice — every `BuriStr` in a running
-/// program came from a literal, from `from_utf8_lossy`, or from a slice of one
-/// taken at a scalar boundary.
-///
-/// # Safety
-/// As [`view`].
-unsafe fn text<'a>(ptr: *const u8, len: u64) -> std::borrow::Cow<'a, str> {
-    // SAFETY: forwarded.
-    as_text(unsafe { view(ptr, len) })
-}
-
-/// `bytes` as text, borrowed when it is valid UTF-8 and lossy otherwise, as
-/// `String::from_utf8_lossy`. The standard validator checks ASCII a word at
-/// a time, where `from_utf8_lossy` walks every byte.
-fn as_text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
-    match std::str::from_utf8(bytes) {
-        Ok(s) => std::borrow::Cow::Borrowed(s),
-        Err(_) => String::from_utf8_lossy(bytes),
-    }
 }
 
 /// A view of `bytes[from..to]` sharing `base`'s block, with the count taken.
@@ -157,7 +136,12 @@ fn scalar_at(bytes: &[u8], at: usize) -> Option<char> {
     };
     let end = at.saturating_add(width).min(bytes.len());
     let run = bytes.get(at..end).unwrap_or(&[]);
-    Some(as_text(run).chars().next().unwrap_or('\u{FFFD}'))
+    Some(
+        std::str::from_utf8(run)
+            .ok()
+            .and_then(|s| s.chars().next())
+            .unwrap_or('\u{FFFD}'),
+    )
 }
 
 /// The first byte offset at which `needle` occurs in `haystack`.
@@ -230,6 +214,94 @@ fn memchr(byte: u8, bytes: &[u8]) -> Option<usize> {
     rest.iter().position(|&b| b == byte).map(|i| at + i)
 }
 
+/// Visit every Unicode scalar of `bytes`, substituting U+FFFD for each invalid
+/// UTF-8 subsequence (matching `String::from_utf8_lossy(bytes).chars()` without
+/// allocating a `String`).
+fn for_each_lossy_char(bytes: &[u8], mut visit: impl FnMut(char, usize)) {
+    for chunk in bytes.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            visit(c, c.len_utf8());
+        }
+        if !chunk.invalid().is_empty() {
+            visit('\u{FFFD}', chunk.invalid().len());
+        }
+    }
+}
+
+unsafe extern "C" {
+    fn realloc(ptr: *mut core::ffi::c_void, size: usize) -> *mut core::ffi::c_void;
+    fn free(ptr: *mut core::ffi::c_void);
+}
+
+/// Heap-backed list of `(usize, usize)` split ranges, allocated via `realloc`
+/// to avoid pulling `alloc::vec::Vec` panic machinery into small binaries.
+struct RawPieces {
+    ptr: *mut (usize, usize),
+    len: usize,
+    cap: usize,
+}
+
+impl RawPieces {
+    const fn new() -> Self {
+        Self {
+            ptr: std::ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    fn as_slice(&self) -> &[(usize, usize)] {
+        if self.ptr.is_null() || self.len == 0 {
+            return &[];
+        }
+        // SAFETY: `self.ptr` holds `self.len` initialised entries.
+        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+    }
+
+    fn reserve(&mut self, want: usize) {
+        if want <= self.cap {
+            return;
+        }
+        let next = self.cap.saturating_mul(2).max(want).max(32);
+        let bytes = next.saturating_mul(size_of::<(usize, usize)>());
+        // SAFETY: `self.ptr` is null or came from `realloc`, and `bytes > 0`.
+        let grown = unsafe { realloc(self.ptr.cast(), bytes) }.cast::<(usize, usize)>();
+        if grown.is_null() {
+            crate::abort::buri_rt_abort_oom(bytes as u64);
+        }
+        if crate::allocator::valgrind::freshening() {
+            crate::allocator::valgrind::fresh(grown.cast(), bytes);
+        }
+        self.ptr = grown;
+        self.cap = next;
+    }
+
+    fn push(&mut self, piece: (usize, usize)) {
+        if self.len == self.cap {
+            self.reserve(self.len.saturating_add(1));
+        }
+        // SAFETY: `self.len < self.cap` after `reserve`.
+        unsafe { self.ptr.add(self.len).write(piece) };
+        self.len += 1;
+    }
+}
+
+impl Drop for RawPieces {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            // SAFETY: `self.ptr` came from `realloc`.
+            unsafe { free(self.ptr.cast()) };
+            self.ptr = std::ptr::null_mut();
+            self.len = 0;
+            self.cap = 0;
+        }
+    }
+}
+
 /// The ranges a split cut, on the stack until there are more than sixteen.
 ///
 /// The stack slots start uninitialised: zeroing all sixteen cost more than a
@@ -237,7 +309,7 @@ fn memchr(byte: u8, bytes: &[u8]) -> Option<usize> {
 struct Pieces {
     inline: [MaybeUninit<(usize, usize)>; 16],
     n: usize,
-    spilled: Vec<(usize, usize)>,
+    spilled: RawPieces,
 }
 
 impl Pieces {
@@ -245,7 +317,7 @@ impl Pieces {
         Pieces {
             inline: [MaybeUninit::uninit(); 16],
             n: 0,
-            spilled: Vec::new(),
+            spilled: RawPieces::new(),
         }
     }
 
@@ -266,10 +338,12 @@ impl Pieces {
     #[inline(never)]
     fn spill(&mut self, piece: (usize, usize)) {
         if self.spilled.is_empty() {
-            let mut spilled = self.written().to_vec();
-            spilled.push(piece);
-            self.spilled = spilled;
-            return;
+            let n = self.n.min(self.inline.len());
+            self.spilled.reserve(n.saturating_add(1));
+            for slot in self.inline.get(..n).unwrap_or(&[]) {
+                // SAFETY: `push` wrote every slot below `n`.
+                self.spilled.push(unsafe { slot.assume_init() });
+            }
         }
         self.spilled.push(piece);
     }
@@ -286,7 +360,7 @@ impl Pieces {
         if self.spilled.is_empty() {
             self.written()
         } else {
-            &self.spilled
+            self.spilled.as_slice()
         }
     }
 }
@@ -368,19 +442,40 @@ fn trim_range(bytes: &[u8], start: bool, end: bool) -> (usize, usize) {
     let mut from = (rest.as_ptr() as usize).wrapping_sub(bytes.as_ptr() as usize);
     let mut to = from + rest.len();
     if start && rest.first().is_some_and(|b| !b.is_ascii()) {
-        for c in as_text(rest).chars() {
-            if !is_js_space(c) {
+        for chunk in rest.utf8_chunks() {
+            let mut stopped = false;
+            for c in chunk.valid().chars() {
+                if !is_js_space(c) {
+                    stopped = true;
+                    break;
+                }
+                from = from.saturating_add(c.len_utf8());
+            }
+            // Any invalid UTF-8 sequence decodes to U+FFFD, which is not a space.
+            if stopped || !chunk.invalid().is_empty() {
                 break;
             }
-            from = from.saturating_add(c.len_utf8());
         }
     }
     if end && to > from && bytes.get(to - 1).is_some_and(|b| !b.is_ascii()) {
-        for c in as_text(bytes.get(from..to).unwrap_or(&[])).chars().rev() {
-            if !is_js_space(c) {
+        while to > from {
+            let mut back = to - 1;
+            while back > from && bytes.get(back).is_some_and(|b| (*b & 0xC0) == 0x80) {
+                back -= 1;
+            }
+            let Some(tail) = bytes
+                .get(back..to)
+                .and_then(|s| std::str::from_utf8(s).ok())
+            else {
+                break;
+            };
+            let Some(c) = tail.chars().next() else {
+                break;
+            };
+            if c.len_utf8() != to - back || !is_js_space(c) {
                 break;
             }
-            to = to.saturating_sub(c.len_utf8());
+            to = back;
         }
     }
     (from, to.max(from))
@@ -938,11 +1033,10 @@ pub unsafe extern "C" fn buri_rt_str_to_int(
     out: *mut i64,
 ) -> i32 {
     // SAFETY: the caller promises `len` readable bytes.
-    let read = ascii_int(unsafe { view(ptr, len) }).unwrap_or_else(|| {
-        // SAFETY: as above.
-        let s = unsafe { text(ptr, len) };
-        let (from, to) = trim_range(s.as_bytes(), true, true);
-        s.get(from..to).and_then(|t| int_of(t.as_bytes()))
+    let raw = unsafe { view(ptr, len) };
+    let read = ascii_int(raw).unwrap_or_else(|| {
+        let (from, to) = trim_range(raw, true, true);
+        raw.get(from..to).and_then(int_of)
     });
     let Some(v) = read else {
         return BURI_ABSENT;
@@ -1022,9 +1116,9 @@ pub unsafe extern "C" fn buri_rt_str_to_float(
     out: *mut f64,
 ) -> i32 {
     // SAFETY: the caller promises `len` readable bytes.
-    let s = unsafe { text(ptr, len) };
-    let (from, to) = trim_range(s.as_bytes(), true, true);
-    let Some(t) = s.get(from..to) else {
+    let raw = unsafe { view(ptr, len) };
+    let (from, to) = trim_range(raw, true, true);
+    let Some(t) = raw.get(from..to).and_then(|b| std::str::from_utf8(b).ok()) else {
         return BURI_ABSENT;
     };
     if !is_js_float_literal(t) {
@@ -1134,26 +1228,38 @@ fn whole(t: &[u8]) -> Option<i128> {
         }
         _ => return None,
     };
-    let mut digits: Vec<u8> = int
-        .iter()
-        .chain(frac)
-        .copied()
-        .skip_while(|d| *d == b'0')
-        .collect();
-    if digits.is_empty() {
+    let mut digits = [0u8; 21];
+    let mut len = 0usize;
+    let mut trailing_zeros = 0i64;
+    for d in int.iter().chain(frac).copied().skip_while(|d| *d == b'0') {
+        if d == b'0' {
+            trailing_zeros = trailing_zeros.saturating_add(1);
+            continue;
+        }
+        while trailing_zeros > 0 {
+            let slot = digits.get_mut(len)?;
+            *slot = b'0';
+            len += 1;
+            trailing_zeros -= 1;
+        }
+        let slot = digits.get_mut(len)?;
+        *slot = d;
+        len += 1;
+    }
+    if len == 0 {
         return Some(0);
     }
-    let mut exp = exp.checked_sub(i64::try_from(frac.len()).ok()?)?;
-    while exp < 0 && digits.last() == Some(&b'0') {
-        digits.pop();
-        exp = exp.saturating_add(1);
-    }
-    let width = i64::try_from(digits.len()).ok()?.checked_add(exp)?;
+    let exp = exp
+        .checked_sub(i64::try_from(frac.len()).ok()?)?
+        .checked_add(trailing_zeros)?;
+    let width = i64::try_from(len).ok()?.checked_add(exp)?;
     if exp < 0 || width > 20 {
         return None;
     }
     let mut n: i128 = 0;
     for d in digits
+        .get(..len)
+        .unwrap_or(&[])
         .iter()
         .copied()
         .chain(std::iter::repeat_n(b'0', usize::try_from(exp).ok()?))
@@ -1576,14 +1682,12 @@ unsafe fn split_pieces(
     let mut pieces = Pieces::new();
     if sep.is_empty() {
         // Per scalar, which is `$chars`.
-        // SAFETY: forwarded.
-        let text = unsafe { text(ptr, len) };
         let mut at = 0usize;
-        for c in text.chars() {
-            let next = at.saturating_add(c.len_utf8());
+        for_each_lossy_char(s, |_c, byte_len| {
+            let next = at.saturating_add(byte_len);
             pieces.push((at, next));
             at = next;
-        }
+        });
     } else {
         let mut at = 0usize;
         while let Some(found) = find(s.get(at..).unwrap_or(&[]), sep) {
@@ -1613,22 +1717,27 @@ pub unsafe extern "C" fn buri_rt_str_split_any(
     out: *mut BuriList,
 ) {
     // SAFETY: the caller promises both ranges.
-    let (s, seps) = unsafe { (text(ptr, len), text(sptr, slen)) };
-    let set: Vec<char> = seps.chars().collect();
+    let (s, seps) = unsafe { (view(ptr, len), view(sptr, slen)) };
     let ascii = len & BURI_RT_STR_ASCII;
     let mut pieces = Pieces::new();
     let mut start = 0usize;
     let mut at = 0usize;
-    for c in s.chars() {
-        let next = at.saturating_add(c.len_utf8());
-        if set.contains(&c) {
+    for_each_lossy_char(s, |c, byte_len| {
+        let next = at.saturating_add(byte_len);
+        let mut matched = false;
+        for_each_lossy_char(seps, |sep_c, _| {
+            if sep_c == c {
+                matched = true;
+            }
+        });
+        if matched {
             if at > start {
                 pieces.push((start, at));
             }
             start = next;
         }
         at = next;
-    }
+    });
     if at > start {
         pieces.push((start, at));
     }
@@ -1784,6 +1893,44 @@ pub unsafe extern "C" fn buri_rt_str_repeat(
 ///
 /// # Safety
 /// As [`buri_rt_str_repeat`].
+/// Map every Unicode scalar of `bytes` through `map` into a freshly allocated
+/// [`BuriStr`] without going through `String`.
+fn map_case<I: Iterator<Item = char>>(bytes: &[u8], map: impl Fn(char) -> I) -> BuriStr {
+    if bytes.is_empty() {
+        return BuriStr::empty();
+    }
+    let mut total = 0usize;
+    let mut out_ascii = true;
+    for_each_lossy_char(bytes, |c, _| {
+        for m in map(c) {
+            if !m.is_ascii() {
+                out_ascii = false;
+            }
+            total = total.saturating_add(m.len_utf8());
+        }
+    });
+    if total == 0 {
+        return BuriStr::empty();
+    }
+    let block = buri_rt_alloc(total as u64);
+    let mut at = 0usize;
+    let mut buf = [0u8; 4];
+    for_each_lossy_char(bytes, |c, _| {
+        for m in map(c) {
+            let enc = m.encode_utf8(&mut buf).as_bytes();
+            // SAFETY: `at + enc.len() <= total`, disjoint from stack `buf`.
+            unsafe { std::ptr::copy_nonoverlapping(enc.as_ptr(), block.add(at), enc.len()) };
+            at += enc.len();
+        }
+    });
+    let flag = if out_ascii { BURI_RT_STR_ASCII } else { 0 };
+    BuriStr {
+        base: block,
+        ptr: block,
+        len: (total as u64) | flag,
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn buri_rt_str_to_upper(
     _base: *mut u8,
@@ -1792,9 +1939,28 @@ pub unsafe extern "C" fn buri_rt_str_to_upper(
     out: *mut BuriStr,
 ) {
     // SAFETY: the caller promises `len` readable bytes.
-    let s = unsafe { text(ptr, len) };
+    let bytes = unsafe { view(ptr, len) };
+    let ascii = len & BURI_RT_STR_ASCII != 0;
+    let res = if ascii {
+        if bytes.is_empty() {
+            BuriStr::empty()
+        } else {
+            let block = buri_rt_alloc(bytes.len() as u64);
+            for (i, &b) in bytes.iter().enumerate() {
+                // SAFETY: `i < bytes.len()`, inside `block`.
+                unsafe { block.add(i).write(b.to_ascii_uppercase()) };
+            }
+            BuriStr {
+                base: block,
+                ptr: block,
+                len: (bytes.len() as u64) | BURI_RT_STR_ASCII,
+            }
+        }
+    } else {
+        map_case(bytes, char::to_uppercase)
+    };
     // SAFETY: the caller promises a writable, aligned destination.
-    unsafe { out.write(str_of(&s.to_uppercase())) }
+    unsafe { out.write(res) }
 }
 
 /// `str.toLower(self, ctx) -> Str`.
@@ -1809,9 +1975,28 @@ pub unsafe extern "C" fn buri_rt_str_to_lower(
     out: *mut BuriStr,
 ) {
     // SAFETY: the caller promises `len` readable bytes.
-    let s = unsafe { text(ptr, len) };
+    let bytes = unsafe { view(ptr, len) };
+    let ascii = len & BURI_RT_STR_ASCII != 0;
+    let res = if ascii {
+        if bytes.is_empty() {
+            BuriStr::empty()
+        } else {
+            let block = buri_rt_alloc(bytes.len() as u64);
+            for (i, &b) in bytes.iter().enumerate() {
+                // SAFETY: `i < bytes.len()`, inside `block`.
+                unsafe { block.add(i).write(b.to_ascii_lowercase()) };
+            }
+            BuriStr {
+                base: block,
+                ptr: block,
+                len: (bytes.len() as u64) | BURI_RT_STR_ASCII,
+            }
+        }
+    } else {
+        map_case(bytes, char::to_lowercase)
+    };
     // SAFETY: the caller promises a writable, aligned destination.
-    unsafe { out.write(str_of(&s.to_lowercase())) }
+    unsafe { out.write(res) }
 }
 
 /// `str.chars(self, ctx) -> [Char]` — one `i32` scalar per element, stride 4.
@@ -1826,9 +2011,10 @@ pub unsafe extern "C" fn buri_rt_str_chars(
     out: *mut BuriList,
 ) {
     // SAFETY: the caller promises `len` readable bytes.
-    let s = unsafe { text(ptr, len) };
-    let chars: Vec<u32> = s.chars().map(|c| c as u32).collect();
-    if chars.is_empty() {
+    let bytes = unsafe { view(ptr, len) };
+    let mut count = 0usize;
+    for_each_lossy_char(bytes, |_, _| count += 1);
+    if count == 0 {
         // SAFETY: the caller promises a writable, aligned destination.
         unsafe {
             out.write(BuriList {
@@ -1838,17 +2024,19 @@ pub unsafe extern "C" fn buri_rt_str_chars(
         };
         return;
     }
-    let block = buri_rt_alloc((chars.len().saturating_mul(4)) as u64);
-    for (i, c) in chars.iter().enumerate() {
+    let block = buri_rt_alloc((count.saturating_mul(4)) as u64);
+    let mut i = 0usize;
+    for_each_lossy_char(bytes, |c, _| {
         // SAFETY: `i * 4` is inside the block just allocated, and the payload
         // is 16-aligned so every `u32` slot is aligned.
-        unsafe { block.add(i.saturating_mul(4)).cast::<u32>().write(*c) };
-    }
+        unsafe { block.add(i.saturating_mul(4)).cast::<u32>().write(c as u32) };
+        i += 1;
+    });
     // SAFETY: the caller promises a writable, aligned destination.
     unsafe {
         out.write(BuriList {
             ptr: block,
-            len: chars.len() as u64,
+            len: count as u64,
         })
     }
 }
@@ -1860,17 +2048,43 @@ pub unsafe extern "C" fn buri_rt_str_chars(
 /// writable and aligned for a [`BuriStr`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn buri_rt_str_from_chars(ptr: *const u8, count: u64, out: *mut BuriStr) {
-    let mut built = String::new();
+    if ptr.is_null() || count == 0 {
+        // SAFETY: the caller promises a writable, aligned destination.
+        unsafe { out.write(BuriStr::empty()) };
+        return;
+    }
+    let mut total = 0usize;
+    let mut ascii = true;
     for i in 0..count {
-        if ptr.is_null() {
-            break;
-        }
         // SAFETY: the caller promises `count` `u32`s at `ptr`.
         let raw = unsafe { ptr.add((i as usize).saturating_mul(4)).cast::<u32>().read() };
-        built.push(char::from_u32(raw).unwrap_or(char::REPLACEMENT_CHARACTER));
+        let c = char::from_u32(raw).unwrap_or(char::REPLACEMENT_CHARACTER);
+        if !c.is_ascii() {
+            ascii = false;
+        }
+        total = total.saturating_add(c.len_utf8());
     }
+    let block = buri_rt_alloc(total as u64);
+    let mut at = 0usize;
+    let mut buf = [0u8; 4];
+    for i in 0..count {
+        // SAFETY: the caller promises `count` `u32`s at `ptr`.
+        let raw = unsafe { ptr.add((i as usize).saturating_mul(4)).cast::<u32>().read() };
+        let c = char::from_u32(raw).unwrap_or(char::REPLACEMENT_CHARACTER);
+        let enc = c.encode_utf8(&mut buf).as_bytes();
+        // SAFETY: `at + enc.len() <= total`, inside `block`.
+        unsafe { std::ptr::copy_nonoverlapping(enc.as_ptr(), block.add(at), enc.len()) };
+        at += enc.len();
+    }
+    let flag = if ascii { BURI_RT_STR_ASCII } else { 0 };
     // SAFETY: the caller promises a writable, aligned destination.
-    unsafe { out.write(str_of(&built)) }
+    unsafe {
+        out.write(BuriStr {
+            base: block,
+            ptr: block,
+            len: (total as u64) | flag,
+        })
+    }
 }
 
 /// `str.fromInt(ctx, n) -> Str` — decimal, no separators, `$str_fromInt`.
@@ -2151,20 +2365,34 @@ unsafe fn pad(
     let c = char::from_u32(fill).unwrap_or(char::REPLACEMENT_CHARACTER);
     let mut buf = [0u8; 4];
     let one = c.encode_utf8(&mut buf).as_bytes();
-    let mut padding: Vec<u8> = Vec::with_capacity(one.len().saturating_mul(short as usize));
-    for _ in 0..short {
-        padding.extend_from_slice(one);
+    let pad_len = one.len().saturating_mul(short as usize);
+    let total = pad_len.saturating_add(s.len());
+    let block = buri_rt_alloc(total as u64);
+    let (pad_at, body_at) = if at_start { (0, pad_len) } else { (s.len(), 0) };
+    if !s.is_empty() {
+        // SAFETY: `body_at + s.len() <= total`, and `block` is freshly allocated.
+        unsafe { std::ptr::copy_nonoverlapping(s.as_ptr(), block.add(body_at), s.len()) };
     }
-    let mut built: Vec<u8> = Vec::with_capacity(padding.len().saturating_add(s.len()));
-    if at_start {
-        built.extend_from_slice(&padding);
-        built.extend_from_slice(s);
+    if let [byte] = one {
+        // SAFETY: `pad_at + pad_len <= total`, inside `block`.
+        unsafe { std::ptr::write_bytes(block.add(pad_at), *byte, pad_len) };
     } else {
-        built.extend_from_slice(s);
-        built.extend_from_slice(&padding);
+        for i in 0..(short as usize) {
+            let dst = pad_at.saturating_add(i.saturating_mul(one.len()));
+            // SAFETY: `dst + one.len() <= pad_at + pad_len <= total`.
+            unsafe { std::ptr::copy_nonoverlapping(one.as_ptr(), block.add(dst), one.len()) };
+        }
     }
+    let out_ascii = (ascii || s.is_ascii()) && c.is_ascii();
+    let flag = if out_ascii { BURI_RT_STR_ASCII } else { 0 };
     // SAFETY: the caller promises a writable, aligned destination.
-    unsafe { out.write(BuriStr::copy_from(&built)) }
+    unsafe {
+        out.write(BuriStr {
+            base: block,
+            ptr: block,
+            len: (total as u64) | flag,
+        })
+    }
 }
 
 /// `list.join(xs, ctx, separator) -> Str`, for a `[Str]`.

@@ -59,7 +59,10 @@
 //! pinned above moves.
 
 use crate::host::buri_rt_flush;
-use std::io::Write;
+
+unsafe extern "C" {
+    fn exit(status: i32) -> !;
+}
 
 /// The status every abort exits with: `EX_SOFTWARE`, which `.Err` never uses.
 pub(crate) const ABORT_STATUS: i32 = 70;
@@ -102,18 +105,14 @@ pub fn die(parts: &[&[u8]]) -> ! {
     crate::memory::quiet_heap_audit();
     buri_rt_flush();
     crate::testing::note_failure(parts);
-    let err = std::io::stderr();
-    let mut err = err.lock();
-    let _ = err.write_all(ABORT_PREFIX);
+    crate::overflow::write_all(2, ABORT_PREFIX);
     for part in parts {
-        let _ = err.write_all(part);
+        crate::overflow::write_all(2, part);
     }
-    let _ = err.write_all(b"\n");
-    let _ = err.flush();
-    // Free for a thread finishing a critical section to write to.
-    drop(err);
+    crate::overflow::write_all(2, b"\n");
     crate::sync::close();
-    std::process::exit(ABORT_STATUS)
+    // SAFETY: `exit` is the C library's process exit with status `ABORT_STATUS`.
+    unsafe { exit(ABORT_STATUS) }
 }
 
 /// Decimal digits of `n`, into a caller-owned buffer, no allocation.

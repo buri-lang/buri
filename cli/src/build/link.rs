@@ -2086,6 +2086,7 @@ impl CDriver {
                 // the link rather than about the machine.
                 flags.push("-Wl,-oso_prefix,.".into());
                 if self.strip_locals {
+                    flags.push("-Wl,-S".into());
                     flags.push("-Wl,-x".into());
                 }
                 if self.merge_data_const {
