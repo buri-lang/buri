@@ -96,6 +96,8 @@ pub enum Helper {
     Walk { ty: Ty, op: Op },
     /// The same over every element of a `[T]` block.
     Elems { ty: Ty, op: Op },
+    /// The same over the payload fields of a `PointerNiche` heap block.
+    PointerNiche { ty: Ty, op: Op },
     /// Read a release (or, for [`Op::Copy`], a copy) function out of a
     /// block's first (second) word and call it on the rest.
     Env { op: Op },
@@ -163,6 +165,12 @@ pub fn shared_symbol(h: &Helper, layouts: &mut Layouts<'_>) -> Option<String> {
         } => ("elems", layouts.glue_key(ty)),
         Helper::Elems { ty, op: Op::Retain } => ("retainelems", layouts.glue_key(ty)),
         Helper::Elems { ty, op: Op::Copy } => ("copyelems", layouts.glue_key(ty)),
+        Helper::PointerNiche {
+            ty,
+            op: Op::Release,
+        } => ("releaseniche", layouts.glue_key(ty)),
+        Helper::PointerNiche { ty, op: Op::Retain } => ("retainniche", layouts.glue_key(ty)),
+        Helper::PointerNiche { ty, op: Op::Copy } => ("copyniche", layouts.glue_key(ty)),
         Helper::Env { op: Op::Copy } => return Some(String::from("buri$stencil$glue$envcopy")),
         Helper::Env { .. } => return Some(String::from("buri$stencil$glue$env")),
         Helper::Thunk { .. }
@@ -391,6 +399,7 @@ impl Jit<'_> {
             Helper::Thunk { func, boxed } => self.thunk(prog, *func, *boxed),
             Helper::Walk { ty, op } => self.walk_glue(*ty, *op),
             Helper::Elems { ty, op } => self.elems_glue(*ty, *op),
+            Helper::PointerNiche { ty, op } => self.pointer_niche_glue(*ty, *op),
             Helper::Env { op } => self.env_glue(if *op == Op::Copy { ENV_COPY_WORD } else { 0 }),
             Helper::Entry {
                 params,
@@ -528,6 +537,31 @@ impl Jit<'_> {
         self.walk_rc(&mut st, &ty, G_VALUE, op, 0);
         if op == Op::Copy {
             self.ptr_store(G_VALUE, G_PTR, 0, size);
+        }
+        self.emit("ret", &[]);
+        self.resolve_helper_blocks(base, &st);
+    }
+
+    /// `fn(*mut u8)` over the payload fields of a `PointerNiche` heap block.
+    fn pointer_niche_glue(&mut self, ty: Ty, op: Op) {
+        let fields = self.rc_pointer_niche_fields(&ty);
+        if op != Op::Copy {
+            let values: Vec<(Ty, Words)> = fields.iter().map(|f| (f.ty, f.offset)).collect();
+            return self.through_glue(&values, op);
+        }
+        let mut window = 8u32;
+        for f in fields.iter() {
+            let width = self.field_width(f);
+            if self.one_load(width) {
+                window = window.max(round8(width));
+            }
+        }
+        let frame = frame_for(window);
+        self.glue_stub(frame);
+        let mut st = self.glue_frame(frame, G_VALUE + window);
+        let base = self.fixups_len();
+        for f in fields.iter() {
+            self.field_in_place(&mut st, f);
         }
         self.emit("ret", &[]);
         self.resolve_helper_blocks(base, &st);

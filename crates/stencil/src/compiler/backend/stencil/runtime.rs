@@ -80,6 +80,13 @@ impl OptRepr {
                 some,
                 none,
             },
+            EnumRepr::PointerNiche { .. } => OptRepr {
+                tag: (0, 8),
+                niche: true,
+                payload,
+                some,
+                none,
+            },
         }
     }
 }

@@ -522,14 +522,16 @@ impl<'a> Jit<'a> {
                 variant,
                 field,
             } => {
-                let at = self
-                    .enum_layout(prog, *ty)
-                    .variants
-                    .get(*variant)
-                    .get(*field)
-                    .bytes();
-                let src = st.at(*agg) + at;
+                let l = self.enum_layout(prog, *ty);
+                let at = l.variants.get(*variant).get(*field).bytes();
                 let w = self.width_of(prog, code.ty_of(*dest));
+                if matches!(l.repr, EnumRepr::PointerNiche { .. }) {
+                    if w > 0 {
+                        self.ptr_load(st.at(*dest), st.at(*agg), at, w);
+                    }
+                    return;
+                }
+                let src = st.at(*agg) + at;
                 let head = prog.types.enum_head(*ty);
                 if self.boxes(&head.ty, &head.payload(self.tables, *variant, *field)) {
                     self.unbox_from(st.at(*dest), src, w);
@@ -1090,6 +1092,38 @@ impl<'a> Jit<'a> {
         fields: &[ir::ValueId],
     ) {
         let d = st.at(dest);
+        let l = self.enum_layout(prog, e);
+        if let EnumRepr::PointerNiche {
+            empty_variant,
+            payload_size,
+            ..
+        } = l.repr
+        {
+            if variant == empty_variant {
+                self.imm_to(d, 0);
+                return;
+            }
+            let offs: Vec<At> = l.variants.get(variant).as_slice().to_vec();
+            let (block, one) = (st.scratch, st.scratch + 8);
+            self.imm_to(one, 1);
+            self.emit(
+                "elemalloc",
+                &[
+                    Lit::D.of(u64::from(block)),
+                    Lit::A.of(u64::from(one)),
+                    Lit::P.of(u64::from(payload_size.max(1))),
+                    Jump::Cont0.to(V::Fall),
+                ],
+            );
+            for (f, o) in fields.iter().zip(offs) {
+                let w = self.width_of(prog, code.ty_of(*f));
+                if w > 0 {
+                    self.ptr_store(st.at(*f), block, o.bytes(), w);
+                }
+            }
+            self.mv(d, block, 8);
+            return;
+        }
         self.put_enum(prog, st, d, e, variant, |s, st, offs, owner, ftys| {
             for ((f, o), t) in fields.iter().zip(offs.iter().copied()).zip(ftys) {
                 let w = s.width_of(prog, code.ty_of(*f));
@@ -1132,6 +1166,7 @@ impl<'a> Jit<'a> {
                     payload(self, st, offs, owner, &ftys);
                 }
             }
+            EnumRepr::PointerNiche { .. } => {}
         }
     }
 
@@ -1306,6 +1341,22 @@ impl<'a> Jit<'a> {
                         Lit::A.of((a + null_at.bytes()) as u64),
                         Lit::N.of(VariantId::NONE.index() as u64),
                         Lit::P.of(VariantId::SOME.index() as u64),
+                        Jump::Cont.to(V::Fall),
+                    ],
+                );
+            }
+            EnumRepr::PointerNiche {
+                empty_variant,
+                box_variant,
+                ..
+            } => {
+                self.emit(
+                    "niche_tag",
+                    &[
+                        Lit::D.of(d as u64),
+                        Lit::A.of(a as u64),
+                        Lit::N.of(empty_variant.index() as u64),
+                        Lit::P.of(box_variant.index() as u64),
                         Jump::Cont.to(V::Fall),
                     ],
                 );
@@ -1521,6 +1572,104 @@ impl<'a> Jit<'a> {
         compound && depth >= RC_INLINE && !light
     }
 
+    /// Fuses `[IncRef(f1), ..., IncRef(fm), DecRef(agg)]` when `agg` is a
+    /// [`EnumRepr::PointerNiche`] value and `f1..fm` are every counted payload
+    /// field unpacked from `agg`'s box variant.
+    ///
+    /// When `agg` is uniquely owned (`rc == 1`, unmarked), its children keep
+    /// the counts the node already held and only the node's shell block is
+    /// freed — zero child RC traffic and no drop-helper call. When `agg` is
+    /// shared, the slow path retains each field and releases `agg` as usual.
+    ///
+    /// Returns the number of following non-skipped instructions consumed
+    /// (`m`, covering the remaining `m - 1` `IncRef`s and the `DecRef`), or
+    /// `0` when the sequence does not match.
+    pub(super) fn try_pointer_niche_unpack(
+        &mut self,
+        prog: &ir::Program,
+        code: &ir::Code,
+        st: &mut Fn2,
+        block: &ir::Block,
+        start: usize,
+        skip: &[bool],
+    ) -> usize {
+        // Zero-allocation scan: almost all `IncRef`s are not immediately
+        // followed by a `DecRef` of a `PointerNiche` enum.
+        let mut inc_count = 0usize;
+        let mut iter = block.insts.iter().zip(skip.iter()).skip(start);
+        let agg = loop {
+            match iter.next() {
+                Some((ir::Inst::IncRef { .. }, false)) => inc_count += 1,
+                Some((ir::Inst::DecRef { value }, false)) => break *value,
+                _ => return 0,
+            }
+        };
+        let agg_ty = match code.ty_of(agg) {
+            ir::Type::Agg(agg_ty) => agg_ty,
+            _ => return 0,
+        };
+        let ty = prog.type_info(agg_ty.id()).ty;
+        let Some((_, counted_fields)) = self.pointer_niche_counted(&ty) else {
+            return 0;
+        };
+        if inc_count != counted_fields.len() {
+            return 0;
+        }
+        let inc_insts = block
+            .insts
+            .get(start..start + inc_count)
+            .unwrap_or_default();
+        let is_inc = |v: ir::ValueId| {
+            inc_insts
+                .iter()
+                .any(|inst| matches!(inst, ir::Inst::IncRef { value } if *value == v))
+        };
+        let mut matched: Vec<FieldId> = Vec::with_capacity(inc_count);
+        for (_, blk) in code.iter() {
+            for inst in &blk.insts {
+                if let ir::Inst::GetPayload {
+                    dest,
+                    agg: src,
+                    field,
+                    ..
+                } = *inst
+                {
+                    if src == agg && is_inc(dest) {
+                        matched.push(field);
+                    }
+                }
+            }
+        }
+        if !counted_fields.iter().all(|f| matched.contains(f)) {
+            return 0;
+        }
+        #[cfg(debug_assertions)]
+        self.allow_call();
+        let ptr_slot = st.at(agg);
+        let (shared, done) = (st.label(), st.label());
+        let (key, mask) = self.count_key(UNIQUE, None);
+        self.emit(
+            key,
+            &[
+                Lit::A.of(u64::from(ptr_slot)),
+                mask,
+                Jump::T.to(V::Fall),
+                Jump::F.to(V::Blk(shared)),
+            ],
+        );
+        self.count_block(st, ptr_slot, None, Op::Release, None);
+        self.emit("jump", &[Jump::T.to(V::Blk(done))]);
+        let here = self.label_here();
+        st.place(shared, here);
+        for inst in inc_insts {
+            self.inst(prog, code, st, inst);
+        }
+        self.rc(prog, code, st, agg, Op::Release);
+        let here = self.label_here();
+        st.place(done, here);
+        inc_count
+    }
+
     /// `op` on one nullable block pointer, with the glue its contents need. The
     /// pointer is at frame offset `at`, or with `field`, at that offset into
     /// the block whose address is at frame offset `at`.
@@ -1546,6 +1695,9 @@ impl<'a> Jit<'a> {
             Glue::Env => (op != Op::Retain).then(|| self.helper(Helper::Env { op })),
             Glue::Elems(elem) => (op != Op::Retain && self.rc_counted(elem))
                 .then(|| self.helper(Helper::Elems { ty: *elem, op })),
+            Glue::PointerNiche(ty) => (op != Op::Retain
+                && !self.rc_pointer_niche_fields(ty).is_empty())
+            .then(|| self.helper(Helper::PointerNiche { ty: *ty, op })),
         };
         self.count_block(st, at, field, op, glue)
     }
@@ -2641,6 +2793,9 @@ impl<'a> Jit<'a> {
             // Only `Option` has the niche: a null pointer is `.None`.
             EnumRepr::Niche { null_at, .. } => {
                 (base + null_at.bytes(), VariantId::NONE.index() as u32, true)
+            }
+            EnumRepr::PointerNiche { empty_variant, .. } => {
+                (base, empty_variant.index() as u32, true)
             }
         }
     }

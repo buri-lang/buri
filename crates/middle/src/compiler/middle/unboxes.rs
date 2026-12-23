@@ -276,6 +276,9 @@ fn release_at(
     }
     let (e, v) = shape?;
     let kinds = shapes.get(&(e, v))?;
+    if !kinds.contains(&Field::Boxed) {
+        return None;
+    }
     // A boxed field moves out; a field held in the variant hands on its
     // count by dropping its own `incref`. Either needs one.
     let mut drop: Vec<usize> = Vec::new();

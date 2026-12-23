@@ -579,6 +579,10 @@ pub struct Shapes {
     /// `ui/node`'s `NodeKind`, whose module is the user interface tree a
     /// backend's runtime reads (`js::park::answers_too_late`).
     pub node: Option<TyConId>,
+    /// By `TyConId`: whether the constructor is a 2-variant non-`Option` enum
+    /// with one empty variant and one non-empty variant (candidate for
+    /// [`crate::compiler::middle::layout::EnumRepr::PointerNiche`]).
+    pub pointer_niche_candidates: Vec<bool>,
 }
 
 /// What one type constructor is made of.
@@ -695,20 +699,28 @@ impl Effects {
 /// question is asked at types no body names, and a table with a hole in it is
 /// the defect this exists to close.
 fn shapes_of(tables: &Tables, module_paths: &[String]) -> Shapes {
-    let cons = tables
-        .tycons
-        .iter()
-        .map(|c| match &c.def {
+    let mut cons = Vec::with_capacity(tables.tycons.len());
+    let mut pointer_niche_candidates = Vec::with_capacity(tables.tycons.len());
+    for c in tables.tycons.iter() {
+        let mut candidate = false;
+        let shape = match &c.def {
             TyDef::Prim(p) => ConShape::Prim(*p),
             TyDef::Struct { fields, .. } => ConShape::Struct(fields.iter().map(|f| f.ty).collect()),
-            TyDef::Enum { variants } => ConShape::Enum(
-                variants
-                    .iter()
-                    .flat_map(|v| v.fields.iter().map(|f| f.ty))
-                    .collect(),
-            ),
-        })
-        .collect();
+            TyDef::Enum { variants } => {
+                if let [v0, v1] = variants.as_slice() {
+                    candidate = v0.fields.is_empty() != v1.fields.is_empty();
+                }
+                ConShape::Enum(
+                    variants
+                        .iter()
+                        .flat_map(|v| v.fields.iter().map(|f| f.ty))
+                        .collect(),
+                )
+            }
+        };
+        cons.push(shape);
+        pointer_niche_candidates.push(candidate);
+    }
     let ctxs = tables
         .ctx_types
         .iter()
@@ -743,6 +755,7 @@ fn shapes_of(tables: &Tables, module_paths: &[String]) -> Shapes {
         effects,
         option: None,
         node: None,
+        pointer_niche_candidates,
     }
 }
 
