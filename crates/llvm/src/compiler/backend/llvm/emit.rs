@@ -5338,16 +5338,19 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         else {
             return None;
         };
-        let mut sites = Vec::new();
-        let mut taken: Vec<(FieldId, ir::ValueId)> = Vec::new();
+        let mut by_field: std::collections::BTreeMap<FieldId, (usize, ir::ValueId)> =
+            std::collections::BTreeMap::new();
         for (at, x) in run {
             let Some(Member::Payload(_, _, index)) = member(*x) else {
                 continue;
             };
-            if taken.iter().all(|(f, _)| *f != index) {
-                sites.push(*at);
-                taken.push((index, *x));
-            }
+            by_field.entry(index).or_insert((*at, *x));
+        }
+        let mut sites = Vec::with_capacity(by_field.len());
+        let mut taken: Vec<(FieldId, ir::ValueId)> = Vec::with_capacity(by_field.len());
+        for (index, (at, x)) in by_field {
+            sites.push(at);
+            taken.push((index, x));
         }
         (!taken.is_empty()).then_some((
             sites,
