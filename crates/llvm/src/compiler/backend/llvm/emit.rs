@@ -477,6 +477,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             .module
             .add_function(symbol, ty, Some(Linkage::External));
         self.platform_abi(f);
+        attrs::decorate_rt(self.ctx, f, symbol, params, HEAP_ALIGN);
         self.runtime.insert(symbol.to_string(), f);
         f
     }
@@ -712,12 +713,13 @@ struct Function<'ctx> {
     /// position among the block's edges, and the parameter's position.
     owned_args: Map<(usize, usize, usize), BasicValueEnum<'ctx>>,
     /// The count of pushes a loop makes onto the list its entry's jump passes
-    /// it ([`reserve::find`]): by the entry block and the list's position.
-    reserves: Map<(usize, usize), ir::ValueId>,
+    /// it ([`reserve::find`]): by the entry block and the list's position, with
+    /// the pushes inside the loop that find the block roomy.
+    reserves: Map<(usize, usize), (reserve::Count, Vec<ir::ValueId>)>,
     /// The pushes in those loops that find the block held once with room
-    /// ([`reserve::Reserve::pushes`]), each with the count its loop's entry
-    /// passed, which says whether the entry set the room aside.
-    roomy_pushes: Map<ir::ValueId, ir::ValueId>,
+    /// ([`reserve::Reserve::pushes`]), each with the LLVM count its loop's
+    /// entry computed, which says whether the entry set the room aside.
+    roomy_pushes: Map<ir::ValueId, IntValue<'ctx>>,
     /// The `unbox`es whose value only goes back into a box ([`Unit::moves`]),
     /// with the box each one read once it is emitted.
     moves: Map<ir::ValueId, Option<PointerValue<'ctx>>>,
@@ -892,7 +894,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         // are phis, created empty here and filled once every predecessor's
         // terminator exists.
         let b = At::end_of(self.builder, entry);
-        let (reserves, roomy_pushes) = self.reserves(code);
+        let reserves = self.reserves(code);
         let mut state = Function {
             value,
             b,
@@ -918,7 +920,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             ),
             owned_args: Map::default(),
             reserves,
-            roomy_pushes,
+            roomy_pushes: Map::default(),
             moves: self.moves(code),
             divisors: (prepared.versioned.as_ref())
                 .map(|v| v.divisors.clone())
@@ -3099,11 +3101,13 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         };
         let bytes = u64::from(stride).saturating_mul(elems.len() as u64);
         let values: Vec<BasicValueEnum<'ctx>> = elems.iter().map(|e| self.get(state, *e)).collect();
-        if let Some(block) = self.immortal_list(state.b, &element_slots, bytes, &values) {
-            let len = self.ctx.i64_type().const_int(elems.len() as u64, false);
-            let value = self.assemble(state.b, &list_slots, &[block.into(), len.into()]);
-            self.set(state, dest, value);
-            return;
+        if !state.owned.safe.contains(&dest) {
+            if let Some(block) = self.immortal_list(state.b, &element_slots, bytes, &values) {
+                let len = self.ctx.i64_type().const_int(elems.len() as u64, false);
+                let value = self.assemble(state.b, &list_slots, &[block.into(), len.into()]);
+                self.set(state, dest, value);
+                return;
+            }
         }
         state.observed.allocates = true;
         let size = self.ctx.i64_type().const_int(bytes, false);
@@ -3984,7 +3988,6 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             .then(|| state.roomy_pushes.get(&dest).copied())
             .flatten()
             .map(|count| {
-                let count = int(self.get(state, count));
                 // A list of fieldless elements needs no room, but its count
                 // still says whether the entry made it its own.
                 let most = layout::RESERVED_AT_MOST
@@ -4020,8 +4023,8 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let owning = splice == Splice::Replace && state.owned.safe.contains(&dest);
         let room_for_one = |b: At<'ctx>, cap_raw: IntValue<'ctx>| {
             let cap = b.and(cap_raw, word.const_int(CAP_MASK, false), "splice.cap");
-            let grown = b.add(len, one, "splice.grown");
-            let needed = b.mul(grown, stride_v, "splice.needed");
+            let grown = b.nuw_add(len, one, "splice.grown");
+            let needed = b.nuw_mul(grown, stride_v, "splice.needed");
             b.icmp(IntPredicate::UGE, cap, needed, "splice.room")
         };
         // A push onto a list held once, by [`owned`]'s reckoning, tests its
@@ -4106,7 +4109,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 let slot = self.elem_at(b, base, len, stride, "splice.slot");
                 item.into_iter()
                     .for_each(|item| self.store_value(b, slot, &slots, align, item));
-                b.add(len, one, "splice.len")
+                b.nuw_add(len, one, "splice.len")
             }
             Splice::Insert => {
                 let zero = word.const_zero();
@@ -4116,13 +4119,13 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 let from = int(b.select(past, len, pos, "splice.from"));
                 let slot = self.elem_at(b, base, from, stride, "splice.slot");
                 let next = b.byte_offset(slot, i64::from(stride), "splice.next");
-                let tail = b.mul(b.sub(len, from, "splice.tailn"), stride_v, "splice.tail");
+                let tail = b.nuw_mul(b.sub(len, from, "splice.tailn"), stride_v, "splice.tail");
                 self.move_bytes(state, next, slot, tail, SHIFTED_INLINE);
                 let b = state.b;
                 // An insert and a replace always carry their item.
                 item.into_iter()
                     .for_each(|item| self.store_value(b, slot, &slots, align, item));
-                b.add(len, one, "splice.len")
+                b.nuw_add(len, one, "splice.len")
             }
             Splice::Remove => {
                 let slot = self.elem_at(b, base, at, stride, "splice.slot");
@@ -4132,7 +4135,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 let b = state.b;
                 let next = b.byte_offset(slot, i64::from(stride), "splice.next");
                 let last = b.sub(len, one, "splice.len");
-                let tail = b.mul(b.sub(last, at, "splice.tailn"), stride_v, "splice.tail");
+                let tail = b.nuw_mul(b.sub(last, at, "splice.tailn"), stride_v, "splice.tail");
                 // A remove from the end, as a queue's pop is, shifts nothing:
                 // skip the call.
                 let shift = self.ctx.append_basic_block(state.value, "splice.shift");
@@ -4179,7 +4182,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 let b = state.b;
                 item.into_iter()
                     .for_each(|item| self.store_value(b, slot, &slots, align, item));
-                let grown = b.add(len, one, "splice.grown");
+                let grown = b.nuw_add(len, one, "splice.grown");
                 int(b.select(within, len, grown, "splice.len"))
             }
             Splice::SwapRemove => {
@@ -6054,7 +6057,40 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             })?;
             (Splice::of(entry.runs) == Some(Splice::Push)).then_some((list, dest))
         });
+        let consts: Set<ir::ValueId> = code
+            .blocks()
+            .iter()
+            .flat_map(|b| &b.insts)
+            .filter_map(|inst| match inst {
+                ir::Inst::Const { dest, .. } => Some(*dest),
+                _ => None,
+            })
+            .collect();
         let classify = |unit: &mut Self, inst: &ir::Inst| {
+            if let ir::Inst::MakeArray { dest, ty, elems } = inst {
+                if !elems.is_empty() {
+                    let elem = unit.program.types.elem(*ty);
+                    let r = unit.reprs.of_ty(&elem);
+                    let may_immortal = matches!(
+                        r.slots.as_slice(),
+                        [Slot {
+                            offset: 0,
+                            ty: SlotTy::Scalar(
+                                Scalar::I8
+                                    | Scalar::I16
+                                    | Scalar::I32
+                                    | Scalar::I64
+                                    | Scalar::F32
+                                    | Scalar::F64
+                            ),
+                        }]
+                    ) && elems.iter().all(|e| consts.contains(e));
+                    if r.layout.stride != 0 && !may_immortal {
+                        return owned::ListUse::Fresh(*dest);
+                    }
+                }
+                return owned::ListUse::Other;
+            }
             let facts = match inst {
                 ir::Inst::Call { dest, func, args } if calls => {
                     unit.callee_facts(*func).map(|f| (f, *dest, args))
@@ -6308,7 +6344,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             .map_or_else(|| word.const_zero(), BasicValueEnum::into_int_value);
         let stride = self.reprs.of_ty(elem).layout.stride;
         let b = state.b;
-        let bytes = b.nsw_mul(len, word.const_int(u64::from(stride), false), "copy.bytes");
+        let bytes = b.nuw_nsw_mul(len, word.const_int(u64::from(stride), false), "copy.bytes");
         let answer = self.ptr_ty().as_basic_type_enum();
         let f = self.declare_rt("buri_rt_alloc_copy", &[word.into()], Some(answer));
         let call = b.call_answering(f, &[bytes.into()], "copy.fresh");
@@ -6478,16 +6514,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     }
 
     /// [`reserve::find`] over `code`, by the entry block and the list's
-    /// position; and [`Function::roomy_pushes`]. Only a jump sets room
-    /// aside ([`Unit::reserve_edge`]).
+    /// position. Only a jump sets room aside ([`Unit::reserve_edge`]).
     #[allow(clippy::type_complexity)]
-    fn reserves(
-        &self,
-        code: &ir::Code,
-    ) -> (
-        Map<(usize, usize), ir::ValueId>,
-        Map<ir::ValueId, ir::ValueId>,
-    ) {
+    fn reserves(&self, code: &ir::Code) -> Map<(usize, usize), (reserve::Count, Vec<ir::ValueId>)> {
         let pushed = |inst: &ir::Inst| {
             let (Route::Row(entry), _, dest, args) = self.row_of(inst)? else {
                 return None;
@@ -6498,17 +6527,48 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
             })?;
             (Splice::of(entry.runs) == Some(Splice::Push)).then_some((list, dest))
         };
-        let mut roomy = Map::default();
-        let edges = reserve::find(code, pushed)
+        reserve::find(code, pushed)
             .into_iter()
-            .inspect(|r| {
-                if matches!(code.get(ir::BlockId::at(r.entry)).term, ir::Term::Jump(_)) {
-                    roomy.extend(r.pushes.iter().map(|p| (*p, r.count)));
-                }
-            })
-            .map(|r| ((r.entry, r.at), r.count))
-            .collect();
-        (edges, roomy)
+            .filter(|r| matches!(code.get(ir::BlockId::at(r.entry)).term, ir::Term::Jump(_)))
+            .map(|r| ((r.entry, r.at), (r.count, r.pushes)))
+            .collect()
+    }
+
+    /// Evaluates a loop's [`reserve::Count`] at its entry block.
+    fn reserve_count(&self, state: &Function<'ctx>, count: reserve::Count) -> IntValue<'ctx> {
+        let b = state.b;
+        let word = self.ctx.i64_type();
+        let zero = word.const_zero();
+        match count {
+            reserve::Count::Down(n) => int(self.get(state, n)),
+            reserve::Count::Up { start, limit } => {
+                let start = int(self.get(state, start));
+                let limit = match limit {
+                    reserve::Bound::Value(v) => int(self.get(state, v)),
+                    reserve::Bound::Const(c) => word.const_int(c as u64, true),
+                };
+                let has_trips = b.icmp(IntPredicate::SLT, start, limit, "reserve.up");
+                let diff = b.sub(limit, start, "reserve.diff");
+                int(b.select(has_trips, diff, zero, "reserve.cnt"))
+            }
+            reserve::Count::UpArray {
+                start,
+                array,
+                offset,
+            } => {
+                let start = int(self.get(state, start));
+                let list = self.get(state, array);
+                let [_, len] = repr::disassemble_n(b, list);
+                let len = int(len);
+                let off = word.const_int(offset, false);
+                let ge_off = b.icmp(IntPredicate::SGE, start, off, "reserve.ge");
+                let idx = b.sub(start, off, "reserve.idx");
+                let below = b.icmp(IntPredicate::ULT, idx, len, "reserve.in");
+                let has_trips = b.and(ge_off, below, "reserve.ok");
+                let diff = b.sub(len, idx, "reserve.rem");
+                int(b.select(has_trips, diff, zero, "reserve.cnt"))
+            }
+        }
     }
 
     /// Hands the runtime each list the jump from `from` passes into a counted
@@ -6525,7 +6585,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         target: &ir::Target,
     ) {
         for (at, a) in target.args.iter().enumerate() {
-            let Some(count) = state.reserves.get(&(from, at)).copied() else {
+            let Some((count, pushes)) = state.reserves.get(&(from, at)).cloned() else {
                 continue;
             };
             let elem = self
@@ -6533,7 +6593,10 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 .or_ice("a list a loop pushes onto is a list");
             let f = self.reserve_list(&elem);
             let value = self.get(state, *a);
-            let count = self.get(state, count);
+            let count = self.reserve_count(state, count);
+            for push in pushes {
+                state.roomy_pushes.insert(push, count);
+            }
             let b = state.b;
             let [base, len] = repr::disassemble_n(b, value);
             let reserved = b
@@ -10836,7 +10899,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let mask = word.const_int(STR_LEN_MASK, false);
         let a_len = b.and(a_raw, mask, "cat.alen");
         let b_len = b.and(b_raw, mask, "cat.blen");
-        let total = b.add(a_len, b_len, "cat.len");
+        let total = b.nuw_add(a_len, b_len, "cat.len");
 
         let probe = self.ctx.append_basic_block(state.value, "cat.probe");
         let check = self.ctx.append_basic_block(state.value, "cat.check");
@@ -11088,7 +11151,7 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
         let word = self.ctx.i64_type();
         // Every index here is below the block's element count, and never
         // negative.
-        let scaled = b.nsw_mul(i, word.const_int(u64::from(stride), false), "list.off");
+        let scaled = b.nuw_nsw_mul(i, word.const_int(u64::from(stride), false), "list.off");
         b.forward_offset(base, scaled, name)
     }
 

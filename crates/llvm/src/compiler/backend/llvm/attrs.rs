@@ -158,7 +158,7 @@
 
 use inkwell::attributes::{Attribute, AttributeLoc};
 use inkwell::context::Context;
-use inkwell::types::AnyType;
+use inkwell::types::{AnyType, BasicMetadataTypeEnum};
 use inkwell::values::{CallSiteValue, FunctionValue};
 
 use crate::compiler::middle::ir;
@@ -791,21 +791,258 @@ fn decorate_param(
 /// `range(i64 0, i64::MIN)` on parameter `index` of `f`: the value is a
 /// non-negative 64-bit integer, a list's count.
 pub fn non_negative(ctx: &Context, f: FunctionValue<'_>, index: u32) {
+    add_range(ctx, f, AttributeLoc::Param(index), 64, 0, 1u64 << 63);
+}
+
+/// Attaches a `range(i<bits> lo, hi)` attribute to `f` at `loc`.
+fn add_range(ctx: &Context, f: FunctionValue<'_>, loc: AttributeLoc, bits: u32, lo: u64, hi: u64) {
     use inkwell::context::AsContextRef;
-    let lower = [0u64];
-    let upper = [1u64 << 63];
-    // SAFETY: a range of 64 bits takes one word for each bound, and both
-    // arrays are one word long and live across the call.
+    let lower = [lo];
+    let upper = [hi];
+    // SAFETY: a range of at most 64 bits takes one word for each bound, and
+    // both arrays are one word long and live across the call.
     let attr = unsafe {
         Attribute::new(inkwell::llvm_sys::core::LLVMCreateConstantRangeAttribute(
             ctx.as_ctx_ref(),
-            Attribute::get_named_enum_kind_id("range"),
-            64,
+            known().range,
+            bits,
             lower.as_ptr(),
             upper.as_ptr(),
         ))
     };
-    f.add_attribute(AttributeLoc::Param(index), attr);
+    f.add_attribute(loc, attr);
+}
+
+/// Annotates a `buri_rt_*` runtime declaration with conservative aliasing,
+/// memory-effect, capture, termination, and return-range attributes.
+///
+/// Anything that can abort on user input, invoke drop glue, or store pointers
+/// into runtime tables stays conservative.
+pub fn decorate_rt(
+    ctx: &Context,
+    f: FunctionValue<'_>,
+    symbol: &str,
+    params: &[BasicMetadataTypeEnum<'_>],
+    heap_align: u32,
+) {
+    let k = known();
+    let ptr_readonly_nocap = |i: usize| {
+        let loc = AttributeLoc::Param(i as u32);
+        enum_attr_at(ctx, f, loc, k.readonly, 0);
+        enum_attr_at(ctx, f, loc, k.captures, 0);
+    };
+    let ptr_out_nocap = |i: usize| {
+        let loc = AttributeLoc::Param(i as u32);
+        enum_attr_at(ctx, f, loc, k.captures, 0);
+        enum_attr_at(ctx, f, loc, k.nonnull, 0);
+        enum_attr_at(ctx, f, loc, k.noundef, 0);
+    };
+
+    match symbol {
+        "buri_rt_alloc" | "buri_rt_alloc_copy" | "buri_rt_alloc_zeroed" => {
+            // Do NOT attach `allockind("alloc")` or `allocsize`: `buri_rt_alloc`
+            // returns an interior pointer (`raw + 16`) with a 16-byte RC/cap
+            // header at `p - 16`, so claiming `[p, p + n)` as the full object
+            // makes `gep inbounds p, -16` undefined behavior.
+            //
+            // Omit return `nonnull` as well: folding the null-guard before a
+            // post-loop `decref` shifts live-range weights and causes x86_64
+            // register allocation to insert register moves inside hot loops
+            // (`run/lists`) and spill loop counters (`sort_std`).
+            enum_attr(ctx, f, k.willreturn, 0);
+            memory(
+                ctx,
+                f,
+                MemoryEffects::none()
+                    .with(Location::InaccessibleMem, ModRef::RefMod)
+                    .with(Location::ErrnoMem, ModRef::RefMod),
+            );
+            enum_attr_at(ctx, f, AttributeLoc::Return, k.noalias, 0);
+            enum_attr_at(ctx, f, AttributeLoc::Return, k.noundef, 0);
+            enum_attr_at(ctx, f, AttributeLoc::Return, k.align, u64::from(heap_align));
+        }
+        "buri_rt_free" => {
+            // Do NOT attach `captures(none)`: freeing a block returns its
+            // address to the allocator where a subsequent allocation may reuse
+            // it.
+            enum_attr(ctx, f, k.willreturn, 0);
+            memory(
+                ctx,
+                f,
+                MemoryEffects::arg_readwrite()
+                    .with(Location::InaccessibleMem, ModRef::RefMod)
+                    .with(Location::ErrnoMem, ModRef::RefMod),
+            );
+        }
+        "buri_rt_incref" => {
+            enum_attr(ctx, f, k.willreturn, 0);
+            memory(
+                ctx,
+                f,
+                MemoryEffects::arg_readwrite().with(Location::InaccessibleMem, ModRef::RefMod),
+            );
+            let p0 = AttributeLoc::Param(0);
+            enum_attr_at(ctx, f, p0, k.captures, 0);
+            enum_attr_at(ctx, f, p0, k.nonnull, 0);
+            enum_attr_at(ctx, f, p0, k.align, u64::from(heap_align));
+        }
+        "buri_rt_decref" => {
+            // May invoke arbitrary drop glue and free blocks, so `memory(...)`
+            // stays the default and `captures(none)` is omitted.
+            enum_attr(ctx, f, k.willreturn, 0);
+            let p0 = AttributeLoc::Param(0);
+            enum_attr_at(ctx, f, p0, k.nonnull, 0);
+            enum_attr_at(ctx, f, p0, k.align, u64::from(heap_align));
+        }
+        "buri_rt_str_written" => {
+            enum_attr(ctx, f, k.willreturn, 0);
+            memory(
+                ctx,
+                f,
+                MemoryEffects::none().with(Location::InaccessibleMem, ModRef::RefMod),
+            );
+            enum_attr_at(ctx, f, AttributeLoc::Param(0), k.captures, 0);
+        }
+        "buri_rt_mix"
+        | "buri_rt_hash_i64"
+        | "buri_rt_hash_u64"
+        | "buri_rt_hash_i128"
+        | "buri_rt_hash_u128"
+        | "buri_rt_hash_f64"
+        | "buri_rt_hash_char"
+        | "buri_rt_math_round"
+        | "buri_rt_math_square_root"
+        | "buri_rt_math_absolute_float"
+        | "buri_rt_math_floor"
+        | "buri_rt_math_ceiling"
+        | "buri_rt_math_truncate"
+        | "buri_rt_math_is_nan"
+        | "buri_rt_math_is_infinite"
+        | "buri_rt_math_is_finite"
+        | "buri_rt_character_is_digit"
+        | "buri_rt_character_is_alpha"
+        | "buri_rt_character_is_space"
+        | "buri_rt_character_is_upper"
+        | "buri_rt_character_is_lower"
+        | "buri_rt_character_to_upper"
+        | "buri_rt_character_to_lower" => {
+            memory(ctx, f, MemoryEffects::none());
+            enum_attr(ctx, f, k.willreturn, 0);
+            enum_attr(ctx, f, k.speculatable, 0);
+            if matches!(
+                symbol,
+                "buri_rt_math_is_nan"
+                    | "buri_rt_math_is_infinite"
+                    | "buri_rt_math_is_finite"
+                    | "buri_rt_character_is_digit"
+                    | "buri_rt_character_is_alpha"
+                    | "buri_rt_character_is_space"
+                    | "buri_rt_character_is_upper"
+                    | "buri_rt_character_is_lower"
+            ) {
+                add_range(ctx, f, AttributeLoc::Return, 8, 0, 2);
+            } else if matches!(
+                symbol,
+                "buri_rt_character_to_upper" | "buri_rt_character_to_lower"
+            ) {
+                add_range(ctx, f, AttributeLoc::Return, 32, 0, 0x11_0000);
+            }
+        }
+        "buri_rt_character_to_digit" => {
+            memory(
+                ctx,
+                f,
+                MemoryEffects::default().with(Location::ArgMem, ModRef::Mod),
+            );
+            enum_attr(ctx, f, k.willreturn, 0);
+            for (i, p) in params.iter().enumerate() {
+                if p.is_pointer_type() {
+                    ptr_out_nocap(i);
+                }
+            }
+        }
+        "buri_rt_hash_str"
+        | "buri_rt_str_hash"
+        | "buri_rt_str_starts_with"
+        | "buri_rt_str_ends_with"
+        | "buri_rt_str_contains"
+        | "buri_rt_str_equal"
+        | "buri_rt_str_utf8_length"
+        | "buri_rt_str_scalar_len" => {
+            memory(ctx, f, MemoryEffects::arg_read());
+            enum_attr(ctx, f, k.willreturn, 0);
+            for (i, p) in params.iter().enumerate() {
+                if p.is_pointer_type() {
+                    ptr_readonly_nocap(i);
+                }
+            }
+            if matches!(
+                symbol,
+                "buri_rt_str_starts_with"
+                    | "buri_rt_str_ends_with"
+                    | "buri_rt_str_contains"
+                    | "buri_rt_str_equal"
+            ) {
+                add_range(ctx, f, AttributeLoc::Return, 8, 0, 2);
+            }
+        }
+        "buri_rt_str_compare" => {
+            // Keep `memory(...)` off `buri_rt_str_compare`: marking it
+            // `argmem: read` lets GVN keep all 6 words of two `Str` operands
+            // live across the call in callee-saved registers inside merge sort,
+            // adding register moves and stack spills (+2.5% on `sort_std`).
+            enum_attr(ctx, f, k.willreturn, 0);
+            add_range(ctx, f, AttributeLoc::Return, 32, 0, 3);
+        }
+        "buri_rt_hash_crc32c" => {
+            // Runtime CPU feature detection may initialize `std::detect`'s
+            // internal cache on first call, which is inaccessible memory.
+            memory(
+                ctx,
+                f,
+                MemoryEffects::arg_read().with(Location::InaccessibleMem, ModRef::RefMod),
+            );
+            enum_attr(ctx, f, k.willreturn, 0);
+            for (i, p) in params.iter().enumerate() {
+                if p.is_pointer_type() {
+                    ptr_readonly_nocap(i);
+                }
+            }
+        }
+        "buri_rt_str_to_int"
+        | "buri_rt_str_to_float"
+        | "buri_rt_json_whole_i64"
+        | "buri_rt_json_whole_u64" => {
+            memory(ctx, f, MemoryEffects::arg_readwrite());
+            enum_attr(ctx, f, k.willreturn, 0);
+            let out_idx = params.len().saturating_sub(1);
+            for (i, p) in params.iter().enumerate() {
+                if p.is_pointer_type() {
+                    if i == out_idx {
+                        ptr_out_nocap(i);
+                    } else {
+                        ptr_readonly_nocap(i);
+                    }
+                }
+            }
+        }
+        "buri_rt_i128_divmod" => {
+            // Aborts on division by zero, so no `willreturn`.
+            memory(
+                ctx,
+                f,
+                MemoryEffects::default()
+                    .with(Location::ArgMem, ModRef::Mod)
+                    .and_may_abort(),
+            );
+            for (i, p) in params.iter().enumerate() {
+                if p.is_pointer_type() {
+                    ptr_out_nocap(i);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// `cold` on a call: every abort path, every free path, every `.None` arm of a
@@ -1143,5 +1380,216 @@ mod tests {
         );
         assert_eq!(records("aarch64-apple-darwin").as_deref(), Some("non-leaf"));
         assert_eq!(records("x86_64-unknown-linux-musl"), None);
+    }
+
+    #[test]
+    fn decorate_rt_sets_sound_llvm_21_attributes_and_verifies() {
+        let ctx = Context::create();
+        let module = ctx.create_module("rt_attrs");
+        let ptr = ctx.ptr_type(inkwell::AddressSpace::default());
+        let i8t = ctx.i8_type();
+        let i32t = ctx.i32_type();
+        let i64t = ctx.i64_type();
+        let f64t = ctx.f64_type();
+
+        fn add_fn<'ctx>(
+            ctx: &'ctx Context,
+            module: &inkwell::module::Module<'ctx>,
+            name: &str,
+            params: &[BasicMetadataTypeEnum<'ctx>],
+            ret: Option<inkwell::types::BasicTypeEnum<'ctx>>,
+        ) -> FunctionValue<'ctx> {
+            use inkwell::types::BasicType;
+            let ty = match ret {
+                Some(r) => r.fn_type(params, false),
+                None => ctx.void_type().fn_type(params, false),
+            };
+            let f = module.add_function(name, ty, None);
+            decorate_rt(ctx, f, name, params, 16);
+            f
+        }
+        macro_rules! add {
+            ($name:expr, $params:expr, $ret:expr) => {
+                add_fn(&ctx, &module, $name, $params, $ret)
+            };
+        }
+
+        let alloc = add!("buri_rt_alloc", &[i64t.into()], Some(ptr.into()));
+        let free = add!("buri_rt_free", &[ptr.into()], None);
+        let incref = add!("buri_rt_incref", &[ptr.into()], None);
+        let decref = add!("buri_rt_decref", &[ptr.into(), ptr.into()], None);
+        let written = add!("buri_rt_str_written", &[ptr.into()], None);
+        let mix = add!(
+            "buri_rt_mix",
+            &[i64t.into(), i32t.into()],
+            Some(i64t.into())
+        );
+        let is_nan = add!("buri_rt_math_is_nan", &[f64t.into()], Some(i8t.into()));
+        let to_upper = add!(
+            "buri_rt_character_to_upper",
+            &[i32t.into()],
+            Some(i32t.into())
+        );
+        let to_digit = add!(
+            "buri_rt_character_to_digit",
+            &[i32t.into(), i64t.into(), ptr.into()],
+            Some(i32t.into())
+        );
+        let str_eq = add!(
+            "buri_rt_str_equal",
+            &[
+                ptr.into(),
+                ptr.into(),
+                i64t.into(),
+                ptr.into(),
+                ptr.into(),
+                i64t.into(),
+            ],
+            Some(i8t.into())
+        );
+        let str_cmp = add!(
+            "buri_rt_str_compare",
+            &[
+                ptr.into(),
+                ptr.into(),
+                i64t.into(),
+                ptr.into(),
+                ptr.into(),
+                i64t.into(),
+            ],
+            Some(i32t.into())
+        );
+        let str_hash = add!(
+            "buri_rt_str_hash",
+            &[ptr.into(), ptr.into(), i64t.into()],
+            Some(i64t.into())
+        );
+        let crc = add!(
+            "buri_rt_hash_crc32c",
+            &[ptr.into(), i64t.into()],
+            Some(i32t.into())
+        );
+        let to_int = add!(
+            "buri_rt_str_to_int",
+            &[ptr.into(), ptr.into(), i64t.into(), ptr.into()],
+            Some(i32t.into())
+        );
+        let divmod = add!(
+            "buri_rt_i128_divmod",
+            &[
+                i64t.into(),
+                i64t.into(),
+                i64t.into(),
+                i64t.into(),
+                i8t.into(),
+                ptr.into(),
+                ptr.into(),
+            ],
+            None
+        );
+        let unknown = add!("buri_rt_unknown", &[ptr.into()], None);
+
+        module
+            .verify()
+            .expect("decorated runtime declarations verify");
+
+        let has_at = |f: FunctionValue<'_>, loc: AttributeLoc, name: &str| {
+            f.get_enum_attribute(loc, Attribute::get_named_enum_kind_id(name))
+                .is_some()
+        };
+        let mem_bits = |f: FunctionValue<'_>| {
+            f.get_enum_attribute(AttributeLoc::Function, known().memory)
+                .map(|a| a.get_enum_value())
+        };
+
+        // `buri_rt_alloc`: noalias/noundef/align 16, inaccessible+errno,
+        // and NEVER `allockind`, `allocsize`, or `nonnull`.
+        assert!(has_at(alloc, AttributeLoc::Return, "noalias"));
+        assert!(!has_at(alloc, AttributeLoc::Return, "nonnull"));
+        assert!(has_at(alloc, AttributeLoc::Return, "noundef"));
+        assert_eq!(
+            alloc
+                .get_enum_attribute(AttributeLoc::Return, known().align)
+                .map(|a| a.get_enum_value()),
+            Some(16)
+        );
+        assert!(!has_at(alloc, AttributeLoc::Function, "allockind"));
+        assert!(!has_at(alloc, AttributeLoc::Function, "allocsize"));
+        assert_eq!(
+            mem_bits(alloc),
+            Some(
+                MemoryEffects::none()
+                    .with(Location::InaccessibleMem, ModRef::RefMod)
+                    .with(Location::ErrnoMem, ModRef::RefMod)
+                    .bits()
+            )
+        );
+
+        // `buri_rt_free`: no `captures(none)`, touches argmem+inaccessible+errno.
+        assert!(!has_at(free, AttributeLoc::Param(0), "captures"));
+        assert!(has_at(free, AttributeLoc::Function, "willreturn"));
+        assert_eq!(
+            mem_bits(free),
+            Some(
+                MemoryEffects::arg_readwrite()
+                    .with(Location::InaccessibleMem, ModRef::RefMod)
+                    .with(Location::ErrnoMem, ModRef::RefMod)
+                    .bits()
+            )
+        );
+
+        // `buri_rt_incref` / `buri_rt_decref` / `buri_rt_str_written`.
+        assert!(has_at(incref, AttributeLoc::Param(0), "captures"));
+        assert!(has_at(incref, AttributeLoc::Param(0), "nonnull"));
+        assert!(mem_bits(decref).is_none());
+        assert!(!has_at(decref, AttributeLoc::Param(0), "captures"));
+        assert!(has_at(written, AttributeLoc::Param(0), "captures"));
+
+        // Pure math/hash/char helpers.
+        for f in [mix, is_nan, to_upper] {
+            assert_eq!(mem_bits(f), Some(MemoryEffects::none().bits()));
+            assert!(has_at(f, AttributeLoc::Function, "speculatable"));
+            assert!(has_at(f, AttributeLoc::Function, "willreturn"));
+        }
+        assert!(has_at(is_nan, AttributeLoc::Return, "range"));
+        assert!(has_at(to_upper, AttributeLoc::Return, "range"));
+
+        // Read-only string/hash helpers, `str_compare`, & `crc32c`.
+        for f in [str_eq, str_hash] {
+            assert_eq!(mem_bits(f), Some(MemoryEffects::arg_read().bits()));
+            assert!(has_at(f, AttributeLoc::Function, "willreturn"));
+            assert!(has_at(f, AttributeLoc::Param(1), "readonly"));
+            assert!(has_at(f, AttributeLoc::Param(1), "captures"));
+        }
+        assert!(has_at(str_eq, AttributeLoc::Return, "range"));
+        assert!(mem_bits(str_cmp).is_none());
+        assert!(has_at(str_cmp, AttributeLoc::Function, "willreturn"));
+        assert!(has_at(str_cmp, AttributeLoc::Return, "range"));
+        assert_eq!(
+            mem_bits(crc),
+            Some(
+                MemoryEffects::arg_read()
+                    .with(Location::InaccessibleMem, ModRef::RefMod)
+                    .bits()
+            )
+        );
+        assert!(has_at(crc, AttributeLoc::Param(0), "readonly"));
+        assert!(has_at(crc, AttributeLoc::Param(0), "captures"));
+
+        // Out-parameter helpers & aborting divmod & conservative unknown.
+        assert!(has_at(to_digit, AttributeLoc::Param(2), "nonnull"));
+        assert!(has_at(to_int, AttributeLoc::Param(1), "readonly"));
+        assert!(has_at(to_int, AttributeLoc::Param(3), "nonnull"));
+        assert!(!has_at(divmod, AttributeLoc::Function, "willreturn"));
+        assert!(has_at(divmod, AttributeLoc::Param(5), "nonnull"));
+        assert!(has_at(divmod, AttributeLoc::Param(6), "nonnull"));
+        assert!(mem_bits(unknown).is_none());
+        assert!(!has_at(unknown, AttributeLoc::Function, "willreturn"));
+
+        let ir = module.print_to_string().to_string();
+        assert!(
+            ir.contains("captures(none)"),
+            "LLVM 21 must print captures(none):\n{ir}"
+        );
     }
 }
