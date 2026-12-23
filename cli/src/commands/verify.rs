@@ -22,12 +22,21 @@ pub fn command_verify(args: &arguments::Args) -> i32 {
             with_tests: true,
         })
         .collect();
-    if units.is_empty() {
-        return 0;
-    }
-
     let mut all_diags = Diagnostics::new();
     let mut verified_files: HashSet<FileId> = HashSet::new();
+    let mut verify_modules = |analysis: &driver::Analysis, diags: &mut Diagnostics| {
+        if diags.has_errors() {
+            return;
+        }
+        let files: Vec<FileId> = analysis
+            .loaded
+            .modules
+            .iter()
+            .filter(|m| m.disk.is_some() && verified_files.insert(m.file))
+            .map(|m| m.file)
+            .collect();
+        let _ = verify::verify_files(&analysis.checked, &files, diags);
+    };
 
     if let Some(shared) = driver::shared(
         &session.workspace,
@@ -39,15 +48,7 @@ pub fn command_verify(args: &arguments::Args) -> i32 {
         for share in shared.shares.values() {
             all_diags.extend(share.reported.iter().cloned());
         }
-        if !all_diags.has_errors() {
-            let mut files: Vec<FileId> = Vec::new();
-            for m in &shared.analysis.loaded.modules {
-                if m.disk.is_some() && verified_files.insert(m.file) {
-                    files.push(m.file);
-                }
-            }
-            let _ = verify::verify_files(&shared.analysis.checked, &files, &mut all_diags);
-        }
+        verify_modules(&shared.analysis, &mut all_diags);
     } else {
         for unit in &units {
             let analysis = driver::analyze(
@@ -56,18 +57,8 @@ pub fn command_verify(args: &arguments::Args) -> i32 {
                 &mut session.parsed,
                 unit,
             );
-            all_diags.extend(analysis.diagnostics.items);
-            if !all_diags.has_errors() {
-                let mut files: Vec<FileId> = Vec::new();
-                for m in &analysis.loaded.modules {
-                    if m.disk.is_some() && verified_files.insert(m.file) {
-                        files.push(m.file);
-                    }
-                }
-                if !files.is_empty() {
-                    let _ = verify::verify_files(&analysis.checked, &files, &mut all_diags);
-                }
-            }
+            all_diags.extend(analysis.diagnostics.items.iter().cloned());
+            verify_modules(&analysis, &mut all_diags);
         }
     }
 

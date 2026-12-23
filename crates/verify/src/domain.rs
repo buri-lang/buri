@@ -180,33 +180,29 @@ impl State {
                 self.add_le_edge(a.clone(), b.clone(), 1, succ_p.clone());
 
                 if let Term::Const(c) = a {
-                    if let Some(c1) = c.checked_add(1) {
-                        let norm = Proof::LinearNorm(
-                            Term::Const(c1),
-                            Term::add(Term::Const(c), Term::Const(1)),
-                        );
-                        let lo_p = Proof::TransLe(
-                            Box::new(Proof::EqToLe(Box::new(norm))),
-                            Box::new(succ_p.clone()),
-                        );
-                        self.record_lo(b.clone(), c1, lo_p);
-                    }
+                    let c1 = c.saturating_add(1);
+                    let norm = Proof::LinearNorm(
+                        Term::Const(c1),
+                        Term::add(Term::Const(c), Term::Const(1)),
+                    );
+                    let lo_p = Proof::TransLe(
+                        Box::new(Proof::EqToLe(Box::new(norm))),
+                        Box::new(succ_p.clone()),
+                    );
+                    self.record_lo(b.clone(), c1, lo_p);
                 }
                 if let Term::Const(c) = b {
-                    if let Some(c_minus_1) = c.checked_sub(1) {
-                        // `a + 1 <= c` => `a + 1 + (-1) <= c + (-1)` => `a <= c - 1`
-                        let p_hi = add_const_both_sides(
-                            &Term::add(a.clone(), Term::Const(1)),
-                            &Term::Const(c),
-                            -1,
-                            succ_p.clone(),
-                            &a,
-                            &Term::Const(c_minus_1),
-                        );
-                        if let Some(p_hi) = p_hi {
-                            self.record_hi(a.clone(), c_minus_1, p_hi);
-                        }
-                    }
+                    let c_minus_1 = c.saturating_sub(1);
+                    // `a + 1 <= c` => `a + 1 + (-1) <= c + (-1)` => `a <= c - 1`
+                    let p_hi = add_const_both_sides(
+                        &Term::add(a.clone(), Term::Const(1)),
+                        &Term::Const(c),
+                        -1,
+                        succ_p.clone(),
+                        &a,
+                        &Term::Const(c_minus_1),
+                    );
+                    self.record_hi(a.clone(), c_minus_1, p_hi);
                 }
                 self.record_affine_le(&Term::add(a.clone(), Term::Const(1)), &b, &succ_p);
                 self.check_interval_contradiction(&a);
@@ -269,50 +265,43 @@ impl State {
                 // `Const(lo_v) <= t <= Const(hi_v)` => `Const(lo_v) <= Const(hi_v)`
                 // and `Const(hi_v) < Const(lo_v)` => `Const(lo_v) < Const(lo_v)`.
                 let le = Proof::TransLe(Box::new(p_lo.clone()), Box::new(p_hi.clone()));
-                if let Some(hi1) = hi_v.checked_add(1) {
-                    let c_le = Proof::ConstLe(hi1, *lo_v);
-                    let norm = Proof::LinearNorm(
-                        Term::add(Term::Const(*hi_v), Term::Const(1)),
-                        Term::Const(hi1),
-                    );
-                    let succ_le =
-                        Proof::TransLe(Box::new(Proof::EqToLe(Box::new(norm))), Box::new(c_le));
-                    let hi_lt_lo = Proof::LeSuccToLt(Box::new(succ_le));
-                    let lt_self = Proof::TransLeLt(Box::new(le), Box::new(hi_lt_lo));
-                    self.contradiction = Some(Contradiction::LtSelf(lt_self));
-                }
+                let hi1 = hi_v.saturating_add(1);
+                let c_le = Proof::ConstLe(hi1, *lo_v);
+                let norm = Proof::LinearNorm(
+                    Term::add(Term::Const(*hi_v), Term::Const(1)),
+                    Term::Const(hi1),
+                );
+                let succ_le =
+                    Proof::TransLe(Box::new(Proof::EqToLe(Box::new(norm))), Box::new(c_le));
+                let hi_lt_lo = Proof::LeSuccToLt(Box::new(succ_le));
+                let lt_self = Proof::TransLeLt(Box::new(le), Box::new(hi_lt_lo));
+                self.contradiction = Some(Contradiction::LtSelf(lt_self));
             }
         }
     }
 
     /// Recognize `u + k <= v` or `u - k <= v` and store an edge `u --(+k)--> v`.
     fn record_affine_le(&mut self, lhs: &Term, rhs: &Term, proof: &Proof) {
-        if let Some((base, k)) = split_offset(lhs) {
-            if k != 0 {
-                // Ensure `proof` is `base + k <= rhs`.
-                let norm = Proof::LinearNorm(Term::add(base.clone(), Term::Const(k)), lhs.clone());
-                let p = Proof::TransLe(
-                    Box::new(Proof::EqToLe(Box::new(norm))),
-                    Box::new(proof.clone()),
-                );
-                self.add_le_edge(base, rhs.clone(), k, p);
-            }
+        if let Some((base, k)) = split_offset(lhs).filter(|(_, k)| *k != 0) {
+            // Ensure `proof` is `base + k <= rhs`.
+            let norm = Proof::LinearNorm(Term::add(base.clone(), Term::Const(k)), lhs.clone());
+            let p = Proof::TransLe(
+                Box::new(Proof::EqToLe(Box::new(norm))),
+                Box::new(proof.clone()),
+            );
+            self.add_le_edge(base, rhs.clone(), k, p);
         }
-        if let Some((base, k)) = split_offset(rhs) {
-            if k != 0 {
-                if let Some(neg_k) = k.checked_neg() {
-                    if let Some(p) = add_const_both_sides(
-                        lhs,
-                        rhs,
-                        neg_k,
-                        proof.clone(),
-                        &Term::add(lhs.clone(), Term::Const(neg_k)),
-                        &base,
-                    ) {
-                        self.add_le_edge(lhs.clone(), base, neg_k, p);
-                    }
-                }
-            }
+        if let Some((base, k)) = split_offset(rhs).filter(|(_, k)| *k != 0) {
+            let neg_k = k.wrapping_neg();
+            let p = add_const_both_sides(
+                lhs,
+                rhs,
+                neg_k,
+                proof.clone(),
+                &Term::add(lhs.clone(), Term::Const(neg_k)),
+                &base,
+            );
+            self.add_le_edge(lhs.clone(), base, neg_k, p);
         }
     }
 
@@ -340,23 +329,16 @@ impl State {
             );
             let p1 = Proof::EqToLe(Box::new(eq_base_lhs));
             self.add_le_edge(base.clone(), lhs.clone(), k, p1);
-            if let Some(neg_k) = k.checked_neg() {
-                let norm2 =
-                    Proof::LinearNorm(Term::add(rhs.clone(), Term::Const(neg_k)), base.clone());
-                let p_lhs_add = Proof::Subst {
-                    eq: Box::new(Proof::Sym(Box::new(eq_proof.clone()))),
-                    target: Box::new(Proof::EqToLe(Box::new(norm2))),
-                };
-                // Check via `cert::check` since `Subst` replaces all occurrences of `rhs`.
-                if cert::check(&self.env, &p_lhs_add)
-                    == Some(Fact::Le(
-                        Term::add(lhs.clone(), Term::Const(neg_k)),
-                        base.clone(),
-                    ))
-                {
-                    self.add_le_edge(lhs.clone(), base, neg_k, p_lhs_add);
-                }
-            }
+            let neg_k = k.wrapping_neg();
+            let p2 = add_const_both_sides(
+                lhs,
+                rhs,
+                neg_k,
+                Proof::EqToLe(Box::new(eq_proof.clone())),
+                &Term::add(lhs.clone(), Term::Const(neg_k)),
+                &base,
+            );
+            self.add_le_edge(lhs.clone(), base, neg_k, p2);
         }
         // Binary search midpoint: `lhs == lo + (hi - lo) / k` with `k >= 2` and `lo < hi`.
         if let Term::Add(lo_t, div_t) = rhs {
@@ -493,18 +475,12 @@ impl State {
             Term::Sub(a, b) => {
                 // `a - b`: check direct difference edge `b + c <= a` => `c <= a - b`!
                 if let Some((offset, p_edge)) = self.find_diff_path(b, a) {
-                    // `b + offset <= a` => `offset <= a - b`
-                    let p_sub = shift_diff_to_const_lo(b, a, offset, p_edge);
-                    if let Some(p_sub) = p_sub {
-                        return Some((offset, p_sub));
-                    }
+                    return Some((offset, shift_diff_to_const_lo(b, a, offset, p_edge)));
                 }
                 let (la, pa) = self.eval_lo(a)?;
                 let (hb, pb) = self.eval_hi(b)?;
                 let diff = la.checked_sub(hb)?;
-                // `la <= a` and `b <= hb` => `la + (-hb) <= a + (-b)` (via `MulConstLe` or `AddLe`)
-                let p_sub = prove_sub_lo(a, b, la, hb, pa, pb, diff)?;
-                Some((diff, p_sub))
+                Some((diff, prove_sub_lo(a, b, la, hb, pa, pb, diff)))
             }
             Term::Mul(a, b) => {
                 if let Term::Const(k) = a.as_ref() {
@@ -580,8 +556,7 @@ impl State {
                 let (ha, pa) = self.eval_hi(a)?;
                 let (lb, pb) = self.eval_lo(b)?;
                 let diff = ha.checked_sub(lb)?;
-                let p = prove_sub_hi(a, b, ha, lb, pa, pb, diff)?;
-                Some((diff, p))
+                Some((diff, prove_sub_hi(a, b, ha, lb, pa, pb, diff)))
             }
             Term::Mul(a, b) => {
                 if let Term::Const(k) = a.as_ref() {
@@ -638,47 +613,42 @@ impl State {
         }
         // Bounded BFS keeping the best offset seen for each visited node.
         let mut best: HashMap<Term, (i128, Proof)> = HashMap::new();
-        let mut queue: VecDeque<(Term, i128, Proof, usize)> = VecDeque::new();
+        let mut queue: VecDeque<(Term, i128, Proof)> = VecDeque::new();
         let init_norm = Proof::LinearNorm(Term::add(src.clone(), Term::Const(0)), src.clone());
         let init_p = Proof::EqToLe(Box::new(init_norm));
         best.insert(src.clone(), (0, init_p.clone()));
-        queue.push_back((src.clone(), 0, init_p, 0));
+        queue.push_back((src.clone(), 0, init_p));
 
         let mut answer: Option<(i128, Proof)> = None;
         let mut visits = 0usize;
-        while let Some((cur, cur_off, cur_p, depth)) = queue.pop_front() {
+        while let Some((cur, cur_off, cur_p)) = queue.pop_front() {
             visits = visits.saturating_add(1);
-            if visits > 256 || depth >= 16 {
-                continue;
+            if visits > 256 {
+                break;
             }
             let Some(outs) = self.edges.get(&cur) else {
                 continue;
             };
             for edge in outs {
-                let Some(next_off) = cur_off.checked_add(edge.offset) else {
-                    continue;
-                };
+                let next_off = cur_off.saturating_add(edge.offset);
                 // Combine `src + cur_off <= cur` and `cur + edge.offset <= edge.to`
                 // into `src + next_off <= edge.to`.
-                let Some(combined) = chain_diff(
+                let combined = chain_diff(
                     src,
                     &cur,
-                    &edge.to,
                     cur_off,
                     edge.offset,
                     next_off,
                     cur_p.clone(),
                     edge.proof.clone(),
-                ) else {
-                    continue;
-                };
+                );
                 if &edge.to == dst && answer.as_ref().is_none_or(|(o, _)| next_off > *o) {
                     answer = Some((next_off, combined.clone()));
                 }
                 let improve = best.get(&edge.to).is_none_or(|(o, _)| next_off > *o);
                 if improve {
                     best.insert(edge.to.clone(), (next_off, combined.clone()));
-                    queue.push_back((edge.to.clone(), next_off, combined, depth.saturating_add(1)));
+                    queue.push_back((edge.to.clone(), next_off, combined));
                 }
             }
         }
@@ -709,11 +679,7 @@ impl State {
     /// before returning it.
     pub fn prove(&self, goal: &Fact) -> Option<Proof> {
         let p = self.prove_raw(goal)?;
-        if cert::check_goal(&self.env, &p, goal) {
-            Some(p)
-        } else {
-            None
-        }
+        cert::check_goal(&self.env, &p, goal).then_some(p)
     }
 
     fn prove_raw(&self, goal: &Fact) -> Option<Proof> {
@@ -771,7 +737,7 @@ impl State {
         }
         // Congruence on matching pure applications.
         if let (Term::App(f1, args1), Term::App(f2, args2)) = (a, b) {
-            if f1 == f2 && args1.len() == args2.len() {
+            if f1 == f2 {
                 let mut arg_proofs = Vec::with_capacity(args1.len());
                 for (x, y) in args1.iter().zip(args2.iter()) {
                     arg_proofs.push(self.prove_eq(x, y)?);
@@ -842,59 +808,41 @@ impl State {
         let (bb, kb) = split_offset(b).unwrap_or((b.clone(), 0));
         if ka != 0 || kb != 0 {
             if let Some((off, p_diff)) = self.find_diff_path(&ba, &bb) {
-                if let Some(need) = ka.checked_sub(kb) {
-                    if off >= need {
-                        // `ba + need <= ba + off <= bb`, then add `kb` to both sides:
-                        // `ba + ka <= bb + kb`.
-                        let p_ba = Proof::TransLe(
-                            Box::new(Proof::AddLe(
-                                Box::new(Proof::EqToLe(Box::new(Proof::Refl(ba.clone())))),
-                                Box::new(Proof::ConstLe(need, off)),
-                            )),
-                            Box::new(p_diff),
-                        );
-                        if let Some(p_shifted) = add_const_both_sides(
-                            &Term::add(ba.clone(), Term::Const(need)),
-                            &bb,
-                            kb,
-                            p_ba,
-                            a,
-                            b,
-                        ) {
-                            return Some(p_shifted);
-                        }
-                    }
+                let need = ka.saturating_sub(kb);
+                if off >= need {
+                    // `ba + need <= ba + off <= bb`, then add `kb` to both sides:
+                    // `ba + ka <= bb + kb`.
+                    let p_ba = Proof::TransLe(
+                        Box::new(Proof::AddLe(
+                            Box::new(Proof::EqToLe(Box::new(Proof::Refl(ba.clone())))),
+                            Box::new(Proof::ConstLe(need, off)),
+                        )),
+                        Box::new(p_diff),
+                    );
+                    return Some(add_const_both_sides(
+                        &Term::add(ba.clone(), Term::Const(need)),
+                        &bb,
+                        kb,
+                        p_ba,
+                        a,
+                        b,
+                    ));
                 }
             }
         }
         // Difference inequalities: `(a1 - a2) + ka <= (b1 - b2) + kb`, e.g.
         // `mid - lo + 1 <= hi - lo` and `(hi - (mid + 1)) + 1 <= hi - lo`.
         if let (Term::Sub(a1, a2), Term::Sub(b1, b2)) = (&ba, &bb) {
-            if let Some(dk) = ka.checked_sub(kb) {
-                // Strategy 1: `a1 + dk <= b1` and `b2 <= a2`.
-                let u1 = if dk == 0 {
-                    (**a1).clone()
-                } else {
-                    Term::add((**a1).clone(), Term::Const(dk))
-                };
-                if let (Some(p_pos), Some(p_neg)) = (self.prove_le(&u1, b1), self.prove_le(b2, a2))
-                {
-                    if let Some(p) = prove_sub_le(&u1, a2, b1, b2, kb, p_pos, p_neg, a, b) {
-                        return Some(p);
-                    }
-                }
-                // Strategy 2: `a1 <= b1` and `b2 + dk <= a2`.
-                let v2 = if dk == 0 {
-                    (**b2).clone()
-                } else {
-                    Term::add((**b2).clone(), Term::Const(dk))
-                };
-                if let (Some(p_pos), Some(p_neg)) = (self.prove_le(a1, b1), self.prove_le(&v2, a2))
-                {
-                    if let Some(p) = prove_sub_le(a1, a2, b1, &v2, ka, p_pos, p_neg, a, b) {
-                        return Some(p);
-                    }
-                }
+            let dk = ka.saturating_sub(kb);
+            // Strategy 1: `a1 + dk <= b1` and `b2 <= a2`.
+            let u1 = Term::add((**a1).clone(), Term::Const(dk));
+            if let (Some(p_pos), Some(p_neg)) = (self.prove_le(&u1, b1), self.prove_le(b2, a2)) {
+                return Some(prove_sub_le(&u1, a2, b1, b2, kb, p_pos, p_neg, a, b));
+            }
+            // Strategy 2: `a1 <= b1` and `b2 + dk <= a2`.
+            let v2 = Term::add((**b2).clone(), Term::Const(dk));
+            if let (Some(p_pos), Some(p_neg)) = (self.prove_le(a1, b1), self.prove_le(&v2, a2)) {
+                return Some(prove_sub_le(a1, a2, b1, &v2, ka, p_pos, p_neg, a, b));
             }
         }
         None
@@ -920,17 +868,24 @@ impl State {
 
     fn prove_bool(&self, t: &Term, want_true: bool) -> Option<Proof> {
         let map = if want_true { &self.trues } else { &self.falses };
-        if let Some(p) = map.get(t) {
-            return Some(p.clone());
-        }
-        // Check equal terms via `Subst`.
+        // Check equal terms via `Subst` (substituting an equal 1-arg payload directly
+        // when the outer application matches, otherwise substituting the whole term).
         for (known_t, p_known) in map {
+            if let (Term::App(f1, a1), Term::App(f2, a2)) = (known_t, t) {
+                if let (true, [x], [y]) = (f1 == f2, a1.as_slice(), a2.as_slice()) {
+                    if let Some(p_eq) = self.prove_eq(x, y) {
+                        return Some(Proof::Subst {
+                            eq: Box::new(p_eq),
+                            target: Box::new(p_known.clone()),
+                        });
+                    }
+                }
+            }
             if let Some(p_eq) = self.prove_eq(known_t, t) {
-                let sub = Proof::Subst {
+                return Some(Proof::Subst {
                     eq: Box::new(p_eq),
                     target: Box::new(p_known.clone()),
-                };
-                return Some(sub);
+                });
             }
         }
         None
@@ -979,7 +934,7 @@ fn prove_sub_le(
     p_neg: Proof,
     a: &Term,
     b: &Term,
-) -> Option<Proof> {
+) -> Proof {
     let neg_u2 = Term::sub(Term::Const(0), u2.clone());
     let neg_v2 = Term::sub(Term::Const(0), v2.clone());
     let shift = Term::sub(neg_u2.clone(), v2.clone());
@@ -1013,53 +968,30 @@ fn add_const_both_sides(
     proof: Proof,
     want_lhs: &Term,
     want_rhs: &Term,
-) -> Option<Proof> {
+) -> Proof {
     let added_l = Term::add(lhs.clone(), Term::Const(k));
     let added_r = Term::add(rhs.clone(), Term::Const(k));
-    if !cert::linear_eq(want_lhs, &added_l) || !cert::linear_eq(&added_r, want_rhs) {
-        return None;
-    }
     let shifted = Proof::AddLe(Box::new(proof), Box::new(Proof::ConstLe(k, k)));
     let left_eq = Proof::EqToLe(Box::new(Proof::LinearNorm(want_lhs.clone(), added_l)));
     let right_eq = Proof::EqToLe(Box::new(Proof::LinearNorm(added_r, want_rhs.clone())));
-    Some(Proof::TransLe(
+    Proof::TransLe(
         Box::new(Proof::TransLe(Box::new(left_eq), Box::new(shifted))),
         Box::new(right_eq),
-    ))
+    )
 }
 
 /// Combine `src + off1 <= mid` and `mid + off2 <= dst` into `src + (off1 + off2) <= dst`.
-#[allow(clippy::too_many_arguments)]
 fn chain_diff(
     src: &Term,
     mid: &Term,
-    _dst: &Term,
     off1: i128,
     off2: i128,
     total_off: i128,
     p1: Proof,
     p2: Proof,
-) -> Option<Proof> {
-    // `p1` proves `src + off1 <= mid` (or `src <= mid` if `off1 == 0` when called from `edges`).
-    // Normalize `p1` to `src + off1 <= mid` by checking whether we need `+ off2` on both sides.
-    let p1_lhs = if off1 == 0 {
-        // `p1` might be `src <= mid` or `src + 0 <= mid`; shift safely by adding `off2`.
-        let p1_norm = Proof::TransLe(
-            Box::new(Proof::EqToLe(Box::new(Proof::LinearNorm(
-                Term::add(src.clone(), Term::Const(0)),
-                src.clone(),
-            )))),
-            Box::new(p1.clone()),
-        );
-        // Pick whichever matches; wait: `chain_diff` is only called where `cur_p` ALREADY has
-        // LHS `Term::add(src, Const(off1))`!
-        let _ = p1_norm;
-        Term::add(src.clone(), Term::Const(0))
-    } else {
-        Term::add(src.clone(), Term::Const(off1))
-    };
+) -> Proof {
+    let p1_lhs = Term::add(src.clone(), Term::Const(off1));
     let p2_norm = if off2 == 0 {
-        // `p2` is `mid <= dst`; turn into `mid + 0 <= dst`.
         let n = Proof::EqToLe(Box::new(Proof::LinearNorm(
             Term::add(mid.clone(), Term::Const(0)),
             mid.clone(),
@@ -1068,48 +1000,34 @@ fn chain_diff(
     } else {
         p2
     };
-    // Shift `p1` by `+ off2`: `(src + off1) + off2 <= mid + off2`.
     let want_lhs = Term::add(src.clone(), Term::Const(total_off));
     let want_mid = Term::add(mid.clone(), Term::Const(off2));
-    let p1_shifted = add_const_both_sides(&p1_lhs, mid, off2, p1, &want_lhs, &want_mid)?;
-    Some(Proof::TransLe(Box::new(p1_shifted), Box::new(p2_norm)))
+    let p1_shifted = add_const_both_sides(&p1_lhs, mid, off2, p1, &want_lhs, &want_mid);
+    Proof::TransLe(Box::new(p1_shifted), Box::new(p2_norm))
 }
 
-/// From `b + offset <= a`, derive `Const(offset) <= a - b` by adding `(-1) * b`?
-/// Note: `AddLe` with `Refl(Sub(Const(0), b))` adds `-b` to both sides cleanly!
-fn shift_diff_to_const_lo(b: &Term, a: &Term, offset: i128, p_edge: Proof) -> Option<Proof> {
+/// From `b + offset <= a`, derive `Const(offset) <= a - b` by adding `-b`.
+fn shift_diff_to_const_lo(b: &Term, a: &Term, offset: i128, p_edge: Proof) -> Proof {
     let neg_b = Term::sub(Term::Const(0), b.clone());
     let lhs = Term::add(b.clone(), Term::Const(offset));
     let added_l = Term::add(lhs, neg_b.clone());
     let added_r = Term::add(a.clone(), neg_b.clone());
     let want_l = Term::Const(offset);
     let want_r = Term::sub(a.clone(), b.clone());
-    if !cert::linear_eq(&want_l, &added_l) || !cert::linear_eq(&added_r, &want_r) {
-        return None;
-    }
     let shifted = Proof::AddLe(
         Box::new(p_edge),
         Box::new(Proof::EqToLe(Box::new(Proof::Refl(neg_b)))),
     );
     let n_l = Proof::EqToLe(Box::new(Proof::LinearNorm(want_l, added_l)));
     let n_r = Proof::EqToLe(Box::new(Proof::LinearNorm(added_r, want_r)));
-    Some(Proof::TransLe(
+    Proof::TransLe(
         Box::new(Proof::TransLe(Box::new(n_l), Box::new(shifted))),
         Box::new(n_r),
-    ))
+    )
 }
 
 /// From `la <= a` (`pa`) and `b <= hb` (`pb`), prove `la - hb <= a - b`.
-fn prove_sub_lo(
-    a: &Term,
-    b: &Term,
-    la: i128,
-    hb: i128,
-    pa: Proof,
-    pb: Proof,
-    diff: i128,
-) -> Option<Proof> {
-    // From `b <= hb`, add `-b - hb` to both sides => `-hb <= -b`!
+fn prove_sub_lo(a: &Term, b: &Term, la: i128, hb: i128, pa: Proof, pb: Proof, diff: i128) -> Proof {
     let shift = Term::sub(Term::sub(Term::Const(0), b.clone()), Term::Const(hb));
     let neg_hb = Term::sub(Term::Const(0), Term::Const(hb));
     let neg_b = Term::sub(Term::Const(0), b.clone());
@@ -1138,23 +1056,14 @@ fn prove_sub_lo(
         Term::add(a.clone(), neg_b),
         Term::sub(a.clone(), b.clone()),
     )));
-    Some(Proof::TransLe(
+    Proof::TransLe(
         Box::new(Proof::TransLe(Box::new(n_l), Box::new(sum))),
         Box::new(n_r),
-    ))
+    )
 }
 
 /// From `a <= ha` (`pa`) and `lb <= b` (`pb`), prove `a - b <= ha - lb`.
-fn prove_sub_hi(
-    a: &Term,
-    b: &Term,
-    ha: i128,
-    lb: i128,
-    pa: Proof,
-    pb: Proof,
-    diff: i128,
-) -> Option<Proof> {
-    // From `lb <= b`, add `-b - lb` => `-b <= -lb`!
+fn prove_sub_hi(a: &Term, b: &Term, ha: i128, lb: i128, pa: Proof, pb: Proof, diff: i128) -> Proof {
     let shift = Term::sub(Term::sub(Term::Const(0), b.clone()), Term::Const(lb));
     let neg_b = Term::sub(Term::Const(0), b.clone());
     let neg_lb = Term::sub(Term::Const(0), Term::Const(lb));
@@ -1183,8 +1092,8 @@ fn prove_sub_hi(
         Term::add(Term::Const(ha), neg_lb),
         Term::Const(diff),
     )));
-    Some(Proof::TransLe(
+    Proof::TransLe(
         Box::new(Proof::TransLe(Box::new(n_l), Box::new(sum))),
         Box::new(n_r),
-    ))
+    )
 }

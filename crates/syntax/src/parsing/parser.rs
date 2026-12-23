@@ -3730,14 +3730,9 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// A struct's fields carry their own `export`; a variant's payload fields
-    /// take the enum's, so writing one there is the `variant-export` error.
-    fn field_decls(
-        &mut self,
-        close: Punctuation,
-        per_field_export: bool,
-        open: Span,
-    ) -> PResult<List<FieldDecl>> {
+    /// A variant's record payload fields take the enum's visibility, so writing
+    /// `export` on one is the `variant-export` error.
+    fn field_decls(&mut self, close: Punctuation, open: Span) -> PResult<List<FieldDecl>> {
         let at = self.tree.len_of::<FieldDecl>();
         while !self.list_ended(close) && !self.declaration_follows(TokenKind::Ident, open) {
             let docs = self.docs();
@@ -3749,31 +3744,19 @@ impl<'a> Parser<'a> {
             };
             let name_start = self.span();
             let name = self.expect_ident()?;
-            let exported = match keyword {
-                Some(keyword) if !per_field_export => {
-                    self.variant_export(keyword, name_start);
-                    false
-                }
-                other => other.is_some(),
-            };
+            if let Some(keyword) = keyword {
+                self.variant_export(keyword, name_start);
+            }
             self.expect(Punctuation::Colon)?;
             let ty = self.ty()?;
             self.tree.add(FieldDecl {
-                exported,
+                exported: false,
                 name,
                 ty,
                 span: start.to(self.prev_span()),
                 docs,
             });
-            if !self.more_elements(
-                close,
-                if per_field_export {
-                    "a record field"
-                } else {
-                    "a variant payload field"
-                },
-                starts_field,
-            ) {
+            if !self.more_elements(close, "a variant payload field", starts_field) {
                 break;
             }
         }
@@ -3867,7 +3850,7 @@ impl<'a> Parser<'a> {
             VariantPayload::Tuple(tys)
         } else if self.is(Punctuation::LBrace) {
             let open = self.bump();
-            let fields = self.field_decls(Punctuation::RBrace, false, open)?;
+            let fields = self.field_decls(Punctuation::RBrace, open)?;
             self.expect_close(Punctuation::RBrace, "variant field list", open)?;
             VariantPayload::Record(fields)
         } else {

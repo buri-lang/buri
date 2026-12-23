@@ -288,38 +288,29 @@ impl Word {
     /// What the identifier-shaped run of `len` bytes at `start` is, or `None`
     /// for an ordinary identifier. `key` is the run as [`scan_word`] read it:
     /// its first eight bytes, zero above the last.
-    #[inline]
     fn of(src: &[u8], start: usize, len: usize, key: u64) -> Option<Word> {
         if len > 8 {
-            return if len <= 11 && matches!(key as u8, b'i' | b't' | b'u') {
-                Word::long(src, start, len, key)
-            } else {
-                None
+            return match len {
+                9 if key == word_key(b"invarian")
+                    && src.get(start.wrapping_add(8)) == Some(&b't') =>
+                {
+                    Some(Word::Kind(TokenKind::KeywordInvariant))
+                }
+                10 if key == word_key(b"terminat")
+                    && src.get(start.wrapping_add(8)..start.wrapping_add(10)) == Some(b"es") =>
+                {
+                    Some(Word::Kind(TokenKind::KeywordTerminates))
+                }
+                11 if key == word_key(b"unreacha")
+                    && src.get(start.wrapping_add(8)..start.wrapping_add(11)) == Some(b"ble") =>
+                {
+                    Some(Word::Reserved)
+                }
+                _ => None,
             };
         }
         match WORD_TABLE.get(word_slot(key)) {
             Some(&(k, found)) if k == key => found,
-            _ => None,
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn long(src: &[u8], start: usize, len: usize, key: u64) -> Option<Word> {
-        match len {
-            9 if key == word_key(b"invarian") && src.get(start.wrapping_add(8)) == Some(&b't') => {
-                Some(Word::Kind(TokenKind::KeywordInvariant))
-            }
-            10 if key == word_key(b"terminat")
-                && src.get(start.wrapping_add(8)..start.wrapping_add(10)) == Some(b"es") =>
-            {
-                Some(Word::Kind(TokenKind::KeywordTerminates))
-            }
-            11 if key == word_key(b"unreacha")
-                && src.get(start.wrapping_add(8)..start.wrapping_add(11)) == Some(b"ble") =>
-            {
-                Some(Word::Reserved)
-            }
             _ => None,
         }
     }

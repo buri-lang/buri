@@ -2258,9 +2258,6 @@ impl Monomorphizer<'_> {
         let Some(contracts) = self.checked.fn_contracts.get(&id) else {
             return inner;
         };
-        if contracts.requires.is_empty() {
-            return inner;
-        }
         let mut param_map = HashMap::default();
         for (&src, &dst) in contracts.params.iter().zip(body.params.iter()) {
             param_map.insert(src, dst);
@@ -2303,15 +2300,13 @@ impl Monomorphizer<'_> {
     ) -> typed::Expr {
         let mut map = base_map.clone();
         for (src_id, local) in src_locals.entries() {
-            if map.contains_key(&src_id) {
-                continue;
-            }
-            let dst_id = self.locals.push(typed::Local {
-                name: local.name,
-                ty: self.sub(&local.ty, targs),
-                span: local.span,
+            map.entry(src_id).or_insert_with(|| {
+                self.locals.push(typed::Local {
+                    name: local.name,
+                    ty: self.sub(&local.ty, targs),
+                    span: local.span,
+                })
             });
-            map.insert(src_id, dst_id);
         }
         let mut cloned = expr.clone();
         remap_expr_locals(&mut cloned, &map);
@@ -2337,7 +2332,12 @@ impl Monomorphizer<'_> {
         let Some(invs) = self.checked.struct_invariants.get(&con) else {
             return built;
         };
-        if !invs.clauses.iter().any(|c| !expr_has_forall(&c.expr)) {
+        let mut clauses: Vec<&typed::ContractClause> = invs
+            .clauses
+            .iter()
+            .filter(|c| !expr_has_forall(&c.expr))
+            .collect();
+        if clauses.is_empty() {
             return built;
         }
         let tmp = self.locals.push(typed::Local {
@@ -2346,10 +2346,8 @@ impl Monomorphizer<'_> {
             span,
         });
         let mut base_map = HashMap::default();
-        if let Some(self_id) = invs.self_local {
-            base_map.insert(self_id, tmp);
-        }
-        let mut stmts = Vec::with_capacity(invs.clauses.len().saturating_add(1));
+        base_map.insert(invs.self_local, tmp);
+        let mut stmts = Vec::with_capacity(clauses.len().saturating_add(1));
         stmts.push(typed::Stmt::Let {
             pattern: typed::Pattern {
                 kind: PatKind::Bind {
@@ -2362,10 +2360,7 @@ impl Monomorphizer<'_> {
             value: built,
             span,
         });
-        for clause in &invs.clauses {
-            if expr_has_forall(&clause.expr) {
-                continue;
-            }
+        for clause in clauses.drain(..) {
             let cond =
                 self.rewrite_contract_expr(&clause.expr, &invs.locals, &base_map, struct_targs);
             stmts.push(typed::Stmt::Expr(contract_guard_if(
@@ -4714,12 +4709,8 @@ fn contract_guard_if(cond: typed::Expr, intrinsic: &str, span: Span) -> typed::E
 fn remap_pat_locals(pat: &mut typed::Pattern, map: &HashMap<LocalId, LocalId>) {
     match &mut pat.kind {
         PatKind::Bind { local, sub } => {
-            if let Some(&dst) = map.get(local) {
-                *local = dst;
-            }
-            if let Some(sub) = sub {
-                remap_pat_locals(sub, map);
-            }
+            *local = map.get(local).copied().unwrap_or(*local);
+            sub.iter_mut().for_each(|s| remap_pat_locals(s, map));
         }
         PatKind::Tuple(ps) | PatKind::Or(ps) => {
             for p in ps {
@@ -4736,9 +4727,7 @@ fn remap_pat_locals(pat: &mut typed::Pattern, map: &HashMap<LocalId, LocalId>) {
                 remap_pat_locals(p, map);
             }
             if let typed::ArrayRest::Bound(l) = rest {
-                if let Some(&dst) = map.get(l) {
-                    *l = dst;
-                }
+                *l = map.get(l).copied().unwrap_or(*l);
             }
         }
         PatKind::Wild
@@ -4756,9 +4745,7 @@ fn remap_pat_locals(pat: &mut typed::Pattern, map: &HashMap<LocalId, LocalId>) {
 fn remap_expr_locals(expr: &mut typed::Expr, map: &HashMap<LocalId, LocalId>) {
     match &mut expr.kind {
         ExprKind::Local(l) => {
-            if let Some(&dst) = map.get(l) {
-                *l = dst;
-            }
+            *l = map.get(l).copied().unwrap_or(*l);
         }
         ExprKind::Lambda {
             params,
@@ -4766,14 +4753,10 @@ fn remap_expr_locals(expr: &mut typed::Expr, map: &HashMap<LocalId, LocalId>) {
             captures,
         } => {
             for p in params {
-                if let Some(&dst) = map.get(p) {
-                    *p = dst;
-                }
+                *p = map.get(p).copied().unwrap_or(*p);
             }
             for c in captures {
-                if let Some(&dst) = map.get(c) {
-                    *c = dst;
-                }
+                *c = map.get(c).copied().unwrap_or(*c);
             }
             remap_expr_locals(body, map);
         }
@@ -4787,28 +4770,15 @@ fn remap_expr_locals(expr: &mut typed::Expr, map: &HashMap<LocalId, LocalId>) {
                     typed::Stmt::Expr(e) => remap_expr_locals(e, map),
                 }
             }
-            if let Some(t) = tail {
-                remap_expr_locals(t, map);
-            }
+            tail.iter_mut().for_each(|t| remap_expr_locals(t, map));
         }
         ExprKind::Match { scrutinee, arms } => {
             remap_expr_locals(scrutinee, map);
             for arm in arms {
                 remap_pat_locals(&mut arm.pattern, map);
-                if let Some(g) = &mut arm.guard {
-                    remap_expr_locals(g, map);
-                }
+                arm.guard.iter_mut().for_each(|g| remap_expr_locals(g, map));
                 remap_expr_locals(&mut arm.body, map);
             }
-        }
-        ExprKind::Forall(f) => {
-            if let Some(&dst) = map.get(&f.var) {
-                f.var = dst;
-            }
-            if let Some(c) = &mut f.cond {
-                remap_expr_locals(c, map);
-            }
-            remap_expr_locals(&mut f.body, map);
         }
         _ => {
             typed::children_mut(expr, &mut |child| remap_expr_locals(child, map));

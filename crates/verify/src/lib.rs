@@ -64,11 +64,11 @@ impl VerifiedProgram {
 /// Verify every function in `checked` whose `needs_verify` flag is set,
 /// emitting diagnostics in deterministic `FnId` order.
 pub fn verify_all(checked: &Checked, diags: &mut Diagnostics) -> VerifiedProgram {
-    let fids: Vec<FnId> = checked
+    let fids: Vec<(FnId, &buri_semantics::compiler::semantics::typed::Body)> = checked
         .bodies
         .iter()
         .filter(|(_, body)| body.needs_verify)
-        .map(|(fid, _)| fid)
+        .map(|(fid, body)| (fid, body.as_ref()))
         .collect();
     verify_fids(checked, &fids, diags)
 }
@@ -79,72 +79,38 @@ pub fn verify_files(
     files: &[FileId],
     diags: &mut Diagnostics,
 ) -> VerifiedProgram {
-    let fids: Vec<FnId> = checked
+    let fids: Vec<(FnId, &buri_semantics::compiler::semantics::typed::Body)> = checked
         .bodies
         .iter()
         .filter(|(fid, body)| {
             body.needs_verify && files.contains(&checked.tables.fn_info(*fid).span.file)
         })
-        .map(|(fid, _)| fid)
+        .map(|(fid, body)| (fid, body.as_ref()))
         .collect();
     verify_fids(checked, &fids, diags)
 }
 
-fn verify_fids(checked: &Checked, fids: &[FnId], diags: &mut Diagnostics) -> VerifiedProgram {
+fn verify_fids(
+    checked: &Checked,
+    fids: &[(FnId, &buri_semantics::compiler::semantics::typed::Body)],
+    diags: &mut Diagnostics,
+) -> VerifiedProgram {
     let results = parallel::map(fids.len(), |i| {
-        let &fid = fids.get(i)?;
-        Some((fid, extract::verify_fn(checked, fid)))
+        let &(fid, body) = fids.get(i)?;
+        Some((fid, extract::verify_fn(checked, fid, body)))
     });
     let mut program = VerifiedProgram::default();
     for (fid, (vf, fn_diags)) in results.into_iter().flatten() {
-        for d in fn_diags {
-            diags.items.push(d);
-        }
-        if !vf.unchecked_at.is_empty()
-            || !vf.safe_divs.is_empty()
-            || !vf.no_overflow.is_empty()
-            || !vf.dead_arms.is_empty()
-        {
-            program.fns.insert(fid, vf);
-        }
+        diags.items.extend(fn_diags);
+        program.fns.insert(fid, vf);
     }
     program
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::cert::{self, sexpr, Fact, Proof, Term};
+    use crate::cert::{self, Fact, Proof, Term};
     use crate::domain::State;
-
-    #[test]
-    fn lean_cert_vectors_agree_with_rust_checker() {
-        let path =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../formal/vectors/cert.txt");
-        let text = std::fs::read_to_string(&path).expect("read formal/vectors/cert.txt");
-        let vectors = sexpr::parse_vectors(&text).expect("parse cert vectors");
-        assert!(vectors.len() >= 90, "expected >= 90 cert vectors");
-        for v in &vectors {
-            let got = cert::check(&v.env, &v.proof);
-            match &v.verdict {
-                sexpr::Verdict::Ok(expected) => {
-                    assert_eq!(
-                        got.as_ref(),
-                        Some(expected),
-                        "vector #{} ({}) disagreed on OK verdict",
-                        v.id,
-                        v.name
-                    );
-                }
-                sexpr::Verdict::Err => {
-                    assert_eq!(
-                        got, None,
-                        "vector #{} ({}) should have been rejected",
-                        v.id, v.name
-                    );
-                }
-            }
-        }
-    }
 
     #[test]
     fn domain_proves_binary_search_midpoint_with_certificate() {

@@ -103,10 +103,10 @@ pub struct FnContracts {
 }
 
 /// Checked invariant clauses attached to one record struct.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct StructInvariants {
     pub locals: Locals,
-    pub self_local: Option<LocalId>,
+    pub self_local: LocalId,
     pub clauses: Vec<ContractClause>,
 }
 
@@ -712,9 +712,7 @@ pub fn children<'a>(e: &'a Expr, f: &mut impl FnMut(&'a Expr)) {
             f(rhs);
         }
         ExprKind::Forall(q) => {
-            if let Some(c) = &q.cond {
-                f(c);
-            }
+            q.cond.iter().for_each(&mut *f);
             f(&q.body);
         }
         ExprKind::Template { parts } => {
@@ -813,9 +811,7 @@ pub fn children_mut<'a>(e: &'a mut Expr, f: &mut impl FnMut(&'a mut Expr)) {
             f(rhs);
         }
         ExprKind::Forall(q) => {
-            if let Some(c) = &mut q.cond {
-                f(c);
-            }
+            q.cond.iter_mut().for_each(&mut *f);
             f(&mut q.body);
         }
         ExprKind::Template { parts } => {

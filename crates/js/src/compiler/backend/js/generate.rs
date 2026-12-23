@@ -2744,7 +2744,6 @@ impl<'a> Gen<'a> {
                     &self.program.funcs.get(*idx).kind,
                     FuncKind::Intrinsic(k) if k == "list.at"
                 ) && self.program.verified.unchecked_at.contains(&e.span)
-                    && args.len() == 2
                 {
                     let idx_expr = args.pop().unwrap_or(Expr::Num(F64(0.0)));
                     let xs_expr = args.pop().unwrap_or(Expr::Num(F64(0.0)));

@@ -7076,11 +7076,33 @@ export fn binarySearchGo(xs: [Int], target: Int, lo: Int, hi: Int): Option<Int>
     }
 }
 
+export fn divRemSigned(a: Int, b: Int): Int
+    requires (a >= 0 && b > 0)
+{
+    (a / b) + (a % b)
+}
+
+export fn divRemUnsigned(a: U64, b: U64): U64
+    requires (b > 0)
+{
+    (a / b) + (a % b)
+}
+
+export fn pickStr(names: [Str], i: Int): Str
+    requires (0 <= i && i < names.length())
+{
+    names.at(i)
+}
+
 export fn main(host: NativeHost): Result<(), Str> {
     let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
     let xs = [2, 4, 6, 8, 10];
+    let names = ["alpha", "beta"];
+    let s = divRemSigned(17, 5);
+    let u = divRemUnsigned(17, 5);
+    let label = pickStr(names, 1);
     let () = match (binarySearchGo(xs, 8, 0, xs.length())) {
-        .Some(i) => io.println(ctx, "found:${i}").ignore(),
+        .Some(i) => io.println(ctx, "found:${i}:${s}:${u}:${label}").ignore(),
         .None => io.println(ctx, "missing").ignore(),
     };
     .Ok(())
@@ -7090,5 +7112,5 @@ export fn main(host: NativeHost): Result<(), Str> {
         crate::shared::buri_built("verified-release", "binary-search", src, &["--release"]);
     let out = crate::shared::ran(&binary);
     assert_eq!(out.status, 0, "stderr was: {}", out.stderr);
-    assert_eq!(out.stdout, "found:3\n");
+    assert_eq!(out.stdout, "found:3:5:5:beta\n");
 }

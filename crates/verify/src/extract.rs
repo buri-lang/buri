@@ -47,12 +47,16 @@ struct QuantFact {
 struct FnVerifier<'a> {
     checked: &'a Checked,
     fid: FnId,
+    body: &'a typed::Body,
     /// Map from `AppKey` to dense `u32` symbol id for `Term::App`.
     app_ids: HashMap<AppKey, u32>,
     next_app: u32,
     next_var: u32,
     /// Active quantified facts (from `requires` or callee `ensures`).
     quants: Vec<QuantFact>,
+    /// Guards against re-entrant quantifier instantiation when a quantifier
+    /// body itself mentions `xs.at(k)`.
+    in_trigger: bool,
     /// Verified optimization spans validated by `cert::check`.
     out: VerifiedFn,
     /// Diagnostics emitted for this function.
@@ -60,14 +64,16 @@ struct FnVerifier<'a> {
 }
 
 impl<'a> FnVerifier<'a> {
-    fn new(checked: &'a Checked, fid: FnId, locals_len: usize) -> Self {
+    fn new(checked: &'a Checked, fid: FnId, body: &'a typed::Body) -> Self {
         FnVerifier {
             checked,
             fid,
+            body,
             app_ids: HashMap::new(),
             next_app: 1,
-            next_var: (locals_len as u32).saturating_add(16),
+            next_var: (body.locals.len() as u32).saturating_add(16),
             quants: Vec::new(),
+            in_trigger: false,
             out: VerifiedFn::default(),
             diags: Vec::new(),
         }
@@ -94,26 +100,32 @@ impl<'a> FnVerifier<'a> {
         Term::App(id, args)
     }
 
+    fn is_len_fn(&self, fid: FnId) -> bool {
+        self.is_array_fn(fid, "length") || self.is_str_fn(fid, "length")
+    }
+
+    fn is_empty_fn(&self, fid: FnId) -> bool {
+        self.is_array_fn(fid, "isEmpty") || self.is_str_fn(fid, "isEmpty")
+    }
+
     fn is_array_fn(&self, fid: FnId, name: &str) -> bool {
         let info = self.checked.tables.fn_info(fid);
-        if info.name != name {
-            return false;
-        }
-        info.head
-            .is_some_and(|h| matches!(h.kind(), TyKind::Array(_)))
-            || info
-                .params
-                .first()
-                .is_some_and(|p| matches!(p.ty.kind(), TyKind::Array(_)))
+        info.name == name
+            && (info
+                .head
+                .is_some_and(|h| matches!(h.kind(), TyKind::Array(_)))
+                || info
+                    .params
+                    .first()
+                    .is_some_and(|p| matches!(p.ty.kind(), TyKind::Array(_))))
     }
 
     fn is_str_fn(&self, fid: FnId, name: &str) -> bool {
         let info = self.checked.tables.fn_info(fid);
-        if info.name != name {
-            return false;
-        }
-        info.self_ty
-            .is_some_and(|c| matches!(self.checked.tables.tycon(c).def, TyDef::Prim(Prim::Str)))
+        info.name == name
+            && info
+                .self_ty
+                .is_some_and(|c| matches!(self.checked.tables.tycon(c).def, TyDef::Prim(Prim::Str)))
     }
 
     fn struct_con_of(&self, ty: &Ty) -> Option<TyConId> {
@@ -136,12 +148,8 @@ impl<'a> FnVerifier<'a> {
         state: &mut State,
     ) -> Option<Term> {
         match &expr.kind {
-            ExprKind::Int(m, neg) => {
-                let raw = i128::try_from(m.get()).ok()?;
-                let val = if *neg { raw.checked_neg()? } else { raw };
-                Some(Term::Const(val))
-            }
-            ExprKind::Bool(b) => Some(Term::Const(if *b { 1 } else { 0 })),
+            ExprKind::Int(m, neg) => int_lit_i128(m.get(), *neg).map(Term::Const),
+            ExprKind::Bool(b) => Some(Term::Const(i128::from(*b))),
             ExprKind::Local(l) => subst
                 .get(l)
                 .cloned()
@@ -150,15 +158,12 @@ impl<'a> FnVerifier<'a> {
                 let [lhs, rhs] = &**args;
                 let lt = self.expr_to_term(lhs, subst, state)?;
                 let rt = self.expr_to_term(rhs, subst, state)?;
-                if !prim.is_integer() {
-                    return None;
-                }
-                match op {
-                    PrimOp::Add => Some(Term::add(lt, rt)),
-                    PrimOp::Sub => Some(Term::sub(lt, rt)),
-                    PrimOp::Mul => Some(Term::mul(lt, rt)),
-                    PrimOp::Div => Some(Term::tdiv(lt, rt)),
-                    PrimOp::Rem => Some(self.app(AppKey::Mod, vec![lt, rt])),
+                match (prim.is_integer(), op) {
+                    (true, PrimOp::Add) => Some(Term::add(lt, rt)),
+                    (true, PrimOp::Sub) => Some(Term::sub(lt, rt)),
+                    (true, PrimOp::Mul) => Some(Term::mul(lt, rt)),
+                    (true, PrimOp::Div) => Some(Term::tdiv(lt, rt)),
+                    (true, PrimOp::Rem) => Some(self.app(AppKey::Mod, vec![lt, rt])),
                     _ => None,
                 }
             }
@@ -166,9 +171,11 @@ impl<'a> FnVerifier<'a> {
                 op: typed::UnaryOp::Neg,
                 prim,
                 arg,
-            } if prim.prim().is_integer() => {
+            } => {
                 let at = self.expr_to_term(arg, subst, state)?;
-                Some(Term::sub(Term::Const(0), at))
+                prim.prim()
+                    .is_integer()
+                    .then(|| Term::sub(Term::Const(0), at))
             }
             ExprKind::Field { base, index } => {
                 let con = self.struct_con_of(&base.ty)?;
@@ -184,30 +191,21 @@ impl<'a> FnVerifier<'a> {
                 for a in args {
                     targs.push(self.expr_to_term(a, subst, state)?);
                 }
-                if self.is_array_fn(func.id, "length") || self.is_str_fn(func.id, "length") {
-                    if let Some(recv) = targs.first().cloned() {
-                        let len = self.app(AppKey::ArrayLen, vec![recv]);
+                match targs.as_slice() {
+                    [recv] if self.is_len_fn(func.id) => {
+                        let len = self.app(AppKey::ArrayLen, vec![recv.clone()]);
                         state.assume(Fact::Le(Term::Const(0), len.clone()));
                         return Some(len);
                     }
-                }
-                if self.is_array_fn(func.id, "at") {
-                    if let (Some(arr), Some(idx)) = (targs.first().cloned(), targs.get(1).cloned())
-                    {
-                        let res = self.app(AppKey::ArrayAt, vec![arr, idx.clone()]);
-                        self.trigger_quants_for(&idx, state);
+                    [arr, idx] if self.is_array_fn(func.id, "at") => {
+                        let res = self.app(AppKey::ArrayAt, vec![arr.clone(), idx.clone()]);
+                        self.trigger_quants_for(idx, state);
                         return Some(res);
                     }
-                }
-                if self.is_array_fn(func.id, "get") {
-                    if let (Some(arr), Some(idx)) = (targs.first().cloned(), targs.get(1).cloned())
-                    {
-                        return Some(self.app(AppKey::ArrayGet, vec![arr, idx]));
+                    [arr, idx] if self.is_array_fn(func.id, "get") => {
+                        return Some(self.app(AppKey::ArrayGet, vec![arr.clone(), idx.clone()]));
                     }
-                }
-                if self.is_array_fn(func.id, "isEmpty") || self.is_str_fn(func.id, "isEmpty") {
-                    // Handled at boolean level; fallback to opaque app.
-                    return Some(self.app(AppKey::Fn(func.id), targs));
+                    _ => {}
                 }
                 // Pure function application (skip `ctx` argument if `Allocator`-only).
                 let info = self.checked.tables.fn_info(func.id);
@@ -314,19 +312,19 @@ impl<'a> FnVerifier<'a> {
                 };
                 state.assume(fact);
             }
-            ExprKind::CallFn { func, args }
-                if (self.is_array_fn(func.id, "isEmpty") || self.is_str_fn(func.id, "isEmpty")) =>
-            {
-                if let Some(a0) = args.first() {
-                    if let Some(recv) = self.expr_to_term(a0, subst, state) {
-                        let len = self.app(AppKey::ArrayLen, vec![recv]);
-                        state.assume(Fact::Le(Term::Const(0), len.clone()));
-                        if truth {
-                            state.assume(Fact::Eq(len, Term::Const(0)));
-                        } else {
-                            state.assume(Fact::Lt(Term::Const(0), len));
-                        }
-                    }
+            ExprKind::CallFn { func, args } if self.is_empty_fn(func.id) => {
+                if let Some(recv) = args
+                    .first()
+                    .and_then(|a0| self.expr_to_term(a0, subst, state))
+                {
+                    let len = self.app(AppKey::ArrayLen, vec![recv]);
+                    state.assume(Fact::Le(Term::Const(0), len.clone()));
+                    let fact = if truth {
+                        Fact::Eq(len, Term::Const(0))
+                    } else {
+                        Fact::Lt(Term::Const(0), len)
+                    };
+                    state.assume(fact);
                 }
             }
             _ => {
@@ -343,6 +341,10 @@ impl<'a> FnVerifier<'a> {
 
     /// Instantiate any active `forall (var)` facts whose condition holds for `idx`.
     fn trigger_quants_for(&mut self, idx: &Term, state: &mut State) {
+        if self.in_trigger || self.quants.is_empty() {
+            return;
+        }
+        self.in_trigger = true;
         let quants = self.quants.clone();
         for q in quants {
             let mut sub = q.bindings;
@@ -355,6 +357,7 @@ impl<'a> FnVerifier<'a> {
                 self.assume_bool(&q.body, true, &sub, state);
             }
         }
+        self.in_trigger = false;
     }
 
     /// Try to prove a boolean contract expression `expr` under `subst` in `state`.
@@ -365,12 +368,34 @@ impl<'a> FnVerifier<'a> {
         subst: &HashMap<LocalId, Term>,
         state: &mut State,
     ) -> bool {
+        if let ExprKind::Prim { op, args, .. } = &expr.kind {
+            let [lhs, rhs] = &**args;
+            if let (Some(lt), Some(rt)) = (
+                self.expr_to_term(lhs, subst, state),
+                self.expr_to_term(rhs, subst, state),
+            ) {
+                let goal = match op {
+                    PrimOp::Eq => Fact::Eq(lt, rt),
+                    PrimOp::Ne => Fact::Ne(lt, rt),
+                    PrimOp::Lt => Fact::Lt(lt, rt),
+                    PrimOp::Le => Fact::Le(lt, rt),
+                    PrimOp::Gt => Fact::Lt(rt, lt),
+                    PrimOp::Ge => Fact::Le(rt, lt),
+                    _ => return state.is_unreachable(),
+                };
+                return state.prove(&goal).is_some();
+            }
+            return state.is_unreachable();
+        }
         if state.is_unreachable() {
             return true;
         }
         match &expr.kind {
             ExprKind::Bool(true) => true,
             ExprKind::Bool(false) => false,
+            ExprKind::Block { stmts, tail } if stmts.is_empty() => tail
+                .as_deref()
+                .is_some_and(|t| self.prove_bool_expr(t, subst, state)),
             ExprKind::And { lhs, rhs } => {
                 self.prove_bool_expr(lhs, subst, state) && self.prove_bool_expr(rhs, subst, state)
             }
@@ -421,36 +446,13 @@ impl<'a> FnVerifier<'a> {
                 }
                 true
             }
-            ExprKind::Prim { op, args, .. } => {
-                let [lhs, rhs] = &**args;
-                let (Some(lt), Some(rt)) = (
-                    self.expr_to_term(lhs, subst, state),
-                    self.expr_to_term(rhs, subst, state),
-                ) else {
-                    return false;
-                };
-                let goal = match op {
-                    PrimOp::Eq => Fact::Eq(lt, rt),
-                    PrimOp::Ne => Fact::Ne(lt, rt),
-                    PrimOp::Lt => Fact::Lt(lt, rt),
-                    PrimOp::Le => Fact::Le(lt, rt),
-                    PrimOp::Gt => Fact::Lt(rt, lt),
-                    PrimOp::Ge => Fact::Le(rt, lt),
-                    _ => return false,
-                };
-                state.prove(&goal).is_some()
-            }
-            ExprKind::CallFn { func, args }
-                if (self.is_array_fn(func.id, "isEmpty") || self.is_str_fn(func.id, "isEmpty")) =>
-            {
-                if let Some(a0) = args.first() {
-                    if let Some(recv) = self.expr_to_term(a0, subst, state) {
-                        let len = self.app(AppKey::ArrayLen, vec![recv]);
-                        return state.prove(&Fact::Eq(len, Term::Const(0))).is_some();
-                    }
-                }
-                false
-            }
+            ExprKind::CallFn { func, args } if self.is_empty_fn(func.id) => match args.as_slice() {
+                [a0] => self.expr_to_term(a0, subst, state).is_some_and(|recv| {
+                    let len = self.app(AppKey::ArrayLen, vec![recv]);
+                    state.prove(&Fact::Eq(len, Term::Const(0))).is_some()
+                }),
+                _ => false,
+            },
             _ => {
                 let Some(t) = self.expr_to_term(expr, subst, state) else {
                     return false;
@@ -466,9 +468,6 @@ impl<'a> FnVerifier<'a> {
         subst: &HashMap<LocalId, Term>,
         state: &mut State,
     ) -> bool {
-        if state.is_unreachable() {
-            return true;
-        }
         match &expr.kind {
             ExprKind::Bool(false) => true,
             ExprKind::Bool(true) => false,
@@ -513,11 +512,8 @@ impl<'a> FnVerifier<'a> {
         let Some(invs) = self.checked.struct_invariants.get(&con) else {
             return;
         };
-        let Some(self_local) = invs.self_local else {
-            return;
-        };
         let mut sub = HashMap::new();
-        sub.insert(self_local, val.clone());
+        sub.insert(invs.self_local, val.clone());
         let clauses: Vec<Expr> = invs.clauses.iter().map(|c| c.expr.clone()).collect();
         for c in &clauses {
             self.assume_bool(c, true, &sub, state);
@@ -555,14 +551,12 @@ impl<'a> FnVerifier<'a> {
                 }
             }
             PatKind::Int(m, neg) => {
-                if let Ok(raw) = i128::try_from(m.get()) {
-                    if let Some(v) = if *neg { raw.checked_neg() } else { Some(raw) } {
-                        state.assume(Fact::Eq(val.clone(), Term::Const(v)));
-                    }
+                if let Some(v) = int_lit_i128(m.get(), *neg) {
+                    state.assume(Fact::Eq(val.clone(), Term::Const(v)));
                 }
             }
             PatKind::Bool(b) => {
-                state.assume(Fact::Eq(val.clone(), Term::Const(if *b { 1 } else { 0 })));
+                state.assume(Fact::Eq(val.clone(), Term::Const(i128::from(*b))));
             }
             PatKind::Struct { con, fields } => {
                 for f in fields {
@@ -592,12 +586,10 @@ impl<'a> FnVerifier<'a> {
                 {
                     if let Term::App(id, args) = val {
                         let get_id = self.app_id(AppKey::ArrayGet);
-                        if *id == get_id {
-                            if let (Some(arr), Some(idx)) = (args.first(), args.get(1)) {
-                                let len = self.app(AppKey::ArrayLen, vec![arr.clone()]);
-                                state.assume(Fact::Le(Term::Const(0), idx.clone()));
-                                state.assume(Fact::Lt(idx.clone(), len));
-                            }
+                        if let (true, [arr, idx]) = (*id == get_id, args.as_slice()) {
+                            let len = self.app(AppKey::ArrayLen, vec![arr.clone()]);
+                            state.assume(Fact::Le(Term::Const(0), idx.clone()));
+                            state.assume(Fact::Lt(idx.clone(), len));
                         }
                     }
                 }
@@ -661,15 +653,10 @@ impl<'a> FnVerifier<'a> {
             return self.fresh_var();
         }
         match &expr.kind {
-            ExprKind::Int(m, neg) => {
-                if let Ok(raw) = i128::try_from(m.get()) {
-                    if let Some(v) = if *neg { raw.checked_neg() } else { Some(raw) } {
-                        return Term::Const(v);
-                    }
-                }
-                self.fresh_var()
-            }
-            ExprKind::Bool(b) => Term::Const(if *b { 1 } else { 0 }),
+            ExprKind::Int(m, neg) => int_lit_i128(m.get(), *neg)
+                .map(Term::Const)
+                .unwrap_or_else(|| self.fresh_var()),
+            ExprKind::Bool(b) => Term::Const(i128::from(*b)),
             ExprKind::Local(l) => subst
                 .get(l)
                 .cloned()
@@ -727,13 +714,15 @@ impl<'a> FnVerifier<'a> {
                 res
             }
             ExprKind::Match { scrutinee, arms } => {
+                enum BoundJoin {
+                    Empty,
+                    Bound(i128),
+                    Unbounded,
+                }
                 let scrut_t = self.verify_expr(scrutinee, subst, state);
                 let res = self.fresh_var();
-                let mut joined_lo: Option<i128> = None;
-                let mut joined_hi: Option<i128> = None;
-                let mut any_live = false;
-                let mut all_have_lo = true;
-                let mut all_have_hi = true;
+                let mut joined_lo = BoundJoin::Empty;
+                let mut joined_hi = BoundJoin::Empty;
 
                 for arm in arms {
                     let mut arm_state = state.clone();
@@ -747,32 +736,23 @@ impl<'a> FnVerifier<'a> {
                         self.out.dead_arms.insert(arm.span);
                         continue;
                     }
-                    any_live = true;
                     let t_arm = self.verify_expr(&arm.body, &mut arm_sub, &mut arm_state);
-                    match arm_state.eval_lo(&t_arm) {
-                        Some((v, _)) => {
-                            joined_lo = Some(joined_lo.map_or(v, |prev| prev.min(v)));
-                        }
-                        None => all_have_lo = false,
-                    }
-                    match arm_state.eval_hi(&t_arm) {
-                        Some((v, _)) => {
-                            joined_hi = Some(joined_hi.map_or(v, |prev| prev.max(v)));
-                        }
-                        None => all_have_hi = false,
-                    }
+                    joined_lo = match (joined_lo, arm_state.eval_lo(&t_arm)) {
+                        (BoundJoin::Empty, Some((v, _))) => BoundJoin::Bound(v),
+                        (BoundJoin::Bound(prev), Some((v, _))) => BoundJoin::Bound(prev.min(v)),
+                        _ => BoundJoin::Unbounded,
+                    };
+                    joined_hi = match (joined_hi, arm_state.eval_hi(&t_arm)) {
+                        (BoundJoin::Empty, Some((v, _))) => BoundJoin::Bound(v),
+                        (BoundJoin::Bound(prev), Some((v, _))) => BoundJoin::Bound(prev.max(v)),
+                        _ => BoundJoin::Unbounded,
+                    };
                 }
-                if any_live {
-                    if all_have_lo {
-                        if let Some(lo) = joined_lo {
-                            state.assume(Fact::Le(Term::Const(lo), res.clone()));
-                        }
-                    }
-                    if all_have_hi {
-                        if let Some(hi) = joined_hi {
-                            state.assume(Fact::Le(res.clone(), Term::Const(hi)));
-                        }
-                    }
+                if let BoundJoin::Bound(lo) = joined_lo {
+                    state.assume(Fact::Le(Term::Const(lo), res.clone()));
+                }
+                if let BoundJoin::Bound(hi) = joined_hi {
+                    state.assume(Fact::Le(res.clone(), Term::Const(hi)));
                 }
                 self.assume_struct_invariants(&expr.ty, &res, state);
                 res
@@ -784,74 +764,7 @@ impl<'a> FnVerifier<'a> {
                 if !prim.is_integer() {
                     return self.fresh_var();
                 }
-                match op {
-                    PrimOp::Div | PrimOp::Rem => {
-                        let non_zero = state.prove(&Fact::Ne(rt.clone(), Term::Const(0))).is_some();
-                        let no_min_neg1 = !prim.is_signed()
-                            || state
-                                .prove(&Fact::Ne(rt.clone(), Term::Const(-1)))
-                                .is_some()
-                            || state.prove_le(&Term::Const(0), &lt).is_some();
-                        if non_zero && no_min_neg1 {
-                            self.out.safe_divs.insert(expr.span);
-                        }
-                        if *op == PrimOp::Div {
-                            let res = Term::tdiv(lt.clone(), rt.clone());
-                            // Record non-negativity / shrinking if provable.
-                            if let (Some(p_nn), Some(p_pos)) = (
-                                state.prove_le(&Term::Const(0), &lt),
-                                state.prove_le(&Term::Const(1), &rt),
-                            ) {
-                                state.record(
-                                    Fact::Le(Term::Const(0), res.clone()),
-                                    cert::Proof::TDivNonNeg {
-                                        a_nn: Box::new(p_nn),
-                                        b_pos: Box::new(p_pos),
-                                    },
-                                );
-                            }
-                            if let (Some(p_pos), Some(p_ge2)) = (
-                                state.prove_le(&Term::Const(1), &lt),
-                                state.prove_le(&Term::Const(2), &rt),
-                            ) {
-                                state.record(
-                                    Fact::Lt(res.clone(), lt),
-                                    cert::Proof::TDivShrink {
-                                        a_pos: Box::new(p_pos),
-                                        b_ge2: Box::new(p_ge2),
-                                    },
-                                );
-                            }
-                            res
-                        } else {
-                            // `a % b` with `0 <= a` and `0 < b` satisfies `0 <= a % b < b`.
-                            let res = self.app(AppKey::Mod, vec![lt.clone(), rt.clone()]);
-                            if state.prove_le(&Term::Const(0), &lt).is_some()
-                                && state.prove_lt(&Term::Const(0), &rt).is_some()
-                            {
-                                state.assume(Fact::Le(Term::Const(0), res.clone()));
-                                state.assume(Fact::Lt(res.clone(), rt));
-                            }
-                            res
-                        }
-                    }
-                    PrimOp::Add => {
-                        let res = Term::add(lt, rt);
-                        self.record_opportunistic_no_overflow(expr.span, *prim, &res, state);
-                        res
-                    }
-                    PrimOp::Sub => {
-                        let res = Term::sub(lt, rt);
-                        self.record_opportunistic_no_overflow(expr.span, *prim, &res, state);
-                        res
-                    }
-                    PrimOp::Mul => {
-                        let res = Term::mul(lt, rt);
-                        self.record_opportunistic_no_overflow(expr.span, *prim, &res, state);
-                        res
-                    }
-                    _ => self.fresh_var(),
-                }
+                self.verify_int_binop(*op, *prim, lt, rt, expr.span, state)
             }
             ExprKind::Unary { op, prim, arg } => {
                 let at = self.verify_expr(arg, subst, state);
@@ -914,11 +827,9 @@ impl<'a> FnVerifier<'a> {
             }
             ExprKind::Field { base, index } => {
                 let bt = self.verify_expr(base, subst, state);
-                if let Some(con) = self.struct_con_of(&base.ty) {
-                    self.app(AppKey::Field(con, *index), vec![bt])
-                } else {
-                    self.fresh_var()
-                }
+                self.struct_con_of(&base.ty)
+                    .map(|con| self.app(AppKey::Field(con, *index), vec![bt]))
+                    .unwrap_or_else(|| self.fresh_var())
             }
             ExprKind::TupleIndex { base, index } => {
                 let bt = self.verify_expr(base, subst, state);
@@ -932,7 +843,6 @@ impl<'a> FnVerifier<'a> {
                 let callee = func.id;
 
                 // 1. Check callee's `requires` clauses.
-                let mut all_req_ok = true;
                 if let Some(fc) = self.checked.fn_contracts.get(&callee).cloned() {
                     let mut csub = HashMap::new();
                     for (pl, at) in fc.params.iter().zip(arg_terms.iter()) {
@@ -940,7 +850,6 @@ impl<'a> FnVerifier<'a> {
                     }
                     for req in &fc.requires {
                         if !self.prove_bool_expr(&req.expr, &csub, state) {
-                            all_req_ok = false;
                             let cname = &self.checked.tables.fn_info(callee).name;
                             self.fail(
                                 expr.span,
@@ -952,31 +861,20 @@ impl<'a> FnVerifier<'a> {
                     }
                 }
 
-                // 2. If calling `core/list.at`, check bounds directly and mark unchecked load!
-                if self.is_array_fn(callee, "at") {
-                    if let (Some(arr), Some(idx)) =
-                        (arg_terms.first().cloned(), arg_terms.get(1).cloned())
-                    {
+                // 2. If calling `core/list.at`, mark unchecked load when bounds are proved.
+                if let [arr, idx] = arg_terms.as_slice() {
+                    if self.is_array_fn(callee, "at") {
                         let len = self.app(AppKey::ArrayLen, vec![arr.clone()]);
                         state.assume(Fact::Le(Term::Const(0), len.clone()));
                         let ok_lo = state
                             .prove(&Fact::Le(Term::Const(0), idx.clone()))
                             .is_some();
                         let ok_hi = state.prove(&Fact::Lt(idx.clone(), len)).is_some();
-                        if ok_lo && ok_hi && all_req_ok {
+                        if ok_lo && ok_hi {
                             self.out.unchecked_at.insert(expr.span);
-                        } else if all_req_ok {
-                            // `list.at` without explicit contract in base still requires bounds!
-                            self.fail(
-                                expr.span,
-                                "array index in bounds (`0 <= index && index < length`)"
-                                    .to_string(),
-                                state,
-                                Some(&idx),
-                            );
                         }
-                        let res = self.app(AppKey::ArrayAt, vec![arr, idx.clone()]);
-                        self.trigger_quants_for(&idx, state);
+                        let res = self.app(AppKey::ArrayAt, vec![arr.clone(), idx.clone()]);
+                        self.trigger_quants_for(idx, state);
                         self.assume_struct_invariants(&expr.ty, &res, state);
                         return res;
                     }
@@ -988,22 +886,19 @@ impl<'a> FnVerifier<'a> {
                 }
 
                 // 4. Produce result term and assume callee's `ensures` + struct invariants.
-                let res = if self.is_array_fn(callee, "length") || self.is_str_fn(callee, "length")
-                {
-                    if let Some(recv) = arg_terms.first().cloned() {
-                        let len = self.app(AppKey::ArrayLen, vec![recv]);
-                        state.assume(Fact::Le(Term::Const(0), len.clone()));
-                        len
-                    } else {
-                        self.fresh_var()
+                let res = if self.is_len_fn(callee) {
+                    match arg_terms.as_slice() {
+                        [recv] => {
+                            let len = self.app(AppKey::ArrayLen, vec![recv.clone()]);
+                            state.assume(Fact::Le(Term::Const(0), len.clone()));
+                            len
+                        }
+                        _ => self.fresh_var(),
                     }
                 } else if self.is_array_fn(callee, "get") {
-                    if let (Some(arr), Some(idx)) =
-                        (arg_terms.first().cloned(), arg_terms.get(1).cloned())
-                    {
-                        self.app(AppKey::ArrayGet, vec![arr, idx])
-                    } else {
-                        self.fresh_var()
+                    match arg_terms.as_slice() {
+                        [arr, idx] => self.app(AppKey::ArrayGet, vec![arr.clone(), idx.clone()]),
+                        _ => self.fresh_var(),
                     }
                 } else {
                     let info = self.checked.tables.fn_info(callee);
@@ -1071,14 +966,11 @@ impl<'a> FnVerifier<'a> {
                 // Verify the lambda body assuming struct invariants on its params.
                 let mut l_state = state.clone();
                 let mut l_sub = subst.clone();
-                let fn_body = self.checked.bodies.get(&self.fid);
                 for &p in params {
                     let pt = Term::Var(p.index() as u32);
                     l_sub.insert(p, pt.clone());
-                    if let Some(fb) = fn_body {
-                        let pty = fb.locals.get(p).ty;
-                        self.assume_struct_invariants(&pty, &pt, &mut l_state);
-                    }
+                    let pty = self.body.locals.get(p).ty;
+                    self.assume_struct_invariants(&pty, &pt, &mut l_state);
                 }
                 let _ = self.verify_expr(body, &mut l_sub, &mut l_state);
                 self.fresh_var()
@@ -1090,7 +982,22 @@ impl<'a> FnVerifier<'a> {
                 }
                 self.fresh_var()
             }
-            ExprKind::CallTrait { args, .. } | ExprKind::Intrinsic { args, .. } => {
+            ExprKind::CallTrait { trait_id, args, .. } => {
+                let mut targs = Vec::with_capacity(args.len());
+                for a in args {
+                    targs.push(self.verify_expr(a, subst, state));
+                }
+                if let (Some(op), Some(prim), [lt, rt]) = (
+                    trait_arith_op(*trait_id),
+                    self.int_prim_of(&expr.ty),
+                    targs.as_slice(),
+                ) {
+                    self.verify_int_binop(op, prim, lt.clone(), rt.clone(), expr.span, state)
+                } else {
+                    self.fresh_var()
+                }
+            }
+            ExprKind::Intrinsic { args, .. } => {
                 for a in args {
                     let _ = self.verify_expr(a, subst, state);
                 }
@@ -1122,15 +1029,99 @@ impl<'a> FnVerifier<'a> {
         }
     }
 
+    fn int_prim_of(&self, ty: &Ty) -> Option<Prim> {
+        match ty.kind() {
+            TyKind::Con(con, _) => match self.checked.tables.tycon(*con).def {
+                TyDef::Prim(p) if p.is_integer() => Some(p),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn verify_int_binop(
+        &mut self,
+        op: PrimOp,
+        prim: Prim,
+        lt: Term,
+        rt: Term,
+        span: Span,
+        state: &mut State,
+    ) -> Term {
+        match op {
+            PrimOp::Div | PrimOp::Rem => {
+                let non_zero = state.prove(&Fact::Ne(rt.clone(), Term::Const(0))).is_some();
+                let no_min_neg1 = !prim.is_signed()
+                    || state
+                        .prove(&Fact::Ne(rt.clone(), Term::Const(-1)))
+                        .is_some()
+                    || state.prove_le(&Term::Const(0), &lt).is_some();
+                if non_zero && no_min_neg1 {
+                    self.out.safe_divs.insert(span);
+                }
+                if op == PrimOp::Div {
+                    let res = Term::tdiv(lt.clone(), rt.clone());
+                    if let (Some(p_nn), Some(p_pos)) = (
+                        state.prove_le(&Term::Const(0), &lt),
+                        state.prove_le(&Term::Const(1), &rt),
+                    ) {
+                        state.record(
+                            Fact::Le(Term::Const(0), res.clone()),
+                            cert::Proof::TDivNonNeg {
+                                a_nn: Box::new(p_nn),
+                                b_pos: Box::new(p_pos),
+                            },
+                        );
+                    }
+                    if let (Some(p_pos), Some(p_ge2)) = (
+                        state.prove_le(&Term::Const(1), &lt),
+                        state.prove_le(&Term::Const(2), &rt),
+                    ) {
+                        state.record(
+                            Fact::Lt(res.clone(), lt),
+                            cert::Proof::TDivShrink {
+                                a_pos: Box::new(p_pos),
+                                b_ge2: Box::new(p_ge2),
+                            },
+                        );
+                    }
+                    res
+                } else {
+                    let res = self.app(AppKey::Mod, vec![lt.clone(), rt.clone()]);
+                    if state.prove_le(&Term::Const(0), &lt).is_some()
+                        && state.prove_lt(&Term::Const(0), &rt).is_some()
+                    {
+                        state.assume(Fact::Le(Term::Const(0), res.clone()));
+                        state.assume(Fact::Lt(res.clone(), rt));
+                    }
+                    res
+                }
+            }
+            PrimOp::Add => {
+                let res = Term::add(lt, rt);
+                self.record_opportunistic_no_overflow(span, prim, &res, state);
+                res
+            }
+            PrimOp::Sub => {
+                let res = Term::sub(lt, rt);
+                self.record_opportunistic_no_overflow(span, prim, &res, state);
+                res
+            }
+            PrimOp::Mul => {
+                let res = Term::mul(lt, rt);
+                self.record_opportunistic_no_overflow(span, prim, &res, state);
+                res
+            }
+            _ => self.fresh_var(),
+        }
+    }
+
     fn check_struct_invariants(&mut self, con: TyConId, val: &Term, span: Span, state: &mut State) {
         let Some(invs) = self.checked.struct_invariants.get(&con).cloned() else {
             return;
         };
-        let Some(self_local) = invs.self_local else {
-            return;
-        };
         let mut isub = HashMap::new();
-        isub.insert(self_local, val.clone());
+        isub.insert(invs.self_local, val.clone());
         let sname = self.checked.tables.tycon(con).name.clone();
         for clause in &invs.clauses {
             if !self.prove_bool_expr(&clause.expr, &isub, state) {
@@ -1223,9 +1214,7 @@ impl<'a> FnVerifier<'a> {
         for (cl, bl) in fc.params.iter().zip(body_params.iter()) {
             csub.insert(*cl, Term::Var(bl.index() as u32));
         }
-        if let Some(rl) = fc.ret_local {
-            csub.insert(rl, result_term.clone());
-        }
+        csub.extend(fc.ret_local.map(|rl| (rl, result_term.clone())));
         for ens in &fc.ensures {
             if !self.prove_bool_expr(&ens.expr, &csub, state) {
                 let fname = self.checked.tables.fn_info(self.fid).name.clone();
@@ -1279,14 +1268,12 @@ impl<'a> FnVerifier<'a> {
         }
         // Build `cur_sub` mapping contract param locals to current function params.
         let mut cur_sub = HashMap::new();
-        if let Some(body) = self.checked.bodies.get(&self.fid) {
-            for (cl, bl) in fc.params.iter().zip(body.params.iter()) {
-                let bt = subst
-                    .get(bl)
-                    .cloned()
-                    .unwrap_or_else(|| Term::Var(bl.index() as u32));
-                cur_sub.insert(*cl, bt);
-            }
+        for (cl, bl) in fc.params.iter().zip(self.body.params.iter()) {
+            let bt = subst
+                .get(bl)
+                .cloned()
+                .unwrap_or_else(|| Term::Var(bl.index() as u32));
+            cur_sub.insert(*cl, bt);
         }
 
         // 1. Must not recurse when `terminates` condition already holds.
@@ -1372,6 +1359,27 @@ impl<'a> FnVerifier<'a> {
     }
 }
 
+fn trait_arith_op(trait_id: buri_semantics::compiler::semantics::types::TraitId) -> Option<PrimOp> {
+    use buri_semantics::compiler::semantics::types::TraitId;
+    match trait_id {
+        TraitId::ADD => Some(PrimOp::Add),
+        TraitId::SUBTRACT => Some(PrimOp::Sub),
+        TraitId::MULTIPLY => Some(PrimOp::Mul),
+        TraitId::DIVIDE => Some(PrimOp::Div),
+        TraitId::REMAINDER => Some(PrimOp::Rem),
+        _ => None,
+    }
+}
+
+fn int_lit_i128(mag: u128, neg: bool) -> Option<i128> {
+    let raw = i128::try_from(mag).ok()?;
+    if neg {
+        raw.checked_neg()
+    } else {
+        Some(raw)
+    }
+}
+
 fn int_prim_range(p: Prim) -> Option<(i128, i128)> {
     match p {
         Prim::I8 => Some((i8::MIN as i128, i8::MAX as i128)),
@@ -1389,15 +1397,12 @@ fn int_prim_range(p: Prim) -> Option<(i128, i128)> {
 }
 
 /// Verify one function body against its contracts and obligations.
-pub fn verify_fn(checked: &Checked, fid: FnId) -> (VerifiedFn, Vec<Diagnostic>) {
-    let Some(body) = checked.bodies.get(&fid) else {
-        return (VerifiedFn::default(), Vec::new());
-    };
-    if !body.needs_verify {
-        return (VerifiedFn::default(), Vec::new());
-    }
-
-    let mut v = FnVerifier::new(checked, fid, body.locals.len());
+pub fn verify_fn(
+    checked: &Checked,
+    fid: FnId,
+    body: &typed::Body,
+) -> (VerifiedFn, Vec<Diagnostic>) {
+    let mut v = FnVerifier::new(checked, fid, body);
     let mut state = State::new();
     let mut subst: HashMap<LocalId, Term> = HashMap::new();
 

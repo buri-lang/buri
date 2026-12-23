@@ -921,20 +921,17 @@ impl Tree {
         if id == NONE {
             return &[];
         }
-        let Some(extras) = self.extras.as_deref() else {
-            return &[];
-        };
-        let Some(&list) = extras.contract_lists.get(id as usize) else {
-            return &[];
-        };
-        self.slice(&extras.contracts, list.start, list.len)
+        self.extras
+            .as_deref()
+            .and_then(|extras| {
+                let &list = extras.contract_lists.get(id as usize)?;
+                Some(self.slice(&extras.contracts, list.start, list.len))
+            })
+            .unwrap_or(&[])
     }
 
-    /// Record a non-empty contract list, returning [`NONE`] when empty.
+    /// Record a non-empty contract list.
     pub fn push_contract_list(&mut self, list: List<Contract>) -> u32 {
-        if list.is_empty() {
-            return NONE;
-        }
         let extras = self.extras.get_or_insert_with(Default::default);
         let id = extras.contract_lists.len() as u32;
         extras.contract_lists.push(list);

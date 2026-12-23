@@ -1859,35 +1859,24 @@ impl FnLower<'_> {
         let (&xs, &i) = (vals.first()?, vals.get(1)?);
         let elem = elem_of(tys.first()?)?;
         let elem_t = self.type_of(&elem);
-        if self.program.verified.unchecked_at.contains(&span) {
-            let t = self.list_of(elem);
-            let e = self.emit(elem_t, |dest| Inst::ArrayGet {
+        if !self.program.verified.unchecked_at.contains(&span) {
+            let n = self.emit(Type::I64, |dest| Inst::ArrayLen { dest, array: xs });
+            let outside = self.emit(Type::I1, |dest| Inst::Binary {
+                site: Site::NONE,
                 dest,
-                ty: t,
-                array: xs,
-                index: i,
+                op: BinOp::Ge,
+                prim: Prim::U64,
+                lhs: i,
+                rhs: n,
             });
-            if self.counts.counted(&elem) {
-                self.push(Inst::IncRef { value: e });
-            }
-            return Some(e);
+            let (oob, found) = self.fork(outside);
+            self.cur = oob;
+            self.push(Inst::Abort {
+                message: "index out of bounds".into(),
+            });
+            self.set_term(Term::Unreachable);
+            self.cur = found;
         }
-        let n = self.emit(Type::I64, |dest| Inst::ArrayLen { dest, array: xs });
-        let outside = self.emit(Type::I1, |dest| Inst::Binary {
-            site: Site::NONE,
-            dest,
-            op: BinOp::Ge,
-            prim: Prim::U64,
-            lhs: i,
-            rhs: n,
-        });
-        let (oob, found) = self.fork(outside);
-        self.cur = oob;
-        self.push(Inst::Abort {
-            message: "index out of bounds".into(),
-        });
-        self.set_term(Term::Unreachable);
-        self.cur = found;
         let t = self.list_of(elem);
         let e = self.emit(elem_t, |dest| Inst::ArrayGet {
             dest,
