@@ -1392,9 +1392,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         if self.in_contract {
             self.check_contract_call_purity(f, span);
         }
-        if has_requires {
-            self.needs_verify = true;
-        }
+        self.needs_verify |= has_requires;
         typed::Expr::new(
             typed::ExprKind::CallFn {
                 func: typed::Callee { id: f, targs },
@@ -2918,9 +2916,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         // field named here is neither unknown nor missing: the `}` is the one
         // error.
         let tc = self.c.tables.tycon(con);
-        if tc.has_invariant {
-            self.needs_verify = true;
-        }
+        self.needs_verify |= tc.has_invariant;
         if tc.cut_short {
             return self.error_expr(span);
         }

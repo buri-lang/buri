@@ -722,6 +722,7 @@ export fn useTryAndTemplate(r: Result<Range, Str>): Result<Int, Str>
 
 export fn devGuardForallAndNested(xs: [Int], r: Range): Int
     requires (forall (i: Int) (i == i))
+    requires (match (xs) { [_, ..rest] => rest.length() >= 0, [] => true })
     requires (Range { lo: r.lo, hi: r.hi }.lo >= 0 || true)
 {
     let _ = r.hi;
@@ -1231,6 +1232,16 @@ export fn f(): Int {
             "unclosed-delimiter",
             r#"struct Bad2 {
     x: Int )
+}
+"#,
+        ),
+        (
+            "parse-enum-variant-recovery-decl",
+            "unclosed-delimiter",
+            r#"enum BadEnum {
+    V { x: Int
+export fn f(): Int {
+    1
 }
 "#,
         ),
