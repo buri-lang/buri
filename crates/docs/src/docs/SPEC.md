@@ -135,9 +135,10 @@ Naming conventions, **not enforced by the grammar**:
 
 ### 3.4 Keywords
 
-`as` `const` `context` `ctx` `derive` `effect` `else` `enum` `export`
-`false` `fn` `for` `from` `if` `impl` `import` `let` `match` `self` `Self`
-`struct` `test` `trait` `true` `type`
+`as` `const` `context` `ctx` `derive` `effect` `else` `ensures` `enum` `export`
+`false` `fn` `for` `forall` `from` `if` `impl` `import` `invariant` `let`
+`match` `recurses` `requires` `return` `self` `Self` `struct` `terminates`
+`test` `trait` `true` `type`
 
 - `for` appears only in `impl ... for ...` and `derive ... for ...`.
 - `self` is legal only as the first parameter of a function in an `impl` block;
@@ -154,7 +155,7 @@ Naming conventions, **not enforced by the grammar**:
 
 Reserved for future versions and rejected today: `async` `await` `break`
 `continue` `do` `in` `is` `loop` `module` `mut` `opaque` `panic` `pub`
-`return` `unreachable` `use` `when` `where` `while` `with` `yield`.
+`unreachable` `use` `when` `where` `while` `with` `yield`.
 
 ### 3.5 Literals
 

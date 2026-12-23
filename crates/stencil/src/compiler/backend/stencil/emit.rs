@@ -1856,6 +1856,11 @@ impl<'a> Jit<'a> {
         let Some(scalar) = prim.scalar() else {
             return self.str_binary(st, dest, op, lhs, rhs);
         };
+        let op = match op {
+            BinOp::DivUnchecked => BinOp::Div,
+            BinOp::RemUnchecked => BinOp::Rem,
+            other => other,
+        };
         let (tag, _, _) = prim_tag(scalar);
         let name = op.name();
         let d = st.at(dest);

@@ -1486,6 +1486,20 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                 let operand = code.ty_of(*lhs);
                 state.site = code.site_place(*site).map(Box::from);
                 let v = match op {
+                    ir::BinOp::DivUnchecked => {
+                        if prim.is_signed() {
+                            state.b.sdiv(int(l), int(r), "sdiv").into()
+                        } else {
+                            state.b.udiv(int(l), int(r), "udiv").into()
+                        }
+                    }
+                    ir::BinOp::RemUnchecked => {
+                        if prim.is_signed() {
+                            state.b.srem(int(l), int(r), "srem").into()
+                        } else {
+                            state.b.urem(int(l), int(r), "urem").into()
+                        }
+                    }
                     ir::BinOp::Div => match state.divisors.get(dest) {
                         Some(true) => state.b.udiv(int(l), int(r), "udiv").into(),
                         Some(false) => state.b.sdiv(int(l), int(r), "sdiv").into(),

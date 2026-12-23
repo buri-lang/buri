@@ -2399,11 +2399,7 @@ impl<'t> Build<'t> {
             cat(parts)
         };
         // And the answer outside them too.
-        let answer = cat(vec![
-            text(": "),
-            self.type_doc(d.ret),
-            contract_docs,
-        ]);
+        let answer = cat(vec![text(": "), self.type_doc(d.ret), contract_docs]);
         if ps.is_empty() {
             return cat(vec![head, text("()"), answer]);
         }

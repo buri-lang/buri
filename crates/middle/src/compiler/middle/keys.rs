@@ -325,7 +325,18 @@ fn seed(program: &Program) -> u64 {
         .funcs
         .iter()
         .any(|f| matches!(&f.kind, FuncKind::Intrinsic(key) if super::rc::crosses_tasks(key)));
-    u64::from(program.sites.is_empty()) | (u64::from(crosses) << 1)
+    let mut base = u64::from(program.sites.is_empty())
+        | (u64::from(crosses) << 1)
+        | (u64::from(program.verified.active) << 2);
+    if program.verified.active {
+        // Mix the verified span counts so changes in verified elisions
+        // invalidate codegen keys cleanly.
+        base ^= (program.verified.unchecked_at.len() as u64).wrapping_mul(K0);
+        base ^= (program.verified.safe_divs.len() as u64).wrapping_mul(K1);
+        base ^= (program.verified.no_overflow.len() as u64).wrapping_mul(K2);
+        base ^= (program.verified.dead_arms.len() as u64).wrapping_mul(K3);
+    }
+    base
 }
 
 /// One function's own hash, and the functions its key depends on.

@@ -496,6 +496,25 @@ pub struct Program {
     /// [`crate::compiler::middle::use_runtime_seeks`], which makes them
     /// intrinsics for a native build.
     pub runtime_seeks: Vec<(FuncIdx, String)>,
+    /// Statically verified spans from `buri-verify` (`--release` builds).
+    /// When `verified.active` is false (dev builds), runtime guards are emitted
+    /// for `requires` and struct `invariant` clauses and `list.at` checks bounds.
+    pub verified: VerifiedSpans,
+}
+
+/// Statically verified elision spans produced by `buri-verify`.
+#[derive(Clone, Debug, Default)]
+pub struct VerifiedSpans {
+    /// True when static verification ran and passed for the whole program.
+    pub active: bool,
+    /// `list.at(xs, i)` call spans proven in-bounds (`0 <= i < xs.length()`).
+    pub unchecked_at: crate::hash::Set<Span>,
+    /// Integer `/` or `%` expression spans proven safe (`rhs != 0` and no `MIN / -1`).
+    pub safe_divs: crate::hash::Set<Span>,
+    /// Integer `+`, `-`, or `*` expression spans proven free of overflow.
+    pub no_overflow: crate::hash::Set<Span>,
+    /// Match arm spans proven unreachable.
+    pub dead_arms: crate::hash::Set<Span>,
 }
 
 /// A program built for a repository platform, as far as its `js` file is
@@ -886,6 +905,12 @@ pub struct Monomorphizer<'a> {
     /// A started entry's wrapper and the entry it calls, which
     /// [`Unfinished::finish`] names together ([`Monomorphizer::started`]).
     wrapper: Option<(FuncIdx, FuncIdx)>,
+    /// Whether static verification passed (`--release`): skips dev runtime
+    /// traps for `requires` and struct `invariant` clauses.
+    verified_active: bool,
+    /// Guard flag preventing infinite recursion when rewriting a struct
+    /// invariant that constructs the same struct type.
+    in_contract_guard: bool,
 }
 
 /// What names a program's functions ([`Unfinished::finish`]).
@@ -982,7 +1007,7 @@ pub fn run_extracted(
     narrow: bool,
     trees: Vec<&flat::Tree>,
 ) -> Program {
-    let (mut program, unfinished) = run_unfinished(
+    run_extracted_with_verified(
         checked,
         extracted,
         module_paths,
@@ -991,6 +1016,33 @@ pub fn run_extracted(
         erase,
         narrow,
         trees,
+        VerifiedSpans::default(),
+    )
+}
+
+/// [`run_extracted`] carrying static verification hints from `buri-verify`.
+#[allow(clippy::too_many_arguments)]
+pub fn run_extracted_with_verified(
+    checked: &Checked,
+    extracted: Extracted<'_>,
+    module_paths: Vec<String>,
+    diags: &mut Diagnostics,
+    roots: Roots<'_>,
+    erase: bool,
+    narrow: bool,
+    trees: Vec<&flat::Tree>,
+    verified: VerifiedSpans,
+) -> Program {
+    let (mut program, unfinished) = run_unfinished_with_verified(
+        checked,
+        extracted,
+        module_paths,
+        diags,
+        roots,
+        erase,
+        narrow,
+        trees,
+        verified,
     );
     unfinished.finish(&mut program, diags);
     program
@@ -1012,6 +1064,32 @@ pub fn run_unfinished<'a>(
     narrow: bool,
     trees: Vec<&flat::Tree>,
 ) -> (Program, Unfinished<'a>) {
+    run_unfinished_with_verified(
+        checked,
+        extracted,
+        module_paths,
+        diags,
+        roots,
+        erase,
+        narrow,
+        trees,
+        VerifiedSpans::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_unfinished_with_verified<'a>(
+    checked: &'a Checked,
+    extracted: Extracted<'a>,
+    module_paths: Vec<String>,
+    diags: &mut Diagnostics,
+    roots: Roots<'_>,
+    erase: bool,
+    narrow: bool,
+    trees: Vec<&flat::Tree>,
+    verified: VerifiedSpans,
+) -> (Program, Unfinished<'a>) {
+    let verified_active = verified.active;
     let _phase = crate::profile::enter(crate::profile::Phase::Monomorphize);
     let upserts = upsert::Upserts::find(checked, &module_paths);
     let seeks = seeks::Seeks::find(checked, &module_paths);
@@ -1069,6 +1147,8 @@ pub fn run_unfinished<'a>(
         trees,
         calls: HashMap::default(),
         wrapper: None,
+        verified_active,
+        in_contract_guard: false,
     };
 
     let mut export = None;
@@ -1133,6 +1213,7 @@ pub fn run_unfinished<'a>(
         instances: HashMap::default(),
         engine: m.engine,
         runtime_seeks: m.runtime_seeks,
+        verified,
         funcs,
         roots: program_roots,
         descriptors: m.descriptors.into_values().collect(),
@@ -2154,13 +2235,157 @@ impl Monomorphizer<'_> {
             }
             return;
         };
-        let expr = self.rewrite_body(body, &targs);
+        let mut expr = self.rewrite_body(body, &targs);
+        if !self.verified_active {
+            expr = self.wrap_requires_guards(id, body, &targs, expr);
+        }
         // An entry's `js` file reads its answer by this type.
         let ret = self.sub(&info.ret, &targs);
         f.params = body.params.clone();
         f.locals = std::mem::take(&mut self.locals);
         f.ret = ret;
         f.set_body(expr);
+    }
+
+    /// Prepends dev runtime traps for executable `requires` clauses on `id`.
+    fn wrap_requires_guards(
+        &mut self,
+        id: FnId,
+        body: &typed::Body,
+        targs: &[Ty],
+        inner: typed::Expr,
+    ) -> typed::Expr {
+        let Some(contracts) = self.checked.fn_contracts.get(&id) else {
+            return inner;
+        };
+        if contracts.requires.is_empty() {
+            return inner;
+        }
+        let mut param_map = HashMap::default();
+        for (&src, &dst) in contracts.params.iter().zip(body.params.iter()) {
+            param_map.insert(src, dst);
+        }
+        let mut stmts = Vec::new();
+        for req in &contracts.requires {
+            if expr_has_forall(&req.expr) {
+                continue;
+            }
+            let cond = self.rewrite_contract_expr(&req.expr, &contracts.locals, &param_map, targs);
+            stmts.push(typed::Stmt::Expr(contract_guard_if(
+                cond,
+                "contract.requires",
+                req.span,
+            )));
+        }
+        if stmts.is_empty() {
+            return inner;
+        }
+        let ty = inner.ty;
+        let span = inner.span;
+        typed::Expr {
+            kind: ExprKind::Block {
+                stmts,
+                tail: Some(Box::new(inner)),
+            },
+            ty,
+            span,
+        }
+    }
+
+    /// Rewrites a contract expression whose locals live in `src_locals` into
+    /// the current function's `self.locals` arena and monomorphizes it.
+    fn rewrite_contract_expr(
+        &mut self,
+        expr: &typed::Expr,
+        src_locals: &typed::Locals,
+        base_map: &HashMap<LocalId, LocalId>,
+        targs: &[Ty],
+    ) -> typed::Expr {
+        let mut map = base_map.clone();
+        for (src_id, local) in src_locals.entries() {
+            if map.contains_key(&src_id) {
+                continue;
+            }
+            let dst_id = self.locals.push(typed::Local {
+                name: local.name,
+                ty: self.sub(&local.ty, targs),
+                span: local.span,
+            });
+            map.insert(src_id, dst_id);
+        }
+        let mut cloned = expr.clone();
+        remap_expr_locals(&mut cloned, &map);
+        let prev = self.in_contract_guard;
+        self.in_contract_guard = true;
+        let out = self.rewrite(&cloned, targs);
+        self.in_contract_guard = prev;
+        out
+    }
+
+    /// Wraps a constructed struct value in dev runtime invariant traps.
+    fn wrap_invariant_guards(
+        &mut self,
+        con: TyConId,
+        struct_ty: Ty,
+        struct_targs: &[Ty],
+        built: typed::Expr,
+        span: Span,
+    ) -> typed::Expr {
+        if self.verified_active || self.in_contract_guard {
+            return built;
+        }
+        let Some(invs) = self.checked.struct_invariants.get(&con) else {
+            return built;
+        };
+        if !invs.clauses.iter().any(|c| !expr_has_forall(&c.expr)) {
+            return built;
+        }
+        let tmp = self.locals.push(typed::Local {
+            name: Name::new("$inv"),
+            ty: struct_ty,
+            span,
+        });
+        let mut base_map = HashMap::default();
+        if let Some(self_id) = invs.self_local {
+            base_map.insert(self_id, tmp);
+        }
+        let mut stmts = Vec::with_capacity(invs.clauses.len().saturating_add(1));
+        stmts.push(typed::Stmt::Let {
+            pattern: typed::Pattern {
+                kind: PatKind::Bind {
+                    local: tmp,
+                    sub: None,
+                },
+                ty: struct_ty,
+                span,
+            },
+            value: built,
+            span,
+        });
+        for clause in &invs.clauses {
+            if expr_has_forall(&clause.expr) {
+                continue;
+            }
+            let cond =
+                self.rewrite_contract_expr(&clause.expr, &invs.locals, &base_map, struct_targs);
+            stmts.push(typed::Stmt::Expr(contract_guard_if(
+                cond,
+                "contract.invariant",
+                clause.span,
+            )));
+        }
+        typed::Expr {
+            kind: ExprKind::Block {
+                stmts,
+                tail: Some(Box::new(typed::Expr {
+                    kind: ExprKind::Local(tmp),
+                    ty: struct_ty,
+                    span,
+                })),
+            },
+            ty: struct_ty,
+            span,
+        }
     }
 
     /// `body`'s expression at `targs`, with its locals retyped and left in
@@ -2779,11 +3004,17 @@ impl Monomorphizer<'_> {
                 if let Some(word) = self.flags_word(&ty, span) {
                     return word.pack(fields);
                 }
-                ExprKind::StructLit {
-                    con: *con,
-                    targs: st.iter().map(|t| self.sub(t, targs)).collect(),
-                    fields,
-                }
+                let st_sub: Vec<Ty> = st.iter().map(|t| self.sub(t, targs)).collect();
+                let lit = typed::Expr {
+                    kind: ExprKind::StructLit {
+                        con: *con,
+                        targs: st_sub.clone(),
+                        fields,
+                    },
+                    ty,
+                    span,
+                };
+                return self.wrap_invariant_guards(*con, ty, &st_sub, lit, span);
             }
             ExprKind::StructUpdate { con, base, updates } => {
                 let base = self.rewrite_boxed(base, targs);
@@ -2795,11 +3026,20 @@ impl Monomorphizer<'_> {
                     let bits = updates.into_iter().map(|(i, v)| (i.index(), v));
                     return word.update(*base, bits.collect());
                 }
-                ExprKind::StructUpdate {
-                    con: *con,
-                    base,
-                    updates,
-                }
+                let st_sub: Vec<Ty> = match ty.kind() {
+                    TyKind::Con(_, args) => args.to_vec(),
+                    _ => Vec::new(),
+                };
+                let upd = typed::Expr {
+                    kind: ExprKind::StructUpdate {
+                        con: *con,
+                        base,
+                        updates,
+                    },
+                    ty,
+                    span,
+                };
+                return self.wrap_invariant_guards(*con, ty, &st_sub, upd, span);
             }
             ExprKind::EnumLit {
                 con,
@@ -4073,6 +4313,7 @@ const GENERIC_INTRINSICS: &[&str] = &[
     // additionally pass their bare `T` by address.
     "list.all",
     "list.any",
+    "list.at",
     "list.concat",
     "list.count",
     "list.drop",
@@ -4434,6 +4675,145 @@ fn base36(mut h: u64, digits: usize) -> String {
         h /= 36;
     }
     out
+}
+
+fn expr_has_forall(expr: &typed::Expr) -> bool {
+    let mut found = false;
+    typed::walk(expr, &mut |e| {
+        if matches!(e.kind, ExprKind::Forall(_)) {
+            found = true;
+        }
+    });
+    found
+}
+
+fn contract_guard_if(cond: typed::Expr, intrinsic: &str, span: Span) -> typed::Expr {
+    typed::Expr {
+        kind: ExprKind::If {
+            cond: Box::new(cond),
+            then: Box::new(typed::Expr {
+                kind: ExprKind::Unit,
+                ty: Ty::UNIT,
+                span,
+            }),
+            else_: Box::new(typed::Expr {
+                kind: ExprKind::Intrinsic {
+                    name: Name::new(intrinsic),
+                    targs: Box::new([]),
+                    args: Vec::new(),
+                },
+                ty: Ty::UNIT,
+                span,
+            }),
+        },
+        ty: Ty::UNIT,
+        span,
+    }
+}
+
+fn remap_pat_locals(pat: &mut typed::Pattern, map: &HashMap<LocalId, LocalId>) {
+    match &mut pat.kind {
+        PatKind::Bind { local, sub } => {
+            if let Some(&dst) = map.get(local) {
+                *local = dst;
+            }
+            if let Some(sub) = sub {
+                remap_pat_locals(sub, map);
+            }
+        }
+        PatKind::Tuple(ps) | PatKind::Or(ps) => {
+            for p in ps {
+                remap_pat_locals(p, map);
+            }
+        }
+        PatKind::Struct { fields, .. } | PatKind::Variant { fields, .. } => {
+            for f in fields {
+                remap_pat_locals(&mut f.pattern, map);
+            }
+        }
+        PatKind::Array { elems, rest, .. } => {
+            for p in elems {
+                remap_pat_locals(p, map);
+            }
+            if let typed::ArrayRest::Bound(l) = rest {
+                if let Some(&dst) = map.get(l) {
+                    *l = dst;
+                }
+            }
+        }
+        PatKind::Wild
+        | PatKind::Int(..)
+        | PatKind::Float(_)
+        | PatKind::Number { .. }
+        | PatKind::Str(_)
+        | PatKind::Char(_)
+        | PatKind::Bool(_)
+        | PatKind::Unit
+        | PatKind::Error => {}
+    }
+}
+
+fn remap_expr_locals(expr: &mut typed::Expr, map: &HashMap<LocalId, LocalId>) {
+    match &mut expr.kind {
+        ExprKind::Local(l) => {
+            if let Some(&dst) = map.get(l) {
+                *l = dst;
+            }
+        }
+        ExprKind::Lambda {
+            params,
+            body,
+            captures,
+        } => {
+            for p in params {
+                if let Some(&dst) = map.get(p) {
+                    *p = dst;
+                }
+            }
+            for c in captures {
+                if let Some(&dst) = map.get(c) {
+                    *c = dst;
+                }
+            }
+            remap_expr_locals(body, map);
+        }
+        ExprKind::Block { stmts, tail } => {
+            for s in stmts {
+                match s {
+                    typed::Stmt::Let { pattern, value, .. } => {
+                        remap_pat_locals(pattern, map);
+                        remap_expr_locals(value, map);
+                    }
+                    typed::Stmt::Expr(e) => remap_expr_locals(e, map),
+                }
+            }
+            if let Some(t) = tail {
+                remap_expr_locals(t, map);
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            remap_expr_locals(scrutinee, map);
+            for arm in arms {
+                remap_pat_locals(&mut arm.pattern, map);
+                if let Some(g) = &mut arm.guard {
+                    remap_expr_locals(g, map);
+                }
+                remap_expr_locals(&mut arm.body, map);
+            }
+        }
+        ExprKind::Forall(f) => {
+            if let Some(&dst) = map.get(&f.var) {
+                f.var = dst;
+            }
+            if let Some(c) = &mut f.cond {
+                remap_expr_locals(c, map);
+            }
+            remap_expr_locals(&mut f.body, map);
+        }
+        _ => {
+            typed::children_mut(expr, &mut |child| remap_expr_locals(child, map));
+        }
+    }
 }
 
 #[cfg(test)]

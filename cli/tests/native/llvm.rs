@@ -7049,3 +7049,46 @@ export fn main(host: NativeHost): Result<(), Str> {
     assert_eq!(out2.status, 0, "stderr was: {}", out2.stderr);
     assert_eq!(out2.stdout, "hello!\n");
 }
+
+#[test]
+fn release_native_runs_verified_binary_search_and_at() {
+    let src = r#"from "core/io" import * as io;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Stdout };
+
+export fn binarySearchGo(xs: [Int], target: Int, lo: Int, hi: Int): Option<Int>
+    requires (0 <= lo && lo <= hi && hi <= xs.length())
+    recurses (hi - lo decreases)
+    terminates (lo == hi)
+{
+    if (lo == hi) {
+        .None
+    } else {
+        let mid = lo + (hi - lo) / 2;
+        let v = xs.at(mid);
+        if (v == target) {
+            .Some(mid)
+        } else if (v < target) {
+            binarySearchGo(xs, target, mid + 1, hi)
+        } else {
+            binarySearchGo(xs, target, lo, mid)
+        }
+    }
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
+    let xs = [2, 4, 6, 8, 10];
+    let () = match (binarySearchGo(xs, 8, 0, xs.length())) {
+        .Some(i) => io.println(ctx, "found:${i}").ignore(),
+        .None => io.println(ctx, "missing").ignore(),
+    };
+    .Ok(())
+}
+"#;
+    let (_dir, binary) =
+        crate::shared::buri_built("verified-release", "binary-search", src, &["--release"]);
+    let out = crate::shared::ran(&binary);
+    assert_eq!(out.status, 0, "stderr was: {}", out.stderr);
+    assert_eq!(out.stdout, "found:3\n");
+}

@@ -1168,12 +1168,16 @@ impl Tree {
             Kind::SelfValue => ExprView::SelfValue { span },
             Kind::ReturnValue => ExprView::ReturnValue { span },
             Kind::Forall => {
-                let data = self.foralls.get(p[0] as usize).copied().unwrap_or(ForallData {
-                    name: MISSING_NAME,
-                    ty: TypeId(0),
-                    cond: NONE,
-                    body: ExprId(0),
-                });
+                let data = self
+                    .foralls
+                    .get(p[0] as usize)
+                    .copied()
+                    .unwrap_or(ForallData {
+                        name: MISSING_NAME,
+                        ty: TypeId(0),
+                        cond: NONE,
+                        body: ExprId(0),
+                    });
                 ExprView::Forall {
                     name: self.text(data.name),
                     name_span: self.span_of(data.name),

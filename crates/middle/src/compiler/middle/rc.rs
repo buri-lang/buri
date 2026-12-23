@@ -1926,6 +1926,9 @@ fn call_graph<'p>(
             }
             ExprKind::Intrinsic { name, .. } => {
                 fx.purity = worse(fx.purity, intrinsic_purity(name));
+                if name.as_str().starts_with("contract.") {
+                    fx.aborts = true;
+                }
             }
             ExprKind::CtxGet { .. } | ExprKind::CtxLit { .. } | ExprKind::CtxCall { .. } => {
                 fx.purity = ir::Purity::Effectful;

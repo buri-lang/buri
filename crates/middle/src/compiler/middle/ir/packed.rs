@@ -328,7 +328,7 @@ const SCALARS: [Scalar; 14] = [
     Scalar::Char,
 ];
 const UN_OPS: [UnOp; 4] = [UnOp::Neg, UnOp::Not, UnOp::BitNot, UnOp::FromBool];
-const BIN_OPS: [BinOp; 17] = [
+const BIN_OPS: [BinOp; 19] = [
     BinOp::Add,
     BinOp::Sub,
     BinOp::Mul,
@@ -337,6 +337,8 @@ const BIN_OPS: [BinOp; 17] = [
     BinOp::MulChecked,
     BinOp::Div,
     BinOp::Rem,
+    BinOp::DivUnchecked,
+    BinOp::RemUnchecked,
     BinOp::BitAnd,
     BinOp::BitOr,
     BinOp::BitXor,

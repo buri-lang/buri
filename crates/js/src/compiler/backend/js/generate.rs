@@ -2740,6 +2740,16 @@ impl<'a> Gen<'a> {
             ExprKind::CallFunc { func: idx, args } => {
                 let at = self.call_of(*idx, args);
                 let mut args = self.exprs(args, out);
+                if matches!(
+                    &self.program.funcs.get(*idx).kind,
+                    FuncKind::Intrinsic(k) if k == "list.at"
+                ) && self.program.verified.unchecked_at.contains(&e.span)
+                    && args.len() == 2
+                {
+                    let idx_expr = args.pop().unwrap_or(Expr::Num(F64(0.0)));
+                    let xs_expr = args.pop().unwrap_or(Expr::Num(F64(0.0)));
+                    return Expr::index(xs_expr, Expr::call(Expr::ident("Number"), vec![idx_expr]));
+                }
                 let call = match self.inline_intrinsic(*idx, at.parks, &mut args) {
                     // An inlined intrinsic is the same callee spelled at the
                     // call site, so it is awaited on the same answer.
@@ -3223,6 +3233,14 @@ impl<'a> Gen<'a> {
                     "testing_assert.failExpectedShown" => {
                         Expr::call(Expr::ident("$testing_assert_failExpectedShown"), a)
                     }
+                    "contract.requires" => Expr::call(
+                        Expr::ident("$abort"),
+                        vec![Expr::Str("precondition violated".to_string())],
+                    ),
+                    "contract.invariant" => Expr::call(
+                        Expr::ident("$abort"),
+                        vec![Expr::Str("struct invariant violated".to_string())],
+                    ),
                     other => {
                         self.missing.push(other.to_string());
                         Expr::Num(F64(0.0))

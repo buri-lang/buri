@@ -218,7 +218,20 @@ pub fn command_build(args: &arguments::Args) -> i32 {
                         .as_ref()
                         .and_then(|s| Some((s, s.shares.get(&(target, false))?)));
                     if let (Some(key), Some((shared, share))) = (&key, share) {
-                        if share.reported.is_empty() {
+                        diagnostics.extend(share.reported.iter().cloned());
+                        if release && !diagnostics.has_errors() {
+                            let files: Vec<_> = share
+                                .modules(&shared.analysis)
+                                .filter(|m| m.disk.is_some())
+                                .map(|m| m.file)
+                                .collect();
+                            let _ = crate::compiler::verify::verify_files(
+                                &shared.analysis.checked,
+                                &files,
+                                &mut diagnostics,
+                            );
+                        }
+                        if diagnostics.items.is_empty() {
                             actions::record_clean_share(
                                 &session,
                                 target,
@@ -228,7 +241,6 @@ pub fn command_build(args: &arguments::Args) -> i32 {
                                 &mut rule_paths,
                             );
                         }
-                        diagnostics.extend(share.reported.iter().cloned());
                     } else if let Some(key) = key {
                         let analysis = crate::compiler::driver::analyze(
                             Some(&session.workspace),
@@ -236,7 +248,14 @@ pub fn command_build(args: &arguments::Args) -> i32 {
                             &mut session.parsed,
                             &unit(target),
                         );
-                        if analysis.diagnostics.items.is_empty() {
+                        let mut verify_diags = crate::diagnostics::Diagnostics::new();
+                        if release && !analysis.diagnostics.has_errors() {
+                            let _ = crate::compiler::verify::verify_all(
+                                &analysis.checked,
+                                &mut verify_diags,
+                            );
+                        }
+                        if analysis.diagnostics.items.is_empty() && verify_diags.items.is_empty() {
                             actions::record_clean_check(
                                 &session,
                                 target,
@@ -246,6 +265,7 @@ pub fn command_build(args: &arguments::Args) -> i32 {
                             );
                         }
                         diagnostics.extend(analysis.diagnostics.items);
+                        diagnostics.extend(verify_diags.items);
                     }
                     reports.push(Report::Checked(diagnostics));
                     continue;

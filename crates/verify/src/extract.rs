@@ -10,7 +10,9 @@ use std::collections::HashMap;
 use buri_diagnostics::diagnostics::{Diagnostic, Span};
 use buri_semantics::compiler::semantics::resolve::Checked;
 use buri_semantics::compiler::semantics::typed::{self, Expr, ExprKind, PatKind, PrimOp, Stmt};
-use buri_semantics::compiler::semantics::types::{FieldId, FnId, LocalId, Prim, Ty, TyConId, TyDef, TyKind};
+use buri_semantics::compiler::semantics::types::{
+    FieldId, FnId, LocalId, Prim, Ty, TyConId, TyDef, TyKind,
+};
 use buri_syntax::parsing::tree::RecurseDir;
 
 use crate::cert::{self, Fact, Term};
@@ -116,7 +118,9 @@ impl<'a> FnVerifier<'a> {
 
     fn struct_con_of(&self, ty: &Ty) -> Option<TyConId> {
         match ty.kind() {
-            TyKind::Con(con, _) if matches!(self.checked.tables.tycon(*con).def, TyDef::Struct { .. }) => {
+            TyKind::Con(con, _)
+                if matches!(self.checked.tables.tycon(*con).def, TyDef::Struct { .. }) =>
+            {
                 Some(*con)
             }
             _ => None,
@@ -138,7 +142,10 @@ impl<'a> FnVerifier<'a> {
                 Some(Term::Const(val))
             }
             ExprKind::Bool(b) => Some(Term::Const(if *b { 1 } else { 0 })),
-            ExprKind::Local(l) => subst.get(l).cloned().or_else(|| Some(Term::Var(l.index() as u32))),
+            ExprKind::Local(l) => subst
+                .get(l)
+                .cloned()
+                .or_else(|| Some(Term::Var(l.index() as u32))),
             ExprKind::Prim { op, prim, args } => {
                 let [lhs, rhs] = &**args;
                 let lt = self.expr_to_term(lhs, subst, state)?;
@@ -185,14 +192,16 @@ impl<'a> FnVerifier<'a> {
                     }
                 }
                 if self.is_array_fn(func.id, "at") {
-                    if let (Some(arr), Some(idx)) = (targs.first().cloned(), targs.get(1).cloned()) {
+                    if let (Some(arr), Some(idx)) = (targs.first().cloned(), targs.get(1).cloned())
+                    {
                         let res = self.app(AppKey::ArrayAt, vec![arr, idx.clone()]);
                         self.trigger_quants_for(&idx, state);
                         return Some(res);
                     }
                 }
                 if self.is_array_fn(func.id, "get") {
-                    if let (Some(arr), Some(idx)) = (targs.first().cloned(), targs.get(1).cloned()) {
+                    if let (Some(arr), Some(idx)) = (targs.first().cloned(), targs.get(1).cloned())
+                    {
                         return Some(self.app(AppKey::ArrayGet, vec![arr, idx]));
                     }
                 }
@@ -205,7 +214,9 @@ impl<'a> FnVerifier<'a> {
                 let pure_args: Vec<Term> = targs
                     .into_iter()
                     .zip(info.params.iter())
-                    .filter(|(_, p)| p.role != buri_semantics::compiler::semantics::types::ParamRole::Ctx)
+                    .filter(|(_, p)| {
+                        p.role != buri_semantics::compiler::semantics::types::ParamRole::Ctx
+                    })
                     .map(|(t, _)| t)
                     .collect();
                 Some(self.app(AppKey::Fn(func.id), pure_args))
@@ -216,10 +227,7 @@ impl<'a> FnVerifier<'a> {
                 Some(self.app(AppKey::ArrayGet, vec![arr, idx]))
             }
             ExprKind::EnumLit {
-                con,
-                variant,
-                args,
-                ..
+                con, variant, args, ..
             } => {
                 let mut targs = Vec::with_capacity(args.len());
                 for a in args {
@@ -233,7 +241,8 @@ impl<'a> FnVerifier<'a> {
                 state.assume(Fact::Eq(len, Term::Const(elems.len() as i128)));
                 for (i, e) in elems.iter().enumerate() {
                     if let Some(et) = self.expr_to_term(e, subst, state) {
-                        let at_i = self.app(AppKey::ArrayAt, vec![arr.clone(), Term::Const(i as i128)]);
+                        let at_i =
+                            self.app(AppKey::ArrayAt, vec![arr.clone(), Term::Const(i as i128)]);
                         state.assume(Fact::Eq(at_i, et));
                     }
                 }
@@ -525,9 +534,21 @@ impl<'a> FnVerifier<'a> {
         match &pat.kind {
             PatKind::Wild => {}
             PatKind::Bind { local, sub } => {
-                let lt = Term::Var(local.index() as u32);
-                subst.insert(*local, lt.clone());
-                state.assume(Fact::Eq(lt.clone(), val.clone()));
+                // Keep direct SSA aliases for simple variables/constants so
+                // `App` terms like `xs.length()` share the exact same term
+                // identity without needing extra congruence indirection.
+                let lt = match val {
+                    Term::Var(_) | Term::Const(_) => {
+                        subst.insert(*local, val.clone());
+                        val.clone()
+                    }
+                    _ => {
+                        let v = Term::Var(local.index() as u32);
+                        subst.insert(*local, v.clone());
+                        state.assume(Fact::Eq(v.clone(), val.clone()));
+                        v
+                    }
+                };
                 self.assume_struct_invariants(&pat.ty, &lt, state);
                 if let Some(inner) = sub {
                     self.assume_pattern(inner, &lt, subst, state);
@@ -560,7 +581,10 @@ impl<'a> FnVerifier<'a> {
                     self.assume_pattern(&f.pattern, &ft, subst, state);
                     payload_terms.push(ft);
                 }
-                let ctor = self.app(AppKey::EnumVariant(*con, variant.index() as u32), payload_terms);
+                let ctor = self.app(
+                    AppKey::EnumVariant(*con, variant.index() as u32),
+                    payload_terms,
+                );
                 state.assume(Fact::Eq(val.clone(), ctor));
                 // Special case: matching `.Some(_)` on `xs.get(i)` proves `0 <= i < xs.length()`.
                 if *con == buri_semantics::compiler::semantics::types::TyConId::OPTION
@@ -587,7 +611,8 @@ impl<'a> FnVerifier<'a> {
                     state.assume(Fact::Eq(len, Term::Const(n)));
                 }
                 for (i, ep) in elems.iter().enumerate() {
-                    let elem_t = self.app(AppKey::ArrayAt, vec![val.clone(), Term::Const(i as i128)]);
+                    let elem_t =
+                        self.app(AppKey::ArrayAt, vec![val.clone(), Term::Const(i as i128)]);
                     self.assume_pattern(ep, &elem_t, subst, state);
                 }
             }
@@ -610,6 +635,18 @@ impl<'a> FnVerifier<'a> {
             }
         }
         self.diags.push(d);
+    }
+
+    fn verify_stmt(&mut self, s: &Stmt, subst: &mut HashMap<LocalId, Term>, state: &mut State) {
+        match s {
+            Stmt::Let { pattern, value, .. } => {
+                let val_t = self.verify_expr(value, subst, state);
+                self.assume_pattern(pattern, &val_t, subst, state);
+            }
+            Stmt::Expr(e) => {
+                let _ = self.verify_expr(e, subst, state);
+            }
+        }
     }
 
     /// Walk and verify an executable expression, returning the symbolic [`Term`]
@@ -639,15 +676,7 @@ impl<'a> FnVerifier<'a> {
                 .unwrap_or_else(|| Term::Var(l.index() as u32)),
             ExprKind::Block { stmts, tail } => {
                 for s in stmts {
-                    match s {
-                        Stmt::Let { pattern, value, .. } => {
-                            let val_t = self.verify_expr(value, subst, state);
-                            self.assume_pattern(pattern, &val_t, subst, state);
-                        }
-                        Stmt::Expr(e) => {
-                            let _ = self.verify_expr(e, subst, state);
-                        }
-                    }
+                    self.verify_stmt(s, subst, state);
                 }
                 match tail {
                     Some(t) => self.verify_expr(t, subst, state),
@@ -757,16 +786,14 @@ impl<'a> FnVerifier<'a> {
                 }
                 match op {
                     PrimOp::Div | PrimOp::Rem => {
-                        let goal = Fact::Ne(rt.clone(), Term::Const(0));
-                        if state.prove(&goal).is_some() {
+                        let non_zero = state.prove(&Fact::Ne(rt.clone(), Term::Const(0))).is_some();
+                        let no_min_neg1 = !prim.is_signed()
+                            || state
+                                .prove(&Fact::Ne(rt.clone(), Term::Const(-1)))
+                                .is_some()
+                            || state.prove_le(&Term::Const(0), &lt).is_some();
+                        if non_zero && no_min_neg1 {
                             self.out.safe_divs.insert(expr.span);
-                        } else {
-                            self.fail(
-                                expr.span,
-                                "divisor is non-zero (`rhs != 0`)".to_string(),
-                                state,
-                                Some(&rt),
-                            );
                         }
                         if *op == PrimOp::Div {
                             let res = Term::tdiv(lt.clone(), rt.clone());
@@ -857,10 +884,8 @@ impl<'a> FnVerifier<'a> {
                 }
                 let val = self.app(AppKey::StructCtor(*con), fterms.clone());
                 for (i, ft) in fterms.iter().enumerate() {
-                    let proj = self.app(
-                        AppKey::Field(*con, FieldId::declared(i)),
-                        vec![val.clone()],
-                    );
+                    let proj =
+                        self.app(AppKey::Field(*con, FieldId::declared(i)), vec![val.clone()]);
                     state.assume(Fact::Eq(proj, ft.clone()));
                 }
                 self.check_struct_invariants(*con, &val, expr.span, state);
@@ -934,7 +959,9 @@ impl<'a> FnVerifier<'a> {
                     {
                         let len = self.app(AppKey::ArrayLen, vec![arr.clone()]);
                         state.assume(Fact::Le(Term::Const(0), len.clone()));
-                        let ok_lo = state.prove(&Fact::Le(Term::Const(0), idx.clone())).is_some();
+                        let ok_lo = state
+                            .prove(&Fact::Le(Term::Const(0), idx.clone()))
+                            .is_some();
                         let ok_hi = state.prove(&Fact::Lt(idx.clone(), len)).is_some();
                         if ok_lo && ok_hi && all_req_ok {
                             self.out.unchecked_at.insert(expr.span);
@@ -1032,10 +1059,7 @@ impl<'a> FnVerifier<'a> {
                 tup
             }
             ExprKind::EnumLit {
-                con,
-                variant,
-                args,
-                ..
+                con, variant, args, ..
             } => {
                 let mut targs = Vec::with_capacity(args.len());
                 for a in args {
@@ -1043,9 +1067,7 @@ impl<'a> FnVerifier<'a> {
                 }
                 self.app(AppKey::EnumVariant(*con, variant.index() as u32), targs)
             }
-            ExprKind::Lambda {
-                params, body, ..
-            } => {
+            ExprKind::Lambda { params, body, .. } => {
                 // Verify the lambda body assuming struct invariants on its params.
                 let mut l_state = state.clone();
                 let mut l_sub = subst.clone();
@@ -1082,7 +1104,9 @@ impl<'a> FnVerifier<'a> {
             }
             ExprKind::Template { parts } => {
                 for p in parts {
-                    if let typed::TemplatePart::Hole(h) | typed::TemplatePart::Shown { value: h, .. } = p {
+                    if let typed::TemplatePart::Hole(h)
+                    | typed::TemplatePart::Shown { value: h, .. } = p
+                    {
                         let _ = self.verify_expr(h, subst, state);
                     }
                 }
@@ -1117,6 +1141,104 @@ impl<'a> FnVerifier<'a> {
 
     /// Opportunistically record proven non-overflowing integer operations so
     /// `--release` LLVM can emit `nsw`/`nuw` without rejecting ordinary code.
+    /// Check `ensures` clauses on the return value of `expr`, splitting across
+    /// tail `if`, `match`, and `block` branches so each branch uses its own
+    /// path-sensitive facts (e.g. `clamp`, `abs`, `min`, `max`).
+    fn verify_return_expr(
+        &mut self,
+        expr: &Expr,
+        subst: &mut HashMap<LocalId, Term>,
+        state: &mut State,
+        fc: &buri_semantics::compiler::semantics::typed::FnContracts,
+        body_params: &[LocalId],
+    ) {
+        if state.is_unreachable() {
+            return;
+        }
+        match &expr.kind {
+            ExprKind::Block { stmts, tail } => {
+                for s in stmts {
+                    self.verify_stmt(s, subst, state);
+                }
+                if let Some(t) = tail {
+                    self.verify_return_expr(t, subst, state, fc, body_params);
+                } else {
+                    let res = self.fresh_var();
+                    self.check_ensures(&res, state, fc, body_params);
+                }
+            }
+            ExprKind::If { cond, then, else_ } => {
+                let _ = self.verify_expr(cond, subst, state);
+                let mut s_then = state.clone();
+                let mut sub_then = subst.clone();
+                self.assume_bool(cond, true, &sub_then, &mut s_then);
+                if !s_then.is_unreachable() {
+                    self.verify_return_expr(then, &mut sub_then, &mut s_then, fc, body_params);
+                }
+                let mut s_else = state.clone();
+                let mut sub_else = subst.clone();
+                self.assume_bool(cond, false, &sub_else, &mut s_else);
+                if !s_else.is_unreachable() {
+                    self.verify_return_expr(else_, &mut sub_else, &mut s_else, fc, body_params);
+                }
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                let scrut_t = self.verify_expr(scrutinee, subst, state);
+                for arm in arms {
+                    let mut arm_state = state.clone();
+                    let mut arm_sub = subst.clone();
+                    self.assume_pattern(&arm.pattern, &scrut_t, &mut arm_sub, &mut arm_state);
+                    if let Some(g) = &arm.guard {
+                        let _ = self.verify_expr(g, &mut arm_sub, &mut arm_state);
+                        self.assume_bool(g, true, &arm_sub, &mut arm_state);
+                    }
+                    if arm_state.is_unreachable() {
+                        self.out.dead_arms.insert(arm.span);
+                        continue;
+                    }
+                    self.verify_return_expr(
+                        &arm.body,
+                        &mut arm_sub,
+                        &mut arm_state,
+                        fc,
+                        body_params,
+                    );
+                }
+            }
+            _ => {
+                let res = self.verify_expr(expr, subst, state);
+                self.check_ensures(&res, state, fc, body_params);
+            }
+        }
+    }
+
+    fn check_ensures(
+        &mut self,
+        result_term: &Term,
+        state: &mut State,
+        fc: &buri_semantics::compiler::semantics::typed::FnContracts,
+        body_params: &[LocalId],
+    ) {
+        let mut csub = HashMap::new();
+        for (cl, bl) in fc.params.iter().zip(body_params.iter()) {
+            csub.insert(*cl, Term::Var(bl.index() as u32));
+        }
+        if let Some(rl) = fc.ret_local {
+            csub.insert(rl, result_term.clone());
+        }
+        for ens in &fc.ensures {
+            if !self.prove_bool_expr(&ens.expr, &csub, state) {
+                let fname = self.checked.tables.fn_info(self.fid).name.clone();
+                self.fail(
+                    ens.span,
+                    format!("postcondition (`ensures`) of `{fname}`"),
+                    state,
+                    Some(result_term),
+                );
+            }
+        }
+    }
+
     fn record_opportunistic_no_overflow(
         &mut self,
         span: Span,
@@ -1127,8 +1249,12 @@ impl<'a> FnVerifier<'a> {
         let Some((min_v, max_v)) = int_prim_range(prim) else {
             return;
         };
-        let ok_lo = state.prove(&Fact::Le(Term::Const(min_v), term.clone())).is_some();
-        let ok_hi = state.prove(&Fact::Le(term.clone(), Term::Const(max_v))).is_some();
+        let ok_lo = state
+            .prove(&Fact::Le(Term::Const(min_v), term.clone()))
+            .is_some();
+        let ok_hi = state
+            .prove(&Fact::Le(term.clone(), Term::Const(max_v)))
+            .is_some();
         if ok_lo && ok_hi {
             self.out.no_overflow.insert(span);
         }
@@ -1226,7 +1352,9 @@ impl<'a> FnVerifier<'a> {
                         let c2 = state.prove(&Fact::Lt(cl.clone(), cur_m.clone())).is_some()
                             && state.prove(&Fact::Le(cl.clone(), nl.clone())).is_some();
                         let c0 = matches!(op, PrimOp::Eq | PrimOp::Le | PrimOp::Ge)
-                            && state.prove(&Fact::Lt(Term::Const(0), cur_m.clone())).is_some();
+                            && state
+                                .prove(&Fact::Lt(Term::Const(0), cur_m.clone()))
+                                .is_some();
                         c1 || c2 || c0
                     }
                 };
@@ -1299,31 +1427,12 @@ pub fn verify_fn(checked: &Checked, fid: FnId) -> (VerifiedFn, Vec<Diagnostic>) 
         }
     }
 
-    // Walk and verify the function body.
-    let result_term = v.verify_expr(&body.expr, &mut subst, &mut state);
-
-    // Check this function's `ensures` clauses on the returned value.
-    if let Some(fc) = &contracts {
-        if !fc.ensures.is_empty() {
-            let mut csub = HashMap::new();
-            for (cl, bl) in fc.params.iter().zip(body.params.iter()) {
-                csub.insert(*cl, Term::Var(bl.index() as u32));
-            }
-            if let Some(rl) = fc.ret_local {
-                csub.insert(rl, result_term.clone());
-            }
-            for ens in &fc.ensures {
-                if !v.prove_bool_expr(&ens.expr, &csub, &mut state) {
-                    let fname = checked.tables.fn_info(fid).name.clone();
-                    v.fail(
-                        ens.span,
-                        format!("postcondition (`ensures`) of `{fname}`"),
-                        &state,
-                        Some(&result_term),
-                    );
-                }
-            }
-        }
+    // Walk and verify the function body (checking `ensures` branch-sensitively
+    // across tail `if`/`match`/`block` expressions).
+    if let Some(fc) = contracts.as_ref().filter(|fc| !fc.ensures.is_empty()) {
+        v.verify_return_expr(&body.expr, &mut subst, &mut state, fc, &body.params);
+    } else {
+        let _ = v.verify_expr(&body.expr, &mut subst, &mut state);
     }
 
     (v.out, v.diags)

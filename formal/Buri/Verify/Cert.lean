@@ -4,7 +4,7 @@
 A tiny, self-contained kernel for checking arithmetic, congruence, and boolean
 verification certificates, mirrored 1-to-1 by `crates/verify/src/cert.rs`.
 
-The kernel checks a tree of 27 elementary proof rules (`Proof`) against a list
+The kernel checks a tree of 28 elementary proof rules (`Proof`) against a list
 of assumed facts (`env : List Fact`) and returns `some f` when the proof
 establishes `f` (or `none` when any side condition fails).
 
@@ -75,7 +75,7 @@ inductive Fact where
   | boolFalse (t : Term)
   deriving Repr
 
-/-- Proof certificates checked by `check` (27 rules). -/
+/-- Proof certificates checked by `check` (28 rules). -/
 inductive Proof where
   | given (idx : Nat)
   | refl (t : Term)
@@ -104,6 +104,7 @@ inductive Proof where
   | contradictionLt (p : Proof) (goal : Fact)
   | contradictionEqNe (pEq pNe : Proof) (goal : Fact)
   | contradictionBool (pT pF : Proof) (goal : Fact)
+  | leNeToLt (pLe pNe : Proof)
   deriving Repr
 
 /-- Custom induction principle for the nested inductive `Proof`. -/
@@ -138,13 +139,14 @@ theorem Proof.ind' {motive : Proof → Prop}
     (contradictionLt : ∀ p goal, motive p → motive (.contradictionLt p goal))
     (contradictionEqNe : ∀ pEq pNe goal, motive pEq → motive pNe → motive (.contradictionEqNe pEq pNe goal))
     (contradictionBool : ∀ pT pF goal, motive pT → motive pF → motive (.contradictionBool pT pF goal))
+    (leNeToLt : ∀ pLe pNe, motive pLe → motive pNe → motive (.leNeToLt pLe pNe))
     : ∀ p, motive p :=
   fun p =>
     Proof.rec (motive_1 := motive) (motive_2 := fun ps => ∀ q ∈ ps, motive q)
       given refl sym transEq cong subst constLe constNe eqToLe ltToLeSucc leSuccToLt
       ltToLe ltToNe neSym transLe transLtLe transLeLt addLe mulConstLe mulNonNegBounds
       mulNonNeg linearNorm tdivShrink tdivNonNeg contradictionLt contradictionEqNe
-      contradictionBool
+      contradictionBool leNeToLt
       (fun _ h => absurd h List.not_mem_nil)
       (fun _ _ ihHd ihTl q hq => by
         rcases List.mem_cons.mp hq with rfl | h'
@@ -826,6 +828,11 @@ def check (env : List Fact) : Proof → Option Fact
       | some (.boolTrue t), some (.boolFalse t') =>
           if Term.beq t t' then some goal else none
       | _, _ => none
+  | .leNeToLt pLe pNe =>
+      match check env pLe, check env pNe with
+      | some (.le a b), some (.ne a' b') =>
+          if Term.beq a a' && Term.beq b b' then some (.lt a b) else none
+      | _, _ => none
 
 def checkEqList (env : List Fact) : List Proof → Option (List Term × List Term)
   | [] => some ([], [])
@@ -1442,6 +1449,34 @@ theorem check_sound (env : List Fact) (p : Proof) (f : Fact)
               have htt' : t = t' := (Term.beq_iff t t').mp heq
               subst htt'
               exact False.elim (ihT (.boolTrue t) h1 (ihF (.boolFalse t) h2))
+            · simp at h
+          | _ => simp at h
+        | _ => simp at h
+  | leNeToLt pLe pNe ihLe ihNe =>
+    simp only [check] at h
+    cases h1 : check env pLe with
+    | none => rw [h1] at h; simp at h
+    | some f1 =>
+      rw [h1] at h
+      cases h2 : check env pNe with
+      | none => rw [h2] at h; simp at h
+      | some f2 =>
+        rw [h2] at h
+        cases f1 with
+        | le a b =>
+          cases f2 with
+          | ne a' b' =>
+            simp only at h
+            split at h
+            · rename_i heq
+              simp only [Bool.and_eq_true, Term.beq_iff] at heq
+              rcases heq with ⟨rfl, rfl⟩
+              simp only [Option.some.injEq] at h
+              subst h
+              have hle := ihLe (.le a b) h1
+              have hne := ihNe (.ne a b) h2
+              simp only [Fact.holds] at hle hne ⊢
+              omega
             · simp at h
           | _ => simp at h
         | _ => simp at h

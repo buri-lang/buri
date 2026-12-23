@@ -299,6 +299,7 @@ mod tests {
             instances: Default::default(),
             engine: Vec::new(),
             runtime_seeks: Vec::new(),
+            verified: Default::default(),
             stylesheet: String::new(),
             inline_styles: false,
             inline_animations: false,

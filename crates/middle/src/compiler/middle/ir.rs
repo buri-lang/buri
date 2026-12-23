@@ -679,6 +679,10 @@ pub enum BinOp {
     Div,
     /// Takes the sign of the dividend.
     Rem,
+    /// Division statically proven safe (divisor != 0 and no signed MIN / -1).
+    DivUnchecked,
+    /// Remainder statically proven safe (divisor != 0 and no signed MIN % -1).
+    RemUnchecked,
     BitAnd,
     BitOr,
     BitXor,
@@ -720,6 +724,8 @@ impl BinOp {
             BinOp::MulChecked => "mulv",
             BinOp::Div => "div",
             BinOp::Rem => "rem",
+            BinOp::DivUnchecked => "divu",
+            BinOp::RemUnchecked => "remu",
             BinOp::BitAnd => "and",
             BinOp::BitOr => "or",
             BinOp::BitXor => "xor",

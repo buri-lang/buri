@@ -290,6 +290,10 @@ FAIL //lib/money  test/cents.buri  "pads the cents place"
   stay per suite. `test { backends }`, `timeout_seconds` or `--output=` opts a
   suite out.
 
+## State-machine model checking
+
+Import `core/testing/statemachine` to explore bounded reachable state graphs over immutable Buri types and check `invariants` and `stepInvariants` (replaces external TLA+ specs). Call `statemachine.explore(ctx, spec)` to fail the test with a minimal counterexample trace, or `statemachine.run(ctx, spec)` to inspect `Result<Summary, Violation<S>>`.
+
 ## Lint findings about tests
 
 - `empty-test-suite`: a `test` block with no `sources`.

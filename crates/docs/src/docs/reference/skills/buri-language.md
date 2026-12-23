@@ -281,6 +281,10 @@ Lambdas capture by value. The one exception is the effect capture rule in the
 - Float `==` is an equivalence, so `NaN == NaN`; `<` and friends stay IEEE-754.
   `compare` is a total order: `-0.0` equals `0.0`, and every `NaN` is last.
 
+## Contracts and invariants
+
+Functions accept `requires (cond)`, `ensures (cond)` (naming the result `return`), and paired `recurses (expr increases|decreases)` + `terminates (cond)`. Structs accept `invariant (cond)` inside `{ ... }` using `self`. Contracts can use `forall (i: Int) (cond => body)` and must be pure. `list.at(i)` requires `0 <= i && i < self.length()` and elides bounds checks in verified `--release` builds. Run `buri verify //...` or `buri docs guides/verification`.
+
 ## Conventions
 
 `UpperCamelCase` types and variants, `lowerCamelCase` functions and bindings,

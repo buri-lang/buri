@@ -22,17 +22,26 @@ pub enum Term {
 }
 
 impl Term {
-    #[allow(clippy::should_implement_trait, reason = "AST constructor mirroring Lean Term.add")]
+    #[allow(
+        clippy::should_implement_trait,
+        reason = "AST constructor mirroring Lean Term.add"
+    )]
     pub fn add(a: Term, b: Term) -> Term {
         Term::Add(Box::new(a), Box::new(b))
     }
 
-    #[allow(clippy::should_implement_trait, reason = "AST constructor mirroring Lean Term.sub")]
+    #[allow(
+        clippy::should_implement_trait,
+        reason = "AST constructor mirroring Lean Term.sub"
+    )]
     pub fn sub(a: Term, b: Term) -> Term {
         Term::Sub(Box::new(a), Box::new(b))
     }
 
-    #[allow(clippy::should_implement_trait, reason = "AST constructor mirroring Lean Term.mul")]
+    #[allow(
+        clippy::should_implement_trait,
+        reason = "AST constructor mirroring Lean Term.mul"
+    )]
     pub fn mul(a: Term, b: Term) -> Term {
         Term::Mul(Box::new(a), Box::new(b))
     }
@@ -54,9 +63,7 @@ impl Term {
             Term::Sub(a, b) => Term::sub(a.subst(lhs, rhs), b.subst(lhs, rhs)),
             Term::Mul(a, b) => Term::mul(a.subst(lhs, rhs), b.subst(lhs, rhs)),
             Term::TDiv(a, b) => Term::tdiv(a.subst(lhs, rhs), b.subst(lhs, rhs)),
-            Term::App(id, args) => {
-                Term::App(*id, args.iter().map(|a| a.subst(lhs, rhs)).collect())
-            }
+            Term::App(id, args) => Term::App(*id, args.iter().map(|a| a.subst(lhs, rhs)).collect()),
         }
     }
 }
@@ -92,8 +99,14 @@ pub enum Proof {
     Refl(Term),
     Sym(Box<Proof>),
     TransEq(Box<Proof>, Box<Proof>),
-    Cong { fn_id: u32, args: Vec<Proof> },
-    Subst { eq: Box<Proof>, target: Box<Proof> },
+    Cong {
+        fn_id: u32,
+        args: Vec<Proof>,
+    },
+    Subst {
+        eq: Box<Proof>,
+        target: Box<Proof>,
+    },
     ConstLe(i128, i128),
     ConstNe(i128, i128),
     EqToLe(Box<Proof>),
@@ -101,23 +114,39 @@ pub enum Proof {
     LeSuccToLt(Box<Proof>),
     LtToLe(Box<Proof>),
     LtToNe(Box<Proof>),
+    LeNeToLt(Box<Proof>, Box<Proof>),
     NeSym(Box<Proof>),
     TransLe(Box<Proof>, Box<Proof>),
     TransLtLe(Box<Proof>, Box<Proof>),
     TransLeLt(Box<Proof>, Box<Proof>),
     AddLe(Box<Proof>, Box<Proof>),
-    MulConstLe { k: i128, inner: Box<Proof> },
+    MulConstLe {
+        k: i128,
+        inner: Box<Proof>,
+    },
     MulNonNegBounds {
         a_lo: Box<Proof>,
         a_hi: Box<Proof>,
         b_lo: Box<Proof>,
         b_hi: Box<Proof>,
     },
-    MulNonNeg { a_lo: Box<Proof>, b_lo: Box<Proof> },
+    MulNonNeg {
+        a_lo: Box<Proof>,
+        b_lo: Box<Proof>,
+    },
     LinearNorm(Term, Term),
-    TDivShrink { a_pos: Box<Proof>, b_ge2: Box<Proof> },
-    TDivNonNeg { a_nn: Box<Proof>, b_pos: Box<Proof> },
-    ContradictionLt { p: Box<Proof>, goal: Fact },
+    TDivShrink {
+        a_pos: Box<Proof>,
+        b_ge2: Box<Proof>,
+    },
+    TDivNonNeg {
+        a_nn: Box<Proof>,
+        b_pos: Box<Proof>,
+    },
+    ContradictionLt {
+        p: Box<Proof>,
+        goal: Fact,
+    },
     ContradictionEqNe {
         p_eq: Box<Proof>,
         p_ne: Box<Proof>,
@@ -282,6 +311,10 @@ pub fn check(env: &[Fact], proof: &Proof) -> Option<Fact> {
             Fact::Lt(a, b) => Some(Fact::Ne(a, b)),
             _ => None,
         },
+        Proof::LeNeToLt(p_le, p_ne) => match (check(env, p_le)?, check(env, p_ne)?) {
+            (Fact::Le(a1, b1), Fact::Ne(a2, b2)) if a1 == a2 && b1 == b2 => Some(Fact::Lt(a1, b1)),
+            _ => None,
+        },
         Proof::NeSym(p) => match check(env, p)? {
             Fact::Ne(a, b) => Some(Fact::Ne(b, a)),
             _ => None,
@@ -403,7 +436,10 @@ pub mod sexpr {
             let line_no = line_idx.saturating_add(1);
             let cols: Vec<&str> = line.split('\t').collect();
             if cols.len() != 5 {
-                return Err(format!("line {line_no}: expected 5 columns, got {}", cols.len()));
+                return Err(format!(
+                    "line {line_no}: expected 5 columns, got {}",
+                    cols.len()
+                ));
             }
             let id: u32 = cols
                 .first()
@@ -573,6 +609,9 @@ pub mod sexpr {
                 "lt_to_le_succ" => Proof::LtToLeSucc(Box::new(self.proof()?)),
                 "le_succ_to_lt" => Proof::LeSuccToLt(Box::new(self.proof()?)),
                 "lt_to_le" => Proof::LtToLe(Box::new(self.proof()?)),
+                "le_ne_to_lt" | "le-ne-to-lt" => {
+                    Proof::LeNeToLt(Box::new(self.proof()?), Box::new(self.proof()?))
+                }
                 "lt_to_ne" => Proof::LtToNe(Box::new(self.proof()?)),
                 "ne_sym" => Proof::NeSym(Box::new(self.proof()?)),
                 "trans_le" => Proof::TransLe(Box::new(self.proof()?), Box::new(self.proof()?)),

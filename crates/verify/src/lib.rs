@@ -118,8 +118,8 @@ mod tests {
 
     #[test]
     fn lean_cert_vectors_agree_with_rust_checker() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../formal/vectors/cert.txt");
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../formal/vectors/cert.txt");
         let text = std::fs::read_to_string(&path).expect("read formal/vectors/cert.txt");
         let vectors = sexpr::parse_vectors(&text).expect("parse cert vectors");
         assert!(vectors.len() >= 90, "expected >= 90 cert vectors");
@@ -157,7 +157,10 @@ mod tests {
         s.assume(Fact::Le(Term::Const(0), lo.clone()));
         s.assume(Fact::Lt(lo.clone(), hi.clone()));
         s.assume(Fact::Le(hi.clone(), len.clone()));
-        let mid_expr = Term::add(lo.clone(), Term::tdiv(Term::sub(hi.clone(), lo.clone()), Term::Const(2)));
+        let mid_expr = Term::add(
+            lo.clone(),
+            Term::tdiv(Term::sub(hi.clone(), lo.clone()), Term::Const(2)),
+        );
         s.assume(Fact::Eq(mid.clone(), mid_expr));
 
         let p_lo = s.prove(&Fact::Le(Term::Const(0), mid.clone()));

@@ -4,7 +4,7 @@ import Buri
 # Verification certificate test-vector generator
 
 Runs `Buri.Verify.check` over a deterministic corpus of valid and intentionally
-invalid proof certificates covering every single one of the 27 `Proof`
+invalid proof certificates covering every single one of the 28 `Proof`
 constructors (plus multi-step composite derivations) and writes the verdicts to
 `formal/vectors/cert.txt`, where `cli/tests/vectors/lean.rs` replays them
 against `crates/verify/src/cert.rs`.
@@ -86,6 +86,8 @@ def renderProof : Proof → String
       s!"(contradiction_eq_ne {renderProof pEq} {renderProof pNe} {renderFact goal})"
   | .contradictionBool pT pF goal =>
       s!"(contradiction_bool {renderProof pT} {renderProof pF} {renderFact goal})"
+  | .leNeToLt pLe pNe =>
+      s!"(le-ne-to-lt {renderProof pLe} {renderProof pNe})"
 
 def renderProofList : List Proof → String
   | [] => ""
@@ -385,7 +387,21 @@ def cases : List Case :=
       env := [.boolFalse x, .boolTrue x],
       proof := .contradictionBool (.given 0) (.given 1) (.eq x y) },
 
-    -- 28. Multi-step composite certificates
+    -- 28. leNeToLt
+    { name := "le_ne_to_lt_ok", expectOk := true,
+      env := [.le x y, .ne x y],
+      proof := .leNeToLt (.given 0) (.given 1) },
+    { name := "le_ne_to_lt_err_mismatch", expectOk := false,
+      env := [.le x y, .ne x z],
+      proof := .leNeToLt (.given 0) (.given 1) },
+    { name := "le_ne_to_lt_err_flipped_ne", expectOk := false,
+      env := [.le x y, .ne y x],
+      proof := .leNeToLt (.given 0) (.given 1) },
+    { name := "le_ne_to_lt_err_wrong_kind", expectOk := false,
+      env := [.lt x y, .ne x y],
+      proof := .leNeToLt (.given 0) (.given 1) },
+
+    -- 29. Multi-step composite certificates
     { name := "composite_strict_ne_via_trans", expectOk := true,
       env := [.lt x y, .le y z],
       proof := .neSym (.ltToNe (.transLtLe (.given 0) (.given 1))) },
@@ -458,7 +474,8 @@ def header : List String :=
     "#             | (tdiv_shrink <proof> <proof>) | (tdiv_non_neg <proof> <proof>)",
     "#             | (contradiction_lt <proof> <fact>)",
     "#             | (contradiction_eq_ne <proof> <proof> <fact>)",
-    "#             | (contradiction_bool <proof> <proof> <fact>)" ]
+    "#             | (contradiction_bool <proof> <proof> <fact>)",
+    "#             | (le-ne-to-lt <proof> <proof>)" ]
 
 def renderCase (id : Nat) (tc : Case) : IO String := do
   let res := check tc.env tc.proof

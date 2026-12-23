@@ -19,6 +19,7 @@ command.
 | `buri run <target> [-- args]` | build one binary and execute it |
 | `buri format [paths or targets]` | format `.buri` sources and build files |
 | `buri lint [targets]` | static checks beyond type checking |
+| `buri verify [targets]` | statically verify contracts, invariants, and termination |
 | `buri gen [targets]` | regenerate the fields of a `BUILD.buri` that restate the sources |
 | `buri query <expr>` | ask about the build graph |
 | `buri docs [topic]` | the language, the build system, and this CLI |
@@ -52,7 +53,7 @@ passing it elsewhere is an error that names them.
 |---|---|---|
 | `--release` / `--debug` | build, test, run | optimize and minify, or the readable default. Exclusive. |
 | `--output=<selector>` | build, test, run | which output to build — `--output=node`, `--output=native/linux-x86_64` — or, on `test`, which backend a suite runs on: `js` or `native` |
-| `--force` | build, test, run | ignore the cache and run the action; on `test`, rerun the suites but keep the cached builds |
+| `--force` | build, test, run, verify | ignore the cache and run the action; on `test`, rerun the suites but keep the cached builds |
 | `--explain` | build, test, run | one line per action: whether it ran or the cache served it, and the key |
 | `--check-reproducible` | build | build twice in separate directories and compare byte for byte |
 | `--filter=<substring>` | test | run only the tests whose name contains this |
@@ -62,7 +63,7 @@ passing it elsewhere is an error that names them.
 | `--check` | format, gen, docs | report what would change and exit 1, writing nothing |
 | `--fix` | lint | apply the findings that have one mechanical answer |
 | `--format=<human\|markdown\|json>` | docs | how a page is printed |
-| `--dense` | build, test, run, lint, docs | fewer tokens: headings and examples only, and on a build, diagnostics without the explanation under them |
+| `--dense` | build, test, run, lint, verify, docs | fewer tokens: headings and examples only, and on a build, diagnostics without the explanation under them |
 | `--outputs` | clean | remove build outputs but keep the action cache |
 | `--self-check` | version | type-check the embedded standard library against itself |
 

@@ -501,19 +501,13 @@ impl<'a, 'b> Infer<'a, 'b> {
                     self.error_expr(span)
                 }
             },
-            V::ReturnValue { span } => {
-                if self.in_ensures {
-                    match self.lookup_local("return") {
-                        Some(l) => {
-                            typed::Expr::new(typed::ExprKind::Local(l), self.local_ty(l), span)
-                        }
-                        None => self.error_expr(span),
-                    }
-                } else {
+            V::ReturnValue { span } => match self.lookup_local("return") {
+                Some(l) => typed::Expr::new(typed::ExprKind::Local(l), self.local_ty(l), span),
+                None => {
                     self.templated("return-outside-ensures", span);
                     self.error_expr(span)
                 }
-            }
+            },
             V::Forall {
                 name,
                 name_span,
@@ -3511,12 +3505,11 @@ impl<'a, 'b> Infer<'a, 'b> {
                 let usable = prim
                     .filter(|p| (p.is_integer() || p.is_float()) && (!bitwise || p.is_integer()));
                 if let Some(p) = usable {
-                    if matches!(prim_op, typed::PrimOp::Div | typed::PrimOp::Rem) && p.is_integer()
+                    if matches!(prim_op, typed::PrimOp::Div | typed::PrimOp::Rem)
+                        && p.is_integer()
+                        && is_zero(&r)
                     {
-                        self.needs_verify = true;
-                        if is_zero(&r) {
-                            self.report_zero_divisor(r.span);
-                        }
+                        self.report_zero_divisor(r.span);
                     }
                     return typed::Expr::new(
                         typed::ExprKind::Prim {

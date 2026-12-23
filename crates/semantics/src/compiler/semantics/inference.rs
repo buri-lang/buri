@@ -193,8 +193,8 @@ fn check_fn_contracts_one(c: &mut Checker, fid: FnId) {
                 });
             }
             tree::ContractKind::Ensures(e_id) => {
-                let r_local = *ret_local
-                    .get_or_insert_with(|| inf.new_local("return", ret_ty, clause.span));
+                let r_local =
+                    *ret_local.get_or_insert_with(|| inf.new_local("return", ret_ty, clause.span));
                 let ens_scope = inf.push_scope();
                 inf.bind("return", r_local);
                 inf.in_ensures = true;
@@ -426,9 +426,9 @@ fn is_structurally_recursive(fid: FnId, body: &typed::Body) -> bool {
     typed::walk(&body.expr, &mut |e| {
         if let typed::ExprKind::CallFn { func, args } = &e.kind {
             if func.id == fid {
-                let has_sub = args
-                    .iter()
-                    .any(|a| matches!(a.kind, typed::ExprKind::Local(l) if sub_locals.contains(&l)));
+                let has_sub = args.iter().any(
+                    |a| matches!(a.kind, typed::ExprKind::Local(l) if sub_locals.contains(&l)),
+                );
                 if !has_sub {
                     all_smaller = false;
                 }
@@ -578,7 +578,13 @@ fn check_fn_body(c: &mut Checker, fid: FnId) -> Option<std::sync::Arc<typed::Bod
     inf.self_con = self_ty;
     inf.in_effect_impl = in_effect_impl;
     inf.in_main = in_main;
-    inf.needs_verify = inf.c.fn_contracts.contains_key(&fid);
+    inf.needs_verify = inf.c.fn_contracts.contains_key(&fid)
+        || params.iter().any(|(_, ty, _, _)| {
+            matches!(
+                ty.kind(),
+                TyKind::Con(con, _) if inf.c.struct_invariants.contains_key(con)
+            )
+        });
     let _body = inf.push_scope();
     inf.params.reserve_exact(params.len());
     for (name, ty, span, role) in params {

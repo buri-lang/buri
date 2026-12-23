@@ -86,8 +86,14 @@ impl State {
                     self.contradiction = Some(Contradiction::EqNe(proof.clone(), ne_p));
                 }
                 let sym = Proof::Sym(Box::new(proof.clone()));
-                self.eqs.entry(a.clone()).or_default().push((b.clone(), proof.clone()));
-                self.eqs.entry(b.clone()).or_default().push((a.clone(), sym.clone()));
+                self.eqs
+                    .entry(a.clone())
+                    .or_default()
+                    .push((b.clone(), proof.clone()));
+                self.eqs
+                    .entry(b.clone())
+                    .or_default()
+                    .push((a.clone(), sym.clone()));
                 // `a == b` implies `a <= b` and `b <= a`.
                 let ab = Proof::EqToLe(Box::new(proof.clone()));
                 let ba = Proof::EqToLe(Box::new(sym));
@@ -127,8 +133,16 @@ impl State {
                     self.contradiction = Some(Contradiction::EqNe(eq_p, proof.clone()));
                 }
                 let sym = Proof::NeSym(Box::new(proof.clone()));
-                self.nes.insert((a.clone(), b.clone()), proof);
-                self.nes.insert((b, a), sym);
+                self.nes.insert((a.clone(), b.clone()), proof.clone());
+                self.nes.insert((b.clone(), a.clone()), sym.clone());
+                // `a <= b && a != b => a < b` (and symmetrically `b <= a && b != a => b < a`).
+                if let Some(p_le) = self.prove_le(&a, &b) {
+                    let lt_p = Proof::LeNeToLt(Box::new(p_le), Box::new(proof));
+                    self.record(Fact::Lt(a.clone(), b.clone()), lt_p);
+                } else if let Some(p_le) = self.prove_le(&b, &a) {
+                    let lt_p = Proof::LeNeToLt(Box::new(p_le), Box::new(sym));
+                    self.record(Fact::Lt(b, a), lt_p);
+                }
             }
             Fact::Le(a, b) => {
                 self.add_le_edge(a.clone(), b.clone(), 0, proof.clone());
@@ -140,6 +154,11 @@ impl State {
                 }
                 // If `a + k <= b` or `a - k <= b`, also record the normalized edge.
                 self.record_affine_le(&a, &b, &proof);
+                // If `a != b` is already known, tighten to `a < b`.
+                if let Some(p_ne) = self.nes.get(&(a.clone(), b.clone())).cloned() {
+                    let lt_p = Proof::LeNeToLt(Box::new(proof), Box::new(p_ne));
+                    self.record(Fact::Lt(a.clone(), b.clone()), lt_p);
+                }
                 // If `b <= a` was already known and `a != b` is known, contradiction.
                 self.check_interval_contradiction(&a);
                 self.check_interval_contradiction(&b);
@@ -256,10 +275,8 @@ impl State {
                         Term::add(Term::Const(*hi_v), Term::Const(1)),
                         Term::Const(hi1),
                     );
-                    let succ_le = Proof::TransLe(
-                        Box::new(Proof::EqToLe(Box::new(norm))),
-                        Box::new(c_le),
-                    );
+                    let succ_le =
+                        Proof::TransLe(Box::new(Proof::EqToLe(Box::new(norm))), Box::new(c_le));
                     let hi_lt_lo = Proof::LeSuccToLt(Box::new(succ_le));
                     let lt_self = Proof::TransLeLt(Box::new(le), Box::new(hi_lt_lo));
                     self.contradiction = Some(Contradiction::LtSelf(lt_self));
@@ -324,10 +341,8 @@ impl State {
             let p1 = Proof::EqToLe(Box::new(eq_base_lhs));
             self.add_le_edge(base.clone(), lhs.clone(), k, p1);
             if let Some(neg_k) = k.checked_neg() {
-                let norm2 = Proof::LinearNorm(
-                    Term::add(rhs.clone(), Term::Const(neg_k)),
-                    base.clone(),
-                );
+                let norm2 =
+                    Proof::LinearNorm(Term::add(rhs.clone(), Term::Const(neg_k)), base.clone());
                 let p_lhs_add = Proof::Subst {
                     eq: Box::new(Proof::Sym(Box::new(eq_proof.clone()))),
                     target: Box::new(Proof::EqToLe(Box::new(norm2))),
@@ -358,10 +373,8 @@ impl State {
                         (**lo_t).clone(),
                         Term::add((**lo_t).clone(), Term::Const(0)),
                     );
-                    let p_lo_rhs = Proof::TransLe(
-                        Box::new(Proof::EqToLe(Box::new(norm_lo))),
-                        Box::new(lo_le),
-                    );
+                    let p_lo_rhs =
+                        Proof::TransLe(Box::new(Proof::EqToLe(Box::new(norm_lo))), Box::new(lo_le));
                     let p_lo_lhs = Proof::TransLe(
                         Box::new(p_lo_rhs),
                         Box::new(Proof::EqToLe(Box::new(Proof::Sym(Box::new(
@@ -402,10 +415,8 @@ impl State {
                                 Box::new(Proof::EqToLe(Box::new(eq_proof.clone()))),
                                 Box::new(Proof::ConstLe(1, 1)),
                             );
-                            let lhs_succ_le_hi = Proof::TransLe(
-                                Box::new(lhs_add1),
-                                Box::new(rhs_succ_le_hi),
-                            );
+                            let lhs_succ_le_hi =
+                                Proof::TransLe(Box::new(lhs_add1), Box::new(rhs_succ_le_hi));
                             self.add_le_edge(lhs.clone(), (**hi_t).clone(), 1, lhs_succ_le_hi);
                         }
                     }
@@ -508,10 +519,8 @@ impl State {
                             Term::Const(prod),
                             Term::mul(Term::Const(*k), Term::Const(lb)),
                         );
-                        let p = Proof::TransLe(
-                            Box::new(Proof::EqToLe(Box::new(norm))),
-                            Box::new(mp),
-                        );
+                        let p =
+                            Proof::TransLe(Box::new(Proof::EqToLe(Box::new(norm))), Box::new(mp));
                         return Some((prod, p));
                     }
                 }
@@ -587,10 +596,8 @@ impl State {
                             Term::mul(Term::Const(*k), Term::Const(hb)),
                             Term::Const(prod),
                         );
-                        let p = Proof::TransLe(
-                            Box::new(mp),
-                            Box::new(Proof::EqToLe(Box::new(norm))),
-                        );
+                        let p =
+                            Proof::TransLe(Box::new(mp), Box::new(Proof::EqToLe(Box::new(norm))));
                         return Some((prod, p));
                     }
                 }
@@ -612,10 +619,7 @@ impl State {
                         Term::mul(Term::Const(ha), Term::Const(hb)),
                         Term::Const(prod),
                     );
-                    let p = Proof::TransLe(
-                        Box::new(mp),
-                        Box::new(Proof::EqToLe(Box::new(norm))),
-                    );
+                    let p = Proof::TransLe(Box::new(mp), Box::new(Proof::EqToLe(Box::new(norm))));
                     return Some((prod, p));
                 }
                 None
@@ -668,9 +672,7 @@ impl State {
                 ) else {
                     continue;
                 };
-                if &edge.to == dst
-                    && answer.as_ref().is_none_or(|(o, _)| next_off > *o)
-                {
+                if &edge.to == dst && answer.as_ref().is_none_or(|(o, _)| next_off > *o) {
                     answer = Some((next_off, combined.clone()));
                 }
                 let improve = best.get(&edge.to).is_none_or(|(o, _)| next_off > *o);
@@ -865,32 +867,32 @@ impl State {
                 }
             }
         }
-        // Check `eval_lo(b - a) >= 0` -> `a <= b` (for `Sub` expressions like `hi - (mid + 1) <= hi - lo`).
-        if let (Term::Sub(a1, a2), Term::Sub(b1, b2)) = (a, b) {
-            if a1 == b1 {
-                // `a1 - a2 <= a1 - b2` iff `b2 <= a2`
-                if let Some(p_b2_a2) = self.prove_le(b2, a2) {
-                    // Add `a1 - a2 - b2` to both sides? Simpler: `0 <= a2 - b2`, no:
-                    // `b2 <= a2` => `(a1 - a2) + b2 <= (a1 - a2) + a2 == a1` => nope, need `-a2 <= -b2`.
-                    // Actually `b2 <= a2` => `a1 + (-a2)` vs `a1 + (-b2)` via `AddLe` doesn't negate directly;
-                    // instead if `a2 == b2 + k` with `k >= 0`, `a1 - (b2 + k) + k == a1 - b2`!
-                    let _ = p_b2_a2;
+        // Difference inequalities: `(a1 - a2) + ka <= (b1 - b2) + kb`, e.g.
+        // `mid - lo + 1 <= hi - lo` and `(hi - (mid + 1)) + 1 <= hi - lo`.
+        if let (Term::Sub(a1, a2), Term::Sub(b1, b2)) = (&ba, &bb) {
+            if let Some(dk) = ka.checked_sub(kb) {
+                // Strategy 1: `a1 + dk <= b1` and `b2 <= a2`.
+                let u1 = if dk == 0 {
+                    (**a1).clone()
+                } else {
+                    Term::add((**a1).clone(), Term::Const(dk))
+                };
+                if let (Some(p_pos), Some(p_neg)) = (self.prove_le(&u1, b1), self.prove_le(b2, a2))
+                {
+                    if let Some(p) = prove_sub_le(&u1, a2, b1, b2, kb, p_pos, p_neg, a, b) {
+                        return Some(p);
+                    }
                 }
-            }
-            // Check via `find_diff_path(b2, a2)` when `a1 == b1`:
-            if a1 == b1 {
-                if let Some((off, p_b2_a2)) = self.find_diff_path(b2, a2) {
-                    if off >= 0 {
-                        // `b2 + off <= a2`, add `(a1 - a2 - b2)`? Even simpler:
-                        // `b2 + 0 <= b2 + off <= a2`, then add `a`:
-                        // `a + b2 <= a + a2 == a1`, wait we want `a <= b1 - b2`.
-                        // Notice `(a1 - a2) + a2 == a1` and `b2 + off <= a2` -> doesn't isolate `b1 - b2` without negating `b2`.
-                        // Handled cleanly if we record `a1 - a2` vs `b1 - b2` via `a + b2 <= b + b2`:
-                        // Wait: we don't have sub-cancellation in `cert`, ONLY `AddLe`!
-                        // Wait: `AddLe` CAN prove `a <= b` if we add `(-b2)`? YES!
-                        // `LinearNorm` can rewrite `(a1 - a2) + (a2 - b2) == a1 - b2`!
-                        // Wait: we need `0 <= a2 - b2`, and `b2 + off <= a2` has `b2` on the left!
-                        let _ = p_b2_a2;
+                // Strategy 2: `a1 <= b1` and `b2 + dk <= a2`.
+                let v2 = if dk == 0 {
+                    (**b2).clone()
+                } else {
+                    Term::add((**b2).clone(), Term::Const(dk))
+                };
+                if let (Some(p_pos), Some(p_neg)) = (self.prove_le(a1, b1), self.prove_le(&v2, a2))
+                {
+                    if let Some(p) = prove_sub_le(a1, a2, b1, &v2, ka, p_pos, p_neg, a, b) {
+                        return Some(p);
                     }
                 }
             }
@@ -901,6 +903,12 @@ impl State {
     pub fn prove_lt(&self, a: &Term, b: &Term) -> Option<Proof> {
         if let Some(p) = self.known.get(&Fact::Lt(a.clone(), b.clone())) {
             return Some(p.clone());
+        }
+        // `a <= b && a != b => a < b` (only consult direct `nes` to avoid `prove_lt <-> prove_ne` cycle)
+        if let Some(p_ne) = self.nes.get(&(a.clone(), b.clone())).cloned() {
+            if let Some(p_le) = self.prove_le(a, b) {
+                return Some(Proof::LeNeToLt(Box::new(p_le), Box::new(p_ne)));
+            }
         }
         // `a < b` iff `a + 1 <= b`, so reduce to `prove_le(a + 1, b)` + `LeSuccToLt`!
         let a_plus_1 = Term::add(a.clone(), Term::Const(1));
@@ -956,6 +964,44 @@ fn split_offset(t: &Term) -> Option<(Term, i128)> {
         },
         _ => None,
     }
+}
+
+/// Combine `u1 <= v1` (`p_pos`) and `v2 <= u2` (`p_neg`) into `a <= b`, where
+/// `a == (u1 - u2) + shift_k` and `b == (v1 - v2) + shift_k` linearly.
+#[allow(clippy::too_many_arguments)]
+fn prove_sub_le(
+    u1: &Term,
+    u2: &Term,
+    v1: &Term,
+    v2: &Term,
+    shift_k: i128,
+    p_pos: Proof,
+    p_neg: Proof,
+    a: &Term,
+    b: &Term,
+) -> Option<Proof> {
+    let neg_u2 = Term::sub(Term::Const(0), u2.clone());
+    let neg_v2 = Term::sub(Term::Const(0), v2.clone());
+    let shift = Term::sub(neg_u2.clone(), v2.clone());
+    let p_shift_refl = Proof::EqToLe(Box::new(Proof::Refl(shift.clone())));
+    let p_added = Proof::AddLe(Box::new(p_neg), Box::new(p_shift_refl));
+    let p_negated = Proof::TransLe(
+        Box::new(Proof::TransLe(
+            Box::new(Proof::EqToLe(Box::new(Proof::LinearNorm(
+                neg_u2.clone(),
+                Term::add(v2.clone(), shift.clone()),
+            )))),
+            Box::new(p_added),
+        )),
+        Box::new(Proof::EqToLe(Box::new(Proof::LinearNorm(
+            Term::add(u2.clone(), shift),
+            neg_v2.clone(),
+        )))),
+    );
+    let lhs_raw = Term::add(u1.clone(), neg_u2);
+    let rhs_raw = Term::add(v1.clone(), neg_v2);
+    let p_diff = Proof::AddLe(Box::new(p_pos), Box::new(p_negated));
+    add_const_both_sides(&lhs_raw, &rhs_raw, shift_k, p_diff, a, b)
 }
 
 /// Given `proof` of `lhs <= rhs`, adds `Const(k)` to both sides and normalizes

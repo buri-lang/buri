@@ -16,7 +16,8 @@ from "platform/effect" import { Allocator };
 
 impl Str {
     /// The number of Unicode scalar values, not the number of UTF-8 bytes.
-    export fn length(self): Int;
+    export fn length(self): Int
+        ensures (return >= 0);
 
     export fn isEmpty(self): Bool {
         self.length() == 0

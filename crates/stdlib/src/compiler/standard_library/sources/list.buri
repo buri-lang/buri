@@ -15,7 +15,8 @@ from "platform/effect" import { Allocator };
 // --- Pure: no context parameter at all --------------------------------------
 
 impl<T> [T] {
-    export fn length(self): Int;
+    export fn length(self): Int
+        ensures (return >= 0);
 
     export fn isEmpty(self): Bool {
         self.length() == 0
@@ -24,6 +25,11 @@ impl<T> [T] {
     /// Indexing yields `Option<T>`. There is no way to index out of bounds and
     /// no way to panic by indexing.
     export fn get(self, index: Int): Option<T>;
+
+    /// Direct indexed access when bounds are proven (`0 <= index && index < self.length()`).
+    /// Traps at runtime in dev builds and omits the bounds check in verified release builds.
+    export fn at(self, index: Int): T
+        requires (0 <= index && index < self.length());
 
     export fn first(self): Option<T> {
         self.get(0)
@@ -192,7 +198,8 @@ impl<T: Ordered> [T] {
 // --- Deterministic: bounded by <C: Allocator> ------------------------------------
 
 impl<A> [A] {
-    export fn map<B, C: Allocator>(self, ctx: C, transform: fn(A) => B): [B];
+    export fn map<B, C: Allocator>(self, ctx: C, transform: fn(A) => B): [B]
+        ensures (return.length() == self.length());
 
     export fn mapCtx<B, C: Allocator>(self, ctx: C, transform: fn(C, A) => B): [B];
 
@@ -331,19 +338,24 @@ impl<A> [A] {
 }
 
 impl<T> [T] {
-    export fn filter<C: Allocator>(self, ctx: C, keep: fn(T) => Bool): [T];
+    export fn filter<C: Allocator>(self, ctx: C, keep: fn(T) => Bool): [T]
+        ensures (0 <= return.length() && return.length() <= self.length());
 
     export fn filterCtx<C: Allocator>(self, ctx: C, keep: fn(C, T) => Bool): [T];
 
-    export fn concat<C: Allocator>(self, ctx: C, other: [T]): [T];
+    export fn concat<C: Allocator>(self, ctx: C, other: [T]): [T]
+        ensures (return.length() == self.length() + other.length());
 
-    export fn push<C: Allocator>(self, ctx: C, item: T): [T];
+    export fn push<C: Allocator>(self, ctx: C, item: T): [T]
+        ensures (return.length() == self.length() + 1);
 
-    export fn reverse<C: Allocator>(self, ctx: C): [T];
+    export fn reverse<C: Allocator>(self, ctx: C): [T]
+        ensures (return.length() == self.length());
 
     /// Ordering is a value you pass, so the tie-break is explicit and reviewable.
     /// The sort is stable.
-    export fn sortBy<C: Allocator>(self, ctx: C, order: fn(T, T) => Order): [T];
+    export fn sortBy<C: Allocator>(self, ctx: C, order: fn(T, T) => Order): [T]
+        ensures (return.length() == self.length());
 }
 
 impl<T: Ordered> [T] {

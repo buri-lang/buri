@@ -3661,7 +3661,7 @@ impl<'a> Parser<'a> {
         while !self.list_ended(close) && !self.declaration_follows(TokenKind::Ident, open) {
             let docs = self.docs();
             let start = self.span();
-            if self.eat_keyword(Keyword::Invariant) {
+            let what = if self.eat_keyword(Keyword::Invariant) {
                 let lparen = self.expect(Punctuation::LParen)?;
                 let expr = self.expr()?;
                 self.expect_close(Punctuation::RParen, "`invariant` clause", lparen)?;
@@ -3669,6 +3669,7 @@ impl<'a> Parser<'a> {
                     expr,
                     span: start.to(self.prev_span()),
                 });
+                "a struct invariant"
             } else {
                 let exported = self.eat_keyword(Keyword::Export);
                 let name = self.expect_ident()?;
@@ -3681,8 +3682,9 @@ impl<'a> Parser<'a> {
                     span: start.to(self.prev_span()),
                     docs,
                 });
-            }
-            if !self.more_elements(close, "a struct member", starts_struct_member) {
+                "a record field"
+            };
+            if !self.more_elements(close, what, starts_struct_member) {
                 break;
             }
         }
@@ -5289,7 +5291,8 @@ impl<'a> Parser<'a> {
                     body,
                 });
                 Ok((
-                    self.tree.push(Kind::Forall, [idx, 0, 0, 0], start.to(end), at),
+                    self.tree
+                        .push(Kind::Forall, [idx, 0, 0, 0], start.to(end), at),
                     read,
                 ))
             }
