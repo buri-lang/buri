@@ -860,6 +860,7 @@ fn the_pgo_training_has_the_test_jobs_tools() {
         "procps-ng",
         "util-linux-misc",
         "rustup target add x86_64-unknown-linux-musl",
+        "rustup target add aarch64-unknown-linux-musl",
         "su-exec builder",
         "PATH=\"$PWD/$out:$PATH\" sh .github/pgo.sh",
     ] {

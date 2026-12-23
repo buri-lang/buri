@@ -19,12 +19,12 @@
 #
 # The PGO training runs the e2e suites, and a test that fails trains less of
 # the compiler. So the training gets what ci.yml's test job has: node and bun
-# at the pinned versions, mold, LLVM's binary tools, the x86_64 musl standard
-# library for the cross tests, procps's `ps` and util-linux's `script` (busybox
-# has neither as the suites use them), and lld with its resident linker. And it
-# runs as the checkout's owner, not root, whom no permission refuses, so the
-# tests of unwritable files hold. The build outputs then belong to the runner's
-# user too.
+# at the pinned versions, mold, LLVM's binary tools, the x86_64 and aarch64 musl
+# standard libraries for the cross tests, procps's `ps` and util-linux's
+# `script` (busybox has neither as the suites use them), and lld with its
+# resident linker. And it runs as the checkout's owner, not root, whom no
+# permission refuses, so the tests of unwritable files hold. The build outputs
+# then belong to the runner's user too.
 set -eu
 target=$1
 if [ "$(id -u)" = 0 ]; then
@@ -75,6 +75,7 @@ rustup-init -y --profile minimal --default-toolchain none --no-modify-path
 . "$HOME/.cargo/env"
 rustup toolchain install
 rustup target add x86_64-unknown-linux-musl
+rustup target add aarch64-unknown-linux-musl
 # The lld the archive ships, built first so the training links through it and
 # its resident linker, as ci.yml's test job does. The workflow caches it.
 out="target/$target/release/libexec"
