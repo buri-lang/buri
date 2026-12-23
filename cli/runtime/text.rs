@@ -1764,6 +1764,110 @@ pub unsafe extern "C" fn buri_rt_str_lines(
     unsafe { out.write(split_byte(base, ptr, s, ascii, b'\n')) }
 }
 
+/// `str.words(self, ctx) -> [Str]` — split on JavaScript whitespace (`\s`,
+/// matching `character.isSpace` and `$str_words`), dropping empty pieces.
+///
+/// # Safety
+/// `ptr` covers `len` bytes; `out` is writable and aligned for a [`BuriList`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buri_rt_str_words(
+    base: *mut u8,
+    ptr: *const u8,
+    len: u64,
+    out: *mut BuriList,
+) {
+    // SAFETY: the caller promises `len` readable bytes.
+    let s = unsafe { view(ptr, len) };
+    let ascii = len & BURI_RT_STR_ASCII;
+    if ascii != 0 || s.is_ascii() {
+        let mut count = 0usize;
+        let mut in_word = false;
+        for &b in s {
+            if ascii_space(b) {
+                in_word = false;
+            } else if !in_word {
+                count += 1;
+                in_word = true;
+            }
+        }
+        if count == 0 {
+            // SAFETY: the caller promises a writable, aligned destination.
+            unsafe {
+                out.write(BuriList {
+                    ptr: std::ptr::null_mut(),
+                    len: 0,
+                })
+            };
+            return;
+        }
+        let stride = size_of::<BuriStr>();
+        let block = buri_rt_alloc((count.saturating_mul(stride)) as u64);
+        let mut at = block.cast::<BuriStr>();
+        let mut i = 0usize;
+        let n = s.len();
+        while i < n {
+            while i < n && s.get(i).is_some_and(|&b| ascii_space(b)) {
+                i += 1;
+            }
+            let start = i;
+            while i < n && s.get(i).is_some_and(|&b| !ascii_space(b)) {
+                i += 1;
+            }
+            if i > start {
+                // SAFETY: `start..i` is inside `base`'s block, and `block` holds
+                // exactly `count` `BuriStr` slots.
+                let element = BuriStr {
+                    base,
+                    ptr: unsafe { ptr.add(start) },
+                    len: ((i - start) as u64) | BURI_RT_STR_ASCII,
+                };
+                // SAFETY: `at` stays within the `count` slots just allocated.
+                unsafe {
+                    at.write(element);
+                    at = at.add(1);
+                }
+            }
+        }
+        // SAFETY: `base` is the live block every view points into.
+        unsafe { crate::memory::incref_by(base, count as u64) };
+        // SAFETY: the caller promises a writable, aligned destination.
+        unsafe {
+            out.write(BuriList {
+                ptr: block,
+                len: count as u64,
+            })
+        };
+        return;
+    }
+    let mut pieces = Pieces::new();
+    let mut word_start: Option<usize> = None;
+    let mut byte_at = 0usize;
+    for chunk in s.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            let next = byte_at.saturating_add(c.len_utf8());
+            if is_js_space(c) {
+                if let Some(start) = word_start.take() {
+                    pieces.push((start, byte_at));
+                }
+            } else if word_start.is_none() {
+                word_start = Some(byte_at);
+            }
+            byte_at = next;
+        }
+        if !chunk.invalid().is_empty() {
+            if word_start.is_none() {
+                word_start = Some(byte_at);
+            }
+            byte_at = byte_at.saturating_add(chunk.invalid().len());
+        }
+    }
+    if let Some(start) = word_start {
+        pieces.push((start, byte_at));
+    }
+    // SAFETY: every range came from `s`, inside `base`'s block.
+    unsafe { out.write(list_of_views(base, ptr, 0, pieces.as_slice())) }
+}
+
 /// `str.replace(self, ctx, needle, replacement) -> Str`.
 ///
 /// An empty needle answers the receiver unchanged — `$str_replace`'s guard,
@@ -2883,5 +2987,49 @@ mod tests {
             crate::memory::buri_rt_free(mixed.base);
             crate::memory::buri_rt_free(plain.base);
         }
+    }
+
+    #[test]
+    fn words_splits_on_js_whitespace_for_ascii_and_unicode() {
+        let run = |input: &str| -> Vec<String> {
+            let owned = str_of(input);
+            let mut out = BuriList {
+                ptr: std::ptr::null_mut(),
+                len: 0,
+            };
+            // SAFETY: `owned` is a live block, and `out` is writable.
+            unsafe { buri_rt_str_words(owned.base, owned.ptr, owned.len, &raw mut out) };
+            let mut res = Vec::with_capacity(out.len as usize);
+            for i in 0..out.len as usize {
+                // SAFETY: `out.ptr` holds `out.len` `BuriStr` elements.
+                let el = unsafe { &*out.ptr.add(i * size_of::<BuriStr>()).cast::<BuriStr>() };
+                // SAFETY: each element is a live view into `owned.base`.
+                res.push(String::from_utf8_lossy(unsafe { el.bytes() }).into_owned());
+                // SAFETY: release the element's reference to `owned.base`.
+                unsafe { buri_rt_decref(el.base, None) };
+            }
+            if !out.ptr.is_null() {
+                // SAFETY: `out.ptr` is the spine allocated by `buri_rt_str_words`.
+                unsafe { crate::memory::buri_rt_free(out.ptr) };
+            }
+            // SAFETY: release our original reference to `owned.base`.
+            unsafe { buri_rt_decref(owned.base, None) };
+            res
+        };
+        assert_eq!(run(""), Vec::<String>::new());
+        assert_eq!(run("   \t\n\r\x0b\x0c  "), Vec::<String>::new());
+        assert_eq!(
+            run("  one  two\tthree\nfour  "),
+            vec!["one", "two", "three", "four"]
+        );
+        assert_eq!(
+            run("a\u{3000}b\u{a0}c\u{feff}d\u{85}e\u{200b}f"),
+            vec!["a", "b", "c", "d\u{85}e\u{200b}f"]
+        );
+        let many: String = (0..25).map(|i| format!("w{i} ")).collect();
+        let got = run(&many);
+        assert_eq!(got.len(), 25);
+        assert_eq!(got.first().map(String::as_str), Some("w0"));
+        assert_eq!(got.last().map(String::as_str), Some("w24"));
     }
 }

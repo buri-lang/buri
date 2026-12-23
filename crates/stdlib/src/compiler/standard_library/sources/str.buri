@@ -427,9 +427,7 @@ impl Str {
     ///
     /// Whitespace is `character.isSpace`, which is the set JavaScript's `\s`
     /// matches.
-    export fn words<C: Allocator>(self, ctx: C): [Str] {
-        wordsFrom(ctx, self, 0, list.empty<Str>())
-    }
+    export fn words<C: Allocator>(self, ctx: C): [Str];
 
     /// How many bytes this string takes in UTF-8, which is what `core/bytes`'
     /// `toUtf8` produces and what a `Content-Length` counts.
@@ -535,30 +533,6 @@ fn limitedFrom<C: Allocator>(
                 limitedFrom(ctx, halves.1, separator, left - 1, acc.push(ctx, halves.0))
             },
         }
-    }
-}
-
-fn wordsFrom<C: Allocator>(ctx: C, text: Str, at: Int, acc: [Str]): [Str] {
-    let start = spanSpace(text, at);
-    if (start >= text.length()) {
-        acc
-    } else {
-        let end = spanWord(text, start);
-        wordsFrom(ctx, text, end, acc.push(ctx, text.slice(start, end)))
-    }
-}
-
-fn spanSpace(text: Str, at: Int): Int {
-    match (text.charAt(at)) {
-        .None => at,
-        .Some(c) => if (c.isSpace()) { spanSpace(text, at + 1) } else { at },
-    }
-}
-
-fn spanWord(text: Str, at: Int): Int {
-    match (text.charAt(at)) {
-        .None => at,
-        .Some(c) => if (c.isSpace()) { at } else { spanWord(text, at + 1) },
     }
 }
 
