@@ -988,6 +988,8 @@ fn starts_expr(t: TokenKind) -> bool {
         | TokenKind::KeywordTrue
         | TokenKind::KeywordFalse
         | TokenKind::KeywordSelfValue
+        | TokenKind::KeywordReturn
+        | TokenKind::KeywordForall
         | TokenKind::KeywordCtx
         | TokenKind::KeywordIf
         | TokenKind::KeywordMatch
@@ -1010,15 +1012,20 @@ fn starts_expr(t: TokenKind) -> bool {
         | TokenKind::KeywordDerive
         | TokenKind::KeywordEffect
         | TokenKind::KeywordElse
+        | TokenKind::KeywordEnsures
         | TokenKind::KeywordEnum
         | TokenKind::KeywordExport
         | TokenKind::KeywordFor
         | TokenKind::KeywordFrom
         | TokenKind::KeywordImpl
         | TokenKind::KeywordImport
+        | TokenKind::KeywordInvariant
         | TokenKind::KeywordLet
+        | TokenKind::KeywordRecurses
+        | TokenKind::KeywordRequires
         | TokenKind::KeywordSelfType
         | TokenKind::KeywordStruct
+        | TokenKind::KeywordTerminates
         | TokenKind::KeywordTest
         | TokenKind::KeywordTrait
         | TokenKind::KeywordType
@@ -1105,6 +1112,15 @@ fn starts_field_pattern(t: TokenKind) -> bool {
 /// `..` rest.
 fn starts_element_pattern(t: TokenKind) -> bool {
     starts_pattern(t) || matches!(t, TokenKind::DotDot)
+}
+
+/// Whether a token can begin a declared struct member: a field (`export` or
+/// name) or an `invariant (...)` clause.
+fn starts_struct_member(t: TokenKind) -> bool {
+    matches!(
+        t,
+        TokenKind::Ident | TokenKind::KeywordExport | TokenKind::KeywordInvariant
+    )
 }
 
 /// Whether a token can begin a declared field: a name, or the `export` that
@@ -3450,6 +3466,68 @@ impl<'a> Parser<'a> {
             .edit(through_the_gap, "");
     }
 
+    /// Parse zero or more function contract clauses (`requires`, `ensures`,
+    /// `recurses`, `terminates`) after the return type and before `{` or `;`.
+    #[cold]
+    #[inline(never)]
+    fn fn_contracts(&mut self) -> PResult<u32> {
+        let at = self.tree.len_of::<Contract>();
+        loop {
+            let start = self.span();
+            let kind = match self.peek() {
+                TokenKind::KeywordRequires => {
+                    self.bump();
+                    let open = self.expect(Punctuation::LParen)?;
+                    let expr = self.expr()?;
+                    self.expect_close(Punctuation::RParen, "`requires` clause", open)?;
+                    ContractKind::Requires(expr)
+                }
+                TokenKind::KeywordEnsures => {
+                    self.bump();
+                    let open = self.expect(Punctuation::LParen)?;
+                    let expr = self.expr()?;
+                    self.expect_close(Punctuation::RParen, "`ensures` clause", open)?;
+                    ContractKind::Ensures(expr)
+                }
+                TokenKind::KeywordRecurses => {
+                    self.bump();
+                    let open = self.expect(Punctuation::LParen)?;
+                    let expr = self.expr()?;
+                    let dir_span = self.span();
+                    let dir_name = self.expect_ident()?;
+                    let dir = match self.slice(dir_name.span) {
+                        "increases" => RecurseDir::Increases,
+                        "decreases" => RecurseDir::Decreases,
+                        found => {
+                            let found = found.to_string();
+                            self.expected(
+                                dir_span,
+                                "`increases` or `decreases`",
+                                format!("`{found}`"),
+                                "write `increases` or `decreases` after the expression in `recurses (...)`",
+                            );
+                            return Err(Bail);
+                        }
+                    };
+                    self.expect_close(Punctuation::RParen, "`recurses` clause", open)?;
+                    ContractKind::Recurses { expr, dir }
+                }
+                TokenKind::KeywordTerminates => {
+                    self.bump();
+                    let open = self.expect(Punctuation::LParen)?;
+                    let expr = self.expr()?;
+                    self.expect_close(Punctuation::RParen, "`terminates` clause", open)?;
+                    ContractKind::Terminates(expr)
+                }
+                _ => break,
+            };
+            let span = start.to(self.prev_span());
+            self.tree.add(Contract { kind, span });
+        }
+        let list = self.tree.since::<Contract>(at);
+        Ok(self.tree.push_contract_list(list))
+    }
+
     /// From after the `fn`, which the caller has read.
     fn fn_decl(&mut self, exported: bool, docs: Docs, start: Span) -> PResult<FnDecl> {
         let name = self.expect_ident()?;
@@ -3461,6 +3539,19 @@ impl<'a> Parser<'a> {
         // (SPEC 9), which is what keeps inference local to a body.
         self.expect(Punctuation::Colon)?;
         let ret = self.ty()?;
+        let contracts = if self.is(Punctuation::LBrace) || self.is(Punctuation::Semi) {
+            NONE
+        } else if matches!(
+            self.peek(),
+            TokenKind::KeywordRequires
+                | TokenKind::KeywordEnsures
+                | TokenKind::KeywordRecurses
+                | TokenKind::KeywordTerminates
+        ) {
+            self.fn_contracts()?
+        } else {
+            NONE
+        };
 
         let body = if self.is(Punctuation::LBrace) {
             Some(self.block("function body")?)
@@ -3489,6 +3580,7 @@ impl<'a> Parser<'a> {
             generics,
             params,
             ret,
+            contracts,
             body,
             exported,
             span,
@@ -3514,6 +3606,7 @@ impl<'a> Parser<'a> {
             generics,
             params,
             ret,
+            contracts: NONE,
             body: None,
             exported: false,
             span: start.to(end),
@@ -3525,7 +3618,7 @@ impl<'a> Parser<'a> {
         let name = self.expect_ident()?;
         let generics = self.generic_params()?;
 
-        let body = if self.is(Punctuation::LParen) {
+        let (body, invariants) = if self.is(Punctuation::LParen) {
             let open = self.bump();
             // Tuple struct. Fields carry the same `export` marker.
             let at = self.tree.len_of::<TupleField>();
@@ -3550,18 +3643,19 @@ impl<'a> Parser<'a> {
             // Tuple-struct declarations are terminated with `;`; record-struct
             // declarations are not.
             self.expect_terminator("a `struct` declaration")?;
-            StructBody::Tuple(self.tree.since(at))
+            (StructBody::Tuple(self.tree.since(at)), List::default())
         } else {
             let open = self.expect(Punctuation::LBrace)?;
-            let fields = self.field_decls(Punctuation::RBrace, true, open)?;
+            let (fields, invariants) = self.struct_members(Punctuation::RBrace, open)?;
             self.expect_close(Punctuation::RBrace, "`struct` body", open)?;
-            StructBody::Record(fields)
+            (StructBody::Record(fields), invariants)
         };
         let span = start.to(self.prev_span());
         Ok(StructDecl {
             name,
             generics,
             body,
+            invariants,
             exported,
             span,
             docs,
@@ -3569,14 +3663,63 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// A struct's fields carry their own `export`; a variant's payload fields
-    /// take the enum's, so writing one there is the `variant-export` error.
-    fn field_decls(
+    /// A record struct's members: fields and optional `invariant (...)` clauses.
+    fn struct_members(
         &mut self,
         close: Punctuation,
-        per_field_export: bool,
         open: Span,
-    ) -> PResult<List<FieldDecl>> {
+    ) -> PResult<(List<FieldDecl>, List<Invariant>)> {
+        let fields_at = self.tree.len_of::<FieldDecl>();
+        let mut invs_at: Option<u32> = None;
+        while !self.list_ended(close) && !self.declaration_follows(TokenKind::Ident, open) {
+            let docs = self.docs();
+            let start = self.span();
+            let what = if self.peek() == TokenKind::KeywordInvariant {
+                self.parse_struct_invariant(start, &mut invs_at)?;
+                "a struct invariant"
+            } else {
+                let exported = self.eat_keyword(Keyword::Export);
+                let name = self.expect_ident()?;
+                self.expect(Punctuation::Colon)?;
+                let ty = self.ty()?;
+                self.tree.add(FieldDecl {
+                    exported,
+                    name,
+                    ty,
+                    span: start.to(self.prev_span()),
+                    docs,
+                });
+                "a record field"
+            };
+            if !self.more_elements(close, what, starts_struct_member) {
+                break;
+            }
+        }
+        let invs = match invs_at {
+            Some(at) => self.tree.since(at),
+            None => List::default(),
+        };
+        Ok((self.tree.since(fields_at), invs))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn parse_struct_invariant(&mut self, start: Span, invs_at: &mut Option<u32>) -> PResult<()> {
+        self.bump();
+        let _ = invs_at.get_or_insert_with(|| self.tree.len_of::<Invariant>());
+        let lparen = self.expect(Punctuation::LParen)?;
+        let expr = self.expr()?;
+        self.expect_close(Punctuation::RParen, "`invariant` clause", lparen)?;
+        self.tree.add(Invariant {
+            expr,
+            span: start.to(self.prev_span()),
+        });
+        Ok(())
+    }
+
+    /// A variant's record payload fields take the enum's visibility, so writing
+    /// `export` on one is the `variant-export` error.
+    fn field_decls(&mut self, close: Punctuation, open: Span) -> PResult<List<FieldDecl>> {
         let at = self.tree.len_of::<FieldDecl>();
         while !self.list_ended(close) && !self.declaration_follows(TokenKind::Ident, open) {
             let docs = self.docs();
@@ -3588,31 +3731,19 @@ impl<'a> Parser<'a> {
             };
             let name_start = self.span();
             let name = self.expect_ident()?;
-            let exported = match keyword {
-                Some(keyword) if !per_field_export => {
-                    self.variant_export(keyword, name_start);
-                    false
-                }
-                other => other.is_some(),
-            };
+            if let Some(keyword) = keyword {
+                self.variant_export(keyword, name_start);
+            }
             self.expect(Punctuation::Colon)?;
             let ty = self.ty()?;
             self.tree.add(FieldDecl {
-                exported,
+                exported: false,
                 name,
                 ty,
                 span: start.to(self.prev_span()),
                 docs,
             });
-            if !self.more_elements(
-                close,
-                if per_field_export {
-                    "a record field"
-                } else {
-                    "a variant payload field"
-                },
-                starts_field,
-            ) {
+            if !self.more_elements(close, "a variant payload field", starts_field) {
                 break;
             }
         }
@@ -3706,7 +3837,7 @@ impl<'a> Parser<'a> {
             VariantPayload::Tuple(tys)
         } else if self.is(Punctuation::LBrace) {
             let open = self.bump();
-            let fields = self.field_decls(Punctuation::RBrace, false, open)?;
+            let fields = self.field_decls(Punctuation::RBrace, open)?;
             self.expect_close(Punctuation::RBrace, "variant field list", open)?;
             VariantPayload::Record(fields)
         } else {
@@ -5076,6 +5207,37 @@ impl<'a> Parser<'a> {
         }
     }
 
+    #[cold]
+    #[inline(never)]
+    fn parse_forall(&mut self, start: Span, at: u32) -> PResult<Read<ExprId>> {
+        let (_, read) = self.take();
+        let open_bind = self.expect(Punctuation::LParen)?;
+        let name = self.expect_ident()?;
+        self.expect(Punctuation::Colon)?;
+        let ty = self.ty()?;
+        self.expect_close(Punctuation::RParen, "`forall` binder", open_bind)?;
+        let open_body = self.expect(Punctuation::LParen)?;
+        let first = self.expr()?;
+        let (cond, body) = if self.eat(Punctuation::FatArrow) {
+            let second = self.expr()?;
+            (first.0, second)
+        } else {
+            (NONE, first)
+        };
+        let end = self.expect_close(Punctuation::RParen, "`forall` body", open_body)?;
+        let idx = self.tree.push_forall(crate::parsing::flat::ForallData {
+            name: Location::of(name.span),
+            ty,
+            cond,
+            body,
+        });
+        Ok((
+            self.tree
+                .push(Kind::Forall, [idx, 0, 0, 0], start.to(end), at),
+            read,
+        ))
+    }
+
     fn primary_expr(&mut self) -> PResult<Read<ExprId>> {
         let at = self.tree.next_node();
         let start = self.span();
@@ -5141,6 +5303,11 @@ impl<'a> Parser<'a> {
                 let (span, read) = self.take();
                 Ok((self.tree.push(Kind::SelfValue, [0; 4], span, at), read))
             }
+            TokenKind::KeywordReturn => {
+                let (span, read) = self.take();
+                Ok((self.tree.push(Kind::ReturnValue, [0; 4], span, at), read))
+            }
+            TokenKind::KeywordForall => self.parse_forall(start, at),
             TokenKind::KeywordCtx => {
                 let (span, read) = self.take();
                 Ok((self.tree.push(Kind::Ctx, [0; 4], span, at), read))
@@ -6515,5 +6682,58 @@ mod tests {
             "forty thousand errors cost {large} instructions, {ratio:.2} times the {small} \
              twenty thousand did"
         );
+    }
+
+    #[test]
+    fn contracts_and_invariants_parse_and_format() {
+        let src = "\
+export struct Span {
+    export start: Int,
+    export end: Int,
+    invariant (self.start >= 0),
+    invariant (self.start <= self.end),
+}
+
+export fn clamp(x: Int, lo: Int, hi: Int): Int
+    requires (lo <= hi)
+    ensures (lo <= return && return <= hi)
+{
+    if (x < lo) { lo } else if (x > hi) { hi } else { x }
+}
+
+fn scan(xs: [Int], i: Int): Bool
+    requires (0 <= i && i <= xs.length())
+    recurses (i increases)
+    terminates (i == xs.length())
+    ensures (forall (k: Int) (0 <= k && k < xs.length() => xs.at(k) >= 0))
+{
+    true
+}
+";
+        let p = parse(src, FileId(0));
+        assert!(p.errors.is_empty(), "unexpected errors: {:?}", p.errors);
+        assert_eq!(p.module.items.len(), 3);
+        let Item::Struct(s) = &p.module.items[0] else {
+            panic!("expected struct");
+        };
+        assert_eq!(p.module.tree.list(s.invariants).len(), 2);
+        let Item::Fn(clamp) = &p.module.items[1] else {
+            panic!("expected fn clamp");
+        };
+        assert_eq!(p.module.tree.fn_contracts(clamp.contracts).len(), 2);
+        let Item::Fn(scan) = &p.module.items[2] else {
+            panic!("expected fn scan");
+        };
+        assert_eq!(p.module.tree.fn_contracts(scan.contracts).len(), 4);
+
+        let formatted = crate::formatting::source(src).expect("formatted");
+        let reparsed = parse(&formatted, FileId(0));
+        assert!(
+            reparsed.errors.is_empty(),
+            "formatted code failed to reparse:\n{formatted}\nerrors: {:?}",
+            reparsed.errors
+        );
+        let formatted2 = crate::formatting::source(&formatted).expect("idempotent");
+        assert_eq!(formatted, formatted2, "formatter is not idempotent");
     }
 }

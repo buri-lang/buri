@@ -22,9 +22,25 @@ use crate::parsing::tree;
 use crate::profile::Tally;
 
 pub fn check_all(c: &mut Checker) {
+    // Check struct invariants and function contracts before constants, named
+    // contexts, and bodies so every expression marks `needs_verify` whenever it
+    // calls a function with `requires` or constructs a struct with invariants.
+    // Skip entirely when no own module declares any contract or invariant.
+    let base_fns = c.base_fn_count();
+    let any_contracts = c
+        .own_module_ids()
+        .any(|m| c.module(m).ast.tree.has_contracts());
+    if any_contracts {
+        check_all_struct_invariants(c);
+        for fid in c.tables.fns.ids().skip(base_fns) {
+            if c.tables.fn_info(fid).has_contracts {
+                check_fn_contracts(c, fid);
+            }
+        }
+    }
     // What a base checked is already in the tables this checker started from.
     let (consts, ctx_decls) = c.base_counts();
-    // Constants first: a module-level `let` may be referenced from any body.
+    // Constants before bodies: a module-level `let` may be referenced from any body.
     for id in c.tables.consts.ids().skip(consts) {
         check_const(c, id);
     }
@@ -45,8 +61,445 @@ pub fn check_all(c: &mut Checker) {
             check_fn(c, fid);
         }
     }
+    if any_contracts {
+        check_contract_termination(c, base_fns);
+    }
     check_tests(c);
     check_bodies_the_extractor_folds(c);
+}
+
+#[cold]
+#[inline(never)]
+fn check_all_struct_invariants(c: &mut Checker) {
+    let mods: Vec<ModuleId> = c
+        .own_module_ids()
+        .filter(|&m| c.module(m).ast.tree.has_contracts())
+        .collect();
+    for module in mods {
+        let structs: Vec<(String, Vec<tree::Invariant>)> = {
+            let m = &c.module(module).ast;
+            m.items
+                .iter()
+                .filter_map(|item| match item {
+                    tree::Item::Struct(d) if !d.invariants.is_empty() => Some((
+                        m.tree.name(d.name).to_string(),
+                        m.tree.list(d.invariants).to_vec(),
+                    )),
+                    _ => None,
+                })
+                .collect()
+        };
+        for (name_text, invs) in structs {
+            let con = match c.scopes.get(module).own.get(&name_text) {
+                Some(&Sym::Ty(con)) => con,
+                _ => continue,
+            };
+            let ast_mod = &c.loaded.module(module).ast;
+            spell_as(ast_mod, || {
+                check_struct_invariants_one(c, module, con, &invs)
+            });
+        }
+    }
+}
+
+fn check_struct_invariants_one(
+    c: &mut Checker,
+    module: ModuleId,
+    con: TyConId,
+    invs: &[tree::Invariant],
+) {
+    let tc = c.tables.tycon(con);
+    let generics: std::sync::Arc<[GenericInfo]> = tc.generics.clone().into();
+    let targs: Vec<Ty> = (0..generics.len()).map(|i| Ty::param(i as u32)).collect();
+    let self_ty = Ty::con(con, targs);
+    let bool_ty = c.tables.prim(Prim::Bool);
+    c.self_scope = Some(self_ty);
+    let mut inf = Infer::new(c, module, generics, bool_ty);
+    inf.self_con = Some(con);
+    inf.in_contract = true;
+    let _scope = inf.push_scope();
+    let self_local = inf.bind_new(Name::new("self"), self_ty, Span::NONE);
+    inf.note_capture_risk(self_local, &self_ty);
+    let mut clauses = Vec::with_capacity(invs.len());
+    for inv in invs {
+        let e = inf.check_expr(inv.expr, Some(&bool_ty));
+        let es = e.span;
+        inf.unify_at(es, &e.ty, &bool_ty, "`invariant` expects");
+        clauses.push(typed::ContractClause {
+            expr: e,
+            span: inv.span,
+        });
+    }
+    {
+        let mut exprs: Vec<&mut typed::Expr> = clauses.iter_mut().map(|c| &mut c.expr).collect();
+        inf.finalize_contract_exprs(&mut exprs);
+    }
+    let locals = std::mem::take(&mut inf.locals);
+    drop(inf);
+    c.self_scope = None;
+    c.struct_invariants.insert(
+        con,
+        std::sync::Arc::new(typed::StructInvariants {
+            locals,
+            self_local,
+            clauses,
+        }),
+    );
+}
+
+#[cold]
+#[inline(never)]
+fn check_fn_contracts(c: &mut Checker, fid: FnId) {
+    let module = c.tables.fn_info(fid).module;
+    let ast_mod = &c.loaded.module(module).ast;
+    spell_as(ast_mod, || check_fn_contracts_one(c, fid));
+}
+
+fn check_fn_contracts_one(c: &mut Checker, fid: FnId) {
+    let info = c.tables.fn_info(fid);
+    let module = info.module;
+    let raw: Vec<tree::Contract> = body_ast(c, info.ast)
+        .map(|decl| c.tree(module).fn_contracts(decl.contracts).to_vec())
+        .unwrap_or_default();
+    let (self_ty, generics, ret_ty) = (info.self_ty, info.generics.clone(), info.ret);
+    let params: Vec<(Name, Ty, Span, ParamRole)> = info
+        .params
+        .iter()
+        .map(|p| (Name::new(&p.name), p.ty, p.span, p.role))
+        .collect();
+    let bool_ty = c.tables.prim(Prim::Bool);
+    c.self_scope = info.head;
+
+    let mut inf = Infer::new(c, module, generics, bool_ty);
+    inf.self_con = self_ty;
+    inf.in_contract = true;
+    let _scope = inf.push_scope();
+    inf.params.reserve_exact(params.len());
+    for (name, ty, span, role) in params {
+        let local = inf.bind_new(name, ty, span);
+        inf.params.push(local);
+        if role == ParamRole::Ctx {
+            inf.effect_locals.insert(local);
+        } else {
+            inf.note_capture_risk(local, &ty);
+        }
+    }
+
+    let mut requires = Vec::new();
+    let mut ensures = Vec::new();
+    let mut recurses: Option<typed::RecurseClause> = None;
+    let mut terminates: Option<typed::ContractClause> = None;
+    let mut ret_local: Option<LocalId> = None;
+
+    for clause in raw {
+        match clause.kind {
+            tree::ContractKind::Requires(e_id) => {
+                let e = inf.check_expr(e_id, Some(&bool_ty));
+                let es = e.span;
+                inf.unify_at(es, &e.ty, &bool_ty, "`requires` expects");
+                requires.push(typed::ContractClause {
+                    expr: e,
+                    span: clause.span,
+                });
+            }
+            tree::ContractKind::Ensures(e_id) => {
+                let r_local =
+                    *ret_local.get_or_insert_with(|| inf.new_local("return", ret_ty, clause.span));
+                let ens_scope = inf.push_scope();
+                inf.bind("return", r_local);
+                let e = inf.check_expr(e_id, Some(&bool_ty));
+                inf.pop_scope(ens_scope);
+                let es = e.span;
+                inf.unify_at(es, &e.ty, &bool_ty, "`ensures` expects");
+                ensures.push(typed::ContractClause {
+                    expr: e,
+                    span: clause.span,
+                });
+            }
+            tree::ContractKind::Recurses { expr: e_id, dir } => {
+                let e = inf.check_expr(e_id, None);
+                if recurses.is_some() {
+                    inf.c
+                        .templated("unpaired-termination-clause", clause.span)
+                        .bind("have", "recurses")
+                        .bind("missing", "terminates")
+                        .fix("keep a single `recurses`/`terminates` pair on the function");
+                } else {
+                    recurses = Some(typed::RecurseClause {
+                        expr: e,
+                        dir,
+                        span: clause.span,
+                    });
+                }
+            }
+            tree::ContractKind::Terminates(e_id) => {
+                let e = inf.check_expr(e_id, Some(&bool_ty));
+                let es = e.span;
+                inf.unify_at(es, &e.ty, &bool_ty, "`terminates` expects");
+                if terminates.is_some() {
+                    inf.c
+                        .templated("unpaired-termination-clause", clause.span)
+                        .bind("have", "terminates")
+                        .bind("missing", "recurses")
+                        .fix("keep a single `recurses`/`terminates` pair on the function");
+                } else {
+                    terminates = Some(typed::ContractClause {
+                        expr: e,
+                        span: clause.span,
+                    });
+                }
+            }
+        }
+    }
+
+    match (&recurses, &terminates) {
+        (Some(r), None) => {
+            inf.c
+                .templated("unpaired-termination-clause", r.span)
+                .bind("have", "recurses")
+                .bind("missing", "terminates");
+        }
+        (None, Some(t)) => {
+            inf.c
+                .templated("unpaired-termination-clause", t.span)
+                .bind("have", "terminates")
+                .bind("missing", "recurses");
+        }
+        _ => {}
+    }
+
+    {
+        let mut exprs: Vec<&mut typed::Expr> = requires
+            .iter_mut()
+            .chain(ensures.iter_mut())
+            .chain(terminates.iter_mut())
+            .map(|c| &mut c.expr)
+            .chain(recurses.iter_mut().map(|r| &mut r.expr))
+            .collect();
+        inf.finalize_contract_exprs(&mut exprs);
+    }
+    if let Some(r) = &recurses {
+        let is_int = matches!(
+            r.expr.ty.kind(),
+            TyKind::Con(con, _) if matches!(inf.c.tables.tycon(*con).def, TyDef::Prim(p) if p.is_integer())
+        );
+        if !r.expr.ty.is_error() && !is_int {
+            let int_ty = inf.prim(Prim::I64);
+            inf.unify_at(
+                r.expr.span,
+                &r.expr.ty,
+                &int_ty,
+                "`recurses` expects an integer",
+            );
+        }
+    }
+    let locals = std::mem::take(&mut inf.locals);
+    let bound_params = std::mem::take(&mut inf.params);
+    drop(inf);
+    c.self_scope = None;
+
+    if !requires.is_empty() {
+        c.tables.fn_info_mut(fid).has_requires = true;
+    }
+    c.fn_contracts.insert(
+        fid,
+        std::sync::Arc::new(typed::FnContracts {
+            locals,
+            params: bound_params,
+            ret_local,
+            requires,
+            ensures,
+            recurses,
+            terminates,
+        }),
+    );
+}
+
+/// Pure functions reachable from a contract must terminate: every direct
+/// self-recursion must either be structurally recursive (strictly shrinking a
+/// fixed parameter position on every recursive call) or carry a
+/// `recurses`/`terminates` pair, and mutual recursion cycles are rejected.
+#[cold]
+#[inline(never)]
+fn check_contract_termination(c: &mut Checker, base_fns: usize) {
+    let mut called: Vec<(FnId, Span)> = Vec::new();
+    let visit = |e: &typed::Expr, out: &mut Vec<(FnId, Span)>| {
+        typed::walk(e, &mut |node| {
+            if let typed::ExprKind::CallFn { func, .. } = &node.kind {
+                out.push((func.id, node.span));
+            }
+        });
+    };
+    for (_, contracts) in c.fn_contracts.iter_from(base_fns) {
+        for cl in &contracts.requires {
+            visit(&cl.expr, &mut called);
+        }
+        for cl in &contracts.ensures {
+            visit(&cl.expr, &mut called);
+        }
+        contracts
+            .recurses
+            .iter()
+            .for_each(|r| visit(&r.expr, &mut called));
+        contracts
+            .terminates
+            .iter()
+            .for_each(|t| visit(&t.expr, &mut called));
+    }
+    for (_, invs) in c.struct_invariants.iter() {
+        for cl in &invs.clauses {
+            visit(&cl.expr, &mut called);
+        }
+    }
+    let mut cache: HashMap<FnId, bool> = HashMap::default();
+    for (callee, span) in called {
+        let mut stack: Vec<FnId> = Vec::new();
+        if let Some(offender) = find_non_terminating(c, callee, &mut stack, &mut cache) {
+            let name = c.tables.fn_info(offender).name.clone();
+            c.templated("non-terminating-in-contract", span)
+                .bind("name", name);
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn find_non_terminating(
+    c: &Checker,
+    fid: FnId,
+    stack: &mut Vec<FnId>,
+    cache: &mut HashMap<FnId, bool>,
+) -> Option<FnId> {
+    if cache.get(&fid) == Some(&true) {
+        return None;
+    }
+    let body = c.bodies.get(&fid)?;
+    let has_clauses = c
+        .fn_contracts
+        .get(&fid)
+        .is_some_and(|fc| fc.recurses.is_some() && fc.terminates.is_some());
+    let mut callees: Vec<FnId> = Vec::new();
+    let mut direct_self = false;
+    typed::walk(&body.expr, &mut |e| {
+        if let typed::ExprKind::CallFn { func, .. } = &e.kind {
+            if func.id == fid {
+                direct_self = true;
+            } else {
+                callees.push(func.id);
+            }
+        }
+    });
+    if direct_self && !has_clauses && !is_structurally_recursive(fid, body) {
+        return Some(fid);
+    }
+    stack.push(fid);
+    for next in callees {
+        if stack.contains(&next) {
+            stack.pop();
+            return Some(fid);
+        }
+        if let Some(bad) = find_non_terminating(c, next, stack, cache) {
+            stack.pop();
+            return Some(bad);
+        }
+    }
+    stack.pop();
+    cache.insert(fid, true);
+    None
+}
+
+/// Conservative structural recursion check: there exists a fixed parameter
+/// position `i` such that every direct self-call passes at position `i` a
+/// strict sub-binding extracted by matching on parameter `i` (enum variant
+/// payload, struct/tuple field, or non-empty array rest pattern).
+#[cold]
+#[inline(never)]
+fn is_structurally_recursive(fid: FnId, body: &typed::Body) -> bool {
+    let param_pos: HashMap<LocalId, usize> = body
+        .params
+        .iter()
+        .enumerate()
+        .map(|(i, &l)| (l, i))
+        .collect();
+    let mut sub_of: HashMap<LocalId, usize> = HashMap::default();
+    fn collect_subs(
+        expr: &typed::Expr,
+        param_pos: &HashMap<LocalId, usize>,
+        sub_of: &mut HashMap<LocalId, usize>,
+    ) {
+        if let typed::ExprKind::Match { scrutinee, arms } = &expr.kind {
+            if let typed::ExprKind::Local(l) = scrutinee.kind {
+                if let Some(&pos) = param_pos.get(&l).or_else(|| sub_of.get(&l)) {
+                    for arm in arms {
+                        collect_pat_subs(&arm.pattern, pos, sub_of, false);
+                    }
+                }
+            }
+        }
+        typed::children(expr, &mut |child| collect_subs(child, param_pos, sub_of));
+    }
+    fn collect_pat_subs(
+        pat: &typed::Pattern,
+        pos: usize,
+        sub_of: &mut HashMap<LocalId, usize>,
+        inside_ctor: bool,
+    ) {
+        match &pat.kind {
+            typed::PatKind::Bind { local: l, sub } => {
+                if inside_ctor {
+                    sub_of.insert(*l, pos);
+                }
+                sub.iter()
+                    .for_each(|inner| collect_pat_subs(inner, pos, sub_of, inside_ctor));
+            }
+            typed::PatKind::Variant { fields, .. } | typed::PatKind::Struct { fields, .. } => {
+                for f in fields {
+                    collect_pat_subs(&f.pattern, pos, sub_of, true);
+                }
+            }
+            typed::PatKind::Tuple(elems) => {
+                for e in elems {
+                    collect_pat_subs(e, pos, sub_of, true);
+                }
+            }
+            typed::PatKind::Array { elems, rest, .. } => {
+                for e in elems {
+                    collect_pat_subs(e, pos, sub_of, true);
+                }
+                if let typed::ArrayRest::Bound(r) = rest {
+                    if !elems.is_empty() {
+                        sub_of.insert(*r, pos);
+                    }
+                }
+            }
+            typed::PatKind::Or(alts) => {
+                for a in alts {
+                    collect_pat_subs(a, pos, sub_of, inside_ctor);
+                }
+            }
+            _ => {}
+        }
+    }
+    collect_subs(&body.expr, &param_pos, &mut sub_of);
+    if sub_of.is_empty() {
+        return false;
+    }
+    let mut self_calls: Vec<&[typed::Expr]> = Vec::new();
+    typed::walk(&body.expr, &mut |e| {
+        if let typed::ExprKind::CallFn { func, args } = &e.kind {
+            if func.id == fid {
+                self_calls.push(args);
+            }
+        }
+    });
+    (0..body.params.len()).any(|pos| {
+        self_calls.iter().all(|args| {
+            matches!(
+                args.get(pos).map(|a| &a.kind),
+                Some(typed::ExprKind::Local(l)) if sub_of.get(l) == Some(&pos)
+            )
+        })
+    })
 }
 
 /// Whether this analysis was asked for this function's body.
@@ -175,8 +628,13 @@ fn check_fn_body(c: &mut Checker, fid: FnId) -> Option<std::sync::Arc<typed::Bod
             == Some(&fid);
     // The parts the body is checked against, copied once: the checker is
     // borrowed mutably from here on, and the declaration lives in its tables.
-    let (module, self_ty, generics, expected) =
-        (info.module, info.self_ty, info.generics.clone(), info.ret);
+    let (module, self_ty, generics, expected, has_contracts) = (
+        info.module,
+        info.self_ty,
+        info.generics.clone(),
+        info.ret,
+        info.has_contracts,
+    );
     let params: Vec<(Name, Ty, Span, ParamRole)> = info
         .params
         .iter()
@@ -189,6 +647,14 @@ fn check_fn_body(c: &mut Checker, fid: FnId) -> Option<std::sync::Arc<typed::Bod
     inf.self_con = self_ty;
     inf.in_effect_impl = in_effect_impl;
     inf.in_main = in_main;
+    inf.needs_verify = has_contracts
+        || (!inf.c.struct_invariants.is_empty()
+            && params.iter().any(|(_, ty, _, _)| {
+                matches!(
+                    ty.kind(),
+                    TyKind::Con(con, _) if inf.c.tables.tycon(*con).has_invariant
+                )
+            }));
     let _body = inf.push_scope();
     inf.params.reserve_exact(params.len());
     for (name, ty, span, role) in params {
@@ -247,6 +713,7 @@ fn check_const_body(c: &mut Checker, cid: ConstId) {
     let value = inf.check_expr(info.value, Some(&ty));
     inf.unify_at(value_span, &value.ty, &ty, "the declared type is");
     let body = inf.finish(value);
+    c.tables.const_mut(cid).needs_verify = body.needs_verify;
     c.const_values.insert(cid, body.expr);
     c.const_locals.insert(cid, body.locals);
 }
@@ -419,6 +886,8 @@ fn check_context_decl_body(
         impl_of: None,
         ast: AstRef::Builtin,
         intrinsic: false,
+        has_contracts: false,
+        has_requires: false,
     });
     let checked = CheckedContext { ty, ctor };
     c.tables.ctx_decl_mut(id).checked = Some(checked);
@@ -454,6 +923,8 @@ fn check_tests(c: &mut Checker) {
                     item: index as u32,
                 },
                 intrinsic: false,
+                has_contracts: false,
+                has_requires: false,
             });
             // The case is registered whatever this analysis was asked for, so
             // that `Checked::tests` — and the ids everything after it counts
@@ -591,6 +1062,11 @@ pub struct Infer<'a, 'b> {
     /// statements rather than an expression, so it is the one block that may
     /// end without a result (`expressions.md` 6.3).
     pub(crate) in_test_body: bool,
+    /// Whether the expression being checked sits inside a contract clause
+    /// (`requires`, `ensures`, `invariant`, `recurses`, `terminates`).
+    pub(crate) in_contract: bool,
+    /// Whether this function body triggers any static verification obligation.
+    pub(crate) needs_verify: bool,
     /// The or-pattern being checked, if any.
     pub(crate) or_scope: Option<OrScope>,
     /// Names bound by the pattern currently being checked, so a duplicate
@@ -709,6 +1185,8 @@ impl<'a, 'b> Infer<'a, 'b> {
             in_effect_impl: false,
             in_main: false,
             in_test_body: false,
+            in_contract: false,
+            needs_verify: false,
             or_scope: None,
             pattern_names,
             broken: Vec::new(),
@@ -770,7 +1248,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         // After the checks above, never before: they read an unbound variable
         // as "not yet known" and would report a type the body never wrote.
         self.subst.default_unconstrained();
-        self.check_undetermined_bounds(undetermined, &expr);
+        self.check_undetermined_bounds(undetermined, &[&expr]);
         self.retract_from_broken_blocks();
         let mut expr = expr;
         self.resolve_expr(&mut expr);
@@ -787,7 +1265,30 @@ impl<'a, 'b> Infer<'a, 'b> {
             expr,
             bounds_used,
             bounds_written: Vec::new(),
+            needs_verify: self.needs_verify,
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn finalize_contract_exprs(&mut self, exprs: &mut [&mut typed::Expr]) {
+        self.subst.default_numerics(&self.c.tables);
+        let undetermined = self.discharge_obligations();
+        self.check_literal_ranges();
+        self.check_template_holes();
+        self.check_erased_calls();
+        self.subst.default_unconstrained();
+        let refs: Vec<&typed::Expr> = exprs.iter().map(|e| &**e).collect();
+        self.check_undetermined_bounds(undetermined, &refs);
+        self.retract_from_broken_blocks();
+        for e in exprs {
+            self.resolve_expr(e);
+        }
+        let mut locals = std::mem::take(&mut self.locals);
+        locals
+            .iter_mut()
+            .for_each(|l| self.subst.resolve_in_place(&mut l.ty));
+        self.locals = locals;
     }
 
     /// Takes back everything this body reported from inside a block whose `}`
@@ -914,6 +1415,10 @@ impl<'a, 'b> Infer<'a, 'b> {
             typed::ExprKind::And { lhs, rhs } | typed::ExprKind::Or { lhs, rhs } => {
                 self.resolve_expr(lhs);
                 self.resolve_expr(rhs);
+            }
+            typed::ExprKind::Forall(q) => {
+                q.cond.iter_mut().for_each(|c| self.resolve_expr(c));
+                self.resolve_expr(&mut q.body);
             }
             typed::ExprKind::Template { parts } => {
                 for p in parts {
@@ -1596,14 +2101,16 @@ impl<'a, 'b> Infer<'a, 'b> {
     fn check_undetermined_bounds(
         &mut self,
         undetermined: Vec<(Ty, TraitId, Span)>,
-        expr: &typed::Expr,
+        exprs: &[&typed::Expr],
     ) {
         if undetermined.is_empty() {
             return;
         }
         let reported = self.c.diags.items.get(self.mark..).unwrap_or_default();
         let mut broken = reported.iter().any(Diagnostic::is_error);
-        typed::walk(expr, &mut |e| broken |= e.ty.is_error());
+        for expr in exprs {
+            typed::walk(expr, &mut |e| broken |= e.ty.is_error());
+        }
         if broken {
             return;
         }

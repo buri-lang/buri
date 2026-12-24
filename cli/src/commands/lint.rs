@@ -5350,6 +5350,8 @@ fn check_tests_assert(
 const FAILING_TESTING_FUNCTIONS: &[(&str, &str, &str)] = &[
     ("core/testing/check", "", "forAll"),
     ("core/testing/check", "", "forAllCtx"),
+    ("core/testing/statemachine", "", "explore"),
+    ("core/testing/statemachine", "", "exploreSummary"),
     ("platform/effect/testing", "", "describeTaskPlan"),
     ("platform/effect/testing", "TestTasks", "addFault"),
     ("platform/effect/testing", "TestTasks", "faults"),

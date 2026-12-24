@@ -279,22 +279,15 @@ FAIL //lib/money  test/cents.buri  "pads the cents place"
 12 passed, 1 failed, 0 skipped (0.4s, 11 cached)
 ```
 
-- A suite that didn't compile is counted separately.
-- An unchanged suite (sources, target, dependencies, toolchain) reports as
-  **cached** without running, as does each passing test an edit can't reach.
-- The runner always shards and reorders.
-- Suites run natively unless `test { backends: [JS] }` or `--output=js`. A
-  missing backend body or an unbuildable host is an **error**
-  (`test-run-unavailable`), never a reroute.
-- Suites naming no backend share one binary per tag-compatible batch; results
-  stay per suite. `test { backends }`, `timeout_seconds` or `--output=` opts a
-  suite out.
+- A suite that didn't compile is counted separately; unchanged suites and unaffected tests stay **cached**.
+- The runner always shards and reorders, running natively unless `test { backends: [JS] }` or `--output=js` (`test-run-unavailable` if missing).
+- Suites naming no backend share one binary per tag-compatible batch; `test { backends }`, `timeout_seconds` or `--output=` opts out.
+
+## State-machine model checking
+
+Import `core/testing/statemachine` for bounded state-space exploration over immutable types (`invariants`, `stepInvariants`, minimal counterexample traces via `statemachine.explore(ctx, spec)` or `statemachine.run(ctx, spec)`).
 
 ## Lint findings about tests
 
-- `empty-test-suite`: a `test` block with no `sources`.
-- `test-missing-assertion`: nothing reachable from the test calls into
-  `core/testing/assert`, takes a snapshot or plans a fault. It's transitive, so
-  asserting through a helper or `forAll` is fine.
-- `test-title-newline`.
-- At run time: `test-timeout` and `test-run-unavailable`.
+- `empty-test-suite`, `test-title-newline`, `test-timeout`, `test-run-unavailable`.
+- `test-missing-assertion`: nothing reachable asserts, snapshots, plans a fault, or calls `statemachine.explore`.

@@ -27,6 +27,7 @@
   "fn" "struct" "enum" "type"
   "trait" "effect" "impl" "derive" "for"
   "let" "test" "context"
+  "requires" "ensures" "invariant" "recurses" "terminates" "forall"
 ] @keyword
 
 ["if" "else" "match"] @keyword.control
@@ -36,6 +37,7 @@
 [
   (self_expression)
   (ctx_expression)
+  (return_expression)
   (self_type)
   (self_parameter)
 ] @variable.builtin

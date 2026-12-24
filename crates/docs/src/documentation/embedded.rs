@@ -11,6 +11,7 @@ pub mod cli {
     pub const RUN: &str = include_str!("../docs/reference/cli/run.md");
     pub const FORMAT: &str = include_str!("../docs/reference/cli/format.md");
     pub const LINT: &str = include_str!("../docs/reference/cli/lint.md");
+    pub const VERIFY: &str = include_str!("../docs/reference/cli/verify.md");
     pub const GEN: &str = include_str!("../docs/reference/cli/gen.md");
     pub const QUERY: &str = include_str!("../docs/reference/cli/query.md");
     pub const DOCS: &str = include_str!("../docs/reference/cli/docs.md");

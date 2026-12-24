@@ -501,18 +501,31 @@ impl<'a, 'b> Infer<'a, 'b> {
                     self.error_expr(span)
                 }
             },
-            V::Ctx { span } => match self.lookup_local("ctx") {
-                Some(l) => typed::Expr::new(typed::ExprKind::Local(l), self.local_ty(l), span),
-                None => {
-                    // A name nothing in scope declares, reported as one. `ctx`
-                    // is a keyword, so a parameter is the only thing that ever
-                    // puts it in scope, and that is what the fix says.
-                    self.templated("unknown-name", span)
-                        .bind("name", "ctx")
-                        .fix("declare `ctx` as a parameter of this function");
-                    self.error_expr(span)
+            V::ReturnValue { span } => self.check_return_value(span),
+            V::Forall {
+                name,
+                ty,
+                cond,
+                body,
+                span,
+            } => self.check_forall(name, ty, cond, body, span),
+            V::Ctx { span } => {
+                if self.in_contract {
+                    return self.report_effect_in_contract(span);
                 }
-            },
+                match self.lookup_local("ctx") {
+                    Some(l) => typed::Expr::new(typed::ExprKind::Local(l), self.local_ty(l), span),
+                    None => {
+                        // A name nothing in scope declares, reported as one. `ctx`
+                        // is a keyword, so a parameter is the only thing that ever
+                        // puts it in scope, and that is what the fix says.
+                        self.templated("unknown-name", span)
+                            .bind("name", "ctx")
+                            .fix("declare `ctx` as a parameter of this function");
+                        self.error_expr(span)
+                    }
+                }
+            }
             V::DotVariant { name, span, .. } => self.check_dot_variant(name, &[], span, expected),
             V::Array { elems, span } => self.check_array(elems, span, expected),
             V::Tuple { elems, span } => {
@@ -577,6 +590,9 @@ impl<'a, 'b> Infer<'a, 'b> {
                 span,
             } => self.check_match(scrutinee, arms, span, expected),
             V::ContextExpr { body, span } => {
+                if self.in_contract {
+                    return self.report_effect_in_contract(span);
+                }
                 // A `context` declaration's placement is resolution's to
                 // report, so only the literal is checked here.
                 if !self.may_build_context() {
@@ -854,12 +870,14 @@ impl<'a, 'b> Infer<'a, 'b> {
         self.refuse_platform_declaration(f, span);
         let targs = self.instantiate_fn(f, explicit, span);
         let info = self.c.tables.fn_info(f);
+        let has_requires = info.has_requires;
         let params: Vec<Ty> = info
             .params
             .iter()
             .map(|p| substitute(&p.ty, &targs, None))
             .collect();
         let ret = substitute(&info.ret, &targs, None);
+        self.needs_verify |= has_requires;
         let ty = Ty::func(params, ret);
         typed::Expr::new(
             typed::ExprKind::FnRef(typed::Callee { id: f, targs }),
@@ -1164,6 +1182,9 @@ impl<'a, 'b> Infer<'a, 'b> {
                 if !args.is_empty() {
                     self.templated("context-parameters", span);
                 }
+                if self.in_contract {
+                    return self.report_effect_in_contract(span);
+                }
                 if !self.may_build_context() {
                     self.templated("misplaced-context", span);
                 }
@@ -1287,14 +1308,17 @@ impl<'a, 'b> Infer<'a, 'b> {
         // The parameter types live only as long as this call is checked, so
         // the list is borrowed from the body's spares and given back below.
         let mut params = self.ty_lists.pop().unwrap_or_default();
-        let ret = {
+        let (ret, has_requires) = {
             let info = self.c.tables.fn_info(f);
             params.extend(
                 info.params
                     .iter()
                     .map(|p| substitute(&p.ty, &targs, self_ty.as_ref())),
             );
-            substitute(&info.ret, &targs, self_ty.as_ref())
+            (
+                substitute(&info.ret, &targs, self_ty.as_ref()),
+                info.has_requires,
+            )
         };
 
         // Type information flows outside-in: unifying the return type with
@@ -1368,6 +1392,10 @@ impl<'a, 'b> Infer<'a, 'b> {
         {
             self.check_literal_operand(f, m.get(), *negative, *at);
         }
+        if self.in_contract {
+            self.check_contract_call_purity(f, span);
+        }
+        self.needs_verify |= has_requires;
         typed::Expr::new(
             typed::ExprKind::CallFn {
                 func: typed::Callee { id: f, targs },
@@ -1381,6 +1409,93 @@ impl<'a, 'b> Infer<'a, 'b> {
     // -----------------------------------------------------------------------
     // A call that does not pass what the declaration takes
     // -----------------------------------------------------------------------
+
+    #[cold]
+    #[inline(never)]
+    fn check_return_value(&mut self, span: Span) -> typed::Expr {
+        match self.lookup_local("return") {
+            Some(l) => typed::Expr::new(typed::ExprKind::Local(l), self.local_ty(l), span),
+            None => {
+                self.templated("return-outside-ensures", span);
+                self.error_expr(span)
+            }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn check_forall(
+        &mut self,
+        name_loc: crate::parsing::flat::Location,
+        ty: TypeId,
+        cond: Option<ExprId>,
+        body: ExprId,
+        span: Span,
+    ) -> typed::Expr {
+        if !self.in_contract {
+            self.templated("forall-outside-contract", span);
+        }
+        let name = self.tree().text(name_loc);
+        let name_span = self.tree().span_of(name_loc);
+        let bound_ty = self.c.elaborate(self.module, &self.generics, ty);
+        let bool_ty = self.prim(Prim::Bool);
+        let scope = self.push_scope();
+        let var = self.new_local(name, bound_ty, name_span);
+        self.bind(name, var);
+        self.note_capture_risk(var, &bound_ty);
+        let checked_cond = cond.map(|c| {
+            let ce = self.check_expr(c, Some(&bool_ty));
+            let cs = ce.span;
+            self.unify_at(cs, &ce.ty, &bool_ty, "`forall` condition expects");
+            ce
+        });
+        let checked_body = self.check_expr(body, Some(&bool_ty));
+        let bs = checked_body.span;
+        self.unify_at(bs, &checked_body.ty, &bool_ty, "`forall` body expects");
+        self.pop_scope(scope);
+        typed::Expr::new(
+            typed::ExprKind::Forall(Box::new(typed::ForallExpr {
+                var,
+                var_ty: bound_ty,
+                cond: checked_cond,
+                body: checked_body,
+            })),
+            bool_ty,
+            span,
+        )
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn report_effect_in_contract(&mut self, span: Span) -> typed::Expr {
+        self.templated("effect-in-contract", span);
+        self.error_expr(span)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn check_contract_trait_purity(&mut self, tid: TraitId, span: Span) {
+        if self.c.tables.trait_(tid).is_effect {
+            self.templated("effect-in-contract", span);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn check_contract_call_purity(&mut self, f: FnId, span: Span) {
+        let info = self.c.tables.fn_info(f);
+        let tables = &self.c.tables;
+        let impure =
+            info.params.iter().any(|p| {
+                p.role == ParamRole::Ctx || tables.is_effect_carrying(&p.ty, &info.generics)
+            }) || info
+                .generics
+                .iter()
+                .any(|g| g.bounds.iter().any(|t| tables.trait_(*t).is_effect));
+        if impure {
+            self.templated("effect-in-contract", span);
+        }
+    }
 
     /// The arguments of a call whose count is already wrong, each checked on
     /// its own.
@@ -2014,6 +2129,9 @@ impl<'a, 'b> Infer<'a, 'b> {
             };
             self.report_wrong_argument_count(span, &name, &signature, &call);
             hir_args.extend(checked);
+        }
+        if self.in_contract {
+            self.check_contract_trait_purity(tid, span);
         }
         typed::Expr::new(
             typed::ExprKind::CallTrait {
@@ -2822,7 +2940,9 @@ impl<'a, 'b> Infer<'a, 'b> {
         // Which fields a body cut short declares is the parser's guess, so a
         // field named here is neither unknown nor missing: the `}` is the one
         // error.
-        if self.c.tables.tycon(con).cut_short {
+        let tc = self.c.tables.tycon(con);
+        self.needs_verify |= tc.has_invariant;
+        if tc.cut_short {
             return self.error_expr(span);
         }
         let ty = Ty::con(con, targs.clone());

@@ -8,6 +8,7 @@ buri — the toolchain for the Buri language
   buri run        <target> [-- args]  build one binary and execute it
   buri format     [paths or targets]  format .buri sources and BUILD.buri files
   buri lint       [targets]           static checks beyond type checking
+  buri verify     [targets]           statically verify contracts, invariants, and termination
   buri gen        [targets]           regenerate sources/deps in existing BUILD.buri files
   buri query      <expr>              ask about the build graph
   buri docs       [topic]             the language, the build system, and this CLI

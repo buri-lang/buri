@@ -83,7 +83,8 @@ use crate::diagnostics::Invariant as _;
 pub(super) fn handles(key: &str) -> bool {
     matches!(
         key,
-        "list.get"
+        "list.at"
+            | "list.get"
             | "list.zip"
             | "list.flatten"
             | "deriveArrayEq"
@@ -314,7 +315,13 @@ impl FnLower<'_> {
     }
 
     /// A call of `key`, lowered as its loop.
-    pub(super) fn list_call(&mut self, key: &str, args: &[Expr], ret: &Ty) -> ValueId {
+    pub(super) fn list_call(
+        &mut self,
+        key: &str,
+        args: &[Expr],
+        ret: &Ty,
+        span: crate::diagnostics::Span,
+    ) -> ValueId {
         // The step a call site names: a lambda `middle::closures` lifted, a
         // function passed by name, or a closure, whose environment record is
         // the one its function is handed.
@@ -362,7 +369,7 @@ impl FnLower<'_> {
             }
         }
         let tys: Vec<Ty> = args.iter().map(|a| a.ty).collect();
-        let v = match self.list_loop(key, &vals, &tys, step, ret, range) {
+        let v = match self.list_loop(key, &vals, &tys, step, ret, range, span) {
             Some(v) => v,
             None => {
                 return self
@@ -382,7 +389,15 @@ impl FnLower<'_> {
         let vals = self.code.entry().params.clone();
         let tys: Vec<Ty> = params.iter().map(|p| self.locals.get(*p).ty).collect();
         let ret = self.ret;
-        let v = match self.list_loop(key, &vals, &tys, None, &ret, None) {
+        let v = match self.list_loop(
+            key,
+            &vals,
+            &tys,
+            None,
+            &ret,
+            None,
+            crate::diagnostics::Span::NONE,
+        ) {
             Some(v) => v,
             None => {
                 self.abort("a `core/list` function whose parameters are not the types it declares")
@@ -503,6 +518,7 @@ impl FnLower<'_> {
     /// names where the call site shows one. With `range`, the list is
     /// `list.range(ctx, lo, hi)`, counted rather than read
     /// ([`FnLower::counted_range`]).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn list_loop(
         &mut self,
         key: &str,
@@ -511,8 +527,10 @@ impl FnLower<'_> {
         step: Option<Named>,
         ret: &Ty,
         range: Option<(ValueId, ValueId)>,
+        span: crate::diagnostics::Span,
     ) -> Option<ValueId> {
         match key {
+            "list.at" => return self.list_at(vals, tys, ret, span),
             "list.get" => return self.list_get(vals, tys, ret),
             "list.zip" => return self.list_zip(vals, tys, ret),
             "list.flatten" => return self.list_flatten(vals, tys, ret),
@@ -1823,6 +1841,53 @@ impl FnLower<'_> {
             lhs: a,
             rhs: b,
         })
+    }
+
+    /// `list.at(xs, i)`: direct indexed element access.
+    ///
+    /// When `buri-verify` statically proved `0 <= i && i < xs.length()` at
+    /// `span` (`--release`), this emits a bare `ArrayGet` with zero bounds
+    /// check and zero `Option` wrapper. In dev builds (unverified), it checks
+    /// bounds and aborts cleanly on out-of-bounds.
+    fn list_at(
+        &mut self,
+        vals: &[ValueId],
+        tys: &[Ty],
+        _ret: &Ty,
+        span: crate::diagnostics::Span,
+    ) -> Option<ValueId> {
+        let (&xs, &i) = (vals.first()?, vals.get(1)?);
+        let elem = elem_of(tys.first()?)?;
+        let elem_t = self.type_of(&elem);
+        if !self.program.verified.unchecked_at.contains(&span) {
+            let n = self.emit(Type::I64, |dest| Inst::ArrayLen { dest, array: xs });
+            let outside = self.emit(Type::I1, |dest| Inst::Binary {
+                site: Site::NONE,
+                dest,
+                op: BinOp::Ge,
+                prim: Prim::U64,
+                lhs: i,
+                rhs: n,
+            });
+            let (oob, found) = self.fork(outside);
+            self.cur = oob;
+            self.push(Inst::Abort {
+                message: "index out of bounds".into(),
+            });
+            self.set_term(Term::Unreachable);
+            self.cur = found;
+        }
+        let t = self.list_of(elem);
+        let e = self.emit(elem_t, |dest| Inst::ArrayGet {
+            dest,
+            ty: t,
+            array: xs,
+            index: i,
+        });
+        if self.counts.counted(&elem) {
+            self.push(Inst::IncRef { value: e });
+        }
+        Some(e)
     }
 
     /// `list.get(xs, i)`: the bounds test and the load `xs[i]` lowers to, with

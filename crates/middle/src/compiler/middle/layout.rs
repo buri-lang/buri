@@ -1956,6 +1956,7 @@ mod tests {
             span: Span::NONE,
             cut_short: false,
             methods_cut_short: false,
+            has_invariant: false,
         })
     }
 
@@ -1976,6 +1977,7 @@ mod tests {
             span: Span::NONE,
             cut_short: false,
             methods_cut_short: false,
+            has_invariant: false,
         })
     }
 

@@ -944,6 +944,7 @@ const AREAS: &[(&str, &str)] = &[
     ("crates/stdlib/", "crates/stdlib"),
     ("crates/stencil/", "crates/stencil"),
     ("crates/syntax/", "crates/syntax"),
+    ("crates/verify/", "crates/verify"),
     // `lint.rs` and `lint_cache.rs`.
     ("cli/src/commands/lint", "cli/lint"),
     ("cli/src/commands/format", "cli/format"),

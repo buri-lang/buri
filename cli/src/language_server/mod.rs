@@ -2449,6 +2449,27 @@ fn closure_findings(state: &mut State, path: &std::path::Path, published: &mut P
         for d in &analyzed.analysis.diagnostics.items {
             add_finding(&mut found, &analyzed.session, d);
         }
+        // Static verification over every source file in this target's closure,
+        // matching `closure_findings`'s per-target cache granularity.
+        if !analyzed.analysis.diagnostics.has_errors() {
+            let files: Vec<crate::diagnostics::FileId> = analyzed
+                .analysis
+                .loaded
+                .modules
+                .iter()
+                .filter(|m| m.disk.is_some())
+                .map(|m| m.file)
+                .collect();
+            let mut vdiags = crate::diagnostics::Diagnostics::new();
+            let _ = crate::compiler::verify::verify_files(
+                &analyzed.analysis.checked,
+                &files,
+                &mut vdiags,
+            );
+            for d in &vdiags.items {
+                add_finding(&mut found, &analyzed.session, d);
+            }
+        }
     }
     // The build-graph findings too. An editor that showed only type errors
     // would be showing half of what the toolchain knows, and the half that is

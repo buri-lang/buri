@@ -1,0 +1,17 @@
+[package]
+name = "buri-verify"
+version = "0.3.19"
+edition = "2021"
+description = "Static contract verifier and trusted certificate checker for Buri."
+license = "MIT"
+repository = "https://github.com/buri-lang/buri"
+rust-version = "1.89"
+
+[dependencies]
+buri-diagnostics = { path = "../diagnostics", version = "0.3.19" }
+buri-hash = { path = "../hash", version = "0.3.19" }
+buri-semantics = { path = "../semantics", version = "0.3.19" }
+buri-syntax = { path = "../syntax", version = "0.3.19" }
+
+[lints]
+workspace = true

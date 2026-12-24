@@ -174,6 +174,10 @@ pub enum Bodies {
 
 /// Every checked function body, by the function's id.
 pub type BodyMap = IdMap<FnId, std::sync::Arc<typed::Body>>;
+/// Every checked function's contracts, by the function's id.
+pub type FnContractMap = IdMap<FnId, std::sync::Arc<typed::FnContracts>>;
+/// Every checked struct's invariants, by the type constructor's id.
+pub type StructInvariantMap = IdMap<TyConId, std::sync::Arc<typed::StructInvariants>>;
 /// Every checked module-level `let`, by the constant's id.
 pub type ConstMap = IdMap<ConstId, typed::Expr>;
 /// The locals each checked module-level `let` binds inside its value.
@@ -183,6 +187,8 @@ pub struct Checked {
     pub tables: Tables,
     pub scopes: Scopes,
     pub bodies: BodyMap,
+    pub fn_contracts: FnContractMap,
+    pub struct_invariants: StructInvariantMap,
     pub consts: ConstMap,
     /// See [`ConstLocals`].
     pub const_locals: ConstLocals,
@@ -228,6 +234,12 @@ pub struct Checked {
     /// role as a parameter, so a list is named by a literal at the call site
     /// rather than by a `NodeKind` one inside the constructor.
     pub role_con: Option<TyConId>,
+    /// `core/list`'s module id, when loaded. Used by `buri-verify` to identify
+    /// builtin list methods (`length`, `isEmpty`, `get`, `at`) unambiguously.
+    pub list_module: Option<ModuleId>,
+    /// `core/str`'s module id, when loaded. Used by `buri-verify` to identify
+    /// builtin string methods (`length`, `isEmpty`) unambiguously.
+    pub str_module: Option<ModuleId>,
     /// Types by well-known name, `platform/effect`'s `Request` and `Response`
     /// among them.
     pub known_types: HashMap<String, TyConId>,
@@ -523,6 +535,10 @@ pub const DERIVABLE: &[&str] = &[
     "Index",
 ];
 
+/// The [`DERIVABLE`] traits whose derived methods never construct a value of
+/// `Self`, so deriving them cannot bypass a struct's `invariant`.
+const INVARIANT_SAFE_DERIVES: &[&str] = &["Equal", "Ordered", "Show", "Hash", "ToJson"];
+
 /// The [`DERIVABLE`] traits whose derived methods apply an operation field by
 /// field.
 const DERIVED_OPERATORS: &[&str] = &[
@@ -647,6 +663,8 @@ pub struct Checker<'a> {
     pub tables: Tables,
     pub scopes: Scopes,
     pub bodies: BodyMap,
+    pub fn_contracts: FnContractMap,
+    pub struct_invariants: StructInvariantMap,
     pub const_values: ConstMap,
     pub const_locals: ConstLocals,
     /// See [`Checked::started`].
@@ -764,6 +782,8 @@ pub struct Base {
     tables: Tables,
     scopes: Scopes,
     bodies: BodyMap,
+    fn_contracts: FnContractMap,
+    struct_invariants: StructInvariantMap,
     const_values: ConstMap,
     const_locals: ConstLocals,
     known_types: HashMap<String, TyConId>,
@@ -895,6 +915,8 @@ impl<'a> Checker<'a> {
             tables: Tables::default(),
             scopes,
             bodies: IdMap::default(),
+            fn_contracts: IdMap::default(),
+            struct_invariants: IdMap::default(),
             const_values: IdMap::default(),
             const_locals: IdMap::default(),
             started: HashMap::default(),
@@ -942,6 +964,8 @@ impl<'a> Checker<'a> {
         c.scopes = scopes;
         c.tables = base.tables.layer();
         c.bodies = base.bodies.layer();
+        c.fn_contracts = base.fn_contracts.layer();
+        c.struct_invariants = base.struct_invariants.layer();
         c.const_values = base.const_values.layer();
         c.const_locals = base.const_locals.layer();
         c.known_types = base.known_types.clone();
@@ -970,6 +994,8 @@ impl<'a> Checker<'a> {
         self.tables.freeze();
         self.scopes.freeze();
         self.bodies.freeze();
+        self.fn_contracts.freeze();
+        self.struct_invariants.freeze();
         self.const_values.freeze();
         self.const_locals.freeze();
         let (mut waiting, mut styled) = Default::default();
@@ -1026,6 +1052,8 @@ impl<'a> Checker<'a> {
             tables: self.tables,
             scopes: self.scopes,
             bodies: self.bodies,
+            fn_contracts: self.fn_contracts,
+            struct_invariants: self.struct_invariants,
             const_values: self.const_values,
             const_locals: self.const_locals,
             prelude,
@@ -1065,6 +1093,14 @@ impl<'a> Checker<'a> {
         self.base.map_or((0, 0), |b| {
             (b.tables.consts.len(), b.tables.ctx_decls.len())
         })
+    }
+
+    pub(crate) fn base_fn_count(&self) -> usize {
+        self.base.map_or(0, |b| b.tables.fns.len())
+    }
+
+    pub(crate) fn own_module_ids(&self) -> impl Iterator<Item = ModuleId> {
+        self.own_modules()
     }
 
     /// Narrows step 5 to the bodies written in one set of files.
@@ -1161,11 +1197,15 @@ impl<'a> Checker<'a> {
         // declared into before anything is exported.
         let node_con = own_type(self.loaded, &self.scopes, "ui/node", "NodeKind");
         let role_con = own_type(self.loaded, &self.scopes, "ui/node", "Role");
+        let list_module = self.loaded.find("core/list");
+        let str_module = self.loaded.find("core/str");
         self.tables.add_narrowed_contexts();
         Checked {
             tables: self.tables,
             scopes: self.scopes,
             bodies: self.bodies,
+            fn_contracts: self.fn_contracts,
+            struct_invariants: self.struct_invariants,
             consts: self.const_values,
             const_locals: self.const_locals,
             entries: self.module_entries,
@@ -1178,6 +1218,8 @@ impl<'a> Checker<'a> {
             theme_con,
             node_con,
             role_con,
+            list_module,
+            str_module,
             known_types: self.known_types,
             index_set: self.index_set,
             surfaces: self.surfaces,
@@ -1351,6 +1393,7 @@ impl<'a> Checker<'a> {
                     span: d.name.span,
                     cut_short: d.recovered,
                     methods_cut_short: false,
+                    has_invariant: !d.invariants.is_empty(),
                 });
                 self.declare(module, d.name, Sym::Ty(id), d.exported);
             }
@@ -1365,6 +1408,7 @@ impl<'a> Checker<'a> {
                     span: d.name.span,
                     cut_short: d.recovered,
                     methods_cut_short: false,
+                    has_invariant: false,
                 });
                 self.declare(module, d.name, Sym::Ty(id), d.exported);
                 // Refused here, before any signature names it, so that every
@@ -1449,6 +1493,8 @@ impl<'a> Checker<'a> {
                     impl_of: None,
                     ast: ast_ref,
                     intrinsic: d.body.is_none(),
+                    has_contracts: d.contracts != flat::NONE,
+                    has_requires: false,
                 });
                 self.declare(module, d.name, Sym::Fn(id), d.exported);
             }
@@ -1461,6 +1507,7 @@ impl<'a> Checker<'a> {
                     span: d.name.span,
                     item: index,
                     value: d.value,
+                    needs_verify: false,
                 });
                 self.declare(module, d.name, Sym::Const(id), d.exported);
             }
@@ -3605,6 +3652,8 @@ impl<'a> Checker<'a> {
                     sub: sub as u32,
                 },
                 intrinsic: method.body.is_none(),
+                has_contracts: method.contracts != flat::NONE,
+                has_requires: false,
             });
             self.pending_ctx_rules.push(PendingCtxRule::Method(fid));
             // A method supplied twice is reported by `register_method` below,
@@ -3832,6 +3881,8 @@ impl<'a> Checker<'a> {
                     sub: sub as u32,
                 },
                 intrinsic: method.body.is_none(),
+                has_contracts: method.contracts != flat::NONE,
+                has_requires: false,
             });
             self.pending_ctx_rules.push(PendingCtxRule::Method(fid));
             match target {
@@ -3977,7 +4028,12 @@ impl<'a> Checker<'a> {
     /// satisfy, at `span`.
     fn check_derive(&mut self, tr: TraitId, con: TyConId, span: Span) {
         {
-            if self.tables.trait_(tr).name == "Flags" {
+            let tname = self.tables.trait_(tr).name.as_str();
+            if self.tables.tycon(con).has_invariant && !INVARIANT_SAFE_DERIVES.contains(&tname) {
+                self.report_invariant_derive(tr, con, span);
+                return;
+            }
+            if tname == "Flags" {
                 self.check_flags(con, span);
                 return;
             }
@@ -4066,6 +4122,19 @@ impl<'a> Checker<'a> {
                     });
             }
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn report_invariant_derive(&mut self, tr: TraitId, con: TyConId, span: Span) {
+        self.underivable.insert((tr, con));
+        let t = self.tables.trait_(tr).name.clone();
+        let c = self.tables.tycon(con).name.clone();
+        self.templated("trait-not-derivable", span)
+            .bind("trait", t.clone())
+            .fix(format!(
+                "write `impl {t} for {c}` by hand so `{c}`'s `invariant` is checked on construction"
+            ));
     }
 
     /// A `Flags` type is a word with one bit per field, so it is a struct

@@ -1676,7 +1676,7 @@ impl FnLower<'_> {
             ExprKind::CallFunc { func, args } => {
                 if let FuncKind::Intrinsic(key) = &self.program.funcs.get(*func).kind {
                     if lists::handles(key) {
-                        return self.list_call(key, args, &e.ty);
+                        return self.list_call(key, args, &e.ty, e.span);
                     }
                     // A length is a read, as an index's bounds check reads it.
                     if let ("list.length", [xs]) = (key.as_str(), &args[..]) {
@@ -1700,8 +1700,14 @@ impl FnLower<'_> {
                     args,
                 })
             }
+            ExprKind::Intrinsic { name, .. } if name == "contract.requires" => {
+                self.abort("precondition violated")
+            }
+            ExprKind::Intrinsic { name, .. } if name == "contract.invariant" => {
+                self.abort("struct invariant violated")
+            }
             ExprKind::Intrinsic { name, args, .. } if lists::handles(name) => {
-                self.list_call(name, args, &e.ty)
+                self.list_call(name, args, &e.ty, e.span)
             }
             ExprKind::Intrinsic { name, args, .. } => self.intrinsic(ty, &e.ty, name, args),
 
@@ -1904,6 +1910,10 @@ impl FnLower<'_> {
                 let node = self.sites.id_of(e);
                 self.try_(ty, base, *kind, node)
             }
+            ExprKind::Forall(_) => self.emit(Type::I1, |dest| Inst::Const {
+                dest,
+                value: Const::Bool(true),
+            }),
 
             ExprKind::Prim { op, prim, args } => self.prim(ty, *op, *prim, args, e.span),
             ExprKind::Unary { op, prim, arg } => {
@@ -2156,7 +2166,12 @@ impl FnLower<'_> {
         span: Span,
     ) -> ValueId {
         let (lhs, rhs) = (self.expr(lhs), self.expr(rhs));
-        let checked = prim.is_integer();
+        let checked = prim.is_integer() && !self.program.verified.no_overflow.contains(&span);
+        // 128-bit divide/remainder always routes to the runtime helper (LLVM/stencil
+        // have no native 128-bit divide instruction), so never emit `DivUnchecked`/`RemUnchecked`.
+        let safe_div = prim.is_integer()
+            && !matches!(prim, Prim::I128 | Prim::U128)
+            && self.program.verified.safe_divs.contains(&span);
         let op = match op {
             PrimOp::Add if checked => BinOp::AddChecked,
             PrimOp::Sub if checked => BinOp::SubChecked,
@@ -2164,6 +2179,8 @@ impl FnLower<'_> {
             PrimOp::Add => BinOp::Add,
             PrimOp::Sub => BinOp::Sub,
             PrimOp::Mul => BinOp::Mul,
+            PrimOp::Div if safe_div => BinOp::DivUnchecked,
+            PrimOp::Rem if safe_div => BinOp::RemUnchecked,
             PrimOp::Div => BinOp::Div,
             PrimOp::Rem => BinOp::Rem,
             PrimOp::BitAnd => BinOp::BitAnd,

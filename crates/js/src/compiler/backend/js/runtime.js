@@ -1176,6 +1176,12 @@ function $list_getFlat(xs, i) {
   return n >= 0 && n < xs.length ? xs[n] : undefined;
 }
 
+function $list_at(xs, i) {
+  const n = Number(i);
+  if (n < 0 || n >= xs.length) $abort("index out of bounds");
+  return xs[n];
+}
+
 // A higher-order runtime function marks what it hands to a callback: the
 // element belongs to `xs`, so a callback that keeps one keeps a second name
 // for it.

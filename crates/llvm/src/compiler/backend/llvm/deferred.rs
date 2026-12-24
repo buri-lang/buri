@@ -404,7 +404,10 @@ impl<'c> Loops<'c> {
                 self.invariant(body, *agg)
             }
             Some(ir::Inst::Binary { op, lhs, rhs, .. }) => {
-                !op.may_abort() && self.invariant(body, *lhs) && self.invariant(body, *rhs)
+                !op.may_abort()
+                    && !matches!(op, ir::BinOp::DivUnchecked | ir::BinOp::RemUnchecked)
+                    && self.invariant(body, *lhs)
+                    && self.invariant(body, *rhs)
             }
             Some(_) => false,
         }
@@ -435,20 +438,61 @@ impl<'c> Loops<'c> {
                 })
     }
 
+    /// Whether `v` is the length (`ArrayLen`) of `array`.
+    fn is_len_of(&self, v: ir::ValueId, array: ir::ValueId) -> bool {
+        matches!(
+            self.defs.get(&v),
+            Some((_, ir::Inst::ArrayLen { array: a, .. })) if *a == array
+        )
+    }
+
+    /// Whether block `b` is dominated by a direct IR bounds check proving
+    /// `index < ArrayLen(array)` (so a speculative loop copy cannot read OOB
+    /// even if checked arithmetic wraps before loop exit).
+    fn bounds_guarded(&self, b: usize, array: ir::ValueId, index: ir::ValueId) -> bool {
+        self.code.iter().any(|(d, block)| {
+            let d = d.index();
+            d != b
+                && self.dom.dominates(d, b)
+                && matches!(
+                    &block.term,
+                    ir::Term::Branch { cond, else_, .. }
+                        if self.dom.dominates(else_.block.index(), b)
+                            && matches!(
+                                self.defs.get(cond),
+                                Some((
+                                    _,
+                                    ir::Inst::Binary {
+                                        op: ir::BinOp::Ge,
+                                        prim: Prim::U64,
+                                        lhs,
+                                        rhs,
+                                        ..
+                                    }
+                                )) if *lhs == index && self.is_len_of(*rhs, array)
+                            )
+                )
+        })
+    }
+
     /// Whether every instruction in the loop only reads and computes, and
     /// aborts only where a checked `Int` operation would. A list is read
-    /// only at the index `counter` or at one from outside the loop, so a
-    /// wrapped value never picks an element.
+    /// only at the index `counter` or at one from outside the loop, and only
+    /// when guarded by a direct IR bounds check so speculative wrapping can
+    /// never read out of bounds.
     fn pure(&self, body: &Set<usize>, counter: ir::ValueId) -> bool {
         let safe_divisor =
             |v: &ir::ValueId| self.constant(*v).is_some_and(|c| !(-1..=0).contains(&c));
-        let pure = |inst: &ir::Inst| match inst {
+        let pure_in = |b: usize, inst: &ir::Inst| match inst {
             ir::Inst::Const { .. }
             | ir::Inst::GetField { .. }
             | ir::Inst::GetPayload { .. }
             | ir::Inst::GetTag { .. }
             | ir::Inst::ArrayLen { .. } => true,
-            ir::Inst::ArrayGet { index, .. } => *index == counter || self.invariant(body, *index),
+            ir::Inst::ArrayGet { array, index, .. } => {
+                (*index == counter || self.invariant(body, *index))
+                    && self.bounds_guarded(b, *array, *index)
+            }
             ir::Inst::Unary { op, .. } => !matches!(op, ir::UnOp::Neg),
             ir::Inst::Call { func, .. } => self.calls.contains(func),
             ir::Inst::Binary {
@@ -457,7 +501,8 @@ impl<'c> Loops<'c> {
                 ..
             } => true,
             ir::Inst::Binary {
-                op: ir::BinOp::Div | ir::BinOp::Rem,
+                op:
+                    ir::BinOp::Div | ir::BinOp::Rem | ir::BinOp::DivUnchecked | ir::BinOp::RemUnchecked,
                 rhs,
                 ..
             } => safe_divisor(rhs),
@@ -467,7 +512,7 @@ impl<'c> Loops<'c> {
         self.code
             .iter()
             .filter(|(id, _)| body.contains(&id.index()))
-            .all(|(_, block)| block.insts.iter().all(pure))
+            .all(|(id, block)| block.insts.iter().all(|inst| pure_in(id.index(), inst)))
     }
 
     /// The copy of the loop `h` heads, where it qualifies.

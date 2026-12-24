@@ -49,6 +49,7 @@ buri-semantics = { path = "../crates/semantics", version = "0.3.19" }
 buri-stencil = { path = "../crates/stencil", version = "0.3.19", optional = true }
 buri-stdlib = { path = "../crates/stdlib", version = "0.3.19" }
 buri-syntax = { path = "../crates/syntax", version = "0.3.19" }
+buri-verify = { path = "../crates/verify", version = "0.3.19" }
 
 # `cli/build.rs` digests the runtime archive with the toolchain's own SHA-256.
 [build-dependencies]

@@ -13,7 +13,7 @@ a proof development that cannot be caught cheating is not evidence. The Rust
 side of the same idea is `cli/tests/vectors/lean.rs`, which replays this
 development's exhaustiveness verdicts against the real checker.
 
-57 results, in the order the development builds them.
+65 results, in the order the development builds them.
 -/
 
 open Buri
@@ -105,3 +105,13 @@ open Buri
 #print axioms Buri.infer_sound
 #print axioms Buri.check_sound
 #print axioms Buri.checked_never_stuck
+
+-- The verification certificate checker
+#print axioms Buri.Verify.Term.beq_iff
+#print axioms Buri.Verify.Fact.beq_iff
+#print axioms Buri.Verify.Term.cmp_eq_iff
+#print axioms Buri.Verify.Term.substTerm_eval
+#print axioms Buri.Verify.Fact.substTerm_holds
+#print axioms Buri.Verify.Term.normLinear_eval
+#print axioms Buri.Verify.linearEq_sound
+#print axioms Buri.Verify.check_sound

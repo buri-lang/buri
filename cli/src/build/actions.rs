@@ -456,6 +456,7 @@ fn monomorphized_entry(
     session: &mut Session,
     target: TargetId,
     output: &Output,
+    flags: &Flags,
     handed: bool,
     sited: bool,
     diagnostics: &mut Diagnostics,
@@ -472,6 +473,7 @@ fn monomorphized_entry(
         (&analysis, &share),
         target,
         output,
+        flags,
         handed,
         sited,
         diagnostics,
@@ -488,11 +490,13 @@ pub type Checked<'a> = (
 /// [`monomorphized_entry`] over the entry's program, loaded and checked
 /// already. `sited` is whether its aborts name their places, which a native
 /// binary and JavaScript outside a page print, and a test binary doesn't.
+#[allow(clippy::too_many_arguments)]
 fn monomorphized(
     session: &Session,
     (analysis, share): Checked<'_>,
     target: TargetId,
     output: &Output,
+    flags: &Flags,
     handed: bool,
     sited: bool,
     diagnostics: &mut Diagnostics,
@@ -536,7 +540,30 @@ fn monomorphized(
         .restyled
         .as_ref()
         .map_or_else(|| analysis.checked.extracted(), |r| r.extracted());
-    let mut program = monomorphize::run_extracted(
+    let verified = if flags.mode.is_release() {
+        let files: Vec<crate::diagnostics::FileId> = analysis
+            .loaded
+            .modules
+            .iter()
+            .filter(|m| *share.holds.get(m.id))
+            .map(|m| m.file)
+            .collect();
+        let mut vdiags = Diagnostics::new();
+        let vp = crate::compiler::verify::verify_files(&analysis.checked, &files, &mut vdiags);
+        if vdiags.has_errors() {
+            diagnostics.extend(vdiags.items);
+            return Err(std::mem::take(diagnostics));
+        }
+        monomorphize::VerifiedSpans {
+            active: true,
+            unchecked_at: vp.unchecked_at_spans().into_iter().collect(),
+            safe_divs: vp.safe_div_spans().into_iter().collect(),
+            no_overflow: vp.no_overflow_spans().into_iter().collect(),
+        }
+    } else {
+        monomorphize::VerifiedSpans::default()
+    };
+    let mut program = monomorphize::run_extracted_with_verified(
         &analysis.checked,
         extracted,
         module_paths,
@@ -548,6 +575,7 @@ fn monomorphized(
         false,
         // A program that is not a test's marks no assertion sites.
         Vec::new(),
+        verified,
     );
     if diagnostics.has_errors() {
         return Err(std::mem::take(diagnostics));
@@ -637,6 +665,7 @@ fn compile_analyzed(
         (analysis, share),
         target,
         output,
+        flags,
         handed,
         sited,
         diagnostics,
@@ -4599,7 +4628,7 @@ pub fn compile_objects(
     diagnostics: &mut Diagnostics,
 ) -> Result<Objects, Diagnostics> {
     let (analysis, mut program) =
-        monomorphized_entry(session, target, output, false, true, diagnostics)?;
+        monomorphized_entry(session, target, output, flags, false, true, diagnostics)?;
     objects_of(
         session,
         target,
@@ -5200,6 +5229,7 @@ fn finish_native(
         (analysis, share),
         target,
         output,
+        flags,
         false,
         true,
         &mut diagnostics,

@@ -627,6 +627,8 @@ pub struct TyCon {
     /// `}`, so that which methods it has is the parser's guess. Nothing
     /// reports a method a call names that it lacks.
     pub methods_cut_short: bool,
+    /// Whether this struct declares at least one `invariant (...)` clause.
+    pub has_invariant: bool,
 }
 
 impl TyCon {
@@ -717,6 +719,11 @@ pub struct FnInfo {
     /// Backed by the runtime rather than by Buri source. Only the embedded
     /// standard library declares these.
     pub intrinsic: bool,
+    /// Whether the declaration carries any contract clauses (`requires`,
+    /// `ensures`, `recurses`, `terminates`).
+    pub has_contracts: bool,
+    /// Whether the declaration carries at least one `requires` precondition.
+    pub has_requires: bool,
 }
 
 /// Where a declaration's syntax lives.
@@ -925,6 +932,8 @@ pub struct ConstInfo {
     pub module: ModuleId,
     pub ty: Ty,
     pub exported: bool,
+    /// Whether static verification needs to inspect this constant's initializer.
+    pub needs_verify: bool,
     pub span: Span,
     /// The `let`'s index among `module`'s items.
     pub item: u32,
@@ -1142,6 +1151,7 @@ impl Default for Tables {
                 span: Span::NONE,
                 cut_short: false,
                 methods_cut_short: false,
+                has_invariant: false,
             });
         }
         t
@@ -1626,7 +1636,7 @@ impl Tables {
         let TyDef::Struct { fields, .. } = &self.tycon(con).def else {
             return None;
         };
-        if fields.is_empty() || fields.len() > FLAGS_MAX {
+        if self.tycon(con).has_invariant || fields.is_empty() || fields.len() > FLAGS_MAX {
             return None;
         }
         // `Flags` is derive-only, and a derive with a field that isn't a

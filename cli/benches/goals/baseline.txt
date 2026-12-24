@@ -8,17 +8,17 @@ aarch64 ci check cost                                        7287.5
 aarch64 ci check instructions                                4297.3
 aarch64 ci dev-codegen cost                                 36963.7
 aarch64 ci dev-codegen instructions                         24582.3
-aarch64 ci parse cost                                        2094.6
-aarch64 ci parse instructions                                1517.7
+aarch64 ci parse cost                                        2124.0
+aarch64 ci parse instructions                                1533.2
 aarch64 monorepo-ci check cost                              10710.6
 aarch64 monorepo-ci check instructions                       6361.2
 aarch64 monorepo-ci dev-codegen cost                        15638.7
 aarch64 monorepo-ci dev-codegen instructions                11304.2
-aarch64 monorepo-ci parse cost                               2684.1
-aarch64 monorepo-ci parse instructions                       1938.6
+aarch64 monorepo-ci parse cost                               2705.8
+aarch64 monorepo-ci parse instructions                       1949.9
 aarch64 monorepo-ci test-build check cost                   11915.2
 aarch64 monorepo-ci test-build check instructions            7154.7
 aarch64 monorepo-ci test-build dev-codegen cost             18629.1
 aarch64 monorepo-ci test-build dev-codegen instructions     13135.0
-aarch64 monorepo-ci test-build parse cost                    2687.6
-aarch64 monorepo-ci test-build parse instructions            1937.8
+aarch64 monorepo-ci test-build parse cost                    2712.0
+aarch64 monorepo-ci test-build parse instructions            1949.1

@@ -118,6 +118,8 @@ impl<'a> Checker<'a> {
             impl_of: None,
             ast: AstRef::Builtin,
             intrinsic: true,
+            has_contracts: false,
+            has_requires: false,
         });
         self.tables.add_method(con, "toJson", fid);
         fid
@@ -149,6 +151,8 @@ impl<'a> Checker<'a> {
             impl_of: None,
             ast: AstRef::Builtin,
             intrinsic: true,
+            has_contracts: false,
+            has_requires: false,
         })
     }
 
@@ -227,6 +231,8 @@ impl<'a> Checker<'a> {
             impl_of: None,
             ast: AstRef::Builtin,
             intrinsic: true,
+            has_contracts: false,
+            has_requires: false,
         });
         self.tables.add_method(con, name, fid);
         fid
@@ -384,6 +390,8 @@ impl<'a> Checker<'a> {
             impl_of: None,
             ast: AstRef::Builtin,
             intrinsic: true,
+            has_contracts: false,
+            has_requires: false,
         });
         self.tables.add_method(con, "show", fid);
         fid
@@ -407,6 +415,8 @@ impl<'a> Checker<'a> {
             impl_of: None,
             ast: AstRef::Builtin,
             intrinsic: true,
+            has_contracts: false,
+            has_requires: false,
         })
     }
 

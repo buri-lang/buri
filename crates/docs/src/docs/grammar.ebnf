@@ -204,7 +204,22 @@ ExportableBody  ::= FnDecl
    then rejected, so that the diagnostic can say what is missing rather than
    what was unexpected. *)
 FnDecl          ::= "fn" name=IDENT GenericParams? "(" Params? ")"
-                    ":" return_type=Type (body=Block | ";")
+                    ":" return_type=Type FnContracts? (body=Block | ";")
+
+(* @hidden *)
+FnContracts     ::= FnContract+
+
+(* @hidden *)
+FnContract      ::= RequiresClause
+                  | EnsuresClause
+                  | RecursesClause
+                  | TerminatesClause
+
+RequiresClause  ::= "requires" "(" expr=Expr ")"
+EnsuresClause   ::= "ensures" "(" expr=Expr ")"
+RecursesClause  ::= "recurses" "(" expr=Expr direction=("increases" | "decreases") ")"
+TerminatesClause
+                ::= "terminates" "(" expr=Expr ")"
 
 (* A function is a METHOD if and only if it is declared inside an `impl` block
    and takes `self` first. Neither half is optional: a top-level `fn` may not
@@ -241,12 +256,17 @@ StructDecl      ::= "struct" name=IDENT GenericParams? StructBody
 StructBody      ::= FieldDeclsBlock                  (* record struct *)
                   | TupleFieldsBlock                 (* tuple struct  *)
 
-FieldDeclsBlock ::= "{" FieldDecls? "}"
+FieldDeclsBlock ::= "{" StructMembers? "}"
 TupleFieldsBlock
                 ::= "(" TupleFields? ")" ";"
 
-FieldDecls      ::= FieldDecl ("," FieldDecl)* ","?
+StructMembers   ::= StructMember ("," StructMember)* ","?
+(* @hidden *)
+StructMember    ::= FieldDecl
+                  | InvariantClause
+
 FieldDecl       ::= "export"? name=IDENT ":" type=Type
+InvariantClause ::= "invariant" "(" expr=Expr ")"
 
 TupleFields     ::= TupleField ("," TupleField)* ","?
 TupleField      ::= "export"? Type
@@ -307,7 +327,7 @@ EffectDecl      ::= "effect" name=IDENT GenericParams? "{" MethodSig* "}"
    trait's rules are.
 
    @as FnDecl *)
-MethodSig       ::= "fn" name=IDENT GenericParams? "(" Params? ")" ":" Type ";"
+MethodSig       ::= "fn" name=IDENT GenericParams? "(" Params? ")" ":" Type FnContracts? ";"
 
 (* An `impl` with no `for` clause declares the type's own methods. It is the
    only place a method may be declared: every FnDecl inside one takes `self`
@@ -593,6 +613,8 @@ Args            ::= Expr ("," Expr)* ","?
 PrimaryExpr     ::= Literal
                   | IDENT
                   | SelfExpr
+                  | ReturnExpr
+                  | ForallExpr
                   | CtxExpr
                   | VariantExpr
                   | UnitExpr
@@ -601,6 +623,9 @@ PrimaryExpr     ::= Literal
                   | GroupedExpr
 
 SelfExpr        ::= "self"                    (* in a method body        *)
+ReturnExpr      ::= "return"                  (* in an `ensures` clause  *)
+ForallExpr      ::= "forall" "(" name=IDENT ":" type=Type ")"
+                    "(" expr=Expr ("=>" consequent=Expr)? ")"
 CtxExpr         ::= "ctx"                     (* the context in scope    *)
 VariantExpr     ::= "." name=IDENT            (* inferred-type variant   *)
 
@@ -809,11 +834,13 @@ IDENT           ::= (Letter | "_") (Letter | Digit | "_")*
 Letter          ::= "A".."Z" | "a".."z"
 Digit           ::= "0".."9"
 
-Keyword         ::= "as"     | "const"  | "context"| "ctx"    | "derive"
-                  | "effect" | "else"   | "enum"   | "export" | "false"
-                  | "fn"     | "for"    | "from"   | "if"     | "impl"
-                  | "import" | "let"    | "match"  | "self"   | "Self"
-                  | "struct" | "test"   | "trait"  | "true"   | "type"
+Keyword         ::= "as"       | "const"    | "context"  | "ctx"      | "derive"
+                  | "effect"   | "else"     | "ensures"  | "enum"     | "export"
+                  | "false"    | "fn"       | "for"      | "forall"   | "from"
+                  | "if"       | "impl"     | "import"   | "invariant"| "let"
+                  | "match"    | "recurses" | "requires" | "return"   | "self"
+                  | "Self"     | "struct"   | "terminates" | "test"   | "trait"
+                  | "true"     | "type"
 
 (* `as` appears only in import specifiers. `for` only in `impl ... for ...`
    and `derive ... for ...`. There is no cast operator: numeric conversions
@@ -842,7 +869,7 @@ Keyword         ::= "as"     | "const"  | "context"| "ctx"    | "derive"
    belongs. *)
 ReservedWord    ::= "async"  | "await"  | "break"  | "continue" | "do"
                   | "in"     | "is"     | "loop"   | "module" | "mut"
-                  | "opaque" | "panic"  | "pub"    | "return" | "unreachable"
+                  | "opaque" | "panic"  | "pub"    | "unreachable"
                   | "use"    | "when"   | "where"  | "while"  | "with"
                   | "yield"
 

@@ -513,6 +513,10 @@ const PACKAGES: &[Case] = &[
     // would make every property test unreplayable, and this file pins the
     // numbers.
     included("data/properties.buri"),
+    // `core/testing/statemachine`, bounded BFS over a flat node list and
+    // `core/set` reporting failures through `core/testing/assert`. Pure Buri
+    // with no backend-specific entries.
+    included("data/statemachine.buri"),
     included("data/optionresult.buri"),
     included("data/patterns.buri"),
     // `core/character`'s eight, which used to be excluded as "a

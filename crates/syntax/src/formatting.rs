@@ -2092,7 +2092,7 @@ impl<'t> Build<'t> {
                     // documentation of it, and is the reason `buri docs` has
                     // anything to say about a method that has no body.
                     let above = self.tv.drain(inside, m.span.start);
-                    let sig = self.signature_doc(m, "", ";");
+                    let sig = self.signature_doc(m, "", ";", text(";"));
                     let end = m.span.end.saturating_sub(1);
                     if let Some(c) = self.gathered(above, m.span.start, end) {
                         lines.push(c);
@@ -2341,7 +2341,13 @@ impl<'t> Build<'t> {
     /// the shape the widest function in the conformance suite was written in by
     /// hand. `tail` is whatever follows the return type: `;` for a declaration
     /// without a body, ` {` for one with.
-    fn signature_doc(&mut self, d: &FnDecl, lead: &str, tail: &str) -> Doc<'t> {
+    fn signature_doc(
+        &mut self,
+        d: &FnDecl,
+        lead: &str,
+        tail: &str,
+        after_contracts: Doc<'t>,
+    ) -> Doc<'t> {
         // A comment written above a parameter is about that parameter, and a
         // broken signature has a line for it to sit on. Its `BreakParent` is
         // what breaks the signature: a comment cannot share a line with the
@@ -2364,12 +2370,37 @@ impl<'t> Build<'t> {
         // head, and goes above the declaration.
         let lo = ps.first().map_or(ret, |p| p.span.start);
         let l = self.list_of(ps, span, lo, ret, |b, p| b.param_doc(p));
+        let contracts = t.fn_contracts(d.contracts);
+        let contract_docs = if contracts.is_empty() {
+            text(tail.to_string())
+        } else {
+            let mut parts = Vec::new();
+            for c in contracts {
+                let clause = match c.kind {
+                    ContractKind::Requires(e) => {
+                        cat(vec![text("requires ("), self.expr(e), text(")")])
+                    }
+                    ContractKind::Ensures(e) => {
+                        cat(vec![text("ensures ("), self.expr(e), text(")")])
+                    }
+                    ContractKind::Recurses { expr, dir } => {
+                        let word = match dir {
+                            RecurseDir::Increases => " increases)",
+                            RecurseDir::Decreases => " decreases)",
+                        };
+                        cat(vec![text("recurses ("), self.expr(expr), text(word)])
+                    }
+                    ContractKind::Terminates(e) => {
+                        cat(vec![text("terminates ("), self.expr(e), text(")")])
+                    }
+                };
+                parts.push(nest(cat(vec![Doc::HardLine, clause])));
+            }
+            parts.push(after_contracts);
+            cat(parts)
+        };
         // And the answer outside them too.
-        let answer = cat(vec![
-            text(": "),
-            self.type_doc(d.ret),
-            text(tail.to_string()),
-        ]);
+        let answer = cat(vec![text(": "), self.type_doc(d.ret), contract_docs]);
         if ps.is_empty() {
             return cat(vec![head, text("()"), answer]);
         }
@@ -2388,17 +2419,17 @@ impl<'t> Build<'t> {
         // above the declaration: whoever prints the function asks for it.
         let ex = if exported { "export " } else { "" };
         match d.body {
-            None => self.signature_doc(d, ex, ";"),
+            None => self.signature_doc(d, ex, ";", text(";")),
             Some(b) => {
                 // The block is read first only to learn whether it has
                 // anything in it; the signature is built once, either way,
                 // because building it twice would claim its comments once.
                 let inner = self.block_lines(b);
                 if matches!(inner, Doc::Concat(ref v) if v.is_empty()) {
-                    self.signature_doc(d, ex, " {}")
+                    self.signature_doc(d, ex, " {}", cat(vec![Doc::HardLine, text("{}")]))
                 } else {
                     cat(vec![
-                        self.signature_doc(d, ex, " {"),
+                        self.signature_doc(d, ex, " {", cat(vec![Doc::HardLine, text("{")])),
                         nest(cat(vec![Doc::HardLine, inner])),
                         Doc::HardLine,
                         text("}"),
@@ -2441,24 +2472,46 @@ impl<'t> Build<'t> {
             }
             StructBody::Record(fields) => {
                 let fields = t.list(*fields);
+                let invariants = t.list(d.invariants);
                 let inside = self.inside_head(d.name, t.list(d.generics));
-                if fields.is_empty() && !self.tv.any_in(inside, d.span.end) {
+                if fields.is_empty() && invariants.is_empty() && !self.tv.any_in(inside, d.span.end)
+                {
                     return cat(vec![head, text(" {}")]);
                 }
+                // Keep fields and invariants in source order.
+                enum Member<'a> {
+                    Field(&'a FieldDecl),
+                    Inv(&'a Invariant),
+                }
+                impl Member<'_> {
+                    fn span(&self) -> Span {
+                        match self {
+                            Member::Field(f) => f.span,
+                            Member::Inv(inv) => inv.span,
+                        }
+                    }
+                }
+                let mut members: Vec<Member<'_>> =
+                    Vec::with_capacity(fields.len().saturating_add(invariants.len()));
+                members.extend(fields.iter().map(Member::Field));
+                members.extend(invariants.iter().map(Member::Inv));
+                members.sort_by_key(|m| m.span().start);
                 let mut items = Vec::new();
-                for (i, f) in fields.iter().enumerate() {
-                    // A field's documentation is trivia like any other, and
-                    // comes back through the same path as a comment above it.
-                    let above = self.tv.drain(inside, f.span.start);
-                    let field = self.field_doc(f);
-                    let c = self.gathered(above, f.span.start, f.span.end.saturating_sub(1));
-                    // And the one written beside it stays beside it, after the
-                    // comma the list puts there.
-                    let next = fields
+                for (i, m) in members.iter().enumerate() {
+                    let mspan = m.span();
+                    let above = self.tv.drain(inside, mspan.start);
+                    let doc = match m {
+                        Member::Field(f) => self.field_doc(f),
+                        Member::Inv(inv) => {
+                            cat(vec![text("invariant ("), self.expr(inv.expr), text(")")])
+                        }
+                    };
+                    let c = self.gathered(above, mspan.start, mspan.end.saturating_sub(1));
+                    let next = members
                         .get(i.saturating_add(1))
-                        .map_or(d.span.end, |n| n.span.start);
-                    let beside = self.trailing(f.span.end, next);
-                    items.push((with_lead(c, field), beside));
+                        .map_or(d.span.end, |n| n.span().start);
+                    let beside = self.trailing(mspan.end, next);
+                    items.push((with_lead(c, doc), beside));
                 }
                 let trailing = self.flush(inside, d.span.end.saturating_sub(1));
                 record(head, items, trailing)
@@ -2662,6 +2715,28 @@ impl<'t> Build<'t> {
             ExprView::Error { span } => self.verbatim(span),
             ExprView::Ident { name, .. } => text(name),
             ExprView::SelfValue { .. } => text("self"),
+            ExprView::ReturnValue { .. } => text("return"),
+            ExprView::Forall {
+                name,
+                ty,
+                cond,
+                body,
+                ..
+            } => {
+                let name = self.tree().text(name);
+                let mut v = vec![
+                    text(format!("forall ({name}: ")),
+                    self.type_doc(ty),
+                    text(") ("),
+                ];
+                if let Some(c) = cond {
+                    v.push(self.expr(c));
+                    v.push(text(" => "));
+                }
+                v.push(self.expr(body));
+                v.push(text(")"));
+                cat(v)
+            }
             ExprView::Ctx { .. } => text("ctx"),
             ExprView::DotVariant { name, .. } => text(format!(".{name}")),
             ExprView::Template { parts, .. } => {

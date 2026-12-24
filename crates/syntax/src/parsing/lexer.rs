@@ -30,19 +30,20 @@ use crate::parsing::flat::{Docs, Location};
 macro_rules! token_tables {
     (
         keyword: $($k:ident $ktext:literal $kt:ident),* $(,)?;
+        long_keyword: $($lk:ident $lktext:literal $lkt:ident),* $(,)?;
         punctuation: $($p:ident $ptext:literal),* $(,)?;
         reserved: $($r:literal),* $(,)?
     ) => {
         #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-        pub enum Keyword { $($k),* }
+        pub enum Keyword { $($k,)* $($lk),* }
 
         impl Keyword {
             /// Every keyword, so a test can hold the hand-written grammar and
             /// the lexer to the same list.
-            pub const ALL: &'static [Keyword] = &[$(Keyword::$k),*];
+            pub const ALL: &'static [Keyword] = &[$(Keyword::$k,)* $(Keyword::$lk),*];
 
             pub fn text(self) -> &'static str {
-                match self { $(Keyword::$k => $ktext),* }
+                match self { $(Keyword::$k => $ktext,)* $(Keyword::$lk => $lktext),* }
             }
         }
 
@@ -80,13 +81,14 @@ macro_rules! token_tables {
             TemplateTail,
             Eof,
             $($kt,)*
+            $($lkt,)*
             $($p,)*
         }
 
         impl TokenKind {
             /// The kind a keyword lexes to.
             pub fn of_keyword(k: Keyword) -> TokenKind {
-                match k { $(Keyword::$k => TokenKind::$kt),* }
+                match k { $(Keyword::$k => TokenKind::$kt,)* $(Keyword::$lk => TokenKind::$lkt),* }
             }
 
             /// The kind a punctuator lexes to.
@@ -96,7 +98,7 @@ macro_rules! token_tables {
 
             /// The keyword this kind is, if it is one.
             pub fn as_keyword(self) -> Option<Keyword> {
-                Some(match self { $(TokenKind::$kt => Keyword::$k,)* _ => return None })
+                Some(match self { $(TokenKind::$kt => Keyword::$k,)* $(TokenKind::$lkt => Keyword::$lk,)* _ => return None })
             }
 
             /// The punctuator this kind is, if it is one.
@@ -107,8 +109,9 @@ macro_rules! token_tables {
 
         /// The words [`Word::of`] knows, written once.
         ///
-        /// "unreachable" is the one reserved word longer than the eight bytes a key
-        /// holds, so it is not in the table and [`Word::of`] asks for it by name.
+        /// Words longer than eight bytes (`invariant`, `terminates`,
+        /// `unreachable`) do not fit in a `u64` key and are matched by name in
+        /// [`Word::of`].
         const WORDS: &[(&[u8], Word)] = &[
             (b"_", Word::Kind(TokenKind::Underscore)),
             $(($ktext.as_bytes(), Word::Kind(TokenKind::$kt)),)*
@@ -126,17 +129,22 @@ token_tables! {
     Derive "derive" KeywordDerive,
     Effect "effect" KeywordEffect,
     Else "else" KeywordElse,
+    Ensures "ensures" KeywordEnsures,
     Enum "enum" KeywordEnum,
     Export "export" KeywordExport,
     False "false" KeywordFalse,
     Fn "fn" KeywordFn,
     For "for" KeywordFor,
+    Forall "forall" KeywordForall,
     From "from" KeywordFrom,
     If "if" KeywordIf,
     Impl "impl" KeywordImpl,
     Import "import" KeywordImport,
     Let "let" KeywordLet,
     Match "match" KeywordMatch,
+    Recurses "recurses" KeywordRecurses,
+    Requires "requires" KeywordRequires,
+    Return "return" KeywordReturn,
     SelfValue "self" KeywordSelfValue,
     SelfType "Self" KeywordSelfType,
     Struct "struct" KeywordStruct,
@@ -144,6 +152,9 @@ token_tables! {
     Trait "trait" KeywordTrait,
     True "true" KeywordTrue,
     Type "type" KeywordType;
+    long_keyword:
+    Invariant "invariant" KeywordInvariant,
+    Terminates "terminates" KeywordTerminates;
     punctuation:
     LBrace "{",
     RBrace "}",
@@ -195,7 +206,6 @@ token_tables! {
     "opaque",
     "panic",
     "pub",
-    "return",
     "use",
     "when",
     "where",
@@ -234,7 +244,7 @@ const fn word_key(word: &[u8]) -> u64 {
 /// halves, which take two instructions to load rather than four;
 /// [`WORD_TABLE`] refuses to build, at compile time, if a new word collides,
 /// and then a new multiplier is needed.
-const WORD_HASH: u64 = 0xbe48_0000_9c55_0000;
+const WORD_HASH: u64 = 0x380e_0000_1bf9_0000;
 const WORD_BITS: u32 = 7;
 const WORD_SLOTS: usize = 1usize.wrapping_shl(WORD_BITS);
 
@@ -280,8 +290,24 @@ impl Word {
     /// its first eight bytes, zero above the last.
     fn of(src: &[u8], start: usize, len: usize, key: u64) -> Option<Word> {
         if len > 8 {
-            let word = src.get(start..start.saturating_add(len)).unwrap_or(&[]);
-            return (word == b"unreachable").then_some(Word::Reserved);
+            return match len {
+                9 if key == word_key(b"invarian")
+                    && src.get(start.wrapping_add(8)) == Some(&b't') =>
+                {
+                    Some(Word::Kind(TokenKind::KeywordInvariant))
+                }
+                10 if key == word_key(b"terminat")
+                    && src.get(start.wrapping_add(8)..start.wrapping_add(10)) == Some(b"es") =>
+                {
+                    Some(Word::Kind(TokenKind::KeywordTerminates))
+                }
+                11 if key == word_key(b"unreacha")
+                    && src.get(start.wrapping_add(8)..start.wrapping_add(11)) == Some(b"ble") =>
+                {
+                    Some(Word::Reserved)
+                }
+                _ => None,
+            };
         }
         match WORD_TABLE.get(word_slot(key)) {
             Some(&(k, found)) if k == key => found,
@@ -2301,7 +2327,7 @@ mod keyword_tests {
         // `self` and `Self` differ only in case, so the count is the guard.
         assert_eq!(
             Keyword::ALL.len(),
-            25,
+            32,
             "a keyword was added without updating `ALL`"
         );
     }

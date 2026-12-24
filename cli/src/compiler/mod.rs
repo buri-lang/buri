@@ -23,6 +23,7 @@ pub mod modules;
 pub mod snapshot;
 pub use buri_middle::compiler::middle;
 pub use buri_semantics::compiler::{semantics, standard_library};
+pub use buri_verify as verify;
 
 #[cfg(test)]
 pub(crate) mod tests;

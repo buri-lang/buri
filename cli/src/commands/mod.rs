@@ -39,6 +39,7 @@ pub mod run;
 pub mod serve;
 pub mod test;
 mod test_times;
+pub mod verify;
 pub mod version;
 pub mod watch;
 
@@ -463,6 +464,16 @@ pub const COMMANDS: &[Command] = &[
         doc: crate::documentation::embedded::cli::LINT,
         flags: &["fix", "explain", "dense"],
         run: |args| counted(args, lint::command_lint),
+        subcommands: &[],
+        hidden: false,
+    },
+    Command {
+        name: "verify",
+        args: "[targets]",
+        blurb: "statically verify contracts, invariants, and termination",
+        doc: crate::documentation::embedded::cli::VERIFY,
+        flags: &["force", "dense"],
+        run: |args| counted(args, verify::command_verify),
         subcommands: &[],
         hidden: false,
     },

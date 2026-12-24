@@ -325,7 +325,9 @@ fn seed(program: &Program) -> u64 {
         .funcs
         .iter()
         .any(|f| matches!(&f.kind, FuncKind::Intrinsic(key) if super::rc::crosses_tasks(key)));
-    u64::from(program.sites.is_empty()) | (u64::from(crosses) << 1)
+    u64::from(program.sites.is_empty())
+        | (u64::from(crosses) << 1)
+        | (u64::from(program.verified.active) << 2)
 }
 
 /// One function's own hash, and the functions its key depends on.
@@ -370,7 +372,7 @@ fn func(s: &Names, seed: u64, program: &Program, i: FuncIdx, f: &Func) -> Own {
             h.word(1);
             h.word(locals.len() as u64);
             locals.iter().for_each(|l| local(&mut h, l));
-            expr(&mut h, s, body);
+            expr(&mut h, s, &program.verified, body);
         }
         // Lowered from its parameters alone. Two programs can leave a
         // function they don't build with different locals.
@@ -424,12 +426,12 @@ fn callee(h: &mut Hasher, s: &Names, f: FuncIdx) {
     h.named.push(f);
 }
 
-fn exprs(h: &mut Hasher, s: &Names, es: &[Expr]) {
+fn exprs(h: &mut Hasher, s: &Names, v: &super::monomorphize::VerifiedSpans, es: &[Expr]) {
     h.word(es.len() as u64);
-    es.iter().for_each(|e| expr(h, s, e));
+    es.iter().for_each(|e| expr(h, s, v, e));
 }
 
-fn expr(h: &mut Hasher, s: &Names, e: &Expr) {
+fn expr(h: &mut Hasher, s: &Names, v: &super::monomorphize::VerifiedSpans, e: &Expr) {
     h.head(tag(&e.kind), e.ty, e.span);
     match &e.kind {
         ExprKind::Int(m, negative) => {
@@ -452,17 +454,18 @@ fn expr(h: &mut Hasher, s: &Names, e: &Expr) {
             h.valued.push(*f);
         }
         ExprKind::CallValue { callee: c, args } => {
-            expr(h, s, c);
-            exprs(h, s, args);
+            expr(h, s, v, c);
+            exprs(h, s, v, args);
         }
         ExprKind::CallFn { func, args } => {
             h.word(func.id.index() as u64);
             h.tys(&func.targs);
-            exprs(h, s, args);
+            exprs(h, s, v, args);
         }
         ExprKind::CallFunc { func, args } => {
             callee(h, s, *func);
-            exprs(h, s, args);
+            h.word(u64::from(v.unchecked_at.contains(&e.span)));
+            exprs(h, s, v, args);
         }
         ExprKind::CallTrait {
             trait_id,
@@ -475,20 +478,20 @@ fn expr(h: &mut Hasher, s: &Names, e: &Expr) {
             h.word(method.index() as u64);
             h.ty(*recv);
             h.tys(targs);
-            exprs(h, s, args);
+            exprs(h, s, v, args);
         }
         ExprKind::StructLit { con, targs, fields } => {
             h.word(con.index() as u64);
             h.tys(targs);
-            exprs(h, s, fields);
+            exprs(h, s, v, fields);
         }
         ExprKind::StructUpdate { con, base, updates } => {
             h.word(con.index() as u64);
-            expr(h, s, base);
+            expr(h, s, v, base);
             h.word(updates.len() as u64);
             for (field, value) in updates {
                 h.word(field.index() as u64);
-                expr(h, s, value);
+                expr(h, s, v, value);
             }
         }
         ExprKind::EnumLit {
@@ -500,20 +503,20 @@ fn expr(h: &mut Hasher, s: &Names, e: &Expr) {
             h.word(con.index() as u64);
             h.tys(targs);
             h.word(variant.index() as u64);
-            exprs(h, s, args);
+            exprs(h, s, v, args);
         }
-        ExprKind::Tuple(es) | ExprKind::Loop { entries: es } => exprs(h, s, es),
+        ExprKind::Tuple(es) | ExprKind::Loop { entries: es } => exprs(h, s, v, es),
         ExprKind::Array { elem, elems } => {
             h.ty(*elem);
-            exprs(h, s, elems);
+            exprs(h, s, v, elems);
         }
         ExprKind::Field { base, index } | ExprKind::TupleIndex { base, index } => {
-            expr(h, s, base);
+            expr(h, s, v, base);
             h.word(index.index() as u64);
         }
         ExprKind::Index { base, index, elem } => {
-            expr(h, s, base);
-            expr(h, s, index);
+            expr(h, s, v, base);
+            expr(h, s, v, index);
             h.ty(*elem);
         }
         ExprKind::Block { stmts, tail } => {
@@ -527,29 +530,29 @@ fn expr(h: &mut Hasher, s: &Names, e: &Expr) {
                     } => {
                         h.word(0);
                         pat(h, pattern);
-                        expr(h, s, value);
+                        expr(h, s, v, value);
                         h.span(*span);
                     }
                     Stmt::Expr(e) => {
                         h.word(1);
-                        expr(h, s, e);
+                        expr(h, s, v, e);
                     }
                 }
             }
-            optional(h, s, tail.as_deref());
+            optional(h, s, v, tail.as_deref());
         }
         ExprKind::If { cond, then, else_ } => {
-            expr(h, s, cond);
-            expr(h, s, then);
-            expr(h, s, else_);
+            expr(h, s, v, cond);
+            expr(h, s, v, then);
+            expr(h, s, v, else_);
         }
         ExprKind::Match { scrutinee, arms } => {
-            expr(h, s, scrutinee);
+            expr(h, s, v, scrutinee);
             h.word(arms.len() as u64);
             for arm in arms {
                 pat(h, &arm.pattern);
-                optional(h, s, arm.guard.as_ref());
-                expr(h, s, &arm.body);
+                optional(h, s, v, arm.guard.as_ref());
+                expr(h, s, v, &arm.body);
                 h.span(arm.span);
             }
         }
@@ -560,18 +563,19 @@ fn expr(h: &mut Hasher, s: &Names, e: &Expr) {
         } => {
             h.word(params.len() as u64);
             params.iter().for_each(|p| h.word(p.index() as u64));
-            expr(h, s, body);
+            expr(h, s, v, body);
             h.word(captures.len() as u64);
             captures.iter().for_each(|c| h.word(c.index() as u64));
         }
         ExprKind::And { lhs, rhs } | ExprKind::Or { lhs, rhs } => {
-            expr(h, s, lhs);
-            expr(h, s, rhs);
+            expr(h, s, v, lhs);
+            expr(h, s, v, rhs);
         }
         ExprKind::Try { base, kind } => {
-            expr(h, s, base);
+            expr(h, s, v, base);
             h.word(*kind as u64);
         }
+        ExprKind::Forall(_) => {}
         ExprKind::Continue { func, entry, args } => {
             match func {
                 Some(f) => {
@@ -582,22 +586,26 @@ fn expr(h: &mut Hasher, s: &Names, e: &Expr) {
                 None => h.word(0),
             }
             h.word(*entry as u64);
-            exprs(h, s, args);
+            exprs(h, s, v, args);
         }
         ExprKind::Closure { func, env } => {
             callee(h, s, *func);
             h.valued.push(*func);
-            exprs(h, s, env);
+            exprs(h, s, v, env);
         }
         ExprKind::Prim { op, prim, args } => {
             h.word(*op as u64);
             prim.hash(h);
-            exprs(h, s, args.as_slice());
+            h.word(u64::from(
+                u8::from(v.no_overflow.contains(&e.span))
+                    | (u8::from(v.safe_divs.contains(&e.span)) << 1),
+            ));
+            exprs(h, s, v, args.as_slice());
         }
         ExprKind::Unary { op, prim, arg } => {
             h.word(*op as u64);
             prim.hash(h);
-            expr(h, s, arg);
+            expr(h, s, v, arg);
         }
         ExprKind::Template { parts } => {
             h.word(parts.len() as u64);
@@ -609,12 +617,12 @@ fn expr(h: &mut Hasher, s: &Names, e: &Expr) {
                     }
                     TemplatePart::Hole(value) => {
                         h.word(1);
-                        expr(h, s, value);
+                        expr(h, s, v, value);
                     }
                     TemplatePart::Shown { prim, value } => {
                         h.word(2);
                         prim.hash(h);
-                        expr(h, s, value);
+                        expr(h, s, v, value);
                     }
                 }
             }
@@ -623,7 +631,7 @@ fn expr(h: &mut Hasher, s: &Names, e: &Expr) {
             h.word(bindings.len() as u64);
             for (t, value) in bindings {
                 h.word(t.index() as u64);
-                expr(h, s, value);
+                expr(h, s, v, value);
             }
             h.word(ctx.index() as u64);
         }
@@ -632,7 +640,7 @@ fn expr(h: &mut Hasher, s: &Names, e: &Expr) {
             trait_id,
             field,
         } => {
-            expr(h, s, base);
+            expr(h, s, v, base);
             h.word(trait_id.index() as u64);
             h.word(field.index() as u64);
         }
@@ -646,17 +654,18 @@ fn expr(h: &mut Hasher, s: &Names, e: &Expr) {
             args,
         } => {
             h.word(name(*key));
+            h.word(u64::from(v.unchecked_at.contains(&e.span)));
             h.tys(targs);
-            exprs(h, s, args);
+            exprs(h, s, v, args);
         }
     }
 }
 
-fn optional(h: &mut Hasher, s: &Names, e: Option<&Expr>) {
+fn optional(h: &mut Hasher, s: &Names, v: &super::monomorphize::VerifiedSpans, e: Option<&Expr>) {
     match e {
         Some(e) => {
             h.word(1);
-            expr(h, s, e);
+            expr(h, s, v, e);
         }
         None => h.word(0),
     }

@@ -1411,7 +1411,8 @@ effect by handing the context to a function, never by calling a method on it
 compiler refuses `ctx.println(text)`.
 Only a test source may import
 [`core/testing/assert`](../../../../stdlib/src/compiler/standard_library/sources/assert.buri),
-[`core/testing/check`](../../../../stdlib/src/compiler/standard_library/sources/check.buri) or
+[`core/testing/check`](../../../../stdlib/src/compiler/standard_library/sources/check.buri),
+[`core/testing/statemachine`](../../../../stdlib/src/compiler/standard_library/sources/statemachine.buri) or
 [`platform/effect/testing`](../../../../stdlib/src/compiler/standard_library/sources/host_testing.buri).
 `assert` is deliberately wide — `equal`,
 `equalWith`, `notEqual`, `isTrue`, `isFalse`, `contains`, `containsText`,
@@ -1438,6 +1439,18 @@ fails the same way every time and the report names the seed —
 `random.seeded(seed)` handed back to the generator draws the counterexample
 again. Drawing costs one case per iteration and stops early, so a broken
 property costs one draw rather than a hundred.
+
+[`core/testing/statemachine`](../../../../stdlib/src/compiler/standard_library/sources/statemachine.buri)
+is bounded breadth-first state-space exploration over the same runner.
+`explore(ctx, spec)` walks reachable states from `initialState` up to
+`maxStates` and `maxDepth`, checks every state `invariant` on newly discovered
+states, checks every `stepInvariant` on every `(before, after)` transition
+(including back-edges into visited states), and fails with the shortest
+counterexample trace on the first violation. `exploreSummary` returns the
+`Summary` counts on success, and `run` returns `Result<Summary, Violation<State>>`
+without failing the test. Exploration uses a flat BFS node list and `core/set` over
+`stateKey`: O(V) memory and O(V + E) time in explored states and checked
+transitions.
 
 [Build a web server](../guides/web-server.md) walks the four of them end to end.
 [Tasks and actors](../guides/concurrency.md) is the concurrency model

@@ -1219,7 +1219,8 @@ impl Answers {
         let lent: Dense<FuncIdx, bool> = entries
             .iter()
             .map(|(_, f)| {
-                opts.sharing && matches!(&f.kind, FuncKind::Intrinsic(k) if k == "list.get")
+                opts.sharing
+                    && matches!(&f.kind, FuncKind::Intrinsic(k) if matches!(k.as_str(), "list.get" | "list.at"))
             })
             .collect();
         let funcs: Dense<FuncIdx, FuncPlan> = crate::parallel::map_items_with(
@@ -1926,6 +1927,9 @@ fn call_graph<'p>(
             }
             ExprKind::Intrinsic { name, .. } => {
                 fx.purity = worse(fx.purity, intrinsic_purity(name));
+                if name.as_str().starts_with("contract.") {
+                    fx.aborts = true;
+                }
             }
             ExprKind::CtxGet { .. } | ExprKind::CtxLit { .. } | ExprKind::CtxCall { .. } => {
                 fx.purity = ir::Purity::Effectful;
