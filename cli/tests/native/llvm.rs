@@ -7118,6 +7118,12 @@ export fn sumVerified(xs: [Int], i: Int, acc: Int): Int
     }
 }
 
+export fn sumPlusHalf(xs: [Int], a: Int): Int
+    requires (a >= 0)
+{
+    xs.fold(fn(acc, x) => acc + (x + (a / 2)), 0)
+}
+
 export fn main(host: NativeHost): Result<(), Str> {
     let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
     let xs = [2, 4, 6, 8, 10];
@@ -7127,9 +7133,10 @@ export fn main(host: NativeHost): Result<(), Str> {
     let s128 = divRem128(17, 5);
     let u128 = divRemU128(17, 5);
     let total = sumVerified(xs, 0, 0);
+    let folded = sumPlusHalf(xs, 6);
     let label = pickStr(names, 1);
     let () = match (binarySearchGo(xs, 8, 0, xs.length())) {
-        .Some(i) => io.println(ctx, "found:${i}:${s}:${u}:${s128}:${u128}:${total}:${label}").ignore(),
+        .Some(i) => io.println(ctx, "found:${i}:${s}:${u}:${s128}:${u128}:${total}:${folded}:${label}").ignore(),
         .None => io.println(ctx, "missing").ignore(),
     };
     .Ok(())
@@ -7139,5 +7146,5 @@ export fn main(host: NativeHost): Result<(), Str> {
         crate::shared::buri_built("verified-release", "binary-search", src, &["--release"]);
     let out = crate::shared::ran(&binary);
     assert_eq!(out.status, 0, "stderr was: {}", out.stderr);
-    assert_eq!(out.stdout, "found:3:5:5:5:5:30:beta\n");
+    assert_eq!(out.stdout, "found:3:5:5:5:5:30:45:beta\n");
 }
