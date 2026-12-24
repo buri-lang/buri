@@ -2092,7 +2092,7 @@ impl<'t> Build<'t> {
                     // documentation of it, and is the reason `buri docs` has
                     // anything to say about a method that has no body.
                     let above = self.tv.drain(inside, m.span.start);
-                    let sig = self.signature_doc(m, "", ";");
+                    let sig = self.signature_doc(m, "", ";", text(";"));
                     let end = m.span.end.saturating_sub(1);
                     if let Some(c) = self.gathered(above, m.span.start, end) {
                         lines.push(c);
@@ -2341,7 +2341,13 @@ impl<'t> Build<'t> {
     /// the shape the widest function in the conformance suite was written in by
     /// hand. `tail` is whatever follows the return type: `;` for a declaration
     /// without a body, ` {` for one with.
-    fn signature_doc(&mut self, d: &FnDecl, lead: &str, tail: &str) -> Doc<'t> {
+    fn signature_doc(
+        &mut self,
+        d: &FnDecl,
+        lead: &str,
+        tail: &str,
+        after_contracts: Doc<'t>,
+    ) -> Doc<'t> {
         // A comment written above a parameter is about that parameter, and a
         // broken signature has a line for it to sit on. Its `BreakParent` is
         // what breaks the signature: a comment cannot share a line with the
@@ -2390,8 +2396,7 @@ impl<'t> Build<'t> {
                 };
                 parts.push(nest(cat(vec![Doc::HardLine, clause])));
             }
-            parts.push(Doc::HardLine);
-            parts.push(text(tail.trim_start().to_string()));
+            parts.push(after_contracts);
             cat(parts)
         };
         // And the answer outside them too.
@@ -2414,17 +2419,17 @@ impl<'t> Build<'t> {
         // above the declaration: whoever prints the function asks for it.
         let ex = if exported { "export " } else { "" };
         match d.body {
-            None => self.signature_doc(d, ex, ";"),
+            None => self.signature_doc(d, ex, ";", text(";")),
             Some(b) => {
                 // The block is read first only to learn whether it has
                 // anything in it; the signature is built once, either way,
                 // because building it twice would claim its comments once.
                 let inner = self.block_lines(b);
                 if matches!(inner, Doc::Concat(ref v) if v.is_empty()) {
-                    self.signature_doc(d, ex, " {}")
+                    self.signature_doc(d, ex, " {}", cat(vec![Doc::HardLine, text("{}")]))
                 } else {
                     cat(vec![
-                        self.signature_doc(d, ex, " {"),
+                        self.signature_doc(d, ex, " {", cat(vec![Doc::HardLine, text("{")])),
                         nest(cat(vec![Doc::HardLine, inner])),
                         Doc::HardLine,
                         text("}"),
