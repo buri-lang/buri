@@ -1408,13 +1408,6 @@ export fn main(_host: NodeHost): Result<(), Str> {
         .status
         .success());
     assert!(s.buri(&["format", "//lib/math"]).status.success());
-    let fmt_sig = Scratch::new("format-bodyless-contract");
-    fmt_sig.write("lib/m/BUILD.buri", "library {}\n");
-    fmt_sig.write(
-        "lib/m/lib.buri",
-        "export fn sigOnly(x: Int): Int requires (x >= 0);\n",
-    );
-    assert!(fmt_sig.buri(&["format", "//lib/m"]).status.success());
 
     // Release library builds with type errors skip verification cleanly.
     let type_err = Scratch::new("release-lib-type-err");

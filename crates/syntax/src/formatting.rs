@@ -2390,12 +2390,8 @@ impl<'t> Build<'t> {
                 };
                 parts.push(nest(cat(vec![Doc::HardLine, clause])));
             }
-            if tail == ";" {
-                parts.push(text(";"));
-            } else {
-                parts.push(Doc::HardLine);
-                parts.push(text(tail.trim_start().to_string()));
-            }
+            parts.push(Doc::HardLine);
+            parts.push(text(tail.trim_start().to_string()));
             cat(parts)
         };
         // And the answer outside them too.

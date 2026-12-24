@@ -7106,6 +7106,18 @@ export fn pickStr(names: [Str], i: Int): Str
     names.at(i)
 }
 
+export fn sumVerified(xs: [Int], i: Int, acc: Int): Int
+    requires (0 <= i && i <= xs.length())
+    recurses (xs.length() - i decreases)
+    terminates (i == xs.length())
+{
+    if (i == xs.length()) {
+        acc
+    } else {
+        sumVerified(xs, i + 1, acc + xs.at(i))
+    }
+}
+
 export fn main(host: NativeHost): Result<(), Str> {
     let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
     let xs = [2, 4, 6, 8, 10];
@@ -7114,9 +7126,10 @@ export fn main(host: NativeHost): Result<(), Str> {
     let u = divRemUnsigned(17, 5);
     let s128 = divRem128(17, 5);
     let u128 = divRemU128(17, 5);
+    let total = sumVerified(xs, 0, 0);
     let label = pickStr(names, 1);
     let () = match (binarySearchGo(xs, 8, 0, xs.length())) {
-        .Some(i) => io.println(ctx, "found:${i}:${s}:${u}:${s128}:${u128}:${label}").ignore(),
+        .Some(i) => io.println(ctx, "found:${i}:${s}:${u}:${s128}:${u128}:${total}:${label}").ignore(),
         .None => io.println(ctx, "missing").ignore(),
     };
     .Ok(())
@@ -7126,5 +7139,5 @@ export fn main(host: NativeHost): Result<(), Str> {
         crate::shared::buri_built("verified-release", "binary-search", src, &["--release"]);
     let out = crate::shared::ran(&binary);
     assert_eq!(out.status, 0, "stderr was: {}", out.stderr);
-    assert_eq!(out.stdout, "found:3:5:5:5:5:beta\n");
+    assert_eq!(out.stdout, "found:3:5:5:5:5:30:beta\n");
 }
