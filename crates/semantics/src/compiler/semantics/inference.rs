@@ -68,6 +68,8 @@ pub fn check_all(c: &mut Checker) {
     check_bodies_the_extractor_folds(c);
 }
 
+#[cold]
+#[inline(never)]
 fn check_all_struct_invariants(c: &mut Checker) {
     let mods: Vec<ModuleId> = c
         .own_module_ids()
@@ -145,6 +147,8 @@ fn check_struct_invariants_one(
     );
 }
 
+#[cold]
+#[inline(never)]
 fn check_fn_contracts(c: &mut Checker, fid: FnId) {
     let module = c.tables.fn_info(fid).module;
     let ast_mod = &c.loaded.module(module).ast;
@@ -315,6 +319,8 @@ fn check_fn_contracts_one(c: &mut Checker, fid: FnId) {
 /// self-recursion must either be structurally recursive (strictly shrinking a
 /// fixed parameter position on every recursive call) or carry a
 /// `recurses`/`terminates` pair, and mutual recursion cycles are rejected.
+#[cold]
+#[inline(never)]
 fn check_contract_termination(c: &mut Checker, base_fns: usize) {
     let mut called: Vec<(FnId, Span)> = Vec::new();
     let visit = |e: &typed::Expr, out: &mut Vec<(FnId, Span)>| {
@@ -356,6 +362,8 @@ fn check_contract_termination(c: &mut Checker, base_fns: usize) {
     }
 }
 
+#[cold]
+#[inline(never)]
 fn find_non_terminating(
     c: &Checker,
     fid: FnId,
@@ -404,6 +412,8 @@ fn find_non_terminating(
 /// position `i` such that every direct self-call passes at position `i` a
 /// strict sub-binding extracted by matching on parameter `i` (enum variant
 /// payload, struct/tuple field, or non-empty array rest pattern).
+#[cold]
+#[inline(never)]
 fn is_structurally_recursive(fid: FnId, body: &typed::Body) -> bool {
     let param_pos: HashMap<LocalId, usize> = body
         .params
@@ -1259,6 +1269,8 @@ impl<'a, 'b> Infer<'a, 'b> {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     fn finalize_contract_exprs(&mut self, exprs: &mut [&mut typed::Expr]) {
         self.subst.default_numerics(&self.c.tables);
         let undetermined = self.discharge_obligations();

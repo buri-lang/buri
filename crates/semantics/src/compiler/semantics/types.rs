@@ -932,13 +932,13 @@ pub struct ConstInfo {
     pub module: ModuleId,
     pub ty: Ty,
     pub exported: bool,
+    /// Whether static verification needs to inspect this constant's initializer.
+    pub needs_verify: bool,
     pub span: Span,
     /// The `let`'s index among `module`'s items.
     pub item: u32,
     /// The `let`'s value, in `module`'s tree.
     pub value: crate::parsing::flat::ExprId,
-    /// Whether static verification needs to inspect this constant's initializer.
-    pub needs_verify: bool,
 }
 
 /// The generated type of a context value: exactly the effects bound, and

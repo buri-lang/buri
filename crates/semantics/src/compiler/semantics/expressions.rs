@@ -511,8 +511,7 @@ impl<'a, 'b> Infer<'a, 'b> {
             } => self.check_forall(name, ty, cond, body, span),
             V::Ctx { span } => {
                 if self.in_contract {
-                    self.templated("effect-in-contract", span);
-                    return self.error_expr(span);
+                    return self.report_effect_in_contract(span);
                 }
                 match self.lookup_local("ctx") {
                     Some(l) => typed::Expr::new(typed::ExprKind::Local(l), self.local_ty(l), span),
@@ -592,15 +591,10 @@ impl<'a, 'b> Infer<'a, 'b> {
             } => self.check_match(scrutinee, arms, span, expected),
             V::ContextExpr { body, span } => {
                 if self.in_contract {
-                    self.templated("effect-in-contract", span);
-                    return self.error_expr(span);
+                    return self.report_effect_in_contract(span);
                 }
                 // A `context` declaration's placement is resolution's to
                 // report, so only the literal is checked here.
-                if self.in_contract {
-                    self.templated("effect-in-contract", span);
-                    return self.error_expr(span);
-                }
                 if !self.may_build_context() {
                     self.templated("misplaced-context", span);
                 }
@@ -1189,8 +1183,7 @@ impl<'a, 'b> Infer<'a, 'b> {
                     self.templated("context-parameters", span);
                 }
                 if self.in_contract {
-                    self.templated("effect-in-contract", span);
-                    return self.error_expr(span);
+                    return self.report_effect_in_contract(span);
                 }
                 if !self.may_build_context() {
                     self.templated("misplaced-context", span);
@@ -1470,6 +1463,21 @@ impl<'a, 'b> Infer<'a, 'b> {
             bool_ty,
             span,
         )
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn report_effect_in_contract(&mut self, span: Span) -> typed::Expr {
+        self.templated("effect-in-contract", span);
+        self.error_expr(span)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn check_contract_trait_purity(&mut self, tid: TraitId, span: Span) {
+        if self.c.tables.trait_(tid).is_effect {
+            self.templated("effect-in-contract", span);
+        }
     }
 
     #[cold]
@@ -2122,8 +2130,8 @@ impl<'a, 'b> Infer<'a, 'b> {
             self.report_wrong_argument_count(span, &name, &signature, &call);
             hir_args.extend(checked);
         }
-        if self.in_contract && self.c.tables.trait_(tid).is_effect {
-            self.templated("effect-in-contract", span);
+        if self.in_contract {
+            self.check_contract_trait_purity(tid, span);
         }
         typed::Expr::new(
             typed::ExprKind::CallTrait {

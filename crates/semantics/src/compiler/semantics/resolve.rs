@@ -4030,14 +4030,7 @@ impl<'a> Checker<'a> {
         {
             let tname = self.tables.trait_(tr).name.as_str();
             if self.tables.tycon(con).has_invariant && !INVARIANT_SAFE_DERIVES.contains(&tname) {
-                self.underivable.insert((tr, con));
-                let t = tname.to_string();
-                let c = self.tables.tycon(con).name.clone();
-                self.templated("trait-not-derivable", span)
-                    .bind("trait", t.clone())
-                    .fix(format!(
-                        "write `impl {t} for {c}` by hand so `{c}`'s `invariant` is checked on construction"
-                    ));
+                self.report_invariant_derive(tr, con, span);
                 return;
             }
             if tname == "Flags" {
@@ -4129,6 +4122,19 @@ impl<'a> Checker<'a> {
                     });
             }
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn report_invariant_derive(&mut self, tr: TraitId, con: TyConId, span: Span) {
+        self.underivable.insert((tr, con));
+        let t = self.tables.trait_(tr).name.clone();
+        let c = self.tables.tycon(con).name.clone();
+        self.templated("trait-not-derivable", span)
+            .bind("trait", t.clone())
+            .fix(format!(
+                "write `impl {t} for {c}` by hand so `{c}`'s `invariant` is checked on construction"
+            ));
     }
 
     /// A `Flags` type is a word with one bit per field, so it is a struct

@@ -456,16 +456,21 @@ impl<'c> Loops<'c> {
                 && self.dom.dominates(d, b)
                 && matches!(
                     &block.term,
-                    ir::Term::Branch { cond, then, else_ }
-                        if matches!(
-                            self.defs.get(cond),
-                            Some((_, ir::Inst::Binary { op, prim, lhs, rhs, .. }))
-                                if *lhs == index && self.is_len_of(*rhs, array) && match (op, prim) {
-                                    (ir::BinOp::Ge, Prim::U64) => self.dom.dominates(else_.block.index(), b),
-                                    (ir::BinOp::Lt, Prim::U64 | Prim::I64) => self.dom.dominates(then.block.index(), b),
-                                    _ => false,
-                                }
-                        )
+                    ir::Term::Branch { cond, else_, .. }
+                        if self.dom.dominates(else_.block.index(), b)
+                            && matches!(
+                                self.defs.get(cond),
+                                Some((
+                                    _,
+                                    ir::Inst::Binary {
+                                        op: ir::BinOp::Ge,
+                                        prim: Prim::U64,
+                                        lhs,
+                                        rhs,
+                                        ..
+                                    }
+                                )) if *lhs == index && self.is_len_of(*rhs, array)
+                            )
                 )
         })
     }
