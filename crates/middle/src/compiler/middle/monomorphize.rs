@@ -513,8 +513,6 @@ pub struct VerifiedSpans {
     pub safe_divs: crate::hash::Set<Span>,
     /// Integer `+`, `-`, or `*` expression spans proven free of overflow.
     pub no_overflow: crate::hash::Set<Span>,
-    /// Match arm spans proven unreachable.
-    pub dead_arms: crate::hash::Set<Span>,
 }
 
 /// A program built for a repository platform, as far as its `js` file is

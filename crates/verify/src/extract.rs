@@ -110,22 +110,12 @@ impl<'a> FnVerifier<'a> {
 
     fn is_array_fn(&self, fid: FnId, name: &str) -> bool {
         let info = self.checked.tables.fn_info(fid);
-        info.name == name
-            && (info
-                .head
-                .is_some_and(|h| matches!(h.kind(), TyKind::Array(_)))
-                || info
-                    .params
-                    .first()
-                    .is_some_and(|p| matches!(p.ty.kind(), TyKind::Array(_))))
+        self.checked.list_module == Some(info.module) && info.name == name
     }
 
     fn is_str_fn(&self, fid: FnId, name: &str) -> bool {
         let info = self.checked.tables.fn_info(fid);
-        info.name == name
-            && info
-                .self_ty
-                .is_some_and(|c| matches!(self.checked.tables.tycon(c).def, TyDef::Prim(Prim::Str)))
+        self.checked.str_module == Some(info.module) && info.name == name
     }
 
     fn struct_con_of(&self, ty: &Ty) -> Option<TyConId> {
@@ -733,7 +723,6 @@ impl<'a> FnVerifier<'a> {
                         self.assume_bool(g, true, &arm_sub, &mut arm_state);
                     }
                     if arm_state.is_unreachable() {
-                        self.out.dead_arms.insert(arm.span);
                         continue;
                     }
                     let t_arm = self.verify_expr(&arm.body, &mut arm_sub, &mut arm_state);
@@ -1019,6 +1008,20 @@ impl<'a> FnVerifier<'a> {
                 }
                 self.fresh_var()
             }
+            ExprKind::FnRef(callee) => {
+                if self.checked.tables.fn_info(callee.id).has_requires {
+                    let cname = self.checked.tables.fn_info(callee.id).name.clone();
+                    self.fail(
+                        expr.span,
+                        format!(
+                            "precondition of `{cname}` (cannot pass a function with `requires` as a value)"
+                        ),
+                        state,
+                        None,
+                    );
+                }
+                self.fresh_var()
+            }
             ExprKind::CtxLit { bindings, .. } => {
                 for (_, e) in bindings {
                     let _ = self.verify_expr(e, subst, state);
@@ -1184,7 +1187,6 @@ impl<'a> FnVerifier<'a> {
                         self.assume_bool(g, true, &arm_sub, &mut arm_state);
                     }
                     if arm_state.is_unreachable() {
-                        self.out.dead_arms.insert(arm.span);
                         continue;
                     }
                     self.verify_return_expr(
@@ -1313,48 +1315,86 @@ impl<'a> FnVerifier<'a> {
         }
 
         // 3. Bound in `terminates` is approached without moving away or being skipped.
-        if let ExprKind::Prim { op, args, .. } = &term_cl.expr.kind {
-            let [lhs, rhs] = &**args;
-            if let (Some(cl), Some(cr), Some(nl), Some(nr)) = (
-                self.expr_to_term(lhs, &cur_sub, state),
-                self.expr_to_term(rhs, &cur_sub, state),
-                self.expr_to_term(lhs, &next_sub, state),
-                self.expr_to_term(rhs, &next_sub, state),
-            ) {
-                // Check gap shrinks & stays bounded (handles both `==` with `requires` and `<=`/`>=`).
-                let bound_ok = match rec.dir {
-                    RecurseDir::Increases => {
-                        // Look for ceiling `bound` where `cur_m < bound` and `next_bound <= bound`.
-                        let c1 = state.prove(&Fact::Lt(cur_m.clone(), cr.clone())).is_some()
-                            && state.prove(&Fact::Le(nr.clone(), cr.clone())).is_some();
-                        let c2 = state.prove(&Fact::Lt(cur_m.clone(), cl.clone())).is_some()
-                            && state.prove(&Fact::Le(nl.clone(), cl.clone())).is_some();
-                        c1 || c2
+        let bound_ok = match &term_cl.expr.kind {
+            ExprKind::Prim { op, args, .. }
+                if matches!(
+                    op,
+                    PrimOp::Eq | PrimOp::Le | PrimOp::Lt | PrimOp::Ge | PrimOp::Gt
+                ) =>
+            {
+                let [lhs, rhs] = &**args;
+                match (
+                    self.expr_to_term(lhs, &cur_sub, state),
+                    self.expr_to_term(rhs, &cur_sub, state),
+                    self.expr_to_term(lhs, &next_sub, state),
+                    self.expr_to_term(rhs, &next_sub, state),
+                ) {
+                    (Some(cl), Some(cr), Some(nl), Some(nr)) => {
+                        let is_eq = *op == PrimOp::Eq;
+                        match rec.dir {
+                            RecurseDir::Increases => {
+                                let check_ceil = |m_side: &Term, b_cur: &Term, b_next: &Term| {
+                                    cert::linear_eq(&cur_m, m_side)
+                                        && state
+                                            .prove(&Fact::Lt(cur_m.clone(), b_cur.clone()))
+                                            .is_some()
+                                        && state
+                                            .prove(&Fact::Le(b_next.clone(), b_cur.clone()))
+                                            .is_some()
+                                        && (!is_eq
+                                            || state
+                                                .prove(&Fact::Le(next_m.clone(), b_next.clone()))
+                                                .is_some())
+                                };
+                                check_ceil(&cl, &cr, &nr) || check_ceil(&cr, &cl, &nl)
+                            }
+                            RecurseDir::Decreases => {
+                                let check_floor = |m_side: &Term, b_cur: &Term, b_next: &Term| {
+                                    cert::linear_eq(&cur_m, m_side)
+                                        && state
+                                            .prove(&Fact::Lt(b_cur.clone(), cur_m.clone()))
+                                            .is_some()
+                                        && state
+                                            .prove(&Fact::Le(b_cur.clone(), b_next.clone()))
+                                            .is_some()
+                                        && (!is_eq
+                                            || state
+                                                .prove(&Fact::Le(b_next.clone(), next_m.clone()))
+                                                .is_some())
+                                };
+                                let check_diff =
+                                    |hi_c: &Term, lo_c: &Term, hi_n: &Term, lo_n: &Term| {
+                                        cert::linear_eq(
+                                            &cur_m,
+                                            &Term::sub(hi_c.clone(), lo_c.clone()),
+                                        ) && matches!(op, PrimOp::Eq | PrimOp::Le | PrimOp::Ge)
+                                            && state
+                                                .prove(&Fact::Lt(Term::Const(0), cur_m.clone()))
+                                                .is_some()
+                                            && (!is_eq
+                                                || state
+                                                    .prove(&Fact::Le(lo_n.clone(), hi_n.clone()))
+                                                    .is_some())
+                                    };
+                                check_floor(&cl, &cr, &nr)
+                                    || check_floor(&cr, &cl, &nl)
+                                    || check_diff(&cr, &cl, &nr, &nl)
+                                    || check_diff(&cl, &cr, &nl, &nr)
+                            }
+                        }
                     }
-                    RecurseDir::Decreases => {
-                        // Look for floor `bound` where `bound < cur_m` and `bound <= next_bound`,
-                        // OR `cur_m > 0` when `terminates (hi == lo)` with `cur_m = hi - lo`.
-                        let c1 = state.prove(&Fact::Lt(cr.clone(), cur_m.clone())).is_some()
-                            && state.prove(&Fact::Le(cr.clone(), nr.clone())).is_some();
-                        let c2 = state.prove(&Fact::Lt(cl.clone(), cur_m.clone())).is_some()
-                            && state.prove(&Fact::Le(cl.clone(), nl.clone())).is_some();
-                        let c0 = matches!(op, PrimOp::Eq | PrimOp::Le | PrimOp::Ge)
-                            && state
-                                .prove(&Fact::Lt(Term::Const(0), cur_m.clone()))
-                                .is_some();
-                        c1 || c2 || c0
-                    }
-                };
-                if !bound_ok {
-                    self.fail(
-                        span,
-                        "termination bound is approached without skipping or moving away"
-                            .to_string(),
-                        state,
-                        Some(&cur_m),
-                    );
+                    _ => false,
                 }
             }
+            _ => false,
+        };
+        if !bound_ok {
+            self.fail(
+                span,
+                "termination bound is approached without skipping or moving away".to_string(),
+                state,
+                Some(&cur_m),
+            );
         }
     }
 }
@@ -1420,15 +1460,28 @@ pub fn verify_fn(
         }
     }
 
-    // Assume this function's own `requires` clauses.
+    // Assume this function's own `requires` clauses, except on trait `impl`
+    // methods where generic `CallTrait` callers cannot check extra preconditions.
     let contracts = checked.fn_contracts.get(&fid).cloned();
     if let Some(fc) = &contracts {
-        let mut csub = HashMap::new();
-        for (cl, bl) in fc.params.iter().zip(body.params.iter()) {
-            csub.insert(*cl, Term::Var(bl.index() as u32));
-        }
-        for req in &fc.requires {
-            v.assume_bool(&req.expr, true, &csub, &mut state);
+        if checked.tables.fn_info(fid).impl_of.is_some() && !fc.requires.is_empty() {
+            let fname = checked.tables.fn_info(fid).name.clone();
+            for req in &fc.requires {
+                v.fail(
+                    req.span,
+                    format!("trait `impl` method `{fname}` cannot declare `requires`"),
+                    &state,
+                    None,
+                );
+            }
+        } else {
+            let mut csub = HashMap::new();
+            for (cl, bl) in fc.params.iter().zip(body.params.iter()) {
+                csub.insert(*cl, Term::Var(bl.index() as u32));
+            }
+            for req in &fc.requires {
+                v.assume_bool(&req.expr, true, &csub, &mut state);
+            }
         }
     }
 

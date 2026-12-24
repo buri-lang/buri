@@ -555,7 +555,6 @@ fn monomorphized(
             spans.unchecked_at.extend(vf.unchecked_at.iter().copied());
             spans.safe_divs.extend(vf.safe_divs.iter().copied());
             spans.no_overflow.extend(vf.no_overflow.iter().copied());
-            spans.dead_arms.extend(vf.dead_arms.iter().copied());
         }
         spans
     } else {

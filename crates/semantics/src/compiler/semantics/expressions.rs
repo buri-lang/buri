@@ -872,12 +872,14 @@ impl<'a, 'b> Infer<'a, 'b> {
         self.refuse_platform_declaration(f, span);
         let targs = self.instantiate_fn(f, explicit, span);
         let info = self.c.tables.fn_info(f);
+        let has_requires = info.has_requires;
         let params: Vec<Ty> = info
             .params
             .iter()
             .map(|p| substitute(&p.ty, &targs, None))
             .collect();
         let ret = substitute(&info.ret, &targs, None);
+        self.needs_verify |= has_requires;
         let ty = Ty::func(params, ret);
         typed::Expr::new(
             typed::ExprKind::FnRef(typed::Callee { id: f, targs }),

@@ -79,6 +79,35 @@ fn write_node_app(s: &Scratch, main_buri: &str) {
     s.write("cmd/app/main.buri", main_buri);
 }
 
+fn assert_lib_verifies(label: &str, src: &str) {
+    let s = Scratch::new(label);
+    s.write("lib/m/BUILD.buri", "library {}\n");
+    s.write("lib/m/lib.buri", src);
+    let out = s.buri(&["verify", "//lib/m"]);
+    assert!(
+        out.status.success(),
+        "{label}: expected buri verify to pass:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+}
+
+fn assert_lib_fails_verify(label: &str, src: &str) {
+    let s = Scratch::new(label);
+    s.write("lib/m/BUILD.buri", "library {}\n");
+    s.write("lib/m/lib.buri", src);
+    let out = s.buri(&["build", "--release", "//lib/m"]);
+    assert!(
+        !out.status.success(),
+        "{label}: expected release build to fail verification"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("verification-failed"),
+        "{label}: expected [verification-failed], got:\n{stderr}"
+    );
+}
+
 #[test]
 fn verify_accepts_contracts_invariants_termination_and_io() {
     let s = Scratch::new("ok");
@@ -269,7 +298,6 @@ export fn main(_host: NativeHost): Result<(), Str> {
 
 #[test]
 fn dev_build_traps_on_violated_requires_invariant_and_at() {
-    // 1) Violated `requires` traps in dev build (native)
     let s1 = Scratch::new("trap-requires");
     write_native_app(
         &s1,
@@ -296,7 +324,6 @@ export fn main(_host: NativeHost): Result<(), Str> {
         "expected precondition violated trap, got:\n{err1}"
     );
 
-    // 2) Violated struct `invariant` traps in dev build (native)
     let s2 = Scratch::new("trap-invariant");
     write_native_app(
         &s2,
@@ -322,7 +349,6 @@ export fn main(_host: NativeHost): Result<(), Str> {
         "expected struct invariant violated trap, got:\n{err2}"
     );
 
-    // 3) Out-of-bounds `list.at` traps in dev build (native)
     let s3 = Scratch::new("trap-at");
     write_native_app(
         &s3,
@@ -348,7 +374,6 @@ export fn main(_host: NativeHost): Result<(), Str> {
 
 #[test]
 fn release_build_gates_on_verification_and_builds_verified_js() {
-    // Unverified program must fail `buri build --release`.
     let bad = Scratch::new("release-gate-bad");
     write_node_app(
         &bad,
@@ -373,7 +398,6 @@ export fn main(_host: NodeHost): Result<(), Str> {
         "expected [verification-failed], got:\n{stderr}"
     );
 
-    // Verified program succeeds under `buri build --release --output=node` and runs.
     let good = Scratch::new("release-gate-good");
     write_node_app(
         &good,
@@ -407,7 +431,6 @@ export fn main(host: NodeHost): Result<(), Str> {
     );
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "20");
 
-    // Also exercise dev JS build of `list.at` (unchecked_at false arm).
     let dev_js = good.buri(&["build", "--output=node", "//cmd/app"]);
     assert!(
         dev_js.status.success(),
@@ -417,26 +440,255 @@ export fn main(host: NodeHost): Result<(), Str> {
 }
 
 #[test]
-fn verify_covers_domain_extract_contracts_and_cli_paths() {
-    let s = Scratch::new("comprehensive");
-    s.write(
-        "lib/math/BUILD.buri",
-        "library {\n    visibility: [\"//visibility:public\"]\n}\n",
-    );
-    s.write(
-        "lib/math/lib.buri",
+fn verify_arithmetic_intervals_and_differences() {
+    assert_lib_verifies(
+        "arith-domain",
         r#"export struct Empty {}
 
-export struct AlwaysOk {
-    invariant (true),
+export fn isOk(x: Int): Bool {
+    x >= 0
 }
 
-export struct AllNonNeg {
-    export xs: [Int],
-    invariant (forall (k: Int) (k == k)),
+fn isPairOk(a: Int, b: Int): Bool {
+    a <= b
 }
 
-export struct Range {
+export fn useArithmeticAndBounds(a: Int, b: Int, u: U64): Int
+    requires (0 <= a && a <= 100 && 1 <= b && b <= 50 && u >= 1 && u <= 100)
+    ensures (return >= 0)
+{
+    let sum = a + b;
+    let diff = sum - a;
+    let prodConst = 3 * a;
+    let prodVar = a * b;
+    let neg = -a;
+    let q = a / 2;
+    let q2 = a / b;
+    let r = a % b;
+    let uq = u / 2;
+    let ur = u % 2;
+    let _ = (diff, prodConst, prodVar, neg, q, q2, r, uq, ur);
+    let same = if (a > 10) { 5 } else { 5 };
+    let dead = if (a < 0) { -10 } else { same };
+    dead
+}
+
+export fn useIntervalDiv(a: Int): Int
+    requires (a >= 2 && a <= 10)
+    ensures (return >= 0 && return < a)
+{
+    let half = a / 2;
+    half
+}
+
+export fn useInlineDiv(a: Int, b: Int): Int
+    requires (a >= 2 && a <= 10 && b >= 1 && b <= 5)
+    ensures (a / b >= 0)
+{
+    let _ = a / 2;
+    a
+}
+
+export fn useDiffShifted(a: Int, b: Int): Int
+    requires (a <= b + 2 && b <= 10)
+    ensures (return - 2 <= 10)
+{
+    a
+}
+
+export fn useLtConst(a: Int): Int
+    requires (0 < a && a < 10)
+    ensures (1 <= return && return <= 9)
+{
+    a
+}
+
+export fn useNegativeConst(a: Int): Int
+    requires (a == -5)
+    ensures (return == -5)
+{
+    a
+}
+
+export fn useSubBounds(a: Int, b: Int): Int
+    requires (10 <= a && a <= 20 && 1 <= b && b <= 5)
+    ensures (5 <= return && return <= 19)
+{
+    a - b
+}
+
+export fn useNonNegMul(a: Int, b: Int): Int
+    requires (0 <= a && a <= 10 && 0 <= b && b <= 20)
+    ensures (0 <= return && return <= 200)
+{
+    a * b
+}
+
+export fn useConstMul(a: Int): Int
+    requires (2 <= a && a <= 5)
+    ensures (6 <= return && return <= 15)
+{
+    3 * a
+}
+
+export fn useRightAndZeroMul(a: Int): Int
+    requires (a >= 0)
+    ensures (a * 3 == 3 * a && 0 * a == 0)
+{
+    a
+}
+
+export fn useMidVariants(lo: Int, hi: Int, a: Int, x: Int, b: Int): Int
+    requires (0 <= lo && lo <= hi && x < hi && b != 0)
+    ensures (return >= 0)
+{
+    let _m1 = lo + a / 2;
+    let _m2 = if (a >= 0) { lo + a / 2 } else { 0 };
+    let _m3 = lo + (hi - x) / 2;
+    let _m4 = lo + (hi - lo) / 2;
+    let _q1 = a / b;
+    let _q2 = if (a >= 0) { a / b } else { 0 };
+    let _r1 = if (a >= 0) { a % b } else { 0 };
+    let _q3 = a / (b + 1);
+    let _e = Empty {};
+    let _eqs = "a" == "b";
+    let fv: F64 = 1.5;
+    let _nf = -fv;
+    1
+}
+
+export fn useEqLinearTransNeLt(a: Int, b: Int, c: Int, x: Int): Int
+    requires (x == a + 1 && a != b && a <= c && c <= b)
+    ensures (x == 1 + a && a < b)
+{
+    a
+}
+
+export fn useTransLtToNe(a: Int, b: Int, c: Int): Int
+    requires (a < c && c < b)
+    ensures (a != b)
+{
+    a
+}
+
+export fn useSymLeNe(a: Int, b: Int): Int
+    requires (b <= a && a != b)
+    ensures (b < a)
+{
+    a
+}
+
+export fn useConstEq(x: Int): Int
+    requires (5 == x)
+    ensures (x == 5 && x >= 5 && x <= 5)
+{
+    x
+}
+
+export fn useBoolSubstAndCong(x: Int, y: Int, z: Int, w: Int, b1: Bool, b2: Bool): Int
+    requires (x == y && z == w && isOk(x) && !isOk(z) && isPairOk(x, z) && b1 && b1 == b2)
+    ensures (isOk(y) && !isOk(w) && isPairOk(y, w) && b2)
+{
+    x
+}
+
+export fn useContradictions(x: Int, y: Int): Int
+    requires (x <= 5 && x >= 10)
+    ensures (return == 42)
+{
+    x + y
+}
+
+export fn useEqNeContradiction(x: Int, y: Int): Int
+    requires (x == y && x != y)
+    ensures (return == 99)
+{
+    0
+}
+
+export fn useNeEqContradiction(x: Int, y: Int): Int
+    requires (x != y && x == y)
+    ensures (return == 99)
+{
+    0
+}
+
+export fn useBoolContradiction(x: Int): Int
+    requires (isOk(x) && !isOk(x))
+    ensures (return == 99)
+{
+    0
+}
+
+export fn useBoolContradictionRev(x: Int): Int
+    requires (!isOk(x) && isOk(x))
+    ensures (return == 99)
+{
+    0
+}
+
+export fn useDeadBranchAndLtSelf(x: Int, xs: [Int]): Int
+    requires (x < x)
+{
+    xs.at(99)
+}
+
+export fn useDeadIfBranches(x: Int, xs: [Int]): Int
+    requires (true)
+    ensures (return >= 0)
+    ensures (forall (k: Int) (k < k => k == 99))
+    ensures (if (x < x) { false } else { true })
+{
+    if (x < x) {
+        xs.at(99)
+    } else if (false) {
+        xs.at(88)
+    } else {
+        1
+    }
+}
+
+export fn useUnreachableBranches(x: Int, y: Int): Int
+    requires (x >= 0 && y < 0)
+    ensures (return >= 0)
+{
+    let a = if (x < 0) { -1 } else { x };
+    if (y < 0) { a } else { -2 }
+}
+
+export fn useUnreachableReturnIfThen(x: Int): Int
+    requires (x >= 0)
+    ensures (return >= 0)
+{
+    if (x < 0) { -1 } else { x }
+}
+
+export fn useUnreachableReturnIfElse(x: Int): Int
+    requires (x < 0)
+    ensures (return >= 0)
+{
+    if (x < 0) { 1 } else { -1 }
+}
+
+export fn useNegUnreachable(x: Int): Int
+    requires (false)
+    ensures (!isOk(x))
+{
+    0
+}
+
+export fn useUnitEnsures(): ()
+    ensures (true)
+{}
+"#,
+    );
+}
+
+#[test]
+fn verify_quantifiers_lists_strings_and_patterns() {
+    assert_lib_verifies(
+        "quant-patterns",
+        r#"export struct Range {
     export lo: Int,
     export hi: Int,
     invariant (self.lo >= 0),
@@ -448,9 +700,8 @@ export enum Tree {
     Node(Tree, Tree),
 }
 
-export trait Bounds {
-    fn bound(self, x: Int): Int
-        requires (x >= 0);
+export fn isOk(x: Int): Bool {
+    x >= 0
 }
 
 export fn treeSize(t: Tree): Int {
@@ -506,10 +757,6 @@ export fn reqOnlyRec(n: Int): Int
     if (n <= 0) { 0 } else { reqOnlyRec(n - 1) }
 }
 
-export fn isOk(x: Int): Bool {
-    x >= 0
-}
-
 export fn useStructuralContracts(t: Tree, xs: [Int]): Int
     requires (treeSize(t) >= 0 && listCount(xs) >= 0 && treeId(t) >= 0)
 {
@@ -536,11 +783,24 @@ export fn useUnconditionalForall(xs: [Int], i: Int): Int
     xs.at(i)
 }
 
+export fn useForallTriggerSkip(xs: [Int], i: Int): Int
+    requires (0 <= i && i < xs.length())
+    requires (forall (k: Int) (k > 100 => xs.at(k) >= 0))
+{
+    xs.at(i)
+}
+
 export fn checkEmptyEnsures(xs: [Int], s: Str): Bool
     requires (xs.isEmpty() && s.isEmpty())
     ensures (xs.isEmpty() && s.isEmpty() && xs.length() == 0 && s.length() == 0)
 {
     true
+}
+
+export fn useStrLen(s: Str): Int
+    ensures (return >= 0)
+{
+    s.length()
 }
 
 export fn useGetAndPatterns(xs: [Int], i: Int, pair: (Int, Int), flag: Bool): Int
@@ -574,27 +834,7 @@ export fn useGetAndPatterns(xs: [Int], i: Int, pair: (Int, Int), flag: Bool): In
     s1 + s2
 }
 
-export fn useArithmeticAndBounds(a: Int, b: Int, u: U64): Int
-    requires (0 <= a && a <= 100 && 1 <= b && b <= 50 && u >= 1 && u <= 100)
-    ensures (return >= 0)
-{
-    let sum = a + b;
-    let diff = sum - a;
-    let prodConst = 3 * a;
-    let prodVar = a * b;
-    let neg = -a;
-    let q = a / 2;
-    let q2 = a / b;
-    let r = a % b;
-    let uq = u / 2;
-    let ur = u % 2;
-    let _ = (diff, prodConst, prodVar, neg, q, q2, r, uq, ur);
-    let same = if (a > 10) { 5 } else { 5 };
-    let dead = if (a < 0) { -10 } else { same };
-    dead
-}
-
-export fn useEqualityAndBoolProp(x: Int, y: Int, z: Int): Int
+export fn useEqualityAndStructs(x: Int, y: Int, z: Int): Int
     requires (x == y && y == z && isOk(x) && !isOk(-1))
     ensures (isOk(z) && !isOk(-1) && (x == z || x != z))
 {
@@ -638,233 +878,12 @@ export fn useIfEnsures(x: Int): Int
     if (x >= 0) { x } else { 0 }
 }
 
-export fn countUp(i: Int, n: Int): Int
-    requires (0 <= i && i <= n)
-    recurses (i increases)
-    terminates (i == n)
-    ensures (return >= 0)
-{
-    if (i == n) {
-        0
-    } else {
-        1 + countUp(i + 1, n)
-    }
-}
-
-export fn callTerminatingInContract(n: Int): Int
-    requires (n >= 0 && countUp(0, n) >= 0)
-{
-    n
-}
-
-export fn useStrLen(s: Str): Int
-    ensures (return >= 0)
-{
-    s.length()
-}
-
-export fn useContradictions(x: Int, y: Int): Int
-    requires (x <= 5 && x >= 10)
-    ensures (return == 42)
-{
-    x + y
-}
-
-export fn useEqNeContradiction(x: Int, y: Int): Int
-    requires (x == y && x != y)
-    ensures (return == 99)
-{
-    0
-}
-
-export fn useNeEqContradiction(x: Int, y: Int): Int
-    requires (x != y && x == y)
-    ensures (return == 99)
-{
-    0
-}
-
-export fn useBoolContradiction(x: Int): Int
-    requires (isOk(x) && !isOk(x))
-    ensures (return == 99)
-{
-    0
-}
-
-export fn useBoolContradictionRev(x: Int): Int
-    requires (!isOk(x) && isOk(x))
-    ensures (return == 99)
-{
-    0
-}
-
-export fn useSymLeNe(a: Int, b: Int): Int
-    requires (b <= a && a != b)
-    ensures (b < a)
-{
-    a
-}
-
-export fn useConstEq(x: Int): Int
-    requires (5 == x)
-    ensures (x == 5 && x >= 5 && x <= 5)
-{
-    x
-}
-
 export fn useTryAndTemplate(r: Result<Range, Str>): Result<Int, Str>
     ensures (true)
 {
     let rg = r?;
     let _ = "span:${rg.lo}";
     .Ok(rg.hi)
-}
-
-export fn devGuardForallAndNested(xs: [Int], r: Range): Int
-    requires (forall (i: Int) (i == i))
-    requires (match (xs) { [_, ..rest] => rest.length() >= 0, [] => true })
-    requires (Range { lo: r.lo, hi: r.hi }.lo >= 0 || true)
-{
-    let _ = r.hi;
-    0
-}
-
-export fn useIntervalDiv(a: Int): Int
-    requires (a >= 2 && a <= 10)
-    ensures (return >= 0 && return < a)
-{
-    let half = a / 2;
-    half
-}
-
-export fn useDiffShifted(a: Int, b: Int): Int
-    requires (a <= b + 2 && b <= 10)
-    ensures (return - 2 <= 10)
-{
-    a
-}
-
-export fn useLtConst(a: Int): Int
-    requires (0 < a && a < 10)
-    ensures (1 <= return && return <= 9)
-{
-    a
-}
-
-export fn useNegativeConst(a: Int): Int
-    requires (a == -5)
-    ensures (return == -5)
-{
-    a
-}
-
-export fn useSubBounds(a: Int, b: Int): Int
-    requires (10 <= a && a <= 20 && 1 <= b && b <= 5)
-    ensures (5 <= return && return <= 19)
-{
-    a - b
-}
-
-export fn useNonNegMul(a: Int, b: Int): Int
-    requires (0 <= a && a <= 10 && 0 <= b && b <= 20)
-    ensures (0 <= return && return <= 200)
-{
-    a * b
-}
-
-export fn useConstMul(a: Int): Int
-    requires (2 <= a && a <= 5)
-    ensures (6 <= return && return <= 15)
-{
-    3 * a
-}
-
-export fn useRightAndZeroMul(a: Int): Int
-    requires (a >= 0)
-    ensures (a * 3 == 3 * a && 0 * a == 0)
-{
-    a
-}
-
-fn isPairOk(a: Int, b: Int): Bool {
-    a <= b
-}
-
-export fn useBoolSubstAndCong(x: Int, y: Int, z: Int, w: Int, b1: Bool, b2: Bool): Int
-    requires (x == y && z == w && isOk(x) && !isOk(z) && isPairOk(x, z) && b1 && b1 == b2)
-    ensures (isOk(y) && !isOk(w) && isPairOk(y, w) && b2)
-{
-    x
-}
-
-export fn useDeadBranchAndLtSelf(x: Int, xs: [Int]): Int
-    requires (x < x)
-{
-    xs.at(99)
-}
-
-export fn deadRec(n: Int): Int
-    requires (n < n)
-    recurses (n decreases)
-    terminates (n <= 0)
-{
-    deadRec(n - 1)
-}
-
-export fn useDeadIfBranches(x: Int, xs: [Int]): Int
-    requires (true)
-    ensures (return >= 0)
-    ensures (forall (k: Int) (k < k => k == 99))
-    ensures (if (x < x) { false } else { true })
-{
-    if (x < x) {
-        xs.at(99)
-    } else if (false) {
-        xs.at(88)
-    } else {
-        1
-    }
-}
-
-export fn useMidVariants(lo: Int, hi: Int, a: Int, x: Int, b: Int): Int
-    requires (0 <= lo && lo <= hi && x < hi && b != 0)
-    ensures (return >= 0)
-{
-    let _m1 = lo + a / 2;
-    let _m2 = if (a >= 0) { lo + a / 2 } else { 0 };
-    let _m3 = lo + (hi - x) / 2;
-    let _m4 = lo + (hi - lo) / 2;
-    let _q1 = a / b;
-    let _q2 = if (a >= 0) { a / b } else { 0 };
-    let _r1 = if (a >= 0) { a % b } else { 0 };
-    let _q3 = a / (b + 1);
-    let _e = Empty {};
-    let _eqs = "a" == "b";
-    let fv: F64 = 1.5;
-    let _nf = -fv;
-    1
-}
-
-export fn useNegAndInlineDiv(a: Int, b: Int): Int
-    requires (a >= 2 && a <= 10 && b >= 1 && b <= 5)
-    ensures (a / b >= 0)
-{
-    let _ = a / 2;
-    a
-}
-
-export fn useEqLinearTransNeLt(a: Int, b: Int, c: Int, x: Int): Int
-    requires (x == a + 1 && a != b && a <= c && c <= b)
-    ensures (x == 1 + a && a < b)
-{
-    a
-}
-
-export fn useTransLtToNe(a: Int, b: Int, c: Int): Int
-    requires (a < c && c < b)
-    ensures (a != b)
-{
-    a
 }
 
 export fn useContractGetArrayAndOr(xs: [Int], ys: [Int], a: Int, b: Int, cond: Bool): Int
@@ -885,20 +904,6 @@ export fn useContractGetArrayAndOr(xs: [Int], ys: [Int], a: Int, b: Int, cond: B
     } else {
         3
     }
-}
-
-export fn useForallTriggerSkip(xs: [Int], i: Int): Int
-    requires (0 <= i && i < xs.length())
-    requires (forall (k: Int) (k > 100 => xs.at(k) >= 0))
-{
-    xs.at(i)
-}
-
-export fn useNegUnreachable(x: Int): Int
-    requires (false)
-    ensures (!isOk(x))
-{
-    0
 }
 
 fn optInt(x: Int): Option<Int> {
@@ -934,47 +939,111 @@ export fn usePatternsAndUnboundedMatch(r: Range, t: Tree, x: Int, u: U128): Int
         _ => 1,
     }
 }
+"#,
+    );
+}
 
-export fn useUnitEnsures(): ()
+#[test]
+fn verify_soundness_rejects_fn_values_trait_requires_and_fake_list_fns() {
+    // Passing a plain function (no `requires`) as a value and trait impls with `ensures` only pass.
+    assert_lib_verifies(
+        "sound-ok",
+        r#"export trait NonNeg {
+    fn nonNeg(self): Int;
+}
+
+export struct Boxed {
+    export n: Int,
+}
+
+impl NonNeg for Boxed {
+    fn nonNeg(self): Int
+        ensures (return >= 0)
+    {
+        if (self.n >= 0) { self.n } else { 0 }
+    }
+}
+
+fn plain(x: Int): Int {
+    x + 1
+}
+
+export fn usePlainFnValue(x: Int): Int
     ensures (true)
-{}
-
-export fn useUnreachableIfBranches(x: Int, y: Int): Int
-    requires (x >= 0 && y < 0)
-    ensures (return >= 0)
 {
-    let a = if (x < 0) {
-        -1
-    } else {
-        x
-    };
-    if (y < 0) {
-        a
-    } else {
-        -2
-    }
+    let f = plain;
+    f(x)
+}
+"#,
+    );
+
+    // 1. User function named `length` is NOT confused with `core/list.length`.
+    assert_lib_fails_verify(
+        "sound-fake-length",
+        r#"fn length(xs: [Int]): Int {
+    -1
 }
 
-export fn useUnreachableReturnIfThen(x: Int): Int
-    requires (x >= 0)
-    ensures (return >= 0)
+export fn bad(xs: [Int]): Int
+    ensures (length(xs) >= 0)
 {
-    if (x < 0) {
-        -1
-    } else {
+    0
+}
+"#,
+    );
+
+    // 2. Passing a `requires`-bearing function as a first-class value is rejected.
+    assert_lib_fails_verify(
+        "sound-fn-value-requires",
+        r#"export fn needPos(x: Int): Int
+    requires (x > 0)
+{
+    x
+}
+
+export fn escape(): fn(Int) => Int {
+    needPos
+}
+"#,
+    );
+
+    // 3. A trait `impl` method cannot declare extra `requires` clauses.
+    assert_lib_fails_verify(
+        "sound-trait-impl-requires",
+        r#"export trait Bounds {
+    fn bound(self, x: Int): Int;
+}
+
+export struct S {}
+
+impl Bounds for S {
+    fn bound(self, x: Int): Int
+        requires (x >= 0)
+    {
         x
     }
 }
+"#,
+    );
+}
 
-export fn useUnreachableReturnIfElse(x: Int): Int
-    requires (x < 0)
+#[test]
+fn verify_termination_accepts_bounded_and_rejects_skipped_or_unbounded() {
+    assert_lib_verifies(
+        "term-ok",
+        r#"export fn countUp(i: Int, n: Int): Int
+    requires (0 <= i && i <= n)
+    recurses (i increases)
+    terminates (i == n)
     ensures (return >= 0)
 {
-    if (x < 0) {
-        1
-    } else {
-        -1
-    }
+    if (i == n) { 0 } else { 1 + countUp(i + 1, n) }
+}
+
+export fn callTerminatingInContract(n: Int): Int
+    requires (n >= 0 && countUp(0, n) >= 0)
+{
+    n
 }
 
 export fn recIncLeftBound(i: Int, limit: Int): Int
@@ -1002,11 +1071,270 @@ export fn recDecLeftFloor(n: Int): Int
     if (0 >= n) { 0 } else { recDecLeftFloor(n - 1) }
 }
 
-export fn recNonPrimTerm(n: Int): Int
+export fn recDecEqFloor(n: Int): Int
+    requires (n >= 5)
+    recurses (n decreases)
+    terminates (n == 5)
+{
+    if (n == 5) { 0 } else { recDecEqFloor(n - 1) }
+}
+
+export fn recDiffHiEqLo(lo: Int, hi: Int): Int
+    requires (0 <= lo && lo <= hi)
+    recurses (hi - lo decreases)
+    terminates (hi == lo)
+{
+    if (hi == lo) { 0 } else { recDiffHiEqLo(lo + 1, hi) }
+}
+
+export fn recDiffLe(lo: Int, hi: Int): Int
+    requires (0 <= lo)
+    recurses (hi - lo decreases)
+    terminates (hi <= lo)
+{
+    if (hi <= lo) { 0 } else { recDiffLe(lo + 1, hi) }
+}
+
+export fn deadRec(n: Int): Int
+    requires (n < n)
+    recurses (n decreases)
+    terminates (n <= 0)
+{
+    deadRec(n - 1)
+}
+"#,
+    );
+
+    let bad_cases = [
+        (
+            "rec-no-base-check",
+            r#"export fn bad(n: Int): Int
+    requires (n >= 0)
+    recurses (n decreases)
+    terminates (n == 0)
+{
+    bad(n - 1)
+}
+"#,
+        ),
+        (
+            "rec-wrong-direction-dec",
+            r#"export fn bad(n: Int): Int
+    requires (n >= 0)
+    recurses (n decreases)
+    terminates (n == 0)
+{
+    if (n == 0) { 0 } else { bad(n + 1) }
+}
+"#,
+        ),
+        (
+            "rec-wrong-direction-inc",
+            r#"export fn bad(i: Int, n: Int): Int
+    requires (0 <= i && i <= n)
+    recurses (i increases)
+    terminates (i == n)
+{
+    if (i == n) { 0 } else { bad(i - 1, n) }
+}
+"#,
+        ),
+        (
+            "rec-unbounded-inc",
+            r#"export fn bad(i: Int, n: Int): Int
+    recurses (i increases)
+    terminates (i == n)
+{
+    if (i == n) { 0 } else { bad(i + 1, n) }
+}
+"#,
+        ),
+        (
+            "rec-unbounded-dec",
+            r#"export fn bad(i: Int, n: Int): Int
+    recurses (i decreases)
+    terminates (i == n)
+{
+    if (i == n) { 0 } else { bad(i - 1, n) }
+}
+"#,
+        ),
+        (
+            "rec-skip-eq-dec",
+            r#"export fn bad(n: Int): Int
+    requires (n >= 5)
+    recurses (n decreases)
+    terminates (n == 5)
+{
+    if (n == 5) { 0 } else { bad(n - 2) }
+}
+"#,
+        ),
+        (
+            "rec-skip-eq-inc",
+            r#"export fn bad(i: Int, n: Int): Int
+    requires (0 <= i && i <= n)
+    recurses (i increases)
+    terminates (i == n)
+{
+    if (i == n) { 0 } else { bad(i + 2, n) }
+}
+"#,
+        ),
+        (
+            "rec-skip-eq-diff",
+            r#"export fn bad(lo: Int, hi: Int): Int
+    requires (0 <= lo && lo <= hi)
+    recurses (hi - lo decreases)
+    terminates (lo == hi)
+{
+    if (lo == hi) { 0 } else { bad(lo + 2, hi) }
+}
+"#,
+        ),
+        (
+            "rec-moving-ceiling",
+            r#"export fn bad(i: Int, n: Int): Int
+    requires (0 <= i && i <= n)
+    recurses (i increases)
+    terminates (i >= n)
+{
+    if (i >= n) { 0 } else { bad(i + 1, n + 1) }
+}
+"#,
+        ),
+        (
+            "rec-moving-floor",
+            r#"export fn bad(n: Int, lo: Int): Int
+    requires (lo <= n)
+    recurses (n decreases)
+    terminates (n <= lo)
+{
+    if (n <= lo) { 0 } else { bad(n - 1, lo - 1) }
+}
+"#,
+        ),
+        (
+            "rec-non-prim-term",
+            r#"fn isOk(x: Int): Bool { x >= 0 }
+export fn bad(n: Int): Int
     recurses (n decreases)
     terminates (isOk(n))
 {
-    if (isOk(n)) { 0 } else { recNonPrimTerm(n - 1) }
+    if (isOk(n)) { 0 } else { bad(n - 1) }
+}
+"#,
+        ),
+        (
+            "rec-ne-term",
+            r#"export fn bad(n: Int): Int
+    recurses (n decreases)
+    terminates (n != 0)
+{
+    if (n != 0) { 0 } else { bad(n - 1) }
+}
+"#,
+        ),
+        (
+            "rec-non-term-measure",
+            r#"export fn bad(n: Int): Int
+    requires (n >= 0)
+    recurses (if (n > 0) { n } else { 0 } decreases)
+    terminates (n == 0)
+{
+    if (n == 0) { 0 } else { bad(n - 1) }
+}
+"#,
+        ),
+        (
+            "rec-non-term-prim",
+            r#"export fn bad(n: Int): Int
+    requires (n >= 0)
+    recurses (n decreases)
+    terminates (if (n <= 0) { 0 } else { n } == 0)
+{
+    if (n <= 0) { 0 } else { bad(n - 1) }
+}
+"#,
+        ),
+    ];
+
+    for (name, src) in bad_cases {
+        assert_lib_fails_verify(name, src);
+    }
+}
+
+#[test]
+fn verify_cli_multi_target_builds_dev_guards_and_formatting() {
+    let s = Scratch::new("cli-multi");
+    s.write(
+        "lib/math/BUILD.buri",
+        "library {\n    visibility: [\"//visibility:public\"]\n}\n",
+    );
+    s.write(
+        "lib/math/lib.buri",
+        r#"export struct Empty {}
+
+export struct AlwaysOk {
+    invariant (true),
+}
+
+export struct AllNonNeg {
+    export xs: [Int],
+    invariant (forall (k: Int) (k == k)),
+}
+
+export struct Range {
+    export lo: Int,
+    export hi: Int,
+    invariant (self.lo >= 0),
+    invariant (self.lo <= self.hi),
+}
+
+export trait Bounds {
+    fn bound(self, x: Int): Int
+        requires (x >= 0);
+}
+
+export fn useConstMul(a: Int): Int
+    requires (2 <= a && a <= 5)
+    ensures (6 <= return && return <= 15)
+{
+    3 * a
+}
+
+export fn useUnconditionalForall(xs: [Int], i: Int): Int
+    requires (0 <= i && i < xs.length())
+    requires (forall (k: Int) (k == k))
+    ensures (forall (m: Int) (m >= 0 => m + 1 > 0))
+    ensures (forall (m: Int) (m == m))
+{
+    xs.at(i)
+}
+
+export fn countUp(i: Int, n: Int): Int
+    requires (0 <= i && i <= n)
+    recurses (i increases)
+    terminates (i == n)
+{
+    if (i == n) { 0 } else { 1 + countUp(i + 1, n) }
+}
+
+export fn countDown(n: Int): Int
+    requires (n >= 0)
+    recurses (n decreases)
+    terminates (n == 0)
+{
+    if (n == 0) { 0 } else { countDown(n - 1) }
+}
+
+export fn devGuardForallAndNested(xs: [Int], r: Range): Int
+    requires (forall (i: Int) (i == i))
+    requires (match (xs) { [_, ..rest] => rest.length() >= 0, [] => true })
+    requires (Range { lo: r.lo, hi: r.hi }.lo >= 0 || true)
+{
+    let _ = r.hi;
+    0
 }
 "#,
     );
@@ -1047,7 +1375,6 @@ from "node" import { NodeHost };
 export fn main(_host: NodeHost): Result<(), Str> {
     let _ = extra.ping();
     let _ = math.useUnconditionalForall([1, 2], 0);
-    let _ = math.useStrLen("hello");
     let r = math.Range { lo: 1, hi: 2 };
     let _ = math.devGuardForallAndNested([], r);
     let _ = math.AllNonNeg { xs: [] };
@@ -1056,53 +1383,58 @@ export fn main(_host: NodeHost): Result<(), Str> {
 "#,
     );
 
-    let v_all = s.buri(&["verify", "//..."]);
-    assert!(
-        v_all.status.success(),
-        "expected multi-target buri verify to pass:\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&v_all.stdout),
-        String::from_utf8_lossy(&v_all.stderr),
+    assert!(s.buri(&["verify", "//..."]).status.success());
+    assert!(s.buri(&["verify", "//lib/math"]).status.success());
+    assert!(s
+        .buri(&["build", "--release", "//lib/..."])
+        .status
+        .success());
+    assert!(s
+        .buri(&["build", "--release", "//lib/math"])
+        .status
+        .success());
+    assert!(s
+        .buri(&["run", "--output=node", "//cmd/app"])
+        .status
+        .success());
+    assert!(s
+        .buri(&["build", "--release", "--output=node", "//cmd/app"])
+        .status
+        .success());
+    assert!(s.buri(&["format", "//lib/math"]).status.success());
+
+    // Release library builds with type errors skip verification cleanly.
+    let type_err = Scratch::new("release-lib-type-err");
+    type_err.write("lib/a/BUILD.buri", "library {}\n");
+    type_err.write("lib/a/lib.buri", "export fn f(): Int { true }\n");
+    type_err.write("lib/b/BUILD.buri", "library {}\n");
+    type_err.write("lib/b/lib.buri", "export fn g(): Int { 1 }\n");
+    assert!(!type_err
+        .buri(&["build", "--release", "//lib/..."])
+        .status
+        .success());
+    assert!(!type_err
+        .buri(&["build", "--release", "//lib/a"])
+        .status
+        .success());
+
+    // Multi-target release library build failing verification.
+    let ver_err = Scratch::new("release-lib-ver-err");
+    ver_err.write("lib/a/BUILD.buri", "library {}\n");
+    ver_err.write(
+        "lib/a/lib.buri",
+        "export fn f(x: Int): Int ensures (return >= 0) { x }\n",
     );
-    let v_one = s.buri(&["verify", "//lib/math"]);
-    assert!(
-        v_one.status.success(),
-        "expected single-target buri verify to pass:\nstderr:\n{}",
-        String::from_utf8_lossy(&v_one.stderr),
-    );
-    let b_all = s.buri(&["build", "--release", "//lib/..."]);
-    assert!(
-        b_all.status.success(),
-        "expected release library build to pass:\nstderr:\n{}",
-        String::from_utf8_lossy(&b_all.stderr),
-    );
-    let b_one = s.buri(&["build", "--release", "//lib/math"]);
-    assert!(
-        b_one.status.success(),
-        "expected single release library build to pass:\nstderr:\n{}",
-        String::from_utf8_lossy(&b_one.stderr),
-    );
-    let dev_run = s.buri(&["run", "--output=node", "//cmd/app"]);
-    assert!(
-        dev_run.status.success(),
-        "expected dev run to pass:\nstderr:\n{}",
-        String::from_utf8_lossy(&dev_run.stderr),
-    );
-    let rel_app = s.buri(&["build", "--release", "--output=node", "//cmd/app"]);
-    assert!(
-        rel_app.status.success(),
-        "expected release app build to pass:\nstderr:\n{}",
-        String::from_utf8_lossy(&rel_app.stderr),
-    );
-    let fmt = s.buri(&["format", "//lib/math"]);
-    assert!(
-        fmt.status.success(),
-        "expected buri format to succeed:\nstderr:\n{}",
-        String::from_utf8_lossy(&fmt.stderr),
-    );
+    ver_err.write("lib/b/BUILD.buri", "library {}\n");
+    ver_err.write("lib/b/lib.buri", "export fn g(): Int { 1 }\n");
+    assert!(!ver_err
+        .buri(&["build", "--release", "//lib/..."])
+        .status
+        .success());
 }
 
 #[test]
-fn verify_rejects_semantic_contract_errors_and_bad_recursion() {
+fn verify_rejects_semantic_contract_errors() {
     let sem_cases = [
         (
             "sem-duplicate-recurses",
@@ -1259,116 +1591,13 @@ export fn f(): Int {
             "{name}: expected `{expected_code}`, got:\n{stderr}"
         );
     }
+}
 
-    // Exercise `buri build --release` on single-target and multi-target libraries
-    // that have type errors (so release build skips verification and records no clean share).
-    let type_err = Scratch::new("release-lib-type-err");
-    type_err.write("lib/a/BUILD.buri", "library {}\n");
-    type_err.write("lib/a/lib.buri", "export fn f(): Int { true }\n");
-    type_err.write("lib/b/BUILD.buri", "library {}\n");
-    type_err.write("lib/b/lib.buri", "export fn g(): Int { 1 }\n");
-    assert!(!type_err
-        .buri(&["build", "--release", "//lib/..."])
-        .status
-        .success());
-    assert!(!type_err
-        .buri(&["build", "--release", "//lib/a"])
-        .status
-        .success());
-
-    // Multi-target release library build failing verification (clean typecheck, failed verify).
-    let ver_err = Scratch::new("release-lib-ver-err");
-    ver_err.write("lib/a/BUILD.buri", "library {}\n");
-    ver_err.write(
-        "lib/a/lib.buri",
-        "export fn f(x: Int): Int ensures (return >= 0) { x }\n",
-    );
-    ver_err.write("lib/b/BUILD.buri", "library {}\n");
-    ver_err.write("lib/b/lib.buri", "export fn g(): Int { 1 }\n");
-    assert!(!ver_err
-        .buri(&["build", "--release", "//lib/..."])
-        .status
-        .success());
-
-    let ver_cases = [
-        (
-            "rec-no-base-check",
-            r#"export fn bad1(n: Int): Int
-    requires (n >= 0)
-    recurses (n decreases)
-    terminates (n == 0)
-{
-    bad1(n - 1)
-}
-"#,
-        ),
-        (
-            "rec-wrong-direction-dec",
-            r#"export fn bad2(n: Int): Int
-    requires (n >= 0)
-    recurses (n decreases)
-    terminates (n == 0)
-{
-    if (n == 0) { 0 } else { bad2(n + 1) }
-}
-"#,
-        ),
-        (
-            "rec-wrong-direction-inc",
-            r#"export fn bad3(i: Int, n: Int): Int
-    requires (0 <= i && i <= n)
-    recurses (i increases)
-    terminates (i == n)
-{
-    if (i == n) { 0 } else { bad3(i - 1, n) }
-}
-"#,
-        ),
-        (
-            "rec-unbounded-inc",
-            r#"export fn bad4(i: Int, n: Int): Int
-    recurses (i increases)
-    terminates (i == n)
-{
-    if (i == n) { 0 } else { bad4(i + 1, n) }
-}
-"#,
-        ),
-        (
-            "rec-unbounded-dec",
-            r#"export fn bad5(i: Int, n: Int): Int
-    recurses (i decreases)
-    terminates (i == n)
-{
-    if (i == n) { 0 } else { bad5(i - 1, n) }
-}
-"#,
-        ),
-        (
-            "rec-non-term-measure",
-            r#"export fn bad6(n: Int): Int
-    requires (n >= 0)
-    recurses (if (n > 0) { n } else { 0 } decreases)
-    terminates (n == 0)
-{
-    if (n == 0) { 0 } else { bad6(n - 1) }
-}
-"#,
-        ),
-        (
-            "rec-non-term-prim",
-            r#"export fn bad7(n: Int): Int
-    requires (n >= 0)
-    recurses (n decreases)
-    terminates (if (n <= 0) { 0 } else { n } == 0)
-{
-    if (n <= 0) { 0 } else { bad7(n - 1) }
-}
-"#,
-        ),
-        (
-            "fail-domain-and-extract-edge-cases",
-            r#"fn pred(x: Int): Bool { x >= 0 }
+#[test]
+fn verify_rejects_unprovable_domain_and_ensures_forms() {
+    assert_lib_fails_verify(
+        "fail-domain-and-ensures",
+        r#"fn pred(x: Int): Bool { x >= 0 }
 
 export fn cycleBfs(x: Int, y: Int, z: Int): Int
     requires (x < y && y < x)
@@ -1435,22 +1664,5 @@ export fn badEnsuresForms(x: Int, cond: Bool): Int
     x
 }
 "#,
-        ),
-    ];
-
-    for (name, src) in ver_cases {
-        let s = Scratch::new(name);
-        s.write("lib/m/BUILD.buri", "library {}\n");
-        s.write("lib/m/lib.buri", src);
-        let out = s.buri(&["build", "--release", "//lib/m"]);
-        assert!(
-            !out.status.success(),
-            "{name}: expected release build to fail verification"
-        );
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            stderr.contains("verification-failed"),
-            "{name}: expected verification-failed, got:\n{stderr}"
-        );
-    }
+    );
 }

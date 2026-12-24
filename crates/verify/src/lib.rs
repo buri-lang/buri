@@ -25,8 +25,6 @@ pub struct VerifiedFn {
     pub safe_divs: HashSet<Span>,
     /// Integer `+`, `-`, `*` spans whose bounds stay within the type's range.
     pub no_overflow: HashSet<Span>,
-    /// Match arm spans proved unreachable by a contradiction certificate.
-    pub dead_arms: HashSet<Span>,
 }
 
 /// Verified facts across all checked functions in a compilation.

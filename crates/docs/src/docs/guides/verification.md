@@ -98,6 +98,7 @@ buri verify //...           verify contracts, invariants, and termination
 buri build --release //...  verify as a hard gate and elide proven checks
 ```
 
-- Debug builds (`buri build`, `buri test`) skip static verification to stay fast and emit runtime traps for `requires`, struct `invariant`, and `list.at`.
+- Debug builds (`buri build`, `buri test`) skip static verification to stay fast and emit runtime traps for `requires`, struct `invariant`, and `list.at` (postconditions in `ensures` are checked statically by `buri verify` and `buri build --release`, not at runtime in debug builds).
+- Functions with `requires` cannot be passed directly as function values under `buri verify` / `--release` (wrap them in a lambda that checks or proves the precondition), and trait `impl` methods cannot add extra `requires` clauses.
 - Functions with no contracts, no calls to `requires`-constrained functions, and no invariant structs skip verification completely.
 - For multi-step protocols and state machines, use `core/testing/statemachine` to exhaustively explore reachable states in tests.

@@ -234,6 +234,12 @@ pub struct Checked {
     /// role as a parameter, so a list is named by a literal at the call site
     /// rather than by a `NodeKind` one inside the constructor.
     pub role_con: Option<TyConId>,
+    /// `core/list`'s module id, when loaded. Used by `buri-verify` to identify
+    /// builtin list methods (`length`, `isEmpty`, `get`, `at`) unambiguously.
+    pub list_module: Option<ModuleId>,
+    /// `core/str`'s module id, when loaded. Used by `buri-verify` to identify
+    /// builtin string methods (`length`, `isEmpty`) unambiguously.
+    pub str_module: Option<ModuleId>,
     /// Types by well-known name, `platform/effect`'s `Request` and `Response`
     /// among them.
     pub known_types: HashMap<String, TyConId>,
@@ -1187,6 +1193,8 @@ impl<'a> Checker<'a> {
         // declared into before anything is exported.
         let node_con = own_type(self.loaded, &self.scopes, "ui/node", "NodeKind");
         let role_con = own_type(self.loaded, &self.scopes, "ui/node", "Role");
+        let list_module = self.loaded.find("core/list");
+        let str_module = self.loaded.find("core/str");
         self.tables.add_narrowed_contexts();
         Checked {
             tables: self.tables,
@@ -1206,6 +1214,8 @@ impl<'a> Checker<'a> {
             theme_con,
             node_con,
             role_con,
+            list_module,
+            str_module,
             known_types: self.known_types,
             index_set: self.index_set,
             surfaces: self.surfaces,

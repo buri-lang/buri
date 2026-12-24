@@ -333,7 +333,6 @@ fn seed(program: &Program) -> u64 {
     base ^= (program.verified.unchecked_at.len() as u64).wrapping_mul(K0);
     base ^= (program.verified.safe_divs.len() as u64).wrapping_mul(K1);
     base ^= (program.verified.no_overflow.len() as u64).wrapping_mul(K2);
-    base ^= (program.verified.dead_arms.len() as u64).wrapping_mul(K3);
     base
 }
 
