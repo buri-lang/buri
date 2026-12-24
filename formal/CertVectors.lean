@@ -87,7 +87,7 @@ def renderProof : Proof → String
   | .contradictionBool pT pF goal =>
       s!"(contradiction_bool {renderProof pT} {renderProof pF} {renderFact goal})"
   | .leNeToLt pLe pNe =>
-      s!"(le-ne-to-lt {renderProof pLe} {renderProof pNe})"
+      s!"(le_ne_to_lt {renderProof pLe} {renderProof pNe})"
 
 def renderProofList : List Proof → String
   | [] => ""
@@ -475,7 +475,7 @@ def header : List String :=
     "#             | (contradiction_lt <proof> <fact>)",
     "#             | (contradiction_eq_ne <proof> <proof> <fact>)",
     "#             | (contradiction_bool <proof> <proof> <fact>)",
-    "#             | (le-ne-to-lt <proof> <proof>)" ]
+    "#             | (le_ne_to_lt <proof> <proof>)" ]
 
 def renderCase (id : Nat) (tc : Case) : IO String := do
   let res := check tc.env tc.proof

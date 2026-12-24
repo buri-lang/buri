@@ -14,9 +14,9 @@ use std::collections::{HashMap, HashSet};
 use buri_diagnostics::diagnostics::{Diagnostics, FileId, Span};
 use buri_diagnostics::parallel;
 use buri_semantics::compiler::semantics::resolve::Checked;
-use buri_semantics::compiler::semantics::types::FnId;
+use buri_semantics::compiler::semantics::types::{ConstId, FnId};
 
-/// Certificate-validated optimization facts for one function.
+/// Certificate-validated optimization facts for one function or constant.
 #[derive(Clone, Default, Debug)]
 pub struct VerifiedFn {
     /// Call spans of `core/list.at` whose bounds (`0 <= i < len`) passed `cert::check`.
@@ -27,40 +27,44 @@ pub struct VerifiedFn {
     pub no_overflow: HashSet<Span>,
 }
 
-/// Verified facts across all checked functions in a compilation.
+/// Verified facts across all checked functions and constants in a compilation.
 #[derive(Clone, Default, Debug)]
 pub struct VerifiedProgram {
     pub fns: HashMap<FnId, VerifiedFn>,
+    pub consts: HashMap<ConstId, VerifiedFn>,
 }
 
 impl VerifiedProgram {
     pub fn unchecked_at_spans(&self) -> HashSet<Span> {
         let mut out = HashSet::new();
-        for vf in self.fns.values() {
+        for vf in self.fns.values().chain(self.consts.values()) {
             out.extend(vf.unchecked_at.iter().copied());
         }
+        out.remove(&Span::NONE);
         out
     }
 
     pub fn safe_div_spans(&self) -> HashSet<Span> {
         let mut out = HashSet::new();
-        for vf in self.fns.values() {
+        for vf in self.fns.values().chain(self.consts.values()) {
             out.extend(vf.safe_divs.iter().copied());
         }
+        out.remove(&Span::NONE);
         out
     }
 
     pub fn no_overflow_spans(&self) -> HashSet<Span> {
         let mut out = HashSet::new();
-        for vf in self.fns.values() {
+        for vf in self.fns.values().chain(self.consts.values()) {
             out.extend(vf.no_overflow.iter().copied());
         }
+        out.remove(&Span::NONE);
         out
     }
 }
 
-/// Verify every function in `checked` whose `needs_verify` flag is set,
-/// emitting diagnostics in deterministic `FnId` order.
+/// Verify every function and module-level constant in `checked` whose
+/// `needs_verify` flag is set, emitting diagnostics in deterministic id order.
 pub fn verify_all(checked: &Checked, diags: &mut Diagnostics) -> VerifiedProgram {
     let fids: Vec<(FnId, &buri_semantics::compiler::semantics::typed::Body)> = checked
         .bodies
@@ -68,39 +72,64 @@ pub fn verify_all(checked: &Checked, diags: &mut Diagnostics) -> VerifiedProgram
         .filter(|(_, body)| body.needs_verify)
         .map(|(fid, body)| (fid, body.as_ref()))
         .collect();
-    verify_fids(checked, &fids, diags)
+    let cids: Vec<ConstId> = checked
+        .consts
+        .keys()
+        .filter(|&cid| checked.tables.const_(cid).needs_verify)
+        .collect();
+    verify_items(checked, &fids, &cids, diags)
 }
 
-/// Verify only functions declared in `files` (for single-file LSP checks).
+/// Verify only functions and constants declared in `files`.
 pub fn verify_files(
     checked: &Checked,
     files: &[FileId],
     diags: &mut Diagnostics,
 ) -> VerifiedProgram {
+    let file_set: HashSet<FileId> = files.iter().copied().collect();
     let fids: Vec<(FnId, &buri_semantics::compiler::semantics::typed::Body)> = checked
         .bodies
         .iter()
         .filter(|(fid, body)| {
-            body.needs_verify && files.contains(&checked.tables.fn_info(*fid).span.file)
+            body.needs_verify && file_set.contains(&checked.tables.fn_info(*fid).span.file)
         })
         .map(|(fid, body)| (fid, body.as_ref()))
         .collect();
-    verify_fids(checked, &fids, diags)
+    let cids: Vec<ConstId> = checked
+        .consts
+        .keys()
+        .filter(|&cid| {
+            let info = checked.tables.const_(cid);
+            info.needs_verify && file_set.contains(&info.span.file)
+        })
+        .collect();
+    verify_items(checked, &fids, &cids, diags)
 }
 
-fn verify_fids(
+fn verify_items(
     checked: &Checked,
     fids: &[(FnId, &buri_semantics::compiler::semantics::typed::Body)],
+    cids: &[ConstId],
     diags: &mut Diagnostics,
 ) -> VerifiedProgram {
-    let results = parallel::map(fids.len(), |i| {
+    let fn_results = parallel::map(fids.len(), |i| {
         let &(fid, body) = fids.get(i)?;
         Some((fid, extract::verify_fn(checked, fid, body)))
     });
     let mut program = VerifiedProgram::default();
-    for (fid, (vf, fn_diags)) in results.into_iter().flatten() {
+    for (fid, (vf, fn_diags)) in fn_results.into_iter().flatten() {
         diags.items.extend(fn_diags);
         program.fns.insert(fid, vf);
+    }
+    let const_results = parallel::map(cids.len(), |i| {
+        let &cid = cids.get(i)?;
+        let expr = checked.consts.get(&cid)?;
+        let locals = checked.const_locals.get(&cid)?;
+        Some((cid, extract::verify_const(checked, expr, locals)))
+    });
+    for (cid, (vf, const_diags)) in const_results.into_iter().flatten() {
+        diags.items.extend(const_diags);
+        program.consts.insert(cid, vf);
     }
     program
 }

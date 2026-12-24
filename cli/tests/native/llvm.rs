@@ -7088,6 +7088,18 @@ export fn divRemUnsigned(a: U64, b: U64): U64
     (a / b) + (a % b)
 }
 
+export fn divRem128(a: I128, b: I128): I128
+    requires (a >= 0 && b > 0)
+{
+    (a / b) + (a % b)
+}
+
+export fn divRemU128(a: U128, b: U128): U128
+    requires (b > 0)
+{
+    (a / b) + (a % b)
+}
+
 export fn pickStr(names: [Str], i: Int): Str
     requires (0 <= i && i < names.length())
 {
@@ -7100,9 +7112,11 @@ export fn main(host: NativeHost): Result<(), Str> {
     let names = ["alpha", "beta"];
     let s = divRemSigned(17, 5);
     let u = divRemUnsigned(17, 5);
+    let s128 = divRem128(17, 5);
+    let u128 = divRemU128(17, 5);
     let label = pickStr(names, 1);
     let () = match (binarySearchGo(xs, 8, 0, xs.length())) {
-        .Some(i) => io.println(ctx, "found:${i}:${s}:${u}:${label}").ignore(),
+        .Some(i) => io.println(ctx, "found:${i}:${s}:${u}:${s128}:${u128}:${label}").ignore(),
         .None => io.println(ctx, "missing").ignore(),
     };
     .Ok(())
@@ -7112,5 +7126,5 @@ export fn main(host: NativeHost): Result<(), Str> {
         crate::shared::buri_built("verified-release", "binary-search", src, &["--release"]);
     let out = crate::shared::ran(&binary);
     assert_eq!(out.status, 0, "stderr was: {}", out.stderr);
-    assert_eq!(out.stdout, "found:3:5:5:beta\n");
+    assert_eq!(out.stdout, "found:3:5:5:5:5:beta\n");
 }

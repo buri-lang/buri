@@ -2167,7 +2167,11 @@ impl FnLower<'_> {
     ) -> ValueId {
         let (lhs, rhs) = (self.expr(lhs), self.expr(rhs));
         let checked = prim.is_integer() && !self.program.verified.no_overflow.contains(&span);
-        let safe_div = prim.is_integer() && self.program.verified.safe_divs.contains(&span);
+        // 128-bit divide/remainder always routes to the runtime helper (LLVM/stencil
+        // have no native 128-bit divide instruction), so never emit `DivUnchecked`/`RemUnchecked`.
+        let safe_div = prim.is_integer()
+            && !matches!(prim, Prim::I128 | Prim::U128)
+            && self.program.verified.safe_divs.contains(&span);
         let op = match op {
             PrimOp::Add if checked => BinOp::AddChecked,
             PrimOp::Sub if checked => BinOp::SubChecked,

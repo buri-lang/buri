@@ -535,6 +535,10 @@ pub const DERIVABLE: &[&str] = &[
     "Index",
 ];
 
+/// The [`DERIVABLE`] traits whose derived methods never construct a value of
+/// `Self`, so deriving them cannot bypass a struct's `invariant`.
+const INVARIANT_SAFE_DERIVES: &[&str] = &["Equal", "Ordered", "Show", "Hash", "ToJson"];
+
 /// The [`DERIVABLE`] traits whose derived methods apply an operation field by
 /// field.
 const DERIVED_OPERATORS: &[&str] = &[
@@ -1503,6 +1507,7 @@ impl<'a> Checker<'a> {
                     span: d.name.span,
                     item: index,
                     value: d.value,
+                    needs_verify: false,
                 });
                 self.declare(module, d.name, Sym::Const(id), d.exported);
             }
@@ -4023,7 +4028,19 @@ impl<'a> Checker<'a> {
     /// satisfy, at `span`.
     fn check_derive(&mut self, tr: TraitId, con: TyConId, span: Span) {
         {
-            if self.tables.trait_(tr).name == "Flags" {
+            let tname = self.tables.trait_(tr).name.as_str();
+            if self.tables.tycon(con).has_invariant && !INVARIANT_SAFE_DERIVES.contains(&tname) {
+                self.underivable.insert((tr, con));
+                let t = tname.to_string();
+                let c = self.tables.tycon(con).name.clone();
+                self.templated("trait-not-derivable", span)
+                    .bind("trait", t.clone())
+                    .fix(format!(
+                        "write `impl {t} for {c}` by hand so `{c}`'s `invariant` is checked on construction"
+                    ));
+                return;
+            }
+            if tname == "Flags" {
                 self.check_flags(con, span);
                 return;
             }

@@ -3600,26 +3600,13 @@ impl<'a> Parser<'a> {
         self.expect_close(Punctuation::RParen, "parameter list", open)?;
         self.expect(Punctuation::Colon)?;
         let ret = self.ty()?;
-        let contracts = if self.is(Punctuation::Semi) {
-            NONE
-        } else if matches!(
-            self.peek(),
-            TokenKind::KeywordRequires
-                | TokenKind::KeywordEnsures
-                | TokenKind::KeywordRecurses
-                | TokenKind::KeywordTerminates
-        ) {
-            self.fn_contracts()?
-        } else {
-            NONE
-        };
         let end = self.expect_terminator("a method signature")?;
         Ok(FnDecl {
             name,
             generics,
             params,
             ret,
-            contracts,
+            contracts: NONE,
             body: None,
             exported: false,
             span: start.to(end),

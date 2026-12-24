@@ -541,22 +541,25 @@ fn monomorphized(
         .as_ref()
         .map_or_else(|| analysis.checked.extracted(), |r| r.extracted());
     let verified = if flags.mode.is_release() {
+        let files: Vec<crate::diagnostics::FileId> = analysis
+            .loaded
+            .modules
+            .iter()
+            .filter(|m| *share.holds.get(m.id))
+            .map(|m| m.file)
+            .collect();
         let mut vdiags = Diagnostics::new();
-        let vp = crate::compiler::verify::verify_all(&analysis.checked, &mut vdiags);
+        let vp = crate::compiler::verify::verify_files(&analysis.checked, &files, &mut vdiags);
         if vdiags.has_errors() {
             diagnostics.extend(vdiags.items);
             return Err(std::mem::take(diagnostics));
         }
-        let mut spans = monomorphize::VerifiedSpans {
+        monomorphize::VerifiedSpans {
             active: true,
-            ..monomorphize::VerifiedSpans::default()
-        };
-        for vf in vp.fns.values() {
-            spans.unchecked_at.extend(vf.unchecked_at.iter().copied());
-            spans.safe_divs.extend(vf.safe_divs.iter().copied());
-            spans.no_overflow.extend(vf.no_overflow.iter().copied());
+            unchecked_at: vp.unchecked_at_spans().into_iter().collect(),
+            safe_divs: vp.safe_div_spans().into_iter().collect(),
+            no_overflow: vp.no_overflow_spans().into_iter().collect(),
         }
-        spans
     } else {
         monomorphize::VerifiedSpans::default()
     };

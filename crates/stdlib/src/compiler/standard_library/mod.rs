@@ -434,8 +434,8 @@ pub const MODULES: &[StdModule] = &[
     // source, exactly as it does for `core/testing/assert`.
     m("core/testing/check", include_str!("sources/check.buri")),
     // Bounded breadth-first state-space exploration. Same shape as
-    // `core/testing/check`: ordinary Buri over `core/queue` and `core/set`,
-    // reporting failures through `core/testing/assert`.
+    // `core/testing/check`: ordinary Buri over a flat BFS node list and
+    // `core/set`, reporting failures through `core/testing/assert`.
     m(
         "core/testing/statemachine",
         include_str!("sources/statemachine.buri"),

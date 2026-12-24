@@ -937,6 +937,8 @@ pub struct ConstInfo {
     pub item: u32,
     /// The `let`'s value, in `module`'s tree.
     pub value: crate::parsing::flat::ExprId,
+    /// Whether static verification needs to inspect this constant's initializer.
+    pub needs_verify: bool,
 }
 
 /// The generated type of a context value: exactly the effects bound, and
@@ -1634,7 +1636,7 @@ impl Tables {
         let TyDef::Struct { fields, .. } = &self.tycon(con).def else {
             return None;
         };
-        if fields.is_empty() || fields.len() > FLAGS_MAX {
+        if self.tycon(con).has_invariant || fields.is_empty() || fields.len() > FLAGS_MAX {
             return None;
         }
         // `Flags` is derive-only, and a derive with a field that isn't a

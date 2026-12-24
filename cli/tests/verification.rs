@@ -1292,8 +1292,7 @@ export struct Range {
 }
 
 export trait Bounds {
-    fn bound(self, x: Int): Int
-        requires (x >= 0);
+    fn bound(self, x: Int): Int;
 }
 
 export fn useConstMul(a: Int): Int
@@ -1446,7 +1445,14 @@ fn verify_rejects_semantic_contract_errors() {
         (
             "sem-duplicate-recurses",
             "unpaired-termination-clause",
-            r#"export fn f(n: Int): Int
+            r#"fn unpaired(n: Int): Int
+    recurses (n decreases)
+{
+    if (n <= 0) { 0 } else { unpaired(n - 1) }
+}
+
+export fn f(n: Int): Int
+    requires (unpaired(n) >= 0)
     recurses (n decreases)
     recurses (n decreases)
     terminates (n <= 0)
@@ -1606,11 +1612,27 @@ fn verify_rejects_unprovable_domain_and_ensures_forms() {
         "fail-domain-and-ensures",
         r#"fn pred(x: Int): Bool { x >= 0 }
 
-export fn cycleBfs(x: Int, y: Int, z: Int): Int
+export fn cycleRootBfs(x: Int, y: Int, z: Int): Int
     requires (x < y && y < x)
     ensures (x <= z)
 {
     x
+}
+
+export fn cycleBfs(x: Int, y: Int, z: Int, w: Int): Int
+    requires (x <= y && y < z && z < y)
+    ensures (x <= w)
+{
+    x
+}
+
+export fn i128OverflowBounds(a: I128, b: I128, c: I128, d: I128): I128
+    requires (170141183460469231731687303715884105727 < a)
+    requires (b < -170141183460469231731687303715884105728)
+    requires (a + 170141183460469231731687303715884105727 <= c && c + 1 <= d)
+    ensures (a <= d)
+{
+    a
 }
 
 fn needNe(x: Int, y: Int): Int
@@ -1671,5 +1693,772 @@ export fn badEnsuresForms(x: Int, cond: Bool): Int
     x
 }
 "#,
+    );
+}
+
+#[test]
+fn verify_adversarial_soundness_regressions() {
+    // 1. Effectful calls must never be equated across two calls.
+    assert_lib_fails_verify(
+        "sound-effectful-calls",
+        r#"from "platform/effect" import { Clock };
+from "core/time" import * as time;
+
+fn tick<C: Clock>(ctx: C): Int {
+    time.now(ctx).0
+}
+
+export fn badEffectEq<C: Clock>(ctx: C): Int
+    ensures (return == 0)
+{
+    let a = tick(ctx);
+    let b = tick(ctx);
+    if (tick(ctx) == 0) { a - b } else { a - b }
+}
+"#,
+    );
+
+    // 2. Distinct generic instantiations must not share one uninterpreted symbol.
+    assert_lib_fails_verify(
+        "sound-generic-instantiations",
+        r#"fn tag<T>(): Int {
+    0
+}
+
+export fn badGenericEq(): Int
+    ensures (return == 0)
+{
+    tag<U8>() - tag<U64>()
+}
+"#,
+    );
+
+    // 3. IEEE float NaN breaks reflexivity and integer ordering axioms.
+    assert_lib_fails_verify(
+        "sound-float-nan",
+        r#"export fn nanElseUnreachable(x: F64, xs: [Int]): Int {
+    if (x <= x) {
+        0
+    } else {
+        xs.at(99)
+    }
+}
+
+export fn floatRefl(x: F64): F64
+    ensures (x == x)
+{
+    x
+}
+
+export fn floatTerm(a: F64, b: F64, n: Int): Int
+    requires (n >= 0)
+    recurses (n decreases)
+    terminates (a <= b)
+{
+    if (a <= b) { 0 } else { floatTerm(a, b, n - 1) }
+}
+"#,
+    );
+
+    // 4. Postfix `?` early returns must satisfy `ensures` (for both Option and Result).
+    assert_lib_fails_verify(
+        "sound-try-option-early-return",
+        r#"export fn alwaysSomeOne(x: Option<Int>): Option<Int>
+    ensures (return == .Some(1))
+{
+    let _ = x?;
+    .Some(1)
+}
+"#,
+    );
+    assert_lib_fails_verify(
+        "sound-try-result-early-return",
+        r#"export fn alwaysOkOne(r: Result<Int, Str>): Result<Int, Str>
+    ensures (return == .Ok(1))
+{
+    let _ = r?;
+    .Ok(1)
+}
+"#,
+    );
+
+    // 5. Quantifiers must stay scoped to their branch and only trigger on Int vars.
+    assert_lib_fails_verify(
+        "sound-quant-leak-branch",
+        r#"fn assumesAllPos(xs: [Int]): Int
+    ensures (forall (i: Int) (0 <= i && i < xs.length() => xs.at(i) > 0))
+{
+    0
+}
+
+export fn quantDoesNotLeak(xs: [Int], cond: Bool): Int
+    requires (xs.length() > 0)
+    ensures (return > 0)
+{
+    let _ = if (cond) { assumesAllPos(xs) } else { 0 };
+    xs.at(0)
+}
+"#,
+    );
+    assert_lib_fails_verify(
+        "sound-quant-non-int-trigger",
+        r#"export enum Tag { A }
+
+export fn bogusNonIntForall(xs: [Int]): Int
+    requires (xs.length() > 0)
+    requires (forall (t: Tag) (false))
+    ensures (return == 999)
+{
+    xs.at(0)
+}
+"#,
+    );
+
+    // 6. Cross-arena LocalId in contract `match` must not collide with body locals.
+    assert_lib_fails_verify(
+        "sound-cross-arena-local-id",
+        r#"export fn noCollision(opt: Option<Int>, y: Int): Int
+    ensures (match (opt) { .Some(v) => v == y, .None => true })
+{
+    y
+}
+"#,
+    );
+
+    // 7. Module-level `let` constants must be verified (invariants, `at`, `FnRef`).
+    assert_lib_fails_verify(
+        "sound-const-invariant",
+        r#"export struct Pos {
+    export value: Int,
+    invariant (self.value > 0),
+}
+
+export let BAD: Pos = Pos { value: -1 };
+"#,
+    );
+    assert_lib_fails_verify(
+        "sound-const-at",
+        r#"export let CRASH: Int = [1].at(99);
+"#,
+    );
+    assert_lib_fails_verify(
+        "sound-const-fnref",
+        r#"fn needPos(x: Int): Int
+    requires (x > 0)
+{
+    x
+}
+
+export let F: fn(Int) => Int = needPos;
+"#,
+    );
+
+    // 8. Named `context` declarations calling `requires`-bearing functions must verify.
+    let s_ctx = Scratch::new("sound-context-decl");
+    s_ctx.write(
+        "lib/m/BUILD.buri",
+        "library {\n    test: { sources: [\"test/ctx.buri\"] }\n}\n",
+    );
+    s_ctx.write("lib/m/lib.buri", "export fn id(x: Int): Int {\n    x\n}\n");
+    s_ctx.write(
+        "lib/m/test/ctx.buri",
+        r#"from "platform/effect" import { Allocator };
+from "platform/effect/testing" import { alloc };
+
+fn checkedAlloc<C: Allocator>(ctx: C, n: Int): C
+    requires (n > 0)
+{
+    ctx
+}
+
+context BadCtx {
+    Allocator: checkedAlloc(alloc(), 0),
+}
+
+test "bad context" {
+    let _ = BadCtx();
+}
+"#,
+    );
+    let out_ctx = s_ctx.buri(&["verify", "//lib/m"]);
+    assert!(!out_ctx.status.success(), "BadCtx should fail verification");
+    assert!(
+        String::from_utf8_lossy(&out_ctx.stderr).contains("verification-failed"),
+        "expected verification-failed for BadCtx, got:\n{}",
+        String::from_utf8_lossy(&out_ctx.stderr)
+    );
+
+    // 8b. Calling a named `context` inside a contract in a test fails with `effect-in-contract`.
+    let s_ctx_c = Scratch::new("sound-context-in-contract");
+    s_ctx_c.write(
+        "lib/m/BUILD.buri",
+        "library {\n    test: { sources: [\"test/ctx.buri\"] }\n}\n",
+    );
+    s_ctx_c.write("lib/m/lib.buri", "export fn id(x: Int): Int {\n    x\n}\n");
+    s_ctx_c.write(
+        "lib/m/test/ctx.buri",
+        r#"from "platform/effect" import { Allocator };
+from "platform/effect/testing" import { alloc };
+
+context TestCtx {
+    Allocator: alloc(),
+}
+
+fn bad(n: Int): Int
+    requires ({ let _ = TestCtx(); n >= 0 })
+{
+    n
+}
+
+test "ctx in contract" {
+    let _ = bad(1);
+}
+"#,
+    );
+    let out_ctx_c = s_ctx_c.buri(&["verify", "//lib/m"]);
+    assert!(!out_ctx_c.status.success());
+    assert!(
+        String::from_utf8_lossy(&out_ctx_c.stderr).contains("effect-in-contract"),
+        "expected effect-in-contract for TestCtx(), got:\n{}",
+        String::from_utf8_lossy(&out_ctx_c.stderr)
+    );
+
+    // 9. Constructing derives (`FromJson`, `Flags`) are rejected on invariant structs,
+    //    while read-only derives (`Equal`, `Show`, `Hash`) are allowed.
+    for (name, src, code) in [
+        (
+            "derive-fromjson-invariant",
+            r#"from "core/json" import { FromJson };
+
+export struct Pos {
+    export value: Int,
+    invariant (self.value > 0),
+}
+
+derive FromJson for Pos;
+"#,
+            "trait-not-derivable",
+        ),
+        (
+            "derive-flags-invariant",
+            r#"from "core/flags" import { Flags };
+
+export struct Mode {
+    export a: Bool,
+    export b: Bool,
+    invariant (self.a || self.b),
+}
+
+derive Flags for Mode;
+"#,
+            "trait-not-derivable",
+        ),
+        (
+            "mutual-rec-in-contract",
+            r#"fn even(n: Int): Bool {
+    if (n == 0) { true } else { odd(n - 1) }
+}
+
+fn odd(n: Int): Bool {
+    if (n == 0) { false } else { even(n - 1) }
+}
+
+export fn useMutual(n: Int): Int
+    requires (even(n))
+{
+    n
+}
+"#,
+            "non-terminating-in-contract",
+        ),
+        (
+            "wrapper-rec-in-contract",
+            r#"fn spin(n: Int): Int {
+    spin(n)
+}
+
+fn wrap(n: Int): Int {
+    spin(n)
+}
+
+export fn useWrapper(n: Int): Int
+    requires (wrap(n) >= 0)
+{
+    n
+}
+"#,
+            "non-terminating-in-contract",
+        ),
+        (
+            "swapped-structural-rec",
+            r#"fn badRec(xs: [Int], k: Int): Int {
+    match (xs) {
+        [h, .._rest] => badRec(xs, h),
+        [] => k,
+    }
+}
+
+export fn useSwapped(xs: [Int]): Int
+    requires (badRec(xs, 0) >= 0)
+{
+    0
+}
+"#,
+            "non-terminating-in-contract",
+        ),
+        (
+            "trait-method-contract-rejected",
+            r#"export trait Bad {
+    fn f(self, x: Int): Int
+        requires (x >= 0);
+}
+"#,
+            "unexpected",
+        ),
+        (
+            "effect-trait-in-contract",
+            r#"from "platform/effect" import { Clock };
+
+struct Wrap<C: Clock> {
+    c: C,
+}
+
+impl<C: Clock> Wrap<C> {
+    fn bad(self): Int
+        requires (self.c.nowMilliseconds() >= 0)
+    {
+        0
+    }
+}
+"#,
+            "effect-in-contract",
+        ),
+        (
+            "effect-generic-in-contract",
+            r#"from "platform/effect" import { Clock };
+
+fn pureLooking<C: Clock>(n: Int): Int {
+    n
+}
+
+export fn badGenericEffect<C: Clock>(ctx: C, n: Int): Int
+    requires (pureLooking<C>(n) >= 0)
+{
+    let _ = ctx;
+    n
+}
+"#,
+            "effect-in-contract",
+        ),
+    ] {
+        let s = Scratch::new(name);
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write("lib/m/lib.buri", src);
+        let out = s.buri(&["verify", "//lib/m"]);
+        assert!(!out.status.success(), "{name}: expected failure");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains(code),
+            "{name}: expected `{code}`, got:\n{stderr}"
+        );
+    }
+
+    // 10. Non-I64 `recurses` measure (`U8` `if`) and read-only derives on invariant structs pass.
+    let s_ok = Scratch::new("sound-valid-u8-measure-and-readonly-derives");
+    s_ok.write("lib/m/BUILD.buri", "library {}\n");
+    s_ok.write(
+        "lib/m/lib.buri",
+        r#"export struct Pos {
+    export value: Int,
+    invariant (self.value > 0),
+}
+
+derive Equal, Show, Hash for Pos;
+
+export fn downU8(n: U8): U8
+    requires (n >= 0)
+    recurses (n decreases)
+    terminates (n == 0)
+{
+    if (n == 0) { 0 } else { downU8(n - 1) }
+}
+
+export enum Tag { A }
+
+export trait PureCheck {
+    fn ok(self): Bool;
+}
+
+impl PureCheck for Tag {
+    fn ok(self): Bool {
+        match (self) { .A => true }
+    }
+}
+
+fn pureHelper(x: Int): Int
+    ensures (return == x)
+{
+    x
+}
+
+export fn pureTraitAndNonIntForall<T: PureCheck>(t: T, x: Int): Int
+    requires (t.ok() && pureHelper(x) >= 0)
+    ensures (forall (k: Tag) (true))
+{
+    0
+}
+
+export fn checkU8IfMeasureTypechecks(n: U8, flag: Bool): U8
+    recurses (if (flag) { n } else { n } decreases)
+    terminates (n == 0)
+{
+    n
+}
+
+export fn useTryInLambda(x: Option<Int>): Int
+    ensures (return == 1)
+{
+    let f = fn(y: Option<Int>): Option<Int> => {
+        let v = y?;
+        .Some(v + 1)
+    };
+    let _ = f(x);
+    1
+}
+"#,
+    );
+    let out_ok = s_ok.buri(&["verify", "//lib/m"]);
+    assert!(
+        out_ok.status.success(),
+        "expected u8 measure & readonly derives to pass:\n{}",
+        String::from_utf8_lossy(&out_ok.stderr)
+    );
+}
+
+#[test]
+fn verify_js_aliasing_elision_and_dev_traps() {
+    // 1. JS `list.at` must preserve copy-on-write aliasing safety (both dev and --release).
+    let s = Scratch::new("js-at-aliasing");
+    s.write(
+        "cmd/app/BUILD.buri",
+        "binary {\n    outputs: [{ platform: \"node\" }]\n}\n",
+    );
+    s.write(
+        "cmd/app/main.buri",
+        r#"from "core/io" import * as io;
+from "node" import { NodeHost };
+from "platform/effect" import { Allocator, Stdout };
+
+export fn firstRow(xs: [[Int]]): [Int]
+    requires (xs.length() > 0)
+{
+    xs.at(0)
+}
+
+export fn main(host: NodeHost): Result<(), Str> {
+    let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
+    let xs = [[1, 2]];
+    let a = firstRow(xs);
+    let b = a.push(ctx, 3);
+    let () = io.println(ctx, "${xs.at(0).length()}:${b.length()}").ignore();
+    .Ok(())
+}
+"#,
+    );
+    let dev_run = s.buri(&["run", "--output=node", "//cmd/app"]);
+    assert!(
+        dev_run.status.success(),
+        "dev run failed:\n{}",
+        String::from_utf8_lossy(&dev_run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&dev_run.stdout).trim(), "2:3");
+
+    let rel_build = s.buri(&["build", "--release", "--output=node", "//cmd/app"]);
+    assert!(
+        rel_build.status.success(),
+        "release build failed:\n{}",
+        String::from_utf8_lossy(&rel_build.stderr)
+    );
+    let js_path = find_mjs(&s.root.join(".buri")).expect("find built .mjs");
+    let js_src = std::fs::read_to_string(&js_path).expect("read release js");
+    assert!(
+        js_src.contains("$share("),
+        "expected $share on list.at result in JS:\n{js_src}"
+    );
+    assert!(
+        !js_src.contains("list.at index out of bounds"),
+        "expected proven list.at bounds check to be elided in --release JS:\n{js_src}"
+    );
+    let rel_run = s.buri(&["run", "--release", "--output=node", "//cmd/app"]);
+    assert!(
+        rel_run.status.success(),
+        "release run failed:\n{}",
+        String::from_utf8_lossy(&rel_run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&rel_run.stdout).trim(), "2:3");
+
+    // 2. JS dev runtime traps on violated `requires`, `invariant`, and `list.at`.
+    for (name, body, expected_msg) in [
+        (
+            "js-trap-requires",
+            r#"fn needPos(x: Int): Int
+    requires (x > 0)
+{
+    x
+}
+
+export fn main(_host: NodeHost): Result<(), Str> {
+    let _ = needPos(0);
+    .Ok(())
+}
+"#,
+            "precondition",
+        ),
+        (
+            "js-trap-invariant",
+            r#"struct Pos {
+    export value: Int,
+    invariant (self.value > 0),
+}
+
+export fn main(_host: NodeHost): Result<(), Str> {
+    let _ = Pos { value: -1 };
+    .Ok(())
+}
+"#,
+            "invariant",
+        ),
+        (
+            "js-trap-at",
+            r#"export fn main(_host: NodeHost): Result<(), Str> {
+    let _ = [1, 2].at(5);
+    .Ok(())
+}
+"#,
+            "out of bounds",
+        ),
+    ] {
+        let st = Scratch::new(name);
+        st.write(
+            "cmd/app/BUILD.buri",
+            "binary {\n    outputs: [{ platform: \"node\" }]\n}\n",
+        );
+        st.write(
+            "cmd/app/main.buri",
+            &format!("from \"node\" import {{ NodeHost }};\n\n{body}"),
+        );
+        let out = st.buri(&["run", "--output=node", "//cmd/app"]);
+        assert!(!out.status.success(), "{name}: expected dev JS trap");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.to_lowercase().contains(expected_msg),
+            "{name}: expected `{expected_msg}` in stderr, got:\n{stderr}"
+        );
+    }
+}
+
+#[test]
+fn verify_multi_target_isolation_and_incremental_cache() {
+    // 1. `buri verify` over two targets reports errors from BOTH even when the first has a type error.
+    let s = Scratch::new("multi-target-verify");
+    s.write("lib/a/BUILD.buri", "library {}\n");
+    s.write(
+        "lib/a/lib.buri",
+        "export fn badType(): Int {\n    \"not an int\"\n}\n",
+    );
+    s.write("lib/b/BUILD.buri", "library {}\n");
+    s.write(
+        "lib/b/lib.buri",
+        "export fn badVerify(xs: [Int]): Int {\n    xs.at(99)\n}\n",
+    );
+    let out = s.buri(&["verify", "//lib/a", "//lib/b"]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("type-mismatch") && stderr.contains("verification-failed"),
+        "expected both type-mismatch and verification-failed, got:\n{stderr}"
+    );
+
+    // 2. `buri build --release` scopes verification to the target's own closure (ignores broken tests).
+    let s2 = Scratch::new("release-build-ignores-test-only-failure");
+    s2.write(
+        "cmd/good/BUILD.buri",
+        "binary {\n    outputs: [{ platform: \"node\" }],\n    test: { sources: [\"test/bad.buri\"] }\n}\n",
+    );
+    s2.write(
+        "cmd/good/main.buri",
+        r#"from "node" import { NodeHost };
+
+export fn first(xs: [Int]): Int
+    requires (xs.length() > 0)
+{
+    xs.at(0)
+}
+
+export fn main(_host: NodeHost): Result<(), Str> {
+    let _ = first([1]);
+    .Ok(())
+}
+"#,
+    );
+    s2.write(
+        "cmd/good/test/bad.buri",
+        "test \"unverified at in test\" {\n    let _ = [1].at(99);\n}\n",
+    );
+    let build_good = s2.buri(&["build", "--release", "--output=node", "//cmd/good"]);
+    assert!(
+        build_good.status.success(),
+        "release build of //cmd/good should not fail on test-only file:\n{}",
+        String::from_utf8_lossy(&build_good.stderr)
+    );
+
+    // 3. Incremental codegen key invalidates when verified spans change with identical total count.
+    let s3 = Scratch::new("incremental-verified-cache-key");
+    s3.write(
+        "cmd/app/BUILD.buri",
+        "binary {\n    outputs: [{ platform: \"node\" }]\n}\n",
+    );
+    s3.write(
+        "cmd/app/main.buri",
+        r#"from "core/io" import * as io;
+from "node" import { NodeHost };
+from "platform/effect" import { Allocator, Stdout };
+
+fn f(xs: [Int], i: Int): Int
+    requires (0 <= i && i < xs.length())
+{
+    xs.at(i)
+}
+
+fn g(xs: [Int], i: Int): Int {
+    if (0 <= i && i < xs.length()) { xs.at(i) } else { 0 }
+}
+
+export fn main(host: NodeHost): Result<(), Str> {
+    let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
+    let _ = io.println(ctx, "${f([10, 20], 1)}:${g([30, 40], 0)}").ignore();
+    .Ok(())
+}
+"#,
+    );
+    let run1 = s3.buri(&["run", "--release", "--output=node", "//cmd/app"]);
+    assert!(
+        run1.status.success(),
+        "run 1 failed:\n{}",
+        String::from_utf8_lossy(&run1.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run1.stdout).trim(), "20:30");
+
+    // Flip which function has extra work (same total verified span count).
+    s3.write(
+        "cmd/app/main.buri",
+        r#"from "core/io" import * as io;
+from "node" import { NodeHost };
+from "platform/effect" import { Allocator, Stdout };
+
+fn f(xs: [Int], i: Int): Int
+    requires (0 <= i && i < xs.length())
+{
+    xs.at(i) + 1
+}
+
+fn g(xs: [Int], i: Int): Int {
+    if (0 <= i && i < xs.length()) { xs.at(i) } else { 0 }
+}
+
+export fn main(host: NodeHost): Result<(), Str> {
+    let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
+    let _ = io.println(ctx, "${f([10, 20], 1)}:${g([30, 40], 0)}").ignore();
+    .Ok(())
+}
+"#,
+    );
+    let run2 = s3.buri(&["run", "--release", "--output=node", "//cmd/app"]);
+    assert!(
+        run2.status.success(),
+        "run 2 failed:\n{}",
+        String::from_utf8_lossy(&run2.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run2.stdout).trim(), "21:30");
+}
+
+fn find_mjs(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            if let Some(found) = find_mjs(&p) {
+                return Some(found);
+            }
+        } else if p.extension().is_some_and(|e| e == "mjs") {
+            return Some(p);
+        }
+    }
+    None
+}
+
+#[test]
+fn verify_lsp_reports_multi_file_verification_diagnostics() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let s = Scratch::new("lsp-multi-file-verify");
+    s.write(
+        "lib/m/BUILD.buri",
+        "library {\n    sources: [\"b.buri\"]\n}\n",
+    );
+    s.write(
+        "lib/m/lib.buri",
+        "from \"//lib/m/b.buri\" import { bad };\n\nexport fn ok(xs: [Int]): Int {\n    let _ = bad(xs);\n    if (xs.length() > 0) { xs.at(0) } else { 0 }\n}\n",
+    );
+    s.write(
+        "lib/m/b.buri",
+        "export struct Pos {\n    export value: Int,\n    invariant (self.value > 0),\n}\n\nexport let ONE: Pos = Pos { value: 1 };\n\nexport fn bad(xs: [Int]): Int {\n    xs.at(99)\n}\n",
+    );
+
+    let root = s.root.canonicalize().expect("canonicalize scratch root");
+    let root_uri = format!("file://{}", root.display());
+    let a_path = root.join("lib/m/lib.buri");
+    let a_uri = format!("file://{}", a_path.display());
+    let a_text = std::fs::read_to_string(&a_path).expect("read lib.buri");
+
+    let send = |stdin: &mut std::process::ChildStdin, body: &str| {
+        write!(stdin, "Content-Length: {}\r\n\r\n{}", body.len(), body).expect("write lsp msg");
+        stdin.flush().expect("flush lsp msg");
+    };
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_buri"))
+        .arg("lsp")
+        .current_dir(&root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn buri lsp");
+    let mut stdin = child.stdin.take().expect("lsp stdin");
+
+    let init = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"rootUri":"{root_uri}","capabilities":{{}}}}}}"#
+    );
+    send(&mut stdin, &init);
+    send(
+        &mut stdin,
+        r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#,
+    );
+    let open = format!(
+        r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{a_uri}","languageId":"buri","version":1,"text":{a_text:?}}}}}}}"#
+    );
+    send(&mut stdin, &open);
+    send(
+        &mut stdin,
+        r#"{"jsonrpc":"2.0","id":2,"method":"shutdown","params":null}"#,
+    );
+    send(&mut stdin, r#"{"jsonrpc":"2.0","method":"exit"}"#);
+    drop(stdin);
+
+    let out = child.wait_with_output().expect("wait buri lsp");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("b.buri") && stdout.contains("verification-failed"),
+        "expected LSP to publish verification-failed for sibling file b.buri, got:\n{stdout}"
     );
 }

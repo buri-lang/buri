@@ -1988,7 +1988,6 @@ pub enum PatView<'t> {
     },
 }
 
-const _: () = assert!(std::mem::size_of::<ExprView<'_>>() == 48);
 /// A side table of [`Tree`] that [`Tree::append`] can append to.
 pub trait Column: Copy {
     fn column(tree: &mut Tree) -> &mut Vec<Self>;

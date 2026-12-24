@@ -84,10 +84,12 @@ Use `recurses (expr decreases)` when a value shrinks toward the base case, or `r
 Use `forall` inside contracts to state element-level properties over lists or integers.
 
 ```buri
-export fn nonNegative(xs: [Int]): Bool
-    ensures (return == forall (i: Int) (0 <= i && i < xs.length() => xs.at(i) >= 0))
+export fn firstNonNegative(xs: [Int]): Int
+    requires (xs.length() > 0)
+    requires (forall (i: Int) (0 <= i && i < xs.length() => xs.at(i) >= 0))
+    ensures (return >= 0)
 {
-    xs.all(fn(x) => x >= 0)
+    xs.at(0)
 }
 ```
 
@@ -98,7 +100,7 @@ buri verify //...           verify contracts, invariants, and termination
 buri build --release //...  verify as a hard gate and elide proven checks
 ```
 
-- Debug builds (`buri build`, `buri test`) skip static verification to stay fast and emit runtime traps for `requires`, struct `invariant`, and `list.at` (postconditions in `ensures` are checked statically by `buri verify` and `buri build --release`, not at runtime in debug builds).
+- Debug builds (`buri build`, `buri test`) skip static verification to stay fast and emit runtime traps for `requires`, struct `invariant`, and `list.at` (postconditions in `ensures` are checked statically by `buri verify` and `buri build --release`, not at runtime in debug builds). `buri test --release` compiles tests in release mode without running the static verification gate — run `buri verify //...` to verify test files.
 - Functions with `requires` cannot be passed directly as function values under `buri verify` / `--release` (wrap them in a lambda that checks or proves the precondition), and trait `impl` methods cannot add extra `requires` clauses.
 - Functions with no contracts, no calls to `requires`-constrained functions, and no invariant structs skip verification completely.
 - For multi-step protocols and state machines, use `core/testing/statemachine` to exhaustively explore reachable states in tests.

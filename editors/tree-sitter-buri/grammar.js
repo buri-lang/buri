@@ -104,7 +104,7 @@ module.exports = grammar({
       'recurses',
       '(',
       field('expr', $._expression),
-      field('direction', $.identifier),
+      field('direction', choice('increases', 'decreases')),
       ')'
     ),
 

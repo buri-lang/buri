@@ -6,7 +6,7 @@ reproduction: none
 ---
 # Static verification could not prove a contract obligation
 
-`buri verify` and `buri build --release` check every `requires`, `ensures`, `invariant`, `recurses`, `terminates`, and integer division obligation statically.
+`buri verify` and `buri build --release` check every `requires`, `ensures`, `invariant`, `recurses`, and `terminates` obligation statically.
 
 ```buri
 fn bad(xs: [Int], i: Int): Int {

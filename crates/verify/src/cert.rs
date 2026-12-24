@@ -21,6 +21,8 @@ pub enum Term {
     App(u32, Vec<Term>),
 }
 
+const MAX_DEPTH: usize = 256;
+
 impl Term {
     #[allow(
         clippy::should_implement_trait,
@@ -51,20 +53,28 @@ impl Term {
     }
 
     /// Top-down structural substitution: replace every occurrence of `lhs`
-    /// with `rhs`. Matches `Term.substTerm` in Lean.
-    pub fn subst(&self, lhs: &Term, rhs: &Term) -> Term {
+    /// with `rhs`. Matches `Term.substTerm` in Lean; fails closed (`None`)
+    /// if recursion depth exceeds `MAX_DEPTH`.
+    fn subst_d(&self, lhs: &Term, rhs: &Term, depth: usize) -> Option<Term> {
+        let next = depth.checked_sub(1)?;
         if self == lhs {
-            return rhs.clone();
+            return Some(rhs.clone());
         }
-        match self {
+        Some(match self {
             Term::Const(n) => Term::Const(*n),
             Term::Var(id) => Term::Var(*id),
-            Term::Add(a, b) => Term::add(a.subst(lhs, rhs), b.subst(lhs, rhs)),
-            Term::Sub(a, b) => Term::sub(a.subst(lhs, rhs), b.subst(lhs, rhs)),
-            Term::Mul(a, b) => Term::mul(a.subst(lhs, rhs), b.subst(lhs, rhs)),
-            Term::TDiv(a, b) => Term::tdiv(a.subst(lhs, rhs), b.subst(lhs, rhs)),
-            Term::App(id, args) => Term::App(*id, args.iter().map(|a| a.subst(lhs, rhs)).collect()),
-        }
+            Term::Add(a, b) => Term::add(a.subst_d(lhs, rhs, next)?, b.subst_d(lhs, rhs, next)?),
+            Term::Sub(a, b) => Term::sub(a.subst_d(lhs, rhs, next)?, b.subst_d(lhs, rhs, next)?),
+            Term::Mul(a, b) => Term::mul(a.subst_d(lhs, rhs, next)?, b.subst_d(lhs, rhs, next)?),
+            Term::TDiv(a, b) => Term::tdiv(a.subst_d(lhs, rhs, next)?, b.subst_d(lhs, rhs, next)?),
+            Term::App(id, args) => {
+                let mut out = Vec::with_capacity(args.len());
+                for a in args {
+                    out.push(a.subst_d(lhs, rhs, next)?);
+                }
+                Term::App(*id, out)
+            }
+        })
     }
 }
 
@@ -80,15 +90,15 @@ pub enum Fact {
 }
 
 impl Fact {
-    pub fn subst(&self, lhs: &Term, rhs: &Term) -> Fact {
-        match self {
-            Fact::Eq(a, b) => Fact::Eq(a.subst(lhs, rhs), b.subst(lhs, rhs)),
-            Fact::Ne(a, b) => Fact::Ne(a.subst(lhs, rhs), b.subst(lhs, rhs)),
-            Fact::Le(a, b) => Fact::Le(a.subst(lhs, rhs), b.subst(lhs, rhs)),
-            Fact::Lt(a, b) => Fact::Lt(a.subst(lhs, rhs), b.subst(lhs, rhs)),
-            Fact::BoolTrue(t) => Fact::BoolTrue(t.subst(lhs, rhs)),
-            Fact::BoolFalse(t) => Fact::BoolFalse(t.subst(lhs, rhs)),
-        }
+    fn subst_d(&self, lhs: &Term, rhs: &Term, depth: usize) -> Option<Fact> {
+        Some(match self {
+            Fact::Eq(a, b) => Fact::Eq(a.subst_d(lhs, rhs, depth)?, b.subst_d(lhs, rhs, depth)?),
+            Fact::Ne(a, b) => Fact::Ne(a.subst_d(lhs, rhs, depth)?, b.subst_d(lhs, rhs, depth)?),
+            Fact::Le(a, b) => Fact::Le(a.subst_d(lhs, rhs, depth)?, b.subst_d(lhs, rhs, depth)?),
+            Fact::Lt(a, b) => Fact::Lt(a.subst_d(lhs, rhs, depth)?, b.subst_d(lhs, rhs, depth)?),
+            Fact::BoolTrue(t) => Fact::BoolTrue(t.subst_d(lhs, rhs, depth)?),
+            Fact::BoolFalse(t) => Fact::BoolFalse(t.subst_d(lhs, rhs, depth)?),
+        })
     }
 }
 
@@ -210,20 +220,25 @@ fn scale_linear(k: i128, a: LinearForm) -> Option<LinearForm> {
 }
 
 fn norm_linear(t: &Term) -> Option<LinearForm> {
+    norm_linear_d(t, MAX_DEPTH)
+}
+
+fn norm_linear_d(t: &Term, depth: usize) -> Option<LinearForm> {
+    let next = depth.checked_sub(1)?;
     match t {
         Term::Const(n) => Some(LinearForm {
             constant: *n,
             terms: Vec::new(),
         }),
-        Term::Add(a, b) => add_linear(norm_linear(a)?, norm_linear(b)?),
+        Term::Add(a, b) => add_linear(norm_linear_d(a, next)?, norm_linear_d(b, next)?),
         Term::Sub(a, b) => {
-            let na = norm_linear(a)?;
-            let nb = scale_linear(-1, norm_linear(b)?)?;
+            let na = norm_linear_d(a, next)?;
+            let nb = scale_linear(-1, norm_linear_d(b, next)?)?;
             add_linear(na, nb)
         }
         Term::Mul(a, b) => {
-            let na = norm_linear(a)?;
-            let nb = norm_linear(b)?;
+            let na = norm_linear_d(a, next)?;
+            let nb = norm_linear_d(b, next)?;
             if na.terms.is_empty() {
                 scale_linear(na.constant, nb)
             } else if nb.terms.is_empty() {
@@ -252,16 +267,22 @@ pub fn linear_eq(a: &Term, b: &Term) -> bool {
 }
 
 /// Checks `proof` against `env`, returning the proved `Fact` or `None` if any
-/// step is invalid. Matches `Buri.Verify.check` in `formal/Buri/Verify/Cert.lean`.
+/// step is invalid or recursion exceeds `MAX_DEPTH`. Matches `Buri.Verify.check`
+/// in `formal/Buri/Verify/Cert.lean`.
 pub fn check(env: &[Fact], proof: &Proof) -> Option<Fact> {
+    check_d(env, proof, MAX_DEPTH)
+}
+
+fn check_d(env: &[Fact], proof: &Proof, depth: usize) -> Option<Fact> {
+    let next = depth.checked_sub(1)?;
     match proof {
         Proof::Given(idx) => env.get(*idx).cloned(),
         Proof::Refl(t) => Some(Fact::Eq(t.clone(), t.clone())),
-        Proof::Sym(p) => match check(env, p)? {
+        Proof::Sym(p) => match check_d(env, p, next)? {
             Fact::Eq(a, b) => Some(Fact::Eq(b, a)),
             _ => None,
         },
-        Proof::TransEq(p1, p2) => match (check(env, p1)?, check(env, p2)?) {
+        Proof::TransEq(p1, p2) => match (check_d(env, p1, next)?, check_d(env, p2, next)?) {
             (Fact::Eq(a, b1), Fact::Eq(b2, c)) => (b1 == b2).then_some(Fact::Eq(a, c)),
             _ => None,
         },
@@ -269,7 +290,7 @@ pub fn check(env: &[Fact], proof: &Proof) -> Option<Fact> {
             let mut lhs = Vec::with_capacity(args.len());
             let mut rhs = Vec::with_capacity(args.len());
             for p in args {
-                match check(env, p)? {
+                match check_d(env, p, next)? {
                     Fact::Eq(a, b) => {
                         lhs.push(a);
                         rhs.push(b);
@@ -279,60 +300,62 @@ pub fn check(env: &[Fact], proof: &Proof) -> Option<Fact> {
             }
             Some(Fact::Eq(Term::App(*fn_id, lhs), Term::App(*fn_id, rhs)))
         }
-        Proof::Subst { eq, target } => match check(env, eq)? {
-            Fact::Eq(lhs, rhs) => Some(check(env, target)?.subst(&lhs, &rhs)),
+        Proof::Subst { eq, target } => match check_d(env, eq, next)? {
+            Fact::Eq(lhs, rhs) => check_d(env, target, next)?.subst_d(&lhs, &rhs, next),
             _ => None,
         },
         Proof::ConstLe(a, b) => (*a <= *b).then_some(Fact::Le(Term::Const(*a), Term::Const(*b))),
         Proof::ConstNe(a, b) => (*a != *b).then_some(Fact::Ne(Term::Const(*a), Term::Const(*b))),
-        Proof::EqToLe(p) => match check(env, p)? {
+        Proof::EqToLe(p) => match check_d(env, p, next)? {
             Fact::Eq(a, b) => Some(Fact::Le(a, b)),
             _ => None,
         },
-        Proof::LtToLeSucc(p) => match check(env, p)? {
+        Proof::LtToLeSucc(p) => match check_d(env, p, next)? {
             Fact::Lt(a, b) => Some(Fact::Le(Term::add(a, Term::Const(1)), b)),
             _ => None,
         },
-        Proof::LeSuccToLt(p) => match check(env, p)? {
+        Proof::LeSuccToLt(p) => match check_d(env, p, next)? {
             Fact::Le(Term::Add(a, one), b) => (*one == Term::Const(1)).then_some(Fact::Lt(*a, b)),
             _ => None,
         },
-        Proof::LtToLe(p) => match check(env, p)? {
+        Proof::LtToLe(p) => match check_d(env, p, next)? {
             Fact::Lt(a, b) => Some(Fact::Le(a, b)),
             _ => None,
         },
-        Proof::LtToNe(p) => match check(env, p)? {
+        Proof::LtToNe(p) => match check_d(env, p, next)? {
             Fact::Lt(a, b) => Some(Fact::Ne(a, b)),
             _ => None,
         },
-        Proof::LeNeToLt(p_le, p_ne) => match (check(env, p_le)?, check(env, p_ne)?) {
-            (Fact::Le(a1, b1), Fact::Ne(a2, b2)) => {
-                ((&a1, &b1) == (&a2, &b2)).then_some(Fact::Lt(a1, b1))
+        Proof::LeNeToLt(p_le, p_ne) => {
+            match (check_d(env, p_le, next)?, check_d(env, p_ne, next)?) {
+                (Fact::Le(a1, b1), Fact::Ne(a2, b2)) => {
+                    ((&a1, &b1) == (&a2, &b2)).then_some(Fact::Lt(a1, b1))
+                }
+                _ => None,
             }
-            _ => None,
-        },
-        Proof::NeSym(p) => match check(env, p)? {
+        }
+        Proof::NeSym(p) => match check_d(env, p, next)? {
             Fact::Ne(a, b) => Some(Fact::Ne(b, a)),
             _ => None,
         },
-        Proof::TransLe(p1, p2) => match (check(env, p1)?, check(env, p2)?) {
+        Proof::TransLe(p1, p2) => match (check_d(env, p1, next)?, check_d(env, p2, next)?) {
             (Fact::Le(a, b1), Fact::Le(b2, c)) => (b1 == b2).then_some(Fact::Le(a, c)),
             _ => None,
         },
-        Proof::TransLtLe(p1, p2) => match (check(env, p1)?, check(env, p2)?) {
+        Proof::TransLtLe(p1, p2) => match (check_d(env, p1, next)?, check_d(env, p2, next)?) {
             (Fact::Lt(a, b1), Fact::Le(b2, c)) => (b1 == b2).then_some(Fact::Lt(a, c)),
             _ => None,
         },
-        Proof::TransLeLt(p1, p2) => match (check(env, p1)?, check(env, p2)?) {
+        Proof::TransLeLt(p1, p2) => match (check_d(env, p1, next)?, check_d(env, p2, next)?) {
             (Fact::Le(a, b1), Fact::Lt(b2, c)) => (b1 == b2).then_some(Fact::Lt(a, c)),
             _ => None,
         },
-        Proof::AddLe(p1, p2) => match (check(env, p1)?, check(env, p2)?) {
+        Proof::AddLe(p1, p2) => match (check_d(env, p1, next)?, check_d(env, p2, next)?) {
             (Fact::Le(a, b), Fact::Le(c, d)) => Some(Fact::Le(Term::add(a, c), Term::add(b, d))),
             _ => None,
         },
         Proof::MulConstLe { k, inner } => (*k >= 0)
-            .then(|| match check(env, inner)? {
+            .then(|| match check_d(env, inner, next)? {
                 Fact::Le(a, b) => Some(Fact::Le(
                     Term::mul(Term::Const(*k), a),
                     Term::mul(Term::Const(*k), b),
@@ -346,10 +369,10 @@ pub fn check(env: &[Fact], proof: &Proof) -> Option<Fact> {
             b_lo,
             b_hi,
         } => match (
-            check(env, a_lo)?,
-            check(env, a_hi)?,
-            check(env, b_lo)?,
-            check(env, b_hi)?,
+            check_d(env, a_lo, next)?,
+            check_d(env, a_hi, next)?,
+            check_d(env, b_lo, next)?,
+            check_d(env, b_hi, next)?,
         ) {
             (
                 Fact::Le(Term::Const(0), a1),
@@ -360,41 +383,49 @@ pub fn check(env: &[Fact], proof: &Proof) -> Option<Fact> {
                 .then_some(Fact::Le(Term::mul(a1, b1), Term::mul(a_max, b_max))),
             _ => None,
         },
-        Proof::MulNonNeg { a_lo, b_lo } => match (check(env, a_lo)?, check(env, b_lo)?) {
-            (Fact::Le(Term::Const(0), a), Fact::Le(Term::Const(0), b)) => {
-                Some(Fact::Le(Term::Const(0), Term::mul(a, b)))
+        Proof::MulNonNeg { a_lo, b_lo } => {
+            match (check_d(env, a_lo, next)?, check_d(env, b_lo, next)?) {
+                (Fact::Le(Term::Const(0), a), Fact::Le(Term::Const(0), b)) => {
+                    Some(Fact::Le(Term::Const(0), Term::mul(a, b)))
+                }
+                _ => None,
             }
-            _ => None,
-        },
+        }
         Proof::LinearNorm(a, b) => linear_eq(a, b).then(|| Fact::Eq(a.clone(), b.clone())),
-        Proof::TDivShrink { a_pos, b_ge2 } => match (check(env, a_pos)?, check(env, b_ge2)?) {
-            (Fact::Le(Term::Const(1), a), Fact::Le(Term::Const(2), b)) => {
-                Some(Fact::Lt(Term::tdiv(a.clone(), b), a))
+        Proof::TDivShrink { a_pos, b_ge2 } => {
+            match (check_d(env, a_pos, next)?, check_d(env, b_ge2, next)?) {
+                (Fact::Le(Term::Const(1), a), Fact::Le(Term::Const(2), b)) => {
+                    Some(Fact::Lt(Term::tdiv(a.clone(), b), a))
+                }
+                _ => None,
             }
-            _ => None,
-        },
-        Proof::TDivNonNeg { a_nn, b_pos } => match (check(env, a_nn)?, check(env, b_pos)?) {
-            (Fact::Le(Term::Const(0), a), Fact::Le(Term::Const(1), b)) => {
-                Some(Fact::Le(Term::Const(0), Term::tdiv(a, b)))
+        }
+        Proof::TDivNonNeg { a_nn, b_pos } => {
+            match (check_d(env, a_nn, next)?, check_d(env, b_pos, next)?) {
+                (Fact::Le(Term::Const(0), a), Fact::Le(Term::Const(1), b)) => {
+                    Some(Fact::Le(Term::Const(0), Term::tdiv(a, b)))
+                }
+                _ => None,
             }
-            _ => None,
-        },
-        Proof::ContradictionLt { p, goal } => match check(env, p)? {
+        }
+        Proof::ContradictionLt { p, goal } => match check_d(env, p, next)? {
             Fact::Lt(a, b) => (a == b).then(|| goal.clone()),
             _ => None,
         },
         Proof::ContradictionEqNe { p_eq, p_ne, goal } => {
-            match (check(env, p_eq)?, check(env, p_ne)?) {
+            match (check_d(env, p_eq, next)?, check_d(env, p_ne, next)?) {
                 (Fact::Eq(a1, b1), Fact::Ne(a2, b2)) => {
                     ((&a1, &b1) == (&a2, &b2)).then(|| goal.clone())
                 }
                 _ => None,
             }
         }
-        Proof::ContradictionBool { p_t, p_f, goal } => match (check(env, p_t)?, check(env, p_f)?) {
-            (Fact::BoolTrue(t1), Fact::BoolFalse(t2)) => (t1 == t2).then(|| goal.clone()),
-            _ => None,
-        },
+        Proof::ContradictionBool { p_t, p_f, goal } => {
+            match (check_d(env, p_t, next)?, check_d(env, p_f, next)?) {
+                (Fact::BoolTrue(t1), Fact::BoolFalse(t2)) => (t1 == t2).then(|| goal.clone()),
+                _ => None,
+            }
+        }
     }
 }
 

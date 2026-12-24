@@ -66,13 +66,16 @@ pub struct Body {
     pub bounds_written: Vec<Vec<Span>>,
     /// Whether static verification needs to inspect this body: true when the
     /// function carries contracts, calls a function with `requires`, divides
-    /// integers, or constructs a struct with invariants.
+    /// integers, constructs a struct with invariants, uses integer arithmetic
+    /// (for `--release` `nsw`/`nuw` elision), or passes a `requires`-bearing
+    /// function as a value.
     pub needs_verify: bool,
 }
 
 #[derive(Clone, Debug)]
 pub struct ForallExpr {
     pub var: LocalId,
+    pub var_ty: Ty,
     pub cond: Option<Expr>,
     pub body: Expr,
 }

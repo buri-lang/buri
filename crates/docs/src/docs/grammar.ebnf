@@ -217,7 +217,7 @@ FnContract      ::= RequiresClause
 
 RequiresClause  ::= "requires" "(" expr=Expr ")"
 EnsuresClause   ::= "ensures" "(" expr=Expr ")"
-RecursesClause  ::= "recurses" "(" expr=Expr direction=IDENT ")"
+RecursesClause  ::= "recurses" "(" expr=Expr direction=("increases" | "decreases") ")"
 TerminatesClause
                 ::= "terminates" "(" expr=Expr ")"
 

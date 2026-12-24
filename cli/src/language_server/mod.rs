@@ -2449,20 +2449,25 @@ fn closure_findings(state: &mut State, path: &std::path::Path, published: &mut P
         for d in &analyzed.analysis.diagnostics.items {
             add_finding(&mut found, &analyzed.session, d);
         }
-        // Single-file static verification: checks only functions in the open
-        // file whose `needs_verify` bit is set.
+        // Static verification over every source file in this target's closure,
+        // matching `closure_findings`'s per-target cache granularity.
         if !analyzed.analysis.diagnostics.has_errors() {
-            let rel = analyzed.session.workspace.rel_of(path);
-            if let Some(file_id) = analyzed.session.map.find(&rel) {
-                let mut vdiags = crate::diagnostics::Diagnostics::new();
-                let _ = crate::compiler::verify::verify_files(
-                    &analyzed.analysis.checked,
-                    &[file_id],
-                    &mut vdiags,
-                );
-                for d in &vdiags.items {
-                    add_finding(&mut found, &analyzed.session, d);
-                }
+            let files: Vec<crate::diagnostics::FileId> = analyzed
+                .analysis
+                .loaded
+                .modules
+                .iter()
+                .filter(|m| m.disk.is_some())
+                .map(|m| m.file)
+                .collect();
+            let mut vdiags = crate::diagnostics::Diagnostics::new();
+            let _ = crate::compiler::verify::verify_files(
+                &analyzed.analysis.checked,
+                &files,
+                &mut vdiags,
+            );
+            for d in &vdiags.items {
+                add_finding(&mut found, &analyzed.session, d);
             }
         }
     }

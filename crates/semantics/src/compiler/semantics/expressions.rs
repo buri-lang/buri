@@ -597,6 +597,10 @@ impl<'a, 'b> Infer<'a, 'b> {
                 }
                 // A `context` declaration's placement is resolution's to
                 // report, so only the literal is checked here.
+                if self.in_contract {
+                    self.templated("effect-in-contract", span);
+                    return self.error_expr(span);
+                }
                 if !self.may_build_context() {
                     self.templated("misplaced-context", span);
                 }
@@ -1184,6 +1188,10 @@ impl<'a, 'b> Infer<'a, 'b> {
                 if !args.is_empty() {
                     self.templated("context-parameters", span);
                 }
+                if self.in_contract {
+                    self.templated("effect-in-contract", span);
+                    return self.error_expr(span);
+                }
                 if !self.may_build_context() {
                     self.templated("misplaced-context", span);
                 }
@@ -1441,6 +1449,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         let scope = self.push_scope();
         let var = self.new_local(name, bound_ty, name_span);
         self.bind(name, var);
+        self.note_capture_risk(var, &bound_ty);
         let checked_cond = cond.map(|c| {
             let ce = self.check_expr(c, Some(&bool_ty));
             let cs = ce.span;
@@ -1454,6 +1463,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         typed::Expr::new(
             typed::ExprKind::Forall(Box::new(typed::ForallExpr {
                 var,
+                var_ty: bound_ty,
                 cond: checked_cond,
                 body: checked_body,
             })),
@@ -1465,14 +1475,16 @@ impl<'a, 'b> Infer<'a, 'b> {
     #[cold]
     #[inline(never)]
     fn check_contract_call_purity(&mut self, f: FnId, span: Span) {
-        if self
-            .c
-            .tables
-            .fn_info(f)
-            .params
-            .iter()
-            .any(|p| p.role == ParamRole::Ctx)
-        {
+        let info = self.c.tables.fn_info(f);
+        let tables = &self.c.tables;
+        let impure =
+            info.params.iter().any(|p| {
+                p.role == ParamRole::Ctx || tables.is_effect_carrying(&p.ty, &info.generics)
+            }) || info
+                .generics
+                .iter()
+                .any(|g| g.bounds.iter().any(|t| tables.trait_(*t).is_effect));
+        if impure {
             self.templated("effect-in-contract", span);
         }
     }
@@ -2109,6 +2121,9 @@ impl<'a, 'b> Infer<'a, 'b> {
             };
             self.report_wrong_argument_count(span, &name, &signature, &call);
             hir_args.extend(checked);
+        }
+        if self.in_contract && self.c.tables.trait_(tid).is_effect {
+            self.templated("effect-in-contract", span);
         }
         typed::Expr::new(
             typed::ExprKind::CallTrait {

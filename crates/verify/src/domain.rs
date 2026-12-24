@@ -53,6 +53,8 @@ enum Contradiction {
     Bool(Proof, Proof),
 }
 
+const MAX_SOLVER_DEPTH: usize = 16;
+
 impl State {
     pub fn new() -> Self {
         Self::default()
@@ -60,6 +62,30 @@ impl State {
 
     pub fn is_unreachable(&self) -> bool {
         self.contradiction.is_some()
+    }
+
+    /// Record a contradiction only after validating its certificate via `cert::check_goal`.
+    fn set_contradiction(&mut self, c: Contradiction) {
+        let sentinel = Fact::Lt(Term::Const(0), Term::Const(0));
+        let p = match &c {
+            Contradiction::LtSelf(p) => Proof::ContradictionLt {
+                p: Box::new(p.clone()),
+                goal: sentinel.clone(),
+            },
+            Contradiction::EqNe(pe, pn) => Proof::ContradictionEqNe {
+                p_eq: Box::new(pe.clone()),
+                p_ne: Box::new(pn.clone()),
+                goal: sentinel.clone(),
+            },
+            Contradiction::Bool(pt, pf) => Proof::ContradictionBool {
+                p_t: Box::new(pt.clone()),
+                p_f: Box::new(pf.clone()),
+                goal: sentinel.clone(),
+            },
+        };
+        self.contradiction = cert::check_goal(&self.env, &p, &sentinel)
+            .then_some(c)
+            .or_else(|| self.contradiction.take());
     }
 
     /// Add an assumption directly to `env` and record its derived facts.
@@ -83,7 +109,7 @@ impl State {
         match fact {
             Fact::Eq(a, b) => {
                 if let Some(ne_p) = self.nes.get(&(a.clone(), b.clone())).cloned() {
-                    self.contradiction = Some(Contradiction::EqNe(proof.clone(), ne_p));
+                    self.set_contradiction(Contradiction::EqNe(proof.clone(), ne_p));
                 }
                 let sym = Proof::Sym(Box::new(proof.clone()));
                 self.eqs
@@ -130,7 +156,7 @@ impl State {
             }
             Fact::Ne(a, b) => {
                 if let Some(eq_p) = self.known.get(&Fact::Eq(a.clone(), b.clone())).cloned() {
-                    self.contradiction = Some(Contradiction::EqNe(eq_p, proof.clone()));
+                    self.set_contradiction(Contradiction::EqNe(eq_p, proof.clone()));
                 }
                 let sym = Proof::NeSym(Box::new(proof.clone()));
                 self.nes.insert((a.clone(), b.clone()), proof.clone());
@@ -165,7 +191,7 @@ impl State {
             }
             Fact::Lt(a, b) => {
                 if a == b {
-                    self.contradiction = Some(Contradiction::LtSelf(proof));
+                    self.set_contradiction(Contradiction::LtSelf(proof));
                     return;
                 }
                 let le_p = Proof::LtToLe(Box::new(proof.clone()));
@@ -180,29 +206,31 @@ impl State {
                 self.add_le_edge(a.clone(), b.clone(), 1, succ_p.clone());
 
                 if let Term::Const(c) = a {
-                    let c1 = c.saturating_add(1);
-                    let norm = Proof::LinearNorm(
-                        Term::Const(c1),
-                        Term::add(Term::Const(c), Term::Const(1)),
-                    );
-                    let lo_p = Proof::TransLe(
-                        Box::new(Proof::EqToLe(Box::new(norm))),
-                        Box::new(succ_p.clone()),
-                    );
-                    self.record_lo(b.clone(), c1, lo_p);
+                    if let Some(c1) = c.checked_add(1) {
+                        let norm = Proof::LinearNorm(
+                            Term::Const(c1),
+                            Term::add(Term::Const(c), Term::Const(1)),
+                        );
+                        let lo_p = Proof::TransLe(
+                            Box::new(Proof::EqToLe(Box::new(norm))),
+                            Box::new(succ_p.clone()),
+                        );
+                        self.record_lo(b.clone(), c1, lo_p);
+                    }
                 }
                 if let Term::Const(c) = b {
-                    let c_minus_1 = c.saturating_sub(1);
-                    // `a + 1 <= c` => `a + 1 + (-1) <= c + (-1)` => `a <= c - 1`
-                    let p_hi = add_const_both_sides(
-                        &Term::add(a.clone(), Term::Const(1)),
-                        &Term::Const(c),
-                        -1,
-                        succ_p.clone(),
-                        &a,
-                        &Term::Const(c_minus_1),
-                    );
-                    self.record_hi(a.clone(), c_minus_1, p_hi);
+                    if let Some(c_minus_1) = c.checked_sub(1) {
+                        // `a + 1 <= c` => `a + 1 + (-1) <= c + (-1)` => `a <= c - 1`
+                        let p_hi = add_const_both_sides(
+                            &Term::add(a.clone(), Term::Const(1)),
+                            &Term::Const(c),
+                            -1,
+                            succ_p.clone(),
+                            &a,
+                            &Term::Const(c_minus_1),
+                        );
+                        self.record_hi(a.clone(), c_minus_1, p_hi);
+                    }
                 }
                 self.record_affine_le(&Term::add(a.clone(), Term::Const(1)), &b, &succ_p);
                 self.check_interval_contradiction(&a);
@@ -210,13 +238,13 @@ impl State {
             }
             Fact::BoolTrue(t) => {
                 if let Some(fp) = self.falses.get(&t).cloned() {
-                    self.contradiction = Some(Contradiction::Bool(proof.clone(), fp));
+                    self.set_contradiction(Contradiction::Bool(proof.clone(), fp));
                 }
                 self.trues.insert(t, proof);
             }
             Fact::BoolFalse(t) => {
                 if let Some(tp) = self.trues.get(&t).cloned() {
-                    self.contradiction = Some(Contradiction::Bool(tp, proof.clone()));
+                    self.set_contradiction(Contradiction::Bool(tp, proof.clone()));
                 }
                 self.falses.insert(t, proof);
             }
@@ -275,7 +303,7 @@ impl State {
                     Proof::TransLe(Box::new(Proof::EqToLe(Box::new(norm))), Box::new(c_le));
                 let hi_lt_lo = Proof::LeSuccToLt(Box::new(succ_le));
                 let lt_self = Proof::TransLeLt(Box::new(le), Box::new(hi_lt_lo));
-                self.contradiction = Some(Contradiction::LtSelf(lt_self));
+                self.set_contradiction(Contradiction::LtSelf(lt_self));
             }
         }
     }
@@ -291,8 +319,10 @@ impl State {
             );
             self.add_le_edge(base, rhs.clone(), k, p);
         }
-        if let Some((base, k)) = split_offset(rhs).filter(|(_, k)| *k != 0) {
-            let neg_k = k.wrapping_neg();
+        if let Some((base, neg_k)) = split_offset(rhs)
+            .filter(|(_, k)| *k != 0)
+            .and_then(|(b, k)| Some((b, k.checked_neg()?)))
+        {
             let p = add_const_both_sides(
                 lhs,
                 rhs,
@@ -319,8 +349,11 @@ impl State {
             let p_hi = Proof::TransLe(Box::new(ab), Box::new(p_hi_rhs));
             self.record_hi(lhs.clone(), hi_v, p_hi);
         }
-        // Difference edges from `lhs == a + c` or `lhs == a - c`.
-        if let Some((base, k)) = split_offset(rhs) {
+        // Difference edges from `lhs == a + c` or `lhs == a - c` (non-zero offset).
+        if let Some((base, k, neg_k)) = split_offset(rhs)
+            .filter(|(_, k)| *k != 0)
+            .and_then(|(b, k)| Some((b, k, k.checked_neg()?)))
+        {
             // `base + k == lhs` => `base + k <= lhs` and `lhs + (-k) <= base`.
             let norm1 = Proof::LinearNorm(Term::add(base.clone(), Term::Const(k)), rhs.clone());
             let eq_base_lhs = Proof::TransEq(
@@ -329,7 +362,6 @@ impl State {
             );
             let p1 = Proof::EqToLe(Box::new(eq_base_lhs));
             self.add_le_edge(base.clone(), lhs.clone(), k, p1);
-            let neg_k = k.wrapping_neg();
             let p2 = add_const_both_sides(
                 lhs,
                 rhs,
@@ -451,8 +483,14 @@ impl State {
         }
     }
 
-    /// Evaluate a proven lower bound `Const(lo) <= t` for arbitrary term `t`.
+    /// Evaluate a certificate-validated lower bound `Const(lo) <= t`.
     pub fn eval_lo(&self, t: &Term) -> Option<(i128, Proof)> {
+        let (v, p) = self.eval_lo_d(t, MAX_SOLVER_DEPTH)?;
+        cert::check_goal(&self.env, &p, &Fact::Le(Term::Const(v), t.clone())).then_some((v, p))
+    }
+
+    fn eval_lo_d(&self, t: &Term, depth: usize) -> Option<(i128, Proof)> {
+        let next = depth.checked_sub(1)?;
         if let Term::Const(c) = t {
             return Some((*c, Proof::ConstLe(*c, *c)));
         }
@@ -461,8 +499,8 @@ impl State {
         }
         match t {
             Term::Add(a, b) => {
-                let (la, pa) = self.eval_lo(a)?;
-                let (lb, pb) = self.eval_lo(b)?;
+                let (la, pa) = self.eval_lo_d(a, next)?;
+                let (lb, pb) = self.eval_lo_d(b, next)?;
                 let sum = la.checked_add(lb)?;
                 let add_p = Proof::AddLe(Box::new(pa), Box::new(pb));
                 let norm = Proof::LinearNorm(
@@ -477,15 +515,15 @@ impl State {
                 if let Some((offset, p_edge)) = self.find_diff_path(b, a) {
                     return Some((offset, shift_diff_to_const_lo(b, a, offset, p_edge)));
                 }
-                let (la, pa) = self.eval_lo(a)?;
-                let (hb, pb) = self.eval_hi(b)?;
+                let (la, pa) = self.eval_lo_d(a, next)?;
+                let (hb, pb) = self.eval_hi_d(b, next)?;
                 let diff = la.checked_sub(hb)?;
                 Some((diff, prove_sub_lo(a, b, la, hb, pa, pb, diff)))
             }
             Term::Mul(a, b) => {
                 if let Term::Const(k) = a.as_ref() {
                     if *k >= 0 {
-                        let (lb, pb) = self.eval_lo(b)?;
+                        let (lb, pb) = self.eval_lo_d(b, next)?;
                         let prod = k.checked_mul(lb)?;
                         let mp = Proof::MulConstLe {
                             k: *k,
@@ -500,8 +538,8 @@ impl State {
                         return Some((prod, p));
                     }
                 }
-                let (la, pa) = self.eval_lo(a)?;
-                let (lb, pb) = self.eval_lo(b)?;
+                let (la, pa) = self.eval_lo_d(a, next)?;
+                let (lb, pb) = self.eval_lo_d(b, next)?;
                 if la >= 0 && lb >= 0 {
                     let p0a = Proof::TransLe(Box::new(Proof::ConstLe(0, la)), Box::new(pa));
                     let p0b = Proof::TransLe(Box::new(Proof::ConstLe(0, lb)), Box::new(pb));
@@ -514,8 +552,8 @@ impl State {
                 None
             }
             Term::TDiv(a, b) => {
-                let (la, pa) = self.eval_lo(a)?;
-                let (lb, pb) = self.eval_lo(b)?;
+                let (la, pa) = self.eval_lo_d(a, next)?;
+                let (lb, pb) = self.eval_lo_d(b, next)?;
                 if la >= 0 && lb >= 1 {
                     let p0a = Proof::TransLe(Box::new(Proof::ConstLe(0, la)), Box::new(pa));
                     let p1b = Proof::TransLe(Box::new(Proof::ConstLe(1, lb)), Box::new(pb));
@@ -531,8 +569,14 @@ impl State {
         }
     }
 
-    /// Evaluate a proven upper bound `t <= Const(hi)` for arbitrary term `t`.
+    /// Evaluate a certificate-validated upper bound `t <= Const(hi)`.
     pub fn eval_hi(&self, t: &Term) -> Option<(i128, Proof)> {
+        let (v, p) = self.eval_hi_d(t, MAX_SOLVER_DEPTH)?;
+        cert::check_goal(&self.env, &p, &Fact::Le(t.clone(), Term::Const(v))).then_some((v, p))
+    }
+
+    fn eval_hi_d(&self, t: &Term, depth: usize) -> Option<(i128, Proof)> {
+        let next = depth.checked_sub(1)?;
         if let Term::Const(c) = t {
             return Some((*c, Proof::ConstLe(*c, *c)));
         }
@@ -541,8 +585,8 @@ impl State {
         }
         match t {
             Term::Add(a, b) => {
-                let (ha, pa) = self.eval_hi(a)?;
-                let (hb, pb) = self.eval_hi(b)?;
+                let (ha, pa) = self.eval_hi_d(a, next)?;
+                let (hb, pb) = self.eval_hi_d(b, next)?;
                 let sum = ha.checked_add(hb)?;
                 let add_p = Proof::AddLe(Box::new(pa), Box::new(pb));
                 let norm = Proof::LinearNorm(
@@ -553,15 +597,15 @@ impl State {
                 Some((sum, p))
             }
             Term::Sub(a, b) => {
-                let (ha, pa) = self.eval_hi(a)?;
-                let (lb, pb) = self.eval_lo(b)?;
+                let (ha, pa) = self.eval_hi_d(a, next)?;
+                let (lb, pb) = self.eval_lo_d(b, next)?;
                 let diff = ha.checked_sub(lb)?;
                 Some((diff, prove_sub_hi(a, b, ha, lb, pa, pb, diff)))
             }
             Term::Mul(a, b) => {
                 if let Term::Const(k) = a.as_ref() {
                     if *k >= 0 {
-                        let (hb, pb) = self.eval_hi(b)?;
+                        let (hb, pb) = self.eval_hi_d(b, next)?;
                         let prod = k.checked_mul(hb)?;
                         let mp = Proof::MulConstLe {
                             k: *k,
@@ -576,10 +620,10 @@ impl State {
                         return Some((prod, p));
                     }
                 }
-                let (la, pa_lo) = self.eval_lo(a)?;
-                let (ha, pa_hi) = self.eval_hi(a)?;
-                let (lb, pb_lo) = self.eval_lo(b)?;
-                let (hb, pb_hi) = self.eval_hi(b)?;
+                let (la, pa_lo) = self.eval_lo_d(a, next)?;
+                let (ha, pa_hi) = self.eval_hi_d(a, next)?;
+                let (lb, pb_lo) = self.eval_lo_d(b, next)?;
+                let (hb, pb_hi) = self.eval_hi_d(b, next)?;
                 if la >= 0 && lb >= 0 {
                     let prod = ha.checked_mul(hb)?;
                     let p0a = Proof::TransLe(Box::new(Proof::ConstLe(0, la)), Box::new(pa_lo));
@@ -605,7 +649,7 @@ impl State {
 
     /// Bounded BFS over the sparse difference graph from `src` to `dst`,
     /// returning `(offset, Proof of src + offset <= dst)` with maximum offset
-    /// found within depth <= 16.
+    /// found within 256 visits.
     fn find_diff_path(&self, src: &Term, dst: &Term) -> Option<(i128, Proof)> {
         if src == dst {
             let norm = Proof::LinearNorm(Term::add(src.clone(), Term::Const(0)), dst.clone());
@@ -630,7 +674,13 @@ impl State {
                 continue;
             };
             for edge in outs {
-                let next_off = cur_off.saturating_add(edge.offset);
+                let Some(next_off) = cur_off.checked_add(edge.offset) else {
+                    continue;
+                };
+                // Positive cycle back to `src`: stop expanding instead of spinning.
+                if &edge.to == src && next_off > 0 {
+                    return answer;
+                }
                 // Combine `src + cur_off <= cur` and `cur + edge.offset <= edge.to`
                 // into `src + next_off <= edge.to`.
                 let combined = chain_diff(
@@ -699,7 +749,7 @@ impl State {
         }
     }
 
-    pub fn prove_eq(&self, a: &Term, b: &Term) -> Option<Proof> {
+    fn prove_eq(&self, a: &Term, b: &Term) -> Option<Proof> {
         if a == b {
             return Some(Proof::Refl(a.clone()));
         }
@@ -737,7 +787,7 @@ impl State {
         }
         // Congruence on matching pure applications.
         if let (Term::App(f1, args1), Term::App(f2, args2)) = (a, b) {
-            if f1 == f2 {
+            if (f1, args1.len()) == (f2, args2.len()) {
                 let mut arg_proofs = Vec::with_capacity(args1.len());
                 for (x, y) in args1.iter().zip(args2.iter()) {
                     arg_proofs.push(self.prove_eq(x, y)?);
@@ -751,7 +801,7 @@ impl State {
         None
     }
 
-    pub fn prove_ne(&self, a: &Term, b: &Term) -> Option<Proof> {
+    fn prove_ne(&self, a: &Term, b: &Term) -> Option<Proof> {
         if let Some(p) = self.nes.get(&(a.clone(), b.clone())) {
             return Some(p.clone());
         }
@@ -769,7 +819,12 @@ impl State {
         None
     }
 
-    pub fn prove_le(&self, a: &Term, b: &Term) -> Option<Proof> {
+    fn prove_le(&self, a: &Term, b: &Term) -> Option<Proof> {
+        self.prove_le_d(a, b, MAX_SOLVER_DEPTH)
+    }
+
+    fn prove_le_d(&self, a: &Term, b: &Term, depth: usize) -> Option<Proof> {
+        let next = depth.checked_sub(1)?;
         if let Some(p) = self.known.get(&Fact::Le(a.clone(), b.clone())) {
             return Some(p.clone());
         }
@@ -780,7 +835,8 @@ impl State {
             return Some(Proof::EqToLe(Box::new(eq_p)));
         }
         // Interval comparison: `a <= hi_a <= lo_b <= b`.
-        if let (Some((ha, pa)), Some((lb, pb))) = (self.eval_hi(a), self.eval_lo(b)) {
+        if let (Some((ha, pa)), Some((lb, pb))) = (self.eval_hi_d(a, next), self.eval_lo_d(b, next))
+        {
             if ha <= lb {
                 let mid = Proof::ConstLe(ha, lb);
                 return Some(Proof::TransLe(
@@ -807,8 +863,9 @@ impl State {
         let (ba, ka) = split_offset(a).unwrap_or((a.clone(), 0));
         let (bb, kb) = split_offset(b).unwrap_or((b.clone(), 0));
         if ka != 0 || kb != 0 {
-            if let Some((off, p_diff)) = self.find_diff_path(&ba, &bb) {
-                let need = ka.saturating_sub(kb);
+            if let (Some(need), Some((off, p_diff))) =
+                (ka.checked_sub(kb), self.find_diff_path(&ba, &bb))
+            {
                 if off >= need {
                     // `ba + need <= ba + off <= bb`, then add `kb` to both sides:
                     // `ba + ka <= bb + kb`.
@@ -833,22 +890,28 @@ impl State {
         // Difference inequalities: `(a1 - a2) + ka <= (b1 - b2) + kb`, e.g.
         // `mid - lo + 1 <= hi - lo` and `(hi - (mid + 1)) + 1 <= hi - lo`.
         if let (Term::Sub(a1, a2), Term::Sub(b1, b2)) = (&ba, &bb) {
-            let dk = ka.saturating_sub(kb);
+            let dk = ka.checked_sub(kb)?;
             // Strategy 1: `a1 + dk <= b1` and `b2 <= a2`.
             let u1 = Term::add((**a1).clone(), Term::Const(dk));
-            if let (Some(p_pos), Some(p_neg)) = (self.prove_le(&u1, b1), self.prove_le(b2, a2)) {
+            if let (Some(p_pos), Some(p_neg)) = (
+                self.prove_le_d(&u1, b1, next),
+                self.prove_le_d(b2, a2, next),
+            ) {
                 return Some(prove_sub_le(&u1, a2, b1, b2, kb, p_pos, p_neg, a, b));
             }
             // Strategy 2: `a1 <= b1` and `b2 + dk <= a2`.
             let v2 = Term::add((**b2).clone(), Term::Const(dk));
-            if let (Some(p_pos), Some(p_neg)) = (self.prove_le(a1, b1), self.prove_le(&v2, a2)) {
+            if let (Some(p_pos), Some(p_neg)) = (
+                self.prove_le_d(a1, b1, next),
+                self.prove_le_d(&v2, a2, next),
+            ) {
                 return Some(prove_sub_le(a1, a2, b1, &v2, ka, p_pos, p_neg, a, b));
             }
         }
         None
     }
 
-    pub fn prove_lt(&self, a: &Term, b: &Term) -> Option<Proof> {
+    fn prove_lt(&self, a: &Term, b: &Term) -> Option<Proof> {
         if let Some(p) = self.known.get(&Fact::Lt(a.clone(), b.clone())) {
             return Some(p.clone());
         }
