@@ -1328,6 +1328,12 @@ export fn countDown(n: Int): Int
     if (n == 0) { 0 } else { countDown(n - 1) }
 }
 
+export fn useStrLen(s: Str): Int
+    ensures (return >= 0)
+{
+    s.length()
+}
+
 export fn devGuardForallAndNested(xs: [Int], r: Range): Int
     requires (forall (i: Int) (i == i))
     requires (match (xs) { [_, ..rest] => rest.length() >= 0, [] => true })
@@ -1375,6 +1381,7 @@ from "node" import { NodeHost };
 export fn main(_host: NodeHost): Result<(), Str> {
     let _ = extra.ping();
     let _ = math.useUnconditionalForall([1, 2], 0);
+    let _ = math.useStrLen("hello");
     let r = math.Range { lo: 1, hi: 2 };
     let _ = math.devGuardForallAndNested([], r);
     let _ = math.AllNonNeg { xs: [] };
