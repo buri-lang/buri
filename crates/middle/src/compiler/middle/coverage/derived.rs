@@ -547,7 +547,7 @@ impl Shadows<'_> {
             (Op::Equal, _) => {
                 let index = Expr::new(
                     ExprKind::Int(Magnitude::new(desc as u128), false),
-                    Ty::ERROR,
+                    Ty::con(crate::compiler::semantics::types::Prim::U32.con(), []),
                     span,
                 );
                 Some(Expr::new(
@@ -565,7 +565,7 @@ impl Shadows<'_> {
                 let con = order.head()?;
                 let index = Expr::new(
                     ExprKind::Int(Magnitude::new(desc as u128), false),
-                    Ty::ERROR,
+                    Ty::con(crate::compiler::semantics::types::Prim::U32.con(), []),
                     span,
                 );
                 let compared = Expr::new(

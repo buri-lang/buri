@@ -1395,6 +1395,8 @@ impl Unfinished<'_> {
                     )
                 })
             });
+            #[cfg(debug_assertions)]
+            crate::compiler::middle::cert::verify_program(program, "`monomorphize::finish`", true);
         }
 
         program.instances = keys
@@ -1979,6 +1981,7 @@ impl Monomorphizer<'_> {
                 let expr = self.rewrite_body(body, &[]);
                 f.params = body.params.clone();
                 f.locals = std::mem::take(&mut self.locals);
+                f.ret = expr.ty;
                 f.set_body(expr);
             }
             Key::Test(_, case) => {
@@ -1989,6 +1992,7 @@ impl Monomorphizer<'_> {
                 // No parameters, which is what makes a test a `Root`: a
                 // `test` block declares none, so its body binds none.
                 f.locals = std::mem::take(&mut self.locals);
+                f.ret = expr.ty;
                 f.set_body(expr);
             }
             Key::Derived {
@@ -3401,9 +3405,10 @@ impl Monomorphizer<'_> {
         let span = h.span;
         let desc = self.descriptor(&h.ty);
         let str_ty = self.tables().prim(Prim::Str);
+        let desc_ty = self.tables().prim(Prim::U32);
         let desc_arg = typed::Expr::new(
             ExprKind::Int(typed::Magnitude::new(desc as u128), false),
-            Ty::ERROR,
+            desc_ty,
             span,
         );
         typed::TemplatePart::Hole(typed::Expr::new(
@@ -3441,9 +3446,10 @@ impl Monomorphizer<'_> {
         }
         let name = self.tables().trait_(trait_id).name.clone();
         let desc = self.descriptor(recv);
+        let desc_ty = self.tables().prim(Prim::U32);
         let desc_arg = typed::Expr::new(
             ExprKind::Int(typed::Magnitude::new(desc as u128), false),
-            Ty::ERROR,
+            desc_ty,
             span,
         );
         let mut all = args;

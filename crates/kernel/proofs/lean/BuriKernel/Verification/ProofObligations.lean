@@ -1,5 +1,7 @@
 import BuriKernel.Verification.ExhaustivenessSpec
 import BuriKernel.Verification.ExhaustivenessProofs
+import BuriKernel.Verification.CertSpec
+import BuriKernel.Verification.CertProofs
 
 /-!
 # Proof Obligations for `buri-kernel`
@@ -8,10 +10,10 @@ import BuriKernel.Verification.ExhaustivenessProofs
 `lake build BuriKernel` type-checks every specification and proof below
 against the freshly extracted Rust definitions in `BuriKernel.Extraction`.
 
-- `BuriKernel.Verification.ExhaustivenessSpec`: first-principles semantics of
-  pattern pools, pattern matching, matrices, and faithful type models.
-- `BuriKernel.Verification.ExhaustivenessProofs`: soundness proofs directly on
-  the Hax-extracted Rust functions (`plainly_covered_finite`,
-  `specialize_matrix`, `default_matrix`, `expand_top_disjuncts`, `is_useful`,
-  and `is_exhaustive`).
+- `BuriKernel.Verification.ExhaustivenessSpec` & `ExhaustivenessProofs`:
+  soundness proofs directly on the Hax-extracted Rust exhaustiveness kernel.
+- `BuriKernel.Verification.CertSpec` & `CertProofs`:
+  soundness proofs directly on the Hax-extracted Rust type-certificate,
+  integer-range, primitive-op, concreteness, purity/effect-isolation, and
+  loop-continue checkers, plus first-principles core progress & preservation.
 -/
