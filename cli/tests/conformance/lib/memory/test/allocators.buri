@@ -284,12 +284,38 @@ test "a fixed buffer reserves its budget from its parent allocator" {
 }
 
 test "a nested fixed buffer cannot exceed its parent budget" {
-    let parent = alloc.fixedBuffer(testing.alloc(), 64, fn(outer) => {
-        let _ = alloc.allocate(outer, 40);
-        alloc.fixedBuffer(outer, 32, fn(inner) => {
+    let gp = alloc.generalPurpose(testing.alloc());
+    let fits = alloc.fixedBuffer(gp, 64, fn(outer) => {
+        let _ = alloc.allocate(outer, 32);
+        let ok = alloc.fixedBuffer(outer, 32, fn(inner) => {
             let _ = alloc.allocate(inner, 16);
             inner.remaining()
-        })
+        });
+        let over = alloc.fixedBuffer(outer, 0, fn(inner) => {
+            let _ = alloc.allocate(inner, 1);
+            inner.remaining()
+        });
+        match (ok) {
+            .Ok(left) => {
+                match (over) {
+                    .Err(_) => left,
+                    .Ok(_) => -1,
+                }
+            },
+            .Err(_) => -2,
+        }
+    });
+    assert.equal(fits, .Ok(16));
+
+    let parent = alloc.fixedBuffer(gp, 64, fn(outer) => {
+        let _ = alloc.allocate(outer, 40);
+        let _ = alloc
+            .fixedBuffer(outer, 32, fn(inner) => {
+                let _ = alloc.allocate(inner, 16);
+                inner.remaining()
+            })
+            .ignore();
+        outer.remaining()
     });
     assert.equal(
         parent,

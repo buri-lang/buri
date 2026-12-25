@@ -180,6 +180,10 @@ impl Allocator for FixedBuffer {
     }
 }
 
+fn clampBudget(budget: Int): Int {
+    if (budget < 0) { 0 } else { budget }
+}
+
 /// Runs `body` with a `FixedBuffer` of `budget` bytes reserved from `ctx` (negative budgets clamp to `0`).
 /// Returns `.Err` naming the first overflowing request if the budget was exceeded, using `ctx` to allocate the error string.
 export fn fixedBuffer<C: Allocator, T>(
@@ -187,7 +191,7 @@ export fn fixedBuffer<C: Allocator, T>(
     budget: Int,
     body: fn(FixedBuffer) => T,
 ): Result<T, Str> {
-    let limit = if (budget < 0) { 0 } else { budget };
+    let limit = clampBudget(budget);
     let _ = ctx.allocate(limit);
     let buffer = FixedBuffer {
         handle: newCounter(),
