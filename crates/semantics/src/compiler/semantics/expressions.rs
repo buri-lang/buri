@@ -3977,46 +3977,56 @@ impl<'a, 'b> Infer<'a, 'b> {
         // closure conversion (`closures.rs`) lifts the lambda with `body.ty` as
         // its return type instead of `ret_ty`, causing ABI/RC mismatches when a
         // callback discards a non-unit value or returns a `Template` for `Str`.
-        if declared_ret.is_none() {
-            let resolved_body = self.resolve(&body_hir.ty);
-            let resolved_ret = self.resolve(&ret_ty);
-            if resolved_body != resolved_ret && !resolved_body.is_error() {
-                if matches!(resolved_ret.kind(), TyKind::Unit)
-                    && !self.is_known_result(&resolved_body)
-                {
-                    let body_span = body_hir.span;
-                    let discarded_ty = body_hir.ty;
-                    body_hir = typed::Expr::new(
-                        typed::ExprKind::Block {
-                            stmts: vec![typed::Stmt::Let {
-                                pattern: typed::Pattern {
-                                    kind: typed::PatKind::Wild,
-                                    ty: discarded_ty,
-                                    span: body_span,
+        match declared_ret.is_none() & (body_hir.ty != ret_ty) {
+            false => {}
+            true => {
+                let resolved_body = self.resolve(&body_hir.ty);
+                let resolved_ret = self.resolve(&ret_ty);
+                match (resolved_body != resolved_ret) & !resolved_body.is_error() {
+                    false => {}
+                    true => match (
+                        matches!(resolved_ret.kind(), TyKind::Unit)
+                            & !self.is_known_result(&resolved_body),
+                        (self.as_prim(&resolved_ret) == Some(Prim::Str))
+                            & (self.as_prim(&resolved_body) == Some(Prim::Template)),
+                    ) {
+                        (true, _) => {
+                            let body_span = body_hir.span;
+                            let discarded_ty = body_hir.ty;
+                            body_hir = typed::Expr::new(
+                                typed::ExprKind::Block {
+                                    stmts: vec![typed::Stmt::Let {
+                                        pattern: typed::Pattern {
+                                            kind: typed::PatKind::Wild,
+                                            ty: discarded_ty,
+                                            span: body_span,
+                                        },
+                                        value: body_hir,
+                                        span: body_span,
+                                    }],
+                                    tail: None,
                                 },
-                                value: body_hir,
-                                span: body_span,
-                            }],
-                            tail: None,
+                                Ty::UNIT,
+                                body_span,
+                            );
+                        }
+                        (false, true) => match body_hir.kind {
+                            typed::ExprKind::Template { .. } => {
+                                body_hir.ty = ret_ty;
+                            }
+                            _ => {
+                                let body_span = body_hir.span;
+                                body_hir = typed::Expr::new(
+                                    typed::ExprKind::Template {
+                                        parts: vec![typed::TemplatePart::Hole(body_hir)],
+                                    },
+                                    ret_ty,
+                                    body_span,
+                                );
+                            }
                         },
-                        Ty::UNIT,
-                        body_span,
-                    );
-                } else if self.as_prim(&resolved_ret) == Some(Prim::Str)
-                    && self.as_prim(&resolved_body) == Some(Prim::Template)
-                {
-                    if matches!(body_hir.kind, typed::ExprKind::Template { .. }) {
-                        body_hir.ty = ret_ty;
-                    } else {
-                        let body_span = body_hir.span;
-                        body_hir = typed::Expr::new(
-                            typed::ExprKind::Template {
-                                parts: vec![typed::TemplatePart::Hole(body_hir)],
-                            },
-                            ret_ty,
-                            body_span,
-                        );
-                    }
+                        (false, false) => {}
+                    },
                 }
             }
         }

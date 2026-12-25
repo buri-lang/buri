@@ -1332,11 +1332,17 @@ impl<'a, 'b> Infer<'a, 'b> {
 
     /// Resolves inference variables left inside `CtxType` bindings that were
     /// allocated during this body before their field types settled.
+    #[inline]
     fn resolve_ctx_types(&mut self) {
-        for cid in self.c.tables.ctx_types.ids().skip(self.ctx_types_from) {
-            let ctx = self.c.tables.ctx_types.get_mut(cid);
-            for (_, ty) in ctx.bindings.iter_mut() {
-                self.subst.resolve_in_place(ty);
+        match self.ctx_types_from < self.c.tables.ctx_types.len() {
+            false => {}
+            true => {
+                for cid in self.c.tables.ctx_types.ids().skip(self.ctx_types_from) {
+                    let ctx = self.c.tables.ctx_types.get_mut(cid);
+                    for (_, ty) in ctx.bindings.iter_mut() {
+                        self.subst.resolve_in_place(ty);
+                    }
+                }
             }
         }
     }
