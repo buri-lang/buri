@@ -22,7 +22,7 @@
 //! in layer A.
 //!
 //! ```text
-//! monomorphize -> inline -> dce -> tail_calls -> decision -> chunks
+//! monomorphize -> inline -> resume_skip -> dce -> tail_calls -> decision -> chunks
 //!                                                              |
 //!                 +--------------------------------------------+
 //!                 |                                 |
@@ -82,6 +82,7 @@ pub mod pairs;
 pub mod ranges;
 pub mod rc;
 pub mod read_first;
+pub mod resume_skip;
 pub mod slices;
 pub mod split;
 pub mod steps;
@@ -142,6 +143,7 @@ pub fn use_runtime_seeks(program: &mut Program, release: bool) {
 /// to state.
 pub fn run(program: &mut Program, opts: &Options) {
     inline::run(program);
+    resume_skip::run(program);
     // Inlining creates *new* dead functions — a body inlined at its single
     // call site leaves the original unreachable — so reachability is
     // recomputed after it rather than only at monomorphization.

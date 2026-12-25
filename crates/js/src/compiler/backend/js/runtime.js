@@ -6706,7 +6706,7 @@ function $dom_markup(node) {
 //   0 Empty    1 Text    2 Heading  3 Stack   4 Region  5 Button  6 Link
 //   7 Image    8 Icon    9 Field   10 Slider 11 Toggle 12 Picker 13 Form
 //  14 Submit  15 Dialog 16 Disclosure 17 Progress 18 When 19 Computed 20 Each
-//  21 Raw     22 Fragment 23 FilePicker 24 Tooltip 25 Drawing
+//  21 Raw     22 Fragment 23 FilePicker 24 Tooltip 25 Drawing 26 Skip
 //
 // Every element-producing node ends with an `Events` struct — the optional
 // listeners and the `Measure` `$tree_events` wires on — and `Raw` and `Fragment` are the
@@ -7297,6 +7297,25 @@ function $adopt_claim(parent, kind, name) {
         ? "a run of text"
         : "<" + $adopt_name(node) + ">";
   throw { $resume: "this page is not the markup the server sent: wanted " + wanted + ", found " + found };
+}
+
+// Advances past `count` already-rendered sibling elements that the compiler
+// proved static, without walking inside them.
+function $adopt_skip(parent, count) {
+  for (let i = 0; i < count; i++) {
+    const node = $adopt_at(parent);
+    if (node !== null && $adopt_kind(node) === 0) {
+      $adopt.at.set(parent, $dom_next(parent, node));
+      continue;
+    }
+    const found =
+      node === null
+        ? "nothing left"
+        : $adopt_kind(node) === 1
+          ? "a run of text"
+          : "<" + $adopt_name(node) + ">";
+    throw { $resume: "this page is not the markup the server sent: wanted an element, found " + found };
+  }
 }
 
 // The run of text the server wrote here, or a new one where it wrote an empty
@@ -8205,7 +8224,7 @@ function $tree_unmounted(cell) {
 // The tags that render no element of their own and put what they hold
 // straight into their parent: `Empty`, `When`, `Computed`, `Each` and
 // `Fragment`.
-const $TREE_THROUGH = { 0: true, 18: true, 19: true, 20: true, 22: true };
+const $TREE_THROUGH = { 0: true, 18: true, 19: true, 20: true, 22: true, 26: true };
 
 // Where a node goes in `parent`: `parent` itself, or a table part made to hold
 // it. The painter gives each child of a table row a column of its own and each
@@ -8847,6 +8866,11 @@ function $tree_render(ctx, wrapper, parent, anchor) {
       $abort("a drawing was rendered in a program that was said to have none");
     }
     $tree_drawing_hook(ctx, node, parent, anchor);
+    return;
+  }
+  if (tag === 26) {
+    if ($adopt.ops === null) $abort("compiler bug: Skip reached outside resume");
+    $adopt.ops.skip(parent, Number(node[1]));
     return;
   }
   // Every tag the vocabulary has an arm above. Reaching here is a node carrying
@@ -12931,7 +12955,7 @@ function $ui_web_adopt(ctx, root, into, exempt) {
   // and every run of text is the one already there, and what the walk adds is
   // the listeners and the computations. Nothing is created and nothing is
   // removed, so the reader keeps looking at the markup that arrived.
-  $adopt.ops = { claim: $adopt_claim, at: $adopt_at, text: $adopt_text };
+  $adopt.ops = { claim: $adopt_claim, at: $adopt_at, text: $adopt_text, skip: $adopt_skip };
   $adopt.at = new Map();
   try {
     $adopt_at(into);

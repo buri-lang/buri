@@ -274,6 +274,9 @@ enum NodeKind<C> {
     // draws compiles the code that writes them. Appended last, the order being
     // append-only.
     Drawing(Alt, Prop<Str>, fn(C, Scope) => Prop<Str>, [Style], [Shape<C>], Events<C>, fn(Builder, fn(Scope) => ()) => ()),
+    // Compiler-produced only: skip `n` already-rendered sibling elements during
+    // `web.resume`. Appended last, the order being append-only.
+    Skip(Int),
 }
 
 // Tree builder helpers.
@@ -1872,6 +1875,7 @@ fn emitNode<C>(ctx: C, builder: Builder, node: Node<C>, state: Option<State>): (
         .Drawing(alt, box, _artwork, styles, _shapes, events, lay) => {
             emitDrawing(builder, state, alt, box, lay, styles, events)
         },
+        .Skip(_count) => (),
         // A field's value, hint and `disabled` all change its scene, so a write
         // to any of them rebuilds it in place: a region holds its spot and the
         // watcher re-reads the three — subscribing — and re-emits. The control's
@@ -3409,6 +3413,7 @@ fn nodeLines<C: Allocator>(
             let artwork = decl(ctx, "icon", escapeInline(ctx, source));
             [widgetLine(ctx, plain(state), [artwork], styles, depth)]
         },
+        .Skip(_count) => [],
         // A drawing is artwork the shapes write out, so the painter draws it
         // the way it draws an icon's. Its `alt` is what a reader is told.
         .Drawing(alt, _box, markup, styles, _shapes, _events, _lay) => {
