@@ -1395,6 +1395,7 @@ impl Unfinished<'_> {
                     )
                 })
             });
+            #[cfg(debug_assertions)]
             crate::compiler::middle::cert::verify_program(program, "`monomorphize::finish`", true);
         }
 

@@ -155,6 +155,7 @@ pub fn run(program: &mut Program, opts: &Options) {
     // inlined body, a dropped one and a merged tail-call group all move the
     // line this pass draws.
     chunks::run(program, opts.split_lazy);
+    #[cfg(debug_assertions)]
     cert::verify_program(program, "`middle::run`", true);
 }
 
@@ -322,6 +323,7 @@ pub fn native_except(
     );
     // Verify closure-converted functions before restoring `kept` (cached shared
     // units whose bodies were intentionally skipped by `fuse` and `closures`).
+    #[cfg(debug_assertions)]
     cert::verify_program(program, "`middle::native_except`", false);
     // Back, because lowering a caller reads how many loop entries it has.
     for (i, body) in kept.drain(..) {
