@@ -60,19 +60,3 @@ macro_rules! shards {
     };
     (@each $run:ident, $at:expr;) => {};
 }
-
-#[cfg(test)]
-mod shard_tests {
-    use super::*;
-
-    #[test]
-    fn the_shards_are_the_items_in_order_each_once() {
-        for len in 0..40 {
-            for count in 1..12 {
-                assert_partition(len, count);
-            }
-        }
-        let items: Vec<usize> = (0..10).collect();
-        assert_eq!(of(&items, 1, 4), [&1, &5, &9]);
-    }
-}

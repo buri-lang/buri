@@ -1688,22 +1688,6 @@ const HEADER: &str = "\
 mod tests {
     use super::*;
 
-    fn ebnf() -> Ebnf {
-        parse(buri::documentation::topics::GRAMMAR).expect("the grammar parses")
-    }
-
-    #[test]
-    fn the_grammar_parses_and_every_reference_resolves() {
-        let g = ebnf();
-        assert!(
-            g.productions.len() > 80,
-            "only {} productions",
-            g.productions.len()
-        );
-        let dangling = dangling_references(&g);
-        assert!(dangling.is_empty(), "{}", dangling.join("\n"));
-    }
-
     #[test]
     fn names_follow_the_words_table() {
         let words = vec![

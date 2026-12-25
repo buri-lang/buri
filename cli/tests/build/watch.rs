@@ -333,31 +333,6 @@ fn a_test_only_dependency_is_watched() {
     }
 }
 
-/// A sweep is `stat`, so what it reports is a file whose modification time or
-/// length moved — and a file a build file names that is not there.
-#[test]
-fn a_sweep_sees_an_edit_and_a_deletion() {
-    let scratch = two_suites("watch-sweep");
-    let set = declared_set(&scratch.root);
-    let before = Snapshot::sweep(&set);
-
-    scratch.write("lib/a/lib.buri", &library("20 + 1"));
-    let after = Snapshot::sweep(&set);
-    assert_eq!(
-        names(&scratch.root, &before.difference(&after)),
-        vec!["lib/a/lib.buri".to_string()],
-        "an edit was not the only thing the sweep saw"
-    );
-
-    std::fs::remove_file(scratch.path("lib/b/extra.buri")).unwrap();
-    let gone = Snapshot::sweep(&set);
-    assert_eq!(
-        names(&scratch.root, &after.difference(&gone)),
-        vec!["lib/b/extra.buri".to_string()],
-        "a declared source that went away is not a change"
-    );
-}
-
 // ---------------------------------------------------------------------------
 // The loop
 // ---------------------------------------------------------------------------

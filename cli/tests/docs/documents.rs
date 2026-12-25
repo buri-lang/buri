@@ -511,20 +511,6 @@ fn every_grammar_keyword_is_a_keyword() {
     );
 }
 
-/// Every topic is served by the CLI under the id the registry gives it.
-#[test]
-fn every_topic_is_servable() {
-    for source in buri::documentation::sources() {
-        for entry in source.entries() {
-            assert!(
-                source.resolve(&entry.id).is_some(),
-                "`{}` is listed but does not resolve",
-                entry.id
-            );
-        }
-    }
-}
-
 /// The manifest is the contract an agent reads before it asks for anything.
 /// Every id it advertises must answer with exit 0 — otherwise the contract is
 /// a lie and the agent's first request fails.

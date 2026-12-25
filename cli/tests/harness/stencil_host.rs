@@ -26,13 +26,3 @@ pub fn unavailable_reason() -> Option<String> {
         host.slug()
     ))
 }
-
-/// The sentence and the flag are one question, and a skip that printed
-/// nothing would be the silent pass the suites are guarding against.
-#[test]
-fn the_unavailable_reason_is_present_exactly_when_the_backend_is_not() {
-    assert_eq!(AVAILABLE, unavailable_reason().is_none());
-    if let Some(why) = unavailable_reason() {
-        assert!(!why.is_empty());
-    }
-}

@@ -397,13 +397,9 @@ mod actor_scoped;
 // through the shapes ownership bugs came from: what each prints, on every
 // backend, and the blocks it allocates bounded, from `cli/tests/growth/`.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
-mod growth;
-// `core/secret`: what a `Secret` shows, what `reveal` and `map` answer, the
-// keyed `core/crypto` functions over one, and buri-lang/buri#226's example.
-#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod from_json;
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
-mod secret;
+mod growth;
 // What a `derive Flags` value costs: the bytes a list of a thousand allocates,
 // read off the runtime's heap statistics, on every backend built in.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]

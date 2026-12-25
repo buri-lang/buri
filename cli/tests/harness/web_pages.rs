@@ -446,10 +446,10 @@ fn collect_sources(dir: &Path, into: &mut Vec<std::path::PathBuf>) {
 }
 
 /// A test source, rewritten as a page's `main.buri`.
-struct Page {
-    source: String,
+pub(crate) struct Page {
+    pub(crate) source: String,
     /// How many `snapshot` and `snapshotWide` calls the page makes.
-    snapshots: usize,
+    pub(crate) snapshots: usize,
 }
 
 /// The names `platform/effect/testing` exports that a page spells as a field
@@ -465,7 +465,7 @@ const SNAPSHOT_FUNCTIONS: &[&str] = &["snapshot", "snapshotWide"];
 
 /// `source` as a page, or nothing when no `test` block in it calls a snapshot
 /// function.
-fn page_of(source: &str) -> Option<Page> {
+pub(crate) fn page_of(source: &str) -> Option<Page> {
     let blanked = blank(source);
     let mut items = String::new();
     let mut blocks = Vec::new();
@@ -553,7 +553,7 @@ fn page_of(source: &str) -> Option<Page> {
 
 /// A `test` block's body as a block in `main`: each expression statement
 /// bound to `let _`, and each double from `testing` spelled as its host field.
-fn block(body: &str, testing: &[String]) -> String {
+pub(crate) fn block(body: &str, testing: &[String]) -> String {
     let blanked = blank(body);
     let mut out = String::new();
     let mut depth = 0i32;
@@ -1305,72 +1305,3 @@ for (const { name, tree } of snapshots) {
 }
 console.log(problems.length === 0 ? "every snapshot rendered" : problems.join("\n"));
 "#;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_test_block_becomes_a_block_of_main() {
-        let page = page_of(
-            r#"// One test.
-from "platform/effect" import { Allocator, Ui };
-from "platform/effect/testing" import { alloc, headless, snapshot };
-from "core/testing/assert" import * as assert;
-
-fn helper(): Str { "a; b { c" }
-
-test "a ; test { with braces" {
-    let ctx = context { Allocator: alloc(), Ui: headless() };
-    // a comment; with a semicolon
-    assert.containsText(ui.describe(ctx, helper(), .Hover), "x;${"}"}");
-    snapshot(ctx, "one", tree(ctx), .Hover, []);
-}
-
-test "no picture" {
-    assert.isTrue(true);
-}
-"#,
-        )
-        .unwrap();
-        assert_eq!(page.snapshots, 1);
-        assert_eq!(
-            page.source,
-            r#"from "web" import { WebHost };
-// One test.
-from "platform/effect" import { Allocator, Ui };
-from "//buri_web/snapshot" import { snapshot };
-from "//buri_web/assert" import * as assert;
-
-fn helper(): Str { "a; b { c" }
-
-
-
-export fn main(host: WebHost): Result<(), Str> {
-    let _ = {
-    let ctx = context { Allocator: host.alloc, Ui: host.ui };
-    // a comment; with a semicolon
-    let _ = assert.containsText(ui.describe(ctx, helper(), .Hover), "x;${"}"}");
-    let _ = snapshot(ctx, "one", tree(ctx), .Hover, []);
-    ()
-    };
-    .Ok(())
-}
-"#
-        );
-    }
-
-    #[test]
-    fn a_source_without_a_snapshot_is_no_page() {
-        assert!(page_of("test \"t\" {\n    assert.isTrue(true);\n}\n").is_none());
-    }
-
-    #[test]
-    fn an_address_becomes_the_host_location() {
-        let testing = ["address".to_string(), "headless".to_string()];
-        assert_eq!(
-            block("\n    let l = address(headless(), \"/\");\n", &testing),
-            "\n    let l = host.location;\n"
-        );
-    }
-}
