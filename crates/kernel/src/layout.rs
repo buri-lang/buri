@@ -21,6 +21,7 @@ pub const IMMORTAL: u64 = u64::MAX;
 
 /// Rounds `offset` up to the next multiple of `align` (assuming `align` is a
 /// power of two; returns `offset` unchanged when `align == 0`).
+#[inline]
 pub fn align_up(offset: u32, align: u32) -> u32 {
     match align.checked_sub(1) {
         Some(mask) => offset.saturating_add(mask) & !mask,
@@ -40,6 +41,7 @@ pub struct RecordLayout {
 
 /// Computes `(size, align, field_offsets)` for a slice of `(field_size, field_align)`
 /// pairs in declaration order, with zero reordering.
+#[inline(never)]
 pub fn record_layout(fields: &[(u32, u32)]) -> RecordLayout {
     let mut end: u32 = 0;
     let mut align: u32 = 1;
@@ -73,6 +75,7 @@ pub struct TaggedEnumLayout {
 
 /// Computes the overall size, alignment, and payload start offset for a tagged
 /// enum given its tag `(tag_size, tag_align)` and max payload `(payload_size, payload_align)`.
+#[inline(never)]
 pub fn tagged_enum_layout(
     tag_size: u32,
     tag_align: u32,
@@ -95,6 +98,7 @@ pub fn tagged_enum_layout(
 
 /// Packs a payload capacity (in the low 61 bits) and the three runtime flag
 /// bits into a single 64-bit header `cap` word.
+#[inline]
 pub fn cap_pack(payload: u64, shared: bool, arena: bool, settled: bool) -> u64 {
     let mut word = payload & CAP_MASK;
     if shared {
@@ -110,33 +114,39 @@ pub fn cap_pack(payload: u64, shared: bool, arena: bool, settled: bool) -> u64 {
 }
 
 /// Extracts the usable payload byte count from a header `cap` word.
+#[inline]
 pub fn cap_payload(word: u64) -> u64 {
     word & CAP_MASK
 }
 
 /// Tests whether a header `cap` word carries the multi-threaded shared mark.
+#[inline]
 pub fn cap_is_shared(word: u64) -> bool {
     (word & CAP_SHARED_FLAG) != 0
 }
 
 /// Tests whether a header `cap` word belongs to a scoped arena.
+#[inline]
 pub fn cap_is_arena(word: u64) -> bool {
     (word & CAP_ARENA_FLAG) != 0
 }
 
 /// Tests whether a header `cap` word is marked settled.
+#[inline]
 pub fn cap_is_settled(word: u64) -> bool {
     (word & CAP_SETTLED_FLAG) != 0
 }
 
 /// Saturating reference-count increment: `IMMORTAL` (`u64::MAX`) is a branchless
 /// fixed point so static literals never wrap around to zero.
+#[inline]
 pub fn rc_saturating_inc(rc: u64) -> u64 {
     rc.saturating_add(1)
 }
 
 /// Reference-count decrement step returning `(new_rc, should_free)`.
 /// `IMMORTAL` (`u64::MAX`) stays `IMMORTAL` and never triggers a free.
+#[inline]
 pub fn rc_dec_step(rc: u64) -> (u64, bool) {
     match rc == IMMORTAL {
         true => (IMMORTAL, false),

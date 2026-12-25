@@ -12,23 +12,27 @@ pub const STR_X_UIMM: u32 = 0xf900_0000;
 pub const LDR_X_UIMM: u32 = 0xf940_0000;
 
 /// Encodes `movz xd, #part, lsl #(hw*16)` or `movk xd, #part, lsl #(hw*16)`.
+#[inline]
 pub fn encode_mov_halfword(is_movk: bool, rd: u32, hw: u32, part: u32) -> u32 {
     let op = if is_movk { MOVK_X } else { MOVZ_X };
     op | ((hw & 3) << 21) | ((part & 0xffff) << 5) | (rd & 31)
 }
 
 /// Encodes `add xd, xn, #imm12` (unshifted 12-bit immediate).
+#[inline]
 pub fn encode_add_imm(rd: u32, rn: u32, imm: u32) -> u32 {
     ADD_X_IMM | ((imm & 0xfff) << 10) | ((rn & 31) << 5) | (rd & 31)
 }
 
 /// Encodes `sub xd, xn, #imm12` (unshifted 12-bit immediate).
+#[inline]
 pub fn encode_sub_imm(rd: u32, rn: u32, imm: u32) -> u32 {
     SUB_X_IMM | ((imm & 0xfff) << 10) | ((rn & 31) << 5) | (rd & 31)
 }
 
 /// Encodes `and xd, xn, #mask` for a contiguous run of `ones` ones starting at
 /// bit `lo` (`1 <= ones <= 63`, `lo + ones <= 64`).
+#[inline]
 pub fn encode_and_ones(rd: u32, rn: u32, lo: u32, ones: u32) -> u32 {
     let immr = 64u32.wrapping_sub(lo) & 63;
     let imms = ones.wrapping_sub(1) & 63;
@@ -36,27 +40,32 @@ pub fn encode_and_ones(rd: u32, rn: u32, lo: u32, ones: u32) -> u32 {
 }
 
 /// Encodes `ldur xt, [xn, #-off]` for `off < 256`.
+#[inline]
 pub fn encode_ldur_below(rt: u32, rn: u32, off: u32) -> u32 {
     let imm9 = 0u32.wrapping_sub(off) & 0x1ff;
     LDUR_X | (imm9 << 12) | ((rn & 31) << 5) | (rt & 31)
 }
 
 /// Encodes `str xt, [xn, #off]` (unsigned offset scaled by 8).
+#[inline]
 pub fn encode_str_uimm8(rt: u32, rn: u32, off: u32) -> u32 {
     STR_X_UIMM | (((off >> 3) & 0xfff) << 10) | ((rn & 31) << 5) | (rt & 31)
 }
 
 /// Encodes `ldr xt, [xn, #off]` (unsigned offset scaled by 8).
+#[inline]
 pub fn encode_ldr_uimm8(rt: u32, rn: u32, off: u32) -> u32 {
     LDR_X_UIMM | (((off >> 3) & 0xfff) << 10) | ((rn & 31) << 5) | (rt & 31)
 }
 
 /// Patches a 19-bit signed PC-relative word displacement into a `cbz`/`cbnz`/`b.cond` word.
+#[inline]
 pub fn patch_cond19(word: u32, delta_words: i64) -> u32 {
     (word & !(0x7_ffffu32 << 5)) | (((delta_words as u32) & 0x7_ffff) << 5)
 }
 
 /// Patches a 26-bit signed PC-relative word displacement into an unconditional `b`/`bl` word.
+#[inline]
 pub fn patch_uncond26(word: u32, delta_words: i64) -> u32 {
     (word & !0x03ff_ffffu32) | ((delta_words as u32) & 0x03ff_ffff)
 }

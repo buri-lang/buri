@@ -35,6 +35,7 @@ pub enum ModRef {
 }
 
 impl Location {
+    #[inline]
     pub fn shift(self) -> u32 {
         match self {
             Location::ArgMem => 0,
@@ -46,6 +47,7 @@ impl Location {
 }
 
 impl ModRef {
+    #[inline]
     pub fn code(self) -> u64 {
         match self {
             ModRef::None => 0,
@@ -63,42 +65,51 @@ impl ModRef {
 pub struct MemoryEffects(pub u64);
 
 impl MemoryEffects {
+    #[inline]
     pub fn none() -> MemoryEffects {
         MemoryEffects(0)
     }
 
+    #[inline]
     pub fn everything() -> MemoryEffects {
         MemoryEffects(0xFF)
     }
 
+    #[inline]
     pub fn arg_read() -> MemoryEffects {
         MemoryEffects::none().with(Location::ArgMem, ModRef::Ref)
     }
 
+    #[inline]
     pub fn arg_readwrite() -> MemoryEffects {
         MemoryEffects::none().with(Location::ArgMem, ModRef::RefMod)
     }
 
+    #[inline]
     pub fn with(self, loc: Location, mr: ModRef) -> MemoryEffects {
         let mask = mr.code() << loc.shift();
         MemoryEffects(self.0 | mask)
     }
 
+    #[inline]
     pub fn without(self, loc: Location) -> MemoryEffects {
         let mask = 3u64 << loc.shift();
         MemoryEffects(self.0 & !mask)
     }
 
+    #[inline]
     pub fn and_may_abort(self) -> MemoryEffects {
         self.with(Location::InaccessibleMem, ModRef::Mod)
     }
 
+    #[inline]
     pub fn and_allocates(self) -> MemoryEffects {
         self.with(Location::InaccessibleMem, ModRef::RefMod)
             .with(Location::ErrnoMem, ModRef::RefMod)
             .with(Location::Other, ModRef::Mod)
     }
 
+    #[inline]
     pub fn and_far(self, read: bool, write: bool) -> MemoryEffects {
         let mut out = self;
         if read {
@@ -110,10 +121,12 @@ impl MemoryEffects {
         out
     }
 
+    #[inline]
     pub fn is_everything(self) -> bool {
         self.0 == 0xFF
     }
 
+    #[inline]
     pub fn bits(self) -> u64 {
         self.0
     }
