@@ -1176,8 +1176,8 @@ impl Workspace {
         let mut out = Vec::with_capacity(bin.outputs.len());
         for o in &bin.outputs {
             if let Some(custom) = &o.custom {
-                if !custom.handlers.is_empty() {
-                    for (point, fn_name) in &custom.handlers {
+                if let Some(handlers) = &custom.handlers {
+                    for (point, fn_name) in handlers.iter() {
                         let mut one = custom.clone();
                         one.point = point.clone();
                         out.push(DeclaredEntry {
@@ -1579,17 +1579,19 @@ fn resolve_custom_outputs(
                         }
                     },
                 };
-                let handlers: Vec<(String, String)> = entry
-                    .handlers
-                    .iter()
-                    .map(|h| {
-                        let fn_name = filled
-                            .iter()
-                            .find(|(k, _)| k.value == h.value)
-                            .map_or_else(|| h.value.clone(), |(_, f)| f.value.clone());
-                        (h.value.clone(), fn_name)
-                    })
-                    .collect();
+                let handlers = entry.handlers.as_ref().map(|hs| {
+                    Box::new(
+                        hs.iter()
+                            .map(|h| {
+                                let fn_name = filled
+                                    .iter()
+                                    .find(|(k, _)| k.value == h.value)
+                                    .map_or_else(|| h.value.clone(), |(_, f)| f.value.clone());
+                                (h.value.clone(), fn_name)
+                            })
+                            .collect(),
+                    )
+                });
                 let one = buildfile::Output {
                     target,
                     artifact_name: written.artifact_name.clone(),

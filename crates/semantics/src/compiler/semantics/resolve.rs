@@ -2418,11 +2418,11 @@ impl<'a> Checker<'a> {
         if let (Some(platform), Some(built)) = (self.loaded.platform, self.loaded.entry.as_deref())
         {
             let matches_built = built == name
-                || self
-                    .loaded
-                    .custom
-                    .as_ref()
-                    .is_some_and(|c| c.handlers.iter().any(|(_, f)| f == name));
+                || self.loaded.custom.as_ref().is_some_and(|c| {
+                    c.handlers
+                        .as_deref()
+                        .is_some_and(|hs| hs.iter().any(|(_, f)| f == name))
+                });
             return match matches_built {
                 // A repository platform's entry is its declaration's business.
                 true if self.loaded.custom.is_some() => Vec::new(),

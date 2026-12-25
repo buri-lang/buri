@@ -200,8 +200,8 @@ impl<'a> Checker<'a> {
         // A build is of one output, and only its own entry (or handlers) is its business.
         if let (Some(_), Some(built)) = (self.loaded.platform, self.loaded.entry.as_deref()) {
             if let Some(c) = &self.loaded.custom {
-                if !c.handlers.is_empty() {
-                    if let Some((point, _)) = c.handlers.iter().find(|(_, f)| f == name) {
+                if let Some(handlers) = &c.handlers {
+                    if let Some((point, _)) = handlers.iter().find(|(_, f)| f == name) {
                         let mut one = c.clone();
                         one.point = point.clone();
                         return Some(vec![one]);

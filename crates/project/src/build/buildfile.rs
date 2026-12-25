@@ -542,8 +542,8 @@ pub struct CustomPlatform {
     pub js: Option<String>,
     /// For a multi-handler JS entry (`handlers: ["fetch", "scheduled"]`), each
     /// `(handler_name, binary_fn_name)` pair this output exports on
-    /// `$buri$program`. Empty for a single-handler entry.
-    pub handlers: Vec<(String, String)>,
+    /// `$buri$program`. `None` for a single-handler entry.
+    pub handlers: Option<Box<Vec<(String, String)>>>,
     /// The platform the label names.
     pub platform: RepoPlatform,
 }
@@ -643,8 +643,10 @@ impl Output {
     /// `$buri$program`. For a single-handler entry, this is `[(entry_point, entry_name)]`.
     pub fn handler_pairs(&self) -> Vec<(String, String)> {
         if let Some(custom) = &self.custom {
-            if !custom.handlers.is_empty() {
-                return custom.handlers.clone();
+            if let Some(handlers) = &custom.handlers {
+                if !handlers.is_empty() {
+                    return (**handlers).clone();
+                }
             }
         }
         vec![(
@@ -865,14 +867,14 @@ impl PlatformRule {
 
     /// The names of the platform's entries.
     pub fn entry_names(&self) -> Vec<&str> {
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(self.entries.len());
         for e in &self.entries {
-            if e.handlers.is_empty() {
-                out.push(e.name.value.as_str());
-            } else {
-                for h in &e.handlers {
+            if let Some(handlers) = &e.handlers {
+                for h in handlers.iter() {
                     out.push(h.value.as_str());
                 }
+            } else {
+                out.push(e.name.value.as_str());
             }
         }
         out
@@ -1043,8 +1045,8 @@ pub struct PlatformEntry {
     pub backend: Spanned<Backend>,
     pub js: Option<Spanned<String>>,
     /// Optional list of handler names exported by a single JS entry
-    /// (e.g. `handlers: ["fetch", "scheduled"]`). Empty means `[name]`.
-    pub handlers: Vec<Spanned<String>>,
+    /// (e.g. `handlers: ["fetch", "scheduled"]`). `None` means `[name]`.
+    pub handlers: Option<Box<Vec<Spanned<String>>>>,
     /// The names an output picks between with `variant`.
     pub variants: Vec<Spanned<String>>,
     /// Whether an output must pick one of `variants`.
@@ -2079,7 +2081,12 @@ impl Reader {
                 }
             });
             let js = self.spanned_string(e, "js");
-            let handlers = self.strings(e, "handlers");
+            let handlers = if e.get("handlers").is_some() {
+                let list = self.strings(e, "handlers");
+                (!list.is_empty()).then(|| Box::new(list))
+            } else {
+                None
+            };
             let variants = self.strings(e, "variants");
             let variant_required = self.bool_field(e, "variant_required").unwrap_or(false);
             // A field written wrong is reported where it is written; one not
