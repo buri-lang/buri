@@ -227,8 +227,9 @@ trap 'rm -rf "$scratch"' EXIT INT TERM
 : > "$scratch/files.nul"
 while IFS= read -r line; do
   [ -n "$line" ] || continue
-  expected=${line%% *}
-  file=${line#* }
+  expected=${line%%[[:space:]]*}
+  file=${line#"$expected"}
+  file=${file#"${file%%[![:space:]]*}"}
   [ -n "$file" ] || continue
   printf '%s\t%s\n' "$file" "$expected" >> "$scratch/expected.lines"
   printf '%s\0' "$file" >> "$scratch/files.nul"
