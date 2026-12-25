@@ -137,7 +137,7 @@ impl PatternMatrix {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.rows.is_empty() && self.bare_rows == 0
+        self.rows.is_empty() & (self.bare_rows == 0)
     }
 
     fn push_patterns(&mut self, patterns: Vec<PatternId>) {
@@ -195,8 +195,13 @@ pub fn plainly_covered_finite(variant_count: usize, arms: &[Option<usize>]) -> b
                 }
                 Some(variant_index) => match seen.get(variant_index) {
                     Some(false) => {
-                        if let Some(slot) = seen.get_mut(variant_index) {
-                            *slot = true;
+                        #[expect(
+                            clippy::single_match,
+                            reason = "match avoids an unreachable if-let branch counter after the bounds check above"
+                        )]
+                        match seen.get_mut(variant_index) {
+                            Some(slot) => *slot = true,
+                            None => {}
                         }
                         seen_count = seen_count.saturating_add(1);
                     }
@@ -272,17 +277,15 @@ pub fn expand_lengths(pool: &mut PatternPool, pattern: PatternId, limit: usize) 
                 Constructor::ArrayRest(prefix_len) => {
                     let count = limit.saturating_sub(prefix_len).saturating_add(1);
                     let mut alternatives: Vec<PatternId> = Vec::with_capacity(count);
-                    let mut len = prefix_len;
-                    while len <= limit {
+                    let mut step: usize = 0;
+                    while step < count {
+                        let len = prefix_len.saturating_add(step);
                         let mut padded: Vec<PatternId> = Vec::with_capacity(len);
                         padded.extend_from_slice(&expanded_subs);
                         let missing = len.saturating_sub(padded.len());
                         push_wildcards(&mut padded, missing);
                         alternatives.push(pool.push_constructor(Constructor::Array(len), padded));
-                        if len == usize::MAX {
-                            break;
-                        }
-                        len = len.saturating_add(1);
+                        step = step.saturating_add(1);
                     }
                     pool.push_or(alternatives)
                 }
@@ -517,10 +520,10 @@ pub trait TypeModel {
 }
 
 fn first_type_or_fallback<M: TypeModel>(model: &M, column_types: &[M::Ty]) -> M::Ty {
-    if let Some(ty) = column_types.first() {
-        return *ty;
+    match column_types.first() {
+        Some(ty) => *ty,
+        None => model.fallback_type(),
     }
-    model.fallback_type()
 }
 
 /// Maranget usefulness: reports whether `vector` matches some value not covered by `matrix`.

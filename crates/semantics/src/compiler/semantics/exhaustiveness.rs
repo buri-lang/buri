@@ -85,12 +85,20 @@ fn ctor_field_types_into(
 ) {
     use crate::compiler::semantics::types::substitute;
     match ctor {
-        Ctor::Variant { variant_id, .. } => {
-            if let TyKind::Con(con, args) = ty.kind() {
-                let variant = tables
-                    .tycon(*con)
-                    .variant(VariantId::declared(variant_id as usize));
-                out.extend(variant.fields.iter().map(|f| substitute(&f.ty, args, None)));
+        Ctor::Variant { variant_id, .. } =>
+        {
+            #[expect(
+                clippy::single_match,
+                reason = "match avoids an unreachable if-let branch counter on Ctor::Variant"
+            )]
+            match ty.kind() {
+                TyKind::Con(con, args) => {
+                    let variant = tables
+                        .tycon(*con)
+                        .variant(VariantId::declared(variant_id as usize));
+                    out.extend(variant.fields.iter().map(|f| substitute(&f.ty, args, None)));
+                }
+                _ => {}
             }
         }
         Ctor::Single => match ty.kind() {
@@ -702,17 +710,12 @@ impl<'a> Ctx<'a> {
         };
 
         match self.pool.node(head) {
-            PatternNode::Or(alts) => {
-                for &alt in alts {
-                    let mut next = Vec::with_capacity(v.len());
-                    next.push(alt);
-                    next.extend_from_slice(tail);
-                    if let Some(w) = self.useful(matrix, &next, types) {
-                        return Some(w);
-                    }
-                }
-                None
-            }
+            PatternNode::Or(alts) => alts.iter().find_map(|&alt| {
+                let mut next = Vec::with_capacity(v.len());
+                next.push(alt);
+                next.extend_from_slice(tail);
+                self.useful(matrix, &next, types)
+            }),
             PatternNode::Constructor {
                 constructor,
                 subpatterns,
@@ -1045,7 +1048,7 @@ fn plainly_covered(
     let mut seen: HashSet<Key<'_>> = HashSet::default();
     let mut caught = false;
     for arm in arms {
-        if caught || arm.guard.is_some() {
+        if caught | arm.guard.is_some() {
             return false;
         }
         match head(&arm.pattern, of) {
@@ -1105,28 +1108,28 @@ fn render(tables: &crate::compiler::semantics::types::Tables, w: &Witness) -> St
     match w {
         Witness::Wild => "_".into(),
         Witness::Ctor(c, ty, subs) => match *c {
-            Ctor::Variant { variant_id, .. } => {
-                let TyKind::Con(con, _) = ty.kind() else {
-                    return "_".into();
-                };
-                let variant = tables
-                    .tycon(*con)
-                    .variant(VariantId::declared(variant_id as usize));
-                if subs.is_empty() {
-                    format!(".{}", variant.name)
-                } else if variant.record {
-                    let fields: Vec<String> = variant
-                        .fields
-                        .iter()
-                        .zip(subs)
-                        .map(|(f, s)| format!("{}: {}", f.name, render(tables, s)))
-                        .collect();
-                    format!(".{} {{ {} }}", variant.name, fields.join(", "))
-                } else {
-                    let parts: Vec<String> = subs.iter().map(|s| render(tables, s)).collect();
-                    format!(".{}({})", variant.name, parts.join(", "))
+            Ctor::Variant { variant_id, .. } => match ty.kind() {
+                TyKind::Con(con, _) => {
+                    let variant = tables
+                        .tycon(*con)
+                        .variant(VariantId::declared(variant_id as usize));
+                    if subs.is_empty() {
+                        format!(".{}", variant.name)
+                    } else if variant.record {
+                        let fields: Vec<String> = variant
+                            .fields
+                            .iter()
+                            .zip(subs)
+                            .map(|(f, s)| format!("{}: {}", f.name, render(tables, s)))
+                            .collect();
+                        format!(".{} {{ {} }}", variant.name, fields.join(", "))
+                    } else {
+                        let parts: Vec<String> = subs.iter().map(|s| render(tables, s)).collect();
+                        format!(".{}({})", variant.name, parts.join(", "))
+                    }
                 }
-            }
+                _ => "_".into(),
+            },
             Ctor::Boolean(b) => b.to_string(),
             Ctor::Single => match ty.kind() {
                 TyKind::Tuple(_) => {

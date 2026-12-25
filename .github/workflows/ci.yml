@@ -932,13 +932,16 @@ jobs:
       # Extract `crates/kernel` into Lean 4 on demand with Hax (generated files
       # stay gitignored) and check all handwritten proofs in `BuriKernel/Verification/`.
       - shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           rustup toolchain install
-          cargo install --locked --version 0.5.1 hax-cli
+          cargo install --locked --version 0.5.1 cargo-hax
           cargo hax -C --manifest-path crates/kernel/Cargo.toml ';' into lean
       - working-directory: crates/kernel/proofs/lean
         shell: bash
         run: |
+          lake exe cache get || true
           lake build BuriKernel
           lake env lean BuriKernel/Verification/Audit.lean | tee audit.out
           if grep -q sorryAx audit.out; then
