@@ -1409,8 +1409,9 @@ impl<'a> Jit<'a> {
         op: Op,
     ) {
         // A scalar has no counts.
-        let ir::Type::Agg(agg) = code.ty_of(value) else {
-            return;
+        let agg = match code.ty_of(value) {
+            ir::Type::Agg(agg) => agg,
+            _ => return,
         };
         let id = agg.id();
         // Borrowed, not cloned: a `Ty` is a tree and this is asked once per

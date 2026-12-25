@@ -210,32 +210,31 @@ impl Default for CoreTyPool {
 
 /// Returns whether `ty` is in bounds and contains no generic `Param` nodes.
 pub fn is_concrete_ty(pool: &CoreTyPool, ty: CoreTyId) -> bool {
-    let Some(node) = pool.get(ty) else {
-        return false;
-    };
-    match node {
-        CoreTyNode::Unit | CoreTyNode::Prim(_) | CoreTyNode::Nominal(_) | CoreTyNode::Ctx(_) => {
-            true
-        }
-        CoreTyNode::Param(_) => false,
-        CoreTyNode::Array(elem) => is_concrete_ty(pool, *elem),
-        CoreTyNode::Tuple(elems) => all_concrete_tys(pool, elems, 0),
-        CoreTyNode::FnTy { params, ret } => {
-            all_concrete_tys(pool, params, 0) && is_concrete_ty(pool, *ret)
-        }
+    match pool.get(ty) {
+        None => false,
+        Some(node) => match node {
+            CoreTyNode::Unit
+            | CoreTyNode::Prim(_)
+            | CoreTyNode::Nominal(_)
+            | CoreTyNode::Ctx(_) => true,
+            CoreTyNode::Param(_) => false,
+            CoreTyNode::Array(elem) => is_concrete_ty(pool, *elem),
+            CoreTyNode::Tuple(elems) => all_concrete_tys(pool, elems, 0),
+            CoreTyNode::FnTy { params, ret } => match all_concrete_tys(pool, params, 0) {
+                false => false,
+                true => is_concrete_ty(pool, *ret),
+            },
+        },
     }
 }
 
 fn all_concrete_tys(pool: &CoreTyPool, tys: &[CoreTyId], index: usize) -> bool {
     match tys.get(index) {
         None => true,
-        Some(&ty) => {
-            if is_concrete_ty(pool, ty) {
-                all_concrete_tys(pool, tys, index.saturating_add(1))
-            } else {
-                false
-            }
-        }
+        Some(&ty) => match is_concrete_ty(pool, ty) {
+            true => all_concrete_tys(pool, tys, index.saturating_add(1)),
+            false => false,
+        },
     }
 }
 
@@ -243,28 +242,25 @@ fn all_concrete_tys(pool: &CoreTyPool, tys: &[CoreTyId], index: usize) -> bool {
 /// treating `Ctx` and opaque `Param` as effect-carrying, matching Buri's
 /// lambda-capture purity rule).
 pub fn ty_may_carry_effect(pool: &CoreTyPool, ty: CoreTyId) -> bool {
-    let Some(node) = pool.get(ty) else {
-        return true;
-    };
-    match node {
-        CoreTyNode::Unit | CoreTyNode::Prim(_) | CoreTyNode::Nominal(_) => false,
-        CoreTyNode::Ctx(_) | CoreTyNode::Param(_) => true,
-        CoreTyNode::Array(elem) => ty_may_carry_effect(pool, *elem),
-        CoreTyNode::Tuple(elems) => any_may_carry_effect(pool, elems, 0),
-        CoreTyNode::FnTy { ret, .. } => ty_may_carry_effect(pool, *ret),
+    match pool.get(ty) {
+        None => true,
+        Some(node) => match node {
+            CoreTyNode::Unit | CoreTyNode::Prim(_) | CoreTyNode::Nominal(_) => false,
+            CoreTyNode::Ctx(_) | CoreTyNode::Param(_) => true,
+            CoreTyNode::Array(elem) => ty_may_carry_effect(pool, *elem),
+            CoreTyNode::Tuple(elems) => any_may_carry_effect(pool, elems, 0),
+            CoreTyNode::FnTy { ret, .. } => ty_may_carry_effect(pool, *ret),
+        },
     }
 }
 
 fn any_may_carry_effect(pool: &CoreTyPool, tys: &[CoreTyId], index: usize) -> bool {
     match tys.get(index) {
         None => false,
-        Some(&ty) => {
-            if ty_may_carry_effect(pool, ty) {
-                true
-            } else {
-                any_may_carry_effect(pool, tys, index.saturating_add(1))
-            }
-        }
+        Some(&ty) => match ty_may_carry_effect(pool, ty) {
+            true => true,
+            false => any_may_carry_effect(pool, tys, index.saturating_add(1)),
+        },
     }
 }
 
@@ -279,16 +275,17 @@ fn check_lambda_captures_from(
     captures: &[usize],
     index: usize,
 ) -> bool {
-    let Some(&local_idx) = captures.get(index) else {
-        return true;
-    };
-    let Some(&local_ty) = locals.get(local_idx) else {
-        return false;
-    };
-    if ty_may_carry_effect(pool, local_ty) {
-        false
-    } else {
-        check_lambda_captures_from(pool, locals, captures, index.saturating_add(1))
+    match captures.get(index) {
+        None => true,
+        Some(&local_idx) => match locals.get(local_idx) {
+            None => false,
+            Some(&local_ty) => match ty_may_carry_effect(pool, local_ty) {
+                true => false,
+                false => {
+                    check_lambda_captures_from(pool, locals, captures, index.saturating_add(1))
+                }
+            },
+        },
     }
 }
 
@@ -299,10 +296,10 @@ pub fn check_call_signature(
     arg_tys: &[CoreTyId],
     expected_ret: CoreTyId,
 ) -> bool {
-    if ret_ty != expected_ret || param_tys.len() != arg_tys.len() {
-        return false;
+    match (ret_ty == expected_ret) & (param_tys.len() == arg_tys.len()) {
+        false => false,
+        true => tys_equal_slice(param_tys, arg_tys),
     }
-    tys_equal_slice(param_tys, arg_tys)
 }
 
 /// Verifies a `tail_calls` `Continue` jump: target entry is in bounds and
@@ -313,30 +310,29 @@ pub fn check_loop_continue(
     param_tys: &[CoreTyId],
     arg_tys: &[CoreTyId],
 ) -> bool {
-    if target_entry >= entry_count || param_tys.len() != arg_tys.len() {
-        return false;
+    match (target_entry < entry_count) & (param_tys.len() == arg_tys.len()) {
+        false => false,
+        true => tys_equal_slice(param_tys, arg_tys),
     }
-    tys_equal_slice(param_tys, arg_tys)
 }
 
 fn tys_equal_slice(left: &[CoreTyId], right: &[CoreTyId]) -> bool {
-    if left.len() != right.len() {
-        return false;
+    match left.len() == right.len() {
+        false => false,
+        true => tys_equal_slice_from(left, right, 0),
     }
-    tys_equal_slice_from(left, right, 0)
 }
 
 fn tys_equal_slice_from(left: &[CoreTyId], right: &[CoreTyId], index: usize) -> bool {
-    let Some(&l) = left.get(index) else {
-        return true;
-    };
-    let Some(&r) = right.get(index) else {
-        return false;
-    };
-    if l == r {
-        tys_equal_slice_from(left, right, index.saturating_add(1))
-    } else {
-        false
+    match left.get(index) {
+        None => true,
+        Some(&l) => match right.get(index) {
+            None => false,
+            Some(&r) => match l == r {
+                true => tys_equal_slice_from(left, right, index.saturating_add(1)),
+                false => false,
+            },
+        },
     }
 }
 
@@ -467,6 +463,13 @@ pub struct LoopContext {
 ///
 /// When `concrete_only` is `true`, every expression type must also satisfy
 /// [`is_concrete_ty`] (no generic `Param` remaining).
+fn concrete_check(ty_pool: &CoreTyPool, ty: CoreTyId, concrete_only: bool) -> bool {
+    match concrete_only {
+        true => is_concrete_ty(ty_pool, ty),
+        false => true,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn check_core_expr(
     ty_pool: &CoreTyPool,
@@ -478,368 +481,407 @@ pub fn check_core_expr(
     expected_ty: CoreTyId,
     concrete_only: bool,
 ) -> bool {
-    let Some(entry) = expr_pool.get(expr_id) else {
-        return false;
-    };
-    if entry.ty != expected_ty {
-        return false;
-    }
-    let Some(ty_node) = ty_pool.get(entry.ty) else {
-        return false;
-    };
-    if concrete_only && !is_concrete_ty(ty_pool, entry.ty) {
-        return false;
-    }
-    match &entry.node {
-        CoreExprNode::Unit => matches!(ty_node, CoreTyNode::Unit),
-        CoreExprNode::BoolLit(_) => matches!(ty_node, CoreTyNode::Prim(PrimType::Boolean)),
-        CoreExprNode::IntLit {
-            low,
-            high,
-            negative,
-            kind,
-        } => match ty_node {
-            CoreTyNode::Prim(PrimType::Int(ty_kind)) => {
-                *ty_kind == *kind && int_fits_kind(*low, *high, *negative, *kind)
-            }
-            _ => false,
-        },
-        CoreExprNode::Local(local_idx) => match locals.get(*local_idx) {
-            Some(&local_ty) => local_ty == expected_ty,
-            None => false,
-        },
-        CoreExprNode::Tuple(elem_exprs) => match ty_node {
-            CoreTyNode::Tuple(elem_tys) => {
-                elem_exprs.len() == elem_tys.len()
-                    && check_expr_list(
-                        ty_pool,
-                        expr_pool,
-                        funcs,
-                        locals,
-                        loop_ctx,
-                        elem_exprs,
-                        elem_tys,
-                        0,
-                        concrete_only,
-                    )
-            }
-            _ => false,
-        },
-        CoreExprNode::TupleIndex { base, index } => {
-            let Some(base_entry) = expr_pool.get(*base) else {
-                return false;
-            };
-            let Some(CoreTyNode::Tuple(elem_tys)) = ty_pool.get(base_entry.ty) else {
-                return false;
-            };
-            let Some(&field_ty) = elem_tys.get(*index) else {
-                return false;
-            };
-            field_ty == expected_ty
-                && check_core_expr(
-                    ty_pool,
-                    expr_pool,
-                    funcs,
-                    locals,
-                    loop_ctx,
-                    *base,
-                    base_entry.ty,
-                    concrete_only,
-                )
-        }
-        CoreExprNode::If {
-            cond,
-            then_branch,
-            else_branch,
-        } => {
-            let Some(cond_entry) = expr_pool.get(*cond) else {
-                return false;
-            };
-            let Some(CoreTyNode::Prim(PrimType::Boolean)) = ty_pool.get(cond_entry.ty) else {
-                return false;
-            };
-            check_core_expr(
-                ty_pool,
-                expr_pool,
-                funcs,
-                locals,
-                loop_ctx,
-                *cond,
-                cond_entry.ty,
-                concrete_only,
-            ) && check_core_expr(
-                ty_pool,
-                expr_pool,
-                funcs,
-                locals,
-                loop_ctx,
-                *then_branch,
-                expected_ty,
-                concrete_only,
-            ) && check_core_expr(
-                ty_pool,
-                expr_pool,
-                funcs,
-                locals,
-                loop_ctx,
-                *else_branch,
-                expected_ty,
-                concrete_only,
-            )
-        }
-        CoreExprNode::Let { value, body } => {
-            let Some(val_entry) = expr_pool.get(*value) else {
-                return false;
-            };
-            if !check_core_expr(
-                ty_pool,
-                expr_pool,
-                funcs,
-                locals,
-                loop_ctx,
-                *value,
-                val_entry.ty,
-                concrete_only,
-            ) {
-                return false;
-            }
-            let mut extended_locals: Vec<CoreTyId> =
-                Vec::with_capacity(locals.len().saturating_add(1));
-            extended_locals.extend_from_slice(locals);
-            extended_locals.push(val_entry.ty);
-            check_core_expr(
-                ty_pool,
-                expr_pool,
-                funcs,
-                &extended_locals,
-                loop_ctx,
-                *body,
-                expected_ty,
-                concrete_only,
-            )
-        }
-        CoreExprNode::PrimBin { op, prim, lhs, rhs } => {
-            let Some(result_prim) = prim_binop_result(*op, *prim) else {
-                return false;
-            };
-            let CoreTyNode::Prim(expected_prim) = ty_node else {
-                return false;
-            };
-            if *expected_prim != result_prim {
-                return false;
-            }
-            let Some(lhs_entry) = expr_pool.get(*lhs) else {
-                return false;
-            };
-            let Some(CoreTyNode::Prim(lhs_prim)) = ty_pool.get(lhs_entry.ty) else {
-                return false;
-            };
-            *lhs_prim == *prim
-                && check_core_expr(
-                    ty_pool,
-                    expr_pool,
-                    funcs,
-                    locals,
-                    loop_ctx,
-                    *lhs,
-                    lhs_entry.ty,
-                    concrete_only,
-                )
-                && check_core_expr(
-                    ty_pool,
-                    expr_pool,
-                    funcs,
-                    locals,
-                    loop_ctx,
-                    *rhs,
-                    lhs_entry.ty,
-                    concrete_only,
-                )
-        }
-        CoreExprNode::PrimUn { op, prim, arg } => {
-            let Some(result_prim) = prim_unop_result(*op, *prim) else {
-                return false;
-            };
-            let CoreTyNode::Prim(expected_prim) = ty_node else {
-                return false;
-            };
-            if *expected_prim != result_prim {
-                return false;
-            }
-            let Some(arg_entry) = expr_pool.get(*arg) else {
-                return false;
-            };
-            let Some(CoreTyNode::Prim(arg_prim)) = ty_pool.get(arg_entry.ty) else {
-                return false;
-            };
-            *arg_prim == *prim
-                && check_core_expr(
-                    ty_pool,
-                    expr_pool,
-                    funcs,
-                    locals,
-                    loop_ctx,
-                    *arg,
-                    arg_entry.ty,
-                    concrete_only,
-                )
-        }
-        CoreExprNode::Lambda {
-            param_ty,
-            ret_ty,
-            captures,
-            body,
-        } => {
-            let CoreTyNode::FnTy { params, ret } = ty_node else {
-                return false;
-            };
-            if params.len() != 1 || *ret != *ret_ty {
-                return false;
-            }
-            let Some(&first_param) = params.first() else {
-                return false;
-            };
-            if first_param != *param_ty {
-                return false;
-            }
-            if !check_lambda_captures(ty_pool, locals, captures) {
-                return false;
-            }
-            let mut body_locals: Vec<CoreTyId> = Vec::with_capacity(locals.len().saturating_add(1));
-            body_locals.extend_from_slice(locals);
-            body_locals.push(*param_ty);
-            check_core_expr(
-                ty_pool,
-                expr_pool,
-                funcs,
-                &body_locals,
-                None,
-                *body,
-                *ret_ty,
-                concrete_only,
-            )
-        }
-        CoreExprNode::CallValue { callee, arg } => {
-            let Some(callee_entry) = expr_pool.get(*callee) else {
-                return false;
-            };
-            let Some(CoreTyNode::FnTy { params, ret }) = ty_pool.get(callee_entry.ty) else {
-                return false;
-            };
-            if params.len() != 1 || *ret != expected_ty {
-                return false;
-            }
-            let Some(&param_ty) = params.first() else {
-                return false;
-            };
-            check_core_expr(
-                ty_pool,
-                expr_pool,
-                funcs,
-                locals,
-                loop_ctx,
-                *callee,
-                callee_entry.ty,
-                concrete_only,
-            ) && check_core_expr(
-                ty_pool,
-                expr_pool,
-                funcs,
-                locals,
-                loop_ctx,
-                *arg,
-                param_ty,
-                concrete_only,
-            )
-        }
-        CoreExprNode::CallFunc { func_idx, args } => {
-            let Some(sig) = funcs.get(*func_idx) else {
-                return false;
-            };
-            if sig.ret != expected_ty || sig.params.len() != args.len() {
-                return false;
-            }
-            check_expr_list(
-                ty_pool,
-                expr_pool,
-                funcs,
-                locals,
-                loop_ctx,
-                args,
-                &sig.params,
-                0,
-                concrete_only,
-            )
-        }
-        CoreExprNode::Loop { entries } => {
-            if entries.is_empty() {
-                return false;
-            }
-            let next_ctx = Some(LoopContext {
-                entry_count: entries.len(),
-                param_count: locals.len(),
-            });
-            check_same_ty_list(
-                ty_pool,
-                expr_pool,
-                funcs,
-                locals,
-                next_ctx,
-                entries,
-                expected_ty,
-                0,
-                concrete_only,
-            )
-        }
-        CoreExprNode::Continue {
-            target_func,
-            entry: target_entry,
-            args,
-        } => match target_func {
-            None => {
-                let Some(ctx) = loop_ctx else {
-                    return false;
-                };
-                let Some(param_slice) = locals.get(0..ctx.param_count) else {
-                    return false;
-                };
-                if *target_entry >= ctx.entry_count || param_slice.len() != args.len() {
-                    return false;
-                }
-                check_expr_list(
-                    ty_pool,
-                    expr_pool,
-                    funcs,
-                    locals,
-                    loop_ctx,
-                    args,
-                    param_slice,
-                    0,
-                    concrete_only,
-                )
-            }
-            Some(func_idx) => {
-                let Some(sig) = funcs.get(*func_idx) else {
-                    return false;
-                };
-                if sig.ret != expected_ty
-                    || *target_entry >= sig.loop_entries
-                    || sig.params.len() != args.len()
-                {
-                    return false;
-                }
-                check_expr_list(
-                    ty_pool,
-                    expr_pool,
-                    funcs,
-                    locals,
-                    loop_ctx,
-                    args,
-                    &sig.params,
-                    0,
-                    concrete_only,
-                )
-            }
+    match expr_pool.get(expr_id) {
+        None => false,
+        Some(entry) => match entry.ty == expected_ty {
+            false => false,
+            true => match ty_pool.get(entry.ty) {
+                None => false,
+                Some(ty_node) => match concrete_check(ty_pool, entry.ty, concrete_only) {
+                    false => false,
+                    true => match &entry.node {
+                        CoreExprNode::Unit => matches!(ty_node, CoreTyNode::Unit),
+                        CoreExprNode::BoolLit(_) => {
+                            matches!(ty_node, CoreTyNode::Prim(PrimType::Boolean))
+                        }
+                        CoreExprNode::IntLit {
+                            low,
+                            high,
+                            negative,
+                            kind,
+                        } => match ty_node {
+                            CoreTyNode::Prim(PrimType::Int(ty_kind)) => match *ty_kind == *kind {
+                                false => false,
+                                true => int_fits_kind(*low, *high, *negative, *kind),
+                            },
+                            _ => false,
+                        },
+                        CoreExprNode::Local(local_idx) => match locals.get(*local_idx) {
+                            Some(&local_ty) => local_ty == expected_ty,
+                            None => false,
+                        },
+                        CoreExprNode::Tuple(elem_exprs) => match ty_node {
+                            CoreTyNode::Tuple(elem_tys) => {
+                                match elem_exprs.len() == elem_tys.len() {
+                                    false => false,
+                                    true => check_expr_list(
+                                        ty_pool,
+                                        expr_pool,
+                                        funcs,
+                                        locals,
+                                        loop_ctx,
+                                        elem_exprs,
+                                        elem_tys,
+                                        0,
+                                        concrete_only,
+                                    ),
+                                }
+                            }
+                            _ => false,
+                        },
+                        CoreExprNode::TupleIndex { base, index } => match expr_pool.get(*base) {
+                            None => false,
+                            Some(base_entry) => match ty_pool.get(base_entry.ty) {
+                                Some(CoreTyNode::Tuple(elem_tys)) => match elem_tys.get(*index) {
+                                    None => false,
+                                    Some(&field_ty) => match field_ty == expected_ty {
+                                        false => false,
+                                        true => check_core_expr(
+                                            ty_pool,
+                                            expr_pool,
+                                            funcs,
+                                            locals,
+                                            loop_ctx,
+                                            *base,
+                                            base_entry.ty,
+                                            concrete_only,
+                                        ),
+                                    },
+                                },
+                                _ => false,
+                            },
+                        },
+                        CoreExprNode::If {
+                            cond,
+                            then_branch,
+                            else_branch,
+                        } => match expr_pool.get(*cond) {
+                            None => false,
+                            Some(cond_entry) => match ty_pool.get(cond_entry.ty) {
+                                Some(CoreTyNode::Prim(PrimType::Boolean)) => {
+                                    match check_core_expr(
+                                        ty_pool,
+                                        expr_pool,
+                                        funcs,
+                                        locals,
+                                        loop_ctx,
+                                        *cond,
+                                        cond_entry.ty,
+                                        concrete_only,
+                                    ) {
+                                        false => false,
+                                        true => match check_core_expr(
+                                            ty_pool,
+                                            expr_pool,
+                                            funcs,
+                                            locals,
+                                            loop_ctx,
+                                            *then_branch,
+                                            expected_ty,
+                                            concrete_only,
+                                        ) {
+                                            false => false,
+                                            true => check_core_expr(
+                                                ty_pool,
+                                                expr_pool,
+                                                funcs,
+                                                locals,
+                                                loop_ctx,
+                                                *else_branch,
+                                                expected_ty,
+                                                concrete_only,
+                                            ),
+                                        },
+                                    }
+                                }
+                                _ => false,
+                            },
+                        },
+                        CoreExprNode::Let { value, body } => match expr_pool.get(*value) {
+                            None => false,
+                            Some(val_entry) => match check_core_expr(
+                                ty_pool,
+                                expr_pool,
+                                funcs,
+                                locals,
+                                loop_ctx,
+                                *value,
+                                val_entry.ty,
+                                concrete_only,
+                            ) {
+                                false => false,
+                                true => {
+                                    let mut extended_locals: Vec<CoreTyId> =
+                                        Vec::with_capacity(locals.len().saturating_add(1));
+                                    extended_locals.extend_from_slice(locals);
+                                    extended_locals.push(val_entry.ty);
+                                    check_core_expr(
+                                        ty_pool,
+                                        expr_pool,
+                                        funcs,
+                                        &extended_locals,
+                                        loop_ctx,
+                                        *body,
+                                        expected_ty,
+                                        concrete_only,
+                                    )
+                                }
+                            },
+                        },
+                        CoreExprNode::PrimBin { op, prim, lhs, rhs } => {
+                            match prim_binop_result(*op, *prim) {
+                                None => false,
+                                Some(result_prim) => match ty_node {
+                                    CoreTyNode::Prim(expected_prim) => {
+                                        match *expected_prim == result_prim {
+                                            false => false,
+                                            true => match expr_pool.get(*lhs) {
+                                                None => false,
+                                                Some(lhs_entry) => {
+                                                    match ty_pool.get(lhs_entry.ty) {
+                                                        Some(CoreTyNode::Prim(lhs_prim)) => {
+                                                            match *lhs_prim == *prim {
+                                                                false => false,
+                                                                true => match check_core_expr(
+                                                                    ty_pool,
+                                                                    expr_pool,
+                                                                    funcs,
+                                                                    locals,
+                                                                    loop_ctx,
+                                                                    *lhs,
+                                                                    lhs_entry.ty,
+                                                                    concrete_only,
+                                                                ) {
+                                                                    false => false,
+                                                                    true => check_core_expr(
+                                                                        ty_pool,
+                                                                        expr_pool,
+                                                                        funcs,
+                                                                        locals,
+                                                                        loop_ctx,
+                                                                        *rhs,
+                                                                        lhs_entry.ty,
+                                                                        concrete_only,
+                                                                    ),
+                                                                },
+                                                            }
+                                                        }
+                                                        _ => false,
+                                                    }
+                                                }
+                                            },
+                                        }
+                                    }
+                                    _ => false,
+                                },
+                            }
+                        }
+                        CoreExprNode::PrimUn { op, prim, arg } => {
+                            match prim_unop_result(*op, *prim) {
+                                None => false,
+                                Some(result_prim) => match ty_node {
+                                    CoreTyNode::Prim(expected_prim) => {
+                                        match *expected_prim == result_prim {
+                                            false => false,
+                                            true => match expr_pool.get(*arg) {
+                                                None => false,
+                                                Some(arg_entry) => {
+                                                    match ty_pool.get(arg_entry.ty) {
+                                                        Some(CoreTyNode::Prim(arg_prim)) => {
+                                                            match *arg_prim == *prim {
+                                                                false => false,
+                                                                true => check_core_expr(
+                                                                    ty_pool,
+                                                                    expr_pool,
+                                                                    funcs,
+                                                                    locals,
+                                                                    loop_ctx,
+                                                                    *arg,
+                                                                    arg_entry.ty,
+                                                                    concrete_only,
+                                                                ),
+                                                            }
+                                                        }
+                                                        _ => false,
+                                                    }
+                                                }
+                                            },
+                                        }
+                                    }
+                                    _ => false,
+                                },
+                            }
+                        }
+                        CoreExprNode::Lambda {
+                            param_ty,
+                            ret_ty,
+                            captures,
+                            body,
+                        } => match ty_node {
+                            CoreTyNode::FnTy { params, ret } => {
+                                match (params.len() == 1) & (*ret == *ret_ty) {
+                                    false => false,
+                                    true => match params.first() {
+                                        None => false,
+                                        Some(&first_param) => match first_param == *param_ty {
+                                            false => false,
+                                            true => match check_lambda_captures(
+                                                ty_pool, locals, captures,
+                                            ) {
+                                                false => false,
+                                                true => {
+                                                    let mut body_locals: Vec<CoreTyId> =
+                                                        Vec::with_capacity(
+                                                            locals.len().saturating_add(1),
+                                                        );
+                                                    body_locals.extend_from_slice(locals);
+                                                    body_locals.push(*param_ty);
+                                                    check_core_expr(
+                                                        ty_pool,
+                                                        expr_pool,
+                                                        funcs,
+                                                        &body_locals,
+                                                        None,
+                                                        *body,
+                                                        *ret_ty,
+                                                        concrete_only,
+                                                    )
+                                                }
+                                            },
+                                        },
+                                    },
+                                }
+                            }
+                            _ => false,
+                        },
+                        CoreExprNode::CallValue { callee, arg } => match expr_pool.get(*callee) {
+                            None => false,
+                            Some(callee_entry) => match ty_pool.get(callee_entry.ty) {
+                                Some(CoreTyNode::FnTy { params, ret }) => {
+                                    match (params.len() == 1) & (*ret == expected_ty) {
+                                        false => false,
+                                        true => match params.first() {
+                                            None => false,
+                                            Some(&param_ty) => match check_core_expr(
+                                                ty_pool,
+                                                expr_pool,
+                                                funcs,
+                                                locals,
+                                                loop_ctx,
+                                                *callee,
+                                                callee_entry.ty,
+                                                concrete_only,
+                                            ) {
+                                                false => false,
+                                                true => check_core_expr(
+                                                    ty_pool,
+                                                    expr_pool,
+                                                    funcs,
+                                                    locals,
+                                                    loop_ctx,
+                                                    *arg,
+                                                    param_ty,
+                                                    concrete_only,
+                                                ),
+                                            },
+                                        },
+                                    }
+                                }
+                                _ => false,
+                            },
+                        },
+                        CoreExprNode::CallFunc { func_idx, args } => match funcs.get(*func_idx) {
+                            None => false,
+                            Some(sig) => {
+                                match (sig.ret == expected_ty) & (sig.params.len() == args.len()) {
+                                    false => false,
+                                    true => check_expr_list(
+                                        ty_pool,
+                                        expr_pool,
+                                        funcs,
+                                        locals,
+                                        loop_ctx,
+                                        args,
+                                        &sig.params,
+                                        0,
+                                        concrete_only,
+                                    ),
+                                }
+                            }
+                        },
+                        CoreExprNode::Loop { entries } => match entries.is_empty() {
+                            true => false,
+                            false => {
+                                let next_ctx = Some(LoopContext {
+                                    entry_count: entries.len(),
+                                    param_count: locals.len(),
+                                });
+                                check_same_ty_list(
+                                    ty_pool,
+                                    expr_pool,
+                                    funcs,
+                                    locals,
+                                    next_ctx,
+                                    entries,
+                                    expected_ty,
+                                    0,
+                                    concrete_only,
+                                )
+                            }
+                        },
+                        CoreExprNode::Continue {
+                            target_func,
+                            entry: target_entry,
+                            args,
+                        } => match target_func {
+                            None => match loop_ctx {
+                                None => false,
+                                Some(ctx) => match locals.get(0..ctx.param_count) {
+                                    None => false,
+                                    Some(param_slice) => {
+                                        match (*target_entry < ctx.entry_count)
+                                            & (param_slice.len() == args.len())
+                                        {
+                                            false => false,
+                                            true => check_expr_list(
+                                                ty_pool,
+                                                expr_pool,
+                                                funcs,
+                                                locals,
+                                                loop_ctx,
+                                                args,
+                                                param_slice,
+                                                0,
+                                                concrete_only,
+                                            ),
+                                        }
+                                    }
+                                },
+                            },
+                            Some(func_idx) => match funcs.get(*func_idx) {
+                                None => false,
+                                Some(sig) => match (sig.ret == expected_ty)
+                                    & (*target_entry < sig.loop_entries)
+                                    & (sig.params.len() == args.len())
+                                {
+                                    false => false,
+                                    true => check_expr_list(
+                                        ty_pool,
+                                        expr_pool,
+                                        funcs,
+                                        locals,
+                                        loop_ctx,
+                                        args,
+                                        &sig.params,
+                                        0,
+                                        concrete_only,
+                                    ),
+                                },
+                            },
+                        },
+                    },
+                },
+            },
         },
     }
 }
@@ -858,11 +900,9 @@ fn check_expr_list(
 ) -> bool {
     match exprs.get(index) {
         None => true,
-        Some(&expr_id) => {
-            let Some(&expected_ty) = expected_tys.get(index) else {
-                return false;
-            };
-            if check_core_expr(
+        Some(&expr_id) => match expected_tys.get(index) {
+            None => false,
+            Some(&expected_ty) => match check_core_expr(
                 ty_pool,
                 expr_pool,
                 funcs,
@@ -872,7 +912,7 @@ fn check_expr_list(
                 expected_ty,
                 concrete_only,
             ) {
-                check_expr_list(
+                true => check_expr_list(
                     ty_pool,
                     expr_pool,
                     funcs,
@@ -882,11 +922,10 @@ fn check_expr_list(
                     expected_tys,
                     index.saturating_add(1),
                     concrete_only,
-                )
-            } else {
-                false
-            }
-        }
+                ),
+                false => false,
+            },
+        },
     }
 }
 
@@ -904,32 +943,29 @@ fn check_same_ty_list(
 ) -> bool {
     match exprs.get(index) {
         None => true,
-        Some(&expr_id) => {
-            if check_core_expr(
+        Some(&expr_id) => match check_core_expr(
+            ty_pool,
+            expr_pool,
+            funcs,
+            locals,
+            loop_ctx,
+            expr_id,
+            expected_ty,
+            concrete_only,
+        ) {
+            true => check_same_ty_list(
                 ty_pool,
                 expr_pool,
                 funcs,
                 locals,
                 loop_ctx,
-                expr_id,
+                exprs,
                 expected_ty,
+                index.saturating_add(1),
                 concrete_only,
-            ) {
-                check_same_ty_list(
-                    ty_pool,
-                    expr_pool,
-                    funcs,
-                    locals,
-                    loop_ctx,
-                    exprs,
-                    expected_ty,
-                    index.saturating_add(1),
-                    concrete_only,
-                )
-            } else {
-                false
-            }
-        }
+            ),
+            false => false,
+        },
     }
 }
 

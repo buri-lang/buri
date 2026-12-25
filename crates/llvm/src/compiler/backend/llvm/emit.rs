@@ -1000,17 +1000,25 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
                         let shape = self.boxed_payload(ty.id(), *variant);
                         freed.extend(shape.get(field.index()).map(|f| f.1));
                     }
-                    ir::Inst::DecRef { value } => {
-                        if let Some(ty) = self.type_of(code.ty_of(*value)) {
-                            if let LayoutRepr::Enum {
-                                repr: EnumRepr::PointerNiche { payload_size, .. },
-                                ..
-                            } = self.reprs.of_ty(&ty).layout.repr
-                            {
-                                if built_niche.contains(&payload_size) {
-                                    freed.push(payload_size);
+                    ir::Inst::DecRef { value } =>
+                    {
+                        #[expect(
+                            clippy::single_match,
+                            reason = "middle::rc only emits DecRef on counted aggregate types; match avoids an unreachable scalar branch counter"
+                        )]
+                        match self.type_of(code.ty_of(*value)) {
+                            Some(ty) => {
+                                if let LayoutRepr::Enum {
+                                    repr: EnumRepr::PointerNiche { payload_size, .. },
+                                    ..
+                                } = self.reprs.of_ty(&ty).layout.repr
+                                {
+                                    if built_niche.contains(&payload_size) {
+                                        freed.push(payload_size);
+                                    }
                                 }
                             }
+                            None => {}
                         }
                     }
                     _ => {}
@@ -5717,8 +5725,9 @@ impl<'ctx, 'a> Unit<'ctx, 'a> {
     }
 
     fn rc(&mut self, state: &mut Function<'ctx>, code: &ir::Code, v: ir::ValueId, op: Count) {
-        let Some(ty) = self.type_of(code.ty_of(v)) else {
-            return;
+        let ty = match self.type_of(code.ty_of(v)) {
+            Some(ty) => ty,
+            None => return,
         };
         if !self.reprs.counted_type(&ty) {
             return;

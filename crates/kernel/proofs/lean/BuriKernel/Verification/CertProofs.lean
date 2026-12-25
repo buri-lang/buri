@@ -671,8 +671,7 @@ private theorem tys_equal_slice_sound (leftSlice rightSlice : Slice CoreTyId) :
                 · simp only [hTyEq, decide_false, Bool.false_eq_true, ↓reduceIte]
                   apply succeedsWith_of_ok
                   intro hFalse; cases hFalse
-  · have hBneTrue : (Slice.len leftSlice != Slice.len rightSlice) = true := bne_iff_ne.mpr hLenEq
-    simp only [hBneTrue, ↓reduceIte]
+  · simp only [hLenEq, decide_false, Bool.false_eq_true, ↓reduceIte]
     apply succeedsWith_of_ok
     intro hFalse; cases hFalse
 
@@ -689,20 +688,19 @@ theorem check_call_signature_sound
         accepted = true →
         returnType = expectedReturn ∧ paramTypes.val = argTypes.val := by
   unfold check_call_signature
-  simp only [core.cmp.PartialEq.ne.default, CoreTyId.Insts.CoreCmpPartialEqCoreTyId.eq, bind_ok]
+  simp only [CoreTyId.Insts.CoreCmpPartialEqCoreTyId.eq, core.slice.Slice.len,
+    rust_primitives.slice.slice_length, bind_ok]
   by_cases hRetEq : returnType = expectedReturn
   · subst hRetEq
-    simp only [decide_true, core.slice.Slice.len, rust_primitives.slice.slice_length, bind_ok]
     by_cases hLenEq : Slice.len paramTypes = Slice.len argTypes
-    · simp only [hLenEq, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
+    · simp only [hLenEq, decide_true, Bool.and_self, ↓reduceIte]
       apply succeedsWith_mono (tys_equal_slice_sound paramTypes argTypes)
       intro areEqual hEq hTrue
       exact ⟨trivial, hEq hTrue⟩
-    · have hBneTrue : (Slice.len paramTypes != Slice.len argTypes) = true := bne_iff_ne.mpr hLenEq
-      simp only [hBneTrue, ↓reduceIte]
+    · simp only [hLenEq, decide_true, decide_false, Bool.true_and, Bool.false_eq_true, ↓reduceIte]
       apply succeedsWith_of_ok
       intro hFalse; cases hFalse
-  · simp only [hRetEq, decide_false]
+  · simp only [hRetEq, decide_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
     apply succeedsWith_of_ok
     intro hFalse; cases hFalse
 
@@ -718,24 +716,19 @@ theorem check_loop_continue_sound
         accepted = true →
         targetEntry.val < entryCount.val ∧ paramTypes.val = argTypes.val := by
   unfold check_loop_continue
-  by_cases hLt : targetEntry.val < entryCount.val
-  · have hNotGe : ¬ (targetEntry ≥ entryCount) := by
-      intro hGe
-      have hGeVal : entryCount.val ≤ targetEntry.val := hGe
-      omega
-    simp only [hNotGe, ↓reduceIte, core.slice.Slice.len,
-      rust_primitives.slice.slice_length, bind_ok]
+  simp only [core.slice.Slice.len, rust_primitives.slice.slice_length, bind_ok]
+  by_cases hLt : targetEntry < entryCount
+  · have hLtVal : targetEntry.val < entryCount.val := hLt
     by_cases hLenEq : Slice.len paramTypes = Slice.len argTypes
-    · simp only [hLenEq, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
+    · simp only [hLt, hLenEq, decide_true, Bool.and_self, ↓reduceIte]
       apply succeedsWith_mono (tys_equal_slice_sound paramTypes argTypes)
       intro areEqual hEq hTrue
-      exact ⟨hLt, hEq hTrue⟩
-    · have hBneTrue : (Slice.len paramTypes != Slice.len argTypes) = true := bne_iff_ne.mpr hLenEq
-      simp only [hBneTrue, ↓reduceIte]
+      exact ⟨hLtVal, hEq hTrue⟩
+    · simp only [hLt, hLenEq, decide_true, decide_false, Bool.true_and, Bool.false_eq_true,
+        ↓reduceIte]
       apply succeedsWith_of_ok
       intro hFalse; cases hFalse
-  · have hGe : targetEntry ≥ entryCount := Nat.le_of_not_lt hLt
-    simp only [hGe, ↓reduceIte]
+  · simp only [hLt, decide_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
     apply succeedsWith_of_ok
     intro hFalse; cases hFalse
 
