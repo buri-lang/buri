@@ -1,0 +1,1 @@
+{"severity":"error","message":"this method takes 1 type argument, but 2 were given","code":"type-argument-count","location":{"file":"cmd/explicit_type_arguments_on_a_trait_method/main.buri","line":10,"column":3,"endLine":10,"endColumn":22,"text":"  b.cast<Int, Str>(1)"},"expected":"1","actual":"2","fix":"supply exactly 1 type argument","notes":[],"related":[]}

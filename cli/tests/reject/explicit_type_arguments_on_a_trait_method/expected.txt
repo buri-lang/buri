@@ -1,0 +1,9 @@
+error: this method takes 1 type argument, but 2 were given [type-argument-count]
+  --> cmd/explicit_type_arguments_on_a_trait_method/main.buri:10:3
+   |
+10 |   b.cast<Int, Str>(1)
+   |   ^^^^^^^^^^^^^^^^^^^
+   |
+   = expected: 1
+   = actual: 2
+   = fix: supply exactly 1 type argument

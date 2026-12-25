@@ -138,7 +138,9 @@ test "a `let` that keeps nothing at all is still a statement that gives back" {
     // statement's own temporary, and the statement drops it.
     let (_, _) = next(ctx, 0, "public");
     let _ = next(ctx, 0, "public");
-    assert.equal(1, 1);
+    let (after, token) = next(ctx, 0, "public");
+    assert.equal(after, 1);
+    assert.equal(token, Token.Word("public"));
 }
 
 // -----------------------------------------------------------------------------

@@ -2259,7 +2259,7 @@ fn check_hygiene(
     for m in analysis.package_modules(own) {
         if !is_generated(m) {
             let text = Text::of(&lexes, m);
-            check_unused_imports(&lexes, &text, analysis, &unchecked, m, &held, diagnostics);
+            check_unused_imports(&lexes, &text, analysis, m, &held, diagnostics);
             // A function that ran on into the next one is long by the mistake.
             diagnostics.extend(
                 text.findings
@@ -3884,7 +3884,6 @@ fn check_unused_imports(
     lexes: &Lexes<'_>,
     read: &Text,
     analysis: &crate::compiler::driver::Analysis,
-    unchecked: &Unchecked,
     m: &ModuleData,
     held: &Held,
     diagnostics: &mut Diagnostics,
@@ -3893,27 +3892,7 @@ fn check_unused_imports(
     // names what it exports, so it *is* a use.
     let used = &read.used;
     let text = lexes.text(m.file);
-    // Where the toolchain could not read, a mistake that took the space from
-    // between two tokens has glued them into one word — `match (io` with its
-    // first two tokens swapped is `( matchio` — and the use is still written
-    // there, at one end of the longer word.
-    let unreadable = unchecked.unreadable(lexes, m);
-    let glued: Vec<&str> = idents_of(&lexes.lexical(m), m.file)
-        .filter(|at| {
-            unreadable
-                .iter()
-                .any(|r| at.start >= r.start && at.end <= r.end)
-        })
-        .map(|at| text.get(at.start as usize..at.end as usize).unwrap_or(""))
-        .collect();
-    let written = |name: &str| {
-        used.contains(name)
-            || glued.iter().any(|word| {
-                // The rest is empty only where the word is the name itself.
-                let rest = word.strip_prefix(name).or_else(|| word.strip_suffix(name));
-                rest.is_some_and(|rest| !rest.is_empty())
-            })
-    };
+    let written = |name: &str| used.contains(name);
     let tycons = &analysis.checked.tables.tycons;
     let held_here: BTreeSet<&str> = held
         .by_module

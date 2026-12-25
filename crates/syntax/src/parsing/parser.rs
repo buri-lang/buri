@@ -813,7 +813,12 @@ fn deleted_strays(
             // only with no error left up to the token after it.
             if !matches!(
                 kind,
-                TokenKind::At | TokenKind::Question | TokenKind::KeywordExport
+                TokenKind::At
+                    | TokenKind::Question
+                    | TokenKind::KeywordExport
+                    | TokenKind::RBrace
+                    | TokenKind::RParen
+                    | TokenKind::RBracket
             ) {
                 continue;
             }
@@ -827,11 +832,17 @@ fn deleted_strays(
                 };
                 let again = reread(&trial);
                 let near = again.iter().any(|e| e.span.start <= clear_to);
+                let closer_unbalanced = matches!(
+                    kind,
+                    TokenKind::RBrace | TokenKind::RParen | TokenKind::RBracket
+                ) && again
+                    .iter()
+                    .any(|e| e.code.as_deref() == Some("unclosed-delimiter"));
                 let fewer = best.as_ref().map_or(errors.len(), |b| b.2.len());
                 // A tie goes to the exchange, which keeps what was written.
                 let better = again.len() < fewer
                     || (again.len() == fewer && best.is_some() && repair.keeps());
-                if !near && better {
+                if !near && !closer_unbalanced && better {
                     best = Some((repair, trial, again));
                 }
             }
@@ -2165,7 +2176,7 @@ impl<'a> Parser<'a> {
         // construct's own depth. Skipping to it is what stops the cursor from
         // stalling on a token nothing consumes, and stalling is what turns one
         // stray token into an error on every line after it.
-        let late = self.find_close(close);
+        let late = self.find_close(close, construct.ends_with("pattern"));
         if !self.after_an_unterminated_string() {
             self.report_unclosed(late.is_some(), close, construct, opened);
         }
@@ -2258,7 +2269,7 @@ impl<'a> Parser<'a> {
     /// something outside this construct, a `;` that ends the statement it is
     /// in, or end of file. Each of those means the closer was never written,
     /// and skipping past one would swallow a declaration that parses.
-    fn find_close(&self, close: Punctuation) -> Option<usize> {
+    fn find_close(&self, close: Punctuation, stop_at_arrow: bool) -> Option<usize> {
         let want = TokenKind::of_punctuation(close);
         let mut depth = 0i32;
         for steps in 0..MAX_CLOSE_LOOKAHEAD {
@@ -2273,6 +2284,7 @@ impl<'a> Parser<'a> {
             // the hole this construct sits in, as any outer closer would.
             match t {
                 TokenKind::Eof => return None,
+                TokenKind::FatArrow if depth == 0 && stop_at_arrow => return None,
                 TokenKind::LBrace
                 | TokenKind::LParen
                 | TokenKind::LBracket
@@ -3389,10 +3401,6 @@ impl<'a> Parser<'a> {
             } else {
                 (ParamKind::Normal, self.expect_ident()?)
             };
-            if kind == ParamKind::SelfParam && !first {
-                self.templated("self-not-first", name.span)
-                    .bind("position", "a function's first parameter");
-            }
             // `self` writes no type: the `impl` head, or the trait's
             // implementing type, is the one it could have.
             let (ty, span) = if kind == ParamKind::SelfParam {
@@ -3442,6 +3450,21 @@ impl<'a> Parser<'a> {
         self.restore(save);
         self.seek(pos);
         if !annotated {
+            // `fn area(self: 1): Int` has a `)` ahead: the `: ...` is an
+            // invalid annotation on `self`, not a missing `)` before a return type.
+            if let Some(steps) = self.find_close(Punctuation::RParen, false) {
+                let colon = self.bump();
+                let mut end = colon;
+                for _ in 1..steps {
+                    if self.is(Punctuation::Comma) {
+                        break;
+                    }
+                    end = self.bump();
+                }
+                self.templated("typed-self", colon.to(end))
+                    .edit(keyword.to(end), "self");
+                return Ok(end);
+            }
             return Ok(keyword);
         }
         let colon = self.bump();

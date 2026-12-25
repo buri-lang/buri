@@ -648,29 +648,24 @@ export fn parseSum(a: Str, b: Str): Result<Int, Str> {
 }
 
 /// `?` inside a lambda returns from the *lambda*, not from `lambdaTry`.
-/// `?` inside a lambda returns from the *lambda*. If it returned from
-/// `lambdaTry` instead, the empty case would come back `.None` rather than
-/// `.Some(-1)`.
-///
-/// COMPILER BUG (see the report): the enclosing function's return type has to
-/// be an `Option` too or this does not typecheck, even though the `?` is
-/// governed by the lambda's annotated `Option<Int>`.
-export fn lambdaTry(xs: [Int]): Option<Int> {
+/// If it returned from `lambdaTry` instead, the empty case would fail rather
+/// than returning `-1`.
+export fn lambdaTry(xs: [Int]): Int {
     let f = fn(ys: [Int]): Option<Int> => {
         let h = ys.get(0)?;
         let t = ys.get(1)?;
         .Some(h * t)
     };
-    .Some(f(xs).withDefault(-1))
+    f(xs).withDefault(-1)
 }
 
 /// The same shape on `Result`.
-export fn lambdaTryResult(a: Str, b: Str): Result<Int, Str> {
+export fn lambdaTryResult(a: Str, b: Str): Int {
     let f = fn(s: Str): Result<Int, Str> => {
         let n = s.toInt().okOr("nan")?;
         .Ok(n * 2)
     };
-    .Ok(f(a).withDefault(0) + f(b).withDefault(0))
+    f(a).withDefault(0) + f(b).withDefault(0)
 }
 
 export fn defaulted(o: Option<Int>): Int {

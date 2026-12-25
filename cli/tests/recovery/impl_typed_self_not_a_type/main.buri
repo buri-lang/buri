@@ -1,4 +1,4 @@
-// EXPECT: this parameter list is missing its closing `)`
+// EXPECT: `self` is written without a type
 export struct Point { x: Int }
 
 impl Point {

@@ -809,16 +809,15 @@ test "? on a Result returns early with the first error" {
 }
 
 test "? inside a lambda returns from the lambda" {
-    // If it returned from `lambdaTry`, the empty case would be `.None`.
-    assert.equal(assert.some(lambdaTry([])), -1);
-    assert.equal(assert.some(lambdaTry([3])), -1);
-    assert.equal(assert.some(lambdaTry([3, 4])), 12);
+    assert.equal(lambdaTry([]), -1);
+    assert.equal(lambdaTry([3]), -1);
+    assert.equal(lambdaTry([3, 4]), 12);
 }
 
 test "? inside a lambda on a Result returns from the lambda" {
-    assert.equal(assert.ok(lambdaTryResult("2", "3")), 10);
-    assert.equal(assert.ok(lambdaTryResult("2", "x")), 4);
-    assert.equal(assert.ok(lambdaTryResult("x", "y")), 0);
+    assert.equal(lambdaTryResult("2", "3"), 10);
+    assert.equal(lambdaTryResult("2", "x"), 4);
+    assert.equal(lambdaTryResult("x", "y"), 0);
 }
 
 test "withDefault supplies a default for an Option" {

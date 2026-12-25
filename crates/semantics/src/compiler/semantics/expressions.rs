@@ -96,6 +96,8 @@ enum MethodTarget {
     Direct(FnId),
     /// Declared by a bound, so the receiver's type is not concrete yet.
     Bound(TraitId, MethodId),
+    /// An effect method called directly; already diagnosed, stop cascading.
+    Reported,
 }
 
 impl<'a, 'b> Infer<'a, 'b> {
@@ -1786,6 +1788,10 @@ impl<'a, 'b> Infer<'a, 'b> {
             Some(MethodTarget::Bound(tid, index)) => {
                 self.call_trait_method((tid, index), recv, args, explicit, span, expected)
             }
+            Some(MethodTarget::Reported) => {
+                let _ = self.check_unpaired(args);
+                self.error_expr(span)
+            }
             None => {
                 self.report_no_method(&recv_ty, name, name_span);
                 self.error_expr(span)
@@ -1827,7 +1833,9 @@ impl<'a, 'b> Infer<'a, 'b> {
                     // written the third way, and it is refused for the same
                     // reason.
                     if let Some((tid, _)) = self.c.tables.fn_info(f).impl_of {
-                        self.report_effect_method(tid, name, span);
+                        if self.report_effect_method(tid, name, span) {
+                            return Some(MethodTarget::Reported);
+                        }
                     }
                     return Some(MethodTarget::Direct(f));
                 }
@@ -1905,14 +1913,18 @@ impl<'a, 'b> Infer<'a, 'b> {
                         .fix(format!(
                             "call it as a function to say which: `{a}.{name}({call})`"
                         ));
-                    self.report_effect_method(prev, name, span);
+                    if self.report_effect_method(prev, name, span) {
+                        return Some(MethodTarget::Reported);
+                    }
                     return Some(MethodTarget::Bound(prev, prev_index));
                 }
                 found = Some((*b, i));
             }
         }
         let (tid, index) = found?;
-        self.report_effect_method(tid, name, span);
+        if self.report_effect_method(tid, name, span) {
+            return Some(MethodTarget::Reported);
+        }
         Some(MethodTarget::Bound(tid, index))
     }
 
@@ -1942,9 +1954,9 @@ impl<'a, 'b> Infer<'a, 'b> {
     /// The target is still returned by the caller, so the rest of the body
     /// checks against the type the method really has and one wrong call does
     /// not cascade — the shape `ambiguous-trait-method` above already uses.
-    fn report_effect_method(&mut self, tid: TraitId, name: &str, span: Span) {
+    fn report_effect_method(&mut self, tid: TraitId, name: &str, span: Span) -> bool {
         if !self.c.tables.trait_(tid).is_effect || self.may_call_effect_method() {
-            return;
+            return false;
         }
         let effect = self.c.tables.trait_(tid).name.clone();
         let door = standard_library::wrapper(&effect, name);
@@ -1968,6 +1980,7 @@ impl<'a, 'b> Infer<'a, 'b> {
                  function rather than by calling a method on it"
             )),
         }
+        true
     }
 
     /// Whether the body being checked is one of the two layers that may call an
@@ -2262,6 +2275,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         let mut notes = Vec::new();
         let home = self.method_home(recv);
         let mut near = None;
+        let mut derivable = None;
         match recv.kind() {
             _ if self.has_no_module(recv) => {
                 notes.push(
@@ -2310,16 +2324,18 @@ impl<'a, 'b> Infer<'a, 'b> {
                         "`{name}` comes from `{t}`, which `{shown}` does not implement; \
                          `derive {t} for {shown};` generates it"
                     ));
+                    derivable = Some(t);
                 }
             }
             _ => {}
         }
-        let fix = match &near {
-            Some(n) => crate::diagnostics::candidate_fix(
+        let fix = match (&near, derivable) {
+            (Some(n), _) => crate::diagnostics::candidate_fix(
                 n,
                 &Self::where_the_methods_are(home.as_ref(), &shown),
             ),
-            None => self.no_method_fix(recv, &shown, name),
+            (None, Some(t)) => format!("add `derive {t} for {shown};`"),
+            (None, None) => self.no_method_fix(recv, &shown, name),
         };
         let d = self
             .templated("unknown-method", span)

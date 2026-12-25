@@ -1,12 +1,3 @@
-error: `println` takes 1 argument, but 2 were given [argument-count]
- --> cmd/effect_method_wrong_argument_count/main.buri:9:3
-  |
-9 |   ctx.println(what, what)
-  |   ^^^^^^^^^^^^^^^^^^^^^^^
-  |
-  = expected: 1
-  = actual: 2
-  = fix: pass `println` the following arguments: println(self, text: Template)
 error: `Stdout` is an effect, so `println` is not called on a context [effect-method-call]
  --> cmd/effect_method_wrong_argument_count/main.buri:9:7
   |

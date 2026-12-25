@@ -7,3 +7,11 @@ error: expected an identifier, found `.` [unexpected-token]
   = expected: an identifier
   = actual: `.`
   = fix: name it: a lowerCamelCase binding, or an UpperCamelCase type
+warning: `io` is imported but not used [unused-import]
+ --> lib/recovery_swap_adjacent_brace_write_f54d89/lib.buri:1:28
+  |
+1 | from "core/io" import * as io;
+  |                            ^^
+  |
+  = an unused import adds a dependency nothing needs and makes the code harder to maintain
+  = fix: remove the import

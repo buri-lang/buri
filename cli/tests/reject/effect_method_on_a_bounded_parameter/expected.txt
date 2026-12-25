@@ -1,11 +1,3 @@
-error: expected `()`, found `Result<(), IoError>` [type-mismatch]
- --> cmd/effect_method_on_a_bounded_parameter/main.buri:8:47
-  |
-8 | fn announce<C: Stdout>(ctx: C, what: Str): () {
-  |                                               ^ the declared return type is `()`
-  |
-  = expected: `()`
-  = actual: `Result<(), IoError>`
 error: `Stdout` is an effect, so `println` is not called on a context [effect-method-call]
  --> cmd/effect_method_on_a_bounded_parameter/main.buri:9:7
   |

@@ -1,4 +1,4 @@
-// EXPECT: missing its closing
+// EXPECT: unexpected `]`
 fn f(): [Int] {
   let b = [1, 2, 3];
   b]

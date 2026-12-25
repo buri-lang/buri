@@ -1,5 +1,6 @@
-error [unclosed-delimiter] 5:15-5:16
-message: this parameter list is missing its closing `)`
-fix: write `)` here
-related: 5:10-5:11 opened here
+error [typed-self] 5:15-5:18
+message: `self` is written without a type
+fix: delete the annotation, leaving `self`
+edit: 5:11-5:18 "self"
+note: the type is the one the `impl` head names, or the implementing type inside a `trait`
 
