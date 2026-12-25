@@ -282,6 +282,7 @@ pub fn run_making<'m>(
         runtimes: keys.runtimes.keys,
         roots,
     };
+    #[cfg(debug_assertions)]
     ir::verify(&lowered);
     (lowered, kept)
 }

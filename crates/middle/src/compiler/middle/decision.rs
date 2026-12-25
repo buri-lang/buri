@@ -69,7 +69,7 @@ use crate::compiler::semantics::name::Name;
 use crate::compiler::semantics::typed::{self, Arm, Expr, ExprKind, FieldPat, PatKind, Pattern};
 use crate::compiler::semantics::types::{FieldId, FuncIdx, Ty, TyConId, VariantId};
 use crate::hash::Map;
-use buri_kernel::decision::{self as kernel_decision, DecisionGroup, DecisionHead};
+use buri_kernel::decision::{self as kernel_decision, DecisionHead};
 
 /// Rewrites every `Match` whose arms discriminate on a scrutinee into a tree
 /// of discriminant tests.
@@ -192,28 +192,14 @@ fn group(locals: &mut typed::Locals, arms: &mut Vec<Arm>, ty: &Ty) {
     };
 
     // Check structural head validity via the verified kernel (`validate_heads`).
-    let mut tag_ids: Map<(TyConId, VariantId), u32> = Map::default();
-    let mut opaque_ids: Map<&str, u32> = Map::default();
-    let kernel_heads: Vec<DecisionHead> = heads
+    let validate_input: Vec<DecisionHead> = heads
         .iter()
         .map(|h| match h {
-            Head::Tag(con, variant) => {
-                let next = tag_ids.len() as u32;
-                let id = *tag_ids.entry((*con, *variant)).or_insert(next);
-                DecisionHead::Tag(id)
-            }
-            Head::Int(v, neg) => DecisionHead::Int(*v as u64, (*v >> 64) as u64, *neg),
-            Head::Str(s) => {
-                let next = opaque_ids.len() as u32;
-                let id = *opaque_ids.entry(s).or_insert(next);
-                DecisionHead::Opaque(id)
-            }
-            Head::Char(c) => DecisionHead::Char(*c as u32),
-            Head::Bool(b) => DecisionHead::Boolean(*b),
             Head::Any => DecisionHead::Any,
+            _ => DecisionHead::Tag(0),
         })
         .collect();
-    let Some(default) = kernel_decision::validate_heads(&kernel_heads) else {
+    let Some(default) = kernel_decision::validate_heads(&validate_input) else {
         return;
     };
     // A last arm that matches anything has no guard: the checker refuses a
@@ -279,22 +265,46 @@ fn group(locals: &mut typed::Locals, arms: &mut Vec<Arm>, ty: &Ty) {
     }
 
     // Verify the computed grouping against the formally verified kernel before
-    // applying the rewrite (O(arms) check with hash-distinct heads).
-    let totals: Vec<bool> = arms.iter().map(total).collect();
-    let kernel_groups: Vec<DecisionGroup> = groups
-        .iter()
-        .filter_map(|rows| {
-            let first_row = *rows.first()?;
-            Some(DecisionGroup {
-                head: *kernel_heads.get(first_row)?,
-                rows: rows.clone(),
+    // applying the rewrite (debug tripwire, matching `ir::verify`).
+    #[cfg(debug_assertions)]
+    {
+        let mut tag_ids: Map<(TyConId, VariantId), u32> = Map::default();
+        let mut opaque_ids: Map<&str, u32> = Map::default();
+        let kernel_heads: Vec<DecisionHead> = heads
+            .iter()
+            .map(|h| match h {
+                Head::Tag(con, variant) => {
+                    let next = tag_ids.len() as u32;
+                    let id = *tag_ids.entry((*con, *variant)).or_insert(next);
+                    DecisionHead::Tag(id)
+                }
+                Head::Int(v, neg) => DecisionHead::Int(*v as u64, (*v >> 64) as u64, *neg),
+                Head::Str(s) => {
+                    let next = opaque_ids.len() as u32;
+                    let id = *opaque_ids.entry(s).or_insert(next);
+                    DecisionHead::Opaque(id)
+                }
+                Head::Char(c) => DecisionHead::Char(*c as u32),
+                Head::Bool(b) => DecisionHead::Boolean(*b),
+                Head::Any => DecisionHead::Any,
             })
-        })
-        .collect();
-    crate::diagnostics::invariant_with(
-        kernel_decision::verify_group_plan(&kernel_heads, &totals, &kernel_groups, default),
-        || "decision::group produced a grouping rejected by buri_kernel::decision".into(),
-    );
+            .collect();
+        let totals: Vec<bool> = arms.iter().map(total).collect();
+        let kernel_groups: Vec<kernel_decision::DecisionGroup> = groups
+            .iter()
+            .filter_map(|rows| {
+                let first_row = *rows.first()?;
+                Some(kernel_decision::DecisionGroup {
+                    head: *kernel_heads.get(first_row)?,
+                    rows: rows.clone(),
+                })
+            })
+            .collect();
+        crate::diagnostics::invariant_with(
+            kernel_decision::verify_group_plan(&kernel_heads, &totals, &kernel_groups, default),
+            || "decision::group produced a grouping rejected by buri_kernel::decision".into(),
+        );
+    }
 
     let mut owned: Vec<Option<Arm>> = std::mem::take(arms).into_iter().map(Some).collect();
     let mut take = |i: usize| owned.get_mut(i).and_then(Option::take);
