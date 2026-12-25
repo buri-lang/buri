@@ -761,6 +761,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(miri))]
     #[test]
     fn this_host_has_whole_pages() {
         let layout = AltLayout::here();

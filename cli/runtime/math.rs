@@ -1217,8 +1217,9 @@ mod tests {
         let uniform = |bits: u64, lo: f64, hi: f64| {
             lo + (hi - lo) * ((bits >> 11) as f64 / (1u64 << 53) as f64)
         };
+        let samples = if cfg!(miri) { 64 } else { 300_000 };
         for (name, port, libm, lo, hi) in unary {
-            for i in 0..300_000 {
+            for i in 0..samples {
                 let x = if i % 2 == 0 {
                     f64::from_bits(next())
                 } else {
@@ -1236,7 +1237,7 @@ mod tests {
                 );
             }
         }
-        for i in 0..300_000 {
+        for i in 0..samples {
             let (y, x) = if i % 2 == 0 {
                 (f64::from_bits(next()), f64::from_bits(next()))
             } else {

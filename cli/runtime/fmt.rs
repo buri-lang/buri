@@ -842,7 +842,8 @@ mod tests {
     #[test]
     fn every_rendering_reads_back_as_itself() {
         let mut s: u64 = 0x243F_6A88_85A3_08D3;
-        for _ in 0..100_000 {
+        let iters = if cfg!(miri) { 64 } else { 100_000 };
+        for _ in 0..iters {
             s ^= s << 13;
             s ^= s >> 7;
             s ^= s << 17;
@@ -935,7 +936,8 @@ mod tests {
     fn the_stack_rendering_matches_the_string_one() {
         let mut inputs: Vec<f64> = Vec::new();
         let mut s: u64 = 0x9E37_79B9_7F4A_7C15;
-        for _ in 0..500_000 {
+        let random = if cfg!(miri) { 12 } else { 500_000 };
+        for _ in 0..random {
             s ^= s << 13;
             s ^= s >> 7;
             s ^= s << 17;
@@ -943,11 +945,13 @@ mod tests {
             inputs.push((s >> 11) as f64);
             inputs.push((s % 1_000_000) as f64 / 8.0);
         }
-        for shift in 0..64 {
+        let shift_step = if cfg!(miri) { 16 } else { 1 };
+        for shift in (0..64).step_by(shift_step) {
             let p = 2f64.powi(shift);
             inputs.extend([p - 2.0, p - 1.0, p, p + 1.0, p + 2.0, -p, p * 1.5]);
         }
-        for e in -324..=308 {
+        let exp_step = if cfg!(miri) { 96 } else { 1 };
+        for e in (-324..=308).step_by(exp_step) {
             let p: f64 = format!("1e{e}").parse().unwrap();
             inputs.extend([p, -p, p * 3.0, p.next_up(), p.next_down()]);
         }
@@ -1001,7 +1005,8 @@ mod tests {
         ] {
             check(v);
         }
-        for _ in 0..200_000 {
+        let random = if cfg!(miri) { 200 } else { 200_000 };
+        for _ in 0..random {
             s ^= s << 13;
             s ^= s >> 7;
             s ^= s << 17;

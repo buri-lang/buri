@@ -111,7 +111,10 @@ pub type Equal =
 
 /// A runaway is a program whose watchers write what they read. The limit is not
 /// a policy, it is the difference between a diagnosis and a hung tab.
+#[cfg(not(miri))]
 const STEPS: usize = 100_000;
+#[cfg(miri)]
+const STEPS: usize = 200;
 
 /// `$ui_at`'s message, word for word, so a program that names a signal that was
 /// never made says the same thing on both backends.
@@ -151,19 +154,34 @@ pub type ComputeEntry =
 ///   or `-1` for a backend whose thunk needs no such word. The frame-threaded
 ///   backend names its own `E_FRAME`; the LLVM one uses the machine stack and
 ///   names nothing.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Compute {
     entry: ComputeEntry,
-    state: *mut u8,
+    state: Option<std::sync::Arc<StateBuf>>,
     frame_at: i64,
 }
 
-// SAFETY: `state` is the backend's record for one computation, handed back
-// untouched and never read here. The graph is one per process and a Buri
-// program drives it from one thread, so the pointer is only ever called on the
-// thread that installed it; the `Send` is what a `static Mutex` asks for and
-// not a promise that two threads may run the same body.
-unsafe impl Send for Compute {}
+/// A 16-byte aligned thunk state record owned by the graph node (and any active
+/// `run` frame) so `Graph::dispose` frees it instead of leaking with `Box::leak`.
+struct StateBuf(std::cell::UnsafeCell<Box<[u128]>>);
+
+// SAFETY: `StateBuf` is only accessed on the single thread driving the graph;
+// `Send`/`Sync` satisfy `static Mutex<Graph>` and `Arc<StateBuf>`.
+unsafe impl Send for StateBuf {}
+unsafe impl Sync for StateBuf {}
+
+impl Compute {
+    fn state_ptr(&self) -> *mut u8 {
+        match &self.state {
+            Some(buf) => {
+                // SAFETY: the heap slice address is stable for the lifetime of
+                // the `Arc`, and the graph is driven single-threaded.
+                unsafe { (*buf.0.get()).as_mut_ptr().cast::<u8>() }
+            }
+            None => std::ptr::null_mut(),
+        }
+    }
+}
 
 /// What a node is for.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -174,12 +192,134 @@ enum Kind {
     Owner,
 }
 
+/// 16-byte aligned storage for opaque Buri values and deferred thunk records.
+///
+/// Generated thunks, `Equal` glue, and drop glue perform aligned scalar/pointer
+/// loads and stores (up to 16-byte `Int`/`Uint`) directly through pointers into
+/// these buffers, so backing them with `Vec<u8>` (alignment 1) is UB.
+#[derive(Clone, Default)]
+struct AlignedBuf {
+    words: Vec<u128>,
+    len: usize,
+}
+
+impl AlignedBuf {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn zeroed(len: usize) -> Self {
+        Self {
+            words: vec![0u128; len.div_ceil(16)],
+            len,
+        }
+    }
+
+    /// Copies `len` bytes from `src` into a 16-byte aligned buffer.
+    ///
+    /// # Safety
+    /// `src` points at `len` readable bytes, or is null with `len == 0`.
+    unsafe fn from_raw(src: *const u8, len: usize) -> Self {
+        if src.is_null() || len == 0 {
+            return Self::new();
+        }
+        let mut buf = Self::zeroed(len);
+        // SAFETY: caller promises `len` readable bytes and `buf` holds at least `len` bytes.
+        unsafe { std::ptr::copy_nonoverlapping(src, buf.as_mut_ptr(), len) };
+        buf
+    }
+
+    fn from_byte(b: u8) -> Self {
+        let mut buf = Self::zeroed(1);
+        if let Some(first) = buf.as_bytes_mut().first_mut() {
+            *first = b;
+        }
+        buf
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    fn clear(&mut self) {
+        self.words.clear();
+        self.len = 0;
+    }
+
+    fn truncate(&mut self, len: usize) {
+        if len < self.len {
+            self.len = len;
+        }
+    }
+
+    fn as_ptr(&self) -> *const u8 {
+        self.words.as_ptr().cast()
+    }
+
+    fn as_mut_ptr(&mut self) -> *mut u8 {
+        self.words.as_mut_ptr().cast()
+    }
+
+    fn as_bytes(&self) -> &[u8] {
+        if self.len == 0 {
+            return &[];
+        }
+        // SAFETY: `self.words` holds `ceil(self.len / 16) * 16 >= self.len` initialized bytes.
+        unsafe { std::slice::from_raw_parts(self.as_ptr(), self.len) }
+    }
+
+    fn as_bytes_mut(&mut self) -> &mut [u8] {
+        if self.len == 0 {
+            return &mut [];
+        }
+        // SAFETY: `self.words` holds `ceil(self.len / 16) * 16 >= self.len` initialized bytes.
+        unsafe { std::slice::from_raw_parts_mut(self.as_mut_ptr(), self.len) }
+    }
+
+    fn first(&self) -> Option<&u8> {
+        self.as_bytes().first()
+    }
+
+    fn first_mut(&mut self) -> Option<&mut u8> {
+        self.as_bytes_mut().first_mut()
+    }
+
+    fn get<I: std::slice::SliceIndex<[u8]>>(&self, index: I) -> Option<&I::Output> {
+        self.as_bytes().get(index)
+    }
+
+    fn push(&mut self, byte: u8) {
+        let at = self.len;
+        let next = at.saturating_add(1);
+        let needed = next.div_ceil(16);
+        if self.words.len() < needed {
+            self.words.resize(needed, 0);
+        }
+        self.len = next;
+        if let Some(slot) = self.as_bytes_mut().get_mut(at) {
+            *slot = byte;
+        }
+    }
+}
+
+impl PartialEq for AlignedBuf {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_bytes() == other.as_bytes()
+    }
+}
+
+impl Eq for AlignedBuf {}
+
 /// One node. `deps` and `subs` are the same edges from the two ends, and both
 /// are `Vec`s because a computation reads a handful of cells and a linear scan
 /// over three elements beats a hash.
 struct Node {
     kind: Kind,
-    value: Vec<u8>,
+    value: AlignedBuf,
     stride: usize,
     compute: Option<Compute>,
     /// The release glue for the value this node holds, or `None`. A cell holds
@@ -247,7 +387,13 @@ impl Graph {
     }
 
     /// A fresh node, owned by whatever is running.
-    fn make(&mut self, kind: Kind, value: Vec<u8>, stride: usize, compute: Option<Compute>) -> i64 {
+    fn make(
+        &mut self,
+        kind: Kind,
+        value: AlignedBuf,
+        stride: usize,
+        compute: Option<Compute>,
+    ) -> i64 {
         self.make_releasing(kind, value, stride, compute, None, None)
     }
 
@@ -256,7 +402,7 @@ impl Graph {
     fn make_releasing(
         &mut self,
         kind: Kind,
-        value: Vec<u8>,
+        value: AlignedBuf,
         stride: usize,
         compute: Option<Compute>,
         release: Release,
@@ -338,7 +484,7 @@ impl Graph {
             if let Some(compute) = compute {
                 // SAFETY: the record's first words are the closure `{ code, env }`
                 // that `body` was generated for, and it runs no more.
-                unsafe { walk(body, compute.state) };
+                unsafe { walk(body, compute.state_ptr()) };
             }
             stack.extend(children);
             self.unsubscribe(next);
@@ -430,7 +576,9 @@ fn run(id: i64) {
         if n.disposed {
             return;
         }
-        let Some(compute) = n.compute else { return };
+        let Some(compute) = n.compute.clone() else {
+            return;
+        };
         let stride = n.stride;
         // Everything the previous run created belongs to the previous run.
         let children = match g.get_mut(id) {
@@ -450,7 +598,7 @@ fn run(id: i64) {
     };
     // A watcher answers `()` and writes nothing, but a destination it could
     // never write to would be a null pointer in a generated thunk's hands.
-    let mut out = vec![0u8; stride.max(8)];
+    let mut out = AlignedBuf::zeroed(stride.max(8));
     // The scope the body is run under is the node itself, and it crosses as
     // the step's element: a pointer to the one word a Buri `Scope` carries.
     let scope = id;
@@ -461,10 +609,11 @@ fn run(id: i64) {
     } else {
         std::ptr::null_mut()
     };
+    let state_ptr = compute.state_ptr();
     if let Ok(at) = usize::try_from(compute.frame_at) {
         // SAFETY: the backend asked for the frame at this offset in a record
         // of its own, and `keep` copied the whole of it.
-        unsafe { compute.state.add(at).cast::<*mut u8>().write(frame) };
+        unsafe { state_ptr.add(at).cast::<*mut u8>().write(frame) };
     }
     // SAFETY: `entry` is the thunk the backend generated for this computation
     // and `state` the copy of the record it was generated against; `out` is a
@@ -472,7 +621,7 @@ fn run(id: i64) {
     // one live word.
     unsafe {
         (compute.entry)(
-            compute.state,
+            state_ptr,
             id,
             std::ptr::addr_of!(scope).cast(),
             out.as_mut_ptr(),
@@ -486,7 +635,7 @@ fn run(id: i64) {
     let mut g = lock();
     g.current = outer_current;
     g.tracking = outer_tracking;
-    let mut spent = Vec::new();
+    let mut spent = AlignedBuf::new();
     if let Some(n) = g.get_mut(id) {
         if n.kind == Kind::Memo {
             out.truncate(stride);
@@ -611,12 +760,8 @@ unsafe fn read_into(id: i64, stride: usize, out: *mut u8) {
 /// `initial` points at `stride` readable bytes, or is null with a zero stride.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn buri_rt_ui_signal(initial: *const u8, stride: usize) -> i64 {
-    let value = if initial.is_null() || stride == 0 {
-        Vec::new()
-    } else {
-        // SAFETY: the caller promises `stride` readable bytes.
-        unsafe { std::slice::from_raw_parts(initial, stride) }.to_vec()
-    };
+    // SAFETY: the caller promises `stride` readable bytes, or null with zero stride.
+    let value = unsafe { AlignedBuf::from_raw(initial, stride) };
     let mut g = lock();
     g.make(Kind::Cell, value, stride, None)
 }
@@ -700,12 +845,8 @@ unsafe fn write_changed(id: i64, value: *const u8, stride: usize) -> bool {
 /// # Safety
 /// As [`buri_rt_ui_write`].
 unsafe fn write_bytes(id: i64, value: *const u8, stride: usize, differ: bool) -> bool {
-    let fresh = if value.is_null() || stride == 0 {
-        Vec::new()
-    } else {
-        // SAFETY: the caller promises `stride` readable bytes.
-        unsafe { std::slice::from_raw_parts(value, stride) }.to_vec()
-    };
+    // SAFETY: the caller promises `stride` readable bytes, or null with zero stride.
+    let fresh = unsafe { AlignedBuf::from_raw(value, stride) };
     {
         let mut g = lock();
         let Some(n) = g.get_mut(id) else {
@@ -746,7 +887,7 @@ pub unsafe extern "C" fn buri_rt_ui_memo(
     let mut g = lock();
     g.make_releasing(
         Kind::Memo,
-        Vec::new(),
+        AlignedBuf::new(),
         stride,
         Some(Compute {
             entry,
@@ -767,14 +908,18 @@ pub unsafe extern "C" fn buri_rt_ui_memo(
 ///
 /// # Safety
 /// `state` points at `bytes` readable bytes, or is null with a zero count.
-unsafe fn keep(state: *const u8, bytes: usize) -> *mut u8 {
+unsafe fn keep(state: *const u8, bytes: usize) -> Option<std::sync::Arc<StateBuf>> {
     give_back_at_exit();
     if state.is_null() || bytes == 0 {
-        return std::ptr::null_mut();
+        return None;
     }
-    // SAFETY: the caller promises `bytes` readable bytes.
-    let copy = unsafe { std::slice::from_raw_parts(state, bytes) }.to_vec();
-    Box::leak(copy.into_boxed_slice()).as_mut_ptr()
+    let mut words = vec![0u128; bytes.div_ceil(16)].into_boxed_slice();
+    // SAFETY: the caller promises `bytes` readable bytes and `words` is 16-byte
+    // aligned with at least `bytes` writable bytes.
+    unsafe { std::ptr::copy_nonoverlapping(state, words.as_mut_ptr().cast::<u8>(), bytes) };
+    Some(std::sync::Arc::new(StateBuf(std::cell::UnsafeCell::new(
+        words,
+    ))))
 }
 
 /// `Ui.watch(run)` — a node that runs for its effect, now and on every change.
@@ -799,7 +944,7 @@ pub unsafe extern "C" fn buri_rt_ui_watch(
         let mut g = lock();
         g.make_releasing(
             Kind::Watcher,
-            Vec::new(),
+            AlignedBuf::new(),
             0,
             Some(Compute {
                 entry,
@@ -885,7 +1030,7 @@ pub extern "C" fn buri_rt_ui_flush_end() {
 fn under_fresh_scope<R>(body: impl FnOnce(i64) -> R) -> R {
     let (scope, outer) = {
         let mut g = lock();
-        let scope = g.make(Kind::Owner, Vec::new(), 0, None);
+        let scope = g.make(Kind::Owner, AlignedBuf::new(), 0, None);
         let outer = (g.current, g.tracking);
         g.current = scope;
         g.tracking = scope;
@@ -945,7 +1090,7 @@ pub unsafe extern "C" fn buri_rt_ui_node_register_handler(
     let mut g = lock();
     g.make_releasing(
         Kind::Owner,
-        Vec::new(),
+        AlignedBuf::new(),
         0,
         Some(Compute {
             entry,
@@ -984,11 +1129,12 @@ pub(crate) unsafe fn fire_with(id: i64, doc: i64, arg: *const u8) {
     let compute = {
         let g = lock();
         match g.get(id) {
-            Some(n) => n.compute,
+            Some(n) => n.compute.clone(),
             None => None,
         }
     };
     let Some(compute) = compute else { return };
+    let state_ptr = compute.state_ptr();
     let frame = if compute.frame_at >= 0 {
         buri_rt_stack_acquire()
     } else {
@@ -997,12 +1143,12 @@ pub(crate) unsafe fn fire_with(id: i64, doc: i64, arg: *const u8) {
     if let Ok(at) = usize::try_from(compute.frame_at) {
         // SAFETY: the backend asked for the frame at this offset in a record of
         // its own, and `keep` copied the whole of it.
-        unsafe { compute.state.add(at).cast::<*mut u8>().write(frame) };
+        unsafe { state_ptr.add(at).cast::<*mut u8>().write(frame) };
     }
     // SAFETY: the handler's record was built by the backend that built the
     // document's mount, and `keep` copied the whole of it.
-    unsafe { crate::document::supply(doc, compute.state) };
-    let mut sink = [0u8; 8];
+    unsafe { crate::document::supply(doc, state_ptr) };
+    let mut sink = [0u128; 1];
     // One update transaction, the rule every handler runs under: a press that
     // writes three signals is one pass over the watchers, not three. The
     // JavaScript `$ui_flush` around an event listener, here around the fire.
@@ -1021,7 +1167,7 @@ pub(crate) unsafe fn fire_with(id: i64, doc: i64, arg: *const u8) {
     // SAFETY: `entry`/`state` are the handler's thunk and its kept record;
     // `arg` is the live element the caller promised, and `sink` a live
     // destination a `()`-answering thunk writes nothing to.
-    unsafe { (compute.entry)(compute.state, 0, arg, sink.as_mut_ptr()) };
+    unsafe { (compute.entry)(state_ptr, 0, arg, sink.as_mut_ptr().cast()) };
     {
         let mut g = lock();
         g.current = outer.0;
@@ -1135,7 +1281,7 @@ pub(crate) fn flip_bool_signal(id: i64) {
 /// cell would.
 pub(crate) fn new_bool_signal(on: bool) -> i64 {
     let mut g = lock();
-    g.make(Kind::Cell, vec![u8::from(on)], 1, None)
+    g.make(Kind::Cell, AlignedBuf::from_byte(u8::from(on)), 1, None)
 }
 
 /// Writes `on` to the `Bool` signal `id`, at the width the signal already
@@ -1237,7 +1383,7 @@ pub(crate) mod rows {
     /// the run that decided it belongs.
     pub(crate) fn owner() -> i64 {
         let mut g = lock();
-        g.make(Kind::Owner, Vec::new(), 0, None)
+        g.make(Kind::Owner, super::AlignedBuf::new(), 0, None)
     }
 
     /// An owner built as a child of `parent`, whatever is running — the native
@@ -1248,7 +1394,7 @@ pub(crate) mod rows {
         let mut g = lock();
         let outer = g.current;
         g.current = parent;
-        let id = g.make(Kind::Owner, Vec::new(), 0, None);
+        let id = g.make(Kind::Owner, super::AlignedBuf::new(), 0, None);
         g.current = outer;
         id
     }
@@ -1751,7 +1897,10 @@ fn give_back_at_exit() {
         crate::memory::arm_heap_audit();
         // SAFETY: `give_back` is an `extern "C" fn()` taking no arguments and
         // returning normally, which is the whole of `atexit`'s contract.
-        unsafe { atexit(give_back) };
+        #[cfg(not(miri))]
+        unsafe {
+            atexit(give_back)
+        };
     });
 }
 
@@ -1791,7 +1940,7 @@ extern "C" fn give_back() {
         };
         // SAFETY: the record's first words are the closure `{ code, env }`,
         // which is what `body` was generated for.
-        unsafe { walk(n.body, compute.state) };
+        unsafe { walk(n.body, compute.state_ptr()) };
     }
 }
 
@@ -2261,27 +2410,39 @@ mod tests {
         unsafe { buri_rt_ui_write(id, (&raw const value).cast(), 8) };
     }
 
+    /// Owns a heap `Body` without asserting `Box`'s `Unique` retag on move
+    /// while the reactive graph holds a raw pointer into it.
+    struct HeldBody(*mut Body);
+
+    impl Drop for HeldBody {
+        fn drop(&mut self) {
+            // SAFETY: created by `Box::into_raw` below and only dropped after
+            // the test is done with this node.
+            unsafe { drop(Box::from_raw(self.0)) };
+        }
+    }
+
     /// A memo, and the box the graph points at — which the case must hold for
     /// as long as the graph may run it.
-    fn memo(body: impl Fn(i64) -> i64 + 'static) -> (Box<Body>, i64) {
-        let held = Box::new(Body(Box::new(body)));
+    fn memo(body: impl Fn(i64) -> i64 + 'static) -> (HeldBody, i64) {
+        let held = Box::into_raw(Box::new(Body(Box::new(body))));
         // A record of one word, the way a backend builds one: the graph copies
         // it, so the case's box has to be reachable *through* it rather than
         // be it.
-        let record: [*const Body; 1] = [&raw const *held];
+        let record: [*const Body; 1] = [held];
         // SAFETY: `call` is the thunk `held` was written for, `record` names
         // it, and `held` is a heap box the case keeps.
         let id = unsafe { buri_rt_ui_memo(call, (&raw const record).cast(), 8, -1, 8, None, None) };
-        (held, id)
+        (HeldBody(held), id)
     }
 
     /// A watcher, likewise. It has already run once by the time this answers.
-    fn watcher(body: impl Fn(i64) -> i64 + 'static) -> Box<Body> {
-        let held = Box::new(Body(Box::new(body)));
-        let record: [*const Body; 1] = [&raw const *held];
+    fn watcher(body: impl Fn(i64) -> i64 + 'static) -> HeldBody {
+        let held = Box::into_raw(Box::new(Body(Box::new(body))));
+        let record: [*const Body; 1] = [held];
         // SAFETY: as `memo`.
         unsafe { buri_rt_ui_watch(call, (&raw const record).cast(), 8, -1, None) };
-        held
+        HeldBody(held)
     }
 
     fn subs_of(id: i64) -> Vec<i64> {

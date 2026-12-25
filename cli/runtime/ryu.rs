@@ -913,7 +913,12 @@ mod tests {
     #[test]
     fn the_tables_are_the_powers_of_five() {
         let mut p = Big::one();
-        for i in 0..POW5_SPLIT.len().max(POW5_INV_SPLIT.len()) {
+        let limit = if cfg!(miri) {
+            16
+        } else {
+            POW5_SPLIT.len().max(POW5_INV_SPLIT.len())
+        };
+        for i in 0..limit {
             let n = p.bits();
             if let Some(entry) = POW5_SPLIT.get(i) {
                 assert_eq!(*entry, split(p.window(n as i64 - 125)), "POW5_SPLIT[{i}]");

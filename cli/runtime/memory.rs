@@ -170,7 +170,10 @@ const MAPPED_ALIGN: usize = 16 << 10;
 
 /// How many times the room a growing block asks for its mapping reserves.
 /// A list that outgrows the reserve moves once per four doublings.
+#[cfg(not(miri))]
 const GROWTH_RESERVE: usize = 16;
+#[cfg(miri)]
+const GROWTH_RESERVE: usize = 2;
 
 /// The bytes all threads together keep of freed mapped blocks, counted as
 /// each block's [`Mapping::clean`].
@@ -284,45 +287,6 @@ impl MappedList {
             self.ptr.add(at).write(value);
         }
         self.len += 1;
-    }
-
-    fn push(&mut self, value: usize) {
-        unsafe extern "C" {
-            fn realloc(ptr: *mut core::ffi::c_void, size: usize) -> *mut core::ffi::c_void;
-        }
-        if self.len == self.cap {
-            let next_cap = if self.cap == 0 { 16 } else { self.cap * 2 };
-            let bytes = next_cap * size_of::<usize>();
-            // SAFETY: `self.ptr` is null or came from `realloc`.
-            let next = unsafe { realloc(self.ptr.cast(), bytes) }.cast::<usize>();
-            if next.is_null() {
-                buri_rt_abort_oom(bytes as u64);
-            }
-            if valgrind::freshening() {
-                valgrind::fresh(next.cast(), bytes);
-            }
-            self.ptr = next;
-            self.cap = next_cap;
-        }
-        // SAFETY: `self.len < self.cap`.
-        unsafe { self.ptr.add(self.len).write(value) };
-        self.len += 1;
-    }
-
-    fn retain_ne(&mut self, target: usize) {
-        let mut dst = 0usize;
-        for src in 0..self.len {
-            // SAFETY: `src < self.len <= self.cap`.
-            let v = unsafe { *self.ptr.add(src) };
-            if v != target {
-                if dst != src {
-                    // SAFETY: `dst < src < self.len`.
-                    unsafe { self.ptr.add(dst).write(v) };
-                }
-                dst += 1;
-            }
-        }
-        self.len = dst;
     }
 
     fn remove_value(&mut self, value: usize) {
@@ -1095,12 +1059,83 @@ const TALLY_CLOSED: u8 = 2;
 /// What ended threads counted, plus anything counted with no tally open.
 static RETIRED_TALLY: [AtomicU64; TALLY_WORDS] = [const { AtomicU64::new(0) }; TALLY_WORDS];
 
+/// Growable list of open thread-local `*const Tally` pointers backed by
+/// `realloc` (avoiding Rust allocator recursion during thread exit) while
+/// preserving pointer provenance under strict provenance.
+struct TallyList {
+    ptr: *mut *const Tally,
+    len: usize,
+    cap: usize,
+}
+
+// SAFETY: `TallyList` owns its `realloc`ed pointer array exclusively under
+// `OPEN_TALLIES`, and each `*const Tally` entry lives until its thread removes
+// itself under `OPEN_TALLIES`.
+unsafe impl Send for TallyList {}
+
+impl TallyList {
+    const fn new() -> Self {
+        Self {
+            ptr: std::ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        }
+    }
+
+    fn as_slice(&self) -> &[*const Tally] {
+        if self.len == 0 {
+            return &[];
+        }
+        // SAFETY: `self.ptr` holds `self.len` valid `*const Tally` entries.
+        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+    }
+
+    fn push(&mut self, value: *const Tally) {
+        unsafe extern "C" {
+            fn realloc(ptr: *mut core::ffi::c_void, size: usize) -> *mut core::ffi::c_void;
+        }
+        if self.len == self.cap {
+            let next_cap = if self.cap == 0 { 16 } else { self.cap * 2 };
+            let bytes = next_cap * size_of::<*const Tally>();
+            // SAFETY: `self.ptr` is null or came from `realloc`.
+            let next = unsafe { realloc(self.ptr.cast(), bytes) }.cast::<*const Tally>();
+            if next.is_null() {
+                buri_rt_abort_oom(bytes as u64);
+            }
+            if valgrind::freshening() {
+                valgrind::fresh(next.cast(), bytes);
+            }
+            self.ptr = next;
+            self.cap = next_cap;
+        }
+        // SAFETY: `self.len < self.cap`.
+        unsafe { self.ptr.add(self.len).write(value) };
+        self.len += 1;
+    }
+
+    fn retain_ne(&mut self, target: *const Tally) {
+        let mut dst = 0usize;
+        for src in 0..self.len {
+            // SAFETY: `src < self.len <= self.cap`.
+            let v = unsafe { *self.ptr.add(src) };
+            if v != target {
+                if dst != src {
+                    // SAFETY: `dst < src < self.len`.
+                    unsafe { self.ptr.add(dst).write(v) };
+                }
+                dst += 1;
+            }
+        }
+        self.len = dst;
+    }
+}
+
 /// The address of every open tally's `words`. A thread leaves under this lock,
 /// folding its counts into [`RETIRED_TALLY`], so a sum taken under it counts
 /// each thread exactly once.
-static OPEN_TALLIES: Mutex<MappedList> = Mutex::new(MappedList::new());
+static OPEN_TALLIES: Mutex<TallyList> = Mutex::new(TallyList::new());
 
-fn open_tallies() -> MutexGuard<'static, MappedList> {
+fn open_tallies() -> MutexGuard<'static, TallyList> {
     match OPEN_TALLIES.lock() {
         Ok(g) => g,
         Err(poisoned) => poisoned.into_inner(),
@@ -1187,7 +1222,7 @@ impl Tally {
             // The drain closes the tally at thread exit, so a thread that can
             // no longer register one never opens it.
             if register_cache_drain() {
-                open_tallies().push(std::ptr::from_ref(self) as usize);
+                open_tallies().push(std::ptr::from_ref(self));
                 self.state.set(TALLY_OPEN);
                 return;
             }
@@ -1217,7 +1252,7 @@ fn close_tally(t: &Tally) {
         for (retired, w) in RETIRED_TALLY.iter().zip(t.read()) {
             retired.fetch_add(w, Ordering::Relaxed);
         }
-        let me = std::ptr::from_ref(t) as usize;
+        let me = std::ptr::from_ref(t);
         open.retain_ne(me);
     }
     t.state.set(TALLY_CLOSED);
@@ -1240,10 +1275,10 @@ fn tallied() -> [u64; TALLY_WORDS] {
 fn summed() -> [u64; TALLY_WORDS] {
     let open = open_tallies();
     let mut sum: [u64; TALLY_WORDS] = RETIRED_TALLY.each_ref().map(|w| w.load(Ordering::Relaxed));
-    for &a in open.as_slice() {
-        // SAFETY: an address stays in the list only while its thread is alive,
+    for &ptr in open.as_slice() {
+        // SAFETY: an entry stays in the list only while its thread is alive,
         // and it leaves under the lock this holds.
-        let tally = unsafe { &*(a as *const Tally) };
+        let tally = unsafe { &*ptr };
         for (s, w) in sum.iter_mut().zip(tally.read()) {
             *s = s.wrapping_add(w);
         }
@@ -1325,6 +1360,23 @@ fn layout_for(payload: u64) -> Layout {
 #[inline]
 unsafe fn header(p: *mut u8) -> *mut Header {
     unsafe { p.sub(BURI_RT_HEADER).cast::<Header>() }
+}
+
+/// Reads the freelist next-pointer stored in a dead block's first header word,
+/// preserving pointer provenance under strict provenance.
+#[inline(always)]
+unsafe fn free_next(p: *mut u8) -> *mut u8 {
+    // SAFETY: `p` is a dead block on a cache freelist whose first header word
+    // was written by `set_free_next`.
+    unsafe { header(p).cast::<*mut u8>().read() }
+}
+
+/// Writes the freelist next-pointer into a dead block's first header word,
+/// preserving pointer provenance under strict provenance.
+#[inline(always)]
+unsafe fn set_free_next(p: *mut u8, next: *mut u8) {
+    // SAFETY: `p` is a dead block whose header is free to hold list linkage.
+    unsafe { header(p).cast::<*mut u8>().write(next) }
 }
 
 /// A fresh block with `payload` usable bytes, `rc == 1`, `cap == payload`.
@@ -1597,7 +1649,10 @@ const CACHE_FLAT_BYTES: u64 = 1 << 20;
 /// The floor a thread's share does not go under, however many threads there
 /// are. A cache too small to hold a loop's block is a cache that costs a branch
 /// and buys nothing.
+#[cfg(not(miri))]
 const CACHE_BYTES_FLOOR: u64 = 64 << 10;
+#[cfg(miri)]
+const CACHE_BYTES_FLOOR: u64 = 4 << 10;
 
 /// The threads whose caches are armed and not yet closed.
 static ARMED_CACHES: AtomicU64 = AtomicU64::new(0);
@@ -1642,7 +1697,10 @@ fn cache_budget() -> u64 {
 /// periods rather than the whole of `cache_budget()`. Measured on 200 000
 /// 64-byte blocks: **419 360 bytes retained before this slice, 25 600
 /// after.**
+#[cfg(not(miri))]
 const CACHE_SWEEP_OPS: u64 = 1024;
+#[cfg(miri)]
+const CACHE_SWEEP_OPS: u64 = 64;
 
 /// One thread's cache: a free-list head per exact payload size, the bytes
 /// they hold between them, and (G6) the decay state that gives them back.
@@ -1738,8 +1796,8 @@ struct Cache {
     /// abandoned tail is still `munmap`ed with the rest. The one exception is
     /// `copyAcross`'s step out of every arena and back, which keeps it
     /// ([`KEPT`]).
-    arena_at: usize,
-    arena_end: usize,
+    arena_at: *mut u8,
+    arena_end: *mut u8,
 }
 
 /// One exact payload size's free list.
@@ -1811,11 +1869,12 @@ impl Cache {
             self.limit = cache_budget();
             self.room = self.limit;
             self.until_sweep = CACHE_SWEEP_OPS;
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            #[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri)))]
             let _ = CACHE.try_with(|t| heap_slot::set(t));
             #[cfg(all(
                 target_os = "linux",
-                any(target_arch = "aarch64", target_arch = "x86_64")
+                any(target_arch = "aarch64", target_arch = "x86_64"),
+                not(miri)
             ))]
             let _ = CACHE.try_with(|t| heap_offset::set(t));
         }
@@ -1975,8 +2034,8 @@ impl Cache {
             }
             let raw = p.wrapping_sub(BURI_RT_HEADER);
             // SAFETY: every pointer in a slot is a dead block this file freed,
-            // of exactly `payload` usable bytes, whose `rc` holds the next one.
-            p = unsafe { (*header(p)).rc as *mut u8 };
+            // of exactly `payload` usable bytes, whose header holds the next one.
+            p = unsafe { free_next(p) };
             given += 1;
             raw
         };
@@ -2018,7 +2077,7 @@ impl Drop for CacheDrain {
 }
 
 fn drain_this_thread_cache() {
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri)))]
     heap_slot::set(std::ptr::null());
     walks_resume_here();
     if !MAIN_RETURNED.load(Ordering::Relaxed) {
@@ -2140,8 +2199,8 @@ thread_local! {
                 until_sweep: 0,
                 sweeps: 0,
                 arena: 0,
-                arena_at: 0,
-                arena_end: 0,
+                arena_at: std::ptr::null_mut(),
+                arena_end: std::ptr::null_mut(),
             }),
             tally: Tally {
                 words: [const { AtomicU64::new(0) }; TALLY_WORDS],
@@ -2197,18 +2256,20 @@ thread_local! {
 /// the thread-local is read out of line, in [`heap_here`], for that reason.
 #[inline(always)]
 fn heap_fast() -> *const ThreadHeap {
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri)))]
     return heap_slot::get();
     #[cfg(all(
         target_os = "linux",
-        any(target_arch = "aarch64", target_arch = "x86_64")
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        not(miri)
     ))]
     return heap_offset::get();
     #[cfg(not(any(
-        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "macos", target_arch = "aarch64", not(miri)),
         all(
             target_os = "linux",
-            any(target_arch = "aarch64", target_arch = "x86_64")
+            any(target_arch = "aarch64", target_arch = "x86_64"),
+            not(miri)
         )
     )))]
     heap_here()
@@ -2216,10 +2277,11 @@ fn heap_fast() -> *const ThreadHeap {
 
 /// [`heap_fast`] where no register read stands in for the thread-local.
 #[cfg(not(any(
-    all(target_os = "macos", target_arch = "aarch64"),
+    all(target_os = "macos", target_arch = "aarch64", not(miri)),
     all(
         target_os = "linux",
-        any(target_arch = "aarch64", target_arch = "x86_64")
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        not(miri)
     )
 )))]
 #[inline(never)]
@@ -2247,7 +2309,8 @@ fn heap_here() -> *const ThreadHeap {
 /// thread on the slow path.
 #[cfg(all(
     target_os = "linux",
-    any(target_arch = "aarch64", target_arch = "x86_64")
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    not(miri)
 ))]
 mod heap_offset {
     use super::ThreadHeap;
@@ -2369,7 +2432,7 @@ mod heap_offset {
 
 /// This thread's [`ThreadHeap`] address, in a pthread key read straight from
 /// the thread's own data (`allocator::slot`).
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri)))]
 mod heap_slot {
     use super::ThreadHeap;
     use crate::allocator::slot::Slot;
@@ -2419,12 +2482,14 @@ fn alloc_cached<const ZEROED: bool>(payload: u64) -> *mut u8 {
 fn alloc_heap() -> *const ThreadHeap {
     #[cfg(all(
         target_os = "linux",
-        any(target_arch = "aarch64", target_arch = "x86_64")
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        not(miri)
     ))]
     return heap_offset::alloc();
     #[cfg(not(all(
         target_os = "linux",
-        any(target_arch = "aarch64", target_arch = "x86_64")
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        not(miri)
     )))]
     if gated(ALLOC_GATE) {
         std::ptr::null()
@@ -2631,7 +2696,7 @@ unsafe fn free_cached(p: *mut u8, t: *const ThreadHeap) {
     let slot = &mut cache.slots[cap as usize];
     // SAFETY: the block is dead, so its header is this file's to use as list
     // storage.
-    unsafe { (*header(p)).rc = slot.head as u64 };
+    unsafe { set_free_next(p, slot.head) };
     slot.head = p;
     slot.idle = 0;
     #[expect(clippy::indexing_slicing, reason = "as above")]
@@ -2695,8 +2760,8 @@ fn cache_take(t: &ThreadHeap, payload: u64) -> Option<*mut u8> {
         return None;
     }
     // SAFETY: every pointer in a slot is a block this file freed, of
-    // exactly `payload` usable bytes, whose `rc` holds the next one.
-    slot.head = unsafe { (*header(p)).rc as *mut u8 };
+    // exactly `payload` usable bytes, whose header holds the next one.
+    slot.head = unsafe { free_next(p) };
     // G6: the program wanted this size in this period, so the sweep
     // leaves the slot alone.
     slot.idle = 0;
@@ -2742,11 +2807,11 @@ fn scoped_alloc(payload: u64, zeroed: bool) -> Option<*mut u8> {
             let cache = unsafe { &mut *c.cache.get() };
             if cache.arena != 0 {
                 let need = block_bytes(payload);
-                if let Some(end) = cache.arena_at.checked_add(need)
-                    && end <= cache.arena_end
-                {
-                    let raw = cache.arena_at as *mut u8;
-                    cache.arena_at = end;
+                let rem = cache.arena_end.addr().saturating_sub(cache.arena_at.addr());
+                if need <= rem {
+                    let raw = cache.arena_at;
+                    // SAFETY: `need <= rem`, so `raw.add(need)` stays inside the arena mapping.
+                    cache.arena_at = unsafe { raw.add(need) };
                     return Take::Bumped(raw);
                 }
                 return Take::Arena(cache.arena.wrapping_sub(1) as i64);
@@ -2763,8 +2828,8 @@ fn scoped_alloc(payload: u64, zeroed: bool) -> Option<*mut u8> {
                 return Take::Neither;
             }
             // SAFETY: every pointer in a slot is a block this file freed, of
-            // exactly `payload` usable bytes, whose `rc` holds the next one.
-            slot.head = unsafe { (*header(p)).rc as *mut u8 };
+            // exactly `payload` usable bytes, whose header holds the next one.
+            slot.head = unsafe { free_next(p) };
             // G6: the program wanted this size in this period, so the sweep
             // leaves the slot alone.
             slot.idle = 0;
@@ -2842,7 +2907,7 @@ unsafe fn cache_push_counted(p: *mut u8, cap: u64) -> bool {
         // SAFETY: the caller promises a dead block, so its header is this
         // file's to use as list storage.
         unsafe {
-            (*header(p)).rc = slot.head as u64;
+            set_free_next(p, slot.head);
         }
         slot.head = p;
         slot.idle = 0;
@@ -2868,42 +2933,43 @@ unsafe fn cache_push_slow(t: &ThreadHeap, p: *mut u8, cap: u64) -> bool {
     if cap > CACHE_MAX_PAYLOAD {
         return big_keep(t, p, cap);
     }
-    // SAFETY: this thread's own cell, and the caller's reference to it has
-    // ended.
-    let cache = unsafe { &mut *t.cache.get() };
     let bytes = slot_bytes(cap);
-    if bytes > cache.room {
+    // SAFETY: this thread's own cache; read before taking any long-lived `&mut`
+    // so `arm_freed` / `tick_freed` cannot alias an active `&mut Cache`.
+    if bytes > unsafe { (*t.cache.get()).room } {
         // Unarmed, closed or full: the one place a push asks after the
         // tally, and the arm below needs it open first.
         t.tally.seen(&freed(cap));
-        if cache.armed {
+        if unsafe { (*t.cache.get()).armed } {
             // G6: a refusal is still an operation. See `CACHE_SWEEP_OPS`.
-            // SAFETY: this thread's own heap; `cache` is not used again.
+            // SAFETY: this thread's own heap; no `&mut Cache` is live.
             unsafe { tick_freed(t) };
             return false;
         }
         // The thread's first free. Register the destructor that will drain
         // this cache, open it, and keep the block after all.
-        // SAFETY: this thread's own heap; `cache` is not used again.
+        // SAFETY: this thread's own heap; no `&mut Cache` is live.
         unsafe { arm_freed(t) };
-        // SAFETY: this thread's own cache, taken again after the arm.
-        let cache = unsafe { &mut *t.cache.get() };
-        if bytes > cache.room {
+        if bytes > unsafe { (*t.cache.get()).room } {
             return false;
         }
     }
-    let Some(slot) = cache.slots.get_mut(cap as usize) else {
-        return false;
-    };
-    // SAFETY: the caller promises a dead block, so its header is this file's
-    // to use as list storage.
-    unsafe {
-        (*header(p)).rc = slot.head as u64;
+    {
+        // SAFETY: this thread's own cache; dropped before `tick_freed(t)`.
+        let cache = unsafe { &mut *t.cache.get() };
+        let Some(slot) = cache.slots.get_mut(cap as usize) else {
+            return false;
+        };
+        // SAFETY: the caller promises a dead block, so its header is this file's
+        // to use as list storage.
+        unsafe {
+            set_free_next(p, slot.head);
+        }
+        slot.head = p;
+        slot.idle = 0;
+        cache.room -= bytes;
     }
-    slot.head = p;
-    slot.idle = 0;
-    cache.room -= bytes;
-    // SAFETY: this thread's own heap; `cache` is not used again.
+    // SAFETY: this thread's own heap; `cache` borrow has ended.
     unsafe { tick_freed(t) };
     true
 }
@@ -2918,14 +2984,13 @@ unsafe fn cache_push_slow(t: &ThreadHeap, p: *mut u8, cap: u64) -> bool {
 /// `t` is this thread's heap, and no reference into its cache is live.
 #[inline(always)]
 unsafe fn tick_freed(t: &ThreadHeap) {
-    // SAFETY: the caller's promise; the reference ends before any call that
-    // takes `t`.
+    // SAFETY: the caller's promise; read `until_sweep` without holding a
+    // `&mut Cache` across calls that take `t`.
     unsafe {
-        let cache = &mut *t.cache.get();
-        match cache.until_sweep {
+        match (*t.cache.get()).until_sweep {
             0 => walks_resume_freed(t),
             1 => sweep_freed(t),
-            n => cache.until_sweep = n - 1,
+            n => (*t.cache.get()).until_sweep = n - 1,
         }
     }
 }
@@ -3424,12 +3489,14 @@ pub unsafe extern "C" fn buri_rt_free(p: *mut u8) {
     // folded into the heap's own offset, which reads zero while a bit is set.
     #[cfg(all(
         target_os = "linux",
-        any(target_arch = "aarch64", target_arch = "x86_64")
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        not(miri)
     ))]
     let t = heap_offset::free();
     #[cfg(not(all(
         target_os = "linux",
-        any(target_arch = "aarch64", target_arch = "x86_64")
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        not(miri)
     )))]
     let t = if gated(FREE_GATE) {
         std::ptr::null()
@@ -3677,25 +3744,33 @@ fn stack_pointer() -> usize {
 /// `w` is this thread's [`Walks`].
 #[inline(always)]
 unsafe fn walk_above(w: *const Walks) -> bool {
-    // SAFETY: the caller's promise.
-    let floor_not = unsafe { (*w).floor_not };
-    // On aarch64 the add reads the stack pointer itself and the branch reads
-    // its carry: an instruction fewer on every walk than copying the stack
-    // pointer out first.
-    #[cfg(target_arch = "aarch64")]
-    // SAFETY: compares two registers and branches; touches nothing else.
-    unsafe {
-        core::arch::asm!(
-            "cmn sp, {f}",
-            "b.lo {low}",
-            f = in(reg) floor_not,
-            low = label { return false },
-            options(nomem, nostack),
-        );
-        true
+    #[cfg(miri)]
+    {
+        let _ = w;
+        return true;
     }
-    #[cfg(not(target_arch = "aarch64"))]
-    stack_pointer().overflowing_add(floor_not).1
+    #[cfg(not(miri))]
+    {
+        // SAFETY: the caller's promise.
+        let floor_not = unsafe { (*w).floor_not };
+        // On aarch64 the add reads the stack pointer itself and the branch reads
+        // its carry: an instruction fewer on every walk than copying the stack
+        // pointer out first.
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: compares two registers and branches; touches nothing else.
+        unsafe {
+            core::arch::asm!(
+                "cmn sp, {f}",
+                "b.lo {low}",
+                f = in(reg) floor_not,
+                low = label { return false },
+                options(nomem, nostack),
+            );
+            true
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        stack_pointer().overflowing_add(floor_not).1
+    }
 }
 
 /// Walk `glue` over the block `p` and, for a release, free it, putting it off
@@ -3831,12 +3906,14 @@ unsafe fn walk_low(
 unsafe fn free_known(p: *mut u8, t: *const ThreadHeap) {
     #[cfg(all(
         target_os = "linux",
-        any(target_arch = "aarch64", target_arch = "x86_64")
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        not(miri)
     ))]
     let open = !heap_offset::free().is_null();
     #[cfg(not(all(
         target_os = "linux",
-        any(target_arch = "aarch64", target_arch = "x86_64")
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        not(miri)
     )))]
     let open = !gated(FREE_GATE);
     if open {
@@ -4903,7 +4980,8 @@ fn relatch(change: impl FnOnce()) {
     change();
     #[cfg(all(
         target_os = "linux",
-        any(target_arch = "aarch64", target_arch = "x86_64")
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        not(miri)
     ))]
     heap_offset::refresh();
 }
@@ -4944,12 +5022,18 @@ fn heap_check_decided() -> HeapCheck {
         // SAFETY: `heap_audit` is an `extern "C" fn()` taking no arguments
         // and returning normally, which is the whole of `atexit`'s
         // contract.
-        unsafe { atexit(heap_audit) };
+        #[cfg(not(miri))]
+        unsafe {
+            atexit(heap_audit)
+        };
     }
     if crate::counts::asked() {
         gate(GATE_COUNTS);
         // SAFETY: as `heap_audit` above.
-        unsafe { atexit(crate::counts::report) };
+        #[cfg(not(miri))]
+        unsafe {
+            atexit(crate::counts::report)
+        };
     }
     let byte = match mode {
         HeapCheck::Off => 1,
@@ -5866,7 +5950,7 @@ static ARENA_RELEASED_BYTES: AtomicU64 = AtomicU64::new(0);
 /// `blocks` are `(base, len)` as `usize` so the whole struct is `Send`: what
 /// travels is an address, and every use of it is inside this file.
 struct Arena {
-    blocks: Vec<(usize, usize)>,
+    blocks: Vec<(*mut u8, usize)>,
     /// Bytes handed out of the last block.
     cursor: usize,
     allocations: i64,
@@ -5876,6 +5960,14 @@ struct Arena {
     generation: u32,
     live: bool,
 }
+
+// SAFETY: `Arena` owns its `mmap`ed block pointers exclusively under `ARENAS`.
+unsafe impl Send for Arena {}
+
+/// A pooled `mmap`ed arena block, preserving pointer provenance across threads.
+struct ArenaBlock(*mut u8);
+// SAFETY: a pooled block is owned exclusively by `ARENA_POOL` until popped.
+unsafe impl Send for ArenaBlock {}
 
 /// Every arena this process has issued a handle for, live or not.
 ///
@@ -5899,7 +5991,7 @@ static ARENAS: Mutex<Vec<Arena>> = Mutex::new(Vec::new());
 /// of memory this runtime holds so that the common path makes no system call.
 /// Anything past the bound, and every mapping that is not a standard block, is
 /// `munmap`ed.
-static ARENA_POOL: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+static ARENA_POOL: Mutex<Vec<ArenaBlock>> = Mutex::new(Vec::new());
 
 /// How many standard blocks the pool keeps: 8, which is 512 KiB.
 ///
@@ -5908,7 +6000,7 @@ static ARENA_POOL: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 /// so a server answering one request per thread needs one block per thread.
 const ARENA_POOL_MAX: usize = 8;
 
-fn arena_pool<T>(f: impl FnOnce(&mut Vec<usize>) -> T) -> T {
+fn arena_pool<T>(f: impl FnOnce(&mut Vec<ArenaBlock>) -> T) -> T {
     let mut guard = match ARENA_POOL.lock() {
         Ok(g) => g,
         Err(poisoned) => poisoned.into_inner(),
@@ -5976,9 +6068,9 @@ fn arena_block_len(bytes: usize) -> usize {
 /// `len` bytes for an arena, counted into [`ARENA_BYTES`]: out of
 /// [`ARENA_POOL`] where it is a standard block and the pool has one, and out of
 /// the kernel otherwise.
-fn arena_map(len: usize) -> usize {
+fn arena_map(len: usize) -> *mut u8 {
     if len == BURI_RT_ARENA_BLOCK
-        && let Some(base) = arena_pool(Vec::pop)
+        && let Some(ArenaBlock(base)) = arena_pool(Vec::pop)
     {
         ARENA_BYTES.fetch_add(len as u64, Ordering::Relaxed);
         return base;
@@ -5998,7 +6090,7 @@ fn arena_map(len: usize) -> usize {
         buri_rt_abort_oom(len as u64);
     }
     ARENA_BYTES.fetch_add(len as u64, Ordering::Relaxed);
-    p as usize
+    p.cast::<u8>()
 }
 
 /// Reserves `bytes` from `a`, mapping another block when the current one
@@ -6128,7 +6220,7 @@ pub extern "C" fn buri_rt_alloc_arena_release(handle: i64) -> i64 {
                 if pool.len() >= ARENA_POOL_MAX {
                     return false;
                 }
-                pool.push(base);
+                pool.push(ArenaBlock(base));
                 true
             });
         if kept {
@@ -6144,7 +6236,7 @@ pub extern "C" fn buri_rt_alloc_arena_release(handle: i64) -> i64 {
         // crossings, leaving every arena first for exactly this reason. Both
         // reach a block through `buri_rt_copy_block`. Everything else the
         // arena held is dead: its count reached zero before this.
-        unsafe { munmap(base as *mut core::ffi::c_void, len) };
+        unsafe { munmap(base.cast::<core::ffi::c_void>(), len) };
     }
     if freed > 0 {
         ARENA_BYTES.fetch_sub(freed, Ordering::Relaxed);
@@ -6237,19 +6329,29 @@ fn current_arena() -> Option<i64> {
 /// `rt.rs` saves and restores one of these around a stack switch, because since
 /// B9 two tasks share a thread and the arena — and the bump window
 /// into it — belong to the task whose stack is running.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct ArenaSlot {
     biased: u64,
-    at: usize,
-    end: usize,
+    at: *mut u8,
+    end: *mut u8,
+}
+
+// SAFETY: a task runs on one thread at a time and its saved bump window moves
+// with the task when scheduled onto another thread.
+unsafe impl Send for ArenaSlot {}
+
+impl Default for ArenaSlot {
+    fn default() -> Self {
+        Self::NONE
+    }
 }
 
 impl ArenaSlot {
     /// A thread that is inside no scope, which is what one between tasks is.
     pub const NONE: ArenaSlot = ArenaSlot {
         biased: 0,
-        at: 0,
-        end: 0,
+        at: std::ptr::null_mut(),
+        end: std::ptr::null_mut(),
     };
 }
 
@@ -6314,8 +6416,8 @@ pub extern "C" fn buri_rt_alloc_arena_enter(handle: i64) -> i64 {
     // is [`Cache::arena_at`]'s stated cost of nesting.
     set_arena_slot_of_thread(ArenaSlot {
         biased: (handle as u64).wrapping_add(1),
-        at: 0,
-        end: 0,
+        at: std::ptr::null_mut(),
+        end: std::ptr::null_mut(),
     });
     previous as i64
 }
@@ -6331,8 +6433,8 @@ pub extern "C" fn buri_rt_alloc_arena_leave(previous: i64) -> i64 {
     } else {
         set_arena_slot_of_thread(ArenaSlot {
             biased: previous as u64,
-            at: 0,
-            end: 0,
+            at: std::ptr::null_mut(),
+            end: std::ptr::null_mut(),
         });
     }
     previous
@@ -6386,12 +6488,13 @@ fn arena_block(handle: i64, payload: u64) -> Option<*mut u8> {
         Some((base, len))
     })?;
     // The rest of the mapping becomes this thread's window.
-    set_window(base.saturating_add(need), base.saturating_add(len));
-    Some(finish_with(base as *mut u8, payload, BURI_RT_CAP_ARENA))
+    // SAFETY: `need <= len`, so both endpoints lie within the `len`-byte mapping at `base`.
+    set_window(unsafe { base.add(need) }, unsafe { base.add(len) });
+    Some(finish_with(base, payload, BURI_RT_CAP_ARENA))
 }
 
 /// Points this thread's bump window at `[at, end)`.
-fn set_window(at: usize, end: usize) {
+fn set_window(at: *mut u8, end: *mut u8) {
     // SAFETY: this thread's own cell, and nothing derived from it escapes.
     let _ = CACHE.try_with(|c| unsafe {
         let cache = &mut *c.cache.get();
@@ -6760,10 +6863,12 @@ const MAP_ANON: i32 = 0x1000;
 #[cfg(not(target_os = "macos"))]
 const MAP_ANON: i32 = 0x20;
 /// `MAP_NORESERVE`: a mapped block's reserve is address space, not memory
-/// the system must promise.
-#[cfg(target_os = "macos")]
+/// the system must promise. Miri only supports `MAP_PRIVATE | MAP_ANON`.
+#[cfg(miri)]
+const MAP_NORESERVE: i32 = 0;
+#[cfg(all(target_os = "macos", not(miri)))]
 const MAP_NORESERVE: i32 = 0x40;
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(not(target_os = "macos"), not(miri)))]
 const MAP_NORESERVE: i32 = 0x4000;
 const MAP_FAILED: usize = usize::MAX;
 
@@ -7795,6 +7900,7 @@ mod tests {
     /// The write at `USABLE - 1` is the assertion that matters: it is the
     /// address one below the guard, so a block whose guard had been installed
     /// a page low would fault here instead of answering.
+    #[cfg(not(miri))]
     #[test]
     fn a_thread_stack_is_writable_up_to_its_guard_and_comes_back() {
         let a = buri_rt_stack_acquire();
@@ -7826,6 +7932,7 @@ mod tests {
     /// The case a single per-thread pointer would get wrong: an entry thunk
     /// inside another one would be handed the outer entry's base and would
     /// write its frames over the outer frames' live locals.
+    #[cfg(not(miri))]
     #[test]
     fn a_nested_acquire_is_a_different_block() {
         let outer = buri_rt_stack_acquire();
@@ -7851,6 +7958,7 @@ mod tests {
     }
 
     /// **Two threads get two stacks**, which is the whole reason this exists.
+    #[cfg(not(miri))]
     #[test]
     fn two_threads_do_not_share_a_stack() {
         let mine = buri_rt_stack_acquire();
@@ -7925,6 +8033,7 @@ mod tests {
     /// this is four independent draws against an alignment that used to be
     /// luck. Each is written at its last usable byte too, because a block
     /// whose guard moved with the base would fault there rather than answer.
+    #[cfg(not(miri))]
     #[test]
     fn every_live_thread_stack_is_aligned() {
         let blocks: Vec<*mut u8> = (0..4).map(|_| buri_rt_stack_acquire()).collect();
@@ -7956,6 +8065,7 @@ mod tests {
     /// the byte just above the guard and the last byte below the top — because
     /// a base that moved without its guard moving would fault at one of them
     /// rather than answer.
+    #[cfg(not(miri))]
     #[test]
     fn every_live_task_stack_is_aligned() {
         let stacks: Vec<(*mut u8, *mut u8)> =
@@ -7990,6 +8100,7 @@ mod tests {
     /// system call for a step that stayed shallow; these are the two cases it
     /// must not spare. The floor's 10 ms is
     /// `the_task_floor_fires_once_per_ten_milliseconds`.
+    #[cfg(not(miri))]
     #[test]
     fn a_task_stack_decommits_when_deep_and_on_a_floor() {
         let decommitted = || heap_stats().decommitted_bytes;
@@ -8030,6 +8141,7 @@ mod tests {
 
     /// **The task floor fires once per 10 ms**, however often its count comes
     /// round: each firing is a re-map that shoots down every thread's TLB.
+    #[cfg(not(miri))]
     #[test]
     fn the_task_floor_fires_once_per_ten_milliseconds() {
         let at = std::sync::atomic::AtomicI64::new(0);
@@ -8176,7 +8288,12 @@ mod tests {
     /// put blocks off past `WALK_DEPTH`.
     #[test]
     fn a_chain_deeper_than_the_stack_is_copied_and_released() {
-        const LENGTH: u64 = 200_000;
+        #[repr(C)]
+        struct ChainNode {
+            next: *mut u8,
+            value: u64,
+        }
+        const LENGTH: u64 = if cfg!(miri) { 64 } else { 200_000 };
         static RELEASED: AtomicU64 = AtomicU64::new(0);
         // A block is `[next, value]`.
         extern "C" fn release(p: *mut u8) {
@@ -8195,7 +8312,10 @@ mod tests {
                 for value in 0..LENGTH {
                     let p = buri_rt_alloc(16);
                     // SAFETY: a fresh block with 16 usable bytes.
-                    unsafe { p.cast::<[u64; 2]>().write([chain as u64, value]) };
+                    unsafe {
+                        p.cast::<ChainNode>()
+                            .write(ChainNode { next: chain, value })
+                    };
                     chain = p;
                 }
                 // SAFETY: `chain` is the head of a live chain this thread owns.
@@ -8204,9 +8324,9 @@ mod tests {
                 while !at.is_null() {
                     values -= 1;
                     // SAFETY: every block of the copy is live.
-                    let [next, value] = unsafe { at.cast::<[u64; 2]>().read() };
+                    let ChainNode { next, value } = unsafe { at.cast::<ChainNode>().read() };
                     assert_eq!(value, values, "the copy holds another value");
-                    at = next as *mut u8;
+                    at = next;
                 }
                 assert_eq!(values, 0, "the copy is another length");
                 RELEASED.store(0, Ordering::Relaxed);
@@ -8541,6 +8661,7 @@ mod tests {
     /// **The exit audit sees a block a still-running thread leaked**, and
     /// stays quiet when that thread freed everything. The thread is parked,
     /// not ended, when the process exits, so its tally is still open.
+    #[cfg(not(miri))]
     #[test]
     fn the_exit_audit_counts_threads_that_are_still_running() {
         if std::env::var_os("BURI_RT_TEST_ALONE").is_some() {
@@ -8598,6 +8719,7 @@ mod tests {
     /// those that have ended, and blocks freed on a thread other than the one
     /// that allocated them. Each thread counts into its own tally, so this is
     /// what a lost or doubled tally would break.
+    #[cfg(not(miri))]
     #[test]
     fn the_heap_counts_add_up_across_threads_that_come_and_go() {
         alone_in_a_process(
@@ -8727,7 +8849,7 @@ mod tests {
     fn a_drained_cache_gives_its_blocks_back() {
         without_the_heap_check("a_drained_cache_gives_its_blocks_back", || {
             const PAYLOAD: u64 = 64;
-            const N: usize = 20_000;
+            const N: usize = if cfg!(miri) { 200 } else { 20_000 };
 
             let mut before = BuriHeapStats {
                 live_blocks: 0,
@@ -8799,10 +8921,10 @@ mod tests {
     #[test]
     fn a_thread_that_ends_gives_its_cache_back() {
         without_the_heap_check("a_thread_that_ends_gives_its_cache_back", || {
-            const THREADS: usize = 16;
+            const THREADS: usize = if cfg!(miri) { 2 } else { 16 };
             // Under one sweep period each, so the *exit* rule is what is being
             // measured rather than the decay rule.
-            const PER_THREAD: usize = 1_000;
+            const PER_THREAD: usize = if cfg!(miri) { 24 } else { 1_000 };
             const PAYLOAD: u64 = 248;
 
             let (tx, rx) = std::sync::mpsc::channel();
@@ -8913,6 +9035,7 @@ mod tests {
     /// the counter, which is exact, and the resident set. That one runs in a
     /// process of its own: beside the crate's other tests it once saw a 48 MiB
     /// release come out as 20 MiB.
+    #[cfg(not(miri))]
     #[test]
     fn an_idle_thread_stack_gives_its_pages_back() {
         alone_in_a_process("an_idle_thread_stack_gives_its_pages_back", || {
@@ -9031,6 +9154,7 @@ mod tests {
     /// release that sees it armed makes no system call at all — so the pages
     /// the entry touched are still there when the next one arrives, which is
     /// the observable form of "nothing was refaulted".
+    #[cfg(not(miri))]
     #[test]
     fn a_shallow_entry_keeps_its_pages_and_makes_no_call() {
         let base = buri_rt_stack_acquire();
@@ -9067,6 +9191,7 @@ mod tests {
     /// guarantee rather than a tendency. The assertion is a `>=` because
     /// `decommitted_bytes` is process-wide and other tests release stacks too;
     /// what is exact is that nothing else can make it *smaller*.
+    #[cfg(not(miri))]
     #[test]
     fn a_thread_decommits_on_a_floor_even_when_nothing_looks_deep() {
         let mut before = BuriHeapStats {
@@ -9112,6 +9237,7 @@ mod tests {
     /// **A nested entry's block is not kept warm.** The retained set is one
     /// block per thread; the second one a thread is holding is a nested
     /// entry's and is decommitted the moment it comes back.
+    #[cfg(not(miri))]
     #[test]
     fn only_the_first_idle_block_is_retained() {
         let outer = buri_rt_stack_acquire();
@@ -9157,6 +9283,7 @@ mod tests {
     /// is then handed the retained one and gives it back without a decommit:
     /// what it wrote above the retained prefix is still there when the next
     /// entry is handed the same block.
+    #[cfg(not(miri))]
     #[test]
     fn an_entry_after_a_nested_one_is_not_decommitted() {
         let outer = buri_rt_stack_acquire();
@@ -9575,6 +9702,9 @@ mod tests {
             let q = buri_rt_copy_block(p, None);
             assert_eq!(buri_rt_rc(q), 1);
             buri_rt_free(q);
+            // Restore `p`'s count so the test cleans up its own allocation.
+            (*header(p)).rc = 1;
+            buri_rt_free(p);
         }
     }
 
@@ -10493,23 +10623,30 @@ mod tests {
     /// `net` and therefore no pool at all.
     #[test]
     fn a_marked_count_is_exact_under_many_threads() {
+        #[derive(Clone, Copy)]
+        struct SendPtr(*mut u8);
+        // SAFETY: shared block outlives the thread scope and uses atomic refcounts.
+        unsafe impl Send for SendPtr {}
+        unsafe impl Sync for SendPtr {}
+
         let _latch = latch();
-        const THREADS: usize = 8;
-        const ROUNDS: usize = 2000;
+        const THREADS: usize = if cfg!(miri) { 3 } else { 8 };
+        const ROUNDS: usize = if cfg!(miri) { 20 } else { 2000 };
         share_now();
         let p = buri_rt_alloc(32);
         // SAFETY: live, just allocated under the latch.
         assert_eq!(unsafe { count_and_mark(p) }, (1, true));
-        let shared = p as usize;
+        let shared = SendPtr(p);
         std::thread::scope(|scope| {
             for _ in 0..THREADS {
                 scope.spawn(move || {
+                    let shared = shared;
                     for _ in 0..ROUNDS {
                         // SAFETY: the block outlives this scope, and every
                         // increment is matched by the decrement below it.
                         unsafe {
-                            buri_rt_incref(shared as *mut u8);
-                            buri_rt_decref(shared as *mut u8, None);
+                            buri_rt_incref(shared.0);
+                            buri_rt_decref(shared.0, None);
                         }
                     }
                 });
