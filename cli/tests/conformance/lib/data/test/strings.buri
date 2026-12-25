@@ -203,7 +203,8 @@ test "trimEnd on a string with no trailing space is the identity" {
 }
 
 test "trim removes non-ASCII spaces mixed with ASCII ones at both ends" {
-    assert.equal(" \u{a0} \u{3000}hi\u{2028} \u{feff} ".trim(), "hi");
+    assert.equal(" \u{a0} \u{3000}hi\u{2028} \u{85} ".trim(), "hi");
+    assert.equal("\u{feff}hi\u{feff}".trim(), "\u{feff}hi\u{feff}");
 }
 
 test "trim of a string of non-ASCII spaces only is empty" {

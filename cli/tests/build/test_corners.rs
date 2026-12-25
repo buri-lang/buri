@@ -953,11 +953,10 @@ fn a_filtered_suite_with_a_missing_source_says_so() {
         .says("0 passed, 0 failed, 0 skipped, 1 failed to compile");
 }
 
-/// Under `--filter`, a suite whose source has no `.buri` extension, and so
-/// can't be read ahead of the compile, still skips the blocks the filter
-/// leaves out rather than building a binary with none in it.
+/// A non-`.buri` file listed in `test.sources` is refused when the build file
+/// is read rather than compiled as Buri source.
 #[test]
-fn a_filter_that_leaves_nothing_in_a_txt_source_skips_it() {
+fn a_non_buri_test_source_is_refused() {
     let scratch = Scratch::repo("corners-filtered-txt");
     library(
         &scratch,
@@ -972,13 +971,9 @@ fn a_filter_that_leaves_nothing_in_a_txt_source_skips_it() {
     .unwrap();
     scratch
         .run(&["test", "//lib/a"])
-        .ok()
-        .says("1 passed, 0 failed, 0 skipped");
-    scratch
-        .run(&["test", "//lib/a", "--filter=nothing"])
         .exits(1)
-        .says("0 passed, 0 failed, 1 skipped")
-        .says("no test name contains `nothing`");
+        .says("build-field-mismatch")
+        .says("test/t.txt");
 }
 
 /// A suite that asks for the native backend and reaches what it has no body

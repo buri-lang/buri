@@ -11,7 +11,7 @@ error: `self` may appear only as a function's first parameter [self-not-first]
 
 ```buri fail code=self-not-first use=errors
 fn scaled(factor: Int, self): Int {
-  self.side * factor
+    self.side * factor
 }
 ```
 

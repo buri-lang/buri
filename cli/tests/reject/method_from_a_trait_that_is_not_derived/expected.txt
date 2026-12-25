@@ -5,7 +5,7 @@ error: `State` has no method `show` [unknown-method]
    |                             ^^^^
    |
    = `show` comes from `Show`, which `State` does not implement; `derive Show for State;` generates it
-   = fix: check the spelling, or declare it in `impl State { ... }` in `//cmd/method_from_a_trait_that_is_not_derived/main.buri`, where the type is declared
+   = fix: add `derive Show for State;`
 
      Methods live only in the module that declares the receiver's type. Nothing
      can add a method from outside, so for a toolchain type the fix points at

@@ -157,6 +157,9 @@ fn select(
 
     let mut labels: Vec<String> = Vec::new();
     for argument in arguments {
+        if argument.is_empty() {
+            return Err("an empty path names nothing".to_string());
+        }
         if is_label(argument) {
             labels.push(argument.clone());
             continue;
@@ -440,7 +443,7 @@ fn format_all(args: &arguments::Args) -> i32 {
         println!("formatted {c}");
     }
     report(&unread, &refused, &unreadable);
-    0
+    i32::from(!unread.is_empty() || !refused.is_empty() || !unreadable.is_empty())
 }
 
 /// Lays out one source, build file or referenced file, or says why not.

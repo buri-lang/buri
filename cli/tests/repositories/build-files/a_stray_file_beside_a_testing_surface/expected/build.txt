@@ -1,7 +1,7 @@
 error: lib/widget/testing/extra.buri belongs to no library or binary, so nothing builds it [unused-source]
- --> lib/widget/BUILD.buri:1:1
+ --> lib/widget/testing/extra.buri:1:1
   |
-1 | library {
+1 | export fn extra(): Int {
   | ^
   |
   = fix: add it to the library's or the binary's `sources`, or delete it — `buri gen //lib/widget` does this automatically

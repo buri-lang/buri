@@ -24,7 +24,7 @@ edit {
 
 run {
   args: ["format"]
-  exit: 0
+  exit: 1
   golden: "format.txt"
 }
 

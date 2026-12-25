@@ -201,7 +201,9 @@ fn in_source(analyzed: &Analyzed, path: &Path, text: &str, cursor: u32) -> Vec<V
     candidates.extend(
         scope
             .visible()
-            .filter_map(|(name, sym)| Some((name.to_string(), symbols::symbol_of(sym)?))),
+            .filter_map(|(name, sym)| Some((name.to_string(), symbols::symbol_of(sym)?)))
+            // Traits are never values in expression scope.
+            .filter(|(_, symbol)| !matches!(symbol, Symbol::Trait(_))),
     );
     candidates.extend(namespaces(scope));
     // A `..spread` is a value: no type, trait or generic is written there.
@@ -400,6 +402,7 @@ fn locals_at(analyzed: &Analyzed, file: FileId, cursor: u32) -> Vec<(String, Sym
                 name: local.name.to_string(),
                 ty: local.ty,
                 span: local.span,
+                parameter,
             };
             out.push((local.name.to_string(), symbol));
         }
@@ -424,8 +427,46 @@ fn locals_at(analyzed: &Analyzed, file: FileId, cursor: u32) -> Vec<(String, Sym
 fn expected_enum(analyzed: &Analyzed, path: &Path, text: &str, cursor: u32) -> Option<TyConId> {
     field_enum(analyzed, path, text, cursor)
         .or_else(|| written_field_enum(analyzed, path, text, cursor))
+        .or_else(|| call_arg_enum(analyzed, path, text, cursor))
         .or_else(|| checked_enum(analyzed, path, cursor))
         .or_else(|| annotated_enum(analyzed, path, text, cursor))
+}
+
+/// The enum expected by the parameter of an enclosing call `callee(..., .)`.
+fn call_arg_enum(analyzed: &Analyzed, path: &Path, text: &str, cursor: u32) -> Option<TyConId> {
+    let (_, scope) = module_scope(analyzed, path)?;
+    let before = text.get(..cursor as usize)?;
+    // Walk backward to the enclosing unmatched `(` counting top-level commas.
+    let mut depth = 0u32;
+    let mut arg_index = 0usize;
+    let mut open = None;
+    for (idx, ch) in before.char_indices().rev() {
+        match ch {
+            ')' | ']' | '}' => depth = depth.saturating_add(1),
+            '(' | '[' | '{' if depth > 0 => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => arg_index = arg_index.saturating_add(1),
+            '(' => {
+                open = Some(idx);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let open = open?;
+    let head = before.get(..open)?.trim_end();
+    let callee = trailing_name(head);
+    if callee.is_empty() {
+        return None;
+    }
+    let fn_id = match scope.name(callee)? {
+        Sym::Fn(id) => *id,
+        _ => return None,
+    };
+    let tables = &analyzed.analysis.checked.tables;
+    let info = tables.fn_info(fn_id);
+    let param = info.params.get(arg_index)?;
+    let con = param.ty.head()?;
+    (!tables.tycon(con).variants().is_empty()).then_some(con)
 }
 
 /// The enum a struct literal's field is declared to hold, where the cursor is
@@ -1164,9 +1205,13 @@ fn module_paths(
         // `collect` leaves out `REPO.buri`: a repository's declaration is not a module.
         for rel in sources.into_iter().chain(schemas) {
             // A test source is a module nobody may name (`test-source-import`),
-            // and a file may not import itself.
+            // a file may not import itself, and an unlisted stray file is not
+            // part of any rule yet.
             let inside = rel.strip_prefix(&package_prefix).unwrap_or(&rel);
-            if inside.starts_with("test/") || rel == own_rel {
+            if inside.starts_with("test/")
+                || rel == own_rel
+                || ws.rule_of_file(package, inside).is_none()
+            {
                 continue;
             }
             // A surface was offered above, in the form an import of it takes.

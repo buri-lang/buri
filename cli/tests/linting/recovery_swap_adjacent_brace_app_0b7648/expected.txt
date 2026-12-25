@@ -2,7 +2,7 @@ error: this variant payload pattern is missing its closing `)` [unclosed-delimit
   --> lib/recovery_swap_adjacent_brace_app_0b7648/main.buri:41:20
    |
 41 |         .Err(_error=> ) 0,
-   |                    ^^
+   |                    ^
    |
   --> lib/recovery_swap_adjacent_brace_app_0b7648/main.buri:41:13
    |
@@ -10,13 +10,15 @@ error: this variant payload pattern is missing its closing `)` [unclosed-delimit
    |             ^ opened here
    |
    = fix: write `)` here
-error: a match arm is `pattern => expression` [missing-arrow]
-  --> lib/recovery_swap_adjacent_brace_app_0b7648/main.buri:41:24
+error: expected an expression, found `)` [unexpected-token]
+  --> lib/recovery_swap_adjacent_brace_app_0b7648/main.buri:41:23
    |
 41 |         .Err(_error=> ) 0,
-   |                        ^
+   |                       ^
    |
-   = fix: write `=>` here
+   = expected: an expression
+   = actual: `)`
+   = fix: write a value here
 warning: this drops a `Result` by hand [hand-rolled-ignore]
   --> lib/recovery_swap_adjacent_brace_app_0b7648/main.buri:25:5
    |

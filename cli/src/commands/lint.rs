@@ -175,10 +175,7 @@ fn findings_and_regenerable(
     listing: std::rc::Rc<crate::build::sources::Listing>,
 ) -> (Diagnostics, Regenerable) {
     let store = super::lint_cache::Store::open(&session.root, flags, listing);
-    let linting = Linting::before_build(session, targets, store).unwrap_or_else(|| {
-        crate::build::generators::prepare(session, flags, &crate::build::sources::Overlay::new());
-        Linting::start(session, targets, flags)
-    });
+    let linting = Linting::before_build(session, targets, store);
     linting.finish(session, targets, analyses, None)
 }
 
@@ -194,24 +191,12 @@ pub struct Linting {
 }
 
 impl Linting {
-    /// `None` where the catalogue would run generators the build doesn't,
-    /// which waits for a build that holds.
+    /// Recalls any cached lint records before a build runs.
     pub fn before_build(
         session: &mut Session,
         targets: &[TargetId],
-        mut store: super::lint_cache::Store,
-    ) -> Option<Linting> {
-        (crate::build::generators::all_prepared(&session.workspace)
-            || !needs_every_generator(session, targets, &store.listing()))
-        .then(|| Linting::recall(session, targets, store))
-    }
-
-    fn start(session: &mut Session, targets: &[TargetId], flags: &arguments::Flags) -> Linting {
-        let store = super::lint_cache::Store::open(
-            &session.root,
-            flags,
-            std::rc::Rc::new(crate::build::sources::Listing::of(&session.root)),
-        );
+        store: super::lint_cache::Store,
+    ) -> Linting {
         Linting::recall(session, targets, store)
     }
 
@@ -267,7 +252,11 @@ impl Linting {
             None => Shared::of(session, &unanswered),
         };
         let mut diagnostics = Diagnostics::new();
-        let mut packages = Packages::listed(store.listing());
+        let listing = store.listing();
+        for package in targets.iter().map(|t| t.package).collect::<BTreeSet<_>>() {
+            register_unlisted(session, package, Some(&listing));
+        }
+        let mut packages = Packages::listed(listing);
         let mut spoken = Spoken::default();
         let mut regenerable = Regenerable::default();
         for (target, recalled) in targets.iter().zip(recalled) {
@@ -424,6 +413,9 @@ pub fn reports(
     stop: impl Fn() -> bool,
 ) -> Vec<Report> {
     let mut shared = None;
+    for package in targets.iter().map(|t| t.package).collect::<BTreeSet<_>>() {
+        register_unlisted(session, package, None);
+    }
     let mut out = Vec::new();
     for target in targets {
         if stop() {
@@ -896,29 +888,17 @@ fn one_target(
 /// `listing` is the repository's, when the caller holds one, to read each
 /// package's files from rather than walking its directories.
 pub fn graph_errors(
-    session: &Session,
+    session: &mut Session,
     targets: &[TargetId],
     listing: Option<&crate::build::sources::Listing>,
 ) -> Diagnostics {
     let mut diagnostics = Diagnostics::new();
-    // A file only a check elsewhere reads looks unlisted until every
-    // generator has run, and a build runs only its own. One that failed may
-    // not have read all it would, such as the schema a broken input names.
-    let ws = &session.workspace;
-    let every_file = crate::build::generators::all_prepared(ws)
-        && !ws.targets().into_iter().any(|t| ws.generated.failed(t));
     let packages: BTreeSet<PackageId> = targets.iter().map(|t| t.package).collect();
     for package in packages {
+        register_unlisted(session, package, listing);
         let (sources, declared) = declared_sources(session, package);
         check_duplicate_sources(&sources, &mut diagnostics);
-        report_unlisted(
-            session,
-            package,
-            &declared,
-            every_file,
-            listing,
-            &mut diagnostics,
-        );
+        report_unlisted(session, package, &declared, listing, &mut diagnostics);
         check_listed_dependencies(session, package, &mut diagnostics);
     }
     let reached: BTreeSet<TargetId> = targets
@@ -1298,7 +1278,7 @@ fn check_sources_declared(
 ) {
     let (sources, declared) = declared_sources(session, package);
     check_duplicate_sources(&sources, diagnostics);
-    report_unlisted(session, package, &declared, true, listing, diagnostics);
+    report_unlisted(session, package, &declared, listing, diagnostics);
 }
 
 /// `duplicate-source`: a file listed more than once in a `sources`, at each
@@ -1366,9 +1346,27 @@ fn declared_sources(session: &Session, package: PackageId) -> (Listed, Listed) {
     (sources, declared)
 }
 
-/// The files of a package no rule lists, which `unused-source` reports: a
-/// `.buri` file, or a file wearing an extension one of the package's
-/// generators reads that is neither an input nor a schema a check read.
+/// Ensures every unlisted `.buri` file in `package` has a `FileId` in
+/// `session.map` so `unused-source` can anchor directly on the file itself.
+pub fn register_unlisted(
+    session: &mut Session,
+    package: PackageId,
+    listing: Option<&crate::build::sources::Listing>,
+) {
+    let (_, declared) = declared_sources(session, package);
+    let unlisted = unlisted_files(session, package, &declared, listing);
+    let dir = session.workspace.package(package).dir.clone();
+    for rel in unlisted {
+        let name = session.workspace.file_in(package, &rel);
+        if session.map.find(&name).is_none() {
+            let abs = dir.join(&rel);
+            let text = std::fs::read_to_string(&abs).unwrap_or_default();
+            session.map.add(name, abs, text);
+        }
+    }
+}
+
+/// The `.buri` files of a package no rule lists, which `unused-source` reports.
 fn unlisted_files(
     session: &Session,
     package: PackageId,
@@ -1376,21 +1374,44 @@ fn unlisted_files(
     listing: Option<&crate::build::sources::Listing>,
 ) -> Vec<String> {
     let p = session.workspace.package(package);
-    let mut on_disk = unclaimed(p, declared, package_files(session, package, listing));
-    if on_disk.is_empty() {
-        return on_disk;
+    let mut files = package_files(session, package, listing);
+    // Include any open/in-memory `.buri` buffers under this package that are
+    // not yet saved on disk, so an editor sees `unused-source` on them too.
+    let prefix = if p.path.is_empty() {
+        String::new()
+    } else {
+        format!("{}/", p.path)
+    };
+    for (_, file) in session.map.entries() {
+        let Some(rel) = file.name.strip_prefix(&prefix) else {
+            continue;
+        };
+        if !rel.ends_with(".buri")
+            || crate::build::regenerate::is_configuration(
+                rel.rsplit('/').next().unwrap_or_default(),
+            )
+            || is_in_subpackage(session, p, rel)
+        {
+            continue;
+        }
+        if !files.iter().any(|existing| existing == rel) {
+            files.push(rel.to_string());
+        }
     }
-    // A schema an input is checked against is read by the build, so it
-    // belongs to whichever rule lists that input.
-    let schemas: BTreeSet<String> = session
-        .workspace
-        .targets()
-        .into_iter()
-        .filter_map(|t| session.workspace.generated.outcome(t))
-        .flat_map(|o| o.reads)
-        .collect();
-    on_disk.retain(|rel| !schemas.contains(&session.workspace.rel_of(&p.dir.join(rel))));
-    on_disk
+    files.sort();
+    unclaimed(p, declared, files)
+}
+
+fn is_in_subpackage(session: &Session, p: &crate::build::workspace::Package, rel: &str) -> bool {
+    rel.match_indices('/').any(|(at, _)| {
+        rel.get(..at).is_some_and(|dir| {
+            let below = match p.path.as_str() {
+                "" => dir.to_string(),
+                own => format!("{own}/{dir}"),
+            };
+            session.workspace.package_by_path(&below).is_some()
+        })
+    })
 }
 
 /// The files of [`package_files`] no rule lists, before asking whether a
@@ -1420,47 +1441,35 @@ fn unclaimed(
     on_disk
 }
 
-/// Every file in a package `unused-source` could report, package-relative and
-/// sorted: from `listed`, the repository's listing, where it holds them all,
-/// and otherwise from one walk of the package's directory, which `listed`
-/// keeps.
-///
-/// The listing holds every `.buri` and `.proto`, so a package whose generators
-/// read another extension is walked, and so is one holding a directory the
-/// listing skipped, such as `node_modules`.
+/// Every `.buri` file in a package `unused-source` could report,
+/// package-relative and sorted: from `listed`, the repository's listing, where
+/// it holds them all, and otherwise from one walk of the package's directory.
 fn package_files(
     session: &Session,
     package: PackageId,
     listed: Option<&crate::build::sources::Listing>,
 ) -> Vec<String> {
     let p = session.workspace.package(package);
-    let extensions = generator_extensions(session, package);
     match listed {
-        Some(listed)
-            if extensions.is_empty() && !listed.skipped.iter().any(|s| s.starts_with(&p.dir)) =>
-        {
+        Some(listed) if !listed.skipped.iter().any(|s| s.starts_with(&p.dir)) => {
             listed_files(session, p, listed)
         }
         Some(listed) => (listed.walked.borrow_mut().entry(p.dir.clone()))
-            .or_insert_with(|| listing(&p.dir, &extensions))
+            .or_insert_with(|| listing(&p.dir))
             .clone(),
-        None => listing(&p.dir, &extensions),
+        None => listing(&p.dir),
     }
 }
 
-/// The files of [`listing`] for a package, read off the repository's listing:
-/// each under the package's directory but in no package below it, less the
-/// build files.
+/// The `.buri` files of [`listing`] for a package, read off the repository's
+/// listing: each under the package's directory but in no package below it,
+/// less the build files.
 fn listed_files(
     session: &Session,
     p: &crate::build::workspace::Package,
     listed: &crate::build::sources::Listing,
 ) -> Vec<String> {
     let start = listed.files.partition_point(|f| f < &p.dir);
-    let below = |dir: &str| match p.path.as_str() {
-        "" => dir.to_string(),
-        own => format!("{own}/{dir}"),
-    };
     listed
         .files
         .get(start..)
@@ -1468,45 +1477,20 @@ fn listed_files(
         .iter()
         .map_while(|f| f.strip_prefix(&p.dir).ok())
         .map(|rel| rel.to_string_lossy().into_owned())
-        .filter(|rel| {
-            !rel.match_indices('/').any(|(at, _)| {
-                rel.get(..at)
-                    .and_then(|dir| session.workspace.package_by_path(&below(dir)))
-                    .is_some()
-            })
-        })
+        .filter(|rel| rel.ends_with(".buri"))
+        .filter(|rel| !is_in_subpackage(session, p, rel))
         .filter(|rel| {
             !crate::build::regenerate::is_configuration(rel.rsplit('/').next().unwrap_or_default())
         })
         .collect()
 }
 
-/// What a package's generator inputs wear. A generator reads whatever it
-/// likes, so "every file belongs to a rule" cannot be asked of every file on
-/// disk — a README is nobody's. It can be asked of a file wearing an extension
-/// a generator in *this package* already reads: something declares `.units`
-/// here, so a second `.units` that nothing declares is an oversight rather
-/// than a document.
-pub fn generator_extensions(session: &Session, package: PackageId) -> BTreeSet<String> {
-    let mut extensions: BTreeSet<String> = BTreeSet::new();
-    for target in session.workspace.targets_of(package) {
-        for input in crate::build::generators::inputs(&session.workspace, target) {
-            if let Some((_, ext)) = input.rsplit_once('.') {
-                extensions.insert(ext.to_string());
-            }
-        }
-    }
-    extensions
-}
-
-/// The files under a package directory `unused-source` could report: every
-/// `.buri` but `BUILD.buri`, every `.proto`, and every file wearing one of
-/// `extensions`. Package-relative and sorted, from one listing of each
-/// directory; nothing is read. `buri test --watch` lists the same way, so it
-/// wakes exactly when this answer moves (buri-lang/buri#285).
-pub fn listing(dir: &Path, extensions: &BTreeSet<String>) -> Vec<String> {
+/// The `.buri` files under a package directory `unused-source` could report:
+/// every `.buri` except build/repo files, package-relative and sorted, from
+/// one listing of each directory; nothing is read.
+pub fn listing(dir: &Path) -> Vec<String> {
     let mut on_disk = Vec::new();
-    collect_package_sources(dir, "", extensions, &mut on_disk);
+    collect_package_sources(dir, "", &mut on_disk);
     on_disk
 }
 
@@ -1522,11 +1506,6 @@ pub fn directories_listed() -> usize {
 /// What the package rules read that no file in a target's closure stands for,
 /// so that a remembered answer holding them can be keyed on it too
 /// (buri-lang/buri#281).
-///
-/// A hash of the names [`package_files`] walks to, which moves when a file
-/// appears or goes away. And, when a file no rule of the package lists is not
-/// a `.buri`, every file each generator rule is worked out from: whether a
-/// check elsewhere reads it as a schema is then part of the answer.
 pub fn package_reads(session: &Session, package: PackageId) -> (u64, Vec<PathBuf>) {
     use std::hash::Hasher;
     let on_disk = package_files(session, package, None);
@@ -1535,104 +1514,40 @@ pub fn package_reads(session: &Session, package: PackageId) -> (u64, Vec<PathBuf
         hasher.write(rel.as_bytes());
         hasher.write_u8(0);
     }
-    let mut files = Vec::new();
-    if unclaimed(
-        session.workspace.package(package),
-        &declared_sources(session, package).1,
-        on_disk,
-    )
-    .iter()
-    .any(|rel| !rel.ends_with(".buri"))
-    {
-        for target in session.workspace.targets() {
-            files.extend(
-                crate::build::generators::worked_out_from(&session.workspace, target)
-                    .iter()
-                    .cloned(),
-            );
-        }
-        files.sort();
-        files.dedup();
-    }
-    (hasher.finish(), files)
+    (hasher.finish(), Vec::new())
 }
 
-/// Whether [`unlisted_files`] over these targets' packages has to know what
-/// every generator in the repository reads.
-///
-/// A file a generator's check reads is listed by the rule that read it, and
-/// `buri build` and `buri test` run only the generators of what they build
-/// (`generators::prepare_for`), so a package's schema read by a rule outside
-/// that set would look unlisted. Only a file that is not a `.buri` can be one,
-/// so a package with none of those unlisted needs nothing more.
-pub fn needs_every_generator(
-    session: &Session,
-    targets: &[TargetId],
-    listing: &crate::build::sources::Listing,
-) -> bool {
-    targets.iter().any(|t| {
-        unlisted_files(
-            session,
-            t.package,
-            &declared_sources(session, t.package).1,
-            Some(listing),
-        )
-        .iter()
-        .any(|rel| !rel.ends_with(".buri"))
-    })
-}
-
-/// `unused-source` for each file [`unlisted_files`] names, or only for each
-/// `.buri` one unless `every_file`.
+/// `unused-source` for each unlisted `.buri` file [`unlisted_files`] names,
+/// anchored at the start of that file.
 fn report_unlisted(
     session: &Session,
     package: PackageId,
     declared: &[(String, Span)],
-    every_file: bool,
     listing: Option<&crate::build::sources::Listing>,
     diagnostics: &mut Diagnostics,
 ) {
     let p = session.workspace.package(package);
     for rel in unlisted_files(session, package, declared, listing) {
-        if !every_file && !rel.ends_with(".buri") {
-            continue;
-        }
-        // Which field a file belongs in follows from what it is, and the fix
-        // has to say which — the rule is the same rule ("everything is
-        // declared"), so the code is the same code. Anything that is not a
-        // `.buri` is nobody's but a generator's, a schema included.
-        let field = if rel.ends_with(".buri") {
-            "sources"
-        } else {
-            "generators"
-        };
-        // And who makes the edit follows from the field. `buri gen` rewrites
-        // `sources`; it never writes `generators`, because nothing tells it
-        // which generator owns a file. A fix that offered `buri gen` for both
-        // sent a reader to a command that would leave the file exactly as it
-        // found it.
-        let how = if field == "sources" {
-            format!("`buri gen //{}` does this automatically", p.path)
-        } else {
-            "`buri gen` leaves `generators` alone, so write the entry by hand".to_string()
-        };
+        let name = session.workspace.file_in(package, &rel);
+        let span = session
+            .map
+            .find(&name)
+            .map_or(Span::point(p.build_file_id, 0), |id| Span::point(id, 0));
         diagnostics.push(
-            Diagnostic::templated("unused-source", Span::point(p.build_file_id, 0))
-                .with_bind("file", session.workspace.file_in(package, &rel))
-                .with_bind("field", field)
-                .with_bind("how", how),
+            Diagnostic::templated("unused-source", span)
+                .with_bind("file", name)
+                .with_bind("field", "sources")
+                .with_bind(
+                    "how",
+                    format!("`buri gen //{}` does this automatically", p.path),
+                ),
         );
     }
 }
 
-/// Every source under `dir`, as `prefix` followed by its path from `dir`. A
-/// directory that can't be read holds none.
-fn collect_package_sources(
-    dir: &Path,
-    prefix: &str,
-    extensions: &BTreeSet<String>,
-    out: &mut Vec<String>,
-) -> Option<()> {
+/// Every `.buri` source under `dir`, as `prefix` followed by its path from
+/// `dir`. A directory that can't be read holds none.
+fn collect_package_sources(dir: &Path, prefix: &str, out: &mut Vec<String>) -> Option<()> {
     let entries = std::fs::read_dir(dir).ok()?;
     LISTED.with(|n| n.set(n.get().saturating_add(1)));
     crate::profile::work(crate::profile::Work::PackageDirectoriesListed, 1);
@@ -1660,11 +1575,9 @@ fn collect_package_sources(
             if p.join("BUILD.buri").is_file() || crate::build::workspace::is_root(&p) {
                 continue;
             }
-            collect_package_sources(&p, &format!("{prefix}{name}/"), extensions, out);
+            collect_package_sources(&p, &format!("{prefix}{name}/"), out);
         } else if !crate::build::regenerate::is_configuration(&name)
-            && p.extension().is_some_and(|x| {
-                x == "buri" || x == "proto" || extensions.contains(&x.to_string_lossy().to_string())
-            })
+            && p.extension().is_some_and(|x| x == "buri")
         {
             out.push(format!("{prefix}{name}"));
         }
@@ -2259,7 +2172,7 @@ fn check_hygiene(
     for m in analysis.package_modules(own) {
         if !is_generated(m) {
             let text = Text::of(&lexes, m);
-            check_unused_imports(&lexes, &text, analysis, &unchecked, m, &held, diagnostics);
+            check_unused_imports(&lexes, &text, analysis, m, &held, diagnostics);
             // A function that ran on into the next one is long by the mistake.
             diagnostics.extend(
                 text.findings
@@ -3884,7 +3797,6 @@ fn check_unused_imports(
     lexes: &Lexes<'_>,
     read: &Text,
     analysis: &crate::compiler::driver::Analysis,
-    unchecked: &Unchecked,
     m: &ModuleData,
     held: &Held,
     diagnostics: &mut Diagnostics,
@@ -3893,27 +3805,7 @@ fn check_unused_imports(
     // names what it exports, so it *is* a use.
     let used = &read.used;
     let text = lexes.text(m.file);
-    // Where the toolchain could not read, a mistake that took the space from
-    // between two tokens has glued them into one word — `match (io` with its
-    // first two tokens swapped is `( matchio` — and the use is still written
-    // there, at one end of the longer word.
-    let unreadable = unchecked.unreadable(lexes, m);
-    let glued: Vec<&str> = idents_of(&lexes.lexical(m), m.file)
-        .filter(|at| {
-            unreadable
-                .iter()
-                .any(|r| at.start >= r.start && at.end <= r.end)
-        })
-        .map(|at| text.get(at.start as usize..at.end as usize).unwrap_or(""))
-        .collect();
-    let written = |name: &str| {
-        used.contains(name)
-            || glued.iter().any(|word| {
-                // The rest is empty only where the word is the name itself.
-                let rest = word.strip_prefix(name).or_else(|| word.strip_suffix(name));
-                rest.is_some_and(|rest| !rest.is_empty())
-            })
-    };
+    let written = |name: &str| used.contains(name);
     let tycons = &analysis.checked.tables.tycons;
     let held_here: BTreeSet<&str> = held
         .by_module

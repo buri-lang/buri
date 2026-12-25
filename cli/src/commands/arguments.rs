@@ -161,6 +161,11 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             continue;
         }
         if argument == "--" {
+            if known_command && !matches!(command.as_str(), "run" | "test") {
+                return Err(format!(
+                    "`buri {command}` does not take `--`; `buri run` and `buri test` do"
+                ));
+            }
             after_dashdash = true;
             continue;
         }

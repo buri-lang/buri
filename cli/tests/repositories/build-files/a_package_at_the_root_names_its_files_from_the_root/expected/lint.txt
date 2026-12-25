@@ -1,7 +1,7 @@
 error: flags.buri belongs to no library or binary, so nothing builds it [unused-source]
- --> BUILD.buri:1:1
+ --> flags.buri:1:1
   |
-1 | library {
+1 | /// Reached from `main.buri`, so it is the binary's.
   | ^
   |
   = fix: add it to the library's or the binary's `sources`, or delete it — `buri gen //` does this automatically
@@ -16,9 +16,9 @@ error: flags.buri belongs to no library or binary, so nothing builds it [unused-
       Don't silence the finding by ignoring the path.
 
 error: shape.buri belongs to no library or binary, so nothing builds it [unused-source]
- --> BUILD.buri:1:1
+ --> shape.buri:1:1
   |
-1 | library {
+1 | /// Reached from `lib.buri`, so it is the library's.
   | ^
   |
   = fix: add it to the library's or the binary's `sources`, or delete it — `buri gen //` does this automatically

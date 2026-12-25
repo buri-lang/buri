@@ -5,7 +5,7 @@ doc: "a `struct` that never closes ends at the declaration below it: buri format
 
 run {
   args: ["format"]
-  exit: 0
+  exit: 1
   golden: "format.txt"
 }
 

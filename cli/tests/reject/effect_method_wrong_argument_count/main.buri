@@ -1,8 +1,8 @@
-// EXPECT: takes 1 argument, but 2 were given
+// EXPECT: `Stdout` is an effect, so `println` is not called on a context
 //
-// An effect is performed through a function rather than a method, and that is
-// one diagnostic. The count is still checked underneath it, against the
-// effect's own declaration, so the fix prints what the method takes.
+// An effect is performed through a function rather than a method; once
+// `effect-method-call` is reported, checking stops so internal method
+// signatures do not cascade.
 from "platform/effect" import { IoError, Stdout };
 
 fn announce<C: Stdout>(ctx: C, what: Str): Result<(), IoError> {

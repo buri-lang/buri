@@ -1,18 +1,3 @@
-error: a `Result` may not be discarded [result-discarded]
- --> cmd/effect_method_on_a_context/main.buri:7:3
-  |
-7 |   let _ = ctx.println("ready");
-  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  |
-  = fix: consume it: `?` to propagate, `match` to handle both cases, `.withDefault(...)` to supply one — or, when you really mean to drop it, the explicit and greppable `.ignore()`
-
-    A Result can be thrown away in only two places: bound to _ in a let, or left
-    as an expression statement. Both are this error, so .ignore() is the one
-    spelling of a deliberate drop, and buri lint reports it as ignored-result.
-
-    A _ anywhere in the pattern counts, so let (count, _) = (1, mayFail()); is
-    this error too.
-
 error: `Stdout` is an effect, so `println` is not called on a context [effect-method-call]
  --> cmd/effect_method_on_a_context/main.buri:7:15
   |

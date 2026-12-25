@@ -613,7 +613,7 @@ fn the_string_surface_matches_javascript() {
             // Scalar 2 of \"aé漢\" is U+6F22.
             "charat -1 28450\n",
             "charat-past 0\n",
-            // U+FEFF is JavaScript whitespace and is not Unicode `White_Space`.
+            // U+0085 (NEL) is Unicode `White_Space`.
             "trim [x]\n",
             "starts 1 ends 1 contains 1\n",
             // A *scalar* index, so the two-byte and three-byte prefixes count

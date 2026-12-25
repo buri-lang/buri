@@ -66,11 +66,10 @@ Two broken declarations written on one line stay on that line.
 A `//!` written below a declaration is the one mistake the formatter fixes: it
 moves the line to the top of the file, after the `//!` lines already there.
 
-`buri format` names each file it could only partly read, and each it couldn't
-read at all, such as one that isn't UTF-8, and each directory it couldn't
-open. `--check` exits `1` for a file that would change, a file with a syntax
-error, a file the formatter refused outright, or a file or directory it
-couldn't read.
+`buri format` names each file it could only partly read, each it couldn't
+read at all (such as one that isn't UTF-8), and each directory it couldn't
+open, and exits `1` when any of those occur. `--check` also exits `1` for any
+file that would change.
 
 ## JSON files
 

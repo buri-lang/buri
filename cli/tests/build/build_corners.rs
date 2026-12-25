@@ -317,13 +317,12 @@ fn a_forced_test_that_lints_prepares_every_generator_again() {
         "\n    test {\n        sources: [\"test/a.buri\"]\n    }\n",
     );
     scratch.write("lib/a/test/a.buri", SUITE);
-    // A file no rule lists makes the lint want every rule's generated code.
-    scratch.write("lib/a/stray.json", "{}\n");
+    // An unlisted `.buri` file is refused up front by `unused-source` even on a forced run.
+    scratch.write("lib/a/stray.buri", "export fn stray(): Int { 1 }\n");
     scratch
         .run(&["test", "--force", "//lib/a"])
         .exits(1)
-        .says("1 passed, 0 failed")
-        .says_once("lib/a/stray.json");
+        .says_once("lib/a/stray.buri belongs to no library or binary");
 }
 
 /// The same forced test with no file left out of a rule: the lint has nothing

@@ -1259,6 +1259,7 @@ fn lint_codes_in(root: &std::path::Path, source: &str, code: &str) -> Result<Vec
     };
     let mut codes = Vec::new();
     for target in session.resolve_targets(&[])? {
+        crate::commands::lint::register_unlisted(&mut session, target.package, None);
         let analysis = crate::commands::lint::analysis_of(&mut session, target);
         let found = crate::commands::lint::findings_for_target(&session, target, &analysis);
         codes.extend(found.items.iter().filter_map(|d| d.code.clone()));
@@ -1664,7 +1665,7 @@ fn build_repository(root: &std::path::Path) -> Result<Vec<BuildError>, String> {
     // `buri build`. Every package is asked, so one walk of the repository
     // serves them all.
     let listing = crate::build::sources::Sources::at(root, flags.clone()).listing();
-    let graph = crate::commands::lint::graph_errors(&session, &targets, Some(&listing));
+    let graph = crate::commands::lint::graph_errors(&mut session, &targets, Some(&listing));
     let targets = if graph.has_errors() {
         Vec::new()
     } else {

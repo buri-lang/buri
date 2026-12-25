@@ -1,7 +1,7 @@
 error: lib/bad/stray.buri belongs to no library or binary, so nothing builds it [unused-source]
- --> lib/bad/BUILD.buri:1:1
+ --> lib/bad/stray.buri:1:1
   |
-1 | library {
+1 | export fn stray(): Int {
   | ^
   |
   = fix: add it to the library's or the binary's `sources`, or delete it — `buri gen //lib/bad` does this automatically

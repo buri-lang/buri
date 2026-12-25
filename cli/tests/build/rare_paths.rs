@@ -75,12 +75,12 @@ fn nothing_for(scratch: &Scratch, rel: &str) -> String {
     )
 }
 
-/// The editor asks which rule a file is in by its name first. A `lib.buri`,
-/// a `testing/lib.buri`, a `main.buri` or a `tool.buri` whose package has no
-/// such rule is in none, so nothing checks it and the server reports nothing
-/// in it, wrong as it is.
+/// An open unlisted `.buri` file — including an entry point name like
+/// `lib.buri` or `main.buri` in a package without that rule — is still
+/// analyzed by the language server and reports both its own type errors and
+/// `unused-source` (or `undeclared-testing-surface` for `testing/`).
 #[test]
-fn an_entry_point_s_name_in_a_package_without_its_rule_is_not_checked() {
+fn an_entry_point_s_name_in_a_package_without_its_rule_is_checked() {
     let scratch = Scratch::repo("rare-unnamed-entry-points");
     scratch.write("cmd/b/BUILD.buri", JS_BINARY);
     scratch.write("cmd/b/main.buri", NODE_MAIN);
@@ -104,8 +104,14 @@ fn an_entry_point_s_name_in_a_package_without_its_rule_is_not_checked() {
     run.ok()
         .says("//cmd/t has a testing/ directory and no `testing` block");
     for rel in wrong {
-        run.says(&nothing_for(&scratch, rel));
+        assert!(
+            !run.stdout.contains(&nothing_for(&scratch, rel)),
+            "{rel} should report its type error:\n{}",
+            run.stdout
+        );
     }
+    run.says("type-mismatch");
+    run.says("unused-source");
 }
 
 /// A platform is a known dependency label but no library, so a suite that
@@ -946,4 +952,265 @@ fn a_sweep_landing_on_a_repository_that_no_longer_opens_is_not_published() {
         .says("this repository will not open")
         .says(r#""swept":2"#)
         .silent_about("found `Str`");
+}
+
+/// CLI and compiler corner paths: unknown command with `--`, empty native test
+/// suite, typed `self` followed by another parameter, wrong argument count on a
+/// second trait in a module, and an effect method inside a contract within an
+/// effect implementation.
+#[test]
+fn cli_and_compiler_corner_paths() {
+    let scratch = Scratch::repo("rare-cli-compiler-corners");
+
+    // Unknown command followed by `--` reports the unknown command rather than
+    // rejecting `--`.
+    scratch.run(&["bogus", "--"]).exits(2).says("bogus");
+
+    // A test source with zero `test` items compiles and reports 0 tests cleanly.
+    scratch.write(
+        "lib/empty_suite/BUILD.buri",
+        "library {\n    test {\n        sources: [\"test/empty.buri\"]\n    }\n}\n",
+    );
+    scratch.write("lib/empty_suite/lib.buri", ONE);
+    scratch.write(
+        "lib/empty_suite/test/empty.buri",
+        "fn helper(): Int {\n    1\n}\n",
+    );
+    scratch.run(&["test", "//lib/empty_suite"]).ok();
+
+    // Typed `self` followed by a comma and another parameter recovers cleanly.
+    scratch.write("lib/typed_self/BUILD.buri", "library {\n}\n");
+    scratch.write(
+        "lib/typed_self/lib.buri",
+        "struct Box { x: Int }\nimpl Box {\n    fn area(self: 1, scale: Int): Int {\n        self.x * scale\n    }\n}\n",
+    );
+    scratch
+        .run(&["build", "//lib/typed_self"])
+        .exits(1)
+        .says("typed-self");
+
+    // Wrong argument count on a method of the second trait in a module.
+    scratch.write("lib/second_trait/BUILD.buri", "library {\n}\n");
+    scratch.write(
+        "lib/second_trait/lib.buri",
+        "trait First {\n    fn a(self): Int;\n}\ntrait Second {\n    fn m(self, x: Int): Int;\n}\nexport fn bad<T: Second>(v: T): Int {\n    v.m()\n}\n",
+    );
+    scratch
+        .run(&["build", "//lib/second_trait"])
+        .exits(1)
+        .says("argument-count");
+
+    // Calling a bound effect method inside a `requires` contract within an
+    // effect package triggers `effect-in-contract` via `check_contract_trait_purity`.
+    scratch.write("platform/effect/ping/BUILD.buri", "library {\n}\n");
+    scratch.write(
+        "platform/effect/ping/lib.buri",
+        "export effect Ping {\n    fn ping(self): Int;\n}\nexport fn check<P: Ping>(p: P): Int\n    requires (p.ping() > 0)\n{\n    p.ping()\n}\n",
+    );
+    scratch
+        .run(&["build", "//platform/effect/ping"])
+        .exits(1)
+        .says("effect-in-contract");
+}
+
+/// Language-server corner paths: derive implementations, effect hover,
+/// build-file semantic tokens (comments, bool/ident, escapes, range), nested
+/// and empty-callee dot-completions, match scrutinee vs arm dot-completions,
+/// unplaceable and whitespace-only code actions, empty-rule unlisted files,
+/// repo-root stray files, invalid JSON-RPC params, and broken `REPO.buri` pull
+/// diagnostics (with and without `relatedDocumentSupport`).
+#[test]
+fn lsp_corner_paths() {
+    let scratch = Scratch::repo("rare-lsp-corners");
+    scratch.write(
+        "lib/a/BUILD.buri",
+        "library {\n    sources: [\"other.buri\"]\n}\n",
+    );
+    scratch.write(
+        "lib/a/other.buri",
+        "export fn other_file(): Int {\n    1\n}\n",
+    );
+    scratch.write(
+        "lib/a/lib.buri",
+        concat!(
+            "from \"core/equal\" import { Equal };\n", // 0
+            "from \"core/hash\" import { Hash };\n",   // 1
+            "export struct Foo {\n",                   // 2
+            "    export x: Int,\n",                    // 3
+            "}\n",                                     // 4
+            "derive Equal, Hash for Foo;\n",           // 5
+            "export struct Bar {\n",                   // 6
+            "    export y: Int,\n",                    // 7
+            "}\n",                                     // 8
+            "derive Equal for Bar;\n",                 // 9
+            "export effect Clock {\n",                 // 10
+            "    fn now(self): Int;\n",                // 11
+            "}\n",                                     // 12
+            "export enum Color {\n",                   // 13
+            "    Red,\n",                              // 14
+            "    Blue,\n",                             // 15
+            "}\n",                                     // 16
+            "fn take(n: Int, c: Color): Int {\n",      // 17
+            "    0\n",                                 // 18
+            "}\n",                                     // 19
+            "fn id(x: Int): Int {\n",                  // 20
+            "    x\n",                                 // 21
+            "}\n",                                     // 22
+            "export fn comp_match(c: Color): Int {\n", // 23
+            "    match (c) {\n",                       // 24
+            "        .Red => 0,\n",                    // 25
+            "        .Blue => 1,\n",                   // 26
+            "    }\n",                                 // 27
+            "}\n",                                     // 28
+            "export fn comp_scrut(): Int {\n",         // 29
+            "    match (id(.x)) {\n",                  // 30
+            "        0 => 0,\n",                       // 31
+            "        _ => 1,\n",                       // 32
+            "    }\n",                                 // 33
+            "}\n",                                     // 34
+            "export fn comp(c: Color): Int {\n",       // 35
+            "    let _ = take(id(1), .);\n",           // 36
+            "    let _ = ((.));\n",                    // 37
+            "    let _ = [.];\n",                      // 38
+            "    let _: Color = .;\n",                 // 39
+            "    0\n",                                 // 40
+            "}\n",                                     // 41
+        ),
+    );
+    // Duplicate source in BUILD.buri: `buri gen` deduplicates it with an empty
+    // diff summary, exercising the fallback code-action title.
+    scratch.write(
+        "lib/fmt/BUILD.buri",
+        "library {\n    sources: [\"a.buri\", \"a.buri\"]\n}\n",
+    );
+    scratch.write("lib/fmt/lib.buri", ONE);
+    scratch.write("lib/fmt/a.buri", "export fn a(): Int {\n    1\n}\n");
+    // Dual library+binary package with an unreachable orphan `.buri` file.
+    scratch.write("lib/both/BUILD.buri", "library {\n}\n\nbinary {\n}\n");
+    scratch.write("lib/both/lib.buri", ONE);
+    scratch.write("lib/both/main.buri", NODE_MAIN);
+    scratch.write(
+        "lib/both/orphan.buri",
+        "export fn orphan(): Int {\n    1\n}\n",
+    );
+    // Stray `.buri` files at repo root outside any package.
+    scratch.write("stray.buri", ONE);
+    scratch.write("stray2.buri", ONE);
+
+    let build_tokens_text = "# header comment\nlibrary {\n    # inner\n    flag: true\n    other: false\n    kind: JS\n    note: \"a\\\"b\"\n}\n";
+    let open_build = format!(
+        r#"{{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {{"textDocument": {{"uri": "file://<scratch>/lib/a/BUILD.buri", "languageId": "buri", "version": 1, "text": {}}}}}}}"#,
+        quoted(build_tokens_text)
+    );
+    let lines = vec![
+        INITIALIZE.to_string(),
+        INITIALIZED.to_string(),
+        did_open(&scratch, "lib/a/lib.buri"),
+        did_open(&scratch, "lib/fmt/BUILD.buri"),
+        did_open(&scratch, "lib/both/orphan.buri"),
+        // 0. Closed repo-root stray files BEFORE any target-None analysis is cached:
+        //    hover hits `!closure.contains(&path)`, empty-prefix completion hits `lexical("")`,
+        //    diagnostic caches `(root, None)` without `stray2.buri`, and documentLink on
+        //    `stray2.buri` hits missing `session.map` entry in `links::imports`.
+        r#"{"jsonrpc": "2.0", "id": 23, "method": "textDocument/hover", "params": {"textDocument": {"uri": "file://<scratch>/stray.buri"}, "position": {"line": 0, "character": 11}}}"#.to_string(),
+        r#"{"jsonrpc": "2.0", "id": 29, "method": "textDocument/completion", "params": {"textDocument": {"uri": "file://<scratch>/stray.buri"}, "position": {"line": 1, "character": 0}}}"#.to_string(),
+        r#"{"jsonrpc": "2.0", "id": 31, "method": "textDocument/diagnostic", "params": {"textDocument": {"uri": "file://<scratch>/stray.buri"}}}"#.to_string(),
+        r#"{"jsonrpc": "2.0", "id": 24, "method": "textDocument/documentLink", "params": {"textDocument": {"uri": "file://<scratch>/stray2.buri"}}}"#.to_string(),
+        // 1. textDocument/implementation on Foo (line 2, col 15) and Equal (line 5, col 8).
+        r#"{"jsonrpc": "2.0", "id": 10, "method": "textDocument/implementation", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/lib.buri"}, "position": {"line": 2, "character": 15}}}"#.to_string(),
+        r#"{"jsonrpc": "2.0", "id": 11, "method": "textDocument/implementation", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/lib.buri"}, "position": {"line": 5, "character": 8}}}"#.to_string(),
+        // 2. textDocument/hover on `effect Clock` (line 10, col 15).
+        r#"{"jsonrpc": "2.0", "id": 12, "method": "textDocument/hover", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/lib.buri"}, "position": {"line": 10, "character": 15}}}"#.to_string(),
+        // 3. Completions (while `lib/a/BUILD.buri` is still valid with `sources: ["other.buri"]`):
+        //    nested call arg, empty callee, bracket `[.]`, annotated enum, match scrutinee, match arm.
+        r#"{"jsonrpc": "2.0", "id": 15, "method": "textDocument/completion", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/lib.buri"}, "position": {"line": 36, "character": 25}}}"#.to_string(),
+        r#"{"jsonrpc": "2.0", "id": 16, "method": "textDocument/completion", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/lib.buri"}, "position": {"line": 37, "character": 15}}}"#.to_string(),
+        r#"{"jsonrpc": "2.0", "id": 30, "method": "textDocument/completion", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/lib.buri"}, "position": {"line": 38, "character": 14}}}"#.to_string(),
+        r#"{"jsonrpc": "2.0", "id": 17, "method": "textDocument/completion", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/lib.buri"}, "position": {"line": 39, "character": 20}}}"#.to_string(),
+        // Inside `match (id(.x))` scrutinee (before scrutinee.span.end) and inside `match (c)` arm `.Red` (after scrutinee.span.end).
+        r#"{"jsonrpc": "2.0", "id": 18, "method": "textDocument/completion", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/lib.buri"}, "position": {"line": 30, "character": 15}}}"#.to_string(),
+        r#"{"jsonrpc": "2.0", "id": 19, "method": "textDocument/completion", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/lib.buri"}, "position": {"line": 25, "character": 9}}}"#.to_string(),
+        // 4. Open modified BUILD.buri for semanticTokens/full and semanticTokens/range (narrow slice).
+        open_build,
+        r#"{"jsonrpc": "2.0", "id": 13, "method": "textDocument/semanticTokens/full", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/BUILD.buri"}}}"#.to_string(),
+        r#"{"jsonrpc": "2.0", "id": 14, "method": "textDocument/semanticTokens/range", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/BUILD.buri"}, "range": {"start": {"line": 3, "character": 0}, "end": {"line": 4, "character": 15}}}}"#.to_string(),
+        // 5. Code action on duplicate-source BUILD.buri with empty gen summary.
+        r#"{"jsonrpc": "2.0", "id": 20, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "file://<scratch>/lib/fmt/BUILD.buri"}, "range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 30}}, "context": {"diagnostics": [{"code": "duplicate-source", "message": "duplicate", "range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 30}}}]}}}"#.to_string(),
+        // 6. Code action on unplaceable orphan in dual library+binary package.
+        r#"{"jsonrpc": "2.0", "id": 21, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "file://<scratch>/lib/both/orphan.buri"}, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}, "context": {"diagnostics": [{"code": "unused-source", "message": "unused", "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}}]}}}"#.to_string(),
+        // 8. Invalid JSON-RPC params (-32602) & empty file-op notifications.
+        r#"{"jsonrpc": "2.0", "id": 25, "method": "textDocument/codeAction", "params": {}}"#.to_string(),
+        r#"{"jsonrpc": "2.0", "id": 26, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/lib.buri"}}}"#.to_string(),
+        r#"{"jsonrpc": "2.0", "id": 27, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/lib.buri"}, "range": {"start": {"line": 0, "character": 0}}}}"#.to_string(),
+        r#"{"jsonrpc": "2.0", "id": 28, "method": "textDocument/selectionRange", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/lib.buri"}}}"#.to_string(),
+        r#"{"jsonrpc": "2.0", "method": "workspace/didDeleteFiles", "params": {}}"#.to_string(),
+        r#"{"jsonrpc": "2.0", "method": "workspace/didRenameFiles", "params": {}}"#.to_string(),
+        SHUTDOWN.to_string(),
+        EXIT.to_string(),
+    ];
+    let run = scratch.run_with_stdin(&["lsp"], &session(&scratch, &lines));
+    run.ok()
+        .says(r#""character":23,"line":5"#)
+        .says(r#""character":17,"line":9"#)
+        .says(r#""id":29,"jsonrpc":"2.0","result":[]"#)
+        .says("effect Clock")
+        .says("write BUILD.buri as `buri gen` would")
+        .says("-32602");
+
+    // Package with empty BUILD.buri (target == None) + open unlisted `.buri`.
+    let empty_pkg = Scratch::repo("rare-lsp-empty-pkg");
+    empty_pkg.write("lib/empty/BUILD.buri", "\n");
+    empty_pkg.write("lib/empty/extra.buri", ONE);
+    let empty_lines = vec![
+        INITIALIZE.to_string(),
+        INITIALIZED.to_string(),
+        did_open(&empty_pkg, "lib/empty/extra.buri"),
+        r#"{"jsonrpc": "2.0", "id": 2, "method": "textDocument/hover", "params": {"textDocument": {"uri": "file://<scratch>/lib/empty/extra.buri"}, "position": {"line": 0, "character": 11}}}"#.to_string(),
+        SHUTDOWN.to_string(),
+        EXIT.to_string(),
+    ];
+    empty_pkg
+        .run_with_stdin(&["lsp"], &session(&empty_pkg, &empty_lines))
+        .ok()
+        .says("fn one(): Int");
+
+    // Unreadable (non-UTF-8) REPO.buri triggers `load_error` in pull
+    // diagnostics (with and without relatedDocumentSupport) and lexical
+    // fallback completion with an empty prefix.
+    let broken = Scratch::repo("rare-lsp-broken-repo");
+    std::fs::write(broken.path("REPO.buri"), b"# \xff\n").unwrap();
+    broken.write("lib/a/BUILD.buri", "library {\n}\n");
+    broken.write("lib/a/lib.buri", "export fn one(): Int {\n    1\n}\n");
+
+    let init_related = r#"{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": "file://<scratch>", "capabilities": {"textDocument": {"diagnostic": {"relatedDocumentSupport": true}}}}}"#;
+    let related_lines = vec![
+        init_related.to_string(),
+        INITIALIZED.to_string(),
+        did_open(&broken, "lib/a/lib.buri"),
+        r#"{"jsonrpc": "2.0", "id": 2, "method": "textDocument/diagnostic", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/lib.buri"}}}"#.to_string(),
+        r#"{"jsonrpc": "2.0", "id": 3, "method": "textDocument/diagnostic", "params": {"textDocument": {"uri": "file://<scratch>/REPO.buri"}}}"#.to_string(),
+        r#"{"jsonrpc": "2.0", "id": 4, "method": "workspace/diagnostic", "params": {"previousResultIds": []}}"#.to_string(),
+        // Empty-prefix completion when analysis cannot load -> lexical("") early return.
+        r#"{"jsonrpc": "2.0", "id": 5, "method": "textDocument/completion", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/lib.buri"}, "position": {"line": 1, "character": 0}}}"#.to_string(),
+        SHUTDOWN.to_string(),
+        EXIT.to_string(),
+    ];
+    broken
+        .run_with_stdin(&["lsp"], &session(&broken, &related_lines))
+        .ok()
+        .says("relatedDocuments")
+        .says("REPO.buri");
+
+    let plain_lines = vec![
+        INITIALIZE.to_string(),
+        INITIALIZED.to_string(),
+        did_open(&broken, "lib/a/lib.buri"),
+        r#"{"jsonrpc": "2.0", "id": 2, "method": "textDocument/diagnostic", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/lib.buri"}}}"#.to_string(),
+        SHUTDOWN.to_string(),
+        EXIT.to_string(),
+    ];
+    broken
+        .run_with_stdin(&["lsp"], &session(&broken, &plain_lines))
+        .ok()
+        .says("REPO.buri");
 }

@@ -14,7 +14,7 @@ instantiation_tags: 3513 bytes artifact, 1028 generated
 int_match: 3123 bytes artifact, 861 generated
 interpolation: 3124 bytes artifact, 1079 generated
 interpreter: 7310 bytes artifact, 8269 generated
-json_derive: 18860 bytes artifact, 6975 generated
+json_derive: 19006 bytes artifact, 6975 generated
 lazy_load: 3390 bytes artifact, 746 generated
 list_pattern_reused: 5158 bytes artifact, 2367 generated
 literals: 4029 bytes artifact, 948 generated
@@ -22,11 +22,11 @@ narrow_division_folded: 3316 bytes artifact, 357 generated
 nested_match: 3162 bytes artifact, 1195 generated
 nested_option: 10802 bytes artifact, 6713 generated
 number_spellings: 3328 bytes artifact, 977 generated
-option_result: 4421 bytes artifact, 2505 generated
+option_result: 4567 bytes artifact, 2505 generated
 or_patterns: 3095 bytes artifact, 1068 generated
 rebound_scrutinee: 2966 bytes artifact, 631 generated
 shared_constants: 3496 bytes artifact, 1439 generated
-stdlib_chain: 5515 bytes artifact, 1158 generated
+stdlib_chain: 5618 bytes artifact, 1158 generated
 str_match: 3078 bytes artifact, 748 generated
 structs: 3897 bytes artifact, 879 generated
 tail_closure: 5159 bytes artifact, 3156 generated
@@ -48,5 +48,5 @@ ui_theme: 56082 bytes artifact, 14898 generated
 ui_theme_and_computed: 56600 bytes artifact, 9698 generated
 unused_closure: 3279 bytes artifact, 642 generated
 
-total: 633333 bytes artifact, 200882 generated
+total: 633728 bytes artifact, 200882 generated
 largest function: 12140 bytes, ui_animation/$tree_render

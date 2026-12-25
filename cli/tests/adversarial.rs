@@ -719,6 +719,16 @@ fn a_hostile_command_line_is_a_usage_error() {
     for argv in cases {
         let run = s.run(&argv);
         survived(&run, &format!("`buri {}`", argv.join(" ")));
+        if argv != ["build", "//..."] && argv != ["docs", "error"] && argv != ["run"] {
+            assert_ne!(
+                run.code,
+                0,
+                "`buri {}` succeeded unexpectedly\nstdout:\n{}\nstderr:\n{}",
+                argv.join(" "),
+                run.stdout,
+                run.stderr
+            );
+        }
     }
 }
 
@@ -762,7 +772,7 @@ fn a_position_the_client_made_up_is_answered_rather_than_indexed() {
     let root = s.root.display().to_string();
     let uri = format!("file://{root}/app/main.buri");
     // `café 🙂` puts a two-byte and a four-byte character on line 3.
-    let text = "from \"node\" import { NodeHost };\n\nexport fn main(host: NodeHost): Result<(), Str> {\\n    let s = \\\"café 🙂\\\";\\n    .Ok(())\\n}\\n";
+    let text = "from \\\"node\\\" import { NodeHost };\\n\\nexport fn main(host: NodeHost): Result<(), Str> {\\n    let s = \\\"café 🙂\\\";\\n    .Ok(())\\n}\\n";
     let mut session = String::new();
     let mut push = |line: &str| {
         session.push_str(&format!("Content-Length: {}\r\n\r\n{line}", line.len()));
@@ -832,6 +842,11 @@ fn a_position_the_client_made_up_is_answered_rather_than_indexed() {
     let run = s.run_with_stdin(&["lsp"], session.as_bytes());
     survived(&run, "a session of made-up positions");
     run.exits(0);
+    assert!(
+        run.stderr.is_empty(),
+        "unexpected LSP stderr:\n{}",
+        run.stderr
+    );
 }
 
 /// The reader is recursive and the text arrives on a socket, so nesting is

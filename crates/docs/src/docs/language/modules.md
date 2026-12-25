@@ -3,7 +3,7 @@
 A source file is a module, named by its path from the repository root. The build
 system groups modules into **libraries** and **binaries**. Only the syntax is
 here; which module may import which is in
-[`crates/docs/src/docs/reference/build/overview.md`](./crates/docs/src/docs/reference/build/overview.md).
+[`crates/docs/src/docs/reference/build/overview.md`](../reference/build/overview.md).
 
 ### 4.1 Imports
 
@@ -91,7 +91,7 @@ without rewriting the imports inside it.
 transitively only what that file exports. `"//lib/money/cents.buri"` names an
 individual module inside it, which the build system permits only from within the
 same library. The visibility rules in
-[`crates/docs/src/docs/reference/build/libraries.md`](./crates/docs/src/docs/reference/build/libraries.md)
+[`crates/docs/src/docs/reference/build/libraries.md`](../reference/build/libraries.md)
 enforce the distinction.
 
 One path segment is reserved: **`testing`**. A module path containing it is
@@ -168,7 +168,7 @@ import it, so write both declarations if the module also uses it.
 Re-export is what makes a library's `lib.buri` a complete public surface. A name
 missing from it is unreachable from outside the library, both as a function and
 as a method
-([`crates/docs/src/docs/reference/build/libraries.md`](./crates/docs/src/docs/reference/build/libraries.md)).
+([`crates/docs/src/docs/reference/build/libraries.md`](../reference/build/libraries.md)).
 
 ### 4.3 Order
 

@@ -1,0 +1,21 @@
+error: this tuple pattern is missing its closing `)` [unclosed-delimiter]
+ --> main.buri:3:7
+  |
+3 |     (y=> ) y,
+  |       ^
+  |
+ --> main.buri:3:5
+  |
+3 |     (y=> ) y,
+  |     ^ opened here
+  |
+  = fix: write `)` here
+error: expected an expression, found `)` [unexpected-token]
+ --> main.buri:3:10
+  |
+3 |     (y=> ) y,
+  |          ^
+  |
+  = expected: an expression
+  = actual: `)`
+  = fix: write a value here

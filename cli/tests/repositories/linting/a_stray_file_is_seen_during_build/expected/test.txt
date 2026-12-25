@@ -1,11 +1,10 @@
-no test suites
-error: libs/shapes/stray.json belongs to no library or binary, so nothing builds it [unused-source]
- --> libs/shapes/BUILD.buri:1:1
+error: libs/shapes/stray.buri belongs to no library or binary, so nothing builds it [unused-source]
+ --> libs/shapes/stray.buri:1:1
   |
-1 | library {
+1 | export fn spare(): Int {
   | ^
   |
-  = fix: add it to the library's or the binary's `generators`, or delete it — `buri gen` leaves `generators` alone, so write the entry by hand
+  = fix: add it to the library's or the binary's `sources`, or delete it — `buri gen //libs/shapes` does this automatically
 
     Nothing builds or reaches this file, yet every reader has to work out
     whether it matters, and "where is this used" searches dead-end on it.

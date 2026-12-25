@@ -318,7 +318,7 @@ fn formatting_produces_the_expected_output() {
         }
     }
     let run = repo.run(&["format", "cases"]);
-    run.ok();
+    run.exits(1);
     for dir in &cases {
         let case = name(dir);
         let input = dir.join("input.buri");

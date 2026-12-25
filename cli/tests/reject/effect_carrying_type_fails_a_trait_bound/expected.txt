@@ -6,22 +6,6 @@ error: `Holder<a context>` carries an effect, so it does not satisfy `Equal` [ef
    |
    = a type is either part of the world or part of your data (SPEC 10.1), and that is what lets a lambda capture a `T: Ordered` without laundering a context (SPEC 10.6)
    = fix: pass a type that holds no capability, or drop the `Equal` bound
-error: a `Result` may not be discarded [result-discarded]
-  --> cmd/effect_carrying_type_fails_a_trait_bound/main.buri:22:3
-   |
-22 |   let _ = smuggler().inner.println("laundered through Equal");
-   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   |
-   = fix: consume it: `?` to propagate, `match` to handle both cases, `.withDefault(...)` to supply one — or, when you really mean to drop it, the explicit and greppable `.ignore()`
-
-     A Result can be thrown away in only two places: bound to _ in a let, or
-     left as an expression statement. Both are this error, so .ignore() is the
-     one spelling of a deliberate drop, and buri lint reports it as
-     ignored-result.
-
-     A _ anywhere in the pattern counts, so let (count, _) = (1, mayFail()); is
-     this error too.
-
 error: `Stdout` is an effect, so `println` is not called on a context [effect-method-call]
   --> cmd/effect_carrying_type_fails_a_trait_bound/main.buri:22:28
    |

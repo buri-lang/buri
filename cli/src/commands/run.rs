@@ -36,9 +36,8 @@ pub fn command_run(args: &arguments::Args) -> i32 {
         };
     // A graph that does not describe the code runs nothing, as it builds
     // nothing.
-    if session.print(&crate::commands::lint::graph_errors(
-        &session, &targets, None,
-    )) {
+    let graph = crate::commands::lint::graph_errors(&mut session, &targets, None);
+    if session.print(&graph) {
         return 1;
     }
     // Each binary with its outputs, which it always has: one it declares no
@@ -365,9 +364,8 @@ fn rebuild(
     let inputs = watch::inputs(&session, &[target]);
     // A graph that does not describe the code builds nothing, on a rebuild as
     // on the first build; the last page stays served.
-    if session.print(&crate::commands::lint::graph_errors(
-        &session, &targets, None,
-    )) {
+    let graph = crate::commands::lint::graph_errors(&mut session, &targets, None);
+    if session.print(&graph) {
         return watch::Pass {
             code: 1,
             inputs,

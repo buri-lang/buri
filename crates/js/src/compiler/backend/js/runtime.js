@@ -443,7 +443,11 @@ function $hashLeaf(h, x) {
   if (x === undefined) return $mix(h, 0);
   if (x !== null && typeof x === "object" && x.$n !== undefined) return $mix(h, x.$n + 1);
   if (typeof x === "string") {
-    for (let i = 0; i < x.length; i++) h = $mix(h, x.charCodeAt(i));
+    for (let i = 0; i < x.length; ) {
+      const cp = x.codePointAt(i);
+      h = $mix(h, cp);
+      i += cp > 0xffff ? 2 : 1;
+    }
     return h;
   }
   if (typeof x === "boolean") return $mix(h, x ? 1 : 0);
@@ -1748,16 +1752,20 @@ function $str_slice(s, a, b) {
   return h <= l ? "" : s.slice(t[l], t[h]);
 }
 
+const $wsStart = /^\p{White_Space}+/u;
+const $wsEnd = /\p{White_Space}+$/u;
+const $wsRun = /\p{White_Space}+/u;
+
 function $str_trim(s) {
-  return s.trim();
+  return s.replace($wsStart, "").replace($wsEnd, "");
 }
 
 function $str_trimStart(s) {
-  return s.trimStart();
+  return s.replace($wsStart, "");
 }
 
 function $str_trimEnd(s) {
-  return s.trimEnd();
+  return s.replace($wsEnd, "");
 }
 
 function $str_startsWith(s, p) {
@@ -1841,7 +1849,7 @@ const $i64Min = -(2n ** 63n);
 const $i64Max = 2n ** 63n - 1n;
 
 function $str_toInt(s) {
-  const t = s.trim();
+  const t = $str_trim(s);
   if (!/^[+-]?\d+$/.test(t)) return undefined;
   try {
     // `Int` is `I64` and holds its whole range here, so the only string this
@@ -1855,7 +1863,7 @@ function $str_toInt(s) {
 }
 
 function $str_toFloat(s) {
-  const t = s.trim();
+  const t = $str_trim(s);
   if (!/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(t)) return undefined;
   return $some(Number(t));
 }
@@ -1887,8 +1895,8 @@ function $str_lines(s, c) {
 }
 
 function $str_words(s, c) {
-  const trimmed = s.trim();
-  return trimmed === "" ? [] : trimmed.split(/\s+/);
+  const trimmed = $str_trim(s);
+  return trimmed === "" ? [] : trimmed.split($wsRun);
 }
 
 function $str_replace(s, c, a, b) {
@@ -1978,7 +1986,7 @@ function $character_isPrintable(c) {
 }
 
 function $character_isSpace(c) {
-  return /^\s$/u.test(c);
+  return /^\p{White_Space}$/u.test(c);
 }
 
 function $character_isUpper(c) {
@@ -12164,12 +12172,12 @@ function $host_testing_fsRead(h, p) {
   return p in f ? $ok($utf8Lossy(f[p])) : $err([0]);
 }
 
-// Sorted by path, which is `sort()`'s UTF-16 code-unit order and the one
-// `readDir` already uses. Files only: a directory holds no octets.
+// Sorted by path in Unicode scalar order (matching `$str_compare`).
+// Files only: a directory holds no octets.
 function $host_testing_fsSnapshot(h) {
   const f = $tslot(h).files;
   return Object.keys(f)
-    .sort()
+    .sort((a, b) => $str_compare(a, b) - 1)
     .map(function (k) {
       return [k, $utf8Lossy(f[k])];
     });
@@ -12214,7 +12222,7 @@ function $host_testing_fsReadDir(h, p) {
       if (rest && !out.includes(rest.split("/")[0])) out.push(rest.split("/")[0]);
     }
   }
-  return $host_testing_logged(s, ["readDir", p, ""], $ok(out.sort()));
+  return $host_testing_logged(s, ["readDir", p, ""], $ok(out.sort((a, b) => $str_compare(a, b) - 1)));
 }
 
 function $host_testing_fsReadFileBytes(h, p) {
@@ -12617,7 +12625,7 @@ function $host_testing_TestEnvironment_currentDirectory(self) {
 function $host_testing_TestEnvironment_allVariables(self) {
   const v = $slot(self).vars;
   return Object.keys(v)
-    .sort()
+    .sort((a, b) => $str_compare(a, b) - 1)
     .map(function (k) {
       return [k, v[k]];
     });

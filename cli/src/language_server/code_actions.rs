@@ -51,12 +51,18 @@ struct Action {
 /// that invokes actions from a palette rather than from a lightbulb, echoes
 /// nothing. So an empty context is answered from the server's own findings that
 /// intersect the range instead of with an empty list.
-pub fn list(state: &mut State, params: &Value) -> Value {
-    let Some(path) = super::uri_param(params) else {
-        return Value::Array(Vec::new());
-    };
+pub fn list(state: &mut State, params: &Value) -> Result<Value, &'static str> {
+    let path = super::uri_param(params).ok_or("missing or invalid `textDocument.uri`")?;
+    let start = params
+        .at("range.start")
+        .and_then(Position::from_json)
+        .ok_or("missing or invalid `range`")?;
+    let end = params
+        .at("range.end")
+        .and_then(Position::from_json)
+        .ok_or("missing or invalid `range`")?;
     if !kinds_wanted(params) {
-        return Value::Array(Vec::new());
+        return Ok(Value::Array(Vec::new()));
     }
     let mut asked: Vec<Value> = params
         .at("context.diagnostics")
@@ -64,23 +70,23 @@ pub fn list(state: &mut State, params: &Value) -> Value {
         .map(<[Value]>::to_vec)
         .unwrap_or_default();
     if asked.is_empty() {
-        asked = in_range(state, &path, params);
+        asked = in_range(state, &path, start, end);
     }
     let wanted: Vec<String> = asked
         .iter()
         .filter_map(|d| d.get("code").and_then(|c| c.as_str()).map(String::from))
         .collect();
     if wanted.is_empty() {
-        return Value::Array(Vec::new());
+        return Ok(Value::Array(Vec::new()));
     }
     let with_edits = !state.code_action_resolve;
     let uri = convert::uri_of(&path);
-    Value::Array(
+    Ok(Value::Array(
         found(state, &path, &wanted, with_edits)
             .iter()
             .map(|action| rendered(action, &uri, &asked))
             .collect(),
-    )
+    ))
 }
 
 /// Whether `context.only` leaves anything this server offers.
@@ -101,17 +107,8 @@ fn kinds_wanted(params: &Value) -> bool {
 ///
 /// A zero-width range — the cursor, which is what a palette invocation sends —
 /// counts as touching the finding it sits in.
-fn in_range(state: &mut State, path: &Path, params: &Value) -> Vec<Value> {
+fn in_range(state: &mut State, path: &Path, start: Position, end: Position) -> Vec<Value> {
     let Some(text) = state.text_of(path) else {
-        return Vec::new();
-    };
-    let Some(range) = params.get("range") else {
-        return Vec::new();
-    };
-    let Some(start) = range.get("start").and_then(Position::from_json) else {
-        return Vec::new();
-    };
-    let Some(end) = range.get("end").and_then(Position::from_json) else {
         return Vec::new();
     };
     let (from, to) = (
@@ -230,17 +227,13 @@ fn found(state: &mut State, path: &Path, wanted: &[String], with_edits: bool) ->
             continue;
         };
         let code = code.as_str();
+        // Only offer actions for findings anchored on *this* file.
+        if session.map.get(d.span.file).abs_path != path {
+            continue;
+        }
 
         // A finding that already knows its bytes.
         if !d.edits.is_empty() {
-            // In *this* file. The analysis behind `lint` is the whole closure,
-            // so a second file with a finding of the same code would otherwise
-            // be offered here — an action titled for one file carrying an edit
-            // to another, under a cursor in neither. The code alone was enough
-            // to tell two actions apart only while no closure had two.
-            if session.map.get(d.span.file).abs_path != path {
-                continue;
-            }
             let bytes: Vec<(u32, u32, u32, String)> = d
                 .edits
                 .iter()

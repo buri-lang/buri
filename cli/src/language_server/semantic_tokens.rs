@@ -36,7 +36,7 @@ use std::path::Path;
 /// A type added later goes on the end, where it costs no client its colours:
 /// `typeParameter` belongs beside `type` to read, and putting it there would
 /// have renumbered ten entries.
-pub const TYPES: [&str; 14] = [
+pub const TYPES: [&str; 15] = [
     "namespace",
     "type",
     "interface",
@@ -51,6 +51,7 @@ pub const TYPES: [&str; 14] = [
     "number",
     "operator",
     "typeParameter",
+    "parameter",
 ];
 
 /// The modifiers, read as a bitset in the same way.
@@ -78,7 +79,10 @@ const STRING: u32 = 10;
 const NUMBER: u32 = 11;
 const OPERATOR: u32 = 12;
 const TYPE_PARAMETER: u32 = 13;
+const PARAMETER: u32 = 14;
 
+/// `declaration` alone (used for function/lambda parameters).
+const DECLARATION: u32 = 0b01;
 /// `declaration` and `definition` together — see [`MODIFIERS`].
 const DECLARES: u32 = 0b11;
 /// `readonly`, the third bit.
@@ -114,6 +118,95 @@ pub fn encoded_range(
         .filter(|p| p.start < to && from < p.end)
         .collect();
     encode(text, &kept)
+}
+
+/// Every token in a `BUILD.buri` or `REPO.buri` file, encoded.
+pub fn encoded_build_file(text: &str) -> Vec<u32> {
+    encode(text, &build_file_pieces(text))
+}
+
+/// The same computation for a build file, filtered to what the range touches.
+pub fn encoded_build_file_range(text: &str, from: u32, to: u32) -> Vec<u32> {
+    let kept: Vec<Piece> = build_file_pieces(text)
+        .into_iter()
+        .filter(|p| p.start < to && from < p.end)
+        .collect();
+    encode(text, &kept)
+}
+
+fn build_file_pieces(text: &str) -> Vec<Piece> {
+    use crate::build::textproto;
+    fn collect_fields(text: &str, fields: &[textproto::Field], out: &mut Vec<Piece>) {
+        for field in fields {
+            split(
+                text,
+                field.name_span.start,
+                field.name_span.end,
+                PROPERTY,
+                0,
+                out,
+            );
+            collect_value(text, &field.value, out);
+        }
+    }
+    fn collect_value(text: &str, value: &textproto::Value, out: &mut Vec<Piece>) {
+        match value {
+            textproto::Value::Str(_, span) => split(text, span.start, span.end, STRING, 0, out),
+            textproto::Value::Int(_, span) => split(text, span.start, span.end, NUMBER, 0, out),
+            textproto::Value::Ident(written, span) => {
+                let kind = if written == "true" || written == "false" {
+                    KEYWORD
+                } else {
+                    ENUM_MEMBER
+                };
+                split(text, span.start, span.end, kind, 0, out);
+            }
+            textproto::Value::Message(msg, _) => collect_fields(text, &msg.fields, out),
+            textproto::Value::List(values, ..) => {
+                for v in values {
+                    collect_value(text, v, out);
+                }
+            }
+        }
+    }
+    let parsed = textproto::parse(text, FileId::NONE);
+    let mut out = Vec::new();
+    collect_fields(text, &parsed.document.fields, &mut out);
+    // Collect `#` line comments outside string literals.
+    let mut at = 0usize;
+    let bytes = text.as_bytes();
+    let mut in_string = false;
+    while let Some(&b) = bytes.get(at) {
+        if in_string {
+            if b == b'\\' {
+                at = at.saturating_add(2);
+                continue;
+            }
+            if b == b'"' {
+                in_string = false;
+            }
+            at = at.saturating_add(1);
+            continue;
+        }
+        if b == b'"' {
+            in_string = true;
+            at = at.saturating_add(1);
+            continue;
+        }
+        if b == b'#' {
+            let start = at as u32;
+            let end = text
+                .get(at..)
+                .and_then(|rest| rest.find('\n'))
+                .map_or(bytes.len(), |i| at.saturating_add(i));
+            split(text, start, end as u32, COMMENT, 0, &mut out);
+            at = end;
+            continue;
+        }
+        at = at.saturating_add(1);
+    }
+    out.sort_by_key(|p| (p.start, p.end));
+    out
 }
 
 /// The encoded array as the protocol's `uinteger[]`.
@@ -399,27 +492,32 @@ fn resolved(analyzed: &Analyzed, resolver: &symbols::Resolver, span: Span) -> Op
         Symbol::Type(_) | Symbol::Context(_) => TYPE,
         Symbol::Trait(_) => INTERFACE,
         Symbol::TraitMethod { .. } => METHOD,
+        Symbol::Local {
+            parameter: true, ..
+        } => PARAMETER,
         Symbol::Const(_) | Symbol::Local { .. } => VARIABLE,
         Symbol::Generic { .. } => TYPE_PARAMETER,
         Symbol::Field { .. } => PROPERTY,
         Symbol::Variant { .. } => ENUM_MEMBER,
         Symbol::Module(_) => NAMESPACE,
     };
-    // The declaration modifiers, decided by position rather than by kind: this
-    // token is the declaration exactly when it is the name the declaration
-    // wrote. Every other mention of the same symbol is a use.
-    //
-    // The comparison is against the *token*, not against `Found::span`, which
-    // for a trait method is the whole signature the cursor landed in. The file
-    // still comes from `Found`, because the lexer here numbers every buffer
-    // `FileId(0)` and the tables number them per session.
     let declared = symbols::declaration_name(analyzed, &found.symbol);
     let mut modifiers = if declared
         == (Span {
             file: found.span.file,
             ..span
         }) {
-        DECLARES
+        if matches!(
+            found.symbol,
+            Symbol::Local {
+                parameter: true,
+                ..
+            }
+        ) {
+            DECLARATION
+        } else {
+            DECLARES
+        }
     } else {
         0
     };

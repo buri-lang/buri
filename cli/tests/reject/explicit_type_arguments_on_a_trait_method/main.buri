@@ -1,0 +1,11 @@
+// EXPECT: this method takes 1 type argument, but 2 were given
+//
+// A trait method with its own type parameter counts explicit type arguments
+// against the method's own list rather than the trait's.
+trait Boxed {
+  fn cast<T>(self, fallback: T): T;
+}
+
+fn bad<B: Boxed>(b: B): Int {
+  b.cast<Int, Str>(1)
+}

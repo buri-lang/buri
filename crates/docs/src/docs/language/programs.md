@@ -30,12 +30,12 @@ An entry is a function a build file's `outputs` names, and `main` is the one it
 names by default. A binary may declare several — a page entering at `main` and a
 node program at `mainForNode`, out of one module — and each platform fixes the
 signature of the entry it calls
-([`crates/docs/src/docs/reference/build/build-files.md`](./crates/docs/src/docs/reference/build/build-files.md)).
+([`crates/docs/src/docs/reference/build/build-files.md`](../reference/build/build-files.md)).
 
 Nothing but the CLI can build a host, so there is no fake to pass an entry and
 nothing in it worth testing. Put logic you want to test in a function
 it calls, taking an ordinary bounded `ctx`
-([`crates/docs/src/docs/reference/build/testing.md`](./crates/docs/src/docs/reference/build/testing.md)).
+([`crates/docs/src/docs/reference/build/testing.md`](../reference/build/testing.md)).
 
 ### 11.1 Standard library conventions
 
@@ -56,7 +56,7 @@ variant of the same idea get different names. `splitOnce` returns two slices and
 is pure; `split` returns `[Str]` and allocates.
 
 The catalogue is not normative in v0.3 and is not here.
-[`crates/docs/src/docs/reference/standard-library.md`](./crates/docs/src/docs/reference/standard-library.md)
+[`crates/docs/src/docs/reference/standard-library.md`](../reference/standard-library.md)
 lists which modules there are, what each one costs, and what is deliberately
 absent. `buri docs core/list` renders a module from the source the compiler
 checked.
@@ -65,7 +65,7 @@ checked.
 
 A **test source** is a module the build system compiles into a test binary rather
 than into a library or a program. A build file declares which modules are test
-sources ([`crates/docs/src/docs/reference/build/testing.md`](./crates/docs/src/docs/reference/build/testing.md)).
+sources ([`crates/docs/src/docs/reference/build/testing.md`](../reference/build/testing.md)).
 `test` declarations are legal there and nowhere else, and so are imports of
 **test-only modules** — any module path containing a `testing` segment (Section
 4.1.1). A test source may not `export`, and no module may import one, so shared

@@ -50,11 +50,11 @@ export fn main(host: NativeHost): Result<(), Str> {
 }
 "#;
 
-/// FNV-1a over the text's UTF-16 code units, which is what JavaScript's
-/// `$hashInto` mixes.
+/// FNV-1a over the text's Unicode scalar values, which is what both backends'
+/// string hashers mix.
 fn fnv(s: &str) -> u64 {
-    let h = s.encode_utf16().fold(0x811c_9dc5u32, |h, unit| {
-        (h ^ u32::from(unit)).wrapping_mul(0x0100_0193)
+    let h = s.chars().fold(0x811c_9dc5u32, |h, c| {
+        (h ^ u32::from(c)).wrapping_mul(0x0100_0193)
     });
     u64::from(h)
 }

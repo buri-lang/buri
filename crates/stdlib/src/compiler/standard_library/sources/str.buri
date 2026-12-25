@@ -426,8 +426,7 @@ impl Str {
     /// The whitespace-separated words, with the empty pieces dropped — so
     /// leading, trailing and repeated whitespace makes no empty word.
     ///
-    /// Whitespace is `character.isSpace`, which is the set JavaScript's `\s`
-    /// matches.
+    /// Whitespace is `character.isSpace` (Unicode `White_Space`).
     export fn words<C: Allocator>(self, ctx: C): [Str];
 
     /// How many bytes this string takes in UTF-8, which is what `core/bytes`'

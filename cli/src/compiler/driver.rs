@@ -410,13 +410,37 @@ pub fn analyze_program(
     cache: &mut crate::parsing::parser::Cache,
     unit: &Unit,
 ) -> Analysis {
+    analyze_program_with_extra(ws, map, cache, unit, None)
+}
+
+/// Like [`analyze_program`], optionally also loading one unlisted repository
+/// `.buri` file `(module_path, rel, abs)` so the language server can check an
+/// open buffer before it is added to `BUILD.buri`.
+pub fn analyze_program_with_extra(
+    ws: Option<&Workspace>,
+    map: &mut SourceMap,
+    cache: &mut crate::parsing::parser::Cache,
+    unit: &Unit,
+    extra: Option<(&str, &str, std::path::PathBuf)>,
+) -> Analysis {
     analyze_on(
         ws,
         map,
         cache,
         Opening::Builtin,
         Scope::Repository,
-        |loader| loader.load_unit(unit),
+        |loader| {
+            loader.load_unit(unit);
+            if let Some((path, rel, abs)) = extra {
+                loader.load_file(
+                    path,
+                    rel,
+                    abs,
+                    crate::compiler::modules::Role::Source,
+                    crate::diagnostics::Span::NONE,
+                );
+            }
+        },
     )
 }
 
@@ -996,13 +1020,37 @@ pub fn analyze_bodies_in(
     unit: &Unit,
     files: &[FileId],
 ) -> Analysis {
+    analyze_bodies_in_with_extra(ws, map, cache, unit, files, None)
+}
+
+/// Like [`analyze_bodies_in`], optionally also loading one unlisted repository
+/// `.buri` file `(module_path, rel, abs)` so queries work before it is listed.
+pub fn analyze_bodies_in_with_extra(
+    ws: Option<&Workspace>,
+    map: &mut SourceMap,
+    cache: &mut crate::parsing::parser::Cache,
+    unit: &Unit,
+    files: &[FileId],
+    extra: Option<(&str, &str, std::path::PathBuf)>,
+) -> Analysis {
     analyze_on(
         ws,
         map,
         cache,
         Opening::Builtin,
         Scope::Files(files),
-        |loader| loader.load_unit(unit),
+        |loader| {
+            loader.load_unit(unit);
+            if let Some((path, rel, abs)) = extra {
+                loader.load_file(
+                    path,
+                    rel,
+                    abs,
+                    crate::compiler::modules::Role::Source,
+                    crate::diagnostics::Span::NONE,
+                );
+            }
+        },
     )
 }
 

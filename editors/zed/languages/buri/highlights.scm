@@ -38,9 +38,9 @@
   (self_expression)
   (ctx_expression)
   (return_expression)
-  (self_type)
   (self_parameter)
 ] @variable.builtin
+(self_type) @type.builtin
 (ctx_parameter "ctx" @variable.builtin)
 (let_statement "ctx" @variable.builtin)
 

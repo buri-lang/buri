@@ -365,30 +365,11 @@ impl Pieces {
     }
 }
 
-/// JavaScript's `WhiteSpace` and `LineTerminator`, which is what `String.trim`
-/// removes — and which is *not* Unicode `White_Space`.
-///
-/// ECMA-262 §12.2: the two sets differ in both directions. U+FEFF (ZWNBSP) is
-/// JavaScript whitespace and is not `White_Space`; U+0085 (NEL) is
-/// `White_Space` and is not JavaScript whitespace. Using Rust's
-/// `char::is_whitespace` would therefore trim a different string in two places,
-/// and "a different string in two places" is exactly the class of divergence
-/// between the backends that must not exist.
-fn is_js_space(c: char) -> bool {
-    matches!(
-        c,
-        '\u{9}'..='\u{d}'
-            | '\u{20}'
-            | '\u{a0}'
-            | '\u{1680}'
-            | '\u{2000}'..='\u{200a}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{202f}'
-            | '\u{205f}'
-            | '\u{3000}'
-            | '\u{feff}'
-    )
+/// Unicode `White_Space`, matching `character.isSpace` and Rust's
+/// `char::is_whitespace`.
+#[inline]
+fn is_space(c: char) -> bool {
+    c.is_whitespace()
 }
 
 /// The ASCII bytes `String.trim` removes, tab to carriage return and space,
@@ -445,7 +426,7 @@ fn trim_range(bytes: &[u8], start: bool, end: bool) -> (usize, usize) {
         for chunk in rest.utf8_chunks() {
             let mut stopped = false;
             for c in chunk.valid().chars() {
-                if !is_js_space(c) {
+                if !is_space(c) {
                     stopped = true;
                     break;
                 }
@@ -472,7 +453,7 @@ fn trim_range(bytes: &[u8], start: bool, end: bool) -> (usize, usize) {
             let Some(c) = tail.chars().next() else {
                 break;
             };
-            if c.len_utf8() != to - back || !is_js_space(c) {
+            if c.len_utf8() != to - back || !is_space(c) {
                 break;
             }
             to = back;
@@ -1764,8 +1745,8 @@ pub unsafe extern "C" fn buri_rt_str_lines(
     unsafe { out.write(split_byte(base, ptr, s, ascii, b'\n')) }
 }
 
-/// `str.words(self, ctx) -> [Str]` — split on JavaScript whitespace (`\s`,
-/// matching `character.isSpace` and `$str_words`), dropping empty pieces.
+/// `str.words(self, ctx) -> [Str]` — split on Unicode `White_Space`
+/// (matching `character.isSpace` and `$str_words`), dropping empty pieces.
 ///
 /// # Safety
 /// `ptr` covers `len` bytes; `out` is writable and aligned for a [`BuriList`].
@@ -1845,7 +1826,7 @@ pub unsafe extern "C" fn buri_rt_str_words(
     for chunk in s.utf8_chunks() {
         for c in chunk.valid().chars() {
             let next = byte_at.saturating_add(c.len_utf8());
-            if is_js_space(c) {
+            if is_space(c) {
                 if let Some(start) = word_start.take() {
                     pieces.push((start, byte_at));
                 }
@@ -2784,13 +2765,11 @@ mod tests {
     }
 
     #[test]
-    fn the_javascript_whitespace_set_is_not_the_unicode_one() {
-        // In `White_Space` and not in JavaScript's: NEL.
-        assert!('\u{85}'.is_whitespace());
-        assert!(!is_js_space('\u{85}'));
-        // In JavaScript's and not in `White_Space`: the byte-order mark.
-        assert!(!'\u{feff}'.is_whitespace());
-        assert!(is_js_space('\u{feff}'));
+    fn the_whitespace_set_is_unicode_white_space() {
+        // In `White_Space`: NEL.
+        assert!(is_space('\u{85}'));
+        // Not in `White_Space`: the byte-order mark.
+        assert!(!is_space('\u{feff}'));
     }
 
     #[test]
@@ -3263,7 +3242,7 @@ mod tests {
         );
         assert_eq!(
             run("a\u{3000}b\u{a0}c\u{feff}d\u{85}e\u{200b}f"),
-            vec!["a", "b", "c", "d\u{85}e\u{200b}f"]
+            vec!["a", "b", "c\u{feff}d", "e\u{200b}f"]
         );
         let many: String = (0..25).map(|i| format!("w{i} ")).collect();
         let got = run(&many);

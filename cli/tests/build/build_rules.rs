@@ -394,8 +394,6 @@ fn regenerating_a_platform_or_an_unsaved_mistyped_build_file() {
             r#"{{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {{"textDocument": {{"uri": "file://<scratch>/lib/a/BUILD.buri", "languageId": "buri", "version": 1, "text": "{text}"}}}}}}"#
         )
     };
-    const APPLIED: &str =
-        r#"{"jsonrpc": "2.0", "id": "buri/applyEdit/1", "result": {"applied": true}}"#;
     let platform = command("platform/kit/platform.buri", "//platform/kit");
     scratch
         .run_with_stdin(
@@ -411,9 +409,16 @@ fn regenerating_a_platform_or_an_unsaved_mistyped_build_file() {
     let numbers = open("library {\n    visibility: [\"//...\"]\n    sources: [1]\n    test {\n        sources: [2]\n    }\n}\n");
     let library = command("lib/a/lib.buri", "//lib/a");
     scratch
-        .run_with_stdin(&["lsp"], &session(&scratch, &[INITIALIZE, INITIALIZED, &numbers, &library, APPLIED, SHUTDOWN, EXIT]))
+        .run_with_stdin(
+            &["lsp"],
+            &session(
+                &scratch,
+                &[INITIALIZE, INITIALIZED, &numbers, &library, SHUTDOWN, EXIT],
+            ),
+        )
         .ok()
-        .says(r#""newText":"library {\n    sources: [\"extra.buri\"]\n    visibility: [\"//...\"]\n    test {\n        sources: []\n    }\n}\n""#);
+        .says("`sources` holds strings")
+        .silent_about("workspace/applyEdit");
 
     let not_a_block = open("library: 1\n");
     scratch
@@ -432,7 +437,7 @@ fn regenerating_a_platform_or_an_unsaved_mistyped_build_file() {
             ),
         )
         .ok()
-        .says("//lib/a: BUILD.buri is already what buri gen would write")
+        .says("`library` holds a block")
         .silent_about("workspace/applyEdit");
 }
 

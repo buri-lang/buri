@@ -7,3 +7,11 @@ error: expected a type, found `)` [unexpected-token]
    = expected: a type
    = actual: `)`
    = fix: name a type here, as in `Int` or `[Str]`
+warning: `NodeHost` is imported but not used [unused-import]
+ --> lib/recovery_swap_adjacent_paren_app_2f35d8/main.buri:7:22
+  |
+7 | from "node" import { NodeHost };
+  |                      ^^^^^^^^
+  |
+  = an unused import adds a dependency nothing needs and makes the code harder to maintain
+  = fix: remove the import

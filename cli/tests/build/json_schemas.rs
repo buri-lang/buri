@@ -289,7 +289,6 @@ fn json_schema_paths() {
     said.sort();
     said.dedup();
     let want = [
-        "lib/p/BUILD.buri unused-source lib/p/chain100.schema.json belongs to no library or binary, so nothing builds it",
         "lib/p/bad.schema.json json-syntax this object is never closed",
         "lib/p/chain99.schema.json unknown-schema there is no schema at `lib/p/chain100.schema.json`",
         "lib/p/draft.json json-schema-draft-unsupported `http://json-schema.org/draft-07/schema#` is not JSON Schema 2020-12",

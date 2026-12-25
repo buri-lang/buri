@@ -1,7 +1,7 @@
 error: lib/tools/main.buri belongs to no library or binary, so nothing builds it [unused-source]
- --> lib/tools/BUILD.buri:1:1
+ --> lib/tools/main.buri:1:1
   |
-1 | # An empty rule is enough to start. It is also the whole of what this package
+1 | from "core/io" import * as io;
   | ^
   |
   = fix: add it to the library's or the binary's `sources`, or delete it — `buri gen //lib/tools` does this automatically

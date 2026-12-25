@@ -19,7 +19,7 @@ move {
 
 run {
   args: ["lint", "//libs/shapes"]
-  exit: 1
+  exit: 0
   golden: "stray.txt"
 }
 
@@ -59,7 +59,7 @@ move {
 
 run {
   args: ["lint", "//libs/shapes"]
-  exit: 1
+  exit: 0
   golden: "late.txt"
 }
 
@@ -70,7 +70,7 @@ move {
 
 run {
   args: ["lint", "//libs/shapes"]
-  exit: 1
+  exit: 0
   golden: "renamed.txt"
 }
 
@@ -81,7 +81,7 @@ move {
 
 run {
   args: ["lint", "//libs/shapes"]
-  exit: 1
+  exit: 0
   golden: "nested.txt"
 }
 
@@ -104,7 +104,7 @@ edit {
 
 run {
   args: ["lint", "//libs/shapes"]
-  exit: 1
+  exit: 0
   golden: "nested.txt"
 }
 
@@ -116,6 +116,6 @@ run {
 # The same tree with nothing remembered. Same golden, on purpose.
 run {
   args: ["lint", "//libs/shapes"]
-  exit: 1
+  exit: 0
   golden: "nested.txt"
 }

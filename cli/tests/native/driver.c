@@ -966,8 +966,8 @@ static int mode_text(void) {
   printf("%u\n", c);
   printf("charat-past %d\n", buri_rt_str_char_at(S("ab"), 9, &c));
 
-  /* U+FEFF is JavaScript whitespace and is not Unicode `White_Space`. */
-  buri_rt_str_trim(NULL, (const uint8_t *)"\xef\xbb\xbf x \xef\xbb\xbf", 9, &out);
+  /* U+0085 (NEL) is Unicode `White_Space` (U+FEFF is not). */
+  buri_rt_str_trim(NULL, (const uint8_t *)"\xc2\x85 x \xc2\x85", 7, &out);
   printf("trim [%.*s]\n", bytes_of(out), chars_of(out));
   drop_str(&out);
 

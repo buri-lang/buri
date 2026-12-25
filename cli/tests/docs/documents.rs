@@ -99,25 +99,6 @@ fn documents() -> Vec<String> {
     out
 }
 
-/// The one document whose links are still written from the repository root:
-/// `crates/docs/src/docs/SPEC.md` and the `language/` topics it is assembled from say
-/// `./crates/docs/src/docs/…` throughout. Resolving those where the file actually sits
-/// would report every one of them as broken, which is a change to the language
-/// reference rather than to this test. Everything else is checked where a
-/// reader meets it.
-const ROOT_RELATIVE: &[&str] = &["crates/docs/src/docs/SPEC.md"];
-
-/// The assembled document a topic file is a section of, if it is one: a topic
-/// met inside another file has its links written relative to *that* file,
-/// unlike `build/tags`, which a reader meets where it is written. Only
-/// `SPEC.md` is assembled, and its `language/` sections are covered through it
-/// rather than one by one, so today this answers `None` for every document
-/// below — it is the rule, not a case.
-fn assembled_into(doc: &str) -> Option<&'static assemble::Document> {
-    let topic = topics::TOPICS.iter().find(|t| t.path() == doc)?;
-    assemble::document_of(topic)
-}
-
 fn read(rel: &str) -> String {
     let path = repo_root().join(rel);
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()))
@@ -182,20 +163,8 @@ fn every_link_resolves() {
             .iter()
             .map(|h| scanning::slug(h.title))
             .collect();
-        // A link resolves from wherever a reader meets the text. A topic
-        // assembled into another file is met there, so its links are written
-        // relative to that document's directory. Every other topic is a page
-        // in its own right, read in `crates/docs/src/docs/` on GitHub, so its links
-        // are relative to the directory the file sits in. One property, two
-        // resolutions, and both of them the one the reader needs.
-        let dir = if ROOT_RELATIVE.contains(&doc.as_str()) {
-            root.clone()
-        } else {
-            match assembled_into(doc) {
-                Some(document) => root.join(document.path).parent().unwrap().to_path_buf(),
-                None => root.join(doc).parent().unwrap().to_path_buf(),
-            }
-        };
+        // Every link resolves relative to the directory holding the file.
+        let dir = root.join(doc).parent().unwrap().to_path_buf();
 
         for link in scanning::links(&text) {
             match &link.destination {

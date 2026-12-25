@@ -1,16 +1,6 @@
-error [unclosed-delimiter] 9:19-9:21
+error [unclosed-delimiter] 9:17-9:17
 message: this struct pattern is missing its closing `}`
 fix: write `}` here
+edit: 9:17-9:17 "}"
 related: 9:11-9:12 opened here
-
-error [missing-arrow] 10:4-10:4
-message: a match arm is `pattern => expression`
-fix: write `=>` here
-edit: 10:4-10:4 " =>"
-
-error [unclosed-delimiter] 11:2-11:2
-message: this function body is missing its closing `}`
-fix: write `}` here
-edit: 11:2-11:2 "}"
-related: 7:34-7:35 opened here
 

@@ -86,11 +86,11 @@ fn regenerate_reading(
     // A `BUILD.buri` must already exist, with the rule blocks. `buri gen`
     // never creates a build file and never adds a rule: deciding that a
     // directory is a library is a design decision.
-    let parsed = crate::build::textproto::parse(&original, file_id);
-    if let Some(first) = parsed.errors.first() {
+    let read_build = crate::build::buildfile::read_build_file(&original, file_id);
+    if let Some(first) = read_build.errors.first() {
         return Err(first.clone());
     }
-    let mut document = parsed.document;
+    let mut document = read_build.document;
 
     // A package holding a tool or a platform is left as written. Which of three rules a new
     // file belongs to is a question `gen` cannot answer from imports alone —
@@ -862,17 +862,10 @@ pub(crate) fn collect(dir: &Path, prefix: &str, out: &mut Vec<String>, schemas: 
 }
 
 fn listed(document: &Document, rule: &str, field: &str) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    if let Some(Value::Message(m, _)) = document.get(rule).map(|f| &f.value) {
-        if let Some(Value::List(items, ..)) = m.get(field).map(|f| &f.value) {
-            for i in items {
-                if let Value::Str(s, _) = i {
-                    out.insert(s.clone());
-                }
-            }
-        }
+    match document.get(rule).map(|f| &f.value) {
+        Some(Value::Message(m, _)) => listed_from(m, field),
+        _ => BTreeSet::new(),
     }
-    out
 }
 
 /// A managed field: the blocks it is inside, outermost first, and its name.
@@ -925,13 +918,14 @@ fn set_list(
     label: &str,
 ) {
     let (blocks, leaf) = path;
-    let Some(Value::Message(message, _)) = document
+    let message = match document
         .fields
         .iter_mut()
         .find(|f| f.name == rule)
         .map(|f| &mut f.value)
-    else {
-        return;
+    {
+        Some(Value::Message(message, _)) => message,
+        _ => return,
     };
     let mut target: &mut Message = message;
     for seg in blocks {
@@ -1021,11 +1015,10 @@ fn set_list(
 fn listed_from(message: &Message, field: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     if let Some(Value::List(items, ..)) = message.get(field).map(|f| &f.value) {
-        for i in items {
-            if let Value::Str(s, _) = i {
-                out.insert(s.clone());
-            }
-        }
+        out.extend(items.iter().filter_map(|i| match i {
+            Value::Str(s, _) => Some(s.clone()),
+            _ => None,
+        }));
     }
     out
 }

@@ -72,7 +72,7 @@ const ANSWERS: &str = concat!(
     "- - 104 233 108 108 111 32s 119 246 114 108 100 - - \n",
     "- - 97 128512 98 - - \n",
     "- - - - \n",
-    "00111110010000111101111110\n",
+    "00111110010001111101111100\n",
     "[the][quick][brown][fox]\n",
     "[a][b][c][d][e]\n",
     "[héllo][wörld][😀]\n",
@@ -82,8 +82,8 @@ const ANSWERS: &str = concat!(
 /// **`charAt` and `isSpace` answer the same on ASCII text as on any other.**
 /// An index before the start or past the end is no character. Text with a
 /// two-byte or an astral character counts characters, not bytes. Every
-/// Unicode space splits words, and U+0085 and U+200B don't, as in
-/// JavaScript. Under the heap check.
+/// Unicode `White_Space` splits words, and U+200B and U+FEFF don't.
+/// Under the heap check.
 #[test]
 fn a_character_read_answers_the_same_on_ascii_text() {
     for (backend, build) in crate::e2e::probed_backends() {

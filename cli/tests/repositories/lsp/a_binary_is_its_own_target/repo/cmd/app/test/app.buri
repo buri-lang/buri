@@ -1,6 +1,6 @@
 from "core/testing/assert" import * as assert;
-from "//cmd/app/main.buri" import { main };
+from "//cmd/app" import { helper };
 
-test "main returns ok" {
-    assert.isTrue(main().isOk());
+test "helper returns expected count" {
+    assert.equal(helper(), 1);
 }

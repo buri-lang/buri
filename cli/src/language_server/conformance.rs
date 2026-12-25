@@ -43,16 +43,16 @@ pub fn implementations(
             .impls
             .iter()
             .filter(|((t, _), _)| t == id)
-            .map(|(_, i)| i.span)
+            .map(|(_, i)| narrow_impl_span(analyzed, i, true))
             .collect(),
         Symbol::Type(con) => tables
             .impls
             .iter()
             .filter(|((_, c), _)| c == con)
-            .map(|(_, i)| i.span)
+            .map(|(_, i)| narrow_impl_span(analyzed, i, false))
             .collect(),
         // The method the `impl` wrote. A `derive` has no function to point at,
-        // so the `derive` itself is the answer.
+        // so the `derive`'s target type name is the answer.
         Symbol::TraitMethod { trait_id, method } => tables
             .impls
             .iter()
@@ -61,12 +61,55 @@ pub fn implementations(
                 info.method(*method)
                     .map(|id| tables.fn_info(id).span)
                     .filter(|span| !span.is_none())
-                    .unwrap_or(info.span)
+                    .unwrap_or_else(|| narrow_impl_span(analyzed, info, true))
             })
             .collect(),
         _ => return None,
     };
     Some(features::locations(analyzed, spans))
+}
+
+/// Narrows an `impl`/`derive` conformance span to the target type name (when
+/// finding implementors of a trait) or the trait name (when finding traits
+/// implemented by a type).
+fn narrow_impl_span(
+    analyzed: &Analyzed,
+    info: &crate::compiler::semantics::types::ImplInfo,
+    want_self: bool,
+) -> Span {
+    use crate::parsing::tree::Item;
+    let Some(module) = analyzed
+        .analysis
+        .loaded
+        .modules
+        .iter()
+        .find(|m| m.file == info.span.file)
+    else {
+        return info.span;
+    };
+    let tree = &module.ast.tree;
+    for item in &module.ast.items {
+        match item {
+            Item::Impl(d) if d.span == info.span => {
+                return if want_self {
+                    tree.type_span(d.self_ty)
+                } else {
+                    d.trait_ty.map_or(info.span, |t| tree.type_span(t))
+                };
+            }
+            Item::Derive(d)
+                if want_self
+                    && tree
+                        .type_list(d.traits)
+                        .iter()
+                        .any(|&ty| tree.type_span(ty) == info.span) =>
+            {
+                return tree.type_span(d.self_ty);
+            }
+            _ => {}
+        }
+    }
+    info.span
 }
 
 /// The symbol under the cursor as the root of a type hierarchy.

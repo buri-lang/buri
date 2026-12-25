@@ -2,7 +2,7 @@ error: this variant payload pattern is missing its closing `)` [unclosed-delimit
   --> main.buri:13:24
    |
 13 |         .W(.Some(inner)=> ) 1 + depth(inner),
-   |                        ^^
+   |                        ^
    |
   --> main.buri:13:11
    |
@@ -10,10 +10,12 @@ error: this variant payload pattern is missing its closing `)` [unclosed-delimit
    |           ^ opened here
    |
    = fix: write `)` here
-error: a match arm is `pattern => expression` [missing-arrow]
-  --> main.buri:13:28
+error: expected an expression, found `)` [unexpected-token]
+  --> main.buri:13:27
    |
 13 |         .W(.Some(inner)=> ) 1 + depth(inner),
-   |                            ^
+   |                           ^
    |
-   = fix: write `=>` here
+   = expected: an expression
+   = actual: `)`
+   = fix: write a value here

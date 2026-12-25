@@ -5,7 +5,7 @@ doc: "a `//!` written inside a declaration that does not parse: buri format leav
 
 run {
   args: ["format"]
-  exit: 0
+  exit: 1
   golden: "format.txt"
 }
 
