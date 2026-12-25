@@ -69,6 +69,7 @@ use crate::compiler::semantics::name::Name;
 use crate::compiler::semantics::typed::{self, Arm, Expr, ExprKind, FieldPat, PatKind, Pattern};
 use crate::compiler::semantics::types::{FieldId, FuncIdx, Ty, TyConId, VariantId};
 use crate::hash::Map;
+use buri_kernel::decision::{self as kernel_decision, DecisionGroup, DecisionHead};
 
 /// Rewrites every `Match` whose arms discriminate on a scrutinee into a tree
 /// of discriminant tests.
@@ -190,13 +191,30 @@ fn group(locals: &mut typed::Locals, arms: &mut Vec<Arm>, ty: &Ty) {
         return;
     };
 
-    // An arm that matches anything ends the match: nothing after it is
-    // reachable. Anywhere but last it is a shape this pass declines rather
-    // than one it reasons about.
-    let default = match heads.split_last() {
-        Some((Head::Any, rest)) if !rest.contains(&Head::Any) => true,
-        Some((_, rest)) if !rest.contains(&Head::Any) => false,
-        _ => return,
+    // Check structural head validity via the verified kernel (`validate_heads`).
+    let mut tag_ids: Map<(TyConId, VariantId), u32> = Map::default();
+    let mut opaque_ids: Map<&str, u32> = Map::default();
+    let kernel_heads: Vec<DecisionHead> = heads
+        .iter()
+        .map(|h| match h {
+            Head::Tag(con, variant) => {
+                let next = tag_ids.len() as u32;
+                let id = *tag_ids.entry((*con, *variant)).or_insert(next);
+                DecisionHead::Tag(id)
+            }
+            Head::Int(v, neg) => DecisionHead::Int(*v as u64, (*v >> 64) as u64, *neg),
+            Head::Str(s) => {
+                let next = opaque_ids.len() as u32;
+                let id = *opaque_ids.entry(s).or_insert(next);
+                DecisionHead::Opaque(id)
+            }
+            Head::Char(c) => DecisionHead::Char(*c as u32),
+            Head::Bool(b) => DecisionHead::Boolean(*b),
+            Head::Any => DecisionHead::Any,
+        })
+        .collect();
+    let Some(default) = kernel_decision::validate_heads(&kernel_heads) else {
+        return;
     };
     // A last arm that matches anything has no guard: the checker refuses a
     // match that one would leave short, and an arm after a total set as
@@ -259,6 +277,24 @@ fn group(locals: &mut typed::Locals, arms: &mut Vec<Arm>, ty: &Ty) {
         }
         return;
     }
+
+    // Verify the computed grouping against the formally verified kernel before
+    // applying the rewrite (O(arms) check with hash-distinct heads).
+    let totals: Vec<bool> = arms.iter().map(total).collect();
+    let kernel_groups: Vec<DecisionGroup> = groups
+        .iter()
+        .filter_map(|rows| {
+            let first_row = *rows.first()?;
+            Some(DecisionGroup {
+                head: *kernel_heads.get(first_row)?,
+                rows: rows.clone(),
+            })
+        })
+        .collect();
+    crate::diagnostics::invariant_with(
+        kernel_decision::verify_group_plan(&kernel_heads, &totals, &kernel_groups, default),
+        || "decision::group produced a grouping rejected by buri_kernel::decision".into(),
+    );
 
     let mut owned: Vec<Option<Arm>> = std::mem::take(arms).into_iter().map(Some).collect();
     let mut take = |i: usize| owned.get_mut(i).and_then(Option::take);
@@ -331,14 +367,20 @@ fn column(rows: &[&Arm]) -> Option<Collapse> {
             .or_else(|| fields_of(&first.pattern).first())
             .map(|f| f.index)?,
     };
-    // The collapsed arm keeps only the column's pattern from each row, so a
-    // name a row binds in any other field would be lost (buri-lang/buri#239).
-    let elsewhere = |row: &&Arm| {
-        fields_of(&row.pattern)
-            .iter()
-            .any(|f| f.index != column && binds_any(&f.pattern))
-    };
-    if rows.iter().any(elsewhere) {
+    // Validate the chosen column via the verified kernel.
+    let mut refutable_cols = Vec::new();
+    let mut binding_cols = Vec::new();
+    for row in rows {
+        for f in fields_of(&row.pattern) {
+            if !always_matches(&f.pattern) {
+                refutable_cols.push(f.index.index());
+            }
+            if binds_any(&f.pattern) {
+                binding_cols.push(f.index.index());
+            }
+        }
+    }
+    if !kernel_decision::check_collapse_column(column.index(), &refutable_cols, &binding_cols) {
         return None;
     }
     // The last row is what a value with this head falls back on, and it has to
@@ -375,8 +417,20 @@ fn collapse(locals: &mut typed::Locals, rows: Vec<Arm>, at: Collapse, ty: &Ty) -
     let first = rows.first()?;
     let (head_ty, head_span, arm_span) = (first.pattern.ty, first.pattern.span, first.span);
 
+    // Determine the column's field type from the first row that actually names
+    // `column`. Previously, `sub` synthesized omitted-column wildcards with
+    // `head_ty` (the outer enum type) and read `arms.first()?.pattern.ty`,
+    // mistyping both omitted wildcards and `held` whenever a record variant
+    // omitted `column` via `..`.
+    let (bound_ty, bound_span) = rows.iter().find_map(|row| {
+        fields_of(&row.pattern)
+            .iter()
+            .find(|f| f.index == column)
+            .map(|f| (f.pattern.ty, f.pattern.span))
+    })?;
+
     // Each row's pattern on the column, moved out of it. A row that does not
-    // name the column matches anything there.
+    // name the column matches anything there at `bound_ty`.
     let sub = |row: &mut Arm| -> Pattern {
         let span = row.pattern.span;
         let found = match &mut row.pattern.kind {
@@ -394,7 +448,7 @@ fn collapse(locals: &mut typed::Locals, rows: Vec<Arm>, at: Collapse, ty: &Ty) -
             ),
             None => Pattern {
                 kind: PatKind::Wild,
-                ty: head_ty,
+                ty: bound_ty,
                 span,
             },
         }
@@ -409,10 +463,6 @@ fn collapse(locals: &mut typed::Locals, rows: Vec<Arm>, at: Collapse, ty: &Ty) -
             span: row.span,
         });
     }
-    // The fresh local takes its type from the pattern that was matching it,
-    // which is the one place a type is available without the type tables.
-    let bound = &arms.first()?.pattern;
-    let (bound_ty, bound_span) = (bound.ty, bound.span);
     let held = locals.push(typed::Local {
         name: Name::new("col"),
         ty: bound_ty,
@@ -719,5 +769,79 @@ mod tests {
         let arms = arms_of(&p);
         assert_eq!(arms.len(), 3);
         assert!(matches!(arms[2].pattern.kind, PatKind::Wild));
+    }
+
+    /// When a record-variant arm omits the collapsed field column and a later
+    /// arm in the same group tests that field with a distinct type (`Bool` vs
+    /// `I64`), `collapse` must type the hoisted field binding as the field's
+    /// own type (`Bool`), not the variant head's type (`I64`).
+    #[test]
+    fn collapsing_a_record_variant_with_omitted_field_keeps_the_field_type() {
+        let bool_ty = Ty::con(Prim::Bool.con(), []);
+        let i64_ty = Ty::con(Prim::I64.con(), []);
+        let first_omits_field = Pattern {
+            kind: PatKind::Variant {
+                con: Prim::U16.con(),
+                variant: VariantId::SOME,
+                fields: vec![],
+            },
+            ty: i64_ty,
+            span: Span::default(),
+        };
+        let second_tests_field = Pattern {
+            kind: PatKind::Variant {
+                con: Prim::U16.con(),
+                variant: VariantId::SOME,
+                fields: vec![FieldPat {
+                    index: FieldId::declared(1),
+                    pattern: Pattern {
+                        kind: PatKind::Bool(true),
+                        ty: bool_ty,
+                        span: Span::default(),
+                    },
+                }],
+            },
+            ty: i64_ty,
+            span: Span::default(),
+        };
+        let third_omits_field = Pattern {
+            kind: PatKind::Variant {
+                con: Prim::U16.con(),
+                variant: VariantId::SOME,
+                fields: vec![],
+            },
+            ty: i64_ty,
+            span: Span::default(),
+        };
+        let mut p = matched(vec![
+            arm(
+                first_omits_field,
+                Some(Expr::new(ExprKind::Bool(true), bool_ty, Span::default())),
+                10,
+            ),
+            arm(second_tests_field, None, 20),
+            arm(third_omits_field, None, 30),
+            arm(variant(VariantId::NONE, PatKind::Wild), None, 40),
+        ]);
+        run(&mut p, &Dense::default());
+        let arms = arms_of(&p);
+        assert_eq!(arms.len(), 2);
+        let PatKind::Variant { fields, .. } = &arms[0].pattern.kind else {
+            panic!("expected hoisted variant arm");
+        };
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].index, FieldId::declared(1));
+        assert_eq!(fields[0].pattern.ty, bool_ty);
+        let ExprKind::Match {
+            scrutinee,
+            arms: inner,
+            ..
+        } = &arms[0].body.kind
+        else {
+            panic!("expected collapsed inner match");
+        };
+        assert_eq!(scrutinee.ty, bool_ty);
+        assert_eq!(inner[0].pattern.ty, bool_ty);
+        assert_eq!(inner[1].pattern.ty, bool_ty);
     }
 }
