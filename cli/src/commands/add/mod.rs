@@ -16,7 +16,7 @@ use crate::commands::{Command, Subcommand};
 pub const COMMAND: Command = Command {
     name: "add",
     args: "<subcommand>",
-    blurb: "write what this toolchain ships into an existing repository",
+    blurb: "add toolchain files to an existing repository",
     doc: crate::documentation::embedded::cli::ADD,
     flags: &[],
     run: command_add,
@@ -30,7 +30,7 @@ pub const COMMAND: Command = Command {
 pub const SUBCOMMANDS: &[Subcommand] = &[Subcommand {
     name: "skills",
     args: "[directory]",
-    blurb: "write the agent skills for this toolchain into .agents/skills",
+    blurb: "install agent skills into .agents/skills",
     run: skills::command_add_skills,
 }];
 

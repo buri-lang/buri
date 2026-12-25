@@ -7,9 +7,4 @@ reproduction: none
 ---
 # A generator's tool never builds from its output
 
-The build links a tool before running it, and linking compiles everything the
-tool depends on. That includes the rule that declared the generator, whose
-modules don't exist until the tool runs. No order works.
-
-Usually the fix is a third library: what the tool needs from the declaring
-target isn't generated, so it can move somewhere both may depend on.
+A generator tool compiles before it runs, so it cannot depend on the target it generates code for.

@@ -24,10 +24,4 @@ export fn main(host: NativeHost): Result<(), Str> {
 }
 ```
 
-The name on the left of a binding is resolved like any other name, so an
-effect has to be imported before a context can bind it — even when the value on
-the right, `host.alloc` or a test's `alloc()`, comes from a module that does.
-
-The binding is still checked as the effect it names, so this is the one error
-reported: a call that needs that effect from the context isn't reported as
-well, as `a context` not implementing it.
+Import every effect you bind in a `context`, even when the value comes from `host`.

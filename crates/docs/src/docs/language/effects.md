@@ -2,11 +2,10 @@
 
 ### 10.1 The model
 
-An **effect** is an interface declared with `effect` instead of `trait`. Its
-methods are the operations it grants:
+An **effect** is an interface declared with `effect` whose methods represent the operations it grants:
 
 ```buri sig role=platform
-# from "platform/effect" import { IoError, NetError, Region };
+# from "platform/effect" import { IoError, NetError, Region, Request, Response };
 #
 // platform/effect
 export effect Allocator {
@@ -18,46 +17,12 @@ export effect Stdout {
     fn println(self, text: Template): Result<(), IoError>;
 }
 
-// An effect's signature may name types, and those types are declared here
-// beside it — `IoError` above, `Request` and `Response` below — rather than in
-// the library that wraps the effect, because `platform/effect` cannot import a
-// module that imports it. The wrapper re-exports them, and that is where a
-// program meets them.
-export enum Method {
-    Get,
-    Head,
-    Post,
-    Put,
-    Patch,
-    Delete,
-    Options,
-}
-
-export struct Header {
-    export name: Str,
-    export value: Str,
-}
-
-export struct Request {
-    export method: Method,
-    export url: Str,
-    export headers: [Header],
-    export body: [U8],
-}
-
-export struct Response {
-    export status: Int,
-    export headers: [Header],
-    export body: [U8],
-}
-
 export effect Network {
     fn fetch(self, request: Request): Result<Response, NetError>;
 }
 ```
 
-Not every effect is declared there. `core/fs` is a platform module too, and it
-declares the filesystem's two:
+`core/fs` declares the two filesystem effects:
 
 ```buri sig role=platform
 # from "core/fs" import { Metadata, Path };
@@ -87,63 +52,22 @@ export effect FileSystemWrite {
 }
 ```
 
-`platform/effect` declares `Allocator`, `Network`, `Clock`, `Random`, `Entropy`,
-`Environment`, `Stdin`, `Stdout`, `Stderr`, `Process`, `Tasks`, `Listen`, `Sockets`,
-`Tcp`, `WebSocketClient`, `Ui`, `Watch` and `Location`. `core/fs` declares
-`FileSystemRead` and `FileSystemWrite`, and `core/process` declares `Spawn`.
+Standard effects live in three modules:
 
-**Effects are declared only there and in effect packages**, libraries under
-`//platform/effect/` such as `//platform/effect/kv`
-(`buri docs guides/custom-platforms`). `effect` anywhere else is
-`effect-outside-effect-directory`. So what a program can do to the world is fixed
-by the effects its platform offers.
+- `platform/effect`: `Allocator`, `Network`, `Clock`, `Random`, `Entropy`, `Environment`, `Stdin`, `Stdout`, `Stderr`, `Process`, `Tasks`, `Listen`, `Sockets`, `Tcp`, `WebSocketClient`, `Ui`, `Watch`, and `Location`.
+- `core/fs`: `FileSystemRead` and `FileSystemWrite`.
+- `core/process`: `Spawn`.
 
-**The filesystem is two effects because it is two grants.** A program that reads
-its configuration has not thereby earned the right to delete it. A
-`<C: Allocator + FileSystemRead>` is a promise the compiler keeps: nothing that function
-hands `ctx` to can ask for `FileSystemWrite` from a context that does not bind it. The
-two live in `core/fs` rather than `platform/effect` because their methods name
-`Path`, and `platform/effect` cannot import a module that imports it. `core/fs`
-re-exports `Path`, so `from "core/fs" import { FileSystemRead, Path }` is one import.
+Only those modules and effect packages under `//platform/effect/` (`buri docs guides/custom-platforms`) may declare `effect`. Declaring `effect` anywhere else fails with `effect-outside-effect-directory`.
 
-`Random` and `Entropy` split the same way. `Random` promises a distribution and
-nothing more — the test platform's is seeded, so a failing test reproduces.
-`Entropy` promises that somebody who has watched the output cannot predict the
-rest. `core/random` is the door onto one, `core/crypto` onto the other.
+`FileSystemRead` and `FileSystemWrite` are separate grants so read-only callers cannot write. `Random` provides a reproducible distribution (`core/random`), while `Entropy` provides unpredictable bytes (`core/crypto`).
 
-`Request` and `Response` are the whole of what an HTTP message is in this
-language — the same `Request` a server hands a handler. Three things follow:
+Effects share declaration syntax, nominal conformance, `impl`, and bounds with traits, with two differences:
 
-- **A wire spelling never appears in Buri code.** `GET` is written `.Get`, and
-  the three letters live in the platform's implementation. A method the enum
-  does not name is a method a program cannot send.
-- **Header names are lowercase**, which is what HTTP/2 requires on the wire, so
-  looking one up is a comparison rather than a case-insensitive scan.
-- **A body is octets.** Decoding it is `core/bytes`' job and answers a `Result`,
-  so a body that is not text says so where it is read.
+- Effect-carrying types may appear only as `self` or `ctx` (Section 10.2).
+- No type may implement both an effect and a trait. Composite types that carry an effect satisfy no ordinary trait bound either.
 
-`https://` is checked, not merely accepted. The platform verifies the server's
-certificate against your machine's own trust anchors — the PEM bundle it keeps,
-which on macOS is `/etc/ssl/cert.pem` and on Linux one of the four usual paths. A
-certificate that does not check out is a `NetError::Transport` naming what was
-wrong and which trust set it was checked against. Setting `SSL_CERT_FILE` to a
-PEM bundle **replaces** those anchors, the same way it does for OpenSSL, `curl`
-and `git`; on macOS that is also how you reach a root that lives only in the
-keychain. There is no way to turn verification off.
-
-An effect is a trait in every other respect — same declaration shape, same
-nominal conformance, same `impl`, same bounds. Two rules separate them:
-
-- an effect's implementors are **effect-carrying**, and so may be passed only as
-  `self` or `ctx` (Section 10.2);
-- **no type may implement both an effect and a trait.** A type is either part of
-  the world or part of your data. It holds for composites too: an
-  effect-carrying type — one that merely *mentions* an effect, such as a
-  `Holder<C>` storing a context — satisfies no ordinary bound either, whatever
-  `impl`s its head constructor carries. That is what lets Section 10.6 conclude a
-  `T: Ordered` is never a context.
-
-A function names the effects it needs as **bounds** on its context parameter:
+A function declares its effects as bounds on its context parameter:
 
 ```buri
 # from "core/fs" import * as fs;
@@ -169,14 +93,11 @@ fn loadConfig<C: Allocator + FileSystemRead>(
 }
 ```
 
-There is one constraint mechanism in the language. `<T: Ordered + Show>` and
-`<C: Allocator + FileSystemRead>` are the same feature: a list of interfaces a type parameter
-must satisfy.
+`<T: Ordered + Show>` and `<C: Allocator + FileSystemRead>` use the same bound mechanism.
 
 ### 10.2 The `ctx` rule
 
-**An effect-carrying parameter must be `self` or `ctx`** — never any other
-name, never any other position, and at most one of each:
+An effect-carrying parameter must be named `self` or `ctx`, with at most one of each:
 
 ```buri fail
 # from "core/fs" import * as fs;
@@ -242,68 +163,26 @@ fn peek<C: Allocator>(ctx: C, held: Boxed<C>): Int {
 `held` carries an effect, so it must be named `ctx`
 ```
 
+A type is **effect-carrying** if it is a type variable with an effect bound, a type that implements an effect, or a composite type that can return one.
 
-A type is **effect-carrying** if it is a type variable with an effect
-bound, a type that implements an effect, or any type that can hand one of those
-back — so a struct that stores a context is effect-carrying too.
+For a function type, only the result position counts: `fn(C, A) => B` accepts a context and is ordinary data, while `fn() => C` returns one and is effect-carrying. The same rule applies to type parameters of declared types. `Widget<C>` takes `C` only in callbacks, so it is data. `Boxed<C>` stores `C` in a field, so it is effect-carrying. Unused type parameters are data.
 
-**Position decides.** A *function type* is effect-carrying when its **result**
-is: `fn(C, A) => B` merely accepts a context, which is the shape the `*Ctx`
-combinators of Section 10.6 take, while `fn() => C` produces one. The same
-reading applies to a type you declare, at each of its type arguments: an
-argument counts only where the constructor can hand that argument back.
-
-`Widget<C>` mentions `C`, but only where a *caller* must supply one: to get a
-`C` out of a press handler you would have to pass one in first. `Boxed<C>`
-stores its `C` and hands it straight back, so it is a second context under
-another name. A parameter that occurs in no field at all is data for the same
-reason.
-
-`self` has to be allowed because an effect's own methods take the effect as their
-receiver (`fn allocate(self, ...)`), and so do the attenuation wrappers of
-Section 10.8. Outside those two places, effects arrive through `ctx`.
+`self` is allowed for effect methods (`fn allocate(self, ...)`) and attenuation wrappers (Section 10.8). Elsewhere, effects travel through `ctx`.
 
 ### An effect is performed by a function, not by a method
 
-**You call an effect's methods through the module that wraps the effect, never on
-the value that carries it.** `ctx.println(text)` is `io.println(ctx, text)`;
-`ctx.readFile(path)` is `fs.readText(ctx, path)`; `ctx.allocate(n)` is
-`alloc.allocate(ctx, n)`. Every method of every declared effect has exactly one
-such function. Calling one on a value is `effect-method-call`, which names the
-function and the module it comes from.
+Call effect operations through their wrapper modules (`io.println(ctx, text)`, `fs.readText(ctx, path)`, `alloc.allocate(ctx, n)`), never as methods on `ctx`. Calling an effect method directly fails with `effect-method-call`.
 
-Passing the context as an argument puts the authority where the reader is already
-looking, and it settles an ambiguity: method lookup through a bound searches
-every effect the bound declares, so two effects claiming one verb — `Ui.read` and
-`Watch.read` are the shipped case — make it ambiguous for everybody who binds
-both. A module-qualified call cannot be ambiguous at all.
+Two places may call effect methods directly:
 
-Two layers are below that line and keep the method form:
+- Standard library wrapper functions.
+- The body of an `impl E for T` block implementing an effect. Inherent `impl` blocks must still call wrapper functions.
 
-- **the standard library**, which is where those wrapper functions are, so its
-  bodies are the only thing that reaches an effect at all; and
-- **the body of an `impl E for T` that supplies an effect**, which is where the
-  operation is implemented. An inherent `impl` doesn't count, even when its
-  bound names the effect: it calls the wrapper function like any other code,
-  as Section 10.8's `ReadOnly<C>` does.
-
-Exactly one construct may hold more than one effect-carrying value: the `context`
-expression of Section 11.3. Everywhere else, effects travel through a single
-`ctx` parameter or an effect-carrying `self`.
-
-The rule costs a function the ability to take two independent contexts — bundle
-them into one type instead — and buys:
-
-> **A function is effectful if and only if it has a `ctx` parameter or an
-> effect-carrying `self`.**
-
-Both are fixed positions with fixed names, so you never scan a signature.
+Only a `context` expression (Section 11.3) may combine multiple effect-carrying values. Everywhere else, a function is effectful if and only if it takes a `ctx` parameter or an effect-carrying `self`.
 
 ### 10.3 Where effects come from
 
-The platform. A program's entry takes its platform's **host**, a struct with
-one field per effect the platform offers, and binds the fields it needs into
-the one context the program has:
+A program's entry receives its platform's **host** struct and binds the fields it needs into a context (Section 11.3):
 
 ```buri
 # from "core/fs" import { FileSystemRead };
@@ -321,25 +200,9 @@ export fn main(host: NativeHost): Result<(), Str> {
 }
 ```
 
-Section 11.3 has the form. The host types are `NativeHost`, `NodeHost` and
-`WebHost`, from the bundled platforms `"native"`, `"node"` and `"web"`. The CLI
-builds the host value and calls `main` with it; nothing else can build one,
-because its fields' types live in `platform/host`, which only a platform's
-`platform.buri` may import (`host-import-outside-platform`).
+The bundled platforms (`"native"`, `"node"`, `"web"`) export `NativeHost`, `NodeHost`, and `WebHost`. Only the CLI constructs a host value, because its field types live in `platform/host`, which only a platform's `platform.buri` may import (`host-import-outside-platform`).
 
-A program that never names `host.net` cannot open a socket anywhere in its
-transitive call graph — not in a dependency, not in a build script, not by
-accident — because nothing anywhere can obtain a value bounded by `Network`.
-The effect budget is the set of host fields `main`'s context binds.
-
-The context above reads files and cannot write one: `host.fs` is bound only as
-`FileSystemRead`, so nothing it reaches can be bounded by `FileSystemWrite`.
-Binding one half of the filesystem and not the other is the ordinary case
-rather than a precaution.
-
-**A host type is its platform's list of effects.** A platform that does not
-offer an effect has no field for it, so asking for one is `unknown-field` on
-the line that asked, with a note naming the platforms that do offer it:
+A program's effect budget is the set of host fields its entry binds. Requesting a field a platform omits fails with `unknown-field`.
 
 | Field | Effect | `native` | `node` | `web` |
 |---|---|:-:|:-:|:-:|
@@ -348,82 +211,28 @@ the line that asked, with a note naming the platforms that do offer it:
 | `listen`, `tcp` | `Listen`, `Tcp` | ✓ | | |
 | `ui`, `watch`, `location` | `Ui`, `Watch`, `Location` | | | ✓ |
 
-A page has no filesystem, standard input or process. Holding a port open is a
-native program's authority, and a page is served rather than serving. A page's
-concurrency is its event loop, and `core/tasks`'s `spawn` is how a program puts
-a socket, a retry or a timer on one, so `Tasks` is everywhere.
-
-The build system decides which platform an entry is checked against, not the
-language: the platform each `outputs` entry names. One function can't take two
-hosts, so a program built for two platforms gives each output an entry of its
-own — `entries: [{ name: "main", function: "mainForNode" }]` — and both call one function that
-takes `ctx`. Nothing about an **effect type** is platform-bound:
-`from "core/fs" import { FileSystemRead }` is legal everywhere, a page
-included, because a bound demands an implementation rather than being one.
-
-A repository's own platform, such as a Cloudflare Worker under
-`//platform/cloudflare_worker`, declares its host type and entries the same way
-(`buri docs guides/custom-platforms`).
-
-None of this stops anyone writing a type that satisfies an effect, and Section
-10.9 does. That is not a forgery hole: a fake `Stdout` still cannot write
-anything, and what nobody can forge is the *platform's* implementation. The open
-interface is what makes testing free.
-
-`Allocator` is the one effect whose implementation grants nothing: `allocate` answers
-a `Region`, which is a number nothing reads. So `core/alloc` ships three
-implementations — `generalPurpose()`, `arena()`, `fixedBuffer(ctx, n, body)` — and any
-module may import it, not only `main`. Binding one is how a program asks what it
-is spending, or refuses to spend more than a budget.
+- The build file's `outputs` selects the platform for each entry. Multi-platform programs declare separate entries that delegate to a shared function taking `ctx`.
+- Effect types themselves are platform-independent, so any module may import `FileSystemRead` to write a bound.
+- Custom platforms under `//platform/<name>` declare their own host types (`buri docs guides/custom-platforms`).
+- Any module may implement an effect interface for testing (Section 10.9), because only the platform supplies real host implementations.
+- `Allocator` grants no external authority, so `core/alloc` provides `generalPurpose()`, `arena()`, and `fixedBuffer(ctx, n, body)` for any module.
 
 ### 10.4 What "pure" means
 
-> **Purity theorem.** If a function has no `ctx` parameter, no
-> effect-carrying `self`, captures no effect-carrying value, and constructs no
-> context, then any two evaluations on **identical** arguments that **terminate
-> without aborting** produce identical results and perform no observable
-> effect — and a call that terminates without aborting may be freely cached,
-> reordered, or eliminated.
+> **Purity theorem.** If a function has no `ctx` parameter, no effect-carrying `self`, captures no effect-carrying value, and constructs no context, then any two evaluations on identical arguments that terminate without aborting produce identical results and perform no observable effect. Implementations may freely cache, reorder, or eliminate terminating calls to it.
 
-Each of those qualifiers is load-bearing, and each is there because the
-sentence without it is false:
+Two qualifiers apply:
 
-- **Identical, not equal.** Function types have no `Equal` (Section 5.11), so
-  "equal arguments" has no referent at one. The theorem quantifies over the
-  *same* values, which means something at every type.
-- **Terminating without aborting.** A pure function may abort — `100 / x` at
-  `x = 0` does — and an abort is observable (Section 6.9). Divergence has the
-  same shape. So an implementation may drop a pure call only where it can also
-  show the call returns.
+- The theorem quantifies over identical values because function types do not implement `Equal` (Section 5.11).
+- A pure function may still abort (such as `100 / 0`, Section 6.9) or diverge, so an implementation may drop a call only when it proves the call terminates normally.
 
-Top-level functions capture nothing but other top-level declarations, which are
-themselves effect-free, so for a top-level `fn` the theorem reduces to: *is
-there a `ctx` parameter?*
-
-The last clause exists because an entry has no context parameter and is plainly
-not pure: it builds a context and uses it. Only an entry's body, a test source,
-or a test-only module may construct a context (Section 11.3), and library code
-calls none of those, so the clause is vacuous in all ordinary code.
-
-Two consequences:
-
-- Purity is not a keyword and not an effect annotation. It is the absence of one
-  argument, in a fixed position, with a fixed name.
-- The check is shallow and local. You never read a function body, or its
-  callees' bodies, to know whether it can touch the world.
+Top-level functions capture only other top-level declarations. Only entries, test sources, and test-only modules may construct a context (Section 11.3). For ordinary top-level functions, purity reduces to the absence of a `ctx` parameter.
 
 ### 10.5 Determinism versus effects
 
-`Allocator` is a **resource** effect: it can fail (out of memory) and it costs
-something, but it is not observable. Every other effect in `platform/effect` is
-**observable**.
+`Allocator` is a resource effect: it can run out of memory, but it produces no observable side effect. Every other effect in `platform/effect` is observable.
 
-A function is **deterministic** if its only effect bound is `Allocator`.
-`list.map(ctx, f)` is deterministic: it needs to allocate, but it is
-referentially transparent. `time.now(ctx)` is not.
-
-Tracking allocation is what makes "does no I/O" and "does not allocate"
-separately expressible:
+A function whose only effect bound is `Allocator` is **deterministic** (for example, `list.map(ctx, f)`):
 
 ```buri sig
 # from "core/fs" import { FileSystemRead, Path };
@@ -439,14 +248,11 @@ fn map<A, B, C: Allocator>(ctx: C, xs: [A], f: fn(A) => B): [B];
 fn readText<C: Allocator + FileSystemRead>(ctx: C, at: Path): Result<Str, IoError>;
 ```
 
-Fixed-size construction — struct literals, tuples, enum payloads, array literals,
-closures, `Template`s — never requires `Allocator`. Only results whose size depends
-on runtime data do.
+Fixed-size values (structs, tuples, enum payloads, array literals, closures, and `Template` values) never require `Allocator`. Only results whose size depends on runtime data require it.
 
 ### 10.6 The capture rule
 
-**A lambda may not capture an effect-carrying value.** Effects travel
-through the `ctx` parameter only.
+A lambda may not capture an effect-carrying value:
 
 ```buri
 # from "core/fs" import * as fs;
@@ -463,90 +269,28 @@ through the `ctx` parameter only.
 # }
 ```
 
-Without this rule, a value of type `fn(Str) => Str` could smuggle a file handle
-past a signature with no `ctx` parameter.
+This rule prevents a closure from smuggling an effect past a pure signature. It applies to all bindings in scope: parameters, `let` bindings, pattern bindings, and enclosing lambda parameters.
 
-The rule reaches every binding a lambda could close over — parameters, `let`
-bindings, names a pattern binds, and the parameters of an *enclosing* lambda.
-The context a `*Ctx` combinator hands to `fn(c, p) => ...` is a binding like any
-other, so a lambda written inside that one may not capture `c` either.
+A lambda may also not capture a value whose type is an unconstrained type parameter, because callers could instantiate that parameter with a context. Two exceptions apply:
 
-**And a lambda may not capture a value whose type could be a context.** This is
-the same rule at a type parameter, where "carries an effect" cannot be read off
-the type — so `fn wrap<T>(x: T, f: fn(T) => ()): fn() => () { fn() => f(x) }` is
-rejected, on the capture of `x`. Nothing in `wrap` mentions an effect, yet
-`wrap(ctx, fn(c) => io.println(c, "hi").ignore())` instantiates it at a context
-type and returns a `fn() => ()` holding an effect. So the rule treats a type
-parameter as though it *were* a context, unless one of two things says otherwise:
+- Type parameters with an ordinary trait bound (such as `T: Equal`), because effect-carrying types satisfy no trait bounds (Section 10.1).
+- Function types (such as `fn(A) => B`), because closures already obey this rule.
 
-- **An ordinary trait bound.** An effect-carrying type satisfies no ordinary
-  bound (Section 10.1), so a `T: Equal` is never a context and
-  `xs.any(fn(x) => x == needle)` inside `impl<T: Equal> [T]` is fine. A `T` with no
-  bounds, or one bounded only by effects, has no such guarantee.
-- **A function type.** A closure holds exactly what this rule let it capture, so
-  capturing one is safe whatever its type parameters are: `fn compose<A, B, C>(f:
-  fn(A) => B, g: fn(B) => C): fn(A) => C { fn(x) => g(f(x)) }` is legal.
+Use `*Ctx` combinators (`list.mapCtx`, `list.filterCtx`, `result.andThenCtx`) or explicit recursion when a lambda needs a context.
 
-The cost is that a closure-builder over an unconstrained type parameter has to
-take the value as a parameter rather than close over it. The standard library
-provides `*Ctx` variants (`list.mapCtx`, `list.filterCtx`, `result.andThenCtx`),
-and explicit recursion is always available when the combinator does not fit.
-`.notes/non-goals.md` lists this as the first open question.
-
-**A callback an effect declares gets a context only if the declaration names one,
-and `Self` never names one.** This is the capture rule read from the other end.
-An effect method may take a callback — `Tasks.parallel` takes the step that runs
-on every item — and that callback cannot close over a context, so whatever
-authority it is to have arrives as its first parameter. Two different values
-could arrive there, and the declaration says which:
+An effect method callback receives a context only if the method takes `ctx: C` and passes `C` to the callback:
 
 ```buri sig role=platform
-# from "platform/effect" import { Request, Response, ServeError };
-#
 export effect Tasks {
-    // `ctx` is the caller's whole context, and the step is handed it.
     fn parallel<C, A, B>(self, ctx: C, items: [A], f: fn(C, Int, A) => B): [B];
-}
-
-// The other choice, in the shape `Listen` was once declared with and is not
-// any more: `Self` is the acceptor — the type implementing `Listen` — so the
-// handler is handed that, and that is all it gets.
-export effect Listen {
-    fn listen(
-        self,
-        address: Str,
-        port: Int,
-        onRequest: fn(Self, Request) => Response,
-    ): Result<(), ServeError>;
 }
 ```
 
-`Self` is the **implementing type** everywhere you write it: in an `impl` head,
-in an effect's declaration, and inside a callback's parameter list. It is not the
-receiver. Through a `context { … }` value the two differ, because a context
-*names* a value that implements the effect rather than being one.
-
-So an effect that wants to hand a callback the **caller's** authority takes the
-caller's context as an ordinary `ctx` parameter and spells the callback
-`fn(C, …)`. The caller passes the same value twice, once as the receiver and once
-as `ctx`: the receiver chooses the implementation, and `ctx` is the authority the
-work runs with. Naming it rather than overloading `Self` keeps an effect an
-ordinary interface (Section 10.9), so a fake in a test runs its steps exactly as
-the shipping implementation does.
-
-A callback whose first parameter is `Self` receives strictly less than its caller
-had. An acceptor grants `Listen` and nothing else, so a handler handed one cannot
-allocate, print, or start a task. That is the right answer where the callback is
-meant to inspect the implementation, and the wrong one for a request handler, so
-the declaration writes the choice down per method. `Listen` carries no callback
-at all today: the loop that calls a handler lives in `core/net/server`, written
-in Buri against the caller's own `C`, so a handler there may allocate, print,
-read a clock and start a task.
+`Self` always refers to the type implementing the effect, never the caller's full `context { ... }` value. Taking `ctx: C` explicitly lets the callback receive the caller's authority.
 
 ### 10.7 Calling convention
 
-**Receiver first, context second, everything else after.** Section 10.2 enforces
-this. A free function with no receiver takes the context first:
+Parameters follow one order: receiver first, context second, remaining arguments after (Section 10.2). Free functions take `ctx` first:
 
 ```buri sig
 # from "core/fs" import { FileSystemRead, Path };
@@ -558,7 +302,7 @@ export fn readText<C: Allocator + FileSystemRead>(
 ): Result<Str, IoError>;
 ```
 
-A method takes its receiver, then the context:
+Methods take `self`, then `ctx`:
 
 ```buri
 # from "core/order" import * as order;
@@ -573,17 +317,13 @@ A method takes its receiver, then the context:
 # }
 ```
 
-An effect's own operations are always free functions taking the context first,
-because they have no receiver a program may name: `io.println(ctx, text)`,
-`fs.readText(ctx, path)`. The method form is not an alternative spelling of them;
-the compiler refuses it (`effect-method-call`).
+Effect operations are always free functions taking `ctx` first (`io.println(ctx, text)`, `fs.readText(ctx, path)`). Calling them as methods fails with `effect-method-call`.
 
 ### 10.8 Restricting what propagates
 
-Two forms, giving different guarantees.
+Two mechanisms restrict effect propagation.
 
-**Static confinement.** Bound the callee to fewer effects. It receives the
-same value and cannot use, or pass on, anything its bounds do not name:
+**Static confinement** bounds a callee to fewer effects. The caller passes the same context value, and the callee can only use or forward effects named in its bounds:
 
 ```buri
 # from "core/fs" import * as fs;
@@ -615,12 +355,7 @@ export fn main(host: NativeHost): Result<(), Str> {
 }
 ```
 
-No copy and no ceremony. Confinement is transitive: `logOnly` cannot hand its
-context to anything requiring more, because `C` is opaque at every call site
-downstream.
-
-**Attenuation.** Wrap the context in a type that satisfies fewer effects, so
-the callee holds a value that genuinely lacks the rest:
+**Attenuation** wraps a context in a new type that implements only a subset of effects:
 
 ```buri
 # from "core/fs" import * as fs;
@@ -634,16 +369,14 @@ export fn readOnly<C>(ctx: C): ReadOnly<C> {
     ReadOnly(ctx)
 }
 
-// Forwards Allocator...
+// Forwards Allocator
 impl<C: Allocator> Allocator for ReadOnly<C> {
     fn allocate(self, bytes: Int): Region {
         self.0.allocate(bytes)
     }
 }
 
-// ...and reading, as an inherent `impl` rather than an `impl FileSystemRead for` — so
-// ReadOnly<C> satisfies no effect at all, and a callee holding one cannot pass
-// it on as a context.
+// Inherent impl: ReadOnly<C> does not implement FileSystemRead
 impl<C: Allocator + FileSystemRead> ReadOnly<C> {
     export fn readFile(self, at: Path): Result<Str, IoError> {
         fs.readText(self.0, at)
@@ -651,25 +384,13 @@ impl<C: Allocator + FileSystemRead> ReadOnly<C> {
 }
 ```
 
-Static confinement is a fact about the type checker; attenuation is a fact about
-the value, and survives anything that later escapes the type system. Use the
-first by default and the second at trust boundaries.
+Static confinement operates at compile time and is the default choice. Attenuation restricts the runtime value at trust boundaries while keeping a single effect-carrying parameter.
 
-Attenuation narrows the *context*, not one effect out of it. That is what keeps
-the `ctx` rule satisfiable: there is still exactly one effect-carrying
-parameter.
-
-The two `impl`s read differently because only one supplies an effect.
-`impl Allocator for ReadOnly<C>` implements `allocate`, so it calls
-`self.0.allocate(bytes)` directly. The inherent `impl` supplies nothing, so
-Section 10.2's rule sends it through `fs.readText(self.0, at)`, and its bound
-carries `Allocator` because `fs.readText` needs it.
+Inside `impl Allocator for ReadOnly<C>`, calling `self.0.allocate(bytes)` is legal because the block implements an effect. Inside the inherent `impl`, `readFile` must call `fs.readText(self.0, at)` (Section 10.2).
 
 ### 10.9 Testing
 
-A pure function needs no harness. You test an effectful one by building a context
-out of different implementations, and since effects are ordinary interfaces,
-writing one is writing a struct with methods. The call site does not change.
+Pure functions need no test harness. Effectful functions accept any struct implementing their effect bounds, with no change at the call site:
 
 ```buri
 # from "core/fs" import { FileSystemRead, Metadata, Path };
@@ -679,9 +400,7 @@ struct FakeFs {
     export files: [(Str, Str)],
 }
 
-// Seven methods, not sixteen. A double for the half the code under test needs
-// restates only that half, which is the other thing splitting the filesystem
-// bought.
+// Implements only the read half of the filesystem
 impl FileSystemRead for FakeFs {
     fn readFile(self, at: Path): Result<Str, IoError> {
         match (self.files.find(fn(e) => e.0 == at.text())) {
@@ -719,5 +438,4 @@ impl FileSystemRead for FakeFs {
 // loadConfig<C: Allocator + FileSystemRead> accepts it with no changes anywhere.
 ```
 
-Sections 11.2 and 11.3 cover the harness around that: where tests live, how you
-declare them, and how they build a context.
+Sections 11.2 and 11.3 cover test declarations, test doubles, and context construction.

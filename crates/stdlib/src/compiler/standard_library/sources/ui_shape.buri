@@ -1,16 +1,7 @@
-//! ui/shape — what a drawing is made of.
+//! ui/shape: typed SVG shapes for `ui.drawing`.
 //!
-//! A `ui.drawing` holds a list of shapes, laid out in the drawing's own units:
-//! its `size` is the width and height those units span, and the drawing
-//! stretches them over the box its styles give it.
-//!
-//! Each constructor here is typed, so a shape is drawable by construction.
-//! There is no markup string to get wrong, and nothing a program builds reaches
-//! the page as anything but the shape it asked for.
-//!
-//! A shape keeps the element it lowers to, worked out here when it is built:
-//! the outline a path's segments trace, and the paint a colour becomes. Every
-//! renderer draws from that one answer, so a browser and a snapshot agree.
+//! Shapes are laid out in the drawing's coordinate units and scaled to fit its
+//! box. Both browser and snapshot renderers use the same lowering.
 
 from "core/list" import * as list;
 from "core/str" import * as str;
@@ -28,30 +19,18 @@ export enum Segment {
     Close,
 }
 
-/// One thing a drawing shows.
-///
-/// Opaque: the constructors below are the whole vocabulary. It holds the
-/// element a shape lowers to, its attributes, its paint, which the browser
-/// sets as CSS so a design token's `var()` resolves, the shapes inside it,
-/// for `each` the rows it stands for, for `text` what it says, and for a
-/// labelled shape its stop in the focus order. The order is load-bearing: the
-/// JavaScript runtime reads a shape by position (`$tree_shape`).
+/// A drawable SVG shape. Built with the constructors in this module.
+// Field order is read by position in the JS runtime (`$tree_shape`).
 export struct Shape<C>(Str, [(Str, Prop<Str>)], [(Str, Prop<Str>)], [Shape<C>], Option<Rows<C>>, Option<Prop<Str>>, Option<Stop<C>>);
 
-/// A labelled shape's stop in the focus order: the name a reader hears, and
-/// what runs as the focus arrives and leaves.
+// Focus stop for a labelled shape: accessible name and focus callback.
 struct Stop<C>(Prop<Str>, Option<fn(C, Bool) => ()>);
 
-/// What `each` stands for: the list's keys, in order, and the row built at an
-/// index among them.
+// Keyed row list backing `each`.
 struct Rows<C>(fn(Scope) => [Str], fn(C, Scope, Int) => Shape<C>);
 
 impl<C> Shape<C> {
-    /// The shape written out as SVG, its props read through `ctx`. Write what
-    /// `built` answers: it puts an `each`'s rows where the `each` was.
-    ///
-    /// Reading one is not making one. `ui/node` writes a drawing into a
-    /// snapshot's scene with this.
+    /// Renders this shape as an SVG string. Call on shapes returned by `built`.
     export fn svg(self, ctx: Scope): Str {
         // A text's words are text, never markup.
         let inner = match (self.5) {
@@ -71,9 +50,7 @@ impl<C> Shape<C> {
         }
     }
 
-    /// The start of the shape's SVG: its element and attributes, unclosed. A
-    /// labelled shape's name is an `aria-label` after its geometry, as the
-    /// browser's element carries it.
+    // Renders the unclosed SVG opening tag with geometry, `aria-label`, and paint.
     fn opening(self, ctx: Scope): Str {
         let geometry = attributesOf(ctx, self.1);
         let paint = attributesOf(ctx, self.2);
@@ -91,12 +68,7 @@ impl<C> Shape<C> {
         str.format(ctx, "<${self.0}${geometry}${name}${paint}")
     }
 
-    /// The shape with every `each` in it replaced by its rows, each row built
-    /// through `c` and the list read through `ctx`. A group with no offset
-    /// moves nothing, so its shapes take its place.
-    ///
-    /// `ui/node` builds a drawing's rows with this before it writes them out,
-    /// because a row is built with a context and written with a scope.
+    /// Expands `each` nodes into concrete shapes and flattens unoffset groups.
     export fn built(self, ctx: Scope, c: C): [Shape<C>] {
         match (self.4) {
             .Some(rows) => rowsFrom(ctx, c, rows.1, rows.0(ctx).length(), 0, []),
@@ -119,11 +91,7 @@ impl<C> Shape<C> {
         }
     }
 
-    /// Whether the shape, or one inside it, is labelled and so a stop in the
-    /// focus order, an `each`'s rows built through `c` and read through `ctx`.
-    ///
-    /// `ui/node` asks this of a drawing a tooltip wraps, whose bubble a
-    /// focused stop shows.
+    /// Returns true if this shape or any descendant has a focus label.
     export fn takesFocus(self, ctx: Scope, c: C): Bool {
         match (self.4) {
             .Some(rows) => rowTakesFocus(ctx, c, rows.1, rows.0(ctx).length(), 0),
@@ -131,18 +99,8 @@ impl<C> Shape<C> {
         }
     }
 
-    /// Lays the shape out the way a document with no browser holds it: one
-    /// element per shape, as a browser has.
-    ///
-    /// `element` is handed an element's name, its SVG, its label, what runs as
-    /// the focus arrives and leaves, and the shapes inside it. The SVG is the
-    /// whole shape when it ends in `>`, and a start tag that the shapes inside
-    /// it and its end follow otherwise.
-    /// `rows` is handed an `each`'s keys and its row at an index. A group with no
-    /// offset has no element, so its shapes are laid in its place.
-    ///
-    /// `ui/node` lays a drawing out with this, so a row whose key stays keeps
-    /// its elements.
+    /// Walks this shape tree, invoking `element` for rendered elements and `rows`
+    /// for `each` nodes. Used by `ui/node` to preserve keyed elements.
     export fn lay(
         self,
         element: fn(Str, Prop<Str>, Option<Prop<Str>>, Option<fn(C, Bool) => ()>, [Shape<C>]) => (),
@@ -181,14 +139,14 @@ impl<C> Shape<C> {
     }
 }
 
-/// `attributes` written out as SVG attributes, each read through `ctx`.
+// Formats `attributes` as SVG attribute pairs.
 fn attributesOf(ctx: Scope, attributes: [(Str, Prop<Str>)]): Str {
     attributes
         .mapCtx(ctx, fn(s, pair) => str.format(s, " ${pair.0}='${pair.1.read(s)}'"))
         .join(ctx, "")
 }
 
-/// `lay` for each of `shapes` from `at` on.
+// Calls `lay` on each shape from `at` onward.
 fn layFrom<C>(
     shapes: [Shape<C>],
     at: Int,
@@ -204,8 +162,7 @@ fn layFrom<C>(
     }
 }
 
-/// The shapes `rowAt` answers from `at` up to `count`, each one `built`, after
-/// `acc`.
+// Builds and concatenates shapes for rows `at..count`.
 fn rowsFrom<C>(
     ctx: Scope,
     c: C,
@@ -222,7 +179,7 @@ fn rowsFrom<C>(
     }
 }
 
-/// Whether any of `shapes` from `at` on takes the focus.
+// Returns true if any shape from `at` onward takes focus.
 fn shapesTakeFocus<C>(ctx: Scope, c: C, shapes: [Shape<C>], at: Int): Bool {
     match (shapes.get(at)) {
         .None => false,
@@ -232,7 +189,7 @@ fn shapesTakeFocus<C>(ctx: Scope, c: C, shapes: [Shape<C>], at: Int): Bool {
     }
 }
 
-/// Whether any of an `each`'s rows from `at` up to `count` takes the focus.
+// Returns true if any row in `at..count` takes focus.
 fn rowTakesFocus<C>(
     ctx: Scope,
     c: C,
@@ -245,21 +202,19 @@ fn rowTakesFocus<C>(
             || rowTakesFocus(ctx, c, rowAt, count, at + 1))
 }
 
-/// The item at `at` in `items`, which holds one there; `otherwise` stands in
-/// only as the starting value of a fold over that one item.
+// Returns `items[at]`, falling back to `otherwise`.
 fn only<T>(ctx: Scope, items: [T], at: Int, otherwise: T): T {
     items.slice(ctx, at, at + 1).fold(fn(_was, item) => item, otherwise)
 }
 
-/// A shape that draws nothing.
+// An empty shape.
 fn nothing<C>(): Shape<C> {
     Shape("g", [], [], [], .None, .None, .None)
 }
 
 /// What `path` takes.
 struct Path {
-    /// The outline, in order. It may lift the pen and start again, so one path
-    /// can draw several pieces.
+    /// Path segments in drawing order.
     export segments: Prop<[Segment]>,
     /// What fills the outline. Left out, nothing does.
     export fill: Option<Prop<Color>>,
@@ -269,10 +224,7 @@ struct Path {
     export strokeWidth: Option<Prop<Float>>,
 }
 
-/// An outline built from segments: a line, a polygon, or several of them.
-///
-/// `.Inherit` paints in the colour of the text around the drawing, and so does
-/// a design token no theme gives a colour.
+/// Draws an outline from path segments.
 ///
 /// ```buri
 /// from "ui/shape" import * as shape;
@@ -313,17 +265,13 @@ struct Rect<C> {
     export size: Prop<(Float, Float)>,
     /// What fills it. Left out, nothing does.
     export fill: Option<Prop<Color>>,
-    /// What a reader hears for it. Labelled, it joins the focus order, so a
-    /// reader can Tab to it. Left out, it is part of the picture and nothing
-    /// more.
+    /// Accessible label. When set, the rectangle joins the tab focus order.
     export label: Option<Prop<Str>>,
-    /// Runs as the focus moves to it (`true`) and away (`false`). Only a
-    /// labelled shape takes the focus.
+    /// Called on focus (`true`) and blur (`false`). Requires `label`.
     export onFocus: Option<fn(C, Bool) => ()>,
 }
 
-/// A rectangle: a bar in a chart, or a band behind one. With a `label`, a
-/// reader can Tab to it and hear it.
+/// Draws a rectangle. Set `label` to make it focusable.
 ///
 /// ```buri
 /// from "ui/shape" import * as shape;
@@ -402,11 +350,7 @@ struct Text {
     export content: Prop<Str>,
 }
 
-/// A run of text: a month's name under its bar, or a value beside a point.
-///
-/// It's centred on `at`'s `x`, with its baseline on `at`'s `y`. It's set `5`
-/// units tall, in the colour of the text around the drawing, and it stretches
-/// with the drawing as its other shapes do.
+/// Draws centered text at `at` (baseline `y`, 5 units tall, in `currentColor`).
 ///
 /// ```buri
 /// from "ui/shape" import * as shape;
@@ -436,15 +380,13 @@ export fn text<C>(config: Text): Shape<C> {
 
 /// What `group` takes.
 struct Group<C> {
-    /// How far the shapes inside are moved, `(x, y)`. Left out, they stay
-    /// where they are, and the group adds no element of its own.
+    /// Optional `(x, y)` translation. Omit to group without adding a `<g>` element.
     export offset: Option<Prop<(Float, Float)>>,
-    /// What it holds, in order, each one over the ones before it.
+    /// Child shapes, drawn in order.
     export shapes: [Shape<C>],
 }
 
-/// Shapes moved together: one row of a chart, laid out from `(0, 0)` and put
-/// in its place by `offset`.
+/// Groups shapes, optionally translating them by `offset`.
 ///
 /// ```buri
 /// from "ui/shape" import * as shape;
@@ -472,14 +414,10 @@ export fn group<C>(config: Group<C>): Shape<C> {
     Shape("g", moved, [], config.shapes, .None, .None, .None)
 }
 
-/// One shape per item, kept by key, the way `ui/node`'s `each` keeps a row.
+/// Renders one keyed shape per item in `items`.
 ///
-/// The key is a parameter rather than a convention. A key that repeats gives
-/// each repeat a shape of its own, the way `each` does. A row whose key
-/// is still in the list moves rather than being built again, so a row is built
-/// from its item once: if what a row shows can change while its key stays the
-/// same, make the changing part a `Prop`. A row's index is one: it follows the
-/// row's place in the list as the list is reordered.
+/// Rows with unchanged keys are moved rather than rebuilt; pass reactive `Prop`s
+/// for values that change. The third argument to `row` tracks the item's live index.
 ///
 /// ```buri
 /// from "ui/prop" import { Prop };
@@ -532,12 +470,12 @@ export fn each<C, T: Equal>(
     )
 }
 
-/// How many of `keys` are `k`: which repeat of `k` the next row is.
+// Counts occurrences of `k` in `keys`.
 fn repeats(ctx: Scope, keys: [Str], k: Str): Int {
     keys.filter(ctx, fn(other) => other == k).length()
 }
 
-/// Where the `nth` `k` is among `keys`, as they change: a row's index.
+// Reactive index of the `nth` occurrence of `k` in `keys`.
 fn placeOf(keys: fn(Scope) => [Str], k: Str, nth: Int): Prop<Int> {
     .Computed(fn(s) => {
         let all = keys(s);
@@ -549,7 +487,7 @@ fn placeOf(keys: fn(Scope) => [Str], k: Str, nth: Int): Prop<Int> {
     })
 }
 
-/// A stroke's width as SVG writes it: `1` when it was left out.
+// Formats stroke width for SVG (default `1`).
 fn widthOf(width: Option<Prop<Float>>): Prop<Str> {
     match (width) {
         .Some(prop) => .Computed(fn(s) => number(s, prop.read(s))),
@@ -557,7 +495,7 @@ fn widthOf(width: Option<Prop<Float>>): Prop<Str> {
     }
 }
 
-/// The SVG `d` a list of segments traces.
+// Formats segments as an SVG `d` path string.
 fn outline(ctx: Scope, segments: [Segment]): Str {
     segments.mapCtx(ctx, fn(s, segment) => step(s, segment)).join(ctx, " ")
 }
@@ -570,7 +508,7 @@ fn step(ctx: Scope, segment: Segment): Str {
     }
 }
 
-/// A point or a size as SVG writes its two numbers.
+// Splits a `(Float, Float)` prop into SVG coordinate strings.
 fn coordinates(pair: Prop<(Float, Float)>): (Prop<Str>, Prop<Str>) {
     (
         .Computed(fn(s) => number(s, pair.read(s).0)),
@@ -578,7 +516,7 @@ fn coordinates(pair: Prop<(Float, Float)>): (Prop<Str>, Prop<Str>) {
     )
 }
 
-/// A number as SVG writes one: `40`, not the `40.0` a `Float` shows as.
+// Formats a float without trailing `.0`.
 fn number(ctx: Scope, value: Float): Str {
     let shown = str.fromFloat(ctx, value);
     match (shown.stripSuffix(".0")) {
@@ -587,7 +525,7 @@ fn number(ctx: Scope, value: Float): Str {
     }
 }
 
-/// A fill or a stroke as CSS: `none` when it was left out.
+// Formats an optional color as CSS paint (default `none`).
 fn paintOf(color: Option<Prop<Color>>): Prop<Str> {
     match (color) {
         .Some(prop) => .Computed(fn(s) => paint(s, prop.read(s))),
@@ -595,10 +533,7 @@ fn paintOf(color: Option<Prop<Color>>): Prop<Str> {
     }
 }
 
-/// A colour as SVG paint. `.Inherit` is the text's colour, `currentColor`,
-/// and a design token stays a `var()` the page's theme fills in. A token no
-/// theme gives a colour, or one a theme binds to `.Inherit`, is the text's
-/// colour too: that's the `var()`'s fallback.
+// Formats a `Color` as SVG paint (`currentColor` for `.Inherit` or token fallback).
 fn paint(ctx: Scope, color: Color): Str {
     match (color) {
         .Rgb(r, g, b) => str.format(ctx, "rgb(${r},${g},${b})"),

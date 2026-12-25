@@ -23,7 +23,3 @@ fn build(): Int {
     h.a
 }
 ```
-
-The grammar decides shape without name resolution, so it accepts any head, such
-as `f(x) { a: 1 }`. The checker rejects it, one phase later than you might
-expect.

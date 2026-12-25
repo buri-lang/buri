@@ -20,8 +20,4 @@ export fn freezing(t: Celsius): Bool {
 }
 ```
 
-`type Handle = Str` is a new spelling, not a new type: the compiler substitutes
-`Str` wherever you write `Handle`. A chain that loops never reaches a type.
-
-Changing any name on the chain fixes it, so the diagnostic prints the whole
-chain. When it crosses modules, each name carries its declaring module.
+When the cycle crosses modules, the error includes each alias's module name.

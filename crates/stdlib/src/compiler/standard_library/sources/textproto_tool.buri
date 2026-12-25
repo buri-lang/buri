@@ -1,21 +1,7 @@
-//! std/textproto — the program behind `textproto`, the text format tool this
-//! toolchain ships.
+//! `std/textproto` implements the built-in `textproto` format tool.
 //!
-//! ```text
-//! # proto-file: server.proto
-//! # proto-message: Server
-//! name: "api"
-//! ```
-//!
-//! [`check`] reads each input's header, asks for the schema it names and every
-//! schema that one imports through `needs`, and holds the input to the message
-//! with `std/textproto/read`. Under a contract the `typeSchema`,
-//! `server.proto:Server`, names the message, and a header may only agree.
-//!
-//! [`generate`] answers each input with a module named after the file: the
-//! schema's types, as `std/codegen/proto` writes them, and the value as an
-//! `export let`. Asked for `typesOf`, it answers the contract's types and a
-//! `decode` that reads an input's text at run time. Formatting is in-tree.
+//! `check` validates inputs against the schema named in `# proto-file:` and `# proto-message:` headers (or the contract's `typeSchema`).
+//! `generate` emits a Buri module for each input, or types and a `decode` function for `typesOf`.
 
 from "core/buri/ast" import * as ast;
 from "core/bytes" import * as bytes;
@@ -31,22 +17,19 @@ from "std/codegen/proto" import * as proto;
 from "std/codegen/proto/schema" import * as schema;
 from "std/textproto/read" import * as read;
 
-/// The module a contract's `decode` reads the text through.
+// Module used by a contract's generated decode function.
 let READ_MODULE: Str = "std/textproto/read";
 
 // -----------------------------------------------------------------------------
 // Which message a file is
 // -----------------------------------------------------------------------------
 
-/// The schema and message one input is read as, and where to say so.
+// Resolved schema file and message target for an input.
 struct Target {
-    /// Repository-relative.
     file: Str,
     message: Str,
-    /// The header that named the file, or nowhere for a contract.
     fileAt: ast.Origin,
     messageAt: ast.Origin,
-    /// The message a header named, to hold against a contract's.
     claimed: Option<(Str, ast.Origin)>,
 }
 
@@ -70,9 +53,7 @@ fn diagnostic(
     }
 }
 
-/// A path relative to `dir`, or a `//` path, as a repository path. `None` for
-/// one that leaves the repository: a URL, an absolute path, or one that climbs
-/// out.
+// Resolves a relative or `//` path within the repository, or None if it escapes.
 fn local<C: Allocator>(ctx: C, dir: Str, written: Str): Option<Str> {
     if (
         written.contains(":")
@@ -97,8 +78,7 @@ fn local<C: Allocator>(ctx: C, dir: Str, written: Str): Option<Str> {
     }
 }
 
-/// The segments of a path with `.` and `..` applied. `None` when `..` climbs
-/// past the root.
+// Normalizes `.` and `..` segments, returning None if `..` climbs past root.
 fn walk<C: Allocator>(ctx: C, segments: [Str], parts: [Str]): Option<[Str]> {
     match (segments.splitFirst(ctx)) {
         .None => .Some(parts),
@@ -138,7 +118,7 @@ fn notLocal<C: Allocator>(ctx: C, o: ast.Origin, written: Str, fix: Str): Diagno
     )
 }
 
-/// `config.proto:Config`, as a contract's `type_schema` writes it.
+// Parses a contract's `type_schema` (such as `config.proto:Config`).
 fn contractTarget<C: Allocator>(
     ctx: C,
     t: TypeSchema,
@@ -185,7 +165,7 @@ fn contractTarget<C: Allocator>(
     }
 }
 
-/// What the headers of `doc` say, held against the contract when there is one.
+// Resolves the target schema and message from document headers and any contract.
 fn targetOf<C: Allocator>(
     ctx: C,
     input: Input<Str>,
@@ -319,15 +299,12 @@ fn mismatch<C: Allocator>(
 // Reading the schemas
 // -----------------------------------------------------------------------------
 
-/// Every schema `file` reaches, read from `files`, and every path that should
-/// be there.
+// Schemas reachable from the target file and any diagnostics from loading them.
 struct Loaded {
     schemas: read.Schemas,
-    /// What the target file's own reading and generation had to say.
     problems: [Diagnostic],
     wanted: [Str],
     present: Bool,
-    /// The target file's types, as the `proto` tool generates them.
     types: ast.Module,
 }
 
@@ -395,7 +372,7 @@ fn load<C: Allocator>(ctx: C, file: Str, files: [(Str, Str)]): Loaded {
     }
 }
 
-/// Reads each path in `queue` that `files` holds, and the imports of each.
+// Recursively loads schemas in `queue` and their transitive imports from `files`.
 fn reach<C: Allocator>(
     ctx: C,
     queue: [Str],
@@ -436,8 +413,7 @@ fn reach<C: Allocator>(
 // One input
 // -----------------------------------------------------------------------------
 
-/// An input that checks: its message, the module its schema becomes, and its
-/// value as proto3 JSON.
+// A validated input with its target message, schema types, and proto3 JSON value.
 struct Found {
     schemas: read.Schemas,
     message: read.Message,
@@ -445,8 +421,7 @@ struct Found {
     value: Json,
 }
 
-/// What reading one input came to: the message and its value as proto3 JSON,
-/// or what is wrong.
+// Result of reading one textproto input.
 struct Reading {
     found: Option<Found>,
     diagnostics: [Diagnostic],
@@ -570,7 +545,7 @@ fn readInput<C: Allocator>(ctx: C, input: Input<Str>, files: [(Str, Str)]): Read
 // The entry points
 // -----------------------------------------------------------------------------
 
-/// Every input, checked against its message.
+/// Validates each textproto input against its schema.
 export fn check<C: Allocator>(ctx: C, request: CheckRequest<Str>): Checked {
     let readings = request
         .inputs
@@ -581,7 +556,7 @@ export fn check<C: Allocator>(ctx: C, request: CheckRequest<Str>): Checked {
     }
 }
 
-/// Each input's module, or, for `typesOf`, the contract's types and `decode`.
+/// Emits a Buri module for each input, or types and `decode` for `typesOf`.
 export fn generate<C: Allocator>(ctx: C, request: GenerateRequest<Str>): Generated {
     match (request.typesOf) {
         .Some(t) => typesOf(ctx, t, request.files),
@@ -607,7 +582,7 @@ export fn generate<C: Allocator>(ctx: C, request: GenerateRequest<Str>): Generat
     }
 }
 
-/// The module a schema path implies: the file's own name.
+// Extracts the base module name from a schema path.
 fn baseName<C: Allocator>(ctx: C, path: Str): Str {
     match (path.splitOnceFromEnd("/")) {
         .Some(pair) => pair.1,
@@ -615,8 +590,7 @@ fn baseName<C: Allocator>(ctx: C, path: Str): Str {
     }
 }
 
-/// `lower` camel case of a file's name up to its first `.`:
-/// `max-connections.txtpb` is `maxConnections`.
+// Converts a filename stem to lowerCamelCase (e.g. `max-connections.txtpb` -> `maxConnections`).
 fn valueName<C: Allocator>(ctx: C, path: Str): Str {
     let stem = baseName(ctx, path).split(ctx, ".").first().withDefault("value");
     let words = stem.splitAny(ctx, "-_ ").filter(ctx, fn(w) => !w.isEmpty());
@@ -663,8 +637,7 @@ fn some(value: ast.Expr): ast.Expr {
     callOf(ex(.DotVariant(nm("Some"))), [value])
 }
 
-/// A data file's module: its schema's types, and its value as
-/// `export let <name>: <Message>`.
+// Builds a data module containing the schema's types and an exported value.
 fn dataModule<C: Allocator>(ctx: C, path: Str, f: Found): ast.Module {
     let item = ast.Item {
         kind: .Let(ast.LetDecl {
@@ -738,7 +711,7 @@ fn fieldLiteral<C: Allocator>(
     }
 }
 
-/// The case of a oneof the value holds, if it holds one.
+// Returns the populated oneof case expression, if any.
 fn oneofLiteral<C: Allocator>(
     ctx: C,
     s: read.Schemas,
@@ -826,7 +799,7 @@ fn enumLiteral<C: Allocator>(ctx: C, name: Str, x: schema.Enum, v: Json): ast.Ex
     }
 }
 
-/// JSON has no infinities and no NaN, and neither has a Buri literal.
+// Converts a JSON float representation to a Buri expression.
 fn floatLiteral(v: Json): ast.Expr {
     let divided = fn(top: Float) => {
         ex(.Binary(.Div, [ex(.Float(top))], [ex(.Float(0.0))]))
@@ -846,8 +819,7 @@ fn floatLiteral(v: Json): ast.Expr {
     }
 }
 
-/// The module a contract's `typesOf` asks for: the message's schema's types,
-/// and `decode`, which reads an input's text as the message.
+// Generates a contract's `typesOf` module with schema types and a runtime `decode` function.
 fn typesOf<C: Allocator>(ctx: C, t: TypeSchema, files: [(Str, Str)]): Generated {
     let none = fn(ds: [Diagnostic]) => {
         Generated { modules: [], diagnostics: ds, needs: [] }

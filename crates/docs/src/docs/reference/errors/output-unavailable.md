@@ -11,11 +11,4 @@ reproduction: none
 warning: skipped the `native/linux-x86_64` output of //cmd/server, which this host cannot build [output-unavailable]
 ```
 
-A plain `buri build` builds every output this host can and skips the rest, so
-a repository that ships a Linux server stays buildable on a Mac. Two outputs
-can't be built everywhere:
-
-- a macOS output, on a host that isn't a Mac;
-- a Linux output that uses networking or cryptography, on a Mac.
-
-`--output` names the output you want, so it fails instead of skipping.
+A plain `buri build` skips outputs this host cannot build: macOS outputs on non-macOS hosts, and Linux outputs using networking or cryptography on macOS. Passing `--output` fails with an error instead of skipping.

@@ -14,12 +14,7 @@ error: an expression statement is legal only in a test source [statement-outside
 io.println(ctx, "ready");
 ```
 
-A test source is the one exception, which lets `assert.equal(...)` stand alone:
-there any expression of type `()` may stand as a statement ending in `;`,
-including a `match` or an `if` whose branches all assert.
-
-Outside a test, bind a statement's `()` with `let () = ...;`. A `Result` can't
-be dropped, per `result-discarded`, so it needs `.ignore()` first:
+Only test files allow bare `()` statements such as `assert.equal(...)`. Outside tests, call `.ignore()` on a `Result` before binding it to `let () = ...;`:
 
 ```buri role=entry
 # from "core/io" import * as io;

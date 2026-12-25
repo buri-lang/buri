@@ -17,8 +17,3 @@ fn pick(n: Int): Int {
   }
 }
 ```
-
-An editor's quick fix writes the `=>` for you.
-
-Patterns and expressions can look identical: `1` on the left matches one, `1`
-on the right is one. The arrow is how the parser knows where the pattern stops.

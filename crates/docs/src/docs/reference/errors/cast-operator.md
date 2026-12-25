@@ -4,9 +4,7 @@ message: there is no `as` cast
 note: '`as` renames a name in an import, and nothing else'
 ---
 
-A number converts through a method of its type, such as `.toU8()`. A widening
-conversion is exact, and a narrowing one returns a `Result`, because not every
-value fits.
+Convert numbers with type methods such as `.toU8()`. Narrowing conversions return a `Result`.
 
 ```buri fail code=cast-operator
 fn small(n: Int): U8 {

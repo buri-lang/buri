@@ -1,11 +1,10 @@
 # Enforce policy with tags
 
-Say code that opens sockets and code that runs untrusted input must never end up
-in one artifact. Tags state that rule, and the build checks it.
+Use tags to prevent incompatible code from sharing a target or to restrict targets to specific platforms.
 
 ## Declare the vocabulary
 
-Declare every tag once, in `REPO.buri`:
+Declare each tag once in `REPO.buri`:
 
 ```textproto schema=repo
 tag {
@@ -27,12 +26,11 @@ tag {
 }
 ```
 
-Write `doc` as the policy, not a restatement of the name: the diagnostic prints
-it. `forbids` is symmetric, so declare it once, on the restricted side.
+Diagnostics print `doc`, so write it as a policy statement. Declare `forbids` on one side; the rule is symmetric.
 
 ## Label the targets
 
-A build file says what its code *is*:
+Attach tags in `BUILD.buri` (undeclared tags raise `unknown-tag`):
 
 ```textproto schema=build
 # libs/socket/BUILD.buri
@@ -53,9 +51,6 @@ binary {
 }
 ```
 
-An undeclared tag is an `unknown-tag` error that suggests the nearest declared
-name, so a typo can't silently skip the check.
-
 ## Watch it fail
 
 ```text
@@ -74,13 +69,11 @@ error: //apps/scan cannot contain both "net" and "sandboxed" code [tag-conflict]
   = fix: drop one of the two dependencies, or split //apps/scan into a target per side
 ```
 
-The error prints the path because the real question is who dragged `net` in. The
-check runs at every target, not only binaries, so an unsatisfiable library is
-reported at itself.
+Buri checks every library and binary and prints the dependency path causing the conflict.
 
 ## Ask before you build
 
-`buri query` answers the same questions without compiling anything:
+Query effective tags and paths without compiling:
 
 ```text
 $ buri query 'tags(//apps/scan)'
@@ -94,9 +87,7 @@ $ buri query 'path(//apps/scan, //libs/socket)'
 
 ## Restrict a tag to platforms
 
-`requires { backends: [...] }` is an allowlist that accumulates down the closure.
-`net` requires `NATIVE`, so a binary that depends on `net` code and asks for a
-`node` output fails a second way:
+`requires { backends: [...] }` narrows allowed backends across dependencies. Requesting a `node` output with `net` fails:
 
 ```text
 error: //apps/scan cannot be built for node [platform-violation]
@@ -106,14 +97,6 @@ error: //apps/scan cannot be built for node [platform-violation]
   = fix: drop the node output, or widen the tag's `requires` in REPO.buri
 ```
 
-`buri query 'platforms(//apps/scan)'` prints what the closure has left.
+Check remaining platforms with `buri query 'platforms(//apps/scan)'`. Use `forbids { backends: [JS] }` or `forbids { platforms: ["web"] }` to exclude specific platforms.
 
-To rule out one platform and keep the rest open, including future ones, use
-`forbids { backends: [JS] }` or `forbids { platforms: ["web"] }` instead.
-
----
-
-Tags answer "what may end up in one artifact." For "who may write this
-dependency edge," use `visibility`. [`tags.md`](../reference/build/tags.md) has
-the exact semantics: the closure union, the platform intersection, and when to
-forbid a platform rather than allowlist the rest.
+See [`tags.md`](../reference/build/tags.md) for full semantics, and use `visibility` to control direct dependencies.

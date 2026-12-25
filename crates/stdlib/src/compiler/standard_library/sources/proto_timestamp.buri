@@ -1,7 +1,4 @@
-//! Generated from google/protobuf/timestamp.proto. Not a file to edit: the schema is the source,
-//! and this module is rebuilt from it whenever the schema changes.
-//!
-//! What the mapping is, and why: `buri docs build/proto`.
+//! Generated `google.protobuf.Timestamp` message and wire/JSON codecs.
 
 from "core/bytes" import * as bytes;
 from "core/json" import { Json };
@@ -16,12 +13,12 @@ export struct Timestamp {
     export nanos: Int,
 }
 
-/// Every field at its proto3 default: what a message of no bytes decodes to.
+/// Returns a zero-valued `Timestamp`.
 export fn defaultTimestamp(): Timestamp {
     Timestamp { seconds: 0, nanos: 0 }
 }
 
-/// How many bytes `encodeTimestamp` writes.
+/// Returns the encoded protobuf byte length of `value`.
 export fn sizeTimestamp(value: Timestamp): Int {
     let size = if (value.seconds == 0) {
         0
@@ -33,7 +30,7 @@ export fn sizeTimestamp(value: Timestamp): Int {
     size
 }
 
-/// `encodeTimestamp`, appended to `out`.
+/// Appends the protobuf wire encoding of `value` to `out`.
 export fn writeTimestamp<C: Allocator>(ctx: C, out: [U8], value: Timestamp): [U8] {
     let out = if (value.seconds == 0) {
         out
@@ -47,17 +44,12 @@ export fn writeTimestamp<C: Allocator>(ctx: C, out: [U8], value: Timestamp): [U8
     }
 }
 
-/// The protobuf wire encoding, fields in schema order.
-///
-/// A singular field holding its default is omitted, which is what proto3
-/// calls the canonical encoding; a field that tracks presence and is set is
-/// written whatever it holds, because that is the difference presence buys.
+/// Encodes `value` in protobuf wire format, omitting zero-valued fields.
 export fn encodeTimestamp<C: Allocator>(ctx: C, value: Timestamp): [U8] {
     writeTimestamp(ctx, list.empty<U8>(), value)
 }
 
-/// Reads one message. A field this schema does not know is skipped, which is
-/// proto3's forward compatibility and the whole of it.
+/// Decodes a `Timestamp` from protobuf wire bytes, skipping unknown fields.
 export fn decodeTimestamp<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -65,12 +57,7 @@ export fn decodeTimestamp<C: Allocator>(
     readTimestamp(ctx, b, 0, b.length(), 0, defaultTimestamp())
 }
 
-/// Reads one message *on top of* another.
-///
-/// A singular message field that arrives twice is merged rather than
-/// replaced — the specification says so, and it is what makes a message
-/// splittable across two encodings of itself. Every other kind of field
-/// takes the later value, which merging also does.
+/// Decodes protobuf wire bytes and merges them into `into`.
 export fn mergeTimestamp<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -79,8 +66,7 @@ export fn mergeTimestamp<C: Allocator>(
     readTimestamp(ctx, b, 0, b.length(), 0, into)
 }
 
-/// Reads the fields between `at` and `end` on top of `acc`, in place. An
-/// error's offset counts from `base`, where the message starts.
+/// Reads protobuf fields in `b[at..end]` into `acc`, reporting error offsets relative to `base`.
 export fn readTimestamp<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -108,7 +94,7 @@ export fn readTimestamp<C: Allocator>(
     }
 }
 
-/// proto3 JSON writes a `Timestamp` as RFC 3339 in UTC: `"1970-01-01T00:00:10.500Z"`.
+/// Encodes `value` as an RFC 3339 UTC JSON string.
 export fn encodeTimestampJson<C: Allocator>(
     ctx: C,
     value: Timestamp,
@@ -116,7 +102,7 @@ export fn encodeTimestampJson<C: Allocator>(
     proto.jsonTimestamp(ctx, value.seconds, value.nanos)
 }
 
-/// Reads a proto3 JSON document.
+/// Decodes a `Timestamp` from a proto3 JSON value.
 export fn decodeTimestampJson<C: Allocator>(
     ctx: C,
     doc: Json,
@@ -124,7 +110,7 @@ export fn decodeTimestampJson<C: Allocator>(
     decodeTimestampJsonAt(ctx, doc, "$")
 }
 
-/// The same, from somewhere inside a larger document.
+/// Decodes a `Timestamp` from a proto3 JSON value at JSON path `path`.
 export fn decodeTimestampJsonAt<C: Allocator>(
     ctx: C,
     doc: Json,

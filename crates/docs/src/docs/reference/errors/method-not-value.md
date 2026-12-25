@@ -14,7 +14,3 @@ let sq = Square { side: 3 };
 let f = sq.area;
 let _ = io.println(ctx, "${f()}").ignore();
 ```
-
-A method is found through its receiver's type, not looked up in scope, so
-`sq.area` alone has nothing to evaluate to. The lambda turns the receiver into
-an argument.

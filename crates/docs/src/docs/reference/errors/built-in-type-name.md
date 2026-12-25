@@ -15,8 +15,4 @@ struct Byte {
 }
 ```
 
-A type annotation reads `Byte` as `U8` wherever it appears, so a struct named
-`Byte` could be built but never named as a type. The same holds for every
-primitive (`I64`, `Str`, `Bool`, `F32`, ...) and for the aliases `Int`,
-`Float`, `Uint` and `Byte`, whether the declaration is a `struct`, an `enum`
-or a `type` alias.
+This applies to every primitive (`I64`, `Str`, `Bool`, `F32`, ...) and the aliases `Int`, `Float`, `Uint`, and `Byte`.

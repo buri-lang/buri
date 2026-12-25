@@ -1,34 +1,12 @@
-//! core/number — the defining module of every integer and float type.
+//! core/number: numeric traits, conversions, and integer math.
 //!
-//! Two names, one set of types. `Int` and `Float` are aliases for `I64` and
-//! `F64`, not a separate tier, so everyday code and code that names an exact
-//! width interoperate with no conversion at the boundary.
+//! `Int` and `Float` are aliases for `I64` and `F64`. Use `Checked`,
+//! `Wrapping`, or `Saturating` for defined overflow behavior.
 //!
-//! Each is its own width, and every backend holds that whole width. On a
-//! native backend a width is a width and arithmetic is two's complement. On the
-//! JavaScript backend the widths up to 32 bits are a `number` and the widths at
-//! 64 bits and above are a `BigInt`, which is exact but is a heap value: code
-//! on a hot path that does not need the range can say `I32` and get the
-//! cheaper one.
-//!
-//! Overflow and underflow are undefined behaviour (SPEC 6.2), and that is where
-//! the two still part: a width wraps and a `BigInt` does not. `Wrapping`,
-//! `Checked` and `Saturating` are the three ways to ask for a defined answer at
-//! the boundary, and each means the same thing everywhere.
-//!
-//! The compiler declares the conversion methods — `toI64`, `wrapToU8`, and the
-//! rest, one per source-and-target pair — on the primitive types themselves.
-//! They resolve by the receiver's type, so `i32.toI64()` and `i64.toI32()` are
-//! different operations with different return types. `buri query` and the
-//! language reference list them. SPEC 6.2.1 gives the three shapes:
-//!
-//!   x.toT()      where every value fits  -> T
-//!   x.toT()      where it might not      -> Result<T, RangeError>
-//!   x.wrapToT()  modular                 -> T
-//!
-//! The compiler also declares, per primitive: `abs`, `signum`, `compare`, `equal`,
-//! `show`, `hash`, the operator-trait methods, and the `Checked`, `Wrapping` and
-//! `Saturating` method sets.
+//! Conversion methods on primitive types follow three shapes:
+//! - `x.toT() -> T` when every value fits
+//! - `x.toT() -> Result<T, RangeError>` when narrowing may fail
+//! - `x.wrapToT() -> T` for modular truncation
 
 from "core/bits" import * as bits;
 from "core/list" import * as list;
@@ -37,8 +15,7 @@ from "core/str" import * as str;
 from "platform/effect" import { Allocator };
 
 derive Equal, Show for RangeError;
-/// The error a narrowing conversion returns. A conversion's return type says
-/// whether it can fail; the choice of operator does not.
+/// Error returned when a narrowing numeric conversion is out of range.
 export struct RangeError {
     export value: Str,
     export target: Str,
@@ -85,27 +62,17 @@ export trait Bounded {
     fn maxValue(): Self;
 }
 
-/// Every one of these answers `.None` rather than a value the type cannot hold.
-/// `.None` means out of the type's range and nothing else, so `.Some(v)` always
-/// promises that `v` is the answer (SPEC 6.2.2).
+/// Checked integer arithmetic that returns `.None` on overflow or invalid input.
 export trait Checked {
     fn checkedAdd(self, other: Self): Option<Self>;
     fn checkedSubtract(self, other: Self): Option<Self>;
     fn checkedMultiply(self, other: Self): Option<Self>;
     fn checkedDivide(self, other: Self): Option<Self>;
-    /// `.None` on a zero divisor, and on nothing else: a remainder is always
-    /// smaller than what it came from, so it cannot leave the type's range.
-    /// `minValue.checkedRemainder(-1)` is `.Some(0)`, where the matching
-    /// division is `.None`.
+    /// Returns `.None` only when `other` is zero. `minValue.checkedRemainder(-1)` is `.Some(0)`.
     fn checkedRemainder(self, other: Self): Option<Self>;
-    /// `.None` at `minValue`, whose negation is one past `maxValue`, and at
-    /// every non-zero value of an unsigned type.
+    /// Returns `.None` at `minValue` (signed) or any non-zero unsigned value.
     fn checkedNegate(self): Option<Self>;
-    /// `.None` on overflow and on a negative exponent, which is a fraction.
-    /// `checkedPower(0)` is `.Some(1)` at every base.
-    ///
-    /// The exponent is an `Int` whatever `Self` is: it counts multiplications
-    /// rather than being one of the values multiplied.
+    /// Returns `.None` on overflow or a negative exponent. `checkedPower(0)` is `.Some(1)`.
     fn checkedPower(self, exponent: Int): Option<Self>;
 }
 
@@ -115,9 +82,7 @@ export trait Wrapping {
     fn wrappingMultiply(self, other: Self): Self;
 }
 
-/// Clamps to the type's own bounds, which at 64 bits and above are themselves
-/// rounded: `maxValue<I64>()` is the nearest `number` to I64's maximum, not that
-/// maximum. Use `Checked` where the difference matters.
+/// Clamping integer arithmetic that saturates at the type's bounds.
 export trait Saturating {
     fn saturatingAdd(self, other: Self): Self;
     fn saturatingSubtract(self, other: Self): Self;
@@ -149,16 +114,8 @@ export fn clamp<T: Ordered>(low: T, high: T, value: T): T {
 // Both abort on a zero divisor, because both are written in terms of `/` and `%`
 // and that is what those do (SPEC 6.2).
 
-/// `a / b` rounded toward negative infinity rather than toward zero, so the
-/// quotient does not jump at the origin: `divideFloor(-1, 2)` is `-1` where
-/// `-1 / 2` is `0`.
-///
-/// **Pairs with `remainderEuclidean` only for a positive `b`.** The two round differently
-/// below zero — `divideFloor` follows the sign of the divisor and `remainderEuclidean` is
-/// never negative — so `divideFloor(a, b) * b + remainderEuclidean(a, b)` is `a` when
-/// `b > 0` and need not be when `b < 0`.
-///
-/// Aborts if `b` is zero, exactly as `a / b` does.
+/// Divides `a` by `b`, rounding toward negative infinity. Aborts if `b == 0`.
+/// Pairs with `remainderEuclidean` only when `b > 0`.
 export fn divideFloor(a: Int, b: Int): Int {
     let q = a / b;
     // `a % b`, from the quotient: `/` has already aborted on a zero `b`.
@@ -176,21 +133,13 @@ export fn divideFloor(a: Int, b: Int): Int {
     }
 }
 
-/// The remainder that is never negative: `remainderEuclidean(a, b)` is at least zero and
-/// less than `b.abs()` for every non-zero `b`, where `a % b` takes the sign of
-/// `a`.
-///
-/// This is `(x % n + n) % n` written once, and correct for a negative `n` as
-/// well, which that idiom is not.
-///
-/// Aborts if `b` is zero, exactly as `a % b` does.
+/// Returns the non-negative Euclidean remainder (`0 <= r < |b|`). Aborts if `b == 0`.
 export fn remainderEuclidean(a: Int, b: Int): Int {
     let r = a % b;
     if (r >= 0) { r } else if (b < 0) { r - b } else { r + b }
 }
 
-/// `Bounded`'s methods take no `self`, so you reach them through these rather
-/// than through a receiver: `number.maxValue<U8>()`.
+/// Returns the minimum value of `T` (e.g. `number.minValue<U8>()`).
 export fn minValue<T: Bounded>(): T;
 
 export fn maxValue<T: Bounded>(): T;
@@ -200,32 +149,20 @@ export fn maxValue<T: Bounded>(): T;
 // The other direction — hexadecimal text back to a number — is
 // `str.toRadix(text, 16)`.
 
-/// `value` in lowercase hexadecimal, zero-padded to at least `width` digits.
-///
-/// **A bit pattern, not a signed numeral.** The digits are `value`'s 64-bit two's
-/// complement, so `toHex(ctx, -1, 0)` is `ffffffffffffffff` and not `-1`, and
-/// `toHex(ctx, x, 16)` is the sixteen digits of a `U64` whichever end of the
-/// range `value` came from.
-///
-/// `width` is a floor and never truncates: a value needing more digits than
-/// asked for gets them. `width` at or below zero asks for the shortest form,
-/// which is one digit for zero.
+/// Formats `value`'s 64-bit two's-complement bit pattern as lowercase hex,
+/// zero-padded to at least `width` digits (never truncates).
 export fn toHex<C: Allocator>(ctx: C, value: Int, width: Int): Str {
     hexDigits(ctx, value, width, []).reverse(ctx).join(ctx, "")
 }
 
-/// The digits of `x` lowest first, pushed onto `acc`: as many as `x` needs, and
-/// zeros after them until there are `width`. Each step is a logical shift by
-/// four, so a negative number runs out after sixteen digits like any other.
+// Collects hex digits LSB-first, padded to at least `width`.
 fn hexDigits<C: Allocator>(ctx: C, x: Int, width: Int, acc: [Str]): [Str] {
     let next = acc.push(ctx, digitText(lowNibble(x)));
     let rest = bits.shiftRight(x, 4);
     if (rest == 0 && width <= 1) { next } else { hexDigits(ctx, rest, width - 1, next) }
 }
 
-/// The lowest four bits of a value, as a number from 0 to 15. A shift up and
-/// back rather than `% 16`, because the input is a logical shift of a possibly
-/// negative `Int` and `%` keeps the sign.
+// Extracts the lowest 4 bits of `x` as 0..15.
 fn lowNibble(x: Int): Int {
     bits.shiftRight(bits.shiftLeft(x, 60), 60)
 }
@@ -235,7 +172,8 @@ fn lowNibble(x: Int): Int {
 // `Int` only, and every one written out of `/`, `%` and `Checked`. `math.power`
 // is the `Float` answer to `power` and rounds; these do not.
 
-/// `base` raised to `exponent`, or `.None` when the answer is not an `Int`.
+/// Raises `base` to `exponent`. Returns `.None` on overflow or negative exponent;
+/// `power(0, 0)` is `.Some(1)`.
 ///
 /// ```buri
 /// from "core/number" import * as number;
@@ -244,21 +182,11 @@ fn lowNibble(x: Int): Int {
 ///     number.power(x, 3)
 /// }
 /// ```
-///
-/// A negative exponent is `.None` — the answer is a fraction and `Int` holds
-/// none. `power(0, 0)` is `.Some(1)`, the empty product.
-///
-/// Exponentiation by squaring, so it costs about `log2(exponent)`
-/// multiplications, and every one of them is `checkedMultiply` rather than `*`.
 export fn power(base: Int, exponent: Int): Option<Int> {
     if (exponent < 0) { .None } else { squaring(base, exponent, 1) }
 }
 
-/// One round of squaring: fold the low bit of `exponent` into `acc`, square the
-/// base, halve the exponent.
-///
-/// The square is taken only when a further round needs it, so `power(x, 1)`
-/// never asks whether `x * x` fits.
+// Exponentiation by squaring; avoids squaring on the final bit.
 fn squaring(base: Int, exponent: Int, acc: Int): Option<Int> {
     if (exponent == 0) {
         .Some(acc)
@@ -279,7 +207,7 @@ fn squaring(base: Int, exponent: Int, acc: Int): Option<Int> {
     }
 }
 
-/// The largest number that divides both, never negative.
+/// Returns the greatest common divisor of `a` and `b`, ignoring signs.
 ///
 /// ```buri
 /// from "core/number" import * as number;
@@ -290,32 +218,24 @@ fn squaring(base: Int, exponent: Int, acc: Int): Option<Int> {
 /// }
 /// ```
 ///
-/// `greatestCommonDivisor(0, 0)` is `0`. Sign is ignored, so `(-12, 18)` and
-/// `(12, 18)` both answer `6`.
-///
-/// **Three pairs answer a negative number**, and only these three:
-/// `(minValue, 0)`, `(0, minValue)` and `(minValue, minValue)`. Each one's
-/// common divisor is `2^63`, which is not an `Int`, so what comes back is
-/// `minValue` — the bit pattern of that magnitude read as a signed number.
+/// `greatestCommonDivisor(0, 0)` is `0`. Returns `minValue` when the exact GCD
+/// is `2^63` (pairs of `minValue` and `0` or `minValue`).
 export fn greatestCommonDivisor(a: Int, b: Int): Int {
     magnitude(euclid(a, b))
 }
 
-/// Euclid's algorithm, tail-recursive.
-///
-/// `±1` is answered rather than divided into, because `minValue % -1` is the
-/// one remainder a machine has no room for.
+// Tail-recursive Euclid's algorithm; short-circuits +/-1 to avoid `minValue % -1`.
 fn euclid(a: Int, b: Int): Int {
     if (b == 0) { a } else if (b == 1 || b == -1) { 1 } else { euclid(b, a % b) }
 }
 
-/// `|x|`, with `minValue` left alone: its magnitude is not an `Int`.
+// Absolute value, leaving `minValue` unchanged.
 fn magnitude(x: Int): Int {
     if (x < 0 && x != minValue<Int>()) { 0 - x } else { x }
 }
 
-/// The smallest positive number both divide, or `.None` when it is not an
-/// `Int`.
+/// Returns the least common multiple of `a` and `b` (`.Some(0)` if either is 0),
+/// or `.None` on overflow.
 ///
 /// ```buri
 /// from "core/number" import * as number;
@@ -324,9 +244,6 @@ fn magnitude(x: Int): Int {
 ///     number.leastCommonMultiple(everyA, everyB)
 /// }
 /// ```
-///
-/// A zero either side answers `.Some(0)`. Sign is ignored, as it is for
-/// `greatestCommonDivisor`.
 export fn leastCommonMultiple(a: Int, b: Int): Option<Int> {
     if (a == 0 || b == 0) {
         .Some(0)
@@ -342,9 +259,8 @@ export fn leastCommonMultiple(a: Int, b: Int): Option<Int> {
     }
 }
 
-/// The quotient that pairs with `remainderEuclidean`, so
-/// `divideEuclidean(a, b) * b + remainderEuclidean(a, b)` is `a` for every non-zero `b`
-/// — a negative one included, where `divideFloor` and `remainderEuclidean` part company.
+/// Euclidean quotient pairing with `remainderEuclidean` so
+/// `divideEuclidean(a, b) * b + remainderEuclidean(a, b) == a`. Aborts if `divisor == 0`.
 ///
 /// ```buri
 /// from "core/number" import * as number;
@@ -353,15 +269,12 @@ export fn leastCommonMultiple(a: Int, b: Int): Option<Int> {
 ///     number.divideEuclidean(day, 7)
 /// }
 /// ```
-///
-/// Aborts on a zero divisor, exactly as `a / b` does.
 export fn divideEuclidean(dividend: Int, divisor: Int): Int {
     let q = dividend / divisor;
     if (dividend % divisor >= 0) { q } else if (divisor > 0) { q - 1 } else { q + 1 }
 }
 
-/// `dividend / divisor` rounded toward positive infinity, so
-/// `divideCeiling(7, 2)` is `4` where `7 / 2` is `3`.
+/// Divides `dividend` by `divisor`, rounding toward positive infinity. Aborts if `divisor == 0`.
 ///
 /// ```buri
 /// from "core/number" import * as number;
@@ -370,16 +283,13 @@ export fn divideEuclidean(dividend: Int, divisor: Int): Int {
 ///     number.divideCeiling(items, perPage)
 /// }
 /// ```
-///
-/// Aborts on a zero divisor, exactly as `a / b` does.
 export fn divideCeiling(dividend: Int, divisor: Int): Int {
     let q = dividend / divisor;
     let r = dividend % divisor;
     if (r == 0) { q } else if ((r > 0) == (divisor > 0)) { q + 1 } else { q }
 }
 
-/// Both halves of a division in one call: `(dividend / divisor,
-/// dividend % divisor)`, truncated toward zero as the two operators are.
+/// Returns `(dividend / divisor, dividend % divisor)`, truncated toward zero. Aborts if `divisor == 0`.
 ///
 /// ```buri
 /// from "core/number" import * as number;
@@ -388,13 +298,11 @@ export fn divideCeiling(dividend: Int, divisor: Int): Int {
 ///     number.quotientRemainder(minutes, 60)
 /// }
 /// ```
-///
-/// Aborts on a zero divisor, exactly as `a / b` does.
 export fn quotientRemainder(dividend: Int, divisor: Int): (Int, Int) {
     (dividend / divisor, dividend % divisor)
 }
 
-/// The largest `r` with `r * r <= value`, or `.None` for a negative `value`.
+/// Returns the exact floor integer square root of `value`, or `.None` if negative.
 ///
 /// ```buri
 /// from "core/number" import * as number;
@@ -403,11 +311,6 @@ export fn quotientRemainder(dividend: Int, divisor: Int): (Int, Int) {
 ///     number.integerSquareRoot(area)
 /// }
 /// ```
-///
-/// Exact, which `math.squareRoot(x.toF64())` stops being above `2^53`.
-///
-/// Newton's method from a power of two above the answer: about six divisions
-/// for a small number and never more than thirty-three.
 export fn integerSquareRoot(value: Int): Option<Int> {
     if (value < 0) {
         .None
@@ -420,13 +323,13 @@ export fn integerSquareRoot(value: Int): Option<Int> {
     }
 }
 
-/// Newton's iteration, which descends to the root and then stops falling.
+// Newton's iteration for integer square root.
 fn newton(value: Int, x: Int): Int {
     let next = (x + value / x) / 2;
     if (next >= x) { x } else { newton(value, next) }
 }
 
-/// `|a - b|`, without the sign question either subtraction alone would raise.
+/// Returns `|a - b|` as a `U64` without overflow.
 ///
 /// ```buri
 /// from "core/number" import * as number;
@@ -435,21 +338,17 @@ fn newton(value: Int, x: Int): Int {
 ///     number.absoluteDifference(a, b)
 /// }
 /// ```
-///
-/// A `U64`, because the distance between two `Int`s can be past `Int`'s
-/// `maxValue`: `absoluteDifference(minValue, maxValue)` is `2^64 - 1`.
 export fn absoluteDifference(a: Int, b: Int): U64 {
     if (a >= b) { distance(a, b) } else { distance(b, a) }
 }
 
-/// `high - low` for `high >= low`, which always fits a `U64`. Each side wraps
-/// to the same bits, so the wrapping subtraction lands on the true distance.
+// Computes `high - low` as `U64` for `high >= low`.
 fn distance(high: Int, low: Int): U64 {
     high.wrapToU64().wrappingSubtract(low.wrapToU64())
 }
 
-/// `value` written in `radix`, base 2 to base 36, with lowercase letters past
-/// nine.
+/// Formats `value` as a signed lowercase numeral in `radix` (clamped to 2..36).
+/// Inverse of `str.toRadix`.
 ///
 /// ```buri
 /// from "core/number" import * as number;
@@ -459,13 +358,6 @@ fn distance(high: Int, low: Int): U64 {
 ///     number.toRadix(ctx, n, 2)
 /// }
 /// ```
-///
-/// **A signed numeral, not a bit pattern.** `toRadix(ctx, -5, 2)` is `-101`
-/// where `toHex(ctx, -5, 0)` is the two's complement. `str.toRadix` reads back
-/// exactly what this writes.
-///
-/// A radix outside 2 to 36 is clamped into it: there is no digit alphabet past
-/// either end, and the signature has no room to say so.
 export fn toRadix<C: Allocator>(ctx: C, value: Int, radix: Int): Str {
     let base = clamp(2, 36, radix);
     if (value == 0) {
@@ -479,7 +371,7 @@ export fn toRadix<C: Allocator>(ctx: C, value: Int, radix: Int): Str {
     }
 }
 
-/// The digits of a number at or below zero, most significant first.
+// Collects digits of `n <= 0` in `base`, most significant first.
 fn countDown<C: Allocator>(ctx: C, n: Int, base: Int, acc: [Str]): [Str] {
     let digit = digitText(0 - n % base);
     let rest = n / base;
@@ -487,11 +379,10 @@ fn countDown<C: Allocator>(ctx: C, n: Int, base: Int, acc: [Str]): [Str] {
     if (rest == 0) { next } else { countDown(ctx, rest, base, next) }
 }
 
-/// The thirty-six digits, in order.
+// Base-36 digit alphabet.
 let DIGITS: Str = "0123456789abcdefghijklmnopqrstuvwxyz";
 
-/// A digit from 0 to 35 as its one character of text. A slice rather than
-/// `character.fromDigit`, whose `.None` no digit in range can reach.
+// Converts 0..35 to its single-character digit string.
 fn digitText(digit: Int): Str {
     DIGITS.slice(digit, digit + 1)
 }

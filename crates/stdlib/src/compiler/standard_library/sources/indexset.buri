@@ -1,9 +1,6 @@
-//! core/indexset — a set of numbered members, one bit each.
+//! Compact bitset for typed integer indices.
 //!
-//! `derive Index` marks a tuple struct over one unsigned integer as a
-//! position. An `IndexSet<K>` of those is a list of 64-bit words with a bit per
-//! position, starting at the word of its smallest member. So a window of large,
-//! close-together numbers costs a few words, not one word per number below it.
+//! Derive `Index` on a single-field unsigned integer tuple struct to store members as bits in 64-bit words starting at the smallest member's word.
 //!
 //! ```buri run
 //! from "core/indexset" import * as indexSet;
@@ -32,19 +29,7 @@
 //! [Slot(70)] has 1, next free .Some(Slot(71))
 //! ```
 //!
-//! **Typed members.** Every operation takes and answers `K`, so a `Seq` in a
-//! set of `Slot`s is a compile error rather than a wrong bit.
-//!
-//! **What it costs.** `has` reads one word. `union`, `intersect`, `difference`
-//! and `isSubsetOf` walk the words, not the members. A set is a value, so
-//! `insert` and `remove` answer a new one. Where nothing else holds the set,
-//! the word is written in place, as a list's `replaceAt` is; otherwise the
-//! words are copied. `removeBelow` drops whole leading words.
-//!
-//! **What the packing keeps.** `Equal` and `Hash` compare members, so two sets
-//! built differently are equal when they hold the same members. `Show`,
-//! `ToJson` and `FromJson` read and write the members as a list in ascending
-//! order, so the words never reach a wire format.
+//! Set operations (`union`, `intersect`, `difference`, `isSubsetOf`) operate word-by-word, and `Show`, `ToJson`, and `FromJson` serialize members in ascending order.
 
 from "core/bits" import * as bits;
 from "core/json" import { FromJson, ToJson };
@@ -52,33 +37,29 @@ from "core/list" import * as list;
 from "core/order" import { Equal, Hash, Show };
 from "platform/effect" import { Allocator };
 
-/// A tuple struct over one unsigned integer, whose number is its position in
-/// an `IndexSet`. Only `derive Index` makes one, and it adds no methods.
+/// Marker trait derived on single-field unsigned integer tuple structs for `IndexSet`.
 export trait Index {}
 
 derive ToJson, FromJson for IndexSet;
-/// A set of `K`s, a bit per position.
+/// Bitset of typed `Index` members.
 export struct IndexSet<K> {
-    /// The word `words` starts at: position `p` is bit `p % 64` of word
-    /// `p / 64 - base`.
+    // First stored 64-bit word index.
     base: Int,
-    /// Never a zero word at either end, so one set of members has one shape.
+    // Trimmed 64-bit bitset words (no leading or trailing zero words).
     words: [U64],
 }
 
-/// The number a member wraps, widened.
+// Unwraps `member` to its `U64` bit position.
 fn position<K: Index>(member: K): U64;
 
-/// The member at a position. Asked only for a position a member came from, or
-/// for one that is checked against `position` afterwards.
+// Wraps a `U64` bit position back into `K`.
 fn member<K: Index>(position: U64): K;
 
 fn wordOf(p: U64): Int {
     bits.shiftRightU64(p, 6).wrapToI64()
 }
 
-/// The last word a `K` reaches. An unsigned type's largest number is the top
-/// bit of its word, so that word is whole.
+// Last word index reachable by `K`.
 fn lastWord<K: Index>(): Int {
     let largest: K = member(~0);
     wordOf(position(largest))
@@ -92,23 +73,22 @@ fn positionAt(word: Int, bit: Int): U64 {
     bits.shiftLeftU64(word.wrapToU64(), 6) | bit.wrapToU64()
 }
 
-/// Every bit at or above `bit`.
+// Mask with all bits at or above `bit` set.
 fn bitsFrom(bit: Int): U64 {
     ~(bits.shiftLeftU64(1, bit) - 1)
 }
 
-/// The empty set. Pure: there is nothing to allocate.
+/// Returns an empty set without allocating.
 export fn empty<K: Index>(): IndexSet<K> {
     IndexSet { base: 0, words: list.empty<U64>() }
 }
 
-/// A set of the given members, duplicates collapsed.
+/// Builds a set from `members`, deduplicating entries.
 export fn of<K: Index, C: Allocator>(ctx: C, members: [K]): IndexSet<K> {
     members.foldCtx(ctx, fn(c, acc: IndexSet<K>, m) => acc.insert(c, m), empty<K>())
 }
 
-/// Every member from `start` up to, not including, `end`: half-open, like
-/// `list.range`.
+/// Builds a set containing all members in the half-open range `[start, end)`.
 export fn range<K: Index, C: Allocator>(ctx: C, start: K, end: K): IndexSet<K> {
     let (first, past) = (position(start), position(end));
     if (past <= first) {
@@ -132,8 +112,7 @@ export fn range<K: Index, C: Allocator>(ctx: C, start: K, end: K): IndexSet<K> {
     }
 }
 
-/// The set holding the words `words` from word `base`, with the zero words at
-/// either end dropped.
+// Drops leading and trailing zero words from `words`.
 fn trimmed<K: Index, C: Allocator>(ctx: C, base: Int, words: [U64]): IndexSet<K> {
     match ((words.findIndex(fn(w) => w != 0), words.findLastIndex(fn(w) => w != 0))) {
         (.Some(lo), .Some(hi)) => {
@@ -147,8 +126,7 @@ fn trimmed<K: Index, C: Allocator>(ctx: C, base: Int, words: [U64]): IndexSet<K>
     }
 }
 
-/// `op` of the two sets' words at each of `count` words from word `at`. One
-/// list, written in place.
+// Applies `op` word-by-word across `count` words starting at `at`.
 fn combined<K: Index, C: Allocator>(
     ctx: C,
     a: IndexSet<K>,
@@ -177,18 +155,15 @@ fn combinedFrom<K: Index, C: Allocator>(
     }
 }
 
-/// `count` zero words.
 fn zeros<C: Allocator>(ctx: C, count: Int): [U64] {
     list.repeat(ctx, 0, count)
 }
 
 impl<K: Index> IndexSet<K> {
-    /// The word at absolute word index `at`, zero outside the set.
     fn wordAt(self, at: Int): U64 {
         self.words.get(at - self.base).withDefault(0)
     }
 
-    /// One past the last word.
     fn end(self): Int {
         self.base + self.words.length()
     }
@@ -202,7 +177,7 @@ impl<K: Index> IndexSet<K> {
         self.words.isEmpty()
     }
 
-    /// How many members. One count of set bits per word.
+    /// Returns the number of members in the set.
     export fn count(self): Int {
         self.words.fold(fn(n, w) => n + bits.popCountU64(w), 0)
     }
@@ -289,8 +264,7 @@ impl<K: Index> IndexSet<K> {
             .map(fn(w) => member(positionAt(at, 63 - bits.leadingZerosU64(w))))
     }
 
-    /// The smallest position at or above `member` that the set does not hold,
-    /// or `.None` when every one up to `K`'s largest is held.
+    /// Returns the smallest member not in the set at or above `member`, or `.None` if none remains.
     export fn firstMissingFrom(self, member: K): Option<K> {
         let p = position(member);
         let at = wordOf(p);
@@ -298,8 +272,7 @@ impl<K: Index> IndexSet<K> {
         self.missingFrom(at, open, lastWord<K>())
     }
 
-    /// The first missing position from word `at`, whose missing bits not yet
-    /// passed are `open`, up to word `last`.
+    // Scans words from `at` through `last` for the first unset bit.
     fn missingFrom(self, at: Int, open: U64, last: Int): Option<K> {
         if (open != 0) {
             .Some(member(positionAt(at, bits.trailingZerosU64(open))))
@@ -376,12 +349,11 @@ impl<K: Index> IndexSet<K> {
         }
     }
 
-    /// Every member, in ascending order.
+    /// Returns all members in ascending order.
     export fn toList<C: Allocator>(self, ctx: C): [K] {
         self.listFrom(ctx, -1, 0, list.empty<K>())
     }
 
-    /// Word `i` is `w`, with the members already in `acc` cleared.
     fn listFrom<C: Allocator>(self, ctx: C, i: Int, w: U64, acc: [K]): [K] {
         if (w != 0) {
             let m: K = member(positionAt(self.base + i, bits.trailingZerosU64(w)));
@@ -394,8 +366,7 @@ impl<K: Index> IndexSet<K> {
         }
     }
 
-    /// `step` over every member, in ascending order. Pure, like a list's
-    /// `fold`.
+    /// Folds `step` over every member in ascending order.
     export fn fold<B>(self, step: fn(B, K) => B, init: B): B {
         self.foldFrom(step, -1, 0, init)
     }
@@ -413,15 +384,12 @@ impl<K: Index> IndexSet<K> {
     }
 }
 
-/// The same members. The words have no zero word at either end, so one set of
-/// members has one `base` and one list of words.
 impl<K: Index> Equal for IndexSet<K> {
     fn equal(self, other: IndexSet<K>): Bool {
         self.base == other.base && self.words == other.words
     }
 }
 
-/// FNV-1a over the base and the words, so equal sets hash alike.
 impl<K: Index> Hash for IndexSet<K> {
     fn hash(self): U64 {
         let prime: U64 = 1099511628211;
@@ -432,7 +400,6 @@ impl<K: Index> Hash for IndexSet<K> {
     }
 }
 
-/// The members as a list, in ascending order: `[Slot(3), Slot(70)]`.
 impl<K: Index + Show> Show for IndexSet<K> {
     fn show<C: Allocator>(self, ctx: C): Str {
         let shown = self.toList(ctx).mapCtx(ctx, fn(c, m) => m.show(c)).join(ctx, ", ");

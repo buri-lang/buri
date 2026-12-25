@@ -15,7 +15,3 @@ export fn check<C: Allocator>(ctx: C, request: CheckRequest<Str>): Checked {
     Checked { diagnostics: [], needs: [] }
 }
 ```
-
-The build caches a tool's answer under its inputs. A tool that read anything
-else could answer one question two ways, and the cache would serve the wrong
-answer.

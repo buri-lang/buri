@@ -38,11 +38,9 @@ fn check(p: Point): Bool {
 }
 ```
 
-A context binding and a bound both ask for an `impl`. Having the right methods
-isn't enough: a type conforms only once an `impl` says so. That's why a test
-double is a struct plus an `impl` block.
+Write an explicit `impl` block for the trait or effect. Matching method signatures alone do not satisfy a bound.
 
-## A toolchain type
+Toolchain types follow the same rule:
 
 ```buri fail code=missing-impl
 # from "core/secret" import * as secret;

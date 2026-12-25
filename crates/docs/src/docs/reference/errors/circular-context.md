@@ -20,6 +20,4 @@ context Fixture {
 }
 ```
 
-`Fixture()` builds a fresh context each time it's called. A body that calls
-`Fixture()`, directly or through other contexts, never finishes. The diagnostic
-prints the whole chain, since changing any name on it fixes it.
+The error prints the full cycle so you can break it at any step.

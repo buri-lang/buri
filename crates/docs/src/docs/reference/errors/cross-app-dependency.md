@@ -20,16 +20,9 @@ binary {
 }
 ```
 
-Everything under `apps/<name>/` is one app. An app's packages may depend on
-each other, and on anything outside `apps/`, such as `libs/` and `tools/`.
-They may not reach another app's packages, whatever its `visibility` says.
+App isolation overrides `visibility`, and shared packages cannot depend on an app either ([`shared-depends-on-app`](./shared-depends-on-app.md)).
 
-An import of another app's module is refused at the import. Shared code can't
-reach an app either
-([`shared-depends-on-app`](./shared-depends-on-app.md)), so no path through
-`libs/` gets there.
-
-Code two apps share belongs in a library under `libs/`:
+Move shared code to a library under `libs/`:
 
 ```textproto schema=build
 # apps/web/BUILD.buri

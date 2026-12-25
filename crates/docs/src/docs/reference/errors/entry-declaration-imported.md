@@ -10,10 +10,6 @@ fix: import the host type instead, and export your own `{entry}`
 error: `main` is the entry of the native platform, and nothing calls it [entry-declaration-imported]
 ```
 
-## What to do
-
-Import only the host type:
-
 ```buri
 from "native" import { NativeHost };
 
@@ -22,10 +18,7 @@ export fn main(host: NativeHost): Result<(), Str> {
 }
 ```
 
-To share code between an entry and its tests, move it into a function the entry
-calls with `ctx`.
-
-## A program that provokes it
+To share code between an entry and its tests, move it into a helper function that takes `ctx`.
 
 ```buri fail code=entry-declaration-imported
 from "native" import { main };

@@ -1,75 +1,41 @@
-//! ui/signal — writable cells, and the computations that watch them.
+//! Reactive signals and dependency-tracked watchers.
 //!
-//! A `Signal<T>` is an index into the runtime's graph and nothing else. It
-//! holds no authority, so a lambda may capture one — that is what makes event
-//! handlers expressible. Every operation takes the context granting the
-//! authority it needs: `Watch` to read, `Ui` to write.
-//!
-//! Tracking is automatic. `get` inside a computation records an edge from the
-//! cell to it, and a write marks everything that read the cell out of date. The
-//! runtime collects dependencies afresh on every run, so a read behind an `if`
-//! is tracked exactly: the branch not taken creates no edge.
+//! `Signal<T>` is a handle into the runtime graph that can be captured by closures.
+//! Reading with `get` subscribes the active computation; writing with `set` invalidates dependents.
 
 from "platform/effect" import { Scope, Ui, Watch };
 
-/// An index into the runtime graph.
-///
-/// The value lives in the graph, not here. Holding one carries no authority,
-/// and capturing one needs no bound on `T`.
+/// A handle to a reactive cell in the UI graph.
 export struct Signal<T>(Int);
 
 impl<T> Signal<T> {
-    /// The current value.
-    ///
-    /// Called inside a memo or a watcher, this is what subscribes that
-    /// computation to this cell.
-    ///
-    /// What comes back is yours to build on:
-    /// `xs.set(ctx, xs.get(ctx).concat(ctx, [item]))` appends, because nothing
-    /// grown out of a `get` reaches back into the cell.
+    /// Reads the current value and subscribes the active computation to changes.
     export fn get<C: Watch>(self, ctx: C): T {
         ctx.read(self.0)
     }
 
-    /// Replaces the value. Everything that read this cell is marked out of date
-    /// and re-run; writing a value equal to the current one does nothing.
-    ///
-    /// Equal is the type's own `Equal`, hand-written or derived: two strings
-    /// with the same text are one value however each was built, and so are two
-    /// lists of the same elements. Every write to a type with no `Equal` is a
-    /// change.
+    /// Replaces the value and re-runs dependents if the new value differs according to `Equal`.
     export fn set<C: Ui>(self, ctx: C, value: T): () {
         ctx.write(self.0, value)
     }
 
-    /// Replaces the value with a function of the old one.
-    ///
-    /// The read it does on the way records no dependency. A computation only
-    /// ever gets a `Scope`, which cannot write, so `update` is callable only
-    /// from outside a computation.
+    /// Updates the value with `f(current)` without recording a dependency.
     export fn update<C: Ui>(self, ctx: C, f: fn(T) => T): () {
         ctx.write(self.0, f(ctx.read(self.0)))
     }
 
-    /// The graph index this signal names. It carries no authority — holding an
-    /// index reads and writes nothing on its own — so the renderer takes it to
-    /// arm a field or a toggle, whose `fill`/`flip` writes exactly this signal.
+    /// Returns the signal's runtime graph index.
     export fn index(self): Int {
         self.0
     }
 }
 
-/// A fresh cell holding `initial`.
+/// Creates a new signal initialized to `initial`.
 export fn signal<C: Ui, T>(ctx: C, initial: T): Signal<T> {
     Signal(ctx.signal(initial))
 }
 
-/// Registers a computation run for its effect on the world rather than its
-/// value: once now, and again whenever anything it read changes.
-///
-/// Named `watch` rather than `effect` because `effect` is a keyword. The closure
-/// receives a `Scope`, so it reads the graph and allocates — it can build what
-/// it read into a string or a list — and it cannot write.
+/// Runs `run` immediately and re-runs it whenever any signal it reads changes.
 export fn watch<C: Ui>(ctx: C, run: fn(Scope) => ()): () {
     ctx.watch(run)
 }

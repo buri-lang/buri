@@ -15,9 +15,4 @@ fn f(a: Int, c: Int): Bool {
 }
 ```
 
-If you meant a comparison, comparisons don't chain: write `a < b && b > c`.
-
-`a < Int > (c)` parses as type arguments on `a`, because `x < y > z` means
-nothing as a comparison. That's what lets Buri write `f<T>(x)` without `::`.
-Type arguments pick an instantiation of a generic function, so what sits to
-their left must be a function.
+Buri does not chain comparisons, so `a < b > c` parses as type arguments. Write `a < b && b > c` instead.

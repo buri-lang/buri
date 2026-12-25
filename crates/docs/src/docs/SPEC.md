@@ -9,24 +9,7 @@
 
 ## 1. Introduction
 
-Buri is a strict, purely functional, statically typed language. It has
-TypeScript's syntax, Rust's data declarations, and Roc's ideas about platforms
-and effects.
-
-- **No mutation.** Every binding is final. No references, borrowing or
-  lifetimes.
-- **Effects travel through arguments.** The ability to allocate, read a file, or
-  open a socket is a *value* of an unforgeable type. A function nobody handed one
-  can't perform that effect, so you read purity off a signature.
-- **The grammar is context-free and unambiguous.** Parsing never consults name
-  resolution or types.
-
-Version 0.3 has primitives, arrays, tuples, structs, enums, functions, methods,
-and traits. Data and behaviour are declared separately. A method is an ordinary
-function whose first parameter is `self`; a trait is an interface a type
-satisfies nominally. There's no inheritance, no dynamic dispatch, and no loops:
-you iterate with tail-call-eliminated recursion or a fold
-(`.notes/non-goals.md`).
+Buri is a strict, purely functional, statically typed language. Every binding is immutable, and effects pass explicitly as typed arguments. Parsing is context-free and unambiguous without consulting name resolution or types. Data and methods live in separate declarations, with nominal traits, no inheritance, and no loops.
 
 ### 1.1 A taste
 
@@ -96,13 +79,11 @@ Terminology: *must* is a requirement on conforming programs and implementations;
 
 ### 3.1 Encoding
 
-Source files are UTF-8. Identifiers are ASCII in v0.3. String and character
-literals may contain any Unicode scalar value.
+Source files use UTF-8. Identifiers use ASCII in v0.3. String and character literals accept any Unicode scalar value.
 
 ### 3.2 Whitespace and comments
 
-Whitespace only separates tokens. Buri has no significant newlines, automatic
-semicolons, or offside rule.
+Whitespace separates tokens only. Buri has no significant newlines, automatic semicolons, or indentation rules.
 
 ```buri
 // line comment
@@ -113,18 +94,15 @@ fn answer(): Int {
 }
 ```
 
-`//!` documents the module itself and is legal only above its first item;
-anywhere else it's `module-doc-not-first`.
+`//!` documents the module and must appear before its first item. Placing it anywhere else produces `module-doc-not-first`.
 
-`//!` text and the `///` on exported declarations are **published**:
-`buri docs <module>` renders them, the language server shows them on hover, and
-`buri docs search` reads them. `//` and `////` are ordinary comments.
+`buri docs <module>`, `buri docs search`, and the language server publish `//!` comments and `///` comments on exported declarations. `//` and `////` are ordinary comments.
 
 ### 3.3 Identifiers and naming
 
-`IDENT` is `[A-Za-z_][A-Za-z0-9_]*` minus keywords and reserved words.
+`IDENT` matches `[A-Za-z_][A-Za-z0-9_]*`, excluding keywords and reserved words.
 
-Naming conventions, **not enforced by the grammar**:
+The grammar does not enforce these naming conventions:
 
 | Kind | Convention | Example |
 |---|---|---|
@@ -135,27 +113,16 @@ Naming conventions, **not enforced by the grammar**:
 
 ### 3.4 Keywords
 
-`as` `const` `context` `ctx` `derive` `effect` `else` `ensures` `enum` `export`
-`false` `fn` `for` `forall` `from` `if` `impl` `import` `invariant` `let`
-`match` `recurses` `requires` `return` `self` `Self` `struct` `terminates`
-`test` `trait` `true` `type`
+`as` `const` `context` `ctx` `derive` `effect` `else` `ensures` `enum` `export` `false` `fn` `for` `forall` `from` `if` `impl` `import` `invariant` `let` `match` `recurses` `requires` `return` `self` `Self` `struct` `terminates` `test` `trait` `true` `type`
 
 - `for` appears only in `impl ... for ...` and `derive ... for ...`.
-- `self` is legal only as the first parameter of a function in an `impl` block;
-  `Self` only inside a trait or `impl`.
-- `test` and `context` are never names. A `test` declaration is legal only in
-  a test source (Section 11.2), and `context` only where Section 11.3 says.
-- `ctx` is legal as the parameter after `self` (Section 10.2), and as a `let`
-  binding inside an entry's body, a test source, or a test-only module, where you
-  build contexts.
-- `const` is used by no production. Writing one gets `const-declaration`, whose fix
-  rewrites it to `let`.
-- `assert` is **not** a keyword; it's the module `core/testing/assert`
-  (Section 11.2.1).
+- `self` appears only as the first parameter of a method in an `impl` block. `Self` appears only inside a `trait` or `impl`.
+- `test` declarations appear only in test sources (Section 11.2). `context` expressions appear only where Section 11.3 allows them.
+- `ctx` is legal as the parameter after `self` (Section 10.2), or as a `let` binding in an entry body, test source, or test-only module.
+- `const` has no grammar production and triggers `const-declaration`, suggesting `let`.
+- `assert` is the `core/testing/assert` module rather than a keyword (Section 11.2.1).
 
-Reserved for future versions and rejected today: `async` `await` `break`
-`continue` `do` `in` `is` `loop` `module` `mut` `opaque` `panic` `pub`
-`unreachable` `use` `when` `where` `while` `with` `yield`.
+Reserved words rejected in v0.3: `async` `await` `break` `continue` `do` `in` `is` `loop` `module` `mut` `opaque` `panic` `pub` `unreachable` `use` `when` `where` `while` `with` `yield`.
 
 ### 3.5 Literals
 
@@ -169,10 +136,10 @@ let bools = [true, false];
 let template = "n = ${n}";
 ```
 
-A float literal must begin with a digit. `.5` is not a literal; write `0.5`.
-
-Leading zeros are allowed, and `buri format` drops them: `007` becomes `7`. A
-prefixed literal such as `0x0F` keeps its digits.
+- Float literals must start with a digit (write `0.5` instead of `.5`).
+- Underscores may separate digits anywhere after the first digit.
+- Leading zeros are valid, and `buri format` removes them (`007` becomes `7`). Prefixed literals like `0x0F` keep their digits.
+- Numeric literals have no type suffixes. Inference determines their type from context, defaulting to `Int` or `Float` (Section 5.1.1).
 
 Escapes:
 
@@ -182,21 +149,11 @@ let inCharacters = ['\n', '\r', '\t', '\0', '\\', '\''];
 let byCodePoint = ("\u{1b}", '\u{7f}'); // any scalar value
 ```
 
-`buri format` writes every C0 control and `DEL` as an escape (by name where it
-has one, otherwise `\u{...}`) and every other scalar as itself, so `"\u{41}"`
-becomes `"A"`.
-
-Underscores may separate digits anywhere after the first digit.
-
-There are no literal suffixes. A numeric literal takes its type from context,
-falling back to `Int` / `Float` (Section 5.1.1).
+`buri format` escapes C0 control characters and `DEL` (by name or `\u{...}`), and writes all other scalars directly (`"\u{41}"` becomes `"A"`).
 
 ### 3.6 String interpolation and `Template`
 
-A string literal with a `${ ... }` hole is a `Template`, not a `Str`: fixed
-literal fragments plus the evaluated holes. **Building one allocates nothing**, so
-`io.println(ctx, "hi ${name}")` needs only the `stdout` effect. Turning it into a
-`Str` allocates:
+A string literal containing `${ ... }` has type `Template`. Constructing a `Template` does not allocate, so `io.println(ctx, "hi ${name}")` requires only `Stdout`. Converting a `Template` to a `Str` requires an `Allocator`:
 
 ```buri
 # from "core/str" import * as str;
@@ -207,13 +164,9 @@ fn greet<C: Allocator>(ctx: C, name: Str): Str {
 }
 ```
 
-A hole has type `Int` or `Float` (any width), `Bool`, `Char`, `Str`, **or a type
-whose `Show` is derived**: a `derive Show` type, or arrays and tuples of them, all
-the way down. `"${p}"` renders the same text as `"${p.show(ctx)}"`, and costs no
-context: `io.println(ctx, "${point}")` still needs only `stdout`.
+Interpolation holes accept `Int`, `Float`, `Bool`, `Char`, `Str`, types with `derive Show`, and nested arrays or tuples of those types. Derived `Show` holes render without an `Allocator`.
 
-A hole won't take a **hand-written** `impl Show`, because a `Template` has no
-context to pass its `show<C: Allocator>(self, ctx: C)`. Call it yourself:
+Hand-written `impl Show` types and generic `T: Show` values cannot appear directly in a hole because `Template` carries no `Allocator` context. Call `show(ctx)` explicitly:
 
 ```buri
 # from "core/str" import * as str;
@@ -238,28 +191,19 @@ fn describe<C: Allocator>(ctx: C, suit: Suit): Str {
 }
 ```
 
-The same goes for `T: Show` in a generic body, since `T` might have a
-hand-written `Show`: write `"${x.show(ctx)}"`, not `"${x}"`.
+`Str` implicitly widens to `Template` in argument positions and alongside `Template` values in `if`, `match`, or array literals (for example, `match (n) { 0 => "none", _ => "${n} items" }`). This is the only implicit conversion in Buri.
 
-In argument position a `Str` widens to a `Template`, so `io.println(ctx, "hi")`
-type-checks. So does a plain arm, branch or element beside a template one, in
-either order: `match (n) { 0 => "none", _ => "${n} items" }` is a `Template`.
-It's the language's only implicit conversion.
-
-Write `\$` for a literal dollar sign before a brace.
+Write `\$` for a literal dollar sign before `{`.
 
 ---
 
 ## 4. Modules
 
-A source file is a module, named by its path from the repository root. The build
-system groups modules into **libraries** and **binaries**. Only the syntax is
-here; which module may import which is in
-[`crates/docs/src/docs/reference/build/overview.md`](./reference/build/overview.md).
+Each source file is a module named by its path from the repository root. The build system groups modules into **libraries** and **binaries**. Cross-package import rules live in [`crates/docs/src/docs/reference/build/overview.md`](./reference/build/overview.md).
 
 ### 4.1 Imports
 
-The module path comes **first**, before the specifier list:
+Imports list the module path before the imported names:
 
 ```buri
 from "core/fs" import { FileSystemRead, FileSystemWrite };
@@ -269,18 +213,9 @@ from "core/list" import { map as listMap };
 from "platform/effect" import { Allocator, Stdout };
 ```
 
-The path first means an editor knows the module by the time you open the brace,
-so it can offer that module's exports as completions.
+Wildcard imports must bind a namespace (`* as <name>`). Bare `import *` is invalid. Every imported identifier or namespace appears explicitly in the importing file.
 
-A namespace import **must** be named. `from "core/list" import *;` is not a
-form — the only wildcard is `* as <name>`. So no identifier enters a module's
-scope unless the importing file writes that identifier, or the namespace holding
-it, and adding an export to a library can never shadow a name in code that
-imports it.
-
-An alias stands for the module everywhere the module's own names go: a type, a
-bound, an `impl` head, and an enum's variants — in an expression and in a
-pattern alike.
+A namespace alias qualifies types, bounds, `impl` heads, and enum variants in both expressions and patterns:
 
 ```buri
 from "core/order" import * as order;
@@ -294,80 +229,34 @@ export fn flip(o: order.Order): order.Order {
 }
 ```
 
-Import declarations are terminated with `;`. Modules may import each other.
+Import declarations end with `;`. Modules may import each other.
 
 #### 4.1.1 Module paths
 
-**A module path names a surface, or a file inside your own package.** A surface
-is the one thing a package publishes, so naming it names the package. Everything
-else is one file among many, so the path has to say which.
+A module path names a package surface or a file in your own package.
 
-| Form | Example | Names | Who may write it |
+| Form | Example | Target | Allowed callers |
 |---|---|---|---|
-| Standard library | `"core/list"`, `"ui/signal"` | A module of the standard library, which ships with the compiler. Every one is a surface. | anyone |
-| A package's surface | `"//lib/money"`, `"//lib/money/testing"` | That package's `lib.buri`, or its `testing/lib.buri`. | anyone the visibility rules allow, including the package's own suite |
-| A file of your own package | `"//lib/money/cents.buri"`, `"//cmd/app/main.buri"` | A file of this package, by its path from the repository root. | only another file of that same package |
+| Standard library | `"core/list"`, `"ui/signal"` | Bundled module | Anyone |
+| Package surface | `"//lib/money"`, `"//lib/money/testing"` | `lib.buri` or `testing/lib.buri` | Permitted dependents and package tests |
+| Package file | `"//lib/money/cents.buri"`, `"//cmd/app/main.buri"` | Single file in package | Same package only |
 
-`"//lib/money"` is both the label dependents declare in a `dependencies` and the
-path they write in an import. The library's own test source writes it too,
-because a suite reaches its library the way a dependent does.
+- Dependents and tests both import a library by its surface label (`"//lib/money"`).
+- Path shape alone does not distinguish a surface (`"//lib/money/testing"`) from a file missing its extension (`"//lib/money/cents"`). Filesystem layout decides. Omitting `.buri` on a file import produces `import-missing-extension`. Importing another package's internal file produces `internal-import`.
+- A package surface like `"//cmd/app"` names `lib.buri`, which binary-only packages lack.
+- Only that binary's test sources may import its entry file (`"//cmd/app/main.buri"`). This holds even when the package also declares a library.
+- `"//lib/money/lib.buri"` resolves to `"//lib/money"`, though `"//lib/money"` is preferred.
+- Standard library roots are reserved: `core/`, `platform/`, `ui/`, and bundled platform names `"native"`, `"node"`, and `"web"`. Repository paths start with `//` and never collide with them.
+- Relative module paths (`"./cents"`, `"../money"`) are errors.
+- Any path with a `testing` directory segment (`"core/testing/assert"`, `"platform/effect/testing"`, `"//lib/money/testing"`) is restricted to test sources (Section 11.2). A file named `testing.buri` (`"//lib/money/testing.buri"`) is allowed in non-test code.
+- `"platform/host"` may only be imported by a platform's `platform.buri` (Section 10.3).
+- Visibility rules in [`crates/docs/src/docs/reference/build/libraries.md`](./reference/build/libraries.md) enforce the boundary between `lib.buri` and internal files.
 
-**You cannot tell the two apart by their shape.** `"//lib/money/testing"` and
-`"//lib/money/cents"` are the same string with one segment changed, yet the first
-is a surface and the second is a file with its name left off. What is on disk
-decides. A path missing a file name is `import-missing-extension`, and the
-diagnostic works out which file it meant. A path that leaves the package and
-names a file inside it is `internal-import`.
-
-A binary's entry point is a file: `"//cmd/app"` would name that package's
-`lib.buri`, and a package with only a binary has not got one. So write
-`"//cmd/app/main.buri"`, and only that binary's own test sources may write it.
-
-`"//lib/money/lib.buri"` is accepted and is not the one to write. It names the
-surface by the file it is, and resolves to the same module.
-
-The standard library owns its reserved roots. `core/` is the small set of
-essentials every program uses. `platform/` holds the effects every platform
-shares: `platform/effect` declares them and `platform/effect/testing` tests
-them. `ui/` is the reactivity and styling vocabulary. The bundled platforms are
-bare names, `"native"`, `"node"` and `"web"`, and a program imports its host
-type from one. Nothing a repository declares can collide with any of them,
-since a repository path always begins `//`.
-
-**There are no relative module paths.** `"./cents"` and `"../money"` are not
-module paths, and a leading `.` in an import is an error. So a path means the
-same module wherever you write it, and you can move a file between directories
-without rewriting the imports inside it.
-
-`"//lib/money"` names the *library* rooted at `lib/money` — its `lib.buri`, and
-transitively only what that file exports. `"//lib/money/cents.buri"` names an
-individual module inside it, which the build system permits only from within the
-same library. The visibility rules in
-[`crates/docs/src/docs/reference/build/libraries.md`](./reference/build/libraries.md)
-enforce the distinction.
-
-One path segment is reserved: **`testing`**. A module path containing it is
-test-only, and only a test source may import it (Section 11.2). That covers
-`"core/testing/assert"`, `"platform/effect/testing"`, a library's own
-utilities-for-testing-it at `"//lib/money/testing"`, and a whole package of
-shared fixtures at `"//lib/testing/fakes"`. The segment is a *directory* name.
-`"//lib/money/testing.buri"` is a file called `testing` and is not test-only.
-
-One module is reserved the other way. **`"platform/host"`** holds the backends'
-implementations of the effects, and only a platform's `platform.buri` may
-import it (Section 10.3); a program receives them as the fields of its entry's
-host. The two rules stay separate: `"platform/effect/testing"` holds the test
-implementations, and the `testing` segment alone governs it — the module that
-exports `main` may not import it, and a test source may.
-
-None of this applies to method calls. `sq.area()` resolves through the receiver's
-type rather than through scope (Section 6.7.3), so a type's own operations reach
-wherever a value of that type reaches, with no import. Import a type and its
-methods come with it.
+Method calls (`sq.area()`) resolve through the receiver's type rather than module scope (Section 6.7.3). Importing a type makes its methods available automatically.
 
 ### 4.2 Exports
 
-A declaration is module-private unless prefixed with `export`.
+Declarations are module-private unless prefixed with `export`.
 
 ```buri
 fn helper(x: Int): Int {
@@ -379,8 +268,7 @@ export fn double(x: Int): Int {
 } // public
 ```
 
-Struct fields carry their own `export`, so a struct's name and its
-representation are exported separately:
+Struct fields carry their own `export` modifier:
 
 ```buri
 export struct UserId(Str); // name public, contents private
@@ -388,24 +276,17 @@ export struct UserId(Str); // name public, contents private
 export struct Meters(export F64); // both public
 ```
 
-A struct with any unexported field cannot be constructed, destructured, or
-exhaustively matched outside its module.
+A struct with any unexported field cannot be constructed, destructured, or exhaustively matched outside its module.
 
-An enum is the unit of its own visibility: its variants and their payload
-fields are exported exactly when it is, and a variant writes no `export` of its
-own (Section 5.7).
+An enum's variants and payload fields are exported whenever the enum is. Variants take no `export` modifier (Section 5.7).
 
-A type alias is a name like any other. `export type TenantId = Str;` puts it on
-the module's surface, where anyone may import and re-export it. The alias stays
-transparent across the boundary: it expands in the module that declared it, so an
-importer gets the type the declaration names (Section 5.9).
+An exported type alias (`export type TenantId = Str;`) is public and re-exportable. It expands transparently in its declaring module (Section 5.9).
 
 `impl` and `derive` declarations are never exported (Section 6.7.1).
 
 ### 4.2.1 Re-exports
 
-A module may export a name it imported, with one declaration that mirrors
-`import`:
+A module can re-export imported names:
 
 ```buri repo=cli/tests/example package=//lib/money
 from "//lib/money/cents.buri" export { Cents, fromCents };
@@ -413,19 +294,13 @@ from "//lib/money/cents.buri" export { Cents, fromCents };
 from "//lib/money/cents.buri" export { add as addMoney };
 ```
 
-There is no `export *`, for the same reason there is no bare `import *`: a module
-writes every name it publishes in its own source. Re-exporting a name does not
-import it, so write both declarations if the module also uses it.
+Buri has no `export *`. Re-exporting a name does not bring it into local scope, so add an `import` declaration if the module also uses it.
 
-Re-export is what makes a library's `lib.buri` a complete public surface. A name
-missing from it is unreachable from outside the library, both as a function and
-as a method
-([`crates/docs/src/docs/reference/build/libraries.md`](./reference/build/libraries.md)).
+A library's `lib.buri` defines its public surface through re-exports. Names omitted from `lib.buri` are unreachable outside the library as functions or methods ([`crates/docs/src/docs/reference/build/libraries.md`](./reference/build/libraries.md)).
 
 ### 4.3 Order
 
-Declarations are visible throughout their module regardless of order. Mutual
-recursion between top-level functions requires no forward declarations.
+Declarations are visible throughout their module regardless of order. Mutual recursion between top-level functions requires no forward declarations.
 
 ---
 
@@ -443,12 +318,11 @@ recursion between top-level functions requires no forward declarations.
 | `Str` | an immutable UTF-8 string |
 | `Template` | an interpolated string literal (Section 3.6) |
 
-There is no `null` and no `undefined`. Absence is `Option<T>`.
+Buri has no `null` or `undefined`. Use `Option<T>` for optional values.
 
 ### 5.1.1 Numbers
 
-Everyday code writes `Int` and `Float`; code that cares about size writes an
-exact width.
+Everyday code writes `Int` and `Float`; width-sensitive code writes an exact width:
 
 ```buri wrap=body
 let count: Int = 7; // `I64`, the default integer
@@ -458,19 +332,13 @@ let byte: Byte = 255; // `U8`
 let same: I64 = count;
 ```
 
-These are **aliases**: `Int` and `I64` are the same type and mix freely.
-Diagnostics print whichever spelling the program used. No `struct`, `enum` or
-`type` may take an alias's name or a primitive's, because a type annotation
-always reads it as the built-in type.
+`Int`, `Float`, `Uint`, and `Byte` are built-in aliases for their underlying types. Diagnostics print whichever spelling your code uses. User types cannot shadow primitive or alias names.
 
-**Every integer type holds its whole range on every backend.** On JavaScript,
-widths up to 32 bits are a `number` and wider ones a heap-allocated `BigInt`, so
-hot code that doesn't need the range should use `I32`.
+Every integer type holds its full range on all backends. On JavaScript, types wider than 32 bits use `BigInt`, so use `I32` in hot loops when 32 bits suffice.
 
 #### Literals are polymorphic until they are pinned
 
-A numeric literal can be any integer type (or any float type, for a float
-literal) until inference pins it. If nothing does, it's `Int` or `Float`.
+Inference pins numeric literals to any matching integer or float type, defaulting to `Int` or `Float`:
 
 ```buri
 # fn takesU16(n: U16): U16 {
@@ -487,10 +355,7 @@ literal) until inference pins it. If nothing does, it's `Int` or `Float`.
 # }
 ```
 
-This applies to *literals only*: `a + b` still requires `a` and `b` to have the
-same type.
-
-**A literal that doesn't fit its type is a compile error:**
+This rule applies to literals only; variables in `a + b` must already share a type. Out-of-range literals fail at compile time:
 
 ```buri wrap=body
 let x: U8 = 300; // ERROR: 300 is not representable in `U8`
@@ -499,13 +364,11 @@ let z: U32 = -1; // ERROR: -1 is not representable in `U32`
 let w: U64 = 18_446_744_073_709_551_615; // fine
 ```
 
-There are no literal suffixes like `5u8`. To change a value's type, use a
-conversion method (Section 6.2.1).
+Literals have no type suffixes. Use conversion methods to change a value's type (Section 6.2.1).
 
 #### Generic numeric code
 
-Generic arithmetic uses the operator traits of Section 5.12: `Add`, `Subtract`,
-`Multiply`, `Divide`, `Remainder`, `Negate`, `Ordered`.
+Generic arithmetic uses the operator traits in Section 5.12 (`Add`, `Subtract`, `Multiply`, `Divide`, `Remainder`, `Negate`, `Ordered`) and the integer traits in Section 6.2.2 (`Bounded`, `Checked`, `Wrapping`, `Saturating`):
 
 ```buri sig
 fn total<N: Add>(zero: N, xs: [N]): N;
@@ -513,13 +376,9 @@ fn total<N: Add>(zero: N, xs: [N]): N;
 fn clamp<N: Ordered>(lo: N, hi: N, x: N): N;
 ```
 
-No bound is privileged. Integer-specific operations are ordinary traits too:
-`Bounded`, `Checked`, `Wrapping`, and `Saturating` (Section 6.2.2).
-
 ### 5.2 Unit
 
-The unit type and its only value are both `()`. Functions called only for their
-effect return it.
+The unit type and its sole value are both `()`. Functions called only for effects return `()`:
 
 ```buri
 # from "core/io" import * as io;
@@ -532,7 +391,7 @@ fn log<C: Stdout>(ctx: C, msg: Str): () {
 
 ### 5.3 Tuples
 
-Tuples have arity 2 or more. `(T)` is a parenthesized type, not a 1-tuple.
+Tuples hold two or more elements. `(T)` is a parenthesized type rather than a 1-tuple:
 
 ```buri wrap=body
 let pair: (Int, Str) = (1, "one");
@@ -540,11 +399,11 @@ let first = pair.0;
 let (n, name) = pair;
 ```
 
-`0.1` lexes as a float, so nested access needs parentheses: `(t.0).1`.
+Parenthesize nested tuple access (`(t.0).1`) because `0.1` lexes as a float.
 
 ### 5.4 Arrays
 
-`[T]` is an immutable, densely packed sequence of `T`.
+`[T]` is an immutable, densely packed sequence. Indexing returns `Option<T>` and never goes out of bounds:
 
 ```buri wrap=body
 let xs: [Int] = [1, 2, 3];
@@ -552,22 +411,15 @@ let n = xs.length(); // pure: no allocation
 let maybe = xs[0]; // Option<Int>, not Int
 ```
 
-**Indexing yields `Option<T>`**, so it can't go out of bounds.
-
-An array literal needs no allocator. An operation whose result length depends on
-runtime data, like `map`, `filter`, `concat`, `sort` or `range`, needs an
-`Allocator`.
+Array literals need no allocator. Operations whose output length depends on runtime data (`map`, `filter`, `concat`, `sort`, `range`) require an `Allocator`.
 
 ### 5.5 No records
 
-There are no anonymous record types. Every product type is a named `struct`, and
-every type, including trait conformance, is nominal. There is no row
-polymorphism.
+Buri has no anonymous record types or row polymorphism. Every product type is a nominal `struct`.
 
 ### 5.6 Structs
 
-Two structs with identical fields are different types. Fields are
-**module-private unless exported**:
+Two structs with identical fields are distinct types. Struct fields are module-private unless marked `export`:
 
 ```buri
 # struct UserId(Str);
@@ -592,7 +444,7 @@ fn examples(id: UserId, name: Str, passwordHash: Str, hash: Str): F64 {
 }
 ```
 
-Tuple-struct fields are exported the same way:
+Tuple-struct fields export the same way:
 
 ```buri
 struct Meters(export F64); // the F64 is readable as `m.0` anywhere
@@ -600,9 +452,9 @@ struct Meters(export F64); // the F64 is readable as `m.0` anywhere
 struct UserId(Str); // the Str is readable only in this module
 ```
 
-A tuple-struct declaration ends with `;`; a record struct doesn't.
+Tuple-struct declarations end with `;`; record structs do not.
 
-A literal may leave out a field declared `Option<...>`; it becomes `.None`.
+A struct literal may omit fields whose declared type is `Option<...>` (or an alias to it). Omitted optional fields default to `.None`:
 
 ```buri
 struct World {
@@ -619,15 +471,9 @@ fn given(): World {
 }
 ```
 
-The declared type decides, not the instantiation. A field declared `Maybe`,
-where `type Maybe = Option<Str>`, may be left out. A field declared `T` in
-`struct S<T>` may not, even in `S<Option<Int>>`. A left-out `Option<Option<T>>`
-is the *outer* `.None`.
+Generic fields like `T` in `struct S<T>` cannot be omitted even when instantiated as `Option<Int>`. An omitted `Option<Option<T>>` defaults to the outer `.None`. A spread (`World { ..base }`) copies omitted fields from `base`.
 
-A spread fills every field the literal doesn't write, so `World { ..base }` takes
-`hello` from `base` rather than resetting it.
-
-The type name may be left out where the expected type is known:
+You may omit the struct name when the expected type is known from a `let` annotation, call argument, field value, match arm, or return type:
 
 ```buri
 struct World {
@@ -653,27 +499,13 @@ fn result(): World {
 }
 ```
 
-The type comes from an annotated `let`, a call argument, a field value, a match
-arm, or a function's result; it is never inferred from the fields. Without one,
-or when the expected type is an enum, a primitive, or a generic struct with an
-unsettled type argument, the literal is `untyped-struct-literal`.
+Buri never infers a struct type from field names alone. Missing or non-struct expected types produce `untyped-struct-literal`. Braces parse as a struct literal when `{` is followed by `..` or `name :`, and as a block otherwise.
 
-Braces are a literal when `{` is followed by `..` or `name :`, and a block
-otherwise. So `World { hi }` and `{}` need their type name, while
-`{ hi: hi, hello }` doesn't.
-
-Outside the declaring module you can't read, write or match a private field, so
-you can't build such a struct from scratch. Functional update still works:
-`User { ..u, name: "new" }` compiles anywhere, while a literal naming
-`passwordHash` compiles only in the declaring module.
-
-There is no `opaque` modifier: a struct with no exported fields already hides its
-representation.
+Outside the declaring module, callers cannot read, write, match, or construct private fields. Functional update (`User { ..u, name: "new" }`) still works on exported fields. A struct with no exported fields hides its representation without an `opaque` modifier.
 
 ### 5.7 Enums
 
-Enums are Rust-style sum types. Variants may be nullary, tuple-like, or
-record-like, mixed freely.
+Enums are sum types supporting nullary, tuple, and record variants:
 
 ```buri name=shape
 enum Shape {
@@ -688,17 +520,11 @@ enum Tree<T> {
 }
 ```
 
-Every type can be built. `enum Never {}`, `struct Loop { next: Loop }`, and types
-that only hold each other are the `unconstructible-type` error.
-`enum Wrap { W(Option<Wrap>) }` is fine, because `.W(.None)` is a value.
-A type that contains itself at bigger arguments, like `Grow<Option<T>>` inside
-`Grow<T>`, is the `endless-type` error: it would need endless instantiations.
+Every type must be inhabitable. Empty enums (`enum Never {}`) and non-terminating cycles (`struct Loop { next: Loop }`) produce `unconstructible-type`. Self-reference through `Option` (such as `enum Wrap { W(Option<Wrap>) }`) is valid. Growing recursive instantiations (`Grow<Option<T>>` inside `Grow<T>`) produce `endless-type`.
 
-An exported enum exports every variant and payload field; a private one exports
-none. `export` on a variant is the `variant-export` error. To hide a
-representation, use a struct with a private field.
+Exporting an enum exports all of its variants and payload fields. Putting `export` on a variant produces `variant-export`.
 
-Construct a variant with a qualified path or the dot form:
+Construct variants with a qualified path or dot syntax when the expected type is known from a `let` annotation, parameter, return type, or `match` scrutinee:
 
 ```buri wrap=body use=shape
 let a = Shape.Circle(1.0);
@@ -706,10 +532,7 @@ let b: Shape = .Rect { width: 2.0, height: 1.0 };
 let c: Shape = .Empty;
 ```
 
-The dot form needs an expected type: a `let` annotation, a parameter type, the
-function's return type, or a `match` scrutinee's type.
-
-The prelude defines:
+The prelude defines `Option`, `Result`, and `Order`:
 
 ```buri
 enum Option<T> {
@@ -731,8 +554,7 @@ enum Order {
 
 #### 5.7.1 `Result` is must-use
 
-**A `Result` may not be discarded**, whether by a `_` anywhere in a `let`
-pattern or as an expression statement (legal only in test sources):
+Programs cannot discard a `Result` with `_` in a `let` pattern or as an expression statement:
 
 ```buri role=test
 # from "core/fs" import * as fs;
@@ -747,7 +569,7 @@ pattern or as an expression statement (legal only in test sources):
 # }
 ```
 
-Consume it instead:
+Consume it with `?`, `match`, `withDefault`, or `.ignore()`:
 
 ```buri
 # from "core/fs" import * as fs;
@@ -768,13 +590,7 @@ Consume it instead:
 # }
 ```
 
-`ignore` is a method only, so it's greppable, and `buri lint` reports each one as
-`ignored-result`.
-
-The rule follows the type, so a pure function's `Result` is must-use too. So is
-`io.println`'s `Result<(), IoError>`: pipes close and disks fill.
-
-`Option` is **not** must-use (`.notes/non-goals.md`).
+`buri lint` flags `.ignore()` as `ignored-result`. The rule applies to all `Result` values, including pure functions and `io.println`. `Option` is not must-use.
 
 ### 5.8 Function types
 
@@ -792,8 +608,7 @@ type Thunk = fn() => ();
 type Parser = fn(Str) => Result<Config, ParseError>;
 ```
 
-The `fn` keyword keeps `(A, B)` unambiguously a tuple. Function types are
-rank-1: there are no polymorphic function *values*.
+The `fn` keyword distinguishes function types from tuples. Function types are rank-1; values cannot be polymorphic.
 
 ### 5.9 Type aliases
 
@@ -803,20 +618,11 @@ type UserId = Str;
 type Handler<T> = fn(T) => Result<(), Str>;
 ```
 
-Aliases are transparent: `UserId` and `Str` are the same type. For a distinct
-type, use a tuple struct: `struct UserId(Str);`.
-
-Aliases export, import and re-export like any declaration (Section 4.2), and
-expand in the declaring module, so `type Handle = LocalStruct` means the same
-everywhere.
-
-An alias that reaches itself, directly or through other aliases in any module, is
-`circular-type-alias`. Two aliases reaching the same type by different routes
-aren't a cycle. Write recursive types with a struct or enum.
+Type aliases are transparent (`UserId` and `Str` are the same type). Use a tuple struct (`struct UserId(Str);`) for a distinct type. Aliases expand in their declaring module and follow normal export rules (Section 4.2). Self-referential aliases produce `circular-type-alias`.
 
 ### 5.10 Generics
 
-Type parameters go in angle brackets:
+Declare type parameters in angle brackets:
 
 ```buri sig
 # from "platform/effect" import { Allocator, Stdout };
@@ -830,7 +636,7 @@ fn map<A, B, C: Allocator>(ctx: C, xs: [A], f: fn(A) => B): [B];
 fn tee<T, C: Stdout>(ctx: C, x: T): T;
 ```
 
-**Bounds** name traits a type argument must satisfy, joined with `+`:
+Join trait bounds with `+`:
 
 ```buri sig
 # from "platform/effect" import { Allocator };
@@ -840,20 +646,11 @@ fn largest<T: Ordered>(xs: [T]): Option<T>;
 fn report<T: Ordered + Show, C: Allocator>(ctx: C, xs: [T]): Str;
 ```
 
-A generic body may call only the bounds' methods, like `x.compare(y)`. Pass any
-other operation as a function: `sortBy(xs, cmp)`.
+Generic bodies may call only methods declared by their bounds. Pass other operations as function parameters.
 
-A type argument nothing determines, like `T` in `sized(.None)`, is `()`, and
-`()` must satisfy the bounds too. Where it doesn't, the call is
-`undetermined-bounded-type`; write the type out: `sized<Box>(.None)`.
+Unconstrained type arguments default to `()`, which must satisfy any bounds or trigger `undetermined-bounded-type`. Recursive calls with growing type arguments (directly or through trait methods) produce `endless-function`.
 
-A generic function that calls itself at bigger type arguments, like
-`nest(Option.Some(x))` inside `nest<T>`, is the `endless-function` error: it
-would need endless instantiations. A trait method counts as a call to the
-`impl` it runs, so `x.grow()` inside `step<T>` calls `Boxed<U>`'s `grow` at
-`T = Boxed<U>`, and that `grow` calling `step(Boxed { value: self })` is one too.
-
-Explicit type arguments go on the expression:
+Supply explicit type arguments on expressions:
 
 ```buri
 # from "core/list" import * as list;
@@ -871,17 +668,9 @@ Explicit type arguments go on the expression:
 
 ### 5.11 Equality and ordering
 
-**Equality is structural.** `a == b` compares struct fields in declaration
-order, an enum's variant and payload, and arrays and tuples element-wise, all
-the way down.
+Equality is structural across struct fields, enum variants, arrays, and tuples. Buri has no references or referential equality (Section 8.1). Model identity explicitly with a wrapper type like `struct NodeId(U64)`.
 
-There are no references, so there is no referential equality; the runtime may
-share or copy equal values freely (Section 8.1). Carry identity as data:
-`struct NodeId(U64)`.
-
-`==` and `!=` call `Equal.equal`; `<` `<=` `>` `>=` call `Ordered.compare`
-(Section 5.12.4), except at a float. Primitives, and arrays and tuples of types that have them,
-satisfy both. Your structs and enums opt in:
+`==` and `!=` call `Equal.equal`. `<`, `<=`, `>`, and `>=` call `Ordered.compare` (Section 5.12.4), except on floats. Primitives, arrays, and tuples implement both; structs and enums opt in:
 
 ```buri
 derive Equal, Ordered for Version;
@@ -896,31 +685,16 @@ fn same(): Bool {
 }
 ```
 
-Function types and `Template` have no `Equal`, so comparing them is a compile
-error.
+Function types and `Template` do not implement `Equal`.
 
-- **A derived `Equal` is an equivalence relation, as is float `==`.** Since
-  `NaN == NaN` (Section 6.2), a struct holding a `NaN` equals any copy of itself.
-- **A float's `compare` is a total order**, `-inf < … < -0.0 == 0.0 < … < inf <
-  NaN`, so sorts and `OrderedMap` keys don't depend on input order. It agrees
-  with `==`: the two zeros are `.Equal`, and every `NaN` is `.Equal` to every
-  other, whatever its sign or payload. So `Map` and `OrderedMap` hold the same
-  keys. That's where it parts from IEEE-754's `totalOrder`, which orders zeros
-  and `NaN`s by sign: the sign of a `NaN` that arithmetic makes depends on the
-  CPU. A derived `Ordered` orders a float field the same way. The operators `<`
-  `<=` `>` `>=` stay IEEE-754's at a float, behind an `Ordered` bound too
-  (Section 6.2).
-- **A hand-written `impl Equal` need not be structural.** Nothing checks it's an
-  equivalence, so a case-insensitive `Str` wrapper is possible, and so is a
-  broken one.
-- **`Str` orders by Unicode scalar value**, the unit `length` counts and `charAt`
-  returns. That's UTF-8 byte order, not JavaScript's UTF-16 order, on every
-  backend, and `sort`, `OrderedMap<Str, _>` and `core/order`'s `str` all use it.
-  `Char` orders by scalar value. There is no locale-aware comparison.
+- Derived `Equal` is an equivalence relation. Float `==` treats `NaN == NaN` as `true` (Section 6.2).
+- Float `compare` defines a total order (`-inf < ... < -0.0 == 0.0 < ... < inf < NaN`) so `Map` and `OrderedMap` agree on keys. Float comparison operators (`<`, `<=`, `>`, `>=`) keep IEEE-754 behavior (Section 6.2).
+- Hand-written `impl Equal` need not be structural or an equivalence relation.
+- `Str` and `Char` order by Unicode scalar value (UTF-8 byte order) across all backends, without locale-aware collation.
 
 ### 5.12 Traits
 
-A trait is an interface: a named set of method signatures.
+A trait declares a named set of method signatures:
 
 ```buri
 # from "platform/effect" import { Allocator };
@@ -934,21 +708,15 @@ trait Show {
 }
 ```
 
-`Self` is the implementing type. Trait methods take an untyped `self` first, like
-any method (Section 6.7.1).
-
-An `effect` trait is an ordinary trait whose implementors fall under the `ctx`
-rule of Section 10.2.
+`Self` refers to the implementing type. Trait methods take an untyped `self` first (Section 6.7.1). An `effect` trait follows the `ctx` rules in Section 10.2.
 
 #### 5.12.1 Conformance is nominal
 
-A type satisfies a trait only where an `impl` or `derive` says so, never by having
-matching methods. Checking `T: Ordered` is one lookup keyed by `(trait, type)`: no
-coherence pass, orphan rule, or instance search.
+A type satisfies a trait only through an explicit `impl` or `derive`. Conformance checks look up `(trait, type)` directly.
 
 #### 5.12.2 `impl`
 
-`impl Trait for Type` declares conformance and supplies the methods.
+`impl Trait for Type` implements a trait in the type's defining module:
 
 ```buri
 # struct Version {
@@ -966,15 +734,9 @@ impl Ordered for Version {
 }
 ```
 
-Its methods share a namespace with the type's own (Section 6.7.3), but are never
-`export`ed. Like any `impl`, it lives in the type's defining module, so you can't
-implement a trait for someone else's type.
+Trait methods share a namespace with inherent methods (Section 6.7.3) and are never marked `export`. Method signatures must match the trait with `Self` substituted by the implementing type.
 
-A supplied method's signature, including its type parameters and their bounds,
-must match the trait's with `Self` read as the implementing type. So `compare`
-may write `Version` or `Self` for `other`.
-
-A bound on an `impl`'s type parameter is a condition:
+Bounds on `impl` type parameters make conformance conditional:
 
 ```buri
 # from "platform/effect" import { Clock };
@@ -996,9 +758,7 @@ impl<C: Clock> Clock for Delayed<C> {
 }
 ```
 
-`Delayed<C>` is a `Clock` only where `C` is one. Every place that asks for a
-`Clock`, a bound or a `context { Clock: ... }` binding, checks the condition
-too, so `Delayed<Str>` is rejected there.
+`Delayed<C>` satisfies `Clock` only when `C` satisfies `Clock`.
 
 #### 5.12.3 `derive` generates the implementation
 
@@ -1010,60 +770,13 @@ derive Equal, Ordered, Show for Version;
 # }
 ```
 
-`derive` generates methods structurally, over fields and variants in declaration
-order. It works for `Equal`, `Ordered`, `Show`, `Hash`, `ToJson`, `FromJson`, and
-the operator traits, and fails if a field's type doesn't satisfy the trait.
-Each field goes through its own type's implementation, so a field whose `Show`
-is written by hand prints the way that `impl` says, inside any derived type.
+`derive` generates structural implementations in field and variant declaration order. It supports `Equal`, `Ordered`, `Show`, `Hash`, `ToJson`, `FromJson`, and the operator traits, delegating each field to its own implementation.
 
-`ToJson` and `FromJson` can *only* be derived; a hand-written one would apply to
-the type alone but not where it's nested. `core/json` documents the JSON
-mapping.
+`ToJson`, `FromJson`, `Flags`, and `Index` can only be derived:
 
-`derive Flags` stores a struct whose fields are all `Bool` as one unsigned word
-with a bit per field: a `U8` up to 8 fields, then `U16`, `U32` and `U64`, and
-at most 64. Fields still read as `x.read` and update as `Access { ..x, read:
-true }`. The `Flags` trait in `core/flags` adds the set operations, and
-`flags.none` and `flags.all` build the two ends:
-
-```buri
-# from "core/flags" import * as flags;
-# from "core/flags" import { Flags };
-
-derive Flags, Equal, Ordered, Show for Access;
-struct Access {
-    read: Bool,
-    write: Bool,
-}
-
-# fn demo(): Bool {
-    let editor = Access { ..flags.none<Access>(), write: true };
-    editor.union(flags.all<Access>()).count() == 2
-# }
-```
-
-`Equal`, `Ordered` and `Hash` compare the word, ordering as a plain struct's
-derived `Ordered` does. `Show`, `ToJson` and `FromJson` read and write the plain
-struct. `Flags` can only be derived.
-
-`derive Index` marks a tuple struct over one unsigned integer, `U8` to `U64`, as
-a position. It adds no methods. `core/indexset`'s `IndexSet<K>` reads the
-number, and holds each member as one bit:
-
-```buri
-# from "core/indexset" import * as indexSet;
-# from "core/indexset" import { Index, IndexSet };
-# from "platform/effect" import { Allocator };
-
-derive Index, Equal for Slot;
-struct Slot(U32);
-
-# fn demo<C: Allocator>(ctx: C): Bool {
-    indexSet.of(ctx, [Slot(3), Slot(70)]).has(Slot(70))
-# }
-```
-
-`Index` can only be derived.
+- `ToJson` and `FromJson` map structs and enums to JSON (see `buri docs core/json`).
+- `derive Flags` packs an all-`Bool` struct (up to 64 fields) into a single unsigned integer (`U8` through `U64`) with set operations from `core/flags`.
+- `derive Index` marks a single-field unsigned integer tuple struct (`U8` through `U64`) for bitset storage in `core/indexset`.
 
 #### 5.12.4 Operators are trait methods
 
@@ -1078,7 +791,7 @@ struct Slot(U32);
 | `a == b`, `a != b` | `Equal.equal` |
 | `a < b`, `a <= b`, `a > b`, `a >= b` | `Ordered.compare` |
 
-That makes newtypes work:
+Operators work on newtypes that derive or implement the traits:
 
 ```buri
 derive Add, Subtract, Ordered, Show for Meters;
@@ -1092,7 +805,7 @@ struct Meters(F64);
 # }
 ```
 
-A derived operator works field by field, so every field's type needs the trait:
+Derived operators apply field by field:
 
 ```buri
 derive Add, Equal for Point;
@@ -1106,22 +819,17 @@ struct Point {
 # }
 ```
 
-**An operator can't allocate or perform an effect**, since `a + b` has nowhere to
-pass a context. Matrix addition allocates, so it's `a.add(ctx, b)`, not
-`a + b`.
+Operators cannot allocate or perform effects because they take no `ctx` parameter. Use a method like `a.add(ctx, b)` for effectful operations.
 
 #### 5.12.5 What traits deliberately lack
 
-No blanket implementations, associated types, `where` clauses, supertraits, trait
-objects, or dynamic dispatch. Each would turn resolution from a lookup into a
-search. Generic bodies are typechecked once, with bounds verified at each call
-site, then monomorphized.
+Buri omits blanket implementations, associated types, `where` clauses, supertraits, trait objects, and dynamic dispatch. The compiler typechecks generic bodies once, verifies bounds at each call site, and monomorphizes.
 
 ---
 
 ## 6. Expressions
 
-`if`, `match`, and blocks are expressions. Only `let` is not.
+`if`, `match`, and blocks are expressions; `let` is a binding statement.
 
 ### 6.1 Precedence
 
@@ -1141,26 +849,15 @@ Lowest to highest:
 | 9 | `-` `!` `~` (prefix) | right |
 | 10 | `.f` `.0` `(args)` `[i]` `?` `<T>` `{ ... }` | left |
 
-`a < b < c` is a parse error. Bitwise operators bind tighter than comparison, as
-in Rust: `a & MASK == 0` means `(a & MASK) == 0`.
-
-There is no `<<` or `>>`; use `bits.shiftLeft(x, n)` and `bits.shiftRight(x, n)`.
+Chained comparisons like `a < b < c` are parse errors. Bitwise operators bind tighter than comparisons (`a & MASK == 0` parses as `(a & MASK) == 0`). Buri has no `<<` or `>>` operators; call `bits.shiftLeft(x, n)` and `bits.shiftRight(x, n)`.
 
 ### 6.2 Arithmetic
 
-`+ - * / %` desugar to the operator traits of Section 5.12.4. On built-in
-numeric types both operands and the result share one type. **There is no
-implicit promotion**: `a: I32 + b: I64` is an error, and so is `1.0 + 1`.
+`+`, `-`, `*`, `/`, and `%` desugar to the operator traits in Section 5.12.4. Built-in numeric operators require identical operand types with no implicit promotion (`1.0 + 1` is an error).
 
-Integer `/` truncates toward zero and `%` takes the dividend's sign, so
-`a == (a / b) * b + (a % b)` for every non-zero `b`.
+Integer `/` truncates toward zero and `%` keeps the dividend's sign (`a == (a / b) * b + (a % b)`). Integer division by zero aborts at runtime, and a literal zero divisor is a compile error. Float division by zero follows IEEE-754 (`+inf`, `-inf`, `NaN`).
 
-*Integer* division by zero **aborts**, and a literal zero divisor is a compile
-error. Float division by zero follows IEEE-754:
-`1.0 / 0.0` is `+inf`, `-1.0 / 0.0` is `-inf`, `0.0 / 0.0` is `NaN`.
-
-An integer answer outside its type **aborts** with `integer overflow`, on every
-backend:
+Integer overflow aborts with `integer overflow` on all backends across `+`, `-`, `*`, negation, `abs`, and `MIN / -1`:
 
 ```buri
 fn next(x: I8): I8 {
@@ -1168,44 +865,20 @@ fn next(x: I8): I8 {
 }
 ```
 
-That covers `+`, `-`, `*`, negation, `abs`, and `MIN / -1`. For another answer,
-pick one: `Checked` answers `.None`, `Wrapping` the low bits, `Saturating` the
-bound.
+Use `Checked`, `Wrapping`, or `Saturating` (Section 6.2.2) for defined overflow behavior.
 
-Floats follow IEEE-754 except that **`==` is an equivalence relation**. It
-compares numerically (`-0.0 == 0.0`, `0.1 + 0.2 != 0.3`) and is reflexive:
-**`NaN == NaN` is true**, whatever the sign or payload. `Map` keys, `Set`
-members, `list.contains` and `derive Equal` all need that.
+Float `==` is an equivalence relation (`-0.0 == 0.0`, `NaN == NaN`), while `<`, `<=`, `>`, and `>=` follow IEEE-754 and return `false` for `NaN` operands (even behind an `Ordered` bound). Use `math.isNan(x)` to test for `NaN`, or `compare` for a total order (Section 5.11). `bytes.f64FromBytes` canonicalizes all `NaN` bit patterns to one quiet `NaN`.
 
-The **ordering** operators stay IEEE-754's: any `<`, `<=`, `>` or `>=` with a
-`NaN` operand is false, including `NaN < NaN`. So neither `a <= b && b <= a` nor
-`!(a < b) && !(a > b)` implies `a == b`. Use `math.isNan(x)` to test for `NaN`.
-That holds behind an `Ordered` bound too: `a < b` at a `T` that is a float is
-IEEE's, not `compare`'s.
+Floats format as the shortest round-tripping decimal across all backends:
 
-`compare` is the total order (Section 5.11): `-0.0` and `0.0` are `.Equal`,
-and every `NaN` comes after `inf` and is `.Equal` to every other `NaN`.
-
-A `NaN`'s payload isn't part of its value, so nothing preserves one:
-`bytes.f64FromBytes` answers the canonical quiet NaN for every NaN pattern, which
-round-trips to the same eight bytes.
-
-A float renders as the shortest decimal that round-trips, so `1.0 / 3.0` prints
-the same characters on every backend. The first rule that matches picks the
-spelling:
-
-- `NaN` prints `NaN`, and the infinities print `inf` and `-inf`.
-- A whole number below `1e21` in size prints its digits and `.0`: `1.0`, `-0.0`,
-  `100000000000000000000.0`.
-- A number from `0.000001` up to `1e21` in size prints as a plain decimal:
-  `0.30000000000000004`, `0.000001`, `-1.5`.
-- Anything else prints its first digit, then a point and the other digits if
-  there are any, then `e`, a sign and the exponent: `1e+21`, `1.5e+300`, `1e-7`,
-  `5e-324`.
+- `NaN`, `inf`, and `-inf` print literally.
+- Whole numbers with magnitude below `1e21` print with `.0` (`1.0`, `-0.0`).
+- Values with magnitude in `[0.000001, 1e21)` print as plain decimals (`0.000001`, `-1.5`).
+- All other values use scientific notation (`1e+21`, `1e-7`, `5e-324`).
 
 #### 6.2.1 Conversions
 
-Numeric conversions are explicit methods:
+Numeric conversions are explicit methods in `core/number`. Buri has no `as` cast (`as` appears only in imports):
 
 ```buri
 # from "core/number" import { RangeError };
@@ -1220,35 +893,19 @@ Numeric conversions are explicit methods:
 # }
 ```
 
-Three families:
-
 | Shape | Returns | When it does not fit |
 |---|---|---|
 | `x.toT()` where every `T` value fits | `T` | cannot happen |
 | `x.toT()` where it might not | `Result<T, RangeError>` | `.Err` |
 | `x.wrapToT()` | `T` | keeps the low bits (integer `T`) or rounds (float `T`) |
 
-So `i32.toI64()` yields `I64` while `i64.toI32()` yields
-`Result<I32, RangeError>`: the type says whether a conversion can fail.
-
-`toF64` on an integer is the exception: it never fails, but is exact only up to
-2^53 and rounds beyond, identically on every backend. Converting a count to a
-float is too common to return a `Result`.
-
-`Char` converts the same way: `c.toU32()` is exact, `n.toChar()` yields
-`Result<Char, RangeError>`.
-
-A float converts to an integer only if it's whole and in range, so
-`2.5.toI64()`, `NaN` and the infinities are `.Err`. Use `wrapToT` to truncate:
-it rounds toward zero and keeps the low bits, so `3e9.wrapToI32()` is
-`-1294967296`, and `NaN` and the infinities wrap to `0`.
-
-These methods live in `core/number`. There is no `as` cast; `as` appears only in
-imports.
+- `toF64` on integers never fails; it is exact up to 2^53 and rounds identically on all backends.
+- `Char` follows the same convention: `c.toU32()` is exact and `n.toChar()` returns `Result<Char, RangeError>`.
+- Float-to-integer `toT()` succeeds only for whole, in-range values (`2.5`, `NaN`, and infinities return `.Err`). `wrapToT()` truncates toward zero and keeps the low bits (`NaN` and infinities become `0`).
 
 #### 6.2.2 Checked and wrapping arithmetic
 
-For defined overflow, call one of these trait methods:
+For defined overflow, call these trait methods:
 
 ```buri
 trait Checked {
@@ -1287,17 +944,11 @@ trait Bounded {
 # }
 ```
 
-Every built-in integer type satisfies all four; float types satisfy only
-`Bounded`. A `Checked` method answers `.None` exactly when the true result
-doesn't fit. `Bounded` and `Saturating` use the type's own bounds on every
-backend.
+All built-in integer types implement all four traits; floats implement `Bounded` only. `Checked` returns `.None` on overflow, and `Bounded` and `Saturating` use the type's exact bounds on every backend.
 
 ### 6.3 Blocks
 
-A block is zero or more `let` bindings followed by a result expression. The
-[grammar](./grammar.ebnf) makes the result optional, but the checker
-rejects a block without one. A `test` body is the exception: it's a run of
-statements, not a value.
+A block contains zero or more `let` bindings followed by a result expression. The [grammar](./grammar.ebnf) allows omitting the result expression, but the typechecker requires one everywhere except `test` bodies:
 
 ```buri
 # from "core/math" import * as math;
@@ -1312,16 +963,13 @@ statements, not a value.
 # }
 ```
 
-Bindings evaluate in order (Section 8.2) and are in scope for the rest of the
-block. Shadowing is allowed, even within one block:
+Bindings evaluate in order (Section 8.2) and allow shadowing within the same block. `let` patterns must be irrefutable:
 
 ```buri wrap=body
 # let raw = "  Ada ";
 let name = raw.trim();
 let name = name.toLower(ctx); // legal; the earlier `name` is inaccessible
 ```
-
-A `let` pattern must be irrefutable; use `match` otherwise.
 
 ### 6.4 `if`
 
@@ -1336,8 +984,7 @@ let label = if (n < 0) {
 };
 ```
 
-- The condition is parenthesized and has type `Bool`. There is no truthiness.
-- Both branches are blocks of the same type, and `else` is **mandatory**.
+Conditions must be parenthesized `Bool` expressions (no truthiness). Both branches must be blocks of the same type, and `else` is required.
 
 ### 6.5 `match`
 
@@ -1359,14 +1006,11 @@ let label = if (n < 0) {
 # }
 ```
 
-- The scrutinee is parenthesized.
-- Arms are **comma-separated**, even after a brace-terminated body, with an
-  optional trailing comma.
-- The first matching arm wins.
-- A guard (`if expr`) may follow a pattern. Guards don't count toward
-  exhaustiveness.
-- The match must be **exhaustive** (Section 7.3); the error names a missing
-  case.
+- Parenthesize the scrutinee.
+- Separate arms with commas, even after block bodies; trailing commas are optional.
+- The first matching arm executes.
+- Guards (`if expr`) do not contribute to exhaustiveness.
+- Every `match` must be exhaustive (Section 7.3).
 
 ### 6.6 Calls and lambdas
 
@@ -1383,14 +1027,7 @@ fn add(a: Int, b: Int): Int {
 # }
 ```
 
-Lambdas begin with `fn` so `(x)` is never mistaken for a parameter list. Their
-parameter and return types may be omitted where inferable, but are still checked:
-`let f: fn(Int) => Str = fn(_x) => 5` is a `type-mismatch` at the `5`.
-
-A lambda body extends as far right as possible, so `2 * fn(x) => x` is a parse
-error; write `2 * (fn(x) => x)`.
-
-There is no partial application; write a lambda.
+Lambdas start with `fn` and omit parameter or return types when inference can determine them. A lambda body extends as far right as possible, so parenthesize lambdas inside binary expressions (`2 * (fn(x) => x)`). Buri has no partial application.
 
 ### 6.7 Method calls
 
@@ -1419,13 +1056,11 @@ There is no partial application; write a lambda.
 # }
 ```
 
-The dotted forms all parse the same way; name resolution tells them apart.
+Field access, tuple indexing, module qualification, and method calls share one dotted syntax resolved by name resolution.
 
 #### 6.7.1 Declaring a method
 
-A method is declared **inside an `impl` block for its type** and takes `self`
-first. A top-level `fn` taking `self` is an error, and so is an `impl` function
-without one:
+Declare inherent methods inside an `impl` block in the type's defining module, with an untyped `self` first parameter:
 
 ```buri
 export struct Square {
@@ -1449,18 +1084,9 @@ export fn combine(a: Square, b: Square): Square {
 }
 ```
 
-An `impl` with a `for` clause declares trait conformance instead
-(Section 5.12.2).
+Typing `self` produces `typed-self`. A top-level `fn` cannot take `self`, and an `impl` function must take `self`. `impl` and `derive` blocks are never exported; inherent methods carry their own `export` modifier. Use `impl Trait for Type` for trait conformance (Section 5.12.2).
 
-`self` takes no type; the `impl` head already gives it. Writing one is the
-`typed-self` error.
-
-An `impl` block may appear only in the module that declares its type. Neither it
-nor a `derive` is ever `export`ed. Methods carry their own `export`, except
-methods supplied to a trait, whose conformance travels with the type.
-
-Generic parameters the self type mentions belong to the `impl`; the rest belong
-to the method.
+Type parameters mentioned in the `self` type belong to `impl`; additional ones belong to the method:
 
 ```buri
 export struct Pair<T>(T, T);
@@ -1474,9 +1100,7 @@ impl<T> Pair<T> {
 
 #### 6.7.2 Calling a method
 
-`x.f(a, b)` passes `x` as `self`, then `a` and `b`. **The receiver comes first**,
-then the context parameter if there is one. `core/list` declares `map` as
-`fn map<B, C: Allocator>(self, ctx: C, f: fn(A) => B): [B]` in `impl<A> [A]`, so:
+`x.f(a, b)` passes `x` as `self`, followed by `ctx` if present, then the remaining arguments (Section 10.7):
 
 ```buri wrap=body
 # let xs = [1, 2, 3];
@@ -1484,9 +1108,7 @@ then the context parameter if there is one. `core/list` declares `map` as
 let doubled = xs.map(ctx, double); // reads as: this list, in this world, mapped
 ```
 
-That's the calling convention of Section 10.7.
-
-**Methods need no import:**
+Methods resolve through the receiver's type and need no import:
 
 ```buri repo=cli/tests/example package=//lib/ledger
 from "//lib/money" import { Cents }; // the type, not `add` or `isZero`
@@ -1496,19 +1118,13 @@ fn cancels(a: Cents, b: Cents): Bool {
 }
 ```
 
-If you never name the type, you need no import at all.
-
 #### 6.7.3 Resolution
 
-`x.f(...)` resolves in order:
+`x.f(...)` resolves in three steps:
 
-1. If `x`'s type has a field named `f`, this is field access. A field of function
-   type is called as `(x.f)(...)`.
-2. If `x`'s type is concrete, `f` must be a method from an `impl` block in that
-   type's **defining module**, inherent or supplied to a trait. Only inherent
-   methods are subject to `export`.
-3. If `x`'s type is a type parameter, `f` must be declared by one of its
-   **bounds** (Section 5.10). A bare parameter with no bounds has no methods.
+1. If `x` has a field `f`, it accesses that field. Call a function-typed field as `(x.f)(...)`.
+2. If `x` has a concrete type, `f` resolves to an inherent or trait method in that type's defining module. Only inherent methods check `export`.
+3. If `x` has a type parameter, `f` must come from one of its trait bounds (Section 5.10).
 
 | Type | Defining module |
 |---|---|
@@ -1520,36 +1136,15 @@ If you never name the type, you need no import at all.
 | every integer and float type | `core/number` |
 | `Option<T>` | `core/option` |
 | `Result<T, E>` | `core/result` |
-| tuples, function types, `Template` | none — no methods |
+| tuples, function types, `Template` | none (no methods) |
 
-Type aliases are transparent, so `Int` and `I64` have the same methods.
+Type aliases are transparent, so `Int` and `I64` share all methods. Effect methods cannot be called directly outside the standard library or an effect `impl`; pass `ctx` to a module function instead (Section 10.2).
 
-**Steps 2 and 3 exclude an effect's methods.** Perform an effect by passing the
-context to a function: `io.println(ctx, t)`, not `ctx.println(t)`. Only the
-standard library and the body of an `impl` that supplies an effect may use the
-method form (Section 10.2). The `effect-method-call` error names the function to
-call.
-
-Each step is one table lookup by name and type: no candidate set, autoref,
-autoderef, or coherence check. Because it needs the receiver's type, name
-resolution consults inference.
-
-If two bounds declare the same method name, the call is ambiguous; call the trait
-method as a function instead: `Ordered.compare(x, y)`.
-
-Consequences:
-
-- **Methods aren't extensible.** `impl Str { ... }` in your module is an error;
-  write a free function.
-- **Methods aren't values.** Neither `sq.area` nor `area` is one; wrap
-  `sq.area()` in a lambda to pass it on.
-- **The receiver's type must be known.** Inside `fn f<T>(x: T)`, `x.anything()`
-  is an error unless a bound on `T` declares it (Section 5.12).
+If two bounds declare the same method name, qualify the call through the trait (`Ordered.compare(x, y)`). Methods cannot be added outside a type's defining module and cannot be passed as function values without a lambda.
 
 ### 6.8 `?` — error propagation
 
-Postfix `?` unwraps a `Result` or `Option`, or returns the failure from the
-enclosing function.
+Postfix `?` unwraps a `Result` or `Option`, returning the failure from the enclosing function:
 
 ```buri
 # from "core/fs" import * as fs;
@@ -1579,27 +1174,15 @@ fn loadPort<C: Allocator + FileSystemRead>(ctx: C, at: Path): Result<Int, Config
 }
 ```
 
-- On `Result<T, E>`, the function must return `Result<_, E>`. Errors aren't
-  converted automatically; use `result.mapErr`.
-- On `Option<T>`, the function must return `Option<_>`.
+`?` requires a matching return type (`Result<_, E>` for `Result<T, E>`, `Option<_>` for `Option<T>`). Errors never convert automatically; use `mapErr`. `?` is the only early exit; Buri has no `return`.
 
-`?` is the only early exit. There is no `return`.
-
-To fall back instead, use `withDefault`: `cfg.port.withDefault(8080)`. Its
-argument is always evaluated, so use a `match` when the default must only run if
-needed.
+For an eager fallback value, call `withDefault` (`cfg.port.withDefault(8080)`). Use `match` when the fallback should evaluate lazily.
 
 ### 6.9 Aborting
 
-You can't write that a branch is impossible. `panic` and `unreachable` are
-reserved (Section 3.4), `crash` is an ordinary identifier, and there is no bottom
-type. Handle every case instead: `withDefault` or `match` an `Option`, and make
-impossible states unrepresentable.
+Buri has no bottom type, `panic`, or `unreachable` (Section 3.4). Handle every case explicitly or make invalid states unrepresentable.
 
-Division by zero, integer overflow, a shift at or beyond its type's width, and
-stack exhaustion **abort**: the program prints the reason on stderr and exits
-with status 70. When your own code divided or overflowed, the next line says
-where. Tests and web pages don't print it yet.
+Division by zero, integer overflow, out-of-range shifts, and stack exhaustion abort the process with exit status 70 and a message on stderr (including the source location for user-code arithmetic faults outside tests and web pages):
 
 ```text
 abort: division by zero
@@ -1607,11 +1190,7 @@ abort: division by zero
 abort: stack exhausted
 ```
 
-A `main` that answers `.Err(msg)` prints `msg` alone and exits 1, so a script
-can tell a bug from a failure the program handled.
-
-An abort needs no context and can happen anywhere, but nothing can observe or
-catch one.
+Returning `.Err(msg)` from `main` prints `msg` and exits with status 1. Aborts need no context and cannot be caught.
 
 ---
 
@@ -1633,37 +1212,17 @@ catch one.
 | Array | `[]`, `[x]`, `[first, ..rest]` |
 | Or | `.Circle(_) | .Empty` |
 
-`User { id, name }` binds `id` and `name`. Without a trailing `..`, a struct
-pattern must mention every field.
-
-A rest pattern goes last: `[first, ..rest]` is legal, `[..init, last]` is not.
-
-Every alternative of an or-pattern binds the same names at the same types.
+`User { id, name }` binds `id` and `name`. Struct patterns must list every field unless they end with `..`. Array rest patterns (`..rest`) must appear last. Every branch of an or-pattern must bind the same names with the same types.
 
 ### 7.2 Why variants must be qualified
 
-A bare identifier pattern is **always** a binding. `None` binds a variable named
-`None`; write `.None` or `Option.None` to match the variant.
-
-That keeps name resolution out of the parser: the token after `Foo` decides
-between `Foo`, `Foo(x)` and `Foo { .. }`, never what `Foo` means.
+A bare identifier in a pattern always binds a variable (`None` binds `None`). Match variants with `.None` or `Option.None` so parsing stays independent of name resolution.
 
 ### 7.3 Exhaustiveness
 
-Every `match` must cover its scrutinee's type. The checker understands enum
-variants, `Bool`, tuples, structs, and array lengths, but not integer or string
-ranges; those need a `_` arm.
+Every `match` must cover all values of its scrutinee. The checker tracks enum variants, `Bool`, tuples, structs, and array lengths; integer and string matches require a `_` arm.
 
-An alternation counts toward coverage anywhere in a pattern: `.Some(true | false)`
-covers `.Some` exactly as `.Some(true) | .Some(false)` does.
-
-Unreachable arms are a compile error. So is an unreachable *alternative*, checked
-against the arms above it and the alternatives to its left: `.Now(_) | .World`
-below an arm that handles `.Now` reports the `.Now(_)` half. An alternative
-nested in a constructor is checked too, as in the `true` of `.Some(true | false)`
-below `.Some(true)`. An arm with no
-reachable alternative gets the arm-level error. A guarded arm covers nothing,
-because its guard may fail.
+Or-patterns contribute to coverage at any nesting depth (`.Some(true | false)` covers `.Some`). Guarded arms contribute no coverage because guards can fail. Unreachable arms and unreachable or-pattern alternatives (checked against earlier arms and left-hand alternatives, including nested ones) are compile errors.
 
 ---
 
@@ -1671,8 +1230,7 @@ because its guard may fail.
 
 ### 8.1 Immutability
 
-Every binding is final: no assignment, no `mut`, no interior mutability, so no
-borrow checker or lifetimes. "Modifying" a value builds a new one:
+Every binding is immutable. Buri has no assignment, no `mut`, and no interior mutability. Updating a value builds a new one:
 
 ```buri
 # struct User {
@@ -1686,24 +1244,19 @@ borrow checker or lifetimes. "Modifying" a value builds a new one:
 # }
 ```
 
-An implementation should make this cheap by sharing structure, or updating in
-place where it can prove a value isn't shared. Nothing can observe which.
+Implementations may share structure or update unshared values in place, with no observable difference.
 
 ### 8.2 Strictness and order
 
-Buri is strict, and evaluation order is fully specified:
+Buri evaluates strictly in a fixed order:
 
 - A block evaluates its `let` bindings top to bottom, then its result.
 - A call evaluates its arguments left to right, then applies the function.
-- A binary operator evaluates its operands left to right; `&&` and `||`
-  short-circuit.
-- `if` evaluates its condition, then exactly one branch.
-- `match` evaluates its scrutinee, then tests arms in order, evaluating a guard
-  only when its pattern matched.
+- A binary operator evaluates its operands left to right; `&&` and `||` short-circuit.
+- `if` evaluates its condition, then one branch.
+- `match` evaluates its scrutinee, then tests arms in order, running a guard only when its pattern matches.
 
-Effects are ordinary function calls, not a monad, so **this order is what
-sequences effects.** An implementation may reorder or drop work only where the
-result is indistinguishable, and a call that consumes an effect never is.
+Effects are ordinary function calls, so this evaluation order sequences them. Implementations may reorder or drop work only when the result stays indistinguishable.
 
 ```buri wrap=body run
 let _ = io.println(ctx, "first").ignore();
@@ -1717,36 +1270,25 @@ second
 
 ### 8.3 Recursion and tail calls
 
-Recursion is the only looping construct. Implementations **must** eliminate tail
-calls, including mutually recursive ones, so tail-recursive functions run in
-constant stack. That makes `fold` and every accumulator-passing helper a real
-loop.
+Recursion is the only looping construct. Implementations **must** eliminate tail calls, including mutually recursive calls, so tail-recursive functions run in constant stack.
 
 Non-tail recursion that exhausts the stack aborts.
 
 #### 8.3.1 How, on a target without native tail calls
 
-Native backends lower a tail call directly. On JavaScript the **compiler
-eliminates it**:
+Native backends lower a tail call directly. On JavaScript, the compiler eliminates tail calls by shape:
 
 | Shape | Transformation | Cost |
 |---|---|---|
-| A function tail-calls itself | rewrite to a loop with parameter rebinding | none |
-| A statically known group of functions tail-call each other | merge the group into one function with a dispatch switch | one branch per bounce |
-| A tail call through a value of function type | trampoline: return a thunk, drive it from a loop | one allocation per bounce |
+| Self tail call | Loop with parameter rebinding | None |
+| Statically known mutual tail calls | Merged function with a dispatch switch | One branch per bounce |
+| Tail call through a function value | Trampoline returning a thunk driven by a loop | One allocation per bounce |
 
-The first two cover nearly all Buri code and emit the loop you'd write by hand.
-An implementation should use the cheapest transformation the callee allows, and
-may specialize a call site whose function value it knows to drop the trampoline.
-
-An abort inside a transformed group reports fewer stack frames than the source
-suggests, because those frames no longer exist. Implementations should carry
-source positions through, so the reported location stays correct.
+An abort inside a transformed group reports fewer stack frames than the source suggests, while preserving source locations.
 
 ### 8.4 Closures
 
-Lambdas capture by value. Since values are immutable, nothing can observe the
-capture, except through the capture rule of Section 10.6.
+Lambdas capture immutable values by value, subject to the capture rule in Section 10.6.
 
 ---
 
@@ -1766,16 +1308,12 @@ fn retry<T, C: Clock>(
 ): Result<T, Str>;
 ```
 
-- Every top-level `fn` declares its parameter types and return type. Local
-  bindings and lambdas are inferred.
-- Trailing commas are allowed in parameter and argument lists.
+- Every top-level `fn` declares its parameter types and return type. The compiler infers local bindings and lambdas.
+- Parameter and argument lists allow trailing commas.
 - Functions are first-class values.
-- There is no overloading and no default arguments.
+- Buri has no function overloading and no default arguments.
 
-Type inference is Hindley–Milner without row polymorphism: effects are trait
-bounds, not rows. Because top-level signatures are mandatory, inference stays
-inside one function body and type errors are reported against the signature you
-wrote.
+Type inference is local Hindley-Milner without row polymorphism, because mandatory top-level signatures keep inference inside each function body.
 
 ---
 
@@ -1783,11 +1321,10 @@ wrote.
 
 ### 10.1 The model
 
-An **effect** is an interface declared with `effect` instead of `trait`. Its
-methods are the operations it grants:
+An **effect** is an interface declared with `effect` whose methods represent the operations it grants:
 
 ```buri sig role=platform
-# from "platform/effect" import { IoError, NetError, Region };
+# from "platform/effect" import { IoError, NetError, Region, Request, Response };
 #
 // platform/effect
 export effect Allocator {
@@ -1799,46 +1336,12 @@ export effect Stdout {
     fn println(self, text: Template): Result<(), IoError>;
 }
 
-// An effect's signature may name types, and those types are declared here
-// beside it — `IoError` above, `Request` and `Response` below — rather than in
-// the library that wraps the effect, because `platform/effect` cannot import a
-// module that imports it. The wrapper re-exports them, and that is where a
-// program meets them.
-export enum Method {
-    Get,
-    Head,
-    Post,
-    Put,
-    Patch,
-    Delete,
-    Options,
-}
-
-export struct Header {
-    export name: Str,
-    export value: Str,
-}
-
-export struct Request {
-    export method: Method,
-    export url: Str,
-    export headers: [Header],
-    export body: [U8],
-}
-
-export struct Response {
-    export status: Int,
-    export headers: [Header],
-    export body: [U8],
-}
-
 export effect Network {
     fn fetch(self, request: Request): Result<Response, NetError>;
 }
 ```
 
-Not every effect is declared there. `core/fs` is a platform module too, and it
-declares the filesystem's two:
+`core/fs` declares the two filesystem effects:
 
 ```buri sig role=platform
 # from "core/fs" import { Metadata, Path };
@@ -1868,63 +1371,22 @@ export effect FileSystemWrite {
 }
 ```
 
-`platform/effect` declares `Allocator`, `Network`, `Clock`, `Random`, `Entropy`,
-`Environment`, `Stdin`, `Stdout`, `Stderr`, `Process`, `Tasks`, `Listen`, `Sockets`,
-`Tcp`, `WebSocketClient`, `Ui`, `Watch` and `Location`. `core/fs` declares
-`FileSystemRead` and `FileSystemWrite`, and `core/process` declares `Spawn`.
+Standard effects live in three modules:
 
-**Effects are declared only there and in effect packages**, libraries under
-`//platform/effect/` such as `//platform/effect/kv`
-(`buri docs guides/custom-platforms`). `effect` anywhere else is
-`effect-outside-effect-directory`. So what a program can do to the world is fixed
-by the effects its platform offers.
+- `platform/effect`: `Allocator`, `Network`, `Clock`, `Random`, `Entropy`, `Environment`, `Stdin`, `Stdout`, `Stderr`, `Process`, `Tasks`, `Listen`, `Sockets`, `Tcp`, `WebSocketClient`, `Ui`, `Watch`, and `Location`.
+- `core/fs`: `FileSystemRead` and `FileSystemWrite`.
+- `core/process`: `Spawn`.
 
-**The filesystem is two effects because it is two grants.** A program that reads
-its configuration has not thereby earned the right to delete it. A
-`<C: Allocator + FileSystemRead>` is a promise the compiler keeps: nothing that function
-hands `ctx` to can ask for `FileSystemWrite` from a context that does not bind it. The
-two live in `core/fs` rather than `platform/effect` because their methods name
-`Path`, and `platform/effect` cannot import a module that imports it. `core/fs`
-re-exports `Path`, so `from "core/fs" import { FileSystemRead, Path }` is one import.
+Only those modules and effect packages under `//platform/effect/` (`buri docs guides/custom-platforms`) may declare `effect`. Declaring `effect` anywhere else fails with `effect-outside-effect-directory`.
 
-`Random` and `Entropy` split the same way. `Random` promises a distribution and
-nothing more — the test platform's is seeded, so a failing test reproduces.
-`Entropy` promises that somebody who has watched the output cannot predict the
-rest. `core/random` is the door onto one, `core/crypto` onto the other.
+`FileSystemRead` and `FileSystemWrite` are separate grants so read-only callers cannot write. `Random` provides a reproducible distribution (`core/random`), while `Entropy` provides unpredictable bytes (`core/crypto`).
 
-`Request` and `Response` are the whole of what an HTTP message is in this
-language — the same `Request` a server hands a handler. Three things follow:
+Effects share declaration syntax, nominal conformance, `impl`, and bounds with traits, with two differences:
 
-- **A wire spelling never appears in Buri code.** `GET` is written `.Get`, and
-  the three letters live in the platform's implementation. A method the enum
-  does not name is a method a program cannot send.
-- **Header names are lowercase**, which is what HTTP/2 requires on the wire, so
-  looking one up is a comparison rather than a case-insensitive scan.
-- **A body is octets.** Decoding it is `core/bytes`' job and answers a `Result`,
-  so a body that is not text says so where it is read.
+- Effect-carrying types may appear only as `self` or `ctx` (Section 10.2).
+- No type may implement both an effect and a trait. Composite types that carry an effect satisfy no ordinary trait bound either.
 
-`https://` is checked, not merely accepted. The platform verifies the server's
-certificate against your machine's own trust anchors — the PEM bundle it keeps,
-which on macOS is `/etc/ssl/cert.pem` and on Linux one of the four usual paths. A
-certificate that does not check out is a `NetError::Transport` naming what was
-wrong and which trust set it was checked against. Setting `SSL_CERT_FILE` to a
-PEM bundle **replaces** those anchors, the same way it does for OpenSSL, `curl`
-and `git`; on macOS that is also how you reach a root that lives only in the
-keychain. There is no way to turn verification off.
-
-An effect is a trait in every other respect — same declaration shape, same
-nominal conformance, same `impl`, same bounds. Two rules separate them:
-
-- an effect's implementors are **effect-carrying**, and so may be passed only as
-  `self` or `ctx` (Section 10.2);
-- **no type may implement both an effect and a trait.** A type is either part of
-  the world or part of your data. It holds for composites too: an
-  effect-carrying type — one that merely *mentions* an effect, such as a
-  `Holder<C>` storing a context — satisfies no ordinary bound either, whatever
-  `impl`s its head constructor carries. That is what lets Section 10.6 conclude a
-  `T: Ordered` is never a context.
-
-A function names the effects it needs as **bounds** on its context parameter:
+A function declares its effects as bounds on its context parameter:
 
 ```buri
 # from "core/fs" import * as fs;
@@ -1950,14 +1412,11 @@ fn loadConfig<C: Allocator + FileSystemRead>(
 }
 ```
 
-There is one constraint mechanism in the language. `<T: Ordered + Show>` and
-`<C: Allocator + FileSystemRead>` are the same feature: a list of interfaces a type parameter
-must satisfy.
+`<T: Ordered + Show>` and `<C: Allocator + FileSystemRead>` use the same bound mechanism.
 
 ### 10.2 The `ctx` rule
 
-**An effect-carrying parameter must be `self` or `ctx`** — never any other
-name, never any other position, and at most one of each:
+An effect-carrying parameter must be named `self` or `ctx`, with at most one of each:
 
 ```buri fail
 # from "core/fs" import * as fs;
@@ -2023,68 +1482,26 @@ fn peek<C: Allocator>(ctx: C, held: Boxed<C>): Int {
 `held` carries an effect, so it must be named `ctx`
 ```
 
+A type is **effect-carrying** if it is a type variable with an effect bound, a type that implements an effect, or a composite type that can return one.
 
-A type is **effect-carrying** if it is a type variable with an effect
-bound, a type that implements an effect, or any type that can hand one of those
-back — so a struct that stores a context is effect-carrying too.
+For a function type, only the result position counts: `fn(C, A) => B` accepts a context and is ordinary data, while `fn() => C` returns one and is effect-carrying. The same rule applies to type parameters of declared types. `Widget<C>` takes `C` only in callbacks, so it is data. `Boxed<C>` stores `C` in a field, so it is effect-carrying. Unused type parameters are data.
 
-**Position decides.** A *function type* is effect-carrying when its **result**
-is: `fn(C, A) => B` merely accepts a context, which is the shape the `*Ctx`
-combinators of Section 10.6 take, while `fn() => C` produces one. The same
-reading applies to a type you declare, at each of its type arguments: an
-argument counts only where the constructor can hand that argument back.
-
-`Widget<C>` mentions `C`, but only where a *caller* must supply one: to get a
-`C` out of a press handler you would have to pass one in first. `Boxed<C>`
-stores its `C` and hands it straight back, so it is a second context under
-another name. A parameter that occurs in no field at all is data for the same
-reason.
-
-`self` has to be allowed because an effect's own methods take the effect as their
-receiver (`fn allocate(self, ...)`), and so do the attenuation wrappers of
-Section 10.8. Outside those two places, effects arrive through `ctx`.
+`self` is allowed for effect methods (`fn allocate(self, ...)`) and attenuation wrappers (Section 10.8). Elsewhere, effects travel through `ctx`.
 
 ### An effect is performed by a function, not by a method
 
-**You call an effect's methods through the module that wraps the effect, never on
-the value that carries it.** `ctx.println(text)` is `io.println(ctx, text)`;
-`ctx.readFile(path)` is `fs.readText(ctx, path)`; `ctx.allocate(n)` is
-`alloc.allocate(ctx, n)`. Every method of every declared effect has exactly one
-such function. Calling one on a value is `effect-method-call`, which names the
-function and the module it comes from.
+Call effect operations through their wrapper modules (`io.println(ctx, text)`, `fs.readText(ctx, path)`, `alloc.allocate(ctx, n)`), never as methods on `ctx`. Calling an effect method directly fails with `effect-method-call`.
 
-Passing the context as an argument puts the authority where the reader is already
-looking, and it settles an ambiguity: method lookup through a bound searches
-every effect the bound declares, so two effects claiming one verb — `Ui.read` and
-`Watch.read` are the shipped case — make it ambiguous for everybody who binds
-both. A module-qualified call cannot be ambiguous at all.
+Two places may call effect methods directly:
 
-Two layers are below that line and keep the method form:
+- Standard library wrapper functions.
+- The body of an `impl E for T` block implementing an effect. Inherent `impl` blocks must still call wrapper functions.
 
-- **the standard library**, which is where those wrapper functions are, so its
-  bodies are the only thing that reaches an effect at all; and
-- **the body of an `impl E for T` that supplies an effect**, which is where the
-  operation is implemented. An inherent `impl` doesn't count, even when its
-  bound names the effect: it calls the wrapper function like any other code,
-  as Section 10.8's `ReadOnly<C>` does.
-
-Exactly one construct may hold more than one effect-carrying value: the `context`
-expression of Section 11.3. Everywhere else, effects travel through a single
-`ctx` parameter or an effect-carrying `self`.
-
-The rule costs a function the ability to take two independent contexts — bundle
-them into one type instead — and buys:
-
-> **A function is effectful if and only if it has a `ctx` parameter or an
-> effect-carrying `self`.**
-
-Both are fixed positions with fixed names, so you never scan a signature.
+Only a `context` expression (Section 11.3) may combine multiple effect-carrying values. Everywhere else, a function is effectful if and only if it takes a `ctx` parameter or an effect-carrying `self`.
 
 ### 10.3 Where effects come from
 
-The platform. A program's entry takes its platform's **host**, a struct with
-one field per effect the platform offers, and binds the fields it needs into
-the one context the program has:
+A program's entry receives its platform's **host** struct and binds the fields it needs into a context (Section 11.3):
 
 ```buri
 # from "core/fs" import { FileSystemRead };
@@ -2102,25 +1519,9 @@ export fn main(host: NativeHost): Result<(), Str> {
 }
 ```
 
-Section 11.3 has the form. The host types are `NativeHost`, `NodeHost` and
-`WebHost`, from the bundled platforms `"native"`, `"node"` and `"web"`. The CLI
-builds the host value and calls `main` with it; nothing else can build one,
-because its fields' types live in `platform/host`, which only a platform's
-`platform.buri` may import (`host-import-outside-platform`).
+The bundled platforms (`"native"`, `"node"`, `"web"`) export `NativeHost`, `NodeHost`, and `WebHost`. Only the CLI constructs a host value, because its field types live in `platform/host`, which only a platform's `platform.buri` may import (`host-import-outside-platform`).
 
-A program that never names `host.net` cannot open a socket anywhere in its
-transitive call graph — not in a dependency, not in a build script, not by
-accident — because nothing anywhere can obtain a value bounded by `Network`.
-The effect budget is the set of host fields `main`'s context binds.
-
-The context above reads files and cannot write one: `host.fs` is bound only as
-`FileSystemRead`, so nothing it reaches can be bounded by `FileSystemWrite`.
-Binding one half of the filesystem and not the other is the ordinary case
-rather than a precaution.
-
-**A host type is its platform's list of effects.** A platform that does not
-offer an effect has no field for it, so asking for one is `unknown-field` on
-the line that asked, with a note naming the platforms that do offer it:
+A program's effect budget is the set of host fields its entry binds. Requesting a field a platform omits fails with `unknown-field`.
 
 | Field | Effect | `native` | `node` | `web` |
 |---|---|:-:|:-:|:-:|
@@ -2129,82 +1530,28 @@ the line that asked, with a note naming the platforms that do offer it:
 | `listen`, `tcp` | `Listen`, `Tcp` | ✓ | | |
 | `ui`, `watch`, `location` | `Ui`, `Watch`, `Location` | | | ✓ |
 
-A page has no filesystem, standard input or process. Holding a port open is a
-native program's authority, and a page is served rather than serving. A page's
-concurrency is its event loop, and `core/tasks`'s `spawn` is how a program puts
-a socket, a retry or a timer on one, so `Tasks` is everywhere.
-
-The build system decides which platform an entry is checked against, not the
-language: the platform each `outputs` entry names. One function can't take two
-hosts, so a program built for two platforms gives each output an entry of its
-own — `entries: [{ name: "main", function: "mainForNode" }]` — and both call one function that
-takes `ctx`. Nothing about an **effect type** is platform-bound:
-`from "core/fs" import { FileSystemRead }` is legal everywhere, a page
-included, because a bound demands an implementation rather than being one.
-
-A repository's own platform, such as a Cloudflare Worker under
-`//platform/cloudflare_worker`, declares its host type and entries the same way
-(`buri docs guides/custom-platforms`).
-
-None of this stops anyone writing a type that satisfies an effect, and Section
-10.9 does. That is not a forgery hole: a fake `Stdout` still cannot write
-anything, and what nobody can forge is the *platform's* implementation. The open
-interface is what makes testing free.
-
-`Allocator` is the one effect whose implementation grants nothing: `allocate` answers
-a `Region`, which is a number nothing reads. So `core/alloc` ships three
-implementations — `generalPurpose()`, `arena()`, `fixedBuffer(ctx, n, body)` — and any
-module may import it, not only `main`. Binding one is how a program asks what it
-is spending, or refuses to spend more than a budget.
+- The build file's `outputs` selects the platform for each entry. Multi-platform programs declare separate entries that delegate to a shared function taking `ctx`.
+- Effect types themselves are platform-independent, so any module may import `FileSystemRead` to write a bound.
+- Custom platforms under `//platform/<name>` declare their own host types (`buri docs guides/custom-platforms`).
+- Any module may implement an effect interface for testing (Section 10.9), because only the platform supplies real host implementations.
+- `Allocator` grants no external authority, so `core/alloc` provides `generalPurpose()`, `arena()`, and `fixedBuffer(ctx, n, body)` for any module.
 
 ### 10.4 What "pure" means
 
-> **Purity theorem.** If a function has no `ctx` parameter, no
-> effect-carrying `self`, captures no effect-carrying value, and constructs no
-> context, then any two evaluations on **identical** arguments that **terminate
-> without aborting** produce identical results and perform no observable
-> effect — and a call that terminates without aborting may be freely cached,
-> reordered, or eliminated.
+> **Purity theorem.** If a function has no `ctx` parameter, no effect-carrying `self`, captures no effect-carrying value, and constructs no context, then any two evaluations on identical arguments that terminate without aborting produce identical results and perform no observable effect. Implementations may freely cache, reorder, or eliminate terminating calls to it.
 
-Each of those qualifiers is load-bearing, and each is there because the
-sentence without it is false:
+Two qualifiers apply:
 
-- **Identical, not equal.** Function types have no `Equal` (Section 5.11), so
-  "equal arguments" has no referent at one. The theorem quantifies over the
-  *same* values, which means something at every type.
-- **Terminating without aborting.** A pure function may abort — `100 / x` at
-  `x = 0` does — and an abort is observable (Section 6.9). Divergence has the
-  same shape. So an implementation may drop a pure call only where it can also
-  show the call returns.
+- The theorem quantifies over identical values because function types do not implement `Equal` (Section 5.11).
+- A pure function may still abort (such as `100 / 0`, Section 6.9) or diverge, so an implementation may drop a call only when it proves the call terminates normally.
 
-Top-level functions capture nothing but other top-level declarations, which are
-themselves effect-free, so for a top-level `fn` the theorem reduces to: *is
-there a `ctx` parameter?*
-
-The last clause exists because an entry has no context parameter and is plainly
-not pure: it builds a context and uses it. Only an entry's body, a test source,
-or a test-only module may construct a context (Section 11.3), and library code
-calls none of those, so the clause is vacuous in all ordinary code.
-
-Two consequences:
-
-- Purity is not a keyword and not an effect annotation. It is the absence of one
-  argument, in a fixed position, with a fixed name.
-- The check is shallow and local. You never read a function body, or its
-  callees' bodies, to know whether it can touch the world.
+Top-level functions capture only other top-level declarations. Only entries, test sources, and test-only modules may construct a context (Section 11.3). For ordinary top-level functions, purity reduces to the absence of a `ctx` parameter.
 
 ### 10.5 Determinism versus effects
 
-`Allocator` is a **resource** effect: it can fail (out of memory) and it costs
-something, but it is not observable. Every other effect in `platform/effect` is
-**observable**.
+`Allocator` is a resource effect: it can run out of memory, but it produces no observable side effect. Every other effect in `platform/effect` is observable.
 
-A function is **deterministic** if its only effect bound is `Allocator`.
-`list.map(ctx, f)` is deterministic: it needs to allocate, but it is
-referentially transparent. `time.now(ctx)` is not.
-
-Tracking allocation is what makes "does no I/O" and "does not allocate"
-separately expressible:
+A function whose only effect bound is `Allocator` is **deterministic** (for example, `list.map(ctx, f)`):
 
 ```buri sig
 # from "core/fs" import { FileSystemRead, Path };
@@ -2220,14 +1567,11 @@ fn map<A, B, C: Allocator>(ctx: C, xs: [A], f: fn(A) => B): [B];
 fn readText<C: Allocator + FileSystemRead>(ctx: C, at: Path): Result<Str, IoError>;
 ```
 
-Fixed-size construction — struct literals, tuples, enum payloads, array literals,
-closures, `Template`s — never requires `Allocator`. Only results whose size depends
-on runtime data do.
+Fixed-size values (structs, tuples, enum payloads, array literals, closures, and `Template` values) never require `Allocator`. Only results whose size depends on runtime data require it.
 
 ### 10.6 The capture rule
 
-**A lambda may not capture an effect-carrying value.** Effects travel
-through the `ctx` parameter only.
+A lambda may not capture an effect-carrying value:
 
 ```buri
 # from "core/fs" import * as fs;
@@ -2244,90 +1588,28 @@ through the `ctx` parameter only.
 # }
 ```
 
-Without this rule, a value of type `fn(Str) => Str` could smuggle a file handle
-past a signature with no `ctx` parameter.
+This rule prevents a closure from smuggling an effect past a pure signature. It applies to all bindings in scope: parameters, `let` bindings, pattern bindings, and enclosing lambda parameters.
 
-The rule reaches every binding a lambda could close over — parameters, `let`
-bindings, names a pattern binds, and the parameters of an *enclosing* lambda.
-The context a `*Ctx` combinator hands to `fn(c, p) => ...` is a binding like any
-other, so a lambda written inside that one may not capture `c` either.
+A lambda may also not capture a value whose type is an unconstrained type parameter, because callers could instantiate that parameter with a context. Two exceptions apply:
 
-**And a lambda may not capture a value whose type could be a context.** This is
-the same rule at a type parameter, where "carries an effect" cannot be read off
-the type — so `fn wrap<T>(x: T, f: fn(T) => ()): fn() => () { fn() => f(x) }` is
-rejected, on the capture of `x`. Nothing in `wrap` mentions an effect, yet
-`wrap(ctx, fn(c) => io.println(c, "hi").ignore())` instantiates it at a context
-type and returns a `fn() => ()` holding an effect. So the rule treats a type
-parameter as though it *were* a context, unless one of two things says otherwise:
+- Type parameters with an ordinary trait bound (such as `T: Equal`), because effect-carrying types satisfy no trait bounds (Section 10.1).
+- Function types (such as `fn(A) => B`), because closures already obey this rule.
 
-- **An ordinary trait bound.** An effect-carrying type satisfies no ordinary
-  bound (Section 10.1), so a `T: Equal` is never a context and
-  `xs.any(fn(x) => x == needle)` inside `impl<T: Equal> [T]` is fine. A `T` with no
-  bounds, or one bounded only by effects, has no such guarantee.
-- **A function type.** A closure holds exactly what this rule let it capture, so
-  capturing one is safe whatever its type parameters are: `fn compose<A, B, C>(f:
-  fn(A) => B, g: fn(B) => C): fn(A) => C { fn(x) => g(f(x)) }` is legal.
+Use `*Ctx` combinators (`list.mapCtx`, `list.filterCtx`, `result.andThenCtx`) or explicit recursion when a lambda needs a context.
 
-The cost is that a closure-builder over an unconstrained type parameter has to
-take the value as a parameter rather than close over it. The standard library
-provides `*Ctx` variants (`list.mapCtx`, `list.filterCtx`, `result.andThenCtx`),
-and explicit recursion is always available when the combinator does not fit.
-`.notes/non-goals.md` lists this as the first open question.
-
-**A callback an effect declares gets a context only if the declaration names one,
-and `Self` never names one.** This is the capture rule read from the other end.
-An effect method may take a callback — `Tasks.parallel` takes the step that runs
-on every item — and that callback cannot close over a context, so whatever
-authority it is to have arrives as its first parameter. Two different values
-could arrive there, and the declaration says which:
+An effect method callback receives a context only if the method takes `ctx: C` and passes `C` to the callback:
 
 ```buri sig role=platform
-# from "platform/effect" import { Request, Response, ServeError };
-#
 export effect Tasks {
-    // `ctx` is the caller's whole context, and the step is handed it.
     fn parallel<C, A, B>(self, ctx: C, items: [A], f: fn(C, Int, A) => B): [B];
-}
-
-// The other choice, in the shape `Listen` was once declared with and is not
-// any more: `Self` is the acceptor — the type implementing `Listen` — so the
-// handler is handed that, and that is all it gets.
-export effect Listen {
-    fn listen(
-        self,
-        address: Str,
-        port: Int,
-        onRequest: fn(Self, Request) => Response,
-    ): Result<(), ServeError>;
 }
 ```
 
-`Self` is the **implementing type** everywhere you write it: in an `impl` head,
-in an effect's declaration, and inside a callback's parameter list. It is not the
-receiver. Through a `context { … }` value the two differ, because a context
-*names* a value that implements the effect rather than being one.
-
-So an effect that wants to hand a callback the **caller's** authority takes the
-caller's context as an ordinary `ctx` parameter and spells the callback
-`fn(C, …)`. The caller passes the same value twice, once as the receiver and once
-as `ctx`: the receiver chooses the implementation, and `ctx` is the authority the
-work runs with. Naming it rather than overloading `Self` keeps an effect an
-ordinary interface (Section 10.9), so a fake in a test runs its steps exactly as
-the shipping implementation does.
-
-A callback whose first parameter is `Self` receives strictly less than its caller
-had. An acceptor grants `Listen` and nothing else, so a handler handed one cannot
-allocate, print, or start a task. That is the right answer where the callback is
-meant to inspect the implementation, and the wrong one for a request handler, so
-the declaration writes the choice down per method. `Listen` carries no callback
-at all today: the loop that calls a handler lives in `core/net/server`, written
-in Buri against the caller's own `C`, so a handler there may allocate, print,
-read a clock and start a task.
+`Self` always refers to the type implementing the effect, never the caller's full `context { ... }` value. Taking `ctx: C` explicitly lets the callback receive the caller's authority.
 
 ### 10.7 Calling convention
 
-**Receiver first, context second, everything else after.** Section 10.2 enforces
-this. A free function with no receiver takes the context first:
+Parameters follow one order: receiver first, context second, remaining arguments after (Section 10.2). Free functions take `ctx` first:
 
 ```buri sig
 # from "core/fs" import { FileSystemRead, Path };
@@ -2339,7 +1621,7 @@ export fn readText<C: Allocator + FileSystemRead>(
 ): Result<Str, IoError>;
 ```
 
-A method takes its receiver, then the context:
+Methods take `self`, then `ctx`:
 
 ```buri
 # from "core/order" import * as order;
@@ -2354,17 +1636,13 @@ A method takes its receiver, then the context:
 # }
 ```
 
-An effect's own operations are always free functions taking the context first,
-because they have no receiver a program may name: `io.println(ctx, text)`,
-`fs.readText(ctx, path)`. The method form is not an alternative spelling of them;
-the compiler refuses it (`effect-method-call`).
+Effect operations are always free functions taking `ctx` first (`io.println(ctx, text)`, `fs.readText(ctx, path)`). Calling them as methods fails with `effect-method-call`.
 
 ### 10.8 Restricting what propagates
 
-Two forms, giving different guarantees.
+Two mechanisms restrict effect propagation.
 
-**Static confinement.** Bound the callee to fewer effects. It receives the
-same value and cannot use, or pass on, anything its bounds do not name:
+**Static confinement** bounds a callee to fewer effects. The caller passes the same context value, and the callee can only use or forward effects named in its bounds:
 
 ```buri
 # from "core/fs" import * as fs;
@@ -2396,12 +1674,7 @@ export fn main(host: NativeHost): Result<(), Str> {
 }
 ```
 
-No copy and no ceremony. Confinement is transitive: `logOnly` cannot hand its
-context to anything requiring more, because `C` is opaque at every call site
-downstream.
-
-**Attenuation.** Wrap the context in a type that satisfies fewer effects, so
-the callee holds a value that genuinely lacks the rest:
+**Attenuation** wraps a context in a new type that implements only a subset of effects:
 
 ```buri
 # from "core/fs" import * as fs;
@@ -2415,16 +1688,14 @@ export fn readOnly<C>(ctx: C): ReadOnly<C> {
     ReadOnly(ctx)
 }
 
-// Forwards Allocator...
+// Forwards Allocator
 impl<C: Allocator> Allocator for ReadOnly<C> {
     fn allocate(self, bytes: Int): Region {
         self.0.allocate(bytes)
     }
 }
 
-// ...and reading, as an inherent `impl` rather than an `impl FileSystemRead for` — so
-// ReadOnly<C> satisfies no effect at all, and a callee holding one cannot pass
-// it on as a context.
+// Inherent impl: ReadOnly<C> does not implement FileSystemRead
 impl<C: Allocator + FileSystemRead> ReadOnly<C> {
     export fn readFile(self, at: Path): Result<Str, IoError> {
         fs.readText(self.0, at)
@@ -2432,25 +1703,13 @@ impl<C: Allocator + FileSystemRead> ReadOnly<C> {
 }
 ```
 
-Static confinement is a fact about the type checker; attenuation is a fact about
-the value, and survives anything that later escapes the type system. Use the
-first by default and the second at trust boundaries.
+Static confinement operates at compile time and is the default choice. Attenuation restricts the runtime value at trust boundaries while keeping a single effect-carrying parameter.
 
-Attenuation narrows the *context*, not one effect out of it. That is what keeps
-the `ctx` rule satisfiable: there is still exactly one effect-carrying
-parameter.
-
-The two `impl`s read differently because only one supplies an effect.
-`impl Allocator for ReadOnly<C>` implements `allocate`, so it calls
-`self.0.allocate(bytes)` directly. The inherent `impl` supplies nothing, so
-Section 10.2's rule sends it through `fs.readText(self.0, at)`, and its bound
-carries `Allocator` because `fs.readText` needs it.
+Inside `impl Allocator for ReadOnly<C>`, calling `self.0.allocate(bytes)` is legal because the block implements an effect. Inside the inherent `impl`, `readFile` must call `fs.readText(self.0, at)` (Section 10.2).
 
 ### 10.9 Testing
 
-A pure function needs no harness. You test an effectful one by building a context
-out of different implementations, and since effects are ordinary interfaces,
-writing one is writing a struct with methods. The call site does not change.
+Pure functions need no test harness. Effectful functions accept any struct implementing their effect bounds, with no change at the call site:
 
 ```buri
 # from "core/fs" import { FileSystemRead, Metadata, Path };
@@ -2460,9 +1719,7 @@ struct FakeFs {
     export files: [(Str, Str)],
 }
 
-// Seven methods, not sixteen. A double for the half the code under test needs
-// restates only that half, which is the other thing splitting the filesystem
-// bought.
+// Implements only the read half of the filesystem
 impl FileSystemRead for FakeFs {
     fn readFile(self, at: Path): Result<Str, IoError> {
         match (self.files.find(fn(e) => e.0 == at.text())) {
@@ -2500,8 +1757,7 @@ impl FileSystemRead for FakeFs {
 // loadConfig<C: Allocator + FileSystemRead> accepts it with no changes anywhere.
 ```
 
-Sections 11.2 and 11.3 cover the harness around that: where tests live, how you
-declare them, and how they build a context.
+Sections 11.2 and 11.3 cover test declarations, test doubles, and context construction.
 
 ## 11. Programs
 
@@ -2522,59 +1778,20 @@ export fn main(host: NativeHost): Result<(), Str> {
 }
 ```
 
-- `main` takes one parameter, its platform's host — `NativeHost`, `NodeHost` or
-  `WebHost` — and declares no generic parameters (Section 10.3). The old
-  host-less `main()` is `entry-missing-host`.
-- `main` must return `Result<(), Str>`.
-- `.Ok(())` exits 0. `.Err(msg)` prints `msg` to stderr and exits 1.
-- An **entry's** body is the only place in a program that may construct a context
-  (Section 11.3), and its host is the only way authority enters. The context an
-  entry builds is that artifact's complete effect budget.
+- `main` takes one parameter for its platform's host (`NativeHost`, `NodeHost`, or `WebHost`) and declares no type parameters (Section 10.3). Omitting the host fails with `entry-missing-host`.
+- `main` returns `Result<(), Str>`.
+- `.Ok(())` exits with status `0`. `.Err(msg)` prints `msg` to stderr and exits with status `1`.
+- An entry body is the only place in a program that may construct a context (Section 11.3). Its bound host fields define the program's effect budget.
 
-An entry is a function a build file's `outputs` names, and `main` is the one it
-names by default. A binary may declare several — a page entering at `main` and a
-node program at `mainForNode`, out of one module — and each platform fixes the
-signature of the entry it calls
-([`crates/docs/src/docs/reference/build/build-files.md`](./reference/build/build-files.md)).
-
-Nothing but the CLI can build a host, so there is no fake to pass an entry and
-nothing in it worth testing. Put logic you want to test in a function
-it calls, taking an ordinary bounded `ctx`
-([`crates/docs/src/docs/reference/build/testing.md`](./reference/build/testing.md)).
+A build file's `outputs` selects which entry functions a binary exports, defaulting to `main` ([`crates/docs/src/docs/reference/build/build-files.md`](./reference/build/build-files.md)). Each platform fixes its entry signature. Only the CLI constructs a host, so move testable logic into functions taking a bounded `ctx` ([`crates/docs/src/docs/reference/build/testing.md`](./reference/build/testing.md)).
 
 ### 11.1 Standard library conventions
 
-Every function in the library sits in one of the three purity tiers of Section
-10.5, and the signature shows which. **Pure** takes no context parameter,
-**deterministic** takes one bounded by `Allocator` alone, and **effectful** takes one
-bounded by anything else. Size decides: an operation whose result size is fixed
-is pure, and one whose result size depends on runtime data names `Allocator`. So
-`xs.length()` and `s.trim()` are pure, `xs.map(ctx, f)` is deterministic, and
-`fs.readText(ctx, p)` is effectful.
-
-Two conventions run through the whole library. **Receiver first, context second**
-(Section 10.7): everything that operates on a value lives in an `impl` block for
-that value's type and takes it as `self`, so you call it as a method —
-`xs.map(ctx, f)`, `s.trim()`, `opt.withDefault(0)` — with no import. And **a name
-has one meaning**: there is no overloading, so a pure variant and an allocating
-variant of the same idea get different names. `splitOnce` returns two slices and
-is pure; `split` returns `[Str]` and allocates.
-
-The catalogue is not normative in v0.3 and is not here.
-[`crates/docs/src/docs/reference/standard-library.md`](./reference/standard-library.md)
-lists which modules there are, what each one costs, and what is deliberately
-absent. `buri docs core/list` renders a module from the source the compiler
-checked.
+Standard library functions follow the three purity tiers in Section 10.5: pure functions take no context, deterministic functions bind only `Allocator`, and effectful functions bind other effects. Operations on a value live in its `impl` block with receiver first and context second (Section 10.7), so callers invoke them as methods without imports. Because Buri has no overloading, pure and allocating variants use distinct names (`splitOnce` is pure; `split` allocates). See [`crates/docs/src/docs/reference/standard-library.md`](./reference/standard-library.md) for the module map and run `buri docs <module>` for module APIs.
 
 ### 11.2 Tests
 
-A **test source** is a module the build system compiles into a test binary rather
-than into a library or a program. A build file declares which modules are test
-sources ([`crates/docs/src/docs/reference/build/testing.md`](./reference/build/testing.md)).
-`test` declarations are legal there and nowhere else, and so are imports of
-**test-only modules** — any module path containing a `testing` segment (Section
-4.1.1). A test source may not `export`, and no module may import one, so shared
-test helpers are ordinary library code.
+A **test source** is a module compiled into a test binary ([`crates/docs/src/docs/reference/build/testing.md`](./reference/build/testing.md)). Only test sources may contain `test` declarations or import test-only modules whose path includes a `testing` directory segment (Section 4.1.1). A test source may not export declarations, and no module may import one.
 
 ```buri repo=cli/tests/example role=test
 from "core/testing/assert" import * as assert;
@@ -2590,79 +1807,20 @@ test "pads the cents place" {
 }
 ```
 
-A test declaration is `test STRING Block`. A test takes no parameters and returns
-nothing: it passes unless an assertion in it fails.
-
-**A name is used once per file.** Two `test` declarations in one module with the
-same name are a compile error (`duplicate-test`), since the name is how a
-report identifies a failing test and how `--filter` selects one. Two *different*
-files may use the same name.
-
-A test that needs a context builds one, with the same form `main` uses (Section
-11.3). `platform/effect/testing` holds the effects' test implementations,
-named as the host's fields but **called** rather than referred to, so each call
-answers a fresh double.
-
-| Member | Effect | What it does |
-|---|---|---|
-| `alloc()` | `Allocator` | Real, from a per-test arena the runner reclaims. |
-| `stdout()`, `stderr()` | `Stdout`, `Stderr` | Captured, and never printed; `captured()` is how a test reads it back. |
-| `stdin()` | `Stdin` | At end of input, so a suite never blocks on a pipe nobody is writing to. |
-| `fs()` | `FileSystemRead`, `FileSystemWrite` | In-memory and empty. Writes are visible to that test and discarded after it. |
-| `net()` | `Network` | Refuses every request until `respond` says what to answer. |
-| `clock()` | `Clock` | At zero, and advances only when the test advances it. |
-| `rand()` | `Random` | Seeded at zero, so a failure reproduces. |
-| `env()` | `Environment` | No variables and no arguments. |
-| `proc()` | `Process` | Absorbs the exit instead of taking it, so the test carries on. |
-| `tasks()` | `Tasks` | Runs the tasks one at a time, in program order. |
-
-You configure a double with a **method that answers a new handle**, rather than
-with an argument to the constructor — `clock().at(1000)`, `rand().seed(7)`,
-`env().variables([...]).withArguments([...])`, `stdin().lines([...])`,
-`fs().files([...])`, `fs().readOnly()`, `net().respond(...)` — so a chain reads
-in the order it applies, and the value it was called on does not change.
-
-`fs()` is one double answering **two** effects, so a context that reads and
-writes binds the one value under both names — `let disk = fs(); ... FileSystemRead:
-disk, FileSystemWrite: disk` — and two calls to `fs()` are two filesystems that share
-nothing.
-
-Only a test source may import a `testing` path, so nothing in a shipped program
-can obtain any of them. Effects are ordinary interfaces (Section 10.9), so a test
-needing behavior the runner does not provide writes a struct with methods and
-binds that instead.
+- A test declaration has the form `test STRING Block`. It takes no parameters, returns nothing, and passes unless an assertion fails or it aborts.
+- Test names must be unique within a module (`duplicate-test`), though separate files may reuse names.
+- Tests construct contexts using `platform/effect/testing` constructors (`alloc()`, `stdout()`, `fs()`, `clock()`, and others). Each call returns a fresh double configured through immutable builder methods such as `clock().at(1000)` and `fs().files([...])`. See [`crates/docs/src/docs/reference/build/testing.md`](./reference/build/testing.md) for the full list of test doubles.
+- `fs()` implements both `FileSystemRead` and `FileSystemWrite`. Bind one `let disk = fs();` value to both effects so reads see writes. Because effects are ordinary interfaces (Section 10.9), tests can also bind custom structs.
 
 #### 11.2.1 `core/testing/assert`
 
-Assertions are an ordinary module, imported like any other. `assert` is not a
-keyword: the name comes from `import * as assert`, and a file may call it
-something else.
+`core/testing/assert` is a test-only module providing assertion functions. `assert` is a normal namespace import:
 
 ```buri role=test
 from "core/testing/assert" import * as assert;
 ```
 
-| Function | Meaning |
-|---|---|
-| `assert.equal(a, b)` | Fails unless `a == b`. Requires `Equal`, and `Show` for the message. |
-| `assert.notEqual(a, b)` | The negation. |
-| `assert.isTrue(b)` / `assert.isFalse(b)` | On a `Bool`. |
-| `assert.contains(xs, x)` | Fails unless `x` is an element of `xs`. |
-| `assert.isEmpty(xs)` / `assert.notEmpty(xs)` | On a list. |
-| `assert.length(xs, n)` | Fails unless `xs` holds exactly `n` elements. |
-| `assert.greaterThan(a, b)` / `ge` / `lt` / `le` | The comparisons, on an `Ordered`. |
-| `assert.approximatelyEqual(a, b, tolerance)` | On `Float`, within an absolute tolerance. |
-| `assert.ok(r)` | Fails unless `r` is `.Ok`; **returns the wrapped value**. |
-| `assert.err(r)` | Fails unless `r` is `.Err`; returns the error. |
-| `assert.some(o)` | Fails unless `o` is `.Some`; returns the wrapped value. |
-
-There are so many of them because of the message: each one names the two values
-it compared, where `assert.isTrue(xs.contains(x))` says only "expected true, got
-false". There is **no `assert.fail`**; a test that has to fail asserts on the
-value it has.
-
-Everything above the last three returns `()`. Those three return a value, and are
-how a test consumes a `Result`, which is still must-use here:
+Value-checking assertions (`assert.equal`, `assert.isTrue`, `assert.contains`, `assert.length`, and others) return `()`. Unwrapping assertions (`assert.ok`, `assert.err`, `assert.some`) return the inner value so tests can consume must-use `Result` and `Option` values. See [`crates/docs/src/docs/reference/build/testing.md`](./reference/build/testing.md) for the full assertion reference.
 
 ```buri role=test
 # from "core/fs" import * as fs;
@@ -2686,19 +1844,10 @@ test "reads the config it wrote" {
 }
 ```
 
-Two things about `core/testing/assert` are not ordinary, and both follow from it
-being a platform module rather than a library:
+- Assertion functions take no `ctx` because the test runner formats failure messages.
+- A failed assertion stops only the current test and reports the file, line, and values.
 
-- **Its functions take no `ctx`** and still render a failure message. The runner
-  does that rendering, not the program. That is why this signature would be a lie
-  anywhere else, and why only a test source may import the module.
-- **A failure ends that test** and no other, the way an abort (Section 6.9)
-  ends a program. The runner reports the file, the line, and both values.
-
-A test source may also use **expression statements**, which no other module may:
-*any* expression whose type is `()` may stand alone, terminated by `;`. A call is
-the common case; a `match`, an `if` or a block whose every branch produces `()`
-counts too.
+Test sources allow **expression statements**: any expression of type `()` terminated by `;` may stand alone, including calls, `match`, `if`, and blocks.
 
 ```buri role=test
 # from "core/testing/assert" import * as assert;
@@ -2722,19 +1871,13 @@ counts too.
 # }
 ```
 
-This does not weaken Section 5.7.1: `Result` is not `()`, so it can drop nothing
-must-use.
-
-The `;` is not decoration, and a `{`-initial expression carries it like any
-other. Without it, a `match` in the middle of a test body reads as the block's
-result, and what follows has nowhere to go.
+Must-use rules still apply (Section 5.7.1), because `Result` is never `()`. Every expression statement requires a trailing `;`, including `match` and block expressions.
 
 ### 11.3 Contexts
 
-You build a context by naming each effect it provides and the value that
-implements it. `main` and a test use the same form.
+A `context` binds each provided effect to a value implementing it. Entries and tests use the same syntax.
 
-**As an expression**, anonymous:
+Anonymous expression:
 
 ```buri
 # from "core/fs" import { FileSystemRead };
@@ -2751,8 +1894,7 @@ implements it. `main` and a test use the same form.
 # }
 ```
 
-**As a declaration**, named — so a fixture can be shared by every test in a file,
-or exported from a test-only module and shared across files:
+Named declaration (shareable within a test file or exported from a test-only module):
 
 ```buri role=test name=sandbox
 # from "core/fs" import { FileSystemRead };
@@ -2775,18 +1917,9 @@ context Sandbox {
 }
 ```
 
-You **construct a named context by calling it** — `Sandbox()` — and each call
-builds a fresh one. The parentheses are not decoration: a test's filesystem and
-its captured `Stdout` accumulate what the test does to them, so two tests sharing
-one value would share its state. That is also why `Sandbox` binds `FileSystemRead` and
-not `FileSystemWrite`: each binding is its own expression, so a declaration naming both
-halves would call `fs()` twice and hand the test two unrelated filesystems. A
-test that writes and reads back binds one `fs()` to both names in a `context`
-**expression**, where a `let` can hold it. A context declaration takes no
-parameters; override a binding to vary what a call site gets.
+Call a named context (`Sandbox()`) to build a fresh instance each time, preventing tests from sharing mutable double state. Because each field expression runs independently, bind a shared `fs()` handle in a `context` expression when a test needs both `FileSystemRead` and `FileSystemWrite`. Named context declarations take no parameters.
 
-**Either form may begin with a spread**, which takes every binding from another
-context and lets the ones that follow replace them:
+Either form may start with a spread (`..Other()`) to copy bindings and override specific effects:
 
 ```buri role=test use=sandbox
 # from "core/fs" import * as fs;
@@ -2834,12 +1967,9 @@ test "rejects a port above 65535" {
 }
 ```
 
-So a file may declare one context for all of its tests, a test may build its
-own, and either may start from another and change one line. A declaration
-that reaches itself, directly or through other declarations, is
-`circular-context`.
+A context declaration that references itself directly or indirectly fails with `circular-context`.
 
-**Where a context may be built:**
+Where a context may be built:
 
 | | `context` declaration | Constructing one |
 |---|---|---|
@@ -2848,26 +1978,14 @@ that reaches itself, directly or through other declarations, is
 | A test-only module (a `testing` path segment) | yes, and may be exported | anywhere in the file |
 | Anywhere else | no | no |
 
-That table is the whole restriction, and together with `platform/host`'s import rule
-(Section 4.1.1) it is why the purity theorem's last clause is vacuous in ordinary
-code. Neither a `context` expression nor a call to a named context may appear
-inside a lambda, even where both are otherwise legal. Without that, a closure
-could mint authority and Section 10.6 would not mean what it says.
+Neither a `context` expression nor a named context call may appear inside a lambda, preventing closures from minting effects (Section 10.6).
 
-**What the compiler checks:**
+Compiler checks:
 
-- Every binding's left side names a declared effect, and no effect is bound
-  twice — counting a spread, whose bindings an explicit one replaces rather than
-  duplicates.
-- Every binding's right side is a value whose type implements that effect
-  (ordinary nominal conformance, Section 5.12.1).
-- The constructed value satisfies exactly the effects bound and nothing else, so
-  any `<C: ...>` naming a subset of them accepts it and any naming more rejects
-  it.
+- Each left-hand side names a declared effect, with no duplicates. Explicit bindings override spread bindings.
+- Each right-hand side implements its bound effect nominally (Section 5.12.1).
+- The resulting value satisfies the exact set of bound effects and no others.
 
-The compiler generates a context's type. It has no name, and nobody writes it
-down. Contexts flow only into `ctx` parameters, and effects bound those
-parameters rather than a context typing them, so there is nothing to spell. That
-is why this does not reintroduce the structural records of Section 5.5.
+The compiler synthesizes an anonymous type for each context. Contexts flow only into bounded `ctx` parameters, so programs never write a context type.
 
 ---

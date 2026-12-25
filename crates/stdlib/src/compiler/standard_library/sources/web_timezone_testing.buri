@@ -1,4 +1,4 @@
-//! web/timezone/testing — a `TimeZone` whose offsets a test picks.
+//! Test implementation of `web/timezone`'s `TimeZone` effect.
 //!
 //! ```buri role=test
 //! from "core/testing/assert" import * as assert;
@@ -21,7 +21,7 @@
 from "core/time" import { Instant };
 from "web/timezone" import { TimeZone };
 
-/// A time zone that answers whatever offset its rule gives.
+/// Configurable `TimeZone` backed by a rule function.
 export struct TestTimeZone {
     rule: fn(Instant) => Int,
 }
@@ -33,12 +33,12 @@ impl TimeZone for TestTimeZone {
     }
 }
 
-/// A zone that is `offsetMinutes` ahead of UTC at every instant.
+/// Creates a `TestTimeZone` with a constant UTC offset in minutes.
 export fn fixed(offsetMinutes: Int): TestTimeZone {
     zone(fn(_at) => offsetMinutes)
 }
 
-/// A zone whose offset at each instant is `rule`'s answer.
+/// Creates a `TestTimeZone` whose offset at each instant is computed by `rule`.
 export fn zone(rule: fn(Instant) => Int): TestTimeZone {
     TestTimeZone { rule: rule }
 }

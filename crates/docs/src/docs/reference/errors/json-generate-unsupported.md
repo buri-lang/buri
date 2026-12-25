@@ -13,8 +13,4 @@ language {
 }
 ```
 
-A contract's types come from its language's `generate`. The `json` tool makes
-them from a JSON Schema, for files in `json`, `jsonc` or `json5`, so a language
-of your own can `check` and `format` with `json` but can't `generate` with it.
-Give its extensions to the JSON language they're written in, and a contract on
-that language reads them typed.
+Custom languages can use `json` for `check` and `format`, but type generation works only on `json`, `jsonc`, and `json5`.

@@ -1,10 +1,8 @@
 # Compile to JavaScript
 
-A binary's `outputs` say what it produces. `platform: "node"` is a module for
-node or bun, `platform: "web"` is a page, and both emit JavaScript. They are two
-platforms rather than two modes of one because they grant different effects.
+Configure a binary's `outputs` field to compile Buri programs to JavaScript for Node, Bun, or the browser.
 
-## A module for node or bun
+## Building for Node or Bun
 
 ```textproto schema=build
 # cmd/web/BUILD.buri
@@ -21,33 +19,20 @@ $ buri build //cmd/web
 .buri/out/node/cmd/web/web.mjs (3543 bytes)
 ```
 
-The artifact is one self-contained ES module:
-
 ```text
 $ node .buri/out/node/cmd/web/web.mjs
 basket total: $36.50
 ```
 
-`buri run //cmd/web` does the same through the toolchain, with `bun`, or with
-the runtime `BURI_JS` names. You need nothing else: no
-`package.json`, no bundler, no runtime dependency to install.
+`platform: "node"` emits one self-contained ES module with no `package.json`, bundler, or runtime dependencies. Binaries with no `outputs` field default to `node`.
 
-Under `buri run` and `buri test`, the program's children inherit the signals
-it was started ignoring, such as `nohup`'s `SIGHUP`, as a native program's do.
-Started with `bun` or `node` directly, they don't.
+Run it with `buri run //cmd/web` (using `bun` or the runtime in `BURI_JS`), or pass the `.mjs` file directly to `node` or `bun`.
 
-The program also recurses as deep there as it would natively: its engine gets
-the 64 MiB stack a native `main` has (17 MiB under `bun` on macOS, whose
-executable fixes its own). Started directly, it gets the engine's default of
-about 1 MiB.
+Under `buri run` and `buri test`, child processes inherit ignored signals like `SIGHUP`, and the JS engine gets a 64 MiB stack (17 MiB on macOS under `bun`). Direct `node` or `bun` invocations use the engine's ~1 MiB default stack.
 
-A binary that declares no `outputs` at all builds `node`, which is why
-`buri run` works in a fresh `buri init` repository.
+## Building alongside a native binary
 
-## Alongside a native binary
-
-`outputs` is a list, and each entry is a separate artifact checked separately
-against the whole graph:
+List multiple entries in `outputs` to build native and JavaScript artifacts from one package. Give each output its own entry function to accept its platform host, then delegate to a shared function over `ctx`.
 
 ```textproto schema=build file=cmd/app/BUILD.buri
 binary {
@@ -60,9 +45,6 @@ binary {
     ]
 }
 ```
-
-Each platform hands its entry its own host, so each output enters through a
-function of its own, and both call one function that takes `ctx`:
 
 ```buri file=cmd/app/main.buri
 # from "core/io" import * as io;
@@ -89,13 +71,11 @@ fn run<C: Allocator + Stdout>(ctx: C): Result<(), Str> {
 }
 ```
 
-`buri build` produces both. `--output=node` picks one, and so does
-`buri run --output=node`. `NodeHost` has no `listen` or `tcp`, so `mainForNode`
-can't bind them.
+`buri build` builds every output. Pass `--output=node` to `buri build` or `buri run` to target one. `NodeHost` omits `listen` and `tcp`.
 
-## A page in a browser
+## Building for the browser
 
-`platform: "web"` takes no `variant`: there is no machine under a page.
+`platform: "web"` takes no `variant`.
 
 ```textproto schema=build
 # cmd/basket/BUILD.buri
@@ -115,21 +95,11 @@ $ ls .buri/out/web/cmd/basket/
 index.html  main.css  main.mjs
 ```
 
-Three files: the module, the styles the compiler extracted and deduped across
-every package in the build, and the `index.html` that `web` ships, which links
-the one and loads the other. Serve the directory. Writing the page is
-[user interfaces](./user-interfaces.md).
+The build emits `main.mjs`, extracted `main.css`, and an `index.html` that loads both. Serve the output directory. See [user interfaces](./user-interfaces.md) for writing browser UIs, and [write your own platform](./custom-platforms.md) for custom JavaScript hosts like Cloudflare Workers.
 
-## Another host
+## Lazy loading
 
-A JavaScript host the toolchain doesn't ship, like a Cloudflare Worker, is a
-platform your repository writes. [Write your own platform](./custom-platforms.md)
-builds one.
-
-## Shipping part of it later
-
-`core/lazy` splits a function, and everything only that function reaches, into a
-file beside the artifact:
+`lazy.load` splits a function and its exclusive dependencies into a sibling chunk.
 
 ```buri
 from "core/io" import * as io;
@@ -155,28 +125,12 @@ $ ls .buri/out/web/cmd/basket/
 index.html  main.0.mjs  main.css  main.mjs
 ```
 
-`main.0.mjs` is the editor. The page fetches it when it reaches the `load` and
-not before, so a reader who never opens the editor never downloads it. The name
-is derived from the module's own URL at run time — nothing configures it, and
-serving the directory is still all there is to do.
+The browser fetches `main.0.mjs` on demand relative to the module's URL with no extra configuration. Native builds ignore `lazy.load` and return the function directly.
 
-`load` takes the name of a function, and a native build ignores it and hands the
-function straight back.
+## Platform differences
 
-## What changes about the program
+Only the host's effects change across platforms. `WebHost` offers `ui`, `watch`, and `location`, and omits `fs`, `stdin`, `env`, and `proc`. Accessing an unsupported host field triggers `unknown-field` with a note listing supporting platforms.
 
-**The effects `main` may ask for.** A platform's host type *is* the set of
-effects it offers. `WebHost` has no `fs`, `stdin`, `env` or `proc`, and has
-`ui`, `watch` and `location`, which no other bundled host has. Ask for one a platform does not offer and
-you get `unknown-field` on the line that asked, with a note naming the
-platforms that do.
+Language semantics stay identical because Buri has no conditional compilation. `Int` (`I64`) compiles to `BigInt`, preserving full 64-bit precision past `2^53`.
 
-**Nothing else.** No source file changes meaning across platforms, because there
-is no conditional compilation. Numbers included: an `Int` is an `I64`
-everywhere, and on this backend an `I64` is a `BigInt`, so a value past 2^53
-keeps every digit.
-
-If a library must not reach a JavaScript output at all, say so with a tag:
-[enforce policy with tags](./tags-policy.md). The fields are in
-[`build-files.md`](../reference/build/build-files.md), and the platform rules in
-[`tags.md`](../reference/build/tags.md).
+Use tags to keep server-only libraries out of JavaScript outputs ([enforce policy with tags](./tags-policy.md)). See [`build-files.md`](../reference/build/build-files.md) and [`tags.md`](../reference/build/tags.md) for schema details.

@@ -1,6 +1,4 @@
-//! core/tool — what a `tool` rule's entry points are handed, and answer.
-//!
-//! A tool's `tool.buri` exports one function per block in its `BUILD.buri`:
+//! Request and response types for `tool` rule entry points (`check`, `format`, and `generate`).
 //!
 //! ```buri
 //! from "core/format" import { Doc };
@@ -19,14 +17,7 @@
 //! }
 //! ```
 //!
-//! `ctx` is bounded by `Allocator` and nothing else, so what a tool answers is
-//! a function of what it was handed. There is no `main`: the toolchain writes
-//! one that reads the request, calls the entry point, and writes the answer.
-//! It calls [`serve`] to do that, and a tool never does.
-//!
-//! A diagnostic's `code` is looked up in the toolchain's catalogue. A code the
-//! catalogue has prints with the tool's own sentence; any other prints as
-//! `tool-diagnostic`, naming it.
+//! The toolchain generates a `main` wrapper that invokes `serve`, so tool entry points only need `Allocator`.
 
 from "core/buri/ast" import * as ast;
 from "core/codegen" import { Diagnostic };
@@ -41,51 +32,44 @@ from "core/codegen" export { Diagnostic };
 
 from "core/format" export { Doc };
 
-/// One file. `T` is `Str`, the file's text, unless the entry point has a
-/// contract; then it is the contract's root type.
+/// Single input file passed to a tool entry point (`T` is `Str` unless decoded via a contract).
 export struct Input<T> {
-    /// Repository-relative.
+    /// Repository-relative file path.
     export path: Str,
-    /// `json`, `jsonc`, `json5`, or a language `REPO.buri` declares. Empty for
-    /// a file in no language.
+    /// Language name (such as `"json"`), or empty if none.
     export language: Str,
     export typeSchema: Option<TypeSchema>,
     export value: T,
 }
 
-/// A schema a tool's BUILD file names, as it wrote it.
+/// Schema reference declared in a tool's `BUILD.buri`.
 export struct TypeSchema {
-    /// Opaque here: the language's tools read it.
+    /// Raw schema text interpreted by the tool.
     export text: Str,
-    /// The tool's package, for a relative path.
+    /// Package path for resolving relative references.
     export package: Str,
 }
 
 export struct CheckRequest<T> {
     export inputs: [Input<T>],
-    /// `(repository path, text)`, for each path an earlier answer's `needs`
-    /// named. A path that names no file is left out.
+    /// `(path, text)` pairs for files previously requested via `needs`.
     export files: [(Str, Str)],
 }
 
 export struct Checked {
     export diagnostics: [Diagnostic],
-    /// Repository paths to read, such as a schema. The toolchain asks again
-    /// with their contents in `files`.
+    /// Repository paths to fetch and pass back in `files` on a follow-up call.
     export needs: [Str],
 }
 
 export struct GenerateRequest<T> {
     export inputs: [Input<T>],
-    /// Set when the build wants only the types a contract describes. `inputs`
-    /// is then empty, and the answer is one module holding those types, with
-    /// an exported `decode<C: Allocator>(ctx: C, text: Str): Result<Root, Str>`.
+    /// Present when generating only contract types and a `decode` function.
     export typesOf: Option<TypeSchema>,
     export files: [(Str, Str)],
 }
 
-/// Modules by name, and what the tool has to say. A module named `N`,
-/// generated for a rule in `//lib/wire`, is importable as `//lib/wire/N`.
+/// Generated AST modules (importable under the rule's package), diagnostics, and extra needed files.
 export struct Generated {
     export modules: [(Str, ast.Module)],
     export diagnostics: [Diagnostic],
@@ -96,28 +80,16 @@ export struct FormatRequest {
     export input: Input<Str>,
 }
 
-/// The entry points a tool exports, as the toolchain's `main` hands them to
-/// [`serve`].
+/// Tool entry points dispatched by `serve`.
 export struct Entries<C> {
     export check: Option<fn(C, CheckRequest<Str>) => Checked>,
     export format: Option<fn(C, FormatRequest) => Result<Doc, [Diagnostic]>>,
     export generate: Option<fn(C, GenerateRequest<Str>) => Generated>,
 }
 
-/// Reads requests from `Stdin`, one line each, calls the entry point each
-/// names, and writes each answer as one line of JSON on `Stdout`, until the
-/// input ends.
+/// Serves newline-delimited JSON tool requests from `Stdin` to `Stdout` until EOF.
 ///
-/// One request and then the end of the input is one answer, so a caller that
-/// asks once and closes the stream is served as it always was, and one that
-/// keeps the process asks its next question without starting another.
-///
-/// A `generate` request's `asked` lists every path an earlier answer to the
-/// same question needed. An answer that needs a path not on it is written
-/// without its modules: the toolchain asks again with that file, and reads
-/// the modules of the last answer alone.
-///
-/// The whole of the `main` the toolchain writes for a tool.
+/// Used by the toolchain-generated `main` wrapper; omits generated modules when an answer requests unasked `needs`.
 export fn serve<C: Allocator + Stdin + Stdout>(
     ctx: C,
     entries: Entries<C>,
@@ -187,9 +159,7 @@ fn answerOne<C: Allocator + Stdin + Stdout>(
     }
 }
 
-/// Each input's value read as a `T`: what the toolchain's `main` hands an
-/// entry point with a contract. `decode` takes the input's language and text,
-/// and a value it cannot read is a diagnostic.
+/// Decodes each input's text into `T` using `decode`, turning decode failures into diagnostics.
 export fn typed<T, C: Allocator>(
     ctx: C,
     inputs: [Input<Str>],
@@ -276,7 +246,7 @@ fn field(item: Json, name: Str): Option<Str> {
     item.get(name).andThen(fn(v) => v.asStr())
 }
 
-/// The strings of the array the request holds under `name`, if it holds one.
+// Extracts a string array field from `request`.
 fn strings<C: Allocator>(ctx: C, request: Json, name: Str): [Str] {
     match (request.get(name).andThen(fn(v) => v.asArray())) {
         .None => [],
@@ -341,7 +311,7 @@ fn needsJson<C: Allocator>(ctx: C, needs: [Str]): Json {
     Json.Array(needs.map(ctx, fn(path) => Json.Str(path)))
 }
 
-/// A doc as a tagged array: `["text", "a"]`, `["group", [...]]`, `["line"]`.
+// Encodes a `Doc` node as a tagged JSON array.
 fn docJson<C: Allocator>(ctx: C, doc: Doc): Json {
     match (doc) {
         .Text(s) => Json.Array([Json.Str("text"), Json.Str(s)]),

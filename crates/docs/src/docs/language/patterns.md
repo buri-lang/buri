@@ -16,36 +16,16 @@
 | Array | `[]`, `[x]`, `[first, ..rest]` |
 | Or | `.Circle(_) | .Empty` |
 
-`User { id, name }` binds `id` and `name`. Without a trailing `..`, a struct
-pattern must mention every field.
-
-A rest pattern goes last: `[first, ..rest]` is legal, `[..init, last]` is not.
-
-Every alternative of an or-pattern binds the same names at the same types.
+`User { id, name }` binds `id` and `name`. Struct patterns must list every field unless they end with `..`. Array rest patterns (`..rest`) must appear last. Every branch of an or-pattern must bind the same names with the same types.
 
 ### 7.2 Why variants must be qualified
 
-A bare identifier pattern is **always** a binding. `None` binds a variable named
-`None`; write `.None` or `Option.None` to match the variant.
-
-That keeps name resolution out of the parser: the token after `Foo` decides
-between `Foo`, `Foo(x)` and `Foo { .. }`, never what `Foo` means.
+A bare identifier in a pattern always binds a variable (`None` binds `None`). Match variants with `.None` or `Option.None` so parsing stays independent of name resolution.
 
 ### 7.3 Exhaustiveness
 
-Every `match` must cover its scrutinee's type. The checker understands enum
-variants, `Bool`, tuples, structs, and array lengths, but not integer or string
-ranges; those need a `_` arm.
+Every `match` must cover all values of its scrutinee. The checker tracks enum variants, `Bool`, tuples, structs, and array lengths; integer and string matches require a `_` arm.
 
-An alternation counts toward coverage anywhere in a pattern: `.Some(true | false)`
-covers `.Some` exactly as `.Some(true) | .Some(false)` does.
-
-Unreachable arms are a compile error. So is an unreachable *alternative*, checked
-against the arms above it and the alternatives to its left: `.Now(_) | .World`
-below an arm that handles `.Now` reports the `.Now(_)` half. An alternative
-nested in a constructor is checked too, as in the `true` of `.Some(true | false)`
-below `.Some(true)`. An arm with no
-reachable alternative gets the arm-level error. A guarded arm covers nothing,
-because its guard may fail.
+Or-patterns contribute to coverage at any nesting depth (`.Some(true | false)` covers `.Some`). Guarded arms contribute no coverage because guards can fail. Unreachable arms and unreachable or-pattern alternatives (checked against earlier arms and left-hand alternatives, including nested ones) are compile errors.
 
 ---

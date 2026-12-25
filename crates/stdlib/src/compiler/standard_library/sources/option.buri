@@ -1,10 +1,4 @@
-//! core/option — the defining module of `Option<T>`.
-//!
-//! There is no `null` and no `undefined`. Absence is `Option<T>`.
-//!
-//! `Option` is deliberately NOT must-use. Ignoring an absent value is usually
-//! harmless, and making it an error would put `option.ignore` in front of half
-//! the standard library for no safety gain (SPEC 5.7.1).
+//! `core/option` defines `Option<T>` for representing optional values.
 
 from "platform/effect" import { Allocator };
 
@@ -31,8 +25,7 @@ impl<T> Option<T> {
         }
     }
 
-    /// Buri evaluates the fallback eagerly, because it is an argument. Where that
-    /// matters, `or` and `andThen` take the work as a function instead.
+    /// Returns the inner value, or `fallback` if `.None`. Evaluates `fallback` eagerly.
     export fn withDefault(self, fallback: T): T {
         match (self) {
             .Some(v) => v,
@@ -47,8 +40,7 @@ impl<T> Option<T> {
         }
     }
 
-    /// `map` where the function needs an effect. The capture rule (SPEC 10.6) is
-    /// why it takes `ctx` rather than letting the lambda close over one.
+    /// Transforms the inner value using a function that takes a context `ctx`.
     export fn mapCtx<U, C>(self, ctx: C, transform: fn(C, T) => U): Option<U> {
         match (self) {
             .Some(v) => .Some(transform(ctx, v)),
@@ -63,8 +55,7 @@ impl<T> Option<T> {
         }
     }
 
-    /// `andThen` for a continuation that needs an effect, like
-    /// `result.andThenCtx`.
+    /// Chains an optional-returning function that takes a context `ctx`.
     export fn andThenCtx<U, C>(self, ctx: C, f: fn(C, T) => Option<U>): Option<U> {
         match (self) {
             .Some(v) => f(ctx, v),
@@ -79,8 +70,7 @@ impl<T> Option<T> {
         }
     }
 
-    /// Turns absence into an error, which is how an `Option` reaches `?` in a
-    /// function that returns `Result`.
+    /// Converts `.Some(v)` to `.Ok(v)` and `.None` to `.Err(error)`.
     export fn okOr<E>(self, error: E): Result<T, E> {
         match (self) {
             .Some(v) => .Ok(v),
@@ -95,8 +85,7 @@ impl<T> Option<T> {
         }
     }
 
-    /// `map` and `withDefault` in one step, so the two sides may have different
-    /// types and neither has to be an `Option`.
+    /// Transforms the inner value, or returns `fallback` if `.None`.
     ///
     /// ```buri run
     /// from "core/io" import * as io;
@@ -129,9 +118,7 @@ impl<T> Option<T> {
         }
     }
 
-    /// `withDefault` for a fallback you would rather not compute. The argument
-    /// to `withDefault` is evaluated whether or not it is needed; this one runs
-    /// only when the value is absent.
+    /// Returns the inner value, or calls `fallback()` if `.None`.
     export fn withDefaultWith(self, fallback: fn() => T): T {
         match (self) {
             .Some(v) => v,
@@ -139,8 +126,7 @@ impl<T> Option<T> {
         }
     }
 
-    /// `or`, with the alternative deferred — `or`'s argument is evaluated
-    /// eagerly, so a second lookup written with `or` happens every time.
+    /// Returns `self` if `.Some`, or calls `alternative()` if `.None`.
     export fn orElse(self, alternative: fn() => Option<T>): Option<T> {
         match (self) {
             .Some(v) => .Some(v),
@@ -148,8 +134,7 @@ impl<T> Option<T> {
         }
     }
 
-    /// `okOr` with the error deferred, for a message that costs an allocation
-    /// to build.
+    /// Converts `.Some(v)` to `.Ok(v)`, or calls `error()` to build `.Err` if `.None`.
     export fn okOrWith<E>(self, error: fn() => E): Result<T, E> {
         match (self) {
             .Some(v) => .Ok(v),
@@ -157,8 +142,7 @@ impl<T> Option<T> {
         }
     }
 
-    /// Whether the value is present *and* answers the predicate. An absent
-    /// value is `false` without the predicate running.
+    /// Returns `true` if `self` is `.Some` and satisfies `predicate`.
     export fn isSomeAnd(self, predicate: fn(T) => Bool): Bool {
         match (self) {
             .Some(v) => predicate(v),
@@ -166,12 +150,7 @@ impl<T> Option<T> {
         }
     }
 
-    /// One element, or none — the shape that lets a `[Option<T>]` become a
-    /// `[T]` through `filterMap` or `flatten`.
-    ///
-    /// It names `Allocator` because the result's length depends on the value, even
-    /// though both lengths are known: SPEC 10.5 asks about the answer, not
-    /// about the code.
+    /// Returns a single-element list for `.Some`, or an empty list for `.None`.
     export fn toList<C: Allocator>(self, ctx: C): [T] {
         let none: [T] = [];
         match (self) {
@@ -181,8 +160,7 @@ impl<T> Option<T> {
     }
 }
 
-/// One `Option` out of two. `andThen(fn(x) => x)` says the same thing, and this
-/// says it without the identity function.
+/// Unwraps one level of nested `Option`.
 export fn flatten<T>(nested: Option<Option<T>>): Option<T> {
     match (nested) {
         .Some(inner) => inner,
@@ -190,8 +168,7 @@ export fn flatten<T>(nested: Option<Option<T>>): Option<T> {
     }
 }
 
-/// Both values, or neither. The pair a validation reaches for once it has two
-/// optional fields and needs them together.
+/// Combines two `Option` values into a pair if both are `.Some`.
 ///
 /// ```buri run
 /// from "core/io" import * as io;

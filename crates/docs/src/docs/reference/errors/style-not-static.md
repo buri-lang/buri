@@ -22,7 +22,4 @@ fn banner<C>(): Node<C> {
 }
 ```
 
-A style the compiler can't evaluate usually falls back to an inline style, where
-`Computed` already lives. `On` and `At` can't: `:hover` and `@media` have no
-inline form. They exist only as stylesheet rules, which the compiler writes at
-compile time.
+CSS `:hover` and `@media` rules have no inline form, so the compiler must evaluate styles inside `On` and `At` at compile time.

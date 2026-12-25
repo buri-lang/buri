@@ -24,10 +24,7 @@ fn crumbs<C>(): Node<C> {
 }
 ```
 
-`isDecorative` hides a stack and everything in it from assistive technology. A
-`role` is what assistive technology is told, so the two can't both hold.
-
-Wrap the decorative part in a stack of its own inside the one with the role:
+Wrap the decorative part in its own nested stack inside the element that carries the role:
 
 ```buri
 # from "ui/node" import * as ui;
@@ -49,6 +46,4 @@ fn crumb<C>(name: Str): Node<C> {
 }
 ```
 
-The compiler reads both fields where the stack is written, in the call or not.
-A pair it can't read is refused too, because it can't tell that they don't
-hold together.
+Pass statically known values for both fields so the compiler can verify they do not conflict.

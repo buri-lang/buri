@@ -1,9 +1,6 @@
-//! native — a program that runs on a machine as one executable.
+//! Native executable platform.
 //!
-//! `main` is handed a `NativeHost`: one production value per effect the
-//! `NATIVE` backend implements. The program binds the ones it needs in a
-//! `context` and passes that down, so a function's bound says what it can do
-//! and nothing reaches an effect its entry did not bind.
+//! `main` receives a `NativeHost` containing all native effects; bind the ones you need into a `context`.
 //!
 //! ```buri platform=native
 //! from "native" import { NativeHost };
@@ -27,8 +24,7 @@ from "platform/host" import {
     HostStdout, HostTasks, HostTcp, HostWebSocketClient,
 };
 
-/// What a `native` entry is handed: every bundled effect but the three only a
-/// page has, `Ui`, `Watch` and `Location`.
+/// All production effect implementations available to a native program.
 export struct NativeHost {
     export alloc: HostAllocator,
     export stdout: HostStdout,
@@ -49,6 +45,5 @@ export struct NativeHost {
     export websocketClient: HostWebSocketClient,
 }
 
-/// The program. `.Ok(())` exits 0; `.Err(msg)` prints `msg` to standard error
-/// and exits 1.
+/// Entry point. Returns `.Ok(())` to exit 0, or `.Err(msg)` to print `msg` to stderr and exit 1.
 export fn main(host: NativeHost): Result<(), Str>;

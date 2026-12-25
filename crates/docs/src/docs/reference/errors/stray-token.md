@@ -19,5 +19,4 @@ fn four(): Int {
 }
 ```
 
-What follows the token is already what belongs there, so deleting it is the
-whole fix. An editor's quick fix and `buri lint --fix` both delete it.
+`buri lint --fix` and the editor quick fix remove it.

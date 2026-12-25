@@ -1,7 +1,6 @@
-//! Generated from google/protobuf/wrappers.proto. Not a file to edit: the schema is the source,
-//! and this module is rebuilt from it whenever the schema changes.
+//! Generated from `google/protobuf/wrappers.proto`. Do not edit directly.
 //!
-//! What the mapping is, and why: `buri docs build/proto`.
+//! See `buri docs build/proto` for the schema mapping.
 
 from "core/bytes" import * as bytes;
 from "core/json" import { Json };
@@ -15,7 +14,7 @@ export struct DoubleValue {
     export value: Float,
 }
 
-/// Every field at its proto3 default: what a message of no bytes decodes to.
+/// Returns the default wrapper value.
 export fn defaultDoubleValue(): DoubleValue {
     DoubleValue { value: 0.0 }
 }
@@ -35,17 +34,12 @@ export fn writeDoubleValue<C: Allocator>(ctx: C, out: [U8], value: DoubleValue):
     }
 }
 
-/// The protobuf wire encoding, fields in schema order.
-///
-/// A singular field holding its default is omitted, which is what proto3
-/// calls the canonical encoding; a field that tracks presence and is set is
-/// written whatever it holds, because that is the difference presence buys.
+/// Encodes `value` to protobuf wire bytes, omitting default-valued fields.
 export fn encodeDoubleValue<C: Allocator>(ctx: C, value: DoubleValue): [U8] {
     writeDoubleValue(ctx, list.empty<U8>(), value)
 }
 
-/// Reads one message. A field this schema does not know is skipped, which is
-/// proto3's forward compatibility and the whole of it.
+/// Decodes a message from protobuf wire bytes, skipping unknown fields.
 export fn decodeDoubleValue<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -53,12 +47,7 @@ export fn decodeDoubleValue<C: Allocator>(
     readDoubleValue(ctx, b, 0, b.length(), 0, defaultDoubleValue())
 }
 
-/// Reads one message *on top of* another.
-///
-/// A singular message field that arrives twice is merged rather than
-/// replaced — the specification says so, and it is what makes a message
-/// splittable across two encodings of itself. Every other kind of field
-/// takes the later value, which merging also does.
+/// Decodes protobuf wire bytes and merges them into `into`.
 export fn mergeDoubleValue<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -67,8 +56,7 @@ export fn mergeDoubleValue<C: Allocator>(
     readDoubleValue(ctx, b, 0, b.length(), 0, into)
 }
 
-/// Reads the fields between `at` and `end` on top of `acc`, in place. An
-/// error's offset counts from `base`, where the message starts.
+/// Reads fields in `b[at..end]` into `acc`, reporting error offsets from `base`.
 export fn readDoubleValue<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -95,7 +83,7 @@ export fn readDoubleValue<C: Allocator>(
     }
 }
 
-/// proto3 JSON writes a wrapper as the value it wraps, and `null` as absence.
+/// Encodes `value` as its unwrapped proto3 JSON value.
 export fn encodeDoubleValueJson<C: Allocator>(
     ctx: C,
     value: DoubleValue,
@@ -103,7 +91,7 @@ export fn encodeDoubleValueJson<C: Allocator>(
     .Ok(proto.jsonFloat(ctx, value.value))
 }
 
-/// Reads a proto3 JSON document.
+/// Decodes from a proto3 JSON value.
 export fn decodeDoubleValueJson<C: Allocator>(
     ctx: C,
     doc: Json,
@@ -111,7 +99,7 @@ export fn decodeDoubleValueJson<C: Allocator>(
     decodeDoubleValueJsonAt(ctx, doc, "$")
 }
 
-/// The same, from somewhere inside a larger document.
+/// Decodes from a proto3 JSON value at `path`.
 export fn decodeDoubleValueJsonAt<C: Allocator>(
     ctx: C,
     doc: Json,
@@ -126,7 +114,7 @@ export struct FloatValue {
     export value: Float,
 }
 
-/// Every field at its proto3 default: what a message of no bytes decodes to.
+/// Returns the default wrapper value.
 export fn defaultFloatValue(): FloatValue {
     FloatValue { value: 0.0 }
 }
@@ -146,17 +134,12 @@ export fn writeFloatValue<C: Allocator>(ctx: C, out: [U8], value: FloatValue): [
     }
 }
 
-/// The protobuf wire encoding, fields in schema order.
-///
-/// A singular field holding its default is omitted, which is what proto3
-/// calls the canonical encoding; a field that tracks presence and is set is
-/// written whatever it holds, because that is the difference presence buys.
+/// Encodes `value` to protobuf wire bytes, omitting default-valued fields.
 export fn encodeFloatValue<C: Allocator>(ctx: C, value: FloatValue): [U8] {
     writeFloatValue(ctx, list.empty<U8>(), value)
 }
 
-/// Reads one message. A field this schema does not know is skipped, which is
-/// proto3's forward compatibility and the whole of it.
+/// Decodes a message from protobuf wire bytes, skipping unknown fields.
 export fn decodeFloatValue<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -164,12 +147,7 @@ export fn decodeFloatValue<C: Allocator>(
     readFloatValue(ctx, b, 0, b.length(), 0, defaultFloatValue())
 }
 
-/// Reads one message *on top of* another.
-///
-/// A singular message field that arrives twice is merged rather than
-/// replaced — the specification says so, and it is what makes a message
-/// splittable across two encodings of itself. Every other kind of field
-/// takes the later value, which merging also does.
+/// Decodes protobuf wire bytes and merges them into `into`.
 export fn mergeFloatValue<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -178,8 +156,7 @@ export fn mergeFloatValue<C: Allocator>(
     readFloatValue(ctx, b, 0, b.length(), 0, into)
 }
 
-/// Reads the fields between `at` and `end` on top of `acc`, in place. An
-/// error's offset counts from `base`, where the message starts.
+/// Reads fields in `b[at..end]` into `acc`, reporting error offsets from `base`.
 export fn readFloatValue<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -203,7 +180,7 @@ export fn readFloatValue<C: Allocator>(
     }
 }
 
-/// proto3 JSON writes a wrapper as the value it wraps, and `null` as absence.
+/// Encodes `value` as its unwrapped proto3 JSON value.
 export fn encodeFloatValueJson<C: Allocator>(
     ctx: C,
     value: FloatValue,
@@ -211,7 +188,7 @@ export fn encodeFloatValueJson<C: Allocator>(
     .Ok(proto.jsonFloat(ctx, value.value))
 }
 
-/// Reads a proto3 JSON document.
+/// Decodes from a proto3 JSON value.
 export fn decodeFloatValueJson<C: Allocator>(
     ctx: C,
     doc: Json,
@@ -219,7 +196,7 @@ export fn decodeFloatValueJson<C: Allocator>(
     decodeFloatValueJsonAt(ctx, doc, "$")
 }
 
-/// The same, from somewhere inside a larger document.
+/// Decodes from a proto3 JSON value at `path`.
 export fn decodeFloatValueJsonAt<C: Allocator>(
     ctx: C,
     doc: Json,
@@ -234,7 +211,7 @@ export struct Int64Value {
     export value: Int,
 }
 
-/// Every field at its proto3 default: what a message of no bytes decodes to.
+/// Returns the default wrapper value.
 export fn defaultInt64Value(): Int64Value {
     Int64Value { value: 0 }
 }
@@ -254,17 +231,12 @@ export fn writeInt64Value<C: Allocator>(ctx: C, out: [U8], value: Int64Value): [
     }
 }
 
-/// The protobuf wire encoding, fields in schema order.
-///
-/// A singular field holding its default is omitted, which is what proto3
-/// calls the canonical encoding; a field that tracks presence and is set is
-/// written whatever it holds, because that is the difference presence buys.
+/// Encodes `value` to protobuf wire bytes, omitting default-valued fields.
 export fn encodeInt64Value<C: Allocator>(ctx: C, value: Int64Value): [U8] {
     writeInt64Value(ctx, list.empty<U8>(), value)
 }
 
-/// Reads one message. A field this schema does not know is skipped, which is
-/// proto3's forward compatibility and the whole of it.
+/// Decodes a message from protobuf wire bytes, skipping unknown fields.
 export fn decodeInt64Value<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -272,12 +244,7 @@ export fn decodeInt64Value<C: Allocator>(
     readInt64Value(ctx, b, 0, b.length(), 0, defaultInt64Value())
 }
 
-/// Reads one message *on top of* another.
-///
-/// A singular message field that arrives twice is merged rather than
-/// replaced — the specification says so, and it is what makes a message
-/// splittable across two encodings of itself. Every other kind of field
-/// takes the later value, which merging also does.
+/// Decodes protobuf wire bytes and merges them into `into`.
 export fn mergeInt64Value<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -286,8 +253,7 @@ export fn mergeInt64Value<C: Allocator>(
     readInt64Value(ctx, b, 0, b.length(), 0, into)
 }
 
-/// Reads the fields between `at` and `end` on top of `acc`, in place. An
-/// error's offset counts from `base`, where the message starts.
+/// Reads fields in `b[at..end]` into `acc`, reporting error offsets from `base`.
 export fn readInt64Value<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -311,7 +277,7 @@ export fn readInt64Value<C: Allocator>(
     }
 }
 
-/// proto3 JSON writes a wrapper as the value it wraps, and `null` as absence.
+/// Encodes `value` as its unwrapped proto3 JSON value.
 export fn encodeInt64ValueJson<C: Allocator>(
     ctx: C,
     value: Int64Value,
@@ -319,7 +285,7 @@ export fn encodeInt64ValueJson<C: Allocator>(
     .Ok(proto.jsonInt64(ctx, value.value))
 }
 
-/// Reads a proto3 JSON document.
+/// Decodes from a proto3 JSON value.
 export fn decodeInt64ValueJson<C: Allocator>(
     ctx: C,
     doc: Json,
@@ -327,7 +293,7 @@ export fn decodeInt64ValueJson<C: Allocator>(
     decodeInt64ValueJsonAt(ctx, doc, "$")
 }
 
-/// The same, from somewhere inside a larger document.
+/// Decodes from a proto3 JSON value at `path`.
 export fn decodeInt64ValueJsonAt<C: Allocator>(
     ctx: C,
     doc: Json,
@@ -342,7 +308,7 @@ export struct UInt64Value {
     export value: Int,
 }
 
-/// Every field at its proto3 default: what a message of no bytes decodes to.
+/// Returns the default wrapper value.
 export fn defaultUInt64Value(): UInt64Value {
     UInt64Value { value: 0 }
 }
@@ -362,17 +328,12 @@ export fn writeUInt64Value<C: Allocator>(ctx: C, out: [U8], value: UInt64Value):
     }
 }
 
-/// The protobuf wire encoding, fields in schema order.
-///
-/// A singular field holding its default is omitted, which is what proto3
-/// calls the canonical encoding; a field that tracks presence and is set is
-/// written whatever it holds, because that is the difference presence buys.
+/// Encodes `value` to protobuf wire bytes, omitting default-valued fields.
 export fn encodeUInt64Value<C: Allocator>(ctx: C, value: UInt64Value): [U8] {
     writeUInt64Value(ctx, list.empty<U8>(), value)
 }
 
-/// Reads one message. A field this schema does not know is skipped, which is
-/// proto3's forward compatibility and the whole of it.
+/// Decodes a message from protobuf wire bytes, skipping unknown fields.
 export fn decodeUInt64Value<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -380,12 +341,7 @@ export fn decodeUInt64Value<C: Allocator>(
     readUInt64Value(ctx, b, 0, b.length(), 0, defaultUInt64Value())
 }
 
-/// Reads one message *on top of* another.
-///
-/// A singular message field that arrives twice is merged rather than
-/// replaced — the specification says so, and it is what makes a message
-/// splittable across two encodings of itself. Every other kind of field
-/// takes the later value, which merging also does.
+/// Decodes protobuf wire bytes and merges them into `into`.
 export fn mergeUInt64Value<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -394,8 +350,7 @@ export fn mergeUInt64Value<C: Allocator>(
     readUInt64Value(ctx, b, 0, b.length(), 0, into)
 }
 
-/// Reads the fields between `at` and `end` on top of `acc`, in place. An
-/// error's offset counts from `base`, where the message starts.
+/// Reads fields in `b[at..end]` into `acc`, reporting error offsets from `base`.
 export fn readUInt64Value<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -422,7 +377,7 @@ export fn readUInt64Value<C: Allocator>(
     }
 }
 
-/// proto3 JSON writes a wrapper as the value it wraps, and `null` as absence.
+/// Encodes `value` as its unwrapped proto3 JSON value.
 export fn encodeUInt64ValueJson<C: Allocator>(
     ctx: C,
     value: UInt64Value,
@@ -430,7 +385,7 @@ export fn encodeUInt64ValueJson<C: Allocator>(
     .Ok(proto.jsonUint64(ctx, value.value))
 }
 
-/// Reads a proto3 JSON document.
+/// Decodes from a proto3 JSON value.
 export fn decodeUInt64ValueJson<C: Allocator>(
     ctx: C,
     doc: Json,
@@ -438,7 +393,7 @@ export fn decodeUInt64ValueJson<C: Allocator>(
     decodeUInt64ValueJsonAt(ctx, doc, "$")
 }
 
-/// The same, from somewhere inside a larger document.
+/// Decodes from a proto3 JSON value at `path`.
 export fn decodeUInt64ValueJsonAt<C: Allocator>(
     ctx: C,
     doc: Json,
@@ -453,7 +408,7 @@ export struct Int32Value {
     export value: Int,
 }
 
-/// Every field at its proto3 default: what a message of no bytes decodes to.
+/// Returns the default wrapper value.
 export fn defaultInt32Value(): Int32Value {
     Int32Value { value: 0 }
 }
@@ -473,17 +428,12 @@ export fn writeInt32Value<C: Allocator>(ctx: C, out: [U8], value: Int32Value): [
     }
 }
 
-/// The protobuf wire encoding, fields in schema order.
-///
-/// A singular field holding its default is omitted, which is what proto3
-/// calls the canonical encoding; a field that tracks presence and is set is
-/// written whatever it holds, because that is the difference presence buys.
+/// Encodes `value` to protobuf wire bytes, omitting default-valued fields.
 export fn encodeInt32Value<C: Allocator>(ctx: C, value: Int32Value): [U8] {
     writeInt32Value(ctx, list.empty<U8>(), value)
 }
 
-/// Reads one message. A field this schema does not know is skipped, which is
-/// proto3's forward compatibility and the whole of it.
+/// Decodes a message from protobuf wire bytes, skipping unknown fields.
 export fn decodeInt32Value<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -491,12 +441,7 @@ export fn decodeInt32Value<C: Allocator>(
     readInt32Value(ctx, b, 0, b.length(), 0, defaultInt32Value())
 }
 
-/// Reads one message *on top of* another.
-///
-/// A singular message field that arrives twice is merged rather than
-/// replaced — the specification says so, and it is what makes a message
-/// splittable across two encodings of itself. Every other kind of field
-/// takes the later value, which merging also does.
+/// Decodes protobuf wire bytes and merges them into `into`.
 export fn mergeInt32Value<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -505,8 +450,7 @@ export fn mergeInt32Value<C: Allocator>(
     readInt32Value(ctx, b, 0, b.length(), 0, into)
 }
 
-/// Reads the fields between `at` and `end` on top of `acc`, in place. An
-/// error's offset counts from `base`, where the message starts.
+/// Reads fields in `b[at..end]` into `acc`, reporting error offsets from `base`.
 export fn readInt32Value<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -530,7 +474,7 @@ export fn readInt32Value<C: Allocator>(
     }
 }
 
-/// proto3 JSON writes a wrapper as the value it wraps, and `null` as absence.
+/// Encodes `value` as its unwrapped proto3 JSON value.
 export fn encodeInt32ValueJson<C: Allocator>(
     ctx: C,
     value: Int32Value,
@@ -538,7 +482,7 @@ export fn encodeInt32ValueJson<C: Allocator>(
     .Ok(proto.jsonInt32(ctx, value.value))
 }
 
-/// Reads a proto3 JSON document.
+/// Decodes from a proto3 JSON value.
 export fn decodeInt32ValueJson<C: Allocator>(
     ctx: C,
     doc: Json,
@@ -546,7 +490,7 @@ export fn decodeInt32ValueJson<C: Allocator>(
     decodeInt32ValueJsonAt(ctx, doc, "$")
 }
 
-/// The same, from somewhere inside a larger document.
+/// Decodes from a proto3 JSON value at `path`.
 export fn decodeInt32ValueJsonAt<C: Allocator>(
     ctx: C,
     doc: Json,
@@ -561,7 +505,7 @@ export struct UInt32Value {
     export value: Int,
 }
 
-/// Every field at its proto3 default: what a message of no bytes decodes to.
+/// Returns the default wrapper value.
 export fn defaultUInt32Value(): UInt32Value {
     UInt32Value { value: 0 }
 }
@@ -581,17 +525,12 @@ export fn writeUInt32Value<C: Allocator>(ctx: C, out: [U8], value: UInt32Value):
     }
 }
 
-/// The protobuf wire encoding, fields in schema order.
-///
-/// A singular field holding its default is omitted, which is what proto3
-/// calls the canonical encoding; a field that tracks presence and is set is
-/// written whatever it holds, because that is the difference presence buys.
+/// Encodes `value` to protobuf wire bytes, omitting default-valued fields.
 export fn encodeUInt32Value<C: Allocator>(ctx: C, value: UInt32Value): [U8] {
     writeUInt32Value(ctx, list.empty<U8>(), value)
 }
 
-/// Reads one message. A field this schema does not know is skipped, which is
-/// proto3's forward compatibility and the whole of it.
+/// Decodes a message from protobuf wire bytes, skipping unknown fields.
 export fn decodeUInt32Value<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -599,12 +538,7 @@ export fn decodeUInt32Value<C: Allocator>(
     readUInt32Value(ctx, b, 0, b.length(), 0, defaultUInt32Value())
 }
 
-/// Reads one message *on top of* another.
-///
-/// A singular message field that arrives twice is merged rather than
-/// replaced — the specification says so, and it is what makes a message
-/// splittable across two encodings of itself. Every other kind of field
-/// takes the later value, which merging also does.
+/// Decodes protobuf wire bytes and merges them into `into`.
 export fn mergeUInt32Value<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -613,8 +547,7 @@ export fn mergeUInt32Value<C: Allocator>(
     readUInt32Value(ctx, b, 0, b.length(), 0, into)
 }
 
-/// Reads the fields between `at` and `end` on top of `acc`, in place. An
-/// error's offset counts from `base`, where the message starts.
+/// Reads fields in `b[at..end]` into `acc`, reporting error offsets from `base`.
 export fn readUInt32Value<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -641,7 +574,7 @@ export fn readUInt32Value<C: Allocator>(
     }
 }
 
-/// proto3 JSON writes a wrapper as the value it wraps, and `null` as absence.
+/// Encodes `value` as its unwrapped proto3 JSON value.
 export fn encodeUInt32ValueJson<C: Allocator>(
     ctx: C,
     value: UInt32Value,
@@ -649,7 +582,7 @@ export fn encodeUInt32ValueJson<C: Allocator>(
     .Ok(proto.jsonInt32(ctx, value.value))
 }
 
-/// Reads a proto3 JSON document.
+/// Decodes from a proto3 JSON value.
 export fn decodeUInt32ValueJson<C: Allocator>(
     ctx: C,
     doc: Json,
@@ -657,7 +590,7 @@ export fn decodeUInt32ValueJson<C: Allocator>(
     decodeUInt32ValueJsonAt(ctx, doc, "$")
 }
 
-/// The same, from somewhere inside a larger document.
+/// Decodes from a proto3 JSON value at `path`.
 export fn decodeUInt32ValueJsonAt<C: Allocator>(
     ctx: C,
     doc: Json,
@@ -672,7 +605,7 @@ export struct BoolValue {
     export value: Bool,
 }
 
-/// Every field at its proto3 default: what a message of no bytes decodes to.
+/// Returns the default wrapper value.
 export fn defaultBoolValue(): BoolValue {
     BoolValue { value: false }
 }
@@ -692,17 +625,12 @@ export fn writeBoolValue<C: Allocator>(ctx: C, out: [U8], value: BoolValue): [U8
     }
 }
 
-/// The protobuf wire encoding, fields in schema order.
-///
-/// A singular field holding its default is omitted, which is what proto3
-/// calls the canonical encoding; a field that tracks presence and is set is
-/// written whatever it holds, because that is the difference presence buys.
+/// Encodes `value` to protobuf wire bytes, omitting default-valued fields.
 export fn encodeBoolValue<C: Allocator>(ctx: C, value: BoolValue): [U8] {
     writeBoolValue(ctx, list.empty<U8>(), value)
 }
 
-/// Reads one message. A field this schema does not know is skipped, which is
-/// proto3's forward compatibility and the whole of it.
+/// Decodes a message from protobuf wire bytes, skipping unknown fields.
 export fn decodeBoolValue<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -710,12 +638,7 @@ export fn decodeBoolValue<C: Allocator>(
     readBoolValue(ctx, b, 0, b.length(), 0, defaultBoolValue())
 }
 
-/// Reads one message *on top of* another.
-///
-/// A singular message field that arrives twice is merged rather than
-/// replaced — the specification says so, and it is what makes a message
-/// splittable across two encodings of itself. Every other kind of field
-/// takes the later value, which merging also does.
+/// Decodes protobuf wire bytes and merges them into `into`.
 export fn mergeBoolValue<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -724,8 +647,7 @@ export fn mergeBoolValue<C: Allocator>(
     readBoolValue(ctx, b, 0, b.length(), 0, into)
 }
 
-/// Reads the fields between `at` and `end` on top of `acc`, in place. An
-/// error's offset counts from `base`, where the message starts.
+/// Reads fields in `b[at..end]` into `acc`, reporting error offsets from `base`.
 export fn readBoolValue<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -749,7 +671,7 @@ export fn readBoolValue<C: Allocator>(
     }
 }
 
-/// proto3 JSON writes a wrapper as the value it wraps, and `null` as absence.
+/// Encodes `value` as its unwrapped proto3 JSON value.
 export fn encodeBoolValueJson<C: Allocator>(
     ctx: C,
     value: BoolValue,
@@ -758,7 +680,7 @@ export fn encodeBoolValueJson<C: Allocator>(
     .Ok(Json.Bool(value.value))
 }
 
-/// Reads a proto3 JSON document.
+/// Decodes from a proto3 JSON value.
 export fn decodeBoolValueJson<C: Allocator>(
     ctx: C,
     doc: Json,
@@ -766,7 +688,7 @@ export fn decodeBoolValueJson<C: Allocator>(
     decodeBoolValueJsonAt(ctx, doc, "$")
 }
 
-/// The same, from somewhere inside a larger document.
+/// Decodes from a proto3 JSON value at `path`.
 export fn decodeBoolValueJsonAt<C: Allocator>(
     ctx: C,
     doc: Json,
@@ -781,7 +703,7 @@ export struct StringValue {
     export value: Str,
 }
 
-/// Every field at its proto3 default: what a message of no bytes decodes to.
+/// Returns the default wrapper value.
 export fn defaultStringValue(): StringValue {
     StringValue { value: "" }
 }
@@ -801,17 +723,12 @@ export fn writeStringValue<C: Allocator>(ctx: C, out: [U8], value: StringValue):
     }
 }
 
-/// The protobuf wire encoding, fields in schema order.
-///
-/// A singular field holding its default is omitted, which is what proto3
-/// calls the canonical encoding; a field that tracks presence and is set is
-/// written whatever it holds, because that is the difference presence buys.
+/// Encodes `value` to protobuf wire bytes, omitting default-valued fields.
 export fn encodeStringValue<C: Allocator>(ctx: C, value: StringValue): [U8] {
     writeStringValue(ctx, list.empty<U8>(), value)
 }
 
-/// Reads one message. A field this schema does not know is skipped, which is
-/// proto3's forward compatibility and the whole of it.
+/// Decodes a message from protobuf wire bytes, skipping unknown fields.
 export fn decodeStringValue<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -819,12 +736,7 @@ export fn decodeStringValue<C: Allocator>(
     readStringValue(ctx, b, 0, b.length(), 0, defaultStringValue())
 }
 
-/// Reads one message *on top of* another.
-///
-/// A singular message field that arrives twice is merged rather than
-/// replaced — the specification says so, and it is what makes a message
-/// splittable across two encodings of itself. Every other kind of field
-/// takes the later value, which merging also does.
+/// Decodes protobuf wire bytes and merges them into `into`.
 export fn mergeStringValue<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -833,8 +745,7 @@ export fn mergeStringValue<C: Allocator>(
     readStringValue(ctx, b, 0, b.length(), 0, into)
 }
 
-/// Reads the fields between `at` and `end` on top of `acc`, in place. An
-/// error's offset counts from `base`, where the message starts.
+/// Reads fields in `b[at..end]` into `acc`, reporting error offsets from `base`.
 export fn readStringValue<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -861,7 +772,7 @@ export fn readStringValue<C: Allocator>(
     }
 }
 
-/// proto3 JSON writes a wrapper as the value it wraps, and `null` as absence.
+/// Encodes `value` as its unwrapped proto3 JSON value.
 export fn encodeStringValueJson<C: Allocator>(
     ctx: C,
     value: StringValue,
@@ -870,7 +781,7 @@ export fn encodeStringValueJson<C: Allocator>(
     .Ok(Json.Str(value.value))
 }
 
-/// Reads a proto3 JSON document.
+/// Decodes from a proto3 JSON value.
 export fn decodeStringValueJson<C: Allocator>(
     ctx: C,
     doc: Json,
@@ -878,7 +789,7 @@ export fn decodeStringValueJson<C: Allocator>(
     decodeStringValueJsonAt(ctx, doc, "$")
 }
 
-/// The same, from somewhere inside a larger document.
+/// Decodes from a proto3 JSON value at `path`.
 export fn decodeStringValueJsonAt<C: Allocator>(
     ctx: C,
     doc: Json,
@@ -893,7 +804,7 @@ export struct BytesValue {
     export value: [U8],
 }
 
-/// Every field at its proto3 default: what a message of no bytes decodes to.
+/// Returns the default wrapper value.
 export fn defaultBytesValue(): BytesValue {
     BytesValue { value: list.empty<U8>() }
 }
@@ -917,17 +828,12 @@ export fn writeBytesValue<C: Allocator>(ctx: C, out: [U8], value: BytesValue): [
     }
 }
 
-/// The protobuf wire encoding, fields in schema order.
-///
-/// A singular field holding its default is omitted, which is what proto3
-/// calls the canonical encoding; a field that tracks presence and is set is
-/// written whatever it holds, because that is the difference presence buys.
+/// Encodes `value` to protobuf wire bytes, omitting default-valued fields.
 export fn encodeBytesValue<C: Allocator>(ctx: C, value: BytesValue): [U8] {
     writeBytesValue(ctx, list.empty<U8>(), value)
 }
 
-/// Reads one message. A field this schema does not know is skipped, which is
-/// proto3's forward compatibility and the whole of it.
+/// Decodes a message from protobuf wire bytes, skipping unknown fields.
 export fn decodeBytesValue<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -935,12 +841,7 @@ export fn decodeBytesValue<C: Allocator>(
     readBytesValue(ctx, b, 0, b.length(), 0, defaultBytesValue())
 }
 
-/// Reads one message *on top of* another.
-///
-/// A singular message field that arrives twice is merged rather than
-/// replaced — the specification says so, and it is what makes a message
-/// splittable across two encodings of itself. Every other kind of field
-/// takes the later value, which merging also does.
+/// Decodes protobuf wire bytes and merges them into `into`.
 export fn mergeBytesValue<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -949,8 +850,7 @@ export fn mergeBytesValue<C: Allocator>(
     readBytesValue(ctx, b, 0, b.length(), 0, into)
 }
 
-/// Reads the fields between `at` and `end` on top of `acc`, in place. An
-/// error's offset counts from `base`, where the message starts.
+/// Reads fields in `b[at..end]` into `acc`, reporting error offsets from `base`.
 export fn readBytesValue<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -974,7 +874,7 @@ export fn readBytesValue<C: Allocator>(
     }
 }
 
-/// proto3 JSON writes a wrapper as the value it wraps, and `null` as absence.
+/// Encodes `value` as its unwrapped proto3 JSON value.
 export fn encodeBytesValueJson<C: Allocator>(
     ctx: C,
     value: BytesValue,
@@ -982,7 +882,7 @@ export fn encodeBytesValueJson<C: Allocator>(
     .Ok(proto.jsonBytes(ctx, value.value))
 }
 
-/// Reads a proto3 JSON document.
+/// Decodes from a proto3 JSON value.
 export fn decodeBytesValueJson<C: Allocator>(
     ctx: C,
     doc: Json,
@@ -990,7 +890,7 @@ export fn decodeBytesValueJson<C: Allocator>(
     decodeBytesValueJsonAt(ctx, doc, "$")
 }
 
-/// The same, from somewhere inside a larger document.
+/// Decodes from a proto3 JSON value at `path`.
 export fn decodeBytesValueJsonAt<C: Allocator>(
     ctx: C,
     doc: Json,

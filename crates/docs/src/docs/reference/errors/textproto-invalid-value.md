@@ -35,5 +35,4 @@ name: ["a", "b"]
 | an enum | a value's name, or a 32-bit number |
 | a message | `{ ... }` or `< ... >` |
 
-A `uint64` or `fixed64` past what a Buri `Int` holds is refused, because the
-generated field is an `Int`.
+Values for `uint64` and `fixed64` must fit in a Buri `Int`.

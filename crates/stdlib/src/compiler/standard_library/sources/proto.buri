@@ -1,13 +1,6 @@
-//! core/proto — the protocol buffers wire format, and the errors reading one
-//! can produce.
+//! Protocol Buffers binary wire format and proto3 JSON codec helpers.
 //!
-//! Nobody writes any of this by hand. A `.proto` schema a Buri module imports
-//! — `from "//proto/person.proto" import { Person };` — becomes a generated
-//! module holding the types *and* their four codecs, and those codecs call the
-//! functions below. This module is the part of that generated code that is the
-//! same for every schema.
-//!
-//! The four wire types this format has, and the only ones this module reads:
+//! Generated `.proto` modules call these functions. Supported wire types:
 //!
 //! ```text
 //! 0  VARINT  int32 int64 uint32 uint64 sint32 sint64 bool enum
@@ -16,10 +9,7 @@
 //! 5  I32     fixed32 sfixed32 float
 //! ```
 //!
-//! Wire types 3 and 4 are the deprecated group encoding. This module rejects
-//! them rather than skipping them: a group is a nesting the reader would have to
-//! understand to get past, so treating one as an unknown field would read the
-//! rest of the message at the wrong offset.
+//! Deprecated group wire types (`3` and `4`) are rejected with `BadWireType`.
 
 from "core/bits" import * as bits;
 from "core/bytes" import * as bytes;
@@ -31,24 +21,19 @@ from "core/str" import * as str;
 from "platform/effect" import { Allocator };
 
 derive Equal, Show for ProtoError;
-/// Where a message stopped being one, or could not be written.
-///
-/// Every case carries a byte offset, a field number or a path.
+/// Error returned when encoding or decoding a Protocol Buffers message fails.
 export enum ProtoError {
-    /// The input ended in the middle of a field.
+    /// Input ended before the field finished (offset relative to message start).
     Truncated(Int),
-    /// A field header carrying wire type 3 or 4 — a group, which this format no
-    /// longer has — or any other number that is not 0, 1, 2 or 5.
+    /// Field header carried an unsupported wire type (including groups `3` and `4`).
     BadWireType { field: Int, wire: Int },
-    /// A field number of zero, which no field may have.
+    /// Field number was zero or out of 32-bit tag range.
     BadFieldNumber(Int),
-    /// A `string` field whose bytes are not UTF-8, at the offset it stopped.
+    /// A `string` field contained invalid UTF-8 at the given offset.
     BadUtf8(Int),
-    /// A JSON document that is not the message it was read as. `path` reads the
-    /// way `core/json`'s does — `$` for the document, `.name` for a member.
+    /// JSON input did not match the expected protobuf type at `path` (e.g. `$.name`).
     BadJson { path: Str, wanted: Str },
-    /// A message proto3 JSON has no way to write, such as a `Duration` past
-    /// ten thousand years. `path` reads the way `BadJson`'s does.
+    /// Message value cannot be represented in proto3 JSON at `path`.
     Unwritable { path: Str, reason: Str },
 }
 
@@ -72,8 +57,7 @@ let TWO32: Int = 4294967296;
 // canonical encoding writes fields in ascending field number, and the generated
 // code emits them in schema order.
 
-/// `value` as a varint, appended to `out`: the bytes `bytes.toVarint` makes,
-/// ten of them for a negative number.
+/// Appends `value` as a protobuf varint (10 bytes for negative numbers).
 export fn writeVarint<C: Allocator>(ctx: C, out: [U8], value: Int): [U8] {
     if (value < 0) {
         // The low seven bits, then the other 57 of the 64-bit two's complement.
@@ -96,7 +80,7 @@ fn writeUnsigned<C: Allocator>(ctx: C, out: [U8], value: Int): [U8] {
     }
 }
 
-/// How many bytes `writeVarint` writes for `value`.
+/// Returns the encoded byte length of `value` as a varint.
 export fn varintSize(value: Int): Int {
     if (value < 0) {
         10
@@ -121,23 +105,22 @@ export fn varintSize(value: Int): Int {
     }
 }
 
-/// The size of a length-delimited body of `length` bytes, its length included.
+/// Returns the encoded byte length of a length-delimited payload of `length` bytes.
 export fn lenSize(length: Int): Int {
     varintSize(length) + length
 }
 
-/// The size of a `string` body: its UTF-8, and the length before it.
+/// Returns the encoded byte length of a `string` field payload.
 export fn strSize(s: Str): Int {
     lenSize(s.utf8Length())
 }
 
-/// Four little-endian bytes of a value read as unsigned at 32 bits.
+/// Appends `value` as four little-endian bytes.
 export fn writeFixed32<C: Allocator>(ctx: C, out: [U8], value: Int): [U8] {
     out.concat(ctx, le32(value))
 }
 
-/// The same four bytes on their own. Pure: an array literal of a fixed size
-/// allocates nothing a context has to grant.
+/// Encodes `value` as four little-endian bytes without allocating.
 export fn le32(value: Int): [U8] {
     let v = if (value < 0) { value + TWO32 } else { value };
     [
@@ -148,34 +131,33 @@ export fn le32(value: Int): [U8] {
     ]
 }
 
-/// Eight little-endian bytes, as two halves, so that a negative `sfixed64`
-/// writes its two's complement exactly.
+/// Appends `value` as eight little-endian bytes (two's complement for negatives).
 export fn writeFixed64<C: Allocator>(ctx: C, out: [U8], value: Int): [U8] {
     let (hi, lo) = halves(value);
     writeFixed32(ctx, writeFixed32(ctx, out, lo), hi)
 }
 
-/// A `double`'s eight bytes.
+/// Appends an IEEE 754 `double` (8 bytes).
 export fn writeF64<C: Allocator>(ctx: C, out: [U8], x: Float): [U8] {
     out.concat(ctx, bytes.f64ToBytes(ctx, x))
 }
 
-/// A `float`'s four bytes.
+/// Appends an IEEE 754 `float` (4 bytes).
 export fn writeF32<C: Allocator>(ctx: C, out: [U8], x: Float): [U8] {
     out.concat(ctx, bytes.f32ToBytes(ctx, x))
 }
 
-/// A `bytes` body: its length, then the bytes.
+/// Appends a length-prefixed `bytes` payload.
 export fn writeBytes<C: Allocator>(ctx: C, out: [U8], body: [U8]): [U8] {
     writeVarint(ctx, out, body.length()).concat(ctx, body)
 }
 
-/// A `string` body. UTF-8 is what the format says a string is.
+/// Appends a length-prefixed UTF-8 `string` payload.
 export fn writeStr<C: Allocator>(ctx: C, out: [U8], s: Str): [U8] {
     writeBytes(ctx, out, bytes.toUtf8(ctx, s))
 }
 
-/// A 64-bit value as (high 32 bits, low 32 bits), both non-negative.
+// Splits a 64-bit integer into unsigned `(high_32, low_32)`.
 fn halves(value: Int): (Int, Int) {
     let lo = (value % TWO32 + TWO32) % TWO32;
     let hi = value / TWO32 - if (value % TWO32 < 0) { 1 } else { 0 };
@@ -191,12 +173,7 @@ fn halves(value: Int): (Int, Int) {
 // `base`. A read that would pass `end` is truncated, and an error names its
 // offset from `base`: the offset inside the message it was found in.
 
-/// One field header: the field number, the wire type, and the index just past
-/// the header.
-///
-/// A *known* field arriving with a wire type it cannot have is not an error.
-/// The generated decoder matches on the pair, so such a field does not match and
-/// gets skipped as an unknown one.
+/// Reads a field tag as `(fieldNumber, wireType, nextOffset)`.
 export fn readTag(
     b: [U8],
     at: Int,
@@ -220,9 +197,7 @@ export fn readTag(
     }
 }
 
-/// One varint, read as a signed 64-bit number, and the index just past it. A
-/// varint that does not end before `end`, or within ten bytes, is a truncated
-/// message.
+/// Reads a signed 64-bit varint (at most 10 bytes) and returns `(value, nextOffset)`.
 export fn readVarint(
     b: [U8],
     at: Int,
@@ -242,9 +217,7 @@ export fn readVarint(
     }
 }
 
-/// The groups past the first, each multiplied into place by `place`, which is
-/// 2^`shift`. The tenth byte's place is 2^63, which keeps its lowest bit as the
-/// sign and drops the rest.
+// Reads remaining varint bytes after the first byte.
 fn varintFrom(
     b: [U8],
     start: Int,
@@ -277,7 +250,7 @@ fn varintFrom(
     }
 }
 
-/// The same varint, read as its low 32 bits — which is what a 32-bit field is.
+/// Reads a varint truncated to its low 32 bits and returns `(value, nextOffset)`.
 export fn readVarint32(
     b: [U8],
     at: Int,
@@ -288,7 +261,7 @@ export fn readVarint32(
     .Ok(((v % TWO32 + TWO32) % TWO32, next))
 }
 
-/// Four little-endian bytes, read as unsigned.
+/// Reads an unsigned 32-bit little-endian integer and returns `(value, nextOffset)`.
 export fn readFixed32(
     b: [U8],
     at: Int,
@@ -301,9 +274,7 @@ export fn readFixed32(
     }
 }
 
-/// Eight little-endian bytes, read as a signed 64-bit number. `fixed64` and
-/// `sfixed64` are the same eight bytes; a `fixed64` above 2^63 comes back
-/// negative, which is what a signed reading of those bits is.
+/// Reads a signed 64-bit little-endian integer (wrapping `fixed64` values `>= 2^63` to negative).
 export fn readFixed64(
     b: [U8],
     at: Int,
@@ -330,8 +301,7 @@ export fn readFixed64(
     }
 }
 
-/// A 32-bit value read as unsigned, taken as signed. What `sfixed32` and
-/// `int32` need and `fixed32` and `uint32` do not.
+/// Sign-extends an unsigned 32-bit value to signed 32-bit range.
 export fn signed32(v: Int): Int {
     if (v >= 2147483648) { v - TWO32 } else { v }
 }
@@ -360,8 +330,7 @@ export fn readF32(
     }
 }
 
-/// Where the body of a length-delimited field starts and ends. A nested message
-/// is read between the two, in place.
+/// Reads a length prefix and returns `(bodyStart, bodyEnd)`.
 export fn readLen(
     b: [U8],
     at: Int,
@@ -376,7 +345,7 @@ export fn readLen(
     }
 }
 
-/// The body of a `bytes` field, copied out, and the index just past it.
+/// Reads a length-prefixed `bytes` field and returns `(bytes, nextOffset)`.
 export fn readBytes<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -388,8 +357,7 @@ export fn readBytes<C: Allocator>(
     .Ok((b.slice(ctx, start, stop), stop))
 }
 
-/// The same, decoded as UTF-8. A `string` field whose bytes are not text is an
-/// error rather than a replacement character — see `core/bytes`.
+/// Reads a length-prefixed UTF-8 `string` field, returning `.Err(.BadUtf8)` on invalid UTF-8.
 export fn readStr<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -404,12 +372,7 @@ export fn readStr<C: Allocator>(
     }
 }
 
-/// Past a field the schema does not know.
-///
-/// This is proto3's forward compatibility: a reader built from an older schema
-/// walks over a field a newer writer added and carries on. It *drops* the bytes,
-/// so re-encoding a message decoded from a newer schema loses the fields that
-/// schema added.
+/// Skips an unknown field with the given `wire` type and returns the next offset.
 export fn skip(
     b: [U8],
     at: Int,
@@ -466,7 +429,7 @@ fn packedVarintsAt<C: Allocator>(
     }
 }
 
-/// The same, keeping each value's low 32 bits.
+/// Reads packed varints truncated to their low 32 bits.
 export fn packedVarints32<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -609,19 +572,17 @@ fn packedF32At<C: Allocator>(
 // A reader is more permissive than a writer, which is what the mapping asks
 // for: it *accepts* a 64-bit integer as a number as well as a string.
 
-/// A 64-bit integer, as proto3 JSON writes one.
+/// Encodes a signed 64-bit integer as a proto3 JSON string.
 export fn jsonInt64<C: Allocator>(ctx: C, x: Int): Json {
     Json.Str(str.fromInt(ctx, x))
 }
 
-/// A 32-bit integer, which fits a JSON number exactly.
+/// Encodes a 32-bit integer as a JSON number.
 export fn jsonInt32<C: Allocator>(ctx: C, x: Int): Json {
     Json.Num(str.fromInt(ctx, x))
 }
 
-/// A `double` or `float`, as proto3 JSON writes one.
-///
-/// JSON has no NaN and no infinities, so proto3 spells all three as strings.
+/// Encodes a float as a JSON number, or `"NaN"`, `"Infinity"`, `"-Infinity"`.
 export fn jsonFloat<C: Allocator>(ctx: C, x: Float): Json {
     if (math.isNan(x)) {
         Json.Str("NaN")
@@ -634,24 +595,23 @@ export fn jsonFloat<C: Allocator>(ctx: C, x: Float): Json {
     }
 }
 
-/// A double as JSON writes it: a whole one without the `.0`.
+// Formats a finite float as JSON number text, stripping a trailing `.0`.
 fn numberText<C: Allocator>(ctx: C, x: Float): Str {
     let s = str.fromFloat(ctx, x);
     if (s.endsWith(".0")) { s.slice(0, s.length() - 2) } else { s }
 }
 
-/// A `uint64` or `fixed64`, whose bits a negative `Int` holds when the value
-/// is past 2^63 - 1: written as the unsigned decimal of those bits.
+/// Encodes an unsigned 64-bit integer (bits stored in `Int`) as a proto3 JSON string.
 export fn jsonUint64<C: Allocator>(ctx: C, x: Int): Json {
     Json.Str(unsignedText(ctx, x))
 }
 
-/// An integer as decimal text: a map key of a signed type, in JSON.
+/// Formats a signed integer as a decimal string for JSON map keys.
 export fn intText<C: Allocator>(ctx: C, x: Int): Str {
     str.fromInt(ctx, x)
 }
 
-/// The unsigned decimal of an `Int`'s 64 bits: a `uint64` or `fixed64`.
+/// Formats the 64 bits of `x` as an unsigned decimal string.
 export fn unsignedText<C: Allocator>(ctx: C, x: Int): Str {
     if (x >= 0) {
         str.fromInt(ctx, x)
@@ -664,22 +624,17 @@ export fn unsignedText<C: Allocator>(ctx: C, x: Int): Str {
     }
 }
 
-/// `bytes`, base64 with padding.
+/// Encodes `bytes` as padded standard base64 in JSON.
 export fn jsonBytes<C: Allocator>(ctx: C, b: [U8]): Json {
     Json.Str(bytes.toBase64(ctx, b))
 }
 
-/// The member of an object, if it is an object and has one that is not null.
-/// proto3 JSON writes an absent field either by omitting it or as `null`, and
-/// a reader treats the two the same.
+/// Returns object member `name`, treating `null` as absent.
 export fn member(doc: Json, name: Str): Option<Json> {
     doc.get(name).andThen(fn(v) => if (v.isNull()) { .None } else { .Some(v) })
 }
 
-/// The same, under either of a field's two names.
-///
-/// proto3 JSON writes the lowerCamelCase name and accepts either it or the one
-/// the schema wrote. The camel name wins where a document carries both.
+/// Returns object member `name` or `alternate` (preferring `name`), treating `null` as absent.
 export fn memberEither(doc: Json, name: Str, alternate: Str): Option<Json> {
     match (member(doc, name)) {
         .Some(v) => .Some(v),
@@ -687,8 +642,7 @@ export fn memberEither(doc: Json, name: Str, alternate: Str): Option<Json> {
     }
 }
 
-/// A `oneof` holds one case, so a document setting two of them is not the
-/// message. `cases` is each case's two names, and a null member is unset.
+/// Rejects JSON objects that set more than one non-null case of `oneof`.
 export fn atMostOne<C: Allocator>(
     ctx: C,
     doc: Json,
@@ -706,14 +660,9 @@ export fn atMostOne<C: Allocator>(
     }
 }
 
-/// An integer field's value, checked against the field's own range. A JSON
-/// number, or the string proto3 writes a 64-bit one as.
+/// Decodes a proto3 JSON integer (number or quoted number) within `lo..=hi`.
 ///
-/// proto3 JSON is stricter about numbers than JSON itself. A fractional value
-/// is an error, not a rounding. A value outside the field's width is an error,
-/// not a truncation — the *binary* format truncates instead. A quoted value is
-/// fine, but it has to be a JSON number with nothing around it: no leading zero,
-/// no surrounding space.
+/// Rejects fractional values, out-of-range values, and malformed quoted numbers.
 export fn asInt(doc: Json, path: Str, lo: Int, hi: Int): Result<Int, ProtoError> {
     match (doc) {
         .Num(text) => integerFrom(text.toFloat(), path, lo, hi),
@@ -722,7 +671,7 @@ export fn asInt(doc: Json, path: Str, lo: Int, hi: Int): Result<Int, ProtoError>
     }
 }
 
-/// A number read from a document, or `.None` where its text is none.
+// Validates an optional parsed float as an integer in `lo..=hi`.
 fn integerFrom(x: Option<Float>, path: Str, lo: Int, hi: Int): Result<Int, ProtoError> {
     match (x) {
         .Some(x) => inRange(x, path, lo, hi),
@@ -749,12 +698,7 @@ fn inRange(x: Float, path: Str, lo: Int, hi: Int): Result<Int, ProtoError> {
     }
 }
 
-/// An `int64`, `sint64` or `sfixed64` field's value.
-///
-/// A quoted integer is read digit by digit, so a value past 2^53 is exact and
-/// one past either end of the range is refused rather than rounded into it. A
-/// JSON number, or a quoted one with a fraction or an exponent, is as exact as
-/// the double it is.
+/// Decodes a signed 64-bit integer from proto3 JSON (exact for quoted digit strings).
 export fn asInt64(doc: Json, path: Str): Result<Int, ProtoError> {
     match (plainDigits(doc)) {
         .Some((negative, digits)) => {
@@ -771,9 +715,7 @@ export fn asInt64(doc: Json, path: Str): Result<Int, ProtoError> {
     }
 }
 
-/// A `uint64` or `fixed64` field's value, 0 to 2^64 - 1, as the `Int` holding
-/// its bits: a value past 2^63 - 1 comes back negative, and `jsonUint64` and the
-/// binary encoder write it back as the same value.
+/// Decodes an unsigned 64-bit integer (`0..2^64`) from proto3 JSON, storing bits in `Int`.
 export fn asUint64(doc: Json, path: Str): Result<Int, ProtoError> {
     match (plainDigits(doc)) {
         .Some((negative, digits)) => {
@@ -807,8 +749,7 @@ export fn asUint64(doc: Json, path: Str): Result<Int, ProtoError> {
     }
 }
 
-/// A double from 2^63 to 2^64 is an integer, and less 2^64 it is the negative
-/// `Int` with the same bits — exactly, because the two are in one binade.
+// Converts a float in `0..2^64` into signed-bit `Int` representation.
 fn unsignedFloat(x: Option<Float>, path: Str): Result<Int, ProtoError> {
     match (x) {
         .Some(x) => {
@@ -822,8 +763,7 @@ fn unsignedFloat(x: Option<Float>, path: Str): Result<Int, ProtoError> {
     }
 }
 
-/// A quoted integer with nothing but digits, as its sign and its digits. JSON's
-/// grammar already refuses a leading zero, so equal values are equal text.
+// Extracts `(isNegative, digits)` from a JSON string containing only an integer.
 fn plainDigits(doc: Json): Option<(Bool, Str)> {
     match (doc) {
         .Str(s) => {
@@ -846,8 +786,7 @@ fn allDigits(s: Str, i: Int): Bool {
     }
 }
 
-/// Text already known to be ASCII digits, from `i` on, as the number after
-/// `acc`. `toInt` would answer an option the caller has no use for.
+// Parses an ASCII digit string into `Int`.
 fn digitsValue(s: Str, i: Int, acc: Int): Int {
     match (s.charAt(i)) {
         .None => acc,
@@ -855,21 +794,18 @@ fn digitsValue(s: Str, i: Int, acc: Int): Int {
     }
 }
 
-/// Whether one decimal is at most another, both without leading zeros.
+// Compares two unsigned decimal strings without leading zeros (`digits <= bound`).
 fn atMost(digits: Str, bound: Str): Bool {
     digits.length() < bound.length()
         || digits.length() == bound.length() && digits <= bound
 }
 
-/// A quoted number, as proto3 JSON admits one: a JSON number and nothing else.
-/// `1e5` counts, because it is a JSON number. `01` and ` 1` do not.
+// Parses a quoted JSON number string into `Float`.
 fn numericText(s: Str): Option<Float> {
     if (wellFormedNumber(s)) { s.toFloat() } else { .None }
 }
 
-/// JSON's own number grammar, checked character by character: `-?` then an
-/// integer part that is `0` or begins with a non-zero digit, then whatever a
-/// fraction and an exponent are made of.
+// Checks JSON number syntax (no leading zeros or whitespace).
 fn wellFormedNumber(s: Str): Bool {
     let body = if (s.startsWith("-")) { s.slice(1, s.length()) } else { s };
     match ((body.charAt(0), body.charAt(1))) {
@@ -891,9 +827,7 @@ fn allNumeric(s: Str, i: Int): Bool {
     }
 }
 
-/// A `double`. The three values JSON cannot spell arrive as the strings proto3
-/// writes them as. A quoted ordinary number is fine too, and a value the type
-/// cannot hold is an error rather than an infinity.
+/// Decodes a `double` from a JSON number or string (including `"NaN"`, `"Infinity"`, `"-Infinity"`).
 export fn asFloat(doc: Json, path: Str): Result<Float, ProtoError> {
     match (doc) {
         .Num(text) => finite(text.toFloat(), path),
@@ -912,7 +846,7 @@ export fn asFloat(doc: Json, path: Str): Result<Float, ProtoError> {
     }
 }
 
-/// The same, for a `float` field: the value has to survive single precision.
+/// Decodes a `float` from proto3 JSON, rejecting finite values outside `F32` range.
 export fn asFloat32(doc: Json, path: Str): Result<Float, ProtoError> {
     let x = asFloat(doc, path)?;
     // NaN and the two infinities are values a `float` holds, so the range check
@@ -928,8 +862,7 @@ export fn asFloat32(doc: Json, path: Str): Result<Float, ProtoError> {
     }
 }
 
-/// A written-out number that overflowed to an infinity is a number the type
-/// cannot hold, and proto3 JSON says so rather than rounding to infinity.
+// Rejects parsed floats that overflowed to infinity.
 fn finite(x: Option<Float>, path: Str): Result<Float, ProtoError> {
     match (x) {
         .Some(x) => {
@@ -943,7 +876,6 @@ fn finite(x: Option<Float>, path: Str): Result<Float, ProtoError> {
     }
 }
 
-/// Built rather than named: the language has no literal for either.
 fn infinity(): Float {
     1.0 / 0.0
 }
@@ -966,10 +898,7 @@ export fn asStr(doc: Json, path: Str): Result<Str, ProtoError> {
     }
 }
 
-/// A `bytes` field: base64, in either alphabet and with the padding optional.
-///
-/// `core/bytes` writes and reads the standard alphabet, always padded. proto3
-/// JSON has to accept both, so the translation lives here.
+/// Decodes a `bytes` field from standard or URL-safe base64 (padding optional).
 export fn asBytes<C: Allocator>(
     ctx: C,
     doc: Json,
@@ -993,7 +922,7 @@ export fn asBytes<C: Allocator>(
 
 let PAD: Str = "===";
 
-/// A map field's object, as its members.
+/// Returns the key-value members of a JSON object.
 export fn asObject(doc: Json, path: Str): Result<[(Str, Json)], ProtoError> {
     match (doc) {
         .Object(members) => .Ok(members),
@@ -1001,7 +930,7 @@ export fn asObject(doc: Json, path: Str): Result<[(Str, Json)], ProtoError> {
     }
 }
 
-/// A `bool` map key, which JSON writes as the text `true` or `false`.
+/// Parses a `"true"` or `"false"` JSON map key.
 export fn asBoolKey(name: Str, path: Str): Result<Bool, ProtoError> {
     if (name == "true") {
         .Ok(true)
@@ -1019,19 +948,18 @@ export fn asArray(doc: Json, path: Str): Result<[Json], ProtoError> {
     }
 }
 
-/// A member's own path, for the error a reader deeper down will raise.
+/// Appends `.name` to a JSON diagnostic path.
 export fn at<C: Allocator>(ctx: C, path: Str, name: Str): Str {
     str.format(ctx, "${path}.${name}")
 }
 
-/// An element's path.
+/// Appends `[i]` to a JSON diagnostic path.
 export fn index<C: Allocator>(ctx: C, path: Str, i: Int): Str {
     str.format(ctx, "${path}[${i}]")
 }
 
 // -----------------------------------------------------------------------------
-/// A writer's refusal, moved under the member `name`: `$.x` becomes `$.name.x`.
-/// A generated writer builds a path only once something has failed.
+/// Prefixes an `Unwritable` error path with `.name`.
 export fn inMember<C: Allocator>(
     ctx: C,
     written: Result<Json, ProtoError>,
@@ -1045,7 +973,7 @@ export fn inMember<C: Allocator>(
     }
 }
 
-/// The same, under element `i` of an array: `$.x` becomes `$[i].x`.
+/// Prefixes an `Unwritable` error path with `[i]`.
 export fn inElement<C: Allocator>(
     ctx: C,
     written: Result<Json, ProtoError>,
@@ -1059,12 +987,12 @@ export fn inElement<C: Allocator>(
     }
 }
 
-/// `path`, which starts at `$`, starting at `prefix` instead.
+// Replaces the leading `$` of `path` with `prefix`.
 fn under<C: Allocator>(ctx: C, prefix: Str, path: Str): Str {
     prefix.concat(ctx, path.slice(1, path.length()))
 }
 
-/// A refusal at `$`, which an enclosing writer moves to where the value is.
+// Returns an `Unwritable` error at root `$`.
 fn unwritable(reason: Str): Result<Json, ProtoError> {
     .Err(.Unwritable { path: "$", reason: reason })
 }
@@ -1077,8 +1005,7 @@ fn unwritable(reason: Str): Result<Json, ProtoError> {
 // `core/proto/timestamp`, `core/proto/field_mask` and `core/proto/struct` call
 // them. A writer refuses what its form cannot say, as protobuf's own do.
 
-/// The member of an object, `null` included. A `google.protobuf.Value` and a
-/// `NullValue` hold `null` as a value, so for those fields it is not absence.
+/// Returns object member `name` or `alternate`, preserving `null` values (for `Value`/`NullValue`).
 export fn memberKeepingNull(doc: Json, name: Str, alternate: Str): Option<Json> {
     match (doc.get(name)) {
         .Some(v) => .Some(v),
@@ -1086,9 +1013,7 @@ export fn memberKeepingNull(doc: Json, name: Str, alternate: Str): Option<Json> 
     }
 }
 
-/// A `Duration`, as `"1.5s"`: seconds, then a fraction of 3, 6 or 9 digits if
-/// there is one, then `s`. Refused past ten thousand years either way, or when
-/// `nanos` is not a fraction of a second with the sign `seconds` has.
+/// Encodes a `Duration` as `"1.5s"`. Rejects values outside `±10,000` years or mismatched signs.
 export fn jsonDuration<C: Allocator>(
     ctx: C,
     seconds: Int,
@@ -1108,11 +1033,10 @@ export fn jsonDuration<C: Allocator>(
     }
 }
 
-/// The largest duration proto3 JSON writes: ten thousand years of seconds.
+// Max duration seconds (±10,000 years).
 let MAX_DURATION: Int = 315576000000;
 
-/// A `Duration` read from its string, as `(seconds, nanos)`, both with the
-/// duration's sign.
+/// Decodes a proto3 JSON duration string into `(seconds, nanos)`.
 export fn asDuration<C: Allocator>(
     ctx: C,
     doc: Json,
@@ -1152,8 +1076,7 @@ export fn asDuration<C: Allocator>(
     }
 }
 
-/// `12.5` as `(12, 500000000)`: whole digits, then optionally a point and one
-/// to nine more. Twelve whole digits at most, which is past any range here.
+// Parses an unsigned decimal seconds string into `(seconds, nanos)`.
 fn decimal<C: Allocator>(ctx: C, text: Str): Option<(Int, Int)> {
     let (whole, part, pointed) = match (text.splitOnce(".")) {
         .Some((a, b)) => (a, b, true),
@@ -1171,8 +1094,7 @@ fn decimal<C: Allocator>(ctx: C, text: Str): Option<(Int, Int)> {
     }
 }
 
-/// A fraction of a second, as the shortest of 3, 6 or 9 digits that is exact,
-/// with its point; nothing for a whole number.
+// Formats nanoseconds as `.mmm`, `.uuuuuu`, `.nnnnnnnnn`, or `""`.
 fn fraction<C: Allocator>(ctx: C, n: Int): Str {
     if (n == 0) {
         ""
@@ -1189,14 +1111,12 @@ fn digits<C: Allocator>(ctx: C, n: Int, width: Int): Str {
     str.fromInt(ctx, n).padStart(ctx, width, '0')
 }
 
-/// The earliest and latest instants proto3 JSON writes: 0001-01-01T00:00:00Z
-/// and 9999-12-31T23:59:59Z, in seconds from the epoch.
+// Timestamp bounds: 0001-01-01T00:00:00Z to 9999-12-31T23:59:59Z.
 let MIN_TIMESTAMP: Int = -62135596800;
 
 let MAX_TIMESTAMP: Int = 253402300799;
 
-/// A `Timestamp`, as RFC 3339 in UTC: `1970-01-01T00:00:10.500Z`. Refused
-/// outside the years 1 to 9999, or with `nanos` outside a second.
+/// Encodes a `Timestamp` as UTC RFC 3339 (`"1970-01-01T00:00:10.500Z"`). Rejects years outside `1..=9999`.
 export fn jsonTimestamp<C: Allocator>(
     ctx: C,
     seconds: Int,
@@ -1230,8 +1150,7 @@ fn rfc3339<C: Allocator>(ctx: C, seconds: Int, nanos: Int): Json {
     )
 }
 
-/// A day number from the epoch as `(year, month, day)`, in the proleptic
-/// Gregorian calendar.
+// Converts Unix epoch days to `(year, month, day)`.
 fn civil(days: Int): (Int, Int, Int) {
     let z = days + 719468;
     let era = number.divideFloor(z, 146097);
@@ -1245,7 +1164,7 @@ fn civil(days: Int): (Int, Int, Int) {
     (if (m <= 2) { y + 1 } else { y }, m, d)
 }
 
-/// The inverse: a date's day number from the epoch.
+// Converts `(year, month, day)` to Unix epoch days.
 fn dayNumber(year: Int, month: Int, day: Int): Int {
     let y = if (month <= 2) { year - 1 } else { year };
     let era = number.divideFloor(y, 400);
@@ -1267,9 +1186,7 @@ fn daysIn(year: Int, month: Int): Int {
     }
 }
 
-/// A `Timestamp` read from RFC 3339, as `(seconds, nanos)` from the epoch in
-/// UTC. The `T` and the `Z` are capitals, an offset is `+hh:mm` or `-hh:mm`,
-/// and the instant has to fall between the years 1 and 9999.
+/// Decodes an RFC 3339 timestamp string into UTC `(seconds, nanos)`.
 export fn asTimestamp<C: Allocator>(
     ctx: C,
     doc: Json,
@@ -1356,7 +1273,7 @@ fn instant<C: Allocator>(ctx: C, text: Str): Option<(Int, Int)> {
     }
 }
 
-/// `Z`, `+hh:mm` or `-hh:mm`, as seconds east of UTC.
+// Parses `Z`, `+hh:mm`, or `-hh:mm` into seconds east of UTC.
 fn zoneSeconds(zone: Str): Option<Int> {
     if (zone == "Z") {
         .Some(0)
@@ -1381,8 +1298,7 @@ fn zoneSeconds(zone: Str): Option<Int> {
     }
 }
 
-/// The digits from `start` to `end` as a number, if they are all digits. Every
-/// caller has checked the text is long enough.
+// Parses `text[start..end]` as an unsigned integer.
 fn number(text: Str, start: Int, end: Int): Option<Int> {
     let part = text.slice(start, end);
     if (allDigits(part, 0)) { part.toInt() } else { .None }
@@ -1395,10 +1311,7 @@ fn digitsEnd(text: Str, i: Int): Int {
     }
 }
 
-/// A `FieldMask`, as its paths in lowerCamelCase joined by commas.
-///
-/// A path that would not read back as itself is refused: one with a capital,
-/// or an `_` not followed by a lowercase letter.
+/// Encodes `FieldMask` paths as comma-separated lowerCamelCase. Rejects non-round-trippable paths.
 export fn jsonFieldMask<C: Allocator>(ctx: C, paths: [Str]): Result<Json, ProtoError> {
     let camel = paths.foldResultCtx(
         ctx,
@@ -1418,13 +1331,12 @@ export fn jsonFieldMask<C: Allocator>(ctx: C, paths: [Str]): Result<Json, ProtoE
     .Ok(Json.Str(camel.join(ctx, ",")))
 }
 
-/// protoc's rule: an `_` and the lowercase letter after it become that letter
-/// in capitals.
+// Converts a snake_case field mask path to lowerCamelCase.
 fn camelPath<C: Allocator>(ctx: C, path: Str): Option<Str> {
     camelFrom(ctx, path.chars(ctx), 0, false, list.empty<Char>())
 }
 
-/// `chars` from `i`, onto `out`. `up` is whether the last one was an `_`.
+// Accumulates lowerCamelCase characters; `up` marks a pending `_`.
 fn camelFrom<C: Allocator>(
     ctx: C,
     chars: [Char],
@@ -1452,8 +1364,7 @@ fn camelFrom<C: Allocator>(
     }
 }
 
-/// A `Value`'s number. JSON has none for NaN or the infinities, and a `Value`,
-/// unlike a `double` field, has no string to spell them as.
+/// Encodes a finite `google.protobuf.Value` number, rejecting `NaN` and infinities.
 export fn jsonNumber<C: Allocator>(ctx: C, x: Float): Result<Json, ProtoError> {
     if (math.isNan(x) || x > number.maxValue<F64>() || x < number.minValue<F64>()) {
         unwritable("a number JSON cannot hold")
@@ -1462,9 +1373,7 @@ export fn jsonNumber<C: Allocator>(ctx: C, x: Float): Result<Json, ProtoError> {
     }
 }
 
-/// A `FieldMask` read back: each comma-separated path from lowerCamelCase to
-/// the schema's snake_case. An underscore in a path is refused, because no
-/// field name writes one in this form.
+/// Decodes a comma-separated lowerCamelCase `FieldMask` string into snake_case paths.
 export fn asFieldMask<C: Allocator>(
     ctx: C,
     doc: Json,

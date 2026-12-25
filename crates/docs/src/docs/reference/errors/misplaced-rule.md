@@ -31,6 +31,4 @@ platform {
 }
 ```
 
-Any depth works, so `//tools/db/schema` is a tool too. `platform/effect/` holds
-effect packages, so no platform lives there. A library or a binary may live
-beside either rule, and anywhere else.
+Nested paths like `//tools/db/schema` are valid. Reserve `platform/effect/` for effect packages rather than platform rules.

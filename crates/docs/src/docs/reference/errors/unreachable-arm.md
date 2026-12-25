@@ -19,5 +19,4 @@ fn describe(o: Option<Int>): Int {
 }
 ```
 
-A guarded arm covers nothing, because its guard may fail. The usual cause is an
-arm in the wrong place, and a dead arm reads as handled.
+Guarded arms never make later arms unreachable because their guards can fail.

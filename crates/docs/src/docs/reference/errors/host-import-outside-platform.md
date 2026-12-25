@@ -10,9 +10,11 @@ fix: take the platform's host as the entry's parameter, `export fn main(host: Na
 error: "platform/host" is importable only by a platform [host-import-outside-platform]
 ```
 
-## What to do
+```buri fail code=host-import-outside-platform
+from "platform/host" import { HostStdout };
+```
 
-Take the host as the entry's parameter and bind its fields:
+Bind fields from the entry's host parameter instead, or use `platform/effect/testing` in tests:
 
 ```buri
 from "core/io" import * as io;
@@ -26,12 +28,4 @@ export fn main(host: NodeHost): Result<(), Str> {
     };
     io.println(ctx, "hello").mapErr(fn(_e) => "could not write")
 }
-```
-
-A test binds test implementations from `platform/effect/testing` instead.
-
-## A program that provokes it
-
-```buri fail code=host-import-outside-platform
-from "platform/host" import { HostStdout };
 ```

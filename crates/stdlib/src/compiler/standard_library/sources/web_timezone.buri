@@ -1,4 +1,4 @@
-//! web/timezone — an instant, read in the reader's own time zone.
+//! web/timezone: convert instants to the browser's local time zone.
 //!
 //! ```buri
 //! from "core/date" import * as date;
@@ -13,10 +13,8 @@
 //! }
 //! ```
 //!
-//! `core/date` ships no time zone rules, so one fixed offset is right for only
-//! part of a year where the clocks move. The browser has the rules: only `web`
-//! offers `TimeZone`, and `WebHost.timeZone` asks the browser's `Date` for the
-//! offset at each instant. A test binds `web/timezone/testing`'s zone instead.
+//! `WebHost.timeZone` asks the browser's `Date` for the UTC offset at each
+//! instant. Tests can bind `web/timezone/testing` instead.
 
 from "core/date" import * as date;
 from "core/date" import { Zoned };
@@ -24,8 +22,7 @@ from "core/time" import { Instant };
 
 /// The reader's time zone, as the browser keeps it.
 export effect TimeZone {
-    /// How many minutes local time is ahead of UTC at `at`: `-300` in New
-    /// York in January, `-240` in July.
+    /// Minutes local time is ahead of UTC at `at` (e.g. `-300` in New York in January).
     fn offsetMinutes(self, at: Instant): Int;
 }
 

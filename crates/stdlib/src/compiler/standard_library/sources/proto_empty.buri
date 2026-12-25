@@ -1,7 +1,6 @@
-//! Generated from google/protobuf/empty.proto. Not a file to edit: the schema is the source,
-//! and this module is rebuilt from it whenever the schema changes.
+//! Generated from `google/protobuf/empty.proto`. Do not edit directly.
 //!
-//! What the mapping is, and why: `buri docs build/proto`.
+//! See `buri docs build/proto` for the schema mapping.
 
 from "core/bytes" import * as bytes;
 from "core/json" import { Json };
@@ -13,45 +12,35 @@ from "platform/effect" import { Allocator };
 derive Equal, Show for Empty;
 export struct Empty {}
 
-/// Every field at its proto3 default: what a message of no bytes decodes to.
+/// Returns an `Empty` message.
 export fn defaultEmpty(): Empty {
     Empty {}
 }
 
-/// How many bytes `encodeEmpty` writes.
+/// Returns the encoded wire size in bytes (always `0`).
 export fn sizeEmpty(value: Empty): Int {
     let _ = value;
     0
 }
 
-/// `encodeEmpty`, appended to `out`.
+/// Appends the wire encoding of `value` to `out`.
 export fn writeEmpty<C: Allocator>(ctx: C, out: [U8], value: Empty): [U8] {
     let _ = value;
     let _ = ctx;
     out
 }
 
-/// The protobuf wire encoding, fields in schema order.
-///
-/// A singular field holding its default is omitted, which is what proto3
-/// calls the canonical encoding; a field that tracks presence and is set is
-/// written whatever it holds, because that is the difference presence buys.
+/// Encodes `value` to protobuf wire bytes.
 export fn encodeEmpty<C: Allocator>(ctx: C, value: Empty): [U8] {
     writeEmpty(ctx, list.empty<U8>(), value)
 }
 
-/// Reads one message. A field this schema does not know is skipped, which is
-/// proto3's forward compatibility and the whole of it.
+/// Decodes an `Empty` message from protobuf wire bytes, skipping unknown fields.
 export fn decodeEmpty<C: Allocator>(ctx: C, b: [U8]): Result<Empty, ProtoError> {
     readEmpty(ctx, b, 0, b.length(), 0, defaultEmpty())
 }
 
-/// Reads one message *on top of* another.
-///
-/// A singular message field that arrives twice is merged rather than
-/// replaced — the specification says so, and it is what makes a message
-/// splittable across two encodings of itself. Every other kind of field
-/// takes the later value, which merging also does.
+/// Decodes protobuf wire bytes and merges them into `into`.
 export fn mergeEmpty<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -60,8 +49,7 @@ export fn mergeEmpty<C: Allocator>(
     readEmpty(ctx, b, 0, b.length(), 0, into)
 }
 
-/// Reads the fields between `at` and `end` on top of `acc`, in place. An
-/// error's offset counts from `base`, where the message starts.
+/// Reads fields in `b[at..end]` into `acc`, reporting error offsets from `base`.
 export fn readEmpty<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -79,12 +67,7 @@ export fn readEmpty<C: Allocator>(
     }
 }
 
-/// The proto3 JSON mapping — which is *not* `derive ToJson`'s. A 64-bit
-/// integer is a string, `bytes` is base64, an enum is its value's name, and
-/// a oneof's case is an ordinary member of this object.
-///
-/// A value proto3 JSON cannot write, such as a `Duration` past ten
-/// thousand years, is an `.Unwritable` naming where it is.
+/// Encodes `value` as an empty proto3 JSON object.
 export fn encodeEmptyJson<C: Allocator>(
     ctx: C,
     value: Empty,
@@ -94,14 +77,12 @@ export fn encodeEmptyJson<C: Allocator>(
     .Ok(Json.Object(list.empty<(Str, Json)>()))
 }
 
-/// Reads a proto3 JSON document. An absent member and a `null` one mean the
-/// same thing, which is what the mapping says.
+/// Decodes an `Empty` message from a proto3 JSON object.
 export fn decodeEmptyJson<C: Allocator>(ctx: C, doc: Json): Result<Empty, ProtoError> {
     decodeEmptyJsonAt(ctx, doc, "$")
 }
 
-/// The same, from somewhere inside a larger document, so that an error names
-/// a place a reader can find.
+/// Decodes an `Empty` message from a proto3 JSON object at `path`.
 export fn decodeEmptyJsonAt<C: Allocator>(
     ctx: C,
     doc: Json,

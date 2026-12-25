@@ -17,10 +17,4 @@ fn zero(): Meters {
 }
 ```
 
-An editor's quick fix and `buri lint --fix` both write the `;` for you, unless
-the next statement starts on the same line. There a word may be out of place
-rather than a `;` missing, so the edit is yours to choose.
-
-A declaration ends with `;` unless its last token is a `}`. So `let`, `type`,
-`derive`, an import and a tuple struct end with `;`, while a `fn`, a `struct`
-with fields, an `enum`, a `trait` and an `impl` end with `}`.
+Declarations that do not end with `}` require `;` (`let`, `type`, `derive`, imports, and tuple structs). `buri lint --fix` and the editor quick fix insert it.

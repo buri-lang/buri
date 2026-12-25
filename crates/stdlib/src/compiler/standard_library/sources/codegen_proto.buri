@@ -1,11 +1,8 @@
-//! std/codegen/proto — a `.proto` schema, as a Buri module.
+//! Code generator turning `.proto` schemas into Buri modules.
 //!
-//! [`emit`] is the generator: hand it a `core/codegen` request and it answers
-//! one module per schema in it. [`generate`] does the same work on one schema
-//! `std/codegen/proto/schema` has already read.
-//!
-//! The mapping is normative and written down in
-//! `crates/docs/src/docs/reference/build/proto.md`. In summary:
+//! [`emit`] handles a `core/codegen` request; [`generate`] compiles a single
+//! parsed schema. See `crates/docs/src/docs/reference/build/proto.md` for the
+//! full mapping:
 //!
 //! ```text
 //! message Person                  -> struct Person, derive Equal, Show
@@ -18,14 +15,8 @@
 //! enum Colour                     -> enum Colour, plus Unrecognized(Int)
 //! ```
 //!
-//! **Every node carries the declaration it came from.** A struct carries its
-//! `message`'s span, a field's name the span of the `.proto` field, a variant
-//! the span of its value. That is what makes go-to-definition on `Person.name`
-//! land on `string name = 1;`. A node no declaration is behind — a binding
-//! inside a codec — takes `ast.nowhere()`.
-//!
-//! The codecs are *generated Buri* rather than a walk over a descriptor. What
-//! every schema shares lives in `core/proto`.
+//! Generated AST nodes keep their source `.proto` spans for go-to-definition,
+//! and shared runtime helpers live in `core/proto`.
 
 from "core/buri/ast" import * as ast;
 from "core/codegen" import { Diagnostic, Request, Response };
@@ -41,9 +32,7 @@ from "std/codegen/proto/wellknown" import * as wellknown;
 // Names
 // -----------------------------------------------------------------------------
 
-/// Every word a Buri identifier may not be: the keywords, and the words
-/// reserved for a future version. A field called `type` becomes `type_`; its
-/// JSON name is untouched, because the document is not ours to rename.
+// Reserved Buri keywords escaped with a trailing `_`.
 let TAKEN: [Str] = [
     "as",
     "const",
@@ -93,9 +82,8 @@ let TAKEN: [Str] = [
     "yield",
 ];
 
-/// protoc's rule, exactly: drop each `_` and capitalise what follows it.
-///
-/// Nothing else changes case, so a schema's `URL` stays `URL`.
+/// Converts `snake_case` to `camelCase` using protoc's rule (drops `_` and
+/// uppercases the following character).
 export fn camelCase<C: Allocator>(ctx: C, name: Str): Str {
     let seed: ([Char], Bool) = ([], false);
     let out = name
@@ -117,12 +105,12 @@ export fn camelCase<C: Allocator>(ctx: C, name: Str): Str {
     str.fromChars(ctx, out.0)
 }
 
-/// A name a Buri declaration may carry: a keyword gets a trailing underscore.
+/// Appends `_` if `name` is a Buri keyword.
 export fn escape<C: Allocator>(ctx: C, name: Str): Str {
     if (TAKEN.contains(name)) { name.concat(ctx, "_") } else { name }
 }
 
-/// `pick` -> `Pick`, for the enum a `oneof` becomes and for its cases.
+/// Uppercases the first character of `name` (for `oneof` enum and variant names).
 export fn upperFirst<C: Allocator>(ctx: C, name: Str): Str {
     match (name.charAt(0)) {
         .None => name,
@@ -136,35 +124,27 @@ export fn upperFirst<C: Allocator>(ctx: C, name: Str): Str {
 // The type table
 // -----------------------------------------------------------------------------
 
-/// Whether a declared type is a message or an enum. The two take different
-/// wire types, different codecs and different defaults.
+/// Whether a declared protobuf type is a message or an enum.
 export enum Kind {
     Message,
     Enum,
 }
 
-/// One declared type, wherever it came from.
+/// Metadata for a declared protobuf message or enum.
 export struct Entry {
-    /// The Buri name: nesting flattened with `_`.
+    /// Flattened Buri type name (nesting joined with `_`).
     export buri: Str,
     export kind: Kind,
-    /// The generated module this type lives in, when it is not this one.
+    /// Generated module path when imported from another `.proto` file.
     export inModule: Option<Str>,
-    /// An enum's zero value, which is its default and what an unrecognised
-    /// number decodes to.
+    /// Default zero variant name for an enum.
     export zero: Option<Str>,
-    /// Where it was declared. The file is what a diagnostic naming two of them
-    /// prints; the span is only pointable for a type declared here.
+    /// Source declaration origin.
     export origin: ast.Origin,
-    /// The name protobuf knows it by, `google.protobuf.Duration`: what marks a
-    /// well-known type.
+    /// Fully-qualified protobuf name (for example `google.protobuf.Duration`).
     export full: Str,
 }
 
-/// The file a diagnostic names when it says where a type was declared.
-///
-/// The module path for a type reached through an import, and the input's own
-/// path for one declared here.
 fn declaredIn(e: Entry): Str {
     match (e.inModule) {
         .Some(m) => m,
@@ -172,32 +152,23 @@ fn declaredIn(e: Entry): Str {
     }
 }
 
-/// Whether two entries are the same declaration reached twice, rather than two
-/// declarations claiming one name.
 fn sameAs(a: Entry, b: Entry): Bool {
     a.buri == b.buri && a.origin.file == b.origin.file
 }
 
-/// Every message and enum a set of schemas declares, under every name a field
-/// could reasonably use to reach it.
+/// Index of all messages and enums across a set of schemas.
 ///
-/// A name can be claimed twice, and the two ways that happens are not the same
-/// mistake:
-///
-/// * a **fully-qualified** name claimed twice is a duplicate declaration, and
-///   one of the two files has to change;
-/// * a **short** name claimed by two packages is ordinary ambiguity, which is
-///   only a problem where a field actually reaches through it — so it is
-///   recorded here and reported at the use.
+/// Tracks fully-qualified collisions in `duplicates` and ambiguous short names
+/// in `ambiguous` (reported only if referenced).
 export struct Table {
     export byName: OrderedMap<Str, Entry>,
-    /// Short keys two different declarations both claim, with both of them.
+    /// Short names claimed by multiple declarations.
     export ambiguous: OrderedMap<Str, [Entry]>,
-    /// Fully-qualified names declared twice: the name, and the two entries.
+    /// Fully-qualified names declared more than once.
     export duplicates: [(Str, Entry, Entry)],
 }
 
-/// A table nothing has been collected into.
+/// Returns an empty type `Table`.
 export fn emptyTable(): Table {
     Table {
         byName: orderedmap.empty<Str, Entry>(),
@@ -206,8 +177,6 @@ export fn emptyTable(): Table {
     }
 }
 
-/// One key, for one entry. `qualified` says whether the key is the whole of a
-/// type's name or an abbreviation of it.
 fn addKey<C: Allocator>(
     ctx: C,
     t: Table,
@@ -247,8 +216,6 @@ fn addKey<C: Allocator>(
     }
 }
 
-/// Every name a field could reach this type by, widest first. The first is the
-/// whole of it; the rest are abbreviations another package may also be using.
 fn keysFor<C: Allocator>(ctx: C, scope: [Str], name: Str, package: Str): [(Str, Bool)] {
     let relative = scope.push(ctx, name).join(ctx, ".");
     let short: [(Str, Bool)] = if (relative == name) { [] } else { [(name, false)] };
@@ -263,7 +230,6 @@ fn keysFor<C: Allocator>(ctx: C, scope: [Str], name: Str, package: Str): [(Str, 
     }
 }
 
-/// A declaration's fully qualified name.
 fn fullName<C: Allocator>(ctx: C, package: Str, path: [Str]): Str {
     let relative = path.join(ctx, ".");
     if (package.isEmpty()) {
@@ -336,8 +302,8 @@ fn addMessageTo<C: Allocator>(
         )
 }
 
-/// Every type one schema declares, under every name that reaches it.
-/// `inModule` is `.None` for the schema being generated.
+/// Registers all types declared in `s` into `t`. Pass `.None` for `inModule`
+/// when collecting the current schema.
 export fn collect<C: Allocator>(
     ctx: C,
     t: Table,
@@ -360,10 +326,8 @@ export fn collect<C: Allocator>(
         )
 }
 
-/// proto's name resolution: a leading `.` is absolute, and everything else is
-/// tried from the innermost enclosing message outward. It answers the key it
-/// matched as well as the entry, since trustworthiness depends on which name
-/// found it.
+/// Resolves a protobuf type name (absolute if starting with `.`, otherwise
+/// innermost enclosing scope outward), returning the matched key and entry.
 export fn resolveName<C: Allocator>(
     ctx: C,
     t: Table,
@@ -423,7 +387,7 @@ fn lookup(t: Table, key: Str): Option<(Str, Entry)> {
     }
 }
 
-/// The declarations a key names, when it names more than one.
+/// Returns the conflicting entries if `key` is ambiguous in `t`.
 export fn ambiguity(t: Table, key: Str): Option<[Entry]> {
     t.ambiguous.get(key)
 }
@@ -432,11 +396,8 @@ export fn ambiguity(t: Table, key: Str): Option<[Entry]> {
 // What an enum is worth
 // -----------------------------------------------------------------------------
 
-/// The variant an open enum keeps an unrecognised number in.
-///
-/// Editions enums are OPEN by default, and an open enum's contract is that a
-/// value the schema does not know *survives*. A schema may declare a value
-/// called `Unrecognized`, and its meaning wins over this one.
+/// Returns the variant name for unknown enum values (`Unrecognized`, suffixed
+/// with `_` if that name is taken).
 export fn unrecognizedName<C: Allocator>(ctx: C, e: schema.Enum): Str {
     grow(ctx, e.values.mapCtx(ctx, fn(c, v) => escape(c, v.name)), "Unrecognized")
 }
@@ -445,8 +406,7 @@ fn grow<C: Allocator>(ctx: C, taken: [Str], name: Str): Str {
     if (taken.contains(name)) { grow(ctx, taken, name.concat(ctx, "_")) } else { name }
 }
 
-/// What an unset field of this enum means: the zero value, or the first where
-/// the schema declares no zero.
+/// Returns the enum's zero variant name, or its first variant if none is 0.
 export fn zeroValue<C: Allocator>(ctx: C, e: schema.Enum): Option<Str> {
     let chosen = e.values.find(fn(v) => v.number == 0).or(e.values.first());
     match (chosen) {
@@ -455,7 +415,7 @@ export fn zeroValue<C: Allocator>(ctx: C, e: schema.Enum): Option<Str> {
     }
 }
 
-/// The codecs that come with a type, which is what an import of it must name.
+/// Returns the generated codec function names exported alongside `entry`.
 export fn codecNames<C: Allocator>(ctx: C, entry: Entry): [Str] {
     let n = entry.buri;
     match (entry.kind) {
@@ -480,9 +440,7 @@ export fn codecNames<C: Allocator>(ctx: C, entry: Entry): [Str] {
     }
 }
 
-/// The module a schema import names: an import is written from the repository
-/// root, exactly as protoc's `-I.` resolves one, so
-/// `import "proto/address.proto";` is the module `//proto/address.proto`.
+/// Maps a `.proto` import path to its generated Buri module path (`//...`).
 export fn importModulePath<C: Allocator>(ctx: C, path: Str): Str {
     let trimmed = if (path.startsWith("./")) {
         path.slice(2, path.length())
@@ -498,13 +456,13 @@ export fn importModulePath<C: Allocator>(ctx: C, path: Str): Str {
 // A field, resolved
 // -----------------------------------------------------------------------------
 
-/// Where a field's type landed.
+/// Resolved type of a protobuf field.
 export enum FieldType {
     Scalar(schema.Scalar),
     Named(Entry),
 }
 
-/// The keyword a schema writes this scalar as.
+/// Returns the `.proto` keyword for scalar `s`.
 export fn scalarName(s: schema.Scalar): Str {
     match (s) {
         .Int32 => "int32",
@@ -525,7 +483,6 @@ export fn scalarName(s: schema.Scalar): Str {
     }
 }
 
-/// The wire type this field's values carry, by the name `core/proto` gives it.
 fn wireName(t: FieldType): Str {
     match (t) {
         .Scalar(s) => {
@@ -549,14 +506,10 @@ fn wireName(t: FieldType): Str {
     }
 }
 
-/// A repeated field of this type is packed by default. Nothing
-/// length-delimited is: packing strings would be indistinguishable from one
-/// long string.
 fn packable(t: FieldType): Bool {
     wireName(t) != "LEN"
 }
 
-/// The Buri type one value of this field has, before its label is applied.
 fn baseType(t: FieldType): ast.Type {
     match (t) {
         .Scalar(s) => {
@@ -577,37 +530,33 @@ fn baseType(t: FieldType): ast.Type {
     }
 }
 
-/// A field with its type resolved and its two names settled.
+/// A protobuf field with its type, names, and presence resolved.
 export struct ResolvedField {
-    /// The Buri field or variant name.
+    /// Buri field or variant name.
     export name: Str,
-    /// The name proto3 JSON writes. The same string unless it collided with a
-    /// Buri keyword.
+    /// LowerCamelCase JSON field name.
     export json: Str,
-    /// The name the schema wrote, which proto3 JSON also *accepts* on the way
-    /// in. The same string as `json` for a name that is already camel.
+    /// Original `.proto` field name (also accepted when decoding JSON).
     export declared: Str,
     export number: Int,
     export label: schema.Label,
     export ty: FieldType,
-    /// Resolved against the field, the message and the file, in that order.
-    /// `EXPLICIT` — the edition's default — is what makes a singular field an
-    /// `Option`.
+    /// Effective field presence (`Explicit` makes singular fields `Option`).
     export presence: schema.Presence,
-    /// Whether a repeated field of a packable type is written packed.
+    /// Whether repeated packable fields encode packed.
     export packed: Bool,
-    /// The `.proto` declaration this field came from.
+    /// Source `.proto` declaration origin.
     export origin: ast.Origin,
 }
 
-/// A `oneof`, resolved.
+/// A resolved `oneof` group.
 export struct ResolvedOneof {
-    /// The Buri field on the enclosing struct.
+    /// Buri field name on the enclosing struct.
     export field: Str,
-    /// The Buri enum the cases became.
+    /// Generated Buri enum name for the cases.
     export enumName: Str,
     export cases: [ResolvedField],
-    /// The `oneof` declaration this came from.
+    /// Source `oneof` declaration origin.
     export origin: ast.Origin,
 }
 
@@ -618,7 +567,6 @@ export fn isRepeated(f: ResolvedField): Bool {
     }
 }
 
-/// The key's scalar, for a `map<K, V>` field. `f.ty` is then `V`.
 fn mapKey(f: ResolvedField): Option<schema.Scalar> {
     match (f.label) {
         .Map(k) => .Some(k),
@@ -626,8 +574,6 @@ fn mapKey(f: ResolvedField): Option<schema.Scalar> {
     }
 }
 
-/// One of the two fields of a map's entry message: the key, numbered 1, or the
-/// value, numbered 2. Both are always written, so neither tracks presence.
 fn entryField(f: ResolvedField, number: Int, t: FieldType): ResolvedField {
     ResolvedField {
         ..f,
@@ -639,7 +585,6 @@ fn entryField(f: ResolvedField, number: Int, t: FieldType): ResolvedField {
     }
 }
 
-/// What an entry holds when the wire leaves a key or a value out.
 fn zeroOf<C: Allocator>(ctx: C, f: ResolvedField, t: FieldType): ast.Expr {
     match (t) {
         .Named(e) => {
@@ -666,7 +611,6 @@ fn emptyMap(f: ResolvedField, k: schema.Scalar): ast.Expr {
     )
 }
 
-/// A four-parameter lambda whose accumulator carries a written type.
 fn lam4(c: Str, acc: Str, accTy: ast.Type, a: Str, b: Str, body: ast.Expr): ast.Expr {
     ex(
         .Lambda(
@@ -698,11 +642,7 @@ fn isMessageField(f: ResolvedField): Bool {
     }
 }
 
-/// Whether the Buri field is an `Option`.
-///
-/// Under editions `features.field_presence` is EXPLICIT unless something says
-/// otherwise, so a singular field is an `Option` by default. A message field
-/// tracks presence whatever the feature says.
+/// Returns `true` if `f` maps to `Option<T>` (singular message or explicit presence).
 export fn isOptional(f: ResolvedField): Bool {
     let explicit = match (f.presence) {
         .Explicit => true,
@@ -771,7 +711,6 @@ fn callName(name: Str, args: [ast.Expr]): ast.Expr {
     callOf(id(name), args)
 }
 
-/// `module.name(args)`, for the imports the generated module makes.
 fn nsCall(space: Str, name: Str, args: [ast.Expr]): ast.Expr {
     callOf(dot(id(space), name), args)
 }
@@ -852,12 +791,10 @@ fn dotP(name: Str, payload: [ast.Payload]): ast.Pattern {
     patOf(.Path(nm(name), true, payload))
 }
 
-/// `.None`
 fn dotP0(name: Str): ast.Pattern {
     dotP(name, [])
 }
 
-/// `.Some(x)`
 fn dotP1(name: Str, inner: Str): ast.Pattern {
     dotP(name, [.Tuple([bindP(inner)])])
 }
@@ -882,8 +819,6 @@ fn lam2(a: Str, b: Str, body: ast.Expr): ast.Expr {
     ex(.Lambda([lambdaP(a), lambdaP(b)], [], [body]))
 }
 
-/// A lambda whose accumulator carries a written type, which is what a fold
-/// over an empty list needs to have one.
 fn foldLambda(a: Str, b: Str, accTy: ast.Type, c: Str, body: ast.Expr): ast.Expr {
     ex(
         .Lambda(
@@ -894,8 +829,6 @@ fn foldLambda(a: Str, b: Str, accTy: ast.Type, c: Str, body: ast.Expr): ast.Expr
     )
 }
 
-/// The `else` of an `if`: a chained `if` stays bare so the printer writes
-/// `else if`, and anything else takes braces.
 fn elseOf(e: ast.Expr): ast.Expr {
     match (e.kind) {
         .If(_cond, _then, _otherwise) => e,
@@ -911,7 +844,6 @@ fn genericE(base: ast.Expr, args: [ast.Type]): ast.Expr {
     ex(.Generic([base], args))
 }
 
-/// `list.empty<T>()`
 fn emptyList(elem: ast.Type): ast.Expr {
     callOf(genericE(dot(id("list"), "empty"), [elem]), [])
 }
@@ -924,13 +856,10 @@ fn structE(name: Str, fields: [ast.Init]): ast.Expr {
     ex(.StructLit([id(name)], [], fields))
 }
 
-/// `Name { ..base, f: v }`
 fn structOver(name: Str, base: ast.Expr, fields: [ast.Init]): ast.Expr {
     ex(.StructLit([id(name)], [base], fields))
 }
 
-/// `.BadJson { path: <path>, wanted: "..." }`, wrapped in the `.Err` every use
-/// of it wants.
 fn badJson(path: ast.Expr, wanted: Str): ast.Expr {
     variantCall("Err", [
         ex(
@@ -942,7 +871,6 @@ fn badJson(path: ast.Expr, wanted: Str): ast.Expr {
     ])
 }
 
-/// An `if`/`else if`/`else` chain over expressions.
 fn chainExpr<C: Allocator>(
     ctx: C,
     arms: [(ast.Expr, ast.Expr)],
@@ -951,8 +879,6 @@ fn chainExpr<C: Allocator>(
     arms.reverse(ctx).fold(fn(acc, a) => ifE(a.0, a.1, acc), otherwise)
 }
 
-/// The same over blocks, answering a block — so a chain with no arms is the
-/// `else` on its own rather than a pair of braces around it.
 fn chainBlocks<C: Allocator>(
     ctx: C,
     arms: [(ast.Expr, ast.Block)],
@@ -973,7 +899,6 @@ fn fnItem(d: ast.FnDecl): ast.Item {
     ast.Item { kind: .Fn(d), origin: ast.nowhere() }
 }
 
-/// `<C: Allocator>`, which every generated codec that allocates carries.
 fn allocGeneric(): [ast.GenericParam] {
     [ast.GenericParam { name: nm("C"), bounds: [tyNamed("Allocator")] }]
 }
@@ -1004,8 +929,6 @@ fn resultOf(name: Str): ast.Type {
 // An enum, and its four codecs
 // -----------------------------------------------------------------------------
 
-/// One value of a generated enum: its Buri name, the name the schema wrote,
-/// its number, and the declaration behind it.
 struct Valued {
     buri: Str,
     declared: Str,
@@ -1368,7 +1291,6 @@ fn defaultFn<C: Allocator>(
 // function, so its bytes are written once, straight into the buffer they end
 // up in. A header is a constant, so it is written as literal bytes.
 
-/// The number `core/proto` gives this field's wire type.
 fn wireNumber(t: FieldType): Int {
     let w = wireName(t);
     if (w == "VARINT") {
@@ -1382,7 +1304,6 @@ fn wireNumber(t: FieldType): Int {
     }
 }
 
-/// A header's bytes, as the varint of `number << 3 | wire`.
 fn tagBytes<C: Allocator>(ctx: C, f: ResolvedField, wire: Int): [Int] {
     varintDigits(ctx, f.number * 8 + wire, [])
 }
@@ -1395,7 +1316,6 @@ fn varintDigits<C: Allocator>(ctx: C, v: Int, acc: [Int]): [Int] {
     }
 }
 
-/// `out.push(c, byte)` for each byte of the header.
 fn pushTag<C: Allocator>(
     ctx: C,
     f: ResolvedField,
@@ -1409,8 +1329,6 @@ fn pushTag<C: Allocator>(
     )
 }
 
-/// One value with no header, appended to `out`: an element of a packed field,
-/// or the body of a scalar field.
 fn writeRaw<C: Allocator>(
     ctx: C,
     f: ResolvedField,
@@ -1467,7 +1385,6 @@ fn writeRaw<C: Allocator>(
     }
 }
 
-/// One whole field, header included, appended to `out`.
 fn writeOne<C: Allocator>(
     ctx: C,
     f: ResolvedField,
@@ -1478,7 +1395,6 @@ fn writeOne<C: Allocator>(
     writeRaw(ctx, f, value, pushTag(ctx, f, wireNumber(f.ty), out, c), c)
 }
 
-/// How many bytes [`writeRaw`] writes for `value`.
 fn rawSize<C: Allocator>(ctx: C, f: ResolvedField, value: ast.Expr): ast.Expr {
     match (f.ty) {
         .Scalar(s) => {
@@ -1516,7 +1432,6 @@ fn rawSize<C: Allocator>(ctx: C, f: ResolvedField, value: ast.Expr): ast.Expr {
     }
 }
 
-/// How many bytes [`writeOne`] writes for `value`.
 fn oneSize<C: Allocator>(ctx: C, f: ResolvedField, value: ast.Expr): ast.Expr {
     binE(
         .Add,
@@ -1525,7 +1440,6 @@ fn oneSize<C: Allocator>(ctx: C, f: ResolvedField, value: ast.Expr): ast.Expr {
     )
 }
 
-/// The body of a packed field: its elements, back to back.
 fn packedSize<C: Allocator>(ctx: C, f: ResolvedField, values: ast.Expr): ast.Expr {
     let count = method(values, "length", []);
     let w = wireName(f.ty);
@@ -1541,8 +1455,6 @@ fn packedSize<C: Allocator>(ctx: C, f: ResolvedField, values: ast.Expr): ast.Exp
     }
 }
 
-/// The test that decides whether a singular field is written at all. proto3
-/// omits a field holding its default.
 fn isDefaultTest<C: Allocator>(ctx: C, f: ResolvedField, value: ast.Expr): ast.Expr {
     match (f.ty) {
         .Scalar(s) => {
@@ -1565,9 +1477,6 @@ fn isDefaultTest<C: Allocator>(ctx: C, f: ResolvedField, value: ast.Expr): ast.E
     }
 }
 
-/// One field appended to `out`, or `out` itself where the field writes nothing.
-/// A map field: per entry, in key order, a length-delimited entry message of
-/// the key and the value.
 fn encodeMapPiece<C: Allocator>(ctx: C, f: ResolvedField, k: schema.Scalar): ast.Expr {
     let keyF = entryField(f, 1, .Scalar(k));
     let valF = entryField(f, 2, f.ty);
@@ -1591,7 +1500,6 @@ fn encodeMapPiece<C: Allocator>(ctx: C, f: ResolvedField, k: schema.Scalar): ast
     ])
 }
 
-/// How many bytes [`encodeMapPiece`] appends.
 fn sizeMapPiece<C: Allocator>(ctx: C, f: ResolvedField, k: schema.Scalar): ast.Expr {
     let keyF = entryField(f, 1, .Scalar(k));
     let valF = entryField(f, 2, f.ty);
@@ -1663,8 +1571,6 @@ fn encodeOtherPiece<C: Allocator>(ctx: C, f: ResolvedField): ast.Expr {
     }
 }
 
-/// [`writeOne`] for an implicit-presence field that isn't its default. A bool
-/// that isn't `false` is `true`, so it is written as `1` without asking again.
 fn writeSet<C: Allocator>(
     ctx: C,
     f: ResolvedField,
@@ -1683,7 +1589,6 @@ fn writeSet<C: Allocator>(
     }
 }
 
-/// How many bytes [`encodePiece`] appends.
 fn sizePiece<C: Allocator>(ctx: C, f: ResolvedField): ast.Expr {
     match (mapKey(f)) {
         .Some(k) => sizeMapPiece(ctx, f, k),
@@ -1720,7 +1625,6 @@ fn sizeOtherPiece<C: Allocator>(ctx: C, f: ResolvedField): ast.Expr {
     }
 }
 
-/// A `oneof`: the case it holds, or nothing. `each` is what one case becomes.
 fn oneofPiece<C: Allocator>(
     ctx: C,
     o: ResolvedOneof,
@@ -1861,8 +1765,6 @@ fn namedEntry(t: FieldType): Option<Entry> {
     }
 }
 
-/// What to read at `next`: a `Result` of the raw value and the index just past
-/// it.
 fn readOne(f: ResolvedField): ast.Expr {
     match (f.ty) {
         .Scalar(s) => {
@@ -1972,11 +1874,7 @@ fn readOne(f: ResolvedField): ast.Expr {
     }
 }
 
-/// The raw reading turned into the field's own type.
-///
-/// A 32-bit field truncates: the wire format has one integer encoding, so a
-/// `uint32` field can arrive carrying 2^33, and protobuf reads the low 32
-/// bits.
+// Converts raw wire value to the field's Buri type (truncating 32-bit ints).
 fn adapt<C: Allocator>(ctx: C, f: ResolvedField, raw: ast.Expr): ast.Expr {
     match (f.ty) {
         .Scalar(s) => {
@@ -2015,8 +1913,6 @@ fn adapt<C: Allocator>(ctx: C, f: ResolvedField, raw: ast.Expr): ast.Expr {
     }
 }
 
-/// The same, for one element of a packed field, where the values arrive as a
-/// list rather than one at a time.
 fn adaptPacked<C: Allocator>(ctx: C, f: ResolvedField): ast.Expr {
     let values = id("values");
     match (f.ty) {
@@ -2130,8 +2026,7 @@ fn packedReader(f: ResolvedField): ast.Expr {
     }
 }
 
-/// A singular message field merges into whatever is already there, so two
-/// encodings of one message read as the message they describe together.
+// Existing message value to merge into, or default if unset.
 fn mergeSeed<C: Allocator>(
     ctx: C,
     f: ResolvedField,
@@ -2168,7 +2063,6 @@ fn mergeSeed<C: Allocator>(
     )
 }
 
-/// Where a read value lands in the accumulator.
 fn assignment<C: Allocator>(
     ctx: C,
     f: ResolvedField,
@@ -2198,21 +2092,14 @@ fn assignment<C: Allocator>(
     }
 }
 
-/// The read loop's next step: the rest of the message from `at`, on top of `acc`.
 fn recur(readName: Str, at: ast.Expr, acc: ast.Expr): ast.Expr {
     callName(readName, [id("ctx"), id("b"), at, id("end"), id("base"), acc])
 }
 
-/// Every header case one field answers to: the packed reading of a repeated
-/// numeric field, and the field itself. A writer may send either form, so a
-/// reader takes both.
-/// The reader of one map field's entry messages.
 fn entryName<C: Allocator>(ctx: C, name: Str, f: ResolvedField): Str {
     str.format(ctx, "read${name}_${f.name}Entry")
 }
 
-/// A map field arrives one entry at a time; each is read in place and inserted,
-/// so a key that arrives twice keeps the later value.
 fn mapArm<C: Allocator>(
     ctx: C,
     name: Str,
@@ -2264,9 +2151,7 @@ fn mapArm<C: Allocator>(
     )
 }
 
-/// `readM_fEntry`: the fields of one entry, between `at` and `end`, on top of
-/// the key and the value read so far. A field this entry does not know is
-/// skipped, the way a message's is.
+// Generates `readM_fEntry` for reading one map entry message.
 fn entryFn<C: Allocator>(
     ctx: C,
     name: Str,
@@ -2656,18 +2541,14 @@ fn decodeFns<C: Allocator>(
 // A message: the JSON mapping
 // -----------------------------------------------------------------------------
 
-/// `(Str, Json)`, which is what one member of an object is.
 fn memberTy(): ast.Type {
     ast.Type { kind: .Tuple([tyNamed("Str"), tyNamed("Json")]), origin: ast.nowhere() }
 }
 
-/// `Result<T, ProtoError>`, for any `T`.
 fn resultTy(t: ast.Type): ast.Type {
     tyOf("Result", [t, tyNamed("ProtoError")])
 }
 
-/// One value's JSON: a `Json` for a scalar or an enum, and for a message the
-/// `Result` its writer answers.
 fn jsonOf<C: Allocator>(
     ctx: C,
     f: ResolvedField,
@@ -2706,13 +2587,10 @@ fn jsonOf<C: Allocator>(
     }
 }
 
-/// `[("name", value)]`, the one-member list a written field contributes.
 fn oneMember(name: Str, value: ast.Expr): ast.Expr {
     ex(.Array([ex(.Tuple([strE(name), value]))]))
 }
 
-/// A member's value as a `Json`. A message's writer can refuse, so its
-/// `Result` is moved under `name` and `?` applied.
 fn memberJson<C: Allocator>(
     ctx: C,
     f: ResolvedField,
@@ -2727,8 +2605,6 @@ fn memberJson<C: Allocator>(
     }
 }
 
-/// A fold's result, `Result<[T], ProtoError>`, as the member `f.json` holding
-/// `Json.<shape>` of it, with `?` applied.
 fn foldedMember(f: ResolvedField, folded: ast.Expr, shape: Str): ast.Expr {
     let whole = method(folded, "map", [
         lam1("all", callOf(dot(id("Json"), shape), [id("all")])),
@@ -2739,7 +2615,6 @@ fn foldedMember(f: ResolvedField, folded: ast.Expr, shape: Str): ast.Expr {
     )
 }
 
-/// A map key as the text a JSON object's member name is.
 fn keyText(k: schema.Scalar, key: ast.Expr, c: ast.Expr): ast.Expr {
     let n = scalarName(k);
     if (n == "string") {
@@ -2753,7 +2628,6 @@ fn keyText(k: schema.Scalar, key: ast.Expr, c: ast.Expr): ast.Expr {
     }
 }
 
-/// A map key read back from a member name, `?` applied where it can fail.
 fn keyRead(k: schema.Scalar, name: ast.Expr, path: ast.Expr): ast.Expr {
     let n = scalarName(k);
     let doc = callOf(dot(id("Json"), "Str"), [name]);
@@ -2771,7 +2645,6 @@ fn keyRead(k: schema.Scalar, name: ast.Expr, path: ast.Expr): ast.Expr {
     }
 }
 
-/// A map field: an object, its members in key order. An empty map is left out.
 fn jsonMapPiece<C: Allocator>(ctx: C, f: ResolvedField, k: schema.Scalar): ast.Expr {
     let v = dot(id("value"), f.name);
     let valF = entryField(f, 2, f.ty);
@@ -2839,8 +2712,6 @@ fn jsonMapPiece<C: Allocator>(ctx: C, f: ResolvedField, k: schema.Scalar): ast.E
     ifE(method(v, "isEmpty", []), emptyList(memberTy()), piece)
 }
 
-/// A repeated message field: each element written in turn, and the first to
-/// refuse named by its index.
 fn jsonMessagesPiece<C: Allocator>(ctx: C, f: ResolvedField): ast.Expr {
     let v = dot(id("value"), f.name);
     let one = nsCall("proto", "inElement", [
@@ -2965,8 +2836,6 @@ fn jsonEncodeFn<C: Allocator>(
     })
 }
 
-/// The range a JSON reader holds a 32-bit field to. The 64-bit fields have
-/// readers of their own in `core/proto`, exact to the last digit.
 fn jsonRange(s: schema.Scalar): (Int, Int) {
     let k = scalarName(s);
     if (k == "uint32" || k == "fixed32") {
@@ -2976,11 +2845,6 @@ fn jsonRange(s: schema.Scalar): (Int, Int) {
     }
 }
 
-/// Reading one value out of a document, as a `Result` expression.
-///
-/// `c` is named rather than assumed: inside a fold over an array the context is
-/// the lambda's parameter, and a lambda may not capture the enclosing one
-/// (SPEC 10.6).
 fn jsonRead<C: Allocator>(
     ctx: C,
     f: ResolvedField,
@@ -3023,11 +2887,7 @@ fn jsonRead<C: Allocator>(
     }
 }
 
-/// Looking a field up in an object.
-///
-/// proto3 JSON *writes* the camelCase name and *accepts* either it or the name
-/// the schema wrote. A field whose schema name is already camel needs one
-/// lookup.
+// Looks up a JSON field by camelCase name or original proto name.
 fn memberCall(f: ResolvedField): ast.Expr {
     let keepsNull = match (f.ty) {
         .Named(e) => wellknown.holdsNull(e.full),
@@ -3046,7 +2906,6 @@ fn memberCall(f: ResolvedField): ast.Expr {
     }
 }
 
-/// A oneof's cases, read in order: the first member present wins.
 fn oneofJsonFn<C: Allocator>(ctx: C, o: ResolvedOneof): ast.Item {
     let seed = variantCall("Ok", [variantE("None")]);
     let body = o
@@ -3099,17 +2958,11 @@ fn oneofJsonFn<C: Allocator>(ctx: C, o: ResolvedOneof): ast.Item {
     })
 }
 
-/// The local a field's value is bound to in `decodeMJsonAt`. A field may be
-/// called `path` or `doc`, which the decoder already uses; a Buri field name
-/// has no `_` but a keyword's trailing one, so `f_path` is always free.
+// Prefixes field local bindings with `f_` to avoid colliding with `doc`/`path`.
 fn local<C: Allocator>(ctx: C, field: Str): Str {
     str.format(ctx, "f_${field}")
 }
 
-/// The bindings one field contributes to `decodeMJsonAt`.
-///
-/// Every binding is annotated: a `.None` arm has no type to infer from.
-/// A map field read from an object, member by member.
 fn mapLets<C: Allocator>(ctx: C, f: ResolvedField, k: schema.Scalar): [ast.Stmt] {
     let held = local(ctx, f.name);
     let pathName = str.format(ctx, "p_${f.name}");
@@ -3313,9 +3166,7 @@ fn jsonDecodeFns<C: Allocator>(
 // A message, whole
 // -----------------------------------------------------------------------------
 
-/// A well-known type's JSON codecs, parsed from the source
-/// `std/codegen/proto/wellknown` holds for it; `.None` for any other type.
-/// The source reads a field that is an `Option` as one (#268).
+// Parses custom JSON codecs for well-known types, or `.None` for regular messages.
 fn wellKnownJson<C: Allocator>(
     ctx: C,
     full: Str,
@@ -3369,8 +3220,6 @@ fn messageItems<C: Allocator>(
 // Generating
 // -----------------------------------------------------------------------------
 
-/// What one module's generation carries: the names it may reach, the types it
-/// actually used, and what it has written so far.
 struct Gen {
     table: Table,
     package: Str,
@@ -3415,9 +3264,6 @@ fn reportAmbiguous<C: Allocator>(
     Gen { ..g, diagnostics: g.diagnostics.push(ctx, d) }
 }
 
-/// A fully-qualified name declared twice is a mistake in the schemas rather
-/// than in a reference to them, so it is reported whether or not anything uses
-/// the name.
 fn duplicateDiagnostics<C: Allocator>(ctx: C, t: Table): [Diagnostic] {
     t
         .duplicates
@@ -3440,10 +3286,6 @@ fn duplicateDiagnostics<C: Allocator>(ctx: C, t: Table): [Diagnostic] {
         })
 }
 
-/// A written type, resolved against the file's declarations and its imports'.
-///
-/// Two packages can both have a `Status`, and a short name that reaches both is
-/// ambiguous rather than resolved by read order.
 fn resolveType<C: Allocator>(
     ctx: C,
     g: Gen,
@@ -3475,9 +3317,6 @@ fn resolveType<C: Allocator>(
     }
 }
 
-/// Why protoc refuses the `field_presence` a field sets for itself, if it does:
-/// presence means something only on a singular field, and a message field
-/// always has it.
 fn presenceRefusal(f: ResolvedField, p: schema.Presence, isCase: Bool): Option<Str> {
     if (isCase) {
         .Some("a oneof case's presence is whether it is the case that is set")
@@ -3553,8 +3392,6 @@ fn buildField<C: Allocator>(
     }
 }
 
-/// A oneof case, which is a field with no label: the case being selected is its
-/// presence, so both are fixed rather than resolved.
 fn buildCase<C: Allocator>(
     ctx: C,
     k: schema.OneofCase,
@@ -3707,15 +3544,14 @@ fn genMessage<C: Allocator>(
         )
 }
 
-/// A message's fields and oneofs, resolved the way [`generate`] resolves them.
+/// Resolved fields and oneofs for a single message.
 export struct Shape {
     export fields: [ResolvedField],
     export oneofs: [ResolvedOneof],
 }
 
-/// The fields of `m`, declared inside `scope`, against `table`. `inherited` is
-/// the features of what encloses it: the file's over the edition's defaults,
-/// then each enclosing message's. A field whose type names nothing is left out.
+/// Resolves the fields and oneofs of `m` within `scope` against `table` and
+/// `inherited` features. Drops fields with unresolved types.
 export fn shape<C: Allocator>(
     ctx: C,
     table: Table,
@@ -3764,8 +3600,6 @@ fn namespaceImport(path: Str, alias: Str): ast.Item {
     }
 }
 
-/// One import line per foreign module, naming the types used and the codecs
-/// that come with them.
 fn foreignImports<C: Allocator>(ctx: C, used: OrderedMap<Str, Entry>): [ast.Item] {
     let seed: OrderedMap<Str, [Str]> = orderedmap.empty<Str, [Str]>();
     let grouped = used
@@ -3817,7 +3651,6 @@ fn importItems<C: Allocator>(
     always.concat(ctx, forMaps).concat(ctx, foreignImports(ctx, used))
 }
 
-/// Whether any message here, at any depth, has a map field.
 fn hasMaps(messages: [schema.Message]): Bool {
     messages.any(fn(m) => {
         m
@@ -3836,16 +3669,14 @@ fn hasMaps(messages: [schema.Message]): Bool {
 // The two entry points
 // -----------------------------------------------------------------------------
 
-/// One generated module, and what generating it had to say.
+/// Generated Buri AST module and any diagnostics produced.
 export struct Generated {
     export tree: ast.Module,
     export diagnostics: [Diagnostic],
 }
 
-/// Turns one schema into one module.
-///
-/// `deps` is the schema of every file this one may reach, with the module path
-/// its generated form has.
+/// Compiles a single parsed `.proto` schema into a Buri AST module.
+/// `deps` lists imported schemas paired with their generated module paths.
 export fn generate<C: Allocator>(
     ctx: C,
     file: Str,
@@ -3903,8 +3734,6 @@ export fn generate<C: Allocator>(
     }
 }
 
-/// The module name a schema path implies: the file's own name, which the
-/// package it belongs to qualifies.
 fn baseName(path: Str): Str {
     match (path.lastIndexOf("/")) {
         .Some(at) => path.slice(at + 1, path.length()),
@@ -3912,20 +3741,12 @@ fn baseName(path: Str): Str {
     }
 }
 
-/// What one file's `import`s reached: the schemas to resolve its field types
-/// against, and what to say about the ones that reached nothing.
 struct Resolved {
     deps: [(Str, schema.Schema)],
     diagnostics: [Diagnostic],
 }
 
-/// The schemas one file imports, looked up among everything the request
-/// carries.
-///
-/// Its imports and not its siblings: a type is reachable from a file only when
-/// that file says so. `available` is keyed by module path, and so is the lookup,
-/// so an import written `./a.proto` and an input spelled `a.proto` are one
-/// key.
+// Resolves a schema's explicit imports against available request schemas and bundled WKTs.
 fn resolveImports<C: Allocator>(
     ctx: C,
     available: [(Str, schema.Schema)],
@@ -3968,9 +3789,7 @@ fn resolveImports<C: Allocator>(
     )
 }
 
-/// A well-known type's schema, under the standard-library module that holds
-/// its types: an import of `google/protobuf/duration.proto` that the
-/// repository does not provide itself.
+// Looks up a bundled well-known type schema when not provided by the repo.
 fn bundled<C: Allocator>(ctx: C, path: Str): Option<(Str, schema.Schema)> {
     match (wellknown.FILES.find(fn(f) => f.0 == path)) {
         .Some(f) => .Some((f.1, schema.parse(ctx, f.2, f.0).schema)),
@@ -3978,10 +3797,8 @@ fn bundled<C: Allocator>(ctx: C, path: Str): Option<(Str, schema.Schema)> {
     }
 }
 
-/// The generator's entry point: hand this to `core/codegen`'s `run`.
-///
-/// Every input is read as a schema before any of them is generated, because a
-/// field's type may live in any of the ones the file imports.
+/// Entry point for `core/codegen`'s `run`. Parses all request schemas first so
+/// cross-file imports resolve, then generates each module.
 export fn emit<C: Allocator>(ctx: C, request: Request): Response {
     let read = request
         .inputs

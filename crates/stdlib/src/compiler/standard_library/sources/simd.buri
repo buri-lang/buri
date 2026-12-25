@@ -1,22 +1,7 @@
-//! core/simd — fixed-width vectors.
+//! Fixed-width 4-lane vector types (`F32x4` and `I32x4`).
 //!
-//! **On the JavaScript backend these are scalar and buy no speed.** There is no
-//! SIMD reachable from a plain `.mjs` artifact: SIMD.js was removed years ago,
-//! and WebAssembly's vectors are not addressable from JavaScript. Every
-//! operation here is four ordinary arithmetic operations in a row.
-//!
-//! What it buys is the shape. A kernel written against `F32x4` is written
-//! lane-wise, with no loop-carried dependency and no aliasing, which is the form
-//! a backend with vector registers can lower directly. Porting it later changes
-//! this module and nothing that uses it. A fold over a list is not portable that
-//! way, because a fold says "in this order".
-//!
-//! Do not benchmark against a scalar loop expecting a win; there is not one
-//! today.
-//!
-//! **Every operation is pure.** A vector is four numbers in a struct — a fixed
-//! size, known at compile time — so nothing here allocates and nothing takes a
-//! context (SPEC 10.5).
+//! All operations are pure and take no context. On the JavaScript backend,
+//! operations run as scalar arithmetic.
 //!
 //! ```buri run
 //! from "core/io" import * as io;
@@ -50,7 +35,7 @@ from "core/math" import * as math;
 from "core/number" import * as number;
 
 derive Equal, Show for F32x4;
-/// Four floats.
+/// A 4-lane floating-point vector.
 export struct F32x4 {
     export x: Float,
     export y: Float,
@@ -59,7 +44,7 @@ export struct F32x4 {
 }
 
 derive Equal, Show for I32x4;
-/// Four integers.
+/// A 4-lane integer vector.
 export struct I32x4 {
     export x: Int,
     export y: Int,
@@ -67,7 +52,7 @@ export struct I32x4 {
     export w: Int,
 }
 
-/// The same value in every lane.
+/// Returns a vector with `value` in every lane.
 export fn splatFloat(value: Float): F32x4 {
     F32x4 { x: value, y: value, z: value, w: value }
 }
@@ -89,7 +74,7 @@ export let ZERO_FLOAT: F32x4 = F32x4 { x: 0.0, y: 0.0, z: 0.0, w: 0.0 };
 export let ZERO_INT: I32x4 = I32x4 { x: 0, y: 0, z: 0, w: 0 };
 
 impl F32x4 {
-    /// Lane 0 to 3. Out of range is lane 0 rather than an error.
+    /// Returns lane `0..=3`. Out-of-range indices return lane 0.
     export fn lane(self, lane: Int): Float {
         if (lane == 1) {
             self.y
@@ -194,8 +179,7 @@ impl F32x4 {
         }
     }
 
-    /// The lanes added together. A horizontal reduction, which is the one thing
-    /// a vector unit is bad at.
+    /// Returns the sum of all four lanes.
     export fn sum(self): Float {
         self.x + self.y + self.z + self.w
     }
@@ -204,8 +188,7 @@ impl F32x4 {
         self.multiply(other).sum()
     }
 
-    /// The lane-wise comparison, as a mask of 1 and 0 rather than booleans —
-    /// which is what a vector unit produces and what `select` consumes.
+    /// Compares lanes with `<`, returning a mask of `1` and `0`.
     export fn lessThan(self, other: F32x4): I32x4 {
         I32x4 {
             x: if (self.x < other.x) { 1 } else { 0 },
@@ -225,8 +208,7 @@ impl F32x4 {
     }
 }
 
-/// `mask` lane non-zero takes from `whenTrue`, zero takes from `whenFalse`. Branch-free, which
-/// is why the comparisons produce a mask rather than a `Bool`.
+/// Selects lanes from `whenTrue` where `mask` is non-zero, otherwise from `whenFalse`.
 export fn selectFloat(mask: I32x4, whenTrue: F32x4, whenFalse: F32x4): F32x4 {
     F32x4 {
         x: if (mask.x != 0) { whenTrue.x } else { whenFalse.x },
@@ -341,7 +323,7 @@ impl I32x4 {
         }
     }
 
-    /// True when every lane is non-zero — the usual way to consume a mask.
+    /// Returns `true` if every lane is non-zero.
     export fn allTrue(self): Bool {
         self.x != 0 && self.y != 0 && self.z != 0 && self.w != 0
     }
@@ -363,7 +345,7 @@ impl I32x4 {
 // --- Reductions, loads and the rest of the mask vocabulary --------------------------
 
 impl F32x4 {
-    /// The smallest of the four lanes.
+    /// Returns the smallest lane, ignoring `NaN` unless all lanes are `NaN`.
     ///
     /// ```buri
     /// from "core/simd" import * as simd;
@@ -372,20 +354,11 @@ impl F32x4 {
     ///     v.minLane()
     /// }
     /// ```
-    ///
-    /// A horizontal reduction, like `sum`, so it is the one shape a vector unit
-    /// is bad at.
-    ///
-    /// **A `NaN` lane is passed over.** `minLane` answers the smallest of the
-    /// lanes that are numbers, wherever in the vector the `NaN`s sit, and a
-    /// `NaN` only when every lane is one. The lane-wise `min` does *not* do
-    /// this: it is written as one comparison a vector unit has an instruction
-    /// for, so a `NaN` in its argument comes straight through.
     export fn minLane(self): Float {
         smaller(smaller(self.x, self.y), smaller(self.z, self.w))
     }
 
-    /// The largest of the four lanes.
+    /// Returns the largest lane, ignoring `NaN` unless all lanes are `NaN`.
     ///
     /// ```buri
     /// from "core/simd" import * as simd;
@@ -394,13 +367,11 @@ impl F32x4 {
     ///     v.maxLane()
     /// }
     /// ```
-    ///
-    /// `minLane`'s twin, and a `NaN` lane is passed over there too.
     export fn maxLane(self): Float {
         larger(larger(self.x, self.y), larger(self.z, self.w))
     }
 
-    /// `self * multiplier + addend`, lane by lane.
+    /// Computes `self * multiplier + addend` lane by lane using separate multiply and add roundings.
     ///
     /// ```buri
     /// from "core/simd" import * as simd;
@@ -409,16 +380,11 @@ impl F32x4 {
     ///     velocity.mulAdd(simd.splatFloat(dt), position)
     /// }
     /// ```
-    ///
-    /// **Two roundings, not one.** This is the multiply and the add written
-    /// together, not a fused multiply-add: an FMA rounds once and would answer
-    /// different bits on a backend that has the instruction and a backend that
-    /// does not.
     export fn mulAdd(self, multiplier: F32x4, addend: F32x4): F32x4 {
         self.multiply(multiplier).add(addend)
     }
 
-    /// Each lane truncated toward zero.
+    /// Truncates each lane toward zero with saturation (`NaN` becomes `0`).
     ///
     /// ```buri
     /// from "core/simd" import * as simd;
@@ -427,11 +393,6 @@ impl F32x4 {
     ///     v.toInt()
     /// }
     /// ```
-    ///
-    /// Total, which `x.toI64()` is not: a `NaN` lane becomes `0` and a lane past
-    /// either end of `Int` stops at that end. That is the saturating rule a
-    /// vector unit's own conversion has, and it means a vector of any four
-    /// floats converts.
     export fn toInt(self): I32x4 {
         I32x4 {
             x: laneToInt(self.x),
@@ -442,24 +403,17 @@ impl F32x4 {
     }
 }
 
-/// The smaller of two lanes, with a `NaN` passed over rather than answered.
-///
-/// Both comparisons are false at a `NaN` either side, so neither branch picks
-/// one and the third test says which of the two to keep. Two `NaN`s leave a
-/// `NaN`, which is the only answer there is.
+// Returns the smaller float, skipping `NaN` unless both are `NaN`.
 fn smaller(a: Float, b: Float): Float {
     if (a < b) { a } else if (b < a) { b } else if (math.isNan(a)) { b } else { a }
 }
 
-/// `smaller`, the other way round.
+// Returns the larger float, skipping `NaN` unless both are `NaN`.
 fn larger(a: Float, b: Float): Float {
     if (a > b) { a } else if (b > a) { b } else if (math.isNan(a)) { b } else { a }
 }
 
-/// One lane's float truncated to an `Int`, saturating rather than wrapping.
-///
-/// The two bounds are tested before the conversion rather than after: `2^63` is
-/// not an `Int`, so there is no value to test afterwards.
+// Truncates a float to `Int` with saturation (`NaN` -> `0`).
 fn laneToInt(v: Float): Int {
     let whole = math.truncate(v);
     if (math.isNan(whole)) {
@@ -474,7 +428,7 @@ fn laneToInt(v: Float): Int {
 }
 
 impl I32x4 {
-    /// The lane-wise comparison, as a mask of 1 and 0 — `F32x4.lessThan`'s twin.
+    /// Compares lanes with `<`, returning a mask of `1` and `0`.
     ///
     /// ```buri
     /// from "core/simd" import * as simd;
@@ -492,7 +446,7 @@ impl I32x4 {
         }
     }
 
-    /// The lane-wise equality, as a mask of 1 and 0.
+    /// Compares lanes with `==`, returning a mask of `1` and `0`.
     ///
     /// ```buri
     /// from "core/simd" import * as simd;
@@ -510,8 +464,9 @@ impl I32x4 {
         }
     }
 
-    /// A mask inverted: every non-zero lane becomes `0` and every zero lane
-    /// becomes `1`.
+    /// Logically negates a mask: non-zero lanes become `0` and zero lanes become `1`.
+    ///
+    /// Use `xor` with `splatInt(-1)` for bitwise complement.
     ///
     /// ```buri
     /// from "core/simd" import * as simd;
@@ -520,11 +475,6 @@ impl I32x4 {
     ///     v.lessThan(limit).not()
     /// }
     /// ```
-    ///
-    /// **The mask's negation, not the bit pattern's.** Every comparison here
-    /// produces `1` or `0` and `select` reads "non-zero", so a bitwise
-    /// complement would turn `1` into `-2`, which still selects. `xor` with a
-    /// splat of `-1` is the bitwise complement when that is what you want.
     export fn not(self): I32x4 {
         I32x4 {
             x: if (self.x == 0) { 1 } else { 0 },
@@ -534,7 +484,7 @@ impl I32x4 {
         }
     }
 
-    /// Every lane shifted left by `count`.
+    /// Shifts every lane left by `count`. Aborts if `count` is outside `0..64`.
     ///
     /// ```buri
     /// from "core/simd" import * as simd;
@@ -543,9 +493,6 @@ impl I32x4 {
     ///     v.shiftLeft(1)
     /// }
     /// ```
-    ///
-    /// A lane is an `Int`, so this is `bits.shiftLeft` four times and a `count` at or
-    /// beyond 64 aborts, exactly as that one does.
     export fn shiftLeft(self, count: Int): I32x4 {
         I32x4 {
             x: bits.shiftLeft(self.x, count),
@@ -555,8 +502,7 @@ impl I32x4 {
         }
     }
 
-    /// Every lane shifted right by `count`, logically: the vacated places fill
-    /// with zeros, whatever the sign was.
+    /// Logically shifts every lane right by `count` (zero-filling). Aborts if `count` is outside `0..64`.
     ///
     /// ```buri
     /// from "core/simd" import * as simd;
@@ -565,8 +511,6 @@ impl I32x4 {
     ///     v.shiftRight(1)
     /// }
     /// ```
-    ///
-    /// `bits.shiftRight` four times, so a `count` at or beyond 64 aborts.
     export fn shiftRight(self, count: Int): I32x4 {
         I32x4 {
             x: bits.shiftRight(self.x, count),
@@ -577,7 +521,7 @@ impl I32x4 {
     }
 }
 
-/// Four consecutive floats from a list, or `.None` when they are not all there.
+/// Loads four consecutive floats starting at `at`, or returns `.None` if fewer than four remain.
 ///
 /// ```buri
 /// from "core/simd" import * as simd;
@@ -586,9 +530,6 @@ impl I32x4 {
 ///     simd.loadF32x4(xs, 0)
 /// }
 /// ```
-///
-/// A short tail is `.None` rather than a padded vector, so a kernel decides for
-/// itself what to do with the remainder.
 export fn loadF32x4(items: [Float], at: Int): Option<F32x4> {
     items
         .get(at)
@@ -607,8 +548,7 @@ export fn loadF32x4(items: [Float], at: Int): Option<F32x4> {
         })
 }
 
-/// Four consecutive integers from a list, or `.None` when they are not all
-/// there.
+/// Loads four consecutive integers starting at `at`, or returns `.None` if fewer than four remain.
 ///
 /// ```buri
 /// from "core/simd" import * as simd;
@@ -617,8 +557,6 @@ export fn loadF32x4(items: [Float], at: Int): Option<F32x4> {
 ///     simd.loadI32x4(xs, 0)
 /// }
 /// ```
-///
-/// `loadF32x4`'s twin, with the same rule about a short tail.
 export fn loadI32x4(items: [Int], at: Int): Option<I32x4> {
     items
         .get(at)
@@ -637,8 +575,7 @@ export fn loadI32x4(items: [Int], at: Int): Option<I32x4> {
         })
 }
 
-/// `selectFloat` over integers: a `mask` lane that is non-zero takes from
-/// `whenTrue`, a zero one from `whenFalse`.
+/// Selects integer lanes from `whenTrue` where `mask` is non-zero, otherwise from `whenFalse`.
 ///
 /// ```buri
 /// from "core/simd" import * as simd;

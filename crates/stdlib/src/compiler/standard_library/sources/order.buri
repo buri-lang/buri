@@ -1,9 +1,6 @@
-//! core/order — `Order`, and the four traits every type is expected to be able
-//! to opt into.
+//! `core/order` defines `Order` and the core comparison and formatting traits (`Equal`, `Ordered`, `Show`, `Hash`).
 //!
-//! Conformance is nominal: declaring a method that happens to match one of
-//! these signatures does not make a type conform. An `impl` or a `derive` is
-//! what does (SPEC 5.12.1).
+//! Types opt in explicitly via `impl` or `derive`.
 
 from "platform/effect" import { Allocator };
 
@@ -15,25 +12,18 @@ export enum Order {
     Greater,
 }
 
-/// `a == b` and `a != b` are `Equal.equal`. Equality is structural, never
-/// referential: Buri has no references, so there is no identity to compare.
+/// Structural equality backing `==` and `!=`.
 export trait Equal {
     fn equal(self, other: Self): Bool;
 }
 
-/// `<` `<=` `>` `>=` are `Ordered.compare`, except at a float, where they stay
-/// IEEE-754's. The built-in orders are the same on every backend: numbers by
-/// value, `Bool` with `false` below `true`, `Char` by scalar value, and `Str`
-/// lexicographically by scalar value. `core/str` states that last one in full.
-///
-/// A float's is a total order: `-inf < … < -0.0 == 0.0 < … < inf < NaN`, with
-/// every `NaN` `.Equal` to every other whatever its sign.
+/// Ordering trait backing `<`, `<=`, `>`, and `>=` (floats keep IEEE-754 operator semantics).
+/// `compare` defines a total order on floats where `-0.0 == 0.0` and `NaN` sorts last.
 export trait Ordered {
     fn compare(self, other: Self): Order;
 }
 
-/// Rendering allocates, so `show` names `Allocator` and nothing else. An
-/// implementation provably cannot read a file or open a socket.
+/// Formats a value as a `Str` using `Allocator`.
 export trait Show {
     fn show<C: Allocator>(self, ctx: C): Str;
 }
@@ -52,15 +42,12 @@ impl Order {
     }
 }
 
-/// Reverses a comparator, for `sortBy`. The argument is a function value
-/// rather than an effect, so the lambda may capture it (SPEC 10.6).
+/// Reverses a comparator function.
 export fn reverse<T>(compare: fn(T, T) => Order): fn(T, T) => Order {
     fn(a, b) => compare(b, a)
 }
 
-/// Reverses a comparator when `descending` is true, and hands it back
-/// untouched when it is false. The direction of a sort is usually data: a
-/// column's `ORDER BY ... DESC`, a flag on a request.
+/// Reverses a comparator when `descending` is `true`.
 export fn reverseIf<T>(
     descending: Bool,
     compare: fn(T, T) => Order,
@@ -68,11 +55,7 @@ export fn reverseIf<T>(
     if (descending) { reverse(compare) } else { compare }
 }
 
-/// Compares by a key rather than by the whole value: `cmp(key(a), key(b))`.
-///
-/// Both arguments are function values, so you can build a comparator at runtime.
-/// A lambda may capture one, because a function value carries no effect (SPEC
-/// 10.6).
+/// Builds a comparator that extracts a key with `key` and compares keys with `compare`.
 ///
 /// ```buri run
 /// from "core/io" import * as io;
@@ -114,16 +97,12 @@ export fn by<T, K>(key: fn(T) => K, compare: fn(K, K) => Order): fn(T, T) => Ord
     fn(a, b) => compare(key(a), key(b))
 }
 
-/// Comparators in priority order: the first that does not answer `.Equal`
-/// decides, and an empty list answers `.Equal` for every pair. `Order.then` is
-/// the two-comparator case written by hand.
+/// Combines comparators in priority order, returning the first non-`.Equal` result.
 export fn chain<T>(comparators: [fn(T, T) => Order]): fn(T, T) => Order {
     fn(a, b) => chainAt(comparators, 0, a, b)
 }
 
-/// Walks by index rather than folding: a fold's lambda would have to capture `a`
-/// and `b`, and a lambda may not capture a value whose type could be a context,
-/// which an unbounded `T` could (SPEC 10.6).
+// Walks comparators by index to avoid capturing unbounded T in a fold closure.
 fn chainAt<T>(comparators: [fn(T, T) => Order], at: Int, a: T, b: T): Order {
     match (comparators.get(at)) {
         .None => .Equal,
@@ -154,7 +133,7 @@ impl Order {
     }
 }
 
-/// A comparator value, for `sortBy`.
+/// Compares two `Int` values.
 export fn int(a: Int, b: Int): Order {
     if (a < b) { .Less } else if (a > b) { .Greater } else { .Equal }
 }
@@ -163,19 +142,8 @@ export fn float(a: Float, b: Float): Order {
     if (a < b) { .Less } else if (a > b) { .Greater } else { .Equal }
 }
 
-/// Every `Float` ordered, with `NaN` last and nothing left `.Equal` by
-/// accident.
-///
-/// `float` is IEEE's, and IEEE leaves a `NaN` unordered against everything:
-/// `NaN < x`, `NaN > x` and `x > NaN` are all false (SPEC 6.2). So `float`
-/// answers `.Equal` for a pair it could not order, and a `sortBy` over data
-/// holding one silently keeps whatever order it found. Sort with this comparator
-/// when the data can hold a `NaN` — and floats that came from arithmetic can.
-///
-/// **`-0.0` and `0.0` compare `.Equal`, and so do any two `NaN`s.** This is the
-/// total order Buri's `==` describes, not IEEE's `totalOrder` predicate: `==` is
-/// an equivalence relation here, and `-0.0 == 0.0` and `NaN == NaN` are both
-/// true (SPEC 6.2). A float's own `compare` is the same order.
+/// Total order comparator for `Float`, sorting `NaN` last.
+/// Treats `-0.0` as `.Equal` to `0.0`, and any two `NaN` values as `.Equal`.
 export fn totalFloat(a: Float, b: Float): Order {
     if (a < b) {
         .Less
@@ -190,24 +158,13 @@ export fn totalFloat(a: Float, b: Float): Order {
     }
 }
 
-/// Whether `x` is a `NaN`, asked without reaching for `core/math`: every
-/// compilation loads this module, and not every one loads `core/math`.
-///
-/// `x != x` is not the question, because SPEC 6.2 makes `==` an equivalence
-/// relation and `NaN == NaN` is true. The *ordering* operators are still IEEE's,
-/// and `x >= x` holds of every other value, both infinities included.
+// Checks for NaN via IEEE ordering without importing core/math.
 fn isNan(x: Float): Bool {
     let ordered = x >= x;
     ordered == false
 }
 
-/// Lexicographic by Unicode scalar value, which for a valid string is UTF-8 byte
-/// order. This is `core/str`'s `compare`. Every `<` on a `Str`, every
-/// `[Str].sort` and every `OrderedMap<Str, _>` uses the same order.
-///
-/// It is not JavaScript's `<`, which orders by UTF-16 code unit and so puts every
-/// astral character below every character in U+E000..U+FFFF. Both backends answer
-/// the scalar order.
+/// Compares two strings lexicographically by Unicode scalar value.
 export fn str(a: Str, b: Str): Order {
     a.compare(b)
 }
@@ -216,13 +173,13 @@ export fn bool(a: Bool, b: Bool): Order {
     if (a == b) { .Equal } else if (a) { .Greater } else { .Less }
 }
 
-/// By scalar value, the same order `<` on a `Char` gives.
+/// Compares two characters by Unicode scalar value.
 export fn char(a: Char, b: Char): Order {
     int(a.toU32().toI64(), b.toU32().toI64())
 }
 
 impl Order {
-    /// Chains two comparisons: the second decides only when the first is `Equal`.
+    /// Returns `self` unless it is `.Equal`, in which case it returns `next`.
     export fn then(self, next: Order): Order {
         match (self) {
             .Equal => next,

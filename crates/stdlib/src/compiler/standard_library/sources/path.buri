@@ -1,26 +1,7 @@
-//! core/path — where a file is, as a type instead of a `Str`.
+//! Normalized filesystem paths.
 //!
-//! Every `Path` comes out of [`of`], and that is the whole promise: **every
-//! `Path` is spelled one way**. `"logs//app/"`, `"logs/./app"` and
-//! `"logs/app"` are the same path and compare equal.
-//!
-//! Everything in `core/fs` takes one, so a `${dir}/${name}` with a separator
-//! too many is caught at the call rather than coming back `.NotFound`.
-//!
-//! ## What normalizing does, and what it won't do
-//!
-//! [`of`] drops empty components and `.` components, drops a trailing
-//! separator, and keeps a leading one. It does **not** resolve `..`. If `a` is
-//! a symbolic link, `a/../b` and `b` name two different files, so `..` stays a
-//! component like any other and what it means is the filesystem's business.
-//!
-//! ## Pure and allocating, as everywhere else
-//!
-//! [`Path::parent`], [`Path::fileName`], [`Path::stem`], [`Path::extension`]
-//! and [`Path::isAbsolute`] are **views** into a path that already exists, so
-//! they are pure and take no context (SPEC 10.5). [`of`], [`Path::join`],
-//! [`Path::withSuffix`] and [`Path::components`] build something new, so they
-//! name `Allocator`.
+//! [`of`] drops empty and `.` segments, removes trailing slashes, and keeps a leading slash.
+//! It preserves `..` segments literally because resolving them depends on symlinks.
 //!
 //! ```buri run
 //! from "core/io" import * as io;
@@ -50,17 +31,10 @@ from "core/str" import * as str;
 from "platform/effect" import { Allocator };
 
 derive Equal, Show for Path;
-/// A filesystem path, in the one spelling [`of`] gives it.
-///
-/// You can't reach the text as a field, so nothing downstream has to ask
-/// whether this came through [`of`]. [`Path::text`] hands the spelling back
-/// when you need a `Str`.
+/// A normalized filesystem path. Use [`of`] to construct one and [`Path::text`] to read its string form.
 export struct Path(Str);
 
-/// The path this text spells, normalized.
-///
-/// Total: it refuses no text. The empty string becomes `"."`, the directory a
-/// relative path is relative to.
+/// Normalizes `text` into a `Path`. Returns `.` for an empty string.
 ///
 /// ```buri run
 /// from "core/io" import * as io;
@@ -97,13 +71,12 @@ export fn of<C: Allocator>(ctx: C, text: Str): Path {
     }
 }
 
-/// The components of `text` that name something: neither empty nor `.`.
+// Non-empty, non-`.` path components.
 fn named<C: Allocator>(ctx: C, text: Str): [Str] {
     text.split(ctx, "/").filter(ctx, fn(part) => part != "" && part != ".")
 }
 
-/// Everything after the last separator. For a path with no separator, the
-/// whole thing. A view: `splitOnce` copies nothing.
+// Substring after the last `/`, or the whole string if there is none.
 fn lastComponent(text: Str): Str {
     match (text.splitOnce("/")) {
         .None => text,
@@ -111,7 +84,7 @@ fn lastComponent(text: Str): Str {
     }
 }
 
-/// The index of the last `.` in `name`, at or after `start`, or `best`.
+// Index of the last `.` in `name` at or after `start`.
 fn lastDot(name: Str, start: Int, best: Option<Int>): Option<Int> {
     match (name.slice(start, name.length()).indexOf(".")) {
         .None => best,
@@ -119,11 +92,7 @@ fn lastDot(name: Str, start: Int, best: Option<Int>): Option<Int> {
     }
 }
 
-/// Where the extension starts in `name`, as the index of its dot.
-///
-/// `.None` where there is no extension, which covers three cases: no dot at
-/// all (`README`), a dot that begins the name (`.gitignore` is a name, not an
-/// extension), and a dot that ends it (`archive.`).
+// Index of the dot starting an extension, or `.None` for leading/trailing/absent dots.
 fn extensionDot(name: Str): Option<Int> {
     match (lastDot(name, 0, .None)) {
         .None => .None,
@@ -134,29 +103,19 @@ fn extensionDot(name: Str): Option<Int> {
 }
 
 impl Path {
-    /// The spelling, for the places that need a `Str`.
-    ///
-    /// A view into the path rather than a copy, so it's pure. What comes back
-    /// is normalized.
+    /// Returns the normalized path as a `Str`.
     export fn text(self): Str {
         self.0
     }
 
-    /// Whether the path begins at the root.
-    ///
-    /// The other half of what [`Path::components`] answers: that list never
-    /// carries the leading separator, so `/a/b` and `a/b` share their
-    /// components and differ here.
+    /// Returns `true` if the path starts with `/`.
     export fn isAbsolute(self): Bool {
         self.0.startsWith("/")
     }
 
-    /// This path with `other` appended to it, normalized.
+    /// Appends `other` to this path and normalizes the result.
     ///
-    /// **`join` appends an absolute `other`, it doesn't substitute it.** The
-    /// root never changes: `path.of(ctx, "/srv").join(ctx, "/etc")` is
-    /// `/srv/etc`. Substituting is how a program that joins a user's string
-    /// onto its own directory ends up reading `/etc/passwd`.
+    /// Leading slashes on `other` are appended under this path rather than replacing it.
     ///
     /// ```buri run
     /// from "core/io" import * as io;
@@ -186,13 +145,9 @@ impl Path {
         of(ctx, str.format(ctx, "${left}/${other}"))
     }
 
-    /// The directory this path sits in: everything before its last component.
+    /// Returns the path without its final component, or `.None` for `/` and `.`.
     ///
-    /// A relative path of one component answers `.`. `.None` is for the two
-    /// paths that name no containing directory: the root and `.` itself.
-    ///
-    /// Lexical, like the rest of this module. The parent of `a/..` is `a`:
-    /// `parent` drops the last component, and `..` is a component.
+    /// A single relative component has `.` as its parent. Operates lexically, so `a/..` has parent `a`.
     ///
     /// ```buri run
     /// from "core/io" import * as io;
@@ -235,18 +190,13 @@ impl Path {
         }
     }
 
-    /// The last component, when that component names a file.
-    ///
-    /// `.None` for the root and for `.`, which have no last component, and for
-    /// a path ending in `..`, which names a directory the path alone cannot
-    /// decide.
+    /// Returns the final component, or `.None` for `/`, `.`, and paths ending in `..`.
     export fn fileName(self): Option<Str> {
         let last = lastComponent(self.0);
         if (last == "" || last == "." || last == "..") { .None } else { .Some(last) }
     }
 
-    /// The file name without its extension. The whole name where there is no
-    /// extension, and `.None` wherever [`Path::fileName`] is.
+    /// Returns the file name without its extension, or `.None` when [`Path::fileName`] is `.None`.
     export fn stem(self): Option<Str> {
         match (self.fileName()) {
             .None => .None,
@@ -259,11 +209,9 @@ impl Path {
         }
     }
 
-    /// What follows the last `.` of the file name, without the dot.
+    /// Returns the text after the final `.` in the file name, without the dot.
     ///
-    /// `.None` where the name has no extension: `README` has no dot,
-    /// `.gitignore`'s dot begins the name instead of separating an extension
-    /// from it, and `archive.`'s dot ends the name.
+    /// Returns `.None` when there is no dot, only a leading dot (`.gitignore`), or a trailing dot (`archive.`).
     ///
     /// ```buri run
     /// from "core/io" import * as io;
@@ -302,15 +250,9 @@ impl Path {
         }
     }
 
-    /// This path with `suffix` written onto the end of its text.
+    /// Appends `suffix` directly to the end of the path without replacing the extension.
     ///
-    /// This is how you name a temporary beside a file — `fs.writeAtomic` names
-    /// its scratch file this way — so it appends to the *whole* name rather
-    /// than replacing the extension. `data.db` and `data.log` get two different
-    /// temporaries.
-    ///
-    /// `.None` where there is no last component to append to: the root and
-    /// `.`.
+    /// Returns `.None` for `/` and `.`.
     export fn withSuffix<C: Allocator>(self, ctx: C, suffix: Str): Option<Path> {
         match (self.fileName()) {
             .None => .None,
@@ -318,20 +260,14 @@ impl Path {
         }
     }
 
-    /// The components that name something, in order, without the leading
-    /// separator.
+    /// Returns the path's named components in order, without any leading `/`.
     ///
-    /// `/a/b` and `a/b` answer the same two, and [`Path::isAbsolute`] tells
-    /// them apart. The root and `.` answer the empty list.
+    /// Returns an empty list for `/` and `.`.
     export fn components<C: Allocator>(self, ctx: C): [Str] {
         named(ctx, self.0)
     }
 
-    /// Whether this path is `prefix` or sits under it.
-    ///
-    /// Component-wise, so `/srv/ab` does not start with `/srv/a`. An absolute
-    /// path never starts with a relative one, and `.` starts every relative
-    /// path the way `/` starts every absolute one.
+    /// Returns `true` if this path equals `prefix` or lies under it, comparing whole components.
     ///
     /// ```buri run
     /// from "core/io" import * as io;
@@ -371,11 +307,9 @@ impl Path {
         }
     }
 
-    /// This path written from `base`, or `.None` where it is not under it.
+    /// Strips `base` from the start of this path, or returns `.None` if this path is not under `base`.
     ///
-    /// Lexical, like the rest of this module: it never answers a path of `..`
-    /// components, because `..` is not something a path alone can resolve. A
-    /// path that *is* `base` answers `.`.
+    /// Returns `.` when both paths are equal. Operates lexically and never produces `..`.
     ///
     /// ```buri run
     /// from "core/io" import * as io;
@@ -414,15 +348,9 @@ impl Path {
         }
     }
 
-    /// This path with its extension replaced by `extension`, written without a
-    /// dot.
+    /// Replaces the file extension with `extension` (written without a leading dot).
     ///
-    /// The mirror of [`Path::withSuffix`], which appends to the whole name:
-    /// `report.tar.gz` with extension `txt` is `report.tar.txt`. An empty
-    /// `extension` drops the extension, which is [`Path::withoutExtension`].
-    ///
-    /// `.None` wherever [`Path::fileName`] is: the root, `.`, and a path ending
-    /// in `..`.
+    /// Drops the extension when `extension` is empty. Returns `.None` when [`Path::fileName`] is `.None`.
     ///
     /// ```buri run
     /// from "core/io" import * as io;
@@ -467,40 +395,20 @@ impl Path {
         }
     }
 
-    /// This path with its extension dropped, or the path unchanged where there
-    /// is none to drop.
+    /// Drops the file extension if present, returning the path unchanged otherwise.
     export fn withoutExtension<C: Allocator>(self, ctx: C): Path {
         self.withExtension(ctx, "").withDefault(self)
     }
 
-    /// [`Path::join`] for a path rather than for a `Str`.
-    ///
-    /// It appends an absolute `other` exactly as `join` does — the root never
-    /// changes — so joining a path a caller supplied cannot walk out of this
-    /// one.
+    /// Appends another `Path` under this path, keeping this path's root.
     export fn joinPath<C: Allocator>(self, ctx: C, other: Path): Path {
         self.join(ctx, other.text())
     }
 
-    /// Whether this path matches a shell-style pattern, component by component.
+    /// Matches this path against a shell-style glob pattern, component by component.
     ///
-    /// `*` matches any run of characters inside one component, `?` matches one
-    /// character, `[abc]` and `[a-z]` match a set — a leading `!` or `^` negates
-    /// it — and `**` matches any number of whole components, none included.
-    /// Nothing else is special, so a pattern without a metacharacter is an
-    /// equality test.
-    ///
-    /// An absolute path matches only an absolute pattern. A `]` closes a set and
-    /// cannot be a member of one. A pattern of no components matches `.` and
-    /// nothing else.
-    ///
-    /// **There is no escape.** A `\` is an ordinary character, so a name that
-    /// really holds a `*` cannot be asked for literally — compare it with `==`
-    /// instead.
-    ///
-    /// Pure, so it allocates nothing and takes no context. Backtracking is
-    /// recursion, so a pattern of many `*`s against a long name costs what
-    /// backtracking costs.
+    /// Supports `*` (characters in one component), `?` (one character), `[abc]`/`[a-z]` (negated with `!` or `^`), and `**` (zero or more components).
+    /// Backslash has no special meaning, and absolute paths only match absolute patterns.
     ///
     /// ```buri run
     /// from "core/io" import * as io;
@@ -533,15 +441,9 @@ impl Path {
     }
 }
 
-// -----------------------------------------------------------------------------
-// Globbing
-//
-// Index arithmetic over two views rather than two lists of components: a list
-// would need an `Allocator`, and `matchesGlob` is pure.
-// -----------------------------------------------------------------------------
+// Globbing via index arithmetic so `matchesGlob` stays pure.
 
-/// The components of a path or a pattern as one string, without the leading
-/// separator and without the `.` that names none.
+// Strips leading `/` or `.` from a path or pattern.
 fn componentsOf(text: Str): Str {
     if (text == "." || text == "/") {
         ""
@@ -552,7 +454,6 @@ fn componentsOf(text: Str): Str {
     }
 }
 
-/// Where the component starting at `at` ends.
 fn componentEnd(text: Str, at: Int): Int {
     match (text.slice(at, text.length()).indexOf("/")) {
         .None => text.length(),
@@ -560,12 +461,10 @@ fn componentEnd(text: Str, at: Int): Int {
     }
 }
 
-/// Where the component after the one ending at `end` starts.
 fn afterComponent(text: Str, end: Int): Int {
     if (end >= text.length()) { text.length() } else { end + 1 }
 }
 
-/// `text` from `ti`, against `pattern` from `pi`, one component at a time.
 fn globComponents(text: Str, ti: Int, pattern: Str, pi: Int): Bool {
     if (pi >= pattern.length()) {
         ti >= text.length()
@@ -592,7 +491,6 @@ fn globComponents(text: Str, ti: Int, pattern: Str, pi: Int): Bool {
     }
 }
 
-/// `**`: the rest of the pattern, tried here and at every component after it.
 fn globAcross(text: Str, ti: Int, pattern: Str, pi: Int): Bool {
     if (globComponents(text, ti, pattern, pi)) {
         true
@@ -603,7 +501,6 @@ fn globAcross(text: Str, ti: Int, pattern: Str, pi: Int): Bool {
     }
 }
 
-/// One component against one pattern component.
 fn globOne(name: Str, ni: Int, piece: Str, pi: Int): Bool {
     match (piece.charAt(pi)) {
         .None => ni >= name.length(),
@@ -634,7 +531,6 @@ fn globOne(name: Str, ni: Int, piece: Str, pi: Int): Bool {
     }
 }
 
-/// `*`: the rest of the pattern, tried at this character and at every one after.
 fn globRun(name: Str, ni: Int, piece: Str, pi: Int): Bool {
     if (globOne(name, ni, piece, pi)) {
         true
@@ -645,7 +541,6 @@ fn globRun(name: Str, ni: Int, piece: Str, pi: Int): Bool {
     }
 }
 
-/// `[...]`: one character against the set, then the rest of the pattern.
 fn globSet(name: Str, ni: Int, piece: Str, pi: Int): Bool {
     let negated = match (piece.charAt(pi + 1)) {
         .None => false,
@@ -669,7 +564,6 @@ fn globSet(name: Str, ni: Int, piece: Str, pi: Int): Bool {
     }
 }
 
-/// Where the `]` closing a set opened before `start` is.
 fn closingBracket(piece: Str, start: Int): Option<Int> {
     match (piece.slice(start, piece.length()).indexOf("]")) {
         .None => .None,
@@ -677,7 +571,6 @@ fn closingBracket(piece: Str, start: Int): Option<Int> {
     }
 }
 
-/// Whether `c` is one of `members` from `i` on: a set's text between its brackets.
 fn inGlobSet(c: Char, members: Str, i: Int): Bool {
     match (members.charAt(i)) {
         .None => false,

@@ -32,9 +32,4 @@ export fn main(host: NativeHost): Result<(), Str> {
 }
 ```
 
-A closure that could build a context could hand one to a caller that never
-named an effect, which is what the capture rule prevents.
-
-An entry is a function an `outputs` entry names, `main` unless the build file
-says otherwise. A binary with a page and a worker has two, and each builds its
-own context.
+An entry is `main` or any function listed in a build target's `outputs`.

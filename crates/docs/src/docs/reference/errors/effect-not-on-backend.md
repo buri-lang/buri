@@ -10,6 +10,3 @@ reproduction: none
 ```text
 error: `listen` is a `HostListen`, and the JS backend has no implementation of `Listen` [effect-not-on-backend]
 ```
-
-`JS` holds no port open and dials no raw socket. `NATIVE` runs the reactive
-graph only for tests, so it has no `Ui` or `Watch` to hand an entry.

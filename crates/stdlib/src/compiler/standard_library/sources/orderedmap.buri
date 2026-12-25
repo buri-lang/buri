@@ -1,41 +1,8 @@
-//! core/orderedmap — a persistent B-tree keyed by `Ordered`.
+//! Persistent ordered map backed by a B-tree keyed by `Ordered`.
 //!
-//! The collection `core/map` is not: keyed *and* ordered. Lookup, insert and
-//! remove are O(log n). `entries`, `keys` and `values` come out in key order,
-//! and `range` and `prefix` are scans that visit only what they answer rather
-//! than filters over the whole map. Reach for a hash map instead when
-//! expected-constant lookup beats logarithmic.
-//!
-//! **Why a B-tree, and why seven entries to a node.** Every write copies one
-//! root-to-leaf path and shares the rest of the tree, which is what makes an
-//! immutable collection affordable. A node holding at most `2t - 1` entries
-//! makes the tree about `log_t n` deep, so what decides the arity is everything
-//! a node costs *besides* its entries: here the heap blocks the runtime
-//! reference-counts, plus retain/release traffic along the copied path. Seven
-//! entries — minimum degree four, so three at the least outside the root — buys
-//! between a half and a third of a binary tree's depth, and so that fraction of
-//! its allocations, for roughly two to three times the entries moved. It is also
-//! short enough that the linear scan within a node beats a binary search's
-//! branches at `Int` keys. A native build bisects a node's `Str` keys instead,
-//! because a `Str` comparison costs more than those branches.
-//!
-//! **`range` is half-open**: `start` is in, `end` is out, so adjacent ranges
-//! tile without overlapping and `range(ctx, k, k)` is empty.
-//!
-//! **`prefix` is `Str` only, and means a prefix of the key's scalar values.**
-//! `Str.compare` is lexicographic over Unicode scalar values and `startsWith`
-//! asks about the same units, which is what makes the matching keys one
-//! contiguous run. So `prefix` is a `range` whose upper end is a predicate
-//! rather than a key — it invents no successor string, and `prefix(ctx, "")` is
-//! every entry.
-//!
-//! **A compound key is a struct with `derive Ordered`.** Tuples have no methods, so
-//! a tuple is not `Ordered`. A derived `Ordered` compares fields in declaration order,
-//! which is what a multi-column index wants.
-//!
-//! **Two maps are equal when they hold the same entries**, whatever order they
-//! were built in and whatever shape that gave their trees. So a struct holding
-//! one can `derive Equal, Show`, which is what a generated protobuf message does.
+//! Lookup, insert, and remove run in O(log n).
+//! `entries`, `keys`, and `values` return items in key order, and `range` and `prefix` scan only the matching slice.
+//! Two maps compare equal when they contain the same entries regardless of insertion order.
 //!
 //! ```buri run
 //! from "core/io" import * as io;
@@ -67,42 +34,25 @@ from "core/order" import { Equal, Show };
 from "core/str" import * as str;
 from "platform/effect" import { Allocator };
 
-/// The most entries a node may hold: minimum degree four, so `2 * 4 - 1`.
-/// The module comment says why four.
+// Minimum degree 4: each non-root node holds 3..=7 keys.
 let MAX_ENTRIES: Int = 7;
 
-/// The fewest any node but the root may hold. A split of `MAX_ENTRIES + 1`
-/// entries leaves this many on the short side, and a merge of two short nodes
-/// and a separator fits.
 let MIN_ENTRIES: Int = MAX_ENTRIES / 2;
 
-/// A node. A leaf holds entries: its keys in order and the value under each,
-/// and no children. A branch holds no values: its keys are separators, and it
-/// has one more child than it has keys. Every key under child `i` is at least
-/// separator `i - 1` and below separator `i`. The functions that split, borrow
-/// and merge maintain that, which the type cannot express.
-///
-/// Keys and values are two lists rather than one list of pairs, so a search
-/// reads keys alone: a lookup copies no value but the one it answers, and
-/// `has` copies none. Every value sits in a leaf, so `values` and `keys` are
-/// the leaves' own lists end to end.
+// Leaves hold keys and values; branches hold separator keys and children.
 struct Node<K, V> {
     keys: [K],
     values: [V],
     children: [Node<K, V>],
 }
 
-/// An ordered map, as a value.
-///
-/// `size` is carried rather than walked: callers ask `length` far more often than
-/// the tree changes.
+/// A persistent ordered map keyed by `K`.
 export struct OrderedMap<K, V> {
     root: Node<K, V>,
     export size: Int,
 }
 
-/// The empty map. Pure: a context type has no name, so a `<K, V, C>` here could
-/// not be written at a call site.
+/// Returns an empty map.
 export fn empty<K, V>(): OrderedMap<K, V> {
     OrderedMap { root: leaf(list.empty<K>(), list.empty<V>()), size: 0 }
 }
@@ -119,12 +69,7 @@ fn isLeaf<K, V>(n: Node<K, V>): Bool {
     n.children.isEmpty()
 }
 
-/// The elements of `items` collected under `key(x)`, each group in the order the
-/// elements arrived in and the keys in key order.
-///
-/// A free function rather than a method on `[T]`, because the answer is a map
-/// and `core/list` is the bottom of the dependency order. `core/map` has the
-/// same pair for an unordered answer.
+/// Groups `items` by `key(x)`, preserving arrival order within each group and sorting keys.
 export fn groupBy<A, K: Ordered, C: Allocator>(
     ctx: C,
     items: [A],
@@ -138,8 +83,7 @@ export fn groupBy<A, K: Ordered, C: Allocator>(
     )
 }
 
-/// How many elements answer each key, the keys in key order. `core/map` has the
-/// same pair for an unordered answer.
+/// Counts how many items map to each key, ordered by key.
 export fn countBy<A, K: Ordered, C: Allocator>(
     ctx: C,
     xs: [A],
@@ -153,8 +97,7 @@ export fn countBy<A, K: Ordered, C: Allocator>(
     )
 }
 
-/// One element per key rather than a group of them: `key(x)` to `x`, with a
-/// later element replacing an earlier one that answered the same key.
+/// Indexes `items` by `key(x)`. Later items overwrite earlier ones with the same key.
 export fn indexBy<A, K: Ordered, C: Allocator>(
     ctx: C,
     items: [A],
@@ -163,12 +106,7 @@ export fn indexBy<A, K: Ordered, C: Allocator>(
     of(ctx, items.map(ctx, fn(x) => (key(x), x)))
 }
 
-/// A map holding the given entries, later ones winning.
-///
-/// Entries already in key order are built in one pass, as `fromSorted` builds
-/// them. Any others are sorted first, which costs O(n log n) comparisons but
-/// far less than an insert per key, because an insert copies a root-to-leaf
-/// path.
+/// Builds a map from `(key, value)` pairs. Later entries overwrite earlier ones with the same key.
 export fn of<K: Ordered, V, C: Allocator>(ctx: C, entries: [(K, V)]): OrderedMap<K, V> {
     match (unsorted(entries)) {
         .None => sorted(ctx, entries),
@@ -176,10 +114,7 @@ export fn of<K: Ordered, V, C: Allocator>(ctx: C, entries: [(K, V)]): OrderedMap
     }
 }
 
-/// The map of `pairs` sorted by key, each run of equal keys collapsed into one
-/// entry: `first` makes it from the run's first value and `next` adds each
-/// later one. The sort is stable, so a run is in arrival order, and the key
-/// kept is the run's last, as an insert would keep it.
+// Sorts pairs by key and collapses runs of equal keys into one entry.
 fn collected<K: Ordered, V, W, C: Allocator>(
     ctx: C,
     pairs: [(K, V)],
@@ -212,8 +147,6 @@ fn runs<K: Ordered, V, W, C: Allocator>(
     }
 }
 
-/// The run that `run` began, extended over every following pair with an equal
-/// key, and the index just past it.
 fn runFrom<K: Ordered, V, W, C: Allocator>(
     ctx: C,
     pairs: [(K, V)],
@@ -235,11 +168,9 @@ fn runFrom<K: Ordered, V, W, C: Allocator>(
     }
 }
 
-/// A map of entries already in key order, built in one O(n) pass rather than
-/// one insert per key.
+/// Builds a map in O(n) from entries with strictly increasing keys.
 ///
-/// The keys must be strictly increasing. Otherwise the answer is `.Err(i)`, the
-/// index of the first entry whose key is not greater than the one before it.
+/// Returns `.Err(i)` with the index of the first out-of-order or duplicate key.
 ///
 /// ```buri run
 /// from "core/io" import * as io;
@@ -283,8 +214,6 @@ export fn fromSorted<K: Ordered, V, C: Allocator>(
     }
 }
 
-/// The index of the first entry whose key is not greater than the one before
-/// it.
 fn unsorted<K: Ordered, V>(entries: [(K, V)]): Option<Int> {
     match (entries[0]) {
         .None => .None,
@@ -309,28 +238,7 @@ fn unsortedAfter<K: Ordered, V>(entries: [(K, V)], before: K, at: Int): Option<I
     }
 }
 
-// -----------------------------------------------------------------------------
-// Building bottom-up
-//
-// The leaves come from the entries, `ceil(n / MAX_ENTRIES)` of them with the
-// entries spread evenly, so no two differ by more than one. Each leaf's first
-// key but the first leaf's is a separator in the level above. Each branch
-// level is built from the one below it, with one separator held back between
-// each pair of neighbouring nodes: the separators held back are the next
-// level's, and the nodes just built are its children. A level that fits in one
-// node is the root.
-//
-// A branch level of n separators makes `ceil((n + 1) / (MAX_ENTRIES + 1))`
-// nodes, the fewest that hold n once the separators between them are taken
-// out. For n above `MAX_ENTRIES` that is at least `MIN_ENTRIES` a node, as it
-// is for the leaves, so every node but the root starts at or above its
-// minimum, and every leaf sits at the same depth. That is all insert and
-// remove ask of a tree. The nodes are nearly full, which keeps the tree
-// shallow and its node count low; an insert into a full one splits it the way
-// any insert would.
-// -----------------------------------------------------------------------------
-
-/// A map of `entries`, which the caller knows are strictly increasing by key.
+// Bottom-up bulk tree construction from strictly sorted entries.
 fn sorted<K, V, C: Allocator>(ctx: C, entries: [(K, V)]): OrderedMap<K, V> {
     let keys = entries.map(ctx, fn(e) => e.0);
     let values = entries.map(ctx, fn(e) => e.1);
@@ -346,9 +254,6 @@ fn sorted<K, V, C: Allocator>(ctx: C, entries: [(K, V)]): OrderedMap<K, V> {
     OrderedMap { root: root, size: n }
 }
 
-/// The leaves over `keys` and `values` from entry `at`, as the children of the
-/// level above, each first key but the first leaf's its separator. The first
-/// `extra` leaves take one entry more than `base`.
 fn leaves<K, V, C: Allocator>(
     ctx: C,
     keys: [K],
@@ -377,8 +282,6 @@ fn leaves<K, V, C: Allocator>(
     }
 }
 
-/// The tree over one branch level: `flat`'s separators and the children
-/// between them. A level that fits in one node is that node.
 fn level<K, V, C: Allocator>(ctx: C, flat: Node<K, V>): Node<K, V> {
     let n = flat.keys.length();
     if (n <= MAX_ENTRIES) {
@@ -392,10 +295,7 @@ fn level<K, V, C: Allocator>(ctx: C, flat: Node<K, V>): Node<K, V> {
     }
 }
 
-/// `total` split into `count` shares as even as can be: the smaller share, and
-/// how many shares take one more. Counted down from `most`, a bound on the
-/// smaller share, which here is at most `MAX_ENTRIES`: no division by `count`,
-/// which can't be zero but which a division would count as if it could.
+// Splits `total` into `count` shares as evenly as possible without division.
 fn shares(total: Int, count: Int, most: Int): (Int, Int) {
     if (most * count > total) {
         shares(total, count, most - 1)
@@ -404,9 +304,6 @@ fn shares(total: Int, count: Int, most: Int): (Int, Int) {
     }
 }
 
-/// The nodes of one branch level, starting at separator `at`, as the children
-/// of the level above, with the separators between them as its own. The first
-/// `extra` nodes take one separator more than `base`.
 fn group<K, V, C: Allocator>(
     ctx: C,
     flat: Node<K, V>,
@@ -437,20 +334,14 @@ fn group<K, V, C: Allocator>(
     }
 }
 
-/// Whether a merge of `few` keys into `many` should insert them one at a time
-/// rather than walk both maps and build a new one.
+// Heuristic for inserting `few` keys individually vs. rebuilding both maps.
 fn fewInto(few: Int, many: Int): Bool {
     few * ENTRIES_PER_INSERT < many
 }
 
-/// Roughly how many entries a merge can walk and build for the cost of one
-/// insert, which copies a root-to-leaf path. Measured at about 40 on a map of
-/// 150,000, natively; this errs toward inserting.
 let ENTRIES_PER_INSERT: Int = 32;
 
-/// Two entry lists in key order, merged into one, with `combine(mine, theirs)`
-/// deciding a key in both. The key kept is `theirs`, as an insert would keep
-/// it.
+// Merges two sorted entry lists, calling `combine(mine, theirs)` on collisions.
 fn interleave<K: Ordered, V, C: Allocator>(
     ctx: C,
     mine: [(K, V)],
@@ -510,14 +401,7 @@ fn interleave<K: Ordered, V, C: Allocator>(
     }
 }
 
-// -----------------------------------------------------------------------------
-// Splicing
-//
-// Free functions over an unbounded `T` rather than lambdas, because a lambda
-// may not capture a value whose type could be a context (SPEC 10.6). Each is
-// `core/list`'s splices, which copy a node once, or write into it where it is
-// unique, where `take`, `push`, `concat` and `drop` built it three times over.
-// -----------------------------------------------------------------------------
+// Splicing helpers.
 
 fn insertAt<T, C: Allocator>(ctx: C, xs: [T], at: Int, x: T): [T] {
     xs.insertAt(ctx, at, x)
@@ -531,26 +415,19 @@ fn removeAt<T, C: Allocator>(ctx: C, xs: [T], at: Int): [T] {
     xs.removeAt(ctx, at)
 }
 
-/// `xs` with `x` at `at`, and the element that was there, which moves out
-/// rather than being copied and released. An `at` outside the list changes
-/// nothing and hands `x` back. The runtime's, as `core/map`'s is.
+// Swaps `x` into `xs[at]` and returns the previous element without copying.
 fn exchangeAt<T, C: Allocator>(ctx: C, xs: [T], at: Int, x: T): ([T], T);
 
-/// Replaces `xs[at]` with two, which is what a split hands its parent.
 fn splitAt<T, C: Allocator>(ctx: C, xs: [T], at: Int, a: T, b: T): [T] {
     xs.replaceAt(ctx, at, a).insertAt(ctx, at + 1, b)
 }
 
-/// Replaces `xs[at]` and `xs[at + 1]` with one, which is what a merge leaves.
 fn joinAt<T, C: Allocator>(ctx: C, xs: [T], at: Int, x: T): [T] {
     xs.replaceAt(ctx, at, x).removeAt(ctx, at + 1)
 }
 
-// -----------------------------------------------------------------------------
-// The shape of a node
-// -----------------------------------------------------------------------------
+// Node inspection.
 
-/// A leaf's entry at `at`, if there is one.
 fn entryAt<K, V>(n: Node<K, V>, at: Int): Option<(K, V)> {
     match ((n.keys[at], n.values[at])) {
         (.Some(k), .Some(v)) => .Some((k, v)),
@@ -558,10 +435,7 @@ fn entryAt<K, V>(n: Node<K, V>, at: Int): Option<(K, V)> {
     }
 }
 
-/// Where `key` belongs among `keys`, and whether it is already there.
-///
-/// Linear from `at`. A node holds at most `MAX_ENTRIES`, so this is a bounded
-/// scan; the module comment says why a short one beats a binary search.
+// Linear scan for `key` within a node's keys (at most `MAX_ENTRIES`).
 fn seek<K: Ordered>(keys: [K], key: K, at: Int): (Int, Bool) {
     match (keys[at]) {
         .None => (at, false),
@@ -575,20 +449,12 @@ fn seek<K: Ordered>(keys: [K], key: K, at: Int): (Int, Bool) {
     }
 }
 
-/// The child a `seek` that answered `(at, found)` among a branch's separators
-/// sends the key to.
-///
-/// A leaf has no children, so a node's child here is `.None` exactly when the
-/// node is a leaf, and `(at, found)` is then where the key is among its
-/// entries. A descent matches on that rather than asking `isLeaf` and then
-/// fetching a child it knows is there.
+// Child index for a branch given `seek` results.
 fn under(at: Int, found: Bool): Int {
     if (found) { at + 1 } else { at }
 }
 
-// -----------------------------------------------------------------------------
-// Reading
-// -----------------------------------------------------------------------------
+// Reading.
 
 fn lookup<K: Ordered, V>(n: Node<K, V>, key: K): Option<V> {
     let (at, found) = seek(n.keys, key, 0);
@@ -598,7 +464,6 @@ fn lookup<K: Ordered, V>(n: Node<K, V>, key: K): Option<V> {
     }
 }
 
-/// `lookup` without the value.
 fn holds<K: Ordered, V>(n: Node<K, V>, key: K): Bool {
     let (at, found) = seek(n.keys, key, 0);
     match (n.children[under(at, found)]) {
@@ -621,22 +486,14 @@ fn rightmost<K, V>(n: Node<K, V>): Option<(K, V)> {
     }
 }
 
-// -----------------------------------------------------------------------------
-// Insert
-// -----------------------------------------------------------------------------
+// Insert.
 
-/// What a subtree answers an insert with: itself, or the two halves it broke
-/// into and the separator between them.
 enum Grown<K, V> {
     Fit(Node<K, V>),
     Split(Node<K, V>, K, Node<K, V>),
 }
 
-/// A node that may be holding one key too many, split if it is.
-///
-/// A leaf splits in two and its right half's first key goes up as a copy. A
-/// branch's middle separator moves up and leaves it. Either way the tree grows
-/// at the root and every leaf stays the same distance from it.
+// Splits a node if it exceeds `MAX_ENTRIES`.
 fn overfull<K, V, C: Allocator>(ctx: C, n: Node<K, V>): Grown<K, V> {
     let half = n.keys.length() / 2;
     // A node is overfull once it has a key past `MAX_ENTRIES`, and then it has
@@ -661,16 +518,7 @@ fn overfull<K, V, C: Allocator>(ctx: C, n: Node<K, V>): Grown<K, V> {
     }
 }
 
-/// Answers the subtree after the insert, and whether the key was a new one.
-///
-/// The `Bool` keeps `size` right without a second descent.
-///
-/// The child on the path down is taken out of `children` before the insert
-/// reaches it, and an empty leaf, which allocates nothing, holds its place. So
-/// a tree nothing else shares hands every node on the path down unshared, and
-/// each one is written in place rather than copied. The descent is this
-/// function calling itself, with no other call between, so `value` is handed
-/// down once a level.
+// Inserts `(key, value)` and returns whether the key was newly added.
 fn insertInto<K: Ordered, V, C: Allocator>(
     ctx: C,
     n: Node<K, V>,
@@ -704,8 +552,6 @@ fn insertInto<K: Ordered, V, C: Allocator>(
     }
 }
 
-/// The branch with `grown`, what became of its child `at`, back in `rest`, the
-/// children the child was taken out of.
 fn regrown<K, V, C: Allocator>(
     ctx: C,
     keys: [K],
@@ -725,10 +571,6 @@ fn regrown<K, V, C: Allocator>(
     }
 }
 
-/// `insertInto` with the value `change` makes of the one under `key`, or of
-/// `fallback` when `key` isn't there, in the same descent. The old value
-/// leaves its list before `change` gets it, so a tree nothing else shares
-/// hands `change` a value nothing else holds.
 fn upsertInto<K: Ordered, V, C: Allocator, A>(
     ctx: C,
     n: Node<K, V>,
@@ -767,10 +609,7 @@ fn upsertInto<K: Ordered, V, C: Allocator, A>(
     }
 }
 
-/// `m.insert(ctx, key, change(ctx, m.get(key).withDefault(fallback), arg))`
-/// in one descent. The compiler writes a `get`, `withDefault` and `insert` of
-/// one key as a call to this, so the value isn't held by the map while it
-/// changes.
+// Single-descent upsert target used by compiler fusion of `get`/`withDefault`/`insert`.
 fn upserted<K: Ordered, V, C: Allocator, A>(
     ctx: C,
     m: OrderedMap<K, V>,
@@ -784,8 +623,6 @@ fn upserted<K: Ordered, V, C: Allocator, A>(
     rooted(grown, added, size)
 }
 
-/// `insertInto` with the value `make` makes of what `key` holds, if
-/// anything, in the same descent.
 fn remakeInto<K: Ordered, V, C: Allocator, A>(
     ctx: C,
     n: Node<K, V>,
@@ -822,9 +659,7 @@ fn remakeInto<K: Ordered, V, C: Allocator, A>(
     }
 }
 
-/// `m.insert(ctx, key, make(ctx, m.get(key), arg))` in one descent. The
-/// compiler writes a value worked out from `m.get(key)` and read only by the
-/// insert under `key` right after it as a call to this.
+// Single-descent remake target used by compiler fusion of `get`/`insert`.
 fn remade<K: Ordered, V, C: Allocator, A>(
     ctx: C,
     m: OrderedMap<K, V>,
@@ -837,8 +672,6 @@ fn remade<K: Ordered, V, C: Allocator, A>(
     rooted(grown, added, size)
 }
 
-/// The map whose root grew into `grown`, with `added` saying whether a key
-/// was new.
 fn rooted<K, V>(grown: Grown<K, V>, added: Bool, size: Int): OrderedMap<K, V> {
     let top = match (grown) {
         .Fit(one) => one,
@@ -848,11 +681,8 @@ fn rooted<K, V>(grown: Grown<K, V>, added: Bool, size: Int): OrderedMap<K, V> {
     OrderedMap { root: top, size: if (added) { size + 1 } else { size } }
 }
 
-// -----------------------------------------------------------------------------
-// Remove
-// -----------------------------------------------------------------------------
+// Remove.
 
-/// The branch `n` with `child` put back at `at`.
 fn placed<K, V, C: Allocator>(
     ctx: C,
     n: Node<K, V>,
@@ -862,11 +692,7 @@ fn placed<K, V, C: Allocator>(
     branch(n.keys, replaceAt(ctx, n.children, at, child))
 }
 
-/// Puts `child` back at `at`, restoring the minimum occupancy if it fell short
-/// by joining it with a sibling.
-///
-/// The result may itself be short, which is what the caller's own `fixChild`
-/// handles; at the root, `shrinkRoot` handles it instead.
+// Rebalances child `at` with an adjacent sibling if it fell below `MIN_ENTRIES`.
 fn fixChild<K: Ordered, V, C: Allocator>(
     ctx: C,
     n: Node<K, V>,
@@ -892,10 +718,7 @@ fn fixChild<K: Ordered, V, C: Allocator>(
     }
 }
 
-/// Children `at` and `at + 1` of `n`, one of them short, joined into one node,
-/// and split again if that holds too many. The textbook's merge and borrow in
-/// one: a split of the most a join can hold leaves at least `MIN_ENTRIES` on
-/// each side. `separator` sits between the two, and comes down into a branch.
+// Joins two adjacent children and re-splits if the result exceeds `MAX_ENTRIES`.
 fn rejoin<K, V, C: Allocator>(
     ctx: C,
     n: Node<K, V>,
@@ -928,17 +751,11 @@ fn rejoin<K, V, C: Allocator>(
     }
 }
 
-/// The leaf `n` without its entry at `at`.
 fn without<K, V, C: Allocator>(ctx: C, n: Node<K, V>, at: Int): Node<K, V> {
     leaf(removeAt(ctx, n.keys, at), removeAt(ctx, n.values, at))
 }
 
-/// The branch over `keys` and `children` with child `at` taken out, and an
-/// empty leaf, which allocates nothing, in its place; and the child.
-///
-/// So a tree nothing else shares hands every node on the path down unshared,
-/// and a removal writes each one in place rather than copying it, as
-/// `insertInto` does for an insert.
+// Swaps out child `at` with an empty placeholder so unique paths mutate in place.
 fn taken<K, V, C: Allocator>(
     ctx: C,
     keys: [K],
@@ -949,9 +766,6 @@ fn taken<K, V, C: Allocator>(
     (branch(keys, rest), child)
 }
 
-/// The subtree with `key`'s value put through `change`, or unchanged when
-/// `key` isn't in it. Each child on the way down is `taken`, so a tree nothing
-/// else shares hands `change` a value nothing else holds either.
 fn updateIn<K: Ordered, V, C: Allocator>(
     ctx: C,
     n: Node<K, V>,
@@ -980,9 +794,6 @@ fn updateIn<K: Ordered, V, C: Allocator>(
     }
 }
 
-/// `key`'s value in the subtree, if it's there, and the subtree without it.
-/// Each child on the way down is `taken`, as in `updateIn`, so the value
-/// comes out of a tree nothing else shares with nothing else holding it.
 fn takeIn<K: Ordered, V, C: Allocator>(
     ctx: C,
     n: Node<K, V>,
@@ -1009,8 +820,7 @@ fn takeIn<K: Ordered, V, C: Allocator>(
     }
 }
 
-/// A root branch left with no separators has exactly one child, and that child
-/// is the tree. This is the only place the tree gets shallower.
+// Collapses an empty root branch to its sole child.
 fn shrinkRoot<K, V>(n: Node<K, V>): Node<K, V> {
     if (n.keys.isEmpty()) {
         match (n.children[0]) {
@@ -1022,11 +832,6 @@ fn shrinkRoot<K, V>(n: Node<K, V>): Node<K, V> {
     }
 }
 
-/// The subtree `n`, which holds at least one entry, without its leftmost.
-///
-/// It compares nothing: the smallest key is wherever the shape says it is. It
-/// walks the left spine to the leaf the entry sits in, takes it out, and
-/// repairs every node on the way back up.
 fn dropFirst<K: Ordered, V, C: Allocator>(ctx: C, n: Node<K, V>): Node<K, V> {
     match (n.children.get(0)) {
         .None => without(ctx, n, 0),
@@ -1037,7 +842,6 @@ fn dropFirst<K: Ordered, V, C: Allocator>(ctx: C, n: Node<K, V>): Node<K, V> {
     }
 }
 
-/// The mirror of [`dropFirst`], down the right spine.
 fn dropLast<K: Ordered, V, C: Allocator>(ctx: C, n: Node<K, V>): Node<K, V> {
     let at = n.children.length() - 1;
     match (n.children.get(at)) {
@@ -1049,10 +853,7 @@ fn dropLast<K: Ordered, V, C: Allocator>(ctx: C, n: Node<K, V>): Node<K, V> {
     }
 }
 
-/// The largest entry whose key is at most `key`. `before` is the nearest
-/// subtree to the left of the path down, whose last entry answers when the
-/// leaf holds nothing at or below `key`. One descent, and one more down
-/// `before` at most. Pure.
+// Finds the largest entry with key <= `key`.
 fn floorIn<K: Ordered, V>(
     n: Node<K, V>,
     key: K,
@@ -1083,7 +884,7 @@ fn floorIn<K: Ordered, V>(
     }
 }
 
-/// The mirror of [`floorIn`]: the smallest entry whose key is at least `key`.
+// Finds the smallest entry with key >= `key`.
 fn ceilingIn<K: Ordered, V>(
     n: Node<K, V>,
     key: K,
@@ -1114,17 +915,8 @@ fn ceilingIn<K: Ordered, V>(
     }
 }
 
-// -----------------------------------------------------------------------------
-// Walking
-//
-// Every entry is in a leaf, so a walk visits the leaves in order. The answers
-// are threaded through as accumulators rather than concatenated sublists: a
-// `push` onto a list nothing else holds grows it in place, so
-// the whole walk is linear. `keys` and `values` gather the leaves' own lists
-// and `flatten` them, which sizes the answer once.
-// -----------------------------------------------------------------------------
+// Walking.
 
-/// The entries under `n`, in key order.
 fn foldNode<K, V, B>(n: Node<K, V>, step: fn(B, K, V) => B, acc: B): B {
     if (isLeaf(n)) {
         foldLeaf(n, 0, step, acc)
@@ -1166,7 +958,6 @@ fn foldLeafCtx<K, V, B, C>(
     }
 }
 
-/// The leaves' key lists under `n`, in key order, for `flatten`.
 fn keyRuns<K, V, C: Allocator>(ctx: C, n: Node<K, V>, acc: [[K]]): [[K]] {
     if (isLeaf(n)) {
         acc.push(ctx, n.keys)
@@ -1175,7 +966,6 @@ fn keyRuns<K, V, C: Allocator>(ctx: C, n: Node<K, V>, acc: [[K]]): [[K]] {
     }
 }
 
-/// The leaves' value lists under `n`, in key order, for `flatten`.
 fn valueRuns<K, V, C: Allocator>(ctx: C, n: Node<K, V>, acc: [[V]]): [[V]] {
     if (isLeaf(n)) {
         acc.push(ctx, n.values)
@@ -1184,7 +974,6 @@ fn valueRuns<K, V, C: Allocator>(ctx: C, n: Node<K, V>, acc: [[V]]): [[V]] {
     }
 }
 
-/// The leaves under `n`, in key order, pushed onto `acc`.
 fn leavesOf<K, V, C: Allocator>(
     ctx: C,
     n: Node<K, V>,
@@ -1217,7 +1006,6 @@ fn walkLeaf<K, V, C: Allocator>(
     }
 }
 
-/// The same keys and shape, every value put through `transform`.
 fn mapNode<K, V, W, C: Allocator>(
     ctx: C,
     n: Node<K, V>,
@@ -1230,8 +1018,6 @@ fn mapNode<K, V, W, C: Allocator>(
     }
 }
 
-/// The half-open scan. Routing at each branch is what makes this visit only
-/// the subtrees that can hold an answer, rather than the whole tree.
 fn walkRange<K: Ordered, V, C: Allocator>(
     ctx: C,
     n: Node<K, V>,
@@ -1247,8 +1033,6 @@ fn walkRange<K: Ordered, V, C: Allocator>(
     }
 }
 
-/// `child`, which is child `at`, and every one after it that can hold a key
-/// below `end`.
 fn rangeFrom<K: Ordered, V, C: Allocator>(
     ctx: C,
     n: Node<K, V>,
@@ -1296,20 +1080,17 @@ impl<K: Ordered, V> OrderedMap<K, V> {
         self.size == 0
     }
 
-    /// The value stored under `key`, if there is one. O(log n), and pure.
+    /// Returns the value stored under `key`, if present.
     export fn get(self, key: K): Option<V> {
         lookup(self.root, key)
     }
 
-    /// Whether `key` is there. It reads keys alone.
+    /// Returns `true` if `key` exists in the map.
     export fn has(self, key: K): Bool {
         holds(self.root, key)
     }
 
-    /// Stores `value` under `key`, replacing whatever was there.
-    ///
-    /// The map you called it on is unchanged, and the two share every node
-    /// outside the one root-to-leaf path this copied.
+    /// Returns a new map with `value` stored under `key`, replacing any existing value.
     export fn insert<C: Allocator>(self, ctx: C, key: K, value: V): OrderedMap<K, V> {
         // `self` is read once, taken apart: a map kept in a record's field,
         // `S { ..s, m: s.m.insert(ctx, k, v) }`, is then moved out of the
@@ -1319,8 +1100,7 @@ impl<K: Ordered, V> OrderedMap<K, V> {
         rooted(grown, added, size)
     }
 
-    /// Removes `key`, if it is there. Removing what is absent is not an
-    /// error.
+    /// Returns a new map without `key`. Does nothing if `key` is absent.
     export fn remove<C: Allocator>(self, ctx: C, key: K): OrderedMap<K, V> {
         // `self` is read once, taken apart, as in `insert`, and the path down
         // is `taken`, so a tree nothing else holds is written in place.
@@ -1332,13 +1112,9 @@ impl<K: Ordered, V> OrderedMap<K, V> {
         }
     }
 
-    /// Insert, replace or remove in one call. `f` gets what is stored under
-    /// `key` — `.Some(v)` or `.None` — and what it answers is what gets stored
-    /// afterwards, with `.None` meaning "not there".
+    /// Inserts, replaces, or removes `key` by passing its current value to `f`.
     ///
-    /// A counter is `alter(ctx, k, fn(n) => .Some(n.withDefault(0) + 1))`.
-    /// Answering `.None` prunes, which keeps a map of maps from filling with
-    /// empty ones.
+    /// Stores the returned `.Some(v)` or removes `key` on `.None`.
     ///
     /// ```buri run
     /// from "core/io" import * as io;
@@ -1379,13 +1155,7 @@ impl<K: Ordered, V> OrderedMap<K, V> {
         }
     }
 
-    /// `key`'s value put through `change`. A missing key leaves the map as it
-    /// is and never calls `change`; reach for `alter` to insert as well.
-    /// `core/map` has the same method.
-    ///
-    /// On a map nothing else holds, `change` gets the value with nothing else
-    /// holding it either, so a list or map in it is changed in place. A `get`
-    /// and then an `insert` leaves the map holding it too, and that copies it.
+    /// Transforms the value under `key` with `change`. Leaves the map unchanged if `key` is absent.
     ///
     /// ```buri run
     /// from "core/io" import * as io;
@@ -1420,8 +1190,7 @@ impl<K: Ordered, V> OrderedMap<K, V> {
         self.updateCtx(ctx, key, fn(_c, v) => change(v))
     }
 
-    /// `update` for a `change` that needs the context: a lambda can't capture
-    /// one, so it arrives as `change`'s first argument.
+    /// Like [`OrderedMap::update`], passing `ctx` to `change`.
     ///
     /// ```buri run
     /// from "core/io" import * as io;
@@ -1456,12 +1225,7 @@ impl<K: Ordered, V> OrderedMap<K, V> {
         OrderedMap { root: updateIn(ctx, root, key, change), size: size }
     }
 
-    /// The value under `key` and the map without it, or `.None` and the map as
-    /// it was.
-    ///
-    /// On a map nothing else holds, neither answer copies: the value comes out
-    /// with nothing else holding it, so taking it, changing it and inserting
-    /// it back writes it in place.
+    /// Removes `key` and returns `(removedValue, updatedMap)`.
     ///
     /// ```buri run
     /// from "core/io" import * as io;
@@ -1501,12 +1265,7 @@ impl<K: Ordered, V> OrderedMap<K, V> {
         }
     }
 
-    /// The entry with the smallest key, and the map without it.
-    ///
-    /// **No comparisons**, where `first` and then `remove` compares keys at
-    /// every level: the walk down the left spine finds the entry, and the walk
-    /// back takes it out of the leaf it sits in and repairs the tree on the way
-    /// up. That is what a sorted work queue does on every step.
+    /// Removes and returns the entry with the smallest key, along with the updated map.
     ///
     /// ```buri run
     /// from "core/io" import * as io;
@@ -1548,8 +1307,7 @@ impl<K: Ordered, V> OrderedMap<K, V> {
         }
     }
 
-    /// The entry with the largest key, and the map without it. `popFirst` from
-    /// the other end, and with no comparisons for the same reason.
+    /// Removes and returns the entry with the largest key, along with the updated map.
     export fn popLast<C: Allocator>(self, ctx: C): (Option<(K, V)>, OrderedMap<K, V>) {
         let OrderedMap { root, size } = self;
         match (rightmost(root)) {
@@ -1566,9 +1324,7 @@ impl<K: Ordered, V> OrderedMap<K, V> {
         }
     }
 
-    /// The entry with the largest key that is at most `key`, which `range`
-    /// cannot answer: a range needs both ends, and "nearest at or below" has
-    /// only one. O(log n), and pure.
+    /// Returns the entry with the largest key less than or equal to `key`.
     ///
     /// ```buri run
     /// from "core/io" import * as io;
@@ -1602,16 +1358,12 @@ impl<K: Ordered, V> OrderedMap<K, V> {
         floorIn(self.root, key, .None)
     }
 
-    /// The entry with the smallest key that is at least `key`. `floor` from the
-    /// other side.
+    /// Returns the entry with the smallest key greater than or equal to `key`.
     export fn ceiling(self, key: K): Option<(K, V)> {
         ceilingIn(self.root, key, .None)
     }
 
-    /// Both maps' entries, `other`'s winning where a key is in both.
-    ///
-    /// Right-biased, like `core/map`'s: `defaults.merge(ctx, overrides)` reads
-    /// the way it is used.
+    /// Combines both maps, preferring `other` when both contain the same key.
     export fn merge<C: Allocator>(
         self,
         ctx: C,
@@ -1642,8 +1394,7 @@ impl<K: Ordered, V> OrderedMap<K, V> {
         }
     }
 
-    /// Both maps' entries, with `combine(mine, theirs)` deciding a key that is
-    /// in both. `combine` is called only for those keys.
+    /// Combines both maps, calling `combine(mine, theirs)` for keys present in both.
     export fn mergeWith<C: Allocator>(
         self,
         ctx: C,
@@ -1678,7 +1429,7 @@ impl<K: Ordered, V> OrderedMap<K, V> {
         }
     }
 
-    /// The entries `keep` answers true for, still in key order.
+    /// Returns a map containing only entries for which `keep` returns `true`.
     export fn filter<C: Allocator>(
         self,
         ctx: C,
@@ -1693,10 +1444,7 @@ impl<K: Ordered, V> OrderedMap<K, V> {
         sorted(ctx, kept)
     }
 
-    /// The same keys, every value put through `transform`.
-    ///
-    /// Nothing touches the keys, so the order cannot change, and the tree keeps
-    /// its shape and shares its key lists. O(n).
+    /// Applies `transform` to every value while keeping keys and order unchanged.
     export fn mapValues<W, C: Allocator>(
         self,
         ctx: C,
@@ -1705,38 +1453,32 @@ impl<K: Ordered, V> OrderedMap<K, V> {
         OrderedMap { root: mapNode(ctx, self.root, transform), size: self.size }
     }
 
-    /// The entry with the smallest key. Pure: it is a walk down the left spine.
+    /// Returns the entry with the smallest key.
     export fn first(self): Option<(K, V)> {
         leftmost(self.root)
     }
 
-    /// The entry with the largest key.
+    /// Returns the entry with the largest key.
     export fn last(self): Option<(K, V)> {
         rightmost(self.root)
     }
 
-    /// Every entry, in key order — the reason this module exists.
+    /// Returns all entries in ascending key order.
     export fn entries<C: Allocator>(self, ctx: C): [(K, V)] {
         walk(ctx, self.root, list.empty<(K, V)>())
     }
 
-    /// Every entry, in key order, folded into `init`: `entries` without the
-    /// list, so it needs no allocator.
+    /// Folds all entries in ascending key order into `init`.
     export fn fold<B>(self, step: fn(B, K, V) => B, init: B): B {
         foldNode(self.root, step, init)
     }
 
-    /// The same, with a context for `step` to allocate in.
+    /// Like [`OrderedMap::fold`], passing `ctx` to `step`.
     export fn foldCtx<B, C>(self, ctx: C, step: fn(C, B, K, V) => B, init: B): B {
         foldNodeCtx(ctx, self.root, step, init)
     }
 
-    /// The entries whose keys are at least `start` and less than `end`, in key
-    /// order. Half-open, so `range(ctx, k, k)` is empty and two ranges that share
-    /// an endpoint share no entry.
-    ///
-    /// O(log n + m) in the m entries answered: the scan descends to `start` and
-    /// stops at the first key that is not below `end`.
+    /// Returns all entries with `start <= key < end` in key order.
     export fn range<C: Allocator>(self, ctx: C, start: K, end: K): [(K, V)] {
         walkRange(ctx, self.root, start, end, list.empty<(K, V)>())
     }
@@ -1745,16 +1487,14 @@ impl<K: Ordered, V> OrderedMap<K, V> {
         keyRuns(ctx, self.root, list.empty<[K]>()).flatten(ctx)
     }
 
-    /// Every value, in key order: the leaves' own lists, flattened into one
-    /// block sized once.
+    /// Returns all values in ascending key order.
     export fn values<C: Allocator>(self, ctx: C): [V] {
         valueRuns(ctx, self.root, list.empty<[V]>()).flatten(ctx)
     }
 }
 
 impl<K: Ordered, V: Equal> OrderedMap<K, V> {
-    /// Same entries, whatever order either was built in. `derive Equal` would
-    /// compare the trees, which two equal maps need not share.
+    /// Returns `true` if both maps contain the same entries.
     export fn equals<C: Allocator>(self, ctx: C, other: OrderedMap<K, V>): Bool {
         if (self.size != other.size) {
             false
@@ -1770,8 +1510,6 @@ impl<K: Ordered, V: Equal> OrderedMap<K, V> {
     }
 }
 
-/// The same entries, whatever order either was built in. O(n log n), and it
-/// allocates nothing.
 impl<K: Ordered, V: Equal> Equal for OrderedMap<K, V> {
     fn equal(self, other: OrderedMap<K, V>): Bool {
         self.size == other.size && allIn(self.root, other)
@@ -1797,7 +1535,6 @@ fn sameFrom<K: Ordered, V: Equal>(
     }
 }
 
-/// `{k: v, k: v}`, in key order.
 impl<K: Ordered + Show, V: Show> Show for OrderedMap<K, V> {
     fn show<C: Allocator>(self, ctx: C): Str {
         let parts = self
@@ -1810,16 +1547,10 @@ impl<K: Ordered + Show, V: Show> Show for OrderedMap<K, V> {
     }
 }
 
-// -----------------------------------------------------------------------------
-// Prefix scans, which only string keys have
-// -----------------------------------------------------------------------------
+// Prefix scans for string keys.
 
 impl<V> OrderedMap<Str, V> {
-    /// The entries whose keys begin with `prefix`, in key order. The empty
-    /// prefix answers every entry.
-    ///
-    /// O(log n + m), like `range`. The matching keys are one contiguous run, so
-    /// the scan stops at the first key that does not match.
+    /// Returns all entries whose keys start with `prefix`, in key order.
     export fn prefix<C: Allocator>(self, ctx: C, prefix: Str): [(Str, V)] {
         prefixFrom(ctx, self.root, prefix, list.empty<(Str, V)>())
     }
@@ -1840,8 +1571,6 @@ fn prefixFrom<V, C: Allocator>(
     }
 }
 
-/// `child`, which is child `at`, and every one after it whose separator still
-/// matches.
 fn prefixAt<V, C: Allocator>(
     ctx: C,
     n: Node<Str, V>,

@@ -1,10 +1,6 @@
-//! core/flags — a struct of `Bool`s, packed one bit to a field.
+//! Bit-packed boolean flag structs via `derive Flags`.
 //!
-//! `derive Flags` stores the struct in the smallest unsigned word that holds
-//! every field: a `U8` up to 8 fields, a `U16` up to 16, a `U32` up to 32 and a
-//! `U64` up to 64. Copying one copies the word, and nothing allocates. A field
-//! is read as `x.read` and set as `Access { ..x, read: true }`, exactly as on
-//! any struct, so a misspelt flag is a compile error rather than a wrong bit.
+//! `derive Flags` packs 1 to 64 `Bool` fields into a single unsigned integer (`U8`, `U16`, `U32`, or `U64`) with normal struct field access and zero allocation.
 //!
 //! ```buri run
 //! from "core/flags" import * as flags;
@@ -36,41 +32,30 @@
 //! 2 granted, missing Access { read: false, write: false, share: true }
 //! ```
 //!
-//! **What the packing keeps.** `Equal`, `Hash` and `Ordered` compare the word,
-//! and the order is the one a plain struct's derived `Ordered` gives: the first
-//! field decides first. `Show` prints the plain struct, and `ToJson` and
-//! `FromJson` read and write its object of booleans, so the packing never
-//! reaches a wire format.
-//!
-//! **Only a derive makes one.** Every field must be a `Bool`, there must be at
-//! least one, and there may be at most 64. A hand-written `impl Flags` is
-//! refused, because the operations are the packing.
+//! `Flags` can only be derived (not hand-implemented); `Show`, `ToJson`, and `FromJson` format the struct fields as booleans.
 
-/// The set operations every `derive Flags` type has. Each works on the word,
-/// so it is pure and allocates nothing.
+/// Bitset operations derived for `derive Flags` structs.
 export trait Flags {
-    /// The flags set on either side.
+    /// Flags set in either value.
     fn union(self, other: Self): Self;
-    /// The flags set on both sides.
+    /// Flags set in both values.
     fn intersect(self, other: Self): Self;
-    /// The flags set here and not in `other`.
+    /// Flags set in `self` and not in `other`.
     fn difference(self, other: Self): Self;
-    /// The flags set on exactly one side.
+    /// Flags set in exactly one value.
     fn symmetricDifference(self, other: Self): Self;
-    /// Every flag flipped.
+    /// Inverts every flag.
     fn complement(self): Self;
-    /// Whether every flag set here is set in `other` too.
+    /// Returns `true` if every flag in `self` is also set in `other`.
     fn isSubsetOf(self, other: Self): Bool;
-    /// Whether no flag is set.
+    /// Returns `true` if no flag is set.
     fn isEmpty(self): Bool;
-    /// How many flags are set.
+    /// Returns the number of set flags.
     fn count(self): Int;
 }
 
-/// Every flag false. A type has no methods of its own to call, so name it as
-/// the type argument, `flags.none<Access>()`, or on the binding:
-/// `let empty: Access = flags.none();`.
+/// Returns a `T` with all flags set to `false` (specify the type via `flags.none<T>()` or a type annotation).
 export fn none<T: Flags>(): T;
 
-/// Every flag true.
+/// Returns a `T` with all flags set to `true`.
 export fn all<T: Flags>(): T;

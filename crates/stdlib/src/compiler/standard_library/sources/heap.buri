@@ -1,17 +1,8 @@
-//! core/heap — a priority queue.
+//! core/heap: a min-heap priority queue.
 //!
-//! A binary heap in one flat list. `peek` is O(1), `push` and `pop` are
-//! O(log n), and `merge` is O(n + m). It holds duplicates, which is why it isn't
-//! an `OrderedSet`.
-//!
-//! A `Heap` is a value: a heap you still hold never changes. When nothing else
-//! holds it, `push` and `pop` write into its list in place. Otherwise they copy
-//! the whole list first, so thread one heap through a loop rather than keeping
-//! the old ones.
-//!
-//! **Smallest first.** `peek` and `pop` answer the least element by `Ordered`. For
-//! largest-first, key the elements by a struct with a `compare` that flips —
-//! `core/order`'s `reverse` is the same idea one level down.
+//! `peek` is O(1), `push` and `pop` are O(log n), and `merge` is O(n + m).
+//! Keeps duplicates and updates in place when unshared. Wrap elements with a
+//! flipped `compare` for max-heap order.
 //!
 //! ```buri run
 //! from "core/heap" import * as heap;
@@ -43,16 +34,12 @@
 from "core/order" import { Show };
 from "platform/effect" import { Allocator };
 
-/// A priority queue, as a value.
-///
-/// Each element at `i` is at most the ones at `2i + 1` and `2i + 2`, so the
-/// smallest is first.
+/// A min-heap priority queue.
 export struct Heap<T> {
     items: [T],
 }
 
-/// The empty heap. Pure: a context type has no name, so a `<T, C>` here could
-/// not be written at a call site (SPEC 11.3).
+/// Returns an empty heap.
 export fn empty<T>(): Heap<T> {
     Heap { items: [] }
 }
@@ -62,7 +49,7 @@ export fn of<T: Ordered, C: Allocator>(ctx: C, items: [T]): Heap<T> {
     Heap { items: heapify(ctx, items, items.length() / 2 - 1) }
 }
 
-/// Sifts down every parent from `at` back to the first.
+// Sifts down every parent from `at` back to index 0.
 fn heapify<T: Ordered, C: Allocator>(ctx: C, items: [T], at: Int): [T] {
     match (items.get(at)) {
         .None => items,
@@ -70,8 +57,7 @@ fn heapify<T: Ordered, C: Allocator>(ctx: C, items: [T], at: Int): [T] {
     }
 }
 
-/// `item` placed in the hole at `at`, moving each larger parent down into the
-/// hole on the way up.
+// Moves `item` up from `at` until the heap invariant holds.
 fn siftUp<T: Ordered, C: Allocator>(ctx: C, items: [T], at: Int, item: T): [T] {
     let up = (at - 1) / 2;
     let parent = items.getOr(up, item);
@@ -82,8 +68,7 @@ fn siftUp<T: Ordered, C: Allocator>(ctx: C, items: [T], at: Int, item: T): [T] {
     }
 }
 
-/// `item` placed in the hole at `at`, moving the smaller child up into the
-/// hole on the way down.
+// Moves `item` down from `at` until the heap invariant holds.
 fn siftDown<T: Ordered, C: Allocator>(ctx: C, items: [T], at: Int, item: T): [T] {
     let left = 2 * at + 1;
     let l = items.getOr(left, item);
@@ -121,8 +106,7 @@ impl<T: Ordered> Heap<T> {
         Heap { items: siftUp(ctx, items.push(ctx, item), at, item) }
     }
 
-    /// The smallest element and the heap without it. On an empty heap,
-    /// `.None` and the empty heap. O(log n).
+    /// Returns the smallest element and the remaining heap, or `.None` if empty. O(log n).
     export fn pop<C: Allocator>(self, ctx: C): (Option<T>, Heap<T>) {
         let Heap { items } = self;
         match (items.last()) {

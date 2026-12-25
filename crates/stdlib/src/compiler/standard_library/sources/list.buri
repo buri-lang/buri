@@ -1,13 +1,8 @@
-//! core/list — the defining module of `[T]`.
+//! List operations on `[T]`.
 //!
-//! One split runs through this file, the one SPEC 10.5 draws: an operation
-//! whose result size is fixed is pure, and an operation whose result size
-//! depends on runtime data names `Allocator`. `length` and `fold` are pure. `map` and
-//! `filter` are not, and their signatures say so.
-//!
-//! Everything here takes its collection as `self`, so you can call it as a
-//! method with no import: receiver first, context second, everything else
-//! after (SPEC 10.7).
+//! Fixed-size operations like `length` and `fold` are pure. Operations that
+//! allocate a new list take `Allocator`. Methods can be called directly on any
+//! list without importing this module.
 
 from "core/order" import { Order, Ordered };
 from "platform/effect" import { Allocator };
@@ -22,12 +17,11 @@ impl<T> [T] {
         self.length() == 0
     }
 
-    /// Indexing yields `Option<T>`. There is no way to index out of bounds and
-    /// no way to panic by indexing.
+    /// Returns the element at `index`, or `.None` if out of bounds.
     export fn get(self, index: Int): Option<T>;
 
-    /// Direct indexed access when bounds are proven (`0 <= index && index < self.length()`).
-    /// Traps at runtime in dev builds and omits the bounds check in verified release builds.
+    /// Returns the element at `index` when bounds are proven.
+    /// Traps in dev builds and omits the bounds check in verified release builds.
     export fn at(self, index: Int): T
         requires (0 <= index && index < self.length());
 
@@ -39,24 +33,20 @@ impl<T> [T] {
         self.get(self.length() - 1)
     }
 
-    /// A fold produces one value rather than a new collection, so it allocates
-    /// nothing and needs no context.
+    /// Reduces the list to a single value from left to right.
     export fn fold<B>(self, step: fn(B, T) => B, init: B): B;
 
-    /// The `*Ctx` variant, for a step that needs an effect. A lambda may not
-    /// capture one (SPEC 10.6), so you thread the context through instead.
+    /// Reduces the list from left to right, threading `ctx` into `step`.
     export fn foldCtx<B, C>(self, ctx: C, step: fn(C, B, T) => B, init: B): B;
 
-    /// Stops at the first `.Err` — how you write a fallible fold without an
-    /// early exit.
+    /// Folds from left to right, stopping at the first `.Err`.
     export fn foldResult<B, E>(
         self,
         step: fn(B, T) => Result<B, E>,
         init: B,
     ): Result<B, E>;
 
-    /// The same, but `f` takes the context instead of capturing it — a fallible
-    /// fold that allocates as it goes.
+    /// Fallible fold from left to right, threading `ctx` into `f`.
     export fn foldResultCtx<B, E, C: Allocator>(
         self,
         ctx: C,
@@ -79,11 +69,7 @@ impl<T: Equal> [T] {
     }
 }
 
-/// Where `needle` first is in `xs` from `at` on, or -1. It reads each element
-/// by index, which neither retains it nor allocates a closure over the needle
-/// as `any` would. An index rather than a `Bool`, because LLVM merges a loop's
-/// two ways out when both answer the last comparison, and keeps that answer in
-/// a register on every step.
+// Finds the first index of `needle` from `at`, or -1 if absent.
 fn indexFrom<T: Equal>(xs: [T], needle: T, at: Int): Int {
     match (xs[at]) {
         .None => -1,
@@ -94,18 +80,13 @@ fn indexFrom<T: Equal>(xs: [T], needle: T, at: Int): Int {
 impl<T> [T] {
     export fn count(self, predicate: fn(T) => Bool): Int;
 
-    /// Whether every neighbouring pair is in order — `cmp(xs[i], xs[i + 1])` is
-    /// never `.Greater`. The empty list and a single element are sorted. This is
-    /// the predicate `sort` and `sortBy` answer.
+    /// Returns `true` if every adjacent pair is ordered by `compare`.
     export fn isSortedBy(self, compare: fn(T, T) => Order): Bool {
         sortedFrom(self, compare, 0)
     }
 
-    /// The greatest element by `compare`, or `.None` for an empty list. Ties go to
-    /// the earlier element, which is `maximum`'s answer too.
-    ///
-    /// `maximum` is this with the type's own `Ordered`. This form takes the order as
-    /// a value, so "the row with the largest score" needs no `Ordered` on the row.
+    /// Returns the greatest element by `compare`, or `.None` if empty. Ties
+    /// keep the earlier element.
     export fn maxBy(self, compare: fn(T, T) => Order): Option<T> {
         self.fold(
             fn(best, x) => {
@@ -123,7 +104,7 @@ impl<T> [T] {
         )
     }
 
-    /// The least element by `compare`, or `.None` for an empty list. Ties go to
+    /// Returns the least element by `compare`, or `.None` if empty. Ties keep
     /// the earlier element.
     export fn minBy(self, compare: fn(T, T) => Order): Option<T> {
         self.fold(
@@ -142,20 +123,12 @@ impl<T> [T] {
         )
     }
 
-    /// Lexicographic comparison, element by element with `compare`, the shorter
-    /// list first when one is a prefix of the other.
-    ///
-    /// `[T]` satisfies `Ordered` structurally whenever `T` does (SPEC 5.11), so `<`
-    /// on two lists already answers this order. This adds the comparator form: a
-    /// list compared by an order that is not the element type's own.
+    /// Compares two lists lexicographically using the `compare` comparator.
     export fn compareBy(self, other: [T], compare: fn(T, T) => Order): Order {
         compareFrom(self, other, compare, 0)
     }
 }
 
-/// This walks by index rather than folding, because a fold's lambda would have
-/// to capture the other list, and a lambda may not capture a value whose type
-/// could be a context (SPEC 10.6).
 fn compareFrom<T>(a: [T], b: [T], cmp: fn(T, T) => Order, at: Int): Order {
     match ((a.get(at), b.get(at))) {
         (.None, .None) => .Equal,
@@ -184,12 +157,7 @@ fn sortedFrom<T>(xs: [T], cmp: fn(T, T) => Order, at: Int): Bool {
 }
 
 impl<T: Ordered> [T] {
-    /// The type's own order, lexicographically over the list — `compareBy`
-    /// with `T`'s `compare`.
-    ///
-    /// The compiler owns `[T]`'s structural `Ordered` conformance (SPEC 5.11), since
-    /// an `impl` registers against a type *constructor* and `[T]` is not one.
-    /// This is that same order, callable by name.
+    /// Compares two lists lexicographically using `T`'s `Ordered` order.
     export fn compare(self, other: [T]): Order {
         self.compareBy(other, fn(a, b) => a.compare(b))
     }
@@ -203,11 +171,7 @@ impl<A> [A] {
 
     export fn mapCtx<B, C: Allocator>(self, ctx: C, transform: fn(C, A) => B): [B];
 
-    /// `map` with a step that can fail: every element mapped, or the first
-    /// `.Err` and nothing after it.
-    ///
-    /// It stops at the first failure and never calls `f` again, so a validation
-    /// reports the first bad element rather than the last.
+    /// Maps each element with a fallible step, stopping at the first `.Err`.
     ///
     /// ```buri run
     /// from "core/io" import * as io;
@@ -254,9 +218,7 @@ impl<A> [A] {
         )
     }
 
-    /// `mapResult`, but the step takes the context instead of capturing it. The
-    /// form a validation takes, since checking an element usually allocates and
-    /// a lambda may not capture a context (SPEC 10.6).
+    /// Like `mapResult`, threading `ctx` into `f`.
     export fn mapResultCtx<B, E, C: Allocator>(
         self,
         ctx: C,
@@ -274,8 +236,7 @@ impl<A> [A] {
         )
     }
 
-    /// `mapResult` for a step that answers `Option`: every element mapped, or
-    /// `.None` the moment one is missing.
+    /// Maps each element with an optional step, returning `.None` on the first `.None`.
     export fn mapOption<B, C: Allocator>(
         self,
         ctx: C,
@@ -299,7 +260,7 @@ impl<A> [A] {
         }
     }
 
-    /// `mapOption`, but the step takes the context instead of capturing it.
+    /// Like `mapOption`, threading `ctx` into `f`.
     export fn mapOptionCtx<B, C: Allocator>(
         self,
         ctx: C,
@@ -321,15 +282,14 @@ impl<A> [A] {
         }
     }
 
-    /// Maps and filters in one pass: it drops an element `transform` answers `.None`
-    /// for, and the `.Some` payloads are the result.
+    /// Maps each element and keeps only the `.Some` results.
     export fn filterMap<B, C: Allocator>(
         self,
         ctx: C,
         transform: fn(A) => Option<B>,
     ): [B];
 
-    /// `filterMap`, but the step takes the context instead of capturing it.
+    /// Like `filterMap`, threading `ctx` into `f`.
     export fn filterMapCtx<B, C: Allocator>(
         self,
         ctx: C,
@@ -352,19 +312,15 @@ impl<T> [T] {
     export fn reverse<C: Allocator>(self, ctx: C): [T]
         ensures (return.length() == self.length());
 
-    /// Ordering is a value you pass, so the tie-break is explicit and reviewable.
-    /// The sort is stable.
+    /// Stable sort using the `order` comparator.
     export fn sortBy<C: Allocator>(self, ctx: C, order: fn(T, T) => Order): [T]
         ensures (return.length() == self.length());
 }
 
 impl<T: Ordered> [T] {
-    /// `sortBy` with the type's own `Ordered`, and stable like it.
+    /// Stable sort using `T`'s `Ordered` order.
     ///
-    /// For `[Str]` that is `core/str`'s `compare`: lexicographic by Unicode
-    /// scalar value, which for a valid string is UTF-8 byte order, on both
-    /// backends. It is not JavaScript's UTF-16 order, so an emoji sorts after
-    /// a character in U+E000..U+FFFF rather than before it.
+    /// `[Str]` sorts by Unicode scalar value (UTF-8 byte order) on all targets.
     export fn sort<C: Allocator>(self, ctx: C): [T] {
         self.sortBy(ctx, fn(a, b) => a.compare(b))
     }
@@ -377,18 +333,12 @@ impl<T> [T] {
 
     export fn slice<C: Allocator>(self, ctx: C, start: Int, end: Int): [T];
 
-    /// Everything but the element at `index`. An index outside the list removes
-    /// nothing.
-    ///
-    /// On a list nothing else holds, this writes in place, as `push` does.
-    /// So do `insertAt` and `replaceAt`.
+    /// Removes the element at `index`, or returns the list unchanged if out of
+    /// bounds.
     export fn removeAt<C: Allocator>(self, ctx: C, index: Int): [T];
 
-    /// Every run of `size` neighbouring elements, one position apart:
-    /// `[1, 2, 3].windows(ctx, 2)` is `[[1, 2], [2, 3]]`.
-    ///
-    /// A list shorter than `size` has no windows, and a `size` of zero or less
-    /// has none either.
+    /// Returns all overlapping slices of length `size` (empty if `size <= 0` or
+    /// longer than the list).
     export fn windows<C: Allocator>(self, ctx: C, size: Int): [[T]] {
         if (size <= 0) {
             empty<[T]>()
@@ -397,21 +347,13 @@ impl<T> [T] {
         }
     }
 
-    /// The first element of each class `compare` calls `.Equal`, in the order they
-    /// arrived — it keeps the list's order, not the comparator's, and two equal
-    /// elements need not be neighbours.
-    ///
-    /// O(n²) comparisons, because keeping the first occurrence means asking
-    /// about every element already kept. For a large list, `sortBy` and a walk
-    /// over neighbours is the O(n log n) answer, and `core/orderedset` is the one
-    /// that also answers membership.
+    /// Keeps the first occurrence of each distinct element according to the
+    /// `compare` comparator, preserving original order. Runs in O(n^2) time.
     export fn uniqueBy<C: Allocator>(self, ctx: C, compare: fn(T, T) => Order): [T] {
         uniqueFrom(ctx, self, compare, 0, empty<T>())
     }
 }
 
-/// Tail-recursive rather than a `map` over indices, because the lambda would
-/// have to capture the list (SPEC 10.6).
 fn windowsFrom<T, C: Allocator>(
     ctx: C,
     xs: [T],
@@ -442,8 +384,6 @@ fn uniqueFrom<T, C: Allocator>(
     }
 }
 
-/// Whether `x` is `.Equal` to something in `seen`. `any` would want a lambda
-/// capturing `x`, which SPEC 10.6 refuses.
 fn equalAt<T>(seen: [T], x: T, cmp: fn(T, T) => Order, at: Int): Bool {
     match (seen.get(at)) {
         .None => false,
@@ -465,21 +405,18 @@ impl<T> [[T]] {
 }
 
 impl [Str] {
-    /// Declared here rather than in `core/str` because its receiver is `[Str]`,
-    /// and a method lives in its receiver type's defining module.
+    /// Joins all strings with `separator` between adjacent elements.
     export fn join<C: Allocator>(self, ctx: C, separator: Str): Str;
 }
 
 export fn empty<T>(): [T];
 
-/// `[from, from+1, ..., to-1]`. Counting without a loop and without a `Range`
-/// type — .notes/non-goals.md records why neither exists.
+/// Returns `[start, start + 1, ..., end - 1]` (empty if `start >= end`).
 export fn range<C: Allocator>(ctx: C, start: Int, end: Int): [Int];
 
 export fn repeat<T, C: Allocator>(ctx: C, item: T, times: Int): [T];
 
-/// `[f(0), f(1), ..., f(n - 1)]`. `repeat` for an element that depends on its
-/// own position. An `count` of zero or less is the empty list.
+/// Builds `[transform(0), ..., transform(count - 1)]` (empty if `count <= 0`).
 export fn generate<T, C: Allocator>(ctx: C, count: Int, transform: fn(Int) => T): [T] {
     range(ctx, 0, count).map(ctx, transform)
 }
@@ -531,8 +468,7 @@ impl<T: Ordered> [T] {
 // --- Position: the index, and the list around it -------------------------------
 
 impl<A> [A] {
-    /// `map` for a step that answers a list, with the pieces run together —
-    /// `[[1], [], [2, 3]]` flattened as it is built.
+    /// Maps each element to a list and flattens the result.
     ///
     /// ```buri run
     /// from "core/io" import * as io;
@@ -557,8 +493,7 @@ impl<A> [A] {
         self.map(ctx, transform).flatten(ctx)
     }
 
-    /// `flatMap`, but the step takes the context instead of capturing it — the
-    /// form to use when building each piece allocates.
+    /// Like `flatMap`, threading `ctx` into `transform`.
     export fn flatMapCtx<B, C: Allocator>(
         self,
         ctx: C,
@@ -567,7 +502,7 @@ impl<A> [A] {
         self.mapCtx(ctx, transform).flatten(ctx)
     }
 
-    /// `map` with the element's position, counting from zero.
+    /// Maps each element along with its zero-based index.
     export fn mapIndexed<B, C: Allocator>(
         self,
         ctx: C,
@@ -576,7 +511,7 @@ impl<A> [A] {
         mappedFrom(ctx, self, transform, 0, empty<B>())
     }
 
-    /// `mapIndexed`, with the context threaded rather than captured.
+    /// Like `mapIndexed`, threading `ctx` into `transform`.
     export fn mapIndexedCtx<B, C: Allocator>(
         self,
         ctx: C,
@@ -613,40 +548,33 @@ fn mappedCtxFrom<A, B, C: Allocator>(
 }
 
 impl<T> [T] {
-    /// `fold` with the element's position. Pure, like `fold`: one value out,
-    /// nothing allocated.
+    /// Folds from left to right, passing each element's zero-based index.
     export fn foldIndexed<B>(self, step: fn(B, Int, T) => B, init: B): B {
         foldedFrom(self, step, 0, init)
     }
 
-    /// `filter` with the element's position — "every other one" without a
-    /// counter threaded through a fold.
+    /// Keeps elements where `keep(index, elem)` is `true`.
     export fn filterIndexed<C: Allocator>(self, ctx: C, keep: fn(Int, T) => Bool): [T] {
         keptFrom(ctx, self, keep, 0, empty<T>())
     }
 
-    /// Each element paired with its position. `mapIndexed` is this and a `map`
-    /// without the list in between.
+    /// Pairs each element with its zero-based index.
     export fn indexed<C: Allocator>(self, ctx: C): [(Int, T)] {
         pairedFrom(ctx, self, 0, empty<(Int, T)>())
     }
 
-    /// The longest leading run the predicate accepts. It stops at the first
-    /// element it refuses and does not look past it, which is what tells this
-    /// from `filter`.
+    /// Returns the leading prefix of elements that satisfy `keep`.
     export fn takeWhile<C: Allocator>(self, ctx: C, keep: fn(T) => Bool): [T] {
         self.take(ctx, runLength(self, keep, 0))
     }
 
-    /// Everything after the longest leading run the predicate accepts — the
-    /// other half of `takeWhile`.
+    /// Drops the leading prefix of elements that satisfy `skip`.
     export fn dropWhile<C: Allocator>(self, ctx: C, skip: fn(T) => Bool): [T] {
         self.drop(ctx, runLength(self, skip, 0))
     }
 
-    /// Neighbouring elements in groups of `size`, without overlap: `windows`
-    /// slides by one, this steps by `size`. The last group is short when the
-    /// length is not a multiple, and a `size` of zero or less has no groups.
+    /// Splits the list into non-overlapping chunks of `size` (empty if `size <= 0`).
+    /// The final chunk may be shorter than `size`.
     ///
     /// ```buri run
     /// from "core/io" import * as io;
@@ -676,23 +604,18 @@ impl<T> [T] {
         }
     }
 
-    /// The elements the predicate accepts and the ones it refuses, each in the
-    /// order they arrived. One pass, where two `filter`s are two.
+    /// Splits elements into `(matching, nonMatching)` in one pass, preserving order.
     export fn partition<C: Allocator>(self, ctx: C, keep: fn(T) => Bool): ([T], [T]) {
         partitionFrom(ctx, self, keep, 0, empty<T>(), empty<T>())
     }
 
-    /// The list with `item` at `index`, everything from there on moved along.
-    /// An `index` past the end appends and one below zero prepends, so there is
-    /// no way to insert into a hole.
+    /// Inserts `item` at `index`, clamping out-of-range indices to the ends.
     export fn insertAt<C: Allocator>(self, ctx: C, index: Int, item: T): [T];
 
-    /// The list with the element at `index` exchanged for `item`. An index
-    /// outside the list changes nothing, which is `removeAt`'s rule.
+    /// Replaces the element at `index` with `item`, or returns unchanged if out of bounds.
     export fn replaceAt<C: Allocator>(self, ctx: C, index: Int, item: T): [T];
 
-    /// `replaceAt` where the new element is built from the old one. An index
-    /// outside the list changes nothing and never calls `update`.
+    /// Replaces the element at `index` using `update`, or returns unchanged if out of bounds.
     export fn updateAt<C: Allocator>(
         self,
         ctx: C,
@@ -705,14 +628,12 @@ impl<T> [T] {
         }
     }
 
-    /// `push` at the other end. It copies the whole list, where `push` usually
-    /// does not — an array is contiguous, so a new first element moves every
-    /// other one.
+    /// Prepends `item` to the front of the list in O(n) time.
     export fn pushFront<C: Allocator>(self, ctx: C, item: T): [T] {
         empty<T>().push(ctx, item).concat(ctx, self)
     }
 
-    /// `get` with the absent case already answered.
+    /// Returns the element at `index`, or `fallback` if out of bounds.
     export fn getOr(self, index: Int, fallback: T): T {
         self.get(index).withDefault(fallback)
     }
@@ -748,8 +669,6 @@ fn pairedFrom<T, C: Allocator>(ctx: C, xs: [T], at: Int, acc: [(Int, T)]): [(Int
     }
 }
 
-/// How many elements at the front `keep` accepts, counting one at a time.
-/// `partitionPoint` is the O(log n) form and needs the list to be partitioned.
 fn runLength<T>(xs: [T], keep: fn(T) => Bool, at: Int): Int {
     match (xs.get(at)) {
         .None => at,
@@ -789,16 +708,9 @@ fn partitionFrom<T, C: Allocator>(
 // --- Searching a list that is already in order ---------------------------------
 
 impl<T> [T] {
-    /// The index of an element `probe` calls `.Equal`, or where one would go.
+    /// Binary searches a sorted list with `probe` in O(log n) time.
     ///
-    /// `probe` compares an *element* against what you are looking for, so it
-    /// answers `.Less` for an element that sorts before it. The list has to be
-    /// sorted by that same order; on one that is not, the answer is a position
-    /// rather than a promise. O(log n) probes.
-    ///
-    /// `.Err` carries the insertion point — the index the missing element would
-    /// take — so a miss is still useful. Where several elements are `.Equal`,
-    /// the index is one of them and not necessarily the first.
+    /// Returns `.Ok(index)` on a match or `.Err(insertIndex)` if absent.
     ///
     /// ```buri run
     /// from "core/io" import * as io;
@@ -825,17 +737,13 @@ impl<T> [T] {
         searchBy(self, probe, 0, self.length())
     }
 
-    /// How many elements at the front the predicate accepts, found in O(log n)
-    /// rather than by counting.
-    ///
-    /// The list has to be partitioned by the predicate — every element it
-    /// accepts before every element it refuses — which is what makes halving
-    /// sound. On a list that is not, `takeWhile` is the honest answer.
+    /// Returns the index of the first element where `predicate` is `false`, in
+    /// O(log n) time. Requires the list to be partitioned by `predicate`.
     export fn partitionPoint(self, predicate: fn(T) => Bool): Int {
         pointFrom(self, predicate, 0, self.length())
     }
 
-    /// The last element the predicate accepts, searching from the end.
+    /// Returns the last element matching `predicate`.
     export fn findLast(self, predicate: fn(T) => Bool): Option<T> {
         match (self.findLastIndex(predicate)) {
             .None => .None,
@@ -843,7 +751,7 @@ impl<T> [T] {
         }
     }
 
-    /// The index of the last element the predicate accepts.
+    /// Returns the index of the last element matching `predicate`.
     export fn findLastIndex(self, predicate: fn(T) => Bool): Option<Int> {
         lastFrom(self, predicate, self.length() - 1)
     }
@@ -881,7 +789,6 @@ fn pointFrom<T>(xs: [T], keep: fn(T) => Bool, lo: Int, hi: Int): Int {
     }
 }
 
-/// Walks down from `at`. `get(-1)` is `.None`, which is what ends the walk.
 fn lastFrom<T>(xs: [T], keep: fn(T) => Bool, at: Int): Option<Int> {
     match (xs.get(at)) {
         .None => .None,
@@ -890,8 +797,7 @@ fn lastFrom<T>(xs: [T], keep: fn(T) => Bool, at: Int): Option<Int> {
 }
 
 impl<T: Ordered> [T] {
-    /// `binarySearchBy` with the type's own order. The list has to be sorted by
-    /// it, which is what `sort` leaves behind.
+    /// Binary searches a sorted list for `needle` using `T`'s `Ordered` order.
     export fn binarySearch(self, needle: T): Result<Int, Int> {
         searchOrd(self, needle, 0, self.length())
     }
@@ -912,31 +818,27 @@ fn searchOrd<T: Ordered>(xs: [T], needle: T, lo: Int, hi: Int): Result<Int, Int>
 }
 
 impl<T: Equal> [T] {
-    /// The index of the first element equal to `needle`. O(n), where
-    /// `binarySearch` is O(log n) on a list that is already in order.
+    /// Returns the index of the first element equal to `needle` in O(n) time.
     export fn indexOf(self, needle: T): Option<Int> {
         self.findIndex(fn(x) => x == needle)
     }
 
-    /// The index of the last element equal to `needle`.
+    /// Returns the index of the last element equal to `needle`.
     export fn lastIndexOf(self, needle: T): Option<Int> {
         self.findLastIndex(fn(x) => x == needle)
     }
 
-    /// Whether the list begins with `prefix`, element for element. Every list
-    /// starts with the empty one.
+    /// Returns `true` if the list starts with `prefix`.
     export fn startsWith(self, prefix: [T]): Bool {
         matchesAt(self, prefix, 0, 0)
     }
 
-    /// Whether the list ends with `suffix`. Every list ends with the empty one.
+    /// Returns `true` if the list ends with `suffix`.
     export fn endsWith(self, suffix: [T]): Bool {
         matchesAt(self, suffix, self.length() - suffix.length(), 0)
     }
 }
 
-/// Whether `part` occurs in `xs` starting at `at`. A negative `at` means a
-/// `part` longer than `xs`, which never matches.
 fn matchesAt<T: Equal>(xs: [T], part: [T], at: Int, seen: Int): Bool {
     if (at < 0) {
         false
@@ -962,16 +864,12 @@ fn matchesAt<T: Equal>(xs: [T], part: [T], at: Int, seen: Int): Bool {
 // --- Reshaping ------------------------------------------------------------------
 
 impl<T> [T] {
-    /// A `fold` that keeps its working. One element out per element in — the
-    /// running value *after* each step, so the seed is not in the answer and
-    /// `[1, 2, 3].scan(ctx, add, 0)` is `[1, 3, 6]`.
+    /// Like `fold`, returning every intermediate accumulator value (excluding `init`).
     export fn scan<B, C: Allocator>(self, ctx: C, step: fn(B, T) => B, init: B): [B] {
         scanFrom(ctx, self, step, 0, init, empty<B>())
     }
 
-    /// `fold` with the first element as the seed, so nothing outside the list
-    /// has to be invented. `.None` for an empty list, because there is no seed
-    /// to answer with.
+    /// Folds from left to right using the first element as the seed, or `.None` if empty.
     export fn reduce(self, combine: fn(T, T) => T): Option<T> {
         match (self.get(0)) {
             .None => .None,
@@ -979,17 +877,12 @@ impl<T> [T] {
         }
     }
 
-    /// The list cut in two at `index`: everything before it, then the rest.
-    /// `take` and `drop` in one call, clamped the way they are.
+    /// Splits the list into `(take(index), drop(index))`.
     export fn splitAt<C: Allocator>(self, ctx: C, index: Int): ([T], [T]) {
         (self.take(ctx, index), self.drop(ctx, index))
     }
 
-    /// The first element and everything after it, or `.None` when there is no
-    /// first element.
-    ///
-    /// It names `Allocator` where `first` does not: a Buri list is a value rather
-    /// than a view, so the tail is a copy (SPEC 10.5).
+    /// Returns `(first, rest)`, or `.None` if empty.
     export fn splitFirst<C: Allocator>(self, ctx: C): Option<(T, [T])> {
         match (self.get(0)) {
             .None => .None,
@@ -997,28 +890,22 @@ impl<T> [T] {
         }
     }
 
-    /// `separator` between every neighbouring pair, and nowhere else. A list of
-    /// one and the empty list come back unchanged.
+    /// Inserts `separator` between every adjacent pair of elements.
     export fn intersperse<C: Allocator>(self, ctx: C, separator: T): [T] {
         interFrom(ctx, self, separator, 0, empty<T>())
     }
 
-    /// Neighbouring elements `same` calls equal, grouped. The groups are runs,
-    /// so two equal elements with something else between them land in two
-    /// groups.
+    /// Groups consecutive elements where `same` returns `true`.
     export fn chunkBy<C: Allocator>(self, ctx: C, same: fn(T, T) => Bool): [[T]] {
         runsFrom(ctx, self, same, 0, empty<T>(), empty<[T]>())
     }
 
-    /// One element per run of neighbours `same` calls equal — the first of each
-    /// run. O(n) comparisons, where `uniqueBy` is O(n²) because it looks at
-    /// every element it has already kept.
+    /// Collapses consecutive runs of elements matching `same` to their first element.
     export fn deduplicateBy<C: Allocator>(self, ctx: C, same: fn(T, T) => Bool): [T] {
         dedupeFrom(ctx, self, same, 0, empty<T>())
     }
 
-    /// The sum of a number read off each element, without the list a `map` and
-    /// a `sum` would build in between.
+    /// Sums `value(elem)` over all elements without allocating an intermediate list.
     export fn sumOf(self, value: fn(T) => Int): Int {
         self.fold(fn(acc, x) => acc + value(x), 0)
     }
@@ -1106,8 +993,7 @@ fn dedupeFrom<T, C: Allocator>(
 }
 
 impl<A, B> [(A, B)] {
-    /// The left halves and the right halves, in two lists — `zip` run
-    /// backwards.
+    /// Splits a list of pairs into a pair of lists.
     export fn unzip<C: Allocator>(self, ctx: C): ([A], [B]) {
         unzipFrom(ctx, self, 0, empty<A>(), empty<B>())
     }
@@ -1135,8 +1021,7 @@ fn unzipFrom<A, B, C: Allocator>(
 }
 
 impl<A> [A] {
-    /// `zip` and a `map` in one pass, so no list of pairs is built. It stops at
-    /// the shorter of the two, the way `zip` does.
+    /// Combines corresponding elements of two lists up to the shorter length.
     export fn zipWith<B, R, C: Allocator>(
         self,
         ctx: C,
@@ -1163,11 +1048,7 @@ fn zippedFrom<A, B, R, C: Allocator>(
     }
 }
 
-/// A list built from a seed rather than from another list: `step` answers the
-/// next element and the next seed, and `.None` ends it.
-///
-/// Nothing bounds the length but `step`, so a `step` that never answers `.None`
-/// never returns.
+/// Builds a list by repeatedly calling `step` on `seed` until it returns `.None`.
 ///
 /// ```buri run
 /// from "core/io" import * as io;
@@ -1211,11 +1092,8 @@ fn unfoldFrom<T, S, C: Allocator>(
     }
 }
 
-/// `range` with a stride: `[start, start + step, ...]`, stopping before `end`.
-///
-/// A negative `step` counts down and stops *above* `end`, so the bound is
-/// always the one the count is moving towards. A `step` of zero has no answer
-/// that terminates, so it is the empty list.
+/// Returns `[start, start + step, ...]`, stopping before `end` (empty if `step == 0`).
+/// Supports negative `step` to count down.
 export fn rangeBy<C: Allocator>(ctx: C, start: Int, end: Int, step: Int): [Int] {
     if (step == 0) {
         empty<Int>()
@@ -1232,14 +1110,12 @@ fn strideFrom<C: Allocator>(ctx: C, at: Int, end: Int, step: Int, acc: [Int]): [
 // --- Numbers, again -------------------------------------------------------------
 
 impl [Int] {
-    /// Every element multiplied together. The empty list is `1`, which is what
-    /// keeps the product of two halves equal to the product of the whole.
+    /// Multiplies all elements together (`1` for an empty list).
     export fn product(self): Int {
         self.fold(fn(acc, x) => acc * x, 1)
     }
 
-    /// The arithmetic mean, or `.None` for an empty list. The sum is exact and
-    /// only the division is a `Float`.
+    /// Returns the arithmetic mean, or `.None` if empty.
     export fn mean(self): Option<Float> {
         if (self.isEmpty()) {
             .None
@@ -1250,12 +1126,7 @@ impl [Int] {
 }
 
 impl [Float] {
-    /// The arithmetic mean, or `.None` for an empty list. It sums and then
-    /// divides, so a list whose sum overflows to infinity has an infinite mean.
-    ///
-    /// `mean` is the `[Int]` one. A method name resolves once across the
-    /// module, which is why this is spelled out — the same reason `sumFloat`
-    /// is not `sum`.
+    /// Returns the arithmetic mean, or `.None` if empty.
     export fn meanFloat(self): Option<Float> {
         if (self.isEmpty()) {
             .None
@@ -1264,11 +1135,8 @@ impl [Float] {
         }
     }
 
-    /// The middle value once sorted, or the mean of the two middle values when
-    /// the length is even. `.None` for an empty list.
-    ///
-    /// It sorts, so it names `Allocator` where `meanFloat` does not. A `NaN` in the
-    /// list leaves the order undefined and the answer with it.
+    /// Returns the median (mean of the two middle values for even length), or
+    /// `.None` if empty. Result is unspecified if the list contains `NaN`.
     export fn median<C: Allocator>(self, ctx: C): Option<Float> {
         let sorted = self.sort(ctx);
         let n = sorted.length();

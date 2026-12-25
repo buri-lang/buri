@@ -17,7 +17,4 @@ fn empty(): [Int] {
 }
 ```
 
-`buri lint --fix` and an editor's quick fix remove the `::` for you.
-
-Other languages need `::` to tell `f<A>(x)` from `(f < A) > (x)`. Buri's
-comparison operators don't chain, so the second reading isn't a program anyway.
+Run `buri lint --fix` or use your editor's quick fix to remove `::`.

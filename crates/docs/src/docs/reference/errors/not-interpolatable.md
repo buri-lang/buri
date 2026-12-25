@@ -16,12 +16,7 @@ fn go(p: Point): Str {
 }
 ```
 
-Add `derive Show for Point;` to `Point`'s own module and this compiles, printing
-what `p.show(ctx)` produces.
-
-A `Template` names no context, so a hole holds only what the runtime can render
-from the type's shape. A hand-written `impl Show` needs a context the hole can't
-reach, so call it yourself:
+Add `derive Show for Point;` in `Point`'s module to interpolate it directly. For a hand-written `impl Show`, call `.show(ctx)` inside the hole:
 
 ```buri
 # from "core/str" import * as str;

@@ -14,9 +14,7 @@ tool {
 }
 ```
 
-A contract hands a tool each input as a value of its root type. A `.proto` file
-declares messages but holds none, so there's no `Config` to read from it. The
-values live in text format files, so accept those:
+Accept `textproto` inputs instead:
 
 ```textproto schema=build
 tool {
@@ -26,4 +24,4 @@ tool {
 }
 ```
 
-Or leave `proto` out of `accepts`, and `generate` gets the schema's text.
+To receive the raw `.proto` text, omit `proto` from `accepts`.

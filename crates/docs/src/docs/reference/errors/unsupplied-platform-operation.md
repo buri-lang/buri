@@ -11,6 +11,4 @@ reproduction: none
 error: nothing in this build supplies `web.HostLocation.path`, which a platform declares for its own build [unsupplied-platform-operation]
 ```
 
-A test that builds `HostLocation {}` itself has no browser behind it, on any
-backend. Bind the effect to a substitute instead, such as `Location:
-address(ctx, "/")` from `platform/effect/testing`.
+In tests, bind a substitute from `platform/effect/testing`, such as `Location: address(ctx, "/")`.

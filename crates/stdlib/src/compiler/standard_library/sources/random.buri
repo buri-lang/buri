@@ -1,13 +1,7 @@
-//! core/random — randomness, of the reproducible kind.
+//! Pseudorandom number generation, both effect-based (`Random`) and pure seeded (`Generator`).
 //!
-//! **An RNG either takes a seed or takes a context**, and this module has both
-//! doors. `int`, `float` and `bytes` take a context and perform the `Random`
-//! effect. `Generator` takes a seed and performs nothing. It is an ordinary value,
-//! you thread it through a program the way you thread any other value, and the
-//! same seed gives the same sequence on every backend, in every process,
-//! forever. That second door is what a deterministic simulation needs: it
-//! reproduces a failure by replaying a seed, so its generator cannot be an
-//! effect somebody handed it.
+//! `Generator` uses splitmix64 and produces identical sequences across all backends for a given seed.
+//! These generators are predictable and unsuitable for secrets, tokens, or keys; use [`core/crypto`](./crypto.buri) for cryptographic randomness.
 //!
 //! ```buri run
 //! from "core/io" import * as io;
@@ -32,18 +26,6 @@
 //! ```stdout
 //! 4 1
 //! ```
-//!
-//! **This module promises uniformity, and nothing else.** The host's `Random` is
-//! xoshiro256++ natively and `Math.random` on JavaScript. `Generator` is splitmix64,
-//! published here in full. An observer who has seen enough output of any of them
-//! can predict the rest, and for `Generator` "enough" is one draw. That is the right
-//! property for a shuffle, a sample, a jittered retry and a test that has to
-//! fail the same way twice.
-//!
-//! It is the **wrong** property for anything an attacker would like to guess —
-//! a session token, a password reset link, a nonce, a key. Those want
-//! [`core/crypto`](./crypto.buri)'s `randomBytes` and `token`, the platform's
-//! cryptographic generator behind the `Entropy` effect.
 
 from "core/bits" import * as bits;
 from "core/list" import * as list;
@@ -51,78 +33,44 @@ from "core/math" import * as math;
 from "core/number" import * as number;
 from "platform/effect" import { Allocator, Random };
 
-/// Uniform in `[lo, hi)`. An empty range aborts: there is no value to return
-/// and no `Option` in the signature to say so.
+/// Returns a uniform integer in `[low, high)`. Aborts if the range is empty.
 export fn int<C: Random>(ctx: C, low: Int, high: Int): Int {
     ctx.nextInt(low, high)
 }
 
-/// Uniform in `[0.0, 1.0)`.
+/// Returns a uniform `Float` in `[0.0, 1.0)`.
 export fn float<C: Random>(ctx: C): Float {
     ctx.nextFloat()
 }
 
-/// `count` uniform octets.
+/// Returns `count` uniform random bytes, or an empty list if `count` is negative.
 ///
-/// A negative count gives the empty list.
-///
-/// **Not a key, and not a token.** These octets are uniform and predictable.
-/// Reach for `crypto.randomBytes` when they must not be guessable.
+/// Predictable; use `crypto.randomBytes` for keys or tokens.
 export fn bytes<C: Allocator + Random>(ctx: C, count: Int): [U8] {
     list.range(ctx, 0, count).mapCtx(ctx, fn(c, _i) => c.nextInt(0, 256).wrapToU8())
 }
 
-// --- A generator that is a value --------------------------------------------------
-
-/// splitmix64's increment. It is **odd**, so it reaches every state on
-/// sixty-four bits exactly once and the period is the whole of 2^64.
+// splitmix64 constants.
 let GOLDEN: U64 = 11400714819323198485;
 
-/// The two multipliers of splitmix64's finalizer (Steele, Lea and Flood, *Fast
-/// Splittable Pseudorandom Number Generators*). The state is an ordinary
-/// counter; all the quality lives in the avalanche.
 let MIX_ONE: U64 = 13787848793156543929;
 
 let MIX_TWO: U64 = 10723151780598845931;
 
-/// `2^53`, the number of doubles in `[0.0, 1.0)` at full mantissa. Written out
-/// rather than shifted because it is exact as a `Float` and a shift would not
-/// be.
 let TWO_TO_53: Float = 9007199254740992.0;
 
 derive Equal, Show for Generator;
-/// A pure, seeded, splittable generator.
+/// A pure, seeded splitmix64 generator. Each method returns `(value, nextGenerator)`.
 ///
-/// splitmix64: one 64-bit counter, advanced by an odd constant, run through
-/// three rounds of avalanche.
-///
-/// **Every method answers a value and the next generator**, because a step has
-/// nowhere else to be recorded. So a signature shows what a function draws, two
-/// calls with one `Generator` return the same number, and a run replays from a seed
-/// rather than from a log.
-///
-/// **The state is exported.** It is no secret — a single draw reveals it — and a
-/// simulator that records `g.0` beside a failure can resume exactly there.
-///
-/// It does **not** implement `Random`, whose methods take no generator and answer
-/// none.
+/// The internal 64-bit state is exported so callers can log and replay runs.
 export struct Generator(export U64);
 
-/// The generator for a seed. Every `Int` is a seed, zero and negative ones
-/// included — the state is the seed's own sixty-four bits.
+/// Creates a `Generator` from any 64-bit `Int` seed.
 export fn seeded(seed: Int): Generator {
     Generator(seed.wrapToU64())
 }
 
-/// A generator seeded from the platform, for a program that wants a *different*
-/// run each time and pure draws within it.
-///
-/// Four sixteen-bit draws rather than one full-width one. `Random.nextInt` over
-/// the whole of `Int` wants 64 bits and `Math.random` has 53, so a seed taken
-/// that way would quietly be eleven bits short on JavaScript. Sixteen at a time
-/// is exact everywhere.
-///
-/// The seed this drew is `g.0`, so a run that wants to be replayable prints it.
+/// Creates a `Generator` seeded from the platform's `Random` effect.
 export fn generator<C: Random>(ctx: C): Generator {
     let a = ctx.nextInt(0, 65536).wrapToU64();
     let b = ctx.nextInt(0, 65536).wrapToU64();
@@ -136,10 +84,7 @@ export fn generator<C: Random>(ctx: C): Generator {
     )
 }
 
-/// One step: advance the counter, then avalanche a copy of it.
-///
-/// What comes back is the *counter*, never the output, which keeps the period at
-/// a full 2^64.
+// Advances the counter and avalanches a copy for output.
 fn step(g: Generator): (U64, Generator) {
     let state = g.0.wrappingAdd(GOLDEN);
     let a = (state ^ bits.shiftRightU64(state, 30)).wrappingMultiply(MIX_ONE);
@@ -147,25 +92,16 @@ fn step(g: Generator): (U64, Generator) {
     (b ^ bits.shiftRightU64(b, 31), Generator(state))
 }
 
-/// Draws until one lands inside the largest whole multiple of `span`.
-///
-/// Tail-recursive. `threshold` is below `span`, so it rejects at most
-/// `span / 2^64` of the draws.
+// Rejection-samples until `x >= threshold` to avoid modulo bias.
 fn rejecting(g: Generator, threshold: U64): (U64, Generator) {
     let (x, next) = step(g);
     if (x >= threshold) { (x, next) } else { rejecting(next, threshold) }
 }
 
 impl Generator {
-    /// Uniform in `[lo, hi)`, with no modulo bias.
+    /// Returns an unbiased uniform integer in `[low, high)` and the next generator.
     ///
-    /// `x % span` is uniform only when `span` divides `2^64`: otherwise the low
-    /// `2^64 % span` values come up one time more often than the rest. This
-    /// rejects the draws in that leftover prefix, then takes the remainder.
-    ///
-    /// **An empty range answers `low` and does not step the generator.**
-    /// `random.int` aborts on one instead, since it performs an effect and has a
-    /// process to stop.
+    /// If `high <= low`, returns `(low, self)` without advancing.
     export fn nextInt(self, low: Int, high: Int): (Int, Generator) {
         if (high <= low) {
             (low, self)
@@ -179,54 +115,32 @@ impl Generator {
         }
     }
 
-    /// Uniform in `[0.0, 1.0)`, with 53 bits of mantissa — the same interval and
-    /// granularity `float(ctx)` promises.
+    /// Returns a uniform `Float` in `[0.0, 1.0)` with 53-bit precision and the next generator.
     export fn nextFloat(self): (Float, Generator) {
         let (x, next) = step(self);
         (bits.shiftRightU64(x, 11).toF64() / TWO_TO_53, next)
     }
 
-    /// The top bit of one draw.
-    ///
-    /// The top rather than the bottom because splitmix64's finalizer ends in
-    /// `x ^ (x >> 31)`, which leaves the high bits the most mixed.
+    /// Returns a uniform `Bool` and the next generator.
     export fn nextBool(self): (Bool, Generator) {
         let (x, next) = step(self);
         (bits.shiftRightU64(x, 63) == 1, next)
     }
 
-    /// `count` octets, eight to a draw, least-significant first.
+    /// Returns `count` uniform bytes (8 per step, little-endian) and the next generator.
     ///
-    /// Eight per draw rather than one, so a kilobyte of fixture costs 128 steps
-    /// and not 1024. These are therefore *not* the octets `nextInt(0, 256)`
-    /// eight times would give: a sequence recorded from one is not a sequence
-    /// the other reproduces.
-    ///
-    /// A negative count gives the empty list.
+    /// Returns an empty list if `count` is negative.
     export fn nextBytes<C: Allocator>(self, ctx: C, count: Int): ([U8], Generator) {
         gather(ctx, self, count, [])
     }
 
-    /// Two generators from one, for two streams you draw independently.
-    ///
-    /// **The first is the new stream and the second is this one, advanced.** A
-    /// simulator hands the first to the piece of work it is starting and keeps
-    /// the second, which makes the parent's sequence independent of how many
-    /// children it made.
-    ///
-    /// **The streams are not provably disjoint.** splitmix64 with a fixed
-    /// increment has one cycle, so a child's stream is the parent's own, entered
-    /// a draw's worth of distance away. That distance is astronomical, not
-    /// infinite. Fine for a simulation; not enough where disjointness has to be
-    /// guaranteed.
+    /// Splits this generator into `(child, nextParent)` for independent streams.
     export fn split(self): (Generator, Generator) {
         let (seed, next) = step(self);
         (Generator(seed), next)
     }
 }
 
-/// `nextBytes`, one draw at a time. Tail-recursive, so a long fixture costs one
-/// frame.
 fn gather<C: Allocator>(
     ctx: C,
     g: Generator,
@@ -242,7 +156,6 @@ fn gather<C: Allocator>(
     }
 }
 
-/// The low `take` octets of `x` pushed onto `acc`, least-significant first.
 fn octets<C: Allocator>(ctx: C, x: U64, take: Int, acc: [U8]): [U8] {
     if (take <= 0) {
         acc
@@ -251,13 +164,9 @@ fn octets<C: Allocator>(ctx: C, x: U64, take: Int, acc: [U8]): [U8] {
     }
 }
 
-// --- Drawing from a list ----------------------------------------------------------
-//
-// The three the module header names, at both doors. Each `Generator` method is the
-// whole algorithm and each `Random` function is that method over a generator the
-// effect seeds, so the two doors cannot drift apart.
+// List drawing helpers.
 
-/// The items in a random order.
+/// Returns a uniformly shuffled copy of `items` using Fisher-Yates.
 ///
 /// ```buri
 /// from "core/random" import * as random;
@@ -267,15 +176,12 @@ fn octets<C: Allocator>(ctx: C, x: U64, take: Int, acc: [U8]): [U8] {
 ///     random.shuffle(ctx, cards)
 /// }
 /// ```
-///
-/// Every permutation is equally likely. Fisher-Yates, so it costs `O(n)`: the
-/// swaps write in place once the list is the shuffle's own.
 export fn shuffle<T, C: Allocator + Random>(ctx: C, items: [T]): [T] {
     let (out, _) = generator(ctx).nextShuffle(ctx, items);
     out
 }
 
-/// One item, uniformly, or `.None` from an empty list.
+/// Returns one uniformly chosen element, or `.None` if `items` is empty.
 ///
 /// ```buri
 /// from "core/random" import * as random;
@@ -293,7 +199,9 @@ export fn pick<T, C: Random>(ctx: C, items: [T]): Option<T> {
     }
 }
 
-/// `count` items, drawn without replacement and in a random order.
+/// Draws `count` items without replacement in random order.
+///
+/// Returns the entire shuffled list if `count` exceeds its length, or an empty list if `count` is negative.
 ///
 /// ```buri
 /// from "core/random" import * as random;
@@ -303,18 +211,13 @@ export fn pick<T, C: Random>(ctx: C, items: [T]): Option<T> {
 ///     random.sample(ctx, everything, 3)
 /// }
 /// ```
-///
-/// A `count` past the list's length gives the whole list, shuffled; a negative
-/// one gives nothing. `shuffle` and a `take`, so it costs `O(n)` in the length
-/// of the *list* rather than of the sample.
 export fn sample<T, C: Allocator + Random>(ctx: C, items: [T], count: Int): [T] {
     let (out, _) = generator(ctx).nextSample(ctx, items, count);
     out
 }
 
 impl Generator {
-    /// `shuffle` from a seed: the items in a random order, and the next
-    /// generator.
+    /// Returns a uniformly shuffled copy of `items` and the next generator.
     ///
     /// ```buri
     /// from "core/random" import * as random;
@@ -325,10 +228,6 @@ impl Generator {
     ///     hand
     /// }
     /// ```
-    ///
-    /// Fisher-Yates: walk from the last position down, swapping each with a
-    /// uniformly chosen position at or below it. Every permutation is equally
-    /// likely, and the same seed replays the same one on every backend.
     export fn nextShuffle<T, C: Allocator>(self, ctx: C, items: [T]): ([T], Generator) {
         match (items.first()) {
             .None => (items, self),
@@ -336,7 +235,9 @@ impl Generator {
         }
     }
 
-    /// `pick` from a seed: one item, uniformly, and the next generator.
+    /// Returns one uniformly chosen element and the next generator.
+    ///
+    /// Returns `(.None, self)` without advancing when `items` is empty.
     ///
     /// ```buri
     /// from "core/random" import * as random;
@@ -346,9 +247,6 @@ impl Generator {
     ///     hello
     /// }
     /// ```
-    ///
-    /// **An empty list answers `.None` and does not step the generator**, which
-    /// is `nextInt`'s rule for an empty range.
     export fn nextPick<T>(self, items: [T]): (Option<T>, Generator) {
         if (items.length() <= 0) {
             (.None, self)
@@ -358,8 +256,9 @@ impl Generator {
         }
     }
 
-    /// `sample` from a seed: `count` items without replacement, and the next
-    /// generator.
+    /// Draws `count` items without replacement and returns them with the next generator.
+    ///
+    /// Returns the entire shuffled list if `count` exceeds its length, or an empty list if `count` is negative.
     ///
     /// ```buri
     /// from "core/random" import * as random;
@@ -370,9 +269,6 @@ impl Generator {
     ///     some
     /// }
     /// ```
-    ///
-    /// A `count` past the list's length gives the whole list, shuffled; a
-    /// negative one gives nothing.
     export fn nextSample<T, C: Allocator>(
         self,
         ctx: C,
@@ -383,8 +279,7 @@ impl Generator {
         (mixed.take(ctx, count), next)
     }
 
-    /// One draw from the standard normal distribution — mean zero, standard
-    /// deviation one — and the next generator.
+    /// Draws a standard normal value (mean 0, standard deviation 1) using Marsaglia's polar method.
     ///
     /// ```buri
     /// from "core/random" import * as random;
@@ -394,29 +289,12 @@ impl Generator {
     ///     z * spread
     /// }
     /// ```
-    ///
-    /// `mean + z * deviation` moves it anywhere else.
-    ///
-    /// **Marsaglia's polar method.** It draws a point in the square from `-1` to
-    /// `1`, throws it away unless it landed inside the unit circle, and scales
-    /// it by `sqrt(-2 ln s / s)`. About a fifth of the points are rejected, so a
-    /// draw costs a little over two uniforms on average — and a run of bad luck
-    /// costs more, which is why this is not a fixed number of steps.
-    ///
-    /// The method produces two independent normals at a time and this returns
-    /// the first. The second is discarded rather than cached: a `Generator` is a value
-    /// with nowhere to keep one, and caching it would make the sequence depend
-    /// on how many draws came before.
-    ///
-    /// It reaches `math.ln`, so it is one of the functions a native build
-    /// reports as a missing intrinsic — see `core/math`'s header.
     export fn nextGaussian(self): (Float, Generator) {
         polar(self)
     }
 }
 
-/// Fisher-Yates, from the last position down. Both positions are in range, so
-/// `getOr` never answers `fill`.
+// Fisher-Yates shuffle from the last index down.
 fn yates<T, C: Allocator>(
     ctx: C,
     g: Generator,
@@ -435,8 +313,7 @@ fn yates<T, C: Allocator>(
     }
 }
 
-/// One rejection round of the polar method. Tail-recursive, so a long run of
-/// rejected points costs one frame.
+// Polar rejection sampling step.
 fn polar(g: Generator): (Float, Generator) {
     let (first, afterFirst) = g.nextFloat();
     let (second, afterSecond) = afterFirst.nextFloat();

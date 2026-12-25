@@ -10,9 +10,7 @@ reproduction: none
 error: //cmd/app exports no `main` [missing-main]
 ```
 
-An output with no `entries` is filled by the function named after the
-platform's entry: `main` for the bundled platforms, or the name a repository
-platform's `entry` gives, such as `fetch`.
+Export the entry function your platform expects (`main` for bundled platforms, or the custom `entry` name for a repository platform):
 
 ```buri
 from "node" import { NodeHost };

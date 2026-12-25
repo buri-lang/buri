@@ -1413,25 +1413,25 @@ fn a_builder_page_prints_its_config_struct() {
         ),
         (
             "ui/node.spacer",
-            &["size: Option<Length>", "grows to push its siblings apart"],
+            &["size: Option<Length>", "Fixed width and height"],
         ),
         (
             "ui/node.toggle",
-            &["isOn: Signal<Bool>", "on while it holds true"],
+            &["isOn: Signal<Bool>", "Two-way bound state"],
         ),
         (
             "ui/node.dialog",
-            &["isOpen: Signal<Bool>", "Open while it holds true"],
+            &["isOpen: Signal<Bool>", "Two-way open state"],
         ),
         (
             "ui/node.image",
-            &["alt: Alt", "What the picture is to a reader"],
+            &["alt: Alt", "Required accessibility role"],
         ),
         (
             "ui/node.picker",
             &[
                 "options: [(Str, Node<C>)]",
-                "one (key, content) pair per choice",
+                "Available choices as (key, content) pairs",
             ],
         ),
         (

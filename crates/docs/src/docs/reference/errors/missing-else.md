@@ -16,9 +16,3 @@ fn sign(n: Int): Int {
   label
 }
 ```
-
-Without an `else`, the language would have to invent a value for the other
-path.
-
-This error means the `else` really is absent. A branch missing its `}`, or a
-stray token between `}` and `else`, gets its own error instead.

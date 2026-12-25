@@ -1,4 +1,4 @@
-//! web/clipboard — plain text a page puts on the reader's clipboard.
+//! Write plain text to the browser clipboard.
 //!
 //! ```buri
 //! from "platform/effect" import { Ui };
@@ -25,33 +25,26 @@
 //! }
 //! ```
 //!
-//! Only `web` offers `Clipboard`: `WebHost.clipboard` writes through the
-//! browser's `navigator.clipboard`. A browser allows a write only while it
-//! handles the reader's press, so call `writeText` from a press handler, before
-//! anything the handler waits on. A test binds `web/clipboard/testing`'s
-//! clipboard instead.
-//!
-//! A refusal doesn't stop the program. It comes back as a `ClipboardError`, so
-//! the page can offer another way to copy.
+//! Only `web` provides `Clipboard` via `navigator.clipboard`. Call `writeText`
+//! directly inside a press handler before awaiting anything, or browsers may deny it.
+//! Use `web/clipboard/testing` in tests.
 
-/// The reader's clipboard, written to and never read.
+/// Write-only access to the browser clipboard.
 export effect Clipboard {
     /// Puts `text` on the clipboard, replacing what was there.
     fn writeText(self, text: Str): Result<(), ClipboardError>;
 }
 
 derive Equal, Show for ClipboardError;
-/// Why the browser didn't put the text on the clipboard.
+/// Error returned when a clipboard write fails.
 export enum ClipboardError {
-    /// The browser refused: the write came outside a press, the page isn't
-    /// focused, or the reader blocked it.
+    /// The browser denied the write (outside a user gesture, unfocused page, or blocked).
     Denied,
-    /// The browser has no clipboard to write to, as on a page served over
-    /// plain HTTP.
+    /// The browser has no clipboard API available (for example, over plain HTTP).
     Unsupported,
 }
 
-/// Puts `text` on the reader's clipboard, replacing what was there.
+/// Copies `text` to the clipboard, replacing its current contents.
 export fn writeText<C: Clipboard>(ctx: C, text: Str): Result<(), ClipboardError> {
     ctx.writeText(text)
 }
