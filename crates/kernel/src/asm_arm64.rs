@@ -70,28 +70,30 @@ pub const ALLOC_CLASSES: u32 = 28;
 /// Computes the block size in bytes for size class `c` (`0 <= c < 28`),
 /// matching `cli/runtime/allocator.rs::SIZES[c]`.
 pub fn allocator_class_size(c: u32) -> u32 {
-    if c < 8 {
-        c.wrapping_add(1).wrapping_mul(ALLOC_STEP)
-    } else {
-        let k = c.wrapping_sub(8);
-        let e = 7u32.wrapping_add(k >> 2);
-        (1u32 << e).wrapping_add(((k & 3).wrapping_add(1)) << e.wrapping_sub(2))
+    match c < 8 {
+        true => c.wrapping_add(1).wrapping_mul(ALLOC_STEP),
+        false => {
+            let k = c.wrapping_sub(8);
+            let e = 7u32.wrapping_add(k >> 2);
+            (1u32 << e).wrapping_add(((k & 3).wrapping_add(1)) << e.wrapping_sub(2))
+        }
     }
 }
 
 /// Maps a requested allocation size `n` (`1 <= n <= 4096`) to its smallest
 /// fitting allocator size class index `c < 28`, or `None` if `n == 0 || n > 4096`.
 pub fn allocator_size_class(size: u32) -> Option<u32> {
-    if size == 0 || size > ALLOC_MAX_SMALL {
-        return None;
-    }
-    if size <= ALLOC_LINEAR {
-        Some(size.wrapping_sub(1) >> 4)
-    } else {
-        let n = size.wrapping_sub(1);
-        let e = 31u32.wrapping_sub(n.leading_zeros());
-        let sub = (n >> e.wrapping_sub(2)) & 3;
-        Some(8u32.wrapping_add(e.wrapping_sub(7) << 2).wrapping_add(sub))
+    match (size == 0) | (size > ALLOC_MAX_SMALL) {
+        true => None,
+        false => match size <= ALLOC_LINEAR {
+            true => Some(size.wrapping_sub(1) >> 4),
+            false => {
+                let n = size.wrapping_sub(1);
+                let e = 31u32.wrapping_sub(n.leading_zeros());
+                let sub = (n >> e.wrapping_sub(2)) & 3;
+                Some(8u32.wrapping_add(e.wrapping_sub(7) << 2).wrapping_add(sub))
+            }
+        },
     }
 }
 

@@ -138,12 +138,12 @@ pub fn rc_saturating_inc(rc: u64) -> u64 {
 /// Reference-count decrement step returning `(new_rc, should_free)`.
 /// `IMMORTAL` (`u64::MAX`) stays `IMMORTAL` and never triggers a free.
 pub fn rc_dec_step(rc: u64) -> (u64, bool) {
-    if rc == IMMORTAL {
-        (IMMORTAL, false)
-    } else if rc <= 1 {
-        (0, rc == 1)
-    } else {
-        (rc.wrapping_sub(1), false)
+    match rc == IMMORTAL {
+        true => (IMMORTAL, false),
+        false => match rc <= 1 {
+            true => (0, rc == 1),
+            false => (rc.wrapping_sub(1), false),
+        },
     }
 }
 
