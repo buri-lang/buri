@@ -65,31 +65,31 @@ pub enum PrimUnOp {
 /// Returns whether `(low, high, negative)` — representing `+(high * 2^64 + low)`
 /// when `!negative` and `-(high * 2^64 + low)` when `negative` — fits in `kind`.
 pub fn int_fits_kind(low: u64, high: u64, negative: bool, kind: IntKind) -> bool {
-    let is_zero = low == 0 && high == 0;
-    if negative && !is_zero {
-        match kind {
-            IntKind::I8 => high == 0 && low <= 128,
-            IntKind::I16 => high == 0 && low <= 32_768,
-            IntKind::I32 => high == 0 && low <= 2_147_483_648,
-            IntKind::I64 => high == 0 && low <= 9_223_372_036_854_775_808,
+    let is_zero = (low == 0) & (high == 0);
+    match negative & !is_zero {
+        true => match kind {
+            IntKind::I8 => (high == 0) & (low <= 128),
+            IntKind::I16 => (high == 0) & (low <= 32_768),
+            IntKind::I32 => (high == 0) & (low <= 2_147_483_648),
+            IntKind::I64 => (high == 0) & (low <= 9_223_372_036_854_775_808),
             IntKind::I128 => {
-                high < 9_223_372_036_854_775_808 || (high == 9_223_372_036_854_775_808 && low == 0)
+                (high < 9_223_372_036_854_775_808)
+                    | ((high == 9_223_372_036_854_775_808) & (low == 0))
             }
             IntKind::U8 | IntKind::U16 | IntKind::U32 | IntKind::U64 | IntKind::U128 => false,
-        }
-    } else {
-        match kind {
-            IntKind::I8 => high == 0 && low <= 127,
-            IntKind::I16 => high == 0 && low <= 32_767,
-            IntKind::I32 => high == 0 && low <= 2_147_483_647,
-            IntKind::I64 => high == 0 && low <= 9_223_372_036_854_775_807,
+        },
+        false => match kind {
+            IntKind::I8 => (high == 0) & (low <= 127),
+            IntKind::I16 => (high == 0) & (low <= 32_767),
+            IntKind::I32 => (high == 0) & (low <= 2_147_483_647),
+            IntKind::I64 => (high == 0) & (low <= 9_223_372_036_854_775_807),
             IntKind::I128 => high <= 9_223_372_036_854_775_807,
-            IntKind::U8 => high == 0 && low <= 255,
-            IntKind::U16 => high == 0 && low <= 65_535,
-            IntKind::U32 => high == 0 && low <= 4_294_967_295,
+            IntKind::U8 => (high == 0) & (low <= 255),
+            IntKind::U16 => (high == 0) & (low <= 65_535),
+            IntKind::U32 => (high == 0) & (low <= 4_294_967_295),
             IntKind::U64 => high == 0,
             IntKind::U128 => true,
-        }
+        },
     }
 }
 
@@ -113,24 +113,22 @@ pub fn prim_is_float(prim: PrimType) -> bool {
 
 /// Returns whether `prim` is numeric (integer or float).
 pub fn prim_is_numeric(prim: PrimType) -> bool {
-    prim_is_integer(prim) || prim_is_float(prim)
+    prim_is_integer(prim) | prim_is_float(prim)
 }
 
 /// Result primitive type of a binary primitive operation on two operands of type `operand`.
 pub fn prim_binop_result(op: PrimBinOp, operand: PrimType) -> Option<PrimType> {
     match op {
         PrimBinOp::Add | PrimBinOp::Sub | PrimBinOp::Mul | PrimBinOp::Div | PrimBinOp::Rem => {
-            if prim_is_numeric(operand) {
-                Some(operand)
-            } else {
-                None
+            match prim_is_numeric(operand) {
+                true => Some(operand),
+                false => None,
             }
         }
         PrimBinOp::BitAnd | PrimBinOp::BitOr | PrimBinOp::BitXor => {
-            if prim_is_integer(operand) {
-                Some(operand)
-            } else {
-                None
+            match prim_is_integer(operand) {
+                true => Some(operand),
+                false => None,
             }
         }
         PrimBinOp::Eq | PrimBinOp::Ne => Some(PrimType::Boolean),
@@ -144,20 +142,14 @@ pub fn prim_binop_result(op: PrimBinOp, operand: PrimType) -> Option<PrimType> {
 /// Result primitive type of a unary primitive operation on an operand of type `operand`.
 pub fn prim_unop_result(op: PrimUnOp, operand: PrimType) -> Option<PrimType> {
     match op {
-        PrimUnOp::Neg => {
-            if prim_is_signed_int(operand) || prim_is_float(operand) {
-                Some(operand)
-            } else {
-                None
-            }
-        }
-        PrimUnOp::BitNot => {
-            if prim_is_integer(operand) {
-                Some(operand)
-            } else {
-                None
-            }
-        }
+        PrimUnOp::Neg => match prim_is_signed_int(operand) | prim_is_float(operand) {
+            true => Some(operand),
+            false => None,
+        },
+        PrimUnOp::BitNot => match prim_is_integer(operand) {
+            true => Some(operand),
+            false => None,
+        },
         PrimUnOp::Not => match operand {
             PrimType::Boolean => Some(PrimType::Boolean),
             _ => None,

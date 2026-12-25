@@ -320,11 +320,13 @@ pub fn native_except(
         valued,
         shared,
     );
+    // Verify closure-converted functions before restoring `kept` (cached shared
+    // units whose bodies were intentionally skipped by `fuse` and `closures`).
+    cert::verify_program(program, "`middle::native_except`", false);
     // Back, because lowering a caller reads how many loop entries it has.
     for (i, body) in kept.drain(..) {
         program.funcs.get_mut(i).set_body(body);
     }
-    cert::verify_program(program, "`middle::native_except`", false);
     Planned {
         answers,
         counted,
