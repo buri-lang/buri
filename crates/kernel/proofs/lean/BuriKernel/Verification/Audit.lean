@@ -8,6 +8,7 @@ to verify that every exported theorem depends only on Lean's standard axioms
 (`propext`, `Classical.choice`, `Quot.sound`) — never `sorryAx`.
 -/
 
+-- Exhaustiveness kernel
 #print axioms BuriKernel.Verification.Exhaustiveness.plainly_covered_finite_sound
 #print axioms BuriKernel.Verification.Exhaustiveness.specialize_row_sound
 #print axioms BuriKernel.Verification.Exhaustiveness.specialize_matrix_sound
@@ -17,3 +18,18 @@ to verify that every exported theorem depends only on Lean's standard axioms
 #print axioms BuriKernel.Verification.Exhaustiveness.expand_top_disjuncts_sound
 #print axioms BuriKernel.Verification.Exhaustiveness.is_useful_false_implies_covered
 #print axioms BuriKernel.Verification.Exhaustiveness.is_exhaustive_sound
+
+-- Type-certificate, purity, and post-monomorphization kernel
+#print axioms BuriKernel.Verification.Cert.int_fits_kind_iff_in_range
+#print axioms BuriKernel.Verification.Cert.prim_binop_result_sound
+#print axioms BuriKernel.Verification.Cert.prim_unop_result_sound
+#print axioms BuriKernel.Verification.Cert.is_concrete_ty_sound
+#print axioms BuriKernel.Verification.Cert.ty_may_carry_effect_sound
+#print axioms BuriKernel.Verification.Cert.check_lambda_captures_sound
+#print axioms BuriKernel.Verification.Cert.check_call_signature_sound
+#print axioms BuriKernel.Verification.Cert.check_loop_continue_sound
+#print axioms BuriKernel.Verification.Cert.core_weaken
+#print axioms BuriKernel.Verification.Cert.core_subst_closed_preserves_type
+#print axioms BuriKernel.Verification.Cert.core_progress
+#print axioms BuriKernel.Verification.Cert.core_preservation
+#print axioms BuriKernel.Verification.Cert.checked_never_stuck

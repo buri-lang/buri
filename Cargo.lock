@@ -133,6 +133,7 @@ version = "0.3.19"
 dependencies = [
  "buri-diagnostics",
  "buri-hash",
+ "buri-kernel",
  "buri-semantics",
  "buri-syntax",
 ]
