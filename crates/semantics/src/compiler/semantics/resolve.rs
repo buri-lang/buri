@@ -2345,12 +2345,14 @@ impl<'a> Checker<'a> {
             if !matches!(self.module(owner).role, Role::Source) {
                 continue;
             }
-            let Some(info) = self.tables.impls.get(&(trait_id, self_con)) else {
-                continue;
-            };
-            if !self.impl_wraps_allocator(info, trait_id) {
+            let bad_span = self
+                .tables
+                .impls
+                .get(&(trait_id, self_con))
+                .filter(|info| !self.impl_wraps_allocator(info, trait_id))
+                .map(|info| info.span);
+            if let Some(span) = bad_span {
                 let name = self.tables.tycon(self_con).name.clone();
-                let span = info.span;
                 self.templated("allocator-impl-outside-entry", span)
                     .bind("type", name);
             }
@@ -2358,59 +2360,27 @@ impl<'a> Checker<'a> {
     }
 
     fn impl_wraps_allocator(&self, info: &ImplInfo, alloc_trait: TraitId) -> bool {
-        let TyKind::Con(con, args) = info.head.kind() else {
+        let (TyDef::Struct { fields, .. }, TyKind::Con(_, args)) =
+            (&self.tables.tycon(info.self_con).def, info.head.kind())
+        else {
             return false;
         };
-        let TyDef::Struct { fields, .. } = &self.tables.tycon(*con).def else {
-            return false;
-        };
-        let mut visited = vec![*con];
-        fields.iter().any(|f| {
-            let instantiated = substitute(&f.ty, args, None);
-            self.ty_carries_allocator(&instantiated, &info.generics, alloc_trait, &mut visited)
-        })
-    }
-
-    fn ty_carries_allocator(
-        &self,
-        ty: &Ty,
-        generics: &[GenericInfo],
-        alloc_trait: TraitId,
-        visited: &mut Vec<TyConId>,
-    ) -> bool {
-        match ty.kind() {
-            TyKind::Param(i) => generics
-                .get(*i as usize)
-                .is_some_and(|g| g.bounds.contains(&alloc_trait)),
-            TyKind::Tuple(es) => es
-                .iter()
-                .any(|e| self.ty_carries_allocator(e, generics, alloc_trait, visited)),
-            TyKind::Con(con, args) => {
-                if !visited.contains(con)
-                    && self.tables.impls.contains_key(&(alloc_trait, *con))
-                    && !matches!(
-                        self.module(self.tables.tycon(*con).module).role,
-                        Role::Source
-                    )
-                {
-                    return true;
+        fields
+            .iter()
+            .any(|f| match substitute(&f.ty, args, None).kind() {
+                TyKind::Param(i) => info
+                    .generics
+                    .get(*i as usize)
+                    .is_some_and(|g| g.bounds.contains(&alloc_trait)),
+                TyKind::Con(con, _) => {
+                    self.tables.impls.contains_key(&(alloc_trait, *con))
+                        && !matches!(
+                            self.module(self.tables.tycon(*con).module).role,
+                            Role::Source
+                        )
                 }
-                if visited.contains(con) {
-                    return false;
-                }
-                let TyDef::Struct { fields, .. } = &self.tables.tycon(*con).def else {
-                    return false;
-                };
-                visited.push(*con);
-                let result = fields.iter().any(|f| {
-                    let instantiated = substitute(&f.ty, args, None);
-                    self.ty_carries_allocator(&instantiated, generics, alloc_trait, visited)
-                });
-                visited.pop();
-                result
-            }
-            _ => false,
-        }
+                _ => false,
+            })
     }
 
     /// The two things rule 26 reads, wherever the signature was written.
@@ -3770,7 +3740,7 @@ impl<'a> Checker<'a> {
             body: ImplBody::Written(supplied),
             span: d.span,
         });
-        if is_effect && tname == "Allocator" && self.declared_in(trait_id, "platform/effect") {
+        if is_effect && tname == "Allocator" {
             self.pending_allocator_impls.push((trait_id, self_con));
         }
     }

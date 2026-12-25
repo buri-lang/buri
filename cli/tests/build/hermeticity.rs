@@ -238,6 +238,72 @@ impl<C: Allocator> Allocator for OptWrap<C> {
 }
 "#,
         ),
+        (
+            "enum",
+            r#"
+from "platform/effect" import { Allocator, Region };
+
+enum EnumAlloc {
+    Empty,
+}
+
+impl Allocator for EnumAlloc {
+    fn allocate(self, bytes: Int): Region {
+        Region(bytes)
+    }
+}
+"#,
+        ),
+        (
+            "unbounded-param",
+            r#"
+from "platform/effect" import { Allocator, Region };
+
+struct Unbounded<C>(C);
+
+impl<C> Allocator for Unbounded<C> {
+    fn allocate(self, bytes: Int): Region {
+        Region(bytes)
+    }
+}
+"#,
+        ),
+        (
+            "list-field",
+            r#"
+from "platform/effect" import { Allocator, Region };
+
+struct ListWrap<C>([C]);
+
+impl<C: Allocator> Allocator for ListWrap<C> {
+    fn allocate(self, bytes: Int): Region {
+        Region(bytes)
+    }
+}
+"#,
+        ),
+        (
+            "local-source-field",
+            r#"
+from "platform/effect" import { Allocator, Region };
+
+struct FakeAlloc {}
+
+impl Allocator for FakeAlloc {
+    fn allocate(self, bytes: Int): Region {
+        Region(bytes)
+    }
+}
+
+struct LocalWrap(FakeAlloc);
+
+impl Allocator for LocalWrap {
+    fn allocate(self, bytes: Int): Region {
+        Region(bytes)
+    }
+}
+"#,
+        ),
     ];
 
     for (label, source) in cases {
@@ -250,17 +316,26 @@ impl<C: Allocator> Allocator for OptWrap<C> {
             .says("allocator-impl-outside-entry");
     }
 
-    // A struct storing a backing `C: Allocator` is a valid wrapper.
+    // Structs storing a backing `C: Allocator` or stdlib allocator are valid wrappers.
     let ok = Scratch::repo("wrap-allocator-ok");
     ok.write("lib/probe/BUILD.buri", "library {}\n");
     ok.write(
         "lib/probe/lib.buri",
         r#"
+from "core/alloc" import { GeneralPurpose };
 from "platform/effect" import { Allocator, Region };
 
 export struct ReadOnly<C>(C);
 
 impl<C: Allocator> Allocator for ReadOnly<C> {
+    fn allocate(self, bytes: Int): Region {
+        self.0.allocate(bytes)
+    }
+}
+
+export struct GpWrap(GeneralPurpose);
+
+impl Allocator for GpWrap {
     fn allocate(self, bytes: Int): Region {
         self.0.allocate(bytes)
     }
