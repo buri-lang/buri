@@ -382,7 +382,7 @@ fi
 # `cli/src/language_server/semantic_tokens.rs` declares.
 printf '%s\n' "$data" | tr ',' '\n' | awk -v src="$copy" '
   BEGIN {
-    split("namespace type interface enumMember property function method variable keyword comment string number operator typeParameter", kind, " ")
+    split("namespace type interface enumMember property function method variable keyword comment string number operator typeParameter parameter", kind, " ")
     rows = 0
     while ((getline line < src) > 0) { text[rows] = line; rows++ }
   }

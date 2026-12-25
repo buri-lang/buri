@@ -1574,7 +1574,7 @@ export fn f(): Int {
         ),
         (
             "parse-struct-recovery-comma",
-            "unclosed-delimiter",
+            "stray-token",
             r#"struct Bad2 {
     x: Int )
 }
@@ -2053,7 +2053,7 @@ impl<C: Clock> Wrap<C> {
     }
 }
 "#,
-            "effect-in-contract",
+            "effect-method-call",
         ),
         (
             "effect-generic-in-contract",
