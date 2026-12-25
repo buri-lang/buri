@@ -1,0 +1,63 @@
+name: Fuzz
+
+# Nightly coverage-guided (`cargo-fuzz`) and type-directed differential/EMI
+# fuzzing soak. Runs on Linux only so macOS CI capacity stays untouched.
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+    inputs:
+      seconds_per_target:
+        description: "Seconds to soak each cargo-fuzz target"
+        required: false
+        default: "180"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  cargo-fuzz:
+    name: cargo-fuzz (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [fuzz_frontend, fuzz_pipeline, fuzz_structured]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install nightly Rust and cargo-fuzz
+        run: |
+          rustup toolchain install nightly --profile minimal
+          cargo +nightly install cargo-fuzz --locked
+      - name: Run ${{ matrix.target }} soak
+        env:
+          SOAK_SECONDS: ${{ github.event.inputs.seconds_per_target || '180' }}
+        run: |
+          mkdir -p fuzz/corpus/${{ matrix.target }}
+          cargo +nightly fuzz run --fuzz-dir fuzz ${{ matrix.target }} \
+            fuzz/corpus/${{ matrix.target }} -- \
+            -max_total_time="${SOAK_SECONDS}" -max_len=16384
+      - name: Upload crash artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}
+          if-no-files-found: ignore
+
+  differential-soak:
+    name: Differential & EMI fuzz soak
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@main
+      - name: Run type-directed differential and EMI soak
+        run: |
+          nix develop -c env BURI_FUZZ_SECONDS=180 cargo test -p buri --test fuzz -- --nocapture

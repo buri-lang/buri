@@ -1427,10 +1427,9 @@ fn dependencies_stay_behind_the_bar() {
 
     let root = std::fs::read_to_string(repo_root().join("Cargo.toml")).expect("Cargo.toml");
     assert!(
-        root.contains("exclude = [\"editors/zed\"]"),
-        "the root Cargo.toml no longer excludes editors/zed, so the Zed extension's dependencies \
-         are about to become the toolchain's. (`cli/runtime` used to be a second entry and needs \
-         none: it is not a package in the tree, so there is nothing there to resolve.)"
+        root.contains("exclude = [\"editors/zed\", \"fuzz\"]"),
+        "the root Cargo.toml no longer excludes editors/zed and fuzz, so their external \
+         dependencies are about to become the toolchain's."
     );
 }
 
