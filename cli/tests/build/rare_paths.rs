@@ -1001,11 +1001,11 @@ fn cli_and_compiler_corner_paths() {
         .says("argument-count");
 
     // Calling a bound effect method inside a `requires` contract within an
-    // effect package triggers `effect-in-contract`.
+    // effect package triggers `effect-in-contract` via `check_contract_trait_purity`.
     scratch.write("platform/effect/ping/BUILD.buri", "library {\n}\n");
     scratch.write(
         "platform/effect/ping/lib.buri",
-        "export effect Ping {\n    fn ping(self): Int;\n}\nexport fn check<P: Ping>(ctx: P): Int\n    requires (ctx.ping() > 0)\n{\n    ctx.ping()\n}\n",
+        "export effect Ping {\n    fn ping(self): Int;\n}\nexport fn check<P: Ping>(p: P): Int\n    requires (p.ping() > 0)\n{\n    p.ping()\n}\n",
     );
     scratch
         .run(&["build", "//platform/effect/ping"])
@@ -1022,45 +1022,59 @@ fn cli_and_compiler_corner_paths() {
 #[test]
 fn lsp_corner_paths() {
     let scratch = Scratch::repo("rare-lsp-corners");
-    scratch.write("lib/a/BUILD.buri", "library {\n}\n");
+    scratch.write(
+        "lib/a/BUILD.buri",
+        "library {\n    sources: [\"other.buri\"]\n}\n",
+    );
+    scratch.write(
+        "lib/a/other.buri",
+        "export fn other_file(): Int {\n    1\n}\n",
+    );
     scratch.write(
         "lib/a/lib.buri",
         concat!(
-            "export struct Foo {\n",
-            "    export x: Int,\n",
-            "}\n",
-            "derive Eq, Hash for Foo;\n",
-            "export effect Clock {\n",
-            "    fn now(self): Int;\n",
-            "}\n",
-            "export enum Color {\n",
-            "    Red,\n",
-            "    Blue,\n",
-            "}\n",
-            "fn take(n: Int, c: Color): Int {\n",
-            "    0\n",
-            "}\n",
-            "fn id(x: Int): Int {\n",
-            "    x\n",
-            "}\n",
-            "fn other(): Int {\n",
-            "    1\n",
-            "}\n",
-            "export fn comp_match(c: Color): Int {\n",
-            "    match (c) {\n",
-            "        .Red => 0,\n",
-            "        .Blue => 1,\n",
-            "    }\n",
-            "}\n",
-            "export fn comp(c: Color): Int {\n",
-            "    let _ = take(id(1), .);\n",
-            "    let _ = ((.));\n",
-            "    let _: Color = .;\n",
-            "    match (.) {\n",
-            "        .Red => 0,\n",
-            "        .Blue => 1,\n",
-            "    }\n",
-            "}\n",
+            "from \"core/equal\" import { Equal };\n", // 0
+            "from \"core/hash\" import { Hash };\n",   // 1
+            "export struct Foo {\n",                   // 2
+            "    export x: Int,\n",                    // 3
+            "}\n",                                     // 4
+            "derive Equal, Hash for Foo;\n",           // 5
+            "export struct Bar {\n",                   // 6
+            "    export y: Int,\n",                    // 7
+            "}\n",                                     // 8
+            "derive Equal for Bar;\n",                 // 9
+            "export effect Clock {\n",                 // 10
+            "    fn now(self): Int;\n",                // 11
+            "}\n",                                     // 12
+            "export enum Color {\n",                   // 13
+            "    Red,\n",                              // 14
+            "    Blue,\n",                             // 15
+            "}\n",                                     // 16
+            "fn take(n: Int, c: Color): Int {\n",      // 17
+            "    0\n",                                 // 18
+            "}\n",                                     // 19
+            "fn id(x: Int): Int {\n",                  // 20
+            "    x\n",                                 // 21
+            "}\n",                                     // 22
+            "export fn comp_match(c: Color): Int {\n", // 23
+            "    match (c) {\n",                       // 24
+            "        .Red => 0,\n",                    // 25
+            "        .Blue => 1,\n",                   // 26
+            "    }\n",                                 // 27
+            "}\n",                                     // 28
+            "export fn comp_scrut(): Int {\n",         // 29
+            "    match (id(.x)) {\n",                  // 30
+            "        0 => 0,\n",                       // 31
+            "        _ => 1,\n",                       // 32
+            "    }\n",                                 // 33
+            "}\n",                                     // 34
+            "export fn comp(c: Color): Int {\n",       // 35
+            "    let _ = take(id(1), .);\n",           // 36
+            "    let _ = ((.));\n",                    // 37
+            "    let _ = [.];\n",                      // 38
+            "    let _: Color = .;\n",                 // 39
+            "    0\n",                                 // 40
+            "}\n",                                     // 41
         ),
     );
     // Duplicate source in BUILD.buri: `buri gen` deduplicates it with an empty
@@ -1091,32 +1105,36 @@ fn lsp_corner_paths() {
         INITIALIZE.to_string(),
         INITIALIZED.to_string(),
         did_open(&scratch, "lib/a/lib.buri"),
-        open_build,
         did_open(&scratch, "lib/fmt/BUILD.buri"),
         did_open(&scratch, "lib/both/orphan.buri"),
-        did_open(&scratch, "stray.buri"),
-        // 1. textDocument/implementation on Foo (line 0, col 15) and Hash (line 3, col 12).
-        r#"{"jsonrpc": "2.0", "id": 10, "method": "textDocument/implementation", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/lib.buri"}, "position": {"line": 0, "character": 15}}}"#.to_string(),
-        r#"{"jsonrpc": "2.0", "id": 11, "method": "textDocument/implementation", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/lib.buri"}, "position": {"line": 3, "character": 12}}}"#.to_string(),
-        // 2. textDocument/hover on `effect Clock` (line 4, col 15).
-        r#"{"jsonrpc": "2.0", "id": 12, "method": "textDocument/hover", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/lib.buri"}, "position": {"line": 4, "character": 15}}}"#.to_string(),
-        // 3. BUILD.buri semanticTokens/full and semanticTokens/range (narrow slice).
+        // 0. Closed repo-root stray file BEFORE any target-None analysis is cached:
+        //    hover hits `!closure.contains(&path)`, documentLink hits missing map entry,
+        //    and empty-prefix completion hits `lexical("")`.
+        r#"{"jsonrpc": "2.0", "id": 23, "method": "textDocument/hover", "params": {"textDocument": {"uri": "file://<scratch>/stray.buri"}, "position": {"line": 0, "character": 11}}}"#.to_string(),
+        r#"{"jsonrpc": "2.0", "id": 24, "method": "textDocument/documentLink", "params": {"textDocument": {"uri": "file://<scratch>/stray.buri"}}}"#.to_string(),
+        r#"{"jsonrpc": "2.0", "id": 29, "method": "textDocument/completion", "params": {"textDocument": {"uri": "file://<scratch>/stray.buri"}, "position": {"line": 1, "character": 0}}}"#.to_string(),
+        // 1. textDocument/implementation on Foo (line 2, col 15) and Equal (line 5, col 8).
+        r#"{"jsonrpc": "2.0", "id": 10, "method": "textDocument/implementation", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/lib.buri"}, "position": {"line": 2, "character": 15}}}"#.to_string(),
+        r#"{"jsonrpc": "2.0", "id": 11, "method": "textDocument/implementation", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/lib.buri"}, "position": {"line": 5, "character": 8}}}"#.to_string(),
+        // 2. textDocument/hover on `effect Clock` (line 10, col 15).
+        r#"{"jsonrpc": "2.0", "id": 12, "method": "textDocument/hover", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/lib.buri"}, "position": {"line": 10, "character": 15}}}"#.to_string(),
+        // 3. Completions (while `lib/a/BUILD.buri` is still valid with `sources: ["other.buri"]`):
+        //    nested call arg, empty callee, bracket `[.]`, annotated enum, match scrutinee, match arm.
+        r#"{"jsonrpc": "2.0", "id": 15, "method": "textDocument/completion", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/lib.buri"}, "position": {"line": 36, "character": 25}}}"#.to_string(),
+        r#"{"jsonrpc": "2.0", "id": 16, "method": "textDocument/completion", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/lib.buri"}, "position": {"line": 37, "character": 15}}}"#.to_string(),
+        r#"{"jsonrpc": "2.0", "id": 30, "method": "textDocument/completion", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/lib.buri"}, "position": {"line": 38, "character": 14}}}"#.to_string(),
+        r#"{"jsonrpc": "2.0", "id": 17, "method": "textDocument/completion", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/lib.buri"}, "position": {"line": 39, "character": 20}}}"#.to_string(),
+        // Inside `match (id(.x))` scrutinee (before scrutinee.span.end) and inside `match (c)` arm `.Red` (after scrutinee.span.end).
+        r#"{"jsonrpc": "2.0", "id": 18, "method": "textDocument/completion", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/lib.buri"}, "position": {"line": 30, "character": 15}}}"#.to_string(),
+        r#"{"jsonrpc": "2.0", "id": 19, "method": "textDocument/completion", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/lib.buri"}, "position": {"line": 25, "character": 9}}}"#.to_string(),
+        // 4. Open modified BUILD.buri for semanticTokens/full and semanticTokens/range (narrow slice).
+        open_build,
         r#"{"jsonrpc": "2.0", "id": 13, "method": "textDocument/semanticTokens/full", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/BUILD.buri"}}}"#.to_string(),
         r#"{"jsonrpc": "2.0", "id": 14, "method": "textDocument/semanticTokens/range", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/BUILD.buri"}, "range": {"start": {"line": 3, "character": 0}, "end": {"line": 4, "character": 15}}}}"#.to_string(),
-        // 4. Completions: nested call arg, empty callee, annotated enum, match scrutinee, match arm.
-        r#"{"jsonrpc": "2.0", "id": 15, "method": "textDocument/completion", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/lib.buri"}, "position": {"line": 27, "character": 25}}}"#.to_string(),
-        r#"{"jsonrpc": "2.0", "id": 16, "method": "textDocument/completion", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/lib.buri"}, "position": {"line": 28, "character": 15}}}"#.to_string(),
-        r#"{"jsonrpc": "2.0", "id": 17, "method": "textDocument/completion", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/lib.buri"}, "position": {"line": 29, "character": 20}}}"#.to_string(),
-        // Inside `match (.)` scrutinee (before scrutinee.span.end) and inside `match (c)` arm `.Red` (after scrutinee.span.end).
-        r#"{"jsonrpc": "2.0", "id": 18, "method": "textDocument/completion", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/lib.buri"}, "position": {"line": 30, "character": 12}}}"#.to_string(),
-        r#"{"jsonrpc": "2.0", "id": 19, "method": "textDocument/completion", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/lib.buri"}, "position": {"line": 22, "character": 9}}}"#.to_string(),
         // 5. Code action on duplicate-source BUILD.buri with empty gen summary.
         r#"{"jsonrpc": "2.0", "id": 20, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "file://<scratch>/lib/fmt/BUILD.buri"}, "range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 30}}, "context": {"diagnostics": [{"code": "duplicate-source", "message": "duplicate", "range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 30}}}]}}}"#.to_string(),
         // 6. Code action on unplaceable orphan in dual library+binary package.
         r#"{"jsonrpc": "2.0", "id": 21, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "file://<scratch>/lib/both/orphan.buri"}, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}, "context": {"diagnostics": [{"code": "unused-source", "message": "unused", "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}}]}}}"#.to_string(),
-        // 7. Hover & documentLink on repo-root stray outside any package.
-        r#"{"jsonrpc": "2.0", "id": 23, "method": "textDocument/hover", "params": {"textDocument": {"uri": "file://<scratch>/stray.buri"}, "position": {"line": 0, "character": 11}}}"#.to_string(),
-        r#"{"jsonrpc": "2.0", "id": 24, "method": "textDocument/documentLink", "params": {"textDocument": {"uri": "file://<scratch>/stray.buri"}}}"#.to_string(),
         // 8. Invalid JSON-RPC params (-32602) & empty file-op notifications.
         r#"{"jsonrpc": "2.0", "id": 25, "method": "textDocument/codeAction", "params": {}}"#.to_string(),
         r#"{"jsonrpc": "2.0", "id": 26, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/lib.buri"}}}"#.to_string(),
@@ -1129,6 +1147,9 @@ fn lsp_corner_paths() {
     ];
     let run = scratch.run_with_stdin(&["lsp"], &session(&scratch, &lines));
     run.ok()
+        .says(r#""character":23,"line":5"#)
+        .says(r#""character":17,"line":9"#)
+        .says(r#""id":29,"jsonrpc":"2.0","result":[]"#)
         .says("effect Clock")
         .says("write BUILD.buri as `buri gen` would")
         .says("-32602");

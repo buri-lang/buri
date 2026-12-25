@@ -88,7 +88,6 @@ fn narrow_impl_span(
         return info.span;
     };
     let tree = &module.ast.tree;
-    let trait_name = &analyzed.analysis.checked.tables.trait_(info.trait_id).name;
     for item in &module.ast.items {
         match item {
             Item::Impl(d) if d.span == info.span => {
@@ -98,21 +97,14 @@ fn narrow_impl_span(
                     d.trait_ty.map_or(info.span, |t| tree.type_span(t))
                 };
             }
-            Item::Derive(d) if d.span == info.span => {
-                return if want_self {
-                    tree.type_span(d.self_ty)
-                } else {
-                    tree.type_list(d.traits)
+            Item::Derive(d)
+                if want_self
+                    && tree
+                        .type_list(d.traits)
                         .iter()
-                        .copied()
-                        .find(|&ty_id| {
-                            tree.text(crate::parsing::flat::Location::of(tree.type_span(ty_id)))
-                                .rsplit('.')
-                                .next()
-                                == Some(trait_name.as_str())
-                        })
-                        .map_or(info.span, |ty_id| tree.type_span(ty_id))
-                };
+                        .any(|&ty| tree.type_span(ty) == info.span) =>
+            {
+                return tree.type_span(d.self_ty);
             }
             _ => {}
         }

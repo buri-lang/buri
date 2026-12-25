@@ -1845,21 +1845,6 @@ fn front(job: FrontJob, held: Held, queue: &Queue, tell: &Tell, shared: &Shared)
         }
         (_, front) => front.into_tables(),
     };
-    if program.roots.tests().is_empty() {
-        let nothing = Built::Nothing {
-            skipped: Vec::new(),
-        };
-        let build = Some(Build::Own(since(began)));
-        return answer(
-            Ok(Ran {
-                cases: Vec::new(),
-                skipped: Vec::new(),
-                roots: Vec::new(),
-                build,
-            }),
-            Some(nothing),
-        );
-    }
     // Counted here rather than in the runner: the names are known before the
     // binary is built, so the summary can always print the count.
     let filter = filter.as_deref();
@@ -1873,6 +1858,27 @@ fn front(job: FrontJob, held: Held, queue: &Queue, tell: &Tell, shared: &Shared)
             .collect(),
         None => Vec::new(),
     };
+    // A filtered native run does not even generate the tests it leaves out.
+    if platform.is_native() {
+        if let Some(f) = filter {
+            retain_tests(&mut program, |t| t.name.contains(f));
+        }
+    }
+    if program.roots.tests().is_empty() {
+        let nothing = Built::Nothing {
+            skipped: skipped.clone(),
+        };
+        let build = Some(Build::Own(since(began)));
+        return answer(
+            Ok(Ran {
+                cases: Vec::new(),
+                skipped,
+                roots: Vec::new(),
+                build,
+            }),
+            Some(nothing),
+        );
+    }
     // The gap, asked of the program before a second is spent on codegen, and
     // only for a platform nobody asked for.
     if platform.is_native() && chosen == Chosen::Default {
@@ -1895,33 +1901,12 @@ fn front(job: FrontJob, held: Held, queue: &Queue, tell: &Tell, shared: &Shared)
         };
         return run_js(job, held, shared, work);
     }
-    // A filtered native run does not even generate the tests it leaves out.
-    if let Some(f) = filter {
-        retain_tests(&mut program, |t| t.name.contains(f));
-    }
     let tests: Vec<(String, String)> = program
         .roots
         .tests()
         .iter()
         .map(|t| (t.name.clone(), t.module.clone()))
         .collect();
-    // [`left_out`] answers most of these unbuilt, but not a suite whose
-    // sources it can't read ahead, such as one that isn't a `.buri` file.
-    if tests.is_empty() {
-        let nothing = Built::Nothing {
-            skipped: skipped.clone(),
-        };
-        let build = Some(Build::Own(since(began)));
-        return answer(
-            Ok(Ran {
-                cases: Vec::new(),
-                skipped,
-                roots: Vec::new(),
-                build,
-            }),
-            Some(nothing),
-        );
-    }
     let paints = program
         .funcs
         .iter()
