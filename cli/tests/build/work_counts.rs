@@ -823,7 +823,7 @@ fn suites_that_paint_into_two_packages_compile_their_code_once() {
         "a recording run",
         &["test", "//...", "--update"],
         &[LINKED],
-        "suites built 2, objects compiled 16, links 1, new executables launched 1, test processes 2",
+        "suites built 2, objects compiled 15, links 1, new executables launched 1, test processes 2",
     );
 }
 
