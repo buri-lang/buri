@@ -118,42 +118,15 @@ pub const HEADER_CAP_OFFSET: i32 = -8;
 ///
 /// This follows [`STR_ASCII_FLAG`], which spends bit 63 of `Str::len` the same
 /// way.
-pub const CAP_SHARED_FLAG: u64 = 1 << 63;
-
-/// Bit 62 of `cap`: the block was served out of a `core/alloc::scoped` arena
-/// and is not the platform allocator's to give back.
-///
-/// Set and read by the **runtime** alone
-/// (`cli/runtime/memory.rs`'s `BURI_RT_CAP_ARENA`): a scope's `free` does the
-/// accounting and returns, and the pages go back in one `munmap` when the scope
-/// ends. A backend tests it only to keep such a block out of its own reuse
-/// (LLVM's `Reuse`). It is declared here because
-/// [`CAP_MASK`] is, and every reader of a `cap` word in emitted code masks with
-/// that — so the bit cannot be spent twice and an element count cannot pick it
-/// up.
-pub const CAP_ARENA_FLAG: u64 = 1 << 62;
-
-/// Bit 61 of `cap`: the block is settled, in no arena and pointing only at
-/// settled blocks, so a copy out of every arena may share it.
-///
-/// Set and read by the **runtime** alone, for [`CAP_ARENA_FLAG`]'s reason
-/// (`cli/runtime/memory.rs`'s `BURI_RT_CAP_SETTLED`). It is declared here so
-/// that [`CAP_MASK`] takes it off too.
-pub const CAP_SETTLED_FLAG: u64 = 1 << 61;
+pub use buri_kernel::layout::{
+    CAP_ARENA_FLAG, CAP_MASK, CAP_SETTLED_FLAG, CAP_SHARED_FLAG, IMMORTAL,
+};
 
 /// The most bytes the runtime's `buri_rt_list_reserve` sets aside ahead of a
 /// counted push loop (`cli/runtime/splice.rs`, which keeps its own copy). A
 /// loop entered with a count of more pushes than fit in it gets no promise of
 /// room, so its pushes test for it.
 pub const RESERVED_AT_MOST: u64 = 1 << 26;
-
-/// The usable payload bytes of a block, once the flag bits are off.
-pub const CAP_MASK: u64 = !(CAP_SHARED_FLAG | CAP_ARENA_FLAG | CAP_SETTLED_FLAG);
-
-/// `rc == IMMORTAL` is a value that is never counted and never freed: every
-/// literal, every interned constant aggregate, every zero-sized value.
-/// `incref` saturates, so `IMMORTAL` stays `IMMORTAL` without a branch.
-pub const IMMORTAL: u64 = u64::MAX;
 
 /// Bit 63 of `Str::len`: set means every byte of the view is below `0x80`, so
 /// the scalar count is the byte count and `str.length()` is a mask.
@@ -1062,11 +1035,9 @@ impl<'a> Layouts<'a> {
     /// group. A tuple inside a recursive type is boxed whole, by the field
     /// that holds it.
     fn record(&mut self, owner: Option<&Ty>, fields: &[Ty]) -> (u32, u32, Dense<FieldId, At>) {
-        let mut end = 0u32;
-        let mut align = 1u32;
-        let mut offsets = Dense::new();
+        let mut shapes: Vec<(u32, u32)> = Vec::with_capacity(fields.len());
         for field in fields {
-            let (size, field_align) = if owner.is_some_and(|o| self.boxes(o, field))
+            let shape = if owner.is_some_and(|o| self.boxes(o, field))
                 || self.cycles.is_pointer_niche(field)
             {
                 (POINTER, POINTER)
@@ -1074,12 +1045,19 @@ impl<'a> Layouts<'a> {
                 let l = self.compute(field);
                 (l.size, l.align)
             };
-            let at = At::place(end, field_align);
-            offsets.push(at);
-            end = at.bytes().saturating_add(size);
-            align = align.max(field_align);
+            shapes.push(shape);
         }
-        (align_up(end, align), align, offsets)
+        let laid = buri_kernel::layout::record_layout(&shapes);
+        let mut offsets = Dense::new();
+        for (&(_, field_align), &byte_off) in shapes.iter().zip(laid.offsets.iter()) {
+            let at = if field_align >= POINTER {
+                At::Word(Words(byte_off / POINTER))
+            } else {
+                At::Byte(byte_off)
+            };
+            offsets.push(at);
+        }
+        (laid.size, laid.align, offsets)
     }
 
     fn build_enum(&mut self, ty: &Ty, con: TyConId, args: &[Ty]) -> EnumLayout {
@@ -1211,22 +1189,29 @@ impl<'a> Layouts<'a> {
             };
         }
 
-        let align = tag.align().max(payload_align);
+        let tagged = buri_kernel::layout::tagged_enum_layout(
+            tag.size(),
+            tag.align(),
+            payload_size,
+            payload_align,
+        );
         if self.recursive(ty) {
-            return self.packed_enum(ty, args, variants, tag, align);
+            return self.packed_enum(ty, args, variants, tag, tagged.align);
         }
-        let start = At::place(tag.size(), payload_align);
-        let payload = start.bytes();
-        let size = align_up(payload.saturating_add(payload_size), align);
+        let start = if payload_align >= POINTER {
+            At::Word(Words(tagged.payload_offset / POINTER))
+        } else {
+            At::Byte(tagged.payload_offset)
+        };
         let absolute = relative.map(|offsets| offsets.map(|o| o.shift(start)));
         EnumLayout {
-            size,
-            align,
-            stride: size,
+            size: tagged.size,
+            align: tagged.align,
+            stride: tagged.size,
             repr: EnumRepr::Tagged {
                 tag,
-                payload,
-                head: payload,
+                payload: tagged.payload_offset,
+                head: tagged.payload_offset,
             },
             variants: absolute,
         }
@@ -1553,10 +1538,7 @@ pub const CHARGE_VIEW: u64 = 0;
 /// not exist, and if one ever did, a size that stops growing is a build that
 /// fails somewhere legible rather than a struct that wraps to a small one.
 fn align_up(offset: u32, align: u32) -> u32 {
-    match align.checked_sub(1) {
-        Some(mask) => offset.saturating_add(mask) & !mask,
-        None => offset,
-    }
+    buri_kernel::layout::align_up(offset, align)
 }
 
 /// The smallest of `i8`/`i16`/`i32` that holds a discriminant for `count`

@@ -195,19 +195,14 @@ pub struct Asm {
 // Opcode templates, with every variable field zero. `Rd` is bits 0..5 and `Rn`
 // is bits 5..10 throughout, so the emitters below share one shape.
 const MOVZ_X: u32 = 0xd280_0000;
-const MOVK_X: u32 = 0xf280_0000;
 const ORR_X_SHIFTED: u32 = 0xaa00_0000;
 const AND_X_SHIFTED: u32 = 0x8a00_0000;
 const ADD_X_IMM: u32 = 0x9100_0000;
 const ADD_X_SHIFTED: u32 = 0x8b00_0000;
-const SUB_X_IMM: u32 = 0xd100_0000;
-/// `str xt, [xn, #off]`, unsigned offset scaled by eight.
-const STR_X_UIMM: u32 = 0xf900_0000;
 /// `str xt, [xn, #imm9]!` — pre-index, unscaled.
 const STR_X_PRE: u32 = 0xf800_0c00;
 /// `ldr xt, [xn], #imm9` — post-index, unscaled.
 const LDR_X_POST: u32 = 0xf840_0400;
-const LDR_X_UIMM: u32 = 0xf940_0000;
 const LDR_W_UIMM: u32 = 0xb940_0000;
 const LDRH_W_UIMM: u32 = 0x7940_0000;
 const LDRB_W_UIMM: u32 = 0x3940_0000;
@@ -266,8 +261,9 @@ impl Asm {
             if part == 0 {
                 continue;
             }
-            let op = if started { MOVK_X } else { MOVZ_X };
-            self.word(op | (hw << 21) | (part << 5) | (rd & 31));
+            self.word(buri_kernel::asm_arm64::encode_mov_halfword(
+                started, rd, hw, part,
+            ));
             started = true;
         }
         // Zero has no non-zero halfword to start the sequence, so it is the one
@@ -292,7 +288,7 @@ impl Asm {
 
     /// `add xd, xn, #imm`, unshifted, so `imm` must fit twelve bits.
     pub fn add_imm(&mut self, rd: u32, rn: u32, imm: u32) {
-        self.word(ADD_X_IMM | ((imm & 0xfff) << 10) | ((rn & 31) << 5) | (rd & 31));
+        self.word(buri_kernel::asm_arm64::encode_add_imm(rd, rn, imm));
     }
 
     /// `add xd, xn, xm`. The register form, for the one addend this file has
@@ -308,8 +304,7 @@ impl Asm {
     /// right rotation that lands its lowest one on bit `lo`. `ones` is 1 to
     /// 63 and `lo + ones` at most 64.
     pub fn and_ones(&mut self, rd: u32, rn: u32, lo: u32, ones: u32) {
-        let (immr, imms) = ((64 - lo) & 63, ones - 1);
-        self.word(0x9240_0000 | (immr << 16) | (imms << 10) | ((rn & 31) << 5) | (rd & 31));
+        self.word(buri_kernel::asm_arm64::encode_and_ones(rd, rn, lo, ones));
     }
 
     /// `cmp xn, xm`, which arm64 spells `subs xzr, xn, xm`.
@@ -325,18 +320,17 @@ impl Asm {
     /// `ldur xt, [xn, #-off]`: a word below the base, which the scaled
     /// unsigned-offset `ldr` cannot name. `off` is under 256.
     pub fn ldur_below(&mut self, rt: u32, rn: u32, off: u32) {
-        let imm9 = 0u32.wrapping_sub(off) & 0x1ff;
-        self.word(0xf840_0000 | (imm9 << 12) | ((rn & 31) << 5) | (rt & 31));
+        self.word(buri_kernel::asm_arm64::encode_ldur_below(rt, rn, off));
     }
 
     /// `sub xd, xn, #imm`, unshifted, so `imm` must fit twelve bits.
     pub fn sub_imm(&mut self, rd: u32, rn: u32, imm: u32) {
-        self.word(SUB_X_IMM | ((imm & 0xfff) << 10) | ((rn & 31) << 5) | (rd & 31));
+        self.word(buri_kernel::asm_arm64::encode_sub_imm(rd, rn, imm));
     }
 
     /// `str xt, [xn, #off]`, scaled by eight.
     pub fn str_off(&mut self, rt: u32, rn: u32, off: u32) {
-        self.word(STR_X_UIMM | (((off / 8) & 0xfff) << 10) | ((rn & 31) << 5) | (rt & 31));
+        self.word(buri_kernel::asm_arm64::encode_str_uimm8(rt, rn, off));
     }
 
     /// `str xt, [xn, #-16]!` and `ldr xt, [xn], #16` — the one-register frame
@@ -364,7 +358,7 @@ impl Asm {
     /// `ldr xt, [xn, #off]`. The unsigned-offset form scales by eight, so `off`
     /// must be eight-aligned; a layout offset for a 64-bit scalar always is.
     pub fn ldr(&mut self, rt: u32, rn: u32, off: u32) {
-        self.word(LDR_X_UIMM | (((off / 8) & 0xfff) << 10) | ((rn & 31) << 5) | (rt & 31));
+        self.word(buri_kernel::asm_arm64::encode_ldr_uimm8(rt, rn, off));
     }
 
     /// `ldr wt, [xn, #off]`, scaled by four. Zero-extends into the whole of
@@ -438,8 +432,8 @@ impl Asm {
         let delta = (self.at() as i64 - p.at as i64) / 4;
         let w = self.word_at(p.at);
         let patched = match p.kind {
-            PatchKind::Cond19 => (w & !(0x7_ffff << 5)) | ((delta as u32 & 0x7_ffff) << 5),
-            PatchKind::Uncond26 => (w & !0x3ff_ffff) | (delta as u32 & 0x3ff_ffff),
+            PatchKind::Cond19 => buri_kernel::asm_arm64::patch_cond19(w, delta),
+            PatchKind::Uncond26 => buri_kernel::asm_arm64::patch_uncond26(w, delta),
         };
         self.set_word(p.at, patched);
     }
@@ -1839,7 +1833,7 @@ mod tests {
         assert_eq!(of(1), LDRB_W_UIMM);
         assert_eq!(of(2), LDRH_W_UIMM);
         assert_eq!(of(4), LDR_W_UIMM);
-        assert_eq!(of(8), LDR_X_UIMM);
+        assert_eq!(of(8), buri_kernel::asm_arm64::LDR_X_UIMM);
     }
 
     /// The five instructions `glue.rs`'s C-ABI stub is made of, as the bytes

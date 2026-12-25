@@ -46,3 +46,34 @@ to verify that every exported theorem depends only on Lean's standard axioms
 #print axioms BuriKernel.Verification.RcIr.check_rc_term_sound
 #print axioms BuriKernel.Verification.RcIr.verify_rc_block_sound
 #print axioms BuriKernel.Verification.RcIr.heap_safe_of_step_rc_op
+
+-- Value-layout and RC-header bit-packing kernel
+#print axioms BuriKernel.Verification.Layout.align_up_zero_identity
+#print axioms BuriKernel.Verification.Layout.align_up_sound
+#print axioms BuriKernel.Verification.Layout.tagged_enum_layout_sound
+#print axioms BuriKernel.Verification.Layout.record_layout_sound
+#print axioms BuriKernel.Verification.Layout.cap_pack_roundtrip
+#print axioms BuriKernel.Verification.Layout.rc_immortal_fixed_point
+#print axioms BuriKernel.Verification.Layout.rc_dec_step_sound
+
+-- LLVM function-attribute inference kernel
+#print axioms BuriKernel.Verification.LlvmAttrs.opaque_or_effectful_or_rc_counts_is_everything
+#print axioms BuriKernel.Verification.LlvmAttrs.speculatable_implies_pure_total_and_readnone
+#print axioms BuriKernel.Verification.LlvmAttrs.willreturn_implies_pure_nonaborting_nondiverging
+#print axioms BuriKernel.Verification.LlvmAttrs.writes_args_or_sret_preserves_argmem_write
+#print axioms BuriKernel.Verification.LlvmAttrs.allocating_sets_inaccessible_errno_other
+#print axioms BuriKernel.Verification.LlvmAttrs.indirect_param_sets_far_access
+#print axioms BuriKernel.Verification.LlvmAttrs.compute_raw_memory_effects_monotone
+
+-- ARM64 instruction encoders, branch patchers, and runtime allocator size classes
+#print axioms BuriKernel.Verification.AsmArm64.encode_mov_halfword_roundtrip
+#print axioms BuriKernel.Verification.AsmArm64.encode_add_imm_roundtrip
+#print axioms BuriKernel.Verification.AsmArm64.encode_sub_imm_roundtrip
+#print axioms BuriKernel.Verification.AsmArm64.encode_and_ones_roundtrip
+#print axioms BuriKernel.Verification.AsmArm64.encode_ldur_below_roundtrip
+#print axioms BuriKernel.Verification.AsmArm64.encode_str_uimm8_roundtrip
+#print axioms BuriKernel.Verification.AsmArm64.encode_ldr_uimm8_roundtrip
+#print axioms BuriKernel.Verification.AsmArm64.patch_cond19_preserves_opcode_and_reg
+#print axioms BuriKernel.Verification.AsmArm64.patch_uncond26_preserves_opcode
+#print axioms BuriKernel.Verification.AsmArm64.allocator_size_class_out_of_range
+#print axioms BuriKernel.Verification.AsmArm64.allocator_size_class_sound
