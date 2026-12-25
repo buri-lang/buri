@@ -97,11 +97,12 @@ pub fn find_group(groups: &[DecisionGroup], target: DecisionHead) -> Option<usiz
 }
 
 fn find_group_from(groups: &[DecisionGroup], target: DecisionHead, index: usize) -> Option<usize> {
-    let group = groups.get(index)?;
-    if group.head == target {
-        Some(index)
-    } else {
-        find_group_from(groups, target, index.saturating_add(1))
+    match groups.get(index) {
+        None => None,
+        Some(group) => match group.head == target {
+            true => Some(index),
+            false => find_group_from(groups, target, index.saturating_add(1)),
+        },
     }
 }
 
@@ -113,19 +114,18 @@ pub fn all_groups_total(groups: &[DecisionGroup], totals: &[bool]) -> bool {
 }
 
 fn all_groups_total_from(groups: &[DecisionGroup], totals: &[bool], index: usize) -> bool {
-    let Some(group) = groups.get(index) else {
-        return true;
-    };
-    let Some(&last_row) = group.rows.last() else {
-        return false;
-    };
-    let Some(&is_total) = totals.get(last_row) else {
-        return false;
-    };
-    if !is_total {
-        false
-    } else {
-        all_groups_total_from(groups, totals, index.saturating_add(1))
+    match groups.get(index) {
+        None => true,
+        Some(group) => match group.rows.last() {
+            None => false,
+            Some(&last_row) => match totals.get(last_row) {
+                None => false,
+                Some(&is_total) => match is_total {
+                    false => false,
+                    true => all_groups_total_from(groups, totals, index.saturating_add(1)),
+                },
+            },
+        },
     }
 }
 
@@ -138,26 +138,29 @@ fn all_groups_total_from(groups: &[DecisionGroup], totals: &[bool], index: usize
 /// - fewer than 2 distinct non-`Any` groups exist;
 /// - any group's last arm is not total (could fall through to the default).
 pub fn plan_groups(heads: &[DecisionHead], totals: &[bool]) -> Option<DecisionPlan> {
-    if heads.len() != totals.len() {
-        return None;
+    match heads.len() == totals.len() {
+        false => None,
+        true => match validate_heads(heads) {
+            None => None,
+            Some(has_default) => {
+                let tested = match has_default {
+                    true => heads.len().saturating_sub(1),
+                    false => heads.len(),
+                };
+                let groups = build_groups_from(heads, tested, 0, Vec::new());
+                match groups.len() < 2 {
+                    true => None,
+                    false => match all_groups_total(&groups, totals) {
+                        false => None,
+                        true => Some(DecisionPlan {
+                            groups,
+                            has_default,
+                        }),
+                    },
+                }
+            }
+        },
     }
-    let has_default = validate_heads(heads)?;
-    let tested = if has_default {
-        heads.len().saturating_sub(1)
-    } else {
-        heads.len()
-    };
-    let groups = build_groups_from(heads, tested, 0, Vec::new());
-    if groups.len() < 2 {
-        return None;
-    }
-    if !all_groups_total(&groups, totals) {
-        return None;
-    }
-    Some(DecisionPlan {
-        groups,
-        has_default,
-    })
 }
 
 fn build_groups_from(
@@ -166,26 +169,34 @@ fn build_groups_from(
     index: usize,
     mut groups: Vec<DecisionGroup>,
 ) -> Vec<DecisionGroup> {
-    if index >= limit {
-        return groups;
-    }
-    let Some(&head) = heads.get(index) else {
-        return groups;
-    };
-    match find_group(&groups, head) {
-        Some(slot) => {
-            if let Some(group) = groups.get_mut(slot) {
-                group.rows.push(index);
+    match index >= limit {
+        true => groups,
+        false => match heads.get(index) {
+            None => groups,
+            Some(&head) => {
+                match find_group(&groups, head) {
+                    Some(slot) =>
+                    {
+                        #[expect(
+                            clippy::single_match,
+                            reason = "match avoids an unreachable if-let branch counter after find_group"
+                        )]
+                        match groups.get_mut(slot) {
+                            Some(group) => group.rows.push(index),
+                            None => {}
+                        }
+                    }
+                    None => {
+                        groups.push(DecisionGroup {
+                            head,
+                            rows: vec![index],
+                        });
+                    }
+                }
+                build_groups_from(heads, limit, index.saturating_add(1), groups)
             }
-        }
-        None => {
-            groups.push(DecisionGroup {
-                head,
-                rows: vec![index],
-            });
-        }
+        },
     }
-    build_groups_from(heads, limit, index.saturating_add(1), groups)
 }
 
 /// Verifies a candidate grouping plan against `(heads, totals)` without

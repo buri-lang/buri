@@ -194,21 +194,17 @@ fn all_owned_released_from(state: &[SlotState], index: usize) -> bool {
 /// Checks a block terminator against the post-instruction ownership `state`.
 pub fn check_rc_term(state: &mut [SlotState], term: RcTerm) -> bool {
     match term {
-        RcTerm::ReturnOwned { value } => {
-            if !step_rc_op(state, RcOp::Consume { value }) {
-                return false;
-            }
-            all_owned_released(state)
-        }
-        RcTerm::ReturnLent { value } => {
-            let Some(&slot) = state.get(value) else {
-                return false;
-            };
-            if !slot.is_live() {
-                return false;
-            }
-            all_owned_released(state)
-        }
+        RcTerm::ReturnOwned { value } => match step_rc_op(state, RcOp::Consume { value }) {
+            false => false,
+            true => all_owned_released(state),
+        },
+        RcTerm::ReturnLent { value } => match state.get(value) {
+            None => false,
+            Some(&slot) => match slot.is_live() {
+                false => false,
+                true => all_owned_released(state),
+            },
+        },
         RcTerm::ReturnScalar => all_owned_released(state),
         RcTerm::Abort => true,
     }
@@ -220,22 +216,21 @@ pub fn verify_rc_ops(state: &mut [SlotState], ops: &[RcOp]) -> bool {
 }
 
 fn verify_rc_ops_from(state: &mut [SlotState], ops: &[RcOp], index: usize) -> bool {
-    let Some(&op) = ops.get(index) else {
-        return true;
-    };
-    if !step_rc_op(state, op) {
-        false
-    } else {
-        verify_rc_ops_from(state, ops, index.saturating_add(1))
+    match ops.get(index) {
+        None => true,
+        Some(&op) => match step_rc_op(state, op) {
+            false => false,
+            true => verify_rc_ops_from(state, ops, index.saturating_add(1)),
+        },
     }
 }
 
 /// Verifies an entire basic block's instruction list followed by its terminator.
 pub fn verify_rc_block(state: &mut [SlotState], ops: &[RcOp], term: RcTerm) -> bool {
-    if !verify_rc_ops(state, ops) {
-        return false;
+    match verify_rc_ops(state, ops) {
+        false => false,
+        true => check_rc_term(state, term),
     }
-    check_rc_term(state, term)
 }
 
 /// Checks that two ownership state vectors are element-for-element identical
