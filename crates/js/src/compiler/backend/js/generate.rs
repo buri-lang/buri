@@ -512,7 +512,15 @@ pub fn generate_with(
         .collect();
     let mut deferred_descs: Vec<(usize, Vec<Expr>)> = Vec::new();
     for (i, items) in desc_items.into_iter().enumerate() {
-        let needs_push = items.iter().any(|e| expr_refs_desc_ge(e, i));
+        let mut idents = crate::hash::Set::default();
+        for e in &items {
+            javascript::collect_idents_in_expr(e, &mut idents);
+        }
+        let needs_push = idents.into_iter().any(|name| {
+            name.strip_prefix("$D")
+                .and_then(|s| s.parse::<usize>().ok())
+                .is_some_and(|j| j >= i)
+        });
         if needs_push {
             stmts.push(Stmt::Var {
                 kind: VarKind::Const,
@@ -534,7 +542,6 @@ pub fn generate_with(
             items,
         )));
     }
-    let desc_end = stmts.len();
 
     // One equality per type, in place of the runtime walker.
     //
@@ -576,43 +583,30 @@ pub fn generate_with(
 
     // Tier 1 `$k*` inlining (Release only, keeping dev-codegen work minimal):
     // any shared constant whose sole reference is inside another top-level
-    // `$k*` or `$D*` initializer is inlined directly into that initializer.
+    // `$k*` initializer is inlined directly into that initializer.
     let n_consts = g.consts.len();
     let mut inlined = vec![false; n_consts];
     if profile == Profile::Release && n_consts > 0 {
         let mut in_consts = vec![0u32; n_consts];
-        let mut in_descs = vec![0u32; n_consts];
         let mut in_other = vec![0u32; n_consts];
         for e in &g.consts {
-            count_const_refs_expr(e, &mut in_consts);
+            javascript::count_const_refs_expr(e, &mut in_consts);
         }
-        for s in stmts.get(desc_start..desc_end).unwrap_or_default() {
-            count_const_refs_stmt(s, &mut in_descs);
-        }
-        for s in stmts.get(desc_end..).unwrap_or_default() {
-            count_const_refs_stmt(s, &mut in_other);
+        for s in stmts.get(desc_start..).unwrap_or_default() {
+            javascript::count_const_refs_stmt(s, &mut in_other);
         }
         for i in 0..n_consts {
             let other = in_other.get(i).copied().unwrap_or(0);
             let c_cnt = in_consts.get(i).copied().unwrap_or(0);
-            let d_cnt = in_descs.get(i).copied().unwrap_or(0);
-            if other == 0 && c_cnt.saturating_add(d_cnt) == 1 {
+            if other == 0 && c_cnt == 1 {
                 let name = const_name(i);
-                let Some(val) = g.consts.get(i).cloned() else {
-                    continue;
-                };
-                if c_cnt == 1 {
-                    for later in g.consts.get_mut(i.saturating_add(1)..).unwrap_or_default() {
-                        if replace_const_ref_expr(later, &name, &val) {
-                            break;
+                let val = g.consts.get(i).cloned().unwrap_or(Expr::Null);
+                for later in g.consts.get_mut(i.saturating_add(1)..).unwrap_or_default() {
+                    javascript::each_expr_in(later, &mut |e| {
+                        if matches!(e, Expr::Ident(id) if id == &name) {
+                            *e = val.clone();
                         }
-                    }
-                } else {
-                    for s in stmts.get_mut(desc_start..desc_end).unwrap_or_default() {
-                        if replace_const_ref_stmt(s, &name, &val) {
-                            break;
-                        }
-                    }
+                    });
                 }
                 if let Some(slot) = inlined.get_mut(i) {
                     *slot = true;
@@ -1539,216 +1533,6 @@ fn can_be_shared(tables: &Tables, ty: &Ty) -> bool {
         }
     }
     true
-}
-
-/// Whether `e` mentions any descriptor `$Dj` with `j >= min`.
-fn expr_refs_desc_ge(e: &Expr, min: usize) -> bool {
-    match e {
-        Expr::Ident(name) => name
-            .strip_prefix("$D")
-            .and_then(|s| s.parse::<usize>().ok())
-            .is_some_and(|j| j >= min),
-        Expr::Array(xs) | Expr::Seq(xs) => xs.iter().any(|x| expr_refs_desc_ge(x, min)),
-        Expr::Object(fields) => fields.iter().any(|(_, x)| expr_refs_desc_ge(x, min)),
-        Expr::Member { obj: x, .. }
-        | Expr::Unary { operand: x, .. }
-        | Expr::Arrow { body: x, .. }
-        | Expr::Await(x)
-        | Expr::Spread(x) => expr_refs_desc_ge(x, min),
-        Expr::Index { obj: a, index: b }
-        | Expr::Binary { lhs: a, rhs: b, .. }
-        | Expr::Assign {
-            target: a,
-            value: b,
-        } => expr_refs_desc_ge(a, min) || expr_refs_desc_ge(b, min),
-        Expr::Call { callee, args } => {
-            expr_refs_desc_ge(callee, min) || args.iter().any(|a| expr_refs_desc_ge(a, min))
-        }
-        Expr::Cond { test, cons, alt } => {
-            expr_refs_desc_ge(test, min)
-                || expr_refs_desc_ge(cons, min)
-                || expr_refs_desc_ge(alt, min)
-        }
-        Expr::ArrowBlock { body, .. } => body.iter().any(|s| stmt_refs_desc_ge(s, min)),
-        Expr::Num(_)
-        | Expr::BigInt(_)
-        | Expr::Str(_)
-        | Expr::Bool(_)
-        | Expr::Null
-        | Expr::Undefined => false,
-    }
-}
-
-fn stmt_refs_desc_ge(s: &Stmt, min: usize) -> bool {
-    match s {
-        Stmt::Var { init: Some(e), .. }
-        | Stmt::Return(Some(e))
-        | Stmt::Expr(e)
-        | Stmt::Throw(e)
-        | Stmt::ExportDefault(e) => expr_refs_desc_ge(e, min),
-        Stmt::Func { body, .. } | Stmt::Block(body) => {
-            body.iter().any(|st| stmt_refs_desc_ge(st, min))
-        }
-        Stmt::If { cond, then, else_ } => {
-            expr_refs_desc_ge(cond, min)
-                || then.iter().any(|st| stmt_refs_desc_ge(st, min))
-                || else_.iter().any(|st| stmt_refs_desc_ge(st, min))
-        }
-        Stmt::While { cond, body } => {
-            expr_refs_desc_ge(cond, min) || body.iter().any(|st| stmt_refs_desc_ge(st, min))
-        }
-        Stmt::Switch { disc, cases } => {
-            expr_refs_desc_ge(disc, min)
-                || cases.iter().any(|(l, b)| {
-                    l.as_ref().is_some_and(|e| expr_refs_desc_ge(e, min))
-                        || b.iter().any(|st| stmt_refs_desc_ge(st, min))
-                })
-        }
-        Stmt::Var { init: None, .. }
-        | Stmt::Return(None)
-        | Stmt::Break
-        | Stmt::Continue
-        | Stmt::Raw(_)
-        | Stmt::RawDecl(_) => false,
-    }
-}
-
-fn count_const_refs_expr(e: &Expr, counts: &mut [u32]) {
-    match e {
-        Expr::Ident(name) => {
-            if let Some(c) = const_index(name).and_then(|i| counts.get_mut(i)) {
-                *c = c.saturating_add(1);
-            }
-        }
-        Expr::Array(xs) | Expr::Seq(xs) => xs.iter().for_each(|x| count_const_refs_expr(x, counts)),
-        Expr::Object(fields) => fields
-            .iter()
-            .for_each(|(_, x)| count_const_refs_expr(x, counts)),
-        Expr::Member { obj: x, .. }
-        | Expr::Unary { operand: x, .. }
-        | Expr::Arrow { body: x, .. }
-        | Expr::Await(x)
-        | Expr::Spread(x) => count_const_refs_expr(x, counts),
-        Expr::Index { obj: a, index: b }
-        | Expr::Binary { lhs: a, rhs: b, .. }
-        | Expr::Assign {
-            target: a,
-            value: b,
-        } => {
-            count_const_refs_expr(a, counts);
-            count_const_refs_expr(b, counts);
-        }
-        Expr::Call { callee, args } => {
-            count_const_refs_expr(callee, counts);
-            args.iter().for_each(|a| count_const_refs_expr(a, counts));
-        }
-        Expr::Cond { test, cons, alt } => {
-            count_const_refs_expr(test, counts);
-            count_const_refs_expr(cons, counts);
-            count_const_refs_expr(alt, counts);
-        }
-        Expr::ArrowBlock { body, .. } => body.iter().for_each(|s| count_const_refs_stmt(s, counts)),
-        Expr::Num(_)
-        | Expr::BigInt(_)
-        | Expr::Str(_)
-        | Expr::Bool(_)
-        | Expr::Null
-        | Expr::Undefined => {}
-    }
-}
-
-fn count_const_refs_stmt(s: &Stmt, counts: &mut [u32]) {
-    match s {
-        Stmt::Var { init: Some(e), .. }
-        | Stmt::Return(Some(e))
-        | Stmt::Expr(e)
-        | Stmt::Throw(e)
-        | Stmt::ExportDefault(e) => count_const_refs_expr(e, counts),
-        Stmt::Func { body, .. } | Stmt::Block(body) => {
-            body.iter().for_each(|st| count_const_refs_stmt(st, counts))
-        }
-        Stmt::If { cond, then, else_ } => {
-            count_const_refs_expr(cond, counts);
-            then.iter().for_each(|st| count_const_refs_stmt(st, counts));
-            else_
-                .iter()
-                .for_each(|st| count_const_refs_stmt(st, counts));
-        }
-        Stmt::While { cond, body } => {
-            count_const_refs_expr(cond, counts);
-            body.iter().for_each(|st| count_const_refs_stmt(st, counts));
-        }
-        Stmt::Switch { disc, cases } => {
-            count_const_refs_expr(disc, counts);
-            for (l, b) in cases {
-                if let Some(e) = l {
-                    count_const_refs_expr(e, counts);
-                }
-                b.iter().for_each(|st| count_const_refs_stmt(st, counts));
-            }
-        }
-        Stmt::Var { init: None, .. }
-        | Stmt::Return(None)
-        | Stmt::Break
-        | Stmt::Continue
-        | Stmt::Raw(_)
-        | Stmt::RawDecl(_) => {}
-    }
-}
-
-fn replace_const_ref_expr(e: &mut Expr, target: &str, replacement: &Expr) -> bool {
-    match e {
-        Expr::Ident(name) if name == target => {
-            *e = replacement.clone();
-            true
-        }
-        Expr::Array(xs) | Expr::Seq(xs) => xs
-            .iter_mut()
-            .any(|x| replace_const_ref_expr(x, target, replacement)),
-        Expr::Object(fields) => fields
-            .iter_mut()
-            .any(|(_, x)| replace_const_ref_expr(x, target, replacement)),
-        Expr::Member { obj: x, .. }
-        | Expr::Unary { operand: x, .. }
-        | Expr::Arrow { body: x, .. }
-        | Expr::Await(x)
-        | Expr::Spread(x) => replace_const_ref_expr(x, target, replacement),
-        Expr::Index { obj: a, index: b }
-        | Expr::Binary { lhs: a, rhs: b, .. }
-        | Expr::Assign {
-            target: a,
-            value: b,
-        } => {
-            replace_const_ref_expr(a, target, replacement)
-                || replace_const_ref_expr(b, target, replacement)
-        }
-        Expr::Call { callee, args } => {
-            replace_const_ref_expr(callee, target, replacement)
-                || args
-                    .iter_mut()
-                    .any(|a| replace_const_ref_expr(a, target, replacement))
-        }
-        Expr::Cond { test, cons, alt } => {
-            replace_const_ref_expr(test, target, replacement)
-                || replace_const_ref_expr(cons, target, replacement)
-                || replace_const_ref_expr(alt, target, replacement)
-        }
-        Expr::ArrowBlock { body, .. } => body
-            .iter_mut()
-            .any(|s| replace_const_ref_stmt(s, target, replacement)),
-        _ => false,
-    }
-}
-
-fn replace_const_ref_stmt(s: &mut Stmt, target: &str, replacement: &Expr) -> bool {
-    match s {
-        Stmt::Var { init: Some(e), .. }
-        | Stmt::Return(Some(e))
-        | Stmt::Expr(e)
-        | Stmt::Throw(e)
-        | Stmt::ExportDefault(e) => replace_const_ref_expr(e, target, replacement),
-        _ => false,
-    }
 }
 
 /// The artifact's thunk holding everything chunk `n` borrows from it.

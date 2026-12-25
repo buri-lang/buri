@@ -1050,9 +1050,6 @@ pub fn bundle_with(
         cursor = *end;
     }
     body.push_str(file.get(cursor..).unwrap_or_default());
-    if release {
-        body = crate::compiler::backend::js::runtime_text::strip(&body);
-    }
 
     let host = crate::compiler::backend::js::crossing::HOST_LOOKUP;
     let implemented: Vec<String> = structs
@@ -1071,12 +1068,8 @@ pub fn bundle_with(
 
     let mut out = String::new();
     for import in &exports.imports {
-        if release {
-            out.push_str(&crate::compiler::backend::js::runtime_text::strip(import));
-        } else {
-            out.push_str(import);
-            out.push('\n');
-        }
+        out.push_str(import);
+        out.push('\n');
     }
     out.push_str(program);
     if !release {
@@ -1100,10 +1093,7 @@ pub fn bundle_with(
         implemented.join(", ")
     ));
     wrapper.push_str(&body);
-    if !body.ends_with('\n') && !body.ends_with(';') && !body.ends_with('}') {
-        wrapper.push(';');
-    }
-    if !release && !body.ends_with('\n') {
+    if !body.ends_with('\n') {
         wrapper.push('\n');
     }
     if needs_platform {
@@ -1122,11 +1112,44 @@ pub fn bundle_with(
         }
     }
     if release {
-        out.push_str(&crate::compiler::backend::js::runtime_text::strip(&wrapper));
+        out.push_str(&strip_hosted_js(&wrapper));
     } else {
         out.push_str(&wrapper);
     }
     out
+}
+
+/// Strips `//` line comments, indentation, and blank lines from hosted JS glue
+/// while preserving string/template literals and statement-separating newlines.
+fn strip_hosted_js(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    for line in src.lines() {
+        let code = strip_line_comment(line).trim();
+        if !code.is_empty() {
+            out.push_str(code);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn strip_line_comment(line: &str) -> &str {
+    let b = line.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut esc = false;
+    for (i, &c) in b.iter().enumerate() {
+        if let Some(q) = quote {
+            if !esc && c == q {
+                quote = None;
+            }
+            esc = !esc && c == b'\\';
+        } else if matches!(c, b'"' | b'\'' | b'`') {
+            quote = Some(c);
+        } else if c == b'/' && b.get(i.saturating_add(1)) == Some(&b'/') {
+            return line.get(..i).unwrap_or(line);
+        }
+    }
+    line
 }
 
 fn quoted_key(name: &str) -> String {

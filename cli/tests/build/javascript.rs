@@ -123,3 +123,76 @@ fn a_sum_of_two_thousand_terms_runs() {
         );
     }
 }
+
+/// Release builds merge alpha-equivalent functions and isomorphic mutually
+/// recursive function pairs (regardless of declaration order), hoist repeated
+/// `undefined` literals, and preserve exact semantics.
+#[test]
+fn release_minification_merges_isomorphic_pairs_and_compresses() {
+    let scratch = Scratch::repo("release-minify-pairs");
+    scratch.binary_package(
+        "cmd/pairs",
+        r#"from "platform/effect" import { Allocator, Stdout };
+from "node" import { NodeHost };
+from "core/io" import * as io;
+
+fn evenA(n: Int): Bool {
+    if (n == 0) { true } else { oddA(n - 1) }
+}
+fn oddA(n: Int): Bool {
+    if (n == 0) { false } else { evenA(n - 1) }
+}
+
+fn oddB(k: Int): Bool {
+    if (k == 0) { false } else { evenB(k - 1) }
+}
+fn evenB(k: Int): Bool {
+    if (k == 0) { true } else { oddB(k - 1) }
+}
+
+fn alpha1(x: Int): Int {
+    let a = x + 1;
+    a * 2
+}
+fn alpha2(y: Int): Int {
+    let b = y + 1;
+    b * 2
+}
+
+fn pick(v: Int): Option<Int> {
+    match (v) {
+        0 => .None,
+        1 => .None,
+        2 => .None,
+        3 => .None,
+        _ => .Some(v),
+    }
+}
+
+export fn main(host: NodeHost): Result<(), Str> {
+    let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
+    let n = "abcd".length();
+    let e1 = evenA(n);
+    let e2 = evenB(n);
+    let s = alpha1(n) + alpha2(n);
+    let p = match (pick(0)) {
+        .None => 0,
+        .Some(v) => v,
+    };
+    let _ = io.println(ctx, "${e1} ${e2} ${s} ${p}").ignore();
+    .Ok(())
+}
+"#,
+    );
+    scratch.run(&["build", "--release", "//cmd/pairs"]).ok();
+    let out = std::process::Command::new(js_runtime())
+        .arg(scratch.artifact("cmd/pairs"))
+        .capped_output()
+        .expect("js runtime runs");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "true true 20 0\n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

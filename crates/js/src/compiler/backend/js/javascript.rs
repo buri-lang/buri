@@ -1268,26 +1268,21 @@ const DEEPEST: usize = 500;
 /// than [`DEEPEST`], its statement's first-evaluated chain is cut into
 /// `const`s declared before it, which an engine parses one at a time.
 pub fn print_module(stmts: Vec<Stmt>, pretty: bool) -> String {
-    let compact = !pretty;
-    let (out, deepest) = print_measured(&stmts, pretty, compact);
-    if deepest <= DEEPEST {
-        return out;
-    }
-    // A name longer than every identifier the text holds is one nothing in
-    // the program is called.
-    let longest = raw_ident_runs(&out).map(|(_, i)| i.len()).max();
-    let mut fresh = Fresh {
-        prefix: "$".repeat(longest.unwrap_or_default() + 1),
-        next: 0,
-    };
-    print_measured(&Unnest(&mut fresh).block(stmts), pretty, compact).0
+    print_module_with(stmts, pretty, !pretty, false)
 }
 
 /// Prints a module compactly with one `\n` between top-level statements:
 /// keeps test bundles small while preserving unmangled names and
 /// line-per-function stack frames.
 pub fn print_module_lines(stmts: Vec<Stmt>) -> String {
-    let render_lines = |stmts: &[Stmt]| -> (String, usize) {
+    print_module_with(stmts, false, false, true)
+}
+
+fn print_module_with(stmts: Vec<Stmt>, pretty: bool, compact: bool, lines: bool) -> String {
+    let render = |stmts: &[Stmt]| -> (String, usize) {
+        if !lines {
+            return print_measured(stmts, pretty, compact);
+        }
         let mut p = Printer {
             out: String::new(),
             pretty: false,
@@ -1304,7 +1299,7 @@ pub fn print_module_lines(stmts: Vec<Stmt>) -> String {
         }
         (p.out, p.deepest)
     };
-    let (out, deepest) = render_lines(&stmts);
+    let (out, deepest) = render(&stmts);
     if deepest <= DEEPEST {
         return out;
     }
@@ -1313,7 +1308,7 @@ pub fn print_module_lines(stmts: Vec<Stmt>) -> String {
         prefix: "$".repeat(longest.unwrap_or_default() + 1),
         next: 0,
     };
-    render_lines(&Unnest(&mut fresh).block(stmts)).0
+    render(&Unnest(&mut fresh).block(stmts)).0
 }
 
 /// Names no part of the program uses: each starts with a run of `$` longer
@@ -1613,17 +1608,10 @@ impl Printer {
                     }
                     self.depth += 1;
                     let mut slice: &[Stmt] = body.as_slice();
-                    if self.compact {
-                        if let [Stmt::Block(inner)] = slice {
-                            if !inner.iter().any(|st| matches!(st, Stmt::Var { .. })) {
-                                slice = inner.as_slice();
-                            }
-                        }
-                        if ci == last_idx && matches!(slice.last(), Some(Stmt::Break)) {
-                            slice = slice
-                                .get(..slice.len().saturating_sub(1))
-                                .unwrap_or_default();
-                        }
+                    if self.compact && ci == last_idx && matches!(slice.last(), Some(Stmt::Break)) {
+                        slice = slice
+                            .get(..slice.len().saturating_sub(1))
+                            .unwrap_or_default();
                     }
                     if let [Stmt::Block(inner), rest @ ..] = slice {
                         self.out.push('{');
@@ -1923,16 +1911,8 @@ fn can_omit_braces(s: &Stmt) -> bool {
 fn ends_with_open_if(s: &Stmt) -> bool {
     match s {
         Stmt::If { else_, .. } => {
-            if else_.is_empty() {
-                true
-            } else if let [only] = else_.as_slice() {
-                can_omit_braces(only) && ends_with_open_if(only)
-            } else {
-                false
-            }
-        }
-        Stmt::While { body, .. } => {
-            matches!(body.as_slice(), [only] if can_omit_braces(only) && ends_with_open_if(only))
+            else_.is_empty()
+                || matches!(else_.as_slice(), [only] if can_omit_braces(only) && ends_with_open_if(only))
         }
         _ => false,
     }
@@ -4130,17 +4110,6 @@ fn flatten_exiting_else(body: Vec<Stmt>) -> Vec<Stmt> {
                 body: flatten_exiting_else(body),
             }),
             Stmt::Block(b) => out.push(Stmt::Block(flatten_exiting_else(b))),
-            Stmt::Func {
-                name,
-                params,
-                body,
-                is_async,
-            } => out.push(Stmt::Func {
-                name,
-                params,
-                body: flatten_exiting_else(body),
-                is_async,
-            }),
             Stmt::Switch { disc, cases } => out.push(Stmt::Switch {
                 disc,
                 cases: cases
@@ -4426,7 +4395,7 @@ impl<'a> Canonicalizer<'a> {
             scopes: vec![param_scope],
             next_local: 0,
         };
-        let body = c.stmts(body);
+        let body = c.block(body.to_vec());
         CanonFunc {
             params: params.len(),
             body,
@@ -4434,14 +4403,10 @@ impl<'a> Canonicalizer<'a> {
         }
     }
 
-    fn fresh_local(&mut self) -> String {
+    fn bind(&mut self, orig: &str) -> String {
         let id = self.next_local;
         self.next_local = self.next_local.saturating_add(1);
-        format!("$l{id}")
-    }
-
-    fn bind(&mut self, orig: &str) -> String {
-        let canon = self.fresh_local();
+        let canon = format!("$l{id}");
         if let Some(top) = self.scopes.last_mut() {
             top.insert(orig.to_string(), canon.clone());
         }
@@ -4465,120 +4430,53 @@ impl<'a> Canonicalizer<'a> {
         name.to_string()
     }
 
-    fn scoped_stmts(&mut self, stmts: &[Stmt]) -> Vec<Stmt> {
+    fn scoped(&mut self, stmts: Vec<Stmt>) -> Vec<Stmt> {
         self.scopes.push(HashMap::default());
-        let out = self.stmts(stmts);
+        let out = self.block(stmts);
         self.scopes.pop();
         out
     }
+}
 
-    fn stmts(&mut self, stmts: &[Stmt]) -> Vec<Stmt> {
-        stmts.iter().map(|s| self.stmt(s)).collect()
-    }
-
-    fn stmt(&mut self, s: &Stmt) -> Stmt {
+impl Rewrite for Canonicalizer<'_> {
+    fn stmt(&mut self, s: Stmt) -> Stmt {
         match s {
             Stmt::Var { kind, name, init } => {
-                let init = init.as_ref().map(|e| self.expr(e));
-                let canon = self.bind(name);
+                let init = init.map(|e| self.expr(e));
+                let canon = self.bind(&name);
                 Stmt::Var {
-                    kind: *kind,
+                    kind,
                     name: canon,
                     init,
                 }
             }
-            Stmt::Func {
-                name,
-                params,
-                body,
-                is_async,
-            } => {
-                let canon = self.bind(name);
-                self.scopes.push(HashMap::default());
-                let params = params.iter().map(|p| self.bind(p)).collect();
-                let body = self.stmts(body);
-                self.scopes.pop();
-                Stmt::Func {
-                    name: canon,
-                    params,
-                    body,
-                    is_async: *is_async,
-                }
-            }
-            Stmt::Return(e) => Stmt::Return(e.as_ref().map(|x| self.expr(x))),
             Stmt::If { cond, then, else_ } => Stmt::If {
                 cond: self.expr(cond),
-                then: self.scoped_stmts(then),
-                else_: self.scoped_stmts(else_),
+                then: self.scoped(then),
+                else_: self.scoped(else_),
             },
             Stmt::While { cond, body } => Stmt::While {
                 cond: self.expr(cond),
-                body: self.scoped_stmts(body),
+                body: self.scoped(body),
             },
             Stmt::Switch { disc, cases } => {
                 let disc = self.expr(disc);
                 self.scopes.push(HashMap::default());
                 let cases = cases
-                    .iter()
-                    .map(|(l, b)| (l.as_ref().map(|x| self.expr(x)), self.stmts(b)))
+                    .into_iter()
+                    .map(|(l, b)| (l.map(|x| self.expr(x)), self.block(b)))
                     .collect();
                 self.scopes.pop();
                 Stmt::Switch { disc, cases }
             }
-            Stmt::Expr(e) => Stmt::Expr(self.expr(e)),
-            Stmt::Throw(e) => Stmt::Throw(self.expr(e)),
-            Stmt::Break => Stmt::Break,
-            Stmt::Continue => Stmt::Continue,
-            Stmt::Block(b) => Stmt::Block(self.scoped_stmts(b)),
-            Stmt::ExportDefault(e) => Stmt::ExportDefault(self.expr(e)),
-            Stmt::Raw(r) => Stmt::Raw(r.clone()),
-            Stmt::RawDecl(d) => Stmt::RawDecl(d),
+            Stmt::Block(b) => Stmt::Block(self.scoped(b)),
+            other => other.map_children(self),
         }
     }
 
-    fn expr(&mut self, e: &Expr) -> Expr {
+    fn expr(&mut self, e: Expr) -> Expr {
         match e {
-            Expr::Ident(n) => Expr::Ident(self.lookup(n)),
-            Expr::Num(n) => Expr::Num(*n),
-            Expr::BigInt(s) => Expr::BigInt(s.clone()),
-            Expr::Str(s) => Expr::Str(s.clone()),
-            Expr::Bool(b) => Expr::Bool(*b),
-            Expr::Null => Expr::Null,
-            Expr::Undefined => Expr::Undefined,
-            Expr::Array(xs) => Expr::Array(xs.iter().map(|x| self.expr(x)).collect()),
-            Expr::Object(fs) => {
-                Expr::Object(fs.iter().map(|(k, v)| (k.clone(), self.expr(v))).collect())
-            }
-            Expr::Member { obj, prop } => Expr::Member {
-                obj: Box::new(self.expr(obj)),
-                prop: prop.clone(),
-            },
-            Expr::Index { obj, index } => Expr::Index {
-                obj: Box::new(self.expr(obj)),
-                index: Box::new(self.expr(index)),
-            },
-            Expr::Call { callee, args } => Expr::Call {
-                callee: Box::new(self.expr(callee)),
-                args: args.iter().map(|a| self.expr(a)).collect(),
-            },
-            Expr::Unary { op, operand } => Expr::Unary {
-                op: *op,
-                operand: Box::new(self.expr(operand)),
-            },
-            Expr::Binary { op, lhs, rhs } => Expr::Binary {
-                op: *op,
-                lhs: Box::new(self.expr(lhs)),
-                rhs: Box::new(self.expr(rhs)),
-            },
-            Expr::Cond { test, cons, alt } => Expr::Cond {
-                test: Box::new(self.expr(test)),
-                cons: Box::new(self.expr(cons)),
-                alt: Box::new(self.expr(alt)),
-            },
-            Expr::Assign { target, value } => Expr::Assign {
-                target: Box::new(self.expr(target)),
-                value: Box::new(self.expr(value)),
-            },
+            Expr::Ident(n) => Expr::Ident(self.lookup(&n)),
             Expr::Arrow {
                 params,
                 body,
@@ -4586,12 +4484,12 @@ impl<'a> Canonicalizer<'a> {
             } => {
                 self.scopes.push(HashMap::default());
                 let params = params.iter().map(|p| self.bind(p)).collect();
-                let body = Box::new(self.expr(body));
+                let body = Box::new(self.expr(*body));
                 self.scopes.pop();
                 Expr::Arrow {
                     params,
                     body,
-                    is_async: *is_async,
+                    is_async,
                 }
             }
             Expr::ArrowBlock {
@@ -4601,23 +4499,21 @@ impl<'a> Canonicalizer<'a> {
             } => {
                 self.scopes.push(HashMap::default());
                 let params = params.iter().map(|p| self.bind(p)).collect();
-                let body = self.stmts(body);
+                let body = self.block(body);
                 self.scopes.pop();
                 Expr::ArrowBlock {
                     params,
                     body,
-                    is_async: *is_async,
+                    is_async,
                 }
             }
-            Expr::Await(x) => Expr::Await(Box::new(self.expr(x))),
-            Expr::Spread(x) => Expr::Spread(Box::new(self.expr(x))),
-            Expr::Seq(xs) => Expr::Seq(xs.iter().map(|x| self.expr(x)).collect()),
+            other => other.map_children(self),
         }
     }
 }
 
 /// Merges alpha-equivalent (and self-recursively equivalent) top-level
-/// functions, preserving distinct abort `places` via `$at$name` wrappers.
+/// functions that share identical abort `places`.
 fn merge_identical_alpha(stmts: Vec<Stmt>, roots: &[String], places: &Places) -> Vec<Stmt> {
     let mut pinned: HashSet<&str> = roots.iter().map(String::as_str).collect();
     raw_idents(&stmts, &mut pinned);
@@ -4635,141 +4531,46 @@ fn merge_identical_alpha(stmts: Vec<Stmt>, roots: &[String], places: &Places) ->
             _ => None,
         }
     };
-    let n_funcs = stmts
-        .iter()
-        .filter(|s| matches!(s, Stmt::Func { .. }))
-        .count();
-    let keys: Vec<Option<CanonFunc>> = if worth_workers(n_funcs) {
-        crate::parallel::map(stmts.len(), |i| stmts.get(i).and_then(key))
-    } else {
-        stmts.iter().map(key).collect()
-    };
+    let keys: Vec<Option<CanonFunc>> = stmts.iter().map(key).collect();
 
-    let mut first: HashMap<CanonFunc, usize> = HashMap::default();
-    let winner: Vec<Option<usize>> = keys
-        .into_iter()
-        .enumerate()
-        .map(|(i, k)| {
-            let k = k?;
-            match first.get(&k) {
-                Some(&w) => Some(w),
-                None => {
-                    first.insert(k, i);
-                    None
+    let mut first: HashMap<_, usize> = HashMap::default();
+    let mut drop_stmt = vec![false; stmts.len()];
+    let mut alias: HashMap<String, String> = HashMap::default();
+    for (i, k) in keys.into_iter().enumerate() {
+        let Some(k) = k else { continue };
+        let name = match stmts.get(i) {
+            Some(Stmt::Func { name, .. }) => name.as_str(),
+            _ => continue,
+        };
+        let p = places.of.get(name).map_or(&[][..], Vec::as_slice);
+        if let Some(&w) = first.get(&(k.clone(), p)) {
+            if let Some(Stmt::Func { name: wname, .. }) = stmts.get(w) {
+                alias.insert(name.to_string(), wname.clone());
+                if let Some(slot) = drop_stmt.get_mut(i) {
+                    *slot = true;
                 }
             }
-        })
-        .collect();
+        } else {
+            first.insert((k, p), i);
+        }
+    }
     drop(first);
     drop(pinned);
-
-    let names: Vec<&str> = stmts
-        .iter()
-        .map(|s| match s {
-            Stmt::Func { name, .. } => name.as_str(),
-            _ => "",
-        })
-        .collect();
-    let name_of = |i: usize| names.get(i).copied().unwrap_or_default();
-    let places_of = |i: usize| places.of.get(name_of(i)).map_or(&[][..], Vec::as_slice);
-
-    let mut shared: HashSet<usize> = HashSet::default();
-    let mut kept: HashMap<usize, Vec<usize>> = HashMap::default();
-    let same: Vec<Option<usize>> = winner
-        .iter()
-        .enumerate()
-        .map(|(i, w)| {
-            let w = (*w)?;
-            let keepers = kept.entry(w).or_insert_with(|| vec![w]);
-            match keepers.iter().find(|&&j| places_of(j) == places_of(i)) {
-                Some(&t) => Some(t),
-                None => {
-                    keepers.push(i);
-                    shared.insert(w);
-                    None
-                }
-            }
-        })
-        .collect();
-    drop(kept);
-    let mut alias: HashMap<String, String> = HashMap::default();
-    for (i, t) in same.iter().enumerate() {
-        let Some(t) = *t else { continue };
-        alias.insert(name_of(i).to_string(), name_of(t).to_string());
-    }
-    drop(names);
-    if alias.is_empty() && shared.is_empty() {
+    if alias.is_empty() {
         return stmts;
     }
 
-    let mut body_of: HashMap<usize, String> = HashMap::default();
-    let mut out = Vec::with_capacity(stmts.len());
-    for (i, s) in stmts.into_iter().enumerate() {
-        if same.get(i).copied().flatten().is_some() {
-            continue;
+    let mut out: Vec<Stmt> = stmts
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| !drop_stmt.get(*i).copied().unwrap_or(false))
+        .map(|(_, s)| s)
+        .collect();
+    rename_idents(&mut out, &mut |name| {
+        if let Some(winner) = alias.get(name.as_str()) {
+            name.clone_from(winner);
         }
-        let w = winner.get(i).copied().flatten().unwrap_or(i);
-        let Stmt::Func {
-            name,
-            params,
-            body,
-            is_async,
-        } = s
-        else {
-            out.push(s);
-            continue;
-        };
-        if !shared.contains(&w) {
-            out.push(Stmt::Func {
-                name,
-                params,
-                body,
-                is_async,
-            });
-            continue;
-        }
-        let mine = places.of.get(name.as_str()).map_or(&[][..], Vec::as_slice);
-        let callee = match body_of.get(&w) {
-            Some(callee) => callee.clone(),
-            None => {
-                let callee = format!("$at${name}");
-                let mut all = params.clone();
-                all.extend((0..mine.len()).map(place_param));
-                out.push(Stmt::Func {
-                    name: callee.clone(),
-                    params: all,
-                    body,
-                    is_async,
-                });
-                body_of.insert(w, callee.clone());
-                callee
-            }
-        };
-        let args = params
-            .iter()
-            .map(Expr::ident)
-            .chain(
-                mine.iter()
-                    .map(|&at| Expr::Str(places.sites.place(at).unwrap_or_default())),
-            )
-            .collect();
-        out.push(Stmt::Func {
-            name,
-            params,
-            body: vec![Stmt::Return(Some(Expr::Call {
-                callee: Box::new(Expr::Ident(callee)),
-                args,
-            }))],
-            is_async,
-        });
-    }
-    if !alias.is_empty() {
-        rename_idents(&mut out, &mut |name| {
-            if let Some(winner) = alias.get(name.as_str()) {
-                name.clone_from(winner);
-            }
-        });
-    }
+    });
     out
 }
 
@@ -4789,116 +4590,62 @@ fn merge_identical_sccs(stmts: Vec<Stmt>, roots: &[String], places: &Places) -> 
             }
         }
     }
-    if fn_stmts.len() < 4 {
-        return stmts;
-    }
-
-    // Build adjacency list over non-pinned functions.
-    let mut adj: Vec<Vec<usize>> = Vec::with_capacity(fn_stmts.len());
+    let mut adj: Vec<HashSet<usize>> = Vec::with_capacity(fn_stmts.len());
     for &stmt_idx in &fn_stmts {
         let mut refs = HashSet::default();
         if let Some(s) = stmts.get(stmt_idx) {
             collect_idents_in(s, &mut refs);
         }
-        let mut edges: Vec<usize> = refs
-            .into_iter()
-            .filter_map(|n| fn_index.get(n).copied())
-            .collect();
-        edges.sort_unstable();
-        edges.dedup();
-        adj.push(edges);
+        adj.push(
+            refs.into_iter()
+                .filter_map(|n| fn_index.get(n).copied())
+                .collect(),
+        );
     }
 
-    // Iterative Tarjan SCC to avoid deep recursion on large graphs.
-    let n = fn_stmts.len();
-    let mut index_counter = 0usize;
-    let mut indices = vec![usize::MAX; n];
-    let mut lowlink = vec![0usize; n];
-    let mut on_stack = vec![false; n];
-    let mut stack: Vec<usize> = Vec::new();
-    let mut sccs: Vec<Vec<usize>> = Vec::new();
-
-    for start in 0..n {
-        if indices.get(start).copied().unwrap_or(0) != usize::MAX {
+    // Find mutual pairs (a, b) with a < b where a calls b and b calls a.
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    let mut paired = vec![false; fn_stmts.len()];
+    for a in 0..fn_stmts.len() {
+        if paired.get(a).copied().unwrap_or(false) {
             continue;
         }
-        let mut call_stack: Vec<(usize, usize)> = vec![(start, 0)];
-        while let Some((v, ei)) = call_stack.pop() {
-            if ei == 0 {
-                if let Some(slot) = indices.get_mut(v) {
-                    *slot = index_counter;
-                }
-                if let Some(slot) = lowlink.get_mut(v) {
-                    *slot = index_counter;
-                }
-                index_counter = index_counter.saturating_add(1);
-                stack.push(v);
-                if let Some(slot) = on_stack.get_mut(v) {
-                    *slot = true;
-                }
+        let mut peers: Vec<usize> = adj
+            .get(a)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|&b| {
+                b > a
+                    && !paired.get(b).copied().unwrap_or(false)
+                    && adj.get(b).is_some_and(|e| e.contains(&a))
+            })
+            .collect();
+        peers.sort_unstable();
+        if let Some(&b) = peers.first() {
+            if let Some(slot) = paired.get_mut(a) {
+                *slot = true;
             }
-            let edge_count = adj.get(v).map_or(0, Vec::len);
-            if ei < edge_count {
-                call_stack.push((v, ei.saturating_add(1)));
-                let Some(&w) = adj.get(v).and_then(|e| e.get(ei)) else {
-                    continue;
-                };
-                if indices.get(w).copied().unwrap_or(0) == usize::MAX {
-                    call_stack.push((w, 0));
-                } else if on_stack.get(w).copied().unwrap_or(false) {
-                    let wi = indices.get(w).copied().unwrap_or(0);
-                    if let Some(lv) = lowlink.get_mut(v) {
-                        if wi < *lv {
-                            *lv = wi;
-                        }
-                    }
-                }
-            } else {
-                if let Some(&(parent, _)) = call_stack.last() {
-                    let lv = lowlink.get(v).copied().unwrap_or(0);
-                    if let Some(lp) = lowlink.get_mut(parent) {
-                        if lv < *lp {
-                            *lp = lv;
-                        }
-                    }
-                }
-                if lowlink.get(v).copied() == indices.get(v).copied() {
-                    let mut comp = Vec::new();
-                    while let Some(w) = stack.pop() {
-                        if let Some(slot) = on_stack.get_mut(w) {
-                            *slot = false;
-                        }
-                        comp.push(w);
-                        if w == v {
-                            break;
-                        }
-                    }
-                    if comp.len() == 2 {
-                        comp.sort_unstable();
-                        sccs.push(comp);
-                    }
-                }
+            if let Some(slot) = paired.get_mut(b) {
+                *slot = true;
             }
+            pairs.push((a, b));
         }
     }
-
-    if sccs.len() < 2 {
+    if pairs.len() < 2 {
         return stmts;
     }
 
-    // Sort SCCs by declaration order for deterministic winner selection.
-    sccs.sort_unstable();
-
-    let fn_parts = |fn_i: usize| -> Option<(&str, &[String], &[Stmt], bool)> {
-        let &stmt_idx = fn_stmts.get(fn_i)?;
-        match stmts.get(stmt_idx)? {
-            Stmt::Func {
+    let fn_parts = |fn_i: usize| -> (&str, &[String], &[Stmt], bool) {
+        let stmt_idx = fn_stmts.get(fn_i).copied().unwrap_or(0);
+        match stmts.get(stmt_idx) {
+            Some(Stmt::Func {
                 name,
                 params,
                 body,
                 is_async,
-            } => Some((name.as_str(), params.as_slice(), body.as_slice(), *is_async)),
-            _ => None,
+            }) => (name.as_str(), params.as_slice(), body.as_slice(), *is_async),
+            _ => ("", &[], &[], false),
         }
     };
 
@@ -4906,11 +4653,9 @@ fn merge_identical_sccs(stmts: Vec<Stmt>, roots: &[String], places: &Places) -> 
     let mut drop_stmt: HashSet<usize> = HashSet::default();
     let mut alias: HashMap<String, String> = HashMap::default();
 
-    for comp in sccs {
-        let [a, b] = comp.as_slice() else { continue };
-        let (Some((na, pa, ba, aa)), Some((nb, pb, bb, ab))) = (fn_parts(*a), fn_parts(*b)) else {
-            continue;
-        };
+    for (a, b) in pairs {
+        let (na, pa, ba, aa) = fn_parts(a);
+        let (nb, pb, bb, ab) = fn_parts(b);
         let scc_ab = [(na, 0), (nb, 1)];
         let key_ab = (
             Canonicalizer::func(na, pa, ba, aa, &scc_ab),
@@ -4921,36 +4666,25 @@ fn merge_identical_sccs(stmts: Vec<Stmt>, roots: &[String], places: &Places) -> 
             Canonicalizer::func(nb, pb, bb, ab, &scc_ba),
             Canonicalizer::func(na, pa, ba, aa, &scc_ba),
         );
-
         let matched = if let Some(&(wa, wb)) = seen.get(&key_ab) {
-            Some(((wa, wb), (*a, *b)))
+            Some(((wa, wb), (a, b)))
         } else if let Some(&(wa, wb)) = seen.get(&key_ba) {
-            Some(((wa, wb), (*b, *a)))
+            Some(((wa, wb), (b, a)))
         } else {
-            seen.insert(key_ab, (*a, *b));
+            seen.insert(key_ab, (a, b));
             None
         };
-
         if let Some(((wa, wb), (la, lb))) = matched {
-            let (Some((wna, _, _, _)), Some((wnb, _, _, _))) = (fn_parts(wa), fn_parts(wb)) else {
-                continue;
-            };
-            let (Some((lna, _, _, _)), Some((lnb, _, _, _))) = (fn_parts(la), fn_parts(lb)) else {
-                continue;
-            };
-            let pa_w = places.of.get(wna).map_or(&[][..], Vec::as_slice);
-            let pb_w = places.of.get(wnb).map_or(&[][..], Vec::as_slice);
-            let pa_l = places.of.get(lna).map_or(&[][..], Vec::as_slice);
-            let pb_l = places.of.get(lnb).map_or(&[][..], Vec::as_slice);
-            if pa_w == pa_l && pb_w == pb_l {
+            let (wna, _, _, _) = fn_parts(wa);
+            let (wnb, _, _, _) = fn_parts(wb);
+            let (lna, _, _, _) = fn_parts(la);
+            let (lnb, _, _, _) = fn_parts(lb);
+            if places.of.get(wna) == places.of.get(lna) && places.of.get(wnb) == places.of.get(lnb)
+            {
                 alias.insert(lna.to_string(), wna.to_string());
                 alias.insert(lnb.to_string(), wnb.to_string());
-                if let Some(&si) = fn_stmts.get(la) {
-                    drop_stmt.insert(si);
-                }
-                if let Some(&si) = fn_stmts.get(lb) {
-                    drop_stmt.insert(si);
-                }
+                drop_stmt.insert(fn_stmts.get(la).copied().unwrap_or(0));
+                drop_stmt.insert(fn_stmts.get(lb).copied().unwrap_or(0));
             }
         }
     }
@@ -4958,7 +4692,6 @@ fn merge_identical_sccs(stmts: Vec<Stmt>, roots: &[String], places: &Places) -> 
     if drop_stmt.is_empty() {
         return stmts;
     }
-
     let mut out: Vec<Stmt> = stmts
         .into_iter()
         .enumerate()
@@ -5018,7 +4751,7 @@ pub fn lower_places(stmts: &mut [Stmt], places: &Places) {
 
 /// Passes every expression in these statements to `f`, each before its
 /// children, changing the tree where it stands.
-fn each_expr_mut(stmts: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
+pub(crate) fn each_expr_mut(stmts: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
     for s in stmts {
         match s {
             Stmt::Var { init: e, .. } | Stmt::Return(e) => {
@@ -5052,7 +4785,7 @@ fn each_expr_mut(stmts: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
 }
 
 /// [`each_expr_mut`] for one expression.
-fn each_expr_in(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
+pub(crate) fn each_expr_in(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
     f(e);
     match e {
         Expr::Array(xs) | Expr::Seq(xs) => xs.iter_mut().for_each(|x| each_expr_in(x, f)),
@@ -5288,6 +5021,37 @@ impl<'a> Visit<'a> for Refs<'_, '_> {
 /// than copied, so a node this misses is a node that suite would miss too.
 pub fn collect_idents_in<'a>(s: &'a Stmt, out: &mut HashSet<&'a str>) {
     Idents(out).stmt(s);
+}
+
+pub(crate) fn collect_idents_in_expr<'a>(e: &'a Expr, out: &mut HashSet<&'a str>) {
+    Idents(out).expr(e);
+}
+
+/// Counts occurrences of `$kN` constant identifiers in `e` or `s` via [`Visit`].
+pub(crate) fn count_const_refs_expr(e: &Expr, counts: &mut [u32]) {
+    ConstRefCounter(counts).expr(e);
+}
+
+pub(crate) fn count_const_refs_stmt(s: &Stmt, counts: &mut [u32]) {
+    ConstRefCounter(counts).stmt(s);
+}
+
+struct ConstRefCounter<'a>(&'a mut [u32]);
+
+impl<'a> Visit<'a> for ConstRefCounter<'_> {
+    fn expr(&mut self, e: &'a Expr) {
+        if let Expr::Ident(name) = e {
+            if let Some(c) = name
+                .strip_prefix("$k")
+                .and_then(|s| s.parse::<usize>().ok())
+                .and_then(|i| self.0.get_mut(i))
+            {
+                *c = c.saturating_add(1);
+            }
+        } else {
+            e.visit_children(self);
+        }
+    }
 }
 
 /// Passes every identifier these statements read to `f`, which may respell
@@ -5734,30 +5498,17 @@ fn scan_js_range<'a>(
     let b = src.as_bytes();
     let mut i = start;
     let mut last_sig: u8 = 0;
-    let mut last_word: Option<&str> = None;
     while i < end {
         let Some(&c) = b.get(i) else { break };
         match c {
             b' ' | b'\t' | b'\r' | b'\n' => {
                 i = i.saturating_add(1);
             }
-            b'/' if b.get(i.saturating_add(1)) == Some(&b'/') => {
-                i = i.saturating_add(2);
-                while i < end && b.get(i) != Some(&b'\n') {
-                    i = i.saturating_add(1);
-                }
-            }
-            b'/' if b.get(i.saturating_add(1)) == Some(&b'*') => {
-                i = i.saturating_add(2);
-                while i < end {
-                    if b.get(i) == Some(&b'*') && b.get(i.saturating_add(1)) == Some(&b'/') {
-                        i = i.saturating_add(2);
-                        break;
-                    }
-                    i = i.saturating_add(1);
-                }
-            }
-            b'/' if is_regex_prev(last_sig, last_word) => {
+            b'/' if matches!(
+                last_sig,
+                0 | b'(' | b',' | b'=' | b':' | b'[' | b'!' | b'&' | b'|' | b'?' | b'{' | b';'
+            ) =>
+            {
                 i = i.saturating_add(1);
                 let mut in_class = false;
                 let mut esc = false;
@@ -5778,12 +5529,10 @@ fn scan_js_range<'a>(
                             }
                             break;
                         }
-                        b'\n' => break,
                         _ => {}
                     }
                 }
                 last_sig = b')';
-                last_word = None;
             }
             b'"' | b'\'' => {
                 let quote = c;
@@ -5798,12 +5547,10 @@ fn scan_js_range<'a>(
                     esc = !esc && ch == b'\\';
                 }
                 last_sig = b')';
-                last_word = None;
             }
             b'`' => {
                 i = scan_js_template(src, i, end, out);
                 last_sig = b')';
-                last_word = None;
             }
             _ if ident_byte(c) == IDENT_START => {
                 let tok_start = i;
@@ -5826,11 +5573,9 @@ fn scan_js_range<'a>(
                     out.push((tok_start, i, ident));
                 }
                 last_sig = c;
-                last_word = Some(ident);
             }
             _ => {
                 last_sig = c;
-                last_word = None;
                 i = i.saturating_add(1);
             }
         }
@@ -5845,127 +5590,24 @@ fn scan_js_template<'a>(
 ) -> usize {
     let b = src.as_bytes();
     let mut i = start.saturating_add(1);
-    let mut esc = false;
     while i < end {
         let Some(&c) = b.get(i) else { break };
-        if esc {
-            esc = false;
-            i = i.saturating_add(1);
-            continue;
-        }
         match c {
-            b'\\' => {
-                esc = true;
-                i = i.saturating_add(1);
-            }
+            b'\\' => i = i.saturating_add(2),
             b'`' => return i.saturating_add(1),
             b'$' if b.get(i.saturating_add(1)) == Some(&b'{') => {
                 let expr_start = i.saturating_add(2);
                 i = expr_start;
-                let mut depth = 1usize;
-                while i < end && depth > 0 {
-                    let Some(&ch) = b.get(i) else { break };
-                    match ch {
-                        b'"' | b'\'' => {
-                            let q = ch;
-                            i = i.saturating_add(1);
-                            let mut s_esc = false;
-                            while i < end {
-                                let Some(&sc) = b.get(i) else { break };
-                                i = i.saturating_add(1);
-                                if !s_esc && sc == q {
-                                    break;
-                                }
-                                s_esc = !s_esc && sc == b'\\';
-                            }
-                        }
-                        b'`' => {
-                            i = scan_js_template(src, i, end, out);
-                        }
-                        b'/' if b.get(i.saturating_add(1)) == Some(&b'/') => {
-                            while i < end && b.get(i) != Some(&b'\n') {
-                                i = i.saturating_add(1);
-                            }
-                        }
-                        b'/' if b.get(i.saturating_add(1)) == Some(&b'*') => {
-                            i = i.saturating_add(2);
-                            while i < end {
-                                if b.get(i) == Some(&b'*')
-                                    && b.get(i.saturating_add(1)) == Some(&b'/')
-                                {
-                                    i = i.saturating_add(2);
-                                    break;
-                                }
-                                i = i.saturating_add(1);
-                            }
-                        }
-                        b'{' => {
-                            depth = depth.saturating_add(1);
-                            i = i.saturating_add(1);
-                        }
-                        b'}' => {
-                            depth = depth.saturating_sub(1);
-                            if depth == 0 {
-                                scan_js_range(src, expr_start, i, out);
-                            }
-                            i = i.saturating_add(1);
-                        }
-                        _ => i = i.saturating_add(1),
-                    }
+                while i < end && b.get(i) != Some(&b'}') {
+                    i = i.saturating_add(1);
                 }
+                scan_js_range(src, expr_start, i, out);
+                i = i.saturating_add(1);
             }
             _ => i = i.saturating_add(1),
         }
     }
     end
-}
-
-fn is_regex_prev(last_sig: u8, last_word: Option<&str>) -> bool {
-    if last_sig == 0 {
-        return true;
-    }
-    if matches!(
-        last_sig,
-        b'(' | b','
-            | b'='
-            | b':'
-            | b'['
-            | b'!'
-            | b'&'
-            | b'|'
-            | b'?'
-            | b'{'
-            | b'}'
-            | b';'
-            | b'^'
-            | b'~'
-            | b'+'
-            | b'-'
-            | b'*'
-            | b'%'
-            | b'<'
-            | b'>'
-    ) {
-        return true;
-    }
-    matches!(
-        last_word,
-        Some(
-            "return"
-                | "throw"
-                | "case"
-                | "in"
-                | "of"
-                | "typeof"
-                | "void"
-                | "delete"
-                | "await"
-                | "yield"
-                | "else"
-                | "do"
-                | "new"
-        )
-    )
 }
 
 /// Rewrites `$`-prefixed global references in a `RawDecl` source string using

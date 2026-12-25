@@ -16,7 +16,8 @@ mod ident;
 pub mod intrinsics;
 pub mod javascript;
 pub mod park;
-pub mod runtime_text;
+#[cfg(test)]
+mod runtime_text;
 
 use crate::compiler::backend::{Backend, Emitted, Options, Profile};
 use crate::compiler::middle::monomorphize::Program;

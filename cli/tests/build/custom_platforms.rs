@@ -654,10 +654,13 @@ for (const path of ["/a", "/b", "/gone", "/d"]) {
 
 /// A JS platform entry with `handlers: ["fetch", "scheduled"]` compiles both
 /// handlers into a single shared `.mjs` module, exporting both on
-/// `buri:program`.
+/// `buri:program`, in both debug and `--release` builds.
 #[test]
 fn a_multi_handler_entry_shares_one_module() {
     let scratch = Scratch::repo("multi-handler");
+    scratch.write("platform/effect/tag/BUILD.buri", MULTI_HANDLER_EFFECT_BUILD);
+    scratch.write("platform/effect/tag/lib.buri", MULTI_HANDLER_EFFECT);
+    scratch.write("platform/effect/tag/testing/lib.buri", MULTI_HANDLER_DOUBLE);
     scratch.write("platform/worker/BUILD.buri", MULTI_HANDLER_PLATFORM);
     scratch.write("platform/worker/platform.buri", MULTI_HANDLER_SURFACE);
     scratch.write("platform/worker/worker.mjs", MULTI_HANDLER_JS);
@@ -665,12 +668,57 @@ fn a_multi_handler_entry_shares_one_module() {
     scratch.write("cmd/site/main.buri", MULTI_HANDLER_MAIN);
     let said = drive(&scratch, "//cmd/site", MULTI_HANDLER_DRIVER);
     assert_eq!(
-        said, "200 /ping\ntick\n",
+        said, "200 \"ok\"\n\"ok\"\n",
         "multi-handler worker did not answer both handlers from one module"
+    );
+    scratch.run(&["build", "--release", "//cmd/site"]).ok();
+    let out = std::process::Command::new(js_runtime())
+        .arg(scratch.path("drive.mjs"))
+        .current_dir(&scratch.root)
+        .capped_output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "release multi-handler worker failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "200 \"ok\"\n\"ok\"\n",
+        "release multi-handler worker gave the wrong answer"
     );
 }
 
+const MULTI_HANDLER_EFFECT_BUILD: &str = r#"library {
+    visibility: ["//visibility:public"]
+
+    testing {}
+}
+"#;
+
+const MULTI_HANDLER_EFFECT: &str = r#"export effect Tag {
+    fn label(self): Str;
+}
+
+export fn label<C: Tag>(ctx: C): Str {
+    ctx.label()
+}
+"#;
+
+const MULTI_HANDLER_DOUBLE: &str = r#"from "//platform/effect/tag" import { Tag };
+
+export struct TestTag {}
+
+impl Tag for TestTag {
+    fn label(self): Str {
+        "test"
+    }
+}
+"#;
+
 const MULTI_HANDLER_PLATFORM: &str = r#"platform {
+    dependencies: ["//platform/effect/tag"]
+
     entry {
         name: "worker"
         backend: JS
@@ -682,24 +730,38 @@ const MULTI_HANDLER_PLATFORM: &str = r#"platform {
 
 const MULTI_HANDLER_SURFACE: &str = r#"from "platform/effect" import { Request, Response };
 from "platform/host" import { HostAllocator };
+from "//platform/effect/tag" import { Tag };
 
 export struct WorkerHost {
     export alloc: HostAllocator,
+    export tag: HostTag,
 }
 
 export fn fetch(host: WorkerHost, request: Request): Response;
 export fn scheduled(host: WorkerHost, cron: Str): Str;
+
+struct HostTag {}
+
+impl Tag for HostTag {
+    fn label(self): Str;
+}
 "#;
 
-const MULTI_HANDLER_JS: &str = r#"import { fetch, scheduled } from "buri:program";
+const MULTI_HANDLER_JS: &str = r#"// Multi-handler worker entry.
+import { fetch, scheduled } from "buri:program";
+
 export default {
   fetch(request) { return fetch(request); },
   scheduled(cron) { return scheduled(cron); },
 };
+
+export const HostTag = {
+  label: (self) => "\"ok\"", // escaped quote
+};
 "#;
 
 const MULTI_HANDLER_BINARY: &str = r#"binary {
-    dependencies: ["//platform/worker"]
+    dependencies: ["//platform/effect/tag", "//platform/worker"]
     outputs: [
         { platform: "//platform/worker" },
     ]
@@ -708,18 +770,24 @@ const MULTI_HANDLER_BINARY: &str = r#"binary {
 
 const MULTI_HANDLER_MAIN: &str = r#"from "core/net/http" import * as http;
 from "platform/effect" import { Request, Response };
+from "//platform/effect/tag" import * as tag;
+from "//platform/effect/tag" import { Tag };
 from "//platform/worker" import { WorkerHost };
 
-fn echo(value: Str): Str {
+export fn helper(value: Str): Str {
     value
 }
 
 export fn fetch(host: WorkerHost, request: Request): Response {
-    http.text(host.alloc, echo(request.path()))
+    let ctx = context { Tag: host.tag };
+    let _ = request.path();
+    http.text(host.alloc, helper(tag.label(ctx)))
 }
 
 export fn scheduled(host: WorkerHost, cron: Str): Str {
-    echo(cron)
+    let ctx = context { Tag: host.tag };
+    let _ = cron;
+    helper(tag.label(ctx))
 }
 "#;
 

@@ -644,9 +644,7 @@ impl Output {
     pub fn handler_pairs(&self) -> Vec<(String, String)> {
         if let Some(custom) = &self.custom {
             if let Some(handlers) = &custom.handlers {
-                if !handlers.is_empty() {
-                    return (**handlers).clone();
-                }
+                return (**handlers).clone();
             }
         }
         vec![(
