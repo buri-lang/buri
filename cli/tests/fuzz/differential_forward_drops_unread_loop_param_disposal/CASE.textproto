@@ -1,0 +1,3 @@
+doc:    "Found by the type-directed differential fuzzer: `middle::tail_calls` inserts `let x_unread = x;` on merged loop entries that never reference an owned parameter so `middle::rc` emits a `DecRef` on entry, but `middle::forward` unconditionally deleted every `let name = path;` even when `name` had zero uses, silently dropping the disposal and leaking the parameter. Fixed by tracking referenced locals in `forward::hoist` and keeping unread path bindings."
+property: "differential"
+status: FIXED

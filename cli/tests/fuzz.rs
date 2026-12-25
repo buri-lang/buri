@@ -656,6 +656,7 @@ const PROPERTIES: &[&str] = &[
     "compiles",
     "deterministic",
     "output",
+    "differential",
     "generated",
 ];
 
@@ -687,6 +688,7 @@ fn fires(property: &str, input: &str, expects: Option<&str>) -> Option<String> {
         "compiles" => compiles_fires(input),
         "deterministic" => deterministic_fires(input),
         "output" => output_fires(input, expects.unwrap_or_default()),
+        "differential" => differential_run(input).err(),
         "generated" => generated_fires(input),
         other => Some(format!(
             "`{other}` is not a property; they are {PROPERTIES:?}"
@@ -3652,6 +3654,580 @@ fn with_dead_code(text: &str, rng: &mut Rng) -> String {
         }
     }
     format!("{orphan}{out}")
+}
+
+// ---------------------------------------------------------------------------
+// Type-directed CSmith-style differential & structured EMI fuzzer
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GenTy {
+    Int,
+    Bool,
+    Str,
+    ListInt,
+    RecA,
+    SumA,
+    TupleIntStr,
+}
+
+impl GenTy {
+    fn source_name(self) -> &'static str {
+        match self {
+            GenTy::Int => "Int",
+            GenTy::Bool => "Bool",
+            GenTy::Str => "Str",
+            GenTy::ListInt => "[Int]",
+            GenTy::RecA => "RecA",
+            GenTy::SumA => "SumA",
+            GenTy::TupleIntStr => "(Int, Str)",
+        }
+    }
+}
+
+struct TypedGenerator<'a> {
+    rng: &'a mut Rng,
+    next_local: usize,
+    omit_annotations: bool,
+}
+
+impl<'a> TypedGenerator<'a> {
+    fn fresh(&mut self, prefix: &str) -> String {
+        let id = self.next_local;
+        self.next_local += 1;
+        format!("{prefix}{id}")
+    }
+
+    fn pick_from_env(&mut self, env: &[(String, GenTy)], ty: GenTy) -> Option<String> {
+        let matches: Vec<&str> = env
+            .iter()
+            .filter(|(_, t)| *t == ty)
+            .map(|(n, _)| n.as_str())
+            .collect();
+        if matches.is_empty() {
+            None
+        } else {
+            Some(matches[self.rng.below(matches.len())].to_string())
+        }
+    }
+
+    fn gen_expr(&mut self, ty: GenTy, env: &[(String, GenTy)], fuel: usize) -> String {
+        if fuel == 0 {
+            if self.rng.below(3) != 0 {
+                if let Some(name) = self.pick_from_env(env, ty) {
+                    return name;
+                }
+            }
+            return self.gen_leaf(ty);
+        }
+
+        // Occasionally reuse an in-scope variable directly.
+        if self.rng.below(5) == 0 {
+            if let Some(name) = self.pick_from_env(env, ty) {
+                return name;
+            }
+        }
+
+        // Shared type-polymorphic combinators: `if/else`, generic `choose`,
+        // local `let` block (with randomly omitted annotation), or exhaustive
+        // `match` on `SumA`.
+        match self.rng.below(10) {
+            0 => {
+                let cond = self.gen_expr(GenTy::Bool, env, fuel - 1);
+                let then_e = self.gen_expr(ty, env, fuel - 1);
+                let else_e = self.gen_expr(ty, env, fuel - 1);
+                return format!("if ({cond}) {{ {then_e} }} else {{ {else_e} }}");
+            }
+            1 => {
+                let cond = self.gen_expr(GenTy::Bool, env, fuel - 1);
+                let a = self.gen_expr(ty, env, fuel - 1);
+                let b = self.gen_expr(ty, env, fuel - 1);
+                return format!("choose({cond}, {a}, {b})");
+            }
+            2 => {
+                let bind_ty = match self.rng.below(6) {
+                    0 => GenTy::Int,
+                    1 => GenTy::Bool,
+                    2 => GenTy::Str,
+                    3 => GenTy::RecA,
+                    4 => GenTy::SumA,
+                    _ => GenTy::ListInt,
+                };
+                let rhs = self.gen_expr(bind_ty, env, fuel - 1);
+                let var = self.fresh("v");
+                let ann = if self.omit_annotations && self.rng.below(2) == 0 {
+                    String::new()
+                } else {
+                    format!(": {}", bind_ty.source_name())
+                };
+                let mut inner_env = env.to_vec();
+                inner_env.push((var.clone(), bind_ty));
+                let body = self.gen_expr(ty, &inner_env, fuel - 1);
+                return format!("{{ let {var}{ann} = {rhs}; {body} }}");
+            }
+            3 => {
+                let scrut = self.gen_expr(GenTy::SumA, env, fuel - 1);
+                let n_var = self.fresh("mn");
+                let s_var = self.fresh("ms");
+                let r_var = self.fresh("mr");
+                let mut env_n = env.to_vec();
+                env_n.push((n_var.clone(), GenTy::Int));
+                let mut env_s = env.to_vec();
+                env_s.push((s_var.clone(), GenTy::Str));
+                let mut env_ns = env.to_vec();
+                env_ns.push((n_var.clone(), GenTy::Int));
+                env_ns.push((s_var.clone(), GenTy::Str));
+                let mut env_r = env.to_vec();
+                env_r.push((r_var.clone(), GenTy::RecA));
+
+                let arm_leaf_pos = self.gen_expr(ty, &env_n, fuel - 1);
+                let arm_leaf_any = self.gen_expr(ty, &env_n, fuel - 1);
+                let arm_text = self.gen_expr(ty, &env_s, fuel - 1);
+                let arm_pair = self.gen_expr(ty, &env_ns, fuel - 1);
+                let arm_boxed = self.gen_expr(ty, &env_r, fuel - 1);
+                return format!(
+                    "match ({scrut}) {{ .Leaf({n_var}) if {n_var} > 0 => {arm_leaf_pos}, .Leaf({n_var}) => {arm_leaf_any}, .Text({s_var}) => {arm_text}, .Pair({n_var}, {s_var}) => {arm_pair}, .Boxed({r_var}) => {arm_boxed} }}"
+                );
+            }
+            _ => {}
+        }
+
+        match ty {
+            GenTy::Int => match self.rng.below(7) {
+                0 => {
+                    let a = self.gen_expr(GenTy::Int, env, fuel - 1);
+                    let b = self.gen_expr(GenTy::Int, env, fuel - 1);
+                    format!("(({a} % 1000) + ({b} % 1000))")
+                }
+                1 => {
+                    let a = self.gen_expr(GenTy::Int, env, fuel - 1);
+                    let b = self.gen_expr(GenTy::Int, env, fuel - 1);
+                    format!("(({a} % 1000) - ({b} % 1000))")
+                }
+                2 => {
+                    let a = self.gen_expr(GenTy::Int, env, fuel - 1);
+                    let b = self.gen_expr(GenTy::Int, env, fuel - 1);
+                    format!("(({a} % 40) * ({b} % 40))")
+                }
+                3 => {
+                    let s = self.gen_expr(GenTy::Str, env, fuel - 1);
+                    format!("({s}).length()")
+                }
+                4 => {
+                    let xs = self.gen_expr(GenTy::ListInt, env, fuel - 1);
+                    let p_var = self.fresh("el");
+                    let threshold = (self.rng.below(9) as i64) - 4;
+                    let param = if self.omit_annotations && self.rng.below(2) == 0 {
+                        p_var.clone()
+                    } else {
+                        format!("{p_var}: Int")
+                    };
+                    format!("({xs}).filter(ctx, fn({param}) => {p_var} > {threshold}).length()")
+                }
+                5 => {
+                    // Capturing closure with optional annotation omission.
+                    let captured = self.gen_expr(GenTy::Int, env, fuel - 1);
+                    let cap_var = self.fresh("cap");
+                    let arg_var = self.fresh("arg");
+                    let fn_var = self.fresh("clos");
+                    let arg_spec = if self.omit_annotations && self.rng.below(2) == 0 {
+                        arg_var.clone()
+                    } else {
+                        format!("{arg_var}: Int")
+                    };
+                    let delta = (self.rng.below(11) as i64) - 5;
+                    format!(
+                        "{{ let {cap_var} = ({captured} % 500); let {fn_var} = fn({arg_spec}) => ({cap_var} + ({arg_var} % 500)); {fn_var}({delta}) }}"
+                    )
+                }
+                _ => {
+                    let r = self.gen_expr(GenTy::RecA, env, fuel - 1);
+                    format!("({r}).n")
+                }
+            },
+            GenTy::Bool => match self.rng.below(5) {
+                0 => {
+                    let a = self.gen_expr(GenTy::Int, env, fuel - 1);
+                    let b = self.gen_expr(GenTy::Int, env, fuel - 1);
+                    let op = ["==", "!=", "<", "<=", ">", ">="][self.rng.below(6)];
+                    format!("({a} {op} {b})")
+                }
+                1 => {
+                    let a = self.gen_expr(GenTy::Bool, env, fuel - 1);
+                    let b = self.gen_expr(GenTy::Bool, env, fuel - 1);
+                    let op = if self.rng.below(2) == 0 { "&&" } else { "||" };
+                    format!("({a} {op} {b})")
+                }
+                2 => {
+                    let a = self.gen_expr(GenTy::Bool, env, fuel - 1);
+                    format!("!({a})")
+                }
+                3 => {
+                    let a = self.gen_expr(GenTy::RecA, env, fuel - 1);
+                    let b = self.gen_expr(GenTy::RecA, env, fuel - 1);
+                    format!("({a} == {b})")
+                }
+                _ => {
+                    let r = self.gen_expr(GenTy::RecA, env, fuel - 1);
+                    format!("({r}).flag")
+                }
+            },
+            GenTy::Str => match self.rng.below(5) {
+                0 => {
+                    let n = self.gen_expr(GenTy::Int, env, fuel - 1);
+                    format!("str.format(ctx, \"i${{{n}}}\")")
+                }
+                1 => {
+                    let s = self.gen_expr(GenTy::Str, env, fuel - 1);
+                    let b = self.gen_expr(GenTy::Bool, env, fuel - 1);
+                    format!("str.format(ctx, \"[${{{s}}}:${{{b}}}]\")")
+                }
+                2 => {
+                    let r = self.gen_expr(GenTy::RecA, env, fuel - 1);
+                    format!("({r}).tag")
+                }
+                3 => {
+                    let t = self.gen_expr(GenTy::TupleIntStr, env, fuel - 1);
+                    format!("({t}).1")
+                }
+                _ => {
+                    let r = self.gen_expr(GenTy::RecA, env, fuel - 1);
+                    format!("({r}).show(ctx)")
+                }
+            },
+            GenTy::ListInt => match self.rng.below(4) {
+                0 => {
+                    let a = self.gen_expr(GenTy::Int, env, fuel - 1);
+                    let b = self.gen_expr(GenTy::Int, env, fuel - 1);
+                    format!("[{a}, {b}]")
+                }
+                1 => {
+                    let xs = self.gen_expr(GenTy::ListInt, env, fuel - 1);
+                    let elem = self.gen_expr(GenTy::Int, env, fuel - 1);
+                    format!("({xs}).push(ctx, ({elem} % 200))")
+                }
+                2 => {
+                    let xs = self.gen_expr(GenTy::ListInt, env, fuel - 1);
+                    let p_var = self.fresh("m");
+                    let param = if self.omit_annotations && self.rng.below(2) == 0 {
+                        p_var.clone()
+                    } else {
+                        format!("{p_var}: Int")
+                    };
+                    format!("({xs}).map(ctx, fn({param}) => ({p_var} % 200) + 1)")
+                }
+                _ => self.gen_leaf(GenTy::ListInt),
+            },
+            GenTy::RecA => match self.rng.below(3) {
+                0 => {
+                    let n = self.gen_expr(GenTy::Int, env, fuel - 1);
+                    let tag = self.gen_expr(GenTy::Str, env, fuel - 1);
+                    let flag = self.gen_expr(GenTy::Bool, env, fuel - 1);
+                    format!("RecA {{ n: ({n} % 500), tag: {tag}, flag: {flag} }}")
+                }
+                1 => {
+                    // Functional struct update (`..base` goes first in Buri syntax).
+                    let base = self.gen_expr(GenTy::RecA, env, fuel - 1);
+                    let n = self.gen_expr(GenTy::Int, env, fuel - 1);
+                    let flag = self.gen_expr(GenTy::Bool, env, fuel - 1);
+                    format!("RecA {{ ..{base}, n: ({n} % 500), flag: {flag} }}")
+                }
+                _ => {
+                    let r = self.gen_expr(GenTy::RecA, env, fuel - 1);
+                    format!("idPair({r}, 1).0")
+                }
+            },
+            GenTy::SumA => match self.rng.below(4) {
+                0 => {
+                    let n = self.gen_expr(GenTy::Int, env, fuel - 1);
+                    format!("SumA.Leaf({n})")
+                }
+                1 => {
+                    let s = self.gen_expr(GenTy::Str, env, fuel - 1);
+                    format!("SumA.Text({s})")
+                }
+                2 => {
+                    let n = self.gen_expr(GenTy::Int, env, fuel - 1);
+                    let s = self.gen_expr(GenTy::Str, env, fuel - 1);
+                    format!("SumA.Pair({n}, {s})")
+                }
+                _ => {
+                    let r = self.gen_expr(GenTy::RecA, env, fuel - 1);
+                    format!("SumA.Boxed({r})")
+                }
+            },
+            GenTy::TupleIntStr => {
+                let n = self.gen_expr(GenTy::Int, env, fuel - 1);
+                let s = self.gen_expr(GenTy::Str, env, fuel - 1);
+                format!("(({n} % 500), {s})")
+            }
+        }
+    }
+
+    fn gen_leaf(&mut self, ty: GenTy) -> String {
+        match ty {
+            GenTy::Int => format!("{}", (self.rng.below(21) as i64) - 10),
+            GenTy::Bool => if self.rng.below(2) == 0 {
+                "true"
+            } else {
+                "false"
+            }
+            .to_string(),
+            GenTy::Str => format!("\"t{}\"", self.rng.below(10)),
+            GenTy::ListInt => format!("[{}, {}]", self.rng.below(7), self.rng.below(7)),
+            GenTy::RecA => format!(
+                "RecA {{ n: {}, tag: \"r{}\", flag: {} }}",
+                self.rng.below(10),
+                self.rng.below(10),
+                if self.rng.below(2) == 0 {
+                    "true"
+                } else {
+                    "false"
+                }
+            ),
+            GenTy::SumA => format!("SumA.Leaf({})", self.rng.below(10)),
+            GenTy::TupleIntStr => format!("({}, \"u{}\")", self.rng.below(10), self.rng.below(10)),
+        }
+    }
+}
+
+/// Generates a self-contained, well-typed Buri program using a typed symbol
+/// environment: structs, enums, `derive Equal, Show`, generics, capturing
+/// closures, pattern matches with guards, functional struct updates, list
+/// operations, mutual tail recursion with bounded fuel, and randomly omitted
+/// type annotations.
+fn type_directed_program(rng: &mut Rng) -> String {
+    let omit_annotations = rng.below(2) == 0;
+    let init_x = (rng.below(15) as i64) - 7;
+    let init_fuel = 3 + rng.below(4);
+    let mut gen = TypedGenerator {
+        rng,
+        next_local: 0,
+        omit_annotations,
+    };
+
+    let base_env = vec![
+        ("x".to_string(), GenTy::Int),
+        ("tag".to_string(), GenTy::Str),
+        ("rec".to_string(), GenTy::RecA),
+        ("sum".to_string(), GenTy::SumA),
+        ("xs".to_string(), GenTy::ListInt),
+    ];
+
+    let step_a_n = gen.gen_expr(GenTy::Int, &base_env, 2);
+    let step_a_s = gen.gen_expr(GenTy::Str, &base_env, 2);
+    let step_b_n = gen.gen_expr(GenTy::Int, &base_env, 2);
+    let step_b_r = gen.gen_expr(GenTy::RecA, &base_env, 2);
+    let out_a = gen.gen_expr(GenTy::Int, &base_env, 2);
+    let out_b = gen.gen_expr(GenTy::Bool, &base_env, 2);
+    let out_c = gen.gen_expr(GenTy::Str, &base_env, 2);
+    let out_d = gen.gen_expr(GenTy::RecA, &base_env, 2);
+    let out_e = gen.gen_expr(GenTy::SumA, &base_env, 2);
+
+    format!(
+        r#"from "core/io" import * as io;
+from "core/str" import * as str;
+from "node" import {{ NodeHost }};
+from "platform/effect" import {{ Allocator, Stdout }};
+
+struct RecA {{
+    n: Int,
+    tag: Str,
+    flag: Bool,
+}}
+
+derive Equal, Show for RecA;
+
+enum SumA {{
+    Leaf(Int),
+    Text(Str),
+    Pair(Int, Str),
+    Boxed(RecA),
+}}
+
+derive Equal, Show for SumA;
+
+fn idPair<T>(value: T, n: Int): (T, Int) {{
+    (value, n)
+}}
+
+fn choose<T>(cond: Bool, a: T, b: T): T {{
+    if (cond) {{ a }} else {{ b }}
+}}
+
+fn loopA<C: Allocator>(ctx: C, fuel: Int, x: Int, tag: Str, rec: RecA, sum: SumA, xs: [Int]): (Int, Str) {{
+    if (fuel <= 0) {{
+        (x, tag)
+    }} else {{
+        let nextN = ({step_a_n}) % 1000;
+        let nextTag = {step_a_s};
+        loopB(ctx, fuel - 1, nextN, nextTag, rec, sum, xs)
+    }}
+}}
+
+fn loopB<C: Allocator>(ctx: C, fuel: Int, x: Int, tag: Str, rec: RecA, sum: SumA, xs: [Int]): (Int, Str) {{
+    if (fuel <= 0) {{
+        (x, tag)
+    }} else {{
+        let nextN = ({step_b_n}) % 1000;
+        let nextRec = {step_b_r};
+        loopA(ctx, fuel - 1, nextN, tag, nextRec, sum, xs)
+    }}
+}}
+
+fn runAll<C: Allocator>(ctx: C, x: Int): Str {{
+    let tag = str.format(ctx, "k${{x}}");
+    let rec = RecA {{ n: x, tag: tag, flag: x >= 0 }};
+    let sum = SumA.Boxed(rec);
+    let xs = [x, x + 1, x - 1];
+    let (rn, rtag) = loopA(ctx, {init_fuel}, x, tag, rec, sum, xs);
+    let a = {out_a};
+    let b = {out_b};
+    let c = {out_c};
+    let d = {out_d};
+    let e = {out_e};
+    str.format(ctx, "${{rn}}|${{rtag}}|${{a}}|${{b}}|${{c}}|${{d.show(ctx)}}|${{e.show(ctx)}}")
+}}
+
+export fn main(host: NodeHost): Result<(), Str> {{
+    let ctx = context {{ Allocator: host.alloc, Stdout: host.stdout }};
+    let out = runAll(ctx, {init_x});
+    io.println(ctx, out).mapErr(fn(_e) => "stdout")
+}}
+"#
+    )
+}
+
+/// Structured EMI mutation for type-directed programs: injects both an
+/// unreachable dead function referencing generic/derived operations and a
+/// dead runtime branch guarded by `(fuel < 0)` inside `loopA` (always false
+/// because `fuel` starts non-negative and stops at `<= 0`) holding heap
+/// allocations, closures, and pattern matches.
+fn with_typed_emi(source: &str, rng: &mut Rng) -> String {
+    let mut gen = TypedGenerator {
+        rng,
+        next_local: 900,
+        omit_annotations: true,
+    };
+    let env = vec![
+        ("x".to_string(), GenTy::Int),
+        ("tag".to_string(), GenTy::Str),
+        ("rec".to_string(), GenTy::RecA),
+        ("sum".to_string(), GenTy::SumA),
+        ("xs".to_string(), GenTy::ListInt),
+    ];
+    let dead_rec = gen.gen_expr(GenTy::RecA, &env, 2);
+    let dead_sum = gen.gen_expr(GenTy::SumA, &env, 2);
+    let dead_list = gen.gen_expr(GenTy::ListInt, &env, 2);
+    let dead_fn_id = gen.rng.below(100_000);
+    let dead_fn = format!(
+        "fn deadHelper{dead_fn_id}<C: Allocator>(ctx: C, x: Int, tag: Str, rec: RecA, sum: SumA, xs: [Int]): Int {{\n    let dr = {dead_rec};\n    let ds = {dead_sum};\n    let dl = {dead_list};\n    dr.n + dl.length() + ds.show(ctx).length()\n}}\n\n"
+    );
+    let dead_branch = format!(
+        "    let _emi = if (fuel < 0) {{ deadHelper{dead_fn_id}(ctx, x, tag, rec, sum, xs) }} else {{ 0 }};\n"
+    );
+    let marker = "fn loopA<C: Allocator>(ctx: C, fuel: Int, x: Int, tag: Str, rec: RecA, sum: SumA, xs: [Int]): (Int, Str) {\n";
+    let with_helper = source.replacen(marker, &format!("{dead_fn}{marker}{dead_branch}"), 1);
+    with_helper
+}
+
+/// Differential execution check across JS, Stencil, and LLVM (with
+/// `BURI_RT_HEAP_CHECK=1`), returning the JS stdout on agreement or a diagnostic
+/// string on any crash, heap violation, or backend disagreement.
+fn differential_run(input: &str) -> Result<Option<String>, String> {
+    let js = match run_on_js(input) {
+        Ok(Some(out)) => out,
+        Ok(None) => return Ok(None),
+        Err(why) => return Err(why),
+    };
+    #[cfg(any(feature = "backend-stencil", feature = "backend-llvm"))]
+    if let Some(native) = native::run(input) {
+        for (name, printed, trouble) in native {
+            if let Some(why) = trouble {
+                return Err(format!("`{name}` did not finish cleanly: {why}"));
+            }
+            if printed.trim_end() != js.trim_end() {
+                return Err(format!(
+                    "`{name}` and JavaScript disagree.\n  javascript: {js:?}\n  {name}: {printed:?}"
+                ));
+            }
+        }
+    }
+    Ok(Some(js))
+}
+
+/// Every generated type-directed program must pass the front end, always-on
+/// type certificates, middle-end verifiers, and native lowering with zero
+/// refusals or ICEs.
+#[test]
+fn every_type_directed_program_compiles() {
+    let mut rng = Rng(base_seed() ^ 0x7D10_0000_0000_0001);
+    for i in 0..20 {
+        let src = type_directed_program(&mut rng);
+        if let Some(why) = compiles_fires(&src) {
+            panic!(
+                "type-directed draw {i} failed to compile:\n{why}\n\n{}",
+                indent(&src)
+            );
+        }
+        #[cfg(any(feature = "backend-stencil", feature = "backend-llvm"))]
+        {
+            let refused = native::refusals(&src);
+            assert!(
+                refused.is_empty(),
+                "type-directed draw {i} was refused by {refused:?}:\n{}",
+                indent(&src)
+            );
+        }
+    }
+}
+
+/// **Type-directed CSmith-style differential & structured EMI fuzzing**:
+/// every generated program must produce byte-identical stdout across JS,
+/// Stencil, and LLVM O2 with zero heap leaks/UAF (`BURI_RT_HEAP_CHECK=1`), and
+/// its structured EMI twin (with unreachable heap allocations and dead
+/// branches) must produce the exact same stdout on every backend.
+#[test]
+fn type_directed_programs_and_emi_twins_agree_across_backends() {
+    require_engine();
+    let budget = Budget::new(8);
+    let mut rng = Rng(base_seed() ^ 0x7D10_0000_0000_0002);
+    let mut seen = Seen::new();
+    let started = Instant::now();
+    let mut done = 0usize;
+    while !budget.spent(done) {
+        let src = type_directed_program(&mut rng);
+        match differential_run(&src) {
+            Err(why) => {
+                triage(
+                    &mut seen,
+                    "differential",
+                    &src,
+                    &why,
+                    None,
+                    "type-directed program failed differential agreement or heap check",
+                );
+            }
+            Ok(Some(baseline)) => {
+                let twin = with_typed_emi(&src, &mut rng);
+                if let Some(why) = output_fires(&twin, &baseline) {
+                    triage(
+                        &mut seen,
+                        "output",
+                        &twin,
+                        &why,
+                        Some(&baseline),
+                        "structured EMI twin disagreed with baseline across backends",
+                    );
+                }
+            }
+            Ok(None) => {}
+        }
+        done += 1;
+    }
+    budget.report("type-directed-emi", done, started);
+    seen.report("type-directed-emi");
+    report_native_participation(done);
 }
 
 // ---------------------------------------------------------------------------

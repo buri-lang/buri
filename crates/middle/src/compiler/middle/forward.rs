@@ -53,20 +53,26 @@ fn forward_body(body: &mut Expr) {
     // The same walk hoists ([`hoist`]), so a body is walked once before
     // forwarding, not twice.
     let mut bases: Set<LocalId> = Set::default();
+    let mut used: Set<LocalId> = Set::default();
     let mut lets = false;
-    hoist(body, &mut bases, &mut lets);
+    hoist(body, &mut bases, &mut used, &mut lets);
     // A body binding no path has nothing to forward.
     if !lets {
         return;
     }
     let mut paths: Map<LocalId, Expr> = Map::default();
-    forward(body, &bases, &mut paths);
+    forward(body, &bases, &used, &mut paths);
 }
 
 /// Replaces every forwarded name under `e` by its path, and forwards the names
 /// the blocks under it bind. A path holds no name forwarded after it, so one
 /// table answers for every enclosing block at once.
-fn forward(e: &mut Expr, bases: &Set<LocalId>, paths: &mut Map<LocalId, Expr>) {
+fn forward(
+    e: &mut Expr,
+    bases: &Set<LocalId>,
+    used: &Set<LocalId>,
+    paths: &mut Map<LocalId, Expr>,
+) {
     visited(1);
     match &mut e.kind {
         ExprKind::Local(l) => {
@@ -79,14 +85,19 @@ fn forward(e: &mut Expr, bases: &Set<LocalId>, paths: &mut Map<LocalId, Expr>) {
         ExprKind::Block { stmts, tail } => {
             // In order, so `let b = a.items;` after `let a = acc.inner;` is a
             // path by the time it is reached.
+            //
+            // An unread binding (`!used.contains(&name)`) has no sites to
+            // forward into and may be a `tail_calls` unread-slot disposal
+            // (`let x_unread = x;`) that `middle::rc` relies on to emit
+            // `DecRef(x)` on a merged loop entry, so keep it intact.
             stmts.retain_mut(|s| {
                 let value = match s {
                     Stmt::Let { value, .. } => value,
                     Stmt::Expr(e) => e,
                 };
-                forward(value, bases, paths);
+                forward(value, bases, used, paths);
                 match path_let(s) {
-                    Some((name, path)) if !bases.contains(&name) => {
+                    Some((name, path)) if !bases.contains(&name) & used.contains(&name) => {
                         paths.insert(name, path.clone());
                         false
                     }
@@ -94,10 +105,10 @@ fn forward(e: &mut Expr, bases: &Set<LocalId>, paths: &mut Map<LocalId, Expr>) {
                 }
             });
             if let Some(t) = tail {
-                forward(t, bases, paths);
+                forward(t, bases, used, paths);
             }
         }
-        _ => typed::children_mut(e, &mut |k| forward(k, bases, paths)),
+        _ => typed::children_mut(e, &mut |k| forward(k, bases, used, paths)),
     }
 }
 
@@ -107,10 +118,14 @@ fn forward(e: &mut Expr, bases: &Set<LocalId>, paths: &mut Map<LocalId, Expr>) {
 /// once, so no name is captured, and the `let`s still run first.
 ///
 /// On the way, notes the locals a functional update is written over in
-/// `bases`, and in `lets` whether any block, once hoisted, binds a path.
-fn hoist(e: &mut Expr, bases: &mut Set<LocalId>, lets: &mut bool) {
+/// `bases`, every local read anywhere in `used`, and in `lets` whether any
+/// block, once hoisted, binds a path.
+fn hoist(e: &mut Expr, bases: &mut Set<LocalId>, used: &mut Set<LocalId>, lets: &mut bool) {
     visited(1);
     match &mut e.kind {
+        ExprKind::Local(l) => {
+            used.insert(*l);
+        }
         ExprKind::StructUpdate { base, .. } => {
             if let ExprKind::Local(l) = base.kind {
                 bases.insert(l);
@@ -138,7 +153,7 @@ fn hoist(e: &mut Expr, bases: &mut Set<LocalId>, lets: &mut bool) {
         }
         _ => {}
     }
-    typed::children_mut(e, &mut |k| hoist(k, bases, lets));
+    typed::children_mut(e, &mut |k| hoist(k, bases, used, lets));
 }
 
 /// Whether [`lift_under`] would change `e`.
@@ -345,6 +360,18 @@ mod tests {
             ],
             e(ExprKind::Tuple(vec![local(4), p_0])),
         );
+        assert_eq!(format!("{body:?}"), format!("{expected:?}"));
+    }
+
+    /// An unread path binding such as `tail_calls`'s unread-slot disposal
+    /// (`let x_unread = x;`) must stay in the block so `middle::rc` can drop
+    /// it on merged loop entries.
+    #[test]
+    fn unread_path_binding_is_kept() {
+        // p = 0, unread = 1
+        let mut body = block(vec![let_(1, local(0))], e(ExprKind::Tuple(vec![])));
+        let expected = body.clone();
+        forward_body(&mut body);
         assert_eq!(format!("{body:?}"), format!("{expected:?}"));
     }
 }

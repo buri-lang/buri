@@ -1613,7 +1613,7 @@ impl Printer {
             Expr::Unary { op, operand } => {
                 self.out.push_str(op.text());
                 // `- -x` must not print as `--x`.
-                if matches!(op, UnOp::Neg) && starts_with_sign(operand) {
+                if matches!(op, UnOp::Neg) && starts_with_sign(operand, 13) {
                     self.out.push(' ');
                 }
                 self.expr(operand, 13);
@@ -1623,10 +1623,12 @@ impl Printer {
                 self.expr(lhs, p);
                 self.out.push_str(op.text());
                 // `a - -b` and `a + +b` need the space back — `starts_with_sign`
-                // says which right operands begin with one, and a negative
-                // `BigInt` literal is one of them: `0n - -1n` printed as
-                // `0n--1n` is the decrement operator and does not parse.
-                let needs_space = matches!(op, BinOp::Sub | BinOp::Add) && starts_with_sign(rhs);
+                // checks the leftmost printed token of `rhs` at precedence
+                // `p + 1`, including higher-precedence chains such as
+                // `a - (-9n % 1000n)` which prints as `a - -9n%1000n` rather
+                // than `a--9n%1000n` (the decrement operator, a syntax error).
+                let needs_space =
+                    matches!(op, BinOp::Sub | BinOp::Add) && starts_with_sign(rhs, p + 1);
                 if needs_space {
                     self.out.push(' ');
                 }
@@ -1713,12 +1715,28 @@ impl Printer {
     }
 }
 
-fn starts_with_sign(e: &Expr) -> bool {
+fn starts_with_sign(e: &Expr, parent_prec: u8) -> bool {
+    let prec = match e {
+        Expr::Num(F64(n)) => number_prec(*n, &number(*n)),
+        _ => e.prec(),
+    };
+    if prec < parent_prec {
+        // Printed inside `(...)`, so it begins with `(`.
+        return false;
+    }
     match e {
         // `-0` too: `a - -0` printed as `a--0` is a decrement.
         Expr::Num(F64(n)) => n.is_sign_negative() && !n.is_nan(),
         Expr::BigInt(s) => s.starts_with('-'),
         Expr::Unary { op: UnOp::Neg, .. } => true,
+        // Higher-precedence binary, postfix, conditional, or assignment
+        // expressions print without outer parens, so check their leftmost token
+        // (e.g. `a - (-9n % 1000n)` prints as `a - -9n%1000n`, not `a--9n%1000n`).
+        Expr::Binary { op, lhs, .. } => starts_with_sign(lhs, op.prec()),
+        Expr::Member { obj, .. } | Expr::Index { obj, .. } => starts_with_sign(obj, 16),
+        Expr::Call { callee, .. } => starts_with_sign(callee, 16),
+        Expr::Cond { test, .. } => starts_with_sign(test, 3),
+        Expr::Assign { target, .. } => starts_with_sign(target, 16),
         _ => false,
     }
 }
@@ -5519,6 +5537,29 @@ mod shared_constant_tests {
         assert!(
             printed.contains("return 3;"),
             "did not read through: {printed}"
+        );
+    }
+
+    #[test]
+    fn sub_of_negative_bigint_remainder_separates_minus_tokens() {
+        let rhs = Expr::Binary {
+            op: BinOp::Rem,
+            lhs: Box::new(Expr::BigInt("-9".into())),
+            rhs: Box::new(Expr::BigInt("1000".into())),
+        };
+        let expr = Expr::Binary {
+            op: BinOp::Sub,
+            lhs: Box::new(Expr::ident("x")),
+            rhs: Box::new(rhs),
+        };
+        let printed = print(&[Stmt::Return(Some(expr))], false);
+        assert!(
+            !printed.contains("--"),
+            "subtraction fused into decrement token: {printed}"
+        );
+        assert!(
+            printed.contains("x- -9n%1000n"),
+            "unexpected printed subtraction: {printed}"
         );
     }
 }
