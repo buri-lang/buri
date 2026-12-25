@@ -1528,7 +1528,6 @@ impl Printer {
                 match then.as_slice() {
                     [only]
                         if self.compact
-                            && can_omit_braces(only)
                             && (else_.is_empty() || !matches!(only, Stmt::If { .. })) =>
                     {
                         self.stmt(only);
@@ -1553,7 +1552,7 @@ impl Printer {
                             let inner = std::mem::replace(&mut self.out, saved);
                             self.out.push_str(inner.trim_start());
                         }
-                        [only] if self.compact && can_omit_braces(only) => {
+                        [only] if self.compact => {
                             let space_pos = self.out.len();
                             self.out.push(' ');
                             self.stmt(only);
@@ -1584,7 +1583,7 @@ impl Printer {
                 self.expr(cond, 0);
                 self.out.push(')');
                 match body.as_slice() {
-                    [only] if self.compact && can_omit_braces(only) => {
+                    [only] if self.compact => {
                         self.stmt(only);
                     }
                     _ => {
@@ -1896,14 +1895,6 @@ impl Printer {
         }
         self.out.push_str("=>");
     }
-}
-
-/// Whether `s` is legal as the braceless single-statement body of `if`/`else`/`while`.
-fn can_omit_braces(s: &Stmt) -> bool {
-    !matches!(
-        s,
-        Stmt::Var { .. } | Stmt::Func { .. } | Stmt::Raw(_) | Stmt::RawDecl(_) | Stmt::Block(_)
-    )
 }
 
 fn starts_with_sign(e: &Expr) -> bool {
@@ -2383,11 +2374,11 @@ impl Rewrite for Fold<'_> {
                     }
                 }
                 // `$str_format(c, t)` is the identity `t` whenever `c` is pure.
-                if matches!(callee.as_ref(), Expr::Ident(name) if name == "$str_format") {
-                    if let [c, t] = args.as_mut_slice() {
-                        if c.is_pure() {
-                            return std::mem::replace(t, Expr::Null);
-                        }
+                if let [c, t] = args.as_mut_slice() {
+                    if c.is_pure()
+                        && matches!(callee.as_ref(), Expr::Ident(name) if name == "$str_format")
+                    {
+                        return std::mem::replace(t, Expr::Null);
                     }
                 }
                 Expr::Call { callee, args }
@@ -4662,9 +4653,6 @@ fn merge_identical_sccs(stmts: Vec<Stmt>, roots: &[String], places: &Places) -> 
     drop(fn_stmts);
     drop(fn_index);
     drop(pinned);
-    if drop_stmt.is_empty() {
-        return stmts;
-    }
     let mut out: Vec<Stmt> = stmts
         .into_iter()
         .enumerate()
@@ -4918,8 +4906,8 @@ fn reachable(stmts: &[Stmt], roots: &[String]) -> (Vec<bool>, usize) {
 fn dependent_push_target(s: &Stmt) -> Option<&str> {
     match s {
         Stmt::Expr(Expr::Call { callee, .. }) => match callee.as_ref() {
-            Expr::Member { obj, prop } if prop == "push" => match obj.as_ref() {
-                Expr::Ident(name) if name.starts_with("$D") => Some(name.as_str()),
+            Expr::Member { obj, .. } => match obj.as_ref() {
+                Expr::Ident(name) => Some(name.as_str()),
                 _ => None,
             },
             _ => None,
@@ -5350,17 +5338,11 @@ fn mangle_program(mut stmts: Vec<Stmt>, roots: &[String]) -> Vec<Stmt> {
         } else {
             &mut normal_counter
         };
-        let candidate = loop {
-            let c = short_name(*counter);
-            *counter = counter.saturating_add(1);
-            if !RESERVED.contains(&c.as_str())
-                && !untouchable.contains(c.as_str())
-                && !used_short.contains(c.as_str())
-                && (!touched_by_raw || !raw_blocked.contains(c.as_str()))
-            {
-                break c;
-            }
-        };
+        let candidate = next_ident(counter, |c| {
+            !untouchable.contains(c)
+                && !used_short.contains(c)
+                && (!touched_by_raw || !raw_blocked.contains(c))
+        });
         used_short.insert(candidate.clone());
         map.insert(g, candidate);
     }
@@ -5459,26 +5441,17 @@ fn scan_js_range<'a>(
             ) =>
             {
                 i = i.saturating_add(1);
-                let mut in_class = false;
                 let mut esc = false;
-                while let Some(&ch) = b.get(i) {
+                while b.get(i).is_some_and(|&ch| {
+                    let stop = !esc && ch == b'/';
+                    esc = !esc && ch == b'\\';
+                    !stop
+                }) {
                     i = i.saturating_add(1);
-                    if esc {
-                        esc = false;
-                        continue;
-                    }
-                    match ch {
-                        b'\\' => esc = true,
-                        b'[' => in_class = true,
-                        b']' => in_class = false,
-                        b'/' if !in_class => {
-                            while b.get(i).is_some_and(u8::is_ascii_alphabetic) {
-                                i = i.saturating_add(1);
-                            }
-                            break;
-                        }
-                        _ => {}
-                    }
+                }
+                i = i.saturating_add(1);
+                while b.get(i).is_some_and(u8::is_ascii_alphabetic) {
+                    i = i.saturating_add(1);
                 }
                 last_sig = b')';
             }
@@ -5486,13 +5459,14 @@ fn scan_js_range<'a>(
                 let quote = c;
                 i = i.saturating_add(1);
                 let mut esc = false;
-                while let Some(&ch) = b.get(i) {
-                    i = i.saturating_add(1);
-                    if !esc && ch == quote {
-                        break;
-                    }
+                while b.get(i).is_some_and(|&ch| {
+                    let stop = !esc && ch == quote;
                     esc = !esc && ch == b'\\';
+                    !stop
+                }) {
+                    i = i.saturating_add(1);
                 }
+                i = i.saturating_add(1);
                 last_sig = b')';
             }
             b'`' => {
@@ -5537,11 +5511,10 @@ fn scan_js_template<'a>(
 ) -> usize {
     let b = src.get(..end).unwrap_or(src).as_bytes();
     let mut i = start.saturating_add(1);
-    while let Some(&c) = b.get(i) {
-        match c {
-            b'\\' => i = i.saturating_add(2),
-            b'`' => return i.saturating_add(1),
-            b'$' if b.get(i.saturating_add(1)) == Some(&b'{') => {
+    while b.get(i).is_some_and(|&c| c != b'`') {
+        match b.get(i).copied() {
+            Some(b'\\') => i = i.saturating_add(2),
+            Some(b'$') => {
                 let expr_start = i.saturating_add(2);
                 i = expr_start;
                 while b.get(i).is_some_and(|&ch| ch != b'}') {
@@ -5553,7 +5526,7 @@ fn scan_js_template<'a>(
             _ => i = i.saturating_add(1),
         }
     }
-    end
+    i.saturating_add(1)
 }
 
 /// Rewrites `$`-prefixed global references in a `RawDecl` source string using
@@ -5715,20 +5688,22 @@ impl Rewrite for Rename<'_, '_> {
 #[derive(Default, Clone)]
 struct Counter(usize);
 
+fn next_ident(counter: &mut usize, mut ok: impl FnMut(&str) -> bool) -> String {
+    loop {
+        let candidate = short_name(*counter);
+        *counter = counter.saturating_add(1);
+        if !RESERVED.contains(&candidate.as_str()) && ok(&candidate) {
+            return candidate;
+        }
+    }
+}
+
 /// A local's short name, avoiding only reserved words, globals referenced in
 /// this top-level statement, and outer locals already in scope.
 fn fresh_local(original: &str, scope: &mut Scope, counter: &mut Counter) -> String {
-    let candidate = loop {
-        let candidate = short_name(counter.0);
-        counter.0 = counter.0.saturating_add(1);
-        if RESERVED.contains(&candidate.as_str())
-            || scope.blocked.contains(&candidate)
-            || scope.local_names.contains(&candidate)
-        {
-            continue;
-        }
-        break candidate;
-    };
+    let candidate = next_ident(&mut counter.0, |c| {
+        !scope.blocked.contains(c) && !scope.local_names.contains(c)
+    });
     scope.bind(original, candidate.clone());
     candidate
 }

@@ -195,7 +195,7 @@ export fn main(host: NodeHost): Result<(), Str> {
     let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
     let n = 4.0;
     let e1 = pingA(n);
-    let e2 = pingB(n);
+    let e2 = pongB(n);
     let e3 = pingC(n);
     let s = alpha1(n) + alpha2(n);
     let p = match (pick(0)) {
