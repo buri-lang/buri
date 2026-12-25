@@ -669,9 +669,8 @@ test "a listing holds what is under the directory and nothing whose name only st
     ]);
 }
 
-test "a listing is in UTF-16 order, whatever order the files were written in" {
-    // `ｚ` is past the surrogates and `😀` is two of them, so code-unit order
-    // puts the emoji first where byte order would not.
+test "a listing is in Unicode scalar order, whatever order the files were written in" {
+    // `ｚ` (U+FF5A) is below `😀` (U+1F600) in Unicode scalar (and UTF-8 byte) order.
     let files = disk();
     let ctx = context {
         Allocator: alloc(),
@@ -688,8 +687,8 @@ test "a listing is in UTF-16 order, whatever order the files were written in" {
         "Z",
         "z",
         "é",
-        "😀",
         "ｚ",
+        "😀",
     ]);
 }
 

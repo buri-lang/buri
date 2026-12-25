@@ -1,8 +1,8 @@
 error: `Never` can never be built: it has no variants [unconstructible-type]
- --> cmd/enum_with_no_variants/main.buri:8:1
+ --> cmd/enum_with_no_variants/main.buri:8:6
   |
 8 | enum Never {}
-  | ^^^^^^^^^^^^^
+  |      ^^^^^
   |
   = fix: give `Never` a variant, or use `()` where a type needs no information
 
@@ -17,9 +17,9 @@ error: `Never` can never be built: it has no variants [unconstructible-type]
     whose error type can't be built.
 
 error: `Empty` can never be built: it has no variants [unconstructible-type]
-  --> cmd/enum_with_no_variants/main.buri:10:1
+  --> cmd/enum_with_no_variants/main.buri:10:6
    |
 10 | enum Empty<T> {}
-   | ^^^^^^^^^^^^^^^^
+   |      ^^^^^
    |
    = fix: give `Empty` a variant, or use `()` where a type needs no information

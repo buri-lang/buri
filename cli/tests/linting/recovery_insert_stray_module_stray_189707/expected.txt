@@ -1,0 +1,7 @@
+error: unexpected `@` [stray-token]
+ --> lib/recovery_insert_stray_module_stray_189707/lib.buri:1:17
+  |
+1 | export fn spare(@ ): Int {
+  |                 ^
+  |
+  = fix: delete it

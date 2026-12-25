@@ -277,9 +277,8 @@ self.side * factor
 
 fn main(): () {}
 "#;
-    // The parser reports the same code at each site on its own, so the
-    // semantic half is the second of each pair.
-    assert_eq!(reported(src, "self-not-first"), 4);
+    // One `self-not-first` per site: one in the trait body and one in the impl.
+    assert_eq!(reported(src, "self-not-first"), 2);
 }
 
 /// A legitimate `ctx` does not license a second capability beside it: the

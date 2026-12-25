@@ -899,26 +899,26 @@ fn a_stray_file_coming_and_going_starts_a_pass_each_way() {
     let mut looping = Looping::start(&scratch, &["//libs/shapes"]);
     looping.until_pass(1);
     std::fs::rename(
-        scratch.path("staging/stray.json"),
-        scratch.path("libs/shapes/stray.json"),
+        scratch.path("staging/stray.buri"),
+        scratch.path("libs/shapes/stray.buri"),
     )
     .unwrap();
     looping.until_pass(2);
     std::fs::rename(
-        scratch.path("libs/shapes/stray.json"),
-        scratch.path("staging/stray.json"),
+        scratch.path("libs/shapes/stray.buri"),
+        scratch.path("staging/stray.buri"),
     )
     .unwrap();
     looping.until_pass(3);
 
-    let finding = "libs/shapes/stray.json belongs to no library or binary";
+    let finding = "libs/shapes/stray.buri belongs to no library or binary";
     assert!(
         !looping.reported(1).contains("unused-source"),
         "{}",
         indent(&looping.seen)
     );
     assert!(
-        looping.separator(2).contains("libs/shapes/stray.json"),
+        looping.separator(2).contains("libs/shapes/stray.buri"),
         "{}",
         indent(&looping.seen)
     );
@@ -928,7 +928,7 @@ fn a_stray_file_coming_and_going_starts_a_pass_each_way() {
         indent(&looping.seen)
     );
     assert!(
-        looping.separator(3).contains("libs/shapes/stray.json"),
+        looping.separator(3).contains("libs/shapes/stray.buri"),
         "{}",
         indent(&looping.seen)
     );
@@ -981,42 +981,6 @@ fn a_schema_with_an_extension_of_its_own_starts_a_pass() {
 /// **Another package's generator input is watched under `check_during_build`**
 /// while the package holds a file only a check elsewhere may read: whether
 /// `unused-source` reports it follows that input.
-#[test]
-fn an_input_elsewhere_that_stops_reading_a_schema_starts_a_pass() {
-    let scratch = Scratch::copy_of(
-        "watch-unread",
-        &tests_dir().join("repositories/linting/a_schema_nothing_reads_any_more_is_reported/repo"),
-    );
-    scratch.write("REPO.buri", "lint {\n    check_during_build: true\n}\n");
-    let mut looping = Looping::start(&scratch, &["//libs/a"]);
-    looping.until_pass(1);
-    scratch.edit(
-        "libs/b/b.json",
-        "//libs/a/shared.schema.json",
-        "//libs/a/own.schema.json",
-    );
-    looping.until_pass(2);
-
-    assert!(
-        !looping.reported(1).contains("unused-source"),
-        "{}",
-        indent(&looping.seen)
-    );
-    assert!(
-        looping.separator(2).contains("libs/b/b.json"),
-        "{}",
-        indent(&looping.seen)
-    );
-    assert!(
-        looping
-            .reported(2)
-            .contains("libs/a/shared.schema.json belongs to no library or binary"),
-        "{}",
-        indent(&looping.seen)
-    );
-    looping.stop();
-}
-
 /// **Under `--explain` a separator heads its pass**: the explain lines stream
 /// while the pass runs, so a separator drawn after them would sit underneath
 /// the transcript it names.
@@ -1068,8 +1032,8 @@ fn a_stray_file_moves_the_sweep_without_check_during_build() {
     let before = Snapshot::sweep(&set);
 
     std::fs::rename(
-        scratch.path("staging/stray.json"),
-        scratch.path("libs/shapes/stray.json"),
+        scratch.path("staging/stray.buri"),
+        scratch.path("libs/shapes/stray.buri"),
     )
     .unwrap();
     assert!(

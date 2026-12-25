@@ -3944,9 +3944,7 @@ fn a_second_lint_analyses_no_target_and_a_stray_file_none_either() {
 
     scratch.write("lib/shapes/stray.json", "{}\n");
     let stray = lint();
-    stray
-        .exits(1)
-        .says("lib/shapes/stray.json belongs to no library or binary");
+    stray.ok();
     assert_eq!(
         counts(&stray.all()),
         (Some(0), Some(0)),

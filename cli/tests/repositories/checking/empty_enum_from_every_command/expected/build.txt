@@ -1,8 +1,8 @@
 error: `Never` can never be built: it has no variants [unconstructible-type]
- --> lib/never/lib.buri:2:1
+ --> lib/never/lib.buri:2:13
   |
 2 | export enum Never {
-  | ^^^^^^^^^^^^^^^^^^^
+  |             ^^^^^
   |
   = fix: give `Never` a variant, or use `()` where a type needs no information
 
@@ -17,9 +17,9 @@ error: `Never` can never be built: it has no variants [unconstructible-type]
     whose error type can't be built.
 
 error: `Box` can never be built: it has no variants [unconstructible-type]
- --> lib/never/lib.buri:6:1
+ --> lib/never/lib.buri:6:13
   |
 6 | export enum Box<T> {
-  | ^^^^^^^^^^^^^^^^^^^^
+  |             ^^^
   |
   = fix: give `Box` a variant, or use `()` where a type needs no information

@@ -2836,7 +2836,10 @@ mod tests {
         let cancel = json::parse(r#"{"method":"$/cancelRequest","params":{"id":7}}"#).unwrap();
         assert!(handle(&mut state, &cancel).is_empty());
 
-        let request = json::parse(r#"{"id":7,"method":"textDocument/hover"}"#).unwrap();
+        let request = json::parse(
+            r#"{"id":7,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///nowhere/x.buri"},"position":{"line":0,"character":0}}}"#,
+        )
+        .unwrap();
         let out = handle(&mut state, &request);
         assert_eq!(
             out[0].at("error.code"),
