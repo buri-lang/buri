@@ -1447,10 +1447,7 @@ impl Printer {
     /// in compact mode.
     fn stmts_block(&mut self, stmts: &[Stmt]) {
         self.stmts(stmts);
-        if self.compact
-            && self.out.ends_with(';')
-            && !matches!(stmts.last(), Some(Stmt::Raw(_) | Stmt::RawDecl(_)))
-        {
+        if self.compact && self.out.ends_with(';') {
             self.out.pop();
         }
     }
@@ -1463,13 +1460,17 @@ impl Printer {
         self.out.push(' ');
         self.expr(e, prec);
         if self.compact {
-            if let Some(&first) = self.out.as_bytes().get(space_pos.saturating_add(1)) {
-                if matches!(
-                    first,
-                    b'(' | b'[' | b'{' | b'!' | b'-' | b'+' | b'~' | b'\'' | b'"'
-                ) {
-                    self.out.remove(space_pos);
-                }
+            let first = self
+                .out
+                .as_bytes()
+                .get(space_pos.saturating_add(1))
+                .copied()
+                .unwrap_or(0);
+            if matches!(
+                first,
+                b'(' | b'[' | b'{' | b'!' | b'-' | b'+' | b'~' | b'\'' | b'"'
+            ) {
+                self.out.remove(space_pos);
             }
         }
     }
@@ -1524,51 +1525,56 @@ impl Printer {
                 self.out.push_str("if(");
                 self.expr(cond, 0);
                 self.out.push(')');
-                let braceless_then = self.compact
-                    && matches!(then.as_slice(), [only] if can_omit_braces(only) && (else_.is_empty() || !ends_with_open_if(only)));
-                if braceless_then {
-                    if let [only] = then.as_slice() {
+                match then.as_slice() {
+                    [only]
+                        if self.compact
+                            && can_omit_braces(only)
+                            && (else_.is_empty() || !matches!(only, Stmt::If { .. })) =>
+                    {
                         self.stmt(only);
                     }
-                } else {
-                    self.out.push('{');
-                    self.depth += 1;
-                    self.stmts_block(then);
-                    self.depth -= 1;
-                    self.nl();
-                    self.out.push('}');
+                    _ => {
+                        self.out.push('{');
+                        self.depth += 1;
+                        self.stmts_block(then);
+                        self.depth -= 1;
+                        self.nl();
+                        self.out.push('}');
+                    }
                 }
                 if !else_.is_empty() {
                     self.out.push_str("else");
                     // `else if` chains stay flat rather than nesting braces.
-                    if let [only @ Stmt::If { .. }] = else_.as_slice() {
-                        self.out.push(' ');
-                        let saved = std::mem::take(&mut self.out);
-                        self.stmt(only);
-                        let inner = std::mem::replace(&mut self.out, saved);
-                        self.out.push_str(inner.trim_start());
-                    } else if self.compact
-                        && matches!(else_.as_slice(), [only] if can_omit_braces(only))
-                    {
-                        if let [only] = else_.as_slice() {
+                    match else_.as_slice() {
+                        [only @ Stmt::If { .. }] => {
+                            self.out.push(' ');
+                            let saved = std::mem::take(&mut self.out);
+                            self.stmt(only);
+                            let inner = std::mem::replace(&mut self.out, saved);
+                            self.out.push_str(inner.trim_start());
+                        }
+                        [only] if self.compact && can_omit_braces(only) => {
                             let space_pos = self.out.len();
                             self.out.push(' ');
                             self.stmt(only);
-                            if let Some(&first) =
-                                self.out.as_bytes().get(space_pos.saturating_add(1))
-                            {
-                                if matches!(first, b'(' | b'[' | b'{') {
-                                    self.out.remove(space_pos);
-                                }
+                            let first = self
+                                .out
+                                .as_bytes()
+                                .get(space_pos.saturating_add(1))
+                                .copied()
+                                .unwrap_or(0);
+                            if matches!(first, b'(' | b'[' | b'{') {
+                                self.out.remove(space_pos);
                             }
                         }
-                    } else {
-                        self.out.push('{');
-                        self.depth += 1;
-                        self.stmts_block(else_);
-                        self.depth -= 1;
-                        self.nl();
-                        self.out.push('}');
+                        _ => {
+                            self.out.push('{');
+                            self.depth += 1;
+                            self.stmts_block(else_);
+                            self.depth -= 1;
+                            self.nl();
+                            self.out.push('}');
+                        }
                     }
                 }
             }
@@ -1577,17 +1583,18 @@ impl Printer {
                 self.out.push_str("while(");
                 self.expr(cond, 0);
                 self.out.push(')');
-                if self.compact && matches!(body.as_slice(), [only] if can_omit_braces(only)) {
-                    if let [only] = body.as_slice() {
+                match body.as_slice() {
+                    [only] if self.compact && can_omit_braces(only) => {
                         self.stmt(only);
                     }
-                } else {
-                    self.out.push('{');
-                    self.depth += 1;
-                    self.stmts_block(body);
-                    self.depth -= 1;
-                    self.nl();
-                    self.out.push('}');
+                    _ => {
+                        self.out.push('{');
+                        self.depth += 1;
+                        self.stmts_block(body);
+                        self.depth -= 1;
+                        self.nl();
+                        self.out.push('}');
+                    }
                 }
             }
             Stmt::Switch { disc, cases } => {
@@ -1831,15 +1838,7 @@ impl Printer {
                 body,
                 is_async,
             } => {
-                if *is_async {
-                    if self.compact && params.len() != 1 {
-                        self.out.push_str("async");
-                    } else {
-                        self.out.push_str("async ");
-                    }
-                }
-                self.arrow_params(params);
-                self.out.push_str("=>");
+                self.arrow_head(params, *is_async);
                 // An arrow body that is an object literal needs parentheses.
                 if matches!(&**body, Expr::Object(_)) {
                     self.out.push('(');
@@ -1854,15 +1853,8 @@ impl Printer {
                 body,
                 is_async,
             } => {
-                if *is_async {
-                    if self.compact && params.len() != 1 {
-                        self.out.push_str("async");
-                    } else {
-                        self.out.push_str("async ");
-                    }
-                }
-                self.arrow_params(params);
-                self.out.push_str("=>{");
+                self.arrow_head(params, *is_async);
+                self.out.push('{');
                 self.depth += 1;
                 self.stmts_block(body);
                 self.depth -= 1;
@@ -1887,7 +1879,14 @@ impl Printer {
         }
     }
 
-    fn arrow_params(&mut self, params: &[String]) {
+    fn arrow_head(&mut self, params: &[String], is_async: bool) {
+        if is_async {
+            if self.compact && params.len() != 1 {
+                self.out.push_str("async");
+            } else {
+                self.out.push_str("async ");
+            }
+        }
         if let [only] = params {
             self.out.push_str(only);
         } else {
@@ -1895,6 +1894,7 @@ impl Printer {
             self.out.push_str(&params.join(","));
             self.out.push(')');
         }
+        self.out.push_str("=>");
     }
 }
 
@@ -1904,18 +1904,6 @@ fn can_omit_braces(s: &Stmt) -> bool {
         s,
         Stmt::Var { .. } | Stmt::Func { .. } | Stmt::Raw(_) | Stmt::RawDecl(_) | Stmt::Block(_)
     )
-}
-
-/// Whether `s`, when printed without braces as the `then` branch of an `if`
-/// that has an `else`, would leave a dangling `if` that captures the `else`.
-fn ends_with_open_if(s: &Stmt) -> bool {
-    match s {
-        Stmt::If { else_, .. } => {
-            else_.is_empty()
-                || matches!(else_.as_slice(), [only] if can_omit_braces(only) && ends_with_open_if(only))
-        }
-        _ => false,
-    }
 }
 
 fn starts_with_sign(e: &Expr) -> bool {
@@ -2358,31 +2346,22 @@ impl Rewrite for Fold<'_> {
         }
         // Collapse trailing `if (c) { return a; } return b;` chains into
         // `return c ? a : b;`.
-        while out.len() >= 2 {
-            let collapsible = matches!(
-                (out.get(out.len().saturating_sub(2)), out.last()),
-                (
-                    Some(Stmt::If {
-                        then,
-                        else_,
-                        ..
-                    }),
-                    Some(Stmt::Return(Some(_)))
-                ) if else_.is_empty() && matches!(then.as_slice(), [Stmt::Return(Some(_))])
-            );
-            if !collapsible {
-                break;
+        if let Some(Stmt::Return(Some(alt_ref))) = out.last_mut() {
+            let mut alt = std::mem::replace(alt_ref, Expr::Null);
+            out.pop();
+            while let Some(Stmt::If { cond, then, else_ }) = out.last_mut() {
+                if !else_.is_empty() {
+                    break;
+                }
+                let [Stmt::Return(Some(cons))] = then.as_mut_slice() else {
+                    break;
+                };
+                let cond = std::mem::replace(cond, Expr::Null);
+                let cons = std::mem::replace(cons, Expr::Null);
+                out.pop();
+                alt = Expr::cond(cond, cons, alt);
             }
-            let Some(Stmt::Return(Some(alt))) = out.pop() else {
-                break;
-            };
-            let Some(Stmt::If { cond, mut then, .. }) = out.pop() else {
-                break;
-            };
-            let Some(Stmt::Return(Some(cons))) = then.pop() else {
-                break;
-            };
-            out.push(Stmt::Return(Some(Expr::cond(cond, cons, alt))));
+            out.push(Stmt::Return(Some(alt)));
         }
         out
     }
@@ -2404,12 +2383,11 @@ impl Rewrite for Fold<'_> {
                     }
                 }
                 // `$str_format(c, t)` is the identity `t` whenever `c` is pure.
-                if args.len() == 2
-                    && matches!(callee.as_ref(), Expr::Ident(name) if name == "$str_format")
-                    && args.first().is_some_and(Expr::is_pure)
-                {
-                    if let Some(t) = args.pop() {
-                        return t;
+                if matches!(callee.as_ref(), Expr::Ident(name) if name == "$str_format") {
+                    if let [c, t] = args.as_mut_slice() {
+                        if c.is_pure() {
+                            return std::mem::replace(t, Expr::Null);
+                        }
                     }
                 }
                 Expr::Call { callee, args }
@@ -4407,9 +4385,9 @@ impl<'a> Canonicalizer<'a> {
         let id = self.next_local;
         self.next_local = self.next_local.saturating_add(1);
         let canon = format!("$l{id}");
-        if let Some(top) = self.scopes.last_mut() {
-            top.insert(orig.to_string(), canon.clone());
-        }
+        self.scopes
+            .last_mut()
+            .map(|top| top.insert(orig.to_string(), canon.clone()));
         canon
     }
 
@@ -4518,40 +4496,29 @@ fn merge_identical_alpha(stmts: Vec<Stmt>, roots: &[String], places: &Places) ->
     let mut pinned: HashSet<&str> = roots.iter().map(String::as_str).collect();
     raw_idents(&stmts, &mut pinned);
 
-    let key = |s: &Stmt| -> Option<CanonFunc> {
-        match s {
-            Stmt::Func {
-                name,
-                params,
-                body,
-                is_async,
-            } if !pinned.contains(name.as_str()) => {
-                Some(Canonicalizer::func(name, params, body, *is_async, &[]))
-            }
-            _ => None,
-        }
-    };
-    let keys: Vec<Option<CanonFunc>> = stmts.iter().map(key).collect();
-
-    let mut first: HashMap<_, usize> = HashMap::default();
-    let mut drop_stmt = vec![false; stmts.len()];
+    let mut first: HashMap<(CanonFunc, &[crate::diagnostics::Span]), &str> = HashMap::default();
+    let mut drop_stmt: HashSet<usize> = HashSet::default();
     let mut alias: HashMap<String, String> = HashMap::default();
-    for (i, k) in keys.into_iter().enumerate() {
-        let Some(k) = k else { continue };
-        let name = match stmts.get(i) {
-            Some(Stmt::Func { name, .. }) => name.as_str(),
-            _ => continue,
+    for (i, s) in stmts.iter().enumerate() {
+        let Stmt::Func {
+            name,
+            params,
+            body,
+            is_async,
+        } = s
+        else {
+            continue;
         };
-        let p = places.of.get(name).map_or(&[][..], Vec::as_slice);
-        if let Some(&w) = first.get(&(k.clone(), p)) {
-            if let Some(Stmt::Func { name: wname, .. }) = stmts.get(w) {
-                alias.insert(name.to_string(), wname.clone());
-                if let Some(slot) = drop_stmt.get_mut(i) {
-                    *slot = true;
-                }
-            }
+        if pinned.contains(name.as_str()) {
+            continue;
+        }
+        let k = Canonicalizer::func(name, params, body, *is_async, &[]);
+        let p = places.of.get(name.as_str()).map_or(&[][..], Vec::as_slice);
+        if let Some(&wname) = first.get(&(k.clone(), p)) {
+            alias.insert(name.clone(), wname.to_string());
+            drop_stmt.insert(i);
         } else {
-            first.insert((k, p), i);
+            first.insert((k, p), name.as_str());
         }
     }
     drop(first);
@@ -4563,8 +4530,7 @@ fn merge_identical_alpha(stmts: Vec<Stmt>, roots: &[String], places: &Places) ->
     let mut out: Vec<Stmt> = stmts
         .into_iter()
         .enumerate()
-        .filter(|(i, _)| !drop_stmt.get(*i).copied().unwrap_or(false))
-        .map(|(_, s)| s)
+        .filter_map(|(i, s)| (!drop_stmt.contains(&i)).then_some(s))
         .collect();
     rename_idents(&mut out, &mut |name| {
         if let Some(winner) = alias.get(name.as_str()) {
@@ -4580,20 +4546,40 @@ fn merge_identical_sccs(stmts: Vec<Stmt>, roots: &[String], places: &Places) -> 
     let mut pinned: HashSet<&str> = roots.iter().map(String::as_str).collect();
     raw_idents(&stmts, &mut pinned);
 
+    #[derive(Clone, Copy)]
+    struct FnInfo<'a> {
+        idx: usize,
+        name: &'a str,
+        params: &'a [String],
+        body: &'a [Stmt],
+        is_async: bool,
+    }
     let mut fn_index: HashMap<&str, usize> = HashMap::default();
-    let mut fn_stmts: Vec<usize> = Vec::new();
+    let mut fn_stmts: Vec<FnInfo<'_>> = Vec::new();
     for (idx, s) in stmts.iter().enumerate() {
-        if let Stmt::Func { name, .. } = s {
+        if let Stmt::Func {
+            name,
+            params,
+            body,
+            is_async,
+        } = s
+        {
             if !pinned.contains(name.as_str()) {
                 fn_index.insert(name.as_str(), fn_stmts.len());
-                fn_stmts.push(idx);
+                fn_stmts.push(FnInfo {
+                    idx,
+                    name: name.as_str(),
+                    params: params.as_slice(),
+                    body: body.as_slice(),
+                    is_async: *is_async,
+                });
             }
         }
     }
     let mut adj: Vec<HashSet<usize>> = Vec::with_capacity(fn_stmts.len());
-    for &stmt_idx in &fn_stmts {
+    for info in &fn_stmts {
         let mut refs = HashSet::default();
-        if let Some(s) = stmts.get(stmt_idx) {
+        for s in info.body {
             collect_idents_in(s, &mut refs);
         }
         adj.push(
@@ -4605,9 +4591,9 @@ fn merge_identical_sccs(stmts: Vec<Stmt>, roots: &[String], places: &Places) -> 
 
     // Find mutual pairs (a, b) with a < b where a calls b and b calls a.
     let mut pairs: Vec<(usize, usize)> = Vec::new();
-    let mut paired = vec![false; fn_stmts.len()];
+    let mut paired: HashSet<usize> = HashSet::default();
     for a in 0..fn_stmts.len() {
-        if paired.get(a).copied().unwrap_or(false) {
+        if paired.contains(&a) {
             continue;
         }
         let mut peers: Vec<usize> = adj
@@ -4615,20 +4601,12 @@ fn merge_identical_sccs(stmts: Vec<Stmt>, roots: &[String], places: &Places) -> 
             .into_iter()
             .flatten()
             .copied()
-            .filter(|&b| {
-                b > a
-                    && !paired.get(b).copied().unwrap_or(false)
-                    && adj.get(b).is_some_and(|e| e.contains(&a))
-            })
+            .filter(|&b| b > a && adj.get(b).is_some_and(|e| e.contains(&a)))
             .collect();
         peers.sort_unstable();
         if let Some(&b) = peers.first() {
-            if let Some(slot) = paired.get_mut(a) {
-                *slot = true;
-            }
-            if let Some(slot) = paired.get_mut(b) {
-                *slot = true;
-            }
+            paired.insert(a);
+            paired.insert(b);
             pairs.push((a, b));
         }
     }
@@ -4636,59 +4614,54 @@ fn merge_identical_sccs(stmts: Vec<Stmt>, roots: &[String], places: &Places) -> 
         return stmts;
     }
 
-    let fn_parts = |fn_i: usize| -> (&str, &[String], &[Stmt], bool) {
-        let stmt_idx = fn_stmts.get(fn_i).copied().unwrap_or(0);
-        match stmts.get(stmt_idx) {
-            Some(Stmt::Func {
-                name,
-                params,
-                body,
-                is_async,
-            }) => (name.as_str(), params.as_slice(), body.as_slice(), *is_async),
-            _ => ("", &[], &[], false),
-        }
-    };
-
-    let mut seen: HashMap<(CanonFunc, CanonFunc), (usize, usize)> = HashMap::default();
+    let places_of = |name: &str| places.of.get(name).map_or(&[][..], Vec::as_slice);
+    let mut seen: HashMap<_, (&str, &str)> = HashMap::default();
     let mut drop_stmt: HashSet<usize> = HashSet::default();
     let mut alias: HashMap<String, String> = HashMap::default();
 
+    let empty = FnInfo {
+        idx: 0,
+        name: "",
+        params: &[],
+        body: &[],
+        is_async: false,
+    };
     for (a, b) in pairs {
-        let (na, pa, ba, aa) = fn_parts(a);
-        let (nb, pb, bb, ab) = fn_parts(b);
-        let scc_ab = [(na, 0), (nb, 1)];
+        let fa = fn_stmts.get(a).copied().unwrap_or(empty);
+        let fb = fn_stmts.get(b).copied().unwrap_or(empty);
+        let scc_ab = [(fa.name, 0), (fb.name, 1)];
         let key_ab = (
-            Canonicalizer::func(na, pa, ba, aa, &scc_ab),
-            Canonicalizer::func(nb, pb, bb, ab, &scc_ab),
+            Canonicalizer::func(fa.name, fa.params, fa.body, fa.is_async, &scc_ab),
+            places_of(fa.name),
+            Canonicalizer::func(fb.name, fb.params, fb.body, fb.is_async, &scc_ab),
+            places_of(fb.name),
         );
-        let scc_ba = [(nb, 0), (na, 1)];
+        let scc_ba = [(fb.name, 0), (fa.name, 1)];
         let key_ba = (
-            Canonicalizer::func(nb, pb, bb, ab, &scc_ba),
-            Canonicalizer::func(na, pa, ba, aa, &scc_ba),
+            Canonicalizer::func(fb.name, fb.params, fb.body, fb.is_async, &scc_ba),
+            places_of(fb.name),
+            Canonicalizer::func(fa.name, fa.params, fa.body, fa.is_async, &scc_ba),
+            places_of(fa.name),
         );
-        let matched = if let Some(&(wa, wb)) = seen.get(&key_ab) {
-            Some(((wa, wb), (a, b)))
-        } else if let Some(&(wa, wb)) = seen.get(&key_ba) {
-            Some(((wa, wb), (b, a)))
+        if let Some(&(wna, wnb)) = seen.get(&key_ab) {
+            alias.insert(fa.name.to_string(), wna.to_string());
+            alias.insert(fb.name.to_string(), wnb.to_string());
+            drop_stmt.insert(fa.idx);
+            drop_stmt.insert(fb.idx);
+        } else if let Some(&(wna, wnb)) = seen.get(&key_ba) {
+            alias.insert(fb.name.to_string(), wna.to_string());
+            alias.insert(fa.name.to_string(), wnb.to_string());
+            drop_stmt.insert(fa.idx);
+            drop_stmt.insert(fb.idx);
         } else {
-            seen.insert(key_ab, (a, b));
-            None
-        };
-        if let Some(((wa, wb), (la, lb))) = matched {
-            let (wna, _, _, _) = fn_parts(wa);
-            let (wnb, _, _, _) = fn_parts(wb);
-            let (lna, _, _, _) = fn_parts(la);
-            let (lnb, _, _, _) = fn_parts(lb);
-            if places.of.get(wna) == places.of.get(lna) && places.of.get(wnb) == places.of.get(lnb)
-            {
-                alias.insert(lna.to_string(), wna.to_string());
-                alias.insert(lnb.to_string(), wnb.to_string());
-                drop_stmt.insert(fn_stmts.get(la).copied().unwrap_or(0));
-                drop_stmt.insert(fn_stmts.get(lb).copied().unwrap_or(0));
-            }
+            seen.insert(key_ab, (fa.name, fb.name));
         }
     }
 
+    drop(seen);
+    drop(fn_stmts);
+    drop(fn_index);
+    drop(pinned);
     if drop_stmt.is_empty() {
         return stmts;
     }
@@ -4929,21 +4902,12 @@ fn reachable(stmts: &[Stmt], roots: &[String]) -> (Vec<bool>, usize) {
         }
         match stmts.get(i) {
             Some(Stmt::Func { body, .. }) => body.iter().for_each(|st| refs.stmt(st)),
-            Some(Stmt::Var { init: Some(e), .. }) => refs.expr(e),
+            Some(Stmt::Var { init: Some(e), .. }) | Some(Stmt::Expr(e)) => refs.expr(e),
             Some(Stmt::RawDecl(decl)) => decl.idents().for_each(|n| refs.name(n)),
             _ => {}
         }
         if let Some(deps) = dependents.get(&i) {
-            for &dep in deps {
-                if let Some(live) = keep.get_mut(dep) {
-                    if !*live {
-                        *live = true;
-                        if let Some(st) = stmts.get(dep) {
-                            refs.stmt(st);
-                        }
-                    }
-                }
-            }
+            refs.found.extend(deps.iter().copied());
         }
     }
     (keep, refs.read)
@@ -4952,19 +4916,16 @@ fn reachable(stmts: &[Stmt], roots: &[String]) -> (Vec<bool>, usize) {
 /// The descriptor name `$Di` when `s` is a top-level `$Di.push(...)`
 /// initializer, which is dead whenever `$Di` itself is unreachable.
 fn dependent_push_target(s: &Stmt) -> Option<&str> {
-    let Stmt::Expr(Expr::Call { callee, .. }) = s else {
-        return None;
-    };
-    let Expr::Member { obj, prop } = callee.as_ref() else {
-        return None;
-    };
-    if prop != "push" {
-        return None;
+    match s {
+        Stmt::Expr(Expr::Call { callee, .. }) => match callee.as_ref() {
+            Expr::Member { obj, prop } if prop == "push" => match obj.as_ref() {
+                Expr::Ident(name) if name.starts_with("$D") => Some(name.as_str()),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
     }
-    let Expr::Ident(name) = obj.as_ref() else {
-        return None;
-    };
-    name.starts_with("$D").then_some(name.as_str())
 }
 
 /// The name a top-level declaration binds.
@@ -5364,14 +5325,13 @@ fn mangle_program(mut stmts: Vec<Stmt>, roots: &[String]) -> Vec<Stmt> {
     // Collect all manglable top-level declarations (AST + non-pinned RawDecls)
     // and sort by descending reference frequency, tie-broken by AST order.
     let mut globals_list: Vec<(usize, usize, String, bool)> = Vec::new();
-    let mut seen_decl: HashSet<String> = HashSet::default();
     for (order, s) in stmts.iter().enumerate() {
         let name: &str = match s {
             Stmt::Func { name, .. } | Stmt::Var { name, .. } => name.as_str(),
             Stmt::RawDecl(decl) => decl.name,
             _ => continue,
         };
-        if untouchable.contains(name) || !seen_decl.insert(name.to_string()) {
+        if untouchable.contains(name) {
             continue;
         }
         let count = ref_counts.get(name).copied().unwrap_or(0);
@@ -5385,29 +5345,19 @@ fn mangle_program(mut stmts: Vec<Stmt>, roots: &[String]) -> Vec<Stmt> {
     let mut normal_counter = 0usize;
     let mut raw_counter = 0usize;
     for (_, _, g, touched_by_raw) in globals_list {
-        let candidate = if touched_by_raw {
-            loop {
-                let c = short_name(raw_counter);
-                raw_counter = raw_counter.saturating_add(1);
-                if RESERVED.contains(&c.as_str())
-                    || untouchable.contains(c.as_str())
-                    || raw_blocked.contains(c.as_str())
-                    || used_short.contains(c.as_str())
-                {
-                    continue;
-                }
-                break c;
-            }
+        let counter = if touched_by_raw {
+            &mut raw_counter
         } else {
-            loop {
-                let c = short_name(normal_counter);
-                normal_counter = normal_counter.saturating_add(1);
-                if RESERVED.contains(&c.as_str())
-                    || untouchable.contains(c.as_str())
-                    || used_short.contains(c.as_str())
-                {
-                    continue;
-                }
+            &mut normal_counter
+        };
+        let candidate = loop {
+            let c = short_name(*counter);
+            *counter = counter.saturating_add(1);
+            if !RESERVED.contains(&c.as_str())
+                && !untouchable.contains(c.as_str())
+                && !used_short.contains(c.as_str())
+                && (!touched_by_raw || !raw_blocked.contains(c.as_str()))
+            {
                 break c;
             }
         };
@@ -5495,11 +5445,10 @@ fn scan_js_range<'a>(
     end: usize,
     out: &mut Vec<(usize, usize, &'a str)>,
 ) {
-    let b = src.as_bytes();
+    let b = src.get(..end).unwrap_or(src).as_bytes();
     let mut i = start;
     let mut last_sig: u8 = 0;
-    while i < end {
-        let Some(&c) = b.get(i) else { break };
+    while let Some(&c) = b.get(i) {
         match c {
             b' ' | b'\t' | b'\r' | b'\n' => {
                 i = i.saturating_add(1);
@@ -5512,8 +5461,7 @@ fn scan_js_range<'a>(
                 i = i.saturating_add(1);
                 let mut in_class = false;
                 let mut esc = false;
-                while i < end {
-                    let Some(&ch) = b.get(i) else { break };
+                while let Some(&ch) = b.get(i) {
                     i = i.saturating_add(1);
                     if esc {
                         esc = false;
@@ -5524,7 +5472,7 @@ fn scan_js_range<'a>(
                         b'[' => in_class = true,
                         b']' => in_class = false,
                         b'/' if !in_class => {
-                            while i < end && b.get(i).is_some_and(u8::is_ascii_alphabetic) {
+                            while b.get(i).is_some_and(u8::is_ascii_alphabetic) {
                                 i = i.saturating_add(1);
                             }
                             break;
@@ -5538,8 +5486,7 @@ fn scan_js_range<'a>(
                 let quote = c;
                 i = i.saturating_add(1);
                 let mut esc = false;
-                while i < end {
-                    let Some(&ch) = b.get(i) else { break };
+                while let Some(&ch) = b.get(i) {
                     i = i.saturating_add(1);
                     if !esc && ch == quote {
                         break;
@@ -5555,14 +5502,14 @@ fn scan_js_range<'a>(
             _ if ident_byte(c) == IDENT_START => {
                 let tok_start = i;
                 i = i.saturating_add(1);
-                while i < end && b.get(i).is_some_and(|&ch| ident_byte(ch) != 0) {
+                while b.get(i).is_some_and(|&ch| ident_byte(ch) != 0) {
                     i = i.saturating_add(1);
                 }
                 let ident = src.get(tok_start..i).unwrap_or_default();
                 let mut look = i;
-                while look < end
-                    && b.get(look)
-                        .is_some_and(|&ch| matches!(ch, b' ' | b'\t' | b'\r' | b'\n'))
+                while b
+                    .get(look)
+                    .is_some_and(|&ch| matches!(ch, b' ' | b'\t' | b'\r' | b'\n'))
                 {
                     look = look.saturating_add(1);
                 }
@@ -5588,17 +5535,16 @@ fn scan_js_template<'a>(
     end: usize,
     out: &mut Vec<(usize, usize, &'a str)>,
 ) -> usize {
-    let b = src.as_bytes();
+    let b = src.get(..end).unwrap_or(src).as_bytes();
     let mut i = start.saturating_add(1);
-    while i < end {
-        let Some(&c) = b.get(i) else { break };
+    while let Some(&c) = b.get(i) {
         match c {
             b'\\' => i = i.saturating_add(2),
             b'`' => return i.saturating_add(1),
             b'$' if b.get(i.saturating_add(1)) == Some(&b'{') => {
                 let expr_start = i.saturating_add(2);
                 i = expr_start;
-                while i < end && b.get(i) != Some(&b'}') {
+                while b.get(i).is_some_and(|&ch| ch != b'}') {
                     i = i.saturating_add(1);
                 }
                 scan_js_range(src, expr_start, i, out);
@@ -5628,9 +5574,6 @@ fn rewrite_raw_js(src: &str, map: &HashMap<String, String>) -> Option<String> {
     let mut out = String::with_capacity(src.len());
     let mut cursor = 0usize;
     for (start, end, short) in edits {
-        if start < cursor {
-            continue;
-        }
         out.push_str(src.get(cursor..start).unwrap_or_default());
         out.push_str(short);
         cursor = end;

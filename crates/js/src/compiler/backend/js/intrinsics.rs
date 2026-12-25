@@ -536,7 +536,7 @@ impl<'a> Gen<'a> {
                 as_uint_n(to.bits(), wide)
             };
         }
-        if !from.is_bigint() && !to.is_bigint() {
+        if !from.is_bigint() {
             return match to {
                 Prim::U32 => Expr::bin(BinOp::UShr, value, Expr::Num(F64(0.0))),
                 Prim::I32 => Expr::bin(BinOp::BitOr, value, Expr::Num(F64(0.0))),

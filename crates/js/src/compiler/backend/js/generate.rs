@@ -595,7 +595,7 @@ pub fn generate_with(
         for s in stmts.get(desc_start..).unwrap_or_default() {
             javascript::count_const_refs_stmt(s, &mut in_other);
         }
-        for i in 0..n_consts {
+        for (i, slot) in inlined.iter_mut().enumerate() {
             let other = in_other.get(i).copied().unwrap_or(0);
             let c_cnt = in_consts.get(i).copied().unwrap_or(0);
             if other == 0 && c_cnt == 1 {
@@ -608,9 +608,7 @@ pub fn generate_with(
                         }
                     });
                 }
-                if let Some(slot) = inlined.get_mut(i) {
-                    *slot = true;
-                }
+                *slot = true;
             }
         }
     }
