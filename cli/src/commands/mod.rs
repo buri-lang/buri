@@ -34,6 +34,7 @@ pub mod lint;
 /// What the last lint pass found for a target, kept in `.buri/cache` so that a
 /// second run re-analyses only the targets whose closure moved.
 pub mod lint_cache;
+pub mod mutation;
 pub mod query;
 pub mod run;
 pub mod serve;
@@ -307,10 +308,32 @@ pub const FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "mutations",
+        value: Value::Required("<path>"),
+        choices: &[],
+        blurb: "run named mutations from a JSON manifest and verify each is caught by its expected test or proof obligation",
+        global: false,
+        set: |f, v| {
+            f.mutations = v.map(String::from);
+            Ok(())
+        },
+    },
+    Flag {
+        name: "mutation-report",
+        value: Value::Required("<path>"),
+        choices: &[],
+        blurb: "write the machine-readable JSON mutation testing summary to this path",
+        global: false,
+        set: |f, v| {
+            f.mutation_report = v.map(String::from);
+            Ok(())
+        },
+    },
+    Flag {
         name: "format",
         value: Value::Required("<format>"),
         choices: &["human", "markdown", "json"],
-        blurb: "output format for `buri docs`",
+        blurb: "output format (`human`, `json`, or `markdown` for `buri docs`)",
         global: false,
         set: |f, v| {
             f.format = match v {
@@ -433,8 +456,20 @@ pub const COMMANDS: &[Command] = &[
         blurb: "compile and run test suites",
         doc: crate::documentation::embedded::cli::TEST,
         flags: &[
-            "release", "debug", "output", "filter", "force", "explain", "watch", "dense", "update",
-            "jobs", "coverage",
+            "release",
+            "debug",
+            "output",
+            "filter",
+            "force",
+            "explain",
+            "watch",
+            "dense",
+            "update",
+            "jobs",
+            "coverage",
+            "mutations",
+            "mutation-report",
+            "format",
         ],
         run: |args| once(args, test::command_test),
         subcommands: &[],
