@@ -42,17 +42,22 @@ use buri_kernel::exhaustiveness::{
     PatternPool,
 };
 
-/// Deterministic table mapping string literal spellings in one `match` to `u32` keys.
+/// Deterministic table mapping string literal spellings in one `match` to `u32` keys,
+/// plus flags recording whether lowering encountered any array or open-rest array pattern.
 #[derive(Default)]
-struct StrIds(Vec<Name>);
+struct StrIds {
+    names: Vec<Name>,
+    has_array: bool,
+    has_array_rest: bool,
+}
 
 impl StrIds {
     fn intern(&mut self, name: Name) -> u32 {
-        if let Some(pos) = self.0.iter().position(|&existing| existing == name) {
+        if let Some(pos) = self.names.iter().position(|&existing| existing == name) {
             return pos as u32;
         }
-        let id = self.0.len() as u32;
-        self.0.push(name);
+        let id = self.names.len() as u32;
+        self.names.push(name);
         id
     }
 }
@@ -341,11 +346,13 @@ fn lower_picking(
             )
         }
         PatKind::Array { elems, rest, .. } => {
+            strs.has_array = true;
             let subs: Vec<PatternId> = elems
                 .iter()
                 .map(|sub| lower_picking(sub, picks, pool, strs))
                 .collect();
             let ctor = if rest.is_open() {
+                strs.has_array_rest = true;
                 Ctor::ArrayRest(subs.len())
             } else {
                 Ctor::Array(subs.len())
@@ -813,13 +820,7 @@ impl<'a> Ctx<'a> {
         // Nothing above it, so nothing covers it.
         let (&last, earlier) = covering.origin.split_last()?;
         let is_live = |matrix: &Matrix, pat: PatternId| -> bool {
-            if matrix.index.is_none() {
-                let model = SemanticsModel(self.tables);
-                let kernel_matrix = kernel::single_column_matrix(&matrix.rows.heads);
-                kernel::is_useful(&model, self.pool, self.limit, &kernel_matrix, &[pat], types)
-            } else {
-                self.useful(matrix, &[pat], types).is_some()
-            }
+            self.useful(matrix, &[pat], types).is_some()
         };
         if alt.iter().any(|&r| is_live(&covering.matrix, r)) {
             return None;
@@ -850,8 +851,21 @@ impl<'a> Ctx<'a> {
         scan: &mut DeadScan<'t, '_>,
     ) {
         let PatKind::Or(alts) = &node.kind else {
-            for sub in sub_patterns(node) {
-                Self::nested_dead(tables, limit, cover, top, sub, types, scan);
+            match &node.kind {
+                PatKind::Bind { sub: Some(s), .. } => {
+                    Self::nested_dead(tables, limit, cover, top, s, types, scan);
+                }
+                PatKind::Tuple(ps) | PatKind::Array { elems: ps, .. } => {
+                    for sub in ps {
+                        Self::nested_dead(tables, limit, cover, top, sub, types, scan);
+                    }
+                }
+                PatKind::Struct { fields, .. } | PatKind::Variant { fields, .. } => {
+                    for f in fields {
+                        Self::nested_dead(tables, limit, cover, top, &f.pattern, types, scan);
+                    }
+                }
+                _ => {}
             }
             return;
         };
@@ -859,8 +873,11 @@ impl<'a> Ctx<'a> {
             .map(|i| {
                 scan.picks.push((node, i));
                 let lowered = lower_picking(top, &scan.picks, scan.pool, scan.strs);
-                let expanded = kernel::expand_lengths(scan.pool, lowered, limit);
-                let mut out = Vec::new();
+                let expanded = match scan.strs.has_array_rest {
+                    true => kernel::expand_lengths(scan.pool, lowered, limit),
+                    false => lowered,
+                };
+                let mut out = Vec::with_capacity(1);
                 kernel::expand_top_disjuncts(scan.pool, expanded, &mut out);
                 scan.picks.pop();
                 out
@@ -948,20 +965,6 @@ fn alternatives_of<'a>(p: &'a Pattern, out: &mut Vec<&'a Pattern>) {
     }
 }
 
-/// The patterns directly inside `p`.
-fn sub_patterns(p: &Pattern) -> Vec<&Pattern> {
-    match &p.kind {
-        PatKind::Bind { sub, .. } => sub.iter().map(|s| &**s).collect(),
-        PatKind::Tuple(ps) => ps.iter().collect(),
-        PatKind::Struct { fields, .. } | PatKind::Variant { fields, .. } => {
-            fields.iter().map(|f| &f.pattern).collect()
-        }
-        PatKind::Array { elems, .. } => elems.iter().collect(),
-        PatKind::Or(alts) => alts.iter().collect(),
-        _ => Vec::new(),
-    }
-}
-
 /// Whether a match is the common shape, and has nothing to report: arms of
 /// distinct variants or literals that bind at most names, then at most one
 /// catch-all, covering the scrutinee. Every arm of that shape is reachable, so
@@ -1030,20 +1033,29 @@ fn plainly_covered(
         TyDef::Struct { .. } => return false,
     };
     if let Some(variant_count) = finite {
-        let mut tags: Vec<Option<usize>> = Vec::with_capacity(arms.len());
-        for arm in arms {
+        const STACK_CAP: usize = 16;
+        let mut stack = [None; STACK_CAP];
+        let mut heap: Vec<Option<usize>> = Vec::new();
+        let tags: &mut [Option<usize>] = match stack.get_mut(..arms.len()) {
+            Some(slice) => slice,
+            None => {
+                heap.resize(arms.len(), None);
+                &mut heap
+            }
+        };
+        for (slot, arm) in tags.iter_mut().zip(arms) {
             if arm.guard.is_some() {
                 return false;
             }
             match head(&arm.pattern, of) {
                 None => return false,
-                Some(None) => tags.push(None),
-                Some(Some(Key::Variant(v))) => tags.push(Some(v.index())),
-                Some(Some(Key::Bool(b))) => tags.push(Some(usize::from(b))),
+                Some(None) => *slot = None,
+                Some(Some(Key::Variant(v))) => *slot = Some(v.index()),
+                Some(Some(Key::Bool(b))) => *slot = Some(usize::from(b)),
                 Some(Some(_)) => return false,
             }
         }
-        return kernel::plainly_covered_finite(variant_count, &tags);
+        return kernel::plainly_covered_finite(variant_count, tags);
     }
     let mut seen: HashSet<Key<'_>> = HashSet::default();
     let mut caught = false;
@@ -1199,20 +1211,27 @@ pub fn check(inf: &mut Infer<'_, '_>, scrutinee: &Ty, arms: &[typed::Arm], span:
                 .collect()
         })
         .collect();
-    let limit = alternatives
-        .iter()
-        .flatten()
-        .map(|&(_, p)| kernel::length_limit(&pool, p))
-        .max()
-        .unwrap_or(0)
-        .saturating_add(1);
+    let limit = match strs.has_array {
+        true => alternatives
+            .iter()
+            .flatten()
+            .map(|&(_, p)| kernel::length_limit(&pool, p))
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1),
+        false => 1,
+    };
+    let has_array_rest = strs.has_array_rest;
     let alternatives: Vec<Vec<(Span, Vec<PatternId>)>> = alternatives
         .into_iter()
         .map(|alts| {
             alts.into_iter()
                 .map(|(at, low)| {
-                    let expanded = kernel::expand_lengths(&mut pool, low, limit);
-                    let mut rows = Vec::new();
+                    let expanded = match has_array_rest {
+                        true => kernel::expand_lengths(&mut pool, low, limit),
+                        false => low,
+                    };
+                    let mut rows = Vec::with_capacity(1);
                     kernel::expand_top_disjuncts(&pool, expanded, &mut rows);
                     (at, rows)
                 })

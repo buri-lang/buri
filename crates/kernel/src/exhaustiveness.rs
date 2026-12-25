@@ -68,6 +68,7 @@ pub struct PatternPool {
 
 impl PatternPool {
     /// Creates a pool pre-populated with [`PatternId::WILDCARD`] at index `0`.
+    #[inline]
     pub fn new() -> Self {
         Self {
             nodes: vec![PatternNode::Wildcard],
@@ -75,6 +76,7 @@ impl PatternPool {
     }
 
     /// Appends `node` and returns its [`PatternId`].
+    #[inline]
     pub fn push(&mut self, node: PatternNode) -> PatternId {
         let index = self.nodes.len();
         self.nodes.push(node);
@@ -82,6 +84,7 @@ impl PatternPool {
     }
 
     /// Appends a constructor node and returns its [`PatternId`].
+    #[inline]
     pub fn push_constructor(
         &mut self,
         constructor: Constructor,
@@ -94,11 +97,13 @@ impl PatternPool {
     }
 
     /// Appends an alternation node and returns its [`PatternId`].
+    #[inline]
     pub fn push_or(&mut self, alternatives: Vec<PatternId>) -> PatternId {
         self.push(PatternNode::Or(alternatives))
     }
 
     /// Looks up `id`, falling back to [`PatternNode::Wildcard`] if out of range.
+    #[inline]
     pub fn node(&self, id: PatternId) -> &PatternNode {
         self.nodes.get(id.0).unwrap_or(&WILDCARD_NODE)
     }
@@ -129,6 +134,7 @@ pub struct PatternMatrix {
 }
 
 impl PatternMatrix {
+    #[inline]
     pub fn empty() -> Self {
         Self {
             rows: Vec::new(),
@@ -136,6 +142,7 @@ impl PatternMatrix {
         }
     }
 
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty() & (self.bare_rows == 0)
     }
@@ -165,6 +172,7 @@ impl PatternMatrix {
 /// Returns `true` iff every arm is reachable (no duplicates, nothing after a
 /// wildcard, and a wildcard only if at least one variant was not yet covered)
 /// and the arms collectively cover all `0..variant_count` variants.
+#[inline]
 pub fn plainly_covered_finite(variant_count: usize, arms: &[Option<usize>]) -> bool {
     let mut seen: Vec<bool> = Vec::with_capacity(variant_count);
     let mut init_index: usize = 0;
@@ -218,6 +226,7 @@ pub fn plainly_covered_finite(variant_count: usize, arms: &[Option<usize>]) -> b
 }
 
 /// Largest array length mentioned anywhere in `pattern`.
+#[inline]
 pub fn length_limit(pool: &PatternPool, pattern: PatternId) -> usize {
     match pool.node(pattern) {
         PatternNode::Wildcard => 0,
@@ -310,6 +319,7 @@ fn expand_lengths_slice(
 }
 
 /// Flattens top-level `PatternNode::Or` alternations into `out`.
+#[inline]
 pub fn expand_top_disjuncts(pool: &PatternPool, pattern: PatternId, out: &mut Vec<PatternId>) {
     match pool.node(pattern) {
         PatternNode::Or(alternatives) => expand_top_disjuncts_slice(pool, alternatives, 0, out),
@@ -330,6 +340,7 @@ fn expand_top_disjuncts_slice(
 }
 
 /// Reports whether `pattern` mentions `target` at its top level (recursing into `Or`).
+#[inline]
 pub fn head_mentions(pool: &PatternPool, pattern: PatternId, target: Constructor) -> bool {
     match pool.node(pattern) {
         PatternNode::Wildcard => false,
