@@ -4,6 +4,7 @@
 
 /// Preorder/postorder DFS interval dominance check (`a` dominates `b` iff both
 /// are reachable and `[pre_b, post_b]` lies inside `[pre_a, post_a]`).
+#[inline]
 pub fn dom_interval_contains(
     a_reachable: bool,
     b_reachable: bool,
@@ -20,6 +21,7 @@ pub fn dom_interval_contains(
 /// Walks `finger1` and `finger2` up the `idom` array toward the root while
 /// their postorder numbers differ, returning their lowest common dominator
 /// within `fuel` steps (or `None` if an index is out of bounds or fuel runs out).
+#[inline(never)]
 pub fn chk_intersect(
     po: &[usize],
     idom: &[usize],
@@ -119,6 +121,7 @@ pub fn reach_step(
 /// Computes all nodes reachable from `roots` in a finite directed graph encoded
 /// as compressed sparse rows (`adj_offsets` of length `num_nodes + 1`,
 /// `adj_targets` holding outgoing edge targets).
+#[inline(never)]
 pub fn reach_from(
     num_nodes: usize,
     adj_offsets: &[usize],
@@ -250,6 +253,7 @@ fn inhabitation_step_from(
 
 /// Computes the least fixed point of Horn-clause type inhabitation in at most
 /// `num_types` iterations.
+#[inline(never)]
 pub fn inhabitation_fixpoint(
     num_types: usize,
     clause_heads: &[usize],
