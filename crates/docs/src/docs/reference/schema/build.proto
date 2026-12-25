@@ -337,6 +337,11 @@ message Platform {
     // signature, `fn(host: H): Result<(), Str>`.
     string js = 3;
 
+    // Optional handler names exported together on `buri:program` from a single
+    // JS entry module (e.g. `handlers: ["fetch", "scheduled"]`). When omitted,
+    // the entry exports a single handler named after `name`.
+    repeated string handlers = 6;
+
     // Names an output picks between with `variant`. A variant changes how an
     // output is built, never what it may use. A `NATIVE` entry reads its
     // target from one, as `linux-arm64`, and builds the host's where there are
