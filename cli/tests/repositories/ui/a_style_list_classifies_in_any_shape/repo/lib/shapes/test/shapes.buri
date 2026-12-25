@@ -118,7 +118,7 @@ test "a whole Option holding scrim styles built at run time draws as the twin" {
     snapshot(
         ctx,
         "option-built",
-        optionBuilt(signal(ctx, true), [.Padding(.Px(16))]),
+        optionBuilt(ctx, signal(ctx, true), [.Padding(.Px(16))]),
         .Checked,
         [],
     );
@@ -192,7 +192,7 @@ test "scrim styles built at run time draw as the twin" {
     snapshot(
         ctx,
         "list-built",
-        listBuilt(signal(ctx, true), [.Padding(.Px(16))]),
+        listBuilt(ctx, signal(ctx, true), [.Padding(.Px(16))]),
         .Checked,
         [],
     );

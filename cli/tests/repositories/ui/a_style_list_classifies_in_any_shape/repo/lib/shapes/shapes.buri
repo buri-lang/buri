@@ -10,7 +10,7 @@
 // whole `Option` or as the list inside one. The field and heading scenes do
 // the same for a field's `around` and a heading's `styles`.
 
-from "core/alloc" import * as alloc;
+from "platform/effect" import { Allocator };
 from "ui/node" import * as ui;
 from "ui/node" import { Node };
 from "ui/signal" import { Signal };
@@ -180,10 +180,12 @@ export fn optionIf<C>(open: Signal<Bool>, low: Bool, scrim: Option<[Style]>): No
 }
 
 /// A whole `Option` holding a list built at run time.
-export fn optionBuilt<C>(open: Signal<Bool>, rest: [Style]): Node<C> {
-    let scrim: Option<[Style]> = .Some(
-        [Style.AlignCross(.End)].concat(alloc.generalPurpose(), rest),
-    );
+export fn optionBuilt<C: Allocator>(
+    ctx: C,
+    open: Signal<Bool>,
+    rest: [Style],
+): Node<C> {
+    let scrim: Option<[Style]> = .Some([Style.AlignCross(.End)].concat(ctx, rest));
     page(
         ui.dialog({
             isOpen: open,
@@ -283,16 +285,14 @@ export fn listIf<C>(open: Signal<Bool>, low: Bool, scrim: [Style]): Node<C> {
 }
 
 /// A list built at run time.
-export fn listBuilt<C>(open: Signal<Bool>, rest: [Style]): Node<C> {
+export fn listBuilt<C: Allocator>(ctx: C, open: Signal<Bool>, rest: [Style]): Node<C> {
     page(
         ui.dialog({
             isOpen: open,
             label: .Const("Panel"),
             children: [],
             styles: card(),
-            scrimStyles: .Some(
-                [Style.AlignCross(.End)].concat(alloc.generalPurpose(), rest),
-            ),
+            scrimStyles: .Some([Style.AlignCross(.End)].concat(ctx, rest)),
         }),
     )
 }

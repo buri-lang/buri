@@ -16,6 +16,7 @@ from "core/alloc" import * as alloc;
 from "core/alloc" import { Stats };
 from "core/testing/assert" import * as assert;
 from "platform/effect" import { Allocator };
+from "platform/effect/testing" import * as testing;
 
 // --- The model, as arithmetic ------------------------------------------------------
 
@@ -48,7 +49,7 @@ test "a closure environment charges its record" {
 // --- GeneralPurpose ----------------------------------------------------------------
 
 test "a general-purpose allocator counts every request" {
-    let gp = alloc.generalPurpose();
+    let gp = alloc.generalPurpose(testing.alloc());
     let ctx = context {
         Allocator: gp,
     };
@@ -59,7 +60,7 @@ test "a general-purpose allocator counts every request" {
 }
 
 test "a request for nothing is still a request" {
-    let gp = alloc.generalPurpose();
+    let gp = alloc.generalPurpose(testing.alloc());
     let ctx = context {
         Allocator: gp,
     };
@@ -67,18 +68,18 @@ test "a request for nothing is still a request" {
     assert.equal(gp.stats().allocations, 1);
     assert.equal(gp.stats().bytes, 0);
     // So its stats aren't those of an allocator never asked.
-    assert.notEqual(gp.stats(), alloc.generalPurpose().stats());
+    assert.notEqual(gp.stats(), alloc.generalPurpose(testing.alloc()).stats());
 }
 
 test "a fresh allocator starts at zero" {
-    let gp = alloc.generalPurpose();
+    let gp = alloc.generalPurpose(testing.alloc());
     assert.equal(gp.stats().allocations, 0);
     assert.equal(gp.stats().bytes, 0);
 }
 
 test "two general-purpose allocators count separately" {
-    let a = alloc.generalPurpose();
-    let b = alloc.generalPurpose();
+    let a = alloc.generalPurpose(testing.alloc());
+    let b = alloc.generalPurpose(testing.alloc());
     let first = context {
         Allocator: a,
     };
@@ -95,7 +96,7 @@ test "two general-purpose allocators count separately" {
 }
 
 test "stats are a value, and compare as one" {
-    let gp = alloc.generalPurpose();
+    let gp = alloc.generalPurpose(testing.alloc());
     let ctx = context {
         Allocator: gp,
     };
@@ -108,7 +109,7 @@ test "stats render" {
     // `Show` is on `Stats` rather than on the allocators, because SPEC 10.1 says
     // no type may implement both an effect and a trait — an allocator satisfies
     // `Allocator`, so it can satisfy nothing else.
-    let gp = alloc.generalPurpose();
+    let gp = alloc.generalPurpose(testing.alloc());
     let ctx = context {
         Allocator: gp,
     };
@@ -119,7 +120,7 @@ test "stats render" {
 // --- Arena -------------------------------------------------------------------------
 
 test "an arena counts what was charged since it was made" {
-    let a = alloc.arena();
+    let a = alloc.arena(testing.alloc());
     let ctx = context {
         Allocator: a,
     };
@@ -130,8 +131,8 @@ test "an arena counts what was charged since it was made" {
 }
 
 test "an arena per phase attributes without subtracting" {
-    let parse = alloc.arena();
-    let check = alloc.arena();
+    let parse = alloc.arena(testing.alloc());
+    let check = alloc.arena(testing.alloc());
     let parsing = context {
         Allocator: parse,
     };
@@ -148,20 +149,32 @@ test "an arena per phase attributes without subtracting" {
 // --- FixedBuffer -------------------------------------------------------------------
 
 test "a fixed buffer reports its budget and what is left of it" {
-    let budget = alloc.fixedBuffer(alloc.generalPurpose(), 64, fn(buffer) => {
-        buffer.budget
-    });
-    let before = alloc.fixedBuffer(alloc.generalPurpose(), 64, fn(buffer) => {
-        buffer.remaining()
-    });
-    let after = alloc.fixedBuffer(alloc.generalPurpose(), 64, fn(buffer) => {
-        let _ = alloc.allocate(buffer, 24);
-        buffer.remaining()
-    });
-    let bytes = alloc.fixedBuffer(alloc.generalPurpose(), 64, fn(buffer) => {
-        let _ = alloc.allocate(buffer, 24);
-        buffer.stats().bytes
-    });
+    let budget = alloc.fixedBuffer(
+        alloc.generalPurpose(testing.alloc()),
+        64,
+        fn(buffer) => { buffer.budget },
+    );
+    let before = alloc.fixedBuffer(
+        alloc.generalPurpose(testing.alloc()),
+        64,
+        fn(buffer) => { buffer.remaining() },
+    );
+    let after = alloc.fixedBuffer(
+        alloc.generalPurpose(testing.alloc()),
+        64,
+        fn(buffer) => {
+            let _ = alloc.allocate(buffer, 24);
+            buffer.remaining()
+        },
+    );
+    let bytes = alloc.fixedBuffer(
+        alloc.generalPurpose(testing.alloc()),
+        64,
+        fn(buffer) => {
+            let _ = alloc.allocate(buffer, 24);
+            buffer.stats().bytes
+        },
+    );
     assert.equal(budget, .Ok(64));
     assert.equal(before, .Ok(64));
     assert.equal(after, .Ok(40));
@@ -169,20 +182,28 @@ test "a fixed buffer reports its budget and what is left of it" {
 }
 
 test "a request that exactly fills the budget is not an overrun" {
-    let answer = alloc.fixedBuffer(alloc.generalPurpose(), 48, fn(buffer) => {
-        let _ = alloc.allocate(buffer, 16);
-        let _ = alloc.allocate(buffer, 32);
-        buffer.remaining()
-    });
+    let answer = alloc.fixedBuffer(
+        alloc.generalPurpose(testing.alloc()),
+        48,
+        fn(buffer) => {
+            let _ = alloc.allocate(buffer, 16);
+            let _ = alloc.allocate(buffer, 32);
+            buffer.remaining()
+        },
+    );
     assert.equal(answer, .Ok(0));
 }
 
 test "a request past the budget is an error naming the request and the budget" {
-    let answer = alloc.fixedBuffer(alloc.generalPurpose(), 64, fn(buffer) => {
-        let _ = alloc.allocate(buffer, 32);
-        let _ = alloc.allocate(buffer, 40);
-        buffer.remaining()
-    });
+    let answer = alloc.fixedBuffer(
+        alloc.generalPurpose(testing.alloc()),
+        64,
+        fn(buffer) => {
+            let _ = alloc.allocate(buffer, 32);
+            let _ = alloc.allocate(buffer, 40);
+            buffer.remaining()
+        },
+    );
     assert.equal(
         answer,
         .Err("allocation budget exhausted: 40 bytes requested, 32 of 64 already used"),
@@ -190,13 +211,17 @@ test "a request past the budget is an error naming the request and the budget" {
 }
 
 test "the error names the first request that did not fit" {
-    let answer = alloc.fixedBuffer(alloc.generalPurpose(), 64, fn(buffer) => {
-        let _ = alloc.allocate(buffer, 32);
-        let _ = alloc.allocate(buffer, 40);
-        let _ = alloc.allocate(buffer, 8);
-        let _ = alloc.allocate(buffer, 50);
-        buffer.remaining()
-    });
+    let answer = alloc.fixedBuffer(
+        alloc.generalPurpose(testing.alloc()),
+        64,
+        fn(buffer) => {
+            let _ = alloc.allocate(buffer, 32);
+            let _ = alloc.allocate(buffer, 40);
+            let _ = alloc.allocate(buffer, 8);
+            let _ = alloc.allocate(buffer, 50);
+            buffer.remaining()
+        },
+    );
     assert.equal(
         answer,
         .Err("allocation budget exhausted: 40 bytes requested, 32 of 64 already used"),
@@ -204,13 +229,19 @@ test "the error names the first request that did not fit" {
 }
 
 test "a negative budget is a budget of nothing, not an unbounded one" {
-    let budget = alloc.fixedBuffer(alloc.generalPurpose(), 0 - 1, fn(buffer) => {
-        buffer.budget
-    });
-    let answer = alloc.fixedBuffer(alloc.generalPurpose(), 0 - 1, fn(buffer) => {
-        let _ = alloc.allocate(buffer, 1);
-        buffer.remaining()
-    });
+    let budget = alloc.fixedBuffer(
+        alloc.generalPurpose(testing.alloc()),
+        0 - 1,
+        fn(buffer) => { buffer.budget },
+    );
+    let answer = alloc.fixedBuffer(
+        alloc.generalPurpose(testing.alloc()),
+        0 - 1,
+        fn(buffer) => {
+            let _ = alloc.allocate(buffer, 1);
+            buffer.remaining()
+        },
+    );
     assert.equal(budget, .Ok(0));
     assert.equal(
         answer,
@@ -219,17 +250,59 @@ test "a negative budget is a budget of nothing, not an unbounded one" {
 }
 
 test "a request for nothing fits an empty budget" {
-    let answer = alloc.fixedBuffer(alloc.generalPurpose(), 0, fn(buffer) => {
-        let _ = alloc.allocate(buffer, 0);
-        buffer.stats().allocations
-    });
+    let answer = alloc.fixedBuffer(
+        alloc.generalPurpose(testing.alloc()),
+        0,
+        fn(buffer) => {
+            let _ = alloc.allocate(buffer, 0);
+            buffer.stats().allocations
+        },
+    );
     assert.equal(answer, .Ok(1));
 }
 
 test "a copy of an allocator shares its counter" {
-    let answer = alloc.fixedBuffer(alloc.generalPurpose(), 100, fn(buffer) => {
-        let _ = alloc.allocate(buffer, 30);
+    let answer = alloc.fixedBuffer(
+        alloc.generalPurpose(testing.alloc()),
+        100,
+        fn(buffer) => {
+            let _ = alloc.allocate(buffer, 30);
+            buffer.remaining()
+        },
+    );
+    assert.equal(answer, .Ok(70));
+}
+
+test "a fixed buffer reserves its budget from its parent allocator" {
+    let gp = alloc.generalPurpose(testing.alloc());
+    let answer = alloc.fixedBuffer(gp, 64, fn(buffer) => {
+        let _ = alloc.allocate(buffer, 24);
         buffer.remaining()
     });
-    assert.equal(answer, .Ok(70));
+    assert.equal(answer, .Ok(40));
+    assert.equal(gp.stats().bytes, 64);
+}
+
+test "a nested fixed buffer cannot exceed its parent budget" {
+    let parent = alloc.fixedBuffer(testing.alloc(), 64, fn(outer) => {
+        let _ = alloc.allocate(outer, 40);
+        alloc.fixedBuffer(outer, 32, fn(inner) => {
+            let _ = alloc.allocate(inner, 16);
+            inner.remaining()
+        })
+    });
+    assert.equal(
+        parent,
+        .Err("allocation budget exhausted: 32 bytes requested, 40 of 64 already used"),
+    );
+}
+
+test "allocators can be derived from another allocator" {
+    let gp = alloc.generalPurpose(testing.alloc());
+    let sub = alloc.arena(gp);
+    let ctx = context {
+        Allocator: sub,
+    };
+    let _ = alloc.allocate(ctx, 16);
+    assert.equal(sub.stats().bytes, 16);
 }

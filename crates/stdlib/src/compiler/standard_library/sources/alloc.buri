@@ -10,7 +10,7 @@
 //! from "platform/effect" import { Allocator, Stdout };
 //!
 //! export fn main(host: NodeHost): Result<(), Str> {
-//!     let gp = alloc.generalPurpose();
+//!     let gp = alloc.generalPurpose(host.alloc);
 //!     let ctx = context {
 //!         Allocator: gp,
 //!         Stdout: host.stdout,
@@ -119,7 +119,8 @@ impl Allocator for GeneralPurpose {
 }
 
 /// Creates a `GeneralPurpose` allocator with a fresh zeroed counter.
-export fn generalPurpose(): GeneralPurpose {
+export fn generalPurpose<C: Allocator>(ctx: C): GeneralPurpose {
+    let _ = ctx;
     GeneralPurpose { handle: newCounter() }
 }
 
@@ -143,7 +144,8 @@ impl Allocator for Arena {
 }
 
 /// Creates an `Arena` with a fresh zeroed counter.
-export fn arena(): Arena {
+export fn arena<C: Allocator>(ctx: C): Arena {
+    let _ = ctx;
     Arena { handle: newCounter() }
 }
 
@@ -178,7 +180,7 @@ impl Allocator for FixedBuffer {
     }
 }
 
-/// Runs `body` with a `FixedBuffer` of `budget` bytes (negative budgets clamp to `0`).
+/// Runs `body` with a `FixedBuffer` of `budget` bytes reserved from `ctx` (negative budgets clamp to `0`).
 /// Returns `.Err` naming the first overflowing request if the budget was exceeded, using `ctx` to allocate the error string.
 export fn fixedBuffer<C: Allocator, T>(
     ctx: C,
@@ -186,6 +188,7 @@ export fn fixedBuffer<C: Allocator, T>(
     body: fn(FixedBuffer) => T,
 ): Result<T, Str> {
     let limit = if (budget < 0) { 0 } else { budget };
+    let _ = ctx.allocate(limit);
     let buffer = FixedBuffer {
         handle: newCounter(),
         refused: newCounter(),

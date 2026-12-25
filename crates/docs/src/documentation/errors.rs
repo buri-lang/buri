@@ -80,6 +80,11 @@ pub const ERRORS: &[ErrorDoc] = &[
         &["build/tools"]
     ),
     e!(
+        "allocator-impl-outside-entry",
+        "An `Allocator` in library code must wrap another `Allocator`",
+        &["language/effects"]
+    ),
+    e!(
         "alpha-out-of-range",
         "A colour's alpha is a fraction from 0 to 1",
         &["guides/user-interfaces"]

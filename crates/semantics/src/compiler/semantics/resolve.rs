@@ -703,6 +703,7 @@ pub struct Checker<'a> {
     /// place because rule 26 asks two questions no earlier pass can answer
     /// (see `Checker::run`).
     pending_ctx_rules: Vec<PendingCtxRule>,
+    pending_allocator_impls: Vec<(TraitId, TyConId)>,
     /// Guards re-export cycles: each re-export being followed, with where
     /// its name is written.
     resolving: Vec<Followed>,
@@ -930,6 +931,7 @@ impl<'a> Checker<'a> {
             json: None,
             index_set: None,
             pending_ctx_rules: Vec::new(),
+            pending_allocator_impls: Vec::new(),
             resolving: Vec::new(),
             cyclic_reexports: HashSet::default(),
             expanding: Vec::new(),
@@ -1305,6 +1307,7 @@ impl<'a> Checker<'a> {
         // means asking it of a half-built table.
         self.tables.compute_variance();
         self.check_ctx_rules();
+        self.check_allocator_impls();
         // After the entry table is complete and before any body is checked, so
         // an output naming a function that is not there is printed above its
         // consequences.
@@ -2330,6 +2333,83 @@ impl<'a> Checker<'a> {
             if let PendingCtxRule::Free(fid, module, item) = pending {
                 self.check_entry_point(fid, module, item);
             }
+        }
+    }
+
+    /// Rule: library code cannot forge an `Allocator` out of thin air.
+    /// An `impl Allocator` outside an entry, test, or platform module must
+    /// wrap an existing `Allocator` in a struct field.
+    fn check_allocator_impls(&mut self) {
+        for (trait_id, self_con) in std::mem::take(&mut self.pending_allocator_impls) {
+            let owner = self.tables.tycon(self_con).module;
+            if !matches!(self.module(owner).role, Role::Source) {
+                continue;
+            }
+            let Some(info) = self.tables.impls.get(&(trait_id, self_con)) else {
+                continue;
+            };
+            if !self.impl_wraps_allocator(info, trait_id) {
+                let name = self.tables.tycon(self_con).name.clone();
+                let span = info.span;
+                self.templated("allocator-impl-outside-entry", span)
+                    .bind("type", name);
+            }
+        }
+    }
+
+    fn impl_wraps_allocator(&self, info: &ImplInfo, alloc_trait: TraitId) -> bool {
+        let TyKind::Con(con, args) = info.head.kind() else {
+            return false;
+        };
+        let TyDef::Struct { fields, .. } = &self.tables.tycon(*con).def else {
+            return false;
+        };
+        let mut visited = vec![*con];
+        fields.iter().any(|f| {
+            let instantiated = substitute(&f.ty, args, None);
+            self.ty_carries_allocator(&instantiated, &info.generics, alloc_trait, &mut visited)
+        })
+    }
+
+    fn ty_carries_allocator(
+        &self,
+        ty: &Ty,
+        generics: &[GenericInfo],
+        alloc_trait: TraitId,
+        visited: &mut Vec<TyConId>,
+    ) -> bool {
+        match ty.kind() {
+            TyKind::Param(i) => generics
+                .get(*i as usize)
+                .is_some_and(|g| g.bounds.contains(&alloc_trait)),
+            TyKind::Tuple(es) => es
+                .iter()
+                .any(|e| self.ty_carries_allocator(e, generics, alloc_trait, visited)),
+            TyKind::Con(con, args) => {
+                if !visited.contains(con)
+                    && self.tables.impls.contains_key(&(alloc_trait, *con))
+                    && !matches!(
+                        self.module(self.tables.tycon(*con).module).role,
+                        Role::Source
+                    )
+                {
+                    return true;
+                }
+                if visited.contains(con) {
+                    return false;
+                }
+                let TyDef::Struct { fields, .. } = &self.tables.tycon(*con).def else {
+                    return false;
+                };
+                visited.push(*con);
+                let result = fields.iter().any(|f| {
+                    let instantiated = substitute(&f.ty, args, None);
+                    self.ty_carries_allocator(&instantiated, generics, alloc_trait, visited)
+                });
+                visited.pop();
+                result
+            }
+            _ => false,
         }
     }
 
@@ -3690,6 +3770,9 @@ impl<'a> Checker<'a> {
             body: ImplBody::Written(supplied),
             span: d.span,
         });
+        if is_effect && tname == "Allocator" && self.declared_in(trait_id, "platform/effect") {
+            self.pending_allocator_impls.push((trait_id, self_con));
+        }
     }
 
     /// Rule: an `impl`'s method has the signature its trait declares.

@@ -1008,9 +1008,10 @@ export fn main(host: NativeHost): Result<(), Str> {{
 from "core/alloc" import * as alloc;
 from "core/testing/assert" import * as assert;
 from "platform/effect" import {{ Allocator }};
+from "platform/effect/testing" import * as testing;
 {depth}
 test "a deep recursion answers" {{
-    let ctx = context {{ Allocator: alloc.generalPurpose() }};
+    let ctx = context {{ Allocator: alloc.generalPurpose(testing.alloc()) }};
     let n = "a".repeat(ctx, {n}).length();
     assert.equal(depth(n), {n});
 }}
@@ -5152,7 +5153,7 @@ from "core/orderedset" import * as orderedset;
 from "core/orderedset" import { OrderedSet };
 from "core/testing/assert" import * as assert;
 from "platform/effect" import { Allocator, Ui, Watch };
-from "platform/effect/testing" import { headless, observer };
+from "platform/effect/testing" import { alloc as testAlloc, headless, observer };
 from "ui/signal" import { signal };
 
 derive Equal, Show for Entity;
@@ -5181,7 +5182,7 @@ struct SetBearer {
 }
 
 context Fixture {
-    Allocator: alloc.generalPurpose(),
+    Allocator: alloc.generalPurpose(testAlloc()),
     Ui: headless(),
     Watch: observer(),
 }
