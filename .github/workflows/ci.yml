@@ -383,22 +383,19 @@ jobs:
           cargo test -p buri-rt-tests -p buri -p buri-hash -p buri-kernel -p buri-stdlib -p buri-docs -p buri-diagnostics -p buri-syntax -p buri-project -p buri-semantics -p buri-verify -p buri-middle -p buri-backend -p buri-js -p buri-stencil -p buri-stdlib-coverage -p buri-compiler-coverage -p website --lib --bins --tests --no-run --message-format=json-render-diagnostics \
             | jq -r 'select(.profile.test == true) | .executable | select(. != null)' > target/units.txt
           test -s target/units.txt
-          nproc="$(getconf _NPROCESSORS_ONLN)"
           slowest="$(grep -E '/language-[0-9a-f]+$' target/units.txt)"
           status=0
-          "$slowest" --test-threads="$nproc" \
+          "$slowest" --test-threads="$(getconf _NPROCESSORS_ONLN)" \
             > "target/units/$(basename "$slowest").log" 2>&1 &
           first=$!
           grep -vxF -- "$slowest" target/units.txt \
-            | xargs -P 2 -n 1 \
-              sh -c 'exec "$1" --test-threads="$0" > "target/units/$(basename "$1").log" 2>&1' "$nproc" \
+            | xargs -P "$(( $(getconf _NPROCESSORS_ONLN) * 2 ))" -n 1 \
+              sh -c 'exec "$0" --test-threads=2 > "target/units/$(basename "$0").log" 2>&1' \
             || status=$?
           wait "$first" || status=$?
           tail -n +1 -- target/units/*.log
           touch target/units.printed
-          if grep -rnE '^[[:space:]]*//[/!].*```' cli/src website/src >/dev/null 2>&1; then
-            cargo test -p buri -p website --doc
-          fi
+          cargo test -p buri -p website --doc
           exit "$status"
       - if: failure()
         name: The units' logs, when the suite was stopped

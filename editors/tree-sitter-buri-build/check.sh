@@ -128,13 +128,17 @@ while IFS= read -r file; do
     continue
   fi
   count=$((count + 1))
-  printf '%s\n' "$file" >> "$scratch/to_parse"
+  printf '%s\0' "$file" >> "$scratch/to_parse"
 done < "$scratch/corpus"
 
 cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
-xargs -P "$cores" -n 1 sh -c '
+xargs -0 -P "$cores" -n 1 sh -c '
     file=$1
-    if tree-sitter parse "$file" 2>&1 | grep -q "ERROR\|MISSING"; then
+    if [ ! -f "$file" ]; then
+      printf "%s\n" "$file"
+      exit 0
+    fi
+    if ! out=$(tree-sitter parse "$file" 2>&1) || printf "%s\n" "$out" | grep -q "ERROR\|MISSING"; then
       printf "%s\n" "$file"
     fi
   ' _ < "$scratch/to_parse" > "$scratch/failed"
@@ -143,7 +147,7 @@ while IFS= read -r file; do
   [ -n "$file" ] || continue
   failures=$((failures + 1))
   echo "FAIL  ${file#"$root"/} is a build file, but its syntax tree has an error" >&2
-  tree-sitter parse "$file" 2>&1 | grep -m 1 'ERROR\|MISSING' >&2
+  tree-sitter parse "$file" 2>&1 | grep -m 1 'ERROR\|MISSING' >&2 || tree-sitter parse "$file" 2>&1 | head -n 1 >&2 || true
 done < "$scratch/failed"
 
 # The refused half. Each is written to a name the grammar answers to, because

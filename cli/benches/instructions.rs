@@ -857,25 +857,30 @@ fn instructions(program: &Path, args: &[OsString]) -> (Output, u64) {
 
 /// `cli/benches/corpora/mixed-10k` as a repository: one package, one binary.
 fn mixed_10k() -> PathBuf {
-    let repo = Path::new(ROOT).join("work/mixed-10k-source");
-    if !repo.exists() {
-        let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("benches/corpora/mixed-10k/src");
-        copy(&corpus, &repo.join("bench"));
-        let mut sources: Vec<String> = std::fs::read_dir(&corpus)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|name| name != "main.buri")
-            .map(|name| format!("{name:?}"))
-            .collect();
-        sources.sort();
-        let build = format!(
-            "binary {{\n    sources: [{}]\n    outputs: [{{ platform: \"node\" }}]\n}}\n",
-            sources.join(", ")
-        );
-        std::fs::write(repo.join("REPO.buri"), "# The gate's copy of mixed-10k.\n").unwrap();
-        std::fs::write(repo.join("bench/BUILD.buri"), build).unwrap();
-    }
-    repo
+    static REPO: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    REPO.get_or_init(|| {
+        let repo = Path::new(ROOT).join("work/mixed-10k-source");
+        if !repo.exists() {
+            let corpus =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("benches/corpora/mixed-10k/src");
+            copy(&corpus, &repo.join("bench"));
+            let mut sources: Vec<String> = std::fs::read_dir(&corpus)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|name| name != "main.buri")
+                .map(|name| format!("{name:?}"))
+                .collect();
+            sources.sort();
+            let build = format!(
+                "binary {{\n    sources: [{}]\n    outputs: [{{ platform: \"node\" }}]\n}}\n",
+                sources.join(", ")
+            );
+            std::fs::write(repo.join("REPO.buri"), "# The gate's copy of mixed-10k.\n").unwrap();
+            std::fs::write(repo.join("bench/BUILD.buri"), build).unwrap();
+        }
+        repo
+    })
+    .clone()
 }
 
 fn copy(from: &Path, to: &Path) {

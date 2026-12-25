@@ -43,20 +43,12 @@ fn corpus(name: &str, native: bool) -> crate::sweep::Owned {
 /// What `buri test //... --verbose` said about each test, without times or
 /// the coverage report: its exit status, each package's header, each test's
 /// line and anything a failure printed, sorted, and the summary.
-fn verdicts(
-    repo: &Path,
-    flags: &[&str],
-    coverage: &[&str],
-    under_memcheck: bool,
-) -> (i32, Vec<String>, String) {
+fn verdicts(repo: &Path, flags: &[&str], coverage: &[&str]) -> (i32, Vec<String>, String) {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_buri"));
     cmd.current_dir(repo)
         .args(["test", "//...", "--verbose"])
         .args(flags)
         .args(coverage);
-    if !under_memcheck {
-        cmd.env_remove("BURI_MEMCHECK");
-    }
     let ran = crate::shared::ran_command(&mut cmd);
     let mut lines = Vec::new();
     let mut summary = None;
@@ -103,7 +95,6 @@ pub(crate) fn agrees(backend: &str, native: bool, flags: &[&str]) {
         &corpus(&format!("{backend}-plain"), native),
         flags,
         MODES[0],
-        true,
     );
     assert!(
         plain.0 == 0,
@@ -111,45 +102,25 @@ pub(crate) fn agrees(backend: &str, native: bool, flags: &[&str]) {
         plain.2
     );
     for mode in &MODES[1..] {
-        check_mode(backend, native, flags, &plain, mode);
+        let name = format!(
+            "{backend}{}",
+            mode[0].trim_start_matches('-').replace('=', "-")
+        );
+        let covered = verdicts(&corpus(&name, native), flags, mode);
+        let (was, now): (BTreeSet<&String>, BTreeSet<&String>) =
+            (plain.1.iter().collect(), covered.1.iter().collect());
+        let differs: Vec<String> = was
+            .symmetric_difference(&now)
+            .map(|l| format!("{} {l}", if now.contains(l) { "+" } else { "-" }))
+            .collect();
+        assert!(
+            covered == plain,
+            "{backend}: {mode:?} changed what the corpus does.\nwithout: {}\nwith:    {}\n{}",
+            plain.2,
+            covered.2,
+            differs.join("\n")
+        );
     }
-}
-
-fn check_mode(
-    backend: &str,
-    native: bool,
-    flags: &[&str],
-    plain: &(i32, Vec<String>, String),
-    mode: &[&str],
-) {
-    let name = format!(
-        "{backend}{}",
-        mode[0].trim_start_matches('-').replace('=', "-")
-    );
-    let covered = verdicts(&corpus(&name, native), flags, mode, true);
-    let (was, now): (BTreeSet<&String>, BTreeSet<&String>) =
-        (plain.1.iter().collect(), covered.1.iter().collect());
-    let differs: Vec<String> = was
-        .symmetric_difference(&now)
-        .map(|l| format!("{} {l}", if now.contains(l) { "+" } else { "-" }))
-        .collect();
-    assert!(
-        covered == *plain,
-        "{backend}: {mode:?} changed what the corpus does.\nwithout: {}\nwith:    {}\n{}",
-        plain.2,
-        covered.2,
-        differs.join("\n")
-    );
-}
-
-fn stencil_plain(label: &str, under_memcheck: bool) -> (i32, Vec<String>, String) {
-    let plain = verdicts(&corpus(label, true), &[], MODES[0], under_memcheck);
-    assert!(
-        plain.0 == 0,
-        "stencil: the corpus fails without coverage: {}",
-        plain.2
-    );
-    plain
 }
 
 #[test]
@@ -158,27 +129,9 @@ fn coverage_changes_no_verdict_on_javascript() {
 }
 
 #[test]
-fn coverage_changes_no_verdict_on_stencil_plain() {
+fn coverage_changes_no_verdict_on_stencil() {
     if !crate::stencil::supported() {
         return;
     }
-    let _ = stencil_plain("stencil-plain", true);
-}
-
-#[test]
-fn coverage_changes_no_verdict_on_stencil_branch() {
-    if !crate::stencil::supported() {
-        return;
-    }
-    let plain = stencil_plain("stencil-branch-plain", false);
-    check_mode("stencil", true, &[], &plain, MODES[1]);
-}
-
-#[test]
-fn coverage_changes_no_verdict_on_stencil_mcdc() {
-    if !crate::stencil::supported() {
-        return;
-    }
-    let plain = stencil_plain("stencil-mcdc-plain", false);
-    check_mode("stencil", true, &[], &plain, MODES[2]);
+    agrees("stencil", true, &[]);
 }

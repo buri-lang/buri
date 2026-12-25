@@ -241,9 +241,7 @@ jobs:
           - { arch: x86_64, shard: modules-4, runs: modules-4 }
           - { arch: x86_64, shard: modules-5, runs: modules-5 }
           - { arch: x86_64, shard: modules-6, runs: modules-6 }
-          - { arch: x86_64, shard: coverage-plain, runs: coverage-plain }
-          - { arch: x86_64, shard: coverage-branch, runs: coverage-branch }
-          - { arch: x86_64, shard: coverage-mcdc, runs: coverage-mcdc }
+          - { arch: x86_64, shard: coverage, runs: coverage }
           - { arch: x86_64, shard: llvm, runs: llvm }
           - { arch: x86_64, shard: stencil, runs: stencil e2e }
           - { arch: x86_64, shard: conformance, runs: stencil-debug llvm-release agreement }
@@ -251,8 +249,8 @@ jobs:
           - { arch: arm64, shard: modules, runs: modules-6 modules }
           - { arch: arm64, shard: modules-1, runs: modules-1 modules-2 }
           - { arch: arm64, shard: modules-3, runs: modules-3 modules-4 }
-          - { arch: arm64, shard: modules-5, runs: modules-5 coverage-plain }
-          - { arch: arm64, shard: coverage, runs: coverage-branch coverage-mcdc paint-unoptimized }
+          - { arch: arm64, shard: modules-5, runs: modules-5 }
+          - { arch: arm64, shard: coverage, runs: coverage paint-unoptimized }
           - { arch: arm64, shard: llvm, runs: llvm agreement }
           - { arch: arm64, shard: stencil, runs: stencil runtime-no-paint }
           - { arch: arm64, shard: conformance, runs: stencil-debug llvm-release llvm-debug e2e }
@@ -307,9 +305,7 @@ jobs:
               e2e) run "$r" cli "$native" e2e:: ;;
               llvm) run "$r" cli "$native" llvm:: ;;
               stencil) run "$r" cli "$native" stencil:: ;;
-              coverage-plain) run "$r" cli "$native" coverage_agrees::coverage_changes_no_verdict_on_stencil_plain ;;
-              coverage-branch) run "$r" cli "$native" coverage_agrees::coverage_changes_no_verdict_on_stencil_branch ;;
-              coverage-mcdc) run "$r" cli "$native" coverage_agrees::coverage_changes_no_verdict_on_stencil_mcdc ;;
+              coverage) run "$r" cli "$native" coverage_agrees::coverage_changes_no_verdict_on_stencil ;;
               modules-1)
                 run "$r" cli "$native" tail_jumps::a_tail_call_between templates:: text_keyed_maps:: trims:: unicode:: \
                   unique_splices::
