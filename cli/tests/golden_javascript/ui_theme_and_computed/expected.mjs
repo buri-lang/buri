@@ -1,5 +1,13 @@
-const $k5=[[5,[[[1200n,'lay-col'],[6200n,'bg-t_both_bg']]]]];
-const $k9=[5,[[[1200n,'lay-row']]]];
+const $k0=[1200n,'lay-col'];
+const $k1=[6200n,'bg-t_both_bg'];
+const $k2=[$k0,$k1];
+const $k3=[$k2];
+const $k4=[5,$k3];
+const $k5=[$k4];
+const $k6=[1200n,'lay-row'];
+const $k7=[$k6];
+const $k8=[$k7];
+const $k9=[5,$k8];
 const $k10=[[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[]];
 const $k11=[0,false];
 const $k12=[0,255n,255n,255n];

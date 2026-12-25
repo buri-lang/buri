@@ -1,7 +1,11 @@
 const $k0=[[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[]];
-const $k2=[20,[0,8n]];
-const $k4=[24,[0,12n]];
-const $k7=[['p-8','p-8'],['w-12','w-12']];
+const $k1=[0,8n];
+const $k2=[20,$k1];
+const $k3=[0,12n];
+const $k4=[24,$k3];
+const $k5=['p-8','p-8'];
+const $k6=['w-12','w-12'];
+const $k7=[$k5,$k6];
 const $k8=[0,false];
 const $k9=[2];
 const $k10=[0n,'topstart'];

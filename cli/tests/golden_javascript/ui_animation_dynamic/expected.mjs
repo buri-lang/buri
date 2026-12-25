@@ -1,5 +1,11 @@
-const $k3=[5,[[[4800n,'w-20']]]];
-const $k7=[5,[[[5000n,'h-20']]]];
+const $k0=[4800n,'w-20'];
+const $k1=[$k0];
+const $k2=[$k1];
+const $k3=[5,$k2];
+const $k4=[5000n,'h-20'];
+const $k5=[$k4];
+const $k6=[$k5];
+const $k7=[5,$k6];
 const $k8=[0,false];
 const $k9=[[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[]];
 $ui_sheet='*,*::before,*::after{box-sizing:border-box}\n*,*::before,*::after{border-width:0}\n*{overflow-wrap:break-word}\n:where(body){margin:0}\n:where(div,nav,main,header,footer,aside,article,search,ul,li,hr,form,a,button){display:flex;flex-direction:column}\n@keyframes buri-pulse{50%{opacity:0.5}}\n@keyframes buri-spin{to{rotate:360deg}}\n.w-20{width:20px}\n.h-20{height:20px}\n@media (prefers-reduced-motion:no-preference){.anim-var{animation:var(--buri-anim)}}\n';

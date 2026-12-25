@@ -1,5 +1,7 @@
 const $k0=[[],[],[],[],[],[],[],[],[],[],[],[],[],[],[]];
-const $k3=[['port','8080'],['host','local']];
+const $k1=['port','8080'];
+const $k2=['host','local'];
+const $k3=[$k1,$k2];
 const $k4=[0,0];
 function __cmd_x_main_buri$main(){
   const ctx_1=[$k0[0],$k0[1]];

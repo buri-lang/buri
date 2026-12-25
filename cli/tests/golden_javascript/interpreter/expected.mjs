@@ -1,12 +1,24 @@
 const $k0=[[],[],[],[],[],[],[],[],[],[],[],[],[],[],[]];
+const $k1=[0,2n];
+const $k2=[1];
+const $k3=[0,3n];
+const $k4=[3];
+const $k5=[0,4n];
 const $k6=[2];
-const $k12=[[0,2n],[1],[0,3n],[3],[0,4n],$k6,[5],[0,10n],[4],[0,5n],[6]];
+const $k7=[5];
+const $k8=[0,10n];
+const $k9=[4];
+const $k10=[0,5n];
+const $k11=[6];
+const $k12=[$k1,$k2,$k3,$k4,$k5,$k6,$k7,$k8,$k9,$k10,$k11];
 const $k13=[0,0];
 const $k14=[1,$k6];
 const $k15=[7];
-const $k17=[1,[1,'expected )']];
+const $k16=[1,'expected )'];
+const $k17=[1,$k16];
 const $k18=[0,0n];
-const $k20=[1,[1,'expected a value']];
+const $k19=[1,'expected a value'];
+const $k20=[1,$k19];
 function __cmd_x_main_buri$main(){
   const parsed_3=__cmd_x_main_buri$parseSum([$k12,0n]);
   let $t1;

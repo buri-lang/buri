@@ -1,8 +1,22 @@
 const $k0=[[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[]];
-const $k5=[[5,[[[1200n,'lay-col']]]]];
+const $k1=[1200n,'lay-col'];
+const $k2=[$k1];
+const $k3=[$k2];
+const $k4=[5,$k3];
+const $k5=[$k4];
 const $k6=[0,false];
 const $k7=[0,'doubled'];
-const $k18=[[5,[[[1200n,'lay-row'],[4200n,'px-r0_5'],[7400n,'r-6'],[6200n,'bg-f0f0f5'],[6400n,'fg-18181b'],[6205n,'hover_bg-18181b'],[6405n,'hover_fg-f0f0f5']]]]];
+const $k8=[1200n,'lay-row'];
+const $k9=[4200n,'px-r0_5'];
+const $k10=[7400n,'r-6'];
+const $k11=[6200n,'bg-f0f0f5'];
+const $k12=[6400n,'fg-18181b'];
+const $k13=[6205n,'hover_bg-18181b'];
+const $k14=[6405n,'hover_fg-f0f0f5'];
+const $k15=[$k8,$k9,$k10,$k11,$k12,$k13,$k14];
+const $k16=[$k15];
+const $k17=[5,$k16];
+const $k18=[$k17];
 $ui_sheet='*,*::before,*::after{box-sizing:border-box}\n*,*::before,*::after{border-width:0}\n*{overflow-wrap:break-word}\n:where(body){margin:0}\n:where(div,nav,main,header,footer,aside,article,search,ul,li,hr,form,a,button){display:flex;flex-direction:column}\n:where(h1,h2,h3,h4,h5,h6){font-size:inherit;font-weight:inherit;margin:0}\n:where(button){appearance:none;background:none;border:0;padding:0;font:inherit;color:inherit;text-align:start}\n.lay-col{display:flex;flex-direction:column}\n.lay-row{display:flex;flex-direction:row}\n.px-r0_5{padding-inline:0.5rem}\n.bg-f0f0f5{background-color:rgb(240,240,245)}\n.hover_bg-18181b:hover{background-color:rgb(24,24,27)}\n.fg-18181b{color:rgb(24,24,27)}\n.hover_fg-f0f0f5:hover{color:rgb(240,240,245)}\n.r-6{border-radius:6px}\n';
 function __cmd_x_main_buri$main(){
   const ctx_1=[$k0[0],$k0[1],$k0[11],$k0[10]];

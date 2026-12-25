@@ -211,12 +211,15 @@ function core_json$quoted$htol58(ctx_0,text_1,start_2,at_3,pieces_4){
       return $list_push(pieces_4,ctx_0,$str_slice(text_1,start_2,at_3));
     }
     if($t1!==void 0){
-      if($t1==='"'||$t1==='\\'||BigInt($character_toU32($t1))<32n){
+      const c_5=$t1;
+      if(c_5==='"'||c_5==='\\'||BigInt($character_toU32(c_5))<32n){
         const run_6=$list_push(pieces_4,ctx_0,$str_slice(text_1,start_2,at_3));
         const $t7=$ovI64(at_3+1n);
         const $t8=$ovI64(at_3+1n);
+        const ctx_7=ctx_0;
+        const c_8=c_5;
         let $t6;
-        switch($t1){
+        switch(c_8){
           case '"':
             {
               $t6='\\"';
@@ -244,7 +247,7 @@ function core_json$quoted$htol58(ctx_0,text_1,start_2,at_3,pieces_4){
             break;
           default:
             {
-              const n_9=BigInt($character_toU32($t1));
+              const n_9=BigInt($character_toU32(c_8));
               $t6='\\u00'+$str_slice('0123456789abcdef',n_9/16n,$ovI64(n_9/16n+1n))+$str_slice('0123456789abcdef',n_9%16n,$ovI64(n_9%16n+1n));
             }
             break;

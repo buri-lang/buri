@@ -2111,19 +2111,29 @@ pub fn minify_live(
         // The top level is declarations and expressions, never a branch, so
         // folding leaves nothing there to flatten. A function's body is
         // folded by its first round of cleanup, not here as well.
+        let rounds = if mangle {
+            RELEASE_CLEANUP_ROUNDS
+        } else {
+            CLEANUP_ROUNDS
+        };
         stmts = each_statement(stmts, |s| match s {
             Stmt::Func {
                 name,
                 params,
                 body,
                 is_async,
-            } => clean_function(name, params, body, is_async, &table),
+            } => clean_function(name, params, body, is_async, &table, rounds),
             other => Fold(&HashMap::default()).stmt(other),
         });
         // Last, so that two instances which only became the same through
-        // folding and inlining — including alpha-equivalent functions and
-        // mutually recursive pairs — are merged to a fixed point.
-        stmts = merge_identical_deep(stmts, roots, places);
+        // folding and inlining are still seen as the same. Release runs
+        // multi-pass alpha-equivalence and 2-node SCC merging; Debug stays
+        // fast with a single exact pass.
+        stmts = if mangle {
+            merge_identical_deep(stmts, roots, places)
+        } else {
+            merge_identical(stmts, roots, places, None)
+        };
     }
     stmts = eliminate_dead(stmts, roots);
     lower_places(&mut stmts, places);
@@ -4049,7 +4059,8 @@ impl Rewrite for Extract<'_> {
 /// The bound matters for more than termination: `two_checkouts_of_one_tree_build_identical_bytes`
 /// compares bytes, so the number of rounds has to be a property of the input
 /// rather than of anything that varies between runs.
-const CLEANUP_ROUNDS: usize = 8;
+const CLEANUP_ROUNDS: usize = 4;
+const RELEASE_CLEANUP_ROUNDS: usize = 8;
 
 /// Runs folding and local cleanup over one top-level function's body, to a
 /// fixed point.
@@ -4059,11 +4070,12 @@ fn clean_function(
     mut body: Vec<Stmt>,
     is_async: bool,
     table: &HashMap<String, Vec<Expr>>,
+    rounds: usize,
 ) -> Stmt {
     // Folding what it already folded changes nothing, so after a round that
     // ended in the substitution only the statements it touched are folded.
     let mut touched: Option<Vec<bool>> = None;
-    for _ in 0..CLEANUP_ROUNDS {
+    for _ in 0..rounds {
         if crate::profile::counts_work() {
             let mut nodes = CountNodes(0);
             body.iter().for_each(|s| nodes.stmt(s));

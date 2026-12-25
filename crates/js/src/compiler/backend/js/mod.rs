@@ -179,11 +179,16 @@ impl Js {
             sites: program.sites.clone(),
         };
         // Dead code goes here rather than in `render`, so that the key hashes
-        // only what survives it: most of the functions and runtime helpers a
-        // program declares don't. This also runs for unminified test bundles,
-        // dropping ~90% of `runtime.js` in under a millisecond.
+        // only what survives it: most of the functions a program declares
+        // don't. Test bundles (`!minify`) skip DCE to keep `buri test` compile
+        // cost minimal while still using the pre-stripped runtime and compact
+        // line-per-declaration printing.
         let live = |stmts: Vec<javascript::Stmt>, roots: &[String]| {
-            javascript::eliminate_dead(stmts, roots)
+            if minify {
+                javascript::eliminate_dead(stmts, roots)
+            } else {
+                stmts
+            }
         };
         let stmts = live(stmts, &roots);
         let chunks = chunks

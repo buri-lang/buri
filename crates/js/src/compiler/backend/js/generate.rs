@@ -455,14 +455,9 @@ pub fn generate_with(
     // Emitted only when there is a sheet, so a program that styles nothing
     // carries no trace of the styling machinery at all.
     if !program.stylesheet.is_empty() {
-        let sheet = if profile == Profile::Release {
-            minify_css(&program.stylesheet)
-        } else {
-            program.stylesheet.clone()
-        };
         stmts.push(Stmt::Expr(Expr::Assign {
             target: Box::new(Expr::ident("$ui_sheet")),
-            value: Box::new(Expr::Str(sheet)),
+            value: Box::new(Expr::Str(program.stylesheet.clone())),
         }));
     }
 
@@ -579,48 +574,49 @@ pub fn generate_with(
         stmts.push(g.adopt(e));
     }
 
-    // Tier 1 `$k*` inlining: any shared constant whose sole reference is inside
-    // another top-level `$k*` or `$D*` initializer is inlined directly into
-    // that initializer. Because both run once at module load, this eliminates
-    // the `const $kN=` binding with zero extra runtime allocations.
+    // Tier 1 `$k*` inlining (Release only, keeping dev-codegen work minimal):
+    // any shared constant whose sole reference is inside another top-level
+    // `$k*` or `$D*` initializer is inlined directly into that initializer.
     let n_consts = g.consts.len();
-    let mut in_consts = vec![0u32; n_consts];
-    let mut in_descs = vec![0u32; n_consts];
-    let mut in_other = vec![0u32; n_consts];
-    for e in &g.consts {
-        count_const_refs_expr(e, &mut in_consts);
-    }
-    for s in stmts.get(desc_start..desc_end).unwrap_or_default() {
-        count_const_refs_stmt(s, &mut in_descs);
-    }
-    for s in stmts.get(desc_end..).unwrap_or_default() {
-        count_const_refs_stmt(s, &mut in_other);
-    }
     let mut inlined = vec![false; n_consts];
-    for i in 0..n_consts {
-        let other = in_other.get(i).copied().unwrap_or(0);
-        let c_cnt = in_consts.get(i).copied().unwrap_or(0);
-        let d_cnt = in_descs.get(i).copied().unwrap_or(0);
-        if other == 0 && c_cnt.saturating_add(d_cnt) == 1 {
-            let name = const_name(i);
-            let Some(val) = g.consts.get(i).cloned() else {
-                continue;
-            };
-            if c_cnt == 1 {
-                for later in g.consts.get_mut(i.saturating_add(1)..).unwrap_or_default() {
-                    if replace_const_ref_expr(later, &name, &val) {
-                        break;
+    if profile == Profile::Release && n_consts > 0 {
+        let mut in_consts = vec![0u32; n_consts];
+        let mut in_descs = vec![0u32; n_consts];
+        let mut in_other = vec![0u32; n_consts];
+        for e in &g.consts {
+            count_const_refs_expr(e, &mut in_consts);
+        }
+        for s in stmts.get(desc_start..desc_end).unwrap_or_default() {
+            count_const_refs_stmt(s, &mut in_descs);
+        }
+        for s in stmts.get(desc_end..).unwrap_or_default() {
+            count_const_refs_stmt(s, &mut in_other);
+        }
+        for i in 0..n_consts {
+            let other = in_other.get(i).copied().unwrap_or(0);
+            let c_cnt = in_consts.get(i).copied().unwrap_or(0);
+            let d_cnt = in_descs.get(i).copied().unwrap_or(0);
+            if other == 0 && c_cnt.saturating_add(d_cnt) == 1 {
+                let name = const_name(i);
+                let Some(val) = g.consts.get(i).cloned() else {
+                    continue;
+                };
+                if c_cnt == 1 {
+                    for later in g.consts.get_mut(i.saturating_add(1)..).unwrap_or_default() {
+                        if replace_const_ref_expr(later, &name, &val) {
+                            break;
+                        }
+                    }
+                } else {
+                    for s in stmts.get_mut(desc_start..desc_end).unwrap_or_default() {
+                        if replace_const_ref_stmt(s, &name, &val) {
+                            break;
+                        }
                     }
                 }
-            } else {
-                for s in stmts.get_mut(desc_start..desc_end).unwrap_or_default() {
-                    if replace_const_ref_stmt(s, &name, &val) {
-                        break;
-                    }
+                if let Some(slot) = inlined.get_mut(i) {
+                    *slot = true;
                 }
-            }
-            if let Some(slot) = inlined.get_mut(i) {
-                *slot = true;
             }
         }
     }
@@ -1543,71 +1539,6 @@ fn can_be_shared(tables: &Tables, ty: &Ty) -> bool {
         }
     }
     true
-}
-
-/// Compacts a generated CSS stylesheet for Release builds by removing
-/// `/* ... */` comments, collapsing runs of whitespace, and dropping spaces
-/// adjacent to CSS punctuators while keeping string literals intact.
-fn minify_css(css: &str) -> String {
-    let bytes = css.as_bytes();
-    let mut out = String::with_capacity(css.len());
-    let mut i = 0usize;
-    let is_punct = |b: u8| matches!(b, b':' | b';' | b'{' | b'}' | b',' | b'>' | b'+' | b'~');
-    while let Some(&b) = bytes.get(i) {
-        match b {
-            b'/' if bytes.get(i.saturating_add(1)) == Some(&b'*') => {
-                i = i.saturating_add(2);
-                while let Some(&c) = bytes.get(i) {
-                    if c == b'*' && bytes.get(i.saturating_add(1)) == Some(&b'/') {
-                        i = i.saturating_add(2);
-                        break;
-                    }
-                    i = i.saturating_add(1);
-                }
-            }
-            b'"' | b'\'' => {
-                let quote = b;
-                out.push(char::from(quote));
-                i = i.saturating_add(1);
-                let mut esc = false;
-                while let Some(&c) = bytes.get(i) {
-                    let ch = css.get(i..).and_then(|s| s.chars().next()).unwrap_or(' ');
-                    out.push(ch);
-                    i = i.saturating_add(ch.len_utf8());
-                    if !esc && c == quote {
-                        break;
-                    }
-                    esc = !esc && c == b'\\';
-                }
-            }
-            b' ' | b'\t' | b'\r' | b'\n' => {
-                while bytes
-                    .get(i)
-                    .is_some_and(|c| matches!(c, b' ' | b'\t' | b'\r' | b'\n'))
-                {
-                    i = i.saturating_add(1);
-                }
-                let prev = out.as_bytes().last().copied().unwrap_or(0);
-                let next = bytes.get(i).copied().unwrap_or(0);
-                if prev != 0 && next != 0 && !is_punct(prev) && !is_punct(next) {
-                    out.push(' ');
-                }
-            }
-            b'}' => {
-                if out.ends_with(';') {
-                    out.pop();
-                }
-                out.push('}');
-                i = i.saturating_add(1);
-            }
-            _ => {
-                let ch = css.get(i..).and_then(|s| s.chars().next()).unwrap_or(' ');
-                out.push(ch);
-                i = i.saturating_add(ch.len_utf8());
-            }
-        }
-    }
-    out
 }
 
 /// Whether `e` mentions any descriptor `$Dj` with `j >= min`.

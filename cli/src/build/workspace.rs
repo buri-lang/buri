@@ -1173,39 +1173,35 @@ impl Workspace {
         let Some(bin) = self.package(package).build.binary() else {
             return Vec::new();
         };
-        bin.outputs
-            .iter()
-            .flat_map(|o| {
-                if let Some(custom) = &o.custom {
-                    if !custom.handlers.is_empty() {
-                        return custom
-                            .handlers
-                            .iter()
-                            .map(|(point, fn_name)| {
-                                let mut one = custom.clone();
-                                one.point = point.clone();
-                                DeclaredEntry {
-                                    name: fn_name.clone(),
-                                    named: fn_name != point,
-                                    span: o.span,
-                                    platform: o.platform(),
-                                    custom: Some(one),
-                                }
-                            })
-                            .collect::<Vec<_>>();
+        let mut out = Vec::with_capacity(bin.outputs.len());
+        for o in &bin.outputs {
+            if let Some(custom) = &o.custom {
+                if !custom.handlers.is_empty() {
+                    for (point, fn_name) in &custom.handlers {
+                        let mut one = custom.clone();
+                        one.point = point.clone();
+                        out.push(DeclaredEntry {
+                            name: fn_name.clone(),
+                            named: fn_name != point,
+                            span: o.span,
+                            platform: o.platform(),
+                            custom: Some(one),
+                        });
                     }
+                    continue;
                 }
-                vec![DeclaredEntry {
-                    name: o.entry_name().to_string(),
-                    named: o.entry.is_some(),
-                    // The `entry` field where there is one, the output itself
-                    // otherwise: a caret on a field nobody wrote points at nothing.
-                    span: o.entry.as_ref().map_or(o.span, |e| e.span),
-                    platform: o.platform(),
-                    custom: o.custom.clone(),
-                }]
-            })
-            .collect()
+            }
+            out.push(DeclaredEntry {
+                name: o.entry_name().to_string(),
+                named: o.entry.is_some(),
+                // The `entry` field where there is one, the output itself
+                // otherwise: a caret on a field nobody wrote points at nothing.
+                span: o.entry.as_ref().map_or(o.span, |e| e.span),
+                platform: o.platform(),
+                custom: o.custom.clone(),
+            });
+        }
+        out
     }
 
     /// Everything an output of `target` for `platform` is built from: the
