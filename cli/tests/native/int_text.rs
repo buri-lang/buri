@@ -74,28 +74,10 @@ export fn main(host: NativeHost): Result<(), Str> {{
     )
 }
 
-/// JavaScript's `String.trim` spaces: `WhiteSpace` and `LineTerminator`.
-fn js_space(c: char) -> bool {
-    matches!(
-        c,
-        '\u{9}'..='\u{d}'
-            | '\u{20}'
-            | '\u{a0}'
-            | '\u{1680}'
-            | '\u{2000}'..='\u{200a}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{202f}'
-            | '\u{205f}'
-            | '\u{3000}'
-            | '\u{feff}'
-    )
-}
-
-/// What `toInt` makes of `text`: the trimmed text when it is an optional
-/// sign and ASCII digits whose number fits in 64 bits.
+/// What `toInt` makes of `text`: the trimmed text (Unicode `White_Space`)
+/// when it is an optional sign and ASCII digits whose number fits in 64 bits.
 fn read(text: &str) -> Option<i64> {
-    let t = text.trim_matches(js_space);
+    let t = text.trim_matches(char::is_whitespace);
     let digits = t.strip_prefix(['+', '-']).unwrap_or(t);
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;

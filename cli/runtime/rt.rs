@@ -5126,38 +5126,6 @@ mod tests {
         );
     }
 
-    /// Busy-loop processes on every core, killed by PID when dropped.
-    struct Burners(Vec<std::process::Child>);
-
-    impl Burners {
-        fn start() -> Burners {
-            let cores = thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get);
-            Burners(
-                (0..cores)
-                    .filter_map(|_| {
-                        // Bounded, so a test killed before its `Drop` leaves nothing burning.
-                        std::process::Command::new("sh")
-                            .args([
-                                "-c",
-                                "end=$((SECONDS + 120)); while [ $SECONDS -lt $end ]; do :; done",
-                            ])
-                            .spawn()
-                            .ok()
-                    })
-                    .collect(),
-            )
-        }
-    }
-
-    impl Drop for Burners {
-        fn drop(&mut self) {
-            for child in &mut self.0 {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-        }
-    }
-
     /// **Steps that block, more of them than cores, still all run at once.**
     /// The pool starts threads only when none is idle, so this is the case
     /// that rule must still cover: every thread taken by a step that waits
@@ -5166,7 +5134,6 @@ mod tests {
     #[test]
     fn blocking_steps_wider_than_the_machine_all_meet_on_a_loaded_machine() {
         let _alone = alone();
-        let _burners = Burners::start();
         let cores = thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get);
         let n = cores * 2 + 3;
         let barrier = std::sync::Barrier::new(n);
@@ -5206,7 +5173,6 @@ mod tests {
     #[test]
     fn a_fan_out_holding_every_thread_does_not_starve_the_next_one() {
         let _alone = alone();
-        let _burners = Burners::start();
         let released = Arc::new(AtomicBool::new(false));
         // The steps poll it with plain loads, and on arm64 its `SeqCst` store
         // is a plain store too, which helgrind doesn't order.

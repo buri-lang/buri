@@ -1591,12 +1591,14 @@ pub extern "C" fn buri_rt_character_is_alpha(c: u32) -> u8 {
 /// So it is a written-out set and not a property lookup, and the difference is
 /// observable: U+180E MONGOLIAN VOWEL SEPARATOR was whitespace in Unicode 4 and
 /// is not in `\s`, and U+FEFF is in `\s` and is General Category `Cf`.
+/// `character.isSpace(self) -> Bool` — Unicode `White_Space`.
 #[unsafe(no_mangle)]
 pub extern "C" fn buri_rt_character_is_space(c: u32) -> u8 {
     u8::from(matches!(
         c,
         0x09..=0x0D
             | 0x20
+            | 0x85
             | 0xA0
             | 0x1680
             | 0x2000..=0x200A
@@ -1605,7 +1607,6 @@ pub extern "C" fn buri_rt_character_is_space(c: u32) -> u8 {
             | 0x202F
             | 0x205F
             | 0x3000
-            | 0xFEFF
     ))
 }
 
@@ -1749,16 +1750,15 @@ mod tests {
         assert_eq!(buri_rt_character_is_alpha(0x16EA0), 1, "Beria Erfe");
     }
 
-    /// `\s` is ECMA-262's set and not a Unicode property, so the two
-    /// characters where those disagree are the rows worth having.
+    /// `isSpace` is Unicode `White_Space`: NEL (U+0085) is whitespace, BOM (U+FEFF) is not.
     #[test]
-    fn the_space_set_is_the_one_javascript_fixes() {
+    fn the_space_set_is_unicode_white_space() {
         for c in [
-            ' ', '\t', '\n', '\r', '\u{0b}', '\u{0c}', '\u{a0}', '\u{3000}', '\u{feff}',
+            ' ', '\t', '\n', '\r', '\u{0b}', '\u{0c}', '\u{85}', '\u{a0}', '\u{3000}',
         ] {
             assert_eq!(buri_rt_character_is_space(c as u32), 1, "{c:?}");
         }
-        for c in ['a', '0', '_', '\u{180e}', '\u{200b}'] {
+        for c in ['a', '0', '_', '\u{180e}', '\u{200b}', '\u{feff}'] {
             assert_eq!(buri_rt_character_is_space(c as u32), 0, "{c:?}");
         }
     }

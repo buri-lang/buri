@@ -1186,7 +1186,7 @@ pub unsafe extern "C" fn buri_rt_host_testing_fs_snapshot(handle: i64, out: *mut
         .into_iter()
         .map(|(k, v)| (k, String::from_utf8_lossy(&v).into_owned()))
         .collect();
-    items.sort_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
+    items.sort_by(|a, b| a.0.cmp(&b.0));
     let value = list_of_pairs(&items);
     // SAFETY: the caller promises a writable, aligned destination.
     unsafe { out.write(value) }
@@ -1307,7 +1307,7 @@ pub unsafe extern "C" fn buri_rt_host_testing_fs_read_dir(
         let unique: BTreeSet<&str> = firsts.collect();
         unique.into_iter().map(str::to_string).collect()
     });
-    names.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+    names.sort();
     let value = list_of_strs(&names);
     // SAFETY: the caller promises a writable, aligned destination.
     unsafe { out.write(value) };
@@ -3003,7 +3003,7 @@ pub unsafe extern "C" fn buri_rt_host_testing_test_environment_all_variables(
             None => named.push((name, value)),
         }
     }
-    named.sort_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
+    named.sort_by(|a, b| a.0.cmp(&b.0));
     let value = list_of_headers(&named);
     // SAFETY: the caller promises a writable, aligned destination.
     unsafe { out.write(value) }

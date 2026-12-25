@@ -171,27 +171,21 @@ fn hash_units(h: u64, bytes: &[u8]) -> u64 {
     }
     let mut acc = h;
     for chunk in bytes.utf8_chunks() {
-        for unit in chunk.valid().encode_utf16() {
-            acc = buri_rt_mix(acc, u32::from(unit));
+        for ch in chunk.valid().chars() {
+            acc = buri_rt_mix(acc, u32::from(ch));
         }
         if !chunk.invalid().is_empty() {
-            acc = buri_rt_mix(acc, u32::from(0xFFFDu16));
+            acc = buri_rt_mix(acc, u32::from(char::REPLACEMENT_CHARACTER));
         }
     }
     acc
 }
 
-/// `$hashInto` at a `Char`, which is a one-character string on JavaScript —
-/// so an astral scalar is **two** mixes, of its surrogate halves.
+/// `$hashInto` at a `Char` — mixes the Unicode scalar value directly.
 #[unsafe(no_mangle)]
 pub extern "C" fn buri_rt_hash_char(h: u64, c: u32) -> u64 {
     let ch = char::from_u32(c).unwrap_or(char::REPLACEMENT_CHARACTER);
-    let mut buf = [0u16; 2];
-    let mut acc = h;
-    for unit in ch.encode_utf16(&mut buf) {
-        acc = buri_rt_mix(acc, u32::from(*unit));
-    }
-    acc
+    buri_rt_mix(h, u32::from(ch))
 }
 
 /// `Ordered` on a `Char`, as the `Order` tag `0 | 1 | 2`.
@@ -308,14 +302,13 @@ mod tests {
         assert_ne!(buri_rt_hash_f64(s, 0.1), buri_rt_hash_f64(s, 0.2));
     }
 
-    /// An astral character is two mixes, because JavaScript sees two code
-    /// units. This is the row of the table that cannot be guessed.
+    /// An astral character mixes its Unicode scalar value directly.
     #[test]
-    fn an_astral_char_is_two_code_units() {
+    fn an_astral_char_hashes_its_scalar_value() {
         let one = buri_rt_hash_char(BURI_RT_HASH_SEED, 'a' as u32);
         assert_eq!(one, buri_rt_mix(BURI_RT_HASH_SEED, 0x61));
         let astral = buri_rt_hash_char(BURI_RT_HASH_SEED, 0x1_0000);
-        let by_hand = buri_rt_mix(buri_rt_mix(BURI_RT_HASH_SEED, 0xD800), 0xDC00);
+        let by_hand = buri_rt_mix(BURI_RT_HASH_SEED, 0x1_0000);
         assert_eq!(astral, by_hand);
     }
 
@@ -343,9 +336,9 @@ mod tests {
         assert_eq!(got, want);
     }
 
-    /// The ASCII shortcut mixes what the code-unit walk mixes, flagged or not.
+    /// The ASCII shortcut mixes what the scalar walk mixes, flagged or not.
     #[test]
-    fn every_string_hashes_by_its_utf16_units() {
+    fn every_string_hashes_by_its_unicode_scalars() {
         for text in [
             "",
             "a",
@@ -355,9 +348,9 @@ mod tests {
             "a😀b",
             "\u{7f}\u{80}",
         ] {
-            let by_units = text
-                .encode_utf16()
-                .fold(BURI_RT_HASH_SEED, |h, u| buri_rt_mix(h, u32::from(u)));
+            let by_scalars = text
+                .chars()
+                .fold(BURI_RT_HASH_SEED, |h, c| buri_rt_mix(h, u32::from(c)));
             let n = text.len() as u64;
             let flag = if text.is_ascii() {
                 BURI_RT_STR_ASCII
@@ -369,7 +362,7 @@ mod tests {
                 let got = unsafe {
                     buri_rt_hash_str(BURI_RT_HASH_SEED, std::ptr::null_mut(), text.as_ptr(), len)
                 };
-                assert_eq!(got, by_units, "{text:?}");
+                assert_eq!(got, by_scalars, "{text:?}");
             }
         }
     }
