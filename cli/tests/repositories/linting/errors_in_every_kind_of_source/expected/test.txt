@@ -29,14 +29,6 @@ error: expected `Str`, found an integer literal [type-mismatch]
    = expected: `Str`
    = actual: an integer literal
    = an integer literal defaults to `Int` but takes any integer type, and `Str` is not one
-
-     Numeric types never convert implicitly. Use explicit conversions like
-     .toI64() for widening or fallible narrowing methods that return Result, and
-     annotate bare literals when needed (for example, let x: U8 = 1).
-
-     Leading-dot variants like .Ok infer their enum from the expected type. If
-     the expected type is not an enum, the variant cannot resolve.
-
 error: `Fs` is not a declared effect [unknown-effect]
   --> lib/db/test/residency.buri:14:9
    |

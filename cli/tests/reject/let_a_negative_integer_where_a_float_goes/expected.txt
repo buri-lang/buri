@@ -9,10 +9,10 @@ error: expected `F32`, found an integer literal [type-mismatch]
   = there is no implicit promotion of any kind
   = fix: write `-1.0`, a float literal
 
+    Numbers don't convert on their own
+    ──────────────────────────────────
+
     Numeric types never convert implicitly. Use explicit conversions like
     .toI64() for widening or fallible narrowing methods that return Result, and
     annotate bare literals when needed (for example, let x: U8 = 1).
-
-    Leading-dot variants like .Ok infer their enum from the expected type. If
-    the expected type is not an enum, the variant cannot resolve.
 

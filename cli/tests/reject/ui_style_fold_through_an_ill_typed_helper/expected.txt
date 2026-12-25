@@ -21,14 +21,6 @@ error: expected `Size`, found `Int` [type-mismatch]
    |
    = expected: `Size`
    = actual: `Int`
-
-     Numeric types never convert implicitly. Use explicit conversions like
-     .toI64() for widening or fallible narrowing methods that return Result, and
-     annotate bare literals when needed (for example, let x: U8 = 1).
-
-     Leading-dot variants like .Ok infer their enum from the expected type. If
-     the expected type is not an enum, the variant cannot resolve.
-
 error: this style is not statically known, and `On` and `At` exist only in the stylesheet [style-not-static]
   --> cmd/ui_style_fold_through_an_ill_typed_helper/main.buri:38:50
    |

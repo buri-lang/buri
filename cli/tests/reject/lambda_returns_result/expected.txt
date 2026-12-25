@@ -6,14 +6,6 @@ error: expected `U8`, found `Result<U8, RangeError>` [type-mismatch]
    |
    = expected: `U8`
    = actual: `Result<U8, RangeError>`
-
-     Numeric types never convert implicitly. Use explicit conversions like
-     .toI64() for widening or fallible narrowing methods that return Result, and
-     annotate bare literals when needed (for example, let x: U8 = 1).
-
-     Leading-dot variants like .Ok infer their enum from the expected type. If
-     the expected type is not an enum, the variant cannot resolve.
-
 error: expected `U8`, found `Result<U8, RangeError>` [type-mismatch]
   --> cmd/lambda_returns_result/main.buri:23:31
    |

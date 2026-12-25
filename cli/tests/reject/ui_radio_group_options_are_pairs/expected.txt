@@ -6,14 +6,6 @@ error: expected `(Str, Node<C>)`, found `Str` [type-mismatch]
    |
    = expected: `(Str, Node<C>)`
    = actual: `Str`
-
-     Numeric types never convert implicitly. Use explicit conversions like
-     .toI64() for widening or fallible narrowing methods that return Result, and
-     annotate bare literals when needed (for example, let x: U8 = 1).
-
-     Leading-dot variants like .Ok infer their enum from the expected type. If
-     the expected type is not an enum, the variant cannot resolve.
-
 error: expected `(Str, Node<C>)`, found `Str` [type-mismatch]
   --> cmd/ui_radio_group_options_are_pairs/main.buri:15:57
    |

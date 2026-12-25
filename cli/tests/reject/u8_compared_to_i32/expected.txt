@@ -9,10 +9,10 @@ error: expected `U8`, found `I32` [type-mismatch]
   = there is no implicit promotion of any kind
   = fix: convert explicitly with `.toU8()?`, which returns a `Result<U8, RangeError>` because not every `I32` fits
 
+    Numbers don't convert on their own
+    ──────────────────────────────────
+
     Numeric types never convert implicitly. Use explicit conversions like
     .toI64() for widening or fallible narrowing methods that return Result, and
     annotate bare literals when needed (for example, let x: U8 = 1).
-
-    Leading-dot variants like .Ok infer their enum from the expected type. If
-    the expected type is not an enum, the variant cannot resolve.
 
