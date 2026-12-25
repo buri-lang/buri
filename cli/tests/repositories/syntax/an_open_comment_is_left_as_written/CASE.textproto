@@ -5,7 +5,7 @@ doc: "a file that is one block comment never closed has no declaration to keep a
 
 run {
   args: ["format"]
-  exit: 0
+  exit: 1
   golden: "format.txt"
 }
 

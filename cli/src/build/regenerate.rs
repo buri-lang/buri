@@ -86,11 +86,11 @@ fn regenerate_reading(
     // A `BUILD.buri` must already exist, with the rule blocks. `buri gen`
     // never creates a build file and never adds a rule: deciding that a
     // directory is a library is a design decision.
-    let parsed = crate::build::textproto::parse(&original, file_id);
-    if let Some(first) = parsed.errors.first() {
+    let read_build = crate::build::buildfile::read_build_file(&original, file_id);
+    if let Some(first) = read_build.errors.first() {
         return Err(first.clone());
     }
-    let mut document = parsed.document;
+    let mut document = read_build.document;
 
     // A package holding a tool or a platform is left as written. Which of three rules a new
     // file belongs to is a question `gen` cannot answer from imports alone —

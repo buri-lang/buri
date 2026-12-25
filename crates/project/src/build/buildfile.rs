@@ -1286,6 +1286,21 @@ impl Reader {
         }
     }
 
+    fn buri_sources(&mut self, message: &Message) -> Vec<Spanned<String>> {
+        let out = self.strings(message, "sources");
+        for entry in &out {
+            if !entry.value.ends_with(".buri") {
+                self.wrong_kind(
+                    entry.span,
+                    "sources",
+                    "a `.buri` file",
+                    &format!("`{}`", entry.value),
+                );
+            }
+        }
+        out
+    }
+
     fn strings(&mut self, message: &Message, name: &str) -> Vec<Spanned<String>> {
         let mut out = Vec::new();
         for f in message.all(name) {
@@ -1752,7 +1767,7 @@ impl Reader {
         let (m, span) = self.sub_message(parent, "test")?;
         self.check_known(m, textproto::schema_order("test"), &[], "a `test` block");
         Some(TestSuite {
-            sources: self.strings(m, "sources"),
+            sources: self.buri_sources(m),
             dependencies: self.strings(m, "dependencies"),
             timeout_seconds: (self.u32_field(m, "timeout_seconds"))
                 .zip(m.get("timeout_seconds"))
@@ -1781,7 +1796,7 @@ impl Reader {
             "a `testing` block",
         );
         Some(TestingSurface {
-            sources: self.strings(m, "sources"),
+            sources: self.buri_sources(m),
             dependencies: self.strings(m, "dependencies"),
             span,
         })
@@ -2088,7 +2103,7 @@ impl Reader {
             self.templated("platform-missing-entry", span);
         }
         PlatformRule {
-            sources: self.strings(m, "sources"),
+            sources: self.buri_sources(m),
             dependencies: self.strings(m, "dependencies"),
             entries,
             assets: self.strings(m, "assets"),
@@ -2179,7 +2194,7 @@ pub fn read_build_file(text: &str, file: FileId) -> ReadResult<BuildFile> {
                 "a `library` rule",
             );
             Library {
-                sources: reader.strings(m, "sources"),
+                sources: reader.buri_sources(m),
                 generators: reader.generators(m),
                 dependencies: reader.strings(m, "dependencies"),
                 tags: reader.strings_once(m, "tags"),
@@ -2228,7 +2243,7 @@ pub fn read_build_file(text: &str, file: FileId) -> ReadResult<BuildFile> {
             }
             let (outputs, written) = reader.outputs(m);
             Binary {
-                sources: reader.strings(m, "sources"),
+                sources: reader.buri_sources(m),
                 generators: reader.generators(m),
                 dependencies: reader.strings(m, "dependencies"),
                 tags: reader.strings_once(m, "tags"),
@@ -2254,7 +2269,7 @@ pub fn read_build_file(text: &str, file: FileId) -> ReadResult<BuildFile> {
         };
         let (check, format, generate) = (block("check"), block("format"), block("generate"));
         Tool {
-            sources: reader.strings(m, "sources"),
+            sources: reader.buri_sources(m),
             dependencies: reader.strings(m, "dependencies"),
             test: reader.test_suite(m),
             check: check.as_ref().map(|(s, _)| *s),

@@ -177,7 +177,7 @@ fn a_file_that_is_not_utf8_is_named_and_fails_the_check() {
         .says(&format!("cannot read lib/a/s.proto: {not_utf8}"));
     scratch
         .run(&["format"])
-        .ok()
+        .exits(1)
         .says(&format!("cannot read lib/a/b.buri: {not_utf8}"));
     assert_eq!(std::fs::read(scratch.path("lib/a/b.buri")).unwrap(), bad);
 

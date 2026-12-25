@@ -3422,9 +3422,6 @@ impl Anchors {
             .entry(file)
             .or_insert_with(|| {
                 let source = map.get(file);
-                if !source.name.ends_with(".buri") {
-                    return None;
-                }
                 let lexed =
                     crate::parsing::lexer::lex(&source.text, crate::diagnostics::FileId::NONE);
                 if !lexed.errors.is_empty() {
