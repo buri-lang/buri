@@ -600,10 +600,9 @@ fn is_useful_or<M: TypeModel>(
             let mut next_vector: Vec<PatternId> = Vec::with_capacity(tail.len().saturating_add(1));
             next_vector.push(alternative);
             next_vector.extend_from_slice(tail);
-            if is_useful(model, pool, limit, matrix, &next_vector, column_types) {
-                true
-            } else {
-                is_useful_or(
+            match is_useful(model, pool, limit, matrix, &next_vector, column_types) {
+                true => true,
+                false => is_useful_or(
                     model,
                     pool,
                     limit,
@@ -612,7 +611,7 @@ fn is_useful_or<M: TypeModel>(
                     index.saturating_add(1),
                     tail,
                     column_types,
-                )
+                ),
             }
         }
     }

@@ -62,6 +62,7 @@ impl StrIds {
     }
 }
 
+#[inline]
 fn ctor_arity(ctor: Ctor, tables: &crate::compiler::semantics::types::Tables, ty: &Ty) -> usize {
     match ctor {
         Ctor::Variant { variant_id, .. } => match ty.kind() {
@@ -82,6 +83,7 @@ fn ctor_arity(ctor: Ctor, tables: &crate::compiler::semantics::types::Tables, ty
     }
 }
 
+#[inline]
 fn ctor_field_types_into(
     ctor: Ctor,
     tables: &crate::compiler::semantics::types::Tables,
@@ -152,6 +154,7 @@ impl kernel::TypeModel for SemanticsModel<'_> {
     }
 }
 
+#[inline]
 fn all_ctors_for(
     tables: &crate::compiler::semantics::types::Tables,
     ty: &Ty,
@@ -1033,7 +1036,7 @@ fn plainly_covered(
         TyDef::Struct { .. } => return false,
     };
     if let Some(variant_count) = finite {
-        const STACK_CAP: usize = 16;
+        const STACK_CAP: usize = 8;
         let mut stack = [None; STACK_CAP];
         let mut heap: Vec<Option<usize>> = Vec::new();
         let tags: &mut [Option<usize>] = match stack.get_mut(..arms.len()) {
@@ -1194,6 +1197,7 @@ pub fn check(inf: &mut Infer<'_, '_>, scrutinee: &Ty, arms: &[typed::Arm], span:
         return;
     }
     let mut pool = PatternPool::new();
+    pool.nodes.reserve(arms.len().saturating_mul(2));
     let mut strs = StrIds::default();
     let typed_alternatives: Vec<Vec<&Pattern>> = arms
         .iter()
@@ -1335,15 +1339,20 @@ pub fn check(inf: &mut Infer<'_, '_>, scrutinee: &Ty, arms: &[typed::Arm], span:
 
     // Decide exhaustiveness through the Hax-verified kernel when the matrix is small.
     if covering.matrix.index.is_none() {
-        let model = SemanticsModel(&inf.c.tables);
-        if kernel::is_exhaustive(
-            &model,
-            &pool,
-            limit,
-            *scrutinee,
-            &covering.matrix.rows.heads,
-        ) {
-            return;
+        match covering.matrix.rows.heads.contains(&PatternId::WILDCARD) {
+            true => return,
+            false => {
+                let model = SemanticsModel(&inf.c.tables);
+                if kernel::is_exhaustive(
+                    &model,
+                    &pool,
+                    limit,
+                    *scrutinee,
+                    &covering.matrix.rows.heads,
+                ) {
+                    return;
+                }
+            }
         }
     }
 
