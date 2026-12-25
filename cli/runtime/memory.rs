@@ -9702,9 +9702,15 @@ mod tests {
             let q = buri_rt_copy_block(p, None);
             assert_eq!(buri_rt_rc(q), 1);
             buri_rt_free(q);
-            // Restore `p`'s count so the test cleans up its own allocation.
-            (*header(p)).rc = 1;
-            buri_rt_free(p);
+            // Under Miri, restore `p`'s count and free it so Miri's leak check
+            // stays clean. Under normal execution `buri_rt_make_immortal`
+            // already removed `p` from `LIVE_*`, so freeing it again would
+            // double-subtract under `BURI_HEAP_CHECK=1`.
+            #[cfg(miri)]
+            {
+                (*header(p)).rc = 1;
+                buri_rt_free(p);
+            }
         }
     }
 
