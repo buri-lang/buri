@@ -25,6 +25,12 @@
 //! Breadth-first search finds the shortest counterexample trace. State
 //! invariants check `initialState` and each newly discovered state, while
 //! `stepInvariants` check every `(before, after)` transition including cycles.
+//!
+//! [`explore`] and [`exploreSummary`] stop cleanly when `maxStates` or
+//! `maxDepth` is reached. Use [`exploreExhaustive`],
+//! [`exploreExhaustiveSummary`], or [`runExhaustive`] when a test must fail
+//! unless the reachable graph is exhausted. Completion is relative to the
+//! supplied `steps` and `stateKey`.
 
 from "core/set" import * as set;
 from "core/set" import { Set };
@@ -71,6 +77,36 @@ export struct Violation<State> {
     export trace: [State],
     export statesExplored: Int,
     export transitionsChecked: Int,
+}
+
+derive Equal, Show for SearchLimit;
+/// Which search bound stopped exploration before the reachable graph was
+/// exhausted.
+export enum SearchLimit {
+    MaxStates,
+    MaxDepth,
+    Both,
+}
+
+derive Equal, Show for Incomplete;
+/// Details from an exploration that hit `maxStates` or `maxDepth` before
+/// exhausting the reachable graph.
+///
+/// `deepestState` is `.None` when `maxStates <= 0` explored zero states.
+export struct Incomplete<State> {
+    export limit: SearchLimit,
+    export statesExplored: Int,
+    export transitionsChecked: Int,
+    export maxDepthReached: Int,
+    export deepestState: Option<State>,
+}
+
+derive Equal, Show for ExhaustiveError;
+/// Failure from an exhaustive exploration: either a broken invariant or a
+/// search bound reached before the reachable graph was exhausted.
+export enum ExhaustiveError<State> {
+    Violation(Violation<State>),
+    Incomplete(Incomplete<State>),
 }
 
 /// Explores reachable states up to `maxStates` and `maxDepth`, failing the test
@@ -123,25 +159,102 @@ export fn run<State, Key: Equal + Hash, C: Allocator>(
     ctx: C,
     spec: Spec<State, Key, C>,
 ): Result<Summary, Violation<State>> {
+    match (runExhaustive(ctx, spec)) {
+        .Ok(summary) => .Ok(summary),
+        .Err(.Violation(violation)) => .Err(violation),
+        .Err(.Incomplete(incomplete)) => {
+            .Ok(Summary {
+                statesExplored: incomplete.statesExplored,
+                transitionsChecked: incomplete.transitionsChecked,
+                maxDepthReached: incomplete.maxDepthReached,
+                hitStateLimit: incomplete.limit == .MaxStates
+                    || incomplete.limit == .Both,
+                hitDepthLimit: incomplete.limit == .MaxDepth
+                    || incomplete.limit == .Both,
+            })
+        },
+    }
+}
+
+/// Like [`explore`], but also fails the test if `maxStates` or `maxDepth` is
+/// reached before the reachable graph is exhausted.
+///
+/// Completion is relative to the supplied `steps` and `stateKey`: the explorer
+/// cannot detect a transition function that silently stops generating states.
+///
+/// ```buri role=test
+/// from "core/testing/statemachine" import * as statemachine;
+/// from "core/testing/statemachine" import { Spec };
+/// from "platform/effect" import { Allocator };
+/// from "platform/effect/testing" import { alloc };
+///
+/// test "a two-state toggle explores exhaustively" {
+///     let ctx = context {
+///         Allocator: alloc(),
+///     };
+///     statemachine.exploreExhaustive(ctx, Spec {
+///         initialState: false,
+///         steps: fn(_c, on) => [!on],
+///         stateKey: fn(_c, on) => on,
+///         maxStates: 10,
+///         maxDepth: 10,
+///         invariants: [],
+///         stepInvariants: [("flips", fn(a, b) => a != b)],
+///     });
+/// }
+/// ```
+export fn exploreExhaustive<State, Key: Equal + Hash, C: Allocator>(
+    ctx: C,
+    spec: Spec<State, Key, C>,
+): () {
+    let _ = assert.ok(runExhaustive(ctx, spec));
+    ()
+}
+
+/// [`exploreExhaustive`], returning its [`Summary`] when the reachable graph
+/// is exhausted and every check passes.
+export fn exploreExhaustiveSummary<State, Key: Equal + Hash, C: Allocator>(
+    ctx: C,
+    spec: Spec<State, Key, C>,
+): Summary {
+    assert.ok(runExhaustive(ctx, spec))
+}
+
+/// Runs breadth-first exploration and returns `.Ok(Summary)` only when every
+/// check holds and the reachable graph is exhausted within `maxStates` and
+/// `maxDepth`.
+///
+/// Returns `.Err(.Violation(Violation))` on the first failing invariant or
+/// `stepInvariant`, or `.Err(.Incomplete(Incomplete))` if `maxStates` or
+/// `maxDepth` stopped the search early. Completion is relative to the supplied
+/// `steps` and `stateKey`.
+export fn runExhaustive<State, Key: Equal + Hash, C: Allocator>(
+    ctx: C,
+    spec: Spec<State, Key, C>,
+): Result<Summary, ExhaustiveError<State>> {
     if (spec.maxStates <= 0) {
-        .Ok(Summary {
-            statesExplored: 0,
-            transitionsChecked: 0,
-            maxDepthReached: 0,
-            hitStateLimit: true,
-            hitDepthLimit: false,
-        })
+        .Err(
+            .Incomplete(Incomplete {
+                limit: .MaxStates,
+                statesExplored: 0,
+                transitionsChecked: 0,
+                maxDepthReached: 0,
+                deepestState: .None,
+            }),
+        )
     } else {
         match (firstInvariantFailure(spec.invariants, spec.initialState, 0)) {
             .Some(name) => {
-                .Err(Violation {
-                    kind: .Invariant,
-                    name: name,
-                    depth: 0,
-                    trace: [spec.initialState],
-                    statesExplored: 1,
-                    transitionsChecked: 0,
-                })
+                .Err(
+                    .Violation(Violation {
+                        kind: .Invariant,
+                        name: name,
+                        depth: 0,
+                        trace: [spec.initialState],
+                        statesExplored: 1,
+                        transitionsChecked: 0,
+                    }),
+                )
             },
             .None => {
                 let stateKey = spec.stateKey;
@@ -155,6 +268,7 @@ export fn run<State, Key: Equal + Hash, C: Allocator>(
                     statesExplored: 1,
                     transitionsChecked: 0,
                     maxDepthReached: 0,
+                    deepestState: spec.initialState,
                     hitDepthLimit: false,
                 };
                 bfs(ctx, spec, search)
@@ -176,28 +290,41 @@ struct Search<State, Key> {
     statesExplored: Int,
     transitionsChecked: Int,
     maxDepthReached: Int,
+    deepestState: State,
     hitDepthLimit: Bool,
 }
 
 enum StepOutcome<State, Key> {
     Continue(Search<State, Key>),
-    Done(Result<Summary, Violation<State>>),
+    Done(Result<Summary, ExhaustiveError<State>>),
 }
 
 fn bfs<State, Key: Equal + Hash, C: Allocator>(
     ctx: C,
     spec: Spec<State, Key, C>,
     search: Search<State, Key>,
-): Result<Summary, Violation<State>> {
+): Result<Summary, ExhaustiveError<State>> {
     match (search.nodes.get(search.head)) {
         .None => {
-            .Ok(Summary {
-                statesExplored: search.statesExplored,
-                transitionsChecked: search.transitionsChecked,
-                maxDepthReached: search.maxDepthReached,
-                hitStateLimit: false,
-                hitDepthLimit: search.hitDepthLimit,
-            })
+            if (search.hitDepthLimit) {
+                .Err(
+                    .Incomplete(Incomplete {
+                        limit: .MaxDepth,
+                        statesExplored: search.statesExplored,
+                        transitionsChecked: search.transitionsChecked,
+                        maxDepthReached: search.maxDepthReached,
+                        deepestState: .Some(search.deepestState),
+                    }),
+                )
+            } else {
+                .Ok(Summary {
+                    statesExplored: search.statesExplored,
+                    transitionsChecked: search.transitionsChecked,
+                    maxDepthReached: search.maxDepthReached,
+                    hitStateLimit: false,
+                    hitDepthLimit: false,
+                })
+            }
         },
         .Some(current) => {
             let nextHead = search.head + 1;
@@ -209,6 +336,7 @@ fn bfs<State, Key: Equal + Hash, C: Allocator>(
                     statesExplored: search.statesExplored,
                     transitionsChecked: search.transitionsChecked,
                     maxDepthReached: search.maxDepthReached,
+                    deepestState: search.deepestState,
                     hitDepthLimit: true,
                 };
                 bfs(ctx, spec, updated)
@@ -222,6 +350,7 @@ fn bfs<State, Key: Equal + Hash, C: Allocator>(
                     statesExplored: search.statesExplored,
                     transitionsChecked: search.transitionsChecked,
                     maxDepthReached: search.maxDepthReached,
+                    deepestState: search.deepestState,
                     hitDepthLimit: search.hitDepthLimit,
                 };
                 match (
@@ -253,14 +382,16 @@ fn expand<State, Key: Equal + Hash, C: Allocator>(
             match (firstStepFailure(spec.stepInvariants, current.state, after, 0)) {
                 .Some(name) => {
                     .Done(
-                        .Err(Violation {
-                            kind: .StepInvariant,
-                            name: name,
-                            depth: nextDepth,
-                            trace: traceTo(ctx, search.nodes, parentIndex, [after]),
-                            statesExplored: search.statesExplored,
-                            transitionsChecked: checked,
-                        }),
+                        .Err(
+                            .Violation(Violation {
+                                kind: .StepInvariant,
+                                name: name,
+                                depth: nextDepth,
+                                trace: traceTo(ctx, search.nodes, parentIndex, [after]),
+                                statesExplored: search.statesExplored,
+                                transitionsChecked: checked,
+                            }),
+                        ),
                     )
                 },
                 .None => {
@@ -274,6 +405,7 @@ fn expand<State, Key: Equal + Hash, C: Allocator>(
                             statesExplored: search.statesExplored,
                             transitionsChecked: checked,
                             maxDepthReached: search.maxDepthReached,
+                            deepestState: search.deepestState,
                             hitDepthLimit: search.hitDepthLimit,
                         };
                         expand(
@@ -286,35 +418,53 @@ fn expand<State, Key: Equal + Hash, C: Allocator>(
                             nextSearch,
                         )
                     } else if (search.statesExplored >= spec.maxStates) {
+                        let limit = if (search.hitDepthLimit) {
+                            SearchLimit.Both
+                        } else {
+                            SearchLimit.MaxStates
+                        };
                         .Done(
-                            .Ok(Summary {
-                                statesExplored: search.statesExplored,
-                                transitionsChecked: checked,
-                                maxDepthReached: search.maxDepthReached,
-                                hitStateLimit: true,
-                                hitDepthLimit: search.hitDepthLimit,
-                            }),
+                            .Err(
+                                .Incomplete(Incomplete {
+                                    limit: limit,
+                                    statesExplored: search.statesExplored,
+                                    transitionsChecked: checked,
+                                    maxDepthReached: search.maxDepthReached,
+                                    deepestState: .Some(search.deepestState),
+                                }),
+                            ),
                         )
                     } else {
                         let explored = search.statesExplored + 1;
-                        let maxDepthReached = if (nextDepth > search.maxDepthReached) {
+                        let isDeeper = nextDepth > search.maxDepthReached;
+                        let maxDepthReached = if (isDeeper) {
                             nextDepth
                         } else {
                             search.maxDepthReached
                         };
+                        let deepestState = if (isDeeper) {
+                            after
+                        } else {
+                            search.deepestState
+                        };
                         match (firstInvariantFailure(spec.invariants, after, 0)) {
                             .Some(name) => {
                                 .Done(
-                                    .Err(Violation {
-                                        kind: .Invariant,
-                                        name: name,
-                                        depth: nextDepth,
-                                        trace: traceTo(ctx, search.nodes, parentIndex, [
-                                            after,
-                                        ]),
-                                        statesExplored: explored,
-                                        transitionsChecked: checked,
-                                    }),
+                                    .Err(
+                                        .Violation(Violation {
+                                            kind: .Invariant,
+                                            name: name,
+                                            depth: nextDepth,
+                                            trace: traceTo(
+                                                ctx,
+                                                search.nodes,
+                                                parentIndex,
+                                                [after],
+                                            ),
+                                            statesExplored: explored,
+                                            transitionsChecked: checked,
+                                        }),
+                                    ),
                                 )
                             },
                             .None => {
@@ -333,6 +483,7 @@ fn expand<State, Key: Equal + Hash, C: Allocator>(
                                     statesExplored: explored,
                                     transitionsChecked: checked,
                                     maxDepthReached: maxDepthReached,
+                                    deepestState: deepestState,
                                     hitDepthLimit: search.hitDepthLimit,
                                 };
                                 expand(
