@@ -2322,26 +2322,7 @@ impl Rewrite for Fold<'_> {
                         target: Box::new(take(target)),
                         value: Box::new(Expr::cond(cond, take(a), take(b))),
                     }),
-                    _ => {
-                        // When `then` always exits and `else_` has no direct
-                        // `const`/`let` bindings that could collide with the
-                        // enclosing block, flatten `else_` after the `if`.
-                        if !else_.is_empty()
-                            && always_exits(&then)
-                            && !else_.iter().any(|st| matches!(st, Stmt::Var { .. }))
-                        {
-                            let mut flat = Vec::with_capacity(else_.len().saturating_add(1));
-                            flat.push(Stmt::If {
-                                cond,
-                                then,
-                                else_: Vec::new(),
-                            });
-                            flat.extend(else_);
-                            Stmt::Block(flat)
-                        } else {
-                            Stmt::If { cond, then, else_ }
-                        }
-                    }
+                    _ => Stmt::If { cond, then, else_ },
                 }
             }
             Stmt::While { cond, body } => {
@@ -4092,13 +4073,68 @@ fn clean_function(
         }
     }
     // Last, so the chains it looks for have already been folded and their
-    // discriminants have already settled.
+    // discriminants have already settled. Flatten redundant `else` branches
+    // after `switches` so `if / else if` chains still become O(1) `switch`
+    // jump tables first.
     Stmt::Func {
         name,
         params,
-        body: switches(body),
+        body: flatten_exiting_else(switches(body)),
         is_async,
     }
+}
+
+/// Drops `else` wrappers after a `then` branch that always exits (when `else_`
+/// has no direct `const`/`let` bindings that could collide with siblings).
+/// Runs after `switches()` so `if / else if` chains still lower to `switch`.
+fn flatten_exiting_else(body: Vec<Stmt>) -> Vec<Stmt> {
+    let mut out = Vec::with_capacity(body.len());
+    for s in body {
+        match s {
+            Stmt::If { cond, then, else_ } => {
+                let then = flatten_exiting_else(then);
+                let else_ = flatten_exiting_else(else_);
+                if !else_.is_empty()
+                    && always_exits(&then)
+                    && !else_.iter().any(|st| matches!(st, Stmt::Var { .. }))
+                {
+                    out.push(Stmt::If {
+                        cond,
+                        then,
+                        else_: Vec::new(),
+                    });
+                    out.extend(else_);
+                } else {
+                    out.push(Stmt::If { cond, then, else_ });
+                }
+            }
+            Stmt::While { cond, body } => out.push(Stmt::While {
+                cond,
+                body: flatten_exiting_else(body),
+            }),
+            Stmt::Block(b) => out.push(Stmt::Block(flatten_exiting_else(b))),
+            Stmt::Func {
+                name,
+                params,
+                body,
+                is_async,
+            } => out.push(Stmt::Func {
+                name,
+                params,
+                body: flatten_exiting_else(body),
+                is_async,
+            }),
+            Stmt::Switch { disc, cases } => out.push(Stmt::Switch {
+                disc,
+                cases: cases
+                    .into_iter()
+                    .map(|(t, b)| (t, flatten_exiting_else(b)))
+                    .collect(),
+            }),
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// Counts the statements and expressions it visits.

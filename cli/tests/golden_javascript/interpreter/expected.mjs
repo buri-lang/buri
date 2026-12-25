@@ -109,84 +109,107 @@ function __cmd_x_main_buri$parseSum(c_0){
   return __cmd_x_main_buri$parseSumFrom(first_1[0],$pieceOf(first_1,1));
 }
 function __cmd_x_main_buri$eval(e_0){
-  if(e_0[0]===0){
-    return [0,e_0[1]];
+  switch(e_0[0]){
+    case 0:
+      {
+        return [0,e_0[1]];
+      }
+    case 1:
+      {
+        const b_3=e_0[2];
+        const $t2=__cmd_x_main_buri$eval(e_0[1]);
+        if($t2[0]!==0){
+          return $t2;
+        }
+        const $t4=$t2[1];
+        const $t3=__cmd_x_main_buri$eval(b_3);
+        return $t3[0]!==0?$t3:[0,$ovI64($t4+$t3[1],'cmd/x/main.buri:131:27')];
+      }
+    case 2:
+      {
+        const b_5=e_0[2];
+        const $t5=__cmd_x_main_buri$eval(e_0[1]);
+        if($t5[0]!==0){
+          return $t5;
+        }
+        const $t7=$t5[1];
+        const $t6=__cmd_x_main_buri$eval(b_5);
+        return $t6[0]!==0?$t6:[0,$ovI64($t7-$t6[1],'cmd/x/main.buri:132:27')];
+      }
+    case 3:
+      {
+        const b_7=e_0[2];
+        const $t8=__cmd_x_main_buri$eval(e_0[1]);
+        if($t8[0]!==0){
+          return $t8;
+        }
+        const $t10=$t8[1];
+        const $t9=__cmd_x_main_buri$eval(b_7);
+        return $t9[0]!==0?$t9:[0,$ovI64($t10*$t9[1],'cmd/x/main.buri:133:27')];
+      }
+    case 4:
+      {
+        const a_8=e_0[1];
+        const $t11=__cmd_x_main_buri$eval(e_0[2]);
+        if($t11[0]!==0){
+          return $t11;
+        }
+        const d_10=$t11[1];
+        if(d_10===0n){
+          return $k14;
+        }else{
+          const $t12=__cmd_x_main_buri$eval(a_8);
+          return $t12[0]!==0?$t12:[0,$ovI64($divb($t12[1],d_10,'cmd/x/main.buri:136:59'),'cmd/x/main.buri:136:59')];
+        }
+      }
+      break;
+    default:
+      {
+        $abort('no arm matched');
+      }
+      break;
   }
-  if(e_0[0]===1){
-    const b_3=e_0[2];
-    const $t2=__cmd_x_main_buri$eval(e_0[1]);
-    if($t2[0]!==0){
-      return $t2;
-    }
-    const $t4=$t2[1];
-    const $t3=__cmd_x_main_buri$eval(b_3);
-    return $t3[0]!==0?$t3:[0,$ovI64($t4+$t3[1],'cmd/x/main.buri:131:27')];
-  }
-  if(e_0[0]===2){
-    const b_5=e_0[2];
-    const $t5=__cmd_x_main_buri$eval(e_0[1]);
-    if($t5[0]!==0){
-      return $t5;
-    }
-    const $t7=$t5[1];
-    const $t6=__cmd_x_main_buri$eval(b_5);
-    return $t6[0]!==0?$t6:[0,$ovI64($t7-$t6[1],'cmd/x/main.buri:132:27')];
-  }
-  if(e_0[0]===3){
-    const b_7=e_0[2];
-    const $t8=__cmd_x_main_buri$eval(e_0[1]);
-    if($t8[0]!==0){
-      return $t8;
-    }
-    const $t10=$t8[1];
-    const $t9=__cmd_x_main_buri$eval(b_7);
-    return $t9[0]!==0?$t9:[0,$ovI64($t10*$t9[1],'cmd/x/main.buri:133:27')];
-  }
-  if(e_0[0]===4){
-    const a_8=e_0[1];
-    const $t11=__cmd_x_main_buri$eval(e_0[2]);
-    if($t11[0]!==0){
-      return $t11;
-    }
-    const d_10=$t11[1];
-    if(d_10===0n){
-      return $k14;
-    }else{
-      const $t12=__cmd_x_main_buri$eval(a_8);
-      return $t12[0]!==0?$t12:[0,$ovI64($divb($t12[1],d_10,'cmd/x/main.buri:136:59'),'cmd/x/main.buri:136:59')];
-    }
-  }
-  $abort('no arm matched');
 }
 function __cmd_x_main_buri$depth(e_0){
-  if(e_0[0]===0){
-    return 1n;
+  switch(e_0[0]){
+    case 0:
+      {
+        return 1n;
+      }
+    case 1:
+      {
+        const b_2=e_0[2];
+        const a_9=__cmd_x_main_buri$depth(e_0[1]);
+        const b_10=__cmd_x_main_buri$depth(b_2);
+        return $ovI64(1n+(a_9>b_10?a_9:b_10),'cmd/x/main.buri:144:23');
+      }
+    case 2:
+      {
+        const b_4=e_0[2];
+        const a_11=__cmd_x_main_buri$depth(e_0[1]);
+        const b_12=__cmd_x_main_buri$depth(b_4);
+        return $ovI64(1n+(a_11>b_12?a_11:b_12),'cmd/x/main.buri:145:23');
+      }
+    case 3:
+      {
+        const b_6=e_0[2];
+        const a_13=__cmd_x_main_buri$depth(e_0[1]);
+        const b_14=__cmd_x_main_buri$depth(b_6);
+        return $ovI64(1n+(a_13>b_14?a_13:b_14),'cmd/x/main.buri:146:23');
+      }
+    case 4:
+      {
+        const b_8=e_0[2];
+        const a_15=__cmd_x_main_buri$depth(e_0[1]);
+        const b_16=__cmd_x_main_buri$depth(b_8);
+        return $ovI64(1n+(a_15>b_16?a_15:b_16),'cmd/x/main.buri:147:23');
+      }
+    default:
+      {
+        $abort('no arm matched');
+      }
+      break;
   }
-  if(e_0[0]===1){
-    const b_2=e_0[2];
-    const a_9=__cmd_x_main_buri$depth(e_0[1]);
-    const b_10=__cmd_x_main_buri$depth(b_2);
-    return $ovI64(1n+(a_9>b_10?a_9:b_10),'cmd/x/main.buri:144:23');
-  }
-  if(e_0[0]===2){
-    const b_4=e_0[2];
-    const a_11=__cmd_x_main_buri$depth(e_0[1]);
-    const b_12=__cmd_x_main_buri$depth(b_4);
-    return $ovI64(1n+(a_11>b_12?a_11:b_12),'cmd/x/main.buri:145:23');
-  }
-  if(e_0[0]===3){
-    const b_6=e_0[2];
-    const a_13=__cmd_x_main_buri$depth(e_0[1]);
-    const b_14=__cmd_x_main_buri$depth(b_6);
-    return $ovI64(1n+(a_13>b_14?a_13:b_14),'cmd/x/main.buri:146:23');
-  }
-  if(e_0[0]===4){
-    const b_8=e_0[2];
-    const a_15=__cmd_x_main_buri$depth(e_0[1]);
-    const b_16=__cmd_x_main_buri$depth(b_8);
-    return $ovI64(1n+(a_15>b_16?a_15:b_16),'cmd/x/main.buri:147:23');
-  }
-  $abort('no arm matched');
 }
 function __cmd_x_main_buri$parseProduct(c_0){
   const $t1=__cmd_x_main_buri$parsePrimary(c_0);
@@ -236,32 +259,41 @@ function __cmd_x_main_buri$peek(c_0){
 }
 function __cmd_x_main_buri$parsePrimary(c_0){
   const $t1=__cmd_x_main_buri$peek(c_0);
-  if($t1[0]===0){
-    return [0,[[0,$t1[1]],[$pieceOf(c_0,0),$ovI64(c_0[1]+1n,'cmd/x/main.buri:69:23')]]];
+  switch($t1[0]){
+    case 0:
+      {
+        return [0,[[0,$t1[1]],[$pieceOf(c_0,0),$ovI64(c_0[1]+1n,'cmd/x/main.buri:69:23')]]];
+      }
+    case 5:
+      {
+        const $t5=__cmd_x_main_buri$parseSum([$pieceOf(c_0,0),$ovI64(c_0[1]+1n,'cmd/x/main.buri:69:23')]);
+        if($t5[0]!==0){
+          return $t5;
+        }
+        const inner_2=$t5[1];
+        const $t6=__cmd_x_main_buri$peek(inner_2[1]);
+        if($t6[0]===6){
+          const $t8=inner_2[0];
+          const c_6=$pieceOf(inner_2,1);
+          return [0,[$t8,[$pieceOf(c_6,0),$ovI64(c_6[1]+1n,'cmd/x/main.buri:69:23')]]];
+        }
+        return $k17;
+      }
+      break;
+    case 2:
+      {
+        const $t10=__cmd_x_main_buri$parsePrimary([$pieceOf(c_0,0),$ovI64(c_0[1]+1n,'cmd/x/main.buri:69:23')]);
+        if($t10[0]!==0){
+          return $t10;
+        }
+        const inner_3=$t10[1];
+        return [0,[[2,$k18,inner_3[0]],$pieceOf(inner_3,1)]];
+      }
+    default:
+      {
+        return $k20;
+      }
   }
-  if($t1[0]===5){
-    const $t5=__cmd_x_main_buri$parseSum([$pieceOf(c_0,0),$ovI64(c_0[1]+1n,'cmd/x/main.buri:69:23')]);
-    if($t5[0]!==0){
-      return $t5;
-    }
-    const inner_2=$t5[1];
-    const $t6=__cmd_x_main_buri$peek(inner_2[1]);
-    if($t6[0]===6){
-      const $t8=inner_2[0];
-      const c_6=$pieceOf(inner_2,1);
-      return [0,[$t8,[$pieceOf(c_6,0),$ovI64(c_6[1]+1n,'cmd/x/main.buri:69:23')]]];
-    }
-    return $k17;
-  }
-  if($t1[0]===2){
-    const $t10=__cmd_x_main_buri$parsePrimary([$pieceOf(c_0,0),$ovI64(c_0[1]+1n,'cmd/x/main.buri:69:23')]);
-    if($t10[0]!==0){
-      return $t10;
-    }
-    const inner_3=$t10[1];
-    return [0,[[2,$k18,inner_3[0]],$pieceOf(inner_3,1)]];
-  }
-  return $k20;
 }
 function __cmd_x_main_buri$parseProductFrom(left_0,c_1){
   while(true){

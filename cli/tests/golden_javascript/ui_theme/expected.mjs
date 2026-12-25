@@ -108,16 +108,25 @@ function __cmd_x_main_buri$counter$npfqdy(ctx_0,label_1){
   }],void 0,void 0])],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0])],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]);
 }
 function __cmd_x_main_buri$cardTheme(t_0){
-  if(t_0===0){
-    return __cmd_x_main_buri$App_color(0);
+  switch(t_0){
+    case 0:
+      {
+        return __cmd_x_main_buri$App_color(0);
+      }
+    case 1:
+      {
+        return __cmd_x_main_buri$App_color(1);
+      }
+    case 2:
+      {
+        return $k19;
+      }
+    default:
+      {
+        $abort('no arm matched');
+      }
+      break;
   }
-  if(t_0===1){
-    return __cmd_x_main_buri$App_color(1);
-  }
-  if(t_0===2){
-    return $k19;
-  }
-  $abort('no arm matched');
 }
 function __cmd_x_main_buri$night(t_0){
   if(t_0===0){
@@ -151,16 +160,25 @@ function __cmd_x_main_buri$App_color(self_0){
   $abort('no arm matched');
 }
 function __cmd_x_main_buri$Card_color(self_0){
-  if(self_0===0){
-    return [2,['cardlib','surface']];
+  switch(self_0){
+    case 0:
+      {
+        return [2,['cardlib','surface']];
+      }
+    case 1:
+      {
+        return [2,['cardlib','onSurface']];
+      }
+    case 2:
+      {
+        return [2,['cardlib','danger']];
+      }
+    default:
+      {
+        $abort('no arm matched');
+      }
+      break;
   }
-  if(self_0===1){
-    return [2,['cardlib','onSurface']];
-  }
-  if(self_0===2){
-    return [2,['cardlib','danger']];
-  }
-  $abort('no arm matched');
 }
 function ui_node$stack$npfqdy(config_0){
   const events_1=ui_node$listen$npfqdy(config_0[8],config_0[9],config_0[10],config_0[11],config_0[12],config_0[13],config_0[14],config_0[15],config_0[16],config_0[17],config_0[18]);
