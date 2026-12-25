@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds a nightly Linux leg inside alpine:edge: `sh .github/musl.sh <target>`,
+# Builds a nightly Linux leg inside alpine:3.23: `sh .github/musl.sh <target>`,
 # from the repository root, which the container mounts. Called as root, it
 # installs the packages and test tools, then runs the build as the checkout's
 # owner.

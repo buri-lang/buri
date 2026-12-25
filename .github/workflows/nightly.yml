@@ -213,9 +213,9 @@ jobs:
           version: ${{ needs.version.outputs.version }}
 
   # The two Linux targets. Each leg checks out, packages, and uploads on the
-  # HOST runner, and compiles INSIDE an alpine:edge container invoked with a
+  # HOST runner, and compiles INSIDE an alpine:3.23 container invoked with a
   # plain `docker run`, so `buri` links against Alpine's own musl-built LLVM 21
-  # (21.1.8) and comes out a truly static-PIE musl executable that runs on any
+  # (21.1.2) and comes out a truly static-PIE musl executable that runs on any
   # Linux. apt.llvm.org's glibc LLVM cannot satisfy a static-PIE musl link
   # (undefined `__isoc23_*@GLIBC`).
   #
@@ -226,9 +226,11 @@ jobs:
   # containers are only supported on x64 Linux runners. Detected Linux Arm64". So
   # the JS actions stay on the glibc host (where they work on both arches) and
   # only the compile runs in Alpine. Both legs use the same shape so there
-  # is one mechanism, not two. `alpine:edge` is the only Alpine tag that packages
-  # LLVM 21 (21.1.8; stable 3.21/3.22 top out earlier) — verified before this
-  # rework — and its multi-arch tag pulls the arm64 image on the arm runner.
+  # is one mechanism, not two. `alpine:3.23` is the stable Alpine release that
+  # packages LLVM 21 (21.1.2) alongside a matching GCC 15 toolchain — `alpine:edge`
+  # drifted to GCC 16 while `llvm21-static` still carried GCC 15 LTO bytecode
+  # (runs 51624445878 and 51694118184) — and its multi-arch tag pulls the arm64
+  # image on the arm runner.
   #
   # A static-PIE musl binary has no interpreter and no libc dependency, so it runs
   # on the glibc host directly — the smoke test, the static-PIE check, and the
@@ -269,7 +271,7 @@ jobs:
           docker run --rm \
             -v "$PWD":/w -w /w \
             -e BURI_VERSION \
-            alpine:edge sh .github/musl.sh "${{ matrix.target }}"
+            alpine:3.23 sh .github/musl.sh "${{ matrix.target }}"
 
       # --- static-PIE musl proof: the whole reason for Alpine is a
       # binary with no shared-library dependencies. `file` must report it static,
