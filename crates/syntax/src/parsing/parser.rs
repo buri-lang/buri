@@ -5244,13 +5244,20 @@ impl<'a> Parser<'a> {
         let ty = self.ty()?;
         self.expect_close(Punctuation::RParen, "`forall` binder", open_bind)?;
         let open_body = self.expect(Punctuation::LParen)?;
-        let first = self.expr()?;
-        let (cond, body) = if self.eat(Punctuation::FatArrow) {
-            let second = self.expr()?;
-            (first.0, second)
-        } else {
-            (NONE, first)
-        };
+        // Inside `forall`'s parenthesised body, `.method(...) =>` is an
+        // implication condition, never a missing-comma match arm.
+        let outer_arm_body = std::mem::replace(&mut self.arm_body, 0);
+        let parsed = (|| -> PResult<(u32, ExprId)> {
+            let first = self.expr()?;
+            if self.eat(Punctuation::FatArrow) {
+                let second = self.expr()?;
+                Ok((first.0, second))
+            } else {
+                Ok((NONE, first))
+            }
+        })();
+        self.arm_body = outer_arm_body;
+        let (cond, body) = parsed?;
         let end = self.expect_close(Punctuation::RParen, "`forall` body", open_body)?;
         let idx = self.tree.push_forall(crate::parsing::flat::ForallData {
             name: Location::of(name.span),

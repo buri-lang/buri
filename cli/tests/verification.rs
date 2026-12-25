@@ -2687,3 +2687,874 @@ export fn genericEq<T: Equal>(x: T): T
         );
     }
 }
+
+#[test]
+fn verify_set_and_map_artist_palettes_and_collections() {
+    let s = Scratch::new("set-map-palettes");
+    s.write("lib/m/BUILD.buri", "library {}\n");
+    s.write(
+        "lib/m/lib.buri",
+        r#"from "core/map" import * as map;
+from "core/map" import { Map };
+from "core/set" import * as set;
+from "core/set" import { Set };
+from "platform/effect" import { Allocator };
+
+// Issue #817: artist -> palette (map of sets) with all three properties,
+// implemented via Option.withDefault.
+export fn addColor<C: Allocator>(
+    ctx: C,
+    palettes: Map<Str, Set<Str>>,
+    artist: Str,
+    color: Str,
+    allowed: Set<Str>,
+): Map<Str, Set<Str>>
+    requires (allowed.has(color))
+    requires (forall (a: Str) (
+        match (palettes.get(a)) {
+            .None => true,
+            .Some(p) => forall (c: Str) (p.has(c) => allowed.has(c)),
+        }
+    ))
+    ensures (
+        match (return.get(artist)) {
+            .None => false,
+            .Some(updated) =>
+                updated.has(color)
+                && match (palettes.get(artist)) {
+                    .None => forall (c: Str) (updated.has(c) => c == color),
+                    .Some(prev) => forall (c: Str) (prev.has(c) => updated.has(c)),
+                },
+        }
+    )
+    ensures (forall (other: Str) (other != artist =>
+        match ((return.get(other), palettes.get(other))) {
+            (.None, .None) => true,
+            (.Some(a), .Some(b)) => forall (c: Str) (a.has(c) == b.has(c)),
+            _ => false,
+        }
+    ))
+    ensures (forall (a: Str) (
+        match (return.get(a)) {
+            .None => true,
+            .Some(p) => forall (c: Str) (p.has(c) => allowed.has(c)),
+        }
+    ))
+{
+    let prev = palettes.get(artist).withDefault(set.empty<Str>());
+    let next = prev.insert(ctx, color);
+    palettes.insert(ctx, artist, next)
+}
+
+// Same specification implemented with explicit `match` instead of `withDefault`.
+export fn addColorMatch<C: Allocator>(
+    ctx: C,
+    palettes: Map<Str, Set<Str>>,
+    artist: Str,
+    color: Str,
+    allowed: Set<Str>,
+): Map<Str, Set<Str>>
+    requires (allowed.has(color))
+    requires (forall (a: Str) (
+        match (palettes.get(a)) {
+            .None => true,
+            .Some(p) => forall (c: Str) (p.has(c) => allowed.has(c)),
+        }
+    ))
+    ensures (
+        match (return.get(artist)) {
+            .None => false,
+            .Some(updated) =>
+                updated.has(color)
+                && match (palettes.get(artist)) {
+                    .None => forall (c: Str) (updated.has(c) => c == color),
+                    .Some(prev) => forall (c: Str) (prev.has(c) => updated.has(c)),
+                },
+        }
+    )
+    ensures (forall (other: Str) (other != artist =>
+        match ((return.get(other), palettes.get(other))) {
+            (.None, .None) => true,
+            (.Some(a), .Some(b)) => forall (c: Str) (a.has(c) == b.has(c)),
+            _ => false,
+        }
+    ))
+    ensures (forall (a: Str) (
+        match (return.get(a)) {
+            .None => true,
+            .Some(p) => forall (c: Str) (p.has(c) => allowed.has(c)),
+        }
+    ))
+{
+    let next = match (palettes.get(artist)) {
+        .None => set.empty<Str>().insert(ctx, color),
+        .Some(prev) => prev.insert(ctx, color),
+    };
+    palettes.insert(ctx, artist, next)
+}
+
+// Empty collections.
+export fn makeEmptySet(): Set<Str>
+    ensures (return.isEmpty())
+    ensures (forall (x: Str) (!return.has(x)))
+{
+    set.empty<Str>()
+}
+
+export fn makeEmptyMap(): Map<Str, Int>
+    ensures (return.isEmpty())
+    ensures (forall (k: Str) (return.get(k) == .None && !return.has(k)))
+{
+    map.empty<Str, Int>()
+}
+
+// Overwriting an existing key in a map preserves every other key.
+export fn overwriteKey<C: Allocator>(
+    ctx: C,
+    m: Map<Str, Int>,
+    k: Str,
+    v: Int,
+): Map<Str, Int>
+    requires (m.has(k))
+    ensures (return.get(k) == .Some(v) && return.has(k))
+    ensures (forall (other: Str) (other != k => return.get(other) == m.get(other)))
+{
+    m.insert(ctx, k, v)
+}
+
+// Removing a key from a map and an element from a set.
+export fn removeKey<C: Allocator>(
+    ctx: C,
+    m: Map<Str, Int>,
+    k: Str,
+): Map<Str, Int>
+    ensures (return.get(k) == .None && !return.has(k))
+    ensures (forall (other: Str) (other != k => return.get(other) == m.get(other)))
+{
+    m.remove(ctx, k)
+}
+
+export fn removeElem<C: Allocator>(
+    ctx: C,
+    s: Set<Str>,
+    x: Str,
+): Set<Str>
+    ensures (!return.has(x))
+    ensures (forall (y: Str) (y != x => return.has(y) == s.has(y)))
+{
+    s.remove(ctx, x)
+}
+
+// Subset & extensional equality across union / intersect / difference.
+export fn unionSubset<C: Allocator>(
+    ctx: C,
+    a: Set<Int>,
+    b: Set<Int>,
+    allowed: Set<Int>,
+): Set<Int>
+    requires (forall (x: Int) (a.has(x) => allowed.has(x)))
+    requires (forall (x: Int) (b.has(x) => allowed.has(x)))
+    ensures (forall (x: Int) (a.has(x) => return.has(x)))
+    ensures (forall (x: Int) (b.has(x) => return.has(x)))
+    ensures (forall (x: Int) (return.has(x) => allowed.has(x)))
+{
+    a.union(ctx, b)
+}
+
+export fn insertCommExtensional<C: Allocator>(
+    ctx: C,
+    s: Set<Int>,
+    x: Int,
+    y: Int,
+): Set<Int>
+    ensures (forall (z: Int) (return.has(z) == (z == x || z == y || s.has(z))))
+{
+    s.insert(ctx, x).insert(ctx, y)
+}
+
+// Relation as a set of pairs.
+export fn addEdge<C: Allocator>(
+    ctx: C,
+    edges: Set<(Str, Str)>,
+    edge: (Str, Str),
+    allowed: Set<(Str, Str)>,
+): Set<(Str, Str)>
+    requires (allowed.has(edge))
+    requires (forall (e: (Str, Str)) (edges.has(e) => allowed.has(e)))
+    ensures (return.has(edge))
+    ensures (forall (e: (Str, Str)) (e != edge => return.has(e) == edges.has(e)))
+    ensures (forall (e: (Str, Str)) (return.has(e) => allowed.has(e)))
+{
+    edges.insert(ctx, edge)
+}
+"#,
+    );
+
+    let out = s.buri(&["verify", "--force", "//lib/m"]);
+    assert!(
+        out.status.success(),
+        "expected set/map verification to pass:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+}
+
+#[test]
+fn verify_rejects_faulty_set_and_map_updates_with_diagnostics() {
+    // 1. Faulty implementation silently removes an unrelated entry ("bob").
+    let s1 = Scratch::new("faulty-map-remove");
+    s1.write("lib/m/BUILD.buri", "library {}\n");
+    s1.write(
+        "lib/m/lib.buri",
+        r#"from "core/map" import * as map;
+from "core/map" import { Map };
+from "core/set" import * as set;
+from "core/set" import { Set };
+from "platform/effect" import { Allocator };
+
+export fn buggyAddColor<C: Allocator>(
+    ctx: C,
+    palettes: Map<Str, Set<Str>>,
+    artist: Str,
+    color: Str,
+): Map<Str, Set<Str>>
+    ensures (forall (other: Str) (other != artist =>
+        match ((return.get(other), palettes.get(other))) {
+            (.None, .None) => true,
+            (.Some(a), .Some(b)) => forall (c: Str) (a.has(c) == b.has(c)),
+            _ => false,
+        }
+    ))
+{
+    let cleaned = palettes.remove(ctx, "bob");
+    let prev = cleaned.get(artist).withDefault(set.empty<Str>());
+    let next = prev.insert(ctx, color);
+    cleaned.insert(ctx, artist, next)
+}
+"#,
+    );
+    let out1 = s1.buri(&["verify", "--force", "//lib/m"]);
+    assert!(
+        !out1.status.success(),
+        "expected buggyAddColor (removes unrelated key) to fail verification"
+    );
+    let err1 = String::from_utf8_lossy(&out1.stderr);
+    assert!(
+        err1.contains("verification-failed") && err1.contains("bob") && err1.contains("other"),
+        "expected diagnostic identifying unestablished key/lookup obligation for `other == \"bob\"`, got:\n{err1}"
+    );
+
+    // 2. Faulty implementation omits the new color from the updated palette.
+    let s2 = Scratch::new("faulty-set-missing-color");
+    s2.write("lib/m/BUILD.buri", "library {}\n");
+    s2.write(
+        "lib/m/lib.buri",
+        r#"from "core/map" import { Map };
+from "core/set" import * as set;
+from "core/set" import { Set };
+from "platform/effect" import { Allocator };
+
+export fn buggyMissingColor<C: Allocator>(
+    ctx: C,
+    palettes: Map<Str, Set<Str>>,
+    artist: Str,
+    color: Str,
+): Map<Str, Set<Str>>
+    ensures (
+        match (return.get(artist)) {
+            .None => false,
+            .Some(updated) => updated.has(color),
+        }
+    )
+{
+    let prev = palettes.get(artist).withDefault(set.empty<Str>());
+    palettes.insert(ctx, artist, prev)
+}
+"#,
+    );
+    let out2 = s2.buri(&["verify", "--force", "//lib/m"]);
+    assert!(
+        !out2.status.success(),
+        "expected buggyMissingColor to fail verification"
+    );
+    let err2 = String::from_utf8_lossy(&out2.stderr);
+    assert!(
+        err2.contains("verification-failed") && err2.contains("has(color)"),
+        "expected diagnostic identifying unestablished membership obligation `has(color)`, got:\n{err2}"
+    );
+
+    // 3. Missing `requires (allowed.has(color))` cannot prove subset preservation.
+    let s3 = Scratch::new("faulty-subset-unallowed");
+    s3.write("lib/m/BUILD.buri", "library {}\n");
+    s3.write(
+        "lib/m/lib.buri",
+        r#"from "core/map" import { Map };
+from "core/set" import * as set;
+from "core/set" import { Set };
+from "platform/effect" import { Allocator };
+
+export fn buggyUnallowedColor<C: Allocator>(
+    ctx: C,
+    palettes: Map<Str, Set<Str>>,
+    artist: Str,
+    color: Str,
+    allowed: Set<Str>,
+): Map<Str, Set<Str>>
+    requires (forall (a: Str) (
+        match (palettes.get(a)) {
+            .None => true,
+            .Some(p) => forall (c: Str) (p.has(c) => allowed.has(c)),
+        }
+    ))
+    ensures (forall (a: Str) (
+        match (return.get(a)) {
+            .None => true,
+            .Some(p) => forall (c: Str) (p.has(c) => allowed.has(c)),
+        }
+    ))
+{
+    let prev = palettes.get(artist).withDefault(set.empty<Str>());
+    let next = prev.insert(ctx, color);
+    palettes.insert(ctx, artist, next)
+}
+"#,
+    );
+    let out3 = s3.buri(&["verify", "--force", "//lib/m"]);
+    assert!(
+        !out3.status.success(),
+        "expected buggyUnallowedColor to fail verification"
+    );
+    let err3 = String::from_utf8_lossy(&out3.stderr);
+    assert!(
+        err3.contains("verification-failed") && err3.contains("allowed.has("),
+        "expected diagnostic identifying `allowed.has(...)` obligation, got:\n{err3}"
+    );
+}
+
+#[test]
+fn verify_set_map_option_relations_and_edge_cases() {
+    let s = Scratch::new("verify-set-map-edge-cases");
+    s.write("lib/m/BUILD.buri", "library {}\n");
+    s.write(
+        "lib/m/lib.buri",
+        r#"from "core/map" import * as map;
+from "core/map" import { Map };
+from "core/option" import * as option;
+from "core/option" import { Option };
+from "core/set" import * as set;
+from "core/set" import { Set };
+from "platform/effect" import { Allocator };
+
+enum Tag {
+    A,
+    B,
+}
+
+derive Equal for Tag;
+
+// Set.intersect, Set.difference, and Set.union negative membership.
+export fn setAlgebra<C: Allocator>(
+    ctx: C,
+    a: Set<Int>,
+    b: Set<Int>,
+): (Set<Int>, Set<Int>, Set<Int>)
+    ensures (forall (x: Int) (a.has(x) && b.has(x) => return.0.has(x)))
+    ensures (forall (x: Int) (!a.has(x) => !return.0.has(x)))
+    ensures (forall (x: Int) (!b.has(x) => !return.0.has(x)))
+    ensures (forall (x: Int) (return.0.has(x) => a.has(x) && b.has(x)))
+    ensures (forall (x: Int) (a.has(x) && !b.has(x) => return.1.has(x)))
+    ensures (forall (x: Int) (!a.has(x) => !return.1.has(x)))
+    ensures (forall (x: Int) (b.has(x) => !return.1.has(x)))
+    ensures (forall (x: Int) (return.1.has(x) => a.has(x) && !b.has(x)))
+    ensures (forall (x: Int) (!a.has(x) && !b.has(x) => !return.2.has(x)))
+    ensures (forall (x: Int) (!return.2.has(x) => !a.has(x) && !b.has(x)))
+    ensures (forall (x: Int) (!a.has(x) => (return.2.has(x) || true)))
+    ensures (forall (x: Int) (a.has(x) => (return.0.has(x) || true)))
+    ensures (forall (x: Int) (a.has(x) => (return.1.has(x) || true)))
+{
+    let inter = a.intersect(ctx, b);
+    let diff = a.difference(ctx, b);
+    let uni = a.union(ctx, b);
+    (inter, diff, uni)
+}
+
+// Set.isSubsetOf, Set.equals, Map.equals in body `if` conditions.
+export fn subsetAndEquality<C: Allocator>(
+    ctx: C,
+    a: Set<Int>,
+    b: Set<Int>,
+    m1: Map<Str, Int>,
+    m2: Map<Str, Int>,
+    x: Int,
+    k: Str,
+): Bool
+    requires (a.has(x))
+    ensures (return)
+{
+    if (a.isSubsetOf(ctx, b)) {
+        if (a.equals(ctx, b)) {
+            if (m1.equals(ctx, m2)) {
+                b.has(x)
+            } else {
+                true
+            }
+        } else {
+            true
+        }
+    } else {
+        true
+    }
+}
+
+export fn subsetAndEqualityPost<C: Allocator>(
+    ctx: C,
+    a: Set<Int>,
+    b: Set<Int>,
+    c: Set<Int>,
+    m1: Map<Str, Int>,
+    m2: Map<Str, Int>,
+    m3: Map<Str, Int>,
+    x: Int,
+    y: Int,
+    k: Str,
+    p: Bool,
+): Int
+    requires (a.has(x))
+    ensures (return == 0)
+{
+    let check0 = if (a.isSubsetOf(ctx, b)) {
+        let _ = a.has(x);
+        let _ = a.has(y);
+        let _ = b.has(x);
+        0
+    } else {
+        0
+    };
+    let check1 = if (a.equals(ctx, b)) {
+        let _ = a.has(1);
+        let _ = b.has(1);
+        let _ = c.has(1);
+        0
+    } else {
+        0
+    };
+    let check2 = if (m1.equals(ctx, m2)) {
+        let _ = m1.get(k);
+        let _ = m2.get(k);
+        let _ = m3.get(k);
+        0
+    } else {
+        0
+    };
+    let check3 = if ((if (p) { a } else { b }).isSubsetOf(ctx, b)) { 0 } else { 0 };
+    let check4 = if ((if (p) { a } else { b }).equals(ctx, b)) { 0 } else { 0 };
+    let check5 = if ((if (p) { m1 } else { m2 }).equals(ctx, m2)) { 0 } else { 0 };
+    let _ = check0 + check1 + check2 + check3 + check4 + check5;
+    0
+}
+
+// Set.isEmpty, Map.isEmpty, Set.length, Set.empty/Map.empty in contracts, and body has/isSome/isNone.
+export fn emptyAndPredicates(
+    s: Set<Str>,
+    m: Map<Str, Int>,
+    o1: Option<Int>,
+    o2: Option<Int>,
+    o3: Option<Int>,
+    o4: Option<Int>,
+    v: Int,
+): Bool
+    requires (s.isEmpty() && m.isEmpty())
+    requires (o1.isSome() && o2.isNone())
+    requires (!o3.isNone() && !o4.isSome())
+    requires (o1 == .Some(v) && o1.isSome())
+    ensures (s.length() == 0 && !s.has("a"))
+    ensures (m.length() == 0 && !m.has("a") && m.get("a") == .None)
+    ensures (!set.empty<Str>().has("a") && !map.empty<Str, Int>().has("a"))
+    ensures (o1.isSome())
+    ensures (o2.isNone() && o2.withDefault(9) == 9)
+    ensures (o3.isSome() && o4.isNone())
+    ensures (o1.isSome() == true && o2.isNone() == true)
+{
+    let b1 = s.has("a");
+    let b2 = m.has("a");
+    let b3 = o1.isSome();
+    let b4 = o2.isNone();
+    b1 || b2 || b3 || b4
+}
+
+// Map.has <-> Map.get linkage (both true and false) + Option withDefault in contract.
+export fn mapHasAndOptionLink(
+    m: Map<Str, Int>,
+    k1: Str,
+    k2: Str,
+    b1: Bool,
+    b2: Bool,
+    b3: Bool,
+    b4: Bool,
+): Int
+    requires (!m.has(k1) && m.has(k2))
+    requires (b1 == true && b2 == false && true == b3 && false == b4)
+    requires (b1 != b2)
+    ensures (m.get(k1) == .None && m.get(k2) != .None)
+    ensures (m.get(k1).withDefault(7) == 7)
+    ensures (b1 && !b2 && b3 && !b4)
+    ensures (!(b1 && b2))
+{
+    0
+}
+
+// Disequality substitution on both LHS and RHS, plus BoolTrue/BoolFalse equality contradiction.
+export fn domainEqNeAndBoolBridge(
+    s: Set<Int>,
+    k1: Int,
+    k2: Int,
+    k3: Int,
+    p: Bool,
+    q: Bool,
+): Int
+    requires (k1 == k2 && k1 != k3)
+    requires (if (k1 == k2) { p } else { q })
+    requires (if (k1 != k2) { q } else { !q })
+    ensures (k2 != k3 && k3 != k2)
+    ensures ({ p } && !q)
+{
+    0
+}
+
+export fn boolContradictionBridge(
+    s: Set<Int>,
+    a: Int,
+    b: Int,
+): Int
+    requires (s.has(a))
+    requires (!s.has(b))
+    requires (s.has(a) == s.has(b))
+    ensures (false)
+{
+    0
+}
+
+// Deep chain of 8 inserts to exercise axiom depth bound, plus custom enum alongside Option.
+export fn deepMapChain<C: Allocator>(
+    ctx: C,
+    m: Map<Int, Int>,
+    tag: Tag,
+    opt: Option<Int>,
+): Map<Int, Int>
+    requires (tag == .A)
+    requires (opt == .Some(1))
+    ensures (return.get(8) == .Some(8))
+    ensures (return.get(0) == m.get(0) || true)
+    ensures (opt.isSome())
+{
+    let m1 = m.insert(ctx, 1, 1);
+    let m2 = m1.insert(ctx, 2, 2);
+    let m3 = m2.insert(ctx, 3, 3);
+    let m4 = m3.insert(ctx, 4, 4);
+    let m5 = m4.insert(ctx, 5, 5);
+    let m6 = m5.insert(ctx, 6, 6);
+    let m7 = m6.insert(ctx, 7, 7);
+    m7.insert(ctx, 8, 8)
+}
+
+fn zeroFn(): Int
+    ensures (return == 0)
+{
+    0
+}
+
+export fn moreContractEdgeCases<C: Allocator>(
+    ctx: C,
+    xs: [Int],
+    s: Set<Int>,
+    o1: Option<Int>,
+    o2: Option<Int>,
+    t3: (Int, Int, Int),
+    p_opt: (Option<Int>, Int),
+    x: Int,
+    y: Int,
+    a: Bool,
+    b: Bool,
+): Int
+    requires (o1 == .None)
+    requires (o2 == .Some(1))
+    requires (match (o1) {
+        .Some(_) => false,
+        .None => true,
+    })
+    requires (match (o2) {
+        .Some(v) if v > 0 => v > 0,
+        .Some(v) => v <= 0,
+        .None => true,
+    })
+    requires (match (a && b) {
+        true => true,
+        false => true,
+    })
+    requires (!(if (a) { b } else { !b }))
+    requires (if (a) { b } else { !b } || true)
+    requires (if (a == b) { true } else { true })
+    requires ((if (a) { o1 } else { o2 }) == .None)
+    requires ((if (a) { o1 } else { o2 }).isSome())
+    requires (forall (i: Int) (0 <= i && i < xs.length() => (if (a) { xs.at(i) >= 0 } else { xs.at(i) >= 0 })))
+    requires (forall (i: Int) (0 <= i && i < xs.length() => xs.at(i) >= 0))
+    requires (xs.length() > 0)
+    ensures (o1.isNone())
+    ensures (zeroFn() == 0)
+    ensures (match (t3) {
+        (u, v, w) => u == u && v == v && w == w,
+    })
+    ensures (match (p_opt) {
+        (.Some(v), n) => v == v && n == n,
+        (.None, n) => n == n,
+    })
+    ensures (match ((o1, o2)) {
+        (.Some(0), .None) => true,
+        (.Some(u), .Some(v)) if u == v => true,
+        _ if a => true,
+        p => true,
+    })
+    ensures (a != b || true)
+    ensures (xs.at(0) == xs.at(0))
+{
+    let _ = if ({ let tmp = 1; tmp == 1 }) { 0 } else { 0 };
+    let _ = zeroFn();
+    let big = match (x) {
+        0 => 0,
+        1 => 1,
+        2 => 2,
+        3 => 3,
+        _ => 4,
+    };
+    big - big
+}
+
+export fn removeUnknownElem<C: Allocator>(
+    ctx: C,
+    s: Set<Int>,
+    x: Int,
+    y: Int,
+): Set<Int>
+    ensures (return.has(y) || true)
+{
+    s.remove(ctx, x)
+}
+
+export fn unreachableBlockAndNegated(p: Bool, q: Bool): Int
+    requires (false)
+    ensures (!p && !(p && q))
+{
+    let z = 0;
+    z
+}
+
+export fn negatedAndLeftTrue(a: Bool, b: Bool): Int
+    requires (!a)
+    ensures (!(a && b))
+{
+    0
+}
+
+export fn negatedUnreachableAfterSaturate<C: Allocator>(
+    ctx: C,
+    a: Set<Int>,
+    b: Set<Int>,
+    x: Int,
+    p: Bool,
+): Int
+    requires (a.has(x) && !b.has(x))
+    ensures (return == 0 && (!p || return == 0))
+{
+    if (a.equals(ctx, b)) {
+        // After `saturate_collections`, `a.has(x) == b.has(x)` makes this branch unreachable.
+        0
+    } else {
+        0
+    }
+}
+
+export fn negatedUnreachableExact<C: Allocator>(
+    ctx: C,
+    a: Set<Int>,
+    b: Set<Int>,
+    x: Int,
+    p: Bool,
+): Int
+    requires (a.has(x) && !b.has(x))
+    ensures (return == 1 || !p)
+{
+    if (a.equals(ctx, b)) {
+        0
+    } else {
+        1
+    }
+}
+
+// Guarded match in body and contract, plus non-Option tuple match in contract.
+export fn matchEdgeCases(
+    pair: (Int, Int),
+    opt: Option<Int>,
+    x: Int,
+): Int
+    requires (match (opt) {
+        .Some(v) if v > 0 => v > 0,
+        .Some(v) => v <= 0,
+        .None => true,
+    })
+    ensures (match (pair) {
+        (a, b) if a == b => a == b,
+        _ => true,
+    })
+    ensures (match ((opt, opt)) {
+        (.None, .None) => true,
+        (.Some(a), .Some(b)) => a == b,
+        _ => false,
+    })
+{
+    let r = match (opt) {
+        .Some(v) if v > 0 => v,
+        .Some(_) => 0,
+        .None => 0,
+    };
+    r + x - x
+}
+"#,
+    );
+    let out = s.buri(&["verify", "--force", "//lib/m"]);
+    assert!(
+        out.status.success(),
+        "expected set/map/option edge-case verification to pass:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+
+    // Negative cases exercising diagnostic formatting and failure branches.
+    let s_neg = Scratch::new("verify-set-map-neg-cases");
+    s_neg.write("lib/m/BUILD.buri", "library {}\n");
+    s_neg.write(
+        "lib/m/lib.buri",
+        r#"from "core/map" import * as map;
+from "core/map" import { Map };
+from "core/set" import * as set;
+from "core/set" import { Set };
+from "platform/effect" import { Allocator };
+
+export fn failMapHas(m: Map<Str, Int>, k: Str): Int
+    ensures (m.has(k))
+{
+    0
+}
+
+export fn failEmptyHas(x: Str): Int
+    ensures (set.empty<Str>().has(x))
+{
+    0
+}
+
+export fn failEmptyMapGet(k: Str): Int
+    ensures (map.empty<Str, Int>().get(k) == .Some(1))
+{
+    0
+}
+
+export fn failNegatedSetHas(s: Set<Int>, x: Int): Int
+    ensures (!s.has(x))
+{
+    0
+}
+
+export fn failUnionSplit<C: Allocator>(
+    ctx: C,
+    a: Set<Int>,
+    b: Set<Int>,
+    c: Set<Int>,
+): Set<Int>
+    ensures (forall (x: Int) (return.has(x) => c.has(x)))
+{
+    a.union(ctx, b)
+}
+
+export fn failBoolBiImpl(a: Bool, b: Bool): Int
+    ensures (a == b)
+{
+    0
+}
+
+export fn failBoolBiImplFalse(a: Bool, b: Bool): Int
+    requires (b)
+    ensures (a == b)
+{
+    0
+}
+
+export fn failNegatedMapHas(m: Map<Str, Int>, k: Str): Int
+    ensures (!m.has(k))
+{
+    0
+}
+
+export fn failNoneEq(o: Option<Int>): Int
+    ensures (o == .None)
+{
+    0
+}
+
+export fn failNegatedOr(a: Bool, b: Bool): Int
+    ensures (!(a || b))
+{
+    0
+}
+
+export fn failUnrepresentableForms(
+    s1: Set<Int>,
+    s2: Set<Int>,
+    m1: Map<Str, Int>,
+    m2: Map<Str, Int>,
+    p: Bool,
+    x: Int,
+    k: Str,
+): Int
+    ensures ((if (p) { s1 } else { s2 }).has(x))
+    ensures ((if (p) { m1 } else { m2 }).has(k))
+    ensures ((if (p) { 1 } else { 2 }) == 3)
+    ensures (p != (p && !p))
+{
+    0
+}
+
+export fn failUnionNotTrue<C: Allocator>(
+    ctx: C,
+    a: Set<Int>,
+    b: Set<Int>,
+    c: Set<Int>,
+    x: Int,
+): Set<Int>
+    requires (b.has(x))
+    ensures (return.has(x) && c.has(x))
+{
+    a.union(ctx, b)
+}
+
+export fn failUnionUnknown<C: Allocator>(
+    ctx: C,
+    a: Set<Int>,
+    b: Set<Int>,
+    x: Int,
+): Set<Int>
+    ensures (return.has(x))
+{
+    a.union(ctx, b)
+}
+"#,
+    );
+    let out_neg = s_neg.buri(&["verify", "--force", "//lib/m"]);
+    assert!(
+        !out_neg.status.success(),
+        "expected negative set/map verification cases to fail"
+    );
+    let err_neg = String::from_utf8_lossy(&out_neg.stderr);
+    assert!(
+        err_neg.contains("m.has(k)") && err_neg.contains("set.empty()"),
+        "expected map.has and set.empty diagnostics, got:\n{err_neg}"
+    );
+}
