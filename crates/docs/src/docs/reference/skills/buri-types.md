@@ -33,10 +33,13 @@ let maybe = xs[0]; // Option<Int>, never Int
 
 ```buri sig use=skills
 fn identity<T>(x: T): T;
+
 fn largest<T: Ordered>(xs: [T]): Option<T>;
+
 fn report<T: Ordered + Show, C: Allocator>(ctx: C, xs: [T]): Str;
 
 let f: fn(Int) => Int = identity<Int>;
+
 let e: [Int] = list.empty<Int>();
 ```
 
@@ -69,6 +72,7 @@ derive Add, Subtract, Ordered, Show for Meters;
 struct Meters(F64);
 
 let total: Meters = Meters(1.5) + Meters(2.0);
+
 let bad: Meters = Meters(1.5) + 2.0; // ERROR: expected `Meters`, found a float literal
 ```
 

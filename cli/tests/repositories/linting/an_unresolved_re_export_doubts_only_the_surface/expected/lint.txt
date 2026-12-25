@@ -7,17 +7,11 @@ warning: nothing reads `Ledger.seal` [unused-field]
    = filling a field in is not reading it, so a field every literal supplies and nothing ever consults is storage the program carries and never opens
    = fix: delete the field, or read it
 
-     Deleting the field means editing every literal, and those are exactly the
-     places computing a value for nobody.
+     This rule skips:
 
-     If callers outside this library read the field, it belongs on the library's
-     surface. The rule never reports exported fields of a type lib.buri
-     re-exports (or testing/lib.buri, under testing/).
-
-     Two things read every field at once, so their types are never reported:
-
-     - a derived Equal, Ordered, Hash or Show;
-     - handing the value to the runtime, or comparing it structurally.
+     - exported fields on types re-exported by lib.buri or testing/lib.buri
+     - types with a derived Equal, Ordered, Hash, or Show
+     - types passed to the runtime or compared structurally
 
 error: "//lib/money/cents.buri" does not export `Ledgor` [unknown-export]
  --> lib/money/lib.buri:5:48
@@ -29,10 +23,6 @@ error: "//lib/money/cents.buri" does not export `Ledgor` [unknown-export]
   = did you mean `Ledger`?
   = fix: if you meant `Ledger`, use that; if not, the `export` declarations in "//lib/money/cents.buri" are its whole surface
 
-    A re-export names only what its module exports, so a library's surface is
-    never wider than the modules behind it. A namespace like fs stands for the
-    module its import named, and only that module's exports may follow the dot.
-    This covers types, bounds and impl heads too, such as list.Vector<Int> and
-    <T: order.Comparable>. If no import bound the namespace at all, the error is
-    unknown-name instead.
+    This applies to imports, re-exports, and namespace-qualified names like
+    fs.appendBytes or list.Vector<Int>.
 

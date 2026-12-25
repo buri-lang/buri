@@ -14,10 +14,6 @@ error: this file has no `"$schema"` [json-missing-schema]
           "regions": ["eu-west", "us-east"]
       }
 
-    Without a schema, a typo in a key reaches the generator as data and shows up
-    as wrong generated code instead of an error at the typo. buri format never
-    adds the key: which schema a file follows is yours to say.
-
 error: `https://example.com/elsewhere.json` is not a file in this repository [schema-outside-repository]
  --> lib/bad/broken_ref.schema.json:3:13
   |
@@ -27,17 +23,14 @@ error: `https://example.com/elsewhere.json` is not a file in this repository [sc
   = a schema is read from the repository and never fetched, so every machine checks against the same one
   = fix: check the schema in, and name it by a path relative to this file or a `//` path
 
-    "$schema" and every $ref to another file name a file in this repository:
+    "$schema" and external $ref values must point to files inside the
+    repository:
 
       { "$schema": "regions.schema.json" }
       { "$schema": "//schemas/regions.schema.json" }
 
-    A URL, an absolute path, or a relative path that climbs out of the
-    repository is refused.
-
-    The one URL allowed is the JSON Schema 2020-12 meta-schema,
-    https://json-schema.org/draft/2020-12/schema, which marks a file as a
-    schema.
+    The only allowed URL is the JSON Schema 2020-12 meta-schema
+    (https://json-schema.org/draft/2020-12/schema).
 
 error: `#/$defs/nothing` points at nothing in the schema [json-invalid-schema]
  --> lib/bad/broken_ref.schema.json:4:36
@@ -47,15 +40,12 @@ error: `#/$defs/nothing` points at nothing in the schema [json-invalid-schema]
   |
   = fix: correct the pointer or the anchor it names
 
-    The schema is checked before any data, so its mistakes are reported in the
-    schema. Two refusals are valid 2020-12:
+    Buri also rejects two valid JSON Schema 2020-12 constructs:
 
-    - A draft-07 keyword with a 2020-12 replacement, such as dependencies or
-      additionalItems. 2020-12 silently ignores it, so data the author meant to
-      refuse would pass.
-    - A pattern this toolchain can't read. Patterns are ECMA-262 regular
-      expressions over code points, without lookbehind, back-references or
-      \p{…}. buri docs guides/json lists the supported syntax.
+    - Draft-07 keywords that 2020-12 silently ignores, such as dependencies and
+      additionalItems.
+    - pattern regexes using lookbehind, back-references, or \p{...} (see buri
+      docs guides/json).
 
 error: JSON has no comments [json-syntax]
  --> lib/bad/comment.json:1:1
@@ -65,19 +55,15 @@ error: JSON has no comments [json-syntax]
   |
   = fix: delete the comment, or rename the file to `.jsonc` or `.json5`
 
-    The extension decides what a file may hold:
+    The file extension sets the allowed syntax:
 
                        .json  .jsonc  .json5
       Comments         no     yes     yes
       Trailing commas  no     yes     yes
       JSON5 syntax     no     no      yes
 
-    JSON5 syntax is single-quoted strings, unquoted keys, hexadecimal numbers,
-    Infinity and NaN. A key written twice in one object is an error in all
-    three, because nothing says which one wins.
-
-    A file that does not parse is neither checked nor formatted, and the
-    generator that lists it does not run.
+    Duplicate keys in an object are an error in all three formats. Files that
+    fail to parse skip checking, formatting, and code generation.
 
 error: `http://json-schema.org/draft-06/schema#` is not JSON Schema 2020-12 [json-schema-draft-unsupported]
  --> lib/bad/draft6.schema.json:2:16
@@ -88,8 +74,7 @@ error: `http://json-schema.org/draft-06/schema#` is not JSON Schema 2020-12 [jso
   = this toolchain reads one draft of JSON Schema, so every keyword has one meaning
   = fix: write `"$schema": "https://json-schema.org/draft/2020-12/schema"` in the schema, and update its keywords to 2020-12
 
-    Drafts disagree on keywords: items holding a list is a tuple in draft 7 and
-    an error in 2020-12. Moving a draft-07 schema is mostly renaming:
+    Common Draft 7 to 2020-12 keyword renames:
 
       Draft 7          2020-12
       definitions      $defs
@@ -134,9 +119,8 @@ error: there is no schema at `lib/bad/nowhere.schema.json` [unknown-schema]
   |
   = fix: create the schema, or correct the path
 
-    A relative path is read from the directory of the file that holds it, the
-    way a browser resolves a link. A path starting // is read from the
-    repository root.
+    Relative paths resolve from the current file's directory. Paths starting
+    with // resolve from the repository root.
 
 error: `../../../ok.schema.json` is not a file in this repository [schema-outside-repository]
  --> lib/bad/outside.json:1:14

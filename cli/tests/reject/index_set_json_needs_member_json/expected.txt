@@ -7,8 +7,10 @@ error: `Pool` cannot derive `ToJson`: `live` has type `IndexSet<Slot>` [underiva
    = a derived implementation is a fold over the type's components, and `IndexSet<Slot>` does not satisfy `ToJson`
    = fix: make `Slot` satisfy `ToJson` first — `derive ToJson for Slot;` in its own module — or drop `ToJson` from this `derive`
 
-     Make the component's type satisfy the trait first, with a derive in its own
-     module or an impl, or drop the trait from this derive.
+     Derive or implement the trait for the field's type first, or remove the
+     trait from this derive.
+
+     Built-in types like Secret<T> intentionally omit traits such as Hash:
 
 error: `IndexSet<Slot>` does not implement `ToJson` [missing-impl]
   --> cmd/index_set_json_needs_member_json/main.buri:22:47
@@ -19,7 +21,8 @@ error: `IndexSet<Slot>` does not implement `ToJson` [missing-impl]
    = `IndexSet<Slot>` derives `ToJson`, but `Slot` does not satisfy it, and a derived implementation is a fold over the type's components
    = fix: make `Slot` satisfy `ToJson` first
 
-     A context binding and a bound both ask for an impl. Having the right
-     methods isn't enough: a type conforms only once an impl says so. That's why
-     a test double is a struct plus an impl block.
+     Write an explicit impl block for the trait or effect. Matching method
+     signatures alone do not satisfy a bound.
+
+     Toolchain types follow the same rule:
 

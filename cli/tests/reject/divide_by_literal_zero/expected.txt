@@ -6,12 +6,9 @@ error: dividing by a literal zero always aborts [divide-by-zero]
   |
   = fix: divide by a value that isn't zero, or check for zero first
 
-    An integer division by zero aborts the program, so a literal zero divisor is
-    an abort every time the line runs. The same goes for % and for the division
-    functions in core/number and Duration.divide.
-
-    Divide by the value you meant, or check for zero first. A divisor that's
-    only known at run time still aborts when it's zero.
+    This also applies to %, the division functions in core/number, and
+    Duration.divide. Check for zero before dividing if the divisor comes from
+    runtime input.
 
 error: dividing by a literal zero always aborts [divide-by-zero]
  --> cmd/divide_by_literal_zero/main.buri:7:35
@@ -78,6 +75,14 @@ error: expected `T`, found an integer literal [type-mismatch]
    = expected: `T`
    = actual: an integer literal
    = an integer literal defaults to `Int` but takes any integer type, and `T` is not one
+
+     Numeric types never convert implicitly. Use explicit conversions like
+     .toI64() for widening or fallible narrowing methods that return Result, and
+     annotate bare literals when needed (for example, let x: U8 = 1).
+
+     Leading-dot variants like .Ok infer their enum from the expected type. If
+     the expected type is not an enum, the variant cannot resolve.
+
 error: dividing by a literal zero always aborts [divide-by-zero]
   --> cmd/divide_by_literal_zero/main.buri:33:32
    |

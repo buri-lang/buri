@@ -6,13 +6,9 @@ error: `Loop` can never be built: it always contains another `Loop` (through `ne
   |
   = fix: make `next` an `Option`, so `.None` can end the chain
 
-    Building a Loop needs a Loop already, so give it a way to end: an Option
-    field, or a variant that doesn't hold the type. enum Wrap { W(Option<Wrap>)
-    } is fine, because .W(.None) is a value.
+    Break the cycle with an Option field or a base variant. Empty enums and
+    mutually recursive types without a base case also fail:
 
-    An enum with no variants can't be built either, and nor can types that only
-    hold each other.
-
-    Where a Result can't fail, return the value itself rather than a Result
-    whose error type can't be built.
+    If a function cannot fail, return the value directly instead of a Result
+    with an empty error type.
 

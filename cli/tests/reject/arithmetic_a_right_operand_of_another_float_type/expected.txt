@@ -9,14 +9,10 @@ error: expected `F32`, found `F64` [type-mismatch]
   = there is no implicit promotion of any kind
   = fix: convert explicitly with `.toF32()?`, which returns a `Result<F32, RangeError>` because not every `F64` fits
 
-    Numbers don't convert on their own
-    ──────────────────────────────────
+    Numeric types never convert implicitly. Use explicit conversions like
+    .toI64() for widening or fallible narrowing methods that return Result, and
+    annotate bare literals when needed (for example, let x: U8 = 1).
 
-    There is no implicit widening or narrowing, so convert explicitly. A
-    widening conversion such as .toI64() on an I32 is exact. A narrowing one
-    returns a Result, because not every value fits.
-
-    A bare literal is reported as Int or Float when nothing pins its type.
-    Annotate it, as in let x: U8 = 1 or let x: F64 = 1.0, and it takes any type
-    of the same kind.
+    Leading-dot variants like .Ok infer their enum from the expected type. If
+    the expected type is not an enum, the variant cannot resolve.
 

@@ -73,10 +73,6 @@ error: `check` cannot be set on `json`, a built-in language [built-in-language-t
            extensions: [".code-workspace"]
        }
 
-     If json could be checked by a tool of your own, a .json file would mean
-     something different in each repository, and a schema that passed here could
-     fail next door.
-
 error: a `language` block must have a `name` [language-missing-name]
   --> REPO.buri:24:10
    |

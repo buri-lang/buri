@@ -6,6 +6,14 @@ error: expected `Slot`, found `Seq` [type-mismatch]
    |
    = expected: `Slot`
    = actual: `Seq`
+
+     Numeric types never convert implicitly. Use explicit conversions like
+     .toI64() for widening or fallible narrowing methods that return Result, and
+     annotate bare literals when needed (for example, let x: U8 = 1).
+
+     Leading-dot variants like .Ok infer their enum from the expected type. If
+     the expected type is not an enum, the variant cannot resolve.
+
 error: expected `Slot`, found `Seq` [type-mismatch]
   --> cmd/index_mixed_types/main.buri:19:46
    |

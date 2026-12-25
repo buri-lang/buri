@@ -1,33 +1,30 @@
 error: there is no command `frobnicate`
 
-buri — the toolchain for the Buri language
+buri: the toolchain for the Buri language
 
-  buri init       [directory]         write a new repository: a library, a binary, a test, and the skills
-  buri build      [targets]           compile
+  buri init       [directory]         create a new repository with a library, binary, test, and agent skills
+  buri build      [targets]           compile targets
   buri test       [targets]           compile and run test suites
-  buri run        <target> [-- args]  build one binary and execute it
+  buri run        <target> [-- args]  build and run a binary
   buri format     [paths or targets]  format .buri sources and BUILD.buri files
-  buri lint       [targets]           static checks beyond type checking
+  buri lint       [targets]           run static checks beyond type checking
   buri verify     [targets]           statically verify contracts, invariants, and termination
   buri gen        [targets]           regenerate sources/deps in existing BUILD.buri files
-  buri query      <expr>              ask about the build graph
-  buri docs       [topic]             the language, the build system, and this CLI
-  buri add        <subcommand>        write what this toolchain ships into an existing repository
-  buri add skills [directory]         write the agent skills for this toolchain into .agents/skills
-  buri lsp                            language server, over stdio
-  buri clean                          drop the local cache
-  buri version                        toolchain version, and --verbose its executable's hash
+  buri query      <expr>              query the build graph
+  buri docs       [topic]             read language, build system, and CLI documentation
+  buri add        <subcommand>        add toolchain files to an existing repository
+  buri add skills [directory]         install agent skills into .agents/skills
+  buri lsp                            start the language server over stdio
+  buri clean                          remove the local build cache
+  buri version                        print the toolchain version (add --verbose for the binary hash)
 
-Target arguments accept labels and patterns: //lib/money, //lib/..., //...
-With no argument, commands operate on the whole repository, wherever you
-happen to be standing in it. `buri format` takes a path too — a file or
-a directory, and everything under it.
+Targets accept labels and patterns: //lib/money, //lib/..., //...
+With no target, commands run on the whole repository.
+`buri format` also accepts file or directory paths.
 
-  --verbose                say more; on `buri test`, every test with its verdict and how long it took
-  --color[=<when>]         ANSI escapes; also honours NO_COLOR
-  --error-format=<format>  diagnostics as one JSON object per line, for tools and coding agents
+  --verbose                show extra output (for `buri test`, list every test and its duration)
+  --color[=<when>]         control ANSI color output (also respects NO_COLOR)
+  --error-format=<format>  format diagnostics as human text or one JSON object per line
 
-`buri docs` is the documentation: it works outside a repository, every
-example in it is compiled by the test suite, and `buri docs search <words>`
-looks inside every page at once. `buri docs cli <command>` documents one
-command and every flag it takes.
+Run `buri docs` to browse the docs, `buri docs search <words>` to search,
+or `buri docs cli <command>` for full command help.

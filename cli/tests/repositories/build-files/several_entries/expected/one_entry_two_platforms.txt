@@ -7,10 +7,7 @@ error: `main` takes `WebHost`, and the node platform hands its entry a `NodeHost
    |
    = fix: take `NodeHost`, imported with `from "node" import { NodeHost };` — or build this function for web, and give this output an entry of its own
 
-     What to do
-     ──────────
-
-     Take the host of the platform the output names:
+     Take the host type for the target platform:
 
        from "node" import { NodeHost };
 
@@ -18,8 +15,7 @@ error: `main` takes `WebHost`, and the node platform hands its entry a `NodeHost
            .Ok(())
        }
 
-     A program built for two platforms gives each output an entry of its own,
-     and both delegate to one function that takes ctx:
+     For multiple platforms, give each output its own entry function:
 
        binary {
            outputs: [
@@ -31,12 +27,6 @@ error: `main` takes `WebHost`, and the node platform hands its entry a `NodeHost
            ]
        }
 
-     Why
-     ───
-
-     Each platform offers different effects, so each declares its own host type.
-     One entry can't take two.
-
 error: a context may not be constructed here [misplaced-context]
   --> cmd/both/main.buri:24:9
    |
@@ -46,10 +36,5 @@ error: a context may not be constructed here [misplaced-context]
    = only in an entry's body, in a test source, or in a test-only module — and never inside a lambda, since a closure that could mint authority would make the capture rule meaningless
    = fix: build it in the entry and pass it down as a `ctx` parameter, or make this a test source, where a context may be built per test
 
-     A closure that could build a context could hand one to a caller that never
-     named an effect, which is what the capture rule prevents.
-
-     An entry is a function an outputs entry names, main unless the build file
-     says otherwise. A binary with a page and a worker has two, and each builds
-     its own context.
+     An entry is main or any function listed in a build target's outputs.
 

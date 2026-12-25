@@ -1,6 +1,7 @@
-//! Generated from `google/protobuf/duration.proto`. Do not edit directly.
+//! Generated from google/protobuf/duration.proto. Not a file to edit: the schema is the source,
+//! and this module is rebuilt from it whenever the schema changes.
 //!
-//! See `buri docs build/proto` for the schema mapping.
+//! What the mapping is, and why: `buri docs build/proto`.
 
 from "core/bytes" import * as bytes;
 from "core/json" import { Json };
@@ -15,12 +16,12 @@ export struct Duration {
     export nanos: Int,
 }
 
-/// Returns a `Duration` with all fields set to their proto3 defaults.
+/// Every field at its proto3 default: what a message of no bytes decodes to.
 export fn defaultDuration(): Duration {
     Duration { seconds: 0, nanos: 0 }
 }
 
-/// Returns the encoded wire size in bytes.
+/// How many bytes `encodeDuration` writes.
 export fn sizeDuration(value: Duration): Int {
     let size = if (value.seconds == 0) {
         0
@@ -32,7 +33,7 @@ export fn sizeDuration(value: Duration): Int {
     size
 }
 
-/// Appends the wire encoding of `value` to `out`.
+/// `encodeDuration`, appended to `out`.
 export fn writeDuration<C: Allocator>(ctx: C, out: [U8], value: Duration): [U8] {
     let out = if (value.seconds == 0) {
         out
@@ -46,17 +47,27 @@ export fn writeDuration<C: Allocator>(ctx: C, out: [U8], value: Duration): [U8] 
     }
 }
 
-/// Encodes `value` to protobuf wire bytes, omitting default-valued fields.
+/// The protobuf wire encoding, fields in schema order.
+///
+/// A singular field holding its default is omitted, which is what proto3
+/// calls the canonical encoding; a field that tracks presence and is set is
+/// written whatever it holds, because that is the difference presence buys.
 export fn encodeDuration<C: Allocator>(ctx: C, value: Duration): [U8] {
     writeDuration(ctx, list.empty<U8>(), value)
 }
 
-/// Decodes a `Duration` from protobuf wire bytes, skipping unknown fields.
+/// Reads one message. A field this schema does not know is skipped, which is
+/// proto3's forward compatibility and the whole of it.
 export fn decodeDuration<C: Allocator>(ctx: C, b: [U8]): Result<Duration, ProtoError> {
     readDuration(ctx, b, 0, b.length(), 0, defaultDuration())
 }
 
-/// Decodes protobuf wire bytes and merges them into `into`.
+/// Reads one message *on top of* another.
+///
+/// A singular message field that arrives twice is merged rather than
+/// replaced — the specification says so, and it is what makes a message
+/// splittable across two encodings of itself. Every other kind of field
+/// takes the later value, which merging also does.
 export fn mergeDuration<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -65,7 +76,8 @@ export fn mergeDuration<C: Allocator>(
     readDuration(ctx, b, 0, b.length(), 0, into)
 }
 
-/// Reads fields in `b[at..end]` into `acc`, reporting error offsets from `base`.
+/// Reads the fields between `at` and `end` on top of `acc`, in place. An
+/// error's offset counts from `base`, where the message starts.
 export fn readDuration<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -93,7 +105,7 @@ export fn readDuration<C: Allocator>(
     }
 }
 
-/// Encodes `value` as a proto3 JSON duration string (for example, `"1.5s"`).
+/// proto3 JSON writes a `Duration` as seconds in a string: `"1.5s"`.
 export fn encodeDurationJson<C: Allocator>(
     ctx: C,
     value: Duration,
@@ -101,7 +113,7 @@ export fn encodeDurationJson<C: Allocator>(
     proto.jsonDuration(ctx, value.seconds, value.nanos)
 }
 
-/// Decodes a `Duration` from a proto3 JSON value.
+/// Reads a proto3 JSON document.
 export fn decodeDurationJson<C: Allocator>(
     ctx: C,
     doc: Json,
@@ -109,7 +121,7 @@ export fn decodeDurationJson<C: Allocator>(
     decodeDurationJsonAt(ctx, doc, "$")
 }
 
-/// Decodes a `Duration` from a proto3 JSON value at `path`.
+/// The same, from somewhere inside a larger document.
 export fn decodeDurationJsonAt<C: Allocator>(
     ctx: C,
     doc: Json,

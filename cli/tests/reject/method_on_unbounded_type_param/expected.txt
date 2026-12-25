@@ -7,7 +7,5 @@ error: `T` has no method `length` [unknown-method]
   = `T` carries no bounds, and a bare type parameter has no methods; add a bound that declares `length`
   = fix: add a bound to `T` that declares `length`, or call one the bounds it already carries declare
 
-    Methods live only in the module that declares the receiver's type. Nothing
-    can add a method from outside, so for a toolchain type the fix points at its
-    page instead of an impl block you couldn't write.
+    Only the module that defines a type can add methods to it.
 

@@ -45,7 +45,7 @@ Something with a price.
 
 ## Methods
 
-*Pure* means the function takes no context parameter, so it cannot allocate, read, write, or observe anything — the guarantee is the absence of an argument rather than an annotation.
+*Pure* functions take no context parameter. They cannot allocate, read, write, or observe external state.
 
 ### Shelf.empty
 
@@ -67,7 +67,7 @@ A shelf one tin fuller.
 
 ## Functions
 
-*Pure* means the function takes no context parameter, so it cannot allocate, read, write, or observe anything — the guarantee is the absence of an argument rather than an annotation.
+*Pure* functions take no context parameter. They cannot allocate, read, write, or observe external state.
 
 ### close
 

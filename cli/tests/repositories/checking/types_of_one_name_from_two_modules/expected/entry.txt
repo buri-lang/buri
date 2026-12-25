@@ -6,10 +6,7 @@ error: `main` takes `KitHost` in "//cmd/entry/main.buri", and the //platform/kit
   |
   = fix: take `KitHost`, imported with `from "//platform/kit" import { KitHost };`
 
-    What to do
-    ──────────
-
-    Take the host of the platform the output names:
+    Take the host type for the target platform:
 
       from "node" import { NodeHost };
 
@@ -17,8 +14,7 @@ error: `main` takes `KitHost` in "//cmd/entry/main.buri", and the //platform/kit
           .Ok(())
       }
 
-    A program built for two platforms gives each output an entry of its own, and
-    both delegate to one function that takes ctx:
+    For multiple platforms, give each output its own entry function:
 
       binary {
           outputs: [
@@ -29,10 +25,4 @@ error: `main` takes `KitHost` in "//cmd/entry/main.buri", and the //platform/kit
               },
           ]
       }
-
-    Why
-    ───
-
-    Each platform offers different effects, so each declares its own host type.
-    One entry can't take two.
 

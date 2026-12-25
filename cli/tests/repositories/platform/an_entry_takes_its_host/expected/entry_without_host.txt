@@ -11,11 +11,8 @@ error: `main` must take its platform's host [entry-missing-host]
              run(context { Allocator: host.alloc, Stdout: host.stdout })
          }
 
-    What to do
-    ──────────
-
-    Import the host type from the platform and take it as the entry's one
-    parameter:
+    Import NativeHost, NodeHost, or WebHost from "native", "node", or "web" and
+    accept it as the entry parameter:
 
       from "core/io" import * as io;
       from "native" import { NativeHost };
@@ -28,14 +25,4 @@ error: `main` must take its platform's host [entry-missing-host]
           };
           io.println(ctx, "hello").mapErr(fn(_e) => "could not write")
       }
-
-    The host types are NativeHost, NodeHost and WebHost, from "native", "node"
-    and "web". A field is named after the effect it implements: host.fs,
-    host.env, host.clock.
-
-    Why
-    ───
-
-    A host type lists exactly what its platform offers, so the type checker says
-    which effects a program can bind.
 

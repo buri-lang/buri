@@ -6,9 +6,8 @@ error: there is nothing named `host` in scope [unknown-name]
   |
   = fix: declare `host`, or import it — a name is in scope only from this module's own declarations and its imports
 
-    A module sees only what it declares, what its own imports name, and the
-    prelude, which is why the suggestion is trustworthy. buri docs
-    reference/standard-library lists what the prelude holds.
+    Check the spelling or import the name into this module. See buri docs
+    reference/standard-library for names available in the prelude.
 
 error: there is nothing named `host` in scope [unknown-name]
  --> cmd/named_context_constructed_outside_main/main.buri:8:11
@@ -26,10 +25,5 @@ error: a context may not be constructed here [misplaced-context]
    = only in an entry's body, in a test source, or in a test-only module — and never inside a lambda, since a closure that could mint authority would make the capture rule meaningless
    = fix: build it in the entry and pass it down as a `ctx` parameter, or make this a test source, where a context may be built per test
 
-     A closure that could build a context could hand one to a caller that never
-     named an effect, which is what the capture rule prevents.
-
-     An entry is a function an outputs entry names, main unless the build file
-     says otherwise. A binary with a page and a worker has two, and each builds
-     its own context.
+     An entry is main or any function listed in a build target's outputs.
 

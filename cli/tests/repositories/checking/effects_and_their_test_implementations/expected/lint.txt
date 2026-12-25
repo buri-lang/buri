@@ -39,30 +39,17 @@ warning: nothing reaches `thrice` [dead-code]
   = production code is reached from a library's surface or from a binary's `main`, and a declaration nothing reaches is a declaration nothing runs
   = fix: delete it, or re-export it from lib/tools/lib.buri to put it on the library's surface
 
-    Inside a library, export means "visible to this library", and lib.buri
-    decides what leaves it. An export that lib.buri doesn't re-export and no
-    sibling imports is reached by nothing. The two fixes are opposites, so
-    decide which applies:
+    Modules under testing/ use testing/lib.buri as their surface.
 
-    - It's meant to be published. Add it to the lib.buri re-export of its
-      module. The rule never reports a name on the surface.
-    - It's dead. Delete it, along with whatever existed only to support it.
+    Tests do not count as uses. Test private code through the library's
+    published functions, or publish the module if it needs its own tests.
 
-    A module under testing/ is measured against testing/lib.buri instead.
+    This rule checks module-level declarations only. Fields and variants belong
+    to unused-field and unused-variant. It stays quiet for:
 
-    Using it from a test is not a fix, because a test is not a use. Test it
-    through the function the library publishes. If the logic needs its own
-    tests, make it its own published module.
-
-    The rule only looks at module-level declarations. Fields and variants are
-    unused-field's and unused-variant's job, and test sources and test
-    declarations are never reported. It also stays quiet:
-
-    - in a binary, which has no surface;
-    - for a module imported with import * as, which reaches every name it
-      exports;
-    - in a package with a file the parser couldn't read whole, since the missing
-      part might hold the import.
+    - binaries, which have no surface
+    - modules imported with import * as
+    - packages with a file that failed to parse
 
 error: an effect is declared only in an effect package, under `//platform/effect/` [effect-outside-effect-directory]
  --> lib/tools/testing/helpers.buri:2:1
@@ -73,9 +60,7 @@ error: an effect is declared only in an effect package, under `//platform/effect
   = an effect package holds an effect, its wrapper functions and a `testing` surface, and every platform can share it
   = fix: move it into a library under `//platform/effect/`, such as `//platform/effect/kv`, or declare it as a plain `trait`
 
-    An effect is authority, so where one is declared is fixed. Effects live
-    apart from platforms, so two platforms can offer one effect and a library
-    bounded by it runs on both:
+    Place each effect and its test double under //platform/effect/:
 
       platform/effect/kv/lib.buri           effect Kv, and get and put
       platform/effect/kv/testing/lib.buri   TestKv
@@ -97,10 +82,8 @@ error: `Beep` has no test implementation in `//platform/effect/beep/testing` [ef
   = an effect package ships a `testing` surface with a type that implements each of its effects
   = fix: give the library rule a `testing` block, and `impl Beep for` a type in `testing/lib.buri`
 
-    A test plugs in a test implementation where production binds a host's field,
-    so an effect without one is an effect nobody can test. Keep its state in
-    core/platforms/testing/state, which only an effect's testing surface may
-    import:
+    Store mutable test state with core/platforms/testing/state, which only an
+    effect's testing surface can import:
 
       from "core/map" import * as map;
       from "core/map" import { Map };

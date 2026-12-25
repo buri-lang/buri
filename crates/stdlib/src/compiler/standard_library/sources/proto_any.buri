@@ -1,4 +1,7 @@
-//! Generated from `google/protobuf/any.proto`. See `buri docs build/proto`.
+//! Generated from google/protobuf/any.proto. Not a file to edit: the schema is the source,
+//! and this module is rebuilt from it whenever the schema changes.
+//!
+//! What the mapping is, and why: `buri docs build/proto`.
 
 from "core/bytes" import * as bytes;
 from "core/json" import { Json };
@@ -13,12 +16,12 @@ export struct Any {
     export value: [U8],
 }
 
-/// Returns an `Any` with all fields set to their proto3 defaults.
+/// Every field at its proto3 default: what a message of no bytes decodes to.
 export fn defaultAny(): Any {
     Any { typeUrl: "", value: list.empty<U8>() }
 }
 
-/// Returns the encoded byte length of `value`.
+/// How many bytes `encodeAny` writes.
 export fn sizeAny(value: Any): Int {
     let size = if (value.typeUrl == "") { 0 } else { 1 + proto.strSize(value.typeUrl) };
     let s = if (value.value.length() == 0) {
@@ -30,7 +33,7 @@ export fn sizeAny(value: Any): Int {
     size
 }
 
-/// Appends the protobuf wire encoding of `value` to `out`.
+/// `encodeAny`, appended to `out`.
 export fn writeAny<C: Allocator>(ctx: C, out: [U8], value: Any): [U8] {
     let out = if (value.typeUrl == "") {
         out
@@ -44,22 +47,33 @@ export fn writeAny<C: Allocator>(ctx: C, out: [U8], value: Any): [U8] {
     }
 }
 
-/// Encodes `value` in protobuf wire format, omitting default singular fields.
+/// The protobuf wire encoding, fields in schema order.
+///
+/// A singular field holding its default is omitted, which is what proto3
+/// calls the canonical encoding; a field that tracks presence and is set is
+/// written whatever it holds, because that is the difference presence buys.
 export fn encodeAny<C: Allocator>(ctx: C, value: Any): [U8] {
     writeAny(ctx, list.empty<U8>(), value)
 }
 
-/// Decodes an `Any` message from protobuf wire bytes, skipping unknown fields.
+/// Reads one message. A field this schema does not know is skipped, which is
+/// proto3's forward compatibility and the whole of it.
 export fn decodeAny<C: Allocator>(ctx: C, b: [U8]): Result<Any, ProtoError> {
     readAny(ctx, b, 0, b.length(), 0, defaultAny())
 }
 
-/// Decodes wire bytes and merges them into `into`.
+/// Reads one message *on top of* another.
+///
+/// A singular message field that arrives twice is merged rather than
+/// replaced — the specification says so, and it is what makes a message
+/// splittable across two encodings of itself. Every other kind of field
+/// takes the later value, which merging also does.
 export fn mergeAny<C: Allocator>(ctx: C, b: [U8], into: Any): Result<Any, ProtoError> {
     readAny(ctx, b, 0, b.length(), 0, into)
 }
 
-/// Reads wire fields in `b[at..end]` into `acc`, reporting error offsets relative to `base`.
+/// Reads the fields between `at` and `end` on top of `acc`, in place. An
+/// error's offset counts from `base`, where the message starts.
 export fn readAny<C: Allocator>(
     ctx: C,
     b: [U8],
@@ -87,7 +101,12 @@ export fn readAny<C: Allocator>(
     }
 }
 
-/// Encodes `value` using the proto3 JSON mapping.
+/// The proto3 JSON mapping — which is *not* `derive ToJson`'s. A 64-bit
+/// integer is a string, `bytes` is base64, an enum is its value's name, and
+/// a oneof's case is an ordinary member of this object.
+///
+/// A value proto3 JSON cannot write, such as a `Duration` past ten
+/// thousand years, is an `.Unwritable` naming where it is.
 export fn encodeAnyJson<C: Allocator>(ctx: C, value: Any): Result<Json, ProtoError> {
     .Ok(
         Json.Object(
@@ -107,12 +126,14 @@ export fn encodeAnyJson<C: Allocator>(ctx: C, value: Any): Result<Json, ProtoErr
     )
 }
 
-/// Decodes an `Any` message from proto3 JSON.
+/// Reads a proto3 JSON document. An absent member and a `null` one mean the
+/// same thing, which is what the mapping says.
 export fn decodeAnyJson<C: Allocator>(ctx: C, doc: Json): Result<Any, ProtoError> {
     decodeAnyJsonAt(ctx, doc, "$")
 }
 
-/// Decodes an `Any` message from proto3 JSON, reporting errors relative to `path`.
+/// The same, from somewhere inside a larger document, so that an error names
+/// a place a reader can find.
 export fn decodeAnyJsonAt<C: Allocator>(
     ctx: C,
     doc: Json,

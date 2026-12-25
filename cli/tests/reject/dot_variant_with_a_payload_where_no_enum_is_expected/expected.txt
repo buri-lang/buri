@@ -8,11 +8,10 @@ error: expected `[Int]`, found a variant `.Some` [type-mismatch]
   = actual: a variant `.Some`
   = a value written with a leading dot names a variant of the enum the position expects, and this position expects `[Int]`
 
-    A .Variant is a variant
-    ───────────────────────
+    Numeric types never convert implicitly. Use explicit conversions like
+    .toI64() for widening or fallible narrowing methods that return Result, and
+    annotate bare literals when needed (for example, let x: U8 = 1).
 
-    A leading dot takes its enum from its position, so a position that isn't an
-    enum can't resolve it. expected is the type to write instead. The found side
-    names the variant, not a type, because the compiler won't guess an enum from
-    the payload.
+    Leading-dot variants like .Ok infer their enum from the expected type. If
+    the expected type is not an enum, the variant cannot resolve.
 

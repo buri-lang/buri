@@ -84,7 +84,7 @@ What the till runs with.
 
 ## Methods
 
-*Pure* means the function takes no context parameter, so it cannot allocate, read, write, or observe anything — the guarantee is the absence of an argument rather than an annotation.
+*Pure* functions take no context parameter. They cannot allocate, read, write, or observe external state.
 
 ### Card.cents — via Priced
 
@@ -122,7 +122,7 @@ One more stamp.
 
 ## Functions
 
-*Pure* means the function takes no context parameter, so it cannot allocate, read, write, or observe anything — the guarantee is the absence of an argument rather than an annotation.
+*Pure* functions take no context parameter. They cannot allocate, read, write, or observe external state.
 
 ### call
 

@@ -11,21 +11,19 @@ error: `if` has no Buri type [json-untyped-keyword]
 
        { "if": { "required": ["port"] }, "then": { "required": ["host"] } }
 
-     A schema that generates types, for a contract or a generators entry, can't
-     use keywords that change a value's shape in a way no one type follows.
-     Value keywords such as pattern, minimum and format are fine; they stay
-     checks. These are refused:
+     Type-generating schemas accept value checks like pattern, minimum, and
+     format, but reject keywords that change a value's shape:
 
-     - if, then and else;
-     - allOf, and an anyOf that is not one type or null;
-     - a oneOf whose branches no const string tells apart;
-     - patternProperties and dependentSchemas;
-     - additionalProperties holding a schema beside properties;
-     - unevaluatedProperties and unevaluatedItems holding a schema;
-     - prefixItems and $dynamicRef;
-     - an enum of anything but strings, and a type of several types.
+     - if, then, else
+     - allOf, and any anyOf other than one type or null
+     - oneOf branches without a distinguishing const string
+     - patternProperties, dependentSchemas
+     - additionalProperties with a schema alongside properties
+     - unevaluatedProperties, unevaluatedItems with a schema
+     - prefixItems, $dynamicRef
+     - non-string enum, and multi-type type
 
-     buri docs guides/json has the whole mapping.
+     See buri docs guides/json for the full mapping.
 
 error: `anyOf` has no Buri type [json-untyped-keyword]
   --> lib/deploy/deploy.schema.json:37:60

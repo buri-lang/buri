@@ -11,8 +11,3 @@ error: `wrap` does not have the signature `Pack` declares [impl-signature-mismat
    |
    = a call through a bound is checked against the trait's declaration and dispatched to the `impl`'s method, so the two are one signature
    = fix: give `wrap` the signature `Pack` declares
-
-     The code generator also rebuilds the impl method's type arguments from the
-     trait's. An impl with an extra parameter or a different type would break at
-     some later call site, if at all.
-

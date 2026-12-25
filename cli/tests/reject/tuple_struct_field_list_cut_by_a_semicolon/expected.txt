@@ -11,12 +11,8 @@ error: this tuple-struct field list is missing its closing `)` [unclosed-delimit
   |
   = fix: write `)` here
 
-    An unclosed construct claims the next closer it meets, and every error after
-    that would be about the miscount. Naming the opener stops that cascade.
-
-    Where an unclosed block ends is the parser's guess, so this is the only
-    error you get about it. The editor still completes and hovers the names
-    bound inside, but nothing else in it is reported until you close it.
+    Close the delimiter first, since the compiler suppresses further errors
+    inside an unclosed block.
 
 error: expected a declaration, found `Str` [unexpected-token]
  --> cmd/tuple_struct_field_list_cut_by_a_semicolon/main.buri:5:18

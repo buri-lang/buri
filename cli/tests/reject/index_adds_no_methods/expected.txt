@@ -6,9 +6,7 @@ error: `Slot` has no method `position` [unknown-method]
    |
    = fix: check the spelling, or declare it in `impl Slot { ... }` in `//cmd/index_adds_no_methods/main.buri`, where the type is declared
 
-     Methods live only in the module that declares the receiver's type. Nothing
-     can add a method from outside, so for a toolchain type the fix points at
-     its page instead of an impl block you couldn't write.
+     Only the module that defines a type can add methods to it.
 
 error: `position` is private to its module [private-to-module]
   --> cmd/index_adds_no_methods/main.buri:14:39
@@ -18,14 +16,7 @@ error: `position` is private to its module [private-to-module]
    |
    = fix: use what "core/indexset" exports instead; `buri docs core/indexset` lists it
 
-     Add export to the declaration, or go through a method the type provides.
-
-     Without export, a declaration, field, method or variant of a private enum
-     is reachable only from its own module.
-
-     A struct with any private field can't be constructed outside its module at
-     all, because writing Scope(0) names the hidden field. That makes a private
-     field an invariant, and it's how the standard library mints a type only
-     from the inside. Functional update still works, because it never names the
-     hidden fields.
+     Add export to the declaration, or use a public constructor or method on the
+     type. A struct with any private field cannot be constructed outside its
+     module, though functional updates still work.
 

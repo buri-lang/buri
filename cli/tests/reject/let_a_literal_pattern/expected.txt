@@ -7,6 +7,14 @@ error: expected an integer literal, found `Bool` [type-mismatch]
   = expected: an integer literal
   = actual: `Bool`
   = an integer literal defaults to `Int` but takes any integer type, and `Bool` is not one
+
+    Numeric types never convert implicitly. Use explicit conversions like
+    .toI64() for widening or fallible narrowing methods that return Result, and
+    annotate bare literals when needed (for example, let x: U8 = 1).
+
+    Leading-dot variants like .Ok infer their enum from the expected type. If
+    the expected type is not an enum, the variant cannot resolve.
+
 error: this pattern does not match every value of its type [refutable-pattern]
  --> cmd/let_a_literal_pattern/main.buri:3:7
   |

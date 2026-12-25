@@ -19,8 +19,9 @@ export enum Segment {
     Close,
 }
 
-/// A drawable SVG shape. Built with the constructors in this module.
 // Field order is read by position in the JS runtime (`$tree_shape`).
+
+/// A drawable SVG shape. Built with the constructors in this module.
 export struct Shape<C>(Str, [(Str, Prop<Str>)], [(Str, Prop<Str>)], [Shape<C>], Option<Rows<C>>, Option<Prop<Str>>, Option<Stop<C>>);
 
 // Focus stop for a labelled shape: accessible name and focus callback.

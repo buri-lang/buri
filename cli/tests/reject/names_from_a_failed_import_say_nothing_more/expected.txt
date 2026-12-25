@@ -6,11 +6,8 @@ error: there is no module "core/lists" [unknown-module]
   |
   = fix: check the path; the standard library's modules are all `core/...`, `ui/...`, `std/...` or `platform/...`
 
-    There's no search path and no fallback, so a path never has two candidates.
-
-    Each rule is rooted at a file: a binary at main.buri, a library at lib.buri,
-    a tool at tool.buri and a platform at platform.buri. A missing one is
-    reported where a build file names the rule, or at a binary's own rule.
+    Each rule requires its root file: main.buri for a binary, lib.buri for a
+    library, tool.buri for a tool, and platform.buri for a platform.
 
 error: there is no module "core/lists" [unknown-module]
  --> cmd/names_from_a_failed_import_say_nothing_more/main.buri:8:6
@@ -27,10 +24,6 @@ error: "core/list" does not export `Missing` [unknown-export]
   |
   = fix: check the spelling, or add `export` to `Missing`'s declaration in "core/list"
 
-    A re-export names only what its module exports, so a library's surface is
-    never wider than the modules behind it. A namespace like fs stands for the
-    module its import named, and only that module's exports may follow the dot.
-    This covers types, bounds and impl heads too, such as list.Vector<Int> and
-    <T: order.Comparable>. If no import bound the namespace at all, the error is
-    unknown-name instead.
+    This applies to imports, re-exports, and namespace-qualified names like
+    fs.appendBytes or list.Vector<Int>.
 

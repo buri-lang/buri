@@ -11,12 +11,8 @@ error: this `struct` body is missing its closing `}` [unclosed-delimiter]
   |
   = fix: write `}` here
 
-    An unclosed construct claims the next closer it meets, and every error after
-    that would be about the miscount. Naming the opener stops that cascade.
-
-    Where an unclosed block ends is the parser's guess, so this is the only
-    error you get about it. The editor still completes and hovers the names
-    bound inside, but nothing else in it is reported until you close it.
+    Close the delimiter first, since the compiler suppresses further errors
+    inside an unclosed block.
 
 error: there is no `const` declaration; a module-level binding is written with `let` [const-declaration]
   --> cmd/an_unclosed_struct_ends_at_the_declaration_after_it/main.buri:13:1
@@ -35,9 +31,7 @@ error: an effect is declared only in an effect package, under `//platform/effect
    = an effect package holds an effect, its wrapper functions and a `testing` surface, and every platform can share it
    = fix: move it into a library under `//platform/effect/`, such as `//platform/effect/kv`, or declare it as a plain `trait`
 
-     An effect is authority, so where one is declared is fixed. Effects live
-     apart from platforms, so two platforms can offer one effect and a library
-     bounded by it runs on both:
+     Place each effect and its test double under //platform/effect/:
 
        platform/effect/kv/lib.buri           effect Kv, and get and put
        platform/effect/kv/testing/lib.buri   TestKv

@@ -6,7 +6,5 @@ error: `Pair<<integer>, <integer>>` has no method `second` [unknown-method]
    |
    = fix: check the spelling, or declare it in `impl<A, B> Pair<A, B> { ... }` in `//cmd/method_on_a_generic_type_of_ones_own/main.buri`, where the type is declared
 
-     Methods live only in the module that declares the receiver's type. Nothing
-     can add a method from outside, so for a toolchain type the fix points at
-     its page instead of an impl block you couldn't write.
+     Only the module that defines a type can add methods to it.
 
