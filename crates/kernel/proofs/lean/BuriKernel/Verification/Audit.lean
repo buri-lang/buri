@@ -33,3 +33,16 @@ to verify that every exported theorem depends only on Lean's standard axioms
 #print axioms BuriKernel.Verification.Cert.core_progress
 #print axioms BuriKernel.Verification.Cert.core_preservation
 #print axioms BuriKernel.Verification.Cert.checked_never_stuck
+
+-- Decision-tree grouping kernel
+#print axioms BuriKernel.Verification.Decision.validate_heads_sound
+#print axioms BuriKernel.Verification.Decision.check_collapse_column_sound
+#print axioms BuriKernel.Verification.Decision.valid_group_plan_preserves_first_match_wins
+
+-- SSA IR ownership / RC verifier kernel
+#print axioms BuriKernel.Verification.RcIr.all_owned_released_sound
+#print axioms BuriKernel.Verification.RcIr.states_equal_sound
+#print axioms BuriKernel.Verification.RcIr.step_rc_op_sound
+#print axioms BuriKernel.Verification.RcIr.check_rc_term_sound
+#print axioms BuriKernel.Verification.RcIr.verify_rc_block_sound
+#print axioms BuriKernel.Verification.RcIr.heap_safe_of_step_rc_op
