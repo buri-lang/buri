@@ -1,0 +1,13 @@
+# Generated on demand by `cargo hax -C --manifest-path crates/kernel/Cargo.toml ';' into lean`
+# and `lake build`. Only handwritten proofs under `BuriKernel/Verification/` are tracked.
+/llbc/
+/.lake/
+/aeneas-error.log
+/lakefile.toml
+/lake-manifest.json
+/lean-toolchain
+/BuriKernel.lean
+/BuriKernel/Extraction.lean
+/BuriKernel/Extraction/
+/BuriKernel/Assumptions/
+/audit.out

@@ -380,7 +380,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p target/units
-          cargo test -p buri-rt-tests -p buri -p buri-hash -p buri-stdlib -p buri-docs -p buri-diagnostics -p buri-syntax -p buri-project -p buri-semantics -p buri-verify -p buri-middle -p buri-backend -p buri-js -p buri-stencil -p buri-stdlib-coverage -p buri-compiler-coverage -p website --no-run --message-format=json-render-diagnostics \
+          cargo test -p buri-rt-tests -p buri -p buri-hash -p buri-kernel -p buri-stdlib -p buri-docs -p buri-diagnostics -p buri-syntax -p buri-project -p buri-semantics -p buri-verify -p buri-middle -p buri-backend -p buri-js -p buri-stencil -p buri-stdlib-coverage -p buri-compiler-coverage -p website --no-run --message-format=json-render-diagnostics \
             | jq -r 'select(.profile.test == true) | .executable | select(. != null)' > target/units.txt
           test -s target/units.txt
           slowest="$(grep -E '/language-[0-9a-f]+$' target/units.txt)"
@@ -893,12 +893,12 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  # The formal development: the build must succeed, the audit must record no
-  # sorryAx, and no proof may contain `sorry`/`admit`.
+  # The formal development: both `formal/` and the Hax-extracted `buri-kernel`
+  # proofs must build cleanly, record no `sorryAx`, and contain no `sorry`/`admit`.
   lean:
     needs: tested
     if: needs.tested.outputs.skip != 'true'
-    timeout-minutes: 30
+    timeout-minutes: 45
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -927,6 +927,27 @@ jobs:
           fi
           if grep -rn 'sorry\|admit' Buri/; then
             echo "::error::sorry or admit appears in formal/Buri/ (listed above)"
+            exit 1
+          fi
+      # Extract `crates/kernel` into Lean 4 on demand with Hax (generated files
+      # stay gitignored) and check all handwritten proofs in `BuriKernel/Verification/`.
+      - shell: bash
+        run: |
+          rustup toolchain install
+          cargo install --locked --version 0.5.1 hax-cli
+          cargo hax -C --manifest-path crates/kernel/Cargo.toml ';' into lean
+      - working-directory: crates/kernel/proofs/lean
+        shell: bash
+        run: |
+          lake build BuriKernel
+          lake env lean BuriKernel/Verification/Audit.lean | tee audit.out
+          if grep -q sorryAx audit.out; then
+            echo "::error::a kernel proof depends on sorryAx:"
+            grep sorryAx audit.out
+            exit 1
+          fi
+          if grep -rnE '\bsorry\b|\badmit\b' BuriKernel/Verification/; then
+            echo "::error::sorry or admit appears in crates/kernel/proofs/lean/BuriKernel/Verification/ (listed above)"
             exit 1
           fi
 

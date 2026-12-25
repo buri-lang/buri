@@ -937,6 +937,7 @@ const AREAS: &[(&str, &str)] = &[
     ("crates/docs/", "crates/docs"),
     ("crates/hash/", "crates/hash"),
     ("crates/js/", "crates/js"),
+    ("crates/kernel/", "crates/kernel"),
     ("crates/llvm/", "crates/llvm"),
     ("crates/middle/", "crates/middle"),
     ("crates/project/", "crates/project"),
