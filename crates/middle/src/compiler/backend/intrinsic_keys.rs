@@ -50,10 +50,14 @@ pub fn char_of(key: &str) -> bool {
 /// Whether a key has a body on every native backend with no table row or
 /// open-coded sequence of its own: a loop `middle::lower` builds, a `core/bits`
 /// operation, a derive leaf, a `number.<T>.<op>` operation, a
-/// [`prim_trait_op`], a [`char_of`], or `json.decode`, whose body
-/// `middle::derives` writes. Each backend's `implemented` adds what it claims
-/// alone. A [`prim_to_json`] is no longer an intrinsic by the time a backend
-/// asks: `middle::derives` gave it a body.
+/// [`prim_trait_op`], a [`char_of`], or `json.decode` / [`prim_to_json`], whose
+/// bodies `middle::derives` writes. Each backend's `implemented` adds what it
+/// claims alone.
+///
+/// `Backend::missing_intrinsics` is asked of the *monomorphized* program,
+/// before `middle::derives` has run, so both `json.decode` and [`prim_to_json`]
+/// must be claimed here or the prepass will refuse them before `middle::derives`
+/// gives them their bodies.
 pub fn native_body(key: &str) -> bool {
     crate::compiler::middle::lower::lowers(key)
         || bits_op(key)
@@ -62,19 +66,22 @@ pub fn native_body(key: &str) -> bool {
         || derive_key(key).is_some()
         || numeric_key(key)
         || key == crate::compiler::middle::derives::JSON_DECODE
+        || prim_to_json(key).is_some()
 }
 
 /// `ToJson::toJson` called on a primitive itself — `bool.toJson`,
 /// `character.toJson`, `str.toJson`, `number.U8.toJson` — and the primitive.
-/// `middle::derives` gives each the body `derivePrimJson`, which is what a
-/// derived `ToJson` reaches at the same field.
+/// `middle::derives` gives each the body `derivePrimJson` (or
+/// `.Num(derivePrimShow(self))` for numbers), which is what a derived `ToJson`
+/// reaches at the same field.
 pub fn prim_to_json(key: &str) -> Option<Prim> {
-    match key.split('.').collect::<Vec<_>>().as_slice() {
-        ["bool", "toJson"] => Some(Prim::Bool),
-        ["character", "toJson"] => Some(Prim::Char),
-        ["str", "toJson"] => Some(Prim::Str),
-        ["number", name, "toJson"] => prim_named(name),
-        _ => None,
+    match key {
+        "bool.toJson" => Some(Prim::Bool),
+        "character.toJson" => Some(Prim::Char),
+        "str.toJson" => Some(Prim::Str),
+        _ => number_key(key)
+            .filter(|&(_, op)| op == "toJson")
+            .map(|(num, _)| num.prim()),
     }
 }
 
@@ -769,6 +776,36 @@ mod tests {
             "str.split",
         ] {
             assert!(!ctx_step_key(key), "{key} is not");
+        }
+    }
+
+    /// Every primitive `toJson` intrinsic is recognized by [`prim_to_json`] and
+    /// claimed by [`native_body`], so `Backend::missing_intrinsics` on a
+    /// pre-`middle::derives` program accepts them on both native backends.
+    #[test]
+    fn primitive_to_json_is_a_native_body() {
+        for (key, prim) in [
+            ("bool.toJson", Prim::Bool),
+            ("character.toJson", Prim::Char),
+            ("str.toJson", Prim::Str),
+        ] {
+            assert_eq!(prim_to_json(key), Some(prim), "{key}");
+            assert!(native_body(key), "{key}");
+        }
+        for num in Num::ALL {
+            let key = format!("number.{}.toJson", num.prim().name());
+            assert_eq!(prim_to_json(&key), Some(num.prim()), "{key}");
+            assert!(native_body(&key), "{key}");
+        }
+        for key in [
+            "number.Bool.toJson",
+            "number.Str.toJson",
+            "number.Point.toJson",
+            "bool.fromJson",
+            "number.I64.fromJson",
+        ] {
+            assert_eq!(prim_to_json(key), None, "{key}");
+            assert!(!native_body(key), "{key}");
         }
     }
 }

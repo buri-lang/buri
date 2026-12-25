@@ -1162,3 +1162,91 @@ fn suites_in_one_binary_take_turns_painting_one_directory() {
 fn suites_with_a_timeout_take_turns_painting_one_directory() {
     painters_take_turns("corners-painters-alone", "    timeout_seconds: 600\n");
 }
+
+/// A library and suite calling `.toJson(ctx)` directly on `Int` (the exact
+/// issue #814 repro) and on every other primitive that implements `ToJson`.
+fn primitive_to_json_repo(name: &str) -> Scratch {
+    let scratch = Scratch::repo(name);
+    scratch.write(
+        "lib/json_prim/BUILD.buri",
+        "library {\n    test {\n        sources: [\"test/t.buri\"]\n    }\n}\n",
+    );
+    scratch.write(
+        "lib/json_prim/lib.buri",
+        "from \"core/json\" import { Json };\n\
+         from \"platform/effect\" import { Allocator };\n\n\
+         export fn number<C: Allocator>(ctx: C, value: Int): Json {\n    \
+             value.toJson(ctx)\n\
+         }\n",
+    );
+    scratch.write(
+        "lib/json_prim/test/t.buri",
+        "from \"//lib/json_prim\" import { number };\n\
+         from \"core/json\" import { Json };\n\
+         from \"core/testing/assert\" import * as assert;\n\
+         from \"platform/effect\" import { Allocator };\n\
+         from \"platform/effect/testing\" import { alloc };\n\n\
+         test \"Int.toJson\" {\n    \
+             let ctx = context { Allocator: alloc() };\n    \
+             assert.equal(number(ctx, 1), number(ctx, 1));\n    \
+             assert.equal(number(ctx, -42), Json.Num(\"-42\"));\n\
+         }\n\n\
+         test \"all primitive toJson methods\" {\n    \
+             let ctx = context { Allocator: alloc() };\n    \
+             let i8v: I8 = -8;\n    \
+             let i16v: I16 = -16;\n    \
+             let i32v: I32 = -32;\n    \
+             let i64v: I64 = -64;\n    \
+             let i128v: I128 = -128;\n    \
+             let u8v: U8 = 8;\n    \
+             let u16v: U16 = 16;\n    \
+             let u32v: U32 = 32;\n    \
+             let u64v: U64 = 64;\n    \
+             let u128v: U128 = 128;\n    \
+             let f32v: F32 = 1.5;\n    \
+             let f64v: F64 = 2.5;\n    \
+             assert.equal(i8v.toJson(ctx), Json.Num(\"-8\"));\n    \
+             assert.equal(i16v.toJson(ctx), Json.Num(\"-16\"));\n    \
+             assert.equal(i32v.toJson(ctx), Json.Num(\"-32\"));\n    \
+             assert.equal(i64v.toJson(ctx), Json.Num(\"-64\"));\n    \
+             assert.equal(i128v.toJson(ctx), Json.Num(\"-128\"));\n    \
+             assert.equal(u8v.toJson(ctx), Json.Num(\"8\"));\n    \
+             assert.equal(u16v.toJson(ctx), Json.Num(\"16\"));\n    \
+             assert.equal(u32v.toJson(ctx), Json.Num(\"32\"));\n    \
+             assert.equal(u64v.toJson(ctx), Json.Num(\"64\"));\n    \
+             assert.equal(u128v.toJson(ctx), Json.Num(\"128\"));\n    \
+             assert.equal(f32v.toJson(ctx), Json.Num(\"1.5\"));\n    \
+             assert.equal(f64v.toJson(ctx), Json.Num(\"2.5\"));\n    \
+             assert.equal(true.toJson(ctx), Json.Bool(true));\n    \
+             assert.equal('q'.toJson(ctx), Json.Str(\"q\"));\n    \
+             assert.equal(\"hi\".toJson(ctx), Json.Str(\"hi\"));\n\
+         }\n",
+    );
+    scratch
+}
+
+/// Calling `.toJson(ctx)` directly on primitives passes `buri verify`,
+/// `buri test` (stencil), and `buri test --release` (LLVM).
+#[test]
+fn primitive_to_json_runs_in_native_tests() {
+    let scratch = primitive_to_json_repo("corners-prim-to-json-native");
+    scratch.run(&["verify", "//lib/json_prim"]).ok();
+    scratch
+        .run(&["test", "//lib/json_prim"])
+        .ok()
+        .says("2 passed, 0 failed, 0 skipped");
+    let release = scratch.run(&["test", "--release", "//lib/json_prim"]);
+    if !release.stderr.contains("built without `backend-llvm`") {
+        release.ok().says("2 passed, 0 failed, 0 skipped");
+    }
+}
+
+/// Calling `.toJson(ctx)` directly on primitives passes `buri test --output=js`.
+#[test]
+fn primitive_to_json_runs_in_js_tests() {
+    let scratch = primitive_to_json_repo("corners-prim-to-json-js");
+    scratch
+        .run(&["test", "//lib/json_prim", "--output=js"])
+        .ok()
+        .says("2 passed, 0 failed, 0 skipped");
+}
