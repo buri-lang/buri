@@ -49,7 +49,7 @@ pub fn command_build(args: &arguments::Args) -> i32 {
     let listing = store
         .as_mut()
         .map(crate::commands::lint_cache::Store::listing);
-    let graph = crate::commands::lint::graph_errors(&session, &targets, listing.as_deref());
+    let graph = crate::commands::lint::graph_errors(&mut session, &targets, listing.as_deref());
     if session.print(&graph) {
         return 1;
     }
@@ -153,9 +153,8 @@ pub fn command_build(args: &arguments::Args) -> i32 {
     // the two not share one, the libraries are checked alone, and the
     // catalogue checks its own once the build holds. Only a program to build
     // needs the standard library's bodies: they report nothing.
-    let linting = store.and_then(|store| {
-        crate::commands::lint::Linting::before_build(&mut session, &targets, store)
-    });
+    let linting = store
+        .map(|store| crate::commands::lint::Linting::before_build(&mut session, &targets, store));
     let linted = linting
         .as_ref()
         .map(|l| l.units(&targets))

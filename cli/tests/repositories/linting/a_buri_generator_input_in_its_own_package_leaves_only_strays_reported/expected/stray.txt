@@ -1,7 +1,7 @@
 error: libs/snippets/stray.buri belongs to no library or binary, so nothing builds it [unused-source]
- --> libs/snippets/BUILD.buri:1:1
+ --> libs/snippets/stray.buri:1:1
   |
-1 | library {
+1 | export let STRAY: Int = 2;
   | ^
   |
   = fix: add it to the library's or the binary's `sources`, or delete it — `buri gen //libs/snippets` does this automatically

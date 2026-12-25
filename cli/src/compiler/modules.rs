@@ -859,7 +859,7 @@ impl<'a> Loader<'a> {
 
     /// Loads the file `rel`, at `disk`, as the module `path`. `rel` is the
     /// file's path from the repository root, which the caller already has.
-    fn load_file(
+    pub(crate) fn load_file(
         &mut self,
         path: &str,
         rel: &str,

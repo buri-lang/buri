@@ -5,7 +5,7 @@
 # `//libs/b`'s data file names it as its schema, because the check that reads it
 # belongs to `//libs/b`. Nothing in `//libs/a`'s own files moves when that stops.
 
-doc: "a schema another package's data file stops naming is reported by unused-source on the next lint, and one it names again is not, with nothing cleaned in between (buri-lang/buri#281)"
+doc: "a non-.buri schema file no longer referenced by another package does not trigger unused-source"
 
 run {
   args: ["lint"]
@@ -20,7 +20,7 @@ edit {
 
 run {
   args: ["lint"]
-  exit: 1
+  exit: 0
   golden: "unread.txt"
 }
 

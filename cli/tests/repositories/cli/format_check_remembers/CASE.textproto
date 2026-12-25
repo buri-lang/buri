@@ -96,10 +96,10 @@ run {
   golden: "build_file.txt"
 }
 
-# `format` rewrites what `--check` reported, whatever `--check` remembered.
+# `format` rewrites what `--check` reported and exits non-zero because `b.buri` has a syntax error.
 run {
   args: ["format"]
-  exit: 0
+  exit: 1
   golden: "formatted.txt"
 }
 

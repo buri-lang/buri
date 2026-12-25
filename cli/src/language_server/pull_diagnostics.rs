@@ -49,12 +49,12 @@ pub fn document(state: &mut State, id: &Value, params: &Value) -> Vec<Value> {
     // A file in no open repository. An empty full report is the honest answer —
     // the server knows nothing about it — and it carries no `resultId`, because
     // there is no analysis behind it for a later request to quote.
-    if state.root_of(&path).is_none() {
+    let Some(root) = state.root_of(&path) else {
         return vec![super::response(
             id,
             full(None, Vec::new(), Published::new()),
         )];
-    }
+    };
     // The id this document's last report went out with, when what that report
     // was computed from — this file's closure, and nothing else in the
     // repository — has not moved since.
@@ -76,6 +76,15 @@ pub fn document(state: &mut State, id: &Value, params: &Value) -> Vec<Value> {
     let mut found = Published::new();
     found.insert(uri.clone(), Vec::new());
     super::findings_for(state, &path, &mut found);
+    if let Some(why) = state.load_error(&root) {
+        let repo_uri = convert::uri_of(&root.join("REPO.buri"));
+        let diag = repo_load_diagnostic(&why);
+        if state.related_documents_supported && repo_uri != uri {
+            found.entry(repo_uri).or_default().push(diag);
+        } else {
+            found.entry(uri.clone()).or_default().push(diag);
+        }
+    }
     let items = found.remove(&uri).unwrap_or_default();
     // Everything else the analysis of this file's closure had to say. The
     // protocol's own field for it, and a client that did not claim it gets
@@ -160,6 +169,12 @@ pub fn workspace(state: &mut State, params: &Value) -> Value {
             for (uri, items) in reported {
                 found.entry(uri).or_default().extend(items);
             }
+        } else if let Some(why) = state.load_error(&root) {
+            let repo_uri = convert::uri_of(&root.join("REPO.buri"));
+            found
+                .entry(repo_uri)
+                .or_default()
+                .push(repo_load_diagnostic(&why));
         }
         for (uri, diagnostics) in found {
             // The same id a `textDocument/diagnostic` about this file would
@@ -172,6 +187,14 @@ pub fn workspace(state: &mut State, params: &Value) -> Value {
             let Some(result_id) =
                 convert::path_of(&uri).and_then(|path| state.reported_result_id(&path))
             else {
+                if !diagnostics.is_empty() {
+                    items.push(Value::object(vec![
+                        ("kind", Value::str("full")),
+                        ("items", Value::Array(diagnostics)),
+                        ("uri", Value::str(&uri)),
+                        ("version", version()),
+                    ]));
+                }
                 continue;
             };
             let unchanged = quoted.iter().any(|(u, v)| *u == uri && *v == result_id);
@@ -220,6 +243,22 @@ fn build_file_findings(state: &State, path: &std::path::Path, uri: &str) -> Vec<
 /// would be a claim a later `didChange` could contradict.
 fn version() -> Value {
     Value::Null
+}
+
+fn repo_load_diagnostic(message: &str) -> Value {
+    let zero = Value::object(vec![
+        ("line", Value::number(0)),
+        ("character", Value::number(0)),
+    ]);
+    Value::object(vec![
+        (
+            "range",
+            Value::object(vec![("start", zero.clone()), ("end", zero)]),
+        ),
+        ("severity", Value::number(1)),
+        ("source", Value::str("buri")),
+        ("message", Value::str(message)),
+    ])
 }
 
 /// One `FullDocumentDiagnosticReport`, with the related documents a client that

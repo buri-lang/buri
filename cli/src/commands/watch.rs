@@ -152,20 +152,12 @@ pub fn inputs(session: &Session, targets: &[TargetId]) -> Watched {
 /// selected package's directory, listed rather than stated, and, while one of
 /// them holds a file a check elsewhere may read, every file each generator rule
 /// is worked out from (buri-lang/buri#285).
-fn listings(session: &Session, targets: &[TargetId], out: &mut BTreeSet<PathBuf>) -> Vec<Listing> {
+fn listings(session: &Session, targets: &[TargetId], _out: &mut BTreeSet<PathBuf>) -> Vec<Listing> {
     let packages: BTreeSet<_> = targets.iter().map(|t| t.package).collect();
-    // The same every-generator set for whichever package needs it, so it is
-    // worked out once.
-    let reads = packages
-        .iter()
-        .map(|&package| crate::commands::lint::package_reads(session, package).1)
-        .find(|files| !files.is_empty());
-    out.extend(reads.unwrap_or_default());
     packages
         .into_iter()
         .map(|package| Listing {
             dir: session.workspace.package(package).dir.clone(),
-            extensions: crate::commands::lint::generator_extensions(session, package),
         })
         .collect()
 }
@@ -260,14 +252,11 @@ pub struct Watched {
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct Listing {
     pub dir: PathBuf,
-    /// The extensions the package's generators read, besides `.buri` and
-    /// `.proto`.
-    pub extensions: BTreeSet<String>,
 }
 
 impl Listing {
     fn list(&self) -> BTreeSet<PathBuf> {
-        crate::commands::lint::listing(&self.dir, &self.extensions)
+        crate::commands::lint::listing(&self.dir)
             .into_iter()
             .map(|rel| self.dir.join(rel))
             .collect()

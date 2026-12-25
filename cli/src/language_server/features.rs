@@ -154,7 +154,7 @@ pub fn hover(
     Some(rendered(
         text,
         "buri",
-        &format!("from \"{}\"", module.path),
+        &format!("\"{}\"", module.path),
         &module.ast.tree.docs(module.ast.docs),
         at,
         kind,
@@ -184,9 +184,7 @@ pub(super) fn rendered(
     };
     if !docs.is_empty() {
         value.push_str("\n\n");
-        value.push_str(
-            crate::documentation::examples::shown(&docs.join("\n")).trim_end_matches('\n'),
-        );
+        value.push_str(docs.join("\n").trim_end_matches('\n'));
     }
     Value::object(vec![
         ("contents", markup(kind, &value)),
@@ -396,27 +394,15 @@ pub fn document_highlight(
         .map
         .find(&analyzed.session.workspace.rel_of(path))?;
     let found = symbols::at(analyzed, path, text, offset)?;
-    let mut spans = symbols::references(analyzed, &found.symbol);
-    // The name rather than the whole declaration: a highlight is painted on
-    // the identifier, and a field's declaration span is `export price: I64`.
+    if found.span.is_none() || found.span.file != file {
+        return Some(Value::Array(Vec::new()));
+    }
     let declared = symbols::declaration_name(analyzed, &found.symbol);
-    spans.push(declared);
-    spans.retain(|span| !span.is_none() && span.file == file);
-    spans.sort_by(|a, b| a.start.cmp(&b.start).then(a.end.cmp(&b.end)));
-    spans.dedup_by_key(|span| (span.start, span.end));
-    Some(Value::Array(
-        spans
-            .iter()
-            .map(|span| {
-                // 3 = Write, where the name is bound; 2 = Read, every use.
-                let kind = if *span == declared { 3 } else { 2 };
-                Value::object(vec![
-                    ("range", convert::range(text, *span)),
-                    ("kind", Value::number(kind)),
-                ])
-            })
-            .collect(),
-    ))
+    let kind = if found.span == declared { 3 } else { 2 };
+    Some(Value::Array(vec![Value::object(vec![
+        ("range", convert::range(text, found.span)),
+        ("kind", Value::number(kind)),
+    ])]))
 }
 
 /// Where the *type* of the thing under the cursor was declared.

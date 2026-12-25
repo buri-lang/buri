@@ -409,7 +409,13 @@ fn regenerating_a_platform_or_an_unsaved_mistyped_build_file() {
     let numbers = open("library {\n    visibility: [\"//...\"]\n    sources: [1]\n    test {\n        sources: [2]\n    }\n}\n");
     let library = command("lib/a/lib.buri", "//lib/a");
     scratch
-        .run_with_stdin(&["lsp"], &session(&scratch, &[INITIALIZE, INITIALIZED, &numbers, &library, SHUTDOWN, EXIT]))
+        .run_with_stdin(
+            &["lsp"],
+            &session(
+                &scratch,
+                &[INITIALIZE, INITIALIZED, &numbers, &library, SHUTDOWN, EXIT],
+            ),
+        )
         .ok()
         .says("`sources` holds strings")
         .silent_about("workspace/applyEdit");

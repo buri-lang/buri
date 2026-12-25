@@ -659,11 +659,11 @@ fn dispatch(state: &mut State, msg: &Value) -> Vec<Value> {
     match (method, &id) {
         ("initialize" | "initialized" | "shutdown" | "exit", _) => {}
         (_, Some(id)) if !state.lifecycle.is_running() => {
-            return vec![error(
-                id,
-                NOT_INITIALIZED,
-                "the server has not been initialized",
-            )];
+            let (code, why) = match state.lifecycle {
+                state::Lifecycle::New => (NOT_INITIALIZED, "the server has not been initialized"),
+                _ => (INVALID_REQUEST, "the server is shutting down"),
+            };
+            return vec![error(id, code, why)];
         }
         (_, None) if !state.lifecycle.is_running() => return vec![],
         _ => {}
@@ -679,6 +679,9 @@ fn dispatch(state: &mut State, msg: &Value) -> Vec<Value> {
                 REQUEST_CANCELLED,
                 "the client cancelled this request",
             )];
+        }
+        if let Err(why) = validate_params(method, &params) {
+            return vec![error(id, INVALID_PARAMS, why)];
         }
     }
 
@@ -1362,7 +1365,7 @@ fn dispatch(state: &mut State, msg: &Value) -> Vec<Value> {
                     convert::offset_of(&text, Position::from_json(params.at("range.start")?)?);
                 let to = convert::offset_of(&text, Position::from_json(params.at("range.end")?)?);
                 let data = if build_files::is_build_file(&path) {
-                    Vec::new()
+                    semantic_tokens::encoded_build_file_range(&text, from, to)
                 } else {
                     let analyzed = state.analyze_for_query(&path);
                     semantic_tokens::encoded_range(analyzed.as_deref(), &path, &text, from, to)
@@ -1586,14 +1589,99 @@ fn dispatch(state: &mut State, msg: &Value) -> Vec<Value> {
 ///
 /// The analysis is asked for and may not come — a file in no open repository,
 /// or one whose target will not load — and layer one is the answer either way.
-/// A `BUILD.buri` gets nothing: it is textproto, and the token kinds this
-/// colours by are the Buri lexer's, which are not that language's.
+/// `BUILD.buri` and `REPO.buri` are tokenized via the textproto parser.
 fn semantic_tokens_of(state: &mut State, path: &std::path::Path, text: &str) -> Vec<u32> {
     if build_files::is_build_file(path) {
-        return Vec::new();
+        return semantic_tokens::encoded_build_file(text);
     }
     let analyzed = state.analyze_for_query(path);
     semantic_tokens::encoded(analyzed.as_deref(), path, text)
+}
+
+/// Validates required JSON-RPC parameters for requests whose protocol schema
+/// requires specific fields, returning an error message for `-32602 InvalidParams`.
+fn validate_params(method: &str, params: &Value) -> Result<(), &'static str> {
+    match method {
+        "textDocument/hover"
+        | "textDocument/definition"
+        | "textDocument/declaration"
+        | "textDocument/typeDefinition"
+        | "textDocument/implementation"
+        | "textDocument/prepareTypeHierarchy"
+        | "textDocument/prepareCallHierarchy"
+        | "textDocument/moniker"
+        | "textDocument/documentHighlight"
+        | "textDocument/signatureHelp"
+        | "textDocument/prepareRename"
+        | "textDocument/completion"
+        | "textDocument/references"
+        | "textDocument/onTypeFormatting" => {
+            if uri_param(params).is_none() {
+                return Err("missing or invalid `textDocument.uri`");
+            }
+            if params
+                .get("position")
+                .and_then(Position::from_json)
+                .is_none()
+            {
+                return Err("missing or invalid `position`");
+            }
+        }
+        "textDocument/rename" => {
+            if uri_param(params).is_none() {
+                return Err("missing or invalid `textDocument.uri`");
+            }
+            if params
+                .get("position")
+                .and_then(Position::from_json)
+                .is_none()
+            {
+                return Err("missing or invalid `position`");
+            }
+            if params.get("newName").and_then(|v| v.as_str()).is_none() {
+                return Err("missing or invalid `newName`");
+            }
+        }
+        "textDocument/selectionRange" => {
+            if uri_param(params).is_none() {
+                return Err("missing or invalid `textDocument.uri`");
+            }
+            let Some(positions) = params.get("positions").and_then(|v| v.as_array()) else {
+                return Err("missing or invalid `positions`");
+            };
+            if positions.iter().any(|p| Position::from_json(p).is_none()) {
+                return Err("invalid entry in `positions`");
+            }
+        }
+        "textDocument/codeAction" => {
+            if uri_param(params).is_none() {
+                return Err("missing or invalid `textDocument.uri`");
+            }
+            let valid_range = params
+                .at("range.start")
+                .and_then(Position::from_json)
+                .is_some()
+                && params
+                    .at("range.end")
+                    .and_then(Position::from_json)
+                    .is_some();
+            if !valid_range {
+                return Err("missing or invalid `range`");
+            }
+        }
+        "workspace/symbol" => {
+            if params.get("query").and_then(|v| v.as_str()).is_none() {
+                return Err("missing or invalid `query`");
+            }
+        }
+        "workspace/willCreateFiles" | "workspace/willRenameFiles" | "workspace/willDeleteFiles"
+            if params.get("files").and_then(|v| v.as_array()).is_none() =>
+        {
+            return Err("missing or invalid `files`");
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

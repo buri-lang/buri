@@ -60,6 +60,7 @@ pub enum Symbol {
         name: String,
         ty: Ty,
         span: Span,
+        parameter: bool,
     },
     /// A generic parameter — the `T` of `struct Pair<A, B>` or of
     /// `fn describe<C: Allocator>`. Carried by value for a local's reason: it is
@@ -115,6 +116,10 @@ pub struct Resolver<'a> {
     /// them — a written type or an import clause, which the typed tree keeps
     /// nowhere.
     written: Vec<(Span, Symbol)>,
+    /// Written type-path segments that did not resolve (e.g. cyclic aliases or
+    /// unknown types), so hovering them returns `None` instead of falling
+    /// through to an enclosing parameter span.
+    unresolved_types: Vec<Span>,
     /// The string and character literals, as half-open ranges.
     literals: Vec<(u32, u32)>,
     /// The leading segment of every qualified name, where it names a module.
@@ -134,9 +139,13 @@ impl<'a> Resolver<'a> {
             .iter()
             .find(|m| m.file == file)?;
         let mut written = Vec::new();
-        written_names(analyzed, module, &mut |span, symbol| {
-            written.push((span, symbol))
-        });
+        let mut unresolved_types = Vec::new();
+        written_names_collecting_unresolved(
+            analyzed,
+            module,
+            &mut |span, symbol| written.push((span, symbol)),
+            &mut unresolved_types,
+        );
         let mut qualifiers = Vec::new();
         qualifier_names(analyzed, module, &mut |span, symbol| {
             qualifiers.push((span, symbol))
@@ -146,6 +155,7 @@ impl<'a> Resolver<'a> {
             text,
             file,
             written,
+            unresolved_types,
             literals: literals(text, file),
             qualifiers,
         })
@@ -158,6 +168,9 @@ impl<'a> Resolver<'a> {
                 symbol: symbol.clone(),
                 span: *span,
             });
+        }
+        if self.unresolved_types.iter().any(|s| covers(*s, offset)) {
+            return None;
         }
         // Open at both ends: the quotes themselves are the literal's, and a
         // cursor on one is on the literal rather than beside it.
@@ -535,13 +548,12 @@ pub fn describe(analyzed: &Analyzed, symbol: &Symbol) -> (String, Vec<String>) {
             }
         }
         Symbol::Module(id) => {
-            // The `//!` lines, under the spelling an import would use.
             let m = analyzed.analysis.loaded.module(*id);
-            (format!("from \"{}\"", m.path), m.ast.tree.docs(m.ast.docs))
+            (format!("\"{}\"", m.path), m.ast.tree.docs(m.ast.docs))
         }
         // A type that did not resolve has nothing to show but what the source
         // wrote: `a: Nope` for a parameter or an annotated `let`, else the name.
-        Symbol::Local { name, ty, span } if ty.has_error() => {
+        Symbol::Local { name, ty, span, .. } if ty.has_error() => {
             if let Some(annotation) = let_annotation(analyzed, *span) {
                 return (format!("{name}: {annotation}"), Vec::new());
             }
@@ -841,10 +853,17 @@ pub fn references(analyzed: &Analyzed, symbol: &Symbol) -> Vec<Span> {
     }
     let checked = &analyzed.analysis.checked;
     for body in checked.bodies_as_written().map(|(_, body)| body) {
-        body_names(analyzed, tables, &body.locals, &body.expr, &mut take);
+        body_names(
+            analyzed,
+            tables,
+            &body.locals,
+            &body.params,
+            &body.expr,
+            &mut take,
+        );
     }
     for (_, expr, locals) in consts(checked) {
-        body_names(analyzed, tables, locals, expr, &mut take);
+        body_names(analyzed, tables, locals, &[], expr, &mut take);
     }
     out
 }
@@ -936,7 +955,7 @@ pub(super) fn call_names(
             return;
         }
         let from = after_receiver(e);
-        expression_symbols(tables, locals, e, &mut |name, symbol| {
+        expression_symbols(tables, locals, &[], e, &mut |name, symbol| {
             if let Some(span) = name_span(analyzed, e.span, from, &name) {
                 out(span, symbol);
             }
@@ -949,12 +968,13 @@ fn body_names(
     analyzed: &Analyzed,
     tables: &Tables,
     locals: &typed::Locals,
+    params: &[types::LocalId],
     root: &typed::Expr,
     out: &mut impl FnMut(Span, Symbol),
 ) {
     typed::walk(root, &mut |e| {
         let from = after_receiver(e);
-        expression_symbols(tables, locals, e, &mut |name, symbol| {
+        expression_symbols(tables, locals, params, e, &mut |name, symbol| {
             if let Some(span) = name_span(analyzed, e.span, from, &name) {
                 out(span, symbol);
             }
@@ -1064,7 +1084,7 @@ fn written_names(analyzed: &Analyzed, module: &ModuleData, out: &mut impl FnMut(
             },
         );
     }
-    written_type_names(analyzed, module, &generics, out);
+    written_type_names(analyzed, module, &generics, out, None);
 }
 
 /// One generic parameter, and the declaration it is in scope for.
@@ -1165,6 +1185,17 @@ fn import_names(analyzed: &Analyzed, module: &ModuleData, out: &mut impl FnMut(S
     }
 }
 
+fn written_names_collecting_unresolved(
+    analyzed: &Analyzed,
+    module: &ModuleData,
+    out: &mut impl FnMut(Span, Symbol),
+    unresolved: &mut Vec<Span>,
+) {
+    import_names(analyzed, module, out);
+    let generics = generic_params(module);
+    written_type_names(analyzed, module, &generics, out, Some(unresolved));
+}
+
 /// Every type as it was written: an annotation, a bound, an `impl` head, a
 /// `derive` list. None of these survive into a checked body.
 fn written_type_names(
@@ -1172,6 +1203,7 @@ fn written_type_names(
     module: &ModuleData,
     generics: &[GenericParam],
     out: &mut impl FnMut(Span, Symbol),
+    mut unresolved: Option<&mut Vec<Span>>,
 ) {
     let tree = &module.ast.tree;
     for index in 0..tree.type_nodes().len() {
@@ -1195,6 +1227,9 @@ fn written_type_names(
                 }
             }
             let Some(symbol) = resolve_path(analyzed, module.id, tree, path, segment) else {
+                if let Some(u) = unresolved.as_deref_mut() {
+                    u.push(span);
+                }
                 continue;
             };
             out(span, symbol);
@@ -1455,7 +1490,7 @@ fn in_a_body(analyzed: &Analyzed, file: FileId, text: &str, offset: u32) -> Opti
         if checked.tables.const_(id).span.file != file {
             continue;
         }
-        if let Some(found) = narrowest(analyzed, locals, expr, file, text, offset) {
+        if let Some(found) = narrowest(analyzed, locals, &[], expr, file, text, offset) {
             return Some(found);
         }
     }
@@ -1471,7 +1506,7 @@ fn in_one_body(
 ) -> Option<Found> {
     // A binding site and a pattern come first: both sit inside the block or
     // the `match` that holds them, so no expression is ever narrower.
-    let bound = narrowest_span(body.locals.iter(), |l| l.span, offset);
+    let bound = narrowest_span(body.locals.entries(), |(_, l)| l.span, offset);
     let mut patterns = Vec::new();
     typed::walk(&body.expr, &mut |e| {
         for pattern in patterns_of(e) {
@@ -1499,17 +1534,26 @@ fn in_one_body(
             return Some(Found { symbol, span });
         }
     }
-    if let Some((_, local)) = bound {
+    if let Some((_, (id, local))) = bound {
         return Some(Found {
             symbol: Symbol::Local {
                 name: local.name.to_string(),
                 ty: local.ty,
                 span: local.span,
+                parameter: body.params.contains(&id),
             },
             span: local.span,
         });
     }
-    narrowest(analyzed, &body.locals, &body.expr, file, text, offset)
+    narrowest(
+        analyzed,
+        &body.locals,
+        &body.params,
+        &body.expr,
+        file,
+        text,
+        offset,
+    )
 }
 
 /// The patterns one expression holds directly. Every pattern in a body hangs
@@ -1656,6 +1700,7 @@ fn within(span: Span, offset: u32) -> bool {
 fn narrowest<'a>(
     analyzed: &Analyzed,
     locals: &typed::Locals,
+    params: &[types::LocalId],
     root: &'a typed::Expr,
     file: FileId,
     text: &str,
@@ -1666,7 +1711,7 @@ fn narrowest<'a>(
     let expr = innermost(&walked, |e| e.span, offset)?;
     let word = identifier_at(text, offset);
     let named = word.as_ref().map(|(n, _)| n.as_str());
-    let symbol = symbol_of_expr(analyzed, locals, expr, named)?;
+    let symbol = symbol_of_expr(analyzed, locals, params, expr, named)?;
     let span = match word {
         Some((_, span)) => Span {
             file,
@@ -1686,6 +1731,7 @@ fn narrowest<'a>(
 fn symbol_of_expr(
     analyzed: &Analyzed,
     locals: &typed::Locals,
+    params: &[types::LocalId],
     expr: &typed::Expr,
     word: Option<&str>,
 ) -> Option<Symbol> {
@@ -1693,6 +1739,7 @@ fn symbol_of_expr(
     expression_symbols(
         &analyzed.analysis.checked.tables,
         locals,
+        params,
         expr,
         &mut |name, symbol| {
             all.push((name, symbol));
@@ -1711,6 +1758,7 @@ fn symbol_of_expr(
 fn expression_symbols(
     tables: &Tables,
     locals: &typed::Locals,
+    params: &[types::LocalId],
     expr: &typed::Expr,
     out: &mut impl FnMut(String, Symbol),
 ) {
@@ -1723,6 +1771,7 @@ fn expression_symbols(
                     name: l.name.to_string(),
                     ty: l.ty,
                     span: l.span,
+                    parameter: params.contains(id),
                 },
             );
         }

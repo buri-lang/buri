@@ -1418,7 +1418,7 @@ impl<'a> Checker<'a> {
                     self.valueless.insert(id);
                     if !d.recovered {
                         let name = t.name(d.name).to_string();
-                        self.templated("unconstructible-type", d.span)
+                        self.templated("unconstructible-type", d.name.span)
                             .bind("reason", "it has no variants")
                             .bind("fix", format!("give `{name}` a variant, or use `()` where a type needs no information"))
                             .bind("name", name);
@@ -4339,7 +4339,16 @@ impl<'a> Checker<'a> {
                     continue;
                 }
                 if item.is_exported() {
-                    self.templated("test-source-export", item.span());
+                    let s = item.span();
+                    let span = match item {
+                        tree::Item::ReExport(_) => s,
+                        _ => Span::new(
+                            s.file,
+                            s.start as usize,
+                            (s.start as usize + 6).min(s.end as usize),
+                        ),
+                    };
+                    self.templated("test-source-export", span);
                 }
                 // So may none of its struct fields.
                 if let tree::Item::Struct(d) = item {

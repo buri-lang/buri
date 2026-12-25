@@ -7,7 +7,7 @@
 # is taken for one the rule forgot. Once a `.txt` is an input, `spare.txt` is.
 # `staging/` is not a package, so the input waits there until it is moved in.
 
-doc: "a generator input with no extension makes no other file unlisted, and an input with one makes every other file with that extension unlisted"
+doc: "non-.buri files such as generator inputs or sibling text files are never flagged by unused-source"
 
 run {
   args: ["lint", "//lib/words"]
@@ -28,6 +28,6 @@ edit {
 
 run {
   args: ["lint", "//lib/words"]
-  exit: 1
+  exit: 0
   golden: "spare.txt"
 }

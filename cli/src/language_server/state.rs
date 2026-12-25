@@ -839,9 +839,18 @@ impl State {
     /// file in no open folder gets no root, and the requests about it answer
     /// nothing rather than answering out of whichever repository happened to
     /// be first.
+    /// Returns the error message if the repository at `root` failed to load
+    /// (for example an unreadable or invalid `REPO.buri`).
+    pub fn load_error(&mut self, root: &Path) -> Option<String> {
+        let (sources, open) = self.sources_of(root);
+        sources.shared(open).err()
+    }
+
+    /// The open repository `path` belongs to, or `None` if it is in no
+    /// repository (or neither in an open workspace folder nor an open buffer).
     pub fn root_of(&self, path: &Path) -> Option<PathBuf> {
         let root = crate::build::workspace::find_root(path)?;
-        self.roots.iter().find(|r| **r == root).cloned()
+        (self.roots.contains(&root) || self.open.contains_key(path)).then_some(root)
     }
 
     /// Whether no analysis reads `path`: it is in no repository served here,
@@ -1187,7 +1196,63 @@ impl State {
     pub fn analyze(&mut self, path: &Path) -> Option<Rc<Analyzed>> {
         let root = self.root_of(path)?;
         let target = self.target_of(&root, path);
+        if let Some(extra) = self.unlisted_source(&root, path) {
+            return self.analyze_unlisted(&root, target, extra);
+        }
         self.analyze_target(&root, target)
+    }
+
+    fn unlisted_source(&mut self, root: &Path, path: &Path) -> Option<(String, String, PathBuf)> {
+        if path.extension().and_then(|e| e.to_str()) != Some("buri")
+            || super::build_files::is_build_file(path)
+        {
+            return None;
+        }
+        let session = self.graph(root)?;
+        let package = session.workspace.owning_package(path)?;
+        let pkg = session.workspace.package(package);
+        let pkg_rel = path
+            .strip_prefix(&pkg.dir)
+            .ok()?
+            .display()
+            .to_string()
+            .replace('\\', "/");
+        if session.workspace.rule_of_file(package, &pkg_rel).is_some() {
+            return None;
+        }
+        let module_path = pkg.module_path(&pkg_rel);
+        let rel = session.workspace.rel_of(path);
+        Some((module_path, rel, path.to_path_buf()))
+    }
+
+    fn analyze_unlisted(
+        &mut self,
+        root: &Path,
+        target: Option<TargetId>,
+        (module_path, rel, abs): (String, String, PathBuf),
+    ) -> Option<Rc<Analyzed>> {
+        let mut session = self.overlaid_session(root)?;
+        if let Some(t) = target {
+            crate::commands::lint::register_unlisted(&mut session, t.package, None);
+        }
+        let unit = Unit {
+            target,
+            platform: None,
+            entry: None,
+            with_tests: true,
+        };
+        self.work.analyses = self.work.analyses.saturating_add(1);
+        let analysis = self.lane.run(|| {
+            crate::compiler::driver::analyze_program_with_extra(
+                Some(&session.workspace),
+                &mut session.map,
+                &mut session.parsed,
+                &unit,
+                Some((&module_path, &rel, abs)),
+            )
+        });
+        self.keep(root, &session);
+        Some(Rc::new(Analyzed { session, analysis }))
     }
 
     /// The same, for a target named rather than found from a file.
@@ -1205,6 +1270,9 @@ impl State {
         }
 
         let mut session = self.overlaid_session(root)?;
+        if let Some(t) = target {
+            crate::commands::lint::register_unlisted(&mut session, t.package, None);
+        }
         let unit = Unit {
             target,
             // The editor is not building an output, and a file open in it
@@ -1272,14 +1340,20 @@ impl State {
     pub fn analyze_for_query(&mut self, path: &Path) -> Option<Rc<Analyzed>> {
         let root = self.root_of(path)?;
         let target = self.target_of(&root, path);
-        if let Some(hit) = self.cached_analysis(&root, target) {
-            return Some(hit);
-        }
-        if let Some(hit) = self.cached_query(&root, path) {
-            return Some(hit);
+        let extra = self.unlisted_source(&root, path);
+        if extra.is_none() {
+            if let Some(hit) = self.cached_analysis(&root, target) {
+                return Some(hit);
+            }
+            if let Some(hit) = self.cached_query(&root, path) {
+                return Some(hit);
+            }
         }
 
         let mut session = self.overlaid_session(&root)?;
+        if let Some(t) = target {
+            crate::commands::lint::register_unlisted(&mut session, t.package, None);
+        }
         let unit = Unit {
             target,
             platform: None,
@@ -1299,13 +1373,17 @@ impl State {
                 .add(name, path.to_path_buf(), self.text_of(path)?),
         };
         self.work.analyses = self.work.analyses.saturating_add(1);
+        let extra_ref = extra
+            .as_ref()
+            .map(|(m, r, a)| (m.as_str(), r.as_str(), a.clone()));
         let analysis = self.lane.run(|| {
-            crate::compiler::driver::analyze_bodies_in(
+            crate::compiler::driver::analyze_bodies_in_with_extra(
                 Some(&session.workspace),
                 &mut session.map,
                 &mut session.parsed,
                 &unit,
                 &[file],
+                extra_ref,
             )
         });
         // The loading phase is the whole closure either way, so this is the
@@ -1319,18 +1397,20 @@ impl State {
         }
         self.keep(&root, &session);
         let analyzed = Rc::new(Analyzed { session, analysis });
-        let key = self.closure_key(&root, target, &closure);
-        remember(
-            &mut self.cache.queries,
-            Cached {
-                root: root.to_path_buf(),
-                target,
-                scope: Some(path.to_path_buf()),
-                key,
-                closure: Rc::new(closure),
-                value: Rc::clone(&analyzed),
-            },
-        );
+        if extra.is_none() {
+            let key = self.closure_key(&root, target, &closure);
+            remember(
+                &mut self.cache.queries,
+                Cached {
+                    root: root.to_path_buf(),
+                    target,
+                    scope: Some(path.to_path_buf()),
+                    key,
+                    closure: Rc::new(closure),
+                    value: Rc::clone(&analyzed),
+                },
+            );
+        }
         Some(analyzed)
     }
 
@@ -1392,6 +1472,25 @@ impl State {
     pub fn lint(&mut self, path: &Path) -> Option<Rc<Linted>> {
         let root = self.root_of(path)?;
         let target = self.target_of(&root, path)?;
+        if let Some(extra) = self.unlisted_source(&root, path) {
+            let analyzed = self.analyze_unlisted(&root, Some(target), extra)?;
+            if analyzed.session.diagnostics.has_errors() {
+                return None;
+            }
+            self.work.lints = self.work.lints.saturating_add(1);
+            let diagnostics = self.lane.run(|| {
+                crate::commands::lint::findings_for_target(
+                    &analyzed.session,
+                    target,
+                    &analyzed.analysis,
+                )
+            });
+            return Some(Rc::new(Linted {
+                analyzed,
+                target,
+                diagnostics,
+            }));
+        }
         self.lint_target(&root, target)
     }
 
@@ -1689,6 +1788,9 @@ impl State {
     /// per target without a bound.
     pub fn cached_publish(&mut self, path: &Path) -> Option<super::Published> {
         let root = self.root_of(path)?;
+        if self.unlisted_source(&root, path).is_some() {
+            return None;
+        }
         let target = self.target_of(&root, path);
         let filed = self.publish_findings.get(&(root.clone(), target))?;
         let (was, closure) = (filed.key, Rc::clone(&filed.closure));
@@ -1714,6 +1816,9 @@ impl State {
         let Some(root) = self.root_of(path) else {
             return;
         };
+        if self.unlisted_source(&root, path).is_some() {
+            return;
+        }
         let target = self.target_of(&root, path);
         // A target nothing has analysed has no closure to key on, so there is
         // nothing here that a later question could safely be answered from.

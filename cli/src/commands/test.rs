@@ -419,7 +419,7 @@ fn one_pass(
     let listing = store
         .as_mut()
         .map(crate::commands::lint_cache::Store::listing);
-    let graph = crate::commands::lint::graph_errors(&session, &targets, listing.as_deref());
+    let graph = crate::commands::lint::graph_errors(&mut session, &targets, listing.as_deref());
     if session.print(&graph) {
         return watch::Pass {
             code: 1,
@@ -458,9 +458,8 @@ fn one_pass(
     }
     let started = Instant::now();
     warm_linker(args);
-    let linting = store.and_then(|store| {
-        crate::commands::lint::Linting::before_build(&mut session, &targets, store)
-    });
+    let linting = store
+        .map(|store| crate::commands::lint::Linting::before_build(&mut session, &targets, store));
     let lint_units = linting
         .as_ref()
         .map(|l| l.units(&targets))

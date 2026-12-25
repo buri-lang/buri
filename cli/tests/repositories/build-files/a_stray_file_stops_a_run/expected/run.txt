@@ -1,7 +1,7 @@
 error: cmd/app/helpers.buri belongs to no library or binary, so nothing builds it [unused-source]
- --> cmd/app/BUILD.buri:1:1
+ --> cmd/app/helpers.buri:1:1
   |
-1 | binary {
+1 | export fn helper(): Int {
   | ^
   |
   = fix: add it to the library's or the binary's `sources`, or delete it — `buri gen //cmd/app` does this automatically

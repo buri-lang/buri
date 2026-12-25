@@ -75,12 +75,12 @@ fn nothing_for(scratch: &Scratch, rel: &str) -> String {
     )
 }
 
-/// The editor asks which rule a file is in by its name first. A `lib.buri`,
-/// a `testing/lib.buri`, a `main.buri` or a `tool.buri` whose package has no
-/// such rule is in none, so nothing checks it and the server reports nothing
-/// in it, wrong as it is.
+/// An open unlisted `.buri` file — including an entry point name like
+/// `lib.buri` or `main.buri` in a package without that rule — is still
+/// analyzed by the language server and reports both its own type errors and
+/// `unused-source` (or `undeclared-testing-surface` for `testing/`).
 #[test]
-fn an_entry_point_s_name_in_a_package_without_its_rule_is_not_checked() {
+fn an_entry_point_s_name_in_a_package_without_its_rule_is_checked() {
     let scratch = Scratch::repo("rare-unnamed-entry-points");
     scratch.write("cmd/b/BUILD.buri", JS_BINARY);
     scratch.write("cmd/b/main.buri", NODE_MAIN);
@@ -104,8 +104,14 @@ fn an_entry_point_s_name_in_a_package_without_its_rule_is_not_checked() {
     run.ok()
         .says("//cmd/t has a testing/ directory and no `testing` block");
     for rel in wrong {
-        run.says(&nothing_for(&scratch, rel));
+        assert!(
+            !run.stdout.contains(&nothing_for(&scratch, rel)),
+            "{rel} should report its type error:\n{}",
+            run.stdout
+        );
     }
+    run.says("type-mismatch");
+    run.says("unused-source");
 }
 
 /// A platform is a known dependency label but no library, so a suite that

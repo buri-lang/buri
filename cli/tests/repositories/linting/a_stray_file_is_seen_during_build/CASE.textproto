@@ -11,8 +11,8 @@ run {
 }
 
 move {
-  from: "staging/stray.json"
-  to: "libs/shapes/stray.json"
+  from: "staging/stray.buri"
+  to: "libs/shapes/stray.buri"
 }
 
 run {
@@ -28,8 +28,8 @@ run {
 }
 
 move {
-  from: "libs/shapes/stray.json"
-  to: "staging/stray.json"
+  from: "libs/shapes/stray.buri"
+  to: "staging/stray.buri"
 }
 
 run {
