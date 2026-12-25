@@ -91,14 +91,16 @@ fn generated_notice(document: &Document) -> String {
     )
 }
 
-/// The text a document's sections produce.
+/// The text a document's sections produce. Links written relative to each
+/// topic's subdirectory (`../`) are shifted up one level (`./`) so they resolve
+/// from the assembled document's directory too.
 pub fn assemble(doc: &Document) -> String {
     let mut out = String::with_capacity(64 * 1024);
     out.push_str(&generated_notice(doc));
     out.push_str(doc.front);
     for topic in doc.topics() {
         out.push('\n');
-        out.push_str(topic.text);
+        out.push_str(&topic.text.replace("](../", "](./"));
     }
     out
 }

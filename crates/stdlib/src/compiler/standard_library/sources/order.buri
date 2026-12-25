@@ -8,6 +8,7 @@
 from "platform/effect" import { Allocator };
 
 derive Equal, Show for Order;
+/// The result of comparing two values with `Ordered.compare`.
 export enum Order {
     Less,
     Equal,

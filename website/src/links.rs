@@ -115,27 +115,13 @@ impl<'a> Resolver<'a> {
 }
 
 /// The file a page's links are written relative to.
-///
-/// The `language/` topics write theirs from the repository root, because they
-/// are read as sections of the assembled `crates/docs/src/docs/SPEC.md`; everything
-/// else writes them from where the file sits. That is not this crate's rule —
-/// it is the corpus's, stated as `ROOT_RELATIVE` in
-/// `cli/tests/docs/documents.rs`, and read here from the other side so that the
-/// two agree about what resolves.
 fn base_of(page: &Page) -> String {
-    if is_root_relative(&page.source.path) {
-        return String::new();
-    }
     if page.source.directory {
         // `resolve` reads its base as a file and drops the last segment, so a
         // directory needs one to drop.
         return format!("{}/index.md", page.source.path);
     }
     page.source.path.clone()
-}
-
-fn is_root_relative(source: &str) -> bool {
-    source.starts_with("crates/docs/src/docs/language/")
 }
 
 /// The `href` a target is written as, from a page at `route`.
