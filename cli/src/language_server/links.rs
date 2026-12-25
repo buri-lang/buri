@@ -65,16 +65,14 @@ pub(super) fn render(text: &str, mut found: Vec<(u32, u32, String)>) -> Value {
 /// `definition` answers with there.
 fn imports(analyzed: &Analyzed, path: &Path, out: &mut Vec<(u32, u32, String)>) {
     let rel = analyzed.session.workspace.rel_of(path);
-    let Some(file) = analyzed.session.map.find(&rel) else {
-        return;
-    };
-    let Some(module) = analyzed
-        .analysis
-        .loaded
-        .modules
-        .iter()
-        .find(|m| m.file == file)
-    else {
+    let Some(module) = analyzed.session.map.find(&rel).and_then(|file| {
+        analyzed
+            .analysis
+            .loaded
+            .modules
+            .iter()
+            .find(|m| m.file == file)
+    }) else {
         return;
     };
     for item in &module.ast.items {

@@ -1093,8 +1093,9 @@ fn lsp_corner_paths() {
         "lib/both/orphan.buri",
         "export fn orphan(): Int {\n    1\n}\n",
     );
-    // Stray `.buri` at repo root outside any package.
+    // Stray `.buri` files at repo root outside any package.
     scratch.write("stray.buri", ONE);
+    scratch.write("stray2.buri", ONE);
 
     let build_tokens_text = "# header comment\nlibrary {\n    # inner\n    flag: true\n    other: false\n    kind: JS\n    note: \"a\\\"b\"\n}\n";
     let open_build = format!(
@@ -1107,12 +1108,14 @@ fn lsp_corner_paths() {
         did_open(&scratch, "lib/a/lib.buri"),
         did_open(&scratch, "lib/fmt/BUILD.buri"),
         did_open(&scratch, "lib/both/orphan.buri"),
-        // 0. Closed repo-root stray file BEFORE any target-None analysis is cached:
-        //    hover hits `!closure.contains(&path)`, documentLink hits missing map entry,
-        //    and empty-prefix completion hits `lexical("")`.
+        // 0. Closed repo-root stray files BEFORE any target-None analysis is cached:
+        //    hover hits `!closure.contains(&path)`, empty-prefix completion hits `lexical("")`,
+        //    diagnostic caches `(root, None)` without `stray2.buri`, and documentLink on
+        //    `stray2.buri` hits missing `session.map` entry in `links::imports`.
         r#"{"jsonrpc": "2.0", "id": 23, "method": "textDocument/hover", "params": {"textDocument": {"uri": "file://<scratch>/stray.buri"}, "position": {"line": 0, "character": 11}}}"#.to_string(),
-        r#"{"jsonrpc": "2.0", "id": 24, "method": "textDocument/documentLink", "params": {"textDocument": {"uri": "file://<scratch>/stray.buri"}}}"#.to_string(),
         r#"{"jsonrpc": "2.0", "id": 29, "method": "textDocument/completion", "params": {"textDocument": {"uri": "file://<scratch>/stray.buri"}, "position": {"line": 1, "character": 0}}}"#.to_string(),
+        r#"{"jsonrpc": "2.0", "id": 31, "method": "textDocument/diagnostic", "params": {"textDocument": {"uri": "file://<scratch>/stray.buri"}}}"#.to_string(),
+        r#"{"jsonrpc": "2.0", "id": 24, "method": "textDocument/documentLink", "params": {"textDocument": {"uri": "file://<scratch>/stray2.buri"}}}"#.to_string(),
         // 1. textDocument/implementation on Foo (line 2, col 15) and Equal (line 5, col 8).
         r#"{"jsonrpc": "2.0", "id": 10, "method": "textDocument/implementation", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/lib.buri"}, "position": {"line": 2, "character": 15}}}"#.to_string(),
         r#"{"jsonrpc": "2.0", "id": 11, "method": "textDocument/implementation", "params": {"textDocument": {"uri": "file://<scratch>/lib/a/lib.buri"}, "position": {"line": 5, "character": 8}}}"#.to_string(),
