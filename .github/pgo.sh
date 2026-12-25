@@ -84,10 +84,10 @@ fi
 if [ "$step" = all ] || [ "$step" = train ]; then
   rm -rf "$work/suites" "$work/raw"
 
-  # Only the six training suites, and without debug information: nothing here
+  # Only the five training suites, and without debug information: nothing here
   # reads a backtrace, and the binaries are deleted after training.
   set --
-  for unit in build native checking recovery formatting vectors; do
+  for unit in build native recovery formatting vectors; do
     set -- "$@" --test "$unit"
   done
   CARGO_PROFILE_TEST_DEBUG=0 RUSTFLAGS="$link" CARGO_TERM_COLOR=never \
@@ -97,7 +97,7 @@ if [ "$step" = all ] || [ "$step" = train ]; then
   cp "$work/buri-instrumented" "$work/suites/debug/buri"
   chmod +x "$work/suites/debug/buri"
   : > "$work/units.txt"
-  for unit in build native checking recovery formatting vectors; do
+  for unit in build native recovery formatting vectors; do
     sed -n "s|^ *Executable .* (\(.*/$unit-[0-9a-f]*\))\$|\1|p" "$work/suites.log" >> "$work/units.txt"
     grep -q "/$unit-[0-9a-f]*\$" "$work/units.txt" || { echo "no $unit suite to train on" >&2; exit 1; }
   done

@@ -21,7 +21,7 @@
 ///   the dial and it times out.
 pub struct RefusedPort {
     pub port: u16,
-    _held: (
+    pub(crate) _held: (
         std::net::TcpListener,
         std::net::TcpStream,
         std::net::TcpStream,
@@ -103,28 +103,6 @@ impl RefusedPort {
         RefusedPort {
             port: u16::from_be(from.port),
             _held: (listener, client, server),
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    /// None of the sockets holding a refused port is handed to the processes
-    /// other tests start.
-    #[test]
-    fn its_sockets_are_close_on_exec() {
-        use std::os::fd::AsRawFd as _;
-        unsafe extern "C" {
-            fn fcntl(fd: i32, cmd: i32, ...) -> i32;
-        }
-        const F_GETFD: i32 = 1;
-        const FD_CLOEXEC: i32 = 1;
-        let held = super::RefusedPort::hold();
-        let (listener, client, server) = &held._held;
-        for fd in [listener.as_raw_fd(), client.as_raw_fd(), server.as_raw_fd()] {
-            // SAFETY: `fcntl` only reads the descriptor's flags.
-            let flags = unsafe { fcntl(fd, F_GETFD) };
-            assert_eq!(flags & FD_CLOEXEC, FD_CLOEXEC, "descriptor {fd}");
         }
     }
 }

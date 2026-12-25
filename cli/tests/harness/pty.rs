@@ -54,26 +54,3 @@ pub fn side(name: &str) -> File {
         .open(name)
         .expect("the terminal's other side opens")
 }
-
-#[cfg(test)]
-mod pty_tests {
-    use super::*;
-
-    /// Neither side of a pseudo-terminal is handed to the processes other
-    /// tests start.
-    #[test]
-    fn both_sides_close_on_exec() {
-        unsafe extern "C" {
-            fn fcntl(fd: i32, cmd: i32, ...) -> i32;
-        }
-        const F_GETFD: i32 = 1;
-        const FD_CLOEXEC: i32 = 1;
-        let (main, name) = open();
-        let side = side(&name);
-        for file in [&main, &side] {
-            // SAFETY: `fcntl` only reads the descriptor's flags.
-            let flags = unsafe { fcntl(file.as_raw_fd(), F_GETFD) };
-            assert_eq!(flags & FD_CLOEXEC, FD_CLOEXEC);
-        }
-    }
-}

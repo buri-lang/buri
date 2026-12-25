@@ -23,6 +23,8 @@
 //!   kept therefore survives that run and every run for hours after it, which is
 //!   when somebody is reading it — `cli/tests/README.md` states the contract and
 //!   this is the bound on it.
+#![allow(dead_code)]
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -172,7 +174,7 @@ fn sweep() {
 /// The store of linked programs, the cross-build homes and the kept builds are
 /// swept entry by entry, and this binary's runtime archive is left alone,
 /// however old it is.
-fn sweep_dir(root: &Path, stale: Duration) {
+pub(crate) fn sweep_dir(root: &Path, stale: Duration) {
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
@@ -201,152 +203,5 @@ fn sweep_dir(root: &Path, stale: Duration) {
         if abandoned {
             let _ = std::fs::remove_dir_all(entry.path());
         }
-    }
-}
-
-#[cfg(test)]
-mod sweep_tests {
-    use super::*;
-
-    /// A test's own tree goes when the test passes, and stays when it fails.
-    ///
-    /// Nothing else takes it inside the run, and on Linux the native suite's
-    /// trees came to 10 GB, which filled the x86_64 `release` job's disk (run
-    /// 42000871073).
-    #[test]
-    fn a_tree_goes_when_its_test_passes_and_stays_when_it_fails() {
-        let passed = owned("sweep-owned-test", "passed");
-        std::fs::write(passed.join("file"), b"x").unwrap();
-        let path = passed.to_path_buf();
-        drop(passed);
-        assert!(!path.exists(), "a passing test's tree was kept");
-
-        let failed = std::thread::spawn(|| {
-            let tree = owned("sweep-owned-test", "failed");
-            let path = tree.to_path_buf();
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-                let _tree = tree;
-                panic!("a failing test");
-            }));
-            path
-        })
-        .join()
-        .unwrap();
-        assert!(failed.is_dir(), "a failing test's tree was taken");
-        let _ = std::fs::remove_dir_all(failed.parent().unwrap());
-    }
-
-    /// The rule, both ways round: a tree nothing has written to for longer than
-    /// the bound is taken, and one that is younger than it is left.
-    ///
-    /// The second half is the one that matters. A sweep that took everything
-    /// would delete the trees of the `cargo test` run happening in the other
-    /// shell — the case the per-process naming exists to make safe — and it
-    /// would delete the directory a test that failed a moment ago is being read
-    /// out of. Stated with the bound as a parameter, because the rule *is* the
-    /// comparison: a bound of zero makes every tree abandoned and a bound of an
-    /// hour makes none of them, which is the same question asked twice with a
-    /// clock this test controls.
-    #[test]
-    fn a_tree_is_taken_only_when_nothing_has_written_to_it() {
-        let root = std::env::temp_dir().join(format!(
-            "buri-sweep-{}-{}",
-            env!("CARGO_CRATE_NAME"),
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        let tree = root.join("native-stencil-1234");
-        std::fs::create_dir_all(tree.join("case")).unwrap();
-        std::fs::write(root.join("loose-file"), b"not a tree").unwrap();
-
-        sweep_dir(&root, Duration::from_secs(3600));
-        assert!(
-            tree.is_dir(),
-            "a tree written to a moment ago is somebody's"
-        );
-
-        sweep_dir(&root, Duration::ZERO);
-        assert!(!tree.exists(), "a tree older than the bound is nobody's");
-        // A file is not a tree, and the sweep is over the scratch root rather
-        // than over everything: whatever else is there is left alone.
-        assert!(root.join("loose-file").is_file());
-
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// A test may claim its own name again, and another test asking for it
-    /// fails at once, rather than racing the first one's build.
-    #[test]
-    fn two_tests_cannot_share_a_build_directory() {
-        let ask = |test: &str| {
-            std::thread::Builder::new()
-                .name(test.to_string())
-                .spawn(move || {
-                    claim("sweep-claim-test", "shared/name");
-                    claim("sweep-claim-test", "shared/name");
-                })
-                .unwrap()
-                .join()
-        };
-        assert!(
-            ask("first").is_ok(),
-            "a test could not claim its name twice"
-        );
-        let second = ask("second").expect_err("a second test took the name");
-        assert_eq!(
-            second.downcast_ref::<String>().map(String::as_str),
-            Some(
-                "`first` and `second` both build in `sweep-claim-test/shared/name`; give each test its own name"
-            )
-        );
-    }
-
-    /// A second ask in the same run reads the first one's answer and computes
-    /// nothing. The second ask goes past the process's own memory to the
-    /// file, so it is the ask another process makes.
-    #[test]
-    fn a_run_computes_an_answer_once() {
-        let name = format!("once-per-run-test-{}", std::process::id());
-        let computed = std::cell::Cell::new(0);
-        let ask = |answer: &str| {
-            once_per_run(&name, || {
-                computed.set(computed.get() + 1);
-                answer.to_string()
-            })
-        };
-        let first = ask("é 🙂\nover two lines");
-        let second = ask("another answer");
-        assert_eq!(computed.get(), 1, "the second ask computed again");
-        assert_eq!(first, "é 🙂\nover two lines");
-        assert_eq!(second, first, "the second ask read something else");
-        let _ = std::fs::remove_dir_all(
-            Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", run_name())),
-        );
-    }
-
-    /// The kept trees are never taken whole. A stale program in the store is
-    /// taken on its own, and this binary's runtime archive stays.
-    #[test]
-    fn the_kept_trees_are_swept_by_entry() {
-        let root = std::env::temp_dir().join(format!(
-            "buri-sweep-kept-{}-{}",
-            env!("CARGO_CRATE_NAME"),
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        let program = root.join(kept::PROGRAMS).join("0123abcd");
-        let archive = root.join(kept::archive_dir_name());
-        std::fs::create_dir_all(&program).unwrap();
-        std::fs::create_dir_all(&archive).unwrap();
-
-        sweep_dir(&root, Duration::ZERO);
-        assert!(archive.is_dir(), "this binary's archive is kept");
-        assert!(root.join(kept::PROGRAMS).is_dir(), "the store is kept");
-        assert!(
-            !program.exists(),
-            "a program nothing has run for the bound is taken"
-        );
-
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

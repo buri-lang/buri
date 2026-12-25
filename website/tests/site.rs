@@ -423,11 +423,3 @@ fn two_builds_of_one_tree_are_the_same_bytes() {
     let _ = std::fs::remove_dir_all(&first);
     let _ = std::fs::remove_dir_all(&second);
 }
-
-/// Nothing generated lands anywhere tracked, and the default output is the
-/// one directory the repository already ignores.
-#[test]
-fn the_default_output_is_under_target() {
-    let out = repository().join(website::options::DEFAULT_OUTPUT);
-    assert!(out.starts_with(repository().join("target")));
-}

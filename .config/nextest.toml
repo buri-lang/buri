@@ -47,7 +47,6 @@ filter = '''
   | test(/^the_default_backend_prints_the_report_the_javascript_one_does::/)
   | (binary(checking) & test(/^(a_case_is_in_the_half|a_broken_file_reports|the_generated_corpus_is)/))
   | test(/^examples::standard_library_doc_comments::/)
-  | test(/^stencil::the_corpus_files_it_compiles_pass::/)
   | test(/^coverage_agrees::/) | test(=llvm::coverage_changes_no_verdict_under_release)
 '''
 priority = 90

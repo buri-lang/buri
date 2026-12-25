@@ -410,7 +410,7 @@ pub fn accept_key(key: &str) -> String {
 /// the workspace and not about how much code a test may hold, and because SHA-1
 /// is forty lines. It is used for exactly one thing — the handshake's accept
 /// key — and never for anything a security claim rests on.
-fn sha1(message: &[u8]) -> [u8; 20] {
+pub(crate) fn sha1(message: &[u8]) -> [u8; 20] {
     let mut h: [u32; 5] = [
         0x6745_2301,
         0xEFCD_AB89,
@@ -474,7 +474,7 @@ fn sha1(message: &[u8]) -> [u8; 20] {
 
 /// Standard-alphabet base64 with padding, on `cli/runtime/net.rs`'s terms: the
 /// archive has a decoder and no encoder, and twenty lines beats a crate.
-fn base64(bytes: &[u8]) -> String {
+pub(crate) fn base64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for group in bytes.chunks(3) {
@@ -494,30 +494,4 @@ fn base64(bytes: &[u8]) -> String {
         }
     }
     out
-}
-
-/// The worked example RFC 6455 §1.3 prints, which is what says the forty lines
-/// above are SHA-1 and not something that agrees with itself.
-///
-/// A handshake this server signed would be accepted by a client that made the
-/// same mistake, so the check has to come from outside this repository — and
-/// the specification's own key and answer are exactly that.
-#[test]
-fn the_accept_key_is_the_one_rfc_6455_works_through() {
-    assert_eq!(
-        accept_key("dGhlIHNhbXBsZSBub25jZQ=="),
-        "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
-    );
-    // And SHA-1's own two published vectors, so a key that happened to work is
-    // not the only evidence the hash is right.
-    assert_eq!(
-        base64(&sha1(b"abc")),
-        "qZk+NkcGgWq6PiVxeFDCbJzQ2J0=",
-        "SHA-1 of `abc` is a9993e364706816aba3e25717850c26c9cd0d89d"
-    );
-    assert_eq!(
-        base64(&sha1(b"")),
-        "2jmj7l5rSw0yVb/vlWAYkK/YBwk=",
-        "SHA-1 of the empty message is da39a3ee5e6b4b0d3255bfef95601890afd80709"
-    );
 }

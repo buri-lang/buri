@@ -2735,14 +2735,21 @@ fn every_deferral_names_a_job_that_still_asks_for_it() {
 // dev shell, so an empty library is a broken setup wherever it shows up.
 // ---------------------------------------------------------------------------
 
-#[path = "harness/ci.rs"]
-mod ci;
+#[path = "harness/mod.rs"]
+mod harness;
+use harness::hang;
 
-// The per-invocation cap itself, for the two tests above that drive it. This
-// file is the only binary that reaches for it directly: everywhere else it is
-// `harness/mod.rs`'s, one level under `run_in`.
-#[path = "harness/hang.rs"]
-mod hang;
+#[path = "harness/stencil_host.rs"]
+#[allow(dead_code)]
+mod stencil_host;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[path = "harness/refused_port.rs"]
+#[allow(dead_code)]
+mod refused_port;
+
+#[path = "harness/tests.rs"]
+mod harness_tests;
 
 /// Every tool the workflow installs is on `PATH`.
 ///

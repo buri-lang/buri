@@ -413,7 +413,7 @@ impl Subst {
 /// something to some other language — is not mistaken for one. A capitalised
 /// name the vocabulary does not hold is a typo, and [`Subst::of`] panics on it
 /// rather than leaving a token in a fixture that would never match anything.
-fn placeholders(text: &str) -> Vec<String> {
+pub(crate) fn placeholders(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = text;
     while let Some(i) = rest.find("{{") {
@@ -995,7 +995,7 @@ pub fn run_corpus(dir: &Path, what: &str, floor: usize) {
 ///
 /// A miss is safe. The step then builds the cross runtime itself, without a
 /// rustc wrapper, so the hang cap sees it working (`buri_command`).
-fn names_a_linux_variant(case: &Path) -> bool {
+pub(crate) fn names_a_linux_variant(case: &Path) -> bool {
     fn walk(path: &Path) -> bool {
         if path.is_dir() {
             let Ok(entries) = std::fs::read_dir(path) else {
@@ -1012,24 +1012,6 @@ fn names_a_linux_variant(case: &Path) -> bool {
             .any(|word| text.contains(word))
     }
     walk(case)
-}
-
-#[cfg(test)]
-mod cross_runtime_tests {
-    use super::super::{case_dirs, tests_dir};
-    use super::names_a_linux_variant;
-
-    #[test]
-    fn only_a_corpus_that_names_a_linux_variant_warms_the_cross_runtime() {
-        let warms = |name: &str| {
-            case_dirs(&tests_dir().join(name), "CASE.textproto", 1)
-                .iter()
-                .any(|case| names_a_linux_variant(case))
-        };
-        assert!(warms("repositories/cli"));
-        assert!(!warms("repositories/query"));
-        assert!(!warms("repositories/hermeticity"));
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1573,188 +1555,3 @@ fn unframe_responses(text: &str) -> String {
 // ---------------------------------------------------------------------------
 // The substitution, on both hosts
 // ---------------------------------------------------------------------------
-
-#[cfg(test)]
-mod placeholder_tests {
-    use super::*;
-
-    /// Everything a case writes, in one string, so the substitution is
-    /// exercised on the shapes it actually meets.
-    const CASE: &str = "run { args: [\"build\", \"//cmd/native\", \
-                        \"--output=native/{{CROSS_VARIANT}}\"] }\n\
-                        { platform: \"native\", variant: \"{{CROSS_VARIANT}}\" },\n";
-
-    fn subst(host: &str) -> Subst {
-        Subst::of("test", host, &[CASE.to_string()])
-    }
-
-    /// The promise the table makes, and the only one a case rests on: the
-    /// cross variant is not the host's.
-    #[test]
-    fn the_cross_variant_is_never_the_host() {
-        for host in ["macos", "linux", "windows"] {
-            let (host_os, cross) = platforms_for(host);
-            assert_ne!(
-                host_os,
-                Some(cross.os),
-                "{host}: the cross variant is the host's"
-            );
-        }
-    }
-
-    /// The one thing in a golden no placeholder can stand in for is a caret
-    /// run: `^^^^` is as wide as the source text it underlines, and that text
-    /// is a filled-in fixture. So the two hosts have to spell every cross fact
-    /// at the same width, or a golden recorded on one would not hold on the
-    /// other.
-    #[test]
-    fn the_two_hosts_spell_every_fact_at_the_same_width() {
-        for (mac, lin) in families("macos").iter().zip(&families("linux")) {
-            for ((name, here), (also, there)) in mac.iter().zip(lin) {
-                assert_eq!(name, also, "the two hosts have different vocabularies");
-                assert_eq!(
-                    here.len(),
-                    there.len(),
-                    "`{{{{{name}}}}}` is {here:?} here and {there:?} on Linux, and the two are \
-                     different widths — a recorded caret run would not line up"
-                );
-            }
-        }
-    }
-
-    /// A mac fills in Linux; the CI runner this is written for fills in macOS.
-    /// The Linux answer is the one that cannot be observed by running the
-    /// suite here, so it is asserted rather than run.
-    #[test]
-    fn each_host_gets_the_other_variant() {
-        assert_eq!(
-            subst("macos").fill("--output=native/{{CROSS_VARIANT}}"),
-            "--output=native/linux-x86_64"
-        );
-        assert_eq!(
-            subst("linux").fill("--output=native/{{CROSS_VARIANT}}"),
-            "--output=native/macos-x86_64"
-        );
-        let host = Subst::of("test", "macos", &["{{HOST_VARIANT}}".to_string()]);
-        assert!(host.fill("{{HOST_VARIANT}}").starts_with("macos-"));
-    }
-
-    /// The checked-in refusal, filled in for each host, quotes the line the
-    /// filled-in fixture holds and underlines all of it. That is what a Linux
-    /// runner compares, and a mac never runs the refusal, so it is asserted
-    /// here for both hosts from the files themselves.
-    #[test]
-    fn the_cross_refusal_golden_expands_to_the_fixture_on_either_host() {
-        let dir =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/repositories/cli/output_selection");
-        let read = |rel: &str| std::fs::read_to_string(dir.join(rel)).unwrap();
-        let (fixture, golden) = (
-            read("repo/cmd/native/BUILD.buri"),
-            read("expected/native_cross.txt"),
-        );
-        for (host, cross) in [("linux", "macos-x86_64"), ("macos", "linux-x86_64")] {
-            let s = Subst::of("test", host, &[fixture.clone(), golden.clone()]);
-            let (fixture, golden) = (s.fill(&fixture), s.fill(&golden));
-            assert!(
-                !golden.contains("{{"),
-                "{host}: a placeholder survived the fill"
-            );
-            assert!(
-                golden.starts_with(&format!("error: no native artifact for {cross} ")),
-                "{host}"
-            );
-            assert!(
-                golden.contains(&format!("build this output on a {cross} host")),
-                "{host}"
-            );
-            let quoted = golden
-                .lines()
-                .find_map(|l| l.strip_prefix("9 |         "))
-                .unwrap();
-            assert_eq!(fixture.lines().nth(8).unwrap().trim(), quoted, "{host}");
-            assert_eq!(
-                quoted,
-                format!("{{ platform: \"native\", variant: \"{cross}\" }},"),
-                "{host}"
-            );
-            let carets = golden
-                .lines()
-                .find_map(|l| l.strip_prefix("  |         "))
-                .unwrap();
-            assert_eq!(
-                carets,
-                "^".repeat(quoted.len() - 1),
-                "{host}: the carets do not span the output"
-            );
-            assert!(
-                s.hide(&golden) == read("expected/native_cross.txt"),
-                "{host}: the round trip lost something"
-            );
-        }
-        assert!(
-            Subst::of("test", "linux", &["{{HOST_VARIANT}}".to_string()])
-                .fill("{{HOST_VARIANT}}")
-                .starts_with("linux-")
-        );
-    }
-
-    /// What a Linux runner records is what the repository already holds. This
-    /// is the round trip `BURI_BLESS=1` performs, with the host forced.
-    #[test]
-    fn blessing_records_the_placeholder_on_either_host() {
-        let recorded = "error: no native artifact for {{CROSS_VARIANT}}\n \
-                        --> cmd/native/BUILD.buri:6:9\n  \
-                        = fix: build this output on a {{CROSS_PLATFORM}} host\n\
-                        .buri/out/native/{{CROSS_VARIANT}}/cmd/native/native\n";
-        for host in ["macos", "linux"] {
-            let s = subst(host);
-            let printed = s.fill(recorded);
-            assert!(
-                !printed.contains("{{"),
-                "{host}: a placeholder survived the fill"
-            );
-            assert_eq!(
-                s.hide(&printed),
-                recorded,
-                "{host}: the round trip lost something"
-            );
-        }
-    }
-
-    /// Reverse substitution rewrites the toolchain's own output, so it may only
-    /// touch whole tokens — and only for a case that declared the placeholder.
-    #[test]
-    fn only_whole_tokens_of_a_declared_placeholder_are_hidden() {
-        let s = subst("macos");
-        assert_eq!(
-            s.hide("linuxish linux-x86_64 delinux /linux/"),
-            "linuxish {{CROSS_VARIANT}} delinux /{{CROSS_PLATFORM}}/"
-        );
-        // A macOS host's own platform is not in this case's vocabulary, so it
-        // is left exactly as the toolchain printed it.
-        assert_eq!(s.hide("built for macos"), "built for macos");
-        // And a case that declares nothing is the identity, which is what the
-        // other hundred-odd cases in the corpus rely on.
-        let none = Subst::of("test", "macos", &["doc: \"nothing\"".to_string()]);
-        assert!(none.is_empty());
-        assert_eq!(none.hide("linux x86_64 macos"), "linux x86_64 macos");
-    }
-
-    /// A capitalised name nobody defined is a typo, and a typo that survived
-    /// would be a fixture holding a token no diagnostic can ever match.
-    #[test]
-    #[should_panic(expected = "is not a placeholder the harness knows")]
-    fn an_unknown_placeholder_is_a_mistake_in_the_case() {
-        Subst::of("test", "macos", &["--output={{CROSS_VARAINT}}".to_string()]);
-    }
-
-    /// `{{` means something in other languages, and a fixture is a program.
-    #[test]
-    fn lowercase_braces_are_not_placeholders() {
-        assert!(placeholders("let x = {{ a: 1 }};").is_empty());
-        assert_eq!(
-            placeholders("{{CROSS_VARIANT}}"),
-            vec!["CROSS_VARIANT".to_string()]
-        );
-    }
-}
