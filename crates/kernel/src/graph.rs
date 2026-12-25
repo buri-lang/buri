@@ -119,10 +119,6 @@ pub fn reach_step(
 /// Computes all nodes reachable from `roots` in a finite directed graph encoded
 /// as compressed sparse rows (`adj_offsets` of length `num_nodes + 1`,
 /// `adj_targets` holding outgoing edge targets).
-#[expect(
-    clippy::match_bool,
-    reason = "match avoids branch-coverage counters in CSR reachability"
-)]
 pub fn reach_from(
     num_nodes: usize,
     adj_offsets: &[usize],
@@ -140,17 +136,27 @@ pub fn reach_from(
         let _ = mark_bool_slot(&mut reached, root);
         root_idx = root_idx.saturating_add(1);
     }
-    let mut remaining = num_nodes;
-    while remaining > 0 {
-        let (next, changed) = reach_step(&reached, adj_offsets, adj_targets);
-        reached = next;
-        match changed {
-            false => return reached,
-            true => {}
+    reach_fixpoint_loop(reached, adj_offsets, adj_targets, num_nodes)
+}
+
+fn reach_fixpoint_loop(
+    reached: Vec<bool>,
+    adj_offsets: &[usize],
+    adj_targets: &[usize],
+    remaining: usize,
+) -> Vec<bool> {
+    match remaining == 0 {
+        true => reached,
+        false => {
+            let (next, changed) = reach_step(&reached, adj_offsets, adj_targets);
+            match changed {
+                false => next,
+                true => {
+                    reach_fixpoint_loop(next, adj_offsets, adj_targets, remaining.saturating_sub(1))
+                }
+            }
         }
-        remaining = remaining.saturating_sub(1);
     }
-    reached
 }
 
 /// Checks whether every dependency in `clause_deps[start..end]` is currently
@@ -161,18 +167,27 @@ pub fn all_deps_inhabited(
     start: usize,
     end: usize,
 ) -> bool {
-    let mut dep_idx = start;
-    while dep_idx < end {
-        match clause_deps.get(dep_idx) {
+    all_deps_inhabited_from(inhabited, clause_deps, start, end)
+}
+
+fn all_deps_inhabited_from(
+    inhabited: &[bool],
+    clause_deps: &[usize],
+    dep_idx: usize,
+    end: usize,
+) -> bool {
+    match dep_idx < end {
+        false => true,
+        true => match clause_deps.get(dep_idx) {
             Some(&dep) => match inhabited.get(dep) {
-                Some(&true) => {}
-                _ => return false,
+                Some(&true) => {
+                    all_deps_inhabited_from(inhabited, clause_deps, dep_idx.saturating_add(1), end)
+                }
+                _ => false,
             },
-            None => return false,
-        }
-        dep_idx = dep_idx.saturating_add(1);
+            None => false,
+        },
     }
-    true
 }
 
 /// One monotone fixpoint step of Horn-clause type inhabitation (constructibility):
@@ -184,20 +199,53 @@ pub fn inhabitation_step(
     clause_dep_offsets: &[usize],
     clause_deps: &[usize],
 ) -> (Vec<bool>, bool) {
-    let mut next: Vec<bool> = inhabited.to_vec();
+    let next: Vec<bool> = inhabited.to_vec();
     let deps_len = clause_deps.len();
-    let mut changed = false;
-    let mut clause_idx: usize = 0;
-    while let Some(&head) = clause_heads.get(clause_idx) {
-        let start = slice_get_usize_or(clause_dep_offsets, clause_idx, deps_len);
-        let end = slice_get_usize_or(clause_dep_offsets, clause_idx.saturating_add(1), deps_len);
-        if all_deps_inhabited(inhabited, clause_deps, start, end) && mark_bool_slot(&mut next, head)
-        {
-            changed = true;
+    inhabitation_step_from(
+        inhabited,
+        clause_heads,
+        clause_dep_offsets,
+        clause_deps,
+        deps_len,
+        0,
+        next,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn inhabitation_step_from(
+    inhabited: &[bool],
+    clause_heads: &[usize],
+    clause_dep_offsets: &[usize],
+    clause_deps: &[usize],
+    deps_len: usize,
+    clause_idx: usize,
+    mut next: Vec<bool>,
+    changed: bool,
+) -> (Vec<bool>, bool) {
+    match clause_heads.get(clause_idx) {
+        None => (next, changed),
+        Some(&head) => {
+            let start = slice_get_usize_or(clause_dep_offsets, clause_idx, deps_len);
+            let next_idx = clause_idx.saturating_add(1);
+            let end = slice_get_usize_or(clause_dep_offsets, next_idx, deps_len);
+            let next_changed = match all_deps_inhabited(inhabited, clause_deps, start, end) {
+                true => changed | mark_bool_slot(&mut next, head),
+                false => changed,
+            };
+            inhabitation_step_from(
+                inhabited,
+                clause_heads,
+                clause_dep_offsets,
+                clause_deps,
+                deps_len,
+                next_idx,
+                next,
+                next_changed,
+            )
         }
-        clause_idx = clause_idx.saturating_add(1);
     }
-    (next, changed)
 }
 
 /// Computes the least fixed point of Horn-clause type inhabitation in at most
@@ -208,23 +256,50 @@ pub fn inhabitation_fixpoint(
     clause_dep_offsets: &[usize],
     clause_deps: &[usize],
 ) -> Vec<bool> {
-    let mut inhabited: Vec<bool> = Vec::with_capacity(num_types);
-    let mut fill_idx: usize = 0;
-    while fill_idx < num_types {
-        inhabited.push(false);
-        fill_idx = fill_idx.saturating_add(1);
-    }
-    let mut remaining = num_types;
-    while remaining > 0 {
-        let (next, changed) =
-            inhabitation_step(&inhabited, clause_heads, clause_dep_offsets, clause_deps);
-        inhabited = next;
-        if !changed {
-            return inhabited;
+    let inhabited = fill_false_vec(Vec::with_capacity(num_types), num_types);
+    inhabitation_fixpoint_loop(
+        inhabited,
+        clause_heads,
+        clause_dep_offsets,
+        clause_deps,
+        num_types,
+    )
+}
+
+fn fill_false_vec(mut acc: Vec<bool>, remaining: usize) -> Vec<bool> {
+    match remaining == 0 {
+        true => acc,
+        false => {
+            acc.push(false);
+            fill_false_vec(acc, remaining.saturating_sub(1))
         }
-        remaining = remaining.saturating_sub(1);
     }
-    inhabited
+}
+
+fn inhabitation_fixpoint_loop(
+    inhabited: Vec<bool>,
+    clause_heads: &[usize],
+    clause_dep_offsets: &[usize],
+    clause_deps: &[usize],
+    remaining: usize,
+) -> Vec<bool> {
+    match remaining == 0 {
+        true => inhabited,
+        false => {
+            let (next, changed) =
+                inhabitation_step(&inhabited, clause_heads, clause_dep_offsets, clause_deps);
+            match changed {
+                false => next,
+                true => inhabitation_fixpoint_loop(
+                    next,
+                    clause_heads,
+                    clause_dep_offsets,
+                    clause_deps,
+                    remaining.saturating_sub(1),
+                ),
+            }
+        }
+    }
 }
 
 #[cfg(test)]

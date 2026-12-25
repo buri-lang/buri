@@ -371,11 +371,11 @@ theorem mark_bool_slot_sound
     · intro hF; cases hF
     · rintro ⟨hIn', _⟩; exact absurd hIn' hIn
 
-private theorem all_deps_inhabited_loop_sound
+private theorem all_deps_inhabited_from_sound
     (inhabited : Slice Bool) (clauseDeps : Slice Std.Usize) (endIdx : Std.Usize) :
     ∀ (remaining : Nat) (depIdx : Std.Usize),
       endIdx.val - depIdx.val = remaining →
-      all_deps_inhabited_loop inhabited clauseDeps endIdx depIdx = ok true →
+      all_deps_inhabited_from inhabited clauseDeps depIdx endIdx = ok true →
       AllDepsInhabitedSpec inhabited.val clauseDeps.val depIdx.val endIdx.val := by
   intro remaining
   induction remaining with
@@ -385,9 +385,7 @@ private theorem all_deps_inhabited_loop_sound
   | succ prevRem ih =>
     intro depIdx hRem hLoop
     have hLtEnd : depIdx < endIdx := (usize_lt_iff depIdx endIdx).mpr (by omega)
-    unfold all_deps_inhabited_loop at hLoop
-    rw [loop] at hLoop
-    unfold all_deps_inhabited_loop.body at hLoop
+    unfold all_deps_inhabited_from at hLoop
     simp only [hLtEnd, ↓reduceIte] at hLoop
     rcases slice_get_cases clauseDeps depIdx with ⟨hDepIn, hDepGet⟩ | ⟨_, hDepGet⟩
     · rw [hDepGet, bind_ok] at hLoop
@@ -397,11 +395,10 @@ private theorem all_deps_inhabited_loop_sound
       · rw [hTypeGet, bind_ok] at hLoop
         dsimp only at hLoop
         cases hInh : inhabited.val[dep.val]'hTypeIn
-        · simp only [hInh, Bool.false_eq_true, ↓reduceIte, bind_ok] at hLoop
+        · simp only [hInh, Bool.false_eq_true, ↓reduceIte] at hLoop
           cases ok_bool_inj hLoop
         · simp only [hInh, ↓reduceIte] at hLoop
           rw [saturating_add_usize_eq, bind_ok] at hLoop
-          simp only [bind_ok] at hLoop
           have hDepLtMax : depIdx.val < Usize.max := by
             have hEndLe := endIdx.hBounds
             have hMax := usize_max_eq_pow
@@ -416,11 +413,9 @@ private theorem all_deps_inhabited_loop_sound
           · exact hTail depPos (by omega) hLt
       · rw [hTypeGet, bind_ok] at hLoop
         dsimp only at hLoop
-        simp only [bind_ok] at hLoop
         cases ok_bool_inj hLoop
     · rw [hDepGet, bind_ok] at hLoop
       dsimp only at hLoop
-      simp only [bind_ok] at hLoop
       cases ok_bool_inj hLoop
 
 /-- **Dependency-Check Soundness Theorem**: Whenever Hax-extracted
@@ -431,7 +426,7 @@ theorem all_deps_inhabited_sound
     (startIdx endIdx : Std.Usize)
     (hAll : all_deps_inhabited inhabited clauseDeps startIdx endIdx = ok true) :
     AllDepsInhabitedSpec inhabited.val clauseDeps.val startIdx.val endIdx.val :=
-  all_deps_inhabited_loop_sound inhabited clauseDeps endIdx
+  all_deps_inhabited_from_sound inhabited clauseDeps endIdx
     (endIdx.val - startIdx.val) startIdx rfl hAll
 
 private theorem slice_to_vec_bool_val (slice : Slice Bool) :
@@ -457,7 +452,7 @@ private theorem slice_to_vec_bool_val (slice : Slice Bool) :
   rw [hEmp, bind_ok, hExt, bind_ok]
   exact ⟨outSeq, rfl, slice_from_val slice.val slice.property⟩
 
-private theorem inhabitation_step_loop_sound
+private theorem inhabitation_step_from_sound
     (inhabited : Slice Bool)
     (clauseHeads clauseDepOffsets clauseDeps : Slice Std.Usize)
     (hInvIn : ∀ typeId (hIn : typeId < inhabited.val.length),
@@ -472,8 +467,8 @@ private theorem inhabitation_step_loop_sound
       (∀ typeId (hIn : typeId < accVec.val.length),
         accVec.val[typeId]'hIn = true →
         InductivelyInhabited clauseHeads.val clauseDepOffsets.val clauseDeps.val typeId) →
-      inhabitation_step_loop clauseIdx inhabited clauseHeads clauseDepOffsets clauseDeps
-        accVec clauseDeps.len accChanged = ok (nextVec, outChanged) →
+      inhabitation_step_from inhabited clauseHeads clauseDepOffsets clauseDeps
+        clauseDeps.len clauseIdx accVec accChanged = ok (nextVec, outChanged) →
       nextVec.val.length = inhabited.val.length ∧
       (∀ typeId (hIn : typeId < inhabited.val.length) (hInNext : typeId < nextVec.val.length),
         inhabited.val[typeId]'hIn = true → nextVec.val[typeId]'hInNext = true) ∧
@@ -484,26 +479,19 @@ private theorem inhabitation_step_loop_sound
   induction remaining with
   | zero =>
     intro clauseIdx accVec nextVec accChanged outChanged hRem hLen hMono hAccInv hLoop
-    unfold inhabitation_step_loop at hLoop
-    rw [loop] at hLoop
-    unfold inhabitation_step_loop.body at hLoop
-    dsimp only at hLoop
+    unfold inhabitation_step_from at hLoop
     rcases slice_get_cases clauseHeads clauseIdx with ⟨hIn, _⟩ | ⟨_, hGet⟩
     · omega
     · rw [hGet, bind_ok] at hLoop
       dsimp only at hLoop
-      simp only [bind_ok] at hLoop
       rcases Prod.mk.inj (ok_prod_inj hLoop) with ⟨hVecEq, _⟩
       subst hVecEq
       exact ⟨hLen, hMono, hAccInv⟩
   | succ prevRem ih =>
     intro clauseIdx accVec nextVec accChanged outChanged hRem hLen hMono hAccInv hLoop
     have hClauseIn : clauseIdx.val < clauseHeads.val.length := by omega
-    unfold inhabitation_step_loop at hLoop
-    rw [loop] at hLoop
-    unfold inhabitation_step_loop.body at hLoop
-    dsimp only at hLoop
-    rcases slice_get_cases clauseHeads clauseIdx with ⟨hInC, hGetC⟩ | ⟨hOutC, _⟩
+    unfold inhabitation_step_from at hLoop
+    rcases slice_get_cases clauseHeads clauseIdx with ⟨hInC, hGetC⟩ | ⟨_, _⟩
     · rw [hGetC, bind_ok] at hLoop
       dsimp only at hLoop
       set head := clauseHeads.val[clauseIdx.val]'hInC
@@ -520,17 +508,12 @@ private theorem inhabitation_step_loop_sound
       obtain ⟨endIdx, hEndEq, hEndVal⟩ :=
         slice_get_usize_or_spec clauseDepOffsets nextIdx clauseDeps.len
       rw [hEndEq, bind_ok] at hLoop
-      obtain ⟨cfOutcome, hBodyEq, hAfterLoop⟩ := rustm_bind_eq_ok hLoop
-      obtain ⟨allOk, hAllEq, hAfterAll⟩ := rustm_bind_eq_ok hBodyEq
+      obtain ⟨allOk, hAllEq, hAfterAll⟩ := rustm_bind_eq_ok hLoop
       cases allOk with
       | false =>
         simp only [Bool.false_eq_true, ↓reduceIte, bind_ok] at hAfterAll
-        have hCfEq : cfOutcome = ControlFlow.cont (nextIdx, accVec, accChanged) := by
-          have hOpt := congrArg Option.ofRustM hAfterAll
-          simpa [Option.ofRustM, RustM.match.ok] using hOpt.symm
-        subst hCfEq
         exact ih nextIdx accVec nextVec accChanged outChanged (by omega)
-          hLen hMono hAccInv hAfterLoop
+          hLen hMono hAccInv hAfterAll
       | true =>
         simp only [↓reduceIte] at hAfterAll
         have hAllSpec := all_deps_inhabited_sound inhabited clauseDeps startIdx endIdx hAllEq
@@ -554,7 +537,7 @@ private theorem inhabitation_step_loop_sound
           intro depPos hGe hLt
           obtain ⟨hDepIn, hTypeIn, hTypeTrue⟩ := hAllSpec depPos (by omega) (by omega)
           exact hInvIn _ hTypeIn hTypeTrue
-        obtain ⟨⟨next1Vec, changed1⟩, hInnerEq, hContEq⟩ := rustm_bind_eq_ok hAfterAll
+        obtain ⟨⟨next1Vec, changed1⟩, hInnerEq, hAfterStep⟩ := rustm_bind_eq_ok hAfterAll
         obtain ⟨⟨derefSlice, derefBack⟩, hDerefEq, hAfterDeref⟩ := rustm_bind_eq_ok hInnerEq
         have hDerefSpec : derefSlice = vecAsSlice accVec ∧
             (∀ updatedSlice : Slice Bool, derefBack updatedSlice = updatedSlice) := by
@@ -586,23 +569,11 @@ private theorem inhabitation_step_loop_sound
             have hOldTrue : accVec.val[typeId]'hInAcc = true := by
               simpa [vecAsSlice_val, hSame] using hTrue
             exact hAccInv typeId hInAcc hOldTrue
-        have hCfEq : cfOutcome = ControlFlow.cont (nextIdx, next1Vec, changed1) := by
-          have hOpt := congrArg Option.ofRustM hContEq
-          simpa [Option.ofRustM, RustM.match.ok] using hOpt.symm
-        subst hCfEq
-        cases flipped with
-        | false =>
-          simp only [hBackId] at hAfterMark
-          rcases Prod.mk.inj (ok_prod_inj hAfterMark) with ⟨hV, hC⟩
-          subst hV; subst hC
-          exact ih nextIdx updatedSlice nextVec accChanged outChanged (by omega)
-            hUpdLen' hNextMono hNextInv hAfterLoop
-        | true =>
-          simp only [hBackId] at hAfterMark
-          rcases Prod.mk.inj (ok_prod_inj hAfterMark) with ⟨hV, hC⟩
-          subst hV; subst hC
-          exact ih nextIdx updatedSlice nextVec true outChanged (by omega)
-            hUpdLen' hNextMono hNextInv hAfterLoop
+        simp only [hBackId] at hAfterMark
+        rcases Prod.mk.inj (ok_prod_inj hAfterMark) with ⟨hV, hC⟩
+        subst hV; subst hC
+        exact ih nextIdx updatedSlice nextVec (accChanged || flipped) outChanged (by omega)
+          hUpdLen' hNextMono hNextInv hAfterStep
     · omega
 
 /-- **Inhabitation Step Soundness Theorem**: One pass of Hax-extracted
@@ -629,7 +600,7 @@ theorem inhabitation_step_sound
   rw [hToVecEq, bind_ok] at hStep
   unfold core.slice.Slice.len rust_primitives.slice.slice_length at hStep
   simp only [bind_ok] at hStep
-  exact inhabitation_step_loop_sound inhabited clauseHeads clauseDepOffsets clauseDeps hInvIn
+  exact inhabitation_step_from_sound inhabited clauseHeads clauseDepOffsets clauseDeps hInvIn
     clauseHeads.val.length 0#usize initVec nextVec false changed (by simp)
     (by simp [hInitVal])
     (fun typeId hIn hInInit hTrue => by simpa [hInitVal] using hTrue)
@@ -637,48 +608,33 @@ theorem inhabitation_step_sound
       (by simpa [hInitVal] using hTrue))
     hStep
 
-private theorem inhabitation_fixpoint_loop0_all_false
-    (numTypes : Std.Usize) :
-    ∀ (remaining : Nat) (fillIdx : Std.Usize) (accVec outVec : alloc.vec.Vec Bool),
-      numTypes.val - fillIdx.val = remaining →
+private theorem fill_false_vec_all_false :
+    ∀ (remNat : Nat) (remaining : Std.Usize) (accVec outVec : alloc.vec.Vec Bool),
+      remaining.val = remNat →
       (∀ pos (hIn : pos < accVec.val.length), accVec.val[pos]'hIn = false) →
-      inhabitation_fixpoint_loop0 numTypes accVec fillIdx = ok outVec →
+      fill_false_vec accVec remaining = ok outVec →
       ∀ pos (hIn : pos < outVec.val.length), outVec.val[pos]'hIn = false := by
-  intro remaining
-  induction remaining with
+  intro remNat
+  induction remNat with
   | zero =>
-    intro fillIdx accVec outVec hRem hAllFalse hLoop
-    have hNotLt : ¬ (fillIdx < numTypes) := by
-      intro hLt; have := (usize_lt_iff fillIdx numTypes).mp hLt; omega
-    unfold inhabitation_fixpoint_loop0 at hLoop
-    rw [loop] at hLoop
-    unfold inhabitation_fixpoint_loop0.body at hLoop
-    simp only [hNotLt, ↓reduceIte, bind_ok] at hLoop
+    intro remaining accVec outVec hRem hAllFalse hLoop
+    have hZero : remaining = 0#usize := UScalar.eq_of_val_eq (by simpa using hRem)
+    unfold fill_false_vec at hLoop
+    simp only [hZero, ↓reduceIte] at hLoop
     have hEq := ok_vec_bool_inj hLoop
     subst hEq; exact hAllFalse
   | succ prevRem ih =>
-    intro fillIdx accVec outVec hRem hAllFalse hLoop
-    have hLt : fillIdx < numTypes := (usize_lt_iff fillIdx numTypes).mpr (by omega)
-    unfold inhabitation_fixpoint_loop0 at hLoop
-    rw [loop] at hLoop
-    unfold inhabitation_fixpoint_loop0.body at hLoop
-    simp only [hLt, ↓reduceIte] at hLoop
-    obtain ⟨cfOutcome, hBodyEq, hAfterLoop⟩ := rustm_bind_eq_ok hLoop
-    obtain ⟨pushedVec, hPushEq, hAfterPush⟩ := rustm_bind_eq_ok hBodyEq
+    intro remaining accVec outVec hRem hAllFalse hLoop
+    have hNeZero : remaining ≠ 0#usize := by
+      intro hZ; subst hZ; simp at hRem
+    unfold fill_false_vec at hLoop
+    simp only [hNeZero, ↓reduceIte] at hLoop
+    obtain ⟨pushedVec, hPushEq, hAfterPush⟩ := rustm_bind_eq_ok hLoop
     have hPushVal : pushedVec.val = accVec.val ++ [false] :=
       (vec_push_succeeds accVec false).ofOk pushedVec hPushEq
-    have hIdxLtMax : fillIdx.val < Usize.max := by
-      have hB := numTypes.hBounds
-      have hMax := usize_max_eq_pow
-      omega
-    have hNextVal : (UScalar.saturating_add fillIdx 1#usize).val = fillIdx.val + 1 :=
-      saturating_add_one_val fillIdx hIdxLtMax
-    rw [saturating_add_usize_eq, bind_ok] at hAfterPush
-    have hCfEq : cfOutcome = ControlFlow.cont (pushedVec, UScalar.saturating_add fillIdx 1#usize) := by
-      have hOpt := congrArg Option.ofRustM hAfterPush
-      simpa [Option.ofRustM, RustM.match.ok] using hOpt.symm
-    subst hCfEq
-    refine ih (UScalar.saturating_add fillIdx 1#usize) pushedVec outVec (by omega) ?_ hAfterLoop
+    obtain ⟨nextRem, hSubEq, hNextRemVal⟩ := saturating_sub_one_val remaining hNeZero
+    rw [hSubEq, bind_ok] at hAfterPush
+    refine ih nextRem pushedVec outVec (by omega) ?_ hAfterPush
     intro pos hIn
     have hInApp : pos < (accVec.val ++ [false]).length := by simpa [hPushVal] using hIn
     have hElemEq : pushedVec.val[pos]'hIn = (accVec.val ++ [false])[pos]'hInApp := by
@@ -691,14 +647,14 @@ private theorem inhabitation_fixpoint_loop0_all_false
       subst hEqLen
       simp
 
-private theorem inhabitation_fixpoint_loop1_sound
+private theorem inhabitation_fixpoint_loop_sound
     (clauseHeads clauseDepOffsets clauseDeps : Slice Std.Usize) :
     ∀ (remNat : Nat) (remaining : Std.Usize) (curVec outVec : alloc.vec.Vec Bool),
       remaining.val = remNat →
       (∀ typeId (hIn : typeId < curVec.val.length),
         curVec.val[typeId]'hIn = true →
         InductivelyInhabited clauseHeads.val clauseDepOffsets.val clauseDeps.val typeId) →
-      inhabitation_fixpoint_loop1 clauseHeads clauseDepOffsets clauseDeps curVec remaining = ok outVec →
+      inhabitation_fixpoint_loop curVec clauseHeads clauseDepOffsets clauseDeps remaining = ok outVec →
       ∀ typeId (hIn : typeId < outVec.val.length),
         outVec.val[typeId]'hIn = true →
         InductivelyInhabited clauseHeads.val clauseDepOffsets.val clauseDeps.val typeId := by
@@ -706,51 +662,35 @@ private theorem inhabitation_fixpoint_loop1_sound
   induction remNat with
   | zero =>
     intro remaining curVec outVec hRem hInv hLoop
-    have hNotGt : ¬ (remaining > 0#usize) := by
-      intro hGt; have := (usize_lt_iff 0#usize remaining).mp hGt; omega
-    unfold inhabitation_fixpoint_loop1 at hLoop
-    rw [loop] at hLoop
-    unfold inhabitation_fixpoint_loop1.body at hLoop
-    simp only [hNotGt, ↓reduceIte, bind_ok] at hLoop
+    have hZero : remaining = 0#usize := UScalar.eq_of_val_eq (by simpa using hRem)
+    unfold inhabitation_fixpoint_loop at hLoop
+    simp only [hZero, ↓reduceIte] at hLoop
     have hEq := ok_vec_bool_inj hLoop
     subst hEq; exact hInv
   | succ prevRem ih =>
     intro remaining curVec outVec hRem hInv hLoop
-    have h0 : (0#usize : Std.Usize).val = 0 := by decide
-    have hGt : remaining > 0#usize := (usize_lt_iff 0#usize remaining).mpr (by omega)
-    unfold inhabitation_fixpoint_loop1 at hLoop
-    rw [loop] at hLoop
-    unfold inhabitation_fixpoint_loop1.body at hLoop
-    dsimp only at hLoop
-    simp only [hGt, ↓reduceIte] at hLoop
-    obtain ⟨cfOutcome, hBodyEq, hAfterLoop⟩ := rustm_bind_eq_ok hLoop
-    rw [vec_deref_eq, bind_ok] at hBodyEq
-    obtain ⟨⟨nextVec, changed⟩, hStepEq, hAfterStep⟩ := rustm_bind_eq_ok hBodyEq
+    have hNeZero : remaining ≠ 0#usize := by
+      intro hZ; subst hZ; simp at hRem
+    unfold inhabitation_fixpoint_loop at hLoop
+    simp only [hNeZero, ↓reduceIte] at hLoop
+    rw [vec_deref_eq, bind_ok] at hLoop
+    obtain ⟨⟨nextVec, changed⟩, hStepEq, hAfterStep⟩ := rustm_bind_eq_ok hLoop
     have ⟨_, _, hNextInv⟩ :=
       inhabitation_step_sound (vecAsSlice curVec) clauseHeads clauseDepOffsets clauseDeps
         nextVec changed (by simpa [vecAsSlice_val] using hInv) hStepEq
     cases changed with
     | false =>
-      change ok (ControlFlow.done nextVec) = ok cfOutcome at hAfterStep
-      have hCfEq : cfOutcome = ControlFlow.done nextVec := by
-        have hOpt := congrArg Option.ofRustM hAfterStep
-        simpa [Option.ofRustM, RustM.match.ok] using hOpt.symm
-      subst hCfEq
-      have hEq := ok_vec_bool_inj hAfterLoop
+      change ok nextVec = ok outVec at hAfterStep
+      have hEq := ok_vec_bool_inj hAfterStep
       subst hEq; exact hNextInv
     | true =>
       change (do
-        let remaining1 ← core.num.Usize.saturating_sub remaining 1#usize
-        ok (ControlFlow.cont (nextVec, remaining1))) = ok cfOutcome at hAfterStep
-      have hRemNeZero : remaining ≠ 0#usize := by
-        intro hZ; have := congrArg UScalar.val hZ; omega
-      obtain ⟨nextRem, hSubEq, hNextRemVal⟩ := saturating_sub_one_val remaining hRemNeZero
+        let i ← core.num.Usize.saturating_sub remaining 1#usize
+        inhabitation_fixpoint_loop nextVec clauseHeads clauseDepOffsets clauseDeps i) =
+        ok outVec at hAfterStep
+      obtain ⟨nextRem, hSubEq, hNextRemVal⟩ := saturating_sub_one_val remaining hNeZero
       rw [hSubEq, bind_ok] at hAfterStep
-      have hCfEq : cfOutcome = ControlFlow.cont (nextVec, nextRem) := by
-        have hOpt := congrArg Option.ofRustM hAfterStep
-        simpa [Option.ofRustM, RustM.match.ok] using hOpt.symm
-      subst hCfEq
-      exact ih nextRem nextVec outVec (by omega) hNextInv hAfterLoop
+      exact ih nextRem nextVec outVec (by omega) hNextInv hAfterStep
 
 /-- **Headline Type-Inhabitation Fixpoint Theorem**: Every type marked `true`
     by Hax-extracted `graph.inhabitation_fixpoint` possesses a finite inductive
@@ -766,13 +706,13 @@ theorem inhabitation_fixpoint_sound
       InductivelyInhabited clauseHeads.val clauseDepOffsets.val clauseDeps.val typeId := by
   unfold inhabitation_fixpoint at hFix
   rw [vec_with_capacity_eq, bind_ok] at hFix
-  obtain ⟨initFalseVec, hLoop0Eq, hLoop1Eq⟩ := rustm_bind_eq_ok hFix
+  obtain ⟨initFalseVec, hFillEq, hLoopEq⟩ := rustm_bind_eq_ok hFix
   have hInitAllFalse : ∀ pos (hIn : pos < initFalseVec.val.length),
       initFalseVec.val[pos]'hIn = false :=
-    inhabitation_fixpoint_loop0_all_false numTypes numTypes.val 0#usize (emptyVec Bool) initFalseVec
-      (by simp) (fun pos hIn => by simp [emptyVec_val] at hIn) hLoop0Eq
-  refine inhabitation_fixpoint_loop1_sound clauseHeads clauseDepOffsets clauseDeps
-    numTypes.val numTypes initFalseVec result rfl ?_ hLoop1Eq
+    fill_false_vec_all_false numTypes.val numTypes (emptyVec Bool) initFalseVec
+      rfl (fun pos hIn => by simp [emptyVec_val] at hIn) hFillEq
+  refine inhabitation_fixpoint_loop_sound clauseHeads clauseDepOffsets clauseDeps
+    numTypes.val numTypes initFalseVec result rfl ?_ hLoopEq
   intro typeId hIn hTrue
   have hFalse := hInitAllFalse typeId hIn
   rw [hFalse] at hTrue
