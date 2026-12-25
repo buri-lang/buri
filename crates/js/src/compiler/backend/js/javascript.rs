@@ -1625,8 +1625,21 @@ impl Printer {
                                 .unwrap_or_default();
                         }
                     }
-                    self.stmts(slice);
-                    self.depth -= 1;
+                    if let [Stmt::Block(inner), rest @ ..] = slice {
+                        self.out.push('{');
+                        self.stmts_block(inner);
+                        self.depth -= 1;
+                        self.nl();
+                        self.out.push('}');
+                        if !rest.is_empty() {
+                            self.depth += 1;
+                            self.stmts(rest);
+                            self.depth -= 1;
+                        }
+                    } else {
+                        self.stmts(slice);
+                        self.depth -= 1;
+                    }
                 }
                 if self.compact && self.out.ends_with(';') {
                     self.out.pop();
@@ -2771,7 +2784,11 @@ fn merge_equal_cases(cases: Vec<(Option<Expr>, Vec<Stmt>)>) -> Vec<(Option<Expr>
 /// while debug passes. And a case that does not end in a jump falls into the
 /// next one.
 fn switch_body(body: &[Stmt]) -> Vec<Stmt> {
-    let mut out = vec![Stmt::Block(body.to_vec())];
+    let mut out = if body.iter().any(|s| matches!(s, Stmt::Var { .. })) {
+        vec![Stmt::Block(body.to_vec())]
+    } else {
+        body.to_vec()
+    };
     if !ends_in_jump(body) {
         out.push(Stmt::Break);
     }

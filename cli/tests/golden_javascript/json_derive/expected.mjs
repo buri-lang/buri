@@ -112,53 +112,41 @@ function core_json$compact$htol58(ctx_0,out_1,todo_2,order_3){
       $share(v_4);
       $share(rest_5);
       switch(v_4[0]){
-        case 4:
-          {
-            const items_6=v_4[1];
-            $fromShared(v_4,items_6);
-            const then_7=core_json$elements(items_6,$list_length(items_6),[1,$k5,rest_5]);
-            out_1=$str_concat(out_1,ctx_0,'[');
-            todo_2=then_7;
-            continue;
-          }
-        case 5:
-          {
-            const entries_8=v_4[1];
-            $fromShared(v_4,entries_8);
-            const members_9=order_3(ctx_0,entries_8);
-            const then_10=core_json$keyed(members_9,$list_length(members_9),[1,$k6,rest_5]);
-            out_1=$str_concat(out_1,ctx_0,'{');
-            todo_2=then_10;
-            continue;
-          }
+        case 4:{
+          const items_6=v_4[1];
+          $fromShared(v_4,items_6);
+          const then_7=core_json$elements(items_6,$list_length(items_6),[1,$k5,rest_5]);
+          out_1=$str_concat(out_1,ctx_0,'[');
+          todo_2=then_7;
+          continue;
+        }
+        case 5:{
+          const entries_8=v_4[1];
+          $fromShared(v_4,entries_8);
+          const members_9=order_3(ctx_0,entries_8);
+          const then_10=core_json$keyed(members_9,$list_length(members_9),[1,$k6,rest_5]);
+          out_1=$str_concat(out_1,ctx_0,'{');
+          todo_2=then_10;
+          continue;
+        }
         case 0:
-          {
-            out_1=$str_concat(out_1,ctx_0,'null');
-            todo_2=rest_5;
-            continue;
-          }
+          out_1=$str_concat(out_1,ctx_0,'null');
+          todo_2=rest_5;
+          continue;
         case 1:
-          {
-            out_1=$str_concat(out_1,ctx_0,v_4[1]?'true':'false');
-            todo_2=rest_5;
-            continue;
-          }
+          out_1=$str_concat(out_1,ctx_0,v_4[1]?'true':'false');
+          todo_2=rest_5;
+          continue;
         case 2:
-          {
-            out_1=$str_concat(out_1,ctx_0,v_4[1]);
-            todo_2=rest_5;
-            continue;
-          }
+          out_1=$str_concat(out_1,ctx_0,v_4[1]);
+          todo_2=rest_5;
+          continue;
         case 3:
-          {
-            out_1=$str_concat(out_1,ctx_0,$list_join($list_push(core_json$quoted$htol58(ctx_0,v_4[1],0n,0n,$k7),ctx_0,'"'),ctx_0,''));
-            todo_2=rest_5;
-            continue;
-          }
+          out_1=$str_concat(out_1,ctx_0,$list_join($list_push(core_json$quoted$htol58(ctx_0,v_4[1],0n,0n,$k7),ctx_0,'"'),ctx_0,''));
+          todo_2=rest_5;
+          continue;
         default:
-          {
-            $abort('no arm matched');
-          }
+          $abort('no arm matched');
           break;
       }
     }else{
@@ -221,35 +209,24 @@ function core_json$quoted$htol58(ctx_0,text_1,start_2,at_3,pieces_4){
         let $t6;
         switch(c_8){
           case '"':
-            {
-              $t6='\\"';
-            }
+            $t6='\\"';
             break;
           case '\\':
-            {
-              $t6='\\\\';
-            }
+            $t6='\\\\';
             break;
           case '\n':
-            {
-              $t6='\\n';
-            }
+            $t6='\\n';
             break;
           case '\r':
-            {
-              $t6='\\r';
-            }
+            $t6='\\r';
             break;
           case '\t':
-            {
-              $t6='\\t';
-            }
+            $t6='\\t';
             break;
-          default:
-            {
-              const n_9=BigInt($character_toU32(c_8));
-              $t6='\\u00'+$str_slice('0123456789abcdef',n_9/16n,$ovI64(n_9/16n+1n))+$str_slice('0123456789abcdef',n_9%16n,$ovI64(n_9%16n+1n));
-            }
+          default:{
+            const n_9=BigInt($character_toU32(c_8));
+            $t6='\\u00'+$str_slice('0123456789abcdef',n_9/16n,$ovI64(n_9/16n+1n))+$str_slice('0123456789abcdef',n_9%16n,$ovI64(n_9%16n+1n));
+          }
             break;
         }
         start_2=$t7;

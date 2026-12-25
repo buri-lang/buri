@@ -27,33 +27,19 @@ function __cmd_x_main_buri$main(){
 function __cmd_x_main_buri$name(c_0){
   switch(c_0){
     case 0:
-      {
-        return 'red';
-      }
+      return 'red';
     case 1:
-      {
-        return 'green';
-      }
+      return 'green';
     case 2:
-      {
-        return 'blue';
-      }
+      return 'blue';
     case 3:
-      {
-        return 'cyan';
-      }
+      return 'cyan';
     case 4:
-      {
-        return 'magenta';
-      }
+      return 'magenta';
     case 5:
-      {
-        return 'yellow';
-      }
+      return 'yellow';
     default:
-      {
-        $abort('no arm matched');
-      }
+      $abort('no arm matched');
       break;
   }
 }

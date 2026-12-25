@@ -31,22 +31,14 @@ function __cmd_x_main_buri$kind(s_0){
   switch(s_0[0]){
     case 1:
     case 2:
-      {
-        return 'missing';
-      }
+      return 'missing';
     case 3:
     case 0:
-      {
-        return 'fine';
-      }
+      return 'fine';
     case 4:
-      {
-        return s_0[1]>=500n?'server':'other';
-      }
+      return s_0[1]>=500n?'server':'other';
     default:
-      {
-        $abort('no arm matched');
-      }
+      $abort('no arm matched');
       break;
   }
 }

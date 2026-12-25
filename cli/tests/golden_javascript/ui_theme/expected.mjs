@@ -110,21 +110,13 @@ function __cmd_x_main_buri$counter$npfqdy(ctx_0,label_1){
 function __cmd_x_main_buri$cardTheme(t_0){
   switch(t_0){
     case 0:
-      {
-        return __cmd_x_main_buri$App_color(0);
-      }
+      return __cmd_x_main_buri$App_color(0);
     case 1:
-      {
-        return __cmd_x_main_buri$App_color(1);
-      }
+      return __cmd_x_main_buri$App_color(1);
     case 2:
-      {
-        return $k19;
-      }
+      return $k19;
     default:
-      {
-        $abort('no arm matched');
-      }
+      $abort('no arm matched');
       break;
   }
 }
@@ -162,21 +154,13 @@ function __cmd_x_main_buri$App_color(self_0){
 function __cmd_x_main_buri$Card_color(self_0){
   switch(self_0){
     case 0:
-      {
-        return [2,['cardlib','surface']];
-      }
+      return [2,['cardlib','surface']];
     case 1:
-      {
-        return [2,['cardlib','onSurface']];
-      }
+      return [2,['cardlib','onSurface']];
     case 2:
-      {
-        return [2,['cardlib','danger']];
-      }
+      return [2,['cardlib','danger']];
     default:
-      {
-        $abort('no arm matched');
-      }
+      $abort('no arm matched');
       break;
   }
 }
