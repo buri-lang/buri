@@ -370,7 +370,60 @@ impl State {
                 &Term::add(lhs.clone(), Term::Const(neg_k)),
                 &base,
             );
-            self.add_le_edge(lhs.clone(), base, neg_k, p2);
+            self.add_le_edge(lhs.clone(), base.clone(), neg_k, p2);
+            // Also derive `lhs - k == base` (or `lhs + (-k) == base`) via
+            // `Subst` + `LinearNorm` so e.g. `res.length() == xs.length() + 1`
+            // directly proves `res.length() - 1 == xs.length()`.
+            let (shifted_rhs, shifted_lhs) = if k > 0 {
+                (
+                    Term::sub(rhs.clone(), Term::Const(k)),
+                    Term::sub(lhs.clone(), Term::Const(k)),
+                )
+            } else {
+                (
+                    Term::add(rhs.clone(), Term::Const(neg_k)),
+                    Term::add(lhs.clone(), Term::Const(neg_k)),
+                )
+            };
+            let inv_fact = Fact::Eq(shifted_lhs, base.clone());
+            let inv_proof = Proof::Subst {
+                eq: Box::new(Proof::Sym(Box::new(eq_proof.clone()))),
+                target: Box::new(Proof::LinearNorm(shifted_rhs, base.clone())),
+            };
+            self.record(inv_fact, inv_proof);
+            // Compose chained affine equalities: if `base == base2 + k2` is
+            // already known, derive `lhs == base2 + (k + k2)` (e.g. two pushes:
+            // `len(ys) == len(xs) + 1`, `len(zs) == len(ys) + 1` =>
+            // `len(zs) == len(xs) + 2`).
+            for (base_def, p_base) in self.eqs.get(&base).cloned().unwrap_or_default() {
+                let Some((base2, total)) =
+                    split_offset(&base_def).and_then(|(b2, k2)| Some((b2, k.checked_add(k2)?)))
+                else {
+                    continue;
+                };
+                let collapsed = if total == 0 {
+                    base2.clone()
+                } else {
+                    Term::add(base2.clone(), Term::Const(total))
+                };
+                let goal = Fact::Eq(lhs.clone(), collapsed.clone());
+                let subst_rhs = Term::add(base_def.clone(), Term::Const(k));
+                let p_subst = Proof::Subst {
+                    eq: Box::new(p_base),
+                    target: Box::new(Proof::TransEq(
+                        Box::new(eq_proof.clone()),
+                        Box::new(Proof::LinearNorm(
+                            rhs.clone(),
+                            Term::add(base.clone(), Term::Const(k)),
+                        )),
+                    )),
+                };
+                let p_total = Proof::TransEq(
+                    Box::new(p_subst),
+                    Box::new(Proof::LinearNorm(subst_rhs, collapsed)),
+                );
+                self.record(goal, p_total);
+            }
         }
         // Binary search midpoint: `lhs == lo + (hi - lo) / k` with `k >= 2` and `lo < hi`.
         if let Term::Add(lo_t, div_t) = rhs {

@@ -192,4 +192,21 @@ mod tests {
         let bogus = Proof::LeSuccToLt(Box::new(Proof::Given(0)));
         assert!(cert::check(&env, &bogus).is_none());
     }
+
+    #[test]
+    fn domain_proves_inverse_affine_equality_with_certificate() {
+        // res_len == xs_len + 1 => res_len - 1 == xs_len
+        let mut s = State::new();
+        let xs_len = Term::App(1, vec![Term::Var(0)]);
+        let res_len = Term::App(1, vec![Term::Var(1)]);
+        s.assume(Fact::Eq(
+            res_len.clone(),
+            Term::add(xs_len.clone(), Term::Const(1)),
+        ));
+        let goal = Fact::Eq(Term::sub(res_len, Term::Const(1)), xs_len);
+        assert!(
+            s.prove(&goal).is_some(),
+            "should prove res_len - 1 == xs_len"
+        );
+    }
 }

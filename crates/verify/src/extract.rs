@@ -44,12 +44,27 @@ struct QuantFact {
     bindings: HashMap<LocalId, Term>,
 }
 
+/// Semantic element-preservation fact for `result = base.push(ctx, item)`:
+/// - for `0 <= i < base_len`: `result.at(i) == base.at(i)` and `result.get(i) == base.get(i)`
+/// - for `i == base_len`: `result.at(i) == item` and `result.get(i) == .Some(item)`
+#[derive(Clone)]
+struct PushFact {
+    result: Term,
+    base: Term,
+    base_len: Term,
+    item: Term,
+    some_item: Term,
+    at_last_proof: cert::Proof,
+    get_last_proof: cert::Proof,
+}
+
 /// Path-sensitive verification state (logical facts + active quantifiers).
 /// Cloned across branches so quantifiers assumed in one branch never leak.
 #[derive(Clone)]
 struct PathState {
     state: State,
     quants: Vec<QuantFact>,
+    pushes: Vec<PushFact>,
 }
 
 impl PathState {
@@ -57,6 +72,7 @@ impl PathState {
         PathState {
             state: State::new(),
             quants: Vec::new(),
+            pushes: Vec::new(),
         }
     }
 }
@@ -225,7 +241,9 @@ impl<'a> FnVerifier<'a> {
                         return Some(res);
                     }
                     [arr, idx] if self.is_array_fn(func.id, "get") => {
-                        return Some(self.app(AppKey::ArrayGet, vec![arr.clone(), idx.clone()]));
+                        let res = self.app(AppKey::ArrayGet, vec![arr.clone(), idx.clone()]);
+                        self.trigger_quants_for(idx, ps);
+                        return Some(res);
                     }
                     _ => {}
                 }
@@ -245,6 +263,7 @@ impl<'a> FnVerifier<'a> {
             ExprKind::Index { base, index, .. } => {
                 let arr = self.expr_to_term(base, subst, ps)?;
                 let idx = self.expr_to_term(index, subst, ps)?;
+                self.trigger_quants_for(&idx, ps);
                 Some(self.app(AppKey::ArrayGet, vec![arr, idx]))
             }
             ExprKind::EnumLit {
@@ -354,13 +373,82 @@ impl<'a> FnVerifier<'a> {
         }
     }
 
-    /// Instantiate any active integer-quantified `forall (var)` facts whose
-    /// condition holds for `idx`.
+    /// Record the element-preservation and appended-tail facts for
+    /// `result = base.push(ctx, item)`.
+    fn record_list_push(&mut self, base: Term, item: Term, result: Term, ps: &mut PathState) {
+        let base_len = self.app(AppKey::ArrayLen, vec![base.clone()]);
+        ps.state.assume(Fact::Le(Term::Const(0), base_len.clone()));
+        let res_len = self.app(AppKey::ArrayLen, vec![result.clone()]);
+        ps.state.assume(Fact::Le(Term::Const(0), res_len.clone()));
+        ps.state.assume(Fact::Eq(
+            res_len,
+            Term::add(base_len.clone(), Term::Const(1)),
+        ));
+        let at_last = self.app(AppKey::ArrayAt, vec![result.clone(), base_len.clone()]);
+        let at_last_proof = ps.state.assume(Fact::Eq(at_last, item.clone()));
+        let get_last = self.app(AppKey::ArrayGet, vec![result.clone(), base_len.clone()]);
+        let some_item = self.app(
+            AppKey::EnumVariant(TyConId::OPTION, VariantId::SOME.index() as u32),
+            vec![item.clone()],
+        );
+        let get_last_proof = ps.state.assume(Fact::Eq(get_last, some_item.clone()));
+        ps.pushes.push(PushFact {
+            result,
+            base,
+            base_len,
+            item,
+            some_item,
+            at_last_proof,
+            get_last_proof,
+        });
+    }
+
+    /// Instantiate any active `List.push` frame axioms and integer-quantified
+    /// `forall (var)` facts whose condition holds for `idx`.
     fn trigger_quants_for(&mut self, idx: &Term, ps: &mut PathState) {
-        if self.in_trigger || ps.quants.is_empty() {
+        if self.in_trigger || (ps.quants.is_empty() && ps.pushes.is_empty()) {
             return;
         }
         self.in_trigger = true;
+        let pushes = ps.pushes.clone();
+        for p in pushes {
+            let in_prefix = ps
+                .state
+                .prove(&Fact::Le(Term::Const(0), idx.clone()))
+                .is_some()
+                && ps
+                    .state
+                    .prove(&Fact::Lt(idx.clone(), p.base_len.clone()))
+                    .is_some();
+            if in_prefix {
+                let res_at = self.app(AppKey::ArrayAt, vec![p.result.clone(), idx.clone()]);
+                let base_at = self.app(AppKey::ArrayAt, vec![p.base.clone(), idx.clone()]);
+                ps.state.assume(Fact::Eq(res_at, base_at));
+                let res_get = self.app(AppKey::ArrayGet, vec![p.result.clone(), idx.clone()]);
+                let base_get = self.app(AppKey::ArrayGet, vec![p.base.clone(), idx.clone()]);
+                ps.state.assume(Fact::Eq(res_get, base_get));
+            } else if let Some(eq_len) = ps.state.prove(&Fact::Eq(idx.clone(), p.base_len.clone()))
+            {
+                let at_id = self.app_id(AppKey::ArrayAt);
+                let res_at = Term::App(at_id, vec![p.result.clone(), idx.clone()]);
+                let cong_at = cert::Proof::Cong {
+                    fn_id: at_id,
+                    args: vec![cert::Proof::Refl(p.result.clone()), eq_len.clone()],
+                };
+                let trans_at = cert::Proof::TransEq(Box::new(cong_at), Box::new(p.at_last_proof));
+                ps.state.record(Fact::Eq(res_at, p.item), trans_at);
+
+                let get_id = self.app_id(AppKey::ArrayGet);
+                let res_get = Term::App(get_id, vec![p.result.clone(), idx.clone()]);
+                let cong_get = cert::Proof::Cong {
+                    fn_id: get_id,
+                    args: vec![cert::Proof::Refl(p.result), eq_len],
+                };
+                let trans_get =
+                    cert::Proof::TransEq(Box::new(cong_get), Box::new(p.get_last_proof));
+                ps.state.record(Fact::Eq(res_get, p.some_item), trans_get);
+            }
+        }
         let quants = ps.quants.clone();
         for q in quants {
             if !q.is_int {
@@ -469,6 +557,23 @@ impl<'a> FnVerifier<'a> {
                 }),
                 _ => false,
             },
+            ExprKind::CallTrait { trait_id, args, .. } if *trait_id == TraitId::EQUAL => {
+                match args.as_slice() {
+                    [lhs, rhs] => {
+                        if self.contains_float(&lhs.ty) {
+                            return false;
+                        }
+                        match (
+                            self.expr_to_term(lhs, subst, ps),
+                            self.expr_to_term(rhs, subst, ps),
+                        ) {
+                            (Some(lt), Some(rt)) => ps.state.prove(&Fact::Eq(lt, rt)).is_some(),
+                            _ => false,
+                        }
+                    }
+                    _ => false,
+                }
+            }
             _ => {
                 let Some(t) = self.expr_to_term(expr, subst, ps) else {
                     return false;
@@ -908,7 +1013,26 @@ impl<'a> FnVerifier<'a> {
                     }
                 } else if self.is_array_fn(callee, "get") {
                     match arg_terms.as_slice() {
-                        [arr, idx] => self.app(AppKey::ArrayGet, vec![arr.clone(), idx.clone()]),
+                        [arr, idx] => {
+                            self.trigger_quants_for(idx, ps);
+                            self.app(AppKey::ArrayGet, vec![arr.clone(), idx.clone()])
+                        }
+                        _ => self.fresh_var(),
+                    }
+                } else if self.is_array_fn(callee, "push") {
+                    // Use a fresh `Term::Var` so `let ys = xs.push(ctx, x);`
+                    // shares the exact same term identity without indirection,
+                    // while equating it to the pure `App` for congruence.
+                    match arg_terms.as_slice() {
+                        [arr, _ctx, item] => {
+                            let v = self.fresh_var();
+                            let pure_app = self.app(
+                                AppKey::Fn(callee, func.targs.clone()),
+                                vec![arr.clone(), item.clone()],
+                            );
+                            ps.state.assume(Fact::Eq(v.clone(), pure_app));
+                            v
+                        }
                         _ => self.fresh_var(),
                     }
                 } else if self.is_pure_or_alloc_only(callee) {
@@ -936,12 +1060,18 @@ impl<'a> FnVerifier<'a> {
                         self.assume_bool(&ens.expr, true, &csub, ps);
                     }
                 }
+                if let (true, [arr, _ctx, item]) =
+                    (self.is_array_fn(callee, "push"), arg_terms.as_slice())
+                {
+                    self.record_list_push(arr.clone(), item.clone(), res.clone(), ps);
+                }
                 self.assume_struct_invariants(&expr.ty, &res, ps);
                 res
             }
             ExprKind::Index { base, index, .. } => {
                 let arr = self.verify_expr(base, subst, ps);
                 let idx = self.verify_expr(index, subst, ps);
+                self.trigger_quants_for(&idx, ps);
                 self.app(AppKey::ArrayGet, vec![arr, idx])
             }
             ExprKind::Array { elems, .. } => {
@@ -1084,6 +1214,20 @@ impl<'a> FnVerifier<'a> {
                 _ => None,
             },
             _ => None,
+        }
+    }
+
+    fn contains_float(&self, ty: &Ty) -> bool {
+        match ty.kind() {
+            TyKind::Con(con, args) => {
+                matches!(
+                    self.checked.tables.tycon(*con).def,
+                    TyDef::Prim(p) if p.is_float()
+                ) || args.iter().any(|a| self.contains_float(a))
+            }
+            TyKind::Array(elem) => self.contains_float(elem),
+            TyKind::Tuple(elems) => elems.iter().any(|e| self.contains_float(e)),
+            _ => false,
         }
     }
 
