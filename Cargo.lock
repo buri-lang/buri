@@ -111,6 +111,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "buri-kernel"
+version = "0.3.19"
+
+[[package]]
 name = "buri-llvm"
 version = "0.3.19"
 dependencies = [
@@ -168,6 +172,7 @@ dependencies = [
  "buri-diagnostics",
  "buri-docs",
  "buri-hash",
+ "buri-kernel",
  "buri-project",
  "buri-stdlib",
  "buri-syntax",

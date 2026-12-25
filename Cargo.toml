@@ -114,6 +114,9 @@ resolver = "2"
 # the same exemption at the top of each file: a test that unwraps fails on the
 # line that broke, which is what a test is for. The promise is about the
 # toolchain, not about the harness that drives it.
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(hax)'] }
+
 [workspace.lints.clippy]
 # -- panics -------------------------------------------------------------------
 unwrap_used = "deny"
@@ -182,6 +185,8 @@ opt-level = 1
 [profile.dev.package.buri-hash]
 opt-level = 1
 [profile.dev.package.buri-js]
+opt-level = 1
+[profile.dev.package.buri-kernel]
 opt-level = 1
 [profile.dev.package.buri-llvm]
 opt-level = 1
