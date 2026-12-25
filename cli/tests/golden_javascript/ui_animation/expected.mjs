@@ -1,25 +1,7 @@
-const $k0=[1200n,'lay-row'];
-const $k1=[3400n,'gap-8'];
-const $k2=[$k0,$k1];
-const $k3=[$k2];
-const $k4=[5,$k3];
-const $k5=[$k4];
-const $k6=[0,'Loading'];
+const $k5=[[5,[[[1200n,'lay-row'],[3400n,'gap-8']]]]];
 const $k7=[4800n,'w-20'];
-const $k8=[5000n,'h-20'];
-const $k9=[12400n,'anim-spin'];
-const $k10=[$k7,$k8,$k9];
-const $k11=[$k10];
-const $k12=[5,$k11];
-const $k13=[$k12];
-const $k14=[$k6,$k13,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0];
-const $k15=[12405n,'hover_anim-spin'];
-const $k16=[12402n,'md_anim-spin'];
-const $k17=[$k7,$k15,$k16];
-const $k18=[$k17];
-const $k19=[5,$k18];
-const $k20=[$k19];
-const $k21=[$k20,[],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0];
+const $k14=[[0,'Loading'],[[5,[[$k7,[5000n,'h-20'],[12400n,'anim-spin']]]]],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0];
+const $k21=[[[5,[[$k7,[12405n,'hover_anim-spin'],[12402n,'md_anim-spin']]]]],[],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0];
 const $k22=[[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[]];
 const $k23=[0,false];
 $ui_sheet='*,*::before,*::after{box-sizing:border-box}\n*,*::before,*::after{border-width:0}\n*{overflow-wrap:break-word}\n:where(body){margin:0}\n:where(div,nav,main,header,footer,aside,article,search,ul,li,hr,form,a,button){display:flex;flex-direction:column}\n@keyframes buri-spin{to{rotate:360deg}}\n.lay-row{display:flex;flex-direction:row}\n.gap-8{gap:8px}\n.w-20{width:20px}\n.h-20{height:20px}\n@media (prefers-reduced-motion:no-preference){.anim-spin{animation:buri-spin 1s linear infinite}}\n@media (prefers-reduced-motion:no-preference){.hover_anim-spin:hover{animation:buri-spin 1s linear infinite}}\n@media (min-width:48rem){\n@media (prefers-reduced-motion:no-preference){.md_anim-spin{animation:buri-spin 1s linear infinite}}\n}\n';
@@ -45,7 +27,7 @@ function __cmd_x_main_buri$main$withHost(host_0){
   }else{
     $abort('no arm matched');
   }
-  return $ui_node_mount(ctx_1,ui_node$stack$npfqdy([$k5,[[[17,$k6,void 0,$t7,$t3,events_8]],ui_node$stack$npfqdy($k21)],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]),[]);
+  return $ui_node_mount(ctx_1,ui_node$stack$npfqdy([$k5,[[[17,$k14[0],void 0,$t7,$t3,events_8]],ui_node$stack$npfqdy($k21)],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]),[]);
 }
 function __cmd_x_main_buri$main(){
   return __cmd_x_main_buri$main$withHost($k22);
@@ -66,7 +48,8 @@ function ui_node$stack$npfqdy(config_0){
   const $t3=config_0[2];
   if($t3!==void 0){
     return [[4,$t3,$share(config_0[0]),$share(config_0[1]),current_2,config_0[3],focus_3,events_1]];
-  }else if($t3===void 0){
+  }
+  if($t3===void 0){
     let $t4;
     const $t5=config_0[5];
     if($t5!==void 0){
@@ -78,9 +61,8 @@ function ui_node$stack$npfqdy(config_0){
     }
     const decorative_6=$t4;
     return [[3,$pieceOf(config_0,0),$pieceOf(config_0,1),current_2,decorative_6,focus_3,events_1]];
-  }else{
-    $abort('no arm matched');
   }
+  $abort('no arm matched');
 }
 function ui_node$listen$npfqdy(onHover_0,onFocus_1,onScroll_2,onKey_3,onPressOutside_4,onPointerDown_5,onPointerMove_6,onPointerUp_7,onResize_8,onVisible_9,measure_10){
   return [onHover_0,onFocus_1,onScroll_2,onKey_3,onPressOutside_4,onPointerDown_5,onPointerMove_6,onPointerUp_7,onResize_8,onVisible_9,measure_10];
@@ -92,7 +74,7 @@ const $buri$program={main:async ()=>{
 }};
 const $buri$ui={signal:(v)=>$host_HostUi_signal(null,v),write:(id,v)=>{$host_HostUi_write(null,id,v)}};
 var $buri$host;
-const $buri$platform = await (async () => {
+await (async () => {
 $buri$host = () => ({ HostLocation: HostLocation, IndexedDb: IndexedDb, SystemClipboard: SystemClipboard, LocalClock: LocalClock });
 // web's entry adapter. It starts the page's `main` when the module loads,
 // implements `HostLocation`, the address bar, over the browser's own
@@ -263,5 +245,4 @@ await main().catch((e) => {
   console.error((abort ? "abort: " : "") + message);
   if (typeof process !== "undefined") process.exitCode = abort ? 70 : 1;
 });
-return { "HostLocation": HostLocation, "SystemClipboard": SystemClipboard, "LocalClock": LocalClock, "IndexedDb": IndexedDb };
 })();

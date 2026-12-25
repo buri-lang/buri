@@ -197,12 +197,20 @@ impl<'a> Checker<'a> {
         module: ModuleId,
         name: &str,
     ) -> Option<Vec<CustomPlatform>> {
-        // A build is of one output, and only its own entry is its business.
+        // A build is of one output, and only its own entry (or handlers) is its business.
         if let (Some(_), Some(built)) = (self.loaded.platform, self.loaded.entry.as_deref()) {
-            return match (&self.loaded.custom, built == name) {
-                (Some(c), true) => Some(vec![c.clone()]),
-                _ => None,
-            };
+            if let Some(c) = &self.loaded.custom {
+                if !c.handlers.is_empty() {
+                    if let Some((point, _)) = c.handlers.iter().find(|(_, f)| f == name) {
+                        let mut one = c.clone();
+                        one.point = point.clone();
+                        return Some(vec![one]);
+                    }
+                    return None;
+                }
+                return (built == name).then(|| vec![c.clone()]);
+            }
+            return None;
         }
         let (ws, pkg) = (self.ws?, self.module(module).pkg?);
         let mut out: Vec<CustomPlatform> = Vec::new();

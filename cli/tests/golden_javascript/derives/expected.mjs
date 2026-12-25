@@ -5,18 +5,12 @@ const $k3=[0];
 const $k4=[1,2n];
 const $k5=[0,0];
 const $D0=[];
-const $D1=[];
-const $D2=[];
-const $D3=[];
+const $D1=[0,'I','I64'];
+const $D2=[0,'s'];
+const $D3=[3,'Tag',[['Low',false,[],[]],['High',false,['0'],[$D1]]],false];
 $D0.push(2,'Pair',true,['a','b'],[$D1,$D2]);
-$D1.push(0,'I','I64');
-$D2.push(0,'s');
-$D3.push(3,'Tag',[['Low',false,[],[]],['High',false,['0'],[$D1]]],false);
 function $eqD0(a,b){
-  if(a===b){
-    return true;
-  }
-  return a[0]===b[0]&&a[1]===b[1];
+  return a===b||a[0]===b[0]&&a[1]===b[1];
 }
 function $eqD3(a,b){
   if(a===b){

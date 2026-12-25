@@ -117,9 +117,9 @@ pub fn declaration_ranges(src: &str) -> Vec<(String, Range<usize>)> {
 }
 
 /// Removes comments and unnecessary whitespace from JavaScript source, with a
-/// tokenizer that understands strings, template literals and `//` comments.
-/// This is what compacts the runtime, which writes no `/* */` comment; generated
-/// code goes through the AST printer instead.
+/// Removes comments and unnecessary whitespace from JavaScript source, with a
+/// tokenizer that understands strings, template literals, regex literals,
+/// `//` comments, and `/* */` comments.
 pub fn strip(src: &str) -> String {
     let b = src.as_bytes();
     let mut out = String::with_capacity(src.len());
@@ -131,9 +131,34 @@ pub fn strip(src: &str) -> String {
                     i += 1;
                 }
             }
-            b'"' | b'\'' | b'`' => {
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while let Some(&ch) = b.get(i) {
+                    if ch == b'*' && b.get(i + 1) == Some(&b'/') {
+                        i += 2;
+                        break;
+                    }
+                    i += 1;
+                }
+                let prev = out.as_bytes().last().copied().unwrap_or(0);
+                let next = b.get(i).copied().unwrap_or(0);
+                if needs_space_between(prev, next) {
+                    out.push(' ');
+                }
+            }
+            b'/' if can_start_regex(&out) => {
+                let end = regex_end(b, i);
+                out.push_str(src.get(i..end).unwrap_or_default());
+                i = end;
+            }
+            b'"' | b'\'' => {
                 // Copied whole: nothing inside a string is whitespace to strip.
                 let end = string_end(b, i, c);
+                out.push_str(src.get(i..end).unwrap_or_default());
+                i = end;
+            }
+            b'`' => {
+                let end = template_end(b, i);
                 out.push_str(src.get(i..end).unwrap_or_default());
                 i = end;
             }
@@ -148,7 +173,7 @@ pub fn strip(src: &str) -> String {
                     j += 1;
                 }
                 let next = b.get(j).copied().unwrap_or(0);
-                if ident_byte(prev) != 0 && ident_byte(next) != 0 {
+                if needs_space_between(prev, next) {
                     out.push(' ');
                 }
                 i = j;
@@ -157,6 +182,158 @@ pub fn strip(src: &str) -> String {
         }
     }
     out
+}
+
+fn needs_space_between(prev: u8, next: u8) -> bool {
+    (ident_byte(prev) != 0 && ident_byte(next) != 0)
+        || (prev == b'+' && next == b'+')
+        || (prev == b'-' && next == b'-')
+        || (prev == b'/' && next == b'/')
+}
+
+/// Whether a `/` following `out` begins a regex literal rather than division.
+fn can_start_regex(out: &str) -> bool {
+    let trimmed = out.trim_end_matches([' ', '\t', '\r', '\n']);
+    let Some(&last) = trimmed.as_bytes().last() else {
+        return true;
+    };
+    if matches!(
+        last,
+        b'(' | b','
+            | b'='
+            | b':'
+            | b'['
+            | b'!'
+            | b'&'
+            | b'|'
+            | b'?'
+            | b'{'
+            | b'}'
+            | b';'
+            | b'^'
+            | b'~'
+            | b'+'
+            | b'-'
+            | b'*'
+            | b'%'
+            | b'<'
+            | b'>'
+    ) {
+        return true;
+    }
+    if ident_byte(last) != 0 {
+        let bytes = trimmed.as_bytes();
+        let mut start = bytes.len();
+        while start > 0 && bytes.get(start - 1).is_some_and(|&ch| ident_byte(ch) != 0) {
+            start -= 1;
+        }
+        let word = trimmed.get(start..).unwrap_or_default();
+        return matches!(
+            word,
+            "return"
+                | "throw"
+                | "case"
+                | "in"
+                | "of"
+                | "typeof"
+                | "void"
+                | "delete"
+                | "await"
+                | "yield"
+                | "else"
+                | "do"
+                | "new"
+        );
+    }
+    false
+}
+
+/// Byte offset just past a `/regex/flags` literal starting at `start`.
+fn regex_end(b: &[u8], start: usize) -> usize {
+    let mut i = start + 1;
+    let mut in_class = false;
+    let mut escaped = false;
+    while let Some(&c) = b.get(i) {
+        i += 1;
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match c {
+            b'\\' => escaped = true,
+            b'[' => in_class = true,
+            b']' => in_class = false,
+            b'/' if !in_class => {
+                while b.get(i).is_some_and(|ch| ch.is_ascii_alphabetic()) {
+                    i += 1;
+                }
+                return i;
+            }
+            b'\n' => return i,
+            _ => {}
+        }
+    }
+    b.len()
+}
+
+/// Byte offset just past a template literal `` `...` `` starting at `start`,
+/// tracking `${ ... }` interpolation nesting.
+fn template_end(b: &[u8], start: usize) -> usize {
+    let mut i = start + 1;
+    let mut escaped = false;
+    while let Some(&c) = b.get(i) {
+        if escaped {
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        match c {
+            b'\\' => {
+                escaped = true;
+                i += 1;
+            }
+            b'`' => return i + 1,
+            b'$' if b.get(i + 1) == Some(&b'{') => {
+                i += 2;
+                let mut depth = 1usize;
+                while let Some(&ch) = b.get(i) {
+                    match ch {
+                        b'"' | b'\'' => i = string_end(b, i, ch),
+                        b'`' => i = template_end(b, i),
+                        b'/' if b.get(i + 1) == Some(&b'/') => {
+                            while b.get(i).is_some_and(|x| *x != b'\n') {
+                                i += 1;
+                            }
+                        }
+                        b'/' if b.get(i + 1) == Some(&b'*') => {
+                            i += 2;
+                            while let Some(&x) = b.get(i) {
+                                if x == b'*' && b.get(i + 1) == Some(&b'/') {
+                                    i += 2;
+                                    break;
+                                }
+                                i += 1;
+                            }
+                        }
+                        b'{' => {
+                            depth += 1;
+                            i += 1;
+                        }
+                        b'}' => {
+                            depth -= 1;
+                            i += 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => i += 1,
+                    }
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    b.len()
 }
 
 /// Where the string literal opening with `quote` at `start` ends: just past its

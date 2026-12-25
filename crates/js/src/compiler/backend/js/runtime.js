@@ -356,7 +356,7 @@ function $cmpLeaf(a, b) {
   // to answer what `Str.compare` answers, or an `[Str]` and an `[(Str, Int)]`
   // would sort differently.
   if (typeof a === "string") return $str_compare(a, b);
-  // A float never reaches here: a shape holding one goes through `$cmpd`.
+  // A float never reaches here: a shape holding one goes through the descriptor comparator.
   return a < b ? 0 : a > b ? 2 : 1;
 }
 
@@ -6260,7 +6260,7 @@ function $dom_make(kind, name) {
     checked: false,
     disabled: false,
     // A `<dialog>`'s own flag. In a browser this is the property the element
-    // reflects; here it is what `$dom_markup` writes and what says which side
+    // reflects; here it is what the markup emitter writes and what says which side
     // of an open modal an element is on.
     open: false,
   };
@@ -6557,7 +6557,7 @@ function $dom_styles(element, declarations) {
     for (const entry of declarations) element.styles[entry[0]] = entry[1];
     return;
   }
-  // `$dom_classes`'s rule, for the same attribute-shaped reason.
+  // the class-list helper's rule, for the same attribute-shaped reason.
   if (declarations.size === 0 && element.style.cssText === "") return;
   element.style.cssText = "";
   for (const entry of declarations) element.style.setProperty(entry[0], entry[1]);
@@ -7405,7 +7405,7 @@ function $tree_row(ctx, parent, anchor, owner, key, index, rowAt, render) {
   });
   if (adopting) $dom_insert(parent, end, $adopt.ops.at(parent));
   // `list` names the `each` the row is in. The markers carry the row, which is
-  // how a pointer finds the row it is over (`$tree_rowOf`).
+  // how a pointer finds the row it is over.
   const row = { key, start, end, owner: rowOwner, list: owner };
   start.$row = row;
   end.$row = row;
@@ -9730,7 +9730,7 @@ function $scene_detachBlock(doc, parent, start, end) {
 function $ui_node_enterEach(builder) {
   const doc = $scene_of(builder);
   // The rows hang off this owner rather than off the reconciling watcher, so a
-  // row survives the watcher re-running — the native `$tree_each`'s owner.
+  // row survives the watcher re-running — the native list-each owner.
   const listOwner = $ui_cell(3, undefined, null);
   const start = $scene_add(doc, 2, "", "", "");
   const end = $scene_add(doc, 2, "", "", "");

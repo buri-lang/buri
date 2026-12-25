@@ -1,22 +1,8 @@
 const $k0=[[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[]];
-const $k1=[1200n,'lay-col'];
-const $k2=[$k1];
-const $k3=[$k2];
-const $k4=[5,$k3];
-const $k5=[$k4];
+const $k5=[[5,[[[1200n,'lay-col']]]]];
 const $k6=[0,false];
 const $k7=[0,'doubled'];
-const $k8=[1200n,'lay-row'];
-const $k9=[4200n,'px-r0_5'];
-const $k10=[7400n,'r-6'];
-const $k11=[6200n,'bg-f0f0f5'];
-const $k12=[6400n,'fg-18181b'];
-const $k13=[6205n,'hover_bg-18181b'];
-const $k14=[6405n,'hover_fg-f0f0f5'];
-const $k15=[$k8,$k9,$k10,$k11,$k12,$k13,$k14];
-const $k16=[$k15];
-const $k17=[5,$k16];
-const $k18=[$k17];
+const $k18=[[5,[[[1200n,'lay-row'],[4200n,'px-r0_5'],[7400n,'r-6'],[6200n,'bg-f0f0f5'],[6400n,'fg-18181b'],[6205n,'hover_bg-18181b'],[6405n,'hover_fg-f0f0f5']]]]];
 $ui_sheet='*,*::before,*::after{box-sizing:border-box}\n*,*::before,*::after{border-width:0}\n*{overflow-wrap:break-word}\n:where(body){margin:0}\n:where(div,nav,main,header,footer,aside,article,search,ul,li,hr,form,a,button){display:flex;flex-direction:column}\n:where(h1,h2,h3,h4,h5,h6){font-size:inherit;font-weight:inherit;margin:0}\n:where(button){appearance:none;background:none;border:0;padding:0;font:inherit;color:inherit;text-align:start}\n.lay-col{display:flex;flex-direction:column}\n.lay-row{display:flex;flex-direction:row}\n.px-r0_5{padding-inline:0.5rem}\n.bg-f0f0f5{background-color:rgb(240,240,245)}\n.hover_bg-18181b:hover{background-color:rgb(24,24,27)}\n.fg-18181b{color:rgb(24,24,27)}\n.hover_fg-f0f0f5:hover{color:rgb(240,240,245)}\n.r-6{border-radius:6px}\n';
 function __cmd_x_main_buri$main(){
   const ctx_1=[$k0[0],$k0[1],$k0[11],$k0[10]];
@@ -115,7 +101,8 @@ function ui_node$stack$npfqdy(config_0){
   const $t3=config_0[2];
   if($t3!==void 0){
     return [[4,$t3,$share(config_0[0]),$share(config_0[1]),current_2,config_0[3],focus_3,events_1]];
-  }else if($t3===void 0){
+  }
+  if($t3===void 0){
     let $t4;
     const $t5=config_0[5];
     if($t5!==void 0){
@@ -127,9 +114,8 @@ function ui_node$stack$npfqdy(config_0){
     }
     const decorative_6=$t4;
     return [[3,$pieceOf(config_0,0),$pieceOf(config_0,1),current_2,decorative_6,focus_3,events_1]];
-  }else{
-    $abort('no arm matched');
   }
+  $abort('no arm matched');
 }
 function ui_node$listen$npfqdy(onHover_0,onFocus_1,onScroll_2,onKey_3,onPressOutside_4,onPointerDown_5,onPointerMove_6,onPointerUp_7,onResize_8,onVisible_9,measure_10){
   return [onHover_0,onFocus_1,onScroll_2,onKey_3,onPressOutside_4,onPointerDown_5,onPointerMove_6,onPointerUp_7,onResize_8,onVisible_9,measure_10];
@@ -147,11 +133,11 @@ function ui_node$text$npfqdy(config_0){
       $abort('no arm matched');
     }
     return [[2,$t1,$t2,config_0[0]]];
-  }else if($t1===void 0){
-    return [[1,config_0[0]]];
-  }else{
-    $abort('no arm matched');
   }
+  if($t1===void 0){
+    return [[1,config_0[0]]];
+  }
+  $abort('no arm matched');
 }
 const $buri$program={main:async ()=>{
   const $r=await __cmd_x_main_buri$main();
@@ -160,7 +146,7 @@ const $buri$program={main:async ()=>{
 }};
 const $buri$ui={signal:(v)=>$host_HostUi_signal(null,v),write:(id,v)=>{$host_HostUi_write(null,id,v)}};
 var $buri$host;
-const $buri$platform = await (async () => {
+await (async () => {
 $buri$host = () => ({ HostLocation: HostLocation, IndexedDb: IndexedDb, SystemClipboard: SystemClipboard, LocalClock: LocalClock });
 // web's entry adapter. It starts the page's `main` when the module loads,
 // implements `HostLocation`, the address bar, over the browser's own
@@ -331,5 +317,4 @@ await main().catch((e) => {
   console.error((abort ? "abort: " : "") + message);
   if (typeof process !== "undefined") process.exitCode = abort ? 70 : 1;
 });
-return { "HostLocation": HostLocation, "SystemClipboard": SystemClipboard, "LocalClock": LocalClock, "IndexedDb": IndexedDb };
 })();

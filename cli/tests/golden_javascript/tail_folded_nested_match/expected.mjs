@@ -18,14 +18,15 @@ function __cmd_x_main_buri$walk(n_0,a_1,b_2){
     if(a_1){
       if(b_2){
         return $ovI64(n_0+1n,'cmd/x/main.buri:18:29');
-      }else if(!b_2){
-        return $ovI64(n_0+2n,'cmd/x/main.buri:19:30');
-      }else{
-        $abort('no arm matched');
       }
-    }else if(!a_1){
-      return $ovI64(n_0+3n,'cmd/x/main.buri:22:22');
+      if(!b_2){
+        return $ovI64(n_0+2n,'cmd/x/main.buri:19:30');
+      }
+      $abort('no arm matched');
     }else{
+      if(!a_1){
+        return $ovI64(n_0+3n,'cmd/x/main.buri:22:22');
+      }
       $abort('no arm matched');
     }
   }

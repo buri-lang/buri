@@ -1,7 +1,5 @@
 const $k0=[[],[],[],[],[],[],[],[],[],[],[],[],[],[],[]];
-const $k1=['port','8080'];
-const $k2=['host','local'];
-const $k3=[$k1,$k2];
+const $k3=[['port','8080'],['host','local']];
 const $k4=[0,0];
 function __cmd_x_main_buri$main(){
   const ctx_1=[$k0[0],$k0[1]];
@@ -86,11 +84,11 @@ function __cmd_x_main_buri$lookup(pairs_0,key_1){
   const $t1=$list_findFlat(pairs_0,p_2=>p_2[0]===key_1);
   if($t1!==void 0){
     return $t1[1];
-  }else if($t1===void 0){
-    return void 0;
-  }else{
-    $abort('no arm matched');
   }
+  if($t1===void 0){
+    return void 0;
+  }
+  $abort('no arm matched');
 }
 function __cmd_x_main_buri$port(pairs_0){
   const key_4='port';
@@ -110,9 +108,9 @@ function __cmd_x_main_buri$port(pairs_0){
   const $t4=$str_toInt(raw_1);
   if($t4!==void 0){
     return [0,$t4];
-  }else if($t4===void 0){
-    return [1,[1,raw_1]];
-  }else{
-    $abort('no arm matched');
   }
+  if($t4===void 0){
+    return [1,[1,raw_1]];
+  }
+  $abort('no arm matched');
 }

@@ -651,3 +651,82 @@ for (const path of ["/a", "/b", "/gone", "/d"]) {
   console.log(`${answer.status} ${await answer.text()}`);
 }
 "#;
+
+/// A JS platform entry with `handlers: ["fetch", "scheduled"]` compiles both
+/// handlers into a single shared `.mjs` module, exporting both on
+/// `buri:program`.
+#[test]
+fn a_multi_handler_entry_shares_one_module() {
+    let scratch = Scratch::repo("multi-handler");
+    scratch.write("platform/worker/BUILD.buri", MULTI_HANDLER_PLATFORM);
+    scratch.write("platform/worker/platform.buri", MULTI_HANDLER_SURFACE);
+    scratch.write("platform/worker/worker.mjs", MULTI_HANDLER_JS);
+    scratch.write("cmd/site/BUILD.buri", MULTI_HANDLER_BINARY);
+    scratch.write("cmd/site/main.buri", MULTI_HANDLER_MAIN);
+    let said = drive(&scratch, "//cmd/site", MULTI_HANDLER_DRIVER);
+    assert_eq!(
+        said, "200 /ping\ntick\n",
+        "multi-handler worker did not answer both handlers from one module"
+    );
+}
+
+const MULTI_HANDLER_PLATFORM: &str = r#"platform {
+    entry {
+        name: "worker"
+        backend: JS
+        js: "worker.mjs"
+        handlers: ["fetch", "scheduled"]
+    }
+}
+"#;
+
+const MULTI_HANDLER_SURFACE: &str = r#"from "platform/effect" import { Request, Response };
+from "platform/host" import { HostAllocator };
+
+export struct WorkerHost {
+    export alloc: HostAllocator,
+}
+
+export fn fetch(host: WorkerHost, request: Request): Response;
+export fn scheduled(host: WorkerHost, cron: Str): Str;
+"#;
+
+const MULTI_HANDLER_JS: &str = r#"import { fetch, scheduled } from "buri:program";
+export default {
+  fetch(request) { return fetch(request); },
+  scheduled(cron) { return scheduled(cron); },
+};
+"#;
+
+const MULTI_HANDLER_BINARY: &str = r#"binary {
+    dependencies: ["//platform/worker"]
+    outputs: [
+        { platform: "//platform/worker" },
+    ]
+}
+"#;
+
+const MULTI_HANDLER_MAIN: &str = r#"from "core/net/http" import * as http;
+from "platform/effect" import { Request, Response };
+from "//platform/worker" import { WorkerHost };
+
+fn echo(value: Str): Str {
+    value
+}
+
+export fn fetch(host: WorkerHost, request: Request): Response {
+    http.text(host.alloc, echo(request.path()))
+}
+
+export fn scheduled(host: WorkerHost, cron: Str): Str {
+    echo(cron)
+}
+"#;
+
+const MULTI_HANDLER_DRIVER: &str = r#"
+import worker from "./.buri/out/platform/worker/cmd/site/worker.mjs";
+const answer = await worker.fetch(new Request("https://example.com/ping"));
+const ran = await worker.scheduled("tick");
+console.log(`${answer.status} ${await answer.text()}`);
+console.log(ran);
+"#;

@@ -16,8 +16,7 @@ mod ident;
 pub mod intrinsics;
 pub mod javascript;
 pub mod park;
-#[cfg(test)]
-mod runtime_text;
+pub mod runtime_text;
 
 use crate::compiler::backend::{Backend, Emitted, Options, Profile};
 use crate::compiler::middle::monomorphize::Program;
@@ -160,7 +159,7 @@ impl Js {
                 &|keys| crate::compiler::backend::no_implementation(self.name(), keys),
             ));
         }
-        let out = generate::generate(program, tables, profile);
+        let out = generate::generate_with(program, tables, profile, minify && profile.pretty());
         if !out.waits.is_empty() {
             let mut diags = Diagnostics::new();
             for span in out.waits {
@@ -180,14 +179,11 @@ impl Js {
             sites: program.sites.clone(),
         };
         // Dead code goes here rather than in `render`, so that the key hashes
-        // only what survives it: most of the functions a program declares
-        // don't.
+        // only what survives it: most of the functions and runtime helpers a
+        // program declares don't. This also runs for unminified test bundles,
+        // dropping ~90% of `runtime.js` in under a millisecond.
         let live = |stmts: Vec<javascript::Stmt>, roots: &[String]| {
-            if minify {
-                javascript::eliminate_dead(stmts, roots)
-            } else {
-                stmts
-            }
+            javascript::eliminate_dead(stmts, roots)
         };
         let stmts = live(stmts, &roots);
         let chunks = chunks
@@ -357,7 +353,7 @@ impl Generated {
         let render = |mut stmts: Vec<javascript::Stmt>, roots: &[String], unit: usize| {
             if !minify {
                 javascript::lower_places(&mut stmts, &places);
-                return javascript::print_module(stmts, true).into_bytes();
+                return javascript::print_module_lines(stmts).into_bytes();
             }
             let hashes = hashes.as_ref().and_then(|h| h.get(unit)).map(Vec::as_slice);
             let stmts = javascript::minify_live(stmts, roots, release, &places, hashes);

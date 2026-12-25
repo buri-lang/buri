@@ -42,7 +42,23 @@ fn bound(depth: usize) -> String {
 }
 
 /// `(p => body)(e)`, or `await (async p => body)(e)` where the body waits.
+/// When `e` is already a pure atomic value and the body does not wait, pass
+/// `e` directly without wrapping in an arrow IIFE.
 fn applied(e: Expr, depth: usize, waits: bool, body: impl FnOnce(Expr) -> Expr) -> Expr {
+    if !waits
+        && matches!(
+            e,
+            Expr::Ident(_)
+                | Expr::Num(_)
+                | Expr::BigInt(_)
+                | Expr::Str(_)
+                | Expr::Bool(_)
+                | Expr::Null
+                | Expr::Undefined
+        )
+    {
+        return body(e);
+    }
     let p = bound(depth);
     let arrow = Expr::Arrow {
         params: vec![p.clone()],
@@ -302,45 +318,52 @@ impl Gen<'_> {
         Some(answer_from_js(&answer, call))
     }
 
-    /// `const $buri$program = { fetch: async (...) => ... }`: the entry, as
-    /// the `js` file imports it from `buri:program`. Its arguments arrive from
-    /// JavaScript and its answer leaves for it, both by the crossing table.
-    pub(crate) fn hosted_export(&mut self, name: &str, symbol: &str, f: &Func) -> Stmt {
-        let params: Vec<String> = (0..f.params.len()).map(|i| format!("$a{i}")).collect();
-        let args: Vec<Expr> = f
-            .params
+    /// `const $buri$program = { fetch: async (...) => ..., scheduled: async (...) => ... }`:
+    /// the entries the `js` file imports from `buri:program`. Each entry's
+    /// arguments arrive from JavaScript and its answer leaves for it, both by
+    /// the crossing table.
+    pub(crate) fn hosted_exports(&mut self, entries: &[(&str, &str, &Func)]) -> Stmt {
+        let props: Vec<(String, Expr)> = entries
             .iter()
-            .zip(&params)
-            .map(|(p, name)| {
-                let ty = f.locals.get(*p).ty;
-                from_js(&self.crossing(&ty, false), Expr::ident(name.clone()), 0)
+            .map(|&(name, symbol, f)| {
+                let params: Vec<String> = (0..f.params.len()).map(|i| format!("$a{i}")).collect();
+                let args: Vec<Expr> = f
+                    .params
+                    .iter()
+                    .zip(&params)
+                    .map(|(p, name)| {
+                        let ty = f.locals.get(*p).ty;
+                        from_js(&self.crossing(&ty, false), Expr::ident(name.clone()), 0)
+                    })
+                    .collect();
+                let answer = Expr::Await(Box::new(Expr::call(Expr::ident(symbol), args)));
+                // What the entry printed goes out when it answers, as a program
+                // that starts itself flushes on its way out.
+                let body = vec![
+                    Stmt::Var {
+                        kind: VarKind::Const,
+                        name: String::from("$r"),
+                        init: Some(answer),
+                    },
+                    Stmt::Raw(String::from("$host.flush();")),
+                    Stmt::Return(Some(to_js(
+                        &self.crossing(&f.ret, true),
+                        Expr::ident("$r"),
+                        0,
+                    ))),
+                ];
+                let entry = Expr::ArrowBlock {
+                    params,
+                    body,
+                    is_async: true,
+                };
+                (name.to_string(), entry)
             })
             .collect();
-        let answer = Expr::Await(Box::new(Expr::call(Expr::ident(symbol), args)));
-        // What the entry printed goes out when it answers, as a program that
-        // starts itself flushes on its way out.
-        let body = vec![
-            Stmt::Var {
-                kind: VarKind::Const,
-                name: String::from("$r"),
-                init: Some(answer),
-            },
-            Stmt::Raw(String::from("$host.flush();")),
-            Stmt::Return(Some(to_js(
-                &self.crossing(&f.ret, true),
-                Expr::ident("$r"),
-                0,
-            ))),
-        ];
-        let entry = Expr::ArrowBlock {
-            params,
-            body,
-            is_async: true,
-        };
         Stmt::Var {
             kind: VarKind::Const,
             name: String::from(HOSTED_PROGRAM),
-            init: Some(Expr::Object(vec![(name.to_string(), entry)])),
+            init: Some(Expr::Object(props)),
         }
     }
 }

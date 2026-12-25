@@ -14,14 +14,5 @@ function __cmd_x_main_buri$main(){
   return $k1;
 }
 function __cmd_x_main_buri$size(n_0){
-  if(n_0>100n){
-    return 'huge';
-  }
-  if(n_0>10n){
-    return 'big';
-  }
-  if(n_0>0n){
-    return 'small';
-  }
-  return 'none';
+  return n_0>100n?'huge':n_0>10n?'big':n_0>0n?'small':'none';
 }

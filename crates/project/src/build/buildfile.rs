@@ -540,6 +540,10 @@ pub struct CustomPlatform {
     /// The entry's `js` file, package-relative to the platform, where it has
     /// one.
     pub js: Option<String>,
+    /// For a multi-handler JS entry (`handlers: ["fetch", "scheduled"]`), each
+    /// `(handler_name, binary_fn_name)` pair this output exports on
+    /// `$buri$program`. Empty for a single-handler entry.
+    pub handlers: Vec<(String, String)>,
     /// The platform the label names.
     pub platform: RepoPlatform,
 }
@@ -633,6 +637,20 @@ impl Output {
             Some(custom) => &custom.point,
             None => "main",
         }
+    }
+
+    /// All `(handler_name, binary_fn_name)` pairs this output compiles into
+    /// `$buri$program`. For a single-handler entry, this is `[(entry_point, entry_name)]`.
+    pub fn handler_pairs(&self) -> Vec<(String, String)> {
+        if let Some(custom) = &self.custom {
+            if !custom.handlers.is_empty() {
+                return custom.handlers.clone();
+            }
+        }
+        vec![(
+            self.entry_point().to_string(),
+            self.entry_name().to_string(),
+        )]
     }
 
     /// The function this output enters through.
@@ -847,7 +865,17 @@ impl PlatformRule {
 
     /// The names of the platform's entries.
     pub fn entry_names(&self) -> Vec<&str> {
-        self.entries.iter().map(|e| e.name.value.as_str()).collect()
+        let mut out = Vec::new();
+        for e in &self.entries {
+            if e.handlers.is_empty() {
+                out.push(e.name.value.as_str());
+            } else {
+                for h in &e.handlers {
+                    out.push(h.value.as_str());
+                }
+            }
+        }
+        out
     }
 }
 
@@ -1014,6 +1042,9 @@ pub struct PlatformEntry {
     pub name: Spanned<String>,
     pub backend: Spanned<Backend>,
     pub js: Option<Spanned<String>>,
+    /// Optional list of handler names exported by a single JS entry
+    /// (e.g. `handlers: ["fetch", "scheduled"]`). Empty means `[name]`.
+    pub handlers: Vec<Spanned<String>>,
     /// The names an output picks between with `variant`.
     pub variants: Vec<Spanned<String>>,
     /// Whether an output must pick one of `variants`.
@@ -2048,6 +2079,7 @@ impl Reader {
                 }
             });
             let js = self.spanned_string(e, "js");
+            let handlers = self.strings(e, "handlers");
             let variants = self.strings(e, "variants");
             let variant_required = self.bool_field(e, "variant_required").unwrap_or(false);
             // A field written wrong is reported where it is written; one not
@@ -2094,6 +2126,7 @@ impl Reader {
                 name,
                 backend,
                 js,
+                handlers,
                 variants,
                 variant_required,
                 span: *entry_span,

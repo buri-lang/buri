@@ -1028,6 +1028,18 @@ pub fn gaps(exports: &Exports, needed: &[Needed]) -> Vec<Gap> {
 /// Each export of the file becomes the module's, except a production struct's,
 /// which the program reaches through `$buri$host` instead.
 pub fn bundle(program: &str, file: &str, exports: &Exports, structs: &[String]) -> String {
+    bundle_with(program, file, exports, structs, false)
+}
+
+/// [`bundle`], optionally stripping comments and whitespace from the platform's
+/// `js` file and wrapper glue in Release builds.
+pub fn bundle_with(
+    program: &str,
+    file: &str,
+    exports: &Exports,
+    structs: &[String],
+    release: bool,
+) -> String {
     let mut body = String::new();
     let mut cursor = 0usize;
     // `read` walks the file once and resumes past each edit, so the edits are
@@ -1038,6 +1050,9 @@ pub fn bundle(program: &str, file: &str, exports: &Exports, structs: &[String]) 
         cursor = *end;
     }
     body.push_str(file.get(cursor..).unwrap_or_default());
+    if release {
+        body = crate::compiler::backend::js::runtime_text::strip(&body);
+    }
 
     let host = crate::compiler::backend::js::crossing::HOST_LOOKUP;
     let implemented: Vec<String> = structs
@@ -1049,46 +1064,67 @@ pub fn bundle(program: &str, file: &str, exports: &Exports, structs: &[String]) 
         .iter()
         .filter(|e| !structs.contains(&e.name))
         .collect();
-    let returned: Vec<String> = exports
-        .exports
+    let returned: Vec<String> = own
         .iter()
         .map(|e| format!("{}: {}", quoted_key(&e.name), e.local))
         .collect();
 
     let mut out = String::new();
     for import in &exports.imports {
-        out.push_str(import);
-        out.push('\n');
+        if release {
+            out.push_str(&crate::compiler::backend::js::runtime_text::strip(import));
+        } else {
+            out.push_str(import);
+            out.push('\n');
+        }
     }
     out.push_str(program);
-    out.push('\n');
-    out.push_str(&format!("var {host};\n"));
-    let (open, close) = if exports.waits {
-        ("const $buri$platform = await (async () => {\n", "})();\n")
-    } else {
-        ("const $buri$platform = (() => {\n", "})();\n")
+    if !release {
+        out.push('\n');
+    }
+    out.push_str(&format!("var {host};"));
+    if !release {
+        out.push('\n');
+    }
+    let needs_platform = !own.is_empty();
+    let (open, close) = match (needs_platform, exports.waits) {
+        (true, true) => ("const $buri$platform = await (async () => {\n", "})();\n"),
+        (true, false) => ("const $buri$platform = (() => {\n", "})();\n"),
+        (false, true) => ("await (async () => {\n", "})();\n"),
+        (false, false) => ("(() => {\n", "})();\n"),
     };
-    out.push_str(open);
-    out.push_str(&format!(
+    let mut wrapper = String::new();
+    wrapper.push_str(open);
+    wrapper.push_str(&format!(
         "{host} = () => ({{ {} }});\n",
         implemented.join(", ")
     ));
-    out.push_str(&body);
-    if !body.ends_with('\n') {
-        out.push('\n');
+    wrapper.push_str(&body);
+    if !body.ends_with('\n') && !body.ends_with(';') && !body.ends_with('}') {
+        wrapper.push(';');
     }
-    out.push_str(&format!("return {{ {} }};\n", returned.join(", ")));
-    out.push_str(close);
+    if !release && !body.ends_with('\n') {
+        wrapper.push('\n');
+    }
+    if needs_platform {
+        wrapper.push_str(&format!("return {{ {} }};\n", returned.join(", ")));
+    }
+    wrapper.push_str(close);
     for (n, e) in own.iter().enumerate() {
         if e.name == "default" {
-            out.push_str("export default $buri$platform.default;\n");
+            wrapper.push_str("export default $buri$platform.default;\n");
         } else {
-            out.push_str(&format!(
+            wrapper.push_str(&format!(
                 "const $buri$e{n} = $buri$platform[{}];\nexport {{ $buri$e{n} as {} }};\n",
                 js_string(&e.name),
                 e.name
             ));
         }
+    }
+    if release {
+        out.push_str(&crate::compiler::backend::js::runtime_text::strip(&wrapper));
+    } else {
+        out.push_str(&wrapper);
     }
     out
 }

@@ -1,22 +1,7 @@
 const $k0=[[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[]];
-const $k1=[1200n,'lay-col'];
-const $k2=[6200n,'bg-t_app_bg'];
-const $k3=[6400n,'fg-t_app_fg'];
-const $k4=[$k1,$k2,$k3];
-const $k5=[$k4];
-const $k6=[5,$k5];
-const $k7=[$k6];
+const $k7=[[5,[[[1200n,'lay-col'],[6200n,'bg-t_app_bg'],[6400n,'fg-t_app_fg']]]]];
 const $k8=[0,false];
-const $k9=[1200n,'lay-row'];
-const $k10=[4200n,'px-r0_5'];
-const $k11=[7400n,'r-6'];
-const $k12=[6200n,'bg-t_cardlib_surface'];
-const $k13=[6400n,'fg-t_cardlib_onSurface'];
-const $k14=[6205n,'hover_bg-t_cardlib_danger'];
-const $k15=[$k9,$k10,$k11,$k12,$k13,$k14];
-const $k16=[$k15];
-const $k17=[5,$k16];
-const $k18=[$k17];
+const $k18=[[5,[[[1200n,'lay-row'],[4200n,'px-r0_5'],[7400n,'r-6'],[6200n,'bg-t_cardlib_surface'],[6400n,'fg-t_cardlib_onSurface'],[6205n,'hover_bg-t_cardlib_danger']]]]];
 const $k19=[0,220n,38n,38n];
 const $k20=[0,24n,24n,27n];
 const $k21=[0,240n,240n,245n];
@@ -108,34 +93,25 @@ function __cmd_x_main_buri$counter$npfqdy(ctx_0,label_1){
   }],void 0,void 0])],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0])],void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0,void 0]);
 }
 function __cmd_x_main_buri$cardTheme(t_0){
-  switch(t_0){
-    case 0:
-      {
-        return __cmd_x_main_buri$App_color(0);
-      }
-    case 1:
-      {
-        return __cmd_x_main_buri$App_color(1);
-      }
-    case 2:
-      {
-        return $k19;
-      }
-    default:
-      {
-        $abort('no arm matched');
-      }
-      break;
+  if(t_0===0){
+    return __cmd_x_main_buri$App_color(0);
   }
+  if(t_0===1){
+    return __cmd_x_main_buri$App_color(1);
+  }
+  if(t_0===2){
+    return $k19;
+  }
+  $abort('no arm matched');
 }
 function __cmd_x_main_buri$night(t_0){
   if(t_0===0){
     return $k20;
-  }else if(t_0===1){
-    return $k21;
-  }else{
-    $abort('no arm matched');
   }
+  if(t_0===1){
+    return $k21;
+  }
+  $abort('no arm matched');
 }
 function __cmd_x_main_buri$appThemed(f_0){
   const bindings_1=[[__cmd_x_main_buri$App_color(0),f_0(0)],[__cmd_x_main_buri$App_color(1),f_0(1)]];
@@ -144,41 +120,32 @@ function __cmd_x_main_buri$appThemed(f_0){
 function __cmd_x_main_buri$day(t_0){
   if(t_0===0){
     return $k22;
-  }else if(t_0===1){
-    return $k20;
-  }else{
-    $abort('no arm matched');
   }
+  if(t_0===1){
+    return $k20;
+  }
+  $abort('no arm matched');
 }
 function __cmd_x_main_buri$App_color(self_0){
   if(self_0===0){
     return [2,['app','bg']];
-  }else if(self_0===1){
-    return [2,['app','fg']];
-  }else{
-    $abort('no arm matched');
   }
+  if(self_0===1){
+    return [2,['app','fg']];
+  }
+  $abort('no arm matched');
 }
 function __cmd_x_main_buri$Card_color(self_0){
-  switch(self_0){
-    case 0:
-      {
-        return [2,['cardlib','surface']];
-      }
-    case 1:
-      {
-        return [2,['cardlib','onSurface']];
-      }
-    case 2:
-      {
-        return [2,['cardlib','danger']];
-      }
-    default:
-      {
-        $abort('no arm matched');
-      }
-      break;
+  if(self_0===0){
+    return [2,['cardlib','surface']];
   }
+  if(self_0===1){
+    return [2,['cardlib','onSurface']];
+  }
+  if(self_0===2){
+    return [2,['cardlib','danger']];
+  }
+  $abort('no arm matched');
 }
 function ui_node$stack$npfqdy(config_0){
   const events_1=ui_node$listen$npfqdy(config_0[8],config_0[9],config_0[10],config_0[11],config_0[12],config_0[13],config_0[14],config_0[15],config_0[16],config_0[17],config_0[18]);
@@ -196,7 +163,8 @@ function ui_node$stack$npfqdy(config_0){
   const $t3=config_0[2];
   if($t3!==void 0){
     return [[4,$t3,$share(config_0[0]),$share(config_0[1]),current_2,config_0[3],focus_3,events_1]];
-  }else if($t3===void 0){
+  }
+  if($t3===void 0){
     let $t4;
     const $t5=config_0[5];
     if($t5!==void 0){
@@ -208,9 +176,8 @@ function ui_node$stack$npfqdy(config_0){
     }
     const decorative_6=$t4;
     return [[3,$pieceOf(config_0,0),$pieceOf(config_0,1),current_2,decorative_6,focus_3,events_1]];
-  }else{
-    $abort('no arm matched');
   }
+  $abort('no arm matched');
 }
 function ui_node$listen$npfqdy(onHover_0,onFocus_1,onScroll_2,onKey_3,onPressOutside_4,onPointerDown_5,onPointerMove_6,onPointerUp_7,onResize_8,onVisible_9,measure_10){
   return [onHover_0,onFocus_1,onScroll_2,onKey_3,onPressOutside_4,onPointerDown_5,onPointerMove_6,onPointerUp_7,onResize_8,onVisible_9,measure_10];
@@ -228,11 +195,11 @@ function ui_node$text$npfqdy(config_0){
       $abort('no arm matched');
     }
     return [[2,$t1,$t2,config_0[0]]];
-  }else if($t1===void 0){
-    return [[1,config_0[0]]];
-  }else{
-    $abort('no arm matched');
   }
+  if($t1===void 0){
+    return [[1,config_0[0]]];
+  }
+  $abort('no arm matched');
 }
 const $buri$program={main:async ()=>{
   const $r=await __cmd_x_main_buri$main();
@@ -241,7 +208,7 @@ const $buri$program={main:async ()=>{
 }};
 const $buri$ui={signal:(v)=>$host_HostUi_signal(null,v),write:(id,v)=>{$host_HostUi_write(null,id,v)}};
 var $buri$host;
-const $buri$platform = await (async () => {
+await (async () => {
 $buri$host = () => ({ HostLocation: HostLocation, IndexedDb: IndexedDb, SystemClipboard: SystemClipboard, LocalClock: LocalClock });
 // web's entry adapter. It starts the page's `main` when the module loads,
 // implements `HostLocation`, the address bar, over the browser's own
@@ -412,5 +379,4 @@ await main().catch((e) => {
   console.error((abort ? "abort: " : "") + message);
   if (typeof process !== "undefined") process.exitCode = abort ? 70 : 1;
 });
-return { "HostLocation": HostLocation, "SystemClipboard": SystemClipboard, "LocalClock": LocalClock, "IndexedDb": IndexedDb };
 })();

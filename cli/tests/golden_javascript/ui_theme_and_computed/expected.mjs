@@ -1,13 +1,5 @@
-const $k0=[1200n,'lay-col'];
-const $k1=[6200n,'bg-t_both_bg'];
-const $k2=[$k0,$k1];
-const $k3=[$k2];
-const $k4=[5,$k3];
-const $k5=[$k4];
-const $k6=[1200n,'lay-row'];
-const $k7=[$k6];
-const $k8=[$k7];
-const $k9=[5,$k8];
+const $k5=[[5,[[[1200n,'lay-col'],[6200n,'bg-t_both_bg']]]]];
+const $k9=[5,[[[1200n,'lay-row']]]];
 const $k10=[[],[],[],[],[],[],[],[],[],[],[],[],[],[],[],[]];
 const $k11=[0,false];
 const $k12=[0,255n,255n,255n];
@@ -49,7 +41,8 @@ function ui_node$stack$npfqdy(config_0){
   const $t3=config_0[2];
   if($t3!==void 0){
     return [[4,$t3,$share(config_0[0]),$share(config_0[1]),current_2,config_0[3],focus_3,events_1]];
-  }else if($t3===void 0){
+  }
+  if($t3===void 0){
     let $t4;
     const $t5=config_0[5];
     if($t5!==void 0){
@@ -61,9 +54,8 @@ function ui_node$stack$npfqdy(config_0){
     }
     const decorative_6=$t4;
     return [[3,$pieceOf(config_0,0),$pieceOf(config_0,1),current_2,decorative_6,focus_3,events_1]];
-  }else{
-    $abort('no arm matched');
   }
+  $abort('no arm matched');
 }
 function __cmd_x_main_buri$light(t_0){
   return $k12;
@@ -75,7 +67,7 @@ const $buri$program={main:async ()=>{
 }};
 const $buri$ui={signal:(v)=>$host_HostUi_signal(null,v),write:(id,v)=>{$host_HostUi_write(null,id,v)}};
 var $buri$host;
-const $buri$platform = await (async () => {
+await (async () => {
 $buri$host = () => ({ HostLocation: HostLocation, IndexedDb: IndexedDb, SystemClipboard: SystemClipboard, LocalClock: LocalClock });
 // web's entry adapter. It starts the page's `main` when the module loads,
 // implements `HostLocation`, the address bar, over the browser's own
@@ -246,5 +238,4 @@ await main().catch((e) => {
   console.error((abort ? "abort: " : "") + message);
   if (typeof process !== "undefined") process.exitCode = abort ? 70 : 1;
 });
-return { "HostLocation": HostLocation, "SystemClipboard": SystemClipboard, "LocalClock": LocalClock, "IndexedDb": IndexedDb };
 })();

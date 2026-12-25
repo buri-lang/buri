@@ -1217,6 +1217,9 @@ pub struct Printer {
     /// Pretty output keeps newlines and indentation; `buri build --debug`
     /// wants to be readable and `--release` wants to be small.
     pretty: bool,
+    /// Release-only syntactic compression (`!0`/`!1`, grouped `const`/`let`,
+    /// `;}`, braceless single-statement control flow, `switch` unwrapping).
+    compact: bool,
     depth: usize,
     /// How many expressions enclose the one being printed, and the most so far.
     nesting: usize,
@@ -1224,7 +1227,7 @@ pub struct Printer {
 }
 
 pub fn print(stmts: &[Stmt], pretty: bool) -> String {
-    print_measured(stmts, pretty).0
+    print_measured(stmts, pretty, false).0
 }
 
 /// One expression, printed compactly: what [`print`] writes for it as a
@@ -1233,6 +1236,7 @@ pub fn print_expr(e: &Expr) -> String {
     let mut p = Printer {
         out: String::new(),
         pretty: false,
+        compact: false,
         depth: 0,
         nesting: 0,
         deepest: 0,
@@ -1242,10 +1246,11 @@ pub fn print_expr(e: &Expr) -> String {
 }
 
 /// The printed text, and how deep its expressions nest.
-fn print_measured(stmts: &[Stmt], pretty: bool) -> (String, usize) {
+fn print_measured(stmts: &[Stmt], pretty: bool, compact: bool) -> (String, usize) {
     let mut p = Printer {
         out: String::new(),
         pretty,
+        compact,
         depth: 0,
         nesting: 0,
         deepest: 0,
@@ -1263,7 +1268,8 @@ const DEEPEST: usize = 500;
 /// than [`DEEPEST`], its statement's first-evaluated chain is cut into
 /// `const`s declared before it, which an engine parses one at a time.
 pub fn print_module(stmts: Vec<Stmt>, pretty: bool) -> String {
-    let (out, deepest) = print_measured(&stmts, pretty);
+    let compact = !pretty;
+    let (out, deepest) = print_measured(&stmts, pretty, compact);
     if deepest <= DEEPEST {
         return out;
     }
@@ -1274,7 +1280,40 @@ pub fn print_module(stmts: Vec<Stmt>, pretty: bool) -> String {
         prefix: "$".repeat(longest.unwrap_or_default() + 1),
         next: 0,
     };
-    print(&Unnest(&mut fresh).block(stmts), pretty)
+    print_measured(&Unnest(&mut fresh).block(stmts), pretty, compact).0
+}
+
+/// Prints a module compactly with one `\n` between top-level statements:
+/// keeps test bundles small while preserving unmangled names and
+/// line-per-function stack frames.
+pub fn print_module_lines(stmts: Vec<Stmt>) -> String {
+    let render_lines = |stmts: &[Stmt]| -> (String, usize) {
+        let mut p = Printer {
+            out: String::new(),
+            pretty: false,
+            compact: false,
+            depth: 0,
+            nesting: 0,
+            deepest: 0,
+        };
+        for (i, s) in stmts.iter().enumerate() {
+            if i > 0 {
+                p.out.push('\n');
+            }
+            p.stmt(s);
+        }
+        (p.out, p.deepest)
+    };
+    let (out, deepest) = render_lines(&stmts);
+    if deepest <= DEEPEST {
+        return out;
+    }
+    let longest = raw_ident_runs(&out).map(|(_, i)| i.len()).max();
+    let mut fresh = Fresh {
+        prefix: "$".repeat(longest.unwrap_or_default() + 1),
+        next: 0,
+    };
+    render_lines(&Unnest(&mut fresh).block(stmts)).0
 }
 
 /// Names no part of the program uses: each starts with a run of `$` longer
@@ -1363,8 +1402,80 @@ impl Printer {
     }
 
     fn stmts(&mut self, stmts: &[Stmt]) {
-        for s in stmts {
-            self.stmt(s);
+        if !self.compact {
+            for s in stmts {
+                self.stmt(s);
+            }
+            return;
+        }
+        let mut i = 0usize;
+        while let Some(s) = stmts.get(i) {
+            if let Stmt::Var { kind, name, init } = s {
+                self.nl();
+                self.out.push_str(if *kind == VarKind::Const {
+                    "const "
+                } else {
+                    "let "
+                });
+                self.out.push_str(name);
+                if let Some(e) = init {
+                    self.out.push('=');
+                    self.expr(e, 1);
+                }
+                i = i.saturating_add(1);
+                while let Some(Stmt::Var {
+                    kind: next_kind,
+                    name: next_name,
+                    init: next_init,
+                }) = stmts.get(i)
+                {
+                    if next_kind != kind {
+                        break;
+                    }
+                    self.out.push(',');
+                    self.out.push_str(next_name);
+                    if let Some(e) = next_init {
+                        self.out.push('=');
+                        self.expr(e, 1);
+                    }
+                    i = i.saturating_add(1);
+                }
+                self.out.push(';');
+            } else {
+                self.stmt(s);
+                i = i.saturating_add(1);
+            }
+        }
+    }
+
+    /// Prints statements inside `{ ... }`, eliding the trailing `;` before `}`
+    /// in compact mode.
+    fn stmts_block(&mut self, stmts: &[Stmt]) {
+        self.stmts(stmts);
+        if self.compact
+            && self.out.ends_with(';')
+            && !matches!(stmts.last(), Some(Stmt::Raw(_) | Stmt::RawDecl(_)))
+        {
+            self.out.pop();
+        }
+    }
+
+    /// Prints `kw` followed by `e`, omitting the space when `e` begins with a
+    /// punctuator (`(`, `[`, `{`, `!`, `-`, `+`, `~`, `'`, `"`).
+    fn kw_expr(&mut self, kw: &str, e: &Expr, prec: u8) {
+        self.out.push_str(kw);
+        let space_pos = self.out.len();
+        self.out.push(' ');
+        self.expr(e, prec);
+        if self.compact {
+            if let Some(&first) = self.out.as_bytes().get(space_pos.saturating_add(1)) {
+                if matches!(
+                    first,
+                    b'(' | b'[' | b'{' | b'!' | b'-' | b'+' | b'~' | b'\'' | b'"'
+                ) {
+                    self.out.remove(space_pos);
+                }
+            }
         }
     }
 
@@ -1400,7 +1511,7 @@ impl Printer {
                 self.out.push_str(&params.join(","));
                 self.out.push_str("){");
                 self.depth += 1;
-                self.stmts(body);
+                self.stmts_block(body);
                 self.depth -= 1;
                 self.nl();
                 self.out.push('}');
@@ -1408,10 +1519,7 @@ impl Printer {
             Stmt::Return(e) => {
                 self.nl();
                 match e {
-                    Some(e) => {
-                        self.out.push_str("return ");
-                        self.expr(e, 0);
-                    }
+                    Some(e) => self.kw_expr("return", e, 0),
                     None => self.out.push_str("return"),
                 }
                 self.out.push(';');
@@ -1420,12 +1528,21 @@ impl Printer {
                 self.nl();
                 self.out.push_str("if(");
                 self.expr(cond, 0);
-                self.out.push_str("){");
-                self.depth += 1;
-                self.stmts(then);
-                self.depth -= 1;
-                self.nl();
-                self.out.push('}');
+                self.out.push(')');
+                let braceless_then = self.compact
+                    && matches!(then.as_slice(), [only] if can_omit_braces(only) && (else_.is_empty() || !ends_with_open_if(only)));
+                if braceless_then {
+                    if let [only] = then.as_slice() {
+                        self.stmt(only);
+                    }
+                } else {
+                    self.out.push('{');
+                    self.depth += 1;
+                    self.stmts_block(then);
+                    self.depth -= 1;
+                    self.nl();
+                    self.out.push('}');
+                }
                 if !else_.is_empty() {
                     self.out.push_str("else");
                     // `else if` chains stay flat rather than nesting braces.
@@ -1435,10 +1552,25 @@ impl Printer {
                         self.stmt(only);
                         let inner = std::mem::replace(&mut self.out, saved);
                         self.out.push_str(inner.trim_start());
+                    } else if self.compact
+                        && matches!(else_.as_slice(), [only] if can_omit_braces(only))
+                    {
+                        if let [only] = else_.as_slice() {
+                            let space_pos = self.out.len();
+                            self.out.push(' ');
+                            self.stmt(only);
+                            if let Some(&first) =
+                                self.out.as_bytes().get(space_pos.saturating_add(1))
+                            {
+                                if matches!(first, b'(' | b'[' | b'{') {
+                                    self.out.remove(space_pos);
+                                }
+                            }
+                        }
                     } else {
                         self.out.push('{');
                         self.depth += 1;
-                        self.stmts(else_);
+                        self.stmts_block(else_);
                         self.depth -= 1;
                         self.nl();
                         self.out.push('}');
@@ -1449,12 +1581,19 @@ impl Printer {
                 self.nl();
                 self.out.push_str("while(");
                 self.expr(cond, 0);
-                self.out.push_str("){");
-                self.depth += 1;
-                self.stmts(body);
-                self.depth -= 1;
-                self.nl();
-                self.out.push('}');
+                self.out.push(')');
+                if self.compact && matches!(body.as_slice(), [only] if can_omit_braces(only)) {
+                    if let [only] = body.as_slice() {
+                        self.stmt(only);
+                    }
+                } else {
+                    self.out.push('{');
+                    self.depth += 1;
+                    self.stmts_block(body);
+                    self.depth -= 1;
+                    self.nl();
+                    self.out.push('}');
+                }
             }
             Stmt::Switch { disc, cases } => {
                 self.nl();
@@ -1462,19 +1601,35 @@ impl Printer {
                 self.expr(disc, 0);
                 self.out.push_str("){");
                 self.depth += 1;
-                for (test, body) in cases {
+                let last_idx = cases.len().saturating_sub(1);
+                for (ci, (test, body)) in cases.iter().enumerate() {
                     self.nl();
                     match test {
                         Some(t) => {
-                            self.out.push_str("case ");
-                            self.expr(t, 0);
+                            self.kw_expr("case", t, 0);
                             self.out.push(':');
                         }
                         None => self.out.push_str("default:"),
                     }
                     self.depth += 1;
-                    self.stmts(body);
+                    let mut slice: &[Stmt] = body.as_slice();
+                    if self.compact {
+                        if let [Stmt::Block(inner)] = slice {
+                            if !inner.iter().any(|st| matches!(st, Stmt::Var { .. })) {
+                                slice = inner.as_slice();
+                            }
+                        }
+                        if ci == last_idx && matches!(slice.last(), Some(Stmt::Break)) {
+                            slice = slice
+                                .get(..slice.len().saturating_sub(1))
+                                .unwrap_or_default();
+                        }
+                    }
+                    self.stmts(slice);
                     self.depth -= 1;
+                }
+                if self.compact && self.out.ends_with(';') {
+                    self.out.pop();
                 }
                 self.depth -= 1;
                 self.nl();
@@ -1495,8 +1650,7 @@ impl Printer {
             }
             Stmt::Throw(e) => {
                 self.nl();
-                self.out.push_str("throw ");
-                self.expr(e, 0);
+                self.kw_expr("throw", e, 0);
                 self.out.push(';');
             }
             Stmt::Break => {
@@ -1511,7 +1665,7 @@ impl Printer {
                 self.nl();
                 self.out.push('{');
                 self.depth += 1;
-                self.stmts(body);
+                self.stmts_block(body);
                 self.depth -= 1;
                 self.nl();
                 self.out.push('}');
@@ -1542,11 +1696,13 @@ impl Printer {
 
     fn expr_unmeasured(&mut self, e: &Expr, parent_prec: u8) {
         // A number is spelled once, for its binding and its text.
+        // In compact mode, `!0` / `!1` is a unary expression (precedence 13).
         let (prec, number_text) = match e {
             Expr::Num(F64(n)) => {
                 let text = number(*n);
                 (number_prec(*n, &text), text)
             }
+            Expr::Bool(_) if self.compact => (13, String::new()),
             _ => (e.prec(), String::new()),
         };
         let paren = prec < parent_prec;
@@ -1560,7 +1716,17 @@ impl Printer {
                 self.out.push('n');
             }
             Expr::Str(s) => quote(&mut self.out, s),
-            Expr::Bool(b) => self.out.push_str(if *b { "true" } else { "false" }),
+            Expr::Bool(b) => self.out.push_str(if self.compact {
+                if *b {
+                    "!0"
+                } else {
+                    "!1"
+                }
+            } else if *b {
+                "true"
+            } else {
+                "false"
+            }),
             Expr::Null => self.out.push_str("null"),
             Expr::Undefined => self.out.push_str("void 0"),
             Expr::Ident(name) => self.out.push_str(name),
@@ -1630,8 +1796,18 @@ impl Printer {
                 if needs_space {
                     self.out.push(' ');
                 }
-                // Left-associative, so the right operand binds one tighter.
-                self.expr(rhs, p + 1);
+                // Left-associative, so the right operand binds one tighter,
+                // except for strictly associative bitwise/logical ops.
+                let rhs_prec = if self.compact
+                    && matches!(
+                        op,
+                        BinOp::And | BinOp::Or | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor
+                    ) {
+                    p
+                } else {
+                    p + 1
+                };
+                self.expr(rhs, rhs_prec);
             }
             Expr::Await(e) => {
                 self.out.push_str("await ");
@@ -1655,7 +1831,11 @@ impl Printer {
                 is_async,
             } => {
                 if *is_async {
-                    self.out.push_str("async ");
+                    if self.compact && params.len() != 1 {
+                        self.out.push_str("async");
+                    } else {
+                        self.out.push_str("async ");
+                    }
                 }
                 self.arrow_params(params);
                 self.out.push_str("=>");
@@ -1674,12 +1854,16 @@ impl Printer {
                 is_async,
             } => {
                 if *is_async {
-                    self.out.push_str("async ");
+                    if self.compact && params.len() != 1 {
+                        self.out.push_str("async");
+                    } else {
+                        self.out.push_str("async ");
+                    }
                 }
                 self.arrow_params(params);
                 self.out.push_str("=>{");
                 self.depth += 1;
-                self.stmts(body);
+                self.stmts_block(body);
                 self.depth -= 1;
                 self.nl();
                 self.out.push('}');
@@ -1710,6 +1894,34 @@ impl Printer {
             self.out.push_str(&params.join(","));
             self.out.push(')');
         }
+    }
+}
+
+/// Whether `s` is legal as the braceless single-statement body of `if`/`else`/`while`.
+fn can_omit_braces(s: &Stmt) -> bool {
+    !matches!(
+        s,
+        Stmt::Var { .. } | Stmt::Func { .. } | Stmt::Raw(_) | Stmt::RawDecl(_) | Stmt::Block(_)
+    )
+}
+
+/// Whether `s`, when printed without braces as the `then` branch of an `if`
+/// that has an `else`, would leave a dangling `if` that captures the `else`.
+fn ends_with_open_if(s: &Stmt) -> bool {
+    match s {
+        Stmt::If { else_, .. } => {
+            if else_.is_empty() {
+                true
+            } else if let [only] = else_.as_slice() {
+                can_omit_braces(only) && ends_with_open_if(only)
+            } else {
+                false
+            }
+        }
+        Stmt::While { body, .. } => {
+            matches!(body.as_slice(), [only] if can_omit_braces(only) && ends_with_open_if(only))
+        }
+        _ => false,
     }
 }
 
@@ -1909,8 +2121,9 @@ pub fn minify_live(
             other => Fold(&HashMap::default()).stmt(other),
         });
         // Last, so that two instances which only became the same through
-        // folding and inlining are still seen as the same.
-        stmts = merge_identical(stmts, roots, places, None);
+        // folding and inlining — including alpha-equivalent functions and
+        // mutually recursive pairs — are merged to a fixed point.
+        stmts = merge_identical_deep(stmts, roots, places);
     }
     stmts = eliminate_dead(stmts, roots);
     lower_places(&mut stmts, places);
@@ -2099,7 +2312,26 @@ impl Rewrite for Fold<'_> {
                         target: Box::new(take(target)),
                         value: Box::new(Expr::cond(cond, take(a), take(b))),
                     }),
-                    _ => Stmt::If { cond, then, else_ },
+                    _ => {
+                        // When `then` always exits and `else_` has no direct
+                        // `const`/`let` bindings that could collide with the
+                        // enclosing block, flatten `else_` after the `if`.
+                        if !else_.is_empty()
+                            && always_exits(&then)
+                            && !else_.iter().any(|st| matches!(st, Stmt::Var { .. }))
+                        {
+                            let mut flat = Vec::with_capacity(else_.len().saturating_add(1));
+                            flat.push(Stmt::If {
+                                cond,
+                                then,
+                                else_: Vec::new(),
+                            });
+                            flat.extend(else_);
+                            Stmt::Block(flat)
+                        } else {
+                            Stmt::If { cond, then, else_ }
+                        }
+                    }
                 }
             }
             Stmt::While { cond, body } => {
@@ -2140,6 +2372,34 @@ impl Rewrite for Fold<'_> {
                 break;
             }
         }
+        // Collapse trailing `if (c) { return a; } return b;` chains into
+        // `return c ? a : b;`.
+        while out.len() >= 2 {
+            let collapsible = matches!(
+                (out.get(out.len().saturating_sub(2)), out.last()),
+                (
+                    Some(Stmt::If {
+                        then,
+                        else_,
+                        ..
+                    }),
+                    Some(Stmt::Return(Some(_)))
+                ) if else_.is_empty() && matches!(then.as_slice(), [Stmt::Return(Some(_))])
+            );
+            if !collapsible {
+                break;
+            }
+            let Some(Stmt::Return(Some(alt))) = out.pop() else {
+                break;
+            };
+            let Some(Stmt::If { cond, mut then, .. }) = out.pop() else {
+                break;
+            };
+            let Some(Stmt::Return(Some(cons))) = then.pop() else {
+                break;
+            };
+            out.push(Stmt::Return(Some(Expr::cond(cond, cons, alt))));
+        }
         out
     }
 
@@ -2151,12 +2411,21 @@ impl Rewrite for Fold<'_> {
         // that the backend gets them at construction and this pass gets them
         // again once its operands have folded.
         match simplified(e.map_children(self)) {
-            Expr::Call { callee, args } => {
+            Expr::Call { callee, mut args } => {
                 // `Math.trunc` of something already known. Integer division emits
                 // one of these, so this is what finishes folding `18 / 3`.
                 if let [Expr::Num(F64(n))] = &args[..] {
                     if callee.same_as(&Expr::member(Expr::ident("Math"), "trunc")) {
                         return Expr::Num(F64(n.trunc()));
+                    }
+                }
+                // `$str_format(c, t)` is the identity `t` whenever `c` is pure.
+                if args.len() == 2
+                    && matches!(callee.as_ref(), Expr::Ident(name) if name == "$str_format")
+                    && args.first().is_some_and(Expr::is_pure)
+                {
+                    if let Some(t) = args.pop() {
+                        return t;
                     }
                 }
                 Expr::Call { callee, args }
@@ -3780,7 +4049,7 @@ impl Rewrite for Extract<'_> {
 /// The bound matters for more than termination: `two_checkouts_of_one_tree_build_identical_bytes`
 /// compares bytes, so the number of rounds has to be a property of the input
 /// rather than of anything that varies between runs.
-const CLEANUP_ROUNDS: usize = 4;
+const CLEANUP_ROUNDS: usize = 8;
 
 /// Runs folding and local cleanup over one top-level function's body, to a
 /// fixed point.
@@ -4044,6 +4313,600 @@ fn merge_identical(
     out
 }
 
+/// Runs alpha-equivalence function merging and 2-node mutually recursive SCC
+/// merging to a fixed point.
+fn merge_identical_deep(mut stmts: Vec<Stmt>, roots: &[String], places: &Places) -> Vec<Stmt> {
+    for _ in 0..16 {
+        let before = stmts.len();
+        stmts = merge_identical_alpha(stmts, roots, places);
+        stmts = merge_identical_sccs(stmts, roots, places);
+        if stmts.len() == before {
+            break;
+        }
+    }
+    stmts
+}
+
+/// Owned canonical form of a `Stmt::Func` with parameters, scoped locals,
+/// self-calls, and optional SCC peer calls replaced by positional names.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct CanonFunc {
+    params: usize,
+    body: Vec<Stmt>,
+    is_async: bool,
+}
+
+struct Canonicalizer<'a> {
+    self_name: &'a str,
+    scc: &'a [(&'a str, usize)],
+    scopes: Vec<HashMap<String, String>>,
+    next_local: usize,
+}
+
+impl<'a> Canonicalizer<'a> {
+    fn func(
+        name: &'a str,
+        params: &[String],
+        body: &[Stmt],
+        is_async: bool,
+        scc: &'a [(&'a str, usize)],
+    ) -> CanonFunc {
+        let mut param_scope = HashMap::default();
+        for (i, p) in params.iter().enumerate() {
+            param_scope.insert(p.clone(), format!("$p{i}"));
+        }
+        let mut c = Canonicalizer {
+            self_name: name,
+            scc,
+            scopes: vec![param_scope],
+            next_local: 0,
+        };
+        let body = c.stmts(body);
+        CanonFunc {
+            params: params.len(),
+            body,
+            is_async,
+        }
+    }
+
+    fn fresh_local(&mut self) -> String {
+        let id = self.next_local;
+        self.next_local = self.next_local.saturating_add(1);
+        format!("$l{id}")
+    }
+
+    fn bind(&mut self, orig: &str) -> String {
+        let canon = self.fresh_local();
+        if let Some(top) = self.scopes.last_mut() {
+            top.insert(orig.to_string(), canon.clone());
+        }
+        canon
+    }
+
+    fn lookup(&self, name: &str) -> String {
+        for scope in self.scopes.iter().rev() {
+            if let Some(mapped) = scope.get(name) {
+                return mapped.clone();
+            }
+        }
+        for &(peer, slot) in self.scc {
+            if peer == name {
+                return format!("$scc{slot}");
+            }
+        }
+        if name == self.self_name {
+            return String::from("$self");
+        }
+        name.to_string()
+    }
+
+    fn scoped_stmts(&mut self, stmts: &[Stmt]) -> Vec<Stmt> {
+        self.scopes.push(HashMap::default());
+        let out = self.stmts(stmts);
+        self.scopes.pop();
+        out
+    }
+
+    fn stmts(&mut self, stmts: &[Stmt]) -> Vec<Stmt> {
+        stmts.iter().map(|s| self.stmt(s)).collect()
+    }
+
+    fn stmt(&mut self, s: &Stmt) -> Stmt {
+        match s {
+            Stmt::Var { kind, name, init } => {
+                let init = init.as_ref().map(|e| self.expr(e));
+                let canon = self.bind(name);
+                Stmt::Var {
+                    kind: *kind,
+                    name: canon,
+                    init,
+                }
+            }
+            Stmt::Func {
+                name,
+                params,
+                body,
+                is_async,
+            } => {
+                let canon = self.bind(name);
+                self.scopes.push(HashMap::default());
+                let params = params.iter().map(|p| self.bind(p)).collect();
+                let body = self.stmts(body);
+                self.scopes.pop();
+                Stmt::Func {
+                    name: canon,
+                    params,
+                    body,
+                    is_async: *is_async,
+                }
+            }
+            Stmt::Return(e) => Stmt::Return(e.as_ref().map(|x| self.expr(x))),
+            Stmt::If { cond, then, else_ } => Stmt::If {
+                cond: self.expr(cond),
+                then: self.scoped_stmts(then),
+                else_: self.scoped_stmts(else_),
+            },
+            Stmt::While { cond, body } => Stmt::While {
+                cond: self.expr(cond),
+                body: self.scoped_stmts(body),
+            },
+            Stmt::Switch { disc, cases } => {
+                let disc = self.expr(disc);
+                self.scopes.push(HashMap::default());
+                let cases = cases
+                    .iter()
+                    .map(|(l, b)| (l.as_ref().map(|x| self.expr(x)), self.stmts(b)))
+                    .collect();
+                self.scopes.pop();
+                Stmt::Switch { disc, cases }
+            }
+            Stmt::Expr(e) => Stmt::Expr(self.expr(e)),
+            Stmt::Throw(e) => Stmt::Throw(self.expr(e)),
+            Stmt::Break => Stmt::Break,
+            Stmt::Continue => Stmt::Continue,
+            Stmt::Block(b) => Stmt::Block(self.scoped_stmts(b)),
+            Stmt::ExportDefault(e) => Stmt::ExportDefault(self.expr(e)),
+            Stmt::Raw(r) => Stmt::Raw(r.clone()),
+            Stmt::RawDecl(d) => Stmt::RawDecl(d),
+        }
+    }
+
+    fn expr(&mut self, e: &Expr) -> Expr {
+        match e {
+            Expr::Ident(n) => Expr::Ident(self.lookup(n)),
+            Expr::Num(n) => Expr::Num(*n),
+            Expr::BigInt(s) => Expr::BigInt(s.clone()),
+            Expr::Str(s) => Expr::Str(s.clone()),
+            Expr::Bool(b) => Expr::Bool(*b),
+            Expr::Null => Expr::Null,
+            Expr::Undefined => Expr::Undefined,
+            Expr::Array(xs) => Expr::Array(xs.iter().map(|x| self.expr(x)).collect()),
+            Expr::Object(fs) => {
+                Expr::Object(fs.iter().map(|(k, v)| (k.clone(), self.expr(v))).collect())
+            }
+            Expr::Member { obj, prop } => Expr::Member {
+                obj: Box::new(self.expr(obj)),
+                prop: prop.clone(),
+            },
+            Expr::Index { obj, index } => Expr::Index {
+                obj: Box::new(self.expr(obj)),
+                index: Box::new(self.expr(index)),
+            },
+            Expr::Call { callee, args } => Expr::Call {
+                callee: Box::new(self.expr(callee)),
+                args: args.iter().map(|a| self.expr(a)).collect(),
+            },
+            Expr::Unary { op, operand } => Expr::Unary {
+                op: *op,
+                operand: Box::new(self.expr(operand)),
+            },
+            Expr::Binary { op, lhs, rhs } => Expr::Binary {
+                op: *op,
+                lhs: Box::new(self.expr(lhs)),
+                rhs: Box::new(self.expr(rhs)),
+            },
+            Expr::Cond { test, cons, alt } => Expr::Cond {
+                test: Box::new(self.expr(test)),
+                cons: Box::new(self.expr(cons)),
+                alt: Box::new(self.expr(alt)),
+            },
+            Expr::Assign { target, value } => Expr::Assign {
+                target: Box::new(self.expr(target)),
+                value: Box::new(self.expr(value)),
+            },
+            Expr::Arrow {
+                params,
+                body,
+                is_async,
+            } => {
+                self.scopes.push(HashMap::default());
+                let params = params.iter().map(|p| self.bind(p)).collect();
+                let body = Box::new(self.expr(body));
+                self.scopes.pop();
+                Expr::Arrow {
+                    params,
+                    body,
+                    is_async: *is_async,
+                }
+            }
+            Expr::ArrowBlock {
+                params,
+                body,
+                is_async,
+            } => {
+                self.scopes.push(HashMap::default());
+                let params = params.iter().map(|p| self.bind(p)).collect();
+                let body = self.stmts(body);
+                self.scopes.pop();
+                Expr::ArrowBlock {
+                    params,
+                    body,
+                    is_async: *is_async,
+                }
+            }
+            Expr::Await(x) => Expr::Await(Box::new(self.expr(x))),
+            Expr::Spread(x) => Expr::Spread(Box::new(self.expr(x))),
+            Expr::Seq(xs) => Expr::Seq(xs.iter().map(|x| self.expr(x)).collect()),
+        }
+    }
+}
+
+/// Merges alpha-equivalent (and self-recursively equivalent) top-level
+/// functions, preserving distinct abort `places` via `$at$name` wrappers.
+fn merge_identical_alpha(stmts: Vec<Stmt>, roots: &[String], places: &Places) -> Vec<Stmt> {
+    let mut pinned: HashSet<&str> = roots.iter().map(String::as_str).collect();
+    raw_idents(&stmts, &mut pinned);
+
+    let key = |s: &Stmt| -> Option<CanonFunc> {
+        match s {
+            Stmt::Func {
+                name,
+                params,
+                body,
+                is_async,
+            } if !pinned.contains(name.as_str()) => {
+                Some(Canonicalizer::func(name, params, body, *is_async, &[]))
+            }
+            _ => None,
+        }
+    };
+    let n_funcs = stmts
+        .iter()
+        .filter(|s| matches!(s, Stmt::Func { .. }))
+        .count();
+    let keys: Vec<Option<CanonFunc>> = if worth_workers(n_funcs) {
+        crate::parallel::map(stmts.len(), |i| stmts.get(i).and_then(key))
+    } else {
+        stmts.iter().map(key).collect()
+    };
+
+    let mut first: HashMap<CanonFunc, usize> = HashMap::default();
+    let winner: Vec<Option<usize>> = keys
+        .into_iter()
+        .enumerate()
+        .map(|(i, k)| {
+            let k = k?;
+            match first.get(&k) {
+                Some(&w) => Some(w),
+                None => {
+                    first.insert(k, i);
+                    None
+                }
+            }
+        })
+        .collect();
+    drop(first);
+    drop(pinned);
+
+    let names: Vec<&str> = stmts
+        .iter()
+        .map(|s| match s {
+            Stmt::Func { name, .. } => name.as_str(),
+            _ => "",
+        })
+        .collect();
+    let name_of = |i: usize| names.get(i).copied().unwrap_or_default();
+    let places_of = |i: usize| places.of.get(name_of(i)).map_or(&[][..], Vec::as_slice);
+
+    let mut shared: HashSet<usize> = HashSet::default();
+    let mut kept: HashMap<usize, Vec<usize>> = HashMap::default();
+    let same: Vec<Option<usize>> = winner
+        .iter()
+        .enumerate()
+        .map(|(i, w)| {
+            let w = (*w)?;
+            let keepers = kept.entry(w).or_insert_with(|| vec![w]);
+            match keepers.iter().find(|&&j| places_of(j) == places_of(i)) {
+                Some(&t) => Some(t),
+                None => {
+                    keepers.push(i);
+                    shared.insert(w);
+                    None
+                }
+            }
+        })
+        .collect();
+    drop(kept);
+    let mut alias: HashMap<String, String> = HashMap::default();
+    for (i, t) in same.iter().enumerate() {
+        let Some(t) = *t else { continue };
+        alias.insert(name_of(i).to_string(), name_of(t).to_string());
+    }
+    drop(names);
+    if alias.is_empty() && shared.is_empty() {
+        return stmts;
+    }
+
+    let mut body_of: HashMap<usize, String> = HashMap::default();
+    let mut out = Vec::with_capacity(stmts.len());
+    for (i, s) in stmts.into_iter().enumerate() {
+        if same.get(i).copied().flatten().is_some() {
+            continue;
+        }
+        let w = winner.get(i).copied().flatten().unwrap_or(i);
+        let Stmt::Func {
+            name,
+            params,
+            body,
+            is_async,
+        } = s
+        else {
+            out.push(s);
+            continue;
+        };
+        if !shared.contains(&w) {
+            out.push(Stmt::Func {
+                name,
+                params,
+                body,
+                is_async,
+            });
+            continue;
+        }
+        let mine = places.of.get(name.as_str()).map_or(&[][..], Vec::as_slice);
+        let callee = match body_of.get(&w) {
+            Some(callee) => callee.clone(),
+            None => {
+                let callee = format!("$at${name}");
+                let mut all = params.clone();
+                all.extend((0..mine.len()).map(place_param));
+                out.push(Stmt::Func {
+                    name: callee.clone(),
+                    params: all,
+                    body,
+                    is_async,
+                });
+                body_of.insert(w, callee.clone());
+                callee
+            }
+        };
+        let args = params
+            .iter()
+            .map(Expr::ident)
+            .chain(
+                mine.iter()
+                    .map(|&at| Expr::Str(places.sites.place(at).unwrap_or_default())),
+            )
+            .collect();
+        out.push(Stmt::Func {
+            name,
+            params,
+            body: vec![Stmt::Return(Some(Expr::Call {
+                callee: Box::new(Expr::Ident(callee)),
+                args,
+            }))],
+            is_async,
+        });
+    }
+    if !alias.is_empty() {
+        rename_idents(&mut out, &mut |name| {
+            if let Some(winner) = alias.get(name.as_str()) {
+                name.clone_from(winner);
+            }
+        });
+    }
+    out
+}
+
+/// Merges isomorphic 2-node mutually recursive function pairs (common in
+/// monomorphized tree/map split-insert helpers).
+fn merge_identical_sccs(stmts: Vec<Stmt>, roots: &[String], places: &Places) -> Vec<Stmt> {
+    let mut pinned: HashSet<&str> = roots.iter().map(String::as_str).collect();
+    raw_idents(&stmts, &mut pinned);
+
+    let mut fn_index: HashMap<&str, usize> = HashMap::default();
+    let mut fn_stmts: Vec<usize> = Vec::new();
+    for (idx, s) in stmts.iter().enumerate() {
+        if let Stmt::Func { name, .. } = s {
+            if !pinned.contains(name.as_str()) {
+                fn_index.insert(name.as_str(), fn_stmts.len());
+                fn_stmts.push(idx);
+            }
+        }
+    }
+    if fn_stmts.len() < 4 {
+        return stmts;
+    }
+
+    // Build adjacency list over non-pinned functions.
+    let mut adj: Vec<Vec<usize>> = Vec::with_capacity(fn_stmts.len());
+    for &stmt_idx in &fn_stmts {
+        let mut refs = HashSet::default();
+        if let Some(s) = stmts.get(stmt_idx) {
+            collect_idents_in(s, &mut refs);
+        }
+        let mut edges: Vec<usize> = refs
+            .into_iter()
+            .filter_map(|n| fn_index.get(n).copied())
+            .collect();
+        edges.sort_unstable();
+        edges.dedup();
+        adj.push(edges);
+    }
+
+    // Iterative Tarjan SCC to avoid deep recursion on large graphs.
+    let n = fn_stmts.len();
+    let mut index_counter = 0usize;
+    let mut indices = vec![usize::MAX; n];
+    let mut lowlink = vec![0usize; n];
+    let mut on_stack = vec![false; n];
+    let mut stack: Vec<usize> = Vec::new();
+    let mut sccs: Vec<Vec<usize>> = Vec::new();
+
+    for start in 0..n {
+        if indices.get(start).copied().unwrap_or(0) != usize::MAX {
+            continue;
+        }
+        let mut call_stack: Vec<(usize, usize)> = vec![(start, 0)];
+        while let Some((v, ei)) = call_stack.pop() {
+            if ei == 0 {
+                if let Some(slot) = indices.get_mut(v) {
+                    *slot = index_counter;
+                }
+                if let Some(slot) = lowlink.get_mut(v) {
+                    *slot = index_counter;
+                }
+                index_counter = index_counter.saturating_add(1);
+                stack.push(v);
+                if let Some(slot) = on_stack.get_mut(v) {
+                    *slot = true;
+                }
+            }
+            let edge_count = adj.get(v).map_or(0, Vec::len);
+            if ei < edge_count {
+                call_stack.push((v, ei.saturating_add(1)));
+                let Some(&w) = adj.get(v).and_then(|e| e.get(ei)) else {
+                    continue;
+                };
+                if indices.get(w).copied().unwrap_or(0) == usize::MAX {
+                    call_stack.push((w, 0));
+                } else if on_stack.get(w).copied().unwrap_or(false) {
+                    let wi = indices.get(w).copied().unwrap_or(0);
+                    if let Some(lv) = lowlink.get_mut(v) {
+                        if wi < *lv {
+                            *lv = wi;
+                        }
+                    }
+                }
+            } else {
+                if let Some(&(parent, _)) = call_stack.last() {
+                    let lv = lowlink.get(v).copied().unwrap_or(0);
+                    if let Some(lp) = lowlink.get_mut(parent) {
+                        if lv < *lp {
+                            *lp = lv;
+                        }
+                    }
+                }
+                if lowlink.get(v).copied() == indices.get(v).copied() {
+                    let mut comp = Vec::new();
+                    while let Some(w) = stack.pop() {
+                        if let Some(slot) = on_stack.get_mut(w) {
+                            *slot = false;
+                        }
+                        comp.push(w);
+                        if w == v {
+                            break;
+                        }
+                    }
+                    if comp.len() == 2 {
+                        comp.sort_unstable();
+                        sccs.push(comp);
+                    }
+                }
+            }
+        }
+    }
+
+    if sccs.len() < 2 {
+        return stmts;
+    }
+
+    // Sort SCCs by declaration order for deterministic winner selection.
+    sccs.sort_unstable();
+
+    let fn_parts = |fn_i: usize| -> Option<(&str, &[String], &[Stmt], bool)> {
+        let &stmt_idx = fn_stmts.get(fn_i)?;
+        match stmts.get(stmt_idx)? {
+            Stmt::Func {
+                name,
+                params,
+                body,
+                is_async,
+            } => Some((name.as_str(), params.as_slice(), body.as_slice(), *is_async)),
+            _ => None,
+        }
+    };
+
+    let mut seen: HashMap<(CanonFunc, CanonFunc), (usize, usize)> = HashMap::default();
+    let mut drop_stmt: HashSet<usize> = HashSet::default();
+    let mut alias: HashMap<String, String> = HashMap::default();
+
+    for comp in sccs {
+        let [a, b] = comp.as_slice() else { continue };
+        let (Some((na, pa, ba, aa)), Some((nb, pb, bb, ab))) = (fn_parts(*a), fn_parts(*b)) else {
+            continue;
+        };
+        let scc_ab = [(na, 0), (nb, 1)];
+        let key_ab = (
+            Canonicalizer::func(na, pa, ba, aa, &scc_ab),
+            Canonicalizer::func(nb, pb, bb, ab, &scc_ab),
+        );
+        let scc_ba = [(nb, 0), (na, 1)];
+        let key_ba = (
+            Canonicalizer::func(nb, pb, bb, ab, &scc_ba),
+            Canonicalizer::func(na, pa, ba, aa, &scc_ba),
+        );
+
+        let matched = if let Some(&(wa, wb)) = seen.get(&key_ab) {
+            Some(((wa, wb), (*a, *b)))
+        } else if let Some(&(wa, wb)) = seen.get(&key_ba) {
+            Some(((wa, wb), (*b, *a)))
+        } else {
+            seen.insert(key_ab, (*a, *b));
+            None
+        };
+
+        if let Some(((wa, wb), (la, lb))) = matched {
+            let (Some((wna, _, _, _)), Some((wnb, _, _, _))) = (fn_parts(wa), fn_parts(wb)) else {
+                continue;
+            };
+            let (Some((lna, _, _, _)), Some((lnb, _, _, _))) = (fn_parts(la), fn_parts(lb)) else {
+                continue;
+            };
+            let pa_w = places.of.get(wna).map_or(&[][..], Vec::as_slice);
+            let pb_w = places.of.get(wnb).map_or(&[][..], Vec::as_slice);
+            let pa_l = places.of.get(lna).map_or(&[][..], Vec::as_slice);
+            let pb_l = places.of.get(lnb).map_or(&[][..], Vec::as_slice);
+            if pa_w == pa_l && pb_w == pb_l {
+                alias.insert(lna.to_string(), wna.to_string());
+                alias.insert(lnb.to_string(), wnb.to_string());
+                if let Some(&si) = fn_stmts.get(la) {
+                    drop_stmt.insert(si);
+                }
+                if let Some(&si) = fn_stmts.get(lb) {
+                    drop_stmt.insert(si);
+                }
+            }
+        }
+    }
+
+    if drop_stmt.is_empty() {
+        return stmts;
+    }
+
+    let mut out: Vec<Stmt> = stmts
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, s)| (!drop_stmt.contains(&i)).then_some(s))
+        .collect();
+    rename_idents(&mut out, &mut |name| {
+        if let Some(winner) = alias.get(name.as_str()) {
+            name.clone_from(winner);
+        }
+    });
+    out
+}
+
 /// Where each function's checks were written, for their aborts to name, by
 /// the function's name. Its `k`th check passes the place parameter `$at{k}`,
 /// which names `of[name][k]`: a function that shares its body with a twin
@@ -4245,14 +5108,22 @@ fn reachable(stmts: &[Stmt], roots: &[String]) -> (Vec<bool>, usize) {
     for root in roots {
         refs.name(root);
     }
+    let mut dependents: HashMap<usize, Vec<usize>> = HashMap::default();
+    let mut keep: Vec<bool> = Vec::with_capacity(stmts.len());
     // Anything a non-declaration statement mentions is a root too: those run
-    // for their effect and are never dropped.
-    for s in stmts {
-        if !is_declaration(s) {
+    // for their effect and are never dropped — except a `$Di.push(...)`
+    // descriptor initializer, which is live only when `$Di` itself is reached.
+    for (i, s) in stmts.iter().enumerate() {
+        if is_declaration(s) {
+            keep.push(false);
+        } else if let Some(&decl_idx) = dependent_push_target(s).and_then(|t| declared.get(t)) {
+            dependents.entry(decl_idx).or_default().push(i);
+            keep.push(false);
+        } else {
             refs.stmt(s);
+            keep.push(true);
         }
     }
-    let mut keep: Vec<bool> = stmts.iter().map(|s| !is_declaration(s)).collect();
     while let Some(i) = refs.found.pop() {
         match keep.get_mut(i) {
             Some(live) if !*live => *live = true,
@@ -4264,8 +5135,38 @@ fn reachable(stmts: &[Stmt], roots: &[String]) -> (Vec<bool>, usize) {
             Some(Stmt::RawDecl(decl)) => decl.idents().for_each(|n| refs.name(n)),
             _ => {}
         }
+        if let Some(deps) = dependents.get(&i) {
+            for &dep in deps {
+                if let Some(live) = keep.get_mut(dep) {
+                    if !*live {
+                        *live = true;
+                        if let Some(st) = stmts.get(dep) {
+                            refs.stmt(st);
+                        }
+                    }
+                }
+            }
+        }
     }
     (keep, refs.read)
+}
+
+/// The descriptor name `$Di` when `s` is a top-level `$Di.push(...)`
+/// initializer, which is dead whenever `$Di` itself is unreachable.
+fn dependent_push_target(s: &Stmt) -> Option<&str> {
+    let Stmt::Expr(Expr::Call { callee, .. }) = s else {
+        return None;
+    };
+    let Expr::Member { obj, prop } = callee.as_ref() else {
+        return None;
+    };
+    if prop != "push" {
+        return None;
+    }
+    let Expr::Ident(name) = obj.as_ref() else {
+        return None;
+    };
+    name.starts_with("$D").then_some(name.as_str())
 }
 
 /// The name a top-level declaration binds.
@@ -4528,84 +5429,524 @@ const RESERVED: &[&str] = &[
 ];
 
 /// Renames every declaration the program owns. Top-level names are mangled
-/// globally; a function's parameters and locals are mangled per scope, so
-/// short names are reused freely between functions.
-fn mangle_program(stmts: Vec<Stmt>, roots: &[String]) -> Vec<Stmt> {
-    // Names the runtime reaches by string, plus anything the host needs to
-    // see, must not be renamed.
-    let mut untouchable: HashSet<&str> = roots.iter().map(String::as_str).collect();
-    // Anything verbatim source mentions is out of reach of the renamer: the
-    // runtime is text, not a tree, so its own names stay as they are.
-    raw_idents(&stmts, &mut untouchable);
+/// globally by descending reference frequency; `RawDecl` runtime helpers are
+/// mangled safely without colliding with runtime-internal locals; and each
+/// function's parameters and locals are mangled against only the globals
+/// actually referenced inside that function.
+fn mangle_program(mut stmts: Vec<Stmt>, roots: &[String]) -> Vec<Stmt> {
+    // Hoist `void 0` to `const $void = void 0;` when it appears at least 4
+    // times, so every `void 0` becomes a 1-char identifier once mangled.
+    let mut undef_count = 0usize;
+    for s in &stmts {
+        count_undefined_stmt(s, &mut undef_count);
+    }
+    if undef_count >= 4 {
+        for s in &mut stmts {
+            each_expr_mut(std::slice::from_mut(s), &mut |e| {
+                if matches!(e, Expr::Undefined) {
+                    *e = Expr::Ident(String::from("$void"));
+                }
+            });
+        }
+        stmts.insert(
+            0,
+            Stmt::Var {
+                kind: VarKind::Const,
+                name: String::from("$void"),
+                init: Some(Expr::Undefined),
+            },
+        );
+    }
+
+    // Names the host, chunks, or any `Stmt::Raw` glue (top-level or nested,
+    // such as `$host.flush();` inside `$buri$program`) reach by string must
+    // not be renamed.
+    let mut untouchable: HashSet<String> = roots.iter().cloned().collect();
+    struct RawUntouchable<'a>(&'a mut HashSet<String>);
+    impl<'a> Visit<'a> for RawUntouchable<'_> {
+        fn stmt(&mut self, s: &'a Stmt) {
+            match s {
+                Stmt::Raw(src) => {
+                    for (_, _, ident) in scan_js_idents(src) {
+                        self.0.insert(ident.to_string());
+                    }
+                }
+                Stmt::RawDecl(_) => {}
+                _ => s.visit_children(self),
+            }
+        }
+    }
+    for s in &stmts {
+        RawUntouchable(&mut untouchable).stmt(s);
+    }
     for s in &stmts {
         if let Stmt::RawDecl(decl) = s {
-            untouchable.insert(decl.name);
+            if is_pinned_runtime_name(decl.name) {
+                untouchable.insert(decl.name.to_string());
+            }
         }
     }
+
+    // Scan `RawDecl`s with a lexical JS scanner:
+    // - Non-`$` identifiers inside `RawDecl`s (params, locals, JS built-ins)
+    //   go into `raw_blocked` so no `RawDecl`-referenced global gets a short
+    //   name that could be shadowed by a `RawDecl` local.
+    // - `$`-prefixed identifiers inside `RawDecl`s are marked `raw_touched`
+    //   and counted toward global reference frequencies.
+    let mut raw_blocked: HashSet<String> = HashSet::default();
+    let mut raw_touched: HashSet<String> = HashSet::default();
+    let mut ref_counts: HashMap<String, usize> = HashMap::default();
+
+    for s in &stmts {
+        if let Stmt::RawDecl(decl) = s {
+            raw_touched.insert(decl.name.to_string());
+            for (_, _, ident) in scan_js_idents(decl.src) {
+                if ident.starts_with('$') {
+                    raw_touched.insert(ident.to_string());
+                    *ref_counts.entry(ident.to_string()).or_insert(0) += 1;
+                } else {
+                    raw_blocked.insert(ident.to_string());
+                }
+            }
+        }
+    }
+
+    // Count AST identifier references across all non-raw statements.
+    struct RefCounter<'a>(&'a mut HashMap<String, usize>);
+    impl<'a> Visit<'a> for RefCounter<'_> {
+        fn expr(&mut self, e: &'a Expr) {
+            match e {
+                Expr::Ident(name) => {
+                    *self.0.entry(name.clone()).or_insert(0) += 1;
+                }
+                _ => e.visit_children(self),
+            }
+        }
+        fn stmt(&mut self, s: &'a Stmt) {
+            if !matches!(s, Stmt::Raw(_) | Stmt::RawDecl(_)) {
+                s.visit_children(self);
+            }
+        }
+    }
+    for s in &stmts {
+        RefCounter(&mut ref_counts).stmt(s);
+    }
+
+    // Collect all manglable top-level declarations (AST + non-pinned RawDecls)
+    // and sort by descending reference frequency, tie-broken by AST order.
+    let mut globals_list: Vec<(usize, usize, String, bool)> = Vec::new();
+    let mut seen_decl: HashSet<String> = HashSet::default();
+    for (order, s) in stmts.iter().enumerate() {
+        let name: &str = match s {
+            Stmt::Func { name, .. } | Stmt::Var { name, .. } => name.as_str(),
+            Stmt::RawDecl(decl) => decl.name,
+            _ => continue,
+        };
+        if untouchable.contains(name) || !seen_decl.insert(name.to_string()) {
+            continue;
+        }
+        let count = ref_counts.get(name).copied().unwrap_or(0);
+        let touched_by_raw = raw_touched.contains(name);
+        globals_list.push((count, order, name.to_string(), touched_by_raw));
+    }
+    globals_list.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
 
     let mut map: HashMap<String, String> = HashMap::default();
-    let mut counter = 0usize;
-    for s in &stmts {
-        let (Stmt::Func { name: g, .. } | Stmt::Var { name: g, .. }) = s else {
-            continue;
-        };
-        if untouchable.contains(g.as_str()) {
-            continue;
-        }
-        loop {
-            let candidate = short_name(counter);
-            counter += 1;
-            if RESERVED.contains(&candidate.as_str()) || untouchable.contains(candidate.as_str()) {
-                continue;
+    let mut used_short: HashSet<String> = HashSet::default();
+    let mut normal_counter = 0usize;
+    let mut raw_counter = 0usize;
+    for (_, _, g, touched_by_raw) in globals_list {
+        let candidate = if touched_by_raw {
+            loop {
+                let c = short_name(raw_counter);
+                raw_counter = raw_counter.saturating_add(1);
+                if RESERVED.contains(&c.as_str())
+                    || untouchable.contains(c.as_str())
+                    || raw_blocked.contains(c.as_str())
+                    || used_short.contains(c.as_str())
+                {
+                    continue;
+                }
+                break c;
             }
-            map.insert(g.clone(), candidate);
-            break;
-        }
+        } else {
+            loop {
+                let c = short_name(normal_counter);
+                normal_counter = normal_counter.saturating_add(1);
+                if RESERVED.contains(&c.as_str())
+                    || untouchable.contains(c.as_str())
+                    || used_short.contains(c.as_str())
+                {
+                    continue;
+                }
+                break c;
+            }
+        };
+        used_short.insert(candidate.clone());
+        map.insert(g, candidate);
     }
 
-    // The counter above hands each global a name of its own, so this is a
-    // bijection, and it answers "which global holds this short name" in
-    // constant time — the question every local's search asks, once per
-    // candidate it rejects.
-    let by_short: HashMap<String, String> =
-        map.iter().map(|(k, v)| (v.clone(), k.clone())).collect();
-    let scope = Scope::global(&map, &by_short);
-    // A pool per worker: what one holds is a function of the globals alone,
-    // so which statements a worker happened to rename first changes nothing.
-    each_statement_with(stmts, Pool::default, |pool, s| {
-        Rename {
-            scope: &scope,
-            pool,
+    each_statement(stmts, |s| match s {
+        Stmt::RawDecl(decl) => match rewrite_raw_js(decl.src, &map) {
+            Some(rewritten) => Stmt::Raw(rewritten),
+            None => Stmt::RawDecl(decl),
+        },
+        other => {
+            let blocked = blocked_shorts_for_stmt(&other, &map, &untouchable);
+            let scope = Scope::global(&map, &blocked);
+            Rename { scope: &scope }.stmt(other)
         }
-        .stmt(s)
     })
 }
 
+fn is_pinned_runtime_name(name: &str) -> bool {
+    name.starts_with("$host_HostClock_")
+        || matches!(
+            name,
+            "$ui_sheet"
+                | "$tree_declare_hook"
+                | "$tree_mount_hook"
+                | "$buri$program"
+                | "$buri$ui"
+                | "$buri$host"
+        )
+}
+
+fn count_undefined_stmt(s: &Stmt, out: &mut usize) {
+    struct Undef<'a>(&'a mut usize);
+    impl<'a> Visit<'a> for Undef<'_> {
+        fn expr(&mut self, e: &'a Expr) {
+            if matches!(e, Expr::Undefined) {
+                *self.0 = self.0.saturating_add(1);
+            } else {
+                e.visit_children(self);
+            }
+        }
+        fn stmt(&mut self, s: &'a Stmt) {
+            if !matches!(s, Stmt::Raw(_) | Stmt::RawDecl(_)) {
+                s.visit_children(self);
+            }
+        }
+    }
+    Undef(out).stmt(s);
+}
+
+/// Short names of globals referenced inside `s`, so locals in `s` avoid only
+/// the globals `s` actually uses.
+fn blocked_shorts_for_stmt(
+    s: &Stmt,
+    map: &HashMap<String, String>,
+    untouchable: &HashSet<String>,
+) -> HashSet<String> {
+    let mut idents = HashSet::default();
+    collect_idents_in(s, &mut idents);
+    let mut blocked = HashSet::default();
+    for id in idents {
+        if let Some(short) = map.get(id) {
+            blocked.insert(short.clone());
+        } else if untouchable.contains(id) {
+            blocked.insert(id.to_string());
+        }
+    }
+    blocked
+}
+
+/// Lexical JS identifier scanner that skips `//` and `/* */` comments, string
+/// literals, `/regex/flags` literals, template literal raw text (descending
+/// into `${...}` expressions), `.prop` member accesses, and `{ key: }` keys.
+fn scan_js_idents(src: &str) -> Vec<(usize, usize, &str)> {
+    let mut out = Vec::new();
+    scan_js_range(src, 0, src.len(), &mut out);
+    out
+}
+
+fn scan_js_range<'a>(
+    src: &'a str,
+    start: usize,
+    end: usize,
+    out: &mut Vec<(usize, usize, &'a str)>,
+) {
+    let b = src.as_bytes();
+    let mut i = start;
+    let mut last_sig: u8 = 0;
+    let mut last_word: Option<&str> = None;
+    while i < end {
+        let Some(&c) = b.get(i) else { break };
+        match c {
+            b' ' | b'\t' | b'\r' | b'\n' => {
+                i = i.saturating_add(1);
+            }
+            b'/' if b.get(i.saturating_add(1)) == Some(&b'/') => {
+                i = i.saturating_add(2);
+                while i < end && b.get(i) != Some(&b'\n') {
+                    i = i.saturating_add(1);
+                }
+            }
+            b'/' if b.get(i.saturating_add(1)) == Some(&b'*') => {
+                i = i.saturating_add(2);
+                while i < end {
+                    if b.get(i) == Some(&b'*') && b.get(i.saturating_add(1)) == Some(&b'/') {
+                        i = i.saturating_add(2);
+                        break;
+                    }
+                    i = i.saturating_add(1);
+                }
+            }
+            b'/' if is_regex_prev(last_sig, last_word) => {
+                i = i.saturating_add(1);
+                let mut in_class = false;
+                let mut esc = false;
+                while i < end {
+                    let Some(&ch) = b.get(i) else { break };
+                    i = i.saturating_add(1);
+                    if esc {
+                        esc = false;
+                        continue;
+                    }
+                    match ch {
+                        b'\\' => esc = true,
+                        b'[' => in_class = true,
+                        b']' => in_class = false,
+                        b'/' if !in_class => {
+                            while i < end && b.get(i).is_some_and(u8::is_ascii_alphabetic) {
+                                i = i.saturating_add(1);
+                            }
+                            break;
+                        }
+                        b'\n' => break,
+                        _ => {}
+                    }
+                }
+                last_sig = b')';
+                last_word = None;
+            }
+            b'"' | b'\'' => {
+                let quote = c;
+                i = i.saturating_add(1);
+                let mut esc = false;
+                while i < end {
+                    let Some(&ch) = b.get(i) else { break };
+                    i = i.saturating_add(1);
+                    if !esc && ch == quote {
+                        break;
+                    }
+                    esc = !esc && ch == b'\\';
+                }
+                last_sig = b')';
+                last_word = None;
+            }
+            b'`' => {
+                i = scan_js_template(src, i, end, out);
+                last_sig = b')';
+                last_word = None;
+            }
+            _ if ident_byte(c) == IDENT_START => {
+                let tok_start = i;
+                i = i.saturating_add(1);
+                while i < end && b.get(i).is_some_and(|&ch| ident_byte(ch) != 0) {
+                    i = i.saturating_add(1);
+                }
+                let ident = src.get(tok_start..i).unwrap_or_default();
+                let mut look = i;
+                while look < end
+                    && b.get(look)
+                        .is_some_and(|&ch| matches!(ch, b' ' | b'\t' | b'\r' | b'\n'))
+                {
+                    look = look.saturating_add(1);
+                }
+                let next_sig = b.get(look).copied().unwrap_or(0);
+                let is_member = last_sig == b'.';
+                let is_obj_key = matches!(last_sig, b'{' | b',') && next_sig == b':';
+                if !is_member && !is_obj_key {
+                    out.push((tok_start, i, ident));
+                }
+                last_sig = c;
+                last_word = Some(ident);
+            }
+            _ => {
+                last_sig = c;
+                last_word = None;
+                i = i.saturating_add(1);
+            }
+        }
+    }
+}
+
+fn scan_js_template<'a>(
+    src: &'a str,
+    start: usize,
+    end: usize,
+    out: &mut Vec<(usize, usize, &'a str)>,
+) -> usize {
+    let b = src.as_bytes();
+    let mut i = start.saturating_add(1);
+    let mut esc = false;
+    while i < end {
+        let Some(&c) = b.get(i) else { break };
+        if esc {
+            esc = false;
+            i = i.saturating_add(1);
+            continue;
+        }
+        match c {
+            b'\\' => {
+                esc = true;
+                i = i.saturating_add(1);
+            }
+            b'`' => return i.saturating_add(1),
+            b'$' if b.get(i.saturating_add(1)) == Some(&b'{') => {
+                let expr_start = i.saturating_add(2);
+                i = expr_start;
+                let mut depth = 1usize;
+                while i < end && depth > 0 {
+                    let Some(&ch) = b.get(i) else { break };
+                    match ch {
+                        b'"' | b'\'' => {
+                            let q = ch;
+                            i = i.saturating_add(1);
+                            let mut s_esc = false;
+                            while i < end {
+                                let Some(&sc) = b.get(i) else { break };
+                                i = i.saturating_add(1);
+                                if !s_esc && sc == q {
+                                    break;
+                                }
+                                s_esc = !s_esc && sc == b'\\';
+                            }
+                        }
+                        b'`' => {
+                            i = scan_js_template(src, i, end, out);
+                        }
+                        b'/' if b.get(i.saturating_add(1)) == Some(&b'/') => {
+                            while i < end && b.get(i) != Some(&b'\n') {
+                                i = i.saturating_add(1);
+                            }
+                        }
+                        b'/' if b.get(i.saturating_add(1)) == Some(&b'*') => {
+                            i = i.saturating_add(2);
+                            while i < end {
+                                if b.get(i) == Some(&b'*')
+                                    && b.get(i.saturating_add(1)) == Some(&b'/')
+                                {
+                                    i = i.saturating_add(2);
+                                    break;
+                                }
+                                i = i.saturating_add(1);
+                            }
+                        }
+                        b'{' => {
+                            depth = depth.saturating_add(1);
+                            i = i.saturating_add(1);
+                        }
+                        b'}' => {
+                            depth = depth.saturating_sub(1);
+                            if depth == 0 {
+                                scan_js_range(src, expr_start, i, out);
+                            }
+                            i = i.saturating_add(1);
+                        }
+                        _ => i = i.saturating_add(1),
+                    }
+                }
+            }
+            _ => i = i.saturating_add(1),
+        }
+    }
+    end
+}
+
+fn is_regex_prev(last_sig: u8, last_word: Option<&str>) -> bool {
+    if last_sig == 0 {
+        return true;
+    }
+    if matches!(
+        last_sig,
+        b'(' | b','
+            | b'='
+            | b':'
+            | b'['
+            | b'!'
+            | b'&'
+            | b'|'
+            | b'?'
+            | b'{'
+            | b'}'
+            | b';'
+            | b'^'
+            | b'~'
+            | b'+'
+            | b'-'
+            | b'*'
+            | b'%'
+            | b'<'
+            | b'>'
+    ) {
+        return true;
+    }
+    matches!(
+        last_word,
+        Some(
+            "return"
+                | "throw"
+                | "case"
+                | "in"
+                | "of"
+                | "typeof"
+                | "void"
+                | "delete"
+                | "await"
+                | "yield"
+                | "else"
+                | "do"
+                | "new"
+        )
+    )
+}
+
+/// Rewrites `$`-prefixed global references in a `RawDecl` source string using
+/// `map`. Returns `None` if no token changed.
+fn rewrite_raw_js(src: &str, map: &HashMap<String, String>) -> Option<String> {
+    let mut edits: Vec<(usize, usize, &str)> = Vec::new();
+    for (start, end, ident) in scan_js_idents(src) {
+        if ident.starts_with('$') {
+            if let Some(short) = map.get(ident) {
+                edits.push((start, end, short.as_str()));
+            }
+        }
+    }
+    if edits.is_empty() {
+        return None;
+    }
+    edits.sort_unstable_by_key(|(start, _, _)| *start);
+    let mut out = String::with_capacity(src.len());
+    let mut cursor = 0usize;
+    for (start, end, short) in edits {
+        if start < cursor {
+            continue;
+        }
+        out.push_str(src.get(cursor..start).unwrap_or_default());
+        out.push_str(short);
+        cursor = end;
+    }
+    out.push_str(src.get(cursor..).unwrap_or_default());
+    Some(out)
+}
+
 /// The names in scope while one body is renamed.
-///
-/// Layered rather than one map per scope. The whole program's globals used to
-/// be copied into every function, and again into every block, loop, `switch`
-/// case and arrow inside it — one copy per scope of a map with an entry per
-/// declaration in the program — and the search for a free local name then
-/// scanned that copy once per candidate it rejected. Locals are the only part
-/// that differs between scopes, so they are the only part that is copied.
 struct Scope<'a> {
     globals: &'a HashMap<String, String>,
-    /// Which global each global short name stands for.
-    by_short: &'a HashMap<String, String>,
+    /// Short names of globals actually referenced in this top-level statement.
+    blocked: &'a HashSet<String>,
     locals: HashMap<String, String>,
     /// The short names this scope's locals hold.
     local_names: HashSet<String>,
 }
 
 impl<'a> Scope<'a> {
-    fn global(
-        globals: &'a HashMap<String, String>,
-        by_short: &'a HashMap<String, String>,
-    ) -> Scope<'a> {
+    fn global(globals: &'a HashMap<String, String>, blocked: &'a HashSet<String>) -> Scope<'a> {
         Scope {
             globals,
-            by_short,
+            blocked,
             locals: HashMap::default(),
             local_names: HashSet::default(),
         }
@@ -4616,7 +5957,7 @@ impl<'a> Scope<'a> {
     fn nested(&self) -> Scope<'a> {
         Scope {
             globals: self.globals,
-            by_short: self.by_short,
+            blocked: self.blocked,
             locals: self.locals.clone(),
             local_names: self.local_names.clone(),
         }
@@ -4632,40 +5973,10 @@ impl<'a> Scope<'a> {
     }
 }
 
-/// The candidate names, in counter order, that no global holds.
-///
-/// Every scope numbers its locals from zero, so every one of them walks the
-/// same prefix of the counter before it reaches a name the globals have left
-/// free. Walking it once and keeping the answers is what turns that prefix
-/// from a scan of the whole program, per local, per scope, into an index.
-#[derive(Default)]
-struct Pool {
-    names: Vec<String>,
-    /// Where the walk that built `names` stopped.
-    next: usize,
-}
-
-impl Pool {
-    fn at(&mut self, i: usize, by_short: &HashMap<String, String>) -> String {
-        loop {
-            if let Some(name) = self.names.get(i) {
-                return name.clone();
-            }
-            let candidate = short_name(self.next);
-            self.next += 1;
-            if RESERVED.contains(&candidate.as_str()) || by_short.contains_key(&candidate) {
-                continue;
-            }
-            self.names.push(candidate);
-        }
-    }
-}
-
 /// Renames the names one scope can see, opening a fresh scope at each function
 /// and arrow.
 struct Rename<'r, 'a> {
     scope: &'r Scope<'a>,
-    pool: &'r mut Pool,
 }
 
 impl<'a> Rename<'_, 'a> {
@@ -4675,7 +5986,7 @@ impl<'a> Rename<'_, 'a> {
         let mut counter = Counter::default();
         let params = params
             .into_iter()
-            .map(|p| fresh_local(&p, &mut local, &mut counter, self.pool))
+            .map(|p| fresh_local(&p, &mut local, &mut counter))
             .collect();
         (params, local, counter)
     }
@@ -4703,7 +6014,7 @@ impl Rewrite for Rename<'_, '_> {
             } => {
                 let name = self.name(name);
                 let (params, mut local, mut counter) = self.params(params);
-                let body = rename_scope(body, &mut local, &mut counter, self.pool);
+                let body = rename_scope(body, &mut local, &mut counter);
                 Stmt::Func {
                     name,
                     params,
@@ -4724,11 +6035,7 @@ impl Rewrite for Rename<'_, '_> {
                 is_async,
             } => {
                 let (params, local, _) = self.params(params);
-                let body = Rename {
-                    scope: &local,
-                    pool: self.pool,
-                }
-                .expr(*body);
+                let body = Rename { scope: &local }.expr(*body);
                 Expr::Arrow {
                     params,
                     body: Box::new(body),
@@ -4741,7 +6048,7 @@ impl Rewrite for Rename<'_, '_> {
                 is_async,
             } => {
                 let (params, mut local, mut counter) = self.params(params);
-                let body = rename_scope(body, &mut local, &mut counter, self.pool);
+                let body = rename_scope(body, &mut local, &mut counter);
                 Expr::ArrowBlock {
                     params,
                     body,
@@ -4754,44 +6061,35 @@ impl Rewrite for Rename<'_, '_> {
     }
 }
 
-/// How far along [`Pool`] a scope's search for a free local name has reached.
+/// How far along the short-name counter a scope's search has reached.
 #[derive(Default, Clone)]
 struct Counter(usize);
 
-/// A local's short name. The pool holds no global's, so a local never shadows
-/// a global the body still needs, and a local's original name is never a
-/// global's.
-fn fresh_local(
-    original: &str,
-    scope: &mut Scope,
-    counter: &mut Counter,
-    pool: &mut Pool,
-) -> String {
+/// A local's short name, avoiding only reserved words, globals referenced in
+/// this top-level statement, and outer locals already in scope.
+fn fresh_local(original: &str, scope: &mut Scope, counter: &mut Counter) -> String {
     let candidate = loop {
-        let candidate = pool.at(counter.0, scope.by_short);
-        counter.0 += 1;
-        // An arrow's parameters count from zero inside a body that has
-        // already taken the first names.
-        if !scope.local_names.contains(&candidate) {
-            break candidate;
+        let candidate = short_name(counter.0);
+        counter.0 = counter.0.saturating_add(1);
+        if RESERVED.contains(&candidate.as_str())
+            || scope.blocked.contains(&candidate)
+            || scope.local_names.contains(&candidate)
+        {
+            continue;
         }
+        break candidate;
     };
     scope.bind(original, candidate.clone());
     candidate
 }
 
-fn rename_scope(
-    body: Vec<Stmt>,
-    scope: &mut Scope,
-    counter: &mut Counter,
-    pool: &mut Pool,
-) -> Vec<Stmt> {
+fn rename_scope(body: Vec<Stmt>, scope: &mut Scope, counter: &mut Counter) -> Vec<Stmt> {
     let mut out = Vec::new();
     for s in body {
         match s {
             Stmt::Var { kind, name, init } => {
-                let init = init.map(|e| Rename { scope, pool }.expr(e));
-                let renamed = fresh_local(&name, scope, counter, pool);
+                let init = init.map(|e| Rename { scope }.expr(e));
+                let renamed = fresh_local(&name, scope, counter);
                 out.push(Stmt::Var {
                     kind,
                     name: renamed,
@@ -4799,14 +6097,14 @@ fn rename_scope(
                 });
             }
             Stmt::If { cond, then, else_ } => {
-                let cond = Rename { scope, pool }.expr(cond);
-                let then = rename_scope(then, &mut scope.nested(), &mut counter.clone(), pool);
-                let else_ = rename_scope(else_, &mut scope.nested(), &mut counter.clone(), pool);
+                let cond = Rename { scope }.expr(cond);
+                let then = rename_scope(then, &mut scope.nested(), &mut counter.clone());
+                let else_ = rename_scope(else_, &mut scope.nested(), &mut counter.clone());
                 out.push(Stmt::If { cond, then, else_ });
             }
             Stmt::While { cond, body } => {
-                let cond = Rename { scope, pool }.expr(cond);
-                let body = rename_scope(body, &mut scope.nested(), &mut counter.clone(), pool);
+                let cond = Rename { scope }.expr(cond);
+                let body = rename_scope(body, &mut scope.nested(), &mut counter.clone());
                 out.push(Stmt::While { cond, body });
             }
             Stmt::Block(b) => {
@@ -4814,23 +6112,22 @@ fn rename_scope(
                     b,
                     &mut scope.nested(),
                     &mut counter.clone(),
-                    pool,
                 )));
             }
             Stmt::Switch { disc, cases } => {
-                let disc = Rename { scope, pool }.expr(disc);
+                let disc = Rename { scope }.expr(disc);
                 let cases = cases
                     .into_iter()
                     .map(|(t, b)| {
                         (
-                            t.map(|x| Rename { scope, pool }.expr(x)),
-                            rename_scope(b, &mut scope.nested(), &mut counter.clone(), pool),
+                            t.map(|x| Rename { scope }.expr(x)),
+                            rename_scope(b, &mut scope.nested(), &mut counter.clone()),
                         )
                     })
                     .collect();
                 out.push(Stmt::Switch { disc, cases });
             }
-            other => out.push(Rename { scope, pool }.stmt(other)),
+            other => out.push(Rename { scope }.stmt(other)),
         }
     }
     out

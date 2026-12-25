@@ -115,9 +115,9 @@ function __cmd_x_main_buri$sumTo(n_0,acc_1){
 function core_option$Option_map$45ahij(self_0,transform_1){
   if(self_0!==void 0){
     return transform_1(self_0);
-  }else if(self_0===void 0){
-    return void 0;
-  }else{
-    $abort('no arm matched');
   }
+  if(self_0===void 0){
+    return void 0;
+  }
+  $abort('no arm matched');
 }

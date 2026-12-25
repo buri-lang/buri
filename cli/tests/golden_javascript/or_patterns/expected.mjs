@@ -28,25 +28,14 @@ function __cmd_x_main_buri$main(){
   return $k4;
 }
 function __cmd_x_main_buri$kind(s_0){
-  switch(s_0[0]){
-    case 1:
-    case 2:
-      {
-        return 'missing';
-      }
-    case 3:
-    case 0:
-      {
-        return 'fine';
-      }
-    case 4:
-      {
-        return s_0[1]>=500n?'server':'other';
-      }
-    default:
-      {
-        $abort('no arm matched');
-      }
-      break;
+  if(s_0[0]===1||s_0[0]===2){
+    return 'missing';
   }
+  if(s_0[0]===3||s_0[0]===0){
+    return 'fine';
+  }
+  if(s_0[0]===4){
+    return s_0[1]>=500n?'server':'other';
+  }
+  $abort('no arm matched');
 }

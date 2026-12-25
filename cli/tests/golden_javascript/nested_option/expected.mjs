@@ -7,15 +7,11 @@ const $k5=[0,0];
 const $k6=[[],[],[],[],[],[],[],[],[],[],[],[],[],[],[]];
 const $D0=[];
 const $D1=[];
-const $D2=[];
+const $D2=[0,'I','I64'];
 $D0.push(2,'Holder',true,['inner'],[$D1]);
 $D1.push(7,$D2);
-$D2.push(0,'I','I64');
 function $eqD0(a,b){
-  if(a===b){
-    return true;
-  }
-  return $eq(a[0],b[0]);
+  return a===b||$eq(a[0],b[0]);
 }
 function __cmd_x_main_buri$main$withHost(host_0){
   const ctx_1=[host_0[0],host_0[1]];

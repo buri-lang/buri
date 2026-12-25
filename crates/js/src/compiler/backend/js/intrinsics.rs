@@ -536,6 +536,32 @@ impl<'a> Gen<'a> {
                 as_uint_n(to.bits(), wide)
             };
         }
+        if !from.is_bigint() && !from.is_float() && !to.is_bigint() {
+            return match to {
+                Prim::U32 => Expr::bin(BinOp::UShr, value, Expr::Num(F64(0.0))),
+                Prim::I32 => Expr::bin(BinOp::BitOr, value, Expr::Num(F64(0.0))),
+                Prim::U8 => Expr::bin(BinOp::BitAnd, value, Expr::Num(F64(255.0))),
+                Prim::U16 => Expr::bin(BinOp::BitAnd, value, Expr::Num(F64(65535.0))),
+                Prim::I8 => Expr::bin(
+                    BinOp::Shr,
+                    Expr::bin(BinOp::Shl, value, Expr::Num(F64(24.0))),
+                    Expr::Num(F64(24.0)),
+                ),
+                Prim::I16 => Expr::bin(
+                    BinOp::Shr,
+                    Expr::bin(BinOp::Shl, value, Expr::Num(F64(16.0))),
+                    Expr::Num(F64(16.0)),
+                ),
+                _ => Expr::call(
+                    Expr::ident("$wrapTo"),
+                    vec![
+                        value,
+                        Expr::Num(F64(f64::from(to.bits()))),
+                        Expr::Bool(to.is_signed()),
+                    ],
+                ),
+            };
+        }
         Expr::call(
             Expr::ident("$wrapTo"),
             vec![

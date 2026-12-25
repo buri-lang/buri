@@ -486,7 +486,7 @@ pub fn no_cryptography(operations: &[String], span: Span) -> Diagnostic {
 /// The JavaScript backend asks this of its own program. A native backend has
 /// no body for any of these keys already, and [`split_unsupplied`] names them.
 pub fn unsupplied(program: &Program) -> Vec<String> {
-    let handed = program.hosted.export.is_some();
+    let handed = !program.hosted.exports.is_empty();
     program
         .hosted
         .js_implemented

@@ -1175,14 +1175,35 @@ impl Workspace {
         };
         bin.outputs
             .iter()
-            .map(|o| DeclaredEntry {
-                name: o.entry_name().to_string(),
-                named: o.entry.is_some(),
-                // The `entry` field where there is one, the output itself
-                // otherwise: a caret on a field nobody wrote points at nothing.
-                span: o.entry.as_ref().map_or(o.span, |e| e.span),
-                platform: o.platform(),
-                custom: o.custom.clone(),
+            .flat_map(|o| {
+                if let Some(custom) = &o.custom {
+                    if !custom.handlers.is_empty() {
+                        return custom
+                            .handlers
+                            .iter()
+                            .map(|(point, fn_name)| {
+                                let mut one = custom.clone();
+                                one.point = point.clone();
+                                DeclaredEntry {
+                                    name: fn_name.clone(),
+                                    named: fn_name != point,
+                                    span: o.span,
+                                    platform: o.platform(),
+                                    custom: Some(one),
+                                }
+                            })
+                            .collect::<Vec<_>>();
+                    }
+                }
+                vec![DeclaredEntry {
+                    name: o.entry_name().to_string(),
+                    named: o.entry.is_some(),
+                    // The `entry` field where there is one, the output itself
+                    // otherwise: a caret on a field nobody wrote points at nothing.
+                    span: o.entry.as_ref().map_or(o.span, |e| e.span),
+                    platform: o.platform(),
+                    custom: o.custom.clone(),
+                }]
             })
             .collect()
     }
@@ -1562,6 +1583,17 @@ fn resolve_custom_outputs(
                         }
                     },
                 };
+                let handlers: Vec<(String, String)> = entry
+                    .handlers
+                    .iter()
+                    .map(|h| {
+                        let fn_name = filled
+                            .iter()
+                            .find(|(k, _)| k.value == h.value)
+                            .map_or_else(|| h.value.clone(), |(_, f)| f.value.clone());
+                        (h.value.clone(), fn_name)
+                    })
+                    .collect();
                 let one = buildfile::Output {
                     target,
                     artifact_name: written.artifact_name.clone(),
@@ -1572,6 +1604,7 @@ fn resolve_custom_outputs(
                         point: entry.name.value.clone(),
                         backend: entry.backend.value,
                         js: entry.js.as_ref().map(|j| j.value.clone()),
+                        handlers,
                         platform: platform.clone(),
                     }),
                     span: written.span,
