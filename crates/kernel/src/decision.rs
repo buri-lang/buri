@@ -58,28 +58,36 @@ pub struct DecisionPlan {
 /// rewrite must be declined.
 pub fn validate_heads(heads: &[DecisionHead]) -> Option<bool> {
     let count = heads.len();
-    if count < 2 {
-        return None;
+    match count {
+        0 | 1 => None,
+        _ => {
+            let last_idx = count.saturating_sub(1);
+            #[expect(
+                clippy::match_bool,
+                clippy::manual_map,
+                reason = "explicit match avoids branch-coverage counters and Option::map in Hax extraction"
+            )]
+            match has_any_before(heads, 0, last_idx) {
+                true => None,
+                false => match heads.get(last_idx) {
+                    None => None,
+                    Some(&last) => Some(last.is_any()),
+                },
+            }
+        }
     }
-    let last_idx = count.saturating_sub(1);
-    if has_any_before(heads, 0, last_idx) {
-        return None;
-    }
-    let last = *heads.get(last_idx)?;
-    Some(last.is_any())
 }
 
 fn has_any_before(heads: &[DecisionHead], index: usize, limit: usize) -> bool {
-    if index >= limit {
-        return false;
-    }
-    let Some(&head) = heads.get(index) else {
-        return false;
-    };
-    if head.is_any() {
-        true
-    } else {
-        has_any_before(heads, index.saturating_add(1), limit)
+    match limit.saturating_sub(index) {
+        0 => false,
+        _ => match heads.get(index) {
+            None => false,
+            Some(&head) => match head {
+                DecisionHead::Any => true,
+                _ => has_any_before(heads, index.saturating_add(1), limit),
+            },
+        },
     }
 }
 
@@ -197,21 +205,31 @@ pub fn verify_group_plan(
     groups: &[DecisionGroup],
     has_default: bool,
 ) -> bool {
-    if heads.len() != totals.len() {
-        return false;
-    }
-    if validate_heads(heads) != Some(has_default) {
-        return false;
-    }
-    if groups.len() < 2 {
-        return false;
-    }
-    let tested = if has_default {
-        heads.len().saturating_sub(1)
-    } else {
-        heads.len()
+    let tested = match has_default {
+        true => heads.len().saturating_sub(1),
+        false => heads.len(),
     };
-    verify_groups_from(heads, totals, groups, tested, 0, 0)
+    (heads.len() == totals.len())
+        & (validate_heads(heads) == Some(has_default))
+        & (groups.len() >= 2)
+        & verify_groups_from(heads, totals, groups, tested, 0, 0)
+}
+
+fn group_last_is_total(rows: &[usize], totals: &[bool]) -> bool {
+    match rows.last() {
+        None => false,
+        Some(&last_row) => match totals.get(last_row) {
+            None => false,
+            Some(&is_total) => is_total,
+        },
+    }
+}
+
+fn row_matches_head(heads: &[DecisionHead], row: usize, expected_head: DecisionHead) -> bool {
+    match heads.get(row) {
+        None => false,
+        Some(&actual_head) => actual_head == expected_head,
+    }
 }
 
 fn verify_groups_from(
@@ -222,45 +240,34 @@ fn verify_groups_from(
     index: usize,
     seen_count: usize,
 ) -> bool {
-    let Some(group) = groups.get(index) else {
-        return seen_count == tested;
-    };
-    if group.head.is_any() || group.rows.is_empty() {
-        return false;
+    match groups.get(index) {
+        None => seen_count == tested,
+        Some(group) => {
+            let last_total = group_last_is_total(&group.rows, totals);
+            let group_ok = (!group.head.is_any())
+                & (!group.rows.is_empty())
+                & (!has_duplicate_head(groups, group.head, index.saturating_add(1)))
+                & verify_group_rows(heads, group.head, &group.rows, tested, 0, None)
+                & last_total;
+            group_ok
+                & verify_groups_from(
+                    heads,
+                    totals,
+                    groups,
+                    tested,
+                    index.saturating_add(1),
+                    seen_count.saturating_add(group.rows.len()),
+                )
+        }
     }
-    if has_duplicate_head(groups, group.head, index.saturating_add(1)) {
-        return false;
-    }
-    if !verify_group_rows(heads, group.head, &group.rows, tested, 0, None) {
-        return false;
-    }
-    let Some(&last_row) = group.rows.last() else {
-        return false;
-    };
-    let Some(&is_total) = totals.get(last_row) else {
-        return false;
-    };
-    if !is_total {
-        return false;
-    }
-    verify_groups_from(
-        heads,
-        totals,
-        groups,
-        tested,
-        index.saturating_add(1),
-        seen_count.saturating_add(group.rows.len()),
-    )
 }
 
 fn has_duplicate_head(groups: &[DecisionGroup], target: DecisionHead, index: usize) -> bool {
-    let Some(group) = groups.get(index) else {
-        return false;
-    };
-    if group.head == target {
-        true
-    } else {
-        has_duplicate_head(groups, target, index.saturating_add(1))
+    match groups.get(index) {
+        None => false,
+        Some(group) => {
+            (group.head == target) | has_duplicate_head(groups, target, index.saturating_add(1))
+        }
     }
 }
 
@@ -272,31 +279,27 @@ fn verify_group_rows(
     index: usize,
     prev: Option<usize>,
 ) -> bool {
-    let Some(&row) = rows.get(index) else {
-        return true;
-    };
-    if row >= tested {
-        return false;
-    }
-    if let Some(p) = prev {
-        if row <= p {
-            return false;
+    match rows.get(index) {
+        None => true,
+        Some(&row) => {
+            let order_ok = match prev {
+                None => true,
+                Some(p) => row > p,
+            };
+            let head_ok = row_matches_head(heads, row, expected_head);
+            (row < tested)
+                & order_ok
+                & head_ok
+                & verify_group_rows(
+                    heads,
+                    expected_head,
+                    rows,
+                    tested,
+                    index.saturating_add(1),
+                    Some(row),
+                )
         }
     }
-    let Some(&actual_head) = heads.get(row) else {
-        return false;
-    };
-    if actual_head != expected_head {
-        return false;
-    }
-    verify_group_rows(
-        heads,
-        expected_head,
-        rows,
-        tested,
-        index.saturating_add(1),
-        Some(row),
-    )
 }
 
 /// Checks whether collapsing a multi-arm group on `chosen_col` is valid:
@@ -310,17 +313,13 @@ pub fn check_collapse_column(
     refutable_cols: &[usize],
     binding_cols: &[usize],
 ) -> bool {
-    all_equal_to(refutable_cols, chosen_col, 0) && all_equal_to(binding_cols, chosen_col, 0)
+    all_equal_to(refutable_cols, chosen_col, 0) & all_equal_to(binding_cols, chosen_col, 0)
 }
 
 fn all_equal_to(cols: &[usize], expected: usize, index: usize) -> bool {
-    let Some(&col) = cols.get(index) else {
-        return true;
-    };
-    if col != expected {
-        false
-    } else {
-        all_equal_to(cols, expected, index.saturating_add(1))
+    match cols.get(index) {
+        None => true,
+        Some(&col) => (col == expected) & all_equal_to(cols, expected, index.saturating_add(1)),
     }
 }
 

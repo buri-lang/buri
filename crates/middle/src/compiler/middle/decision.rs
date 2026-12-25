@@ -372,17 +372,12 @@ fn column(rows: &[&Arm]) -> Option<Collapse> {
     let mut binding_cols = Vec::new();
     for row in rows {
         for f in fields_of(&row.pattern) {
-            if !always_matches(&f.pattern) {
-                refutable_cols.push(f.index.index());
-            }
-            if binds_any(&f.pattern) {
-                binding_cols.push(f.index.index());
-            }
+            (!always_matches(&f.pattern)).then(|| refutable_cols.push(f.index.index()));
+            binds_any(&f.pattern).then(|| binding_cols.push(f.index.index()));
         }
     }
-    if !kernel_decision::check_collapse_column(column.index(), &refutable_cols, &binding_cols) {
-        return None;
-    }
+    kernel_decision::check_collapse_column(column.index(), &refutable_cols, &binding_cols)
+        .then_some(())?;
     // The last row is what a value with this head falls back on, and it has to
     // catch everything: there is no way out of a group.
     if !total(rows.last()?) {

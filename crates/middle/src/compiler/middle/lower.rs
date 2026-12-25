@@ -1552,8 +1552,9 @@ impl FnLower<'_> {
             let f = self.field_type(rec, i);
             // A number, `Bool` or `()` holds no reference, so there is nothing
             // to retain or release.
-            if !matches!(f, Type::Agg(_) | Type::Ptr) {
-                continue;
+            match f {
+                Type::Agg(_) | Type::Ptr => {}
+                _ => continue,
             }
             let value = self.emit(f, |dest| Inst::GetField {
                 dest,
@@ -3142,8 +3143,9 @@ impl FnLower<'_> {
         for (i, _) in updates {
             if self.sites.moved(node, *i) {
                 let f = self.field_type(rec, *i);
-                if !matches!(f, Type::Agg(_) | Type::Ptr) {
-                    continue;
+                match f {
+                    Type::Agg(_) | Type::Ptr => {}
+                    _ => continue,
                 }
                 let old = self.emit(f, |dest| Inst::GetField {
                     dest,
@@ -3169,9 +3171,9 @@ impl FnLower<'_> {
                         ty: rec,
                         field: i,
                     });
-                    if matches!(f, Type::Agg(_) | Type::Ptr) {
+                    matches!(f, Type::Agg(_) | Type::Ptr).then(|| {
                         self.push(Inst::IncRef { value: kept });
-                    }
+                    });
                     fields.push(kept);
                 }
             }

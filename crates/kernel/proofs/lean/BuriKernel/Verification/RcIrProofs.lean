@@ -169,31 +169,34 @@ private theorem all_owned_released_from_sound
             cases hAt
           omega
       | some currSlot =>
-          by_cases hNeq : currSlot.owned != 0#u32
-          · simp only [hNeq, ↓reduceIte] at hAfterGet
-            have hFalse := ok_value_inj hAfterGet
-            cases hFalse
-          · simp only [hNeq, Bool.false_eq_true, ↓reduceIte] at hAfterGet
-            have hZero : currSlot.owned.val = 0 := by
-              simpa [bne_iff_ne, ne_eq, not_not] using hNeq
-            by_cases hPosEq : pos = index.val
-            · subst hPosEq
-              rw [hGetSpec] at hAt
-              have hSlotEq := Option.some.inj hAt
-              rw [← hSlotEq]
-              exact hZero
-            · have hIdxLt : index.val < state.val.length := by
-                by_contra hOut
-                rw [List.getElem?_eq_none (Nat.le_of_not_lt hOut)] at hGetSpec
-                cases hGetSpec
-              rw [saturating_add_usize_eq, bind_ok] at hAfterGet
-              have hIdxNotMax : index.val < Usize.max := by
-                have hLenMax : state.val.length ≤ Usize.max := state.property
-                omega
-              have hNextVal : (UScalar.saturating_add index 1#usize).val = index.val + 1 :=
-                saturating_add_one_val index hIdxNotMax
-              exact ih (UScalar.saturating_add index 1#usize)
-                (by omega) hAfterGet pos slot (by omega) hAt
+          dsimp only at hAfterGet
+          rw [saturating_add_usize_eq, bind_ok] at hAfterGet
+          obtain ⟨restOk, hRestOk, hAfterRest⟩ := rustm_bind_eq_ok hAfterGet
+          have hAndTrue : (decide (currSlot.owned = 0#u32) && restOk) = true :=
+            ok_value_inj hAfterRest
+          rw [Bool.and_eq_true] at hAndTrue
+          have hZero : currSlot.owned.val = 0 := by
+            have hEq := of_decide_eq_true hAndTrue.1
+            simpa using congrArg UScalar.val hEq
+          have hRestTrue : restOk = true := hAndTrue.2
+          subst hRestTrue
+          by_cases hPosEq : pos = index.val
+          · subst hPosEq
+            rw [hGetSpec] at hAt
+            have hSlotEq := Option.some.inj hAt
+            rw [← hSlotEq]
+            exact hZero
+          · have hIdxLt : index.val < state.val.length := by
+              by_contra hOut
+              rw [List.getElem?_eq_none (Nat.le_of_not_lt hOut)] at hGetSpec
+              cases hGetSpec
+            have hIdxNotMax : index.val < Usize.max := by
+              have hLenMax : state.val.length ≤ Usize.max := state.property
+              omega
+            have hNextVal : (UScalar.saturating_add index 1#usize).val = index.val + 1 :=
+              saturating_add_one_val index hIdxNotMax
+            exact ih (UScalar.saturating_add index 1#usize)
+              (by omega) hRestOk pos slot (by omega) hAt
 
 /-- Hax-extracted `rc_ir.all_owned_released` returning `ok true` guarantees
     every slot has `owned = 0` and therefore `totalFrameOwned = 0` (zero leaks). -/
@@ -226,7 +229,9 @@ private theorem states_equal_from_sound
       intro index hFuel hCall pos hGe hLt
       rw [states_equal_from] at hCall
       obtain ⟨maybeLeft, hLeftOk, hAfterLeft⟩ := rustm_bind_eq_ok hCall
+      obtain ⟨maybeRight, hRightOk, hAfterRight⟩ := rustm_bind_eq_ok hAfterLeft
       have hLeftSpec := (slice_get_usize_spec left index).ofOk maybeLeft hLeftOk
+      have hRightSpec := (slice_get_usize_spec right index).ofOk maybeRight hRightOk
       cases maybeLeft with
       | none =>
           have hGeLen : left.val.length ≤ index.val := by
@@ -235,35 +240,34 @@ private theorem states_equal_from_sound
             cases hLeftSpec
           omega
       | some leftSlot =>
-          obtain ⟨maybeRight, hRightOk, hAfterRight⟩ := rustm_bind_eq_ok hAfterLeft
-          have hRightSpec := (slice_get_usize_spec right index).ofOk maybeRight hRightOk
           cases maybeRight with
           | none =>
               have hFalse := ok_value_inj hAfterRight
               cases hFalse
           | some rightSlot =>
-              simp only [core.cmp.PartialEq.ne.default,
-                slotState_eq_spec, bind_ok] at hAfterRight
-              by_cases hEq : leftSlot = rightSlot
-              · subst hEq
-                simp only [decide_true] at hAfterRight
-                by_cases hPosEq : pos = index.val
-                · subst hPosEq; rw [hLeftSpec, hRightSpec]
-                · have hIdxLt : index.val < left.val.length := by
-                    by_contra hOut
-                    rw [List.getElem?_eq_none (Nat.le_of_not_lt hOut)] at hLeftSpec
-                    cases hLeftSpec
-                  rw [saturating_add_usize_eq, bind_ok] at hAfterRight
-                  have hIdxNotMax : index.val < Usize.max := by
-                    have hLenMax : left.val.length ≤ Usize.max := left.property
-                    omega
-                  have hNextVal : (UScalar.saturating_add index 1#usize).val = index.val + 1 :=
-                    saturating_add_one_val index hIdxNotMax
-                  exact ih (UScalar.saturating_add index 1#usize)
-                    (by omega) hAfterRight pos (by omega) hLt
-              · simp only [hEq, decide_false] at hAfterRight
-                have hFalse := ok_value_inj hAfterRight
-                cases hFalse
+              simp only [slotState_eq_spec, bind_ok] at hAfterRight
+              rw [saturating_add_usize_eq, bind_ok] at hAfterRight
+              obtain ⟨restOk, hRestOk, hAfterRest⟩ := rustm_bind_eq_ok hAfterRight
+              have hAndTrue : (decide (leftSlot = rightSlot) && restOk) = true :=
+                ok_value_inj hAfterRest
+              rw [Bool.and_eq_true] at hAndTrue
+              have hEq : leftSlot = rightSlot := of_decide_eq_true hAndTrue.1
+              have hRestTrue : restOk = true := hAndTrue.2
+              subst hEq
+              subst hRestTrue
+              by_cases hPosEq : pos = index.val
+              · subst hPosEq; rw [hLeftSpec, hRightSpec]
+              · have hIdxLt : index.val < left.val.length := by
+                  by_contra hOut
+                  rw [List.getElem?_eq_none (Nat.le_of_not_lt hOut)] at hLeftSpec
+                  cases hLeftSpec
+                have hIdxNotMax : index.val < Usize.max := by
+                  have hLenMax : left.val.length ≤ Usize.max := left.property
+                  omega
+                have hNextVal : (UScalar.saturating_add index 1#usize).val = index.val + 1 :=
+                  saturating_add_one_val index hIdxNotMax
+                exact ih (UScalar.saturating_add index 1#usize)
+                  (by omega) hRestOk pos (by omega) hLt
 
 /-- Hax-extracted `rc_ir.states_equal` returning `ok true` guarantees exact
     element-for-element equality of the two ownership state slices. -/
@@ -273,20 +277,22 @@ theorem states_equal_sound
     left.val = right.val := by
   unfold states_equal at hEq
   simp only [core.slice.Slice.len, rust_primitives.slice.slice_length, bind_ok] at hEq
-  by_cases hLenNeq : Slice.len left != Slice.len right
-  · simp only [hLenNeq, ↓reduceIte] at hEq
-    have hFalse := ok_value_inj hEq
-    cases hFalse
-  · simp only [hLenNeq, Bool.false_eq_true, ↓reduceIte] at hEq
-    have hLenEq : left.val.length = right.val.length := by
-      simpa [bne_iff_ne, ne_eq, not_not] using hLenNeq
-    have hZero : (0#usize).val = 0 := by decide
-    apply List.ext_getElem hLenEq
-    intro pos hPosLtLeft hPosLtRight
-    have hGetEq := states_equal_from_sound left right left.val.length 0#usize (by omega) hEq
-      pos (by omega) hPosLtLeft
-    rw [List.getElem?_eq_getElem hPosLtLeft, List.getElem?_eq_getElem hPosLtRight] at hGetEq
-    exact Option.some.inj hGetEq
+  obtain ⟨elemsOk, hElemsOk, hAfterElems⟩ := rustm_bind_eq_ok hEq
+  have hAndTrue : (decide (Slice.len left = Slice.len right) && elemsOk) = true :=
+    ok_value_inj hAfterElems
+  rw [Bool.and_eq_true] at hAndTrue
+  have hLenEq : left.val.length = right.val.length := by
+    have hSliceEq := of_decide_eq_true hAndTrue.1
+    simpa [Slice.len] using congrArg UScalar.val hSliceEq
+  have hElemsTrue : elemsOk = true := hAndTrue.2
+  subst hElemsTrue
+  have hZero : (0#usize).val = 0 := by decide
+  apply List.ext_getElem hLenEq
+  intro pos hPosLtLeft hPosLtRight
+  have hGetEq := states_equal_from_sound left right left.val.length 0#usize (by omega) hElemsOk
+    pos (by omega) hPosLtLeft
+  rw [List.getElem?_eq_getElem hPosLtLeft, List.getElem?_eq_getElem hPosLtRight] at hGetEq
+  exact Option.some.inj hGetEq
 
 /-! ## Section 2: Memory Safety of `step_rc_op`, `check_rc_term`, and `verify_rc_block` -/
 
@@ -311,17 +317,17 @@ theorem step_rc_op_sound
           exact absurd (Prod.mk.inj hPair).1 (by decide)
       | some oldSlot =>
           rcases hSpec with ⟨hAt, hBack⟩
-          by_cases hNeq : oldSlot.owned != 0#u32
-          · simp only [hNeq, ↓reduceIte] at hAfter
-            have hPair := ok_value_inj hAfter
-            exact absurd (Prod.mk.inj hPair).1 (by decide)
-          · simp only [hNeq, Bool.false_eq_true, ↓reduceIte] at hAfter
+          dsimp only at hAfter
+          split at hAfter
+          · rename_i hZeroEq
             have hZero : oldSlot.owned.val = 0 := by
-              simpa [bne_iff_ne, ne_eq, not_not] using hNeq
+              rw [hZeroEq]; decide
             have hNextEq : nextState = back (core.option.Option.Some SlotState.OWNED_ONE) :=
               (Prod.mk.inj (ok_value_inj hAfter)).2.symm
             rw [hNextEq, hBack]
             exact ⟨⟨oldSlot, hAt, hZero⟩, List.length_set⟩
+          · have hPair := ok_value_inj hAfter
+            exact absurd (Prod.mk.inj hPair).1 (by decide)
   | DefScalar dest =>
       unfold step_rc_op at hStep
       dsimp only at hStep
@@ -333,17 +339,17 @@ theorem step_rc_op_sound
           exact absurd (Prod.mk.inj hPair).1 (by decide)
       | some oldSlot =>
           rcases hSpec with ⟨hAt, hBack⟩
-          by_cases hNeq : oldSlot.owned != 0#u32
-          · simp only [hNeq, ↓reduceIte] at hAfter
-            have hPair := ok_value_inj hAfter
-            exact absurd (Prod.mk.inj hPair).1 (by decide)
-          · simp only [hNeq, Bool.false_eq_true, ↓reduceIte] at hAfter
+          dsimp only at hAfter
+          split at hAfter
+          · rename_i hZeroEq
             have hZero : oldSlot.owned.val = 0 := by
-              simpa [bne_iff_ne, ne_eq, not_not] using hNeq
+              rw [hZeroEq]; decide
             have hNextEq : nextState = back (core.option.Option.Some SlotState.DEAD) :=
               (Prod.mk.inj (ok_value_inj hAfter)).2.symm
             rw [hNextEq, hBack]
             exact ⟨⟨oldSlot, hAt, hZero⟩, List.length_set⟩
+          · have hPair := ok_value_inj hAfter
+            exact absurd (Prod.mk.inj hPair).1 (by decide)
   | BorrowFrom dest source =>
       unfold step_rc_op at hStep
       dsimp only at hStep
@@ -370,18 +376,18 @@ theorem step_rc_op_sound
                   exact absurd (Prod.mk.inj hPair).1 (by decide)
               | some oldSlot =>
                   rcases hDstSpec with ⟨hDstAt, hBack⟩
-                  by_cases hNeq : oldSlot.owned != 0#u32
-                  · simp only [hNeq, ↓reduceIte] at hAfterDst
-                    have hPair := ok_value_inj hAfterDst
-                    exact absurd (Prod.mk.inj hPair).1 (by decide)
-                  · simp only [hNeq, Bool.false_eq_true, ↓reduceIte] at hAfterDst
+                  dsimp only at hAfterDst
+                  split at hAfterDst
+                  · rename_i hZeroEq
                     have hZero : oldSlot.owned.val = 0 := by
-                      simpa [bne_iff_ne, ne_eq, not_not] using hNeq
+                      rw [hZeroEq]; decide
                     have hNextEq : nextState = back (core.option.Option.Some SlotState.BORROWED) :=
                       (Prod.mk.inj (ok_value_inj hAfterDst)).2.symm
                     rw [hNextEq, hBack]
                     exact ⟨⟨⟨srcSlot, hSrcSpec, (slotState_is_live_iff srcSlot).mp hLive⟩,
                       ⟨oldSlot, hDstAt, hZero⟩⟩, List.length_set⟩
+                  · have hPair := ok_value_inj hAfterDst
+                    exact absurd (Prod.mk.inj hPair).1 (by decide)
   | Read value =>
       unfold step_rc_op at hStep
       dsimp only at hStep
@@ -460,14 +466,15 @@ theorem step_rc_op_sound
           exact absurd (Prod.mk.inj hPair).1 (by decide)
       | some valSlot =>
           rcases hSpec with ⟨hAt, hBack⟩
-          by_cases hZero : valSlot.owned = 0#u32
-          · simp only [hZero, ↓reduceIte] at hAfterMut
-            have hPair := ok_value_inj hAfterMut
+          dsimp only at hAfterMut
+          split at hAfterMut
+          · have hPair := ok_value_inj hAfterMut
             exact absurd (Prod.mk.inj hPair).1 (by decide)
-          · simp only [hZero, ↓reduceIte] at hAfterMut
+          · rename_i hNotZero
             have hPos : valSlot.owned.val ≥ 1 := by
               by_contra hLe
-              exact hZero (UScalar.eq_of_val_eq (by simp; omega))
+              have hZeroVal : (0#32#uscalar : Std.U32).val = 0 := by decide
+              exact hNotZero (UScalar.eq_of_val_eq (by omega))
             obtain ⟨subVal, _, hAfterSub⟩ := rustm_bind_eq_ok hAfterMut
             have hNextEq : nextState = back (core.option.Option.Some
                 { valSlot with owned := subVal }) :=
@@ -485,14 +492,15 @@ theorem step_rc_op_sound
           exact absurd (Prod.mk.inj hPair).1 (by decide)
       | some valSlot =>
           rcases hSpec with ⟨hAt, hBack⟩
-          by_cases hZero : valSlot.owned = 0#u32
-          · simp only [hZero, ↓reduceIte] at hAfterMut
-            have hPair := ok_value_inj hAfterMut
+          dsimp only at hAfterMut
+          split at hAfterMut
+          · have hPair := ok_value_inj hAfterMut
             exact absurd (Prod.mk.inj hPair).1 (by decide)
-          · simp only [hZero, ↓reduceIte] at hAfterMut
+          · rename_i hNotZero
             have hPos : valSlot.owned.val ≥ 1 := by
               by_contra hLe
-              exact hZero (UScalar.eq_of_val_eq (by simp; omega))
+              have hZeroVal : (0#32#uscalar : Std.U32).val = 0 := by decide
+              exact hNotZero (UScalar.eq_of_val_eq (by omega))
             obtain ⟨subVal, _, hAfterSub⟩ := rustm_bind_eq_ok hAfterMut
             have hNextEq : nextState = back (core.option.Option.Some
                 { valSlot with owned := subVal }) :=
@@ -515,14 +523,15 @@ theorem step_rc_op_sound
             exact absurd (Prod.mk.inj hPair).1 (by decide)
         | some srcSlot =>
             rcases hSrcSpec with ⟨hSrcAt, hBack1⟩
-            by_cases hSrcZero : srcSlot.owned = 0#u32
-            · simp only [hSrcZero, ↓reduceIte] at hAfterMut1
-              have hPair := ok_value_inj hAfterMut1
+            dsimp only at hAfterMut1
+            split at hAfterMut1
+            · have hPair := ok_value_inj hAfterMut1
               exact absurd (Prod.mk.inj hPair).1 (by decide)
-            · simp only [hSrcZero, ↓reduceIte] at hAfterMut1
+            · rename_i hSrcNotZero
               have hSrcPos : srcSlot.owned.val ≥ 1 := by
                 by_contra hLe
-                exact hSrcZero (UScalar.eq_of_val_eq (by simp; omega))
+                have hZeroVal : (0#32#uscalar : Std.U32).val = 0 := by decide
+                exact hSrcNotZero (UScalar.eq_of_val_eq (by omega))
               obtain ⟨subVal, _, hAfterSub⟩ := rustm_bind_eq_ok hAfterMut1
               let midState := back1 (core.option.Option.Some { srcSlot with owned := subVal })
               have hMidVal : midState.val =
@@ -538,13 +547,11 @@ theorem step_rc_op_sound
                   exact absurd (Prod.mk.inj hPair).1 (by decide)
               | some oldDst =>
                   rcases hDstSpec with ⟨hDstAtMid, hBack2⟩
-                  by_cases hDstNeq : oldDst.owned != 0#u32
-                  · simp only [hDstNeq, ↓reduceIte] at hAfterMut2
-                    have hPair := ok_value_inj hAfterMut2
-                    exact absurd (Prod.mk.inj hPair).1 (by decide)
-                  · simp only [hDstNeq, Bool.false_eq_true, ↓reduceIte] at hAfterMut2
+                  dsimp only at hAfterMut2
+                  split at hAfterMut2
+                  · rename_i hDstZeroEq
                     have hDstZero : oldDst.owned.val = 0 := by
-                      simpa [bne_iff_ne, ne_eq, not_not] using hDstNeq
+                      rw [hDstZeroEq]; decide
                     have hNextEq : nextState = back2 (core.option.Option.Some SlotState.OWNED_ONE) :=
                       (Prod.mk.inj (ok_value_inj hAfterMut2)).2.symm
                     have hOrigDst : state.val[dest.val]? = some oldDst := by
@@ -553,6 +560,8 @@ theorem step_rc_op_sound
                     rw [hNextEq, hBack2, hMidVal]
                     exact ⟨⟨hSame, ⟨srcSlot, hSrcAt, hSrcPos⟩, ⟨oldDst, hOrigDst, hDstZero⟩⟩,
                       by simp⟩
+                  · have hPair := ok_value_inj hAfterMut2
+                    exact absurd (Prod.mk.inj hPair).1 (by decide)
 
 /-- Whenever Hax-extracted `rc_ir.check_rc_term` accepts a terminator, it enforces
     `RcTermSafeAndLeakFree`: returning owned requires `owned ≥ 1` (preventing

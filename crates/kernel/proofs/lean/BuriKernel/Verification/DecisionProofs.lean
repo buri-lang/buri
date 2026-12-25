@@ -58,39 +58,59 @@ private theorem has_any_before_false_sound
   | succ remainingFuel ih =>
       intro index hFuel hLimitBound hCall pos hGe hLt
       rw [has_any_before] at hCall
-      by_cases hDone : index ≥ limit
-      · have : index.val ≥ limit.val := by simpa [UScalar.le_equiv] using hDone
-        omega
-      · have hIdxLtLimit : index.val < limit.val := by
-          have : ¬ (limit.val ≤ index.val) := by simpa [UScalar.le_equiv] using hDone
-          omega
-        have hIdxLtLen : index.val < heads.val.length := Nat.lt_of_lt_of_le hIdxLtLimit hLimitBound
-        simp only [hDone, ↓reduceIte] at hCall
-        obtain ⟨maybeHead, hGetOk, hAfterGet⟩ := rustm_bind_eq_ok hCall
-        have hGetSpec := (slice_get_usize_spec heads index).ofOk maybeHead hGetOk
-        cases maybeHead with
-        | none =>
-            have hSome := List.getElem?_eq_getElem hIdxLtLen
-            rw [hSome] at hGetSpec
-            cases hGetSpec
-        | some headVal =>
-            simp only [decisionHead_is_any_spec, bind_ok] at hAfterGet
-            by_cases hIsAny : headVal = DecisionHead.Any
-            · simp [hIsAny] at hAfterGet
-            · simp only [hIsAny, decide_false, Bool.false_eq_true, ↓reduceIte] at hAfterGet
+      obtain ⟨rem, hSubOk, hAfterSub⟩ := rustm_bind_eq_ok hCall
+      have hRemVal : rem.val = limit.val - index.val := by
+        simp only [core.num.Usize.saturating_sub] at hSubOk
+        have hEq := ok_value_inj hSubOk
+        rw [← hEq]
+        have hLimitBoundMax := limit.hBounds
+        change (BitVec.ofNat UScalarTy.Usize.numBits (limit.val - index.val)).toNat =
+          limit.val - index.val
+        rw [BitVec.toNat_ofNat]
+        exact Nat.mod_eq_of_lt (by omega)
+      have hRemPos : rem.val ≠ 0 := by omega
+      cases hRemEq : rem.val with
+      | zero => exact absurd hRemEq hRemPos
+      | succ remPred =>
+          simp only [hRemEq] at hAfterSub
+          have hIdxLtLimit : index.val < limit.val := by omega
+          have hIdxLtLen : index.val < heads.val.length := Nat.lt_of_lt_of_le hIdxLtLimit hLimitBound
+          obtain ⟨maybeHead, hGetOk, hAfterGet⟩ := rustm_bind_eq_ok hAfterSub
+          have hGetSpec := (slice_get_usize_spec heads index).ofOk maybeHead hGetOk
+          cases maybeHead with
+          | none =>
+              have hSome := List.getElem?_eq_getElem hIdxLtLen
+              rw [hSome] at hGetSpec
+              cases hGetSpec
+          | some headVal =>
+              have hStep :
+                  headVal ≠ DecisionHead.Any ∧
+                  (do
+                    let i1 ← core.num.Usize.saturating_add index 1#usize
+                    has_any_before heads i1 limit) = ok false := by
+                cases headVal with
+                | Any =>
+                    have hFalse := ok_value_inj hAfterGet
+                    cases hFalse
+                | Tag _ => exact ⟨(by intro h; cases h), hAfterGet⟩
+                | Int _ _ _ => exact ⟨(by intro h; cases h), hAfterGet⟩
+                | Char _ => exact ⟨(by intro h; cases h), hAfterGet⟩
+                | Boolean _ => exact ⟨(by intro h; cases h), hAfterGet⟩
+                | Opaque _ => exact ⟨(by intro h; cases h), hAfterGet⟩
+              rcases hStep with ⟨hIsAny, hRec⟩
               by_cases hAtIndex : pos = index.val
               · subst hAtIndex
                 rw [hGetSpec]
                 intro hEq
                 exact hIsAny (Option.some.inj hEq)
-              · rw [saturating_add_usize_eq, bind_ok] at hAfterGet
+              · rw [saturating_add_usize_eq, bind_ok] at hRec
                 have hIdxNotMax : index.val < Usize.max := by
                   have hLenMax : heads.val.length ≤ Usize.max := heads.property
                   omega
                 have hNextVal : (UScalar.saturating_add index 1#usize).val = index.val + 1 :=
                   saturating_add_one_val index hIdxNotMax
                 exact ih (UScalar.saturating_add index 1#usize)
-                  (by omega) hLimitBound hAfterGet pos (by omega) hLt
+                  (by omega) hLimitBound hRec pos (by omega) hLt
 
 /-- Hax-extracted `decision.validate_heads` guarantees at least 2 arms, no `Any`
     head before the final arm, and exact agreement on `hasDefault`. -/
@@ -104,67 +124,69 @@ theorem validate_heads_sound
     ((heads.val[heads.val.length - 1]? = some DecisionHead.Any) ↔ hasDefault = true) := by
   unfold validate_heads at hValid
   simp only [core.slice.Slice.len, rust_primitives.slice.slice_length, bind_ok] at hValid
-  by_cases hTooShort : Slice.len heads < 2#usize
-  · simp only [hTooShort, ↓reduceIte] at hValid
-    have hEq := ok_value_inj hValid
-    cases hEq
-  · have hAtLeastTwo : 2 ≤ heads.val.length := by
-      have hTwo : (2#usize).val = 2 := by decide
-      have : ¬ (heads.val.length < 2) := by
-        simpa [UScalar.lt_equiv, Slice.len, hTwo] using hTooShort
-      omega
-    simp only [hTooShort, ↓reduceIte] at hValid
-    obtain ⟨lastIdx, hSubOk, hAfterSub⟩ := rustm_bind_eq_ok hValid
-    have hLastVal : lastIdx.val = heads.val.length - 1 := by
-      simp only [core.num.Usize.saturating_sub] at hSubOk
-      have hEq := ok_value_inj hSubOk
-      rw [← hEq]
-      have hOne : (1#usize).val = 1 := by decide
-      have hLenVal : (Slice.len heads).val = heads.val.length := by simp [Slice.len]
-      have hLenBound := (Slice.len heads).hBounds
-      change (BitVec.ofNat UScalarTy.Usize.numBits
-        ((Slice.len heads).val - (1#usize).val)).toNat = heads.val.length - 1
-      rw [BitVec.toNat_ofNat, hLenVal, hOne]
-      exact Nat.mod_eq_of_lt (by omega)
-    obtain ⟨foundAny, hAnyOk, hAfterAny⟩ := rustm_bind_eq_ok hAfterSub
-    cases foundAny with
-    | true =>
-        simp only [↓reduceIte] at hAfterAny
-        have hEq := ok_value_inj hAfterAny
-        cases hEq
-    | false =>
-        simp only [Bool.false_eq_true, ↓reduceIte] at hAfterAny
-        obtain ⟨maybeLast, hGetOk, hAfterGet⟩ := rustm_bind_eq_ok hAfterAny
-        have hGetSpec := (slice_get_usize_spec heads lastIdx).ofOk maybeLast hGetOk
-        have hLastLt : lastIdx.val < heads.val.length := by omega
-        cases maybeLast with
-        | none =>
-            have hSome := List.getElem?_eq_getElem hLastLt
-            rw [hSome] at hGetSpec
-            cases hGetSpec
-        | some lastHead =>
-            simp only [core.option.Option.Insts.CoreOpsTry_traitTry.branch,
-              core.option.Option.Insts.CoreOpsTry_traitTryTOptionInfallible.branch,
-              bind_ok, decisionHead_is_any_spec] at hAfterGet
-            have hHasDefEq : decide (lastHead = DecisionHead.Any) = hasDefault := by
-              have hInj := ok_value_inj hAfterGet
-              cases hInj
-              rfl
-            refine ⟨hAtLeastTwo, ?_, ?_⟩
-            · intro rowIndex hLt
-              have hZero : (0#usize).val = 0 := by decide
-              exact has_any_before_false_sound heads lastIdx (heads.val.length - 1) 0#usize
-                (by omega) (by omega) hAnyOk rowIndex (by omega) (by omega)
-            · rw [← hLastVal, hGetSpec]
-              constructor
-              · intro hEq
-                have hHeadAny : lastHead = DecisionHead.Any := Option.some.inj hEq
-                rw [← hHasDefEq]
-                simp [hHeadAny]
-              · intro hDefTrue
-                rw [← hHasDefEq] at hDefTrue
-                have hHeadAny : lastHead = DecisionHead.Any := of_decide_eq_true hDefTrue
-                rw [hHeadAny]
+  have hLenVal : (Slice.len heads).val = heads.val.length := by simp [Slice.len]
+  cases hLen : (Slice.len heads).val with
+  | zero =>
+      simp only [hLen] at hValid
+      have hEq := ok_value_inj hValid
+      cases hEq
+  | succ predLen =>
+      cases predLen with
+      | zero =>
+          simp only [hLen] at hValid
+          have hEq := ok_value_inj hValid
+          cases hEq
+      | succ predPredLen =>
+          have hAtLeastTwo : 2 ≤ heads.val.length := by omega
+          simp only [hLen] at hValid
+          obtain ⟨lastIdx, hSubOk, hAfterSub⟩ := rustm_bind_eq_ok hValid
+          have hLastVal : lastIdx.val = heads.val.length - 1 := by
+            simp only [core.num.Usize.saturating_sub] at hSubOk
+            have hEq := ok_value_inj hSubOk
+            rw [← hEq]
+            have hOne : (1#usize).val = 1 := by decide
+            have hLenBound := (Slice.len heads).hBounds
+            change (BitVec.ofNat UScalarTy.Usize.numBits
+              ((Slice.len heads).val - (1#usize).val)).toNat = heads.val.length - 1
+            rw [BitVec.toNat_ofNat, hLenVal, hOne]
+            exact Nat.mod_eq_of_lt (by omega)
+          obtain ⟨foundAny, hAnyOk, hAfterAny⟩ := rustm_bind_eq_ok hAfterSub
+          cases foundAny with
+          | true =>
+              simp only [↓reduceIte] at hAfterAny
+              have hEq := ok_value_inj hAfterAny
+              cases hEq
+          | false =>
+              simp only [Bool.false_eq_true, ↓reduceIte] at hAfterAny
+              obtain ⟨maybeLast, hGetOk, hAfterGet⟩ := rustm_bind_eq_ok hAfterAny
+              have hGetSpec := (slice_get_usize_spec heads lastIdx).ofOk maybeLast hGetOk
+              have hLastLt : lastIdx.val < heads.val.length := by omega
+              cases maybeLast with
+              | none =>
+                  have hSome := List.getElem?_eq_getElem hLastLt
+                  rw [hSome] at hGetSpec
+                  cases hGetSpec
+              | some lastHead =>
+                  simp only [decisionHead_is_any_spec, bind_ok] at hAfterGet
+                  have hHasDefEq : decide (lastHead = DecisionHead.Any) = hasDefault := by
+                    have hInj := ok_value_inj hAfterGet
+                    cases hInj
+                    rfl
+                  refine ⟨hAtLeastTwo, ?_, ?_⟩
+                  · intro rowIndex hLt
+                    have hZero : (0#usize).val = 0 := by decide
+                    exact has_any_before_false_sound heads lastIdx (heads.val.length - 1) 0#usize
+                      (by omega) (by omega) hAnyOk rowIndex (by omega) (by omega)
+                  · rw [← hLastVal, hGetSpec]
+                    constructor
+                    · intro hEq
+                      have hHeadAny : lastHead = DecisionHead.Any := Option.some.inj hEq
+                      rw [← hHasDefEq]
+                      simp [hHeadAny]
+                    · intro hDefTrue
+                      rw [← hHasDefEq] at hDefTrue
+                      have hHeadAny : lastHead = DecisionHead.Any := of_decide_eq_true hDefTrue
+                      rw [hHeadAny]
 
 private theorem all_equal_to_sound
     (cols : Slice Std.Usize)
@@ -200,29 +222,30 @@ private theorem all_equal_to_sound
             cases hAt
           omega
       | some currCol =>
-          by_cases hNeq : currCol != expected
-          · simp only [hNeq, ↓reduceIte] at hAfterGet
-            have hFalse := ok_value_inj hAfterGet
-            cases hFalse
-          · simp only [hNeq, Bool.false_eq_true, ↓reduceIte] at hAfterGet
-            have hCurrEq : currCol = expected :=
-              UScalar.eq_of_val_eq (by simpa [bne_iff_ne, ne_eq, not_not] using hNeq)
-            by_cases hPosEq : pos = index.val
-            · subst hPosEq
-              rw [hGetSpec] at hAt
-              exact (Option.some.inj hAt).symm.trans hCurrEq
-            · have hIdxLt : index.val < cols.val.length := by
-                by_contra hOut
-                rw [List.getElem?_eq_none (Nat.le_of_not_lt hOut)] at hGetSpec
-                cases hGetSpec
-              rw [saturating_add_usize_eq, bind_ok] at hAfterGet
-              have hIdxNotMax : index.val < Usize.max := by
-                have hLenMax : cols.val.length ≤ Usize.max := cols.property
-                omega
-              have hNextVal : (UScalar.saturating_add index 1#usize).val = index.val + 1 :=
-                saturating_add_one_val index hIdxNotMax
-              exact ih (UScalar.saturating_add index 1#usize)
-                (by omega) hAfterGet pos col (by omega) hAt
+          dsimp only at hAfterGet
+          rw [saturating_add_usize_eq, bind_ok] at hAfterGet
+          obtain ⟨restOk, hRestOk, hAfterRest⟩ := rustm_bind_eq_ok hAfterGet
+          have hAndTrue : (decide (currCol = expected) && restOk) = true :=
+            ok_value_inj hAfterRest
+          rw [Bool.and_eq_true] at hAndTrue
+          have hCurrEq : currCol = expected := of_decide_eq_true hAndTrue.1
+          have hRestTrue : restOk = true := hAndTrue.2
+          subst hRestTrue
+          by_cases hPosEq : pos = index.val
+          · subst hPosEq
+            rw [hGetSpec] at hAt
+            exact (Option.some.inj hAt).symm.trans hCurrEq
+          · have hIdxLt : index.val < cols.val.length := by
+              by_contra hOut
+              rw [List.getElem?_eq_none (Nat.le_of_not_lt hOut)] at hGetSpec
+              cases hGetSpec
+            have hIdxNotMax : index.val < Usize.max := by
+              have hLenMax : cols.val.length ≤ Usize.max := cols.property
+              omega
+            have hNextVal : (UScalar.saturating_add index 1#usize).val = index.val + 1 :=
+              saturating_add_one_val index hIdxNotMax
+            exact ih (UScalar.saturating_add index 1#usize)
+              (by omega) hRestOk pos col (by omega) hAt
 
 /-- Hax-extracted `decision.check_collapse_column` guarantees that every
     refutable field pattern and every field binder sits in `chosenCol`. -/
@@ -234,23 +257,20 @@ theorem check_collapse_column_sound
     (∀ col ∈ bindingCols.val, col = chosenCol) := by
   unfold check_collapse_column at hValid
   obtain ⟨refOk, hRefOk, hAfterRef⟩ := rustm_bind_eq_ok hValid
-  cases refOk with
-  | false =>
-      simp only [Bool.false_eq_true, ↓reduceIte] at hAfterRef
-      have hFalse := ok_value_inj hAfterRef
-      cases hFalse
-  | true =>
-      simp only [↓reduceIte] at hAfterRef
-      have hZero : (0#usize).val = 0 := by decide
-      constructor
-      · intro col hMem
-        obtain ⟨pos, hPosLt, hAt⟩ := List.mem_iff_getElem.mp hMem
-        exact all_equal_to_sound refutableCols chosenCol refutableCols.val.length 0#usize
-          (by omega) hRefOk pos col (by omega) (by rw [List.getElem?_eq_getElem hPosLt, hAt])
-      · intro col hMem
-        obtain ⟨pos, hPosLt, hAt⟩ := List.mem_iff_getElem.mp hMem
-        exact all_equal_to_sound bindingCols chosenCol bindingCols.val.length 0#usize
-          (by omega) hAfterRef pos col (by omega) (by rw [List.getElem?_eq_getElem hPosLt, hAt])
+  obtain ⟨bindOk, hBindOk, hAfterBind⟩ := rustm_bind_eq_ok hAfterRef
+  have hAndTrue : (refOk && bindOk) = true := ok_value_inj hAfterBind
+  rw [Bool.and_eq_true] at hAndTrue
+  rcases hAndTrue with ⟨rfl, rfl⟩
+  have hZero : (0#usize).val = 0 := by decide
+  constructor
+  · intro col hMem
+    obtain ⟨pos, hPosLt, hAt⟩ := List.mem_iff_getElem.mp hMem
+    exact all_equal_to_sound refutableCols chosenCol refutableCols.val.length 0#usize
+      (by omega) hRefOk pos col (by omega) (by rw [List.getElem?_eq_getElem hPosLt, hAt])
+  · intro col hMem
+    obtain ⟨pos, hPosLt, hAt⟩ := List.mem_iff_getElem.mp hMem
+    exact all_equal_to_sound bindingCols chosenCol bindingCols.val.length 0#usize
+      (by omega) hBindOk pos col (by omega) (by rw [List.getElem?_eq_getElem hPosLt, hAt])
 
 /-! ## Section 2: First-Match-Wins Equivalence for Valid Group Plans -/
 

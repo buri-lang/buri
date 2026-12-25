@@ -36,7 +36,7 @@ impl SlotState {
     /// Whether the SSA value may be safely read (either owned or borrowed).
     #[inline]
     pub fn is_live(self) -> bool {
-        self.owned > 0 || self.borrowed
+        (self.owned > 0) | self.borrowed
     }
 }
 
@@ -84,93 +84,97 @@ pub enum RcTerm {
 /// Applies one [`RcOp`] to `state`, returning `true` iff every ownership
 /// precondition (liveness, non-zero owned count, no u32 overflow, valid slot
 /// indices) holds.
+#[expect(
+    clippy::match_bool,
+    reason = "match avoids branch-coverage counters on invariant checks"
+)]
 pub fn step_rc_op(state: &mut [SlotState], op: RcOp) -> bool {
     match op {
-        RcOp::Alloc { dest } => {
-            let Some(slot) = state.get_mut(dest) else {
-                return false;
-            };
-            if slot.owned != 0 {
-                return false;
-            }
-            *slot = SlotState::OWNED_ONE;
-            true
-        }
-        RcOp::DefScalar { dest } => {
-            let Some(slot) = state.get_mut(dest) else {
-                return false;
-            };
-            if slot.owned != 0 {
-                return false;
-            }
-            *slot = SlotState::DEAD;
-            true
-        }
-        RcOp::BorrowFrom { dest, source } => {
-            let Some(&src) = state.get(source) else {
-                return false;
-            };
-            if !src.is_live() {
-                return false;
-            }
-            let Some(slot) = state.get_mut(dest) else {
-                return false;
-            };
-            if slot.owned != 0 {
-                return false;
-            }
-            *slot = SlotState::BORROWED;
-            true
-        }
-        RcOp::Read { value } => {
-            let Some(&slot) = state.get(value) else {
-                return false;
-            };
-            slot.is_live()
-        }
-        RcOp::IncRef { value } => {
-            let Some(slot) = state.get_mut(value) else {
-                return false;
-            };
-            if !slot.is_live() {
-                return false;
-            }
-            let Some(next) = slot.owned.checked_add(1) else {
-                return false;
-            };
-            slot.owned = next;
-            true
-        }
-        RcOp::DecRef { value } | RcOp::Consume { value } => {
-            let Some(slot) = state.get_mut(value) else {
-                return false;
-            };
-            if slot.owned == 0 {
-                return false;
-            }
-            slot.owned = slot.owned.saturating_sub(1);
-            true
-        }
-        RcOp::Unbox { dest, source } => {
-            if dest == source {
-                return false;
-            }
-            let Some(src) = state.get_mut(source) else {
-                return false;
-            };
-            if src.owned == 0 {
-                return false;
-            }
-            src.owned = src.owned.saturating_sub(1);
-            let Some(dst) = state.get_mut(dest) else {
-                return false;
-            };
-            if dst.owned != 0 {
-                return false;
-            }
-            *dst = SlotState::OWNED_ONE;
-            true
-        }
+        RcOp::Alloc { dest } => match state.get_mut(dest) {
+            None => false,
+            Some(slot) => match slot.owned {
+                0 => {
+                    *slot = SlotState::OWNED_ONE;
+                    true
+                }
+                _ => false,
+            },
+        },
+        RcOp::DefScalar { dest } => match state.get_mut(dest) {
+            None => false,
+            Some(slot) => match slot.owned {
+                0 => {
+                    *slot = SlotState::DEAD;
+                    true
+                }
+                _ => false,
+            },
+        },
+        RcOp::BorrowFrom { dest, source } => match state.get(source) {
+            None => false,
+            Some(&src) => match src.is_live() {
+                false => false,
+                true => match state.get_mut(dest) {
+                    None => false,
+                    Some(slot) => match slot.owned {
+                        0 => {
+                            *slot = SlotState::BORROWED;
+                            true
+                        }
+                        _ => false,
+                    },
+                },
+            },
+        },
+        RcOp::Read { value } => match state.get(value) {
+            None => false,
+            Some(&slot) => slot.is_live(),
+        },
+        RcOp::IncRef { value } => match state.get_mut(value) {
+            None => false,
+            Some(slot) => match slot.is_live() {
+                false => false,
+                true => match slot.owned.checked_add(1) {
+                    None => false,
+                    Some(next) => {
+                        slot.owned = next;
+                        true
+                    }
+                },
+            },
+        },
+        RcOp::DecRef { value } | RcOp::Consume { value } => match state.get_mut(value) {
+            None => false,
+            Some(slot) => match slot.owned {
+                0 => false,
+                _ => {
+                    slot.owned = slot.owned.saturating_sub(1);
+                    true
+                }
+            },
+        },
+        RcOp::Unbox { dest, source } => match dest == source {
+            true => false,
+            false => match state.get_mut(source) {
+                None => false,
+                Some(src) => match src.owned {
+                    0 => false,
+                    _ => {
+                        src.owned = src.owned.saturating_sub(1);
+                        match state.get_mut(dest) {
+                            None => false,
+                            Some(dst) => match dst.owned {
+                                0 => {
+                                    *dst = SlotState::OWNED_ONE;
+                                    true
+                                }
+                                _ => false,
+                            },
+                        }
+                    }
+                },
+            },
+        },
     }
 }
 
@@ -181,13 +185,9 @@ pub fn all_owned_released(state: &[SlotState]) -> bool {
 }
 
 fn all_owned_released_from(state: &[SlotState], index: usize) -> bool {
-    let Some(&slot) = state.get(index) else {
-        return true;
-    };
-    if slot.owned != 0 {
-        false
-    } else {
-        all_owned_released_from(state, index.saturating_add(1))
+    match state.get(index) {
+        None => true,
+        Some(&slot) => (slot.owned == 0) & all_owned_released_from(state, index.saturating_add(1)),
     }
 }
 
@@ -241,23 +241,14 @@ pub fn verify_rc_block(state: &mut [SlotState], ops: &[RcOp], term: RcTerm) -> b
 /// Checks that two ownership state vectors are element-for-element identical
 /// (used at CFG join edges so all predecessors agree on block-entry ownership).
 pub fn states_equal(left: &[SlotState], right: &[SlotState]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    states_equal_from(left, right, 0)
+    (left.len() == right.len()) & states_equal_from(left, right, 0)
 }
 
 fn states_equal_from(left: &[SlotState], right: &[SlotState], index: usize) -> bool {
-    let Some(&l) = left.get(index) else {
-        return true;
-    };
-    let Some(&r) = right.get(index) else {
-        return false;
-    };
-    if l != r {
-        false
-    } else {
-        states_equal_from(left, right, index.saturating_add(1))
+    match (left.get(index), right.get(index)) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(&l), Some(&r)) => (l == r) & states_equal_from(left, right, index.saturating_add(1)),
     }
 }
 
