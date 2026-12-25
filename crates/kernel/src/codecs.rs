@@ -41,32 +41,47 @@ pub fn encode_leb128_u64(mut value: u64) -> ([u8; 10], usize) {
 /// Decodes an unsigned LEB128 varint from `buf[start..]`, returning
 /// `Some((value, next_offset))` on success or `None` on truncated or overlong
 /// (>10-byte / overflow) input.
+pub fn decode_leb128_u64(buf: &[u8], start: usize) -> Option<(u64, usize)> {
+    decode_leb128_u64_step(buf, start, 0, 0, 0)
+}
+
 #[expect(
     clippy::match_bool,
     reason = "match avoids branch-coverage counters on malformed-varint guards"
 )]
-pub fn decode_leb128_u64(buf: &[u8], start: usize) -> Option<(u64, usize)> {
-    let mut value: u64 = 0;
-    let mut shift: u32 = 0;
-    let mut pos = start;
-    let mut count: usize = 0;
-    while count < 10 {
-        let byte = *buf.get(pos)?;
-        pos = pos.saturating_add(1);
-        let payload = (byte & 0x7f) as u64;
-        match (count == 9) & (payload > 1) {
-            true => return None,
-            false => {}
-        }
-        value |= payload << shift;
-        match byte < 0x80 {
-            true => return Some((value, pos)),
-            false => {}
-        }
-        shift = shift.saturating_add(7);
-        count = count.saturating_add(1);
+fn decode_leb128_u64_step(
+    buf: &[u8],
+    pos: usize,
+    value: u64,
+    shift: u32,
+    count: usize,
+) -> Option<(u64, usize)> {
+    match count < 10 {
+        false => None,
+        true => match buf.get(pos) {
+            None => None,
+            Some(&byte) => {
+                let next_pos = pos.saturating_add(1);
+                let payload = (byte & 0x7f) as u64;
+                match (count == 9) & (payload > 1) {
+                    true => None,
+                    false => {
+                        let next_value = value | (payload << shift);
+                        match byte < 0x80 {
+                            true => Some((next_value, next_pos)),
+                            false => decode_leb128_u64_step(
+                                buf,
+                                next_pos,
+                                next_value,
+                                shift.saturating_add(7),
+                                count.saturating_add(1),
+                            ),
+                        }
+                    }
+                }
+            }
+        },
     }
-    None
 }
 
 #[cfg(test)]

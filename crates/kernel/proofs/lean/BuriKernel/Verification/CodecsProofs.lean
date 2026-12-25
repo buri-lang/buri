@@ -178,17 +178,11 @@ theorem decode_leb128_u64_single_byte_prefix_free
     decode_leb128_u64 buf start =
       ok (some (UScalar.cast .U64 (buf.val[start.val]'hIn),
                 UScalar.saturating_add start 1#usize)) := by
-  unfold decode_leb128_u64 decode_leb128_u64_loop
-  rw [loop]
-  unfold decode_leb128_u64_loop.body
-  dsimp only
+  unfold decode_leb128_u64 decode_leb128_u64_step
   have h0Lt10 : (0#usize : Std.Usize) < 10#usize := by decide
   have h0Ne9 : (0#usize : Std.Usize) ≠ 9#usize := by decide
   simp only [h0Lt10, ↓reduceIte]
   rw [slice_get_u8_at buf start hIn, bind_ok]
-  unfold core.option.Option.Insts.CoreOpsTry_traitTry.branch
-  unfold core.option.Option.Insts.CoreOpsTry_traitTryTOptionInfallible.branch
-  rw [bind_ok]
   dsimp only
   rw [saturating_add_usize_eq, bind_ok]
   simp only [lift, bind_ok, h0Ne9, decide_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte,
@@ -230,10 +224,7 @@ theorem decode_leb128_u64_two_byte_prefix_free
   have hElem1Eq : buf.val[(UScalar.saturating_add start 1#usize).val]'hIn1' =
       buf.val[start.val + 1]'hIn1 := by
     simp [hNext1Val]
-  unfold decode_leb128_u64 decode_leb128_u64_loop
-  rw [loop]
-  unfold decode_leb128_u64_loop.body
-  dsimp only
+  unfold decode_leb128_u64 decode_leb128_u64_step
   have h0Lt10 : (0#usize : Std.Usize) < 10#usize := by decide
   have h0Ne9 : (0#usize : Std.Usize) ≠ 9#usize := by decide
   have h1Lt10 : (1#usize : Std.Usize) < 10#usize := by decide
@@ -261,24 +252,17 @@ theorem decode_leb128_u64_two_byte_prefix_free
     simpa using h1
   simp only [h0Lt10, ↓reduceIte]
   rw [slice_get_u8_at buf start hIn0, bind_ok]
-  unfold core.option.Option.Insts.CoreOpsTry_traitTry.branch
-  unfold core.option.Option.Insts.CoreOpsTry_traitTryTOptionInfallible.branch
-  rw [bind_ok]
   dsimp only
   rw [saturating_add_usize_eq, bind_ok]
   simp only [lift, bind_ok, h0Ne9, decide_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte,
     u64_shl_u32_zero, hCont0]
-  rw [hShift7, bind_ok, saturating_add_usize_eq, bind_ok, hCount1, bind_ok]
-  dsimp only
-  rw [loop]
-  dsimp only
+  rw [hShift7, bind_ok, saturating_add_usize_eq, bind_ok, hCount1]
+  unfold decode_leb128_u64_step
   simp only [h1Lt10, ↓reduceIte]
   rw [slice_get_u8_at buf (UScalar.saturating_add start 1#usize) hIn1', hElem1Eq, bind_ok]
   dsimp only
-  rw [bind_ok]
-  dsimp only
   rw [saturating_add_usize_eq, bind_ok]
-  simp only [bind_ok, h1Ne9, decide_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte,
+  simp only [lift, bind_ok, h1Ne9, decide_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte,
     u64_shl_u32_seven, hTerm1]
   apply congrArg ok
   apply congrArg some
@@ -293,16 +277,11 @@ theorem decode_leb128_u64_rejects_overflow_10th_byte
     (buf : Slice Std.U8) (accVal : Std.U64) (shift : Std.U32) (pos : Std.Usize)
     (hIn : pos.val < buf.val.length)
     (hOverflow : UScalar.cast .U64 ((buf.val[pos.val]'hIn) &&& 127#u8) > 1#u64) :
-    decode_leb128_u64_loop buf accVal shift pos 9#usize = ok none := by
-  unfold decode_leb128_u64_loop
-  rw [loop]
-  unfold decode_leb128_u64_loop.body
-  dsimp only
+    decode_leb128_u64_step buf pos accVal shift 9#usize = ok none := by
+  unfold decode_leb128_u64_step
   have h9Lt10 : (9#usize : Std.Usize) < 10#usize := by decide
   simp only [h9Lt10, ↓reduceIte, slice_get_u8_at buf pos hIn, bind_ok]
-  unfold core.option.Option.Insts.CoreOpsTry_traitTry.branch
-  unfold core.option.Option.Insts.CoreOpsTry_traitTryTOptionInfallible.branch
-  simp only [bind_ok, lift, hOverflow, decide_true, Bool.true_and, ↓reduceIte]
-  rw [saturating_add_usize_eq, bind_ok, bind_ok]
+  rw [saturating_add_usize_eq, bind_ok]
+  simp only [lift, bind_ok, hOverflow, decide_true, Bool.true_and, ↓reduceIte]
 
 end BuriKernel.Verification.Codecs

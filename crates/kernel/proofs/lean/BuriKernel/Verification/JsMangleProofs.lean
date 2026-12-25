@@ -249,14 +249,17 @@ theorem first_alphabet_roundtrip_and_valid (idx : Std.Usize) (hLt54 : idx.val < 
         refine ⟨95#u8, by simp, Or.inr (Or.inr (Or.inl h95)), ?_⟩
         simp only [ge_iff_le, UScalar.le_equiv, h97, h65, h90, h95,
           show ¬ (97 ≤ (95 : Nat)) by omega, show 65 ≤ (95 : Nat) by omega,
-          show ¬ ((95 : Nat) ≤ 90) by omega, ↓reduceIte]
+          show ¬ ((95 : Nat) ≤ 90) by omega, decide_true, decide_false,
+          Bool.false_and, Bool.true_and, Bool.false_eq_true, ↓reduceIte]
+        rfl
       · have hIdx53 : idx = 53#usize := UScalar.eq_of_val_eq (by omega)
         have hNe52 : idx ≠ 52#usize := fun h => by have := congrArg UScalar.val h; omega
         subst hIdx53
         refine ⟨36#u8, by simp [hNe52], Or.inr (Or.inr (Or.inr h36)), ?_⟩
         simp only [ge_iff_le, UScalar.le_equiv, h97, h65, h36,
           show ¬ (97 ≤ (36 : Nat)) by omega, show ¬ (65 ≤ (36 : Nat)) by omega,
-          show (36#u8 : Std.U8) ≠ 95#u8 by decide, ↓reduceIte]
+          decide_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+        rfl
 
 /-- **Continuation-Alphabet Roundtrip & Validity Theorem**: For every index
     `idx < 64`, Hax-extracted `rest_alphabet_byte idx` yields a valid JS
@@ -305,7 +308,14 @@ theorem rest_alphabet_roundtrip_and_valid (idx : Std.Usize) (hLt64 : idx.val < 6
       have hNe36 : byte ≠ 36#u8 := fun h => by have := congrArg UScalar.val h; omega
       simp only [ge_iff_le, UScalar.le_equiv, h97, h65,
         show ¬ (97 ≤ byte.val) by omega, show ¬ (65 ≤ byte.val) by omega,
-        hNe95, hNe36, ↓reduceIte]
+        decide_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+      revert hNe95 hNe36
+      generalize byte = b
+      intro hNe95 hNe36
+      split
+      · exact absurd rfl hNe95
+      · exact absurd rfl hNe36
+      · rfl
     refine ⟨byte, rfl, Or.inr ⟨by omega, by omega⟩, ?_⟩
     rw [hNotFirst, bind_ok]
     simp only [ge_iff_le, UScalar.le_equiv, h48, h57,
@@ -392,8 +402,8 @@ private theorem short_name_bytes_loop_props :
       IsValidJsIdentBytes finalVec.val ∧
       (∃ suffix : List Std.U8, finalVec.val = pre.val ++ suffix) ∧
       (∀ targetResult : core.option.Option Std.Usize,
-        decode_short_name_tail_loop (vecAsSlice finalVec) n (Slice.len (vecAsSlice pre)) = ok targetResult →
-        decode_short_name_tail_loop (vecAsSlice finalVec) 0#usize (Slice.len (vecAsSlice finalVec)) = ok targetResult) := by
+        decode_short_name_tail_from (vecAsSlice finalVec) (Slice.len (vecAsSlice pre)) n = ok targetResult →
+        decode_short_name_tail_from (vecAsSlice finalVec) (Slice.len (vecAsSlice finalVec)) 0#usize = ok targetResult) := by
   intro nNat
   induction nNat using Nat.strong_induction_on with
   | _ nNat ih =>
@@ -507,10 +517,7 @@ private theorem short_name_bytes_loop_props :
       rw [h1] at hSum2Val
       have hSum2EqN : sum2 = n := UScalar.eq_of_val_eq (by omega)
       subst hSum2EqN
-      unfold decode_short_name_tail_loop
-      rw [loop]
-      unfold decode_short_name_tail_loop.body
-      dsimp only
+      unfold decode_short_name_tail_from
       simp only [hPre1Gt1, ↓reduceIte]
       unfold core.num.Usize.saturating_sub rust_primitives.arithmetic.saturating_sub_usize
       rw [bind_ok, hSubLen, hGetFinal, bind_ok]
@@ -523,7 +530,6 @@ private theorem short_name_bytes_loop_props :
       dsimp only
       rw [hAdd2Eq, bind_ok]
       dsimp only
-      rw [bind_ok]
       exact hFromPre
 
 /-- **JS Mangler Validity Theorem**: Every short name emitted by Hax-extracted
@@ -601,16 +607,13 @@ theorem short_name_decode_roundtrip
   have hPreLen1 : Slice.len (vecAsSlice pre) = 1#usize := by
     apply UScalar.eq_of_val_eq
     simp [Slice.len, vecAsSlice_val, hPreVal, h1]
-  have hTailBase : decode_short_name_tail_loop (vecAsSlice bytes) high
-      (Slice.len (vecAsSlice pre)) = ok (some high) := by
+  have hTailBase : decode_short_name_tail_from (vecAsSlice bytes)
+      (Slice.len (vecAsSlice pre)) high = ok (some high) := by
     rw [hPreLen1]
-    unfold decode_short_name_tail_loop
-    rw [loop]
-    unfold decode_short_name_tail_loop.body
-    dsimp only
+    unfold decode_short_name_tail_from
     have hNotGt : ¬ ((1#usize : Std.Usize) > 1#usize) := by
       intro hGt; have := (usize_lt_iff 1#usize 1#usize).mp hGt; omega
-    simp only [hNotGt, ↓reduceIte, bind_ok]
+    simp only [hNotGt, ↓reduceIte]
   have hTailFull : decode_short_name_tail (vecAsSlice bytes) = ok (some high) := by
     unfold decode_short_name_tail
     simp only [core.slice.Slice.len, rust_primitives.slice.slice_length, bind_ok]

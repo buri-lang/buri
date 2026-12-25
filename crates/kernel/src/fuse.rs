@@ -39,13 +39,11 @@ pub fn is_list_producer(combinator: Combinator) -> bool {
 /// `(Map, Filter)` do not fuse (the first would return source elements instead
 /// of mapped elements; the second changes output length).
 pub fn can_fuse_pair(consumer: Combinator, producer: Combinator) -> bool {
-    if !is_list_producer(producer) {
-        return false;
-    }
-    !matches!(
-        (consumer, producer),
-        (Combinator::Filter, Combinator::Map) | (Combinator::Map, Combinator::Filter)
-    )
+    is_list_producer(producer)
+        & !matches!(
+            (consumer, producer),
+            (Combinator::Filter, Combinator::Map) | (Combinator::Map, Combinator::Filter)
+        )
 }
 
 /// Whether `consumer` is a scalar-reducing combinator (`Fold`, `Count`, `Any`,

@@ -47,17 +47,21 @@ pub fn first_alphabet_byte(idx: usize) -> u8 {
     clippy::manual_range_contains,
     reason = "explicit comparisons extract cleanly to Lean 4 via Hax"
 )]
+#[expect(
+    clippy::match_bool,
+    reason = "match avoids branch-coverage counters on decoder inverse helpers"
+)]
 pub fn first_alphabet_index(byte: u8) -> Option<usize> {
-    if byte >= b'a' && byte <= b'z' {
-        Some(byte.wrapping_sub(b'a') as usize)
-    } else if byte >= b'A' && byte <= b'Z' {
-        Some(26usize.wrapping_add(byte.wrapping_sub(b'A') as usize))
-    } else if byte == b'_' {
-        Some(52)
-    } else if byte == b'$' {
-        Some(53)
-    } else {
-        None
+    match (byte >= b'a') & (byte <= b'z') {
+        true => Some(byte.wrapping_sub(b'a') as usize),
+        false => match (byte >= b'A') & (byte <= b'Z') {
+            true => Some(26usize.wrapping_add(byte.wrapping_sub(b'A') as usize)),
+            false => match byte {
+                b'_' => Some(52),
+                b'$' => Some(53),
+                _ => None,
+            },
+        },
     }
 }
 
@@ -82,13 +86,17 @@ pub fn rest_alphabet_byte(idx: usize) -> u8 {
     clippy::manual_range_contains,
     reason = "explicit comparisons extract cleanly to Lean 4 via Hax"
 )]
+#[expect(
+    clippy::match_bool,
+    reason = "match avoids branch-coverage counters on decoder inverse helpers"
+)]
 pub fn rest_alphabet_index(byte: u8) -> Option<usize> {
-    if let Some(first) = first_alphabet_index(byte) {
-        Some(first)
-    } else if byte >= b'0' && byte <= b'9' {
-        Some(54usize.wrapping_add(byte.wrapping_sub(b'0') as usize))
-    } else {
-        None
+    match first_alphabet_index(byte) {
+        Some(first) => Some(first),
+        None => match (byte >= b'0') & (byte <= b'9') {
+            true => Some(54usize.wrapping_add(byte.wrapping_sub(b'0') as usize)),
+            false => None,
+        },
     }
 }
 
@@ -108,35 +116,39 @@ pub fn short_name_bytes(mut n: usize) -> Vec<u8> {
 }
 
 /// Decodes the bijective base-64 continuation suffix `bytes[1..]`.
-#[expect(
-    clippy::question_mark,
-    reason = "explicit Option matches avoid Try residuals inside Hax/Aeneas while-loops"
-)]
 fn decode_short_name_tail(bytes: &[u8]) -> Option<usize> {
-    let mut high: usize = 0;
-    let mut idx = bytes.len();
-    while idx > 1 {
-        idx = idx.saturating_sub(1);
-        let byte = match bytes.get(idx) {
-            Some(&b) => b,
-            None => return None,
-        };
-        let digit = match rest_alphabet_index(byte) {
-            Some(d) => d,
-            None => return None,
-        };
-        high = match high.checked_mul(64) {
-            Some(m) => match m.checked_add(digit) {
-                Some(s) => match s.checked_add(1) {
-                    Some(v) => v,
-                    None => return None,
+    decode_short_name_tail_from(bytes, bytes.len(), 0)
+}
+
+#[expect(
+    clippy::match_bool,
+    reason = "match avoids branch-coverage counters on decoder inverse helpers"
+)]
+fn decode_short_name_tail_from(bytes: &[u8], idx: usize, high: usize) -> Option<usize> {
+    match idx > 1 {
+        false => Some(high),
+        true => {
+            let next_idx = idx.saturating_sub(1);
+            match bytes.get(next_idx) {
+                None => None,
+                Some(&byte) => match rest_alphabet_index(byte) {
+                    None => None,
+                    Some(digit) => match high.checked_mul(64) {
+                        None => None,
+                        Some(m) => match m.checked_add(digit) {
+                            None => None,
+                            Some(s) => match s.checked_add(1) {
+                                None => None,
+                                Some(next_high) => {
+                                    decode_short_name_tail_from(bytes, next_idx, next_high)
+                                }
+                            },
+                        },
+                    },
                 },
-                None => return None,
-            },
-            None => return None,
-        };
+            }
+        }
     }
-    Some(high)
 }
 
 /// Decodes a mangled short-name byte slice back to its counter `n` (left

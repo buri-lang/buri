@@ -108,9 +108,7 @@ pub fn run(program: &mut Program, mint: &mut Minting) {
     }
 }
 
-use buri_kernel::fuse::{
-    can_fuse_pair, is_list_producer, is_reducing_consumer, step_arg_index, Combinator,
-};
+use buri_kernel::fuse::{can_fuse_pair, is_reducing_consumer, step_arg_index, Combinator};
 
 /// The combinators this pass fuses, and the intrinsic key each is.
 ///
@@ -391,7 +389,7 @@ impl Chain<'_> {
                 .intrinsic_key()
                 .and_then(combinator_of)
             {
-                Some(c) if is_list_producer(c) => source = &args[0],
+                Some(Combinator::Map | Combinator::Filter) => source = &args[0],
                 _ => break,
             }
         }
