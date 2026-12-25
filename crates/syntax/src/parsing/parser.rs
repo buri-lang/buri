@@ -3401,6 +3401,10 @@ impl<'a> Parser<'a> {
             } else {
                 (ParamKind::Normal, self.expect_ident()?)
             };
+            if kind == ParamKind::SelfParam && !first {
+                self.templated("self-not-first", name.span)
+                    .bind("position", "a function's first parameter");
+            }
             // `self` writes no type: the `impl` head, or the trait's
             // implementing type, is the one it could have.
             let (ty, span) = if kind == ParamKind::SelfParam {

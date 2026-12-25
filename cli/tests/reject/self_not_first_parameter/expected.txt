@@ -1,4 +1,4 @@
-error: `self` may appear only as the first parameter [self-not-first]
+error: `self` may appear only as a function's first parameter [self-not-first]
  --> cmd/self_not_first_parameter/main.buri:8:24
   |
 8 | fn scaled(factor: Int, self): Int {

@@ -165,16 +165,19 @@ pub fn workspace(state: &mut State, params: &Value) -> Value {
         // about the repository rather than about a file. Per target and not as
         // one compilation, because that is the unit a keystroke invalidates:
         // see `State::workspace_findings`.
-        if let Some(reported) = state.workspace_findings(&root) {
-            for (uri, items) in reported {
-                found.entry(uri).or_default().extend(items);
+        match state.workspace_findings(&root) {
+            Ok(reported) => {
+                for (uri, items) in reported {
+                    found.entry(uri).or_default().extend(items);
+                }
             }
-        } else if let Some(why) = state.load_error(&root) {
-            let repo_uri = convert::uri_of(&root.join("REPO.buri"));
-            found
-                .entry(repo_uri)
-                .or_default()
-                .push(repo_load_diagnostic(&why));
+            Err(why) => {
+                let repo_uri = convert::uri_of(&root.join("REPO.buri"));
+                found
+                    .entry(repo_uri)
+                    .or_default()
+                    .push(repo_load_diagnostic(&why));
+            }
         }
         for (uri, diagnostics) in found {
             // The same id a `textDocument/diagnostic` about this file would

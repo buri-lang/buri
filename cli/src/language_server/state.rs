@@ -1474,35 +1474,12 @@ impl State {
         let target = self.target_of(&root, path)?;
         if let Some(extra) = self.unlisted_source(&root, path) {
             let analyzed = self.analyze_unlisted(&root, Some(target), extra)?;
-            if analyzed.session.diagnostics.has_errors() {
-                return None;
-            }
-            self.work.lints = self.work.lints.saturating_add(1);
-            let diagnostics = self.lane.run(|| {
-                crate::commands::lint::findings_for_target(
-                    &analyzed.session,
-                    target,
-                    &analyzed.analysis,
-                )
-            });
-            return Some(Rc::new(Linted {
-                analyzed,
-                target,
-                diagnostics,
-            }));
+            return self.lint_analyzed(analyzed, target);
         }
         self.lint_target(&root, target)
     }
 
-    /// The same, for a target named rather than found from a file.
-    pub fn lint_target(&mut self, root: &Path, target: TargetId) -> Option<Rc<Linted>> {
-        if let Some(hit) = self.cached_lint(root, target) {
-            return Some(hit);
-        }
-        // Every rule asks about the closure this analysis already read, so it
-        // rides that one. The pass used to open a session and compile the
-        // closure again, which was a whole second front end per pull.
-        let analyzed = self.analyze_target(root, Some(target))?;
+    fn lint_analyzed(&mut self, analyzed: Rc<Analyzed>, target: TargetId) -> Option<Rc<Linted>> {
         // A repository whose own files will not load has no lint pass: the
         // checks read the graph, and there is no graph.
         if analyzed.session.diagnostics.has_errors() {
@@ -1516,12 +1493,27 @@ impl State {
                 &analyzed.analysis,
             )
         });
-        let closure = Rc::new(closure_of(&analyzed.session.workspace, &analyzed.analysis));
-        let linted = Rc::new(Linted {
+        Some(Rc::new(Linted {
             analyzed,
             target,
             diagnostics,
-        });
+        }))
+    }
+
+    /// The same, for a target named rather than found from a file.
+    pub fn lint_target(&mut self, root: &Path, target: TargetId) -> Option<Rc<Linted>> {
+        if let Some(hit) = self.cached_lint(root, target) {
+            return Some(hit);
+        }
+        // Every rule asks about the closure this analysis already read, so it
+        // rides that one. The pass used to open a session and compile the
+        // closure again, which was a whole second front end per pull.
+        let analyzed = self.analyze_target(root, Some(target))?;
+        let linted = self.lint_analyzed(analyzed, target)?;
+        let closure = Rc::new(closure_of(
+            &linted.analyzed.session.workspace,
+            &linted.analyzed.analysis,
+        ));
         let key = self.closure_key(root, Some(target), &closure);
         remember(
             &mut self.cache.lints,
@@ -1641,7 +1633,7 @@ impl State {
     /// report a keystroke old, followed by a `workspace/diagnostic/refresh` and
     /// a publish when the sweep lands — which is the flow the protocol has that
     /// request *for*.
-    pub fn workspace_findings(&mut self, root: &Path) -> Option<super::Published> {
+    pub fn workspace_findings(&mut self, root: &Path) -> Result<super::Published, String> {
         // Three rounds is one for the answer, one for a sweep that was
         // overtaken, and one to spare — and then the report as it stands,
         // because a repository nothing can sweep is still a repository this
@@ -1649,7 +1641,10 @@ impl State {
         // being answered, so the first round is normally the last.
         let mut last = super::Published::new();
         for _ in 0..3 {
-            let targets = self.graph(root)?.workspace.targets();
+            let targets = match self.graph(root) {
+                Some(session) => session.workspace.targets(),
+                None => return Err(self.load_error(root).unwrap_or_default()),
+            };
             let mut merged = super::Published::new();
             let mut stale = false;
             let mut unknown = false;
@@ -1669,7 +1664,7 @@ impl State {
                 }
             }
             if !stale {
-                return Some(merged);
+                return Ok(merged);
             }
             self.sweeps.schedule(root, &self.open);
             // A target nobody has ever swept has no report to quote, and an
@@ -1677,12 +1672,12 @@ impl State {
             // the cold start, and it is paid once behind the `$/progress` this
             // request already sends.
             if !unknown && self.sweeps.mode != super::sweep::Mode::Synchronous {
-                return Some(merged);
+                return Ok(merged);
             }
             last = merged;
             self.settle_sweeps();
         }
-        Some(last)
+        Ok(last)
     }
 
     /// Waits for every sweep asked for, and believes what they found.

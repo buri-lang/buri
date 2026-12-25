@@ -445,7 +445,7 @@ fn call_arg_enum(analyzed: &Analyzed, path: &Path, text: &str, cursor: u32) -> O
             ')' | ']' | '}' => depth = depth.saturating_add(1),
             '(' | '[' | '{' if depth > 0 => depth = depth.saturating_sub(1),
             ',' if depth == 0 => arg_index = arg_index.saturating_add(1),
-            '(' if depth == 0 => {
+            '(' => {
                 open = Some(idx);
                 break;
             }

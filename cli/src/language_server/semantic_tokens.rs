@@ -178,7 +178,7 @@ fn build_file_pieces(text: &str) -> Vec<Piece> {
     let mut in_string = false;
     while let Some(&b) = bytes.get(at) {
         if in_string {
-            if b == b'\\' && at.saturating_add(1) < bytes.len() {
+            if b == b'\\' {
                 at = at.saturating_add(2);
                 continue;
             }

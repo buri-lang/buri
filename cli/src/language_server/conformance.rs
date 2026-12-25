@@ -99,17 +99,20 @@ fn narrow_impl_span(
                 };
             }
             Item::Derive(d) if d.span == info.span => {
-                if want_self {
-                    return tree.type_span(d.self_ty);
-                }
-                for &ty_id in tree.type_list(d.traits) {
-                    if let crate::parsing::flat::TypeView::Named { path, .. } = tree.ty(ty_id) {
-                        if path.last().is_some_and(|loc| tree.text(*loc) == trait_name) {
-                            return tree.type_span(ty_id);
-                        }
-                    }
-                }
-                return info.span;
+                return if want_self {
+                    tree.type_span(d.self_ty)
+                } else {
+                    tree.type_list(d.traits)
+                        .iter()
+                        .copied()
+                        .find(|&ty_id| {
+                            tree.text(crate::parsing::flat::Location::of(tree.type_span(ty_id)))
+                                .rsplit('.')
+                                .next()
+                                == Some(trait_name.as_str())
+                        })
+                        .map_or(info.span, |ty_id| tree.type_span(ty_id))
+                };
             }
             _ => {}
         }

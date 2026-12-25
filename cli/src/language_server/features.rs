@@ -389,14 +389,7 @@ pub fn document_highlight(
     position: Position,
 ) -> Option<Value> {
     let offset = convert::offset_of(text, position);
-    let file = analyzed
-        .session
-        .map
-        .find(&analyzed.session.workspace.rel_of(path))?;
     let found = symbols::at(analyzed, path, text, offset)?;
-    if found.span.is_none() || found.span.file != file {
-        return Some(Value::Array(Vec::new()));
-    }
     let declared = symbols::declaration_name(analyzed, &found.symbol);
     let kind = if found.span == declared { 3 } else { 2 };
     Some(Value::Array(vec![Value::object(vec![

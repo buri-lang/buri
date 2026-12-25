@@ -1913,9 +1913,6 @@ impl<'a, 'b> Infer<'a, 'b> {
                         .fix(format!(
                             "call it as a function to say which: `{a}.{name}({call})`"
                         ));
-                    if self.report_effect_method(prev, name, span) {
-                        return Some(MethodTarget::Reported);
-                    }
                     return Some(MethodTarget::Bound(prev, prev_index));
                 }
                 found = Some((*b, i));

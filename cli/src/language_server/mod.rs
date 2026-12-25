@@ -1306,9 +1306,10 @@ fn dispatch(state: &mut State, msg: &Value) -> Vec<Value> {
         }
 
         // The offer, and then the work. See `code_actions`.
-        ("textDocument/codeAction", Some(id)) => {
-            vec![response(&id, code_actions::list(state, &params))]
-        }
+        ("textDocument/codeAction", Some(id)) => match code_actions::list(state, &params) {
+            Ok(result) => vec![response(&id, result)],
+            Err(why) => vec![error(&id, INVALID_PARAMS, why)],
+        },
 
         ("codeAction/resolve", Some(id)) => {
             vec![response(&id, code_actions::resolve(state, &params))]
@@ -1598,6 +1599,24 @@ fn semantic_tokens_of(state: &mut State, path: &std::path::Path, text: &str) -> 
     semantic_tokens::encoded(analyzed.as_deref(), path, text)
 }
 
+fn require_uri(params: &Value) -> Result<(), &'static str> {
+    if uri_param(params).is_none() {
+        return Err("missing or invalid `textDocument.uri`");
+    }
+    Ok(())
+}
+
+fn require_position(params: &Value) -> Result<(), &'static str> {
+    if params
+        .get("position")
+        .and_then(Position::from_json)
+        .is_none()
+    {
+        return Err("missing or invalid `position`");
+    }
+    Ok(())
+}
+
 /// Validates required JSON-RPC parameters for requests whose protocol schema
 /// requires specific fields, returning an error message for `-32602 InvalidParams`.
 fn validate_params(method: &str, params: &Value) -> Result<(), &'static str> {
@@ -1616,57 +1635,23 @@ fn validate_params(method: &str, params: &Value) -> Result<(), &'static str> {
         | "textDocument/completion"
         | "textDocument/references"
         | "textDocument/onTypeFormatting" => {
-            if uri_param(params).is_none() {
-                return Err("missing or invalid `textDocument.uri`");
-            }
-            if params
-                .get("position")
-                .and_then(Position::from_json)
-                .is_none()
-            {
-                return Err("missing or invalid `position`");
-            }
+            require_uri(params)?;
+            require_position(params)?;
         }
         "textDocument/rename" => {
-            if uri_param(params).is_none() {
-                return Err("missing or invalid `textDocument.uri`");
-            }
-            if params
-                .get("position")
-                .and_then(Position::from_json)
-                .is_none()
-            {
-                return Err("missing or invalid `position`");
-            }
+            require_uri(params)?;
+            require_position(params)?;
             if params.get("newName").and_then(|v| v.as_str()).is_none() {
                 return Err("missing or invalid `newName`");
             }
         }
         "textDocument/selectionRange" => {
-            if uri_param(params).is_none() {
-                return Err("missing or invalid `textDocument.uri`");
-            }
+            require_uri(params)?;
             let Some(positions) = params.get("positions").and_then(|v| v.as_array()) else {
                 return Err("missing or invalid `positions`");
             };
             if positions.iter().any(|p| Position::from_json(p).is_none()) {
                 return Err("invalid entry in `positions`");
-            }
-        }
-        "textDocument/codeAction" => {
-            if uri_param(params).is_none() {
-                return Err("missing or invalid `textDocument.uri`");
-            }
-            let valid_range = params
-                .at("range.start")
-                .and_then(Position::from_json)
-                .is_some()
-                && params
-                    .at("range.end")
-                    .and_then(Position::from_json)
-                    .is_some();
-            if !valid_range {
-                return Err("missing or invalid `range`");
             }
         }
         "workspace/symbol" => {

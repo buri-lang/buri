@@ -2571,9 +2571,6 @@ impl<'a> Checker<'a> {
             match p.role {
                 ParamRole::SelfParam => {
                     self_count = self_count.saturating_add(1);
-                    if i != 0 {
-                        return true;
-                    }
                 }
                 // A second `ctx` can't be where the first one was, so its
                 // position alone breaks the rule.
@@ -2600,10 +2597,6 @@ impl<'a> Checker<'a> {
             match p.role {
                 ParamRole::SelfParam => {
                     self_count = self_count.saturating_add(1);
-                    if i != 0 {
-                        self.templated("self-not-first", p.span)
-                            .bind("position", "the first parameter");
-                    }
                 }
                 ParamRole::Ctx => {
                     ctx_count = ctx_count.saturating_add(1);
