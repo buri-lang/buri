@@ -849,8 +849,12 @@ fn the_pgo_training_has_the_test_jobs_tools() {
     );
     let build = &jobs(&read(".github/workflows/nightly.yml"))["build"];
     assert!(
-        build.contains("alpine:edge sh .github/musl.sh"),
-        "nightly.yml's Linux `build` no longer runs `.github/musl.sh` in Alpine:\n{build}"
+        build.contains("alpine:3.23 sh .github/musl.sh"),
+        "nightly.yml's Linux `build` no longer runs `.github/musl.sh` in pinned Alpine 3.23:\n{build}"
+    );
+    assert!(
+        !build.contains("alpine:edge"),
+        "nightly.yml's Linux `build` must not use rolling `alpine:edge` (GCC/LLVM LTO drift):\n{build}"
     );
     let musl = read(".github/musl.sh");
     for tool in [
