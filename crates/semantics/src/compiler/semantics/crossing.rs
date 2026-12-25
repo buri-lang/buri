@@ -127,24 +127,40 @@ fn classify_in(
                 return Ok(Crossing::Response);
             }
             if let Some(p) = tables.as_prim(ty) {
-                return match p {
-                    Prim::Bool | Prim::Str | Prim::F32 | Prim::F64 | Prim::I64 | Prim::U64 => {
-                        Ok(Crossing::Same)
+                let kernel_prim = match p {
+                    Prim::Bool => buri_kernel::cert::PrimType::Boolean,
+                    Prim::I8 => buri_kernel::cert::PrimType::Int(buri_kernel::cert::IntKind::I8),
+                    Prim::I16 => buri_kernel::cert::PrimType::Int(buri_kernel::cert::IntKind::I16),
+                    Prim::I32 => buri_kernel::cert::PrimType::Int(buri_kernel::cert::IntKind::I32),
+                    Prim::I64 => buri_kernel::cert::PrimType::Int(buri_kernel::cert::IntKind::I64),
+                    Prim::I128 => {
+                        buri_kernel::cert::PrimType::Int(buri_kernel::cert::IntKind::I128)
                     }
-                    Prim::I8
-                    | Prim::I16
-                    | Prim::I32
-                    | Prim::I128
-                    | Prim::U8
-                    | Prim::U16
-                    | Prim::U32
-                    | Prim::U128 => Ok(Crossing::Widened),
-                    Prim::Char | Prim::Template => Err(*ty),
+                    Prim::U8 => buri_kernel::cert::PrimType::Int(buri_kernel::cert::IntKind::U8),
+                    Prim::U16 => buri_kernel::cert::PrimType::Int(buri_kernel::cert::IntKind::U16),
+                    Prim::U32 => buri_kernel::cert::PrimType::Int(buri_kernel::cert::IntKind::U32),
+                    Prim::U64 => buri_kernel::cert::PrimType::Int(buri_kernel::cert::IntKind::U64),
+                    Prim::U128 => {
+                        buri_kernel::cert::PrimType::Int(buri_kernel::cert::IntKind::U128)
+                    }
+                    Prim::F32 => buri_kernel::cert::PrimType::F32,
+                    Prim::F64 => buri_kernel::cert::PrimType::F64,
+                    Prim::Char => buri_kernel::cert::PrimType::Char,
+                    Prim::Str => buri_kernel::cert::PrimType::Str,
+                    Prim::Template => buri_kernel::cert::PrimType::Template,
+                };
+                return match buri_kernel::crossing::classify_prim(kernel_prim) {
+                    Some(buri_kernel::crossing::PrimCrossing::Same) => Ok(Crossing::Same),
+                    Some(buri_kernel::crossing::PrimCrossing::Widened) => Ok(Crossing::Widened),
+                    None => Err(*ty),
                 };
             }
             if let Some(payload) = tables.option_payload(ty) {
                 // `Some(None)` would be `undefined` too, and so would `Some(())`.
-                if tables.is_option_ty(payload) || *payload == Ty::UNIT {
+                if !buri_kernel::crossing::option_payload_allowed(
+                    tables.is_option_ty(payload),
+                    *payload == Ty::UNIT,
+                ) {
                     return Err(*ty);
                 }
                 let inner = classify_in(tables, known, payload, false, open)?;
@@ -153,9 +169,16 @@ fn classify_in(
             if is_result(tables, con) {
                 let str_ty = tables.prim(Prim::Str);
                 return match args {
-                    [ok, err] if answer && *err == str_ty => Ok(Crossing::Result(Box::new(
-                        classify_in(tables, known, ok, false, open)?,
-                    ))),
+                    [ok, err]
+                        if buri_kernel::crossing::result_crossing_allowed(
+                            answer,
+                            *err == str_ty,
+                        ) =>
+                    {
+                        Ok(Crossing::Result(Box::new(classify_in(
+                            tables, known, ok, false, open,
+                        )?)))
+                    }
                     _ => Err(*ty),
                 };
             }

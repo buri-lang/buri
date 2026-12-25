@@ -98,6 +98,9 @@ version = "0.3.19"
 [[package]]
 name = "buri-hash"
 version = "0.3.19"
+dependencies = [
+ "buri-kernel",
+]
 
 [[package]]
 name = "buri-js"

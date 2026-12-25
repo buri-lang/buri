@@ -12,6 +12,14 @@ import BuriKernel.Verification.LlvmAttrsSpec
 import BuriKernel.Verification.LlvmAttrsProofs
 import BuriKernel.Verification.AsmArm64Spec
 import BuriKernel.Verification.AsmArm64Proofs
+import BuriKernel.Verification.ConstevalSpec
+import BuriKernel.Verification.ConstevalProofs
+import BuriKernel.Verification.CrossingSpec
+import BuriKernel.Verification.CrossingProofs
+import BuriKernel.Verification.GraphSpec
+import BuriKernel.Verification.GraphProofs
+import BuriKernel.Verification.HashingSpec
+import BuriKernel.Verification.HashingProofs
 
 /-!
 # Proof Obligations for `buri-kernel`
