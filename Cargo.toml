@@ -234,6 +234,15 @@ debug = "line-tables-only"
 lto = "off"
 [profile.test.package.buri-syntax]
 codegen-units = 1
+# Non-runtime utility crates whose test binaries are not CPU-bound: compiling
+# them at opt-level 0 trims cold test-build CPU without slowing down compiler
+# or `buri-rt-tests` execution (design/PERFORMANCE.md §6.100).
+[profile.test.package.website]
+opt-level = 0
+[profile.test.package.buri-compiler-coverage]
+opt-level = 0
+[profile.test.package.buri-stdlib-coverage]
+opt-level = 0
 
 [profile.release]
 opt-level = 3

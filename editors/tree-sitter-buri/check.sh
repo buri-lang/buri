@@ -154,10 +154,13 @@ echo "asking the toolchain what parses..." >&2
 # never makes of these files.
 verdicts=$(
   cd "$root"
-  cargo build -q -p buri --example parse_verdicts
-  sources "$STDLIB_DIR" | cargo run -q -p buri --example parse_verdicts -- --stdlib
+  verdicts_bin="$root/target/debug/examples/parse_verdicts"
+  if [ ! -x "$verdicts_bin" ]; then
+    cargo build -q -p buri --example parse_verdicts
+  fi
+  sources "$STDLIB_DIR" | "$verdicts_bin" --stdlib
   # shellcheck disable=SC2086
-  sources $CORPUS_DIRS | cargo run -q -p buri --example parse_verdicts
+  sources $CORPUS_DIRS | "$verdicts_bin"
 )
 
 cd "$here"
@@ -216,21 +219,37 @@ fi
 # A query that compiles can still colour nothing. `check_highlighting.sh` runs
 # the query engine and the language server over one fixture and asserts a named
 # capture and a named token type for each of its tokens.
-"$here/check_highlighting.sh"
+BURI_TS_GENERATED=1 "$here/check_highlighting.sh"
+
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT INT TERM
+printf '%s\n' "$verdicts" > "$scratch/verdicts"
+cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+
+# Parse all corpus files in parallel instead of serially forking `tree-sitter`
+# ~2,750 times; each line prints `<parses|rejects> <file>`.
+awk 'NF >= 2 { print $2 }' "$scratch/verdicts" \
+  | xargs -P "$cores" -n 1 sh -c '
+      root=$1; file=$2
+      if tree-sitter parse "$root/$file" 2>&1 | grep -q "ERROR\|MISSING"; then
+        printf "rejects %s\n" "$file"
+      else
+        printf "parses %s\n" "$file"
+      fi
+    ' _ "$root" \
+  > "$scratch/trees"
+
+# Join expected verdicts with tree-sitter verdicts by filename.
+sort -k2,2 "$scratch/verdicts" > "$scratch/verdicts.sorted"
+sort -k2,2 "$scratch/trees" > "$scratch/trees.sorted"
 
 failures=0
 count=0
 diverged=0
 
-while read -r expected file; do
+while read -r file expected tree; do
   [ -n "$file" ] || continue
   count=$((count + 1))
-
-  if tree-sitter parse "$root/$file" 2>&1 | grep -q 'ERROR\|MISSING'; then
-    tree=rejects
-  else
-    tree=parses
-  fi
 
   known=no
   case "
@@ -263,7 +282,7 @@ $file
     fi
   fi
 done <<EOF
-$verdicts
+$(join -j 2 "$scratch/verdicts.sorted" "$scratch/trees.sorted")
 EOF
 
 # A corpus that discovers nothing passes every assertion, which is the same

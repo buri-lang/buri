@@ -349,14 +349,22 @@ impl Gate {
         run(&mut cargo);
         let profile = if self.release { "release" } else { "debug" };
         std::fs::copy(instrumented.join(profile).join("buri"), built.join("buri")).unwrap();
+        // Copy this runner binary alongside the archive so shards execute it
+        // directly instead of recompiling `buri-compiler-coverage` on every shard.
+        if let Ok(exe) = std::env::current_exe() {
+            let dest = built.join("buri-compiler-coverage");
+            std::fs::copy(exe, &dest).unwrap();
+        }
         std::fs::write(built.join("root"), self.root.display().to_string()).unwrap();
-        // Every artifact whose profile says `test`: what `cargo test -p buri` runs.
+        // Every integration test artifact whose profile says `test`: only
+        // integration tests spawn `CARGO_BIN_EXE_buri`.
         let mut tests = self.cargo();
         tests
             .args([
                 "test",
                 "-p",
                 "buri",
+                "--tests",
                 "--features",
                 self.features(),
                 "--no-run",
@@ -505,15 +513,19 @@ impl Gate {
     /// What `profile` took in the compiler's own sources, each named from the
     /// root `buri` was built in.
     fn export(&self, profile: &Path) -> Measured {
+        let built_in = std::fs::read_to_string(self.built().join("root")).unwrap();
+        let built_root = Path::new(built_in.trim());
         let text = output(
             Command::new(self.tools.join("llvm-cov"))
                 .args(["export", "-format=text", "--instr-profile"])
                 .arg(profile)
-                .arg(self.built().join("buri")),
+                .arg(self.built().join("buri"))
+                .arg("--")
+                .arg(built_root.join("cli/src"))
+                .arg(built_root.join("crates")),
         );
         let export =
             json::parse(&text).unwrap_or_else(|e| panic!("llvm-cov export wrote bad JSON: {e}"));
-        let built_in = std::fs::read_to_string(self.built().join("root")).unwrap();
         let prefix = format!("{}/", built_in.trim());
         let measured = Measured::of_export(&export, |path| {
             Some(lexical(path.strip_prefix(&prefix).unwrap_or(path))).filter(|p| counted(p))

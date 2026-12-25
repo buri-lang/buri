@@ -380,22 +380,25 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p target/units
-          cargo test -p buri-rt-tests -p buri -p buri-hash -p buri-kernel -p buri-stdlib -p buri-docs -p buri-diagnostics -p buri-syntax -p buri-project -p buri-semantics -p buri-verify -p buri-middle -p buri-backend -p buri-js -p buri-stencil -p buri-stdlib-coverage -p buri-compiler-coverage -p website --no-run --message-format=json-render-diagnostics \
+          cargo test -p buri-rt-tests -p buri -p buri-hash -p buri-kernel -p buri-stdlib -p buri-docs -p buri-diagnostics -p buri-syntax -p buri-project -p buri-semantics -p buri-verify -p buri-middle -p buri-backend -p buri-js -p buri-stencil -p buri-stdlib-coverage -p buri-compiler-coverage -p website --lib --bins --tests --no-run --message-format=json-render-diagnostics \
             | jq -r 'select(.profile.test == true) | .executable | select(. != null)' > target/units.txt
           test -s target/units.txt
+          nproc="$(getconf _NPROCESSORS_ONLN)"
           slowest="$(grep -E '/language-[0-9a-f]+$' target/units.txt)"
           status=0
-          "$slowest" --test-threads="$(getconf _NPROCESSORS_ONLN)" \
+          "$slowest" --test-threads="$nproc" \
             > "target/units/$(basename "$slowest").log" 2>&1 &
           first=$!
           grep -vxF -- "$slowest" target/units.txt \
-            | xargs -P "$(( $(getconf _NPROCESSORS_ONLN) * 2 ))" -n 1 \
-              sh -c 'exec "$0" --test-threads=2 > "target/units/$(basename "$0").log" 2>&1' \
+            | xargs -P 2 -n 1 \
+              sh -c 'exec "$1" --test-threads="$0" > "target/units/$(basename "$1").log" 2>&1' "$nproc" \
             || status=$?
           wait "$first" || status=$?
           tail -n +1 -- target/units/*.log
           touch target/units.printed
-          cargo test -p buri -p website --doc
+          if grep -rnE '^[[:space:]]*//[/!].*```' cli/src website/src >/dev/null 2>&1; then
+            cargo test -p buri -p website --doc
+          fi
           exit "$status"
       - if: failure()
         name: The units' logs, when the suite was stopped
@@ -530,7 +533,7 @@ jobs:
         run: |
           set -euo pipefail
           npm install -g tree-sitter-cli
-          cargo build -p buri --example parse_verdicts
+          cargo build -p buri --bin buri --example parse_verdicts
           (cd editors/tree-sitter-buri && ./check.sh)
           (cd editors/tree-sitter-buri-build && ./check.sh)
       - uses: ./.github/actions/build-cache
@@ -635,12 +638,10 @@ jobs:
       - uses: ./.github/actions/build-cache
         with:
           step: restore
-      - run: nix develop .#perf -c cargo bench -p buri --bench compiler -- --goals=count --size=ci,monorepo-ci
-      # The instruction-count gate's aarch64 half:
-      # the runtime benchmark's stencil build and the runtime kernels' release
-      # and dev builds, counted twice.
-      - if: always()
-        run: nix develop .#perf -c cargo bench -p buri --features backend-llvm --bench instructions -- --runs=2
+      # Run both perf gates inside a single `nix develop .#perf` evaluation so
+      # the shell is only evaluated once; the instruction-count gate still runs
+      # even if `goals` fails.
+      - run: nix develop .#perf -c bash -uo pipefail -c 'status=0; cargo bench -p buri --bench compiler -- --goals=count --size=ci,monorepo-ci || status=$?; cargo bench -p buri --features backend-llvm --bench instructions -- --runs=2 || status=$?; exit "$status"'
       - *prune
       - uses: ./.github/actions/build-cache
         with:
@@ -828,10 +829,7 @@ jobs:
       - uses: DeterminateSystems/nix-installer-action@v23
         with:
           determinate: false
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: .bun-version
-      # The build cache, as in the `test` job.
+      # The build cache, as in the `test` job. `.#coverage` already bundles `bun`.
       - uses: ./.github/actions/build-cache
         with:
           step: restore

@@ -1431,9 +1431,13 @@ fn runtime_archive(manifest: &Path) {
     }
 
     let target = env("TARGET");
-    if !supported(&target) {
+    let has_native_backend = std::env::var("CARGO_PKG_NAME").as_deref() != Ok("buri")
+        || std::env::var_os("CARGO_FEATURE_BACKEND_STENCIL").is_some()
+        || std::env::var_os("CARGO_FEATURE_BACKEND_LLVM").is_some();
+    if !has_native_backend || !supported(&target) {
         // Not an error. The archive is only reachable through the native
-        // backends, and a host with no runtime is a host that has no native
+        // backends, and a build with no native backend (e.g.
+        // `--no-default-features`) or a host with no runtime has no native
         // backend to reach it from.
         // An empty archive rather than a `--cfg`: the emptiness *is* the
         // signal, `runtime_native::AVAILABLE` reads it, and there is no

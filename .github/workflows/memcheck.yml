@@ -133,14 +133,19 @@ jobs:
       # **Two artifacts, the native suite's first.** Most shards run only the
       # native suite, so it goes up before the runtime's tests are built, and
       # those shards start about 40 s sooner.
+      - name: Prepare perf shell environment
+        run: nix print-dev-env .#perf > "$RUNNER_TEMP/nix-perf-env"
       - name: Build the native suite
         run: |
           set -euo pipefail
+          # shellcheck disable=SC1091
+          source "$RUNNER_TEMP/nix-perf-env"
+          export NIX_HARDENING_ENABLE=
           mkdir -p target/memcheck-tests
           executables() { jq -r --arg root "$PWD/" 'select(.profile.test == true) | .executable | select(. != null) | ltrimstr($root)'; }
-          nix develop .#perf -c env NIX_HARDENING_ENABLE= cargo test -p buri --features backend-llvm,valgrind --test native --no-run --message-format=json-render-diagnostics \
+          cargo test -p buri --features backend-llvm,valgrind --test native --no-run --message-format=json-render-diagnostics \
             | executables > target/memcheck-tests/native
-          nix develop .#perf -c env NIX_HARDENING_ENABLE= cargo build --profile test -p buri --features backend-llvm,valgrind --example valgrind
+          cargo build --profile test -p buri --features backend-llvm,valgrind --example valgrind
           test "$(wc -l < target/memcheck-tests/native)" = 1
           tar -I 'zstd -T0' -cf memcheck-tests-native.tar.zst target/memcheck-tests/native target/debug/buri target/debug/examples/valgrind \
             "$(cat target/memcheck-tests/native)"
@@ -156,12 +161,15 @@ jobs:
       - name: Build the runtime's tests
         run: |
           set -euo pipefail
+          # shellcheck disable=SC1091
+          source "$RUNNER_TEMP/nix-perf-env"
+          export NIX_HARDENING_ENABLE=
           executables() { jq -r --arg root "$PWD/" 'select(.profile.test == true) | .executable | select(. != null) | ltrimstr($root)'; }
-          nix develop .#perf -c env NIX_HARDENING_ENABLE= cargo test -p buri-rt-tests --features valgrind --no-run --message-format=json-render-diagnostics \
+          cargo test -p buri-rt-tests --features valgrind --no-run --message-format=json-render-diagnostics \
             | executables > target/memcheck-tests/runtime
           lists=(target/memcheck-tests/runtime)
           if [ "${{ matrix.arch }}" = arm64 ]; then
-            nix develop .#perf -c env NIX_HARDENING_ENABLE= CARGO_PROFILE_TEST_OPT_LEVEL=0 cargo test -p buri-rt-tests --features valgrind --no-run --message-format=json-render-diagnostics \
+            CARGO_PROFILE_TEST_OPT_LEVEL=0 cargo test -p buri-rt-tests --features valgrind --no-run --message-format=json-render-diagnostics \
               | executables > target/memcheck-tests/runtime-unoptimized
             lists+=(target/memcheck-tests/runtime-unoptimized)
           fi
@@ -233,7 +241,9 @@ jobs:
           - { arch: x86_64, shard: modules-4, runs: modules-4 }
           - { arch: x86_64, shard: modules-5, runs: modules-5 }
           - { arch: x86_64, shard: modules-6, runs: modules-6 }
-          - { arch: x86_64, shard: coverage, runs: coverage }
+          - { arch: x86_64, shard: coverage-plain, runs: coverage-plain }
+          - { arch: x86_64, shard: coverage-branch, runs: coverage-branch }
+          - { arch: x86_64, shard: coverage-mcdc, runs: coverage-mcdc }
           - { arch: x86_64, shard: llvm, runs: llvm }
           - { arch: x86_64, shard: stencil, runs: stencil e2e }
           - { arch: x86_64, shard: conformance, runs: stencil-debug llvm-release agreement }
@@ -241,8 +251,8 @@ jobs:
           - { arch: arm64, shard: modules, runs: modules-6 modules }
           - { arch: arm64, shard: modules-1, runs: modules-1 modules-2 }
           - { arch: arm64, shard: modules-3, runs: modules-3 modules-4 }
-          - { arch: arm64, shard: modules-5, runs: modules-5 }
-          - { arch: arm64, shard: coverage, runs: coverage paint-unoptimized }
+          - { arch: arm64, shard: modules-5, runs: modules-5 coverage-plain }
+          - { arch: arm64, shard: coverage, runs: coverage-branch coverage-mcdc paint-unoptimized }
           - { arch: arm64, shard: llvm, runs: llvm agreement }
           - { arch: arm64, shard: stencil, runs: stencil runtime-no-paint }
           - { arch: arm64, shard: conformance, runs: stencil-debug llvm-release llvm-debug e2e }
@@ -258,13 +268,9 @@ jobs:
       - uses: DeterminateSystems/nix-installer-action@v23
         with:
           determinate: false
-      # The agreement rows compare each native answer with JavaScript's.
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: .bun-version
-      # About a minute, while `build` is still building.
+      # About a minute, while `build` is still building. `.#perf` already bundles `bun`.
       - name: The Nix shell
-        run: nix develop .#perf -c true
+        run: nix print-dev-env .#perf > "$RUNNER_TEMP/nix-perf-env"
       - uses: ./.github/actions/memcheck-tests
         with:
           arch: ${{ matrix.arch }}
@@ -281,6 +287,8 @@ jobs:
           RUNS: ${{ matrix.runs }}
         run: |
           set -uo pipefail
+          # shellcheck disable=SC1091
+          source "$RUNNER_TEMP/nix-perf-env"
           mkdir -p "$BURI_MEMCHECK/logs" target/tmp
           native="$PWD/$(cat target/memcheck-tests/native)"
           status=0
@@ -288,7 +296,7 @@ jobs:
           run() {
             local log=$1 dir=$2
             shift 2
-            nix develop .#perf -c env -C "$dir" NIX_HARDENING_ENABLE= "$@" \
+            env -C "$dir" NIX_HARDENING_ENABLE= "$@" \
               2>&1 | tee "$BURI_MEMCHECK/logs/$log.log" || status=1
           }
           for r in $RUNS; do
@@ -299,7 +307,9 @@ jobs:
               e2e) run "$r" cli "$native" e2e:: ;;
               llvm) run "$r" cli "$native" llvm:: ;;
               stencil) run "$r" cli "$native" stencil:: ;;
-              coverage) run "$r" cli "$native" coverage_agrees::coverage_changes_no_verdict_on_stencil ;;
+              coverage-plain) run "$r" cli "$native" coverage_agrees::coverage_changes_no_verdict_on_stencil_plain ;;
+              coverage-branch) run "$r" cli "$native" coverage_agrees::coverage_changes_no_verdict_on_stencil_branch ;;
+              coverage-mcdc) run "$r" cli "$native" coverage_agrees::coverage_changes_no_verdict_on_stencil_mcdc ;;
               modules-1)
                 run "$r" cli "$native" tail_jumps::a_tail_call_between templates:: text_keyed_maps:: trims:: unicode:: \
                   unique_splices::
@@ -358,10 +368,12 @@ jobs:
       - name: Tests that failed on their own
         if: always()
         run: |
+          # shellcheck disable=SC1091
+          source "$RUNNER_TEMP/nix-perf-env"
           status=0
           for log in "$BURI_MEMCHECK"/logs/*.log; do
             [ -e "$log" ] || continue
-            nix develop .#perf -c target/debug/examples/valgrind failed memcheck "$BURI_MEMCHECK" "$(basename "$log" .log)" \
+            target/debug/examples/valgrind failed memcheck "$BURI_MEMCHECK" "$(basename "$log" .log)" \
               "$log" || status=1
           done
           exit "$status"
@@ -369,7 +381,10 @@ jobs:
       # Valgrind found an error.
       - name: Report
         if: always()
-        run: nix develop .#perf -c target/debug/examples/valgrind report "$BURI_MEMCHECK"
+        run: |
+          # shellcheck disable=SC1091
+          source "$RUNNER_TEMP/nix-perf-env"
+          target/debug/examples/valgrind report "$BURI_MEMCHECK"
       - if: always()
         uses: actions/upload-artifact@v7
         with:
@@ -414,11 +429,8 @@ jobs:
       - uses: DeterminateSystems/nix-installer-action@v23
         with:
           determinate: false
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: .bun-version
       - name: The Nix shell
-        run: nix develop .#perf -c true
+        run: nix print-dev-env .#perf > "$RUNNER_TEMP/nix-perf-env"
       - uses: ./.github/actions/memcheck-tests
         with:
           arch: x86_64
@@ -428,9 +440,11 @@ jobs:
         if: matrix.shard != 'runtime'
         run: |
           set -euo pipefail
+          # shellcheck disable=SC1091
+          source "$RUNNER_TEMP/nix-perf-env"
           mkdir -p "$BURI_HELGRIND" target/tmp
           native="$PWD/$(cat target/memcheck-tests/native)"
-          nix develop .#perf -c env -C cli NIX_HARDENING_ENABLE= "$native" ${{ matrix.filters }} --test-threads=4 \
+          env -C cli NIX_HARDENING_ENABLE= "$native" ${{ matrix.filters }} --test-threads=4 \
             2>&1 | tee -a "$BURI_HELGRIND/tests.log"
       # Ten thousand parked tasks' stacks are more address space than
       # Valgrind gives a program; a thousand still asks the same question.
@@ -438,19 +452,26 @@ jobs:
         if: matrix.shard == 'runtime'
         run: |
           set -euo pipefail
+          # shellcheck disable=SC1091
+          source "$RUNNER_TEMP/nix-perf-env"
           mkdir -p "$BURI_HELGRIND"
-          nix develop .#perf -c env BURI_B9_PARKED=1000 target/debug/examples/valgrind tests helgrind "$BURI_HELGRIND" 'runtime unit tests' \
+          env BURI_B9_PARKED=1000 target/debug/examples/valgrind tests helgrind "$BURI_HELGRIND" 'runtime unit tests' \
             "$(cat target/memcheck-tests/runtime)" rt:: --test-threads=1 2>&1 | tee -a "$BURI_HELGRIND/tests.log"
       # The steps of the same names in `memcheck`.
       - name: Tests that failed on their own
         if: always()
         run: |
           [ -e "$BURI_HELGRIND/tests.log" ] || exit 0
-          nix develop .#perf -c target/debug/examples/valgrind failed helgrind "$BURI_HELGRIND" '${{ matrix.shard }}' \
+          # shellcheck disable=SC1091
+          source "$RUNNER_TEMP/nix-perf-env"
+          target/debug/examples/valgrind failed helgrind "$BURI_HELGRIND" '${{ matrix.shard }}' \
             "$BURI_HELGRIND/tests.log"
       - name: Report
         if: always()
-        run: nix develop .#perf -c target/debug/examples/valgrind report "$BURI_HELGRIND"
+        run: |
+          # shellcheck disable=SC1091
+          source "$RUNNER_TEMP/nix-perf-env"
+          target/debug/examples/valgrind report "$BURI_HELGRIND"
       - if: always()
         uses: actions/upload-artifact@v7
         with:

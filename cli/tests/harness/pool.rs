@@ -128,6 +128,7 @@ impl<'p> Seats<'p> {
             seats: self,
             byte: None,
         };
+        let mut nap = Duration::from_micros(500);
         loop {
             let held = self.pool.held.load(Ordering::SeqCst);
             if !self.pool.someone_poorer_waits(held) {
@@ -140,7 +141,8 @@ impl<'p> Seats<'p> {
                 }
             }
             queued.at(held);
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(nap);
+            nap = (nap * 2).min(Duration::from_millis(10));
         }
     }
 }
