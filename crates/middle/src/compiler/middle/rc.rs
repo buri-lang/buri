@@ -852,12 +852,19 @@ impl Syntactic {
 /// A value is counted when any component is, unknown when a component is
 /// unknown and none is counted, and uncounted only when every component is.
 fn join(parts: &[Answer]) -> Answer {
-    if parts.contains(&Answer::Yes) {
-        Answer::Yes
-    } else if parts.contains(&Answer::Unknown) {
-        Answer::Unknown
-    } else {
-        Answer::No
+    use buri_kernel::inline::{join_counted, CountedAnswer};
+    let mapped: Vec<CountedAnswer> = parts
+        .iter()
+        .map(|part| match part {
+            Answer::No => CountedAnswer::No,
+            Answer::Unknown => CountedAnswer::Unknown,
+            Answer::Yes => CountedAnswer::Yes,
+        })
+        .collect();
+    match join_counted(&mapped) {
+        CountedAnswer::No => Answer::No,
+        CountedAnswer::Unknown => Answer::Unknown,
+        CountedAnswer::Yes => Answer::Yes,
     }
 }
 

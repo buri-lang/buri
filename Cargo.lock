@@ -109,6 +109,7 @@ dependencies = [
  "buri-backend",
  "buri-diagnostics",
  "buri-hash",
+ "buri-kernel",
  "buri-middle",
  "buri-semantics",
 ]

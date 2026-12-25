@@ -20,6 +20,16 @@ import BuriKernel.Verification.GraphSpec
 import BuriKernel.Verification.GraphProofs
 import BuriKernel.Verification.HashingSpec
 import BuriKernel.Verification.HashingProofs
+import BuriKernel.Verification.FuseSpec
+import BuriKernel.Verification.FuseProofs
+import BuriKernel.Verification.InlineSpec
+import BuriKernel.Verification.InlineProofs
+import BuriKernel.Verification.CodecsSpec
+import BuriKernel.Verification.CodecsProofs
+import BuriKernel.Verification.JsMangleSpec
+import BuriKernel.Verification.JsMangleProofs
+import BuriKernel.Verification.TailCallsSpec
+import BuriKernel.Verification.TailCallsProofs
 
 /-!
 # Proof Obligations for `buri-kernel`
