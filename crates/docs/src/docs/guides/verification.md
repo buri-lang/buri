@@ -103,4 +103,4 @@ buri build --release //...  verify as a hard gate and elide proven checks
 - `buri test --release` skips verification; run `buri verify //...` to verify tests.
 - Under `buri verify` or `--release`, wrap `requires`-constrained functions in a lambda before passing them as values. Trait `impl` methods cannot add `requires`.
 - Functions without contracts, invariant structs, or calls to constrained functions skip verification.
-- Use `core/testing/statemachine` for multi-step protocol and state-machine tests (`exploreExhaustive` fails if `maxStates` or `maxDepth` cuts off the search; completion is relative to the supplied `steps` and `stateKey`).
+- Use `core/testing/statemachine` for multi-step protocol and state-machine tests (`explore`, `exploreActions`, `exploreExhaustive` to fail on `maxStates`/`maxDepth`, and `assertTraceConforms`/`checkTrace` to check recorded traces against an abstract model — trace conformance checks only the observed run).
