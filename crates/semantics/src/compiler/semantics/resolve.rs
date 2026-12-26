@@ -240,6 +240,15 @@ pub struct Checked {
     /// `core/str`'s module id, when loaded. Used by `buri-verify` to identify
     /// builtin string methods (`length`, `isEmpty`) unambiguously.
     pub str_module: Option<ModuleId>,
+    /// `core/set`'s module id, when loaded. Used by `buri-verify` to identify
+    /// standard set operations (`empty`, `has`, `insert`, `remove`, etc.).
+    pub set_module: Option<ModuleId>,
+    /// `core/map`'s module id, when loaded. Used by `buri-verify` to identify
+    /// standard map operations (`empty`, `get`, `has`, `insert`, `remove`, etc.).
+    pub map_module: Option<ModuleId>,
+    /// `core/option`'s module id, when loaded. Used by `buri-verify` to identify
+    /// standard option operations (`withDefault`, `isSome`, `isNone`).
+    pub option_module: Option<ModuleId>,
     /// Types by well-known name, `platform/effect`'s `Request` and `Response`
     /// among them.
     pub known_types: HashMap<String, TyConId>,
@@ -1201,6 +1210,9 @@ impl<'a> Checker<'a> {
         let role_con = own_type(self.loaded, &self.scopes, "ui/node", "Role");
         let list_module = self.loaded.find("core/list");
         let str_module = self.loaded.find("core/str");
+        let set_module = self.loaded.find("core/set");
+        let map_module = self.loaded.find("core/map");
+        let option_module = self.loaded.find("core/option");
         self.tables.add_narrowed_contexts();
         #[cfg(debug_assertions)]
         if !self.diags.has_errors() {
@@ -1232,6 +1244,9 @@ impl<'a> Checker<'a> {
             role_con,
             list_module,
             str_module,
+            set_module,
+            map_module,
+            option_module,
             known_types: self.known_types,
             index_set: self.index_set,
             surfaces: self.surfaces,

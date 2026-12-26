@@ -209,4 +209,54 @@ mod tests {
             "should prove res_len - 1 == xs_len"
         );
     }
+
+    #[test]
+    fn domain_proves_congruence_and_disequality_substitution() {
+        let mut s = State::new();
+        let m1 = Term::Var(1);
+        let m2 = Term::Var(2);
+        let k1 = Term::Var(3);
+        let k2 = Term::Var(4);
+        let v = Term::Var(5);
+        let get1 = Term::App(10, vec![m1.clone(), k1.clone()]);
+        let get2 = Term::App(10, vec![m2.clone(), k2.clone()]);
+        let some_v = Term::App(11, vec![v]);
+        s.assume(Fact::Eq(m1, m2));
+        s.assume(Fact::Eq(k1.clone(), k2.clone()));
+        s.assume(Fact::Eq(get1, some_v.clone()));
+        assert!(
+            s.prove(&Fact::Eq(get2, some_v)).is_some(),
+            "congruence across equality chain should be certificate-checked"
+        );
+
+        let k3 = Term::Var(6);
+        s.assume(Fact::Ne(k1, k3.clone()));
+        assert!(
+            s.prove(&Fact::Ne(k2, k3)).is_some(),
+            "disequality should transfer across equality"
+        );
+    }
+
+    #[test]
+    fn domain_detects_transitive_eq_ne_and_bool_contradictions() {
+        let mut s = State::new();
+        let a = Term::Var(1);
+        let b = Term::Var(2);
+        let c = Term::Var(3);
+        s.assume(Fact::Eq(a.clone(), b.clone()));
+        s.assume(Fact::Eq(b, c.clone()));
+        s.assume(Fact::Ne(a, c));
+        assert!(s.is_unreachable(), "a == b == c && a != c is unreachable");
+
+        let mut sb = State::new();
+        let p1 = Term::App(20, vec![Term::Var(1), Term::Var(2)]);
+        let p2 = Term::App(20, vec![Term::Var(3), Term::Var(2)]);
+        sb.assume(Fact::BoolTrue(p1.clone()));
+        sb.assume(Fact::BoolFalse(p2.clone()));
+        sb.assume(Fact::Eq(p1, p2));
+        assert!(
+            sb.is_unreachable(),
+            "BoolTrue(p1) && BoolFalse(p2) && p1 == p2 is unreachable"
+        );
+    }
 }

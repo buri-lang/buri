@@ -108,10 +108,23 @@ impl State {
         self.known.insert(fact.clone(), proof.clone());
         match fact {
             Fact::Eq(a, b) => {
-                if let Some(ne_p) = self.nes.get(&(a.clone(), b.clone())).cloned() {
+                let sym = Proof::Sym(Box::new(proof.clone()));
+                // If `a == b` bridges a known `BoolTrue` and `BoolFalse`, detect contradiction.
+                for (x, y, eq_p) in [(&a, &b, &proof), (&b, &a, &sym)] {
+                    if let (Some(pt), Some(pf)) =
+                        (self.prove_bool(x, true), self.prove_bool(y, false))
+                    {
+                        let pt_y = Proof::Subst {
+                            eq: Box::new(eq_p.clone()),
+                            target: Box::new(pt),
+                        };
+                        self.set_contradiction(Contradiction::Bool(pt_y, pf));
+                        break;
+                    }
+                }
+                if let Some(ne_p) = self.prove_ne(&a, &b) {
                     self.set_contradiction(Contradiction::EqNe(proof.clone(), ne_p));
                 }
-                let sym = Proof::Sym(Box::new(proof.clone()));
                 self.eqs
                     .entry(a.clone())
                     .or_default()
@@ -155,7 +168,7 @@ impl State {
                 self.derive_from_def(&a, &b, &proof);
             }
             Fact::Ne(a, b) => {
-                if let Some(eq_p) = self.known.get(&Fact::Eq(a.clone(), b.clone())).cloned() {
+                if let Some(eq_p) = self.prove_eq(&a, &b) {
                     self.set_contradiction(Contradiction::EqNe(eq_p, proof.clone()));
                 }
                 let sym = Proof::NeSym(Box::new(proof.clone()));
@@ -237,13 +250,13 @@ impl State {
                 self.check_interval_contradiction(&b);
             }
             Fact::BoolTrue(t) => {
-                if let Some(fp) = self.falses.get(&t).cloned() {
+                if let Some(fp) = self.prove_bool(&t, false) {
                     self.set_contradiction(Contradiction::Bool(proof.clone(), fp));
                 }
                 self.trues.insert(t, proof);
             }
             Fact::BoolFalse(t) => {
-                if let Some(tp) = self.trues.get(&t).cloned() {
+                if let Some(tp) = self.prove_bool(&t, true) {
                     self.set_contradiction(Contradiction::Bool(tp, proof.clone()));
                 }
                 self.falses.insert(t, proof);
@@ -803,13 +816,18 @@ impl State {
     }
 
     fn prove_eq(&self, a: &Term, b: &Term) -> Option<Proof> {
+        self.prove_eq_d(a, b, MAX_SOLVER_DEPTH)
+    }
+
+    fn prove_eq_d(&self, a: &Term, b: &Term, depth: usize) -> Option<Proof> {
+        let next = depth.checked_sub(1)?;
         if a == b {
             return Some(Proof::Refl(a.clone()));
         }
         if cert::linear_eq(a, b) {
             return Some(Proof::LinearNorm(a.clone(), b.clone()));
         }
-        // BFS over known equalities.
+        // BFS over known equalities from `a`.
         let mut visited: HashSet<Term> = HashSet::new();
         let mut queue: VecDeque<(Term, Proof)> = VecDeque::new();
         visited.insert(a.clone());
@@ -834,24 +852,61 @@ impl State {
                             Box::new(Proof::LinearNorm(nxt.clone(), b.clone())),
                         ));
                     }
+                    if let Some(p_cong) = self.prove_cong_d(nxt, b, next) {
+                        return Some(Proof::TransEq(Box::new(combined), Box::new(p_cong)));
+                    }
                     queue.push_back((nxt.clone(), combined));
                 }
             }
         }
-        // Congruence on matching pure applications.
-        if let (Term::App(f1, args1), Term::App(f2, args2)) = (a, b) {
-            if (f1, args1.len()) == (f2, args2.len()) {
-                let mut arg_proofs = Vec::with_capacity(args1.len());
-                for (x, y) in args1.iter().zip(args2.iter()) {
-                    arg_proofs.push(self.prove_eq(x, y)?);
+        // Direct congruence on matching pure applications.
+        if let Some(p_cong) = self.prove_cong_d(a, b, next) {
+            return Some(p_cong);
+        }
+        // Symmetrically, if `a` is an `App`, BFS from `b` to find a congruent `App`.
+        if matches!(a, Term::App(_, _)) && self.eqs.contains_key(b) {
+            let mut visited_b: HashSet<Term> = HashSet::new();
+            let mut queue_b: VecDeque<(Term, Proof)> = VecDeque::new();
+            visited_b.insert(b.clone());
+            queue_b.push_back((b.clone(), Proof::Refl(b.clone())));
+            while let Some((cur, p_cur)) = queue_b.pop_front() {
+                for (nxt, p_edge) in self.eqs.get(&cur).into_iter().flatten() {
+                    if !visited_b.insert(nxt.clone()) {
+                        continue;
+                    }
+                    let combined = if cur == *b {
+                        p_edge.clone()
+                    } else {
+                        Proof::TransEq(Box::new(p_cur.clone()), Box::new(p_edge.clone()))
+                    };
+                    if let Some(p_cong) = self.prove_cong_d(a, nxt, next) {
+                        return Some(Proof::TransEq(
+                            Box::new(p_cong),
+                            Box::new(Proof::Sym(Box::new(combined))),
+                        ));
+                    }
+                    queue_b.push_back((nxt.clone(), combined));
                 }
-                return Some(Proof::Cong {
-                    fn_id: *f1,
-                    args: arg_proofs,
-                });
             }
         }
         None
+    }
+
+    fn prove_cong_d(&self, a: &Term, b: &Term, depth: usize) -> Option<Proof> {
+        let (Term::App(f1, args1), Term::App(f2, args2)) = (a, b) else {
+            return None;
+        };
+        if (f1, args1.len()) != (f2, args2.len()) {
+            return None;
+        }
+        let mut arg_proofs = Vec::with_capacity(args1.len());
+        for (x, y) in args1.iter().zip(args2.iter()) {
+            arg_proofs.push(self.prove_eq_d(x, y, depth)?);
+        }
+        Some(Proof::Cong {
+            fn_id: *f1,
+            args: arg_proofs,
+        })
     }
 
     fn prove_ne(&self, a: &Term, b: &Term) -> Option<Proof> {
@@ -868,6 +923,26 @@ impl State {
         }
         if let Some(p) = self.prove_lt(b, a) {
             return Some(Proof::NeSym(Box::new(Proof::LtToNe(Box::new(p)))));
+        }
+        // Equality-modulo-substitution against known disequalities:
+        // if `a1 != b1` and `a1 == a` and `b1 == b`, substitute to prove `a != b`.
+        for ((a1, b1), p_ne) in &self.nes {
+            if let (Some(pa), Some(pb)) = (self.prove_eq(a1, a), self.prove_eq(b1, b)) {
+                let mut cur = p_ne.clone();
+                if a1 != a {
+                    cur = Proof::Subst {
+                        eq: Box::new(pa),
+                        target: Box::new(cur),
+                    };
+                }
+                if b1 != b {
+                    cur = Proof::Subst {
+                        eq: Box::new(pb),
+                        target: Box::new(cur),
+                    };
+                }
+                return Some(cur);
+            }
         }
         None
     }

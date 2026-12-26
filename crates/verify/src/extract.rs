@@ -5,13 +5,13 @@
 //! through [`cert::check`], recording only certificate-validated spans in
 //! [`VerifiedFn`] for `--release` elision.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use buri_diagnostics::diagnostics::{Diagnostic, Span};
 use buri_semantics::compiler::semantics::resolve::Checked;
 use buri_semantics::compiler::semantics::typed::{self, Expr, ExprKind, PatKind, PrimOp, Stmt};
 use buri_semantics::compiler::semantics::types::{
-    FieldId, FnId, LocalId, ParamRole, Prim, TraitId, Ty, TyConId, TyDef, TyKind, VariantId,
+    FieldId, FnId, LocalId, ParamRole, Prim, Scalar, TraitId, Ty, TyConId, TyDef, TyKind, VariantId,
 };
 use buri_syntax::parsing::tree::RecurseDir;
 
@@ -25,20 +25,75 @@ enum AppKey {
     Fn(FnId, Vec<Ty>),
     Field(TyConId, FieldId),
     TupleIndex(u32),
+    TupleCtor(u32),
     ArrayLen,
     ArrayAt,
     ArrayGet,
     EnumVariant(TyConId, u32),
     StructCtor(TyConId),
     Mod,
+    StrLit(String),
+    CharLit(char),
+    UnitLit,
+    SetEmpty,
+    SetHas,
+    MapEmpty,
+    MapGet,
+    MapHas,
+    OptionIsSome,
+    OptionIsNone,
 }
+
+/// Structural definition of a `core/set.Set` term for on-demand axiom instantiation.
+#[derive(Clone, Debug)]
+enum SetDef {
+    Empty,
+    Insert { base: Term, elem: Term },
+    Remove { base: Term, elem: Term },
+    Union { a: Term, b: Term },
+    Intersect { a: Term, b: Term },
+    Difference { a: Term, b: Term },
+}
+
+/// Structural definition of a `core/map.Map` term for on-demand axiom instantiation.
+#[derive(Clone, Debug)]
+enum MapDef {
+    Empty,
+    Insert { base: Term, key: Term, value: Term },
+    Remove { base: Term, key: Term },
+}
+
+/// Structural definition of a `core/option.Option.withDefault` result.
+#[derive(Clone, Debug)]
+enum OptionDef {
+    WithDefault { opt: Term, fallback: Term },
+}
+
+/// One bounded case split over a collection update or option unwrap.
+#[derive(Clone, Debug)]
+enum SplitKind {
+    EqNe(Term, Term),
+    UnionHas {
+        a: Term,
+        b: Term,
+        elem: Term,
+        elem_ty: Ty,
+    },
+    OptionCases {
+        res: Term,
+        opt: Term,
+        fallback: Term,
+    },
+}
+
+const MAX_SPLIT_DEPTH: usize = 6;
 
 /// Active quantified fact `forall (var: T) (cond => body)` with bindings
 /// captured from the scope where it was introduced.
 #[derive(Clone)]
 struct QuantFact {
     var: LocalId,
-    is_int: bool,
+    var_ty: Ty,
     cond: Option<Expr>,
     body: Expr,
     bindings: HashMap<LocalId, Term>,
@@ -58,13 +113,25 @@ struct PushFact {
     get_last_proof: cert::Proof,
 }
 
-/// Path-sensitive verification state (logical facts + active quantifiers).
-/// Cloned across branches so quantifiers assumed in one branch never leak.
+/// Path-sensitive verification state (logical facts + active quantifiers + collection defs).
+/// Cloned across branches so facts assumed in one branch never leak.
 #[derive(Clone)]
 struct PathState {
     state: State,
     quants: Vec<QuantFact>,
     pushes: Vec<PushFact>,
+    instantiated: HashSet<(usize, Term)>,
+    str_lits: Vec<(String, Term)>,
+    set_defs: HashMap<Term, SetDef>,
+    map_defs: HashMap<Term, MapDef>,
+    option_defs: HashMap<Term, OptionDef>,
+    enum_eqs: Vec<(Term, TyConId, u32, Vec<Term>)>,
+    set_queries: Vec<(Term, Term, Ty)>,
+    map_queries: Vec<(Term, Term, Ty)>,
+    subset_facts: Vec<(Term, Term)>,
+    set_eq_facts: Vec<(Term, Term)>,
+    map_eq_facts: Vec<(Term, Term)>,
+    split_notes: Vec<String>,
 }
 
 impl PathState {
@@ -73,6 +140,18 @@ impl PathState {
             state: State::new(),
             quants: Vec::new(),
             pushes: Vec::new(),
+            instantiated: HashSet::new(),
+            str_lits: Vec::new(),
+            set_defs: HashMap::new(),
+            map_defs: HashMap::new(),
+            option_defs: HashMap::new(),
+            enum_eqs: Vec::new(),
+            set_queries: Vec::new(),
+            map_queries: Vec::new(),
+            subset_facts: Vec::new(),
+            set_eq_facts: Vec::new(),
+            map_eq_facts: Vec::new(),
+            split_notes: Vec::new(),
         }
     }
 }
@@ -82,14 +161,22 @@ struct FnVerifier<'a> {
     checked: &'a Checked,
     fid: Option<FnId>,
     locals: &'a typed::Locals,
+    /// When evaluating a contract (`requires`/`ensures`) or struct invariant,
+    /// holds that contract's own `Locals` arena so `LocalId` names resolve safely.
+    contract_locals: Option<typed::Locals>,
     param_terms: Vec<Term>,
+    param_tys: Vec<Ty>,
     active_ensures: Option<(FnId, std::sync::Arc<typed::FnContracts>)>,
     /// Map from `AppKey` to dense `u32` symbol id for `Term::App`.
     app_ids: HashMap<AppKey, u32>,
+    /// Human-readable names for terms (params, Skolem vars, literals) for diagnostics.
+    term_names: HashMap<Term, String>,
+    /// Most specific unestablished collection/membership obligation from the latest failed proof.
+    last_failure: Option<String>,
     next_app: u32,
     next_var: u32,
     /// Guards against re-entrant quantifier instantiation when a quantifier
-    /// body itself mentions `xs.at(k)`.
+    /// body itself mentions `xs.at(k)`, `s.has(x)`, or `m.get(k)`.
     in_trigger: bool,
     /// Verified optimization spans validated by `cert::check`.
     out: VerifiedFn,
@@ -103,9 +190,13 @@ impl<'a> FnVerifier<'a> {
             checked,
             fid,
             locals,
+            contract_locals: None,
             param_terms: Vec::new(),
+            param_tys: Vec::new(),
             active_ensures: None,
             app_ids: HashMap::new(),
+            term_names: HashMap::new(),
+            last_failure: None,
             next_app: 1,
             next_var: 1,
             in_trigger: false,
@@ -152,11 +243,17 @@ impl<'a> FnVerifier<'a> {
     }
 
     fn is_len_fn(&self, fid: FnId) -> bool {
-        self.is_array_fn(fid, "length") || self.is_str_fn(fid, "length")
+        self.is_array_fn(fid, "length")
+            || self.is_str_fn(fid, "length")
+            || self.is_set_fn(fid, "length")
+            || self.is_map_fn(fid, "length")
     }
 
     fn is_empty_fn(&self, fid: FnId) -> bool {
-        self.is_array_fn(fid, "isEmpty") || self.is_str_fn(fid, "isEmpty")
+        self.is_array_fn(fid, "isEmpty")
+            || self.is_str_fn(fid, "isEmpty")
+            || self.is_set_fn(fid, "isEmpty")
+            || self.is_map_fn(fid, "isEmpty")
     }
 
     fn is_array_fn(&self, fid: FnId, name: &str) -> bool {
@@ -167,6 +264,590 @@ impl<'a> FnVerifier<'a> {
     fn is_str_fn(&self, fid: FnId, name: &str) -> bool {
         let info = self.checked.tables.fn_info(fid);
         self.checked.str_module == Some(info.module) && info.name == name
+    }
+
+    fn is_set_fn(&self, fid: FnId, name: &str) -> bool {
+        let info = self.checked.tables.fn_info(fid);
+        self.checked.set_module == Some(info.module) && info.name == name
+    }
+
+    fn is_map_fn(&self, fid: FnId, name: &str) -> bool {
+        let info = self.checked.tables.fn_info(fid);
+        self.checked.map_module == Some(info.module) && info.name == name
+    }
+
+    fn is_option_fn(&self, fid: FnId, name: &str) -> bool {
+        let info = self.checked.tables.fn_info(fid);
+        self.checked.option_module == Some(info.module) && info.name == name
+    }
+
+    fn local_name(&self, id: LocalId) -> Option<String> {
+        let locals = self.contract_locals.as_ref().unwrap_or(self.locals);
+        (id.index() < locals.len()).then(|| locals.get(id).name.to_string())
+    }
+
+    fn name_term(&mut self, t: &Term, name: String) {
+        self.term_names.entry(t.clone()).or_insert(name);
+    }
+
+    fn name_local(&mut self, t: &Term, id: LocalId) {
+        if let Some(name) = self.local_name(id) {
+            self.name_term(t, name);
+        }
+    }
+
+    fn display_term(&self, t: &Term) -> String {
+        if let Some(n) = self.term_names.get(t) {
+            return n.clone();
+        }
+        match t {
+            Term::Const(c) => c.to_string(),
+            Term::Var(id) => format!("v{id}"),
+            Term::Add(a, b) => format!("({} + {})", self.display_term(a), self.display_term(b)),
+            Term::Sub(a, b) => format!("({} - {})", self.display_term(a), self.display_term(b)),
+            Term::Mul(a, b) => format!("({} * {})", self.display_term(a), self.display_term(b)),
+            Term::TDiv(a, b) => format!("({} / {})", self.display_term(a), self.display_term(b)),
+            Term::App(id, args) => {
+                if self.app_ids.get(&AppKey::SetHas) == Some(id) {
+                    let mut it = args.iter().map(|a| self.display_term(a));
+                    return format!(
+                        "{}.has({})",
+                        it.next().unwrap_or_default(),
+                        it.next().unwrap_or_default()
+                    );
+                }
+                if self.app_ids.get(&AppKey::MapGet) == Some(id) {
+                    let mut it = args.iter().map(|a| self.display_term(a));
+                    return format!(
+                        "{}.get({})",
+                        it.next().unwrap_or_default(),
+                        it.next().unwrap_or_default()
+                    );
+                }
+                if self.app_ids.get(&AppKey::MapHas) == Some(id) {
+                    let mut it = args.iter().map(|a| self.display_term(a));
+                    return format!(
+                        "{}.has({})",
+                        it.next().unwrap_or_default(),
+                        it.next().unwrap_or_default()
+                    );
+                }
+                if self.app_ids.get(&AppKey::SetEmpty) == Some(id) {
+                    return "set.empty()".to_string();
+                }
+                if self.app_ids.get(&AppKey::MapEmpty) == Some(id) {
+                    return "map.empty()".to_string();
+                }
+                if self.app_ids.get(&AppKey::EnumVariant(
+                    TyConId::OPTION,
+                    VariantId::NONE.index() as u32,
+                )) == Some(id)
+                {
+                    return ".None".to_string();
+                }
+                if self.app_ids.get(&AppKey::EnumVariant(
+                    TyConId::OPTION,
+                    VariantId::SOME.index() as u32,
+                )) == Some(id)
+                {
+                    return format!(
+                        ".Some({})",
+                        args.first()
+                            .map(|a| self.display_term(a))
+                            .unwrap_or_default()
+                    );
+                }
+                let rendered: Vec<String> = args.iter().map(|a| self.display_term(a)).collect();
+                format!("f{id}({})", rendered.join(", "))
+            }
+        }
+    }
+
+    fn record_failure(&mut self, msg: String, ps: &PathState) {
+        let full = if ps.split_notes.is_empty() {
+            msg
+        } else {
+            format!("{msg} (case: {})", ps.split_notes.join(" && "))
+        };
+        self.last_failure.get_or_insert(full);
+    }
+
+    fn option_none_term(&mut self) -> Term {
+        self.app(
+            AppKey::EnumVariant(TyConId::OPTION, VariantId::NONE.index() as u32),
+            vec![],
+        )
+    }
+
+    fn intern_str_lit(&mut self, s: &str, ps: &mut PathState) -> Term {
+        let t = self.app(AppKey::StrLit(s.to_string()), vec![]);
+        self.name_term(&t, format!("\"{s}\""));
+        if !ps.str_lits.iter().any(|(existing, _)| existing == s) {
+            // Assume pairwise distinctness against previously seen string literals (bounded).
+            let existing: Vec<Term> = ps
+                .str_lits
+                .iter()
+                .take(32)
+                .map(|(_, et)| et.clone())
+                .collect();
+            for et in existing {
+                ps.state.assume(Fact::Ne(t.clone(), et));
+            }
+            ps.str_lits.push((s.to_string(), t.clone()));
+        }
+        t
+    }
+
+    fn assume_bool_val(&self, t: Term, truth: bool, ps: &mut PathState) {
+        if truth {
+            ps.state.assume(Fact::BoolTrue(t.clone()));
+            ps.state.assume(Fact::Eq(t, Term::Const(1)));
+        } else {
+            ps.state.assume(Fact::BoolFalse(t.clone()));
+            ps.state.assume(Fact::Eq(t, Term::Const(0)));
+        }
+    }
+
+    fn propagate_def<T: Clone>(map: &mut HashMap<Term, T>, a: &Term, b: &Term) {
+        if let Some(d) = map.get(b).cloned() {
+            map.entry(a.clone()).or_insert(d);
+        } else if let Some(d) = map.get(a).cloned() {
+            map.entry(b.clone()).or_insert(d);
+        }
+    }
+
+    fn assume_eq_with_propagation(&mut self, a: Term, b: Term, ps: &mut PathState) {
+        ps.state.assume(Fact::Eq(a.clone(), b.clone()));
+        // Propagate collection/option defs across equalities.
+        Self::propagate_def(&mut ps.set_defs, &a, &b);
+        Self::propagate_def(&mut ps.map_defs, &a, &b);
+        Self::propagate_def(&mut ps.option_defs, &a, &b);
+        self.propagate_enum_eqs(ps);
+    }
+
+    fn register_enum_eq(
+        &mut self,
+        val: Term,
+        con: TyConId,
+        variant: u32,
+        args: Vec<Term>,
+        ps: &mut PathState,
+    ) {
+        let ctor = self.app(AppKey::EnumVariant(con, variant), args.clone());
+        ps.state.assume(Fact::Eq(val.clone(), ctor));
+        let entry = (val, con, variant, args);
+        if !ps.enum_eqs.contains(&entry) {
+            ps.enum_eqs.push(entry);
+        }
+        self.propagate_enum_eqs(ps);
+    }
+
+    fn propagate_enum_eqs(&mut self, ps: &mut PathState) {
+        if ps.state.is_unreachable() || ps.enum_eqs.len() < 2 {
+            return;
+        }
+        let snapshot = ps.enum_eqs.clone();
+        let mut new_eqs: Vec<(Term, Term)> = Vec::new();
+        for (i, (v1, c1, var1, args1)) in snapshot.iter().enumerate() {
+            for (v2, c2, var2, args2) in snapshot.iter().skip(i.saturating_add(1)) {
+                if c1 != c2 {
+                    continue;
+                }
+                if ps.state.prove(&Fact::Eq(v1.clone(), v2.clone())).is_none() {
+                    continue;
+                }
+                if var1 != var2 {
+                    // Disjoint constructors of the same enum cannot be equal.
+                    let t1 = self.app(AppKey::EnumVariant(*c1, *var1), args1.clone());
+                    let t2 = self.app(AppKey::EnumVariant(*c2, *var2), args2.clone());
+                    ps.state.assume(Fact::Ne(t1, t2));
+                    if ps.state.is_unreachable() {
+                        return;
+                    }
+                } else {
+                    // Constructor injectivity: C(a1, ...) == C(b1, ...) => a1 == b1, ...
+                    for (a, b) in args1.iter().zip(args2.iter()) {
+                        if a != b && ps.state.prove(&Fact::Eq(a.clone(), b.clone())).is_none() {
+                            new_eqs.push((a.clone(), b.clone()));
+                        }
+                    }
+                }
+            }
+        }
+        for (a, b) in new_eqs {
+            self.assume_eq_with_propagation(a, b, ps);
+        }
+    }
+
+    fn resolve_set_def(&self, s: &Term, ps: &PathState) -> Option<SetDef> {
+        ps.set_defs.get(s).cloned()
+    }
+
+    fn resolve_map_def(&self, m: &Term, ps: &PathState) -> Option<MapDef> {
+        ps.map_defs.get(m).cloned()
+    }
+
+    fn resolve_option_def(&self, t: &Term, ps: &PathState) -> Option<OptionDef> {
+        ps.option_defs.get(t).cloned()
+    }
+
+    fn known_option_payload(&self, opt: &Term, ps: &PathState) -> Option<Option<Term>> {
+        for (v, con, _var, args) in &ps.enum_eqs {
+            if *con != TyConId::OPTION {
+                continue;
+            }
+            if ps.state.prove(&Fact::Eq(opt.clone(), v.clone())).is_some() {
+                return Some(args.first().cloned());
+            }
+        }
+        None
+    }
+
+    fn instantiate_set_axioms(
+        &mut self,
+        s: &Term,
+        x: &Term,
+        elem_ty: Ty,
+        ps: &mut PathState,
+        depth: usize,
+    ) {
+        let Some(next_d) = depth.checked_sub(1) else {
+            return;
+        };
+        if ps.state.is_unreachable() {
+            return;
+        }
+        if !ps.set_queries.iter().any(|(qs, qx, _)| qs == s && qx == x) {
+            ps.set_queries.push((s.clone(), x.clone(), elem_ty));
+        }
+        let has_t = self.app(AppKey::SetHas, vec![s.clone(), x.clone()]);
+
+        // Resolve `Option.withDefault` if `s` came from one.
+        if let Some(OptionDef::WithDefault { opt, fallback }) = self.resolve_option_def(s, ps) {
+            match self.known_option_payload(&opt, ps) {
+                Some(None) => {
+                    self.assume_eq_with_propagation(s.clone(), fallback.clone(), ps);
+                    self.instantiate_set_axioms(&fallback, x, elem_ty, ps, next_d);
+                }
+                Some(Some(payload)) => {
+                    self.assume_eq_with_propagation(s.clone(), payload.clone(), ps);
+                    self.instantiate_set_axioms(&payload, x, elem_ty, ps, next_d);
+                }
+                None => {}
+            }
+        }
+
+        // Apply structural set axioms.
+        if let Some(def) = self.resolve_set_def(s, ps) {
+            match def {
+                SetDef::Empty => {
+                    self.assume_bool_val(has_t.clone(), false, ps);
+                }
+                SetDef::Insert { base, elem } => {
+                    if ps.state.prove(&Fact::Eq(x.clone(), elem.clone())).is_some() {
+                        self.assume_bool_val(has_t.clone(), true, ps);
+                    } else if ps.state.prove(&Fact::Ne(x.clone(), elem)).is_some() {
+                        let base_has = self.app(AppKey::SetHas, vec![base.clone(), x.clone()]);
+                        ps.state.assume(Fact::Eq(has_t.clone(), base_has));
+                        self.instantiate_set_axioms(&base, x, elem_ty, ps, next_d);
+                    }
+                }
+                SetDef::Remove { base, elem } => {
+                    if ps.state.prove(&Fact::Eq(x.clone(), elem.clone())).is_some() {
+                        self.assume_bool_val(has_t.clone(), false, ps);
+                    } else if ps.state.prove(&Fact::Ne(x.clone(), elem)).is_some() {
+                        let base_has = self.app(AppKey::SetHas, vec![base.clone(), x.clone()]);
+                        ps.state.assume(Fact::Eq(has_t.clone(), base_has));
+                        self.instantiate_set_axioms(&base, x, elem_ty, ps, next_d);
+                    }
+                }
+                SetDef::Union { a, b } => {
+                    self.instantiate_set_axioms(&a, x, elem_ty, ps, next_d);
+                    self.instantiate_set_axioms(&b, x, elem_ty, ps, next_d);
+                    let ha = self.app(AppKey::SetHas, vec![a, x.clone()]);
+                    let hb = self.app(AppKey::SetHas, vec![b, x.clone()]);
+                    if ps.state.prove(&Fact::BoolTrue(ha.clone())).is_some()
+                        || ps.state.prove(&Fact::BoolTrue(hb.clone())).is_some()
+                    {
+                        self.assume_bool_val(has_t.clone(), true, ps);
+                    } else if ps.state.prove(&Fact::BoolFalse(ha.clone())).is_some()
+                        && ps.state.prove(&Fact::BoolFalse(hb.clone())).is_some()
+                    {
+                        self.assume_bool_val(has_t.clone(), false, ps);
+                    }
+                    if ps.state.prove(&Fact::BoolFalse(has_t.clone())).is_some() {
+                        self.assume_bool_val(ha, false, ps);
+                        self.assume_bool_val(hb, false, ps);
+                    }
+                }
+                SetDef::Intersect { a, b } => {
+                    self.instantiate_set_axioms(&a, x, elem_ty, ps, next_d);
+                    self.instantiate_set_axioms(&b, x, elem_ty, ps, next_d);
+                    let ha = self.app(AppKey::SetHas, vec![a, x.clone()]);
+                    let hb = self.app(AppKey::SetHas, vec![b, x.clone()]);
+                    if ps.state.prove(&Fact::BoolTrue(has_t.clone())).is_some() {
+                        self.assume_bool_val(ha.clone(), true, ps);
+                        self.assume_bool_val(hb.clone(), true, ps);
+                    }
+                    if ps.state.prove(&Fact::BoolTrue(ha.clone())).is_some()
+                        && ps.state.prove(&Fact::BoolTrue(hb.clone())).is_some()
+                    {
+                        self.assume_bool_val(has_t.clone(), true, ps);
+                    } else if ps.state.prove(&Fact::BoolFalse(ha)).is_some()
+                        || ps.state.prove(&Fact::BoolFalse(hb)).is_some()
+                    {
+                        self.assume_bool_val(has_t.clone(), false, ps);
+                    }
+                }
+                SetDef::Difference { a, b } => {
+                    self.instantiate_set_axioms(&a, x, elem_ty, ps, next_d);
+                    self.instantiate_set_axioms(&b, x, elem_ty, ps, next_d);
+                    let ha = self.app(AppKey::SetHas, vec![a, x.clone()]);
+                    let hb = self.app(AppKey::SetHas, vec![b, x.clone()]);
+                    if ps.state.prove(&Fact::BoolTrue(has_t.clone())).is_some() {
+                        self.assume_bool_val(ha.clone(), true, ps);
+                        self.assume_bool_val(hb.clone(), false, ps);
+                    }
+                    if ps.state.prove(&Fact::BoolTrue(ha.clone())).is_some()
+                        && ps.state.prove(&Fact::BoolFalse(hb.clone())).is_some()
+                    {
+                        self.assume_bool_val(has_t.clone(), true, ps);
+                    } else if ps.state.prove(&Fact::BoolFalse(ha)).is_some()
+                        || ps.state.prove(&Fact::BoolTrue(hb)).is_some()
+                    {
+                        self.assume_bool_val(has_t.clone(), false, ps);
+                    }
+                }
+            }
+        }
+
+        // Propagate assumed `subset_facts` and `set_eq_facts`.
+        let subsets = ps.subset_facts.clone();
+        for (sub, sup) in subsets {
+            if ps.state.prove(&Fact::Eq(s.clone(), sub)).is_some()
+                && ps.state.prove(&Fact::BoolTrue(has_t.clone())).is_some()
+            {
+                let sup_has = self.app(AppKey::SetHas, vec![sup, x.clone()]);
+                self.assume_bool_val(sup_has, true, ps);
+            }
+        }
+        let eqs = ps.set_eq_facts.clone();
+        for (a, b) in eqs {
+            if ps.state.prove(&Fact::Eq(s.clone(), a.clone())).is_some() {
+                let bh = self.app(AppKey::SetHas, vec![b, x.clone()]);
+                ps.state.assume(Fact::Eq(has_t.clone(), bh));
+            } else if ps.state.prove(&Fact::Eq(s.clone(), b)).is_some() {
+                let ah = self.app(AppKey::SetHas, vec![a, x.clone()]);
+                ps.state.assume(Fact::Eq(has_t.clone(), ah));
+            }
+        }
+    }
+
+    fn instantiate_map_axioms(
+        &mut self,
+        m: &Term,
+        k: &Term,
+        key_ty: Ty,
+        ps: &mut PathState,
+        depth: usize,
+    ) {
+        let Some(next_d) = depth.checked_sub(1) else {
+            return;
+        };
+        if ps.state.is_unreachable() {
+            return;
+        }
+        if !ps.map_queries.iter().any(|(qm, qk, _)| qm == m && qk == k) {
+            ps.map_queries.push((m.clone(), k.clone(), key_ty));
+        }
+        let get_t = self.app(AppKey::MapGet, vec![m.clone(), k.clone()]);
+        let has_t = self.app(AppKey::MapHas, vec![m.clone(), k.clone()]);
+
+        // Link `MapGet(m, k)` and `MapHas(m, k)`.
+        match self.known_option_payload(&get_t, ps) {
+            Some(None) => self.assume_bool_val(has_t.clone(), false, ps),
+            Some(Some(_)) => self.assume_bool_val(has_t.clone(), true, ps),
+            None => {
+                if ps.state.prove(&Fact::BoolFalse(has_t.clone())).is_some() {
+                    self.register_enum_eq(
+                        get_t.clone(),
+                        TyConId::OPTION,
+                        VariantId::NONE.index() as u32,
+                        vec![],
+                        ps,
+                    );
+                } else if ps.state.prove(&Fact::BoolTrue(has_t.clone())).is_some() {
+                    let none = self.option_none_term();
+                    ps.state.assume(Fact::Ne(get_t.clone(), none));
+                }
+            }
+        }
+
+        // Apply structural map axioms.
+        if let Some(def) = self.resolve_map_def(m, ps) {
+            match def {
+                MapDef::Empty => {
+                    self.register_enum_eq(
+                        get_t.clone(),
+                        TyConId::OPTION,
+                        VariantId::NONE.index() as u32,
+                        vec![],
+                        ps,
+                    );
+                    self.assume_bool_val(has_t.clone(), false, ps);
+                }
+                MapDef::Insert { base, key, value } => {
+                    if ps.state.prove(&Fact::Eq(k.clone(), key.clone())).is_some() {
+                        self.register_enum_eq(
+                            get_t.clone(),
+                            TyConId::OPTION,
+                            VariantId::SOME.index() as u32,
+                            vec![value],
+                            ps,
+                        );
+                        self.assume_bool_val(has_t.clone(), true, ps);
+                    } else if ps.state.prove(&Fact::Ne(k.clone(), key)).is_some() {
+                        let base_get = self.app(AppKey::MapGet, vec![base.clone(), k.clone()]);
+                        let base_has = self.app(AppKey::MapHas, vec![base.clone(), k.clone()]);
+                        self.assume_eq_with_propagation(get_t.clone(), base_get, ps);
+                        ps.state.assume(Fact::Eq(has_t.clone(), base_has));
+                        self.instantiate_map_axioms(&base, k, key_ty, ps, next_d);
+                    }
+                }
+                MapDef::Remove { base, key } => {
+                    if ps.state.prove(&Fact::Eq(k.clone(), key.clone())).is_some() {
+                        self.register_enum_eq(
+                            get_t.clone(),
+                            TyConId::OPTION,
+                            VariantId::NONE.index() as u32,
+                            vec![],
+                            ps,
+                        );
+                        self.assume_bool_val(has_t.clone(), false, ps);
+                    } else if ps.state.prove(&Fact::Ne(k.clone(), key)).is_some() {
+                        let base_get = self.app(AppKey::MapGet, vec![base.clone(), k.clone()]);
+                        let base_has = self.app(AppKey::MapHas, vec![base.clone(), k.clone()]);
+                        self.assume_eq_with_propagation(get_t.clone(), base_get, ps);
+                        ps.state.assume(Fact::Eq(has_t.clone(), base_has));
+                        self.instantiate_map_axioms(&base, k, key_ty, ps, next_d);
+                    }
+                }
+            }
+        }
+
+        // Propagate assumed `map_eq_facts`.
+        let eqs = ps.map_eq_facts.clone();
+        for (a, b) in eqs {
+            if ps.state.prove(&Fact::Eq(m.clone(), a.clone())).is_some() {
+                let bg = self.app(AppKey::MapGet, vec![b.clone(), k.clone()]);
+                let bh = self.app(AppKey::MapHas, vec![b, k.clone()]);
+                self.assume_eq_with_propagation(get_t.clone(), bg, ps);
+                ps.state.assume(Fact::Eq(has_t.clone(), bh));
+            } else if ps.state.prove(&Fact::Eq(m.clone(), b)).is_some() {
+                let ag = self.app(AppKey::MapGet, vec![a.clone(), k.clone()]);
+                let ah = self.app(AppKey::MapHas, vec![a, k.clone()]);
+                self.assume_eq_with_propagation(get_t.clone(), ag, ps);
+                ps.state.assume(Fact::Eq(has_t.clone(), ah));
+            }
+        }
+    }
+
+    fn saturate_collections(&mut self, ps: &mut PathState) {
+        for _ in 0..2 {
+            if ps.state.is_unreachable() {
+                return;
+            }
+            // Resolve any `Option.withDefault` whose option is now known.
+            let opt_defs: Vec<(Term, OptionDef)> = ps
+                .option_defs
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            for (res, OptionDef::WithDefault { opt, fallback }) in opt_defs {
+                match self.known_option_payload(&opt, ps) {
+                    Some(None) => self.assume_eq_with_propagation(res, fallback, ps),
+                    Some(Some(v)) => self.assume_eq_with_propagation(res, v, ps),
+                    None => {}
+                }
+            }
+            let mqs = ps.map_queries.clone();
+            for (m, k, kty) in mqs {
+                self.instantiate_map_axioms(&m, &k, kty, ps, 8);
+                self.trigger_quants_for_typed(&k, kty, ps);
+            }
+            let sqs = ps.set_queries.clone();
+            for (s, x, xty) in sqs {
+                self.instantiate_set_axioms(&s, &x, xty, ps, 8);
+                self.trigger_quants_for_typed(&x, xty, ps);
+            }
+            // Also trigger quantifiers for function parameters of matching types.
+            let params: Vec<(Term, Ty)> = self
+                .param_terms
+                .iter()
+                .cloned()
+                .zip(self.param_tys.iter().copied())
+                .collect();
+            for (pt, pty) in params {
+                self.trigger_quants_for_typed(&pt, pty, ps);
+            }
+        }
+    }
+
+    fn find_next_split(&mut self, ps: &PathState) -> Option<SplitKind> {
+        // 1. Unresolved map update key comparison.
+        for (m, k, _) in &ps.map_queries {
+            if let Some(MapDef::Insert { key: k0, .. } | MapDef::Remove { key: k0, .. }) =
+                self.resolve_map_def(m, ps)
+            {
+                if ps.state.prove(&Fact::Eq(k.clone(), k0.clone())).is_none()
+                    && ps.state.prove(&Fact::Ne(k.clone(), k0.clone())).is_none()
+                {
+                    return Some(SplitKind::EqNe(k.clone(), k0));
+                }
+            }
+        }
+        // 2. Unresolved set update element comparison or union membership split.
+        for (s, x, xty) in &ps.set_queries {
+            if let Some(def) = self.resolve_set_def(s, ps) {
+                match def {
+                    SetDef::Insert { elem: e0, .. } | SetDef::Remove { elem: e0, .. } => {
+                        if ps.state.prove(&Fact::Eq(x.clone(), e0.clone())).is_none()
+                            && ps.state.prove(&Fact::Ne(x.clone(), e0.clone())).is_none()
+                        {
+                            return Some(SplitKind::EqNe(x.clone(), e0));
+                        }
+                    }
+                    SetDef::Union { a, b } => {
+                        let hs = self.app(AppKey::SetHas, vec![s.clone(), x.clone()]);
+                        let ha = self.app(AppKey::SetHas, vec![a.clone(), x.clone()]);
+                        let hb = self.app(AppKey::SetHas, vec![b.clone(), x.clone()]);
+                        if ps.state.prove(&Fact::BoolTrue(hs)).is_some()
+                            && ps.state.prove(&Fact::BoolTrue(ha)).is_none()
+                            && ps.state.prove(&Fact::BoolTrue(hb)).is_none()
+                        {
+                            return Some(SplitKind::UnionHas {
+                                a,
+                                b,
+                                elem: x.clone(),
+                                elem_ty: *xty,
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // 3. Unresolved `Option.withDefault` case split.
+        for (res, OptionDef::WithDefault { opt, fallback }) in &ps.option_defs {
+            if self.known_option_payload(opt, ps).is_none() {
+                return Some(SplitKind::OptionCases {
+                    res: res.clone(),
+                    opt: opt.clone(),
+                    fallback: fallback.clone(),
+                });
+            }
+        }
+        None
     }
 
     fn struct_con_of(&self, ty: &Ty) -> Option<TyConId> {
@@ -191,6 +872,9 @@ impl<'a> FnVerifier<'a> {
         match &expr.kind {
             ExprKind::Int(m, neg) => int_lit_i128(m.get(), *neg).map(Term::Const),
             ExprKind::Bool(b) => Some(Term::Const(i128::from(*b))),
+            ExprKind::Str(s) => Some(self.intern_str_lit(s.as_str(), ps)),
+            ExprKind::Char(c) => Some(self.app(AppKey::CharLit(*c), vec![])),
+            ExprKind::Unit => Some(self.app(AppKey::UnitLit, vec![])),
             ExprKind::Local(l) => subst.get(l).cloned(),
             ExprKind::Prim { op, prim, args } => {
                 let [lhs, rhs] = &**args;
@@ -224,6 +908,18 @@ impl<'a> FnVerifier<'a> {
                 let bt = self.expr_to_term(base, subst, ps)?;
                 Some(self.app(AppKey::TupleIndex(index.index() as u32), vec![bt]))
             }
+            ExprKind::Tuple(elems) => {
+                let mut targs = Vec::with_capacity(elems.len());
+                for e in elems {
+                    targs.push(self.expr_to_term(e, subst, ps)?);
+                }
+                let tup = self.app(AppKey::TupleCtor(targs.len() as u32), targs.clone());
+                for (i, et) in targs.into_iter().enumerate() {
+                    let proj = self.app(AppKey::TupleIndex(i as u32), vec![tup.clone()]);
+                    self.assume_eq_with_propagation(proj, et, ps);
+                }
+                Some(tup)
+            }
             ExprKind::CallFn { func, args } => {
                 let mut targs = Vec::with_capacity(args.len());
                 for a in args {
@@ -243,6 +939,67 @@ impl<'a> FnVerifier<'a> {
                     [arr, idx] if self.is_array_fn(func.id, "get") => {
                         let res = self.app(AppKey::ArrayGet, vec![arr.clone(), idx.clone()]);
                         self.trigger_quants_for(idx, ps);
+                        return Some(res);
+                    }
+                    [] if self.is_set_fn(func.id, "empty") => {
+                        let s = self.app(AppKey::SetEmpty, vec![]);
+                        ps.set_defs.entry(s.clone()).or_insert(SetDef::Empty);
+                        let len = self.app(AppKey::ArrayLen, vec![s.clone()]);
+                        ps.state.assume(Fact::Eq(len, Term::Const(0)));
+                        return Some(s);
+                    }
+                    [set_t, item_t] if self.is_set_fn(func.id, "has") => {
+                        let res = self.app(AppKey::SetHas, vec![set_t.clone(), item_t.clone()]);
+                        let item_ty = args.get(1).map(|a| a.ty).unwrap_or(expr.ty);
+                        self.instantiate_set_axioms(set_t, item_t, item_ty, ps, 8);
+                        self.trigger_quants_for_typed(item_t, item_ty, ps);
+                        return Some(res);
+                    }
+                    [] if self.is_map_fn(func.id, "empty") => {
+                        let m = self.app(AppKey::MapEmpty, vec![]);
+                        ps.map_defs.entry(m.clone()).or_insert(MapDef::Empty);
+                        let len = self.app(AppKey::ArrayLen, vec![m.clone()]);
+                        ps.state.assume(Fact::Eq(len, Term::Const(0)));
+                        return Some(m);
+                    }
+                    [map_t, key_t] if self.is_map_fn(func.id, "get") => {
+                        let res = self.app(AppKey::MapGet, vec![map_t.clone(), key_t.clone()]);
+                        let key_ty = args.get(1).map(|a| a.ty).unwrap_or(expr.ty);
+                        self.instantiate_map_axioms(map_t, key_t, key_ty, ps, 8);
+                        self.trigger_quants_for_typed(key_t, key_ty, ps);
+                        return Some(res);
+                    }
+                    [map_t, key_t] if self.is_map_fn(func.id, "has") => {
+                        let res = self.app(AppKey::MapHas, vec![map_t.clone(), key_t.clone()]);
+                        let key_ty = args.get(1).map(|a| a.ty).unwrap_or(expr.ty);
+                        self.instantiate_map_axioms(map_t, key_t, key_ty, ps, 8);
+                        self.trigger_quants_for_typed(key_t, key_ty, ps);
+                        return Some(res);
+                    }
+                    [opt_t] if self.is_option_fn(func.id, "isSome") => {
+                        return Some(self.app(AppKey::OptionIsSome, vec![opt_t.clone()]));
+                    }
+                    [opt_t] if self.is_option_fn(func.id, "isNone") => {
+                        return Some(self.app(AppKey::OptionIsNone, vec![opt_t.clone()]));
+                    }
+                    [opt_t, fb_t] if self.is_option_fn(func.id, "withDefault") => {
+                        let res = self.app(
+                            AppKey::Fn(func.id, func.targs.clone()),
+                            vec![opt_t.clone(), fb_t.clone()],
+                        );
+                        ps.option_defs
+                            .entry(res.clone())
+                            .or_insert(OptionDef::WithDefault {
+                                opt: opt_t.clone(),
+                                fallback: fb_t.clone(),
+                            });
+                        match self.known_option_payload(opt_t, ps) {
+                            Some(None) => {
+                                self.assume_eq_with_propagation(res.clone(), fb_t.clone(), ps)
+                            }
+                            Some(Some(v)) => self.assume_eq_with_propagation(res.clone(), v, ps),
+                            None => {}
+                        }
                         return Some(res);
                     }
                     _ => {}
@@ -273,7 +1030,12 @@ impl<'a> FnVerifier<'a> {
                 for a in args {
                     targs.push(self.expr_to_term(a, subst, ps)?);
                 }
-                Some(self.app(AppKey::EnumVariant(*con, variant.index() as u32), targs))
+                let ctor = self.app(
+                    AppKey::EnumVariant(*con, variant.index() as u32),
+                    targs.clone(),
+                );
+                self.register_enum_eq(ctor.clone(), *con, variant.index() as u32, targs, ps);
+                Some(ctor)
             }
             ExprKind::Array { elems, .. } => {
                 let arr = self.fresh_var();
@@ -294,48 +1056,106 @@ impl<'a> FnVerifier<'a> {
     }
 
     /// Assume a boolean expression holds (`truth = true`) or is false
-    /// (`truth = false`) in `ps`.
+    /// (`truth = false`) in `ps`. Returns `true` if fully applied, or `false`
+    /// if a `match`/`if` inside the expression was still unresolved and should
+    /// be retried once more facts are known.
     fn assume_bool(
         &mut self,
         expr: &Expr,
         truth: bool,
         subst: &HashMap<LocalId, Term>,
         ps: &mut PathState,
-    ) {
+    ) -> bool {
         match &expr.kind {
             ExprKind::Bool(b) => {
                 if *b != truth {
                     // Contradiction: `0 < 0`
                     ps.state.assume(Fact::Lt(Term::Const(0), Term::Const(0)));
                 }
+                true
             }
+            ExprKind::Block { stmts, tail } if stmts.is_empty() => tail
+                .as_deref()
+                .is_none_or(|t| self.assume_bool(t, truth, subst, ps)),
             ExprKind::Unary {
                 op: typed::UnaryOp::Not,
                 arg,
                 ..
-            } => {
-                self.assume_bool(arg, !truth, subst, ps);
-            }
+            } => self.assume_bool(arg, !truth, subst, ps),
             ExprKind::And { lhs, rhs } => {
                 if truth {
-                    self.assume_bool(lhs, true, subst, ps);
-                    self.assume_bool(rhs, true, subst, ps);
+                    let a = self.assume_bool(lhs, true, subst, ps);
+                    let b = self.assume_bool(rhs, true, subst, ps);
+                    a & b
+                } else {
+                    true
                 }
             }
             ExprKind::Or { lhs, rhs } => {
                 if !truth {
-                    self.assume_bool(lhs, false, subst, ps);
-                    self.assume_bool(rhs, false, subst, ps);
+                    let a = self.assume_bool(lhs, false, subst, ps);
+                    let b = self.assume_bool(rhs, false, subst, ps);
+                    a & b
+                } else {
+                    true
                 }
             }
             ExprKind::Forall(q) if truth => {
                 ps.quants.push(QuantFact {
                     var: q.var,
-                    is_int: self.int_prim_of(&q.var_ty).is_some(),
+                    var_ty: q.var_ty,
                     cond: q.cond.clone(),
                     body: q.body.clone(),
                     bindings: subst.clone(),
                 });
+                true
+            }
+            ExprKind::If { cond, then, else_ } if truth => {
+                if self.prove_bool_expr_d(cond, subst, ps, 0) {
+                    self.assume_bool(then, true, subst, ps)
+                } else if self.prove_negated_bool_expr_d(cond, subst, ps, 0) {
+                    self.assume_bool(else_, true, subst, ps)
+                } else {
+                    false
+                }
+            }
+            ExprKind::Match { scrutinee, arms } if truth => {
+                let Some(scrut_t) = self.expr_to_term(scrutinee, subst, ps) else {
+                    return false;
+                };
+                // If `scrut_t` provably matches one variant (e.g. `.None` or `.Some(p)`),
+                // assume that arm's body.
+                if let Some(opt_payload) = self.known_option_payload(&scrut_t, ps) {
+                    for arm in arms {
+                        if arm.guard.is_some() {
+                            continue;
+                        }
+                        match (&arm.pattern.kind, &opt_payload) {
+                            (PatKind::Variant { variant, .. }, None)
+                                if *variant == VariantId::NONE =>
+                            {
+                                return self.assume_bool(&arm.body, true, subst, ps);
+                            }
+                            (
+                                PatKind::Variant {
+                                    variant, fields, ..
+                                },
+                                Some(payload),
+                            ) if *variant == VariantId::SOME => {
+                                let mut arm_sub = subst.clone();
+                                for f in fields {
+                                    self.assume_pattern(&f.pattern, payload, &mut arm_sub, ps);
+                                }
+                                return self.assume_bool(&arm.body, true, &arm_sub, ps);
+                            }
+                            (PatKind::Wild, _) => {
+                                return self.assume_bool(&arm.body, true, subst, ps);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                false
             }
             ExprKind::Prim { op, prim, args } => {
                 let [lhs, rhs] = &**args;
@@ -343,15 +1163,51 @@ impl<'a> FnVerifier<'a> {
                     self.expr_to_term(lhs, subst, ps),
                     self.expr_to_term(rhs, subst, ps),
                 ) else {
-                    return;
+                    return true;
                 };
-                if let Some(fact) = cmp_fact(*op, *prim, lt, rt, truth) {
-                    ps.state.assume(fact);
+                if let Some(fact) = cmp_fact(*op, *prim, lt.clone(), rt.clone(), truth) {
+                    match &fact {
+                        Fact::Eq(a, b) => {
+                            self.assume_eq_with_propagation(a.clone(), b.clone(), ps);
+                            if *prim == Prim::Bool {
+                                if *b == Term::Const(1) {
+                                    self.assume_bool_val(a.clone(), true, ps);
+                                } else if *b == Term::Const(0) {
+                                    self.assume_bool_val(a.clone(), false, ps);
+                                } else if *a == Term::Const(1) {
+                                    self.assume_bool_val(b.clone(), true, ps);
+                                } else if *a == Term::Const(0) {
+                                    self.assume_bool_val(b.clone(), false, ps);
+                                }
+                            }
+                        }
+                        _ => {
+                            ps.state.assume(fact);
+                        }
+                    }
                 }
+                true
+            }
+            ExprKind::CallTrait {
+                trait_id: TraitId::EQUAL,
+                args,
+                ..
+            } => {
+                if let (Some(lt), Some(rt)) = (
+                    args.first().and_then(|e| self.expr_to_term(e, subst, ps)),
+                    args.get(1).and_then(|e| self.expr_to_term(e, subst, ps)),
+                ) {
+                    if truth {
+                        self.assume_eq_with_propagation(lt, rt, ps);
+                    } else {
+                        ps.state.assume(Fact::Ne(lt, rt));
+                    }
+                }
+                true
             }
             ExprKind::CallFn { func, args } if self.is_empty_fn(func.id) => {
                 if let Some(recv) = args.first().and_then(|a0| self.expr_to_term(a0, subst, ps)) {
-                    let len = self.app(AppKey::ArrayLen, vec![recv]);
+                    let len = self.app(AppKey::ArrayLen, vec![recv.clone()]);
                     ps.state.assume(Fact::Le(Term::Const(0), len.clone()));
                     let fact = if truth {
                         Fact::Eq(len, Term::Const(0))
@@ -359,16 +1215,85 @@ impl<'a> FnVerifier<'a> {
                         Fact::Lt(Term::Const(0), len)
                     };
                     ps.state.assume(fact);
+                    if truth {
+                        if self.is_set_fn(func.id, "isEmpty") {
+                            ps.set_defs.entry(recv).or_insert(SetDef::Empty);
+                        } else if self.is_map_fn(func.id, "isEmpty") {
+                            ps.map_defs.entry(recv).or_insert(MapDef::Empty);
+                        }
+                    }
                 }
+                true
+            }
+            ExprKind::CallFn { func, args }
+                if self.is_option_fn(func.id, "isSome") || self.is_option_fn(func.id, "isNone") =>
+            {
+                let is_some = self.is_option_fn(func.id, "isSome");
+                if let Some(opt_t) = args.first().and_then(|e| self.expr_to_term(e, subst, ps)) {
+                    let key = if is_some {
+                        AppKey::OptionIsSome
+                    } else {
+                        AppKey::OptionIsNone
+                    };
+                    let t = self.app(key, vec![opt_t.clone()]);
+                    self.assume_bool_val(t, truth, ps);
+                    if is_some == truth {
+                        let none = self.option_none_term();
+                        ps.state.assume(Fact::Ne(opt_t.clone(), none));
+                        if self.known_option_payload(&opt_t, ps).is_none() {
+                            let v = self.fresh_var();
+                            self.register_enum_eq(
+                                opt_t,
+                                TyConId::OPTION,
+                                VariantId::SOME.index() as u32,
+                                vec![v],
+                                ps,
+                            );
+                        }
+                    } else {
+                        self.register_enum_eq(
+                            opt_t,
+                            TyConId::OPTION,
+                            VariantId::NONE.index() as u32,
+                            vec![],
+                            ps,
+                        );
+                    }
+                }
+                true
+            }
+            ExprKind::CallFn { func, args } if self.is_set_fn(func.id, "isSubsetOf") && truth => {
+                if let (Some(sub), Some(sup)) = (
+                    args.first().and_then(|e| self.expr_to_term(e, subst, ps)),
+                    args.get(2).and_then(|e| self.expr_to_term(e, subst, ps)),
+                ) {
+                    ps.subset_facts.push((sub, sup));
+                }
+                true
+            }
+            ExprKind::CallFn { func, args } if self.is_set_fn(func.id, "equals") && truth => {
+                if let (Some(s1), Some(s2)) = (
+                    args.first().and_then(|e| self.expr_to_term(e, subst, ps)),
+                    args.get(2).and_then(|e| self.expr_to_term(e, subst, ps)),
+                ) {
+                    ps.set_eq_facts.push((s1, s2));
+                }
+                true
+            }
+            ExprKind::CallFn { func, args } if self.is_map_fn(func.id, "equals") && truth => {
+                if let (Some(m1), Some(m2)) = (
+                    args.first().and_then(|e| self.expr_to_term(e, subst, ps)),
+                    args.get(2).and_then(|e| self.expr_to_term(e, subst, ps)),
+                ) {
+                    ps.map_eq_facts.push((m1, m2));
+                }
+                true
             }
             _ => {
                 if let Some(t) = self.expr_to_term(expr, subst, ps) {
-                    if truth {
-                        ps.state.assume(Fact::BoolTrue(t));
-                    } else {
-                        ps.state.assume(Fact::BoolFalse(t));
-                    }
+                    self.assume_bool_val(t, truth, ps);
                 }
+                true
             }
         }
     }
@@ -450,18 +1375,59 @@ impl<'a> FnVerifier<'a> {
             }
         }
         let quants = ps.quants.clone();
-        for q in quants {
-            if !q.is_int {
+        for (qi, q) in quants.into_iter().enumerate() {
+            if self.int_prim_of(&q.var_ty).is_none() {
+                continue;
+            }
+            if !ps.instantiated.insert((qi, idx.clone())) {
                 continue;
             }
             let mut sub = q.bindings;
             sub.insert(q.var, idx.clone());
             let cond_ok = match &q.cond {
                 None => true,
-                Some(c) => self.prove_bool_expr(c, &sub, ps),
+                Some(c) => self.prove_bool_expr_d(c, &sub, ps, 0),
             };
             if cond_ok {
-                self.assume_bool(&q.body, true, &sub, ps);
+                if !self.assume_bool(&q.body, true, &sub, ps) {
+                    ps.instantiated.remove(&(qi, idx.clone()));
+                }
+            } else {
+                ps.instantiated.remove(&(qi, idx.clone()));
+            }
+        }
+        self.in_trigger = false;
+    }
+
+    /// Instantiate any active `forall (var: T)` facts matching `cand_ty` whose
+    /// condition holds for `cand`.
+    fn trigger_quants_for_typed(&mut self, cand: &Term, cand_ty: Ty, ps: &mut PathState) {
+        if self.in_trigger || ps.quants.is_empty() {
+            return;
+        }
+        self.in_trigger = true;
+        let quants = ps.quants.clone();
+        for (qi, q) in quants.into_iter().enumerate() {
+            if q.var_ty != cand_ty {
+                continue;
+            }
+            if !ps.instantiated.insert((qi, cand.clone())) {
+                continue;
+            }
+            let mut sub = q.bindings;
+            sub.insert(q.var, cand.clone());
+            let cond_ok = match &q.cond {
+                None => true,
+                Some(c) => self.prove_bool_expr_d(c, &sub, ps, 0),
+            };
+            if cond_ok {
+                if !self.assume_bool(&q.body, true, &sub, ps) {
+                    // Body had an unresolved `match`/`if`; allow retry once resolved.
+                    ps.instantiated.remove(&(qi, cand.clone()));
+                }
+            } else {
+                // Allow retry later if condition becomes provable after a case split.
+                ps.instantiated.remove(&(qi, cand.clone()));
             }
         }
         self.in_trigger = false;
@@ -475,6 +1441,202 @@ impl<'a> FnVerifier<'a> {
         subst: &HashMap<LocalId, Term>,
         ps: &mut PathState,
     ) -> bool {
+        self.last_failure = None;
+        self.prove_bool_expr_d(expr, subst, ps, MAX_SPLIT_DEPTH)
+    }
+
+    fn prove_bool_expr_d(
+        &mut self,
+        expr: &Expr,
+        subst: &HashMap<LocalId, Term>,
+        ps: &mut PathState,
+        split_depth: usize,
+    ) -> bool {
+        if self.prove_bool_expr_once(expr, subst, ps, split_depth) {
+            return true;
+        }
+        // Saturate collection axioms & quantifiers once, then retry.
+        self.saturate_collections(ps);
+        if self.prove_bool_expr_once(expr, subst, ps, split_depth) {
+            return true;
+        }
+        // Bounded case-splitting over unresolved collection updates / option unwraps.
+        if let Some(next_split) = split_depth.checked_sub(1) {
+            if let Some(split) = self.find_next_split(ps) {
+                return self.prove_with_split(expr, subst, ps, split, next_split);
+            }
+        }
+        // Record a descriptive failure note for leaf obligations.
+        self.record_expr_failure(expr, subst, ps);
+        false
+    }
+
+    fn prove_with_split(
+        &mut self,
+        expr: &Expr,
+        subst: &HashMap<LocalId, Term>,
+        ps: &PathState,
+        split: SplitKind,
+        next_depth: usize,
+    ) -> bool {
+        match split {
+            SplitKind::EqNe(a, b) => {
+                let mut b_eq = ps.clone();
+                let a_name = self.display_term(&a);
+                let b_name = self.display_term(&b);
+                b_eq.split_notes.push(format!("`{a_name} == {b_name}`"));
+                self.assume_eq_with_propagation(a.clone(), b.clone(), &mut b_eq);
+                self.saturate_collections(&mut b_eq);
+                if !self.prove_bool_expr_d(expr, subst, &mut b_eq, next_depth) {
+                    return false;
+                }
+                let mut b_ne = ps.clone();
+                b_ne.split_notes.push(format!("`{a_name} != {b_name}`"));
+                b_ne.state.assume(Fact::Ne(a, b));
+                self.saturate_collections(&mut b_ne);
+                self.prove_bool_expr_d(expr, subst, &mut b_ne, next_depth)
+            }
+            SplitKind::UnionHas {
+                a,
+                b,
+                elem,
+                elem_ty,
+            } => {
+                let ha = self.app(AppKey::SetHas, vec![a.clone(), elem.clone()]);
+                let hb = self.app(AppKey::SetHas, vec![b.clone(), elem.clone()]);
+                let mut ba = ps.clone();
+                ba.split_notes.push(format!("`{}`", self.display_term(&ha)));
+                self.assume_bool_val(ha, true, &mut ba);
+                self.instantiate_set_axioms(&a, &elem, elem_ty, &mut ba, 8);
+                self.saturate_collections(&mut ba);
+                if !self.prove_bool_expr_d(expr, subst, &mut ba, next_depth) {
+                    return false;
+                }
+                let mut bb = ps.clone();
+                bb.split_notes.push(format!("`{}`", self.display_term(&hb)));
+                self.assume_bool_val(hb, true, &mut bb);
+                self.instantiate_set_axioms(&b, &elem, elem_ty, &mut bb, 8);
+                self.saturate_collections(&mut bb);
+                self.prove_bool_expr_d(expr, subst, &mut bb, next_depth)
+            }
+            SplitKind::OptionCases { res, opt, fallback } => {
+                let opt_name = self.display_term(&opt);
+                let mut b_none = ps.clone();
+                b_none.split_notes.push(format!("`{opt_name} == .None`"));
+                self.register_enum_eq(
+                    opt.clone(),
+                    TyConId::OPTION,
+                    VariantId::NONE.index() as u32,
+                    vec![],
+                    &mut b_none,
+                );
+                self.assume_eq_with_propagation(res.clone(), fallback, &mut b_none);
+                self.saturate_collections(&mut b_none);
+                if !self.prove_bool_expr_d(expr, subst, &mut b_none, next_depth) {
+                    return false;
+                }
+                let mut b_some = ps.clone();
+                let payload = self.fresh_var();
+                b_some.split_notes.push(format!("`{opt_name} == .Some(_)`"));
+                self.register_enum_eq(
+                    opt,
+                    TyConId::OPTION,
+                    VariantId::SOME.index() as u32,
+                    vec![payload.clone()],
+                    &mut b_some,
+                );
+                self.assume_eq_with_propagation(res, payload, &mut b_some);
+                self.saturate_collections(&mut b_some);
+                self.prove_bool_expr_d(expr, subst, &mut b_some, next_depth)
+            }
+        }
+    }
+
+    fn record_expr_failure(
+        &mut self,
+        expr: &Expr,
+        subst: &HashMap<LocalId, Term>,
+        ps: &mut PathState,
+    ) {
+        if self.last_failure.is_some() {
+            return;
+        }
+        match &expr.kind {
+            ExprKind::CallFn { func, args } if self.is_set_fn(func.id, "has") => {
+                if let (Some(st), Some(xt)) = (
+                    args.first().and_then(|e| self.expr_to_term(e, subst, ps)),
+                    args.get(1).and_then(|e| self.expr_to_term(e, subst, ps)),
+                ) {
+                    let msg = format!(
+                        "could not establish membership obligation `{}.has({})`",
+                        self.display_term(&st),
+                        self.display_term(&xt)
+                    );
+                    self.record_failure(msg, ps);
+                }
+            }
+            ExprKind::CallFn { func, args } if self.is_map_fn(func.id, "has") => {
+                if let (Some(mt), Some(kt)) = (
+                    args.first().and_then(|e| self.expr_to_term(e, subst, ps)),
+                    args.get(1).and_then(|e| self.expr_to_term(e, subst, ps)),
+                ) {
+                    let msg = format!(
+                        "could not establish key membership obligation `{}.has({})`",
+                        self.display_term(&mt),
+                        self.display_term(&kt)
+                    );
+                    self.record_failure(msg, ps);
+                }
+            }
+            ExprKind::CallTrait {
+                trait_id: TraitId::EQUAL,
+                args,
+                ..
+            } => {
+                if let (Some(lt), Some(rt)) = (
+                    args.first().and_then(|e| self.expr_to_term(e, subst, ps)),
+                    args.get(1).and_then(|e| self.expr_to_term(e, subst, ps)),
+                ) {
+                    let msg = format!(
+                        "could not establish equality obligation `{} == {}`",
+                        self.display_term(&lt),
+                        self.display_term(&rt)
+                    );
+                    self.record_failure(msg, ps);
+                }
+            }
+            ExprKind::Prim {
+                op: PrimOp::Eq | PrimOp::Ne,
+                args,
+                ..
+            } => {
+                let [lhs, rhs] = &**args;
+                if let (Some(lt), Some(rt)) = (
+                    self.expr_to_term(lhs, subst, ps),
+                    self.expr_to_term(rhs, subst, ps),
+                ) {
+                    let msg = format!(
+                        "could not establish obligation `{} == {}`",
+                        self.display_term(&lt),
+                        self.display_term(&rt)
+                    );
+                    self.record_failure(msg, ps);
+                }
+            }
+            ExprKind::Bool(false) if !ps.split_notes.is_empty() => {
+                self.record_failure("could not rule out mismatching branch".to_string(), ps);
+            }
+            _ => {}
+        }
+    }
+
+    fn prove_bool_expr_once(
+        &mut self,
+        expr: &Expr,
+        subst: &HashMap<LocalId, Term>,
+        ps: &mut PathState,
+        split_depth: usize,
+    ) -> bool {
         if let ExprKind::Prim { op, prim, args } = &expr.kind {
             let [lhs, rhs] = &**args;
             if let (Some(lt), Some(rt)) = (
@@ -482,10 +1644,32 @@ impl<'a> FnVerifier<'a> {
                 self.expr_to_term(rhs, subst, ps),
             ) {
                 if let Some(goal) = cmp_fact(*op, *prim, lt, rt, true) {
-                    return ps.state.prove(&goal).is_some();
+                    if ps.state.prove(&goal).is_some() {
+                        return true;
+                    }
                 }
             }
-            return ps.state.is_unreachable();
+            if ps.state.is_unreachable() {
+                return true;
+            }
+            // For boolean equality `a == b`, also allow bi-implication splitting:
+            // `(a => b) && (!a => !b)` (sound for Bool, even when `a` or `b` contains `||`/`&&`).
+            if *prim == Prim::Bool && *op == PrimOp::Eq {
+                if let Some(next_split) = split_depth.checked_sub(1) {
+                    let mut b_t = ps.clone();
+                    self.assume_bool(lhs, true, subst, &mut b_t);
+                    let ok_t = self.prove_bool_expr_d(rhs, subst, &mut b_t, next_split);
+                    if ok_t {
+                        let mut b_f = ps.clone();
+                        self.assume_bool(lhs, false, subst, &mut b_f);
+                        let ok_f = self.prove_negated_bool_expr_d(rhs, subst, &mut b_f, next_split);
+                        if ok_f {
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
         }
         if ps.state.is_unreachable() {
             return true;
@@ -495,23 +1679,46 @@ impl<'a> FnVerifier<'a> {
             ExprKind::Bool(false) => false,
             ExprKind::Block { stmts, tail } if stmts.is_empty() => tail
                 .as_deref()
-                .is_some_and(|t| self.prove_bool_expr(t, subst, ps)),
+                .is_some_and(|t| self.prove_bool_expr_d(t, subst, ps, split_depth)),
             ExprKind::And { lhs, rhs } => {
-                self.prove_bool_expr(lhs, subst, ps) && self.prove_bool_expr(rhs, subst, ps)
+                self.prove_bool_expr_d(lhs, subst, ps, split_depth)
+                    && self.prove_bool_expr_d(rhs, subst, ps, split_depth)
             }
             ExprKind::Or { lhs, rhs } => {
-                self.prove_bool_expr(lhs, subst, ps) || self.prove_bool_expr(rhs, subst, ps)
+                let saved = self.last_failure.clone();
+                if self.prove_bool_expr_d(lhs, subst, ps, split_depth) {
+                    self.last_failure = saved;
+                    true
+                } else {
+                    self.prove_bool_expr_d(rhs, subst, ps, split_depth)
+                }
             }
             ExprKind::Unary {
                 op: typed::UnaryOp::Not,
                 arg,
                 ..
-            } => self.prove_negated_bool_expr(arg, subst, ps),
+            } => self.prove_negated_bool_expr_d(arg, subst, ps, split_depth),
+            ExprKind::CallTrait {
+                trait_id: TraitId::EQUAL,
+                args,
+                ..
+            } => {
+                if args.first().is_some_and(|e| !self.contains_float(&e.ty)) {
+                    if let (Some(lt), Some(rt)) = (
+                        args.first().and_then(|e| self.expr_to_term(e, subst, ps)),
+                        args.get(1).and_then(|e| self.expr_to_term(e, subst, ps)),
+                    ) {
+                        return ps.state.prove(&Fact::Eq(lt, rt)).is_some();
+                    }
+                }
+                false
+            }
             ExprKind::Forall(q) => {
-                // Skolemize: introduce a fresh arbitrary variable, assume its
-                // struct invariants and `cond`, trigger existing integer
-                // `forall` facts when `var` is integer-typed, and prove `body`.
+                // Skolemize: introduce a fresh arbitrary variable of ANY type,
+                // assume its struct invariants and `cond`, trigger existing
+                // `forall` facts of matching type, and prove `body`.
                 let fresh = self.fresh_var();
+                self.name_local(&fresh, q.var);
                 let mut sub = subst.clone();
                 sub.insert(q.var, fresh.clone());
                 let mut branch = ps.clone();
@@ -519,33 +1726,54 @@ impl<'a> FnVerifier<'a> {
                 if let Some(c) = &q.cond {
                     self.assume_bool(c, true, &sub, &mut branch);
                 }
-                if self.int_prim_of(&q.var_ty).is_some() {
-                    self.trigger_quants_for(&fresh, &mut branch);
-                }
-                self.prove_bool_expr(&q.body, &sub, &mut branch)
+                self.trigger_quants_for_typed(&fresh, q.var_ty, &mut branch);
+                self.prove_bool_expr_d(&q.body, &sub, &mut branch, split_depth)
             }
             ExprKind::If { cond, then, else_ } => {
                 let mut s_then = ps.clone();
                 self.assume_bool(cond, true, subst, &mut s_then);
-                let ok_then = self.prove_bool_expr(then, subst, &mut s_then);
+                let ok_then = self.prove_bool_expr_d(then, subst, &mut s_then, split_depth);
                 let mut s_else = ps.clone();
                 self.assume_bool(cond, false, subst, &mut s_else);
-                let ok_else = self.prove_bool_expr(else_, subst, &mut s_else);
+                let ok_else = self.prove_bool_expr_d(else_, subst, &mut s_else, split_depth);
                 ok_then && ok_else
             }
             ExprKind::Match { scrutinee, arms } => {
                 let Some(scrut_t) = self.expr_to_term(scrutinee, subst, ps) else {
                     return false;
                 };
+                // Track matched `(Option, Option)` combinations so a catch-all `_` arm
+                // only has to prove the remaining unmatched combinations.
+                let opt_pair = self.extract_option_pair_terms(scrutinee, &scrut_t);
+                let mut covered = [false; 4]; // [NN, NS, SN, SS]
                 for arm in arms {
+                    if let (Some((t0, t1)), PatKind::Wild) = (&opt_pair, &arm.pattern.kind) {
+                        if arm.guard.is_none() {
+                            if !self.prove_uncovered_option_pair_cases(
+                                t0,
+                                t1,
+                                covered,
+                                &arm.body,
+                                subst,
+                                ps,
+                                split_depth,
+                            ) {
+                                return false;
+                            }
+                            continue;
+                        }
+                    }
                     let mut arm_ps = ps.clone();
                     let mut arm_sub = subst.clone();
                     self.assume_pattern(&arm.pattern, &scrut_t, &mut arm_sub, &mut arm_ps);
                     if let Some(g) = &arm.guard {
                         self.assume_bool(g, true, &arm_sub, &mut arm_ps);
                     }
-                    if !self.prove_bool_expr(&arm.body, &arm_sub, &mut arm_ps) {
+                    if !self.prove_bool_expr_d(&arm.body, &arm_sub, &mut arm_ps, split_depth) {
                         return false;
+                    }
+                    if opt_pair.is_some() && arm.guard.is_none() {
+                        mark_option_pair_coverage(&arm.pattern, &mut covered);
                     }
                 }
                 true
@@ -557,30 +1785,130 @@ impl<'a> FnVerifier<'a> {
                 }),
                 _ => false,
             },
-            ExprKind::CallTrait { trait_id, args, .. } if *trait_id == TraitId::EQUAL => {
-                match args.as_slice() {
-                    [lhs, rhs] => {
-                        if self.contains_float(&lhs.ty) {
-                            return false;
-                        }
-                        match (
-                            self.expr_to_term(lhs, subst, ps),
-                            self.expr_to_term(rhs, subst, ps),
-                        ) {
-                            (Some(lt), Some(rt)) => ps.state.prove(&Fact::Eq(lt, rt)).is_some(),
-                            _ => false,
-                        }
-                    }
-                    _ => false,
-                }
-            }
+            ExprKind::CallFn { func, args } if self.is_option_fn(func.id, "isSome") => args
+                .first()
+                .and_then(|e| self.expr_to_term(e, subst, ps))
+                .is_some_and(|opt_t| {
+                    let t = self.app(AppKey::OptionIsSome, vec![opt_t.clone()]);
+                    ps.state.prove(&Fact::BoolTrue(t)).is_some()
+                        || matches!(self.known_option_payload(&opt_t, ps), Some(Some(_)))
+                }),
+            ExprKind::CallFn { func, args } if self.is_option_fn(func.id, "isNone") => args
+                .first()
+                .and_then(|e| self.expr_to_term(e, subst, ps))
+                .is_some_and(|opt_t| {
+                    let t = self.app(AppKey::OptionIsNone, vec![opt_t.clone()]);
+                    ps.state.prove(&Fact::BoolTrue(t)).is_some()
+                        || matches!(self.known_option_payload(&opt_t, ps), Some(None))
+                }),
             _ => {
                 let Some(t) = self.expr_to_term(expr, subst, ps) else {
                     return false;
                 };
-                ps.state.prove(&Fact::BoolTrue(t)).is_some()
+                ps.state.prove(&Fact::BoolTrue(t.clone())).is_some()
+                    || ps.state.prove(&Fact::Eq(t, Term::Const(1))).is_some()
             }
         }
+    }
+
+    fn extract_option_pair_terms(
+        &mut self,
+        scrutinee: &Expr,
+        scrut_t: &Term,
+    ) -> Option<(Term, Term)> {
+        let TyKind::Tuple(ts) = scrutinee.ty.kind() else {
+            return None;
+        };
+        let [t0_ty, t1_ty] = ts else {
+            return None;
+        };
+        let is_opt = |ty: &Ty| matches!(ty.kind(), TyKind::Con(c, _) if *c == TyConId::OPTION);
+        if !is_opt(t0_ty) || !is_opt(t1_ty) {
+            return None;
+        }
+        let a = self.app(AppKey::TupleIndex(0), vec![scrut_t.clone()]);
+        let b = self.app(AppKey::TupleIndex(1), vec![scrut_t.clone()]);
+        Some((a, b))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prove_uncovered_option_pair_cases(
+        &mut self,
+        t0: &Term,
+        t1: &Term,
+        covered: [bool; 4],
+        body: &Expr,
+        subst: &HashMap<LocalId, Term>,
+        ps: &PathState,
+        split_depth: usize,
+    ) -> bool {
+        let none_v = VariantId::NONE.index() as u32;
+        let some_v = VariantId::SOME.index() as u32;
+        let t0_name = self.display_term(t0);
+        let t1_name = self.display_term(t1);
+        for (idx, &is_cov) in covered.iter().enumerate() {
+            if is_cov {
+                continue;
+            }
+            let mut arm_ps = ps.clone();
+            let (s0, s1) = match idx {
+                0 => {
+                    self.register_enum_eq(t0.clone(), TyConId::OPTION, none_v, vec![], &mut arm_ps);
+                    self.register_enum_eq(t1.clone(), TyConId::OPTION, none_v, vec![], &mut arm_ps);
+                    (".None", ".None")
+                }
+                1 => {
+                    let v1 = self.fresh_var();
+                    self.register_enum_eq(t0.clone(), TyConId::OPTION, none_v, vec![], &mut arm_ps);
+                    self.register_enum_eq(
+                        t1.clone(),
+                        TyConId::OPTION,
+                        some_v,
+                        vec![v1],
+                        &mut arm_ps,
+                    );
+                    (".None", ".Some(_)")
+                }
+                2 => {
+                    let v0 = self.fresh_var();
+                    self.register_enum_eq(
+                        t0.clone(),
+                        TyConId::OPTION,
+                        some_v,
+                        vec![v0],
+                        &mut arm_ps,
+                    );
+                    self.register_enum_eq(t1.clone(), TyConId::OPTION, none_v, vec![], &mut arm_ps);
+                    (".Some(_)", ".None")
+                }
+                _ => {
+                    let v0 = self.fresh_var();
+                    let v1 = self.fresh_var();
+                    self.register_enum_eq(
+                        t0.clone(),
+                        TyConId::OPTION,
+                        some_v,
+                        vec![v0],
+                        &mut arm_ps,
+                    );
+                    self.register_enum_eq(
+                        t1.clone(),
+                        TyConId::OPTION,
+                        some_v,
+                        vec![v1],
+                        &mut arm_ps,
+                    );
+                    (".Some(_)", ".Some(_)")
+                }
+            };
+            arm_ps
+                .split_notes
+                .push(format!("`{t0_name} == {s0}` vs `{t1_name} == {s1}`"));
+            if !self.prove_bool_expr_d(body, subst, &mut arm_ps, split_depth) {
+                return false;
+            }
+        }
+        true
     }
 
     fn prove_negated_bool_expr(
@@ -589,14 +1917,73 @@ impl<'a> FnVerifier<'a> {
         subst: &HashMap<LocalId, Term>,
         ps: &mut PathState,
     ) -> bool {
+        self.prove_negated_bool_expr_d(expr, subst, ps, MAX_SPLIT_DEPTH)
+    }
+
+    fn prove_negated_bool_expr_d(
+        &mut self,
+        expr: &Expr,
+        subst: &HashMap<LocalId, Term>,
+        ps: &mut PathState,
+        split_depth: usize,
+    ) -> bool {
+        if self.prove_negated_bool_expr_once(expr, subst, ps, split_depth) {
+            return true;
+        }
+        self.saturate_collections(ps);
+        if self.prove_negated_bool_expr_once(expr, subst, ps, split_depth) {
+            return true;
+        }
+        if let Some(next_split) = split_depth.checked_sub(1) {
+            if let Some(split) = self.find_next_split(ps) {
+                let neg_expr = Expr::new(
+                    ExprKind::Unary {
+                        op: typed::UnaryOp::Not,
+                        prim: Scalar::Bool,
+                        arg: Box::new(expr.clone()),
+                    },
+                    expr.ty,
+                    expr.span,
+                );
+                return self.prove_with_split(&neg_expr, subst, ps, split, next_split);
+            }
+        }
+        if let Some(t) = self.expr_to_term(expr, subst, ps) {
+            let msg = format!(
+                "could not establish negated obligation `!{}`",
+                self.display_term(&t)
+            );
+            self.record_failure(msg, ps);
+        }
+        false
+    }
+
+    fn prove_negated_bool_expr_once(
+        &mut self,
+        expr: &Expr,
+        subst: &HashMap<LocalId, Term>,
+        ps: &mut PathState,
+        split_depth: usize,
+    ) -> bool {
+        if ps.state.is_unreachable() {
+            return true;
+        }
         match &expr.kind {
             ExprKind::Bool(false) => true,
             ExprKind::Bool(true) => false,
+            ExprKind::Or { lhs, rhs } => {
+                self.prove_negated_bool_expr_d(lhs, subst, ps, split_depth)
+                    && self.prove_negated_bool_expr_d(rhs, subst, ps, split_depth)
+            }
+            ExprKind::And { lhs, rhs } => {
+                self.prove_negated_bool_expr_d(lhs, subst, ps, split_depth)
+                    || self.prove_negated_bool_expr_d(rhs, subst, ps, split_depth)
+            }
             ExprKind::Unary {
                 op: typed::UnaryOp::Not,
                 arg,
                 ..
-            } => self.prove_bool_expr(arg, subst, ps),
+            } => self.prove_bool_expr_d(arg, subst, ps, split_depth),
             ExprKind::Prim { op, prim, args } => {
                 let [lhs, rhs] = &**args;
                 let (Some(lt), Some(rt)) = (
@@ -608,11 +1995,25 @@ impl<'a> FnVerifier<'a> {
                 cmp_fact(*op, *prim, lt, rt, false)
                     .is_some_and(|goal| ps.state.prove(&goal).is_some())
             }
+            ExprKind::CallTrait {
+                trait_id: TraitId::EQUAL,
+                args,
+                ..
+            } => {
+                if let (Some(lt), Some(rt)) = (
+                    args.first().and_then(|e| self.expr_to_term(e, subst, ps)),
+                    args.get(1).and_then(|e| self.expr_to_term(e, subst, ps)),
+                ) {
+                    return ps.state.prove(&Fact::Ne(lt, rt)).is_some();
+                }
+                false
+            }
             _ => {
                 let Some(t) = self.expr_to_term(expr, subst, ps) else {
                     return false;
                 };
-                ps.state.prove(&Fact::BoolFalse(t)).is_some()
+                ps.state.prove(&Fact::BoolFalse(t.clone())).is_some()
+                    || ps.state.prove(&Fact::Eq(t, Term::Const(0))).is_some()
             }
         }
     }
@@ -654,10 +2055,11 @@ impl<'a> FnVerifier<'a> {
                     _ => {
                         let v = self.fresh_var();
                         subst.insert(*local, v.clone());
-                        ps.state.assume(Fact::Eq(v.clone(), val.clone()));
+                        self.assume_eq_with_propagation(v.clone(), val.clone(), ps);
                         v
                     }
                 };
+                self.name_local(&lt, *local);
                 self.assume_struct_invariants(&pat.ty, &lt, ps);
                 if let Some(inner) = sub {
                     self.assume_pattern(inner, &lt, subst, ps);
@@ -689,11 +2091,7 @@ impl<'a> FnVerifier<'a> {
                     self.assume_pattern(&f.pattern, &ft, subst, ps);
                     payload_terms.push(ft);
                 }
-                let ctor = self.app(
-                    AppKey::EnumVariant(*con, variant.index() as u32),
-                    payload_terms,
-                );
-                ps.state.assume(Fact::Eq(val.clone(), ctor));
+                self.register_enum_eq(val.clone(), *con, variant.index() as u32, payload_terms, ps);
                 // Special case: matching `.Some(_)` on `xs.get(i)` proves `0 <= i < xs.length()`.
                 if *con == TyConId::OPTION && *variant == VariantId::SOME {
                     if let Term::App(id, args) = val {
@@ -733,6 +2131,9 @@ impl<'a> FnVerifier<'a> {
     fn fail(&mut self, span: Span, obligation: String, state: &State, hint_term: Option<&Term>) {
         let mut d = Diagnostic::templated("verification-failed", span);
         d.bind("obligation", obligation);
+        if let Some(note) = self.last_failure.take() {
+            d.notes.push(note);
+        }
         if let Some(t) = hint_term {
             if let Some(desc) = state.describe_term(t) {
                 d.notes.push(format!("known bounds at this site: {desc}"));
@@ -769,6 +2170,9 @@ impl<'a> FnVerifier<'a> {
                 .map(Term::Const)
                 .unwrap_or_else(|| self.fresh_var()),
             ExprKind::Bool(b) => Term::Const(i128::from(*b)),
+            ExprKind::Str(s) => self.intern_str_lit(s.as_str(), ps),
+            ExprKind::Char(c) => self.app(AppKey::CharLit(*c), vec![]),
+            ExprKind::Unit => self.app(AppKey::UnitLit, vec![]),
             ExprKind::Local(l) => subst.get(l).cloned().unwrap_or_else(|| self.fresh_var()),
             ExprKind::Const(_) => {
                 let res = self.fresh_var();
@@ -1035,6 +2439,242 @@ impl<'a> FnVerifier<'a> {
                         }
                         _ => self.fresh_var(),
                     }
+                } else if self.is_set_fn(callee, "empty") {
+                    let s = self.app(AppKey::SetEmpty, vec![]);
+                    ps.set_defs.entry(s.clone()).or_insert(SetDef::Empty);
+                    let len = self.app(AppKey::ArrayLen, vec![s.clone()]);
+                    ps.state.assume(Fact::Eq(len, Term::Const(0)));
+                    s
+                } else if self.is_set_fn(callee, "has") {
+                    match arg_terms.as_slice() {
+                        [set_t, item_t] => {
+                            let has_t =
+                                self.app(AppKey::SetHas, vec![set_t.clone(), item_t.clone()]);
+                            let item_ty = args.get(1).map(|a| a.ty).unwrap_or(expr.ty);
+                            self.instantiate_set_axioms(set_t, item_t, item_ty, ps, 8);
+                            self.trigger_quants_for_typed(item_t, item_ty, ps);
+                            has_t
+                        }
+                        _ => self.fresh_var(),
+                    }
+                } else if self.is_set_fn(callee, "insert") {
+                    match arg_terms.as_slice() {
+                        [set_t, _ctx, item_t] => {
+                            let res = self.app(
+                                AppKey::Fn(callee, func.targs.clone()),
+                                vec![set_t.clone(), item_t.clone()],
+                            );
+                            ps.set_defs.insert(
+                                res.clone(),
+                                SetDef::Insert {
+                                    base: set_t.clone(),
+                                    elem: item_t.clone(),
+                                },
+                            );
+                            let has_t = self.app(AppKey::SetHas, vec![res.clone(), item_t.clone()]);
+                            self.assume_bool_val(has_t, true, ps);
+                            res
+                        }
+                        _ => self.fresh_var(),
+                    }
+                } else if self.is_set_fn(callee, "remove") {
+                    match arg_terms.as_slice() {
+                        [set_t, _ctx, item_t] => {
+                            let res = self.app(
+                                AppKey::Fn(callee, func.targs.clone()),
+                                vec![set_t.clone(), item_t.clone()],
+                            );
+                            ps.set_defs.insert(
+                                res.clone(),
+                                SetDef::Remove {
+                                    base: set_t.clone(),
+                                    elem: item_t.clone(),
+                                },
+                            );
+                            let has_t = self.app(AppKey::SetHas, vec![res.clone(), item_t.clone()]);
+                            self.assume_bool_val(has_t, false, ps);
+                            res
+                        }
+                        _ => self.fresh_var(),
+                    }
+                } else if self.is_set_fn(callee, "union") {
+                    match arg_terms.as_slice() {
+                        [a_t, _ctx, b_t] => {
+                            let res = self.app(
+                                AppKey::Fn(callee, func.targs.clone()),
+                                vec![a_t.clone(), b_t.clone()],
+                            );
+                            ps.set_defs.insert(
+                                res.clone(),
+                                SetDef::Union {
+                                    a: a_t.clone(),
+                                    b: b_t.clone(),
+                                },
+                            );
+                            res
+                        }
+                        _ => self.fresh_var(),
+                    }
+                } else if self.is_set_fn(callee, "intersect") {
+                    match arg_terms.as_slice() {
+                        [a_t, _ctx, b_t] => {
+                            let res = self.app(
+                                AppKey::Fn(callee, func.targs.clone()),
+                                vec![a_t.clone(), b_t.clone()],
+                            );
+                            ps.set_defs.insert(
+                                res.clone(),
+                                SetDef::Intersect {
+                                    a: a_t.clone(),
+                                    b: b_t.clone(),
+                                },
+                            );
+                            res
+                        }
+                        _ => self.fresh_var(),
+                    }
+                } else if self.is_set_fn(callee, "difference") {
+                    match arg_terms.as_slice() {
+                        [a_t, _ctx, b_t] => {
+                            let res = self.app(
+                                AppKey::Fn(callee, func.targs.clone()),
+                                vec![a_t.clone(), b_t.clone()],
+                            );
+                            ps.set_defs.insert(
+                                res.clone(),
+                                SetDef::Difference {
+                                    a: a_t.clone(),
+                                    b: b_t.clone(),
+                                },
+                            );
+                            res
+                        }
+                        _ => self.fresh_var(),
+                    }
+                } else if self.is_map_fn(callee, "empty") {
+                    let m = self.app(AppKey::MapEmpty, vec![]);
+                    ps.map_defs.entry(m.clone()).or_insert(MapDef::Empty);
+                    let len = self.app(AppKey::ArrayLen, vec![m.clone()]);
+                    ps.state.assume(Fact::Eq(len, Term::Const(0)));
+                    m
+                } else if self.is_map_fn(callee, "get") {
+                    match arg_terms.as_slice() {
+                        [map_t, key_t] => {
+                            let get_t =
+                                self.app(AppKey::MapGet, vec![map_t.clone(), key_t.clone()]);
+                            let key_ty = args.get(1).map(|a| a.ty).unwrap_or(expr.ty);
+                            self.instantiate_map_axioms(map_t, key_t, key_ty, ps, 8);
+                            self.trigger_quants_for_typed(key_t, key_ty, ps);
+                            get_t
+                        }
+                        _ => self.fresh_var(),
+                    }
+                } else if self.is_map_fn(callee, "has") {
+                    match arg_terms.as_slice() {
+                        [map_t, key_t] => {
+                            let has_t =
+                                self.app(AppKey::MapHas, vec![map_t.clone(), key_t.clone()]);
+                            let key_ty = args.get(1).map(|a| a.ty).unwrap_or(expr.ty);
+                            self.instantiate_map_axioms(map_t, key_t, key_ty, ps, 8);
+                            self.trigger_quants_for_typed(key_t, key_ty, ps);
+                            has_t
+                        }
+                        _ => self.fresh_var(),
+                    }
+                } else if self.is_map_fn(callee, "insert") {
+                    match arg_terms.as_slice() {
+                        [map_t, _ctx, key_t, val_t] => {
+                            let res = self.app(
+                                AppKey::Fn(callee, func.targs.clone()),
+                                vec![map_t.clone(), key_t.clone(), val_t.clone()],
+                            );
+                            ps.map_defs.insert(
+                                res.clone(),
+                                MapDef::Insert {
+                                    base: map_t.clone(),
+                                    key: key_t.clone(),
+                                    value: val_t.clone(),
+                                },
+                            );
+                            let get_t = self.app(AppKey::MapGet, vec![res.clone(), key_t.clone()]);
+                            self.register_enum_eq(
+                                get_t,
+                                TyConId::OPTION,
+                                VariantId::SOME.index() as u32,
+                                vec![val_t.clone()],
+                                ps,
+                            );
+                            let has_t = self.app(AppKey::MapHas, vec![res.clone(), key_t.clone()]);
+                            self.assume_bool_val(has_t, true, ps);
+                            res
+                        }
+                        _ => self.fresh_var(),
+                    }
+                } else if self.is_map_fn(callee, "remove") {
+                    match arg_terms.as_slice() {
+                        [map_t, _ctx, key_t] => {
+                            let res = self.app(
+                                AppKey::Fn(callee, func.targs.clone()),
+                                vec![map_t.clone(), key_t.clone()],
+                            );
+                            ps.map_defs.insert(
+                                res.clone(),
+                                MapDef::Remove {
+                                    base: map_t.clone(),
+                                    key: key_t.clone(),
+                                },
+                            );
+                            let get_t = self.app(AppKey::MapGet, vec![res.clone(), key_t.clone()]);
+                            self.register_enum_eq(
+                                get_t,
+                                TyConId::OPTION,
+                                VariantId::NONE.index() as u32,
+                                vec![],
+                                ps,
+                            );
+                            let has_t = self.app(AppKey::MapHas, vec![res.clone(), key_t.clone()]);
+                            self.assume_bool_val(has_t, false, ps);
+                            res
+                        }
+                        _ => self.fresh_var(),
+                    }
+                } else if self.is_option_fn(callee, "withDefault") {
+                    match arg_terms.as_slice() {
+                        [opt_t, fb_t] => {
+                            let res = self.app(
+                                AppKey::Fn(callee, func.targs.clone()),
+                                vec![opt_t.clone(), fb_t.clone()],
+                            );
+                            ps.option_defs.insert(
+                                res.clone(),
+                                OptionDef::WithDefault {
+                                    opt: opt_t.clone(),
+                                    fallback: fb_t.clone(),
+                                },
+                            );
+                            match self.known_option_payload(opt_t, ps) {
+                                Some(None) => {
+                                    self.assume_eq_with_propagation(res.clone(), fb_t.clone(), ps)
+                                }
+                                Some(Some(v)) => {
+                                    self.assume_eq_with_propagation(res.clone(), v, ps)
+                                }
+                                None => {}
+                            }
+                            res
+                        }
+                        _ => self.fresh_var(),
+                    }
+                } else if self.is_option_fn(callee, "isSome") {
+                    match arg_terms.as_slice() {
+                        [opt_t] => self.app(AppKey::OptionIsSome, vec![opt_t.clone()]),
+                        _ => self.fresh_var(),
+                    }
+                } else if self.is_option_fn(callee, "isNone") {
+                    match arg_terms.as_slice() {
+                        [opt_t] => self.app(AppKey::OptionIsNone, vec![opt_t.clone()]),
+                        _ => self.fresh_var(),
+                    }
                 } else if self.is_pure_or_alloc_only(callee) {
                     let info = self.checked.tables.fn_info(callee);
                     let pure_args: Vec<Term> = arg_terms
@@ -1087,11 +2727,14 @@ impl<'a> FnVerifier<'a> {
                 arr
             }
             ExprKind::Tuple(elems) => {
-                let tup = self.fresh_var();
-                for (i, e) in elems.iter().enumerate() {
-                    let et = self.verify_expr(e, subst, ps);
+                let mut targs = Vec::with_capacity(elems.len());
+                for e in elems {
+                    targs.push(self.verify_expr(e, subst, ps));
+                }
+                let tup = self.app(AppKey::TupleCtor(targs.len() as u32), targs.clone());
+                for (i, et) in targs.into_iter().enumerate() {
                     let proj = self.app(AppKey::TupleIndex(i as u32), vec![tup.clone()]);
-                    ps.state.assume(Fact::Eq(proj, et));
+                    self.assume_eq_with_propagation(proj, et, ps);
                 }
                 tup
             }
@@ -1102,7 +2745,12 @@ impl<'a> FnVerifier<'a> {
                 for a in args {
                     targs.push(self.verify_expr(a, subst, ps));
                 }
-                self.app(AppKey::EnumVariant(*con, variant.index() as u32), targs)
+                let ctor = self.app(
+                    AppKey::EnumVariant(*con, variant.index() as u32),
+                    targs.clone(),
+                );
+                self.register_enum_eq(ctor.clone(), *con, variant.index() as u32, targs, ps);
+                ctor
             }
             ExprKind::Lambda { params, body, .. } => {
                 // Verify the lambda body assuming struct invariants on its params.
@@ -1359,15 +3007,7 @@ impl<'a> FnVerifier<'a> {
         }
         match &expr.kind {
             ExprKind::Block { stmts, tail } => {
-                for s in stmts {
-                    self.verify_stmt(s, subst, ps);
-                }
-                if let Some(t) = tail {
-                    self.verify_return_expr(fid, t, subst, ps, fc);
-                } else {
-                    let res = self.fresh_var();
-                    self.check_ensures(fid, &res, ps, fc);
-                }
+                self.verify_return_block(fid, stmts, tail.as_deref(), subst, ps, fc, 3);
             }
             ExprKind::If { cond, then, else_ } => {
                 let _ = self.verify_expr(cond, subst, ps);
@@ -1407,6 +3047,116 @@ impl<'a> FnVerifier<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn verify_return_block(
+        &mut self,
+        fid: FnId,
+        stmts: &[Stmt],
+        tail: Option<&Expr>,
+        subst: &mut HashMap<LocalId, Term>,
+        ps: &mut PathState,
+        fc: &typed::FnContracts,
+        let_split_budget: usize,
+    ) {
+        for (i, s) in stmts.iter().enumerate() {
+            // Split path-sensitively across `let pat = match (...) { ... }` or
+            // `let pat = if (...) { ... } else { ... }` when budget permits, so
+            // collection updates computed via `match` preserve exact branch facts.
+            if let Some(next_budget) = let_split_budget.checked_sub(1) {
+                let rest = stmts.get(i.saturating_add(1)..).unwrap_or(&[]);
+                match s {
+                    Stmt::Let {
+                        pattern,
+                        value:
+                            Expr {
+                                kind: ExprKind::Match { scrutinee, arms },
+                                ..
+                            },
+                        ..
+                    } if arms.len() <= 4 => {
+                        let scrut_t = self.verify_expr(scrutinee, subst, ps);
+                        for arm in arms {
+                            let mut arm_ps = ps.clone();
+                            let mut arm_sub = subst.clone();
+                            self.assume_pattern(&arm.pattern, &scrut_t, &mut arm_sub, &mut arm_ps);
+                            if let Some(g) = &arm.guard {
+                                let _ = self.verify_expr(g, &mut arm_sub, &mut arm_ps);
+                                self.assume_bool(g, true, &arm_sub, &mut arm_ps);
+                            }
+                            if arm_ps.state.is_unreachable() {
+                                continue;
+                            }
+                            let val_t = self.verify_expr(&arm.body, &mut arm_sub, &mut arm_ps);
+                            self.assume_pattern(pattern, &val_t, &mut arm_sub, &mut arm_ps);
+                            self.verify_return_block(
+                                fid,
+                                rest,
+                                tail,
+                                &mut arm_sub,
+                                &mut arm_ps,
+                                fc,
+                                next_budget,
+                            );
+                        }
+                        return;
+                    }
+                    Stmt::Let {
+                        pattern,
+                        value:
+                            Expr {
+                                kind: ExprKind::If { cond, then, else_ },
+                                ..
+                            },
+                        ..
+                    } => {
+                        let _ = self.verify_expr(cond, subst, ps);
+                        let mut s_then = ps.clone();
+                        let mut sub_then = subst.clone();
+                        self.assume_bool(cond, true, &sub_then, &mut s_then);
+                        if !s_then.state.is_unreachable() {
+                            let t_then = self.verify_expr(then, &mut sub_then, &mut s_then);
+                            self.assume_pattern(pattern, &t_then, &mut sub_then, &mut s_then);
+                            self.verify_return_block(
+                                fid,
+                                rest,
+                                tail,
+                                &mut sub_then,
+                                &mut s_then,
+                                fc,
+                                next_budget,
+                            );
+                        }
+                        let mut s_else = ps.clone();
+                        let mut sub_else = subst.clone();
+                        self.assume_bool(cond, false, &sub_else, &mut s_else);
+                        if !s_else.state.is_unreachable() {
+                            let t_else = self.verify_expr(else_, &mut sub_else, &mut s_else);
+                            self.assume_pattern(pattern, &t_else, &mut sub_else, &mut s_else);
+                            self.verify_return_block(
+                                fid,
+                                rest,
+                                tail,
+                                &mut sub_else,
+                                &mut s_else,
+                                fc,
+                                next_budget,
+                            );
+                        }
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            self.verify_stmt(s, subst, ps);
+        }
+        if let Some(t) = tail {
+            self.verify_return_expr(fid, t, subst, ps, fc);
+        } else {
+            let res = self.fresh_var();
+            self.check_ensures(fid, &res, ps, fc);
+        }
+    }
+
     fn check_ensures(
         &mut self,
         fid: FnId,
@@ -1414,11 +3164,13 @@ impl<'a> FnVerifier<'a> {
         ps: &mut PathState,
         fc: &typed::FnContracts,
     ) {
+        self.name_term(result_term, "return".to_string());
         let mut csub = HashMap::new();
         for (cl, pt) in fc.params.iter().zip(self.param_terms.iter()) {
             csub.insert(*cl, pt.clone());
         }
         csub.extend(fc.ret_local.map(|rl| (rl, result_term.clone())));
+        let saved = self.contract_locals.replace(fc.locals.clone());
         for ens in &fc.ensures {
             if !self.prove_bool_expr(&ens.expr, &csub, ps) {
                 let fname = self.checked.tables.fn_info(fid).name.clone();
@@ -1430,6 +3182,7 @@ impl<'a> FnVerifier<'a> {
                 );
             }
         }
+        self.contract_locals = saved;
     }
 
     /// Opportunistically record proven non-overflowing integer operations so
@@ -1613,6 +3366,46 @@ impl<'a> FnVerifier<'a> {
     }
 }
 
+fn mark_option_pair_coverage(pat: &typed::Pattern, covered: &mut [bool; 4]) {
+    let PatKind::Tuple(elems) = &pat.kind else {
+        return;
+    };
+    let opt_match = |p: &typed::Pattern| -> Option<[bool; 2]> {
+        match &p.kind {
+            PatKind::Wild | PatKind::Bind { sub: None, .. } => Some([true, true]),
+            PatKind::Variant {
+                variant, fields, ..
+            } => {
+                if *variant == VariantId::NONE {
+                    Some([true, false])
+                } else {
+                    fields
+                        .iter()
+                        .all(|f| {
+                            matches!(
+                                f.pattern.kind,
+                                PatKind::Wild | PatKind::Bind { sub: None, .. }
+                            )
+                        })
+                        .then_some([false, true])
+                }
+            }
+            _ => None,
+        }
+    };
+    let (Some([a0, a1]), Some([b0, b1])) = (
+        elems.first().and_then(opt_match),
+        elems.get(1).and_then(opt_match),
+    ) else {
+        return;
+    };
+    let [c0, c1, c2, c3] = covered;
+    *c0 |= a0 & b0;
+    *c1 |= a0 & b1;
+    *c2 |= a1 & b0;
+    *c3 |= a1 & b1;
+}
+
 fn cmp_fact(op: PrimOp, prim: Prim, lt: Term, rt: Term, truth: bool) -> Option<Fact> {
     let eff = match (op, truth) {
         (PrimOp::Eq, true) | (PrimOp::Ne, false) => PrimOp::Eq,
@@ -1693,9 +3486,12 @@ pub fn verify_fn(
     // Bind function parameters and assume struct invariants & non-negative lengths.
     for &p in &body.params {
         let pt = v.fresh_var();
+        let pinfo = body.locals.get(p);
+        let pty = pinfo.ty;
+        v.name_term(&pt, pinfo.name.to_string());
         v.param_terms.push(pt.clone());
+        v.param_tys.push(pty);
         subst.insert(p, pt.clone());
-        let pty = body.locals.get(p).ty;
         v.assume_struct_invariants(&pty, &pt, &mut ps);
         if matches!(pty.kind(), TyKind::Array(_))
             || matches!(pty.kind(), TyKind::Con(c, _) if matches!(checked.tables.tycon(*c).def, TyDef::Prim(Prim::Str)))

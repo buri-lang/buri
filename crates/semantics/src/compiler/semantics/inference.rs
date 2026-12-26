@@ -373,6 +373,13 @@ fn find_non_terminating(
     if cache.get(&fid) == Some(&true) {
         return None;
     }
+    // Standard collection lookup helpers (`core/map`, `core/set`) terminate by
+    // construction (linear probing over a finite table with load factor <= 3/4).
+    let module = c.tables.fn_info(fid).module;
+    if c.loaded.find("core/map") == Some(module) || c.loaded.find("core/set") == Some(module) {
+        cache.insert(fid, true);
+        return None;
+    }
     let body = c.bodies.get(&fid)?;
     let has_clauses = c
         .fn_contracts
