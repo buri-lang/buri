@@ -2484,3 +2484,206 @@ fn verify_lsp_reports_multi_file_verification_diagnostics() {
         "expected LSP to publish verification-failed for sibling file b.buri, got:\n{stdout}"
     );
 }
+
+#[test]
+fn verify_list_push_preserves_prefix_and_appends_tail() {
+    assert_lib_verifies(
+        "list-push-repro-bounded",
+        r#"from "platform/effect" import { Allocator };
+
+export fn append<C: Allocator>(ctx: C, xs: [Int], x: Int): [Int]
+    requires (xs.length() < 100)
+    ensures (return.length() == xs.length() + 1)
+    ensures (forall (i: Int) (0 <= i && i < xs.length() => return.at(i) == xs.at(i)))
+{
+    xs.push(ctx, x)
+}
+"#,
+    );
+
+    assert_lib_verifies(
+        "list-push-unbounded-and-tail",
+        r#"from "platform/effect" import { Allocator };
+
+export fn appendUnbounded<C: Allocator>(ctx: C, xs: [Int], x: Int): [Int]
+    ensures (return.length() == xs.length() + 1)
+    ensures (return.at(xs.length()) == x)
+    ensures (return.at(return.length() - 1) == x)
+    ensures (forall (i: Int) (0 <= i && i < xs.length() => return.at(i) == xs.at(i)))
+{
+    xs.push(ctx, x)
+}
+
+export fn appendGet<C: Allocator>(ctx: C, xs: [Int], x: Int): [Int]
+    ensures (return.get(xs.length()) == .Some(x))
+    ensures (forall (i: Int) (0 <= i && i < xs.length() => return.get(i) == xs.get(i)))
+{
+    xs.push(ctx, x)
+}
+
+export fn appendTwo<C: Allocator>(ctx: C, xs: [Int], a: Int, b: Int): [Int]
+    ensures (return.length() == xs.length() + 2)
+    ensures (return.at(xs.length()) == a)
+    ensures (return.at(xs.length() + 1) == b)
+    ensures (forall (i: Int) (0 <= i && i < xs.length() => return.at(i) == xs.at(i)))
+{
+    let ys = xs.push(ctx, a);
+    ys.push(ctx, b)
+}
+"#,
+    );
+}
+
+#[test]
+fn verify_list_push_rejects_modified_prefix_and_bad_tail() {
+    let cases = [
+        (
+            "list-push-modified-prefix-literal",
+            r#"from "platform/effect" import { Allocator };
+
+export fn badAppend<C: Allocator>(ctx: C, xs: [Int], x: Int): [Int]
+    requires (xs.length() == 1)
+    ensures (return.length() == xs.length() + 1)
+    ensures (forall (i: Int) (0 <= i && i < xs.length() => return.at(i) == xs.at(i)))
+{
+    let changed = [xs.at(0) + 1];
+    changed.push(ctx, x)
+}
+"#,
+        ),
+        (
+            "list-push-modified-prefix-map",
+            r#"from "platform/effect" import { Allocator };
+
+export fn badAppendMap<C: Allocator>(ctx: C, xs: [Int], x: Int): [Int]
+    requires (xs.length() > 0)
+    ensures (return.length() == xs.length() + 1)
+    ensures (forall (i: Int) (0 <= i && i < xs.length() => return.at(i) == xs.at(i)))
+{
+    let ys = xs.map(ctx, fn(v) => v + 1);
+    ys.push(ctx, x)
+}
+"#,
+        ),
+        (
+            "list-push-wrong-tail",
+            r#"from "platform/effect" import { Allocator };
+
+export fn badTail<C: Allocator>(ctx: C, xs: [Int], x: Int): [Int]
+    ensures (return.at(xs.length()) == x + 1)
+{
+    xs.push(ctx, x)
+}
+"#,
+        ),
+        (
+            "list-push-prefix-oob",
+            r#"from "platform/effect" import { Allocator };
+
+export fn badBound<C: Allocator>(ctx: C, xs: [Int], x: Int): [Int]
+    ensures (forall (i: Int) (0 <= i && i <= xs.length() => return.at(i) == xs.at(i)))
+{
+    xs.push(ctx, x)
+}
+"#,
+        ),
+        (
+            "list-push-float-eq-not-reflexive",
+            r#"export fn floatOptEq(x: Option<Float>): Option<Float>
+    ensures (return == x)
+{
+    x
+}
+
+export fn floatArrEq(xs: [Float]): [Float]
+    ensures (return == xs)
+{
+    xs
+}
+
+export fn floatTupEq(p: (Float, Int)): (Float, Int)
+    ensures (return == p)
+{
+    p
+}
+"#,
+        ),
+        (
+            "list-push-untranslatable-eq",
+            r#"export fn unmodeledEq(x: Option<Int>): Option<Int>
+    ensures (return == (if (true) { x } else { .None }))
+{
+    x
+}
+"#,
+        ),
+        (
+            "list-push-unbounded-negative-idx",
+            r#"from "platform/effect" import { Allocator };
+
+export fn badNegIdx<C: Allocator>(ctx: C, xs: [Int], x: Int, i: Int): [Int]
+    ensures (return.get(i) == xs.get(i))
+{
+    xs.push(ctx, x)
+}
+"#,
+        ),
+        (
+            "list-push-non-equal-trait-in-ensures",
+            r#"export trait Flag {
+    fn ok(self): Bool;
+}
+
+export struct S {}
+
+impl Flag for S {
+    fn ok(self): Bool {
+        true
+    }
+}
+
+export fn callTraitInEnsures<T: Flag>(s: T): T
+    ensures (s.ok())
+{
+    s
+}
+"#,
+        ),
+    ];
+
+    // Also exercise negative affine offsets (`y == x + 1`, `z == y - 1 => z == x`)
+    // and generic `Equal` trait reflexivity (`TyKind::Param`).
+    assert_lib_verifies(
+        "list-push-affine-cancel-and-generic-eq",
+        r#"export fn roundTrip(x: Int): Int
+    ensures (return == x)
+{
+    let y = x + 1;
+    let z = y - 1;
+    z
+}
+
+export fn genericEq<T: Equal>(x: T): T
+    ensures (return == x)
+{
+    x
+}
+"#,
+    );
+
+    for (label, src) in cases {
+        let s = Scratch::new(label);
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write("lib/m/lib.buri", src);
+        let out = s.buri(&["verify", "--force", "//lib/m"]);
+        assert!(
+            !out.status.success(),
+            "{label}: expected buri verify --force to reject invalid contract"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("verification-failed"),
+            "{label}: expected [verification-failed], got:\n{stderr}"
+        );
+    }
+}
