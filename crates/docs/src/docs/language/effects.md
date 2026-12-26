@@ -214,8 +214,8 @@ A program's effect budget is the set of host fields its entry binds. Requesting 
 - The build file's `outputs` selects the platform for each entry. Multi-platform programs declare separate entries that delegate to a shared function taking `ctx`.
 - Effect types themselves are platform-independent, so any module may import `FileSystemRead` to write a bound.
 - Custom platforms under `//platform/<name>` declare their own host types (`buri docs guides/custom-platforms`).
-- Any module may implement an effect interface for testing (Section 10.9), because only the platform supplies real host implementations.
-- `Allocator` grants no external authority, so `core/alloc` provides `generalPurpose()`, `arena()`, and `fixedBuffer(ctx, n, body)` for any module.
+- Any module may implement an I/O effect interface for testing (Section 10.9), because only the platform supplies real host implementations.
+- `Allocator` comes from `host.alloc` in `main` (or `testing.alloc()` in tests). Derive sub-allocators from an existing `Allocator` with `core/alloc` (`generalPurpose(ctx)`, `arena(ctx)`, `fixedBuffer(ctx, n, body)`, `scoped(ctx, body)`). Library code cannot implement `Allocator` without wrapping an existing `Allocator` in a struct field (`allocator-impl-outside-entry`).
 
 ### 10.4 What "pure" means
 

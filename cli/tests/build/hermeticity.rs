@@ -193,6 +193,179 @@ fn a_test_source_cannot_import_a_host_module() {
     }
 }
 
+#[test]
+fn a_library_cannot_forge_an_allocator_impl() {
+    let cases = [
+        (
+            "bare",
+            r#"
+from "platform/effect" import { Allocator, Region };
+
+struct FakeAlloc {}
+
+impl Allocator for FakeAlloc {
+    fn allocate(self, bytes: Int): Region {
+        Region(bytes)
+    }
+}
+"#,
+        ),
+        (
+            "phantom",
+            r#"
+from "platform/effect" import { Allocator, Region };
+
+struct Sneaky<C> {}
+
+impl<C: Allocator> Allocator for Sneaky<C> {
+    fn allocate(self, bytes: Int): Region {
+        Region(bytes)
+    }
+}
+"#,
+        ),
+        (
+            "optional",
+            r#"
+from "platform/effect" import { Allocator, Region };
+
+struct OptWrap<C>(Option<C>);
+
+impl<C: Allocator> Allocator for OptWrap<C> {
+    fn allocate(self, bytes: Int): Region {
+        Region(bytes)
+    }
+}
+"#,
+        ),
+        (
+            "enum",
+            r#"
+from "platform/effect" import { Allocator, Region };
+
+enum EnumAlloc {
+    Empty,
+}
+
+impl Allocator for EnumAlloc {
+    fn allocate(self, bytes: Int): Region {
+        Region(bytes)
+    }
+}
+"#,
+        ),
+        (
+            "unbounded-param",
+            r#"
+from "platform/effect" import { Allocator, Region };
+
+struct Unbounded<C>(C);
+
+impl<C> Allocator for Unbounded<C> {
+    fn allocate(self, bytes: Int): Region {
+        Region(bytes)
+    }
+}
+"#,
+        ),
+        (
+            "list-field",
+            r#"
+from "platform/effect" import { Allocator, Region };
+
+struct ListWrap<C>([C]);
+
+impl<C: Allocator> Allocator for ListWrap<C> {
+    fn allocate(self, bytes: Int): Region {
+        Region(bytes)
+    }
+}
+"#,
+        ),
+        (
+            "local-source-field",
+            r#"
+from "platform/effect" import { Allocator, Region };
+
+struct FakeAlloc {}
+
+impl Allocator for FakeAlloc {
+    fn allocate(self, bytes: Int): Region {
+        Region(bytes)
+    }
+}
+
+struct LocalWrap(FakeAlloc);
+
+impl Allocator for LocalWrap {
+    fn allocate(self, bytes: Int): Region {
+        Region(bytes)
+    }
+}
+"#,
+        ),
+    ];
+
+    for (label, source) in cases {
+        let scratch = Scratch::repo(&format!("forge-allocator-{label}"));
+        scratch.write("lib/probe/BUILD.buri", "library {}\n");
+        scratch.write("lib/probe/lib.buri", source);
+        scratch
+            .run(&["build", "//lib/probe"])
+            .exits(1)
+            .says("allocator-impl-outside-entry");
+    }
+
+    // Structs storing a backing `C: Allocator` or stdlib allocator are valid wrappers.
+    let ok = Scratch::repo("wrap-allocator-ok");
+    ok.write("lib/probe/BUILD.buri", "library {}\n");
+    ok.write(
+        "lib/probe/lib.buri",
+        r#"
+from "core/alloc" import { GeneralPurpose };
+from "platform/effect" import { Allocator, Region };
+
+export struct ReadOnly<C>(C);
+
+impl<C: Allocator> Allocator for ReadOnly<C> {
+    fn allocate(self, bytes: Int): Region {
+        self.0.allocate(bytes)
+    }
+}
+
+export struct GpWrap(GeneralPurpose);
+
+impl Allocator for GpWrap {
+    fn allocate(self, bytes: Int): Region {
+        self.0.allocate(bytes)
+    }
+}
+"#,
+    );
+    ok.run(&["build", "//lib/probe"]).exits(0);
+}
+
+#[test]
+fn a_library_cannot_create_an_allocator_without_one() {
+    let scratch = Scratch::repo("ambient-allocator");
+    scratch.write("lib/probe/BUILD.buri", "library {}\n");
+    scratch.write(
+        "lib/probe/lib.buri",
+        r#"
+from "core/alloc" import * as alloc;
+from "core/str" import * as str;
+
+export fn sneaky(): Str {
+    str.format(alloc.generalPurpose(), "hi")
+}
+"#,
+    );
+    scratch
+        .run(&["build", "//lib/probe"])
+        .exits(1)
+        .says("argument-count");
+}
+
 // ---------------------------------------------------------------------------
 // Reproducibility
 // ---------------------------------------------------------------------------

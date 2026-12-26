@@ -155,4 +155,4 @@ fn logOnly<C: Stdout>(ctx: C, msg: Str, at: Path): () {
 }
 ```
 
-Use **attenuation** at trust boundaries by wrapping a context in a struct that implements only the allowed effects. `core/alloc`'s `GeneralPurpose`, `Arena`, and `FixedBuffer` can be imported anywhere.
+Use **attenuation** at trust boundaries by wrapping a context in a struct that implements only the allowed effects. Derive sub-allocators from an existing `Allocator` with `core/alloc` (`generalPurpose(ctx)`, `arena(ctx)`, `fixedBuffer(ctx, n, body)`, `scoped(ctx, body)`).

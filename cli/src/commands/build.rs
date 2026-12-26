@@ -302,8 +302,8 @@ pub fn command_build(args: &arguments::Args) -> i32 {
                                 explain,
                                 release,
                             );
-                            queue.push(job, bytes);
                             crate::progress::queued(slot);
+                            queue.push(job, bytes);
                             printing.pending += 1;
                         }
                     }
@@ -321,8 +321,8 @@ pub fn command_build(args: &arguments::Args) -> i32 {
                     explain,
                     release,
                 );
-                queue.push(job, bytes);
                 crate::progress::queued(slot);
+                queue.push(job, bytes);
                 printing.pending += 1;
             }
             printing.flush(&session, &reports, &outcomes);

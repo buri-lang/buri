@@ -1,10 +1,9 @@
 //! platform/effect/testing/ui: headless UI renderer and test fixtures
 //! re-exported by `platform/effect/testing`.
 
-from "core/alloc" import * as alloc;
 from "core/str" import * as str;
 from "platform/effect" import { Allocator, Ui };
-from "platform/effect/testing" import { headless };
+from "platform/effect/testing" import { alloc as testAlloc, headless };
 
 // The headless renderer's vocabulary: what a test renders, and the theme it
 // paints with.
@@ -61,7 +60,7 @@ impl Rendered {
     /// radio/slider navigation, form submit, or text caret movement).
     export fn key(self, key: Str): () {
         if (pressKey(self, key)) {
-            moveCaret(self, key, caretText(self).graphemes(alloc.generalPurpose()))
+            moveCaret(self, key, caretText(self).graphemes(testAlloc()))
         } else {}
     }
 
@@ -129,7 +128,7 @@ impl Rendered {
 
     /// Like `snapshot`, but at a viewport width of `width` CSS pixels.
     export fn snapshotWide(self, name: Str, themes: [Theme], width: Int): () {
-        let mem = alloc.generalPurpose();
+        let mem = testAlloc();
         let head = ["buri-scene 1", str.format(mem, "viewport ${width} fit")];
         let _ = installThemes(theme.document(themes));
         paint(name, head.push(mem, self.markup()).join(mem, "\n"), "rest")

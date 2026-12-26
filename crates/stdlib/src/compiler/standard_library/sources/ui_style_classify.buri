@@ -1,8 +1,8 @@
 //! Internal compiler helper that resolves runtime `Style` values into extracted stylesheet classes.
 
-from "core/alloc" import * as alloc;
 from "core/str" import * as str;
 from "platform/effect" import { Allocator, Scope };
+from "platform/host" import { HostAllocator };
 from "ui/style" import {
     Align, Color, Edge, Layout, Length, Screen, Shadow, State, Style, TokenReference,
     Track,
@@ -21,7 +21,7 @@ fn classify(
     strict: Bool,
     make: fn([(Int, Str)]) => Style,
 ): [Style] {
-    classifyList(alloc.generalPurpose(), styles, known, strict, make, -1, -1)
+    classifyList(HostAllocator {}, styles, known, strict, make, -1, -1)
 }
 
 fn classifyStyle(
@@ -30,7 +30,7 @@ fn classifyStyle(
     strict: Bool,
     make: fn([(Int, Str)]) => Style,
 ): Style {
-    classifyOne(alloc.generalPurpose(), style, known, strict, make, -1, -1)
+    classifyOne(HostAllocator {}, style, known, strict, make, -1, -1)
 }
 
 fn classifyOption(
