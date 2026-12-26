@@ -335,6 +335,31 @@ mod reported {
     /// Guards out, on every thread.
     static HELD: AtomicUsize = AtomicUsize::new(0);
 
+    #[cfg(not(miri))]
+    unsafe extern "C" {
+        fn atexit(f: extern "C" fn()) -> i32;
+    }
+
+    #[cfg(not(miri))]
+    extern "C" fn close_at_exit() {
+        close();
+    }
+
+    /// Registers [`close`] to run at normal process exit so background worker
+    /// threads (such as `rt::thread_loop`) are never killed while holding a
+    /// tracked lock when `main` returns normally.
+    fn arm_exit() {
+        #[cfg(not(miri))]
+        if !CLOSING.load(SeqCst) {
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| {
+                // SAFETY: `close_at_exit` is an `extern "C" fn()` taking no
+                // arguments and returning normally, which is `atexit`'s contract.
+                unsafe { atexit(close_at_exit) };
+            });
+        }
+    }
+
     thread_local! {
         static HELD_HERE: Cell<usize> = const { Cell::new(0) };
         static CLOSER: Cell<bool> = const { Cell::new(false) };
@@ -427,6 +452,7 @@ mod reported {
         }
 
         pub fn lock(&self) -> LockResult<MutexGuard<'_, T>> {
+            arm_exit();
             let lock = self.address();
             let taken = |inner| {
                 let inner = enter(inner);
@@ -445,6 +471,7 @@ mod reported {
         }
 
         pub fn try_lock(&self) -> TryLockResult<MutexGuard<'_, T>> {
+            arm_exit();
             let lock = self.address();
             let taken = |inner| {
                 let inner = enter(inner);
@@ -507,10 +534,11 @@ mod reported {
 
     impl<T: ?Sized> Drop for MutexGuard<'_, T> {
         fn drop(&mut self) {
-            if self.inner.is_some() {
+            if let Some(inner) = self.inner.take() {
                 if valgrind::helgrind() {
                     valgrind::released(self.lock);
                 }
+                drop(inner);
                 leave();
             }
         }
@@ -663,6 +691,35 @@ pub mod tests {
         assert!(
             stderr.contains("stopped\nreleased\n"),
             "the abort didn't wait for the lock:\n{stderr}"
+        );
+    }
+
+    /// **A normal exit waits for a lock another thread holds**, so returning
+    /// from `main` never kills a background worker thread inside a critical
+    /// section, which helgrind reports as "Exiting thread still holds 1 lock".
+    #[test]
+    fn a_normal_exit_waits_for_a_lock_another_thread_holds() {
+        if in_the_child() {
+            static HELD: Mutex<()> = Mutex::new(());
+            let (ready, wait) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let guard = HELD.lock();
+                ready.send(()).unwrap();
+                while !super::reported::closing() {
+                    std::thread::yield_now();
+                }
+                eprintln!("released");
+                drop(guard);
+            });
+            wait.recv().unwrap();
+            return;
+        }
+        let (code, stderr) =
+            exit_of("sync::tests::a_normal_exit_waits_for_a_lock_another_thread_holds");
+        assert_eq!(code, Some(0), "{stderr}");
+        assert!(
+            stderr.contains("released\n"),
+            "a normal exit didn't wait for the lock:\n{stderr}"
         );
     }
 
