@@ -45,6 +45,18 @@ from "ui/web" import * as web;
 from "web" import { WebHost };
 from "//platform/server" import { ServerHost };
 
+enum Nest {
+    Done,
+    More(Nest),
+}
+
+fn nested<C>(n: Nest): Node<C> {
+    match (n) {
+        .Done => ui.text({ content: .Const("NESTED_DONE") }),
+        .More(inner) => ui.stack({ styles: [], children: [nested(inner)] }),
+    }
+}
+
 "#;
 
 fn ssr_source() -> String {
@@ -53,11 +65,14 @@ fn ssr_source() -> String {
 fn page<C: Ui>(ctx: C): Node<C> {{
     let count = signal(ctx, 0);
     let shown = signal(ctx, false);
+    let choose_branch = ui.text({{ content: .Const("CHOOSE_STATIC_BRANCH") }});
     ui.stack({{
         styles: [],
         role: .Some(.Main),
         children: [
             header(),
+            ui.text({{ content: .Const("STATIC_SUBTITLE_ONLY_ON_SERVER") }}),
+            nested(.More(.Done)),
             ui.button({{
                 label: .Computed(fn(s) => str.format(s, "count ${{count.get(s)}}")),
                 styles: [],
@@ -70,7 +85,7 @@ fn page<C: Ui>(ctx: C): Node<C> {{
             }}),
             ui.choose(
                 .Cell(shown),
-                ui.text({{ content: .Const("CHOOSE_STATIC_BRANCH") }}),
+                choose_branch,
                 ui.empty(),
             ),
             ui.computed(fn(s) => {{
@@ -129,6 +144,7 @@ fn resumed_page_drops_static_subtrees_and_keeps_dynamic_branches() {
     // absent from the resumed client bundle.
     for static_text in [
         "STATIC_HEADER_ONLY_ON_SERVER",
+        "STATIC_SUBTITLE_ONLY_ON_SERVER",
         "STATIC_FOOTER_ONLY_ON_SERVER",
         "M12 2L2 22h20z",
     ] {
