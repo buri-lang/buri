@@ -63,6 +63,7 @@ fn ssr_source() -> String {
     format!(
         r#"{SSR_PAGE}{SHARED_COMPONENTS}
 fn page<C: Ui>(ctx: C): Node<C> {{
+    let _ = {{}};
     let count = signal(ctx, 0);
     let shown = signal(ctx, false);
     let choose_branch = ui.text({{ content: .Const("CHOOSE_STATIC_BRANCH") }});

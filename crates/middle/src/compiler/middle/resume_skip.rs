@@ -18,7 +18,7 @@ use crate::compiler::middle::dce;
 use crate::compiler::middle::monomorphize::{FuncKind, Program};
 use crate::compiler::semantics::intern::TyKindIn;
 use crate::compiler::semantics::layered::Dense;
-use crate::compiler::semantics::typed::{self, Expr, ExprKind, PatKind, Pattern, Stmt};
+use crate::compiler::semantics::typed::{self, Expr, ExprKind, PatKind, Pattern};
 use crate::compiler::semantics::types::{FuncIdx, LocalId, Prim, Ty, TyConId, VariantId};
 use crate::diagnostics::Invariant;
 use crate::hash::{Map as HashMap, Set as HashSet};
@@ -40,6 +40,9 @@ const NODE_SKIP: usize = 26;
 /// Rewrites compile-time-constant static UI subtrees to `NodeKind::Skip(n)`
 /// in resume-only programs.
 pub fn run(program: &mut Program) {
+    if !program.roots.tests().is_empty() {
+        return;
+    }
     let Some(node_kind_con) = program.shapes.node else {
         return;
     };
@@ -244,12 +247,13 @@ fn collect_must_construct_locals(
                 collect_must_construct_locals(t, node_kind_con, in_dynamic, out);
             }
             for stmt in stmts.iter().rev() {
-                if let Stmt::Let { pattern, value, .. } = stmt {
-                    let mut bound = Vec::new();
-                    pattern.binds(&mut bound);
-                    let stmt_dynamic = in_dynamic || bound.iter().any(|id| out.contains(id));
-                    collect_must_construct_locals(value, node_kind_con, stmt_dynamic, out);
-                }
+                let (pattern, value) = stmt
+                    .as_let()
+                    .or_ice("binary entries contain only `let` statements");
+                let mut bound = Vec::new();
+                pattern.binds(&mut bound);
+                let stmt_dynamic = in_dynamic || bound.iter().any(|id| out.contains(id));
+                collect_must_construct_locals(value, node_kind_con, stmt_dynamic, out);
             }
         }
         _ => typed::children(expr, &mut |child| {
@@ -365,15 +369,16 @@ fn eval_const(
         ExprKind::Block { stmts, tail } => {
             let mut local_env = env.clone();
             for stmt in stmts {
-                if let Stmt::Let { pattern, value, .. } = stmt {
-                    let v = eval_const(program, node_kind_con, value, &local_env, active)?;
-                    if !match_pattern(pattern, &v, &mut local_env) {
-                        return None;
-                    }
-                }
+                let (pattern, value) = stmt
+                    .as_let()
+                    .or_ice("binary entries contain only `let` statements");
+                let v = eval_const(program, node_kind_con, value, &local_env, active)?;
+                let _ = match_pattern(pattern, &v, &mut local_env);
             }
-            let tail = tail.as_deref().or_ice("evaluated block has a tail");
-            eval_const(program, node_kind_con, tail, &local_env, active)
+            match tail {
+                Some(t) => eval_const(program, node_kind_con, t, &local_env, active),
+                None => Some(Val::Scalar),
+            }
         }
         ExprKind::Match { scrutinee, arms } => {
             let val = eval_const(program, node_kind_con, scrutinee, env, active)?;
@@ -481,26 +486,26 @@ fn rewrite_expr(
         ExprKind::Block { stmts, tail } => {
             let mut local_env = env.clone();
             for stmt in stmts {
-                if let Stmt::Let { pattern, value, .. } = stmt {
-                    let mut bound = Vec::new();
-                    pattern.binds(&mut bound);
-                    let is_protected = bound.iter().any(|id| protected_locals.contains(id));
-                    let mut active = Vec::new();
-                    if let Some(v) =
-                        eval_const(program, node_kind_con, value, &local_env, &mut active)
-                    {
-                        let _ = match_pattern(pattern, &v, &mut local_env);
-                    }
-                    if !is_protected {
-                        rewrite_expr(
-                            program,
-                            node_con,
-                            node_kind_con,
-                            protected_locals,
-                            &local_env,
-                            value,
-                        );
-                    }
+                let (pattern, value) = stmt
+                    .as_let_mut()
+                    .or_ice("binary entries contain only `let` statements");
+                let mut bound = Vec::new();
+                pattern.binds(&mut bound);
+                let is_protected = bound.iter().any(|id| protected_locals.contains(id));
+                let mut active = Vec::new();
+                if let Some(v) = eval_const(program, node_kind_con, value, &local_env, &mut active)
+                {
+                    let _ = match_pattern(pattern, &v, &mut local_env);
+                }
+                if !is_protected {
+                    rewrite_expr(
+                        program,
+                        node_con,
+                        node_kind_con,
+                        protected_locals,
+                        &local_env,
+                        value,
+                    );
                 }
             }
             if let Some(t) = tail {
@@ -517,13 +522,57 @@ fn rewrite_expr(
         }
 
         ExprKind::Array { elem, elems } => {
-            for e in elems.iter_mut() {
-                rewrite_expr(program, node_con, node_kind_con, protected_locals, env, e);
-            }
             if let TyKindIn::Con(con, targs) = elem.kind() {
                 if *con == node_con {
-                    coalesce_skips(node_con, node_kind_con, *elem, targs, elems);
+                    let targs = targs.to_vec();
+                    let mut out: Vec<Expr> = Vec::with_capacity(elems.len());
+                    let mut pending: usize = 0;
+                    let mut pending_span = crate::diagnostics::Span::NONE;
+                    for mut e in std::mem::take(elems) {
+                        if is_static_element_node(program, node_kind_con, &e, env) {
+                            if pending == 0 {
+                                pending_span = e.span;
+                            }
+                            pending = pending.saturating_add(1);
+                        } else {
+                            if pending > 0 {
+                                out.push(make_skip_node(
+                                    node_con,
+                                    node_kind_con,
+                                    *elem,
+                                    targs.clone(),
+                                    pending,
+                                    pending_span,
+                                ));
+                                pending = 0;
+                            }
+                            rewrite_expr(
+                                program,
+                                node_con,
+                                node_kind_con,
+                                protected_locals,
+                                env,
+                                &mut e,
+                            );
+                            out.push(e);
+                        }
+                    }
+                    if pending > 0 {
+                        out.push(make_skip_node(
+                            node_con,
+                            node_kind_con,
+                            *elem,
+                            targs,
+                            pending,
+                            pending_span,
+                        ));
+                    }
+                    *elems = out;
+                    return;
                 }
+            }
+            for e in elems.iter_mut() {
+                rewrite_expr(program, node_con, node_kind_con, protected_locals, env, e);
             }
             return;
         }
@@ -577,66 +626,4 @@ fn make_skip_node(
         node_ty,
         span,
     )
-}
-
-fn skip_count_of(expr: &Expr) -> Option<usize> {
-    let ExprKind::StructLit { fields, .. } = &expr.kind else {
-        return None;
-    };
-    let ExprKind::EnumLit { variant, args, .. } =
-        &fields.first().or_ice("`Node<C>` has one field").kind
-    else {
-        return None;
-    };
-    if variant.index() != NODE_SKIP {
-        return None;
-    }
-    let ExprKind::Int(m, false) = &args.first().or_ice("`Skip` carries a count").kind else {
-        return None;
-    };
-    usize::try_from(m.get()).ok()
-}
-
-fn coalesce_skips(
-    node_con: TyConId,
-    node_kind_con: TyConId,
-    node_ty: Ty,
-    targs: &[Ty],
-    elems: &mut Vec<Expr>,
-) {
-    let mut out: Vec<Expr> = Vec::with_capacity(elems.len());
-    let mut pending: usize = 0;
-    let mut pending_span = crate::diagnostics::Span::NONE;
-    for elem in std::mem::take(elems) {
-        if let Some(n) = skip_count_of(&elem) {
-            if pending == 0 {
-                pending_span = elem.span;
-            }
-            pending = pending.saturating_add(n);
-        } else {
-            if pending > 0 {
-                out.push(make_skip_node(
-                    node_con,
-                    node_kind_con,
-                    node_ty,
-                    targs.to_vec(),
-                    pending,
-                    pending_span,
-                ));
-                pending = 0;
-            }
-            out.push(elem);
-        }
-    }
-    if pending > 0 {
-        out.push(make_skip_node(
-            node_con,
-            node_kind_con,
-            node_ty,
-            targs.to_vec(),
-            pending,
-            pending_span,
-        ));
-    }
-    *elems = out;
 }

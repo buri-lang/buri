@@ -163,6 +163,24 @@ pub enum Stmt {
     Expr(Expr),
 }
 
+impl Stmt {
+    /// The pattern and initializer when this statement is a `let`.
+    pub fn as_let(&self) -> Option<(&Pattern, &Expr)> {
+        match self {
+            Stmt::Let { pattern, value, .. } => Some((pattern, value)),
+            Stmt::Expr(_) => None,
+        }
+    }
+
+    /// Mutable access to the pattern and initializer when this statement is a `let`.
+    pub fn as_let_mut(&mut self) -> Option<(&mut Pattern, &mut Expr)> {
+        match self {
+            Stmt::Let { pattern, value, .. } => Some((pattern, value)),
+            Stmt::Expr(_) => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Arm {
     pub pattern: Pattern,
