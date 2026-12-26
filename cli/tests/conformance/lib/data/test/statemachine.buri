@@ -464,3 +464,211 @@ test "maxDepth stops expansion across branching frontiers" {
     assert.isFalse(summary.hitStateLimit);
     assert.isTrue(summary.hitDepthLimit);
 }
+
+// --- Exhaustive exploration ---------------------------------------------------
+
+test "exploreExhaustive passes on a fully explored cycle" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let spec = Spec {
+        initialState: 0,
+        steps: fn(_c, s) => [(s + 1) % 3],
+        stateKey: fn(_c, s) => s,
+        maxStates: 3,
+        maxDepth: 10,
+        invariants: [("valid phase", fn(s) => s >= 0 && s < 3)],
+        stepInvariants: [
+            ("never stays same", fn(a, b) => a != b),
+            ("no 0 to 2", fn(a, b) => !(a == 0 && b == 2)),
+        ],
+    };
+    statemachine.exploreExhaustive(ctx, spec);
+    let summary = statemachine.exploreExhaustiveSummary(ctx, spec);
+    assert.equal(summary.statesExplored, 3);
+    assert.equal(summary.transitionsChecked, 3);
+    assert.equal(summary.maxDepthReached, 2);
+    assert.isFalse(summary.hitStateLimit);
+    assert.isFalse(summary.hitDepthLimit);
+}
+
+test "runExhaustive distinguishes depth cutoff from deeper violation" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let shallow = assert.err(
+        statemachine.runExhaustive(ctx, Spec {
+            initialState: 0,
+            steps: fn(_c, n) => if (n < 2) { [n + 1] } else { [] },
+            stateKey: fn(_c, n) => n,
+            maxStates: 10,
+            maxDepth: 1,
+            invariants: [("below two", fn(n) => n < 2)],
+            stepInvariants: [],
+        }),
+    );
+    match (shallow) {
+        .Incomplete(info) => {
+            assert.equal(info.limit, .MaxDepth);
+            assert.equal(info.statesExplored, 2);
+            assert.equal(info.transitionsChecked, 1);
+            assert.equal(info.maxDepthReached, 1);
+            assert.equal(info.deepestState, .Some(1));
+        },
+        .Violation(_) => assert.isTrue(false),
+    };
+
+    let deeper = assert.err(
+        statemachine.runExhaustive(ctx, Spec {
+            initialState: 0,
+            steps: fn(_c, n) => if (n < 2) { [n + 1] } else { [] },
+            stateKey: fn(_c, n) => n,
+            maxStates: 10,
+            maxDepth: 3,
+            invariants: [("below two", fn(n) => n < 2)],
+            stepInvariants: [],
+        }),
+    );
+    match (deeper) {
+        .Violation(v) => {
+            assert.equal(v.kind, .Invariant);
+            assert.equal(v.name, "below two");
+            assert.equal(v.depth, 2);
+            assert.equal(v.trace, [0, 1, 2]);
+            assert.equal(v.statesExplored, 3);
+            assert.equal(v.transitionsChecked, 2);
+        },
+        .Incomplete(_) => assert.isTrue(false),
+    };
+}
+
+test "runExhaustive fails as Incomplete with no deepest state when maxStates <= 0" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let err = assert.err(
+        statemachine.runExhaustive(ctx, Spec {
+            initialState: 0,
+            steps: fn(_c, n) => [n + 1],
+            stateKey: fn(_c, n) => n,
+            maxStates: 0,
+            maxDepth: 10,
+            invariants: [("would fail if checked", fn(_n) => false)],
+            stepInvariants: [],
+        }),
+    );
+    match (err) {
+        .Incomplete(info) => {
+            assert.equal(info.limit, .MaxStates);
+            assert.equal(info.statesExplored, 0);
+            assert.equal(info.transitionsChecked, 0);
+            assert.equal(info.maxDepthReached, 0);
+            assert.none(info.deepestState);
+        },
+        .Violation(_) => assert.isTrue(false),
+    };
+}
+
+test "runExhaustive fails as Incomplete when maxStates cuts off search" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let err = assert.err(
+        statemachine.runExhaustive(ctx, Spec {
+            initialState: 0,
+            steps: fn(_c, n) => [n + 1],
+            stateKey: fn(_c, n) => n,
+            maxStates: 4,
+            maxDepth: 100,
+            invariants: [("non-negative", fn(n) => n >= 0)],
+            stepInvariants: [],
+        }),
+    );
+    match (err) {
+        .Incomplete(info) => {
+            assert.equal(info.limit, .MaxStates);
+            assert.equal(info.statesExplored, 4);
+            assert.equal(info.transitionsChecked, 4);
+            assert.equal(info.maxDepthReached, 3);
+            assert.equal(info.deepestState, .Some(3));
+        },
+        .Violation(_) => assert.isTrue(false),
+    };
+}
+
+test "runExhaustive fails as Incomplete when maxDepth cuts off branching search" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let err = assert.err(
+        statemachine.runExhaustive(ctx, Spec {
+            initialState: 1,
+            steps: fn(_c, n) => [n * 2, n * 2 + 1],
+            stateKey: fn(_c, n) => n,
+            maxStates: 100,
+            maxDepth: 2,
+            invariants: [("positive", fn(n) => n > 0)],
+            stepInvariants: [("grows", fn(a, b) => b > a)],
+        }),
+    );
+    match (err) {
+        .Incomplete(info) => {
+            assert.equal(info.limit, .MaxDepth);
+            assert.equal(info.statesExplored, 7);
+            assert.equal(info.transitionsChecked, 6);
+            assert.equal(info.maxDepthReached, 2);
+            assert.equal(info.deepestState, .Some(4));
+        },
+        .Violation(_) => assert.isTrue(false),
+    };
+}
+
+test "runExhaustive reports step invariant violation and works without Show" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let initial = Cluster {
+        term: 0,
+        roleA: .Follower,
+        roleB: .Follower,
+        commitIndex: 0,
+    };
+    let stepErr = assert.err(
+        statemachine.runExhaustive(ctx, Spec {
+            initialState: initial,
+            steps: fn(c, s) => clusterSteps(c, s),
+            stateKey: fn(_c, s) => s,
+            maxStates: 50,
+            maxDepth: 5,
+            invariants: [],
+            stepInvariants: [("term constant", fn(a, b) => a.term == b.term)],
+        }),
+    );
+    match (stepErr) {
+        .Violation(v) => {
+            assert.equal(v.kind, .StepInvariant);
+            assert.equal(v.depth, 1);
+        },
+        .Incomplete(_) => assert.isTrue(false),
+    };
+
+    let complete = assert.ok(
+        statemachine.runExhaustive(ctx, Spec {
+            initialState: initial,
+            steps: fn(c, s) => clusterSteps(c, s),
+            stateKey: fn(_c, s) => s,
+            maxStates: 200,
+            maxDepth: 20,
+            invariants: [
+                (
+                    "at most one leader",
+                    fn(s) => !(s.roleA == .Leader && s.roleB == .Leader),
+                ),
+            ],
+            stepInvariants: [("term never decreases", fn(a, b) => b.term >= a.term)],
+        }),
+    );
+    assert.greaterThan(complete.statesExplored, 10);
+    assert.isFalse(complete.hitStateLimit);
+    assert.isFalse(complete.hitDepthLimit);
+}
