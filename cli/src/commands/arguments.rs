@@ -107,6 +107,10 @@ pub struct Flags {
     pub coverage: bool,
     /// `--coverage=mcdc`: MC/DC on top of the branches. Implies `coverage`.
     pub mcdc: bool,
+    /// Path to a JSON mutation manifest. `buri test` only.
+    pub mutations: Option<String>,
+    /// Optional path to write the JSON mutation report. `buri test --mutations` only.
+    pub mutation_report: Option<String>,
 }
 
 /// How `buri docs` prints a page.
@@ -252,6 +256,13 @@ fn refuse_watch(command: &str, flags: &Flags) -> Result<(), String> {
         return Err(
             "`--watch` and `--coverage` are exclusive: the coverage report comes after the last \
              suite, and a watch loop has no last suite"
+                .into(),
+        );
+    }
+    if flags.mutations.is_some() {
+        return Err(
+            "`--watch` and `--mutations` are exclusive: mutation testing runs a finite manifest \
+             and reports a summary"
                 .into(),
         );
     }

@@ -154,3 +154,38 @@ Coverage runs build instrumented binaries, bypass cached verdicts, and cannot be
 Watched inputs include target entry points, `sources`, `testing/` sources, generator inputs/schemas/tools, test `sources`, all `BUILD.buri` files, and `REPO.buri`. The loop also lists each selected package's directory every sweep to catch files added or removed for `unused-source`. New source files are watched once added to a `BUILD.buri` (for example via `buri gen`).
 
 `--watch` never clears the screen and stays silent on no-op runs unless `--explain` is passed. Parse or build errors keep the watch loop running until fixed. `--watch` rejects `--force` and requires a terminal on stdout (unlike [`buri run`](./run.md), which serves a page). Interrupting once finishes the active run and exits with `128 + signal`. Interrupting twice exits immediately.
+
+## Mutations
+
+`--mutations=<path>` runs named edits from a JSON manifest in isolated copies of
+the repository and checks that the intended test or proof obligation catches each
+one:
+
+```sh
+buri test --mutations=mutations.json --format=json
+```
+
+```json
+{
+  "timeout_secs": 30,
+  "mutations": [
+    {
+      "name": "increment-past-max",
+      "file": "lib/counter/lib.buri",
+      "find": "if (c.value < c.max) { c.value + 1 } else { c.max }",
+      "replace": "c.value + 1",
+      "kind": "test",
+      "target": "//lib/counter",
+      "expected": "range invariant"
+    }
+  ]
+}
+```
+
+The unchanged baseline runs first; if it fails, the run stops before applying any
+mutation. Each mutation copies the repository into a temporary directory, leaving
+the working tree untouched, and classifies its result as `detected`, `survived`,
+`invalid_edit`, `unrelated_failure`, `compiler_crash`, or `timeout`. Detected
+mutations retain their counterexample or failed proof obligation. Exit status is
+`1` when the baseline fails or any required mutation ends in a status other than
+`detected`. Pass `--mutation-report=<path>` to write the JSON summary to a file.

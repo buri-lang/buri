@@ -258,6 +258,17 @@ pub fn command_test(args: &arguments::Args) -> i32 {
         eprintln!("  = fix: name one of them, as in `--output=js`");
         return 2;
     }
+    if let Some(manifest_path) = args.flags.mutations.as_deref() {
+        return crate::commands::mutation::command_mutations(args, manifest_path);
+    }
+    if args.flags.mutation_report.is_some() {
+        eprintln!("error: `--mutation-report` requires `--mutations=<path>`");
+        return 2;
+    }
+    if args.flags.format != arguments::Format::Human {
+        eprintln!("error: `--format` on `buri test` requires `--mutations=<path>`");
+        return 2;
+    }
     if !args.flags.watch {
         return one_pass(args, Asked::Once, None).code;
     }
