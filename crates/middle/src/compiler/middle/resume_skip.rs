@@ -45,6 +45,18 @@ pub fn run(program: &mut Program) {
         return;
     };
 
+    // Fast exit before any reachability walk: programs that never call
+    // `web.resume` or `web.resumeIn` pay only one scan of the function table.
+    let any_resume = program.funcs.iter().any(|func| {
+        matches!(
+            &func.kind,
+            FuncKind::Intrinsic(key) if matches!(key.as_str(), "ui_web.resume" | "ui_web.resumeIn")
+        )
+    });
+    if !any_resume {
+        return;
+    }
+
     let roots = dce::program_roots(program);
     let reached = dce::reachable(program, &roots, dce::Chunks::Followed);
 
