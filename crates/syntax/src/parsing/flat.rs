@@ -48,8 +48,8 @@
 use crate::diagnostics::{FileId, SourceText, Span};
 use crate::parsing::lexer::{text_of, Literals};
 use crate::parsing::tree::{
-    BinOp, Contract, FieldDecl, FnDecl, GenericParam, ImportSpec, Invariant, Param, TupleField,
-    UnOp, Variant,
+    BinOp, Contract, FieldDecl, FnDecl, GenericParam, ImportSpec, Invariant, Param,
+    RefinementClause, RefinementClauseKind, TupleField, UnOp, Variant,
 };
 
 /// `s`, moved to file `to`.
@@ -583,10 +583,14 @@ struct ContractArenas {
     contracts: Vec<Contract>,
     contract_lists: Vec<List<Contract>>,
     invariants: Vec<Invariant>,
+    refinement_clauses: Vec<RefinementClause>,
+    refinement_exprs: Vec<ExprId>,
 }
 
 static EMPTY_CONTRACTS: Vec<Contract> = Vec::new();
 static EMPTY_INVARIANTS: Vec<Invariant> = Vec::new();
+static EMPTY_REFINEMENT_CLAUSES: Vec<RefinementClause> = Vec::new();
+static EMPTY_REFINEMENT_EXPRS: Vec<ExprId> = Vec::new();
 
 /// Everything below the declaration level of one file, plus the type
 /// expressions, lists, doc lines and source a declaration's own fields name.
@@ -1603,6 +1607,15 @@ impl Tree {
             for inv in &mut extras.invariants {
                 at(&mut inv.span);
             }
+            for clause in &mut extras.refinement_clauses {
+                at(&mut clause.span);
+                match &mut clause.kind {
+                    RefinementClauseKind::Project { .. } => {}
+                    RefinementClauseKind::Init { name: n, .. }
+                    | RefinementClauseKind::Step { name: n, .. }
+                    | RefinementClauseKind::Internal { name: n, .. } => name(n),
+                }
+            }
         }
     }
 
@@ -1709,6 +1722,34 @@ impl Arena<Invariant> for Tree {
     }
     fn arena_mut(&mut self) -> &mut Vec<Invariant> {
         &mut self.extras.get_or_insert_with(Default::default).invariants
+    }
+}
+
+impl Arena<RefinementClause> for Tree {
+    fn arena(&self) -> &Vec<RefinementClause> {
+        self.extras
+            .as_deref()
+            .map_or(&EMPTY_REFINEMENT_CLAUSES, |e| &e.refinement_clauses)
+    }
+    fn arena_mut(&mut self) -> &mut Vec<RefinementClause> {
+        &mut self
+            .extras
+            .get_or_insert_with(Default::default)
+            .refinement_clauses
+    }
+}
+
+impl Arena<ExprId> for Tree {
+    fn arena(&self) -> &Vec<ExprId> {
+        self.extras
+            .as_deref()
+            .map_or(&EMPTY_REFINEMENT_EXPRS, |e| &e.refinement_exprs)
+    }
+    fn arena_mut(&mut self) -> &mut Vec<ExprId> {
+        &mut self
+            .extras
+            .get_or_insert_with(Default::default)
+            .refinement_exprs
     }
 }
 

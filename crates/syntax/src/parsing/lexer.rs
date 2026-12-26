@@ -155,6 +155,7 @@ token_tables! {
     Type "type" KeywordType;
     long_keyword:
     Invariant "invariant" KeywordInvariant,
+    Refinement "refinement" KeywordRefinement,
     Terminates "terminates" KeywordTerminates;
     punctuation:
     LBrace "{",
@@ -296,6 +297,11 @@ impl Word {
                     && src.get(start.wrapping_add(8)) == Some(&b't') =>
                 {
                     Some(Word::Kind(TokenKind::KeywordInvariant))
+                }
+                10 if key == word_key(b"refineme")
+                    && src.get(start.wrapping_add(8)..start.wrapping_add(10)) == Some(b"nt") =>
+                {
+                    Some(Word::Kind(TokenKind::KeywordRefinement))
                 }
                 10 if key == word_key(b"terminat")
                     && src.get(start.wrapping_add(8)..start.wrapping_add(10)) == Some(b"es") =>
@@ -2328,7 +2334,7 @@ mod keyword_tests {
         // `self` and `Self` differ only in case, so the count is the guard.
         assert_eq!(
             Keyword::ALL.len(),
-            33,
+            34,
             "a keyword was added without updating `ALL`"
         );
     }

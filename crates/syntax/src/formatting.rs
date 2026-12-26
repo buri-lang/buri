@@ -2177,6 +2177,7 @@ impl<'t> Build<'t> {
                 let body = self.block_lines(d.body);
                 braced(&format!("test {} {{", quote(&d.name)), body)
             }
+            Item::Refinement(d) => self.refinement_doc(d),
             // A declaration the recovery skipped over. Every other broken
             // declaration is caught above, by span; this one has no other
             // form to print.
@@ -2440,6 +2441,163 @@ impl<'t> Build<'t> {
                         text("}"),
                     ])
                 }
+            }
+        }
+    }
+
+    fn refinement_doc(&mut self, d: &RefinementDecl) -> Doc<'t> {
+        let t = self.tree();
+        let head = cat(vec![
+            text(format!("refinement {}", t.name(d.name))),
+            self.generics_doc(t.list(d.generics)),
+            text(" {"),
+        ]);
+        let clauses = t.list(d.clauses);
+        if clauses.is_empty() {
+            return cat(vec![
+                text(format!("refinement {}", t.name(d.name))),
+                self.generics_doc(t.list(d.generics)),
+                text(" {}"),
+            ]);
+        }
+        let mut lines = Vec::new();
+        for (i, clause) in clauses.iter().enumerate() {
+            if i > 0 {
+                lines.push(Doc::HardLine);
+            }
+            lines.push(self.refinement_clause_doc(clause));
+        }
+        cat(vec![
+            head,
+            nest(cat(vec![Doc::HardLine, cat(lines)])),
+            Doc::HardLine,
+            text("}"),
+        ])
+    }
+
+    fn refinement_clause_doc(&mut self, clause: &RefinementClause) -> Doc<'t> {
+        let t = self.tree();
+        let fmt_params = |b: &mut Self, ps: &[Param]| -> Doc<'t> {
+            if ps.is_empty() {
+                return text("()");
+            }
+            let mut parts = Vec::new();
+            for (i, p) in ps.iter().enumerate() {
+                if i > 0 {
+                    parts.push(text(", "));
+                }
+                parts.push(b.param_doc(p));
+            }
+            cat(vec![text("("), cat(parts), text(")")])
+        };
+        match &clause.kind {
+            RefinementClauseKind::Project { params, ret, body } => {
+                let ps = t.list(*params);
+                let head = cat(vec![
+                    text("project"),
+                    fmt_params(self, ps),
+                    text(": "),
+                    self.type_doc(*ret),
+                ]);
+                let inner = self.block_lines(*body);
+                if matches!(inner, Doc::Concat(ref v) if v.is_empty()) {
+                    cat(vec![head, text(" {}")])
+                } else {
+                    cat(vec![
+                        head,
+                        text(" {"),
+                        nest(cat(vec![Doc::HardLine, inner])),
+                        Doc::HardLine,
+                        text("}"),
+                    ])
+                }
+            }
+            RefinementClauseKind::Init {
+                name,
+                params,
+                requires,
+                goal,
+            }
+            | RefinementClauseKind::Step {
+                name,
+                params,
+                requires,
+                goal,
+            } => {
+                let kw = if matches!(clause.kind, RefinementClauseKind::Init { .. }) {
+                    "init"
+                } else {
+                    "step"
+                };
+                let ps = t.list(*params);
+                let reqs = t.list(*requires);
+                let mut parts = vec![
+                    text(format!("{kw} {}", t.name(*name))),
+                    fmt_params(self, ps),
+                ];
+                for r in reqs {
+                    parts.push(nest(cat(vec![
+                        Doc::HardLine,
+                        text("requires ("),
+                        self.expr(*r),
+                        text(")"),
+                    ])));
+                }
+                match goal {
+                    RefinementGoal::MapsTo {
+                        concrete,
+                        abstract_,
+                    } => {
+                        parts.push(text(": "));
+                        parts.push(self.expr(*concrete));
+                        parts.push(text(" => "));
+                        parts.push(self.expr(*abstract_));
+                        parts.push(text(";"));
+                    }
+                    RefinementGoal::Ensures(pred) => {
+                        parts.push(nest(cat(vec![
+                            Doc::HardLine,
+                            text("ensures ("),
+                            self.expr(*pred),
+                            text(");"),
+                        ])));
+                    }
+                }
+                cat(parts)
+            }
+            RefinementClauseKind::Internal {
+                name,
+                params,
+                requires,
+                decreases,
+                concrete,
+            } => {
+                let ps = t.list(*params);
+                let reqs = t.list(*requires);
+                let mut parts = vec![
+                    text(format!("internal {}", t.name(*name))),
+                    fmt_params(self, ps),
+                ];
+                for r in reqs {
+                    parts.push(nest(cat(vec![
+                        Doc::HardLine,
+                        text("requires ("),
+                        self.expr(*r),
+                        text(")"),
+                    ])));
+                }
+                if let Some(m) = decreases {
+                    parts.push(nest(cat(vec![
+                        Doc::HardLine,
+                        text("decreases ("),
+                        self.expr(*m),
+                        text(")"),
+                    ])));
+                }
+                parts.push(text(": "));
+                parts.push(self.expr(*concrete));
+                parts.push(text(";"));
+                cat(parts)
             }
         }
     }

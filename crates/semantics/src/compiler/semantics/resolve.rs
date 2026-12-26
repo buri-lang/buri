@@ -202,6 +202,7 @@ pub struct Checked {
     /// The entries a program starts at by itself: see [`Started`].
     pub started: HashMap<FnId, Started>,
     pub tests: Vec<TestCase>,
+    pub refinements: Vec<typed::Refinement>,
     /// The stylesheet rules this compilation's static `ui/style` literals
     /// extracted to, in walk order.
     ///
@@ -690,6 +691,7 @@ pub struct Checker<'a> {
     /// See [`Checked::entries`].
     pub module_entries: HashMap<ModuleId, HashMap<String, FnId>>,
     pub tests: Vec<TestCase>,
+    pub refinements: Vec<typed::Refinement>,
     /// Per package, the set of names its `lib.buri` puts on the surface. A
     /// method call from outside a library resolves only to these.
     pub surfaces: HashMap<PackageId, HashSet<String>>,
@@ -933,6 +935,7 @@ impl<'a> Checker<'a> {
             entry_points: HashSet::default(),
             module_entries: HashMap::default(),
             tests: Vec::new(),
+            refinements: Vec::new(),
             surfaces: HashMap::default(),
             testing_surfaces: HashMap::default(),
             ctx_rebindings: Vec::new(),
@@ -1235,6 +1238,7 @@ impl<'a> Checker<'a> {
             entries: self.module_entries,
             started: self.started,
             tests: self.tests,
+            refinements: self.refinements,
             styles,
             style_sources,
             classify_fns,
@@ -1590,6 +1594,7 @@ impl<'a> Checker<'a> {
             | tree::Item::Impl(_)
             | tree::Item::Derive(_)
             | tree::Item::Test(_)
+            | tree::Item::Refinement(_)
             // The parser already said what is wrong with it.
             | tree::Item::Error(_) => {}
         }
@@ -2867,7 +2872,7 @@ impl<'a> Checker<'a> {
         self.tables.fn_info_mut(fid).intrinsic = true;
     }
 
-    fn elaborate_generics(
+    pub(crate) fn elaborate_generics(
         &mut self,
         module: ModuleId,
         params: &[tree::GenericParam],

@@ -955,6 +955,7 @@ fn verify_soundness_rejects_fn_values_trait_requires_and_fake_list_fns() {
 export struct Boxed {
     export n: Int,
 }
+derive Equal for Boxed;
 
 impl NonNeg for Boxed {
     fn nonNeg(self): Int
@@ -5537,6 +5538,758 @@ export fn f(a: Holder, b: Holder, k: Int): Holder
         assert!(
             stderr.contains("verification-failed"),
             "{label}: expected [verification-failed], got:\n{stderr}"
+        );
+    }
+}
+
+#[test]
+fn verify_refinement_two_list_fifo_queue_proves_all_obligations() {
+    assert_lib_verifies(
+        "refinement-two-list-fifo-ok",
+        r#"from "platform/effect" import { Allocator };
+
+export struct TwoListQueue {
+    export front: [Int],
+    export back: [Int],
+}
+
+export fn concreteEmpty(): TwoListQueue {
+    TwoListQueue { front: [], back: [] }
+}
+
+export fn abstractEmpty(): [Int] {
+    []
+}
+
+export fn concreteEnqueue<C: Allocator>(ctx: C, q: TwoListQueue, x: Int): TwoListQueue {
+    TwoListQueue { front: q.front, back: q.back.push(ctx, x) }
+}
+
+export fn abstractEnqueue<C: Allocator>(ctx: C, s: [Int], x: Int): [Int] {
+    s.push(ctx, x)
+}
+
+export fn rebalance<C: Allocator>(ctx: C, q: TwoListQueue): TwoListQueue
+    requires (q.front.length() == 0 && q.back.length() > 0)
+{
+    TwoListQueue { front: q.back.reverse(ctx), back: [] }
+}
+
+export fn concreteDequeue<C: Allocator>(ctx: C, q: TwoListQueue): (TwoListQueue, Option<Int>) {
+    let q2 = if (q.front.length() == 0 && q.back.length() > 0) {
+        rebalance(ctx, q)
+    } else {
+        q
+    };
+    if (q2.front.length() == 0) {
+        (q2, .None)
+    } else {
+        let lastIdx = q2.front.length() - 1;
+        let head = q2.front.at(lastIdx);
+        let restFront = q2.front.take(ctx, lastIdx);
+        (TwoListQueue { front: restFront, back: q2.back }, .Some(head))
+    }
+}
+
+export fn abstractDequeue<C: Allocator>(ctx: C, s: [Int]): ([Int], Option<Int>) {
+    if (s.length() == 0) {
+        (s, .None)
+    } else {
+        (s.drop(ctx, 1), .Some(s.at(0)))
+    }
+}
+
+refinement TwoListQueueRefinement<C: Allocator> {
+    project(ctx: C, q: TwoListQueue): [Int] {
+        q.front.reverse(ctx).concat(ctx, q.back)
+    }
+
+    init empty(ctx: C): concreteEmpty() => abstractEmpty();
+
+    step enqueue(ctx: C, q: TwoListQueue, x: Int):
+        concreteEnqueue(ctx, q, x) => abstractEnqueue(ctx, project(ctx, q), x);
+
+    internal rebalance(ctx: C, q: TwoListQueue)
+        requires (q.front.length() == 0 && q.back.length() > 0)
+        decreases (q.back.length()):
+        rebalance(ctx, q);
+
+    step dequeue(ctx: C, q: TwoListQueue):
+        concreteDequeue(ctx, q) => abstractDequeue(ctx, project(ctx, q));
+}
+"#,
+    );
+}
+
+#[test]
+fn verify_refinement_two_list_queue_push_front_variant_proves() {
+    assert_lib_verifies(
+        "refinement-two-list-pushfront-ok",
+        r#"from "platform/effect" import { Allocator };
+
+export struct Queue {
+    export front: [Int],
+    export back: [Int],
+}
+
+export fn emptyQueue(): Queue {
+    Queue { front: [], back: [] }
+}
+
+export fn enqueue<C: Allocator>(ctx: C, q: Queue, x: Int): Queue {
+    Queue { front: q.front, back: q.back.pushFront(ctx, x) }
+}
+
+export fn rebalance<C: Allocator>(ctx: C, q: Queue): Queue
+    requires (q.front.length() == 0 && q.back.length() > 0)
+{
+    Queue { front: q.back.reverse(ctx), back: [] }
+}
+
+export fn dequeue<C: Allocator>(ctx: C, q: Queue): (Queue, Option<Int>) {
+    let q2 = if (q.front.length() == 0 && q.back.length() > 0) {
+        rebalance(ctx, q)
+    } else {
+        q
+    };
+    if (q2.front.length() == 0) {
+        (q2, .None)
+    } else {
+        (Queue { front: q2.front.drop(ctx, 1), back: q2.back }, .Some(q2.front.at(0)))
+    }
+}
+
+export fn specDequeue<C: Allocator>(ctx: C, s: [Int]): ([Int], Option<Int>) {
+    if (s.length() == 0) {
+        (s, .None)
+    } else {
+        (s.drop(ctx, 1), .Some(s.at(0)))
+    }
+}
+
+refinement PushFrontQueueRefinement<C: Allocator> {
+    project(ctx: C, q: Queue): [Int] {
+        q.front.concat(ctx, q.back.reverse(ctx))
+    }
+
+    init empty(ctx: C): emptyQueue() => [];
+
+    step enqueue(ctx: C, q: Queue, x: Int):
+        enqueue(ctx, q, x) => project(ctx, q).push(ctx, x);
+
+    internal rebalance(ctx: C, q: Queue)
+        requires (q.front.length() == 0 && q.back.length() > 0)
+        decreases (q.back.length()):
+        rebalance(ctx, q);
+
+    step dequeue(ctx: C, q: Queue)
+        ensures ({
+            let (qNext, cOut) = dequeue(ctx, q);
+            let (aNext, aOut) = specDequeue(ctx, project(ctx, q));
+            project(ctx, qNext) == aNext && cOut == aOut
+        });
+}
+"#,
+    );
+}
+
+#[test]
+fn verify_refinement_rejects_wrong_transfer_order() {
+    let s = Scratch::new("refinement-wrong-transfer-order");
+    s.write("lib/m/BUILD.buri", "library {}\n");
+    s.write(
+        "lib/m/lib.buri",
+        r#"from "platform/effect" import { Allocator };
+
+export struct TwoListQueue {
+    export front: [Int],
+    export back: [Int],
+}
+
+export fn badRebalance<C: Allocator>(ctx: C, q: TwoListQueue): TwoListQueue
+    requires (q.front.length() == 0 && q.back.length() > 0)
+{
+    // BUG: forgets `.reverse(ctx)`, breaking FIFO order!
+    TwoListQueue { front: q.back, back: [] }
+}
+
+refinement BrokenQueueRefinement<C: Allocator> {
+    project(ctx: C, q: TwoListQueue): [Int] {
+        q.front.reverse(ctx).concat(ctx, q.back)
+    }
+
+    internal badRebalance(ctx: C, q: TwoListQueue)
+        requires (q.front.length() == 0 && q.back.length() > 0)
+        decreases (q.back.length()):
+        badRebalance(ctx, q);
+}
+"#,
+    );
+    let out = s.buri(&["verify", "//lib/m"]);
+    assert!(
+        !out.status.success(),
+        "expected buggy non-reversing rebalance to fail verification"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("verification-failed")
+            && stderr.contains("BrokenQueueRefinement")
+            && stderr.contains("badRebalance"),
+        "expected diagnostic naming BrokenQueueRefinement and badRebalance, got:\n{stderr}"
+    );
+}
+
+#[test]
+fn verify_refinement_rejects_bad_init_and_bad_progress() {
+    let s = Scratch::new("refinement-bad-init-progress");
+    s.write("lib/m/BUILD.buri", "library {}\n");
+    s.write(
+        "lib/m/lib.buri",
+        r#"from "platform/effect" import { Allocator };
+
+export struct TwoListQueue {
+    export front: [Int],
+    export back: [Int],
+}
+
+export fn badInit(): TwoListQueue {
+    TwoListQueue { front: [1], back: [] }
+}
+
+export fn noopInternal(q: TwoListQueue): TwoListQueue {
+    q
+}
+
+refinement BadInitAndProgress<C: Allocator> {
+    project(ctx: C, q: TwoListQueue): [Int] {
+        q.front.reverse(ctx).concat(ctx, q.back)
+    }
+
+    init badInit(ctx: C): badInit() => [];
+
+    internal noopInternal(ctx: C, q: TwoListQueue)
+        requires (q.back.length() > 0)
+        decreases (q.back.length()):
+        noopInternal(q);
+}
+"#,
+    );
+    let out = s.buri(&["verify", "//lib/m"]);
+    assert!(
+        !out.status.success(),
+        "expected bad init and non-decreasing progress measure to fail verification"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("verification-failed")
+            && stderr.contains("init `badInit`")
+            && stderr.contains("progress `noopInternal`"),
+        "expected diagnostics naming `init badInit` and `progress noopInternal`, got:\n{stderr}"
+    );
+}
+
+#[test]
+fn verify_refinement_edge_cases_formatting_errors_and_seq_ops() {
+    // 1. Formatting (`buri format --check`) with empty refinement, empty project body/params,
+    //    contextual 10-char `refinemexx` identifier, init ensures, step requires, and
+    //    internal with and without decreases.
+    let s_fmt = Scratch::new("refinement-fmt");
+    s_fmt.write("lib/m/BUILD.buri", "library {}\n");
+    s_fmt.write(
+        "lib/m/lib.buri",
+        r#"export fn refinemexx(x: Int): Int {
+    x
+}
+
+export struct Boxed {
+    export val: Int,
+}
+
+export fn idBox(b: Boxed): Boxed {
+    b
+}
+
+refinement Empty {}
+
+refinement NonEmptyProj {
+    project(b: Boxed, x: Int): Int {
+        b.val + x
+    }
+}
+
+refinement FullFmt {
+    project(): Int {}
+    init zero(): Boxed { val: 0 } => 0;
+    init zeroEns()
+        ensures (true);
+    step keep(b: Boxed)
+        requires (b.val >= 0): idBox(b) => b.val;
+    internal noopNoDec(b: Boxed): idBox(b);
+    internal noopWithDec(b: Boxed)
+        requires (b.val > 0)
+        decreases (b.val): idBox(b);
+}
+"#,
+    );
+    let fmt_out = s_fmt.buri(&["format", "--check", "lib/m/lib.buri"]);
+    assert!(
+        fmt_out.status.success(),
+        "expected refinement source to be formatted:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&fmt_out.stdout),
+        String::from_utf8_lossy(&fmt_out.stderr),
+    );
+
+    // 2. Parse errors: unclosed refinement at EOF and unexpected ident after internal requires.
+    for (label, src) in [
+        ("unclosed-eof", "refinement Unclosed {\n"),
+        (
+            "bad-internal-ident",
+            "export struct S { export x: Int }\nrefinement R {\n    internal bad(s: S) notdecreases: s;\n}\n",
+        ),
+    ] {
+        let s = Scratch::new(&format!("refinement-parse-{label}"));
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write("lib/m/lib.buri", src);
+        let out = s.buri(&["verify", "//lib/m"]);
+        assert!(!out.status.success(), "{label}: expected parse error");
+    }
+
+    // 3. Missing `project` clause + `internal` without `project` (fallback state_param lookup).
+    {
+        let s = Scratch::new("refinement-missing-project");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"from "platform/effect" import { Allocator };
+
+export struct Boxed {
+    export val: Int,
+}
+
+refinement NoProject<C: Allocator> {
+    init zero(ctx: C): Boxed { val: 0 } => 0;
+
+    internal noop(ctx: C, b: Boxed): b;
+}
+"#,
+        );
+        let out = s.buri(&["verify", "//lib/m"]);
+        assert!(!out.status.success(), "expected missing project to fail");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("missing a `project` clause"),
+            "expected missing project diagnostic, got:\n{stderr}"
+        );
+    }
+
+    // 4. Positive refinement covering:
+    //    - nested structs (assume_type_facts depth==0) + struct invariant
+    //    - List.empty(), List.get(), List.slice(), List.take(), List.drop(), List.isEmpty(), Str.isEmpty()
+    //    - match on Option<Int>, Int (with -1), Bool, Struct, Tuple, with guard
+    //    - Unary::Neg, Unary::Not, Float prims
+    //    - Or, If, Prim, isEmpty, Bool var in ensures + assume_bool
+    //    - swapped AddLe (a + b <= c + d where a <= d && b <= c) and a <= x + y (a <= x && 0 <= y)
+    //    - contradictory paths (Lt, Eq both directions, Ne)
+    //    - internal without decreases
+    //    - init ensures
+    //    - uninterpreted pure/alloc-only fn (depth limit) + CallValue non-project
+    assert_lib_verifies(
+        "refinement-rich-positive",
+        r#"from "platform/effect" import { Allocator };
+from "core/list" import { empty };
+
+export struct Leaf {
+    export n: Int,
+}
+derive Equal for Leaf;
+
+export struct Mid {
+    export leaf: Leaf,
+}
+
+export struct Outer {
+    export mid: Mid,
+    export xs: [Int],
+    invariant (self.mid.leaf.n >= 0),
+}
+
+export struct SeqBox {
+    export items: [Int],
+}
+derive Equal for SeqBox;
+
+export trait Checkable {
+    fn isOk(self): Bool;
+}
+
+impl Checkable for Leaf {
+    fn isOk(self): Bool {
+        self.n >= 0
+    }
+}
+
+export fn isPositive(x: Int): Bool {
+    x > 0
+}
+
+export fn deepRec(x: Int): Int
+    ensures (return >= 0)
+{
+    if (x <= 0) {
+        0
+    } else {
+        deepRec(x - 1)
+    }
+}
+
+export fn deepAlloc<C: Allocator>(ctx: C, x: Int): Int
+    requires (x >= 0)
+{
+    if (x <= 0) {
+        0
+    } else {
+        deepAlloc(ctx, x - 1)
+    }
+}
+
+export fn deepTake9<C: Allocator>(ctx: C, xs: [Int]): [Int] {
+    let n = xs.length();
+    xs.take(ctx, n)
+        .take(ctx, n)
+        .take(ctx, n)
+        .take(ctx, n)
+        .take(ctx, n)
+        .take(ctx, n)
+        .take(ctx, n)
+        .take(ctx, n)
+        .take(ctx, n)
+}
+
+export fn unwrapOrNeg(o: Option<Int>): Int {
+    match (o) {
+        .Some(0) => 0,
+        .Some(v) if v > 0 => v,
+        .Some(_) => -1,
+        .None => -1,
+    }
+}
+
+export fn matchMisc(b: Bool, n: Int, l: Leaf, p: (Int, Int)): Int {
+    let a = match (b) {
+        true => 1,
+        false => 0,
+    };
+    let c = match (n) {
+        -1 => 1,
+        _ => 0,
+    };
+    let s = match (Leaf { n: 1 }) {
+        Leaf { n: 0 } => 0,
+        Leaf { n: v } => v,
+    };
+    let t = match ((1, 2)) {
+        (0, _) => 0,
+        (1, v) => v,
+        _ => 0,
+    };
+    let Leaf { n: ln } = l;
+    let (p0, p1) = p;
+    a + c + s + t + ln + p0 + p1
+}
+
+export fn sliceAndTake<C: Allocator>(ctx: C, xs: [Int]): [Int]
+    requires (xs.length() >= 3)
+{
+    let sl = xs.slice(ctx, 1, 3);
+    let tk = xs.take(ctx, 2);
+    let _ = xs.get(0);
+    let _ = empty<Int>();
+    let _ = xs.isEmpty();
+    let _ = deepRec(10);
+    let _ = deepAlloc(ctx, 10);
+    sl.concat(ctx, tk)
+}
+
+export fn specSliceAndTake<C: Allocator>(ctx: C, xs: [Int]): [Int]
+    requires (xs.length() >= 3)
+{
+    xs.drop(ctx, 1).take(ctx, 2).concat(ctx, xs.take(ctx, 2))
+}
+
+export fn optWrap(x: Int): Option<Int> {
+    .Some(x)
+}
+
+export fn pairStep(l: Leaf, x: Int): (Leaf, Option<Int>) {
+    (Leaf { n: l.n + x }, .Some(x))
+}
+
+refinement RichPositive<C: Allocator> {
+    project(ctx: C, o: Outer): [Int] {
+        o.xs
+    }
+
+    init emptyInit(ctx: C):
+        Outer { mid: Mid { leaf: Leaf { n: 0 } }, xs: empty<Int>() } => [];
+
+    init initEns(ctx: C)
+        ensures (empty<Int>().isEmpty() && (true || false));
+
+    step sliceEq(ctx: C, o: Outer)
+        requires (o.xs.length() >= 3):
+        Outer { mid: o.mid, xs: sliceAndTake(ctx, o.xs) } => specSliceAndTake(ctx, project(ctx, o));
+
+    step ensuresArithAndExt(ctx: C, o: Outer, a: Int, b: Int, c: Int, d: Int, s: Str, x: Float, flag: Bool, f: fn(Int) => Int)
+        requires (a <= d && b <= c && a <= b && 0 <= c && (!flag || flag) && (s.isEmpty() || !s.isEmpty()) && (o.xs.isEmpty() || !o.xs.isEmpty()))
+        ensures ({
+            let _ = f(a);
+            let _ = s.length();
+            let _ = x + 1.0;
+            let _ = -a;
+            let _ = -x;
+            let _ = !flag;
+            let _ = optWrap(a);
+            let _ = pairStep(o.mid.leaf, 1);
+            (a + b <= c + d)
+                && (a <= b + c)
+                && (o.mid.leaf.n >= 0)
+                && (false || a == a)
+                && (if (o.xs.isEmpty()) {
+                    o.xs.isEmpty()
+                } else {
+                    o.xs.length() > 0
+                })
+                && (if (flag) {
+                    flag
+                } else {
+                    true
+                })
+                && (SeqBox { items: o.xs.reverse(ctx).reverse(ctx) } == SeqBox { items: o.xs })
+                && ((a, b) == (a, b))
+                && (Option.Some(o.xs.reverse(ctx).reverse(ctx)) == Option.Some(o.xs))
+                && ([1, 2] == [1, 2])
+                && (if (a < b && b <= a) {
+                    false
+                } else if (a == b && b < a) {
+                    false
+                } else if (a != b && a <= b && b <= a) {
+                    false
+                } else {
+                    true
+                })
+        });
+
+    step ensuresMatchesAndBranches(ctx: C, o: Outer, a: Int, b: Int, x: Float, opt: Option<Int>)
+        ensures ({
+            let _ = unwrapOrNeg(.Some(1));
+            let _ = unwrapOrNeg(.None);
+            let _ = unwrapOrNeg(opt);
+            let _ = matchMisc(true, -1, o.mid.leaf, (a, b));
+            true
+        });
+
+    step ensuresCondForms(ctx: C, o: Outer, a: Int, b: Int, x: Float)
+        ensures (
+            (if (true) { true } else { false })
+            && (if (a == 0 || b == 0) { true } else { true })
+            && (if (x == x) { true } else { true })
+            && (if (isPositive(a)) { true } else { true })
+        );
+
+    step ensuresSeqEdgeAt(ctx: C, o: Outer, a: Int)
+        requires (o.xs.length() >= 1)
+        ensures ({
+            let _ = deepTake9(ctx, o.xs).at(0);
+            let _ = [1, 2].at(0);
+            let _ = o.xs.take(ctx, -1);
+            let _ = o.xs.take(ctx, 100);
+            let _ = o.xs.drop(ctx, -1);
+            let _ = o.xs.drop(ctx, 100);
+            let _ = o.xs.slice(ctx, -1, 1);
+            let _ = o.xs.slice(ctx, 2, 1);
+            let _ = o.xs.slice(ctx, 1, 100);
+            true
+        });
+
+    step ensuresPushAt(ctx: C, o: Outer, a: Int)
+        requires (o.xs.length() >= 1)
+        ensures ({
+            let _ = o.xs.push(ctx, 1).at(0);
+            let _ = if (a != o.xs.length()) { o.xs.push(ctx, 1).at(a) } else { 0 };
+            true
+        });
+
+    step ensuresPushFrontAt(ctx: C, o: Outer)
+        requires (o.xs.length() >= 1)
+        ensures ({
+            let _ = o.xs.pushFront(ctx, 1).at(0);
+            let _ = o.xs.pushFront(ctx, 1).at(1);
+            let _ = o.xs.pushFront(ctx, 1).at(-1);
+            true
+        });
+
+    internal noopNoDec(ctx: C, o: Outer):
+        o;
+}
+"#,
+    );
+
+    // 5. Negative refinement cases covering failure branches:
+    //    - internal with no params (`missing concrete state parameter`)
+    //    - step MapsTo 3-tuple (non-pair tuple)
+    //    - step MapsTo pair with state mismatch and output mismatch
+    //    - step ensures failing on Bool, Or, If, Prim Eq/Cmp/Float, CallTrait, isEmpty, Struct, Tuple, Enum
+    //    - init ensures failing
+    //    - internal progress failing on non-negative (`m_after < 0`)
+    //    - effectful call (Console) in refinement
+    {
+        let s = Scratch::new("refinement-negative-branches");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"from "platform/effect" import { Allocator, Stdout };
+
+export struct Boxed {
+    export n: Int,
+}
+derive Equal for Boxed;
+
+export trait Checkable {
+    fn isOk(self): Bool;
+}
+
+impl Checkable for Boxed {
+    fn isOk(self): Bool {
+        self.n >= 0
+    }
+}
+
+export fn isPositive(x: Int): Bool {
+    x > 0
+}
+
+export fn makeBox(n: Int): Boxed {
+    Boxed { n: n }
+}
+
+export fn deepStdout<C: Stdout>(ctx: C, n: Int): Int {
+    if (n <= 0) {
+        0
+    } else {
+        deepStdout(ctx, n - 1)
+    }
+}
+
+export fn pairBadState(b: Boxed): (Boxed, Int) {
+    (Boxed { n: b.n + 1 }, 0)
+}
+
+export fn pairBadOut(b: Boxed): (Boxed, Int) {
+    (b, 1)
+}
+
+export fn tripleStep(b: Boxed): (Boxed, Int, Int) {
+    (b, 1, 2)
+}
+
+export fn badNegProgress(b: Boxed): Boxed {
+    Boxed { n: b.n - 2 }
+}
+
+refinement NegativeCases<C: Allocator + Stdout, T: Checkable> {
+    project(ctx: C, b: Boxed): Int {
+        b.n
+    }
+
+    init badInitEns(ctx: C)
+        ensures (false);
+
+    step badPairState(ctx: C, b: Boxed):
+        pairBadState(b) => (project(ctx, b), 0);
+
+    step badPairOut(ctx: C, b: Boxed):
+        pairBadOut(b) => (project(ctx, b), 0);
+
+    step badTriple(ctx: C, b: Boxed):
+        tripleStep(b) => (project(ctx, b), 1, 2);
+
+    step badAnd(ctx: C)
+        ensures (false && true);
+
+    step badOr(ctx: C)
+        ensures (false || false);
+
+    step badIf(ctx: C, flag: Bool)
+        ensures (if (flag) { false } else { true });
+
+    step badPrimEq(ctx: C, b: Boxed)
+        ensures (b.n == b.n + 1);
+
+    step badPrimLt(ctx: C, b: Boxed)
+        ensures (b.n < b.n);
+
+    step badFloatEq(ctx: C, x: Float)
+        ensures (x == x);
+
+    step badFloatLt(ctx: C, x: Float)
+        ensures (x < x);
+
+    step badIsEmpty(ctx: C, xs: [Int])
+        ensures (xs.isEmpty());
+
+    step badBoolVar(ctx: C, flag: Bool)
+        ensures (flag);
+
+    step badTraitNonEq(ctx: C, t: T)
+        ensures ({
+            let _ = "a".concat(ctx, "b");
+            t.isOk()
+        });
+
+    step badNonEmptyFn(ctx: C, a: Int)
+        ensures (isPositive(a));
+
+    step badStructEq(ctx: C)
+        ensures (Boxed { n: 1 } == Boxed { n: 2 });
+
+    step badTupleEq(ctx: C)
+        ensures ((1, 2) == (1, 3));
+
+    step badEnumPayload(ctx: C)
+        ensures (Option.Some(1) == Option.Some(2));
+
+    step badEnumVariant(ctx: C)
+        ensures (Option.Some(1) == Option.None);
+
+    step badEnumUnknown(ctx: C, o: Option<Int>)
+        ensures (o == Option.Some(1));
+
+    step badStdoutCall(ctx: C)
+        ensures (deepStdout(ctx, 10) == 1);
+
+    internal noParam():
+        makeBox(0);
+
+    internal negProgress(ctx: C, b: Boxed)
+        requires (b.n == 1)
+        decreases (b.n):
+        badNegProgress(b);
+}
+"#,
+        );
+        let out = s.buri(&["verify", "//lib/m"]);
+        assert!(
+            !out.status.success(),
+            "expected negative refinement cases to fail"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("missing concrete state parameter")
+                && stderr.contains("badInitEns")
+                && stderr.contains("badPairState")
+                && stderr.contains("badPairOut")
+                && stderr.contains("negProgress"),
+            "expected diagnostics for negative refinement cases, got:\n{stderr}"
         );
     }
 }

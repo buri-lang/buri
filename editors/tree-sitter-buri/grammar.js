@@ -43,7 +43,8 @@ module.exports = grammar({
       $.exportable,
       $.impl_declaration,
       $.derive_declaration,
-      $.test_declaration
+      $.test_declaration,
+      $.refinement_declaration
     ),
 
     import: $ => seq('from', field('path', $.string_literal), 'import', $._import_clause, ';'),
@@ -255,6 +256,68 @@ module.exports = grammar({
     context_binding: $ => seq(field('effect', $.named_type), ':', field('value', $._expression)),
 
     test_declaration: $ => seq('test', field('name', $.string_literal), field('body', $.block)),
+
+    refinement_declaration: $ => seq(
+      'refinement',
+      field('name', $.identifier),
+      optional($.generic_parameters),
+      '{',
+      repeat($._refinement_clause),
+      '}'
+    ),
+
+    _refinement_clause: $ => choice(
+      seq(
+        'project',
+        '(',
+        optional($.parameters),
+        ')',
+        ':',
+        field('return_type', $._type),
+        field('body', $.block)
+      ),
+      seq(
+        'init',
+        field('name', $.identifier),
+        '(',
+        optional($.parameters),
+        ')',
+        repeat($._refinement_req),
+        $._refinement_goal,
+        ';'
+      ),
+      seq(
+        'step',
+        field('name', $.identifier),
+        '(',
+        optional($.parameters),
+        ')',
+        repeat($._refinement_req),
+        $._refinement_goal,
+        ';'
+      ),
+      seq(
+        'internal',
+        field('name', $.identifier),
+        '(',
+        optional($.parameters),
+        ')',
+        repeat($._refinement_req),
+        optional($._refinement_dec),
+        ':',
+        $._expression,
+        ';'
+      )
+    ),
+
+    _refinement_req: $ => seq('requires', '(', $._expression, ')'),
+
+    _refinement_dec: $ => seq('decreases', '(', $._expression, ')'),
+
+    _refinement_goal: $ => choice(
+      seq('ensures', '(', $._expression, ')'),
+      seq(':', $._expression, '=>', $._expression)
+    ),
 
     _type: $ => choice($.function_type, $._primary_type),
 

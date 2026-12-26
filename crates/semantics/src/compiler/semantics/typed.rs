@@ -113,6 +113,62 @@ pub struct StructInvariants {
     pub clauses: Vec<ContractClause>,
 }
 
+/// Checked `refinement` proof declaration (erased before lowering/codegen).
+#[derive(Clone, Debug)]
+pub struct Refinement {
+    pub name: String,
+    pub module: crate::compiler::semantics::types::ModuleId,
+    pub span: Span,
+    pub project: Option<RefinementProject>,
+    pub obligations: Vec<RefinementObligation>,
+}
+
+#[derive(Clone, Debug)]
+pub struct RefinementProject {
+    pub locals: Locals,
+    pub params: Vec<LocalId>,
+    /// Index in `params` of the concrete state parameter (the non-ctx parameter).
+    pub state_param: usize,
+    pub concrete_ty: Ty,
+    pub abstract_ty: Ty,
+    pub body: Expr,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct RefinementObligation {
+    pub name: String,
+    pub span: Span,
+    pub locals: Locals,
+    pub params: Vec<LocalId>,
+    pub project_local: Option<LocalId>,
+    pub requires: Vec<ContractClause>,
+    pub kind: RefinementObligationKind,
+}
+
+#[derive(Clone, Debug)]
+pub enum RefinementObligationKind {
+    InitMapsTo {
+        concrete: Expr,
+        abstract_: Expr,
+    },
+    InitEnsures {
+        pred: Expr,
+    },
+    StepMapsTo {
+        concrete: Expr,
+        abstract_: Expr,
+    },
+    StepEnsures {
+        pred: Expr,
+    },
+    Internal {
+        state_param: usize,
+        concrete: Expr,
+        decreases: Option<ContractClause>,
+    },
+}
+
 /// A node of a checked or monomorphized body.
 ///
 /// Its text is interned (`Name`), and the type arguments of an intrinsic and
