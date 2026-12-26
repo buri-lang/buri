@@ -77,3 +77,32 @@ to verify that every exported theorem depends only on Lean's standard axioms
 #print axioms BuriKernel.Verification.AsmArm64.patch_uncond26_preserves_opcode
 #print axioms BuriKernel.Verification.AsmArm64.allocator_size_class_out_of_range
 #print axioms BuriKernel.Verification.AsmArm64.allocator_size_class_sound
+
+-- Constant integer evaluation kernel
+#print axioms BuriKernel.Verification.Consteval.int_fits_i128_sound
+#print axioms BuriKernel.Verification.Consteval.eval_int_binop_sound
+#print axioms BuriKernel.Verification.Consteval.eval_int_unop_sound
+#print axioms BuriKernel.Verification.Consteval.eval_int_cmp_sound
+
+-- JS-FFI crossing rules kernel
+#print axioms BuriKernel.Verification.Crossing.classify_prim_sound
+#print axioms BuriKernel.Verification.Crossing.option_payload_allowed_sound
+#print axioms BuriKernel.Verification.Crossing.result_crossing_allowed_sound
+
+-- Graph, dominator, reachability, and Horn-clause inhabitation kernel
+#print axioms BuriKernel.Verification.Graph.dom_interval_contains_sound
+#print axioms BuriKernel.Verification.Graph.dom_interval_partial_order
+#print axioms BuriKernel.Verification.Graph.chk_intersect_finds_common_ancestor
+#print axioms BuriKernel.Verification.Graph.mark_bool_slot_sound
+#print axioms BuriKernel.Verification.Graph.all_deps_inhabited_sound
+#print axioms BuriKernel.Verification.Graph.inhabitation_step_sound
+#print axioms BuriKernel.Verification.Graph.inhabitation_fixpoint_sound
+
+-- SHA-256 bit-mixing, padding, framing, and action-key validation kernel
+#print axioms BuriKernel.Verification.Hashing.is_ascii_hex_byte_sound
+#print axioms BuriKernel.Verification.Hashing.is_valid_action_key_sound
+#print axioms BuriKernel.Verification.Hashing.sha256_ch_selects_bit
+#print axioms BuriKernel.Verification.Hashing.sha256_maj_symmetric
+#print axioms BuriKernel.Verification.Hashing.sha256_pad_zero_count_sound
+#print axioms BuriKernel.Verification.Hashing.encode_decode_u64_le_roundtrip
+#print axioms BuriKernel.Verification.Hashing.framed_field_prefix_free_injective

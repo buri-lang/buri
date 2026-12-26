@@ -532,11 +532,29 @@ fn matches_pattern(p: &typed::Pattern, v: &Value, env: &mut Env) -> bool {
     }
 }
 
+fn kernel_int_kind(prim: Prim) -> Option<buri_kernel::cert::IntKind> {
+    use buri_kernel::cert::IntKind;
+    match prim {
+        Prim::I8 => Some(IntKind::I8),
+        Prim::I16 => Some(IntKind::I16),
+        Prim::I32 => Some(IntKind::I32),
+        Prim::I64 => Some(IntKind::I64),
+        Prim::I128 => Some(IntKind::I128),
+        Prim::U8 => Some(IntKind::U8),
+        Prim::U16 => Some(IntKind::U16),
+        Prim::U32 => Some(IntKind::U32),
+        Prim::U64 => Some(IntKind::U64),
+        Prim::U128 => Some(IntKind::U128),
+        Prim::Bool | Prim::F32 | Prim::F64 | Prim::Char | Prim::Str | Prim::Template => None,
+    }
+}
+
 /// One primitive operation on values that are already known.
 ///
-/// A fold that would overflow gives up, which leaves the abort (SPEC 6.2) to
-/// the running program.
+/// A fold that would overflow at the expression's integer width gives up,
+/// which leaves the abort (SPEC 6.2) to the running program.
 fn prim_op(op: PrimOp, prim: Prim, a: &Value, b: &Value) -> Option<Value> {
+    use buri_kernel::consteval::{eval_int_binop, eval_int_cmp, IntBinOp, IntCmpOp};
     let float = matches!(prim, Prim::F32 | Prim::F64);
     match (a, b) {
         _ if float => {
@@ -559,29 +577,50 @@ fn prim_op(op: PrimOp, prim: Prim, a: &Value, b: &Value) -> Option<Value> {
             PrimOp::Ne => Some(Value::Bool(x != y)),
             _ => None,
         },
-        (Value::Int(x), Value::Int(y)) => match op {
-            PrimOp::Add => x.checked_add(*y).map(Value::Int),
-            PrimOp::Sub => x.checked_sub(*y).map(Value::Int),
-            PrimOp::Mul => x.checked_mul(*y).map(Value::Int),
-            PrimOp::Div => x.checked_div(*y).map(Value::Int),
-            PrimOp::Rem => x.checked_rem(*y).map(Value::Int),
-            PrimOp::BitAnd => Some(Value::Int(x & y)),
-            PrimOp::BitOr => Some(Value::Int(x | y)),
-            PrimOp::BitXor => Some(Value::Int(x ^ y)),
-            _ => compare(op, x, y),
-        },
+        (Value::Int(x), Value::Int(y)) => {
+            let kind = kernel_int_kind(prim)?;
+            let bin = match op {
+                PrimOp::Add => Some(IntBinOp::Add),
+                PrimOp::Sub => Some(IntBinOp::Sub),
+                PrimOp::Mul => Some(IntBinOp::Mul),
+                PrimOp::Div => Some(IntBinOp::Div),
+                PrimOp::Rem => Some(IntBinOp::Rem),
+                PrimOp::BitAnd => Some(IntBinOp::BitAnd),
+                PrimOp::BitOr => Some(IntBinOp::BitOr),
+                PrimOp::BitXor => Some(IntBinOp::BitXor),
+                _ => None,
+            };
+            if let Some(bin_op) = bin {
+                return eval_int_binop(bin_op, kind, *x, *y).map(Value::Int);
+            }
+            let cmp = match op {
+                PrimOp::Eq => IntCmpOp::Eq,
+                PrimOp::Ne => IntCmpOp::Ne,
+                PrimOp::Lt => IntCmpOp::Lt,
+                PrimOp::Le => IntCmpOp::Le,
+                PrimOp::Gt => IntCmpOp::Gt,
+                PrimOp::Ge => IntCmpOp::Ge,
+                _ => return None,
+            };
+            Some(Value::Bool(eval_int_cmp(cmp, *x, *y)))
+        }
         _ => None,
     }
 }
 
 /// [`prim_op`]'s one-operand operations.
 fn unary_op(op: UnaryOp, prim: Scalar, a: &Value) -> Option<Value> {
+    use buri_kernel::consteval::{eval_int_unop, IntUnOp};
     let prim = prim.prim();
     match (op, a) {
         (UnaryOp::Not, Value::Bool(b)) => Some(Value::Bool(!b)),
         (UnaryOp::Neg, a) if prim.is_float() => narrow(prim, -a.as_float()?),
-        (UnaryOp::Neg, Value::Int(a)) => a.checked_neg().map(Value::Int),
-        (UnaryOp::BitNot, Value::Int(a)) => Some(Value::Int(!a)),
+        (UnaryOp::Neg, Value::Int(a)) => {
+            eval_int_unop(IntUnOp::Neg, kernel_int_kind(prim)?, *a).map(Value::Int)
+        }
+        (UnaryOp::BitNot, Value::Int(a)) => {
+            eval_int_unop(IntUnOp::BitNot, kernel_int_kind(prim)?, *a).map(Value::Int)
+        }
         _ => None,
     }
 }
@@ -612,4 +651,25 @@ fn narrow(prim: Prim, v: f64) -> Option<Value> {
     } else {
         v
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prim_op_and_unary_op_enforce_target_integer_width() {
+        assert!(prim_op(PrimOp::Add, Prim::U8, &Value::Int(200), &Value::Int(100)).is_none());
+        assert!(prim_op(PrimOp::Sub, Prim::U8, &Value::Int(10), &Value::Int(20)).is_none());
+        assert!(prim_op(PrimOp::Div, Prim::I8, &Value::Int(-128), &Value::Int(-1)).is_none());
+        assert!(unary_op(UnaryOp::Neg, Scalar::I8, &Value::Int(-128)).is_none());
+        assert!(matches!(
+            unary_op(UnaryOp::BitNot, Scalar::U8, &Value::Int(0)),
+            Some(Value::Int(255))
+        ));
+        assert!(matches!(
+            unary_op(UnaryOp::BitNot, Scalar::U16, &Value::Int(0)),
+            Some(Value::Int(65_535))
+        ));
+    }
 }

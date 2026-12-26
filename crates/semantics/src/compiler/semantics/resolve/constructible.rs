@@ -53,12 +53,20 @@ pub(super) fn unconstructible<P: Copy>(
 
 /// Whether `to` is `from`, or a type `from` holds, among `among`.
 fn reaches(tables: &Tables, among: &[TyConId], from: TyConId, to: TyConId) -> bool {
-    let mut seen: HashSet<TyConId> = HashSet::default();
-    let mut stack = vec![from];
-    while let Some(c) = stack.pop() {
-        if c == to {
-            return true;
-        }
+    if from == to {
+        return true;
+    }
+    let (from_idx, to_idx) = match (
+        among.iter().position(|&id| id == from),
+        among.iter().position(|&id| id == to),
+    ) {
+        (Some(f), Some(t)) => (f, t),
+        _ => return false,
+    };
+    let mut adj_offsets = Vec::with_capacity(among.len().saturating_add(1));
+    let mut adj_targets = Vec::new();
+    for &c in among {
+        adj_offsets.push(adj_targets.len());
         let con = tables.tycon(c);
         let fields = con
             .fields()
@@ -68,12 +76,16 @@ fn reaches(tables: &Tables, among: &[TyConId], from: TyConId, to: TyConId) -> bo
         for f in fields {
             mentioned(&f.ty, &mut held);
         }
-        stack.extend(
-            held.into_iter()
-                .filter(|h| among.contains(h) && seen.insert(*h)),
-        );
+        for h in held {
+            if let Some(idx) = among.iter().position(|&id| id == h) {
+                adj_targets.push(idx);
+            }
+        }
     }
-    false
+    adj_offsets.push(adj_targets.len());
+    let reached =
+        buri_kernel::graph::reach_from(among.len(), &adj_offsets, &adj_targets, &[from_idx]);
+    reached.get(to_idx).copied().unwrap_or(false)
 }
 
 /// The named types `ty` stores, through generic arguments and tuples. A list

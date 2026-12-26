@@ -3041,12 +3041,14 @@ impl Dominance {
     pub fn dominates(&self, a: usize, b: usize) -> bool {
         let reached = |i: usize| self.reachable.get(i).copied().unwrap_or(false);
         let at = |v: &Vec<usize>, i: usize| v.get(i).copied().unwrap_or(0);
-        // `&`, not `&&`: every operand is cheap, and IR that holds its
-        // invariants never makes one false.
-        reached(a)
-            & reached(b)
-            & (at(&self.pre, a) <= at(&self.pre, b))
-            & (at(&self.post, b) <= at(&self.post, a))
+        buri_kernel::graph::dom_interval_contains(
+            reached(a),
+            reached(b),
+            at(&self.pre, a),
+            at(&self.post, a),
+            at(&self.pre, b),
+            at(&self.post, b),
+        )
     }
 }
 
@@ -3080,7 +3082,6 @@ pub fn dominators(code: &Code) -> Dominance {
             order.push(b);
         }
     }
-    let po = |b: usize| number[b];
     let mut idom = vec![usize::MAX; n];
     idom[0] = 0;
     let mut changed = true;
@@ -3098,18 +3099,8 @@ pub fn dominators(code: &Code) -> Dominance {
                 new = if new == usize::MAX {
                     p
                 } else {
-                    let (mut x, mut y) = (p, new);
-                    while x != y {
-                        while po(x) < po(y) {
-                            x = idom[x];
-                            steps = usize::saturating_add(steps, 1);
-                        }
-                        while po(y) < po(x) {
-                            y = idom[y];
-                            steps = usize::saturating_add(steps, 1);
-                        }
-                    }
-                    x
+                    buri_kernel::graph::chk_intersect(&number, &idom, p, new, n.saturating_mul(2))
+                        .unwrap_or(0)
                 };
             }
             if idom[b] != new {

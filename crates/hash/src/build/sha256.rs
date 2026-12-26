@@ -120,7 +120,7 @@ impl Sha256 {
     /// A length-prefixed field, so that hashing `["ab", "c"]` and `["a", "bc"]`
     /// cannot collide.
     pub fn field(&mut self, data: &[u8]) {
-        self.update(&(data.len() as u64).to_le_bytes());
+        self.update(&buri_kernel::hashing::encode_u64_le(data.len() as u64));
         self.update(data);
     }
 
@@ -159,7 +159,7 @@ impl Sha256 {
         let bits = self.length.wrapping_mul(8);
         self.update(&[0x80]);
         // Zeros up to eight bytes short of a block's end.
-        let zeros = (64 + 56 - self.buffered) % 64;
+        let zeros = buri_kernel::hashing::sha256_pad_zero_count(self.buffered);
         self.update(&[0; 64][..zeros]);
         self.update(&bits.to_be_bytes());
     }
@@ -245,8 +245,8 @@ fn compress_portable(state: &mut [u32; 8], blocks: &[u8]) {
             *word = u32::from_be_bytes(*chunk);
         }
         for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            let s0 = buri_kernel::hashing::sha256_small_sigma0(w[i - 15]);
+            let s1 = buri_kernel::hashing::sha256_small_sigma1(w[i - 2]);
             w[i] = w[i - 16]
                 .wrapping_add(s0)
                 .wrapping_add(w[i - 7])
@@ -254,15 +254,15 @@ fn compress_portable(state: &mut [u32; 8], blocks: &[u8]) {
         }
         let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
         for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
+            let s1 = buri_kernel::hashing::sha256_big_sigma1(e);
+            let ch = buri_kernel::hashing::sha256_ch(e, f, g);
             let t1 = h
                 .wrapping_add(s1)
                 .wrapping_add(ch)
                 .wrapping_add(K[i])
                 .wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let s0 = buri_kernel::hashing::sha256_big_sigma0(a);
+            let maj = buri_kernel::hashing::sha256_maj(a, b, c);
             let t2 = s0.wrapping_add(maj);
             h = g;
             g = f;
