@@ -143,7 +143,7 @@ Bind one `memory()` value to both `FileSystemRead` and `FileSystemWrite` when a 
 
 Tracking `Allocator` separately distinguishes functions that only allocate from functions that do I/O. Functions bounded only by `Allocator` (like `xs.map(ctx, f)`) are deterministic. Only values whose size depends on runtime data require `Allocator`. Struct literals, tuples, enums, array literals, closures, and templates never allocate through it.
 
-Unlike I/O effects, you can create an allocator anywhere with `core/alloc` (`generalPurpose()`, `arena()`, `fixedBuffer(ctx, n, body)`).
+Allocators follow the same capability rules as I/O effects: obtain one from `host.alloc` in `main` (or `testing.alloc()` in tests), and derive sub-allocators from an existing `Allocator` with `core/alloc` (`generalPurpose(ctx)`, `arena(ctx)`, `fixedBuffer(ctx, n, body)`, `scoped(ctx, body)`).
 
 ## Specification
 

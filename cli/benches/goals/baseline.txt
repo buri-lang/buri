@@ -6,8 +6,8 @@
 toolchain aarch64 rustc 1.99.0 (b940084d7 2026-09-28); clang version 21.1.7; valgrind-3.26.0
 aarch64 ci check cost                                        7368.5
 aarch64 ci check instructions                                4297.3
-aarch64 ci dev-codegen cost                                 36813.8
-aarch64 ci dev-codegen instructions                         24459.9
+aarch64 ci dev-codegen cost                                 37389.8
+aarch64 ci dev-codegen instructions                         24894.4
 aarch64 ci parse cost                                        2045.4
 aarch64 ci parse instructions                                1486.7
 aarch64 monorepo-ci check cost                              10710.6

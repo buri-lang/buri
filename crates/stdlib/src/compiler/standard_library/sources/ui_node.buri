@@ -4,12 +4,12 @@
 //! Required accessibility inputs (`alt`, `dest`, `label`) are non-optional parameters.
 //! Constructors are pure; only `choose`, `computed`, `each`, and `rebuild` add reactive subtrees.
 
-from "core/alloc" import * as alloc;
 from "core/bytes" import * as bytes;
 from "core/list" import * as list;
 from "core/math" import * as math;
 from "core/str" import * as str;
 from "platform/effect" import { Allocator, Event, Scope, Ui };
+from "platform/host" import { HostAllocator };
 from "ui/prop" import { Prop };
 from "ui/shape" import { group, Shape };
 from "ui/signal" import { Signal, signal };
@@ -1341,7 +1341,7 @@ fn verdict(offer: Offer, accept: [Str], maxBytes: Int): Result<PickedFile, Str> 
         match (offer.text) {
             .Some(text) => .Ok(PickedFile { name: offer.name, text: text }),
             .None => {
-                let mem = alloc.generalPurpose();
+                let mem = HostAllocator {};
                 let name = offer.name;
                 .Err(str.format(mem, "${name} could not be read as UTF-8 text"))
             },
@@ -1350,7 +1350,7 @@ fn verdict(offer: Offer, accept: [Str], maxBytes: Int): Result<PickedFile, Str> 
 }
 
 fn refusal(name: Str, mimeType: Str, size: Int, accept: [Str], maxBytes: Int): Str {
-    let mem = alloc.generalPurpose();
+    let mem = HostAllocator {};
     if (!accepts(mem, accept, name, mimeType, 0)) {
         let listed = accept.join(mem, ", ");
         str.format(mem, "${name} is not one of the accepted types: ${listed}")
@@ -1749,7 +1749,7 @@ fn emitDrawing<C>(
 }
 
 fn emitNode<C>(ctx: C, builder: Builder, node: Node<C>, state: Option<State>): () {
-    let mem = alloc.generalPurpose();
+    let mem = HostAllocator {};
     let scope = rootScope();
     match (node.0) {
         .Empty => {},
@@ -2000,7 +2000,7 @@ fn emitNode<C>(ctx: C, builder: Builder, node: Node<C>, state: Option<State>): (
             let key = focusKey(builder);
             let region = enterDynamic(builder);
             let _ = reactive(fn(scope) => {
-                let inner = alloc.generalPurpose();
+                let inner = HostAllocator {};
                 let _ = beginRegion(builder, region);
                 let _ = emitElement(
                     builder,
@@ -2144,7 +2144,7 @@ fn emitNode<C>(ctx: C, builder: Builder, node: Node<C>, state: Option<State>): (
             let key = focusKey(builder);
             let region = enterDynamic(builder);
             let _ = reactive(fn(scope) => {
-                let inner = alloc.generalPurpose();
+                let inner = HostAllocator {};
                 let _ = beginRegion(builder, region);
                 let _ = emitElement(
                     builder,
@@ -2323,7 +2323,7 @@ fn asked(focus: Focus, natural: Bool): Bool {
 }
 
 fn offered(builder: Builder): Offer {
-    let mem = alloc.generalPurpose();
+    let mem = HostAllocator {};
     let content = offeredBytes(builder);
     let text: Option<Str> = match (bytes.fromUtf8(mem, content)) {
         .Ok(decoded) => {
@@ -2389,7 +2389,7 @@ fn openWatched(
         && disabled.mapOr(true, constProp)
         && !focus.signal.isSome();
     if (still) {
-        let mem = alloc.generalPurpose();
+        let mem = HostAllocator {};
         openElement(
             builder,
             name,
@@ -2497,7 +2497,7 @@ fn emitToggle<C>(
     events: Events<C>,
     state: Option<State>,
 ): () {
-    let mem = alloc.generalPurpose();
+    let mem = HostAllocator {};
     let on = value.get(ctx);
     let painted = Painted {
         ..answering(ctx, state, disabled, focus),
@@ -2538,7 +2538,7 @@ fn emitField<C>(
     events: Events<C>,
     state: Option<State>,
 ): () {
-    let mem = alloc.generalPurpose();
+    let mem = HostAllocator {};
     let _ = emitElement(
         builder,
         "label",
@@ -2572,7 +2572,7 @@ fn emitPicker<C>(
     events: Events<C>,
     state: Option<State>,
 ): () {
-    let mem = alloc.generalPurpose();
+    let mem = HostAllocator {};
     let at = openElement(builder, "div", widgetBody(mem, plain(state), [], styles));
     let _ = bindLabel(builder, at, label);
     let _ = if (focus.signal.isSome()) {
@@ -2607,7 +2607,7 @@ fn emitPickerOptions<C>(
     match (options.get(at)) {
         .None => {},
         .Some(option) => {
-            let mem = alloc.generalPurpose();
+            let mem = HostAllocator {};
             let key = option.0;
             let content = option.1;
             let stop = focusKey(builder);
@@ -2618,7 +2618,7 @@ fn emitPickerOptions<C>(
             );
             let region = enterDynamic(builder);
             let _ = reactive(fn(scope) => {
-                let inner = alloc.generalPurpose();
+                let inner = HostAllocator {};
                 let selected = value.get(scope);
                 let on = key == selected;
                 let painted = Painted {
@@ -2677,7 +2677,7 @@ fn emitSlider<C>(
     events: Events<C>,
     state: Option<State>,
 ): () {
-    let mem = alloc.generalPurpose();
+    let mem = HostAllocator {};
     let _ = emitElement(
         builder,
         "label",
@@ -2710,7 +2710,7 @@ fn emitSliderControl(
     signal: Int,
     key: Int,
 ): () {
-    let mem = alloc.generalPurpose();
+    let mem = HostAllocator {};
     let leading = [
         decl(mem, "field", "range"),
         decl(mem, "range", sliderBounds(min, max, step, value)),
@@ -2869,7 +2869,7 @@ fn emitAnnounced<C>(
     label: Option<Prop<Str>>,
     focus: Focus,
 ): () {
-    let mem = alloc.generalPurpose();
+    let mem = HostAllocator {};
     // A box whose styles hold a computation opens the element once and patches
     // its body from a watcher, so a write to what a `Computed`/`When` style
     // reads re-serialises the line in place — the scene's `$tree_styles` bind.
@@ -3030,7 +3030,7 @@ fn emitFieldControl(
     selection: Option<Signal<(Int, Int)>>,
     key: Int,
 ): () {
-    let mem = alloc.generalPurpose();
+    let mem = HostAllocator {};
     let shown = shownValue(kind, value);
     let leading = [decl(mem, "field", kindName(kind))].concat(
         mem,
@@ -3055,7 +3055,7 @@ fn emitFieldControl(
 }
 
 fn emitMark(builder: Builder, kind: ToggleKind, on: Bool): () {
-    let mem = alloc.generalPurpose();
+    let mem = HostAllocator {};
     match (kind) {
         .Switch => {
             emitLeaf(
@@ -3077,7 +3077,7 @@ fn emitMark(builder: Builder, kind: ToggleKind, on: Bool): () {
 }
 
 fn emitDot(builder: Builder, on: Bool): () {
-    let mem = alloc.generalPurpose();
+    let mem = HostAllocator {};
     if (on) {
         emitLeaf(
             builder,
@@ -3088,7 +3088,7 @@ fn emitDot(builder: Builder, on: Bool): () {
 }
 
 fn sliderBounds(min: Float, max: Float, step: Option<Float>, value: Float): Str {
-    let mem = alloc.generalPurpose();
+    let mem = HostAllocator {};
     let top = if (max < min) { min } else { max };
     let lo = str.fromFloat(mem, min);
     let hi = str.fromFloat(mem, top);
@@ -3159,7 +3159,7 @@ fn disclosureBody<C>(ctx: Scope, open: Signal<Bool>, children: [Node<C>]): Node<
 }
 
 fn scrimWith(extra: [Style]): [Style] {
-    let mem = alloc.generalPurpose();
+    let mem = HostAllocator {};
     scrim().push(mem, .Group(extra))
 }
 
@@ -3805,7 +3805,7 @@ fn shownValue(kind: FieldKind, value: Str): Str {
 }
 
 fn oneLine(value: Str): Str {
-    let mem = alloc.generalPurpose();
+    let mem = HostAllocator {};
     value.replace(mem, "\n", "").replace(mem, "\r", "")
 }
 

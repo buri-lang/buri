@@ -703,6 +703,7 @@ pub struct Checker<'a> {
     /// place because rule 26 asks two questions no earlier pass can answer
     /// (see `Checker::run`).
     pending_ctx_rules: Vec<PendingCtxRule>,
+    pending_allocator_impls: Vec<(TraitId, TyConId)>,
     /// Guards re-export cycles: each re-export being followed, with where
     /// its name is written.
     resolving: Vec<Followed>,
@@ -930,6 +931,7 @@ impl<'a> Checker<'a> {
             json: None,
             index_set: None,
             pending_ctx_rules: Vec::new(),
+            pending_allocator_impls: Vec::new(),
             resolving: Vec::new(),
             cyclic_reexports: HashSet::default(),
             expanding: Vec::new(),
@@ -1305,6 +1307,7 @@ impl<'a> Checker<'a> {
         // means asking it of a half-built table.
         self.tables.compute_variance();
         self.check_ctx_rules();
+        self.check_allocator_impls();
         // After the entry table is complete and before any body is checked, so
         // an output naming a function that is not there is printed above its
         // consequences.
@@ -2331,6 +2334,53 @@ impl<'a> Checker<'a> {
                 self.check_entry_point(fid, module, item);
             }
         }
+    }
+
+    /// Rule: library code cannot forge an `Allocator` out of thin air.
+    /// An `impl Allocator` outside an entry, test, or platform module must
+    /// wrap an existing `Allocator` in a struct field.
+    fn check_allocator_impls(&mut self) {
+        for (trait_id, self_con) in std::mem::take(&mut self.pending_allocator_impls) {
+            let owner = self.tables.tycon(self_con).module;
+            if !matches!(self.module(owner).role, Role::Source) {
+                continue;
+            }
+            let bad_span = self
+                .tables
+                .impls
+                .get(&(trait_id, self_con))
+                .filter(|info| !self.impl_wraps_allocator(info, trait_id))
+                .map(|info| info.span);
+            if let Some(span) = bad_span {
+                let name = self.tables.tycon(self_con).name.clone();
+                self.templated("allocator-impl-outside-entry", span)
+                    .bind("type", name);
+            }
+        }
+    }
+
+    fn impl_wraps_allocator(&self, info: &ImplInfo, alloc_trait: TraitId) -> bool {
+        let (TyDef::Struct { fields, .. }, TyKind::Con(_, args)) =
+            (&self.tables.tycon(info.self_con).def, info.head.kind())
+        else {
+            return false;
+        };
+        fields
+            .iter()
+            .any(|f| match substitute(&f.ty, args, None).kind() {
+                TyKind::Param(i) => info
+                    .generics
+                    .get(*i as usize)
+                    .is_some_and(|g| g.bounds.contains(&alloc_trait)),
+                TyKind::Con(con, _) => {
+                    self.tables.impls.contains_key(&(alloc_trait, *con))
+                        && !matches!(
+                            self.module(self.tables.tycon(*con).module).role,
+                            Role::Source
+                        )
+                }
+                _ => false,
+            })
     }
 
     /// The two things rule 26 reads, wherever the signature was written.
@@ -3690,6 +3740,9 @@ impl<'a> Checker<'a> {
             body: ImplBody::Written(supplied),
             span: d.span,
         });
+        if is_effect && tname == "Allocator" {
+            self.pending_allocator_impls.push((trait_id, self_con));
+        }
     }
 
     /// Rule: an `impl`'s method has the signature its trait declares.

@@ -314,7 +314,7 @@ fn total(t: Tree): Int {
 }
 
 export fn main(host: NativeHost): Result<(), Str> {
-    let ctx = context { Allocator: alloc.generalPurpose() };
+    let ctx = context { Allocator: alloc.generalPurpose(host.alloc) };
     let tree: Tree = .Node(.Node(.Leaf, 1, .Leaf), 2, .Node(.Leaf, 4, .Leaf));
     let rows = list.range(ctx, 0, 4).mapCtx(ctx, fn(c, i) => Row {
         key: str.format(c, "k${i}"),
@@ -425,7 +425,7 @@ from "core/list" import * as list;
 from "core/str" import * as str;
 
 export fn main(host: NativeHost): Result<(), Str> {
-    let ctx = context { Allocator: alloc.generalPurpose() };
+    let ctx = context { Allocator: alloc.generalPurpose(host.alloc) };
     let n = list.range(ctx, 0, 5).fold(fn(a, v) => a + v, 0);
     let _ = io.println(host.stdout, str.format(ctx, "${n}")).ignore();
     .Ok(())
@@ -878,7 +878,7 @@ from "native" import { NativeHost };
 from "core/io" import * as io;
 from "core/str" import * as str;
 export fn main(host: NativeHost): Result<(), Str> {
-  let ctx = context { Allocator: alloc.generalPurpose() };
+  let ctx = context { Allocator: alloc.generalPurpose(host.alloc) };
   let a = "ab";
   let b = "cd";
   let c = "é";
@@ -911,7 +911,7 @@ from "native" import { NativeHost };
 from "core/io" import * as io;
 from "core/str" import * as str;
 export fn main(host: NativeHost): Result<(), Str> {
-  let ctx = context { Allocator: alloc.generalPurpose() };
+  let ctx = context { Allocator: alloc.generalPurpose(host.alloc) };
   let s = "  Hello  ";
   let t = s.trim();
   let n = "41".toInt();
@@ -1103,7 +1103,7 @@ fn noteText(j: Json): Str {
 }
 
 export fn main(host: NativeHost): Result<(), Str> {
-  let ctx = context { Allocator: alloc.generalPurpose() };
+  let ctx = context { Allocator: alloc.generalPurpose(host.alloc) };
   let a = str.format(ctx, "one ${1}");
   let b = Boxed { label: str.format(ctx, "two ${2}"), n: 2 };
   let c = hold(str.format(ctx, "three ${3}"));
@@ -1155,7 +1155,7 @@ fn a_one_byte_signal_read_inside_a_memo_answers_what_was_written() {
 from "core/alloc" import * as alloc;
 from "core/testing/assert" import * as assert;
 from "platform/effect" import { Allocator, Scope, Ui, Watch };
-from "platform/effect/testing" import { headless, observer, Recorder, recorder };
+from "platform/effect/testing" import { alloc as testAlloc, headless, observer, Recorder, recorder };
 from "ui/prop" import { memo, Prop };
 from "ui/signal" import { signal, watch };
 
@@ -1175,7 +1175,7 @@ fn noteStr(log: Recorder, text: Str): () {
 
 test "a memo reading a memo, which is what leaves the word behind" {
     let ctx = context {
-        Allocator: alloc.generalPurpose(),
+        Allocator: alloc.generalPurpose(testAlloc()),
         Ui: headless(),
         Watch: observer(),
     };
@@ -1189,7 +1189,7 @@ test "a memo reading a memo, which is what leaves the word behind" {
 
 test "a Bool signal read inside a memo" {
     let ctx = context {
-        Allocator: alloc.generalPurpose(),
+        Allocator: alloc.generalPurpose(testAlloc()),
         Ui: headless(),
         Watch: observer(),
     };
@@ -1255,12 +1255,12 @@ from "core/alloc" import * as alloc;
 from "core/str" import * as str;
 from "core/testing/assert" import * as assert;
 from "platform/effect" import {{ Allocator, Ui, Watch }};
-from "platform/effect/testing" import {{ headless, observer }};
+from "platform/effect/testing" import {{ alloc as testAlloc, headless, observer }};
 from "ui/signal" import {{ signal }};
 
 test "a cell written many times" {{
     let ctx = context {{
-        Allocator: alloc.generalPurpose(),
+        Allocator: alloc.generalPurpose(testAlloc()),
         Ui: headless(),
         Watch: observer(),
     }};
@@ -1336,7 +1336,7 @@ export enum Answer { Nothing, Text(Str), Many([Str]) }
 fn built<C: Allocator>(ctx: C, unit: Str, times: Int): Str { unit.repeat(ctx, times) }
 
 export fn main(host: NativeHost): Result<(), Str> {
-  let ctx = context { Allocator: alloc.generalPurpose() };
+  let ctx = context { Allocator: alloc.generalPurpose(host.alloc) };
 
   let nested = alloc.scoped(ctx, fn(c) => [
     [built(c, "a", 2), built(c, "b", 3)],
@@ -1422,7 +1422,7 @@ fn depth(t: Tree): Int {
 }
 
 export fn main(host: NativeHost): Result<(), Str> {
-  let ctx = context { Allocator: alloc.generalPurpose() };
+  let ctx = context { Allocator: alloc.generalPurpose(host.alloc) };
   let tag = str.format(ctx, "t${1}");
   let names = ["a", "b", "c"].mapCtx(ctx, fn(c, s) => tag.concat(c, s));
   let more = names.push(ctx, str.format(ctx, "d${4}"));
@@ -1574,7 +1574,7 @@ from "core/str" import * as str;
 export struct Row { key: Int, tag: Str }
 
 export fn main(host: NativeHost): Result<(), Str> {
-  let ctx = context { Allocator: alloc.generalPurpose() };
+  let ctx = context { Allocator: alloc.generalPurpose(host.alloc) };
   let rows = [
     Row { key: 1, tag: "a" }, Row { key: 0, tag: "b" }, Row { key: 1, tag: "c" },
     Row { key: 0, tag: "d" }, Row { key: 1, tag: "e" },
@@ -1625,7 +1625,7 @@ fn pick(xs: [Str], i: Int): Option<Str> {
 }
 
 export fn main(host: NativeHost): Result<(), Str> {
-  let ctx = context { Allocator: alloc.generalPurpose() };
+  let ctx = context { Allocator: alloc.generalPurpose(host.alloc) };
   let xs = [str.format(ctx, "a${1}"), str.format(ctx, "b${2}"), str.format(ctx, "c${3}")];
   let seen = list.range(ctx, 0, 4).map(ctx, fn(i) => pick(xs, i).withDefault("-")).join(ctx, "");
   let _ = io.println(host.stdout, seen).ignore();
@@ -1678,7 +1678,7 @@ fn wrap(s: Str): L0 {
 fn inner(x: L0): Str { x.a.a.a.a.a.a.a.a.a.s }
 
 export fn main(host: NativeHost): Result<(), Str> {
-  let ctx = context { Allocator: alloc.generalPurpose() };
+  let ctx = context { Allocator: alloc.generalPurpose(host.alloc) };
   let x = wrap(str.format(ctx, "deep ${10}"));
   let _ = io.println(host.stdout, inner(x)).ignore();
   .Ok(())

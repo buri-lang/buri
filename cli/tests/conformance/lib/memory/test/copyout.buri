@@ -364,7 +364,7 @@ test "a scope that answers nothing counted answers it anyway" {
 // answer is copied onto the caller's allocator, and the caller's allocator is
 // the platform's rather than a counting one, so nothing is charged for it.
 test "the copy out of a scope charges the caller nothing" {
-    let gp = alloc.generalPurpose();
+    let gp = alloc.generalPurpose(testing.alloc());
     let ctx = context {
         Allocator: gp,
     };
@@ -466,7 +466,7 @@ test "copyOut of a closure answers one that still reads its captures" {
 }
 
 test "copyOut charges the allocator nothing" {
-    let gp = alloc.generalPurpose();
+    let gp = alloc.generalPurpose(testing.alloc());
     let ctx = context {
         Allocator: gp,
     };

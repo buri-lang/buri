@@ -43,10 +43,10 @@ ui_counter: 52860 bytes artifact, 12913 generated
 ui_signals: 13718 bytes artifact, 8713 generated
 ui_styles: 55979 bytes artifact, 11740 generated
 ui_styles_dynamic: 55077 bytes artifact, 10203 generated
-ui_styles_handed: 65191 bytes artifact, 46038 generated
+ui_styles_handed: 65041 bytes artifact, 46000 generated
 ui_theme: 56082 bytes artifact, 14898 generated
 ui_theme_and_computed: 56600 bytes artifact, 9698 generated
 unused_closure: 3279 bytes artifact, 642 generated
 
-total: 633728 bytes artifact, 200882 generated
+total: 633578 bytes artifact, 200844 generated
 largest function: 12140 bytes, ui_animation/$tree_render

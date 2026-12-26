@@ -362,7 +362,7 @@ fn servedUsing<C: Allocator + Listen + Stdout + Tasks>(ctx: C): Bool {
 // -----------------------------------------------------------------------------
 
 test "a charge inside a scope reaches the scope and not the wrapped allocator" {
-    let gp = alloc.generalPurpose();
+    let gp = alloc.generalPurpose(testing.alloc());
     let ctx = context {
         Allocator: gp,
     };
@@ -383,7 +383,7 @@ test "a charge inside a scope reaches the scope and not the wrapped allocator" {
 
 test "a scope's own totals are the charges it took" {
     let ctx = context {
-        Allocator: alloc.generalPurpose(),
+        Allocator: alloc.generalPurpose(testing.alloc()),
     };
     let inside = alloc.scoped(ctx, fn(c) => {
         let _ = charge(c, 64);
@@ -394,7 +394,7 @@ test "a scope's own totals are the charges it took" {
 }
 
 test "two scopes over one context count separately" {
-    let gp = alloc.generalPurpose();
+    let gp = alloc.generalPurpose(testing.alloc());
     let ctx = context {
         Allocator: gp,
     };
@@ -412,7 +412,7 @@ test "two scopes over one context count separately" {
 }
 
 test "a scope inside a scope is a scope of its own" {
-    let gp = alloc.generalPurpose();
+    let gp = alloc.generalPurpose(testing.alloc());
     let ctx = context {
         Allocator: gp,
     };
@@ -436,7 +436,7 @@ test "a scope that outlives its body charges nothing" {
     // a charge afterwards moves no counter — a number that stops, never a use
     // of memory that has been given back.
     let ctx = context {
-        Allocator: alloc.generalPurpose(),
+        Allocator: alloc.generalPurpose(testing.alloc()),
     };
     let escaped = alloc.scoped(ctx, fn(c) => c);
     let after = charge(escaped, 512);
@@ -451,7 +451,7 @@ test "a scope that outlives its body charges nothing" {
 test "a scope forwards standard output" {
     let out = testing.stdout();
     let ctx = context {
-        Allocator: alloc.generalPurpose(),
+        Allocator: alloc.generalPurpose(testing.alloc()),
         Stdout: out,
     };
     let _ = alloc.scoped(ctx, fn(c) => printed(c));
@@ -461,7 +461,7 @@ test "a scope forwards standard output" {
 test "a scope forwards standard error" {
     let err = testing.stderr();
     let ctx = context {
-        Allocator: alloc.generalPurpose(),
+        Allocator: alloc.generalPurpose(testing.alloc()),
         Stderr: err,
     };
     let _ = alloc.scoped(ctx, fn(c) => warned(c));
@@ -470,7 +470,7 @@ test "a scope forwards standard error" {
 
 test "a scope forwards standard input" {
     let ctx = context {
-        Allocator: alloc.generalPurpose(),
+        Allocator: alloc.generalPurpose(testing.alloc()),
         Stdin: testing.stdin().lines(["one", "two"]),
     };
     assert.equal(alloc.scoped(ctx, fn(c) => firstLine(c)), "one");
@@ -478,7 +478,7 @@ test "a scope forwards standard input" {
 
 test "a scope forwards the filesystem" {
     let ctx = context {
-        Allocator: alloc.generalPurpose(),
+        Allocator: alloc.generalPurpose(testing.alloc()),
         FileSystemRead: testing.fs().files([("a", "A"), ("d/a", "DA"), ("/r/a", "RA")]),
     };
     assert.equal(alloc.scoped(ctx, fn(c) => readBack(c, "a")), "A");
@@ -498,13 +498,13 @@ test "a scope forwards every method of the filesystem" {
     // over one filesystem, and two `fs()` calls would be two filesystems.
     let bareDisk = testing.fs().files([("a", "A")]);
     let bare = context {
-        Allocator: alloc.generalPurpose(),
+        Allocator: alloc.generalPurpose(testing.alloc()),
         FileSystemRead: bareDisk,
         FileSystemWrite: bareDisk,
     };
     let wrappedDisk = testing.fs().files([("a", "A")]);
     let wrapped = context {
-        Allocator: alloc.generalPurpose(),
+        Allocator: alloc.generalPurpose(testing.alloc()),
         FileSystemRead: wrappedDisk,
         FileSystemWrite: wrappedDisk,
     };
@@ -521,7 +521,7 @@ test "a scope forwards the network" {
         .net()
         .respond(fn(_request) => .Ok(Response { status: 418, headers: [], body: [] }));
     let ctx = context {
-        Allocator: alloc.generalPurpose(),
+        Allocator: alloc.generalPurpose(testing.alloc()),
         Network: teapot,
     };
     assert.equal(alloc.scoped(ctx, fn(c) => status(c)), 418);
@@ -529,7 +529,7 @@ test "a scope forwards the network" {
 
 test "a scope forwards the clock" {
     let ctx = context {
-        Allocator: alloc.generalPurpose(),
+        Allocator: alloc.generalPurpose(testing.alloc()),
         Clock: testing.clock().at(1234),
     };
     assert.equal(alloc.scoped(ctx, fn(c) => ticked(c)), 1234);
@@ -539,11 +539,11 @@ test "a scope forwards randomness" {
     // Two contexts at one seed: the scoped draw and the bare draw are the same
     // number, which they could not be if the wrapper had answered.
     let bare = context {
-        Allocator: alloc.generalPurpose(),
+        Allocator: alloc.generalPurpose(testing.alloc()),
         Random: testing.rand().seed(7),
     };
     let wrapped = context {
-        Allocator: alloc.generalPurpose(),
+        Allocator: alloc.generalPurpose(testing.alloc()),
         Random: testing.rand().seed(7),
     };
     assert.equal(alloc.scoped(wrapped, fn(c) => rolled(c)), rolled(bare));
@@ -551,7 +551,7 @@ test "a scope forwards randomness" {
 
 test "a scope forwards the environment" {
     let ctx = context {
-        Allocator: alloc.generalPurpose(),
+        Allocator: alloc.generalPurpose(testing.alloc()),
         Environment: testing
             .env()
             .variables([("HOME", "/h")])
@@ -567,7 +567,7 @@ test "a scope forwards the process" {
     // it — so the claim here is that a `Scoped<C>` satisfies `Process` where `C`
     // does and the method is reachable through it by name.
     let ctx = context {
-        Allocator: alloc.generalPurpose(),
+        Allocator: alloc.generalPurpose(testing.alloc()),
         Process: testing.proc(),
     };
     assert.equal(alloc.scoped(ctx, fn(c) => exited(c)), 1);
@@ -578,7 +578,7 @@ test "a scope forwards tasks" {
     // otherwise — and the results are in the items' order whatever it
     // schedules, which is `Tasks`' own promise.
     let ctx = context {
-        Allocator: alloc.generalPurpose(),
+        Allocator: alloc.generalPurpose(testing.alloc()),
         Tasks: testing.tasks(),
     };
     assert.equal(alloc.scoped(ctx, fn(c) => indexed(c, [7, 9])), 116);
@@ -586,7 +586,7 @@ test "a scope forwards tasks" {
 
 test "a scope forwards sockets" {
     let ctx = context {
-        Allocator: alloc.generalPurpose(),
+        Allocator: alloc.generalPurpose(testing.alloc()),
         Sockets: Quiet {},
     };
     assert.equal(alloc.scoped(ctx, fn(c) => pushed(c)), 1);
@@ -616,7 +616,7 @@ test "a scope forwards listening" {
     // A real server through the wrapper: the bind is refused, and the refusal
     // comes back out through the scope.
     let ctx = context {
-        Allocator: alloc.generalPurpose(),
+        Allocator: alloc.generalPurpose(testing.alloc()),
         Listen: OneShot { binds: 0 },
         Tasks: testing.tasks(),
     };
@@ -627,7 +627,7 @@ test "a scope forwards listening onto a handler the loop calls" {
     // The handler runs inside the scope: it prints on the caller's stdout and
     // charges the scope's arena, and the caller's own allocator does not move.
     let out = testing.stdout();
-    let gp = alloc.generalPurpose();
+    let gp = alloc.generalPurpose(testing.alloc());
     let ctx = context {
         Allocator: gp,
         Listen: OneShot { binds: 1 },
@@ -645,13 +645,13 @@ test "a server answers the handler it is given" {
     // The context is the ordinary three now rather than the bare fake, because
     // `serve` fans its loop out and a fan-out needs somewhere to run.
     let ctx = context {
-        Allocator: alloc.generalPurpose(),
+        Allocator: alloc.generalPurpose(testing.alloc()),
         Listen: OneShot { binds: 1 },
         Tasks: testing.tasks(),
     };
     assert.isTrue(served(ctx));
     let refused = context {
-        Allocator: alloc.generalPurpose(),
+        Allocator: alloc.generalPurpose(testing.alloc()),
         Listen: OneShot { binds: 0 },
         Tasks: testing.tasks(),
     };
@@ -693,7 +693,7 @@ fn dispatch<C: Allocator + FileSystemRead + Stdout>(
 
 test "a request handler wrapped in a scope is an ordinary call" {
     let out = testing.stdout();
-    let gp = alloc.generalPurpose();
+    let gp = alloc.generalPurpose(testing.alloc());
     let ctx = context {
         Allocator: gp,
         FileSystemRead: testing.fs().files([("index.html", "<p>")]),
@@ -732,7 +732,7 @@ fn zeroIs(n: Int): Bool {
 
 test "a false copied across from a match stays false" {
     let ctx = context {
-        Allocator: alloc.generalPurpose(),
+        Allocator: alloc.generalPurpose(testing.alloc()),
     };
     let n = list.range(ctx, 0, 5).length() - 5;
     assert.isFalse(alloc.copyAcross(zeroIs(n)));
