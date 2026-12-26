@@ -1327,18 +1327,9 @@ impl State {
                 return Some(Proof::TransLe(Box::new(sum), Box::new(swap)));
             }
         }
+        // Swapped additive monotonicity: `0 <= x && a <= y => a <= x + y`.
+        // (`a <= x && 0 <= y` is already handled by the `collect_eq_class(b)` loop above.)
         if let Term::Add(x, y) = b {
-            if let (Some(pa), Some(p0)) = (
-                self.prove_le_d(a, x, next),
-                self.prove_le_d(&Term::Const(0), y, next),
-            ) {
-                let norm = Proof::EqToLe(Box::new(Proof::LinearNorm(
-                    a.clone(),
-                    Term::add(a.clone(), Term::Const(0)),
-                )));
-                let sum = Proof::AddLe(Box::new(pa), Box::new(p0));
-                return Some(Proof::TransLe(Box::new(norm), Box::new(sum)));
-            }
             if let (Some(p0), Some(pa)) = (
                 self.prove_le_d(&Term::Const(0), x, next),
                 self.prove_le_d(a, y, next),
