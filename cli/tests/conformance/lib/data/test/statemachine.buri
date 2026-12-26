@@ -858,7 +858,10 @@ test "action-labelled exploration records distinct actions that reach the same s
     statemachine.assertTraceConforms(ctx, good, v.trace);
     let mismatch = assert.err(statemachine.checkTrace(ctx, faulty, v.trace));
     assert.equal(mismatch.step, 3);
-    assert.equal(mismatch.action, .Some(.Reset));
+    match (mismatch.action) {
+        .Some(a) => assert.equal(a, .Reset),
+        .None => assert.isTrue(false),
+    };
     assert.isFalse(mismatch.internalStep);
     assert.equal(mismatch.observed, StopwatchState { running: false, elapsed: 5 });
     assert.equal(mismatch.allowed, [StopwatchState { running: false, elapsed: 0 }]);
@@ -894,7 +897,10 @@ test "saved failing trace replays as a regression test without rerunning search"
     statemachine.assertTraceConforms(ctx, faulty, pauseTrace);
     let mismatch = assert.err(statemachine.checkTrace(ctx, faulty, resetTrace));
     assert.equal(mismatch.step, 3);
-    assert.equal(mismatch.action, .Some(.Reset));
+    match (mismatch.action) {
+        .Some(a) => assert.equal(a, .Reset),
+        .None => assert.isTrue(false),
+    };
     assert.equal(mismatch.observed, StopwatchState { running: false, elapsed: 5 });
     assert.equal(mismatch.allowed, [StopwatchState { running: false, elapsed: 0 }]);
 }
@@ -924,7 +930,10 @@ test "explicit internal steps leave abstract state unchanged and reject observab
     let leaky = stopwatchAdapter(applyLeakyInternalStopwatch);
     let mismatch = assert.err(statemachine.checkTrace(ctx, leaky, trace));
     assert.equal(mismatch.step, 2);
-    assert.equal(mismatch.action, .Some(.FlushDisplay));
+    match (mismatch.action) {
+        .Some(a) => assert.equal(a, .FlushDisplay),
+        .None => assert.isTrue(false),
+    };
     assert.isTrue(mismatch.internalStep);
     assert.equal(mismatch.observed, StopwatchState { running: true, elapsed: 1 });
     assert.equal(mismatch.allowed, [StopwatchState { running: true, elapsed: 0 }]);
@@ -1039,7 +1048,10 @@ test "nondeterministic model retains all matching successors until observations 
     // An invalid completion code (500) fails and reports both allowed alternatives.
     let mismatch = assert.err(statemachine.checkTrace(ctx, routeAdapter(500), trace));
     assert.equal(mismatch.step, 2);
-    assert.equal(mismatch.action, .Some(.Complete));
+    match (mismatch.action) {
+        .Some(a) => assert.equal(a, .Complete),
+        .None => assert.isTrue(false),
+    };
     assert.equal(mismatch.observed, .Finished(500));
     assert.equal(mismatch.allowed, [.Finished(200), .Finished(202)]);
 
@@ -1051,7 +1063,10 @@ test "nondeterministic model retains all matching successors until observations 
         }),
     );
     assert.equal(disallowed.step, 1);
-    assert.equal(disallowed.action, .Some(.Complete));
+    match (disallowed.action) {
+        .Some(a) => assert.equal(a, .Complete),
+        .None => assert.isTrue(false),
+    };
     assert.equal(disallowed.allowed, list.empty<RouteObs>());
 }
 
@@ -1136,7 +1151,10 @@ test "reusable adapter accepts external traces with initial conditions and choic
         statemachine.checkTrace(ctx, badInitAdapter, externalTrace),
     );
     assert.equal(initMismatch.step, 0);
-    assert.equal(initMismatch.action, .None);
+    match (initMismatch.action) {
+        .None => (),
+        .Some(_) => assert.isTrue(false),
+    };
     assert.equal(initMismatch.observed, 11);
     assert.equal(initMismatch.allowed, [10]);
 }
@@ -1157,7 +1175,9 @@ test "action-labelled exploration covers limits, invariant violations, and trace
     let zeroLimit = assert.ok(
         statemachine.runActions(ctx, ActionSpec {
             initialState: zero,
-            steps: fn(_c, s) => [ActionStep { action: StopwatchAction.Start, state: s }],
+            steps: fn(_c, s) => {
+                [ActionStep { action: StopwatchAction.Start, state: s }]
+            },
             stateKey: fn(_c, s) => s,
             maxStates: 0,
             maxDepth: 5,
@@ -1172,7 +1192,9 @@ test "action-labelled exploration covers limits, invariant violations, and trace
     let initFail = assert.err(
         statemachine.runActions(ctx, ActionSpec {
             initialState: zero,
-            steps: fn(_c, s) => [ActionStep { action: StopwatchAction.Start, state: s }],
+            steps: fn(_c, s) => {
+                [ActionStep { action: StopwatchAction.Start, state: s }]
+            },
             stateKey: fn(_c, s) => s,
             maxStates: 10,
             maxDepth: 5,
@@ -1187,12 +1209,14 @@ test "action-labelled exploration covers limits, invariant violations, and trace
     let depthLimit = assert.ok(
         statemachine.runActions(ctx, ActionSpec {
             initialState: zero,
-            steps: fn(_c, s) => [
-                ActionStep {
-                    action: StopwatchAction.Tick(1),
-                    state: StopwatchState { running: true, elapsed: s.elapsed + 1 },
-                },
-            ],
+            steps: fn(_c, s) => {
+                [
+                    ActionStep {
+                        action: StopwatchAction.Tick(1),
+                        state: StopwatchState { running: true, elapsed: s.elapsed + 1 },
+                    },
+                ]
+            },
             stateKey: fn(_c, s) => s,
             maxStates: 20,
             maxDepth: 1,
@@ -1207,12 +1231,14 @@ test "action-labelled exploration covers limits, invariant violations, and trace
     let stateLimit = assert.ok(
         statemachine.runActions(ctx, ActionSpec {
             initialState: zero,
-            steps: fn(_c, s) => [
-                ActionStep {
-                    action: StopwatchAction.Tick(1),
-                    state: StopwatchState { running: true, elapsed: s.elapsed + 1 },
-                },
-            ],
+            steps: fn(_c, s) => {
+                [
+                    ActionStep {
+                        action: StopwatchAction.Tick(1),
+                        state: StopwatchState { running: true, elapsed: s.elapsed + 1 },
+                    },
+                ]
+            },
             stateKey: fn(_c, s) => s,
             maxStates: 2,
             maxDepth: 10,
@@ -1227,12 +1253,14 @@ test "action-labelled exploration covers limits, invariant violations, and trace
     let stepStateFail = assert.err(
         statemachine.runActions(ctx, ActionSpec {
             initialState: zero,
-            steps: fn(_c, s) => [
-                ActionStep {
-                    action: StopwatchAction.Tick(1),
-                    state: StopwatchState { running: true, elapsed: s.elapsed + 1 },
-                },
-            ],
+            steps: fn(_c, s) => {
+                [
+                    ActionStep {
+                        action: StopwatchAction.Tick(1),
+                        state: StopwatchState { running: true, elapsed: s.elapsed + 1 },
+                    },
+                ]
+            },
             stateKey: fn(_c, s) => s,
             maxStates: 10,
             maxDepth: 5,
@@ -1280,15 +1308,19 @@ test "trace replay deduplicates keys and observations and handles internal steps
 
     let swInitBad = TraceAdapter {
         implementation: Implementation {
-            init: fn(_c, _init: StopwatchState) => altA,
+            init: fn(_c, _init: StopwatchState) => {
+                StopwatchState { running: true, elapsed: 99 }
+            },
             apply: fn(_c, s: StopwatchState, _a: StopwatchAction) => s,
             observe: fn(_c, s: StopwatchState) => s,
         },
         model: Model {
-            initialStates: fn(_c, _init: StopwatchState) => [altA, altB],
+            initialStates: fn(_c, _init: StopwatchState) => [zero, altA, altB],
             step: fn(_c, s: StopwatchState, _a: StopwatchAction) => [s],
             stateKey: fn(_c, s: StopwatchState) => s,
-            observe: fn(_c, _s: StopwatchState) => zero,
+            observe: fn(_c, s: StopwatchState) => {
+                if (s == zero) { zero } else { altB }
+            },
             isInternal: fn(_a: StopwatchAction) => false,
         },
     };
@@ -1299,7 +1331,7 @@ test "trace replay deduplicates keys and observations and handles internal steps
         }),
     );
     assert.equal(swMismatch.step, 0);
-    assert.equal(swMismatch.allowed, [zero]);
+    assert.equal(swMismatch.allowed, [zero, altB]);
 
     // Route model: initial mismatch with duplicate keys & duplicate obs, plus internal step.
     let routeInitBad = TraceAdapter {
@@ -1309,11 +1341,9 @@ test "trace replay deduplicates keys and observations and handles internal steps
             observe: fn(_c, s: RouteObs) => s,
         },
         model: Model {
-            initialStates: fn(_c, _init: ()) => [
-                RouteModel.PendingPrimary,
-                .PendingPrimary,
-                .PendingFallback,
-            ],
+            initialStates: fn(_c, _init: ()) => {
+                [RouteModel.PendingPrimary, .PendingPrimary, .PendingFallback]
+            },
             step: fn(_c, s: RouteModel, _a: RouteAction) => [s],
             stateKey: fn(_c, s: RouteModel) => s,
             observe: fn(_c, s: RouteModel) => routeObserve(s),
@@ -1352,25 +1382,24 @@ test "trace replay deduplicates keys and observations and handles internal steps
     // Wallet model: internal step, frontier growth, duplicate keys, step mismatch with duplicate obs.
     let walletNondet = TraceAdapter {
         implementation: Implementation {
-            init: fn(_c, init: ChoiceInit) => WalletState { balance: init.startBalance },
+            init: fn(_c, init: ChoiceInit) => {
+                WalletState { balance: init.startBalance }
+            },
             apply: fn(_c, s: WalletState, a: ChoiceAction) => {
-                if (a.amount == 99) {
-                    WalletState { balance: 99 }
-                } else {
-                    s
-                }
+                if (a.amount == 99) { WalletState { balance: 99 } } else { s }
             },
             observe: fn(_c, s: WalletState) => s.balance,
         },
         model: Model {
-            initialStates: fn(_c, init: ChoiceInit) => [
-                WalletState { balance: init.startBalance },
-                WalletState { balance: init.startBalance },
-            ],
-            step: fn(_c, s: WalletState, _a: ChoiceAction) => [
-                s,
-                WalletState { balance: s.balance + 1 },
-            ],
+            initialStates: fn(_c, init: ChoiceInit) => {
+                [
+                    WalletState { balance: init.startBalance },
+                    WalletState { balance: init.startBalance },
+                ]
+            },
+            step: fn(_c, s: WalletState, _a: ChoiceAction) => {
+                [s, WalletState { balance: s.balance + 1 }]
+            },
             stateKey: fn(_c, s: WalletState) => s,
             observe: fn(_c, _s: WalletState) => 10,
             isInternal: fn(a: ChoiceAction) => !a.retryChoice,
