@@ -773,7 +773,7 @@ pub(crate) fn shift_expr(e: &mut Expr, shift: &Shift<LocalId>) {
     match &mut e.kind {
         ExprKind::Block { stmts, .. } => {
             for s in stmts.iter_mut() {
-                if let Stmt::Let { pattern, .. } = s {
+                if let Some((pattern, _)) = s.as_let_mut() {
                     shift_pattern(pattern, shift);
                 }
             }
@@ -820,7 +820,7 @@ fn mentioned(e: &Expr, out: &mut std::collections::HashSet<u32>) {
         }
         if let ExprKind::Block { stmts, .. } = &e.kind {
             for s in stmts {
-                if let Stmt::Let { pattern, .. } = s {
+                if let Some((pattern, _)) = s.as_let() {
                     let mut b = Vec::new();
                     pattern.binds(&mut b);
                     out.extend(b.iter().map(|l| l.index() as u32));
