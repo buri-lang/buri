@@ -4,7 +4,8 @@ from "core/list" import * as list;
 from "core/testing/assert" import * as assert;
 from "core/testing/statemachine" import * as statemachine;
 from "core/testing/statemachine" import {
-    ActionSpec, ActionStep, Implementation, Model, Spec, Trace, TraceAdapter,
+    ActionSpec, ActionStep, Fairness, Implementation, Liveness, LivenessSpec, Model,
+    Spec, Trace, TraceAdapter,
 };
 from "platform/effect" import { Allocator };
 from "platform/effect/testing" import { alloc };
@@ -1423,4 +1424,723 @@ test "trace replay deduplicates keys and observations and handles internal steps
     );
     assert.equal(walletMismatch.step, 1);
     assert.equal(walletMismatch.allowed, [10]);
+}
+
+// --- Liveness and fairness ----------------------------------------------------
+
+derive Equal, Hash, Show for ServiceState;
+enum ServiceState {
+    Idle,
+    Pending,
+    Paused,
+    Done,
+    Stuck,
+}
+
+fn waitOrServeSteps(s: ServiceState): [(Str, ServiceState)] {
+    match (s) {
+        .Idle => [("request", .Pending)],
+        .Pending => [("wait", .Pending), ("serve", .Done)],
+        _ => [],
+    }
+}
+
+fn flappingServiceSteps(s: ServiceState): [(Str, ServiceState)] {
+    match (s) {
+        .Idle => [("request", .Pending)],
+        .Pending => [("pause", .Paused), ("serve", .Done)],
+        .Paused => [("resume", .Pending)],
+        _ => [],
+    }
+}
+
+test "scheduling case 1: without fairness, waiting forever starves a pending request" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let failure = assert.err(
+        statemachine.runLiveness(ctx, LivenessSpec {
+            initialState: ServiceState.Idle,
+            steps: fn(_c, s) => waitOrServeSteps(s),
+            stateKey: fn(_c, s) => s,
+            maxStates: 20,
+            maxDepth: 20,
+            invariants: [],
+            stepInvariants: [],
+            fairness: [],
+            liveness: [
+                .EventuallyResponse(
+                    "pending eventually served",
+                    fn(s) => s == .Pending,
+                    fn(s) => s == .Done,
+                ),
+            ],
+        }),
+    );
+    match (failure) {
+        .Liveness(v) => {
+            assert.equal(v.kind, .EventuallyResponse);
+            assert.equal(v.name, "pending eventually served");
+            assert.equal(v.initialState, .Idle);
+            assert.isFalse(v.deadlock);
+            assert.equal(v.stem, [ActionStep { action: "request", state: .Pending }]);
+            assert.equal(v.cycle, [ActionStep { action: "wait", state: .Pending }]);
+        },
+        _ => assert.isTrue(false),
+    }
+}
+
+test "scheduling case 2: weak fairness on serve guarantees a continuously enabled request finishes" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let summary = statemachine.exploreLivenessSummary(ctx, LivenessSpec {
+        initialState: ServiceState.Idle,
+        steps: fn(_c, s) => waitOrServeSteps(s),
+        stateKey: fn(_c, s) => s,
+        maxStates: 20,
+        maxDepth: 20,
+        invariants: [],
+        stepInvariants: [],
+        fairness: [.Weak("serve")],
+        liveness: [
+            .EventuallyResponse(
+                "pending eventually served",
+                fn(s) => s == .Pending,
+                fn(s) => s == .Done,
+            ),
+        ],
+    });
+    assert.equal(summary.statesExplored, 3);
+    assert.equal(summary.transitionsChecked, 3);
+    assert.isFalse(summary.hitStateLimit);
+    assert.isFalse(summary.hitDepthLimit);
+}
+
+test "scheduling case 3: repeated disable/re-enable fails under weak fairness and passes under strong fairness" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    // Under weak fairness on "serve", pausing disables "serve" at Paused so
+    // Pending --pause--> Paused --resume--> Pending is a fair starving cycle.
+    let failure = assert.err(
+        statemachine.runLiveness(ctx, LivenessSpec {
+            initialState: ServiceState.Idle,
+            steps: fn(_c, s) => flappingServiceSteps(s),
+            stateKey: fn(_c, s) => s,
+            maxStates: 20,
+            maxDepth: 20,
+            invariants: [],
+            stepInvariants: [],
+            fairness: [.Weak("serve")],
+            liveness: [
+                .EventuallyResponse(
+                    "pending eventually served",
+                    fn(s) => s == .Pending,
+                    fn(s) => s == .Done,
+                ),
+            ],
+        }),
+    );
+    match (failure) {
+        .Liveness(v) => {
+            assert.equal(v.kind, .EventuallyResponse);
+            assert.equal(v.name, "pending eventually served");
+            assert.equal(v.initialState, .Idle);
+            assert.isFalse(v.deadlock);
+            assert.equal(v.stem, [ActionStep { action: "request", state: .Pending }]);
+            assert.equal(v.cycle, [
+                ActionStep { action: "pause", state: .Paused },
+                ActionStep { action: "resume", state: .Pending },
+            ]);
+        },
+        _ => assert.isTrue(false),
+    };
+
+    // Under strong fairness on "serve", "serve" is enabled infinitely often
+    // along the cycle (at Pending) and therefore must eventually run.
+    statemachine.exploreLiveness(ctx, LivenessSpec {
+        initialState: ServiceState.Idle,
+        steps: fn(_c, s) => flappingServiceSteps(s),
+        stateKey: fn(_c, s) => s,
+        maxStates: 20,
+        maxDepth: 20,
+        invariants: [],
+        stepInvariants: [],
+        fairness: [.Strong("serve")],
+        liveness: [
+            .EventuallyResponse(
+                "pending eventually served",
+                fn(s) => s == .Pending,
+                fn(s) => s == .Done,
+            ),
+        ],
+    });
+}
+
+test "participant action groups support WeakAny and StrongAny fairness" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    // Worker participant can finish via either "worker:fast" or "worker:slow".
+    let weakFail = assert.err(
+        statemachine.runLiveness(ctx, LivenessSpec {
+            initialState: ServiceState.Idle,
+            steps: fn(_c, s) => {
+                match (s) {
+                    .Idle => [("request", .Pending)],
+                    .Pending => [("pause", .Paused), ("worker:fast", .Done)],
+                    .Paused => [("resume", .Pending)],
+                    _ => [],
+                }
+            },
+            stateKey: fn(_c, s) => s,
+            maxStates: 20,
+            maxDepth: 20,
+            invariants: [],
+            stepInvariants: [],
+            fairness: [.WeakAny(["worker:fast", "worker:slow"])],
+            liveness: [
+                .EventuallyResponse("served", fn(s) => s == .Pending, fn(s) => {
+                    s == .Done
+                }),
+            ],
+        }),
+    );
+    match (weakFail) {
+        .Liveness(v) => assert.isFalse(v.deadlock),
+        _ => assert.isTrue(false),
+    };
+
+    statemachine.exploreLiveness(ctx, LivenessSpec {
+        initialState: ServiceState.Idle,
+        steps: fn(_c, s) => {
+            match (s) {
+                .Idle => [("request", .Pending)],
+                .Pending => [("pause", .Paused), ("worker:fast", .Done)],
+                .Paused => [("resume", .Pending)],
+                _ => [],
+            }
+        },
+        stateKey: fn(_c, s) => s,
+        maxStates: 20,
+        maxDepth: 20,
+        invariants: [],
+        stepInvariants: [],
+        fairness: [.StrongAny(["worker:fast", "worker:slow"])],
+        liveness: [
+            .EventuallyResponse("served", fn(s) => s == .Pending, fn(s) => s == .Done),
+        ],
+    });
+
+    // When a participant always has at least one action enabled across states,
+    // WeakAny is sufficient.
+    statemachine.exploreLiveness(ctx, LivenessSpec {
+        initialState: ServiceState.Pending,
+        steps: fn(_c, s) => {
+            match (s) {
+                .Pending => [("flip", .Paused), ("worker:fast", .Done)],
+                .Paused => [("flip", .Pending), ("worker:slow", .Done)],
+                _ => [],
+            }
+        },
+        stateKey: fn(_c, s) => s,
+        maxStates: 20,
+        maxDepth: 20,
+        invariants: [],
+        stepInvariants: [],
+        fairness: [.WeakAny(["worker:fast", "worker:slow"])],
+        liveness: [
+            .EventuallyResponse("served", fn(s) => s == .Pending, fn(s) => s == .Done),
+        ],
+    });
+}
+
+test "eventual stabilization passes when fair executions settle and fails with lasso on oscillation" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    // Machine can settle into Done (which self-loops as "idle"), or stay in
+    // Pending/Paused oscillating. Under weak fairness on "serve", it must
+    // stabilize in Done.
+    statemachine.exploreLiveness(ctx, LivenessSpec {
+        initialState: ServiceState.Idle,
+        steps: fn(_c, s) => {
+            match (s) {
+                .Idle => [("request", .Pending)],
+                .Pending => [("wait", .Pending), ("serve", .Done)],
+                .Done => [("idle", .Done)],
+                _ => [],
+            }
+        },
+        stateKey: fn(_c, s) => s,
+        maxStates: 20,
+        maxDepth: 20,
+        invariants: [],
+        stepInvariants: [],
+        fairness: [.Weak("serve")],
+        liveness: [.EventuallyAlways("settles done", fn(s) => s == .Done)],
+    });
+
+    // Oscillating between Done and Pending fails EventuallyAlways(s == .Done)
+    // even though Done is visited on every loop.
+    let failure = assert.err(
+        statemachine.runLiveness(ctx, LivenessSpec {
+            initialState: ServiceState.Idle,
+            steps: fn(_c, s) => {
+                match (s) {
+                    .Idle => [("start", .Pending)],
+                    .Pending => [("finish", .Done)],
+                    .Done => [("reopen", .Pending)],
+                    _ => [],
+                }
+            },
+            stateKey: fn(_c, s) => s,
+            maxStates: 20,
+            maxDepth: 20,
+            invariants: [],
+            stepInvariants: [],
+            fairness: [],
+            liveness: [.EventuallyAlways("stays done", fn(s) => s == .Done)],
+        }),
+    );
+    match (failure) {
+        .Liveness(v) => {
+            assert.equal(v.kind, .EventuallyAlways);
+            assert.equal(v.name, "stays done");
+            assert.equal(v.initialState, .Idle);
+            assert.isFalse(v.deadlock);
+            assert.equal(v.stem, [ActionStep { action: "start", state: .Pending }]);
+            assert.equal(v.cycle, [
+                ActionStep { action: "finish", state: .Done },
+                ActionStep { action: "reopen", state: .Pending },
+            ]);
+        },
+        _ => assert.isTrue(false),
+    }
+}
+
+test "terminal deadlock states fail unfulfilled liveness even under fairness and pass when satisfied" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    // Reaching Stuck (no outgoing transitions) after Pending violates
+    // EventuallyResponse even with Strong("serve"), because no action is enabled
+    // at Stuck.
+    let respDeadlock = assert.err(
+        statemachine.runLiveness(ctx, LivenessSpec {
+            initialState: ServiceState.Idle,
+            steps: fn(_c, s) => {
+                match (s) {
+                    .Idle => [("request", .Pending)],
+                    .Pending => [("crash", .Stuck), ("serve", .Done)],
+                    _ => [],
+                }
+            },
+            stateKey: fn(_c, s) => s,
+            maxStates: 20,
+            maxDepth: 20,
+            invariants: [],
+            stepInvariants: [],
+            fairness: [.Strong("serve")],
+            liveness: [
+                .EventuallyResponse(
+                    "served despite crash",
+                    fn(s) => s == .Pending,
+                    fn(s) => s == .Done,
+                ),
+            ],
+        }),
+    );
+    match (respDeadlock) {
+        .Liveness(v) => {
+            assert.equal(v.kind, .EventuallyResponse);
+            assert.isTrue(v.deadlock);
+            assert.equal(v.cycle, []);
+            assert.equal(v.stem, [
+                ActionStep { action: "request", state: .Pending },
+                ActionStep { action: "crash", state: .Stuck },
+            ]);
+        },
+        _ => assert.isTrue(false),
+    };
+
+    // Terminal state where predicate is false fails EventuallyAlways.
+    let stabDeadlock = assert.err(
+        statemachine.runLiveness(ctx, LivenessSpec {
+            initialState: ServiceState.Idle,
+            steps: fn(_c, s) => {
+                match (s) {
+                    .Idle => [("halt", .Stuck)],
+                    _ => [],
+                }
+            },
+            stateKey: fn(_c, s) => s,
+            maxStates: 20,
+            maxDepth: 20,
+            invariants: [],
+            stepInvariants: [],
+            fairness: [],
+            liveness: [.EventuallyAlways("reaches done", fn(s) => s == .Done)],
+        }),
+    );
+    match (stabDeadlock) {
+        .Liveness(v) => {
+            assert.equal(v.kind, .EventuallyAlways);
+            assert.isTrue(v.deadlock);
+            assert.equal(v.cycle, []);
+            assert.equal(v.stem, [ActionStep { action: "halt", state: .Stuck }]);
+        },
+        _ => assert.isTrue(false),
+    };
+
+    // Terminal state where predicate is true satisfies EventuallyAlways.
+    statemachine.exploreLiveness(ctx, LivenessSpec {
+        initialState: ServiceState.Idle,
+        steps: fn(_c, s) => {
+            match (s) {
+                .Idle => [("finish", .Done)],
+                _ => [],
+            }
+        },
+        stateKey: fn(_c, s) => s,
+        maxStates: 20,
+        maxDepth: 20,
+        invariants: [],
+        stepInvariants: [],
+        fairness: [],
+        liveness: [.EventuallyAlways("reaches done", fn(s) => s == .Done)],
+    });
+}
+
+test "multiple fairness constraints produce a witness cycle satisfying every active constraint" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    // Pending has "tick" (keeps Pending), "wait" (keeps Pending), and "serve" (to Done).
+    // With Weak("tick") only, waiting forever without ticking is unfair, so the
+    // reported starving cycle must include "tick".
+    let failure = assert.err(
+        statemachine.runLiveness(ctx, LivenessSpec {
+            initialState: ServiceState.Pending,
+            steps: fn(_c, s) => {
+                match (s) {
+                    .Pending => {
+                        [("wait", .Pending), ("tick", .Pending), ("serve", .Done)]
+                    },
+                    _ => [],
+                }
+            },
+            stateKey: fn(_c, s) => s,
+            maxStates: 20,
+            maxDepth: 20,
+            invariants: [],
+            stepInvariants: [],
+            fairness: [.Weak("tick")],
+            liveness: [
+                .EventuallyResponse("served", fn(s) => s == .Pending, fn(s) => {
+                    s == .Done
+                }),
+            ],
+        }),
+    );
+    match (failure) {
+        .Liveness(v) => {
+            assert.isFalse(v.deadlock);
+            assert.equal(v.stem, []);
+            assert.equal(v.cycle, [ActionStep { action: "tick", state: .Pending }]);
+        },
+        _ => assert.isTrue(false),
+    }
+}
+
+fn linearServiceSteps(s: ServiceState): [(Str, ServiceState)] {
+    match (s) {
+        .Idle => [("s1", .Pending)],
+        .Pending => [("s2", .Paused)],
+        .Paused => [("s3", .Stuck)],
+        .Stuck => [("s4", .Done)],
+        .Done => [],
+    }
+}
+
+test "incomplete exploration reports Incomplete instead of claiming liveness holds" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+
+    // maxStates <= 0
+    let zeroStates = assert.err(
+        statemachine.runLiveness(ctx, LivenessSpec {
+            initialState: ServiceState.Idle,
+            steps: fn(_c, s) => linearServiceSteps(s),
+            stateKey: fn(_c, s) => s,
+            maxStates: 0,
+            maxDepth: 10,
+            invariants: [],
+            stepInvariants: [],
+            fairness: [],
+            liveness: [.EventuallyAlways("reaches done", fn(s) => s == .Done)],
+        }),
+    );
+    match (zeroStates) {
+        .Incomplete(summary) => {
+            assert.isTrue(summary.hitStateLimit);
+            assert.isFalse(summary.hitDepthLimit);
+        },
+        _ => assert.isTrue(false),
+    };
+
+    // maxStates prevents exhausting the graph
+    let cappedStates = assert.err(
+        statemachine.runLiveness(ctx, LivenessSpec {
+            initialState: ServiceState.Idle,
+            steps: fn(_c, s) => linearServiceSteps(s),
+            stateKey: fn(_c, s) => s,
+            maxStates: 3,
+            maxDepth: 10,
+            invariants: [],
+            stepInvariants: [],
+            fairness: [],
+            liveness: [.EventuallyAlways("reaches done", fn(s) => s == .Done)],
+        }),
+    );
+    match (cappedStates) {
+        .Incomplete(summary) => {
+            assert.equal(summary.statesExplored, 3);
+            assert.isTrue(summary.hitStateLimit);
+        },
+        _ => assert.isTrue(false),
+    };
+
+    // maxDepth prevents exhausting the graph
+    let cappedDepth = assert.err(
+        statemachine.runLiveness(ctx, LivenessSpec {
+            initialState: ServiceState.Idle,
+            steps: fn(_c, s) => linearServiceSteps(s),
+            stateKey: fn(_c, s) => s,
+            maxStates: 20,
+            maxDepth: 2,
+            invariants: [],
+            stepInvariants: [],
+            fairness: [],
+            liveness: [.EventuallyAlways("reaches done", fn(s) => s == .Done)],
+        }),
+    );
+    match (cappedDepth) {
+        .Incomplete(summary) => {
+            assert.isFalse(summary.hitStateLimit);
+            assert.isTrue(summary.hitDepthLimit);
+        },
+        _ => assert.isTrue(false),
+    }
+}
+
+test "runLiveness still reports safety violations before liveness analysis" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    // Initial invariant failure
+    let initFail = assert.err(
+        statemachine.runLiveness(ctx, LivenessSpec {
+            initialState: ServiceState.Idle,
+            steps: fn(_c, _s) => [],
+            stateKey: fn(_c, s) => s,
+            maxStates: 10,
+            maxDepth: 10,
+            invariants: [("not idle", fn(s) => s != .Idle)],
+            stepInvariants: [],
+            fairness: [],
+            liveness: [.EventuallyAlways("done", fn(s) => s == .Done)],
+        }),
+    );
+    match (initFail) {
+        .Safety(v) => {
+            assert.equal(v.kind, .Invariant);
+            assert.equal(v.depth, 0);
+        },
+        _ => assert.isTrue(false),
+    };
+
+    // Reachable state invariant failure
+    let stateFail = assert.err(
+        statemachine.runLiveness(ctx, LivenessSpec {
+            initialState: ServiceState.Idle,
+            steps: fn(_c, s) => {
+                match (s) {
+                    .Idle => [("start", .Pending)],
+                    .Pending => [("fail", .Stuck)],
+                    _ => [],
+                }
+            },
+            stateKey: fn(_c, s) => s,
+            maxStates: 10,
+            maxDepth: 10,
+            invariants: [("never stuck", fn(s) => s != .Stuck)],
+            stepInvariants: [("ok", fn(_a, _b) => true)],
+            fairness: [],
+            liveness: [.EventuallyAlways("done", fn(s) => s == .Done)],
+        }),
+    );
+    match (stateFail) {
+        .Safety(v) => {
+            assert.equal(v.kind, .Invariant);
+            assert.equal(v.depth, 2);
+        },
+        _ => assert.isTrue(false),
+    };
+
+    // Step invariant failure
+    let stepFail = assert.err(
+        statemachine.runLiveness(ctx, LivenessSpec {
+            initialState: ServiceState.Idle,
+            steps: fn(_c, s) => {
+                match (s) {
+                    .Idle => [("start", .Pending)],
+                    .Pending => [("reset", .Idle)],
+                    _ => [],
+                }
+            },
+            stateKey: fn(_c, s) => s,
+            maxStates: 10,
+            maxDepth: 10,
+            invariants: [("never stuck", fn(s) => s != .Stuck)],
+            stepInvariants: [("no reset to idle", fn(_a, b) => b != .Idle)],
+            fairness: [],
+            liveness: [.EventuallyAlways("done", fn(s) => s == .Done)],
+        }),
+    );
+    match (stepFail) {
+        .Safety(v) => {
+            assert.equal(v.kind, .StepInvariant);
+            assert.equal(v.name, "no reset to idle");
+            assert.equal(v.trace, [ServiceState.Idle, .Pending, .Idle]);
+        },
+        _ => assert.isTrue(false),
+    }
+}
+
+test "liveness edge cases: vacuous response, strong fairness pruning with remaining cycle, and walk reuse" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    assert.isFalse(statemachine.LivenessKind.EventuallyResponse == .EventuallyAlways);
+    assert.isFalse(statemachine.LivenessKind.EventuallyAlways == .EventuallyResponse);
+
+    // Vacuous EventuallyResponse (trigger never fires) + diamond graph (Kosaraju duplicate stack push).
+    let vacuous = assert.ok(
+        statemachine.runLiveness(ctx, LivenessSpec {
+            initialState: ServiceState.Idle,
+            steps: fn(_c, s) => {
+                match (s) {
+                    .Idle => [("a", .Pending), ("b", .Paused)],
+                    .Pending => [("join", .Done)],
+                    .Paused => [("join", .Done)],
+                    .Done => [],
+                    .Stuck => [],
+                }
+            },
+            stateKey: fn(_c, s) => s,
+            maxStates: 10,
+            maxDepth: 10,
+            invariants: [],
+            stepInvariants: [],
+            fairness: [],
+            liveness: [
+                .EventuallyResponse("never triggered", fn(s) => s == .Stuck, fn(s) => {
+                    s == .Done
+                }),
+            ],
+        }),
+    );
+    assert.equal(vacuous.statesExplored, 4);
+
+    // Strong fairness prunes Pending (where "serve" is enabled), leaving fair sub-SCC Paused <-> Stuck.
+    let prunedSub = assert.err(
+        statemachine.runLiveness(ctx, LivenessSpec {
+            initialState: ServiceState.Pending,
+            steps: fn(_c, s) => {
+                match (s) {
+                    .Pending => [("serve", .Done), ("pause", .Paused)],
+                    .Paused => [("stall", .Stuck), ("resume", .Pending)],
+                    .Stuck => [("unstick", .Paused)],
+                    _ => [],
+                }
+            },
+            stateKey: fn(_c, s) => s,
+            maxStates: 20,
+            maxDepth: 20,
+            invariants: [],
+            stepInvariants: [],
+            fairness: [.Strong("serve")],
+            liveness: [.EventuallyAlways("done", fn(s) => s == .Done)],
+        }),
+    );
+    match (prunedSub) {
+        .Liveness(v) => {
+            assert.isFalse(v.deadlock);
+            assert.greaterThan(v.cycle.length(), 0);
+        },
+        _ => assert.isTrue(false),
+    };
+
+    // Walk reuse: satisfying Weak("b") traverses "a" (stepsMatchFairness true),
+    // and Weak("never") is disabled at entry (visitedHasDisabledVertex true),
+    // while Pending has parallel edges to Paused + edge leaving SCC to Done + 3-cycle BFS back-edge.
+    let walkReuse = assert.err(
+        statemachine.runLiveness(ctx, LivenessSpec {
+            initialState: ServiceState.Pending,
+            steps: fn(_c, s) => {
+                match (s) {
+                    .Pending => [("exit", .Done), ("a", .Paused), ("a2", .Paused)],
+                    .Paused => [("b", .Stuck), ("back", .Pending)],
+                    .Stuck => [("c", .Pending)],
+                    _ => [],
+                }
+            },
+            stateKey: fn(_c, s) => s,
+            maxStates: 20,
+            maxDepth: 20,
+            invariants: [],
+            stepInvariants: [],
+            fairness: [.Weak("a"), .Weak("a"), .Weak("b"), .Weak("absent")],
+            liveness: [.EventuallyAlways("done", fn(s) => s == .Done)],
+        }),
+    );
+    match (walkReuse) {
+        .Liveness(v) => {
+            assert.isFalse(v.deadlock);
+            assert.greaterThan(v.cycle.length(), 0);
+        },
+        _ => assert.isTrue(false),
+    };
+
+    // Unfair shortestNonEmptyCycle on 3-cycle with parallel edges from entry and edge leaving SCC.
+    let cycle3 = assert.err(
+        statemachine.runLiveness(ctx, LivenessSpec {
+            initialState: ServiceState.Pending,
+            steps: fn(_c, s) => {
+                match (s) {
+                    .Pending => [("exit", .Done), ("a", .Paused), ("a2", .Paused)],
+                    .Paused => [("b", .Stuck)],
+                    .Stuck => [("c", .Pending), ("loop", .Paused)],
+                    _ => [],
+                }
+            },
+            stateKey: fn(_c, s) => s,
+            maxStates: 20,
+            maxDepth: 20,
+            invariants: [],
+            stepInvariants: [],
+            fairness: [],
+            liveness: [.EventuallyAlways("done", fn(s) => s == .Done)],
+        }),
+    );
+    match (cycle3) {
+        .Liveness(v) => {
+            assert.isFalse(v.deadlock);
+            assert.equal(v.cycle.length(), 3);
+        },
+        _ => assert.isTrue(false),
+    }
 }

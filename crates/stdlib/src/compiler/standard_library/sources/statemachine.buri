@@ -1,5 +1,5 @@
-//! Bounded breadth-first state-space exploration and trace conformance for
-//! testing state machines.
+//! Bounded breadth-first state-space exploration, liveness checking, and trace
+//! conformance for testing state machines.
 //!
 //! Use [`exploreActions`] / [`runActions`] when two actions can reach the same
 //! state and you need the exact action sequence to replay a failure. Use
@@ -39,12 +39,20 @@
 //! unless the reachable graph is exhausted. Completion is relative to the
 //! supplied `steps` and `stateKey`.
 //!
+//! Use [`exploreLiveness`] / [`runLiveness`] with [`LivenessSpec`] when actions
+//! have names and progress properties ([`Liveness`]) must hold under
+//! [`Fairness`] assumptions; failing properties report lasso counterexamples
+//! (a stem plus a repeatable cycle) or deadlocks, and incomplete graphs return
+//! `.Err(.Incomplete(Summary))`.
+//!
 //! **Trace conformance is not a proof.** [`checkTrace`], [`replayTrace`], and
 //! [`assertTraceConforms`] check only the observed execution in a given
 //! [`Trace`]. Passing a trace confirms that one run matches the abstract
 //! [`Model`]; it does not prove conformance for all possible executions.
 
 from "core/list" import * as list;
+from "core/map" import * as map;
+from "core/map" import { Map };
 from "core/set" import * as set;
 from "core/set" import { Set };
 from "core/testing/assert" import * as assert;
@@ -1316,5 +1324,1781 @@ fn collectAllowedObs<ModelState, Obs: Equal, C: Allocator>(
             let nextAcc = if (acc.contains(obs)) { acc } else { acc.push(ctx, obs) };
             collectAllowedObs(ctx, candidates, observeModel, at + 1, nextAcc)
         },
+    }
+}
+
+// --- Liveness and fairness ----------------------------------------------------
+
+derive Equal, Show for Fairness;
+/// A fairness assumption over named actions.
+///
+/// - `Weak(action)`: if `action` is enabled at every state of a cycle, the
+///   cycle must take `action` at least once.
+/// - `Strong(action)`: if `action` is enabled at any state of a cycle, the
+///   cycle must take `action` at least once.
+/// - `WeakAny(actions)`: weak fairness for a group of actions (for example,
+///   all actions of one participant).
+/// - `StrongAny(actions)`: strong fairness for a group of actions.
+export enum Fairness {
+    Weak(Str),
+    Strong(Str),
+    WeakAny([Str]),
+    StrongAny([Str]),
+}
+
+/// A progress property checked over all fair executions of the explored graph.
+///
+/// - `EventuallyResponse(name, trigger, response)`: whenever `trigger(state)`
+///   holds, every fair execution eventually reaches a state where
+///   `response(state)` holds (including the triggering state itself).
+/// - `EventuallyAlways(name, predicate)`: every fair execution eventually
+///   enters a suffix where `predicate(state)` holds at every state.
+export enum Liveness<State> {
+    EventuallyResponse(Str, fn(State) => Bool, fn(State) => Bool),
+    EventuallyAlways(Str, fn(State) => Bool),
+}
+
+/// A bounded state-space exploration problem with named actions, fairness
+/// assumptions, and liveness properties.
+export struct LivenessSpec<State, Key, C> {
+    export initialState: State,
+    export steps: fn(C, State) => [(Str, State)],
+    export stateKey: fn(C, State) => Key,
+    export maxStates: Int,
+    export maxDepth: Int,
+    export invariants: [(Str, fn(State) => Bool)],
+    export stepInvariants: [(Str, fn(State, State) => Bool)],
+    export fairness: [Fairness],
+    export liveness: [Liveness<State>],
+}
+
+derive Equal, Show for LivenessKind;
+/// Which kind of liveness property failed.
+export enum LivenessKind {
+    EventuallyResponse,
+    EventuallyAlways,
+}
+
+derive Equal, Show for LivenessViolation;
+/// A fair counterexample lasso (or terminal deadlock) violating a liveness
+/// property.
+///
+/// Starting from `initialState`, following `stem` reaches the cycle entry (or
+/// `initialState` when `stem` is empty). When `deadlock` is `false`, `cycle`
+/// is a non-empty repeatable loop of named actions returning to that entry
+/// state. When `deadlock` is `true`, `cycle` is empty and the last state of
+/// `stem` (or `initialState`) has no outgoing transitions.
+export struct LivenessViolation<State> {
+    export kind: LivenessKind,
+    export name: Str,
+    export initialState: State,
+    export stem: [ActionStep<Str, State>],
+    export cycle: [ActionStep<Str, State>],
+    export deadlock: Bool,
+    export statesExplored: Int,
+    export transitionsChecked: Int,
+}
+
+derive Equal, Show for LivenessFailure;
+/// Why [`runLiveness`] did not establish all properties.
+export enum LivenessFailure<State> {
+    Safety(Violation<State>),
+    Liveness(LivenessViolation<State>),
+    Incomplete(Summary),
+}
+
+/// Explores the full reachable state graph up to `maxStates` and `maxDepth`,
+/// failing the test via `core/testing/assert` on any safety violation,
+/// incomplete exploration, or fair liveness counterexample.
+export fn exploreLiveness<State, Key: Equal + Hash, C: Allocator>(
+    ctx: C,
+    spec: LivenessSpec<State, Key, C>,
+): () {
+    let _ = assert.ok(runLiveness(ctx, spec));
+    ()
+}
+
+/// [`exploreLiveness`], returning its [`Summary`] when exploration completes
+/// exhaustively and every safety and liveness property holds.
+export fn exploreLivenessSummary<State, Key: Equal + Hash, C: Allocator>(
+    ctx: C,
+    spec: LivenessSpec<State, Key, C>,
+): Summary {
+    assert.ok(runLiveness(ctx, spec))
+}
+
+/// Runs graph-preserving BFS and checks every invariant, step invariant, and
+/// liveness property under the spec's fairness assumptions, without failing
+/// the test itself.
+///
+/// Returns `.Err(.Incomplete(Summary))` if `maxStates` or `maxDepth` prevents
+/// exhausting the reachable state space.
+export fn runLiveness<State, Key: Equal + Hash, C: Allocator>(
+    ctx: C,
+    spec: LivenessSpec<State, Key, C>,
+): Result<Summary, LivenessFailure<State>> {
+    if (spec.maxStates <= 0) {
+        .Err(
+            .Incomplete(Summary {
+                statesExplored: 0,
+                transitionsChecked: 0,
+                maxDepthReached: 0,
+                hitStateLimit: true,
+                hitDepthLimit: false,
+            }),
+        )
+    } else {
+        match (firstInvariantFailure(spec.invariants, spec.initialState, 0)) {
+            .Some(name) => {
+                .Err(
+                    .Safety(Violation {
+                        kind: .Invariant,
+                        name: name,
+                        depth: 0,
+                        trace: [spec.initialState],
+                        statesExplored: 1,
+                        transitionsChecked: 0,
+                    }),
+                )
+            },
+            .None => {
+                let stateKey = spec.stateKey;
+                let initialKey = stateKey(ctx, spec.initialState);
+                let nodes = [
+                    GraphNode {
+                        state: spec.initialState,
+                        parent: -1,
+                        parentAction: "",
+                        depth: 0,
+                    },
+                ];
+                let visited = map.empty<Key, Int>().insert(ctx, initialKey, 0);
+                let search = GraphSearch {
+                    nodes: nodes,
+                    adj: list.empty<[GraphEdge]>(),
+                    head: 0,
+                    visited: visited,
+                    statesExplored: 1,
+                    transitionsChecked: 0,
+                    maxDepthReached: 0,
+                    hitDepthLimit: false,
+                };
+                match (graphBfs(ctx, spec, search)) {
+                    .Err(failure) => .Err(failure),
+                    .Ok(graph) => {
+                        let summary = Summary {
+                            statesExplored: graph.statesExplored,
+                            transitionsChecked: graph.transitionsChecked,
+                            maxDepthReached: graph.maxDepthReached,
+                            hitStateLimit: false,
+                            hitDepthLimit: graph.hitDepthLimit,
+                        };
+                        if (graph.hitDepthLimit) {
+                            .Err(.Incomplete(summary))
+                        } else {
+                            checkLivenessAll(
+                                ctx,
+                                graph.nodes,
+                                graph.adj,
+                                spec.fairness,
+                                spec.liveness,
+                                summary,
+                                0,
+                            )
+                        }
+                    },
+                }
+            },
+        }
+    }
+}
+
+struct GraphEdge {
+    action: Str,
+    to: Int,
+}
+
+struct GraphNode<State> {
+    state: State,
+    parent: Int,
+    parentAction: Str,
+    depth: Int,
+}
+
+struct GraphSearch<State, Key> {
+    nodes: [GraphNode<State>],
+    adj: [[GraphEdge]],
+    head: Int,
+    visited: Map<Key, Int>,
+    statesExplored: Int,
+    transitionsChecked: Int,
+    maxDepthReached: Int,
+    hitDepthLimit: Bool,
+}
+
+enum GraphStepOutcome<State, Key> {
+    Continue(GraphSearch<State, Key>, [GraphEdge]),
+    Done(Result<GraphSearch<State, Key>, LivenessFailure<State>>),
+}
+
+fn graphBfs<State, Key: Equal + Hash, C: Allocator>(
+    ctx: C,
+    spec: LivenessSpec<State, Key, C>,
+    search: GraphSearch<State, Key>,
+): Result<GraphSearch<State, Key>, LivenessFailure<State>> {
+    match (search.nodes.get(search.head)) {
+        .None => .Ok(search),
+        .Some(current) => {
+            let nextHead = search.head + 1;
+            if (current.depth >= spec.maxDepth) {
+                let updated = GraphSearch {
+                    nodes: search.nodes,
+                    adj: search.adj.push(ctx, list.empty<GraphEdge>()),
+                    head: nextHead,
+                    visited: search.visited,
+                    statesExplored: search.statesExplored,
+                    transitionsChecked: search.transitionsChecked,
+                    maxDepthReached: search.maxDepthReached,
+                    hitDepthLimit: true,
+                };
+                graphBfs(ctx, spec, updated)
+            } else {
+                let steps = spec.steps;
+                let successors = steps(ctx, current.state);
+                let updated = GraphSearch {
+                    nodes: search.nodes,
+                    adj: search.adj,
+                    head: nextHead,
+                    visited: search.visited,
+                    statesExplored: search.statesExplored,
+                    transitionsChecked: search.transitionsChecked,
+                    maxDepthReached: search.maxDepthReached,
+                    hitDepthLimit: search.hitDepthLimit,
+                };
+                match (
+                    graphExpand(
+                        ctx,
+                        spec,
+                        search.head,
+                        current,
+                        successors,
+                        0,
+                        list.empty<GraphEdge>(),
+                        updated,
+                    )
+                ) {
+                    .Done(outcome) => outcome,
+                    .Continue(nextSearch, edges) => {
+                        let withEdges = GraphSearch {
+                            nodes: nextSearch.nodes,
+                            adj: nextSearch.adj.push(ctx, edges),
+                            head: nextSearch.head,
+                            visited: nextSearch.visited,
+                            statesExplored: nextSearch.statesExplored,
+                            transitionsChecked: nextSearch.transitionsChecked,
+                            maxDepthReached: nextSearch.maxDepthReached,
+                            hitDepthLimit: nextSearch.hitDepthLimit,
+                        };
+                        graphBfs(ctx, spec, withEdges)
+                    },
+                }
+            }
+        },
+    }
+}
+
+fn graphExpand<State, Key: Equal + Hash, C: Allocator>(
+    ctx: C,
+    spec: LivenessSpec<State, Key, C>,
+    parentIndex: Int,
+    current: GraphNode<State>,
+    successors: [(Str, State)],
+    at: Int,
+    edges: [GraphEdge],
+    search: GraphSearch<State, Key>,
+): GraphStepOutcome<State, Key> {
+    match (successors.get(at)) {
+        .None => .Continue(search, edges),
+        .Some(entry) => {
+            let (action, after) = entry;
+            let checked = search.transitionsChecked + 1;
+            let nextDepth = current.depth + 1;
+            match (firstStepFailure(spec.stepInvariants, current.state, after, 0)) {
+                .Some(name) => {
+                    .Done(
+                        .Err(
+                            .Safety(Violation {
+                                kind: .StepInvariant,
+                                name: name,
+                                depth: nextDepth,
+                                trace: graphTraceTo(ctx, search.nodes, parentIndex, [
+                                    after,
+                                ]),
+                                statesExplored: search.statesExplored,
+                                transitionsChecked: checked,
+                            }),
+                        ),
+                    )
+                },
+                .None => {
+                    let stateKey = spec.stateKey;
+                    let key = stateKey(ctx, after);
+                    match (search.visited.get(key)) {
+                        .Some(existingId) => {
+                            let nextEdges = edges.push(ctx, GraphEdge {
+                                action: action,
+                                to: existingId,
+                            });
+                            let nextSearch = GraphSearch {
+                                nodes: search.nodes,
+                                adj: search.adj,
+                                head: search.head,
+                                visited: search.visited,
+                                statesExplored: search.statesExplored,
+                                transitionsChecked: checked,
+                                maxDepthReached: search.maxDepthReached,
+                                hitDepthLimit: search.hitDepthLimit,
+                            };
+                            graphExpand(
+                                ctx,
+                                spec,
+                                parentIndex,
+                                current,
+                                successors,
+                                at + 1,
+                                nextEdges,
+                                nextSearch,
+                            )
+                        },
+                        .None => {
+                            if (search.statesExplored >= spec.maxStates) {
+                                .Done(
+                                    .Err(
+                                        .Incomplete(Summary {
+                                            statesExplored: search.statesExplored,
+                                            transitionsChecked: checked,
+                                            maxDepthReached: search.maxDepthReached,
+                                            hitStateLimit: true,
+                                            hitDepthLimit: search.hitDepthLimit,
+                                        }),
+                                    ),
+                                )
+                            } else {
+                                let explored = search.statesExplored + 1;
+                                let maxDepthReached = if (
+                                    nextDepth > search.maxDepthReached
+                                ) {
+                                    nextDepth
+                                } else {
+                                    search.maxDepthReached
+                                };
+                                match (
+                                    firstInvariantFailure(spec.invariants, after, 0)
+                                ) {
+                                    .Some(name) => {
+                                        .Done(
+                                            .Err(
+                                                .Safety(Violation {
+                                                    kind: .Invariant,
+                                                    name: name,
+                                                    depth: nextDepth,
+                                                    trace: graphTraceTo(
+                                                        ctx,
+                                                        search.nodes,
+                                                        parentIndex,
+                                                        [after],
+                                                    ),
+                                                    statesExplored: explored,
+                                                    transitionsChecked: checked,
+                                                }),
+                                            ),
+                                        )
+                                    },
+                                    .None => {
+                                        let newId = search.nodes.length();
+                                        let nodes = search
+                                            .nodes
+                                            .push(ctx, GraphNode {
+                                                state: after,
+                                                parent: parentIndex,
+                                                parentAction: action,
+                                                depth: nextDepth,
+                                            });
+                                        let visited = search
+                                            .visited
+                                            .insert(ctx, key, newId);
+                                        let nextEdges = edges.push(ctx, GraphEdge {
+                                            action: action,
+                                            to: newId,
+                                        });
+                                        let nextSearch = GraphSearch {
+                                            nodes: nodes,
+                                            adj: search.adj,
+                                            head: search.head,
+                                            visited: visited,
+                                            statesExplored: explored,
+                                            transitionsChecked: checked,
+                                            maxDepthReached: maxDepthReached,
+                                            hitDepthLimit: search.hitDepthLimit,
+                                        };
+                                        graphExpand(
+                                            ctx,
+                                            spec,
+                                            parentIndex,
+                                            current,
+                                            successors,
+                                            at + 1,
+                                            nextEdges,
+                                            nextSearch,
+                                        )
+                                    },
+                                }
+                            }
+                        },
+                    }
+                },
+            }
+        },
+    }
+}
+
+fn graphTraceTo<State, C: Allocator>(
+    ctx: C,
+    nodes: [GraphNode<State>],
+    index: Int,
+    acc: [State],
+): [State] {
+    match (nodes.get(index)) {
+        .None => acc.reverse(ctx),
+        .Some(node) => graphTraceTo(ctx, nodes, node.parent, acc.push(ctx, node.state)),
+    }
+}
+
+/// Shortest named-action stem from `initialState` (node 0) to `index`.
+fn stemToNode<State, C: Allocator>(
+    ctx: C,
+    nodes: [GraphNode<State>],
+    index: Int,
+): [ActionStep<Str, State>] {
+    stemToNodeAcc(ctx, nodes, index, list.empty<ActionStep<Str, State>>())
+}
+
+fn stemToNodeAcc<State, C: Allocator>(
+    ctx: C,
+    nodes: [GraphNode<State>],
+    index: Int,
+    acc: [ActionStep<Str, State>],
+): [ActionStep<Str, State>] {
+    let node = nodes.at(index);
+    if (node.parent < 0) {
+        acc.reverse(ctx)
+    } else {
+        let step = ActionStep { action: node.parentAction, state: node.state };
+        stemToNodeAcc(ctx, nodes, node.parent, acc.push(ctx, step))
+    }
+}
+
+/// Checks each liveness property in order against the complete explored graph.
+fn checkLivenessAll<State, C: Allocator>(
+    ctx: C,
+    nodes: [GraphNode<State>],
+    adj: [[GraphEdge]],
+    fairness: [Fairness],
+    properties: [Liveness<State>],
+    summary: Summary,
+    at: Int,
+): Result<Summary, LivenessFailure<State>> {
+    match (properties.get(at)) {
+        .None => .Ok(summary),
+        .Some(prop) => {
+            let outcome = match (prop) {
+                .EventuallyResponse(name, trigger, response) => {
+                    checkEventuallyResponse(
+                        ctx,
+                        nodes,
+                        adj,
+                        fairness,
+                        name,
+                        trigger,
+                        response,
+                        summary,
+                    )
+                },
+                .EventuallyAlways(name, predicate) => {
+                    checkEventuallyAlways(
+                        ctx,
+                        nodes,
+                        adj,
+                        fairness,
+                        name,
+                        predicate,
+                        summary,
+                    )
+                },
+            };
+            match (outcome) {
+                .Some(violation) => .Err(.Liveness(violation)),
+                .None => {
+                    checkLivenessAll(
+                        ctx,
+                        nodes,
+                        adj,
+                        fairness,
+                        properties,
+                        summary,
+                        at + 1,
+                    )
+                },
+            }
+        },
+    }
+}
+
+struct ResponseReach {
+    inR: [Bool],
+    bParent: [Int],
+    bAction: [Str],
+    bRoot: [Int],
+    queue: [Int],
+}
+
+fn checkEventuallyResponse<State, C: Allocator>(
+    ctx: C,
+    nodes: [GraphNode<State>],
+    adj: [[GraphEdge]],
+    fairness: [Fairness],
+    name: Str,
+    trigger: fn(State) => Bool,
+    response: fn(State) => Bool,
+    summary: Summary,
+): Option<LivenessViolation<State>> {
+    let n = nodes.length();
+    let inB = nodes.map(ctx, fn(node) => !response(node.state));
+    let initial = seedResponseReach(ctx, nodes, inB, trigger, 0, ResponseReach {
+        inR: list.repeat(ctx, false, n),
+        bParent: list.repeat(ctx, -1, n),
+        bAction: list.repeat(ctx, "", n),
+        bRoot: list.repeat(ctx, -1, n),
+        queue: list.empty<Int>(),
+    });
+    if (initial.queue.isEmpty()) {
+        .None
+    } else {
+        let reached = expandResponseReach(ctx, adj, inB, 0, initial);
+        match (firstDeadlockIn(adj, reached.queue, 0)) {
+            .Some(deadNode) => {
+                let stem = responseStem(ctx, nodes, reached, deadNode);
+                .Some(LivenessViolation {
+                    kind: .EventuallyResponse,
+                    name: name,
+                    initialState: nodes.at(0).state,
+                    stem: stem,
+                    cycle: list.empty<ActionStep<Str, State>>(),
+                    deadlock: true,
+                    statesExplored: summary.statesExplored,
+                    transitionsChecked: summary.transitionsChecked,
+                })
+            },
+            .None => {
+                match (
+                    findFairCycle(ctx, nodes, adj, fairness, reached.inR, reached.inR)
+                ) {
+                    .None => .None,
+                    .Some(found) => {
+                        let (entry, cycle) = found;
+                        let stem = responseStem(ctx, nodes, reached, entry);
+                        .Some(LivenessViolation {
+                            kind: .EventuallyResponse,
+                            name: name,
+                            initialState: nodes.at(0).state,
+                            stem: stem,
+                            cycle: cycle,
+                            deadlock: false,
+                            statesExplored: summary.statesExplored,
+                            transitionsChecked: summary.transitionsChecked,
+                        })
+                    },
+                }
+            },
+        }
+    }
+}
+
+fn seedResponseReach<State, C: Allocator>(
+    ctx: C,
+    nodes: [GraphNode<State>],
+    inB: [Bool],
+    trigger: fn(State) => Bool,
+    at: Int,
+    acc: ResponseReach,
+): ResponseReach {
+    match (nodes.get(at)) {
+        .None => acc,
+        .Some(node) => {
+            if (inB.at(at) && trigger(node.state)) {
+                let next = ResponseReach {
+                    inR: acc.inR.replaceAt(ctx, at, true),
+                    bParent: acc.bParent,
+                    bAction: acc.bAction,
+                    bRoot: acc.bRoot.replaceAt(ctx, at, at),
+                    queue: acc.queue.push(ctx, at),
+                };
+                seedResponseReach(ctx, nodes, inB, trigger, at + 1, next)
+            } else {
+                seedResponseReach(ctx, nodes, inB, trigger, at + 1, acc)
+            }
+        },
+    }
+}
+
+fn expandResponseReach<C: Allocator>(
+    ctx: C,
+    adj: [[GraphEdge]],
+    inB: [Bool],
+    head: Int,
+    acc: ResponseReach,
+): ResponseReach {
+    match (acc.queue.get(head)) {
+        .None => acc,
+        .Some(u) => {
+            let edges = adj.at(u);
+            let rootU = acc.bRoot.getOr(u, u);
+            let next = expandResponseEdges(ctx, inB, u, rootU, edges, 0, acc);
+            expandResponseReach(ctx, adj, inB, head + 1, next)
+        },
+    }
+}
+
+fn expandResponseEdges<C: Allocator>(
+    ctx: C,
+    inB: [Bool],
+    u: Int,
+    rootU: Int,
+    edges: [GraphEdge],
+    at: Int,
+    acc: ResponseReach,
+): ResponseReach {
+    match (edges.get(at)) {
+        .None => acc,
+        .Some(edge) => {
+            let v = edge.to;
+            if (inB.at(v) && !acc.inR.at(v)) {
+                let next = ResponseReach {
+                    inR: acc.inR.replaceAt(ctx, v, true),
+                    bParent: acc.bParent.replaceAt(ctx, v, u),
+                    bAction: acc.bAction.replaceAt(ctx, v, edge.action),
+                    bRoot: acc.bRoot.replaceAt(ctx, v, rootU),
+                    queue: acc.queue.push(ctx, v),
+                };
+                expandResponseEdges(ctx, inB, u, rootU, edges, at + 1, next)
+            } else {
+                expandResponseEdges(ctx, inB, u, rootU, edges, at + 1, acc)
+            }
+        },
+    }
+}
+
+fn firstDeadlockIn(adj: [[GraphEdge]], ids: [Int], at: Int): Option<Int> {
+    match (ids.get(at)) {
+        .None => .None,
+        .Some(u) => {
+            if (adj.at(u).isEmpty()) {
+                .Some(u)
+            } else {
+                firstDeadlockIn(adj, ids, at + 1)
+            }
+        },
+    }
+}
+
+fn responseStem<State, C: Allocator>(
+    ctx: C,
+    nodes: [GraphNode<State>],
+    reached: ResponseReach,
+    target: Int,
+): [ActionStep<Str, State>] {
+    let root = reached.bRoot.getOr(target, target);
+    let toTrigger = stemToNode(ctx, nodes, root);
+    let afterTrigger = responseSuffixAcc(
+        ctx,
+        nodes,
+        reached.bParent,
+        reached.bAction,
+        target,
+        list.empty<ActionStep<Str, State>>(),
+    );
+    toTrigger.concat(ctx, afterTrigger)
+}
+
+fn responseSuffixAcc<State, C: Allocator>(
+    ctx: C,
+    nodes: [GraphNode<State>],
+    bParent: [Int],
+    bAction: [Str],
+    index: Int,
+    acc: [ActionStep<Str, State>],
+): [ActionStep<Str, State>] {
+    let parent = bParent.getOr(index, -1);
+    if (parent < 0) {
+        acc.reverse(ctx)
+    } else {
+        let node = nodes.at(index);
+        let step = ActionStep { action: bAction.getOr(index, ""), state: node.state };
+        responseSuffixAcc(ctx, nodes, bParent, bAction, parent, acc.push(ctx, step))
+    }
+}
+
+fn checkEventuallyAlways<State, C: Allocator>(
+    ctx: C,
+    nodes: [GraphNode<State>],
+    adj: [[GraphEdge]],
+    fairness: [Fairness],
+    name: Str,
+    predicate: fn(State) => Bool,
+    summary: Summary,
+): Option<LivenessViolation<State>> {
+    let n = nodes.length();
+    let isBad = nodes.map(ctx, fn(node) => !predicate(node.state));
+    match (firstDeadlockMatching(adj, isBad, 0)) {
+        .Some(deadNode) => {
+            .Some(LivenessViolation {
+                kind: .EventuallyAlways,
+                name: name,
+                initialState: nodes.at(0).state,
+                stem: stemToNode(ctx, nodes, deadNode),
+                cycle: list.empty<ActionStep<Str, State>>(),
+                deadlock: true,
+                statesExplored: summary.statesExplored,
+                transitionsChecked: summary.transitionsChecked,
+            })
+        },
+        .None => {
+            let allActive = list.repeat(ctx, true, n);
+            match (findFairCycle(ctx, nodes, adj, fairness, allActive, isBad)) {
+                .None => .None,
+                .Some(found) => {
+                    let (entry, cycle) = found;
+                    .Some(LivenessViolation {
+                        kind: .EventuallyAlways,
+                        name: name,
+                        initialState: nodes.at(0).state,
+                        stem: stemToNode(ctx, nodes, entry),
+                        cycle: cycle,
+                        deadlock: false,
+                        statesExplored: summary.statesExplored,
+                        transitionsChecked: summary.transitionsChecked,
+                    })
+                },
+            }
+        },
+    }
+}
+
+fn firstDeadlockMatching(adj: [[GraphEdge]], mask: [Bool], at: Int): Option<Int> {
+    match (adj.get(at)) {
+        .None => .None,
+        .Some(edges) => {
+            if (mask.at(at) && edges.isEmpty()) {
+                .Some(at)
+            } else {
+                firstDeadlockMatching(adj, mask, at + 1)
+            }
+        },
+    }
+}
+
+// --- Fairness predicates and SCC decomposition --------------------------------
+
+fn matchesFairness(f: Fairness, action: Str): Bool {
+    match (f) {
+        .Weak(name) => action == name,
+        .Strong(name) => action == name,
+        .WeakAny(names) => names.contains(action),
+        .StrongAny(names) => names.contains(action),
+    }
+}
+
+fn isWeakFairness(f: Fairness): Bool {
+    match (f) {
+        .Weak(_) => true,
+        .WeakAny(_) => true,
+        .Strong(_) => false,
+        .StrongAny(_) => false,
+    }
+}
+
+/// Whether fairness constraint `f` has at least one enabled outgoing edge at
+/// vertex `u` in the full graph `adj`.
+fn isFairnessEnabled(adj: [[GraphEdge]], f: Fairness, u: Int): Bool {
+    let edges = adj.at(u);
+    anyEdgeMatches(edges, f, 0)
+}
+
+fn anyEdgeMatches(edges: [GraphEdge], f: Fairness, at: Int): Bool {
+    match (edges.get(at)) {
+        .None => false,
+        .Some(edge) => {
+            if (matchesFairness(f, edge.action)) {
+                true
+            } else {
+                anyEdgeMatches(edges, f, at + 1)
+            }
+        },
+    }
+}
+
+/// Finds a fair cycle in `adj` restricted to `active` that visits at least one
+/// vertex in `target`, returning `(entryVertex, repeatableCycle)`.
+fn findFairCycle<State, C: Allocator>(
+    ctx: C,
+    nodes: [GraphNode<State>],
+    adj: [[GraphEdge]],
+    fairness: [Fairness],
+    active: [Bool],
+    target: [Bool],
+): Option<(Int, [ActionStep<Str, State>])> {
+    let sccs = kosarajuSccs(ctx, adj, active);
+    inspectSccs(ctx, nodes, adj, fairness, target, sccs, 0)
+}
+
+enum SccVerdict {
+    Fair,
+    Discard,
+    Prune([Bool]),
+}
+
+fn inspectSccs<State, C: Allocator>(
+    ctx: C,
+    nodes: [GraphNode<State>],
+    adj: [[GraphEdge]],
+    fairness: [Fairness],
+    target: [Bool],
+    sccs: [[Int]],
+    at: Int,
+): Option<(Int, [ActionStep<Str, State>])> {
+    match (sccs.get(at)) {
+        .None => .None,
+        .Some(comp) => {
+            let n = nodes.length();
+            let inComp = markMembers(ctx, list.repeat(ctx, false, n), comp, 0);
+            if (!isNonTrivialScc(adj, comp)) {
+                inspectSccs(ctx, nodes, adj, fairness, target, sccs, at + 1)
+            } else {
+                match (firstInMask(comp, target, 0)) {
+                    .None => {
+                        inspectSccs(ctx, nodes, adj, fairness, target, sccs, at + 1)
+                    },
+                    .Some(entry) => {
+                        match (checkSccFairness(ctx, adj, fairness, comp, inComp, 0)) {
+                            .Fair => {
+                                let cycle = extractFairCycle(
+                                    ctx,
+                                    nodes,
+                                    adj,
+                                    fairness,
+                                    comp,
+                                    inComp,
+                                    entry,
+                                );
+                                .Some((entry, cycle))
+                            },
+                            .Discard => {
+                                inspectSccs(
+                                    ctx,
+                                    nodes,
+                                    adj,
+                                    fairness,
+                                    target,
+                                    sccs,
+                                    at + 1,
+                                )
+                            },
+                            .Prune(subActive) => {
+                                match (
+                                    findFairCycle(
+                                        ctx,
+                                        nodes,
+                                        adj,
+                                        fairness,
+                                        subActive,
+                                        target,
+                                    )
+                                ) {
+                                    .Some(found) => .Some(found),
+                                    .None => {
+                                        inspectSccs(
+                                            ctx,
+                                            nodes,
+                                            adj,
+                                            fairness,
+                                            target,
+                                            sccs,
+                                            at + 1,
+                                        )
+                                    },
+                                }
+                            },
+                        }
+                    },
+                }
+            }
+        },
+    }
+}
+
+fn markMembers<C: Allocator>(ctx: C, mask: [Bool], comp: [Int], at: Int): [Bool] {
+    match (comp.get(at)) {
+        .None => mask,
+        .Some(u) => markMembers(ctx, mask.replaceAt(ctx, u, true), comp, at + 1),
+    }
+}
+
+fn isNonTrivialScc(adj: [[GraphEdge]], comp: [Int]): Bool {
+    if (comp.length() > 1) {
+        true
+    } else {
+        let u = comp.at(0);
+        let edges = adj.at(u);
+        hasSelfEdgeIn(edges, u, 0)
+    }
+}
+
+fn hasSelfEdgeIn(edges: [GraphEdge], u: Int, at: Int): Bool {
+    match (edges.get(at)) {
+        .None => false,
+        .Some(edge) => {
+            if (edge.to == u) { true } else { hasSelfEdgeIn(edges, u, at + 1) }
+        },
+    }
+}
+
+fn firstInMask(comp: [Int], mask: [Bool], at: Int): Option<Int> {
+    match (comp.get(at)) {
+        .None => .None,
+        .Some(u) => {
+            if (mask.at(u)) { .Some(u) } else { firstInMask(comp, mask, at + 1) }
+        },
+    }
+}
+
+fn checkSccFairness<C: Allocator>(
+    ctx: C,
+    adj: [[GraphEdge]],
+    fairness: [Fairness],
+    comp: [Int],
+    inComp: [Bool],
+    at: Int,
+): SccVerdict {
+    match (fairness.get(at)) {
+        .None => .Fair,
+        .Some(f) => {
+            if (sccTakesFairness(adj, comp, inComp, f, 0)) {
+                checkSccFairness(ctx, adj, fairness, comp, inComp, at + 1)
+            } else if (isWeakFairness(f)) {
+                if (sccHasDisabledVertex(adj, comp, f, 0)) {
+                    checkSccFairness(ctx, adj, fairness, comp, inComp, at + 1)
+                } else {
+                    .Discard
+                }
+            } else {
+                // Strong fairness: if never taken in `comp`, no fair cycle in
+                // `comp` may visit any vertex where `f` is enabled.
+                if (!sccHasEnabledVertex(adj, comp, f, 0)) {
+                    checkSccFairness(ctx, adj, fairness, comp, inComp, at + 1)
+                } else {
+                    let pruned = pruneEnabled(ctx, adj, comp, inComp, f, 0);
+                    .Prune(pruned)
+                }
+            }
+        },
+    }
+}
+
+fn sccTakesFairness(
+    adj: [[GraphEdge]],
+    comp: [Int],
+    inComp: [Bool],
+    f: Fairness,
+    at: Int,
+): Bool {
+    match (comp.get(at)) {
+        .None => false,
+        .Some(u) => {
+            let edges = adj.at(u);
+            if (edgeInCompMatches(edges, inComp, f, 0)) {
+                true
+            } else {
+                sccTakesFairness(adj, comp, inComp, f, at + 1)
+            }
+        },
+    }
+}
+
+fn edgeInCompMatches(edges: [GraphEdge], inComp: [Bool], f: Fairness, at: Int): Bool {
+    match (edges.get(at)) {
+        .None => false,
+        .Some(edge) => {
+            if (inComp.at(edge.to) && matchesFairness(f, edge.action)) {
+                true
+            } else {
+                edgeInCompMatches(edges, inComp, f, at + 1)
+            }
+        },
+    }
+}
+
+fn sccHasDisabledVertex(adj: [[GraphEdge]], comp: [Int], f: Fairness, at: Int): Bool {
+    match (comp.get(at)) {
+        .None => false,
+        .Some(u) => {
+            if (!isFairnessEnabled(adj, f, u)) {
+                true
+            } else {
+                sccHasDisabledVertex(adj, comp, f, at + 1)
+            }
+        },
+    }
+}
+
+fn sccHasEnabledVertex(adj: [[GraphEdge]], comp: [Int], f: Fairness, at: Int): Bool {
+    match (comp.get(at)) {
+        .None => false,
+        .Some(u) => {
+            if (isFairnessEnabled(adj, f, u)) {
+                true
+            } else {
+                sccHasEnabledVertex(adj, comp, f, at + 1)
+            }
+        },
+    }
+}
+
+fn pruneEnabled<C: Allocator>(
+    ctx: C,
+    adj: [[GraphEdge]],
+    comp: [Int],
+    mask: [Bool],
+    f: Fairness,
+    at: Int,
+): [Bool] {
+    match (comp.get(at)) {
+        .None => mask,
+        .Some(u) => {
+            let nextMask = if (isFairnessEnabled(adj, f, u)) {
+                mask.replaceAt(ctx, u, false)
+            } else {
+                mask
+            };
+            pruneEnabled(ctx, adj, comp, nextMask, f, at + 1)
+        },
+    }
+}
+
+// --- Kosaraju SCC (iterative / tail-recursive) --------------------------------
+
+struct DfsFrame {
+    node: Int,
+    expanded: Bool,
+}
+
+struct Pass1State {
+    visited: [Bool],
+    order: [Int],
+}
+
+fn kosarajuSccs<C: Allocator>(ctx: C, adj: [[GraphEdge]], active: [Bool]): [[Int]] {
+    let n = adj.length();
+    let pass1 = kosarajuPass1Loop(ctx, adj, active, 0, Pass1State {
+        visited: list.repeat(ctx, false, n),
+        order: list.empty<Int>(),
+    });
+    let revAdj = buildReverseAdj(ctx, adj, active, n);
+    kosarajuPass2Loop(
+        ctx,
+        revAdj,
+        active,
+        pass1.order,
+        pass1.order.length() - 1,
+        list.repeat(ctx, false, n),
+        list.empty<[Int]>(),
+    )
+}
+
+fn kosarajuPass1Loop<C: Allocator>(
+    ctx: C,
+    adj: [[GraphEdge]],
+    active: [Bool],
+    at: Int,
+    state: Pass1State,
+): Pass1State {
+    if (at >= adj.length()) {
+        state
+    } else if (!active.at(at) || state.visited.at(at)) {
+        kosarajuPass1Loop(ctx, adj, active, at + 1, state)
+    } else {
+        let next = kosarajuDfs1(
+            ctx,
+            adj,
+            active,
+            [DfsFrame { node: at, expanded: false }],
+            state,
+        );
+        kosarajuPass1Loop(ctx, adj, active, at + 1, next)
+    }
+}
+
+fn kosarajuDfs1<C: Allocator>(
+    ctx: C,
+    adj: [[GraphEdge]],
+    active: [Bool],
+    stack: [DfsFrame],
+    state: Pass1State,
+): Pass1State {
+    let len = stack.length();
+    if (len == 0) {
+        state
+    } else {
+        let top = stack.at(len - 1);
+        let rest = stack.removeAt(ctx, len - 1);
+        if (top.expanded) {
+            let nextState = Pass1State {
+                visited: state.visited,
+                order: state.order.push(ctx, top.node),
+            };
+            kosarajuDfs1(ctx, adj, active, rest, nextState)
+        } else if (state.visited.at(top.node)) {
+            kosarajuDfs1(ctx, adj, active, rest, state)
+        } else {
+            let visited = state.visited.replaceAt(ctx, top.node, true);
+            let withFinish = rest.push(ctx, DfsFrame {
+                node: top.node,
+                expanded: true,
+            });
+            let edges = adj.at(top.node);
+            let nextStack = pushActiveNeighbors(
+                ctx,
+                active,
+                visited,
+                edges,
+                0,
+                withFinish,
+            );
+            let nextState = Pass1State { visited: visited, order: state.order };
+            kosarajuDfs1(ctx, adj, active, nextStack, nextState)
+        }
+    }
+}
+
+fn pushActiveNeighbors<C: Allocator>(
+    ctx: C,
+    active: [Bool],
+    visited: [Bool],
+    edges: [GraphEdge],
+    at: Int,
+    stack: [DfsFrame],
+): [DfsFrame] {
+    match (edges.get(at)) {
+        .None => stack,
+        .Some(edge) => {
+            let v = edge.to;
+            let nextStack = if (active.at(v) && !visited.at(v)) {
+                stack.push(ctx, DfsFrame { node: v, expanded: false })
+            } else {
+                stack
+            };
+            pushActiveNeighbors(ctx, active, visited, edges, at + 1, nextStack)
+        },
+    }
+}
+
+fn buildReverseAdj<C: Allocator>(
+    ctx: C,
+    adj: [[GraphEdge]],
+    active: [Bool],
+    n: Int,
+): [[Int]] {
+    let emptyRev = list.repeat(ctx, list.empty<Int>(), n);
+    buildReverseNodes(ctx, adj, active, 0, emptyRev)
+}
+
+fn buildReverseNodes<C: Allocator>(
+    ctx: C,
+    adj: [[GraphEdge]],
+    active: [Bool],
+    u: Int,
+    rev: [[Int]],
+): [[Int]] {
+    match (adj.get(u)) {
+        .None => rev,
+        .Some(edges) => {
+            if (!active.at(u)) {
+                buildReverseNodes(ctx, adj, active, u + 1, rev)
+            } else {
+                let nextRev = buildReverseEdges(ctx, active, u, edges, 0, rev);
+                buildReverseNodes(ctx, adj, active, u + 1, nextRev)
+            }
+        },
+    }
+}
+
+fn buildReverseEdges<C: Allocator>(
+    ctx: C,
+    active: [Bool],
+    u: Int,
+    edges: [GraphEdge],
+    at: Int,
+    rev: [[Int]],
+): [[Int]] {
+    match (edges.get(at)) {
+        .None => rev,
+        .Some(edge) => {
+            let v = edge.to;
+            let nextRev = if (active.at(v)) {
+                let listV = rev.at(v).push(ctx, u);
+                rev.replaceAt(ctx, v, listV)
+            } else {
+                rev
+            };
+            buildReverseEdges(ctx, active, u, edges, at + 1, nextRev)
+        },
+    }
+}
+
+fn kosarajuPass2Loop<C: Allocator>(
+    ctx: C,
+    revAdj: [[Int]],
+    active: [Bool],
+    order: [Int],
+    at: Int,
+    visited: [Bool],
+    sccs: [[Int]],
+): [[Int]] {
+    if (at < 0) {
+        sccs
+    } else {
+        let u = order.at(at);
+        if (visited.at(u)) {
+            kosarajuPass2Loop(ctx, revAdj, active, order, at - 1, visited, sccs)
+        } else {
+            let (nextVisited, comp) = collectScc(
+                ctx,
+                revAdj,
+                active,
+                [u],
+                0,
+                visited.replaceAt(ctx, u, true),
+            );
+            kosarajuPass2Loop(
+                ctx,
+                revAdj,
+                active,
+                order,
+                at - 1,
+                nextVisited,
+                sccs.push(ctx, comp),
+            )
+        }
+    }
+}
+
+fn collectScc<C: Allocator>(
+    ctx: C,
+    revAdj: [[Int]],
+    active: [Bool],
+    queue: [Int],
+    head: Int,
+    visited: [Bool],
+): ([Bool], [Int]) {
+    match (queue.get(head)) {
+        .None => (visited, queue),
+        .Some(u) => {
+            let preds = revAdj.at(u);
+            let (nextVisited, nextQueue) = collectSccPreds(
+                ctx,
+                active,
+                preds,
+                0,
+                visited,
+                queue,
+            );
+            collectScc(ctx, revAdj, active, nextQueue, head + 1, nextVisited)
+        },
+    }
+}
+
+fn collectSccPreds<C: Allocator>(
+    ctx: C,
+    active: [Bool],
+    preds: [Int],
+    at: Int,
+    visited: [Bool],
+    queue: [Int],
+): ([Bool], [Int]) {
+    match (preds.get(at)) {
+        .None => (visited, queue),
+        .Some(p) => {
+            if (!visited.at(p)) {
+                collectSccPreds(
+                    ctx,
+                    active,
+                    preds,
+                    at + 1,
+                    visited.replaceAt(ctx, p, true),
+                    queue.push(ctx, p),
+                )
+            } else {
+                collectSccPreds(ctx, active, preds, at + 1, visited, queue)
+            }
+        },
+    }
+}
+
+// --- Witness cycle extraction inside a fair SCC -------------------------------
+
+struct WalkState<State> {
+    cur: Int,
+    steps: [ActionStep<Str, State>],
+    visited: [Bool],
+}
+
+fn extractFairCycle<State, C: Allocator>(
+    ctx: C,
+    nodes: [GraphNode<State>],
+    adj: [[GraphEdge]],
+    fairness: [Fairness],
+    comp: [Int],
+    inComp: [Bool],
+    entry: Int,
+): [ActionStep<Str, State>] {
+    let n = nodes.length();
+    let initVisited = list.repeat(ctx, false, n).replaceAt(ctx, entry, true);
+    let initial = WalkState {
+        cur: entry,
+        steps: list.empty<ActionStep<Str, State>>(),
+        visited: initVisited,
+    };
+    let walked = satisfyFairnessWalk(
+        ctx,
+        nodes,
+        adj,
+        fairness,
+        comp,
+        inComp,
+        0,
+        initial,
+    );
+    if (walked.steps.isEmpty()) {
+        shortestNonEmptyCycle(ctx, nodes, adj, inComp, entry)
+    } else if (walked.cur == entry) {
+        walked.steps
+    } else {
+        let back = shortestPathInComp(ctx, nodes, adj, inComp, walked.cur, entry);
+        walked.steps.concat(ctx, back)
+    }
+}
+
+fn satisfyFairnessWalk<State, C: Allocator>(
+    ctx: C,
+    nodes: [GraphNode<State>],
+    adj: [[GraphEdge]],
+    fairness: [Fairness],
+    comp: [Int],
+    inComp: [Bool],
+    at: Int,
+    walk: WalkState<State>,
+): WalkState<State> {
+    match (fairness.get(at)) {
+        .None => walk,
+        .Some(f) => {
+            if (walkSatisfiesFairness(adj, comp, walk, f)) {
+                satisfyFairnessWalk(
+                    ctx,
+                    nodes,
+                    adj,
+                    fairness,
+                    comp,
+                    inComp,
+                    at + 1,
+                    walk,
+                )
+            } else {
+                match (findMatchingEdgeInComp(adj, comp, inComp, f, 0)) {
+                    .Some(found) => {
+                        let (u, edge) = found;
+                        let toU = shortestPathInComp(
+                            ctx,
+                            nodes,
+                            adj,
+                            inComp,
+                            walk.cur,
+                            u,
+                        );
+                        let edgeStep = ActionStep {
+                            action: edge.action,
+                            state: nodes.at(edge.to).state,
+                        };
+                        let nextSteps = walk.steps.concat(ctx, toU).push(ctx, edgeStep);
+                        let nextVisited = walk
+                            .visited
+                            .replaceAt(ctx, u, true)
+                            .replaceAt(ctx, edge.to, true);
+                        let nextWalk = WalkState {
+                            cur: edge.to,
+                            steps: nextSteps,
+                            visited: nextVisited,
+                        };
+                        satisfyFairnessWalk(
+                            ctx,
+                            nodes,
+                            adj,
+                            fairness,
+                            comp,
+                            inComp,
+                            at + 1,
+                            nextWalk,
+                        )
+                    },
+                    .None => {
+                        let v = findDisabledVertexInComp(adj, comp, f, 0);
+                        let toV = shortestPathInComp(
+                            ctx,
+                            nodes,
+                            adj,
+                            inComp,
+                            walk.cur,
+                            v,
+                        );
+                        let nextWalk = WalkState {
+                            cur: v,
+                            steps: walk.steps.concat(ctx, toV),
+                            visited: walk.visited.replaceAt(ctx, v, true),
+                        };
+                        satisfyFairnessWalk(
+                            ctx,
+                            nodes,
+                            adj,
+                            fairness,
+                            comp,
+                            inComp,
+                            at + 1,
+                            nextWalk,
+                        )
+                    },
+                }
+            }
+        },
+    }
+}
+
+fn walkSatisfiesFairness<State>(
+    adj: [[GraphEdge]],
+    comp: [Int],
+    walk: WalkState<State>,
+    f: Fairness,
+): Bool {
+    if (stepsMatchFairness(walk.steps, f, 0)) {
+        true
+    } else if (isWeakFairness(f)) {
+        visitedHasDisabledVertex(adj, comp, walk.visited, f, 0)
+    } else {
+        !sccHasEnabledVertex(adj, comp, f, 0)
+    }
+}
+
+fn stepsMatchFairness<State>(
+    steps: [ActionStep<Str, State>],
+    f: Fairness,
+    at: Int,
+): Bool {
+    match (steps.get(at)) {
+        .None => false,
+        .Some(step) => {
+            if (matchesFairness(f, step.action)) {
+                true
+            } else {
+                stepsMatchFairness(steps, f, at + 1)
+            }
+        },
+    }
+}
+
+fn visitedHasDisabledVertex(
+    adj: [[GraphEdge]],
+    comp: [Int],
+    visited: [Bool],
+    f: Fairness,
+    at: Int,
+): Bool {
+    match (comp.get(at)) {
+        .None => false,
+        .Some(u) => {
+            if (visited.at(u) && !isFairnessEnabled(adj, f, u)) {
+                true
+            } else {
+                visitedHasDisabledVertex(adj, comp, visited, f, at + 1)
+            }
+        },
+    }
+}
+
+fn findMatchingEdgeInComp(
+    adj: [[GraphEdge]],
+    comp: [Int],
+    inComp: [Bool],
+    f: Fairness,
+    at: Int,
+): Option<(Int, GraphEdge)> {
+    match (comp.get(at)) {
+        .None => .None,
+        .Some(u) => {
+            let edges = adj.at(u);
+            match (findMatchingEdgeAt(edges, inComp, f, 0)) {
+                .Some(edge) => .Some((u, edge)),
+                .None => findMatchingEdgeInComp(adj, comp, inComp, f, at + 1),
+            }
+        },
+    }
+}
+
+fn findMatchingEdgeAt(
+    edges: [GraphEdge],
+    inComp: [Bool],
+    f: Fairness,
+    at: Int,
+): Option<GraphEdge> {
+    match (edges.get(at)) {
+        .None => .None,
+        .Some(edge) => {
+            if (inComp.at(edge.to) && matchesFairness(f, edge.action)) {
+                .Some(edge)
+            } else {
+                findMatchingEdgeAt(edges, inComp, f, at + 1)
+            }
+        },
+    }
+}
+
+fn findDisabledVertexInComp(
+    adj: [[GraphEdge]],
+    comp: [Int],
+    f: Fairness,
+    at: Int,
+): Int {
+    let u = comp.at(at);
+    if (!isFairnessEnabled(adj, f, u)) {
+        u
+    } else {
+        findDisabledVertexInComp(adj, comp, f, at + 1)
+    }
+}
+
+struct CompBfs {
+    visited: [Bool],
+    parent: [Int],
+    action: [Str],
+    queue: [Int],
+}
+
+fn shortestPathInComp<State, C: Allocator>(
+    ctx: C,
+    nodes: [GraphNode<State>],
+    adj: [[GraphEdge]],
+    inComp: [Bool],
+    start: Int,
+    goal: Int,
+): [ActionStep<Str, State>] {
+    if (start == goal) {
+        list.empty<ActionStep<Str, State>>()
+    } else {
+        let n = nodes.length();
+        let init = CompBfs {
+            visited: list.repeat(ctx, false, n).replaceAt(ctx, start, true),
+            parent: list.repeat(ctx, -1, n),
+            action: list.repeat(ctx, "", n),
+            queue: [start],
+        };
+        let done = compBfsLoop(ctx, adj, inComp, goal, 0, init);
+        reconstructCompPath(
+            ctx,
+            nodes,
+            done.parent,
+            done.action,
+            start,
+            goal,
+            list.empty<ActionStep<Str, State>>(),
+        )
+    }
+}
+
+/// Shortest non-empty cycle from `entry` back to `entry` inside `inComp`.
+fn shortestNonEmptyCycle<State, C: Allocator>(
+    ctx: C,
+    nodes: [GraphNode<State>],
+    adj: [[GraphEdge]],
+    inComp: [Bool],
+    entry: Int,
+): [ActionStep<Str, State>] {
+    let edges = adj.at(entry);
+    match (findSelfEdge(edges, entry, 0)) {
+        .Some(edge) => {
+            [ActionStep { action: edge.action, state: nodes.at(entry).state }]
+        },
+        .None => {
+            let n = nodes.length();
+            let seeded = seedNeighborsFromEntry(ctx, inComp, entry, edges, 0, CompBfs {
+                visited: list.repeat(ctx, false, n),
+                parent: list.repeat(ctx, -1, n),
+                action: list.repeat(ctx, "", n),
+                queue: list.empty<Int>(),
+            });
+            let done = compBfsLoop(ctx, adj, inComp, entry, 0, seeded);
+            reconstructCycleToEntry(
+                ctx,
+                nodes,
+                done.parent,
+                done.action,
+                entry,
+                entry,
+                list.empty<ActionStep<Str, State>>(),
+                true,
+            )
+        },
+    }
+}
+
+fn findSelfEdge(edges: [GraphEdge], entry: Int, at: Int): Option<GraphEdge> {
+    match (edges.get(at)) {
+        .None => .None,
+        .Some(edge) => {
+            if (edge.to == entry) {
+                .Some(edge)
+            } else {
+                findSelfEdge(edges, entry, at + 1)
+            }
+        },
+    }
+}
+
+fn seedNeighborsFromEntry<C: Allocator>(
+    ctx: C,
+    inComp: [Bool],
+    entry: Int,
+    edges: [GraphEdge],
+    at: Int,
+    acc: CompBfs,
+): CompBfs {
+    match (edges.get(at)) {
+        .None => acc,
+        .Some(edge) => {
+            let v = edge.to;
+            if (inComp.at(v) && !acc.visited.at(v)) {
+                let next = CompBfs {
+                    visited: acc.visited.replaceAt(ctx, v, true),
+                    parent: acc.parent.replaceAt(ctx, v, entry),
+                    action: acc.action.replaceAt(ctx, v, edge.action),
+                    queue: acc.queue.push(ctx, v),
+                };
+                seedNeighborsFromEntry(ctx, inComp, entry, edges, at + 1, next)
+            } else {
+                seedNeighborsFromEntry(ctx, inComp, entry, edges, at + 1, acc)
+            }
+        },
+    }
+}
+
+fn compBfsLoop<C: Allocator>(
+    ctx: C,
+    adj: [[GraphEdge]],
+    inComp: [Bool],
+    goal: Int,
+    head: Int,
+    acc: CompBfs,
+): CompBfs {
+    let u = acc.queue.at(head);
+    if (u == goal) {
+        acc
+    } else {
+        let edges = adj.at(u);
+        let next = compBfsEdges(ctx, inComp, u, edges, 0, acc);
+        compBfsLoop(ctx, adj, inComp, goal, head + 1, next)
+    }
+}
+
+fn compBfsEdges<C: Allocator>(
+    ctx: C,
+    inComp: [Bool],
+    u: Int,
+    edges: [GraphEdge],
+    at: Int,
+    acc: CompBfs,
+): CompBfs {
+    match (edges.get(at)) {
+        .None => acc,
+        .Some(edge) => {
+            let v = edge.to;
+            if (inComp.at(v) && !acc.visited.at(v)) {
+                let next = CompBfs {
+                    visited: acc.visited.replaceAt(ctx, v, true),
+                    parent: acc.parent.replaceAt(ctx, v, u),
+                    action: acc.action.replaceAt(ctx, v, edge.action),
+                    queue: acc.queue.push(ctx, v),
+                };
+                compBfsEdges(ctx, inComp, u, edges, at + 1, next)
+            } else {
+                compBfsEdges(ctx, inComp, u, edges, at + 1, acc)
+            }
+        },
+    }
+}
+
+fn reconstructCompPath<State, C: Allocator>(
+    ctx: C,
+    nodes: [GraphNode<State>],
+    parent: [Int],
+    action: [Str],
+    start: Int,
+    cur: Int,
+    acc: [ActionStep<Str, State>],
+): [ActionStep<Str, State>] {
+    if (cur == start) {
+        acc.reverse(ctx)
+    } else {
+        let p = parent.at(cur);
+        let step = ActionStep {
+            action: action.getOr(cur, ""),
+            state: nodes.at(cur).state,
+        };
+        reconstructCompPath(ctx, nodes, parent, action, start, p, acc.push(ctx, step))
+    }
+}
+
+fn reconstructCycleToEntry<State, C: Allocator>(
+    ctx: C,
+    nodes: [GraphNode<State>],
+    parent: [Int],
+    action: [Str],
+    entry: Int,
+    cur: Int,
+    acc: [ActionStep<Str, State>],
+    firstStep: Bool,
+): [ActionStep<Str, State>] {
+    if (!firstStep && cur == entry) {
+        acc.reverse(ctx)
+    } else {
+        let p = parent.at(cur);
+        let step = ActionStep {
+            action: action.getOr(cur, ""),
+            state: nodes.at(cur).state,
+        };
+        reconstructCycleToEntry(
+            ctx,
+            nodes,
+            parent,
+            action,
+            entry,
+            p,
+            acc.push(ctx, step),
+            false,
+        )
     }
 }
