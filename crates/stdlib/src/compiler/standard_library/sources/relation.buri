@@ -1,0 +1,1108 @@
+//! core/testing/relation — bounded enumeration of finite relational models.
+//!
+//! Define explicit finite domains, cardinality and membership constraints, and
+//! resource bounds, then find a witness, check a property across every
+//! satisfying relation, or seed `core/testing/statemachine` from every
+//! generated configuration.
+//!
+//! ```buri role=test
+//! from "core/testing/assert" import * as assert;
+//! from "core/testing/relation" import * as relation;
+//! from "core/testing/relation" import { Spec };
+//! from "platform/effect" import { Allocator };
+//! from "platform/effect/testing" import { alloc };
+//!
+//! test "two students and two courses have 16 unconstrained enrollments" {
+//!     let ctx = context {
+//!         Allocator: alloc(),
+//!     };
+//!     let spec = Spec {
+//!         left: relation.labeled(ctx, "s", 2),
+//!         right: relation.labeled(ctx, "c", 2),
+//!         constraints: [],
+//!         maxModels: 64,
+//!         maxSteps: 1000,
+//!     };
+//!     let stats = relation.assertAll(ctx, spec, [("bounded", fn(r) => r.size() <= 4)]);
+//!     assert.equal(stats.modelsChecked, 16);
+//! }
+//! ```
+//!
+//! **Explicit outcomes.** Empty domains, unsatisfiable constraints, resource
+//! cutoffs, counterexamples, and complete coverage are separate variants, so an
+//! empty domain or an incomplete search never reads as vacuous success.
+//!
+//! **Cost.** Backtracking DFS over `|L| * |R|` pairs with incremental pruning
+//! on size, per-element degree, and membership constraints. Memory is
+//! O(|L| * |R|) for the search stack; worst-case time is O(2^(|L| * |R|)) up to
+//! `maxModels` and `maxSteps`, plus predicate and property evaluation per
+//! satisfying model.
+//!
+//! [`assertAll`], [`assertWitness`], and [`assertExploreModels`] report
+//! failures through `core/testing/assert`, rendering the counterexample
+//! relation, property name, or non-coverage outcome.
+
+from "core/list" import * as list;
+from "core/str" import * as str;
+from "core/testing/assert" import * as assert;
+from "core/testing/statemachine" import * as statemachine;
+from "platform/effect" import { Allocator };
+
+derive Equal, Hash, Show for Domain;
+/// An explicit, deduplicated finite domain of labelled elements.
+export struct Domain<A> {
+    items: [A],
+}
+
+/// Builds a finite [`Domain`] from `elements`, dropping later duplicates while
+/// preserving order.
+export fn domain<A: Equal, C: Allocator>(ctx: C, elements: [A]): Domain<A> {
+    let unique = elements.foldCtx(
+        ctx,
+        fn(c, acc: [A], item) => {
+            if (acc.contains(item)) { acc } else { acc.push(c, item) }
+        },
+        list.empty<A>(),
+    );
+    Domain { items: unique }
+}
+
+/// Builds a finite domain of `count` labelled strings `"${prefix}0"` through
+/// `"${prefix}${count - 1}"`, or an empty domain when `count <= 0`.
+export fn labeled<C: Allocator>(ctx: C, prefix: Str, count: Int): Domain<Str> {
+    if (count <= 0) {
+        Domain { items: list.empty<Str>() }
+    } else {
+        let items = list
+            .range(ctx, 0, count)
+            .mapCtx(ctx, fn(c, i) => prefix.concat(c, str.fromInt(c, i)));
+        Domain { items: items }
+    }
+}
+
+impl<A> Domain<A> {
+    /// The domain's elements in declaration order.
+    export fn elements(self): [A] {
+        self.items
+    }
+
+    /// Number of distinct elements in the domain.
+    export fn length(self): Int {
+        self.items.length()
+    }
+
+    /// Whether the domain has no elements.
+    export fn isEmpty(self): Bool {
+        self.items.isEmpty()
+    }
+
+    /// Prefix of at most `count` elements from the domain.
+    export fn take<C: Allocator>(self, ctx: C, count: Int): Domain<A> {
+        if (count <= 0) {
+            Domain { items: list.empty<A>() }
+        } else {
+            Domain { items: self.items.take(ctx, count) }
+        }
+    }
+}
+
+derive Equal, Hash, Show for Relation;
+/// A finite binary relation as a set of `(left, right)` pairs.
+///
+/// Relations produced by this module list pairs in canonical domain order
+/// (left index, then right index), so `==` matches set equality on generated
+/// models. For relations assembled in arbitrary order via [`of`], use
+/// [`Relation.equals`].
+export struct Relation<A, B> {
+    entries: [(A, B)],
+}
+
+/// The empty relation.
+export fn empty<A, B>(): Relation<A, B> {
+    Relation { entries: list.empty<(A, B)>() }
+}
+
+/// Builds a [`Relation`] from `pairs`, dropping duplicate pairs while
+/// preserving first-seen order.
+export fn of<A: Equal, B: Equal, C: Allocator>(
+    ctx: C,
+    pairs: [(A, B)],
+): Relation<A, B> {
+    let unique = pairs.foldCtx(
+        ctx,
+        fn(c, acc: [(A, B)], pair) => {
+            if (acc.contains(pair)) { acc } else { acc.push(c, pair) }
+        },
+        list.empty<(A, B)>(),
+    );
+    Relation { entries: unique }
+}
+
+impl<A, B> Relation<A, B> {
+    /// The pairs in the relation.
+    export fn pairs(self): [(A, B)] {
+        self.entries
+    }
+
+    /// Number of pairs in the relation.
+    export fn size(self): Int {
+        self.entries.length()
+    }
+
+    /// Whether the relation contains no pairs.
+    export fn isEmpty(self): Bool {
+        self.entries.isEmpty()
+    }
+}
+
+impl<A: Equal, B: Equal> Relation<A, B> {
+    /// Whether `(left, right)` belongs to the relation.
+    export fn has(self, left: A, right: B): Bool {
+        self.entries.contains((left, right))
+    }
+
+    /// Every `b` such that `(left, b)` is in the relation.
+    export fn imageOf<C: Allocator>(self, ctx: C, left: A): [B] {
+        self
+            .entries
+            .filterMap(ctx, fn(pair) => {
+                let (a, b) = pair;
+                if (a == left) { .Some(b) } else { .None }
+            })
+    }
+
+    /// Every `a` such that `(a, right)` is in the relation.
+    export fn preimageOf<C: Allocator>(self, ctx: C, right: B): [A] {
+        self
+            .entries
+            .filterMap(ctx, fn(pair) => {
+                let (a, b) = pair;
+                if (b == right) { .Some(a) } else { .None }
+            })
+    }
+
+    /// Number of right elements paired with `left`.
+    export fn leftDegree(self, left: A): Int {
+        self
+            .entries
+            .count(fn(pair) => {
+                let (a, _b) = pair;
+                a == left
+            })
+    }
+
+    /// Number of left elements paired with `right`.
+    export fn rightDegree(self, right: B): Int {
+        self
+            .entries
+            .count(fn(pair) => {
+                let (_a, b) = pair;
+                b == right
+            })
+    }
+
+    /// Whether every pair in `self` also appears in `other`.
+    export fn isSubsetOf(self, other: Relation<A, B>): Bool {
+        self.entries.all(fn(pair) => other.entries.contains(pair))
+    }
+
+    /// Whether `self` and `other` hold the same pairs regardless of order.
+    export fn equals(self, other: Relation<A, B>): Bool {
+        self.size() == other.size() && self.isSubsetOf(other)
+    }
+
+    /// Inserts `(left, right)` if not already present.
+    export fn add<C: Allocator>(self, ctx: C, left: A, right: B): Relation<A, B> {
+        if (self.has(left, right)) {
+            self
+        } else {
+            Relation { entries: self.entries.push(ctx, (left, right)) }
+        }
+    }
+
+    /// Removes `(left, right)` if present.
+    export fn remove<C: Allocator>(self, ctx: C, left: A, right: B): Relation<A, B> {
+        Relation {
+            entries: self.entries.filter(ctx, fn(pair) => pair != (left, right)),
+        }
+    }
+
+    /// Pairs present in either `self` or `other`.
+    export fn union<C: Allocator>(self, ctx: C, other: Relation<A, B>): Relation<A, B> {
+        other
+            .entries
+            .foldCtx(
+                ctx,
+                fn(c, acc, pair) => {
+                    let (a, b) = pair;
+                    acc.add(c, a, b)
+                },
+                self,
+            )
+    }
+
+    /// Pairs present in both `self` and `other`.
+    export fn intersect<C: Allocator>(
+        self,
+        ctx: C,
+        other: Relation<A, B>,
+    ): Relation<A, B> {
+        Relation {
+            entries: self.entries.filter(ctx, fn(pair) => other.entries.contains(pair)),
+        }
+    }
+
+    /// Pairs present in `self` and absent from `other`.
+    export fn difference<C: Allocator>(
+        self,
+        ctx: C,
+        other: Relation<A, B>,
+    ): Relation<A, B> {
+        Relation {
+            entries: self
+                .entries
+                .filter(ctx, fn(pair) => !other.entries.contains(pair)),
+        }
+    }
+}
+
+/// Cardinality, membership, or predicate constraint on a binary relation.
+///
+/// Cardinality and membership constraints prune branches during backtracking
+/// search. `Predicate` constraints run on each complete candidate relation.
+export enum Constraint<A, B> {
+    MinSize(Int),
+    MaxSize(Int),
+    MinLeftDegree(Int),
+    MaxLeftDegree(Int),
+    MinRightDegree(Int),
+    MaxRightDegree(Int),
+    MustContain(A, B),
+    Forbid(A, B),
+    SubsetOf(Relation<A, B>),
+    Predicate(Str, fn(Relation<A, B>) => Bool),
+}
+
+/// A bounded relational enumeration problem.
+///
+/// `maxModels` caps how many satisfying relations may be visited before
+/// reporting [`CutoffReason.MaxModels`]. `maxSteps` caps how many backtracking
+/// search nodes may be visited before reporting [`CutoffReason.MaxSteps`].
+export struct Spec<A, B> {
+    export left: Domain<A>,
+    export right: Domain<B>,
+    export constraints: [Constraint<A, B>],
+    export maxModels: Int,
+    export maxSteps: Int,
+}
+
+derive Equal, Show for Stats;
+/// Counts from a relational search.
+export struct Stats {
+    export modelsFound: Int,
+    export modelsChecked: Int,
+    export nodesVisited: Int,
+}
+
+derive Equal, Show for CutoffReason;
+/// Resource bound that stopped a relational search before completion.
+export enum CutoffReason {
+    MaxModels,
+    MaxSteps,
+}
+
+derive Equal, Show for WitnessOutcome;
+/// Result of searching for a single satisfying relation.
+export enum WitnessOutcome<A, B> {
+    Found(Relation<A, B>, Stats),
+    Unsatisfiable(Stats),
+    EmptyDomain,
+    Cutoff(CutoffReason, Stats),
+}
+
+derive Equal, Show for CheckOutcome;
+/// Result of checking properties across every satisfying relation.
+export enum CheckOutcome<A, B> {
+    AllSatisfied(Stats),
+    Counterexample(Relation<A, B>, Str, Stats),
+    Unsatisfiable(Stats),
+    EmptyDomain,
+    Cutoff(CutoffReason, Stats),
+}
+
+derive Equal, Show for EnumerateOutcome;
+/// Result of collecting every satisfying relation under a [`Spec`].
+export enum EnumerateOutcome<A, B> {
+    Complete([Relation<A, B>], Stats),
+    Unsatisfiable(Stats),
+    EmptyDomain,
+    Cutoff(CutoffReason, [Relation<A, B>], Stats),
+}
+
+derive Equal, Show for ExploreStats;
+/// Aggregate counts across every generated configuration explored by
+/// `core/testing/statemachine`.
+export struct ExploreStats {
+    export modelsExplored: Int,
+    export totalStatesExplored: Int,
+    export totalTransitionsChecked: Int,
+    export maxDepthReached: Int,
+    export anyHitStateLimit: Bool,
+    export anyHitDepthLimit: Bool,
+    export nodesVisited: Int,
+}
+
+derive Equal, Show for ExploreOutcome;
+/// Result of seeding `core/testing/statemachine` from every satisfying
+/// relation.
+export enum ExploreOutcome<A, B, State> {
+    AllSatisfied(ExploreStats),
+    Violation(Relation<A, B>, statemachine.Violation<State>, ExploreStats),
+    Unsatisfiable(Stats),
+    EmptyDomain,
+    Cutoff(CutoffReason, ExploreStats),
+}
+
+impl<A, B> WitnessOutcome<A, B> {
+    /// Converts this outcome into a [`Result`], mapping `.Found(model, _)` to
+    /// `.Ok(model)` and every other variant to `.Err(self)`.
+    export fn toResult(self): Result<Relation<A, B>, WitnessOutcome<A, B>> {
+        match (self) {
+            .Found(model, _stats) => .Ok(model),
+            other => .Err(other),
+        }
+    }
+}
+
+impl<A, B> CheckOutcome<A, B> {
+    /// Converts this outcome into a [`Result`], mapping `.AllSatisfied(stats)`
+    /// to `.Ok(stats)` and every other variant to `.Err(self)`.
+    export fn toResult(self): Result<Stats, CheckOutcome<A, B>> {
+        match (self) {
+            .AllSatisfied(stats) => .Ok(stats),
+            other => .Err(other),
+        }
+    }
+}
+
+impl<A, B, State> ExploreOutcome<A, B, State> {
+    /// Converts this outcome into a [`Result`], mapping `.AllSatisfied(stats)`
+    /// to `.Ok(stats)` and every other variant to `.Err(self)`.
+    export fn toResult(self): Result<ExploreStats, ExploreOutcome<A, B, State>> {
+        match (self) {
+            .AllSatisfied(stats) => .Ok(stats),
+            other => .Err(other),
+        }
+    }
+}
+
+/// Searches for a single relation satisfying every constraint in `spec`,
+/// returning an explicit [`WitnessOutcome`] without failing the test.
+export fn findWitness<A: Equal, B: Equal, C: Allocator>(
+    ctx: C,
+    spec: Spec<A, B>,
+): WitnessOutcome<A, B> {
+    let outcome = runSearch(
+        ctx,
+        spec,
+        list.empty<Relation<A, B>>(),
+        fn(_c, acc, model, _stats) => .Stop(acc, (model, "")),
+    );
+    match (outcome) {
+        .EmptyDomain => .EmptyDomain,
+        .Cutoff(reason, _acc, stats) => .Cutoff(reason, stats),
+        .Done(_acc, found, stats) => {
+            match (found) {
+                .Some(pair) => {
+                    let (model, _name) = pair;
+                    .Found(model, stats)
+                },
+                .None => .Unsatisfiable(stats),
+            }
+        },
+    }
+}
+
+/// [`findWitness`], failing the test via `core/testing/assert` unless a
+/// satisfying relation is found.
+export fn assertWitness<A: Equal, B: Equal, C: Allocator>(
+    ctx: C,
+    spec: Spec<A, B>,
+): Relation<A, B> {
+    assert.ok(findWitness(ctx, spec).toResult())
+}
+
+/// Collects every relation satisfying `spec`, returning an explicit
+/// [`EnumerateOutcome`].
+export fn enumerate<A: Equal, B: Equal, C: Allocator>(
+    ctx: C,
+    spec: Spec<A, B>,
+): EnumerateOutcome<A, B> {
+    let outcome: SearchOutcome<[Relation<A, B>], (Relation<A, B>, Str)> = runSearch(
+        ctx,
+        spec,
+        list.empty<Relation<A, B>>(),
+        fn(c, acc, model, _stats) => .Continue(acc.push(c, model)),
+    );
+    match (outcome) {
+        .EmptyDomain => .EmptyDomain,
+        .Cutoff(reason, models, stats) => .Cutoff(reason, models, stats),
+        .Done(models, _found, stats) => {
+            if (stats.modelsFound == 0) {
+                .Unsatisfiable(stats)
+            } else {
+                .Complete(models, stats)
+            }
+        },
+    }
+}
+
+fn toCheckOutcome<A, B>(
+    outcome: SearchOutcome<[Relation<A, B>], (Relation<A, B>, Str)>,
+): CheckOutcome<A, B> {
+    match (outcome) {
+        .EmptyDomain => .EmptyDomain,
+        .Cutoff(reason, _acc, stats) => .Cutoff(reason, stats),
+        .Done(_acc, found, stats) => {
+            match (found) {
+                .Some(failure) => {
+                    let (model, name) = failure;
+                    .Counterexample(model, name, stats)
+                },
+                .None => {
+                    if (stats.modelsFound == 0) {
+                        .Unsatisfiable(stats)
+                    } else {
+                        .AllSatisfied(stats)
+                    }
+                },
+            }
+        },
+    }
+}
+
+/// Checks every named property against every relation satisfying `spec`,
+/// stopping at the first counterexample and reporting empty domains,
+/// unsatisfiable constraints, and resource cutoffs separately.
+export fn checkAll<A: Equal, B: Equal, C: Allocator>(
+    ctx: C,
+    spec: Spec<A, B>,
+    properties: [(Str, fn(Relation<A, B>) => Bool)],
+): CheckOutcome<A, B> {
+    let outcome = runSearch(
+        ctx,
+        spec,
+        list.empty<Relation<A, B>>(),
+        fn(_c, acc, model, _stats) => {
+            match (firstPropertyFailure(properties, model, 0)) {
+                .Some(name) => .Stop(acc, (model, name)),
+                .None => .Continue(acc),
+            }
+        },
+    );
+    toCheckOutcome(outcome)
+}
+
+/// [`checkAll`], failing the test via `core/testing/assert` unless the search
+/// completes with at least one satisfying model and every property holds on
+/// every model.
+export fn assertAll<A: Equal, B: Equal, C: Allocator>(
+    ctx: C,
+    spec: Spec<A, B>,
+    properties: [(Str, fn(Relation<A, B>) => Bool)],
+): Stats {
+    assert.ok(checkAll(ctx, spec, properties).toResult())
+}
+
+/// [`checkAll`] where each property takes the context, for checks that
+/// allocate while running a proposed procedure.
+export fn checkAllCtx<A: Equal, B: Equal, C: Allocator>(
+    ctx: C,
+    spec: Spec<A, B>,
+    properties: [(Str, fn(C, Relation<A, B>) => Bool)],
+): CheckOutcome<A, B> {
+    let outcome = runSearch(
+        ctx,
+        spec,
+        list.empty<Relation<A, B>>(),
+        fn(c, acc, model, _stats) => {
+            match (firstPropertyFailureCtx(c, properties, model, 0)) {
+                .Some(name) => .Stop(acc, (model, name)),
+                .None => .Continue(acc),
+            }
+        },
+    );
+    toCheckOutcome(outcome)
+}
+
+/// [`checkAllCtx`], failing the test via `core/testing/assert` unless the
+/// search completes with at least one satisfying model and every property holds
+/// on every model.
+export fn assertAllCtx<A: Equal, B: Equal, C: Allocator>(
+    ctx: C,
+    spec: Spec<A, B>,
+    properties: [(Str, fn(C, Relation<A, B>) => Bool)],
+): Stats {
+    assert.ok(checkAllCtx(ctx, spec, properties).toResult())
+}
+
+/// Seeds `core/testing/statemachine` from every relation satisfying `spec`,
+/// stopping at the first invariant violation and returning an explicit
+/// [`ExploreOutcome`].
+export fn exploreModels<A: Equal, B: Equal, State, Key: Equal + Hash, C: Allocator>(
+    ctx: C,
+    spec: Spec<A, B>,
+    build: fn(C, Relation<A, B>) => statemachine.Spec<State, Key, C>,
+): ExploreOutcome<A, B, State> {
+    let init = ExploreAcc {
+        modelsExplored: 0,
+        totalStatesExplored: 0,
+        totalTransitionsChecked: 0,
+        maxDepthReached: 0,
+        anyHitStateLimit: false,
+        anyHitDepthLimit: false,
+    };
+    let outcome = runSearch(ctx, spec, init, fn(c, acc, model, _stats) => {
+        let machine = build(c, model);
+        match (statemachine.run(c, machine)) {
+            .Ok(summary) => {
+                let nextDepth = if (summary.maxDepthReached > acc.maxDepthReached) {
+                    summary.maxDepthReached
+                } else {
+                    acc.maxDepthReached
+                };
+                .Continue(ExploreAcc {
+                    modelsExplored: acc.modelsExplored + 1,
+                    totalStatesExplored: acc.totalStatesExplored
+                        + summary.statesExplored,
+                    totalTransitionsChecked: acc.totalTransitionsChecked
+                        + summary.transitionsChecked,
+                    maxDepthReached: nextDepth,
+                    anyHitStateLimit: acc.anyHitStateLimit || summary.hitStateLimit,
+                    anyHitDepthLimit: acc.anyHitDepthLimit || summary.hitDepthLimit,
+                })
+            },
+            .Err(violation) => {
+                let nextAcc = ExploreAcc {
+                    modelsExplored: acc.modelsExplored + 1,
+                    totalStatesExplored: acc.totalStatesExplored
+                        + violation.statesExplored,
+                    totalTransitionsChecked: acc.totalTransitionsChecked
+                        + violation.transitionsChecked,
+                    maxDepthReached: acc.maxDepthReached,
+                    anyHitStateLimit: acc.anyHitStateLimit,
+                    anyHitDepthLimit: acc.anyHitDepthLimit,
+                };
+                .Stop(nextAcc, (model, violation))
+            },
+        }
+    });
+    match (outcome) {
+        .EmptyDomain => .EmptyDomain,
+        .Cutoff(reason, acc, stats) => {
+            .Cutoff(reason, toExploreStats(acc, stats.nodesVisited))
+        },
+        .Done(acc, found, stats) => {
+            match (found) {
+                .Some(failure) => {
+                    let (model, violation) = failure;
+                    .Violation(
+                        model,
+                        violation,
+                        toExploreStats(acc, stats.nodesVisited),
+                    )
+                },
+                .None => {
+                    if (stats.modelsFound == 0) {
+                        .Unsatisfiable(stats)
+                    } else {
+                        .AllSatisfied(toExploreStats(acc, stats.nodesVisited))
+                    }
+                },
+            }
+        },
+    }
+}
+
+/// [`exploreModels`], failing the test via `core/testing/assert` unless every
+/// generated configuration is explored without any invariant violation or
+/// relation-search cutoff.
+export fn assertExploreModels<A: Equal, B: Equal, State, Key: Equal + Hash, C: Allocator>(
+    ctx: C,
+    spec: Spec<A, B>,
+    build: fn(C, Relation<A, B>) => statemachine.Spec<State, Key, C>,
+): ExploreStats {
+    assert.ok(exploreModels(ctx, spec, build).toResult())
+}
+
+// --- Internal backtracking search -------------------------------------------
+
+struct ExploreAcc {
+    modelsExplored: Int,
+    totalStatesExplored: Int,
+    totalTransitionsChecked: Int,
+    maxDepthReached: Int,
+    anyHitStateLimit: Bool,
+    anyHitDepthLimit: Bool,
+}
+
+fn toExploreStats(acc: ExploreAcc, nodesVisited: Int): ExploreStats {
+    ExploreStats {
+        modelsExplored: acc.modelsExplored,
+        totalStatesExplored: acc.totalStatesExplored,
+        totalTransitionsChecked: acc.totalTransitionsChecked,
+        maxDepthReached: acc.maxDepthReached,
+        anyHitStateLimit: acc.anyHitStateLimit,
+        anyHitDepthLimit: acc.anyHitDepthLimit,
+        nodesVisited: nodesVisited,
+    }
+}
+
+enum Visit<Acc, Out> {
+    Continue(Acc),
+    Stop(Acc, Out),
+}
+
+enum SearchOutcome<Acc, Out> {
+    EmptyDomain,
+    Cutoff(CutoffReason, Acc, Stats),
+    Done(Acc, Option<Out>, Stats),
+}
+
+struct Compiled<A, B> {
+    leftLen: Int,
+    rightLen: Int,
+    totalPairs: Int,
+    pairs: [(A, B)],
+    minSize: Int,
+    maxSize: Int,
+    minLeftDeg: Int,
+    maxLeftDeg: Int,
+    minRightDeg: Int,
+    maxRightDeg: Int,
+    forcedIn: [Bool],
+    forcedOut: [Bool],
+    predicates: [(Str, fn(Relation<A, B>) => Bool)],
+    contradiction: Bool,
+}
+
+struct Frame<A, B> {
+    index: Int,
+    row: Int,
+    col: Int,
+    chosen: [(A, B)],
+    size: Int,
+    leftDeg: [Int],
+    rightDeg: [Int],
+}
+
+fn runSearch<A: Equal, B: Equal, Acc, Out, C: Allocator>(
+    ctx: C,
+    spec: Spec<A, B>,
+    init: Acc,
+    onModel: fn(C, Acc, Relation<A, B>, Stats) => Visit<Acc, Out>,
+): SearchOutcome<Acc, Out> {
+    let leftItems = spec.left.elements();
+    let rightItems = spec.right.elements();
+    if (leftItems.isEmpty() || rightItems.isEmpty()) {
+        .EmptyDomain
+    } else if (spec.maxModels <= 0) {
+        .Cutoff(.MaxModels, init, Stats {
+            modelsFound: 0,
+            modelsChecked: 0,
+            nodesVisited: 0,
+        })
+    } else if (spec.maxSteps <= 0) {
+        .Cutoff(.MaxSteps, init, Stats {
+            modelsFound: 0,
+            modelsChecked: 0,
+            nodesVisited: 0,
+        })
+    } else {
+        let compiled = compile(ctx, leftItems, rightItems, spec.constraints);
+        if (compiled.contradiction) {
+            .Done(init, .None, Stats {
+                modelsFound: 0,
+                modelsChecked: 0,
+                nodesVisited: 0,
+            })
+        } else {
+            let root = Frame {
+                index: 0,
+                row: 0,
+                col: 0,
+                chosen: list.empty<(A, B)>(),
+                size: 0,
+                leftDeg: list.repeat(ctx, 0, compiled.leftLen),
+                rightDeg: list.repeat(ctx, 0, compiled.rightLen),
+            };
+            dfs(ctx, compiled, spec, [root], init, 0, 0, 0, onModel)
+        }
+    }
+}
+
+fn buildPairs<A, B, C: Allocator>(ctx: C, leftItems: [A], rightItems: [B]): [(A, B)] {
+    buildPairsOuter(ctx, leftItems, rightItems, 0, list.empty<(A, B)>())
+}
+
+fn buildPairsOuter<A, B, C: Allocator>(
+    ctx: C,
+    leftItems: [A],
+    rightItems: [B],
+    leftIdx: Int,
+    acc: [(A, B)],
+): [(A, B)] {
+    match (leftItems.get(leftIdx)) {
+        .None => acc,
+        .Some(a) => {
+            let nextAcc = buildPairsInner(ctx, a, rightItems, 0, acc);
+            buildPairsOuter(ctx, leftItems, rightItems, leftIdx + 1, nextAcc)
+        },
+    }
+}
+
+fn buildPairsInner<A, B, C: Allocator>(
+    ctx: C,
+    a: A,
+    rightItems: [B],
+    rightIdx: Int,
+    acc: [(A, B)],
+): [(A, B)] {
+    match (rightItems.get(rightIdx)) {
+        .None => acc,
+        .Some(b) => {
+            buildPairsInner(ctx, a, rightItems, rightIdx + 1, acc.push(ctx, (a, b)))
+        },
+    }
+}
+
+fn compile<A: Equal, B: Equal, C: Allocator>(
+    ctx: C,
+    leftItems: [A],
+    rightItems: [B],
+    constraints: [Constraint<A, B>],
+): Compiled<A, B> {
+    let leftLen = leftItems.length();
+    let rightLen = rightItems.length();
+    let totalPairs = leftLen * rightLen;
+    let pairs = buildPairs(ctx, leftItems, rightItems);
+    let initial = Compiled {
+        leftLen: leftLen,
+        rightLen: rightLen,
+        totalPairs: totalPairs,
+        pairs: pairs,
+        minSize: 0,
+        maxSize: totalPairs,
+        minLeftDeg: 0,
+        maxLeftDeg: rightLen,
+        minRightDeg: 0,
+        maxRightDeg: leftLen,
+        forcedIn: list.repeat(ctx, false, totalPairs),
+        forcedOut: list.repeat(ctx, false, totalPairs),
+        predicates: list.empty<(Str, fn(Relation<A, B>) => Bool)>(),
+        contradiction: false,
+    };
+    let folded = constraints.foldCtx(
+        ctx,
+        fn(c, state, constraint) => applyConstraint(c, state, constraint),
+        initial,
+    );
+    let boundsBad = folded.minSize > folded.maxSize
+        || folded.minLeftDeg > folded.maxLeftDeg
+        || folded.minRightDeg > folded.maxRightDeg;
+    let pairConflict = hasPairConflict(folded.forcedIn, folded.forcedOut, 0);
+    Compiled {
+        ..folded,
+        contradiction: folded.contradiction || boundsBad || pairConflict,
+    }
+}
+
+fn applyConstraint<A: Equal, B: Equal, C: Allocator>(
+    ctx: C,
+    state: Compiled<A, B>,
+    constraint: Constraint<A, B>,
+): Compiled<A, B> {
+    match (constraint) {
+        .MinSize(n) => {
+            let next = if (n > state.minSize) { n } else { state.minSize };
+            Compiled { ..state, minSize: next }
+        },
+        .MaxSize(n) => {
+            let next = if (n < state.maxSize) { n } else { state.maxSize };
+            Compiled { ..state, maxSize: next }
+        },
+        .MinLeftDegree(n) => {
+            let next = if (n > state.minLeftDeg) { n } else { state.minLeftDeg };
+            Compiled { ..state, minLeftDeg: next }
+        },
+        .MaxLeftDegree(n) => {
+            let next = if (n < state.maxLeftDeg) { n } else { state.maxLeftDeg };
+            Compiled { ..state, maxLeftDeg: next }
+        },
+        .MinRightDegree(n) => {
+            let next = if (n > state.minRightDeg) { n } else { state.minRightDeg };
+            Compiled { ..state, minRightDeg: next }
+        },
+        .MaxRightDegree(n) => {
+            let next = if (n < state.maxRightDeg) { n } else { state.maxRightDeg };
+            Compiled { ..state, maxRightDeg: next }
+        },
+        .MustContain(a, b) => {
+            match (state.pairs.indexOf((a, b))) {
+                .Some(idx) => {
+                    Compiled {
+                        ..state,
+                        forcedIn: state.forcedIn.replaceAt(ctx, idx, true),
+                    }
+                },
+                .None => Compiled { ..state, contradiction: true },
+            }
+        },
+        .Forbid(a, b) => {
+            match (state.pairs.indexOf((a, b))) {
+                .Some(idx) => {
+                    Compiled {
+                        ..state,
+                        forcedOut: state.forcedOut.replaceAt(ctx, idx, true),
+                    }
+                },
+                .None => state,
+            }
+        },
+        .SubsetOf(allowed) => {
+            let nextOut = state
+                .pairs
+                .mapIndexed(ctx, fn(idx, pair) => {
+                    let (a, b) = pair;
+                    state.forcedOut.at(idx) || !allowed.has(a, b)
+                });
+            Compiled { ..state, forcedOut: nextOut }
+        },
+        .Predicate(name, check) => {
+            Compiled { ..state, predicates: state.predicates.push(ctx, (name, check)) }
+        },
+    }
+}
+
+fn hasPairConflict(forcedIn: [Bool], forcedOut: [Bool], at: Int): Bool {
+    match (forcedIn.get(at)) {
+        .None => false,
+        .Some(mustIn) => {
+            if (mustIn && forcedOut.at(at)) {
+                true
+            } else {
+                hasPairConflict(forcedIn, forcedOut, at + 1)
+            }
+        },
+    }
+}
+
+fn dfs<A: Equal, B: Equal, Acc, Out, C: Allocator>(
+    ctx: C,
+    compiled: Compiled<A, B>,
+    spec: Spec<A, B>,
+    stack: [Frame<A, B>],
+    acc: Acc,
+    modelsFound: Int,
+    modelsChecked: Int,
+    nodesVisited: Int,
+    onModel: fn(C, Acc, Relation<A, B>, Stats) => Visit<Acc, Out>,
+): SearchOutcome<Acc, Out> {
+    let len = stack.length();
+    if (len == 0) {
+        let stats = Stats {
+            modelsFound: modelsFound,
+            modelsChecked: modelsChecked,
+            nodesVisited: nodesVisited,
+        };
+        .Done(acc, .None, stats)
+    } else if (nodesVisited >= spec.maxSteps) {
+        .Cutoff(.MaxSteps, acc, Stats {
+            modelsFound: modelsFound,
+            modelsChecked: modelsChecked,
+            nodesVisited: nodesVisited,
+        })
+    } else {
+        let topIdx = len - 1;
+        let frame = stack.at(topIdx);
+        let rest = stack.take(ctx, topIdx);
+        let nextVisited = nodesVisited + 1;
+        if (frame.index == compiled.totalPairs) {
+            let rel = Relation { entries: frame.chosen };
+            if (allPredicatesHold(compiled.predicates, rel, 0)) {
+                if (modelsFound >= spec.maxModels) {
+                    .Cutoff(.MaxModels, acc, Stats {
+                        modelsFound: modelsFound,
+                        modelsChecked: modelsChecked,
+                        nodesVisited: nextVisited,
+                    })
+                } else {
+                    let nextFound = modelsFound + 1;
+                    let nextChecked = modelsChecked + 1;
+                    let stats = Stats {
+                        modelsFound: nextFound,
+                        modelsChecked: nextChecked,
+                        nodesVisited: nextVisited,
+                    };
+                    match (onModel(ctx, acc, rel, stats)) {
+                        .Stop(nextAcc, out) => .Done(nextAcc, .Some(out), stats),
+                        .Continue(nextAcc) => {
+                            dfs(
+                                ctx,
+                                compiled,
+                                spec,
+                                rest,
+                                nextAcc,
+                                nextFound,
+                                nextChecked,
+                                nextVisited,
+                                onModel,
+                            )
+                        },
+                    }
+                }
+            } else {
+                dfs(
+                    ctx,
+                    compiled,
+                    spec,
+                    rest,
+                    acc,
+                    modelsFound,
+                    modelsChecked,
+                    nextVisited,
+                    onModel,
+                )
+            }
+        } else {
+            let nextStack = expandFrame(ctx, compiled, frame, rest);
+            dfs(
+                ctx,
+                compiled,
+                spec,
+                nextStack,
+                acc,
+                modelsFound,
+                modelsChecked,
+                nextVisited,
+                onModel,
+            )
+        }
+    }
+}
+
+fn expandFrame<A, B, C: Allocator>(
+    ctx: C,
+    compiled: Compiled<A, B>,
+    frame: Frame<A, B>,
+    stack: [Frame<A, B>],
+): [Frame<A, B>] {
+    let k = frame.index;
+    let i = frame.row;
+    let j = frame.col;
+    let (nextRow, nextCol) = if (j + 1 == compiled.rightLen) {
+        (i + 1, 0)
+    } else {
+        (i, j + 1)
+    };
+    let remainingAfter = compiled.totalPairs - k - 1;
+    let remLeftAfter = compiled.rightLen - j - 1;
+    let remRightAfter = compiled.leftLen - i - 1;
+    let curLeft = frame.leftDeg.getOr(i, 0);
+    let curRight = frame.rightDeg.getOr(j, 0);
+
+    let canInclude = !compiled.forcedOut.at(k)
+        && frame.size + 1 <= compiled.maxSize
+        && curLeft + 1 <= compiled.maxLeftDeg
+        && curRight + 1 <= compiled.maxRightDeg;
+
+    let canExclude = !compiled.forcedIn.at(k)
+        && frame.size + remainingAfter >= compiled.minSize
+        && curLeft + remLeftAfter >= compiled.minLeftDeg
+        && curRight + remRightAfter >= compiled.minRightDeg;
+
+    // Push include before exclude so DFS explores smaller relations first.
+    let withInclude = if (canInclude) {
+        let pair = compiled.pairs.at(k);
+        stack.push(ctx, Frame {
+            index: k + 1,
+            row: nextRow,
+            col: nextCol,
+            chosen: frame.chosen.push(ctx, pair),
+            size: frame.size + 1,
+            leftDeg: frame.leftDeg.replaceAt(ctx, i, curLeft + 1),
+            rightDeg: frame.rightDeg.replaceAt(ctx, j, curRight + 1),
+        })
+    } else {
+        stack
+    };
+
+    if (canExclude) {
+        withInclude.push(ctx, Frame {
+            index: k + 1,
+            row: nextRow,
+            col: nextCol,
+            chosen: frame.chosen,
+            size: frame.size,
+            leftDeg: frame.leftDeg,
+            rightDeg: frame.rightDeg,
+        })
+    } else {
+        withInclude
+    }
+}
+
+fn allPredicatesHold<A, B>(
+    predicates: [(Str, fn(Relation<A, B>) => Bool)],
+    model: Relation<A, B>,
+    at: Int,
+): Bool {
+    match (predicates.get(at)) {
+        .None => true,
+        .Some(entry) => {
+            let (_name, check) = entry;
+            if (check(model)) {
+                allPredicatesHold(predicates, model, at + 1)
+            } else {
+                false
+            }
+        },
+    }
+}
+
+fn firstPropertyFailure<A, B>(
+    properties: [(Str, fn(Relation<A, B>) => Bool)],
+    model: Relation<A, B>,
+    at: Int,
+): Option<Str> {
+    match (properties.get(at)) {
+        .None => .None,
+        .Some(entry) => {
+            let (name, check) = entry;
+            if (check(model)) {
+                firstPropertyFailure(properties, model, at + 1)
+            } else {
+                .Some(name)
+            }
+        },
+    }
+}
+
+fn firstPropertyFailureCtx<A, B, C: Allocator>(
+    ctx: C,
+    properties: [(Str, fn(C, Relation<A, B>) => Bool)],
+    model: Relation<A, B>,
+    at: Int,
+): Option<Str> {
+    match (properties.get(at)) {
+        .None => .None,
+        .Some(entry) => {
+            let (name, check) = entry;
+            if (check(ctx, model)) {
+                firstPropertyFailureCtx(ctx, properties, model, at + 1)
+            } else {
+                .Some(name)
+            }
+        },
+    }
+}

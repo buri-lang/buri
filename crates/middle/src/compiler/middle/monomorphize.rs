@@ -1120,6 +1120,7 @@ fn run_unfinished_with_verified<'a>(
                 p == "core/testing/assert"
                     || p == "core/testing/check"
                     || p == "core/testing/statemachine"
+                    || p == "core/testing/relation"
             })
             .collect(),
         module_paths,

@@ -5242,6 +5242,10 @@ fn check_tests_assert(
 const FAILING_TESTING_FUNCTIONS: &[(&str, &str, &str)] = &[
     ("core/testing/check", "", "forAll"),
     ("core/testing/check", "", "forAllCtx"),
+    ("core/testing/relation", "", "assertAll"),
+    ("core/testing/relation", "", "assertAllCtx"),
+    ("core/testing/relation", "", "assertExploreModels"),
+    ("core/testing/relation", "", "assertWitness"),
     ("core/testing/statemachine", "", "assertTraceConforms"),
     ("core/testing/statemachine", "", "explore"),
     ("core/testing/statemachine", "", "exploreActions"),

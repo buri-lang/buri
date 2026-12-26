@@ -1,0 +1,1154 @@
+// core/testing/relation — bounded enumeration of finite relational models.
+
+from "core/list" import * as list;
+from "core/testing/assert" import * as assert;
+from "core/testing/relation" import * as relation;
+from "core/testing/relation" import {
+    CheckOutcome, Constraint, CutoffReason, Domain, EnumerateOutcome, ExploreOutcome,
+    Relation, Spec, WitnessOutcome,
+};
+from "core/testing/statemachine" import * as statemachine;
+from "platform/effect" import { Allocator };
+from "platform/effect/testing" import { alloc };
+
+// --- Domain and Relation basics ---------------------------------------------
+
+test "domain deduplicates elements and labeled generates prefixed names" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let students = relation.domain(ctx, ["alice", "bob", "alice", "carol"]);
+    assert.equal(students.elements(), ["alice", "bob", "carol"]);
+    assert.equal(students.length(), 3);
+    assert.isFalse(students.isEmpty());
+    assert.equal(students.take(ctx, 2).elements(), ["alice", "bob"]);
+    assert.isTrue(students.take(ctx, 0).isEmpty());
+
+    let courses = relation.labeled(ctx, "c", 2);
+    assert.equal(courses.elements(), ["c0", "c1"]);
+    assert.isTrue(relation.labeled(ctx, "c", 0).isEmpty());
+}
+
+test "relation set and degree operations work on pairs" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let empty = relation.empty<Str, Str>();
+    assert.isTrue(empty.isEmpty());
+    assert.equal(empty.size(), 0);
+
+    let r1 = relation.of(ctx, [("s0", "c0"), ("s0", "c1"), ("s1", "c0"), ("s0", "c0")]);
+    assert.equal(r1.size(), 3);
+    assert.isTrue(r1.has("s0", "c0"));
+    assert.isFalse(r1.has("s1", "c1"));
+    assert.equal(r1.imageOf(ctx, "s0"), ["c0", "c1"]);
+    assert.equal(r1.preimageOf(ctx, "c0"), ["s0", "s1"]);
+    assert.equal(r1.leftDegree("s0"), 2);
+    assert.equal(r1.leftDegree("s1"), 1);
+    assert.equal(r1.rightDegree("c0"), 2);
+    assert.equal(r1.rightDegree("c1"), 1);
+
+    let r2 = relation.of(ctx, [("s1", "c0"), ("s0", "c1"), ("s0", "c0")]);
+    assert.isTrue(r1.equals(r2));
+    assert.isTrue(r1.isSubsetOf(r2));
+
+    let added = r1.add(ctx, "s1", "c1");
+    assert.equal(added.size(), 4);
+    assert.isTrue(r1.isSubsetOf(added));
+    assert.isFalse(added.isSubsetOf(r1));
+
+    let removed = added.remove(ctx, "s1", "c1");
+    assert.isTrue(removed.equals(r1));
+
+    let other = relation.of(ctx, [("s0", "c0"), ("s2", "c1")]);
+    assert.equal(r1.intersect(ctx, other).pairs(), [("s0", "c0")]);
+    assert.equal(r1.difference(ctx, other).size(), 2);
+    assert.equal(r1.union(ctx, other).size(), 4);
+}
+
+// --- Exact 16 unconstrained enrollment relations for 2x2 --------------------
+
+test "two labelled students and two labelled courses produce 16 unconstrained relations" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let spec = Spec {
+        left: relation.labeled(ctx, "s", 2),
+        right: relation.labeled(ctx, "c", 2),
+        constraints: [],
+        maxModels: 64,
+        maxSteps: 1000,
+    };
+
+    match (relation.enumerate(ctx, spec)) {
+        .Complete(models, stats) => {
+            assert.equal(models.length(), 16);
+            assert.equal(stats.modelsFound, 16);
+            assert.equal(stats.modelsChecked, 16);
+            // First model is empty; last model is full 2x2 Cartesian product.
+            match (models.first()) {
+                .Some(first) => assert.equal(first.size(), 0),
+                .None => assert.isTrue(false),
+            };
+            match (models.last()) {
+                .Some(last) => assert.equal(last.size(), 4),
+                .None => assert.isTrue(false),
+            };
+        },
+        _ => assert.isTrue(false),
+    };
+
+    let stats = relation.assertAll(ctx, spec, [
+        ("at most 4 pairs", fn(r) => r.size() <= 4),
+        ("s0 degree <= 2", fn(r) => r.leftDegree("s0") <= 2),
+    ]);
+    assert.equal(stats.modelsChecked, 16);
+}
+
+// --- Course assignment example (up to 3 students, 2 courses, cap <= 2) ------
+
+fn assignWithinCapacity<C: Allocator>(
+    ctx: C,
+    requests: Relation<Str, Str>,
+    capacity: Int,
+): Relation<Str, Str> {
+    requests
+        .pairs()
+        .foldCtx(
+            ctx,
+            fn(c, enrolled, pair) => {
+                let (student, course) = pair;
+                if (enrolled.rightDegree(course) < capacity) {
+                    enrolled.add(c, student, course)
+                } else {
+                    enrolled
+                }
+            },
+            relation.empty<Str, Str>(),
+        )
+}
+
+fn buggyAssignIgnoresCapacity<C: Allocator>(
+    ctx: C,
+    requests: Relation<Str, Str>,
+): Relation<Str, Str> {
+    requests
+        .pairs()
+        .foldCtx(
+            ctx,
+            fn(c, enrolled, pair) => {
+                let (student, course) = pair;
+                enrolled.add(c, student, course)
+            },
+            relation.empty<Str, Str>(),
+        )
+}
+
+fn buggyAssignUnrequested<C: Allocator>(
+    ctx: C,
+    requests: Relation<Str, Str>,
+): Relation<Str, Str> {
+    let base = assignWithinCapacity(ctx, requests, 2);
+    if (base.size() == 0) { base.add(ctx, "s0", "c0") } else { base }
+}
+
+test "up to three students and two courses with capacity <= 2 checks valid and invalid assignments" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let allStudents = relation.labeled(ctx, "s", 3);
+    let courses = relation.labeled(ctx, "c", 2);
+
+    // Constrained enrollment space for 3 students x 2 courses with <= 2 per course:
+    // each course has 1 + 3 + 3 = 7 valid subsets, so 7 * 7 = 49 configurations.
+    let constrainedSpec = Spec {
+        left: allStudents,
+        right: courses,
+        constraints: [.MaxRightDegree(2)],
+        maxModels: 100,
+        maxSteps: 1000,
+    };
+    let constrainedStats = relation.assertAll(ctx, constrainedSpec, [
+        ("c0 capacity <= 2", fn(r) => r.rightDegree("c0") <= 2),
+        ("c1 capacity <= 2", fn(r) => r.rightDegree("c1") <= 2),
+    ]);
+    assert.equal(constrainedStats.modelsChecked, 49);
+
+    // Check assignment procedure across every request relation for 1, 2, and 3 students.
+    let counts = [1, 2, 3].mapCtx(ctx, fn(c, n) => {
+        let reqSpec = Spec {
+            left: allStudents.take(c, n),
+            right: courses,
+            constraints: [],
+            maxModels: 100,
+            maxSteps: 1000,
+        };
+        let stats = relation.assertAllCtx(c, reqSpec, [
+            (
+                "respects capacity",
+                fn(c2, req) => {
+                    let assigned = assignWithinCapacity(c2, req, 2);
+                    assigned.rightDegree("c0") <= 2 && assigned.rightDegree("c1") <= 2
+                },
+            ),
+            (
+                "only requested courses",
+                fn(c2, req) => {
+                    let assigned = assignWithinCapacity(c2, req, 2);
+                    assigned.isSubsetOf(req)
+                },
+            ),
+        ]);
+        stats.modelsChecked
+    });
+    assert.equal(counts, [4, 16, 64]);
+
+    // Deliberately invalid assignment: ignores capacity (3 students request same course).
+    let fullReqSpec = Spec {
+        left: allStudents,
+        right: courses,
+        constraints: [],
+        maxModels: 100,
+        maxSteps: 1000,
+    };
+    match (
+        relation.checkAllCtx(ctx, fullReqSpec, [
+            (
+                "respects capacity",
+                fn(c, req) => {
+                    let assigned = buggyAssignIgnoresCapacity(c, req);
+                    assigned.rightDegree("c0") <= 2 && assigned.rightDegree("c1") <= 2
+                },
+            ),
+        ])
+    ) {
+        .Counterexample(model, propName, stats) => {
+            assert.equal(propName, "respects capacity");
+            assert.isTrue(model.rightDegree("c0") == 3 || model.rightDegree("c1") == 3);
+            assert.greaterThan(stats.modelsChecked, 0);
+        },
+        _ => assert.isTrue(false),
+    };
+
+    // Deliberately invalid assignment: assigns a course the student did not request.
+    match (
+        relation.checkAllCtx(ctx, fullReqSpec, [
+            (
+                "only requested courses",
+                fn(c, req) => {
+                    let assigned = buggyAssignUnrequested(c, req);
+                    assigned.isSubsetOf(req)
+                },
+            ),
+        ])
+    ) {
+        .Counterexample(model, propName, stats) => {
+            assert.equal(propName, "only requested courses");
+            assert.isTrue(model.isEmpty());
+            assert.equal(stats.modelsChecked, 1);
+        },
+        _ => assert.isTrue(false),
+    };
+}
+
+// --- Constraints & witness finding ------------------------------------------
+
+test "cardinality, membership, and predicate constraints find exact witnesses" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let allowed = relation.of(ctx, [
+        ("s0", "c0"),
+        ("s0", "c1"),
+        ("s1", "c0"),
+        ("s1", "c1"),
+        ("s2", "c1"),
+    ]);
+    let spec = Spec {
+        left: relation.labeled(ctx, "s", 3),
+        right: relation.labeled(ctx, "c", 2),
+        constraints: [
+            .MinSize(3),
+            .MaxSize(3),
+            .MinLeftDegree(1),
+            .MaxLeftDegree(1),
+            .MaxRightDegree(2),
+            .MustContain("s0", "c0"),
+            .Forbid("s1", "c0"),
+            .SubsetOf(allowed),
+            .Predicate("c1 has two", fn(r) => r.rightDegree("c1") == 2),
+        ],
+        maxModels: 50,
+        maxSteps: 500,
+    };
+
+    let witness = relation.assertWitness(ctx, spec);
+    assert.isTrue(
+        witness.equals(relation.of(ctx, [("s0", "c0"), ("s1", "c1"), ("s2", "c1")])),
+    );
+
+    let stats = relation.assertAll(ctx, spec, [
+        ("exact size 3", fn(r) => r.size() == 3),
+    ]);
+    assert.equal(stats.modelsChecked, 1);
+}
+
+// --- Unsatisfiable constraint sets ------------------------------------------
+
+test "unsatisfiable constraint sets are reported separately from coverage" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let students = relation.labeled(ctx, "s", 2);
+    let courses = relation.labeled(ctx, "c", 2);
+
+    // Contradiction between MustContain and Forbid.
+    let conflictSpec = Spec {
+        left: students,
+        right: courses,
+        constraints: [.MustContain("s0", "c0"), .Forbid("s0", "c0")],
+        maxModels: 50,
+        maxSteps: 500,
+    };
+    match (relation.checkAll(ctx, conflictSpec, [("vacuous", fn(_r) => true)])) {
+        .Unsatisfiable(stats) => {
+            assert.equal(stats.modelsFound, 0);
+            assert.equal(stats.modelsChecked, 0);
+        },
+        _ => assert.isTrue(false),
+    };
+    match (relation.findWitness(ctx, conflictSpec)) {
+        .Unsatisfiable(stats) => assert.equal(stats.modelsFound, 0),
+        _ => assert.isTrue(false),
+    };
+
+    // Contradiction where MustContain names an element outside the domain.
+    let outsideSpec = Spec {
+        left: students,
+        right: courses,
+        constraints: [.MustContain("s99", "c0")],
+        maxModels: 50,
+        maxSteps: 500,
+    };
+    match (relation.checkAll(ctx, outsideSpec, [("vacuous", fn(_r) => true)])) {
+        .Unsatisfiable(stats) => assert.equal(stats.modelsFound, 0),
+        _ => assert.isTrue(false),
+    };
+
+    // Unsatisfiable via degree bounds + predicate (discovered during search).
+    let predicateUnsatSpec = Spec {
+        left: students,
+        right: courses,
+        constraints: [
+            .MinLeftDegree(1),
+            .Predicate("impossible", fn(r) => r.size() == 0),
+        ],
+        maxModels: 50,
+        maxSteps: 500,
+    };
+    match (relation.checkAll(ctx, predicateUnsatSpec, [("vacuous", fn(_r) => true)])) {
+        .Unsatisfiable(stats) => {
+            assert.equal(stats.modelsFound, 0);
+            assert.greaterThan(stats.nodesVisited, 0);
+        },
+        _ => assert.isTrue(false),
+    };
+}
+
+// --- Empty domains ----------------------------------------------------------
+
+test "empty domains are reported as EmptyDomain rather than coverage or unsatisfiable" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let emptyLeft = Spec {
+        left: relation.labeled(ctx, "s", 0),
+        right: relation.labeled(ctx, "c", 2),
+        constraints: [],
+        maxModels: 50,
+        maxSteps: 500,
+    };
+    let emptyRight = Spec {
+        left: relation.labeled(ctx, "s", 2),
+        right: relation.domain(ctx, list.empty<Str>()),
+        constraints: [],
+        maxModels: 50,
+        maxSteps: 500,
+    };
+
+    assert.equal(relation.findWitness(ctx, emptyLeft), .EmptyDomain);
+    assert.equal(relation.enumerate(ctx, emptyLeft), .EmptyDomain);
+    assert.equal(
+        relation.checkAll(ctx, emptyLeft, [("always", fn(_r) => true)]),
+        .EmptyDomain,
+    );
+    assert.equal(
+        relation.checkAll(ctx, emptyRight, [("always", fn(_r) => true)]),
+        .EmptyDomain,
+    );
+}
+
+// --- Resource cutoffs -------------------------------------------------------
+
+test "resource cutoffs report Cutoff separately from complete coverage" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let students = relation.labeled(ctx, "s", 2);
+    let courses = relation.labeled(ctx, "c", 2);
+
+    // maxModels: 10 on a 16-model space stops at cutoff after checking 10 models.
+    let modelCapped = Spec {
+        left: students,
+        right: courses,
+        constraints: [],
+        maxModels: 10,
+        maxSteps: 1000,
+    };
+    match (relation.checkAll(ctx, modelCapped, [("always", fn(_r) => true)])) {
+        .Cutoff(reason, stats) => {
+            assert.equal(reason, .MaxModels);
+            assert.equal(stats.modelsFound, 10);
+            assert.equal(stats.modelsChecked, 10);
+        },
+        _ => assert.isTrue(false),
+    };
+
+    // Exact bound maxModels: 16 on a 16-model space completes without cutoff.
+    let exactCap = Spec {
+        left: students,
+        right: courses,
+        constraints: [],
+        maxModels: 16,
+        maxSteps: 1000,
+    };
+    let exactStats = relation.assertAll(ctx, exactCap, [("always", fn(_r) => true)]);
+    assert.equal(exactStats.modelsChecked, 16);
+
+    // maxSteps cutoff stops search before exhausting nodes.
+    let stepCapped = Spec {
+        left: students,
+        right: courses,
+        constraints: [],
+        maxModels: 100,
+        maxSteps: 5,
+    };
+    match (relation.checkAll(ctx, stepCapped, [("always", fn(_r) => true)])) {
+        .Cutoff(reason, stats) => {
+            assert.equal(reason, .MaxSteps);
+            assert.equal(stats.nodesVisited, 5);
+        },
+        _ => assert.isTrue(false),
+    };
+
+    // Zero budgets report cutoff immediately.
+    let zeroModels = Spec {
+        left: students,
+        right: courses,
+        constraints: [],
+        maxModels: 0,
+        maxSteps: 100,
+    };
+    match (relation.findWitness(ctx, zeroModels)) {
+        .Cutoff(reason, stats) => {
+            assert.equal(reason, .MaxModels);
+            assert.equal(stats.nodesVisited, 0);
+        },
+        _ => assert.isTrue(false),
+    };
+
+    let zeroSteps = Spec {
+        left: students,
+        right: courses,
+        constraints: [],
+        maxModels: 100,
+        maxSteps: 0,
+    };
+    match (relation.findWitness(ctx, zeroSteps)) {
+        .Cutoff(reason, stats) => {
+            assert.equal(reason, .MaxSteps);
+            assert.equal(stats.nodesVisited, 0);
+        },
+        _ => assert.isTrue(false),
+    };
+}
+
+// --- Seeding core/testing/statemachine from relational models ---------------
+
+fn safeEnrollmentSteps<C: Allocator>(
+    ctx: C,
+    students: [Str],
+    courses: [Str],
+    capacity: Int,
+    rel: Relation<Str, Str>,
+): [Relation<Str, Str>] {
+    students.foldCtx(
+        ctx,
+        fn(c1, acc1, s) => {
+            courses.foldCtx(
+                c1,
+                fn(c2, acc2, course) => {
+                    if (rel.has(s, course)) {
+                        acc2.push(c2, rel.remove(c2, s, course))
+                    } else if (rel.rightDegree(course) < capacity) {
+                        acc2.push(c2, rel.add(c2, s, course))
+                    } else {
+                        acc2
+                    }
+                },
+                acc1,
+            )
+        },
+        list.empty<Relation<Str, Str>>(),
+    )
+}
+
+fn buggyEnrollmentSteps<C: Allocator>(
+    ctx: C,
+    students: [Str],
+    courses: [Str],
+    rel: Relation<Str, Str>,
+): [Relation<Str, Str>] {
+    // Bug: enrolls s2 into c0 even when c0 is already at capacity 2.
+    students.foldCtx(
+        ctx,
+        fn(c1, acc1, s) => {
+            courses.foldCtx(
+                c1,
+                fn(c2, acc2, course) => {
+                    if (!rel.has(s, course) && s == "s2" && course == "c0") {
+                        acc2.push(c2, rel.add(c2, s, course))
+                    } else {
+                        acc2
+                    }
+                },
+                acc1,
+            )
+        },
+        list.empty<Relation<Str, Str>>(),
+    )
+}
+
+test "generated configurations seed statemachine exploration and catch initial-state-dependent bugs" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let students = relation.labeled(ctx, "s", 2);
+    let courses = relation.labeled(ctx, "c", 2);
+    let studentList = students.elements();
+    let courseList = courses.elements();
+
+    // 2 students x 2 courses with capacity <= 1 per course: 3 * 3 = 9 initial states.
+    let safeSpec = Spec {
+        left: students,
+        right: courses,
+        constraints: [.MaxRightDegree(1)],
+        maxModels: 50,
+        maxSteps: 500,
+    };
+    let exploreStats = relation.assertExploreModels(
+        ctx,
+        safeSpec,
+        fn(_c, initialRel) => {
+            statemachine.Spec {
+                initialState: initialRel,
+                steps: fn(c2, r) => {
+                    safeEnrollmentSteps(c2, studentList, courseList, 1, r)
+                },
+                stateKey: fn(_c2, r) => r,
+                maxStates: 50,
+                maxDepth: 5,
+                invariants: [
+                    (
+                        "capacity <= 1",
+                        fn(r) => r.rightDegree("c0") <= 1 && r.rightDegree("c1") <= 1,
+                    ),
+                ],
+                stepInvariants: [
+                    (
+                        "changes by one enrollment",
+                        fn(a, b) => {
+                            a.size() - b.size() == 1 || b.size() - a.size() == 1
+                        },
+                    ),
+                ],
+            }
+        },
+    );
+    assert.equal(exploreStats.modelsExplored, 9);
+    assert.isFalse(exploreStats.anyHitStateLimit);
+    assert.isFalse(exploreStats.anyHitDepthLimit);
+    assert.greaterThan(exploreStats.totalStatesExplored, 9);
+
+    // 3 students x 1 course with capacity <= 2: buggy transition overflows c0 only when
+    // initial configuration already has s0 and s1 enrolled (and not s2).
+    let threeStudents = relation.labeled(ctx, "s", 3);
+    let oneCourse = relation.labeled(ctx, "c", 1);
+    let buggySpec = Spec {
+        left: threeStudents,
+        right: oneCourse,
+        constraints: [.MaxRightDegree(2)],
+        maxModels: 50,
+        maxSteps: 500,
+    };
+    match (
+        relation.exploreModels(ctx, buggySpec, fn(_c, initialRel) => {
+            statemachine.Spec {
+                initialState: initialRel,
+                steps: fn(c2, r) => {
+                    buggyEnrollmentSteps(
+                        c2,
+                        threeStudents.elements(),
+                        oneCourse.elements(),
+                        r,
+                    )
+                },
+                stateKey: fn(_c2, r) => r,
+                maxStates: 20,
+                maxDepth: 3,
+                invariants: [("c0 capacity <= 2", fn(r) => r.rightDegree("c0") <= 2)],
+                stepInvariants: [],
+            }
+        })
+    ) {
+        .Violation(seedRel, violation, stats) => {
+            assert.isTrue(
+                seedRel.equals(relation.of(ctx, [("s0", "c0"), ("s1", "c0")])),
+            );
+            assert.equal(violation.name, "c0 capacity <= 2");
+            assert.equal(violation.depth, 1);
+            assert.equal(violation.trace.length(), 2);
+            assert.greaterThan(stats.modelsExplored, 0);
+        },
+        _ => assert.isTrue(false),
+    };
+
+    // Empty domain and cutoff propagate distinctly from exploreModels too.
+    let emptySpec = Spec {
+        left: relation.labeled(ctx, "s", 0),
+        right: oneCourse,
+        constraints: [],
+        maxModels: 10,
+        maxSteps: 100,
+    };
+    match (
+        relation.exploreModels(ctx, emptySpec, fn(_c, initialRel) => {
+            statemachine.Spec {
+                initialState: initialRel,
+                steps: fn(_c2, _r) => list.empty<Relation<Str, Str>>(),
+                stateKey: fn(_c2, r) => r,
+                maxStates: 10,
+                maxDepth: 1,
+                invariants: [],
+                stepInvariants: [],
+            }
+        })
+    ) {
+        .EmptyDomain => assert.isTrue(true),
+        _ => assert.isTrue(false),
+    };
+}
+
+test "relation equality, outcomes, toResult, constraints, cutoffs, and exploreModels edge cases" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let s = relation.labeled(ctx, "s", 2);
+    let c = relation.labeled(ctx, "c", 2);
+    let emptyDom = relation.labeled(ctx, "e", 0);
+
+    // Relation.equals: same, different size, same size different content.
+    let rA = relation.of(ctx, [("s0", "c0")]);
+    let rB = relation.of(ctx, [("s0", "c1")]);
+    let rEmpty = relation.empty<Str, Str>();
+    assert.isTrue(rA.equals(rA));
+    assert.isFalse(rA.equals(rEmpty));
+    assert.isFalse(rA.equals(rB));
+
+    // Derived Equal on Stats, CutoffReason, WitnessOutcome, CheckOutcome, EnumerateOutcome.
+    let st1 = relation.Stats { modelsFound: 1, modelsChecked: 1, nodesVisited: 1 };
+    let st2 = relation.Stats { modelsFound: 2, modelsChecked: 1, nodesVisited: 1 };
+    let st3 = relation.Stats { modelsFound: 1, modelsChecked: 2, nodesVisited: 1 };
+    assert.isTrue(st1 == st1);
+    assert.isFalse(st1 == st2);
+    assert.isFalse(st1 == st3);
+
+    assert.isTrue(relation.CutoffReason.MaxModels == .MaxModels);
+    assert.isTrue(relation.CutoffReason.MaxSteps == .MaxSteps);
+    assert.isFalse(relation.CutoffReason.MaxModels == .MaxSteps);
+    assert.isFalse(relation.CutoffReason.MaxSteps == .MaxModels);
+
+    let wFound1: relation.WitnessOutcome<Str, Str> = .Found(rA, st1);
+    let wFound2: relation.WitnessOutcome<Str, Str> = .Found(rB, st1);
+    let wUnsat: relation.WitnessOutcome<Str, Str> = .Unsatisfiable(st1);
+    let wEmpty: relation.WitnessOutcome<Str, Str> = .EmptyDomain;
+    let wCut1: relation.WitnessOutcome<Str, Str> = .Cutoff(.MaxModels, st1);
+    let wCut2: relation.WitnessOutcome<Str, Str> = .Cutoff(.MaxSteps, st1);
+    assert.isTrue(wFound1 == wFound1);
+    assert.isFalse(wFound1 == wFound2);
+    assert.isFalse(wFound1 == wUnsat);
+    assert.isTrue(wUnsat == wUnsat);
+    assert.isFalse(wUnsat == wEmpty);
+    assert.isTrue(wEmpty == wEmpty);
+    assert.isFalse(wEmpty == wCut1);
+    assert.isTrue(wCut1 == wCut1);
+    assert.isFalse(wCut1 == wCut2);
+    assert.isFalse(wCut1 == wFound1);
+    let _ = assert.ok(wFound1.toResult());
+    let _ = assert.err(wEmpty.toResult());
+
+    let cAll: relation.CheckOutcome<Str, Str> = .AllSatisfied(st1);
+    let cCe1: relation.CheckOutcome<Str, Str> = .Counterexample(rA, "p1", st1);
+    let cCe2: relation.CheckOutcome<Str, Str> = .Counterexample(rB, "p1", st1);
+    let cCe3: relation.CheckOutcome<Str, Str> = .Counterexample(rA, "p2", st1);
+    let cUnsat: relation.CheckOutcome<Str, Str> = .Unsatisfiable(st1);
+    let cEmpty: relation.CheckOutcome<Str, Str> = .EmptyDomain;
+    let cCut1: relation.CheckOutcome<Str, Str> = .Cutoff(.MaxModels, st1);
+    let cCut2: relation.CheckOutcome<Str, Str> = .Cutoff(.MaxSteps, st1);
+    assert.isTrue(cAll == cAll);
+    assert.isFalse(cAll == cCe1);
+    assert.isTrue(cCe1 == cCe1);
+    assert.isFalse(cCe1 == cCe2);
+    assert.isFalse(cCe1 == cCe3);
+    assert.isFalse(cCe1 == cUnsat);
+    assert.isTrue(cUnsat == cUnsat);
+    assert.isFalse(cUnsat == cEmpty);
+    assert.isTrue(cEmpty == cEmpty);
+    assert.isFalse(cEmpty == cCut1);
+    assert.isTrue(cCut1 == cCut1);
+    assert.isFalse(cCut1 == cCut2);
+    assert.isFalse(cCut1 == cAll);
+    let _ = assert.ok(cAll.toResult());
+    let _ = assert.err(cEmpty.toResult());
+
+    let eComp1: relation.EnumerateOutcome<Str, Str> = .Complete([rA], st1);
+    let eComp2: relation.EnumerateOutcome<Str, Str> = .Complete([rB], st1);
+    let eUnsat: relation.EnumerateOutcome<Str, Str> = .Unsatisfiable(st1);
+    let eEmpty: relation.EnumerateOutcome<Str, Str> = .EmptyDomain;
+    let eCut1: relation.EnumerateOutcome<Str, Str> = .Cutoff(.MaxModels, [rA], st1);
+    let eCut2: relation.EnumerateOutcome<Str, Str> = .Cutoff(.MaxSteps, [rA], st1);
+    let eCut3: relation.EnumerateOutcome<Str, Str> = .Cutoff(.MaxModels, [rB], st1);
+    assert.isTrue(eComp1 == eComp1);
+    assert.isFalse(eComp1 == eComp2);
+    assert.isFalse(eComp1 == eUnsat);
+    assert.isTrue(eUnsat == eUnsat);
+    assert.isFalse(eUnsat == eEmpty);
+    assert.isTrue(eEmpty == eEmpty);
+    assert.isFalse(eEmpty == eCut1);
+    assert.isTrue(eCut1 == eCut1);
+    assert.isFalse(eCut1 == eCut2);
+    assert.isFalse(eCut1 == eCut3);
+    assert.isFalse(eCut1 == eComp1);
+
+    // Right empty domain, maxModels <= 0, maxSteps <= 0 on shared runSearch.
+    assert.equal(
+        relation.enumerate(ctx, Spec {
+            left: s,
+            right: emptyDom,
+            constraints: [],
+            maxModels: 10,
+            maxSteps: 100,
+        }),
+        .EmptyDomain,
+    );
+    match (
+        relation.enumerate(ctx, Spec {
+            left: s,
+            right: c,
+            constraints: [],
+            maxModels: 0,
+            maxSteps: 100,
+        })
+    ) {
+        .Cutoff(.MaxModels, _, _) => (),
+        _ => assert.isTrue(false),
+    };
+    match (
+        relation.enumerate(ctx, Spec {
+            left: s,
+            right: c,
+            constraints: [],
+            maxModels: 10,
+            maxSteps: 0,
+        })
+    ) {
+        .Cutoff(.MaxSteps, _, _) => (),
+        _ => assert.isTrue(false),
+    };
+    // enumerate unsatisfiable (via contradiction) and checkAll counterexample.
+    match (
+        relation.enumerate(ctx, Spec {
+            left: s,
+            right: c,
+            constraints: [.MinSize(3), .MaxSize(1)],
+            maxModels: 10,
+            maxSteps: 100,
+        })
+    ) {
+        .Unsatisfiable(_) => (),
+        _ => assert.isTrue(false),
+    };
+    match (
+        relation.checkAll(
+            ctx,
+            Spec {
+                left: s,
+                right: c,
+                constraints: [
+                    .MinSize(1),
+                    .MinSize(0),
+                    .MaxSize(2),
+                    .MaxSize(3),
+                    .MinLeftDegree(1),
+                    .MinLeftDegree(0),
+                    .MaxLeftDegree(1),
+                    .MaxLeftDegree(2),
+                    .MinRightDegree(1),
+                    .MinRightDegree(0),
+                    .MaxRightDegree(1),
+                    .MaxRightDegree(2),
+                    .Forbid("missing", "pair"),
+                ],
+                maxModels: 20,
+                maxSteps: 200,
+            },
+            [("impossible", fn(_r) => false)],
+        )
+    ) {
+        .Counterexample(_, name, _) => assert.equal(name, "impossible"),
+        _ => assert.isTrue(false),
+    };
+
+    // Contradictory bounds: minLeftDeg > maxLeftDeg, minRightDeg > maxRightDeg.
+    match (
+        relation.findWitness(ctx, Spec {
+            left: s,
+            right: c,
+            constraints: [.MinLeftDegree(2), .MaxLeftDegree(1)],
+            maxModels: 10,
+            maxSteps: 100,
+        })
+    ) {
+        .Unsatisfiable(_) => (),
+        _ => assert.isTrue(false),
+    };
+    match (
+        relation.findWitness(ctx, Spec {
+            left: s,
+            right: c,
+            constraints: [.MinRightDegree(2), .MaxRightDegree(1)],
+            maxModels: 10,
+            maxSteps: 100,
+        })
+    ) {
+        .Unsatisfiable(_) => (),
+        _ => assert.isTrue(false),
+    };
+
+    // exploreModels: right empty, maxModels <= 0, maxSteps <= 0, contradiction, predicate-unsat,
+    // runtime maxModels cutoff, runtime maxSteps cutoff, toResult .Err, state/depth limit flags,
+    // and statemachine<Relation<Str, Str>> limits + initial invariant + stepInvariant failure.
+    let _ = assert.err(
+        relation
+            .exploreModels(
+                ctx,
+                Spec {
+                    left: s,
+                    right: emptyDom,
+                    constraints: [],
+                    maxModels: 10,
+                    maxSteps: 100,
+                },
+                fn(_c, initialRel) => {
+                    statemachine.Spec {
+                        initialState: initialRel,
+                        steps: fn(_c2, _r) => list.empty<Relation<Str, Str>>(),
+                        stateKey: fn(_c2, r) => r,
+                        maxStates: 5,
+                        maxDepth: 2,
+                        invariants: [],
+                        stepInvariants: [],
+                    }
+                },
+            )
+            .toResult(),
+    );
+    let _ = assert.err(
+        relation
+            .exploreModels(
+                ctx,
+                Spec {
+                    left: s,
+                    right: c,
+                    constraints: [],
+                    maxModels: 0,
+                    maxSteps: 100,
+                },
+                fn(_c, initialRel) => {
+                    statemachine.Spec {
+                        initialState: initialRel,
+                        steps: fn(_c2, _r) => list.empty<Relation<Str, Str>>(),
+                        stateKey: fn(_c2, r) => r,
+                        maxStates: 5,
+                        maxDepth: 2,
+                        invariants: [],
+                        stepInvariants: [],
+                    }
+                },
+            )
+            .toResult(),
+    );
+    let _ = assert.err(
+        relation
+            .exploreModels(
+                ctx,
+                Spec { left: s, right: c, constraints: [], maxModels: 10, maxSteps: 0 },
+                fn(_c, initialRel) => {
+                    statemachine.Spec {
+                        initialState: initialRel,
+                        steps: fn(_c2, _r) => list.empty<Relation<Str, Str>>(),
+                        stateKey: fn(_c2, r) => r,
+                        maxStates: 5,
+                        maxDepth: 2,
+                        invariants: [],
+                        stepInvariants: [],
+                    }
+                },
+            )
+            .toResult(),
+    );
+    let _ = assert.err(
+        relation
+            .exploreModels(
+                ctx,
+                Spec {
+                    left: s,
+                    right: c,
+                    constraints: [.MinSize(3), .MaxSize(1)],
+                    maxModels: 10,
+                    maxSteps: 100,
+                },
+                fn(_c, initialRel) => {
+                    statemachine.Spec {
+                        initialState: initialRel,
+                        steps: fn(_c2, _r) => list.empty<Relation<Str, Str>>(),
+                        stateKey: fn(_c2, r) => r,
+                        maxStates: 5,
+                        maxDepth: 2,
+                        invariants: [],
+                        stepInvariants: [],
+                    }
+                },
+            )
+            .toResult(),
+    );
+    let _ = assert.err(
+        relation
+            .exploreModels(
+                ctx,
+                Spec {
+                    left: s,
+                    right: c,
+                    constraints: [.Predicate("none", fn(_r) => false)],
+                    maxModels: 10,
+                    maxSteps: 100,
+                },
+                fn(_c, initialRel) => {
+                    statemachine.Spec {
+                        initialState: initialRel,
+                        steps: fn(_c2, _r) => list.empty<Relation<Str, Str>>(),
+                        stateKey: fn(_c2, r) => r,
+                        maxStates: 5,
+                        maxDepth: 2,
+                        invariants: [],
+                        stepInvariants: [],
+                    }
+                },
+            )
+            .toResult(),
+    );
+    let _ = assert.err(
+        relation
+            .exploreModels(
+                ctx,
+                Spec {
+                    left: s,
+                    right: c,
+                    constraints: [],
+                    maxModels: 1,
+                    maxSteps: 100,
+                },
+                fn(_c, initialRel) => {
+                    statemachine.Spec {
+                        initialState: initialRel,
+                        steps: fn(_c2, _r) => list.empty<Relation<Str, Str>>(),
+                        stateKey: fn(_c2, r) => r,
+                        maxStates: 5,
+                        maxDepth: 2,
+                        invariants: [],
+                        stepInvariants: [],
+                    }
+                },
+            )
+            .toResult(),
+    );
+    let _ = assert.err(
+        relation
+            .exploreModels(
+                ctx,
+                Spec {
+                    left: s,
+                    right: c,
+                    constraints: [],
+                    maxModels: 100,
+                    maxSteps: 2,
+                },
+                fn(_c, initialRel) => {
+                    statemachine.Spec {
+                        initialState: initialRel,
+                        steps: fn(_c2, _r) => list.empty<Relation<Str, Str>>(),
+                        stateKey: fn(_c2, r) => r,
+                        maxStates: 5,
+                        maxDepth: 2,
+                        invariants: [],
+                        stepInvariants: [],
+                    }
+                },
+            )
+            .toResult(),
+    );
+
+    // State limit and depth limit flags in exploreModels + statemachine<Relation<Str, Str>> edge cases.
+    let limStats = relation.assertExploreModels(
+        ctx,
+        Spec {
+            left: s,
+            right: relation.labeled(ctx, "c", 1),
+            constraints: [],
+            maxModels: 10,
+            maxSteps: 100,
+        },
+        fn(_c, initialRel) => {
+            statemachine.Spec {
+                initialState: initialRel,
+                steps: fn(c2, r) => {
+                    if (r.has("s0", "c0")) {
+                        [relation.empty<Str, Str>()]
+                    } else {
+                        [relation.of(c2, [("s0", "c0")])]
+                    }
+                },
+                stateKey: fn(_c2, r) => r,
+                maxStates: 1,
+                maxDepth: 0,
+                invariants: [],
+                stepInvariants: [],
+            }
+        },
+    );
+    assert.isTrue(limStats.anyHitDepthLimit);
+
+    let stateLimStats = relation.assertExploreModels(
+        ctx,
+        Spec {
+            left: s,
+            right: relation.labeled(ctx, "c", 1),
+            constraints: [],
+            maxModels: 10,
+            maxSteps: 100,
+        },
+        fn(_c, initialRel) => {
+            statemachine.Spec {
+                initialState: initialRel,
+                steps: fn(c2, r) => {
+                    if (r.has("s0", "c0")) {
+                        [relation.empty<Str, Str>()]
+                    } else {
+                        [relation.of(c2, [("s0", "c0")])]
+                    }
+                },
+                stateKey: fn(_c2, r) => r,
+                maxStates: 1,
+                maxDepth: 5,
+                invariants: [],
+                stepInvariants: [],
+            }
+        },
+    );
+    assert.isTrue(stateLimStats.anyHitStateLimit);
+
+    let zeroStateStats = relation.assertExploreModels(
+        ctx,
+        Spec {
+            left: relation.labeled(ctx, "s", 1),
+            right: relation.labeled(ctx, "c", 1),
+            constraints: [.MaxSize(0)],
+            maxModels: 10,
+            maxSteps: 100,
+        },
+        fn(_c, initialRel) => {
+            statemachine.Spec {
+                initialState: initialRel,
+                steps: fn(_c2, _r) => list.empty<Relation<Str, Str>>(),
+                stateKey: fn(_c2, r) => r,
+                maxStates: 0,
+                maxDepth: 5,
+                invariants: [],
+                stepInvariants: [],
+            }
+        },
+    );
+    assert.isTrue(zeroStateStats.anyHitStateLimit);
+
+    // Initial invariant failure and stepInvariant failure on statemachine<Relation<Str, Str>>.
+    let _ = assert.err(
+        relation
+            .exploreModels(
+                ctx,
+                Spec {
+                    left: relation.labeled(ctx, "s", 1),
+                    right: relation.labeled(ctx, "c", 1),
+                    constraints: [.MaxSize(0)],
+                    maxModels: 10,
+                    maxSteps: 100,
+                },
+                fn(_c, initialRel) => {
+                    statemachine.Spec {
+                        initialState: initialRel,
+                        steps: fn(_c2, _r) => list.empty<Relation<Str, Str>>(),
+                        stateKey: fn(_c2, r) => r,
+                        maxStates: 5,
+                        maxDepth: 5,
+                        invariants: [("fail init", fn(_r) => false)],
+                        stepInvariants: [],
+                    }
+                },
+            )
+            .toResult(),
+    );
+    let _ = assert.err(
+        relation
+            .exploreModels(
+                ctx,
+                Spec {
+                    left: relation.labeled(ctx, "s", 1),
+                    right: relation.labeled(ctx, "c", 1),
+                    constraints: [.MaxSize(0)],
+                    maxModels: 10,
+                    maxSteps: 100,
+                },
+                fn(_c, initialRel) => {
+                    statemachine.Spec {
+                        initialState: initialRel,
+                        steps: fn(c2, _r) => [relation.of(c2, [("s0", "c0")])],
+                        stateKey: fn(_c2, r) => r,
+                        maxStates: 5,
+                        maxDepth: 5,
+                        invariants: [],
+                        stepInvariants: [("no step", fn(_a, _b) => false)],
+                    }
+                },
+            )
+            .toResult(),
+    );
+}

@@ -472,6 +472,7 @@ pub const TOPICS: &[Topic] = &[
             "contract",
             "proof",
             "statemachine",
+            "relation",
         ],
         &["guides/testing"],
     ),
