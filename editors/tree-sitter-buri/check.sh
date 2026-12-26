@@ -154,10 +154,13 @@ echo "asking the toolchain what parses..." >&2
 # never makes of these files.
 verdicts=$(
   cd "$root"
-  cargo build -q -p buri --example parse_verdicts
-  sources "$STDLIB_DIR" | cargo run -q -p buri --example parse_verdicts -- --stdlib
+  verdicts_bin="$root/target/debug/examples/parse_verdicts"
+  if [ ! -x "$verdicts_bin" ]; then
+    cargo build -q -p buri --example parse_verdicts
+  fi
+  sources "$STDLIB_DIR" | "$verdicts_bin" --stdlib
   # shellcheck disable=SC2086
-  sources $CORPUS_DIRS | cargo run -q -p buri --example parse_verdicts
+  sources $CORPUS_DIRS | "$verdicts_bin"
 )
 
 cd "$here"
@@ -216,20 +219,75 @@ fi
 # A query that compiles can still colour nothing. `check_highlighting.sh` runs
 # the query engine and the language server over one fixture and asserts a named
 # capture and a named token type for each of its tokens.
-"$here/check_highlighting.sh"
+BURI_TS_GENERATED=1 "$here/check_highlighting.sh"
+
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT INT TERM
+: > "$scratch/expected.lines"
+: > "$scratch/files.nul"
+while IFS= read -r line; do
+  [ -n "$line" ] || continue
+  expected=${line%%[[:space:]]*}
+  file=${line#"$expected"}
+  file=${file#"${file%%[![:space:]]*}"}
+  [ -n "$file" ] || continue
+  printf '%s\t%s\n' "$file" "$expected" >> "$scratch/expected.lines"
+  printf '%s\0' "$file" >> "$scratch/files.nul"
+done <<EOF
+$verdicts
+EOF
+
+cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+
+# Parse all corpus files in parallel using NUL-delimited paths so spaces,
+# quotes, and backslashes in filenames are preserved intact.
+xargs -0 -P "$cores" -n 1 sh -c '
+    root=$1; file=$2
+    if [ ! -f "$root/$file" ]; then
+      printf "%s\terror\n" "$file"
+      exit 0
+    fi
+    out=$(tree-sitter parse "$root/$file" 2>&1)
+    rc=$?
+    if printf "%s\n" "$out" | grep -q "ERROR\|MISSING"; then
+      printf "%s\trejects\n" "$file"
+    elif [ "$rc" -ne 0 ]; then
+      printf "%s\terror\n" "$file"
+    else
+      printf "%s\tparses\n" "$file"
+    fi
+  ' _ "$root" < "$scratch/files.nul" > "$scratch/actual.lines"
+
+LC_ALL=C sort -t '	' -k1,1 "$scratch/expected.lines" > "$scratch/expected.sorted"
+LC_ALL=C sort -t '	' -k1,1 "$scratch/actual.lines" > "$scratch/actual.sorted"
+
+cut -f1 "$scratch/expected.sorted" > "$scratch/expected.files"
+cut -f1 "$scratch/actual.sorted" > "$scratch/actual.files"
+if ! cmp -s "$scratch/expected.files" "$scratch/actual.files"; then
+  echo "FAIL  tree-sitter verdict list does not match compiler file list" >&2
+  diff -u "$scratch/expected.files" "$scratch/actual.files" | head -n 40 >&2 || true
+  exit 1
+fi
+
+paste "$scratch/expected.sorted" "$scratch/actual.sorted" > "$scratch/paired"
 
 failures=0
 count=0
 diverged=0
 
-while read -r expected file; do
+while IFS='	' read -r file expected actual_file tree; do
   [ -n "$file" ] || continue
+  if [ "$file" != "$actual_file" ]; then
+    echo "FAIL  misaligned verdict rows: $file vs $actual_file" >&2
+    exit 1
+  fi
   count=$((count + 1))
 
-  if tree-sitter parse "$root/$file" 2>&1 | grep -q 'ERROR\|MISSING'; then
-    tree=rejects
-  else
-    tree=parses
+  if [ "$tree" = error ]; then
+    failures=$((failures + 1))
+    echo "FAIL  tree-sitter failed to parse $file" >&2
+    tree-sitter parse "$root/$file" 2>&1 | head -n 5 >&2 || true
+    continue
   fi
 
   known=no
@@ -262,9 +320,7 @@ $file
       echo "      the grammar accepts something the compiler rejects" >&2
     fi
   fi
-done <<EOF
-$verdicts
-EOF
+done < "$scratch/paired"
 
 # A corpus that discovers nothing passes every assertion, which is the same
 # floor the Rust harness insists on (`cli/tests/harness/mod.rs`).

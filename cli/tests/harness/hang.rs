@@ -425,8 +425,10 @@ fn launched(
     child: &mut Child,
     exited: &mut impl FnMut(&mut Child) -> std::io::Result<Option<ExitStatus>>,
 ) {
+    let mut nap = Duration::from_micros(200);
     while !has_run(child.id()) && matches!(exited(child), Ok(None)) {
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(nap);
+        nap = (nap * 2).min(Duration::from_millis(10));
     }
 }
 

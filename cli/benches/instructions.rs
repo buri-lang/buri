@@ -129,18 +129,46 @@ fn main() {
     }
     let toolchain = toolchain();
 
-    let mut measured = BTreeMap::new();
-    let mut unsteady = Vec::new();
-    for name in gate.workloads().into_iter().filter(|n| n.contains(&filter)) {
-        let started = std::time::Instant::now();
-        let counts: Vec<u64> = (0..runs).map(|_| gate.measure(&name)).collect();
-        eprintln!("measured {name}: {counts:?} in {:.1?}", started.elapsed());
-        let (lo, hi) = (*counts.iter().min().unwrap(), *counts.iter().max().unwrap());
-        if percent(lo, hi) > STEADY * 100.0 {
-            unsteady.push(format!("{name}: {lo}..{hi}, {:+.4}%", percent(lo, hi)));
+    let workloads: Vec<String> = gate
+        .workloads()
+        .into_iter()
+        .filter(|n| n.contains(&filter))
+        .collect();
+    let cores = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(workloads.len().max(1));
+    let queue = std::sync::Mutex::new(workloads.into_iter());
+    let measured = std::sync::Mutex::new(BTreeMap::new());
+    let unsteady = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for cpu in 0..cores {
+            let gate = &gate;
+            let queue = &queue;
+            let measured = &measured;
+            let unsteady = &unsteady;
+            s.spawn(move || loop {
+                let Some(name) = queue.lock().unwrap().next() else {
+                    break;
+                };
+                let started = std::time::Instant::now();
+                let counts: Vec<u64> = (0..runs).map(|_| gate.measure(&name, cpu)).collect();
+                eprintln!(
+                    "measured {name} (cpu {cpu}): {counts:?} in {:.1?}",
+                    started.elapsed()
+                );
+                let (lo, hi) = (*counts.iter().min().unwrap(), *counts.iter().max().unwrap());
+                if percent(lo, hi) > STEADY * 100.0 {
+                    unsteady
+                        .lock()
+                        .unwrap()
+                        .push(format!("{name}: {lo}..{hi}, {:+.4}%", percent(lo, hi)));
+                }
+                measured.lock().unwrap().insert(name, lo);
+            });
         }
-        measured.insert(name, lo);
-    }
+    });
+    let measured = measured.into_inner().unwrap();
+    let unsteady = unsteady.into_inner().unwrap();
 
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("benches/instructions/baseline.txt");
     let text = std::fs::read_to_string(&path).unwrap_or_default();
@@ -225,7 +253,7 @@ struct Gate {
     valgrind: PathBuf,
     /// The builds of each repository, one per [`Level`] asked for, made once
     /// each.
-    built: std::cell::RefCell<BTreeMap<(&'static str, &'static str), PathBuf>>,
+    built: std::sync::Mutex<BTreeMap<(&'static str, &'static str), PathBuf>>,
 }
 
 impl Gate {
@@ -236,7 +264,7 @@ impl Gate {
             buri: PathBuf::from(env!("CARGO_BIN_EXE_buri")),
             taskset: need("taskset"),
             valgrind: need("valgrind"),
-            built: std::cell::RefCell::default(),
+            built: std::sync::Mutex::default(),
         };
         // The first native build on a machine records the linker's identity
         // and its command under `~/.buri`. A user pays that once, so no
@@ -246,8 +274,8 @@ impl Gate {
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("benches/instructions/programs"),
             &prime,
         );
-        gate.unmeasured(&gate.buri, &["build", "//..."], &prime, &[]);
-        gate.unmeasured(&gate.buri, &["build", "//..."], &prime, &[A_LINKER]);
+        gate.unmeasured(&gate.buri, &["build", "//..."], &prime, &[], 0);
+        gate.unmeasured(&gate.buri, &["build", "//..."], &prime, &[A_LINKER], 0);
         gate
     }
 
@@ -277,7 +305,7 @@ impl Gate {
         names
     }
 
-    fn measure(&self, name: &str) -> u64 {
+    fn measure(&self, name: &str, cpu: usize) -> u64 {
         let buri = &self.buri;
         let fresh = |from: &Path| -> PathBuf {
             let to = Path::new(ROOT).join("work").join(name.replace('/', "-"));
@@ -287,12 +315,22 @@ impl Gate {
         };
         let benches = Path::new(env!("CARGO_MANIFEST_DIR")).join("benches");
         match name {
-            "build/mixed-10k" => {
-                self.counted(name, buri, &["build", "//..."], &fresh(&mixed_10k()), &[])
-            }
-            "lint/mixed-10k" => {
-                self.counted(name, buri, &["lint", "//..."], &fresh(&mixed_10k()), &[])
-            }
+            "build/mixed-10k" => self.counted(
+                name,
+                buri,
+                &["build", "//..."],
+                &fresh(&mixed_10k()),
+                &[],
+                cpu,
+            ),
+            "lint/mixed-10k" => self.counted(
+                name,
+                buri,
+                &["lint", "//..."],
+                &fresh(&mixed_10k()),
+                &[],
+                cpu,
+            ),
             "build/programs" | "build/programs-written" => self.counted(
                 name,
                 buri,
@@ -303,16 +341,17 @@ impl Gate {
                 } else {
                     &[]
                 },
+                cpu,
             ),
             "test/one-edit" => {
                 let repo = fresh(&benches.join("instructions/tested"));
-                self.unmeasured(buri, &["test", "//..."], &repo, &[A_LINKER]);
+                self.unmeasured(buri, &["test", "//..."], &repo, &[A_LINKER], cpu);
                 let file = repo.join("lib/money/test/cents.buri");
                 let text = std::fs::read_to_string(&file).unwrap();
                 std::fs::write(&file, text + EDIT).unwrap();
-                self.counted(name, buri, &["test", "//..."], &repo, &[A_LINKER])
+                self.counted(name, buri, &["test", "//..."], &repo, &[A_LINKER], cpu)
             }
-            "run-dev/kvstore" => self.run_program(name, &LEVELS[0], BENCHMARK.0),
+            "run-dev/kvstore" => self.run_program(name, &LEVELS[0], BENCHMARK.0, cpu),
             _ if name.starts_with("kernel") => {
                 let (workload, exact) = name.split_once(':').unzip();
                 let (level, kernel) = workload.unwrap_or(name).split_once('/').unwrap();
@@ -322,40 +361,41 @@ impl Gate {
                     &LEVELS[0]
                 };
                 let program = self
-                    .built("instructions/kernels", level)
+                    .built("instructions/kernels", level, cpu)
                     .join(kernel)
                     .join(kernel);
                 match exact {
-                    None => self.counted(name, &program, &[], Path::new(ROOT), &[]),
-                    Some(what) => self.exact(&program, what),
+                    None => self.counted(name, &program, &[], Path::new(ROOT), &[], cpu),
+                    Some(what) => self.exact(&program, what, cpu),
                 }
             }
             _ => {
                 let program = name
                     .strip_prefix("run/")
                     .unwrap_or_else(|| panic!("no workload {name}"));
-                self.run_program(name, &RELEASE, program)
+                self.run_program(name, &RELEASE, program, cpu)
             }
         }
     }
 
     /// Counts `program`, from [`PROGRAMS`] or the [`BENCHMARK`], as `level`
     /// builds it.
-    fn run_program(&self, name: &str, level: &Level, program: &str) -> u64 {
+    fn run_program(&self, name: &str, level: &Level, program: &str, cpu: usize) -> u64 {
         let (source, binary) = if program == BENCHMARK.0 {
             (BENCHMARK.0, PathBuf::from(BENCHMARK.1))
         } else {
             ("instructions/programs", Path::new(program).join(program))
         };
-        let built = self.built(source, level);
-        self.counted(name, &built.join(binary), &[], Path::new(ROOT), &[])
+        let built = self.built(source, level, cpu);
+        self.counted(name, &built.join(binary), &[], Path::new(ROOT), &[], cpu)
     }
 
     /// The native outputs of the repository at `benches/<source>`, as
     /// `level` builds it, built on first use.
-    fn built(&self, source: &'static str, level: &Level) -> PathBuf {
+    fn built(&self, source: &'static str, level: &Level, cpu: usize) -> PathBuf {
         self.built
-            .borrow_mut()
+            .lock()
+            .unwrap()
             .entry((source, level.name))
             .or_insert_with(|| {
                 let repo = Path::new(ROOT).join(format!(
@@ -368,15 +408,15 @@ impl Gate {
                 let mut args = vec!["build"];
                 args.extend(level.flags);
                 args.push("//...");
-                self.unmeasured(&self.buri, &args, &repo, level.env);
+                self.unmeasured(&self.buri, &args, &repo, level.env, cpu);
                 repo.join(".buri/out/native").join(host_variant())
             })
             .clone()
     }
 
     /// `program`'s `what=` count from `BURI_RT_COUNTS=1`, run on one core.
-    fn exact(&self, program: &Path, what: &str) -> u64 {
-        let argv: Vec<OsString> = vec!["--cpu-list".into(), "0".into(), program.into()];
+    fn exact(&self, program: &Path, what: &str, cpu: usize) -> u64 {
+        let argv: Vec<OsString> = vec!["--cpu-list".into(), cpu.to_string().into(), program.into()];
         let ran = run(
             &self.taskset,
             &argv,
@@ -401,13 +441,14 @@ impl Gate {
         args: &[&str],
         cwd: &Path,
         env: &[(&str, &str)],
+        cpu: usize,
     ) -> u64 {
         let out = Path::new(ROOT)
             .join("out")
             .join(format!("{}.cachegrind", name.replace('/', "-")));
         let mut argv: Vec<OsString> = vec![
             "--cpu-list".into(),
-            "0".into(),
+            cpu.to_string().into(),
             self.valgrind.clone().into(),
             "--tool=cachegrind".into(),
         ];
@@ -429,8 +470,16 @@ impl Gate {
     }
 
     /// Setup: the same pinning and environment, without the count.
-    fn unmeasured(&self, program: &Path, args: &[&str], cwd: &Path, env: &[(&str, &str)]) {
-        let mut argv: Vec<OsString> = vec!["--cpu-list".into(), "0".into(), program.into()];
+    fn unmeasured(
+        &self,
+        program: &Path,
+        args: &[&str],
+        cwd: &Path,
+        env: &[(&str, &str)],
+        cpu: usize,
+    ) {
+        let mut argv: Vec<OsString> =
+            vec!["--cpu-list".into(), cpu.to_string().into(), program.into()];
         argv.extend(args.iter().map(OsString::from));
         checked(
             run(&self.taskset, &argv, cwd, env),
@@ -496,7 +545,7 @@ fn levels(gate: &Gate, filter: &str) -> bool {
                 .iter()
                 .map(|level| {
                     let name = format!("{}/{program}", level.name);
-                    let count = gate.run_program(&name, level, program);
+                    let count = gate.run_program(&name, level, program, 0);
                     eprintln!("measured {name}: {count}");
                     count
                 })
@@ -808,25 +857,30 @@ fn instructions(program: &Path, args: &[OsString]) -> (Output, u64) {
 
 /// `cli/benches/corpora/mixed-10k` as a repository: one package, one binary.
 fn mixed_10k() -> PathBuf {
-    let repo = Path::new(ROOT).join("work/mixed-10k-source");
-    if !repo.exists() {
-        let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("benches/corpora/mixed-10k/src");
-        copy(&corpus, &repo.join("bench"));
-        let mut sources: Vec<String> = std::fs::read_dir(&corpus)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|name| name != "main.buri")
-            .map(|name| format!("{name:?}"))
-            .collect();
-        sources.sort();
-        let build = format!(
-            "binary {{\n    sources: [{}]\n    outputs: [{{ platform: \"node\" }}]\n}}\n",
-            sources.join(", ")
-        );
-        std::fs::write(repo.join("REPO.buri"), "# The gate's copy of mixed-10k.\n").unwrap();
-        std::fs::write(repo.join("bench/BUILD.buri"), build).unwrap();
-    }
-    repo
+    static REPO: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    REPO.get_or_init(|| {
+        let repo = Path::new(ROOT).join("work/mixed-10k-source");
+        if !repo.exists() {
+            let corpus =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("benches/corpora/mixed-10k/src");
+            copy(&corpus, &repo.join("bench"));
+            let mut sources: Vec<String> = std::fs::read_dir(&corpus)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|name| name != "main.buri")
+                .map(|name| format!("{name:?}"))
+                .collect();
+            sources.sort();
+            let build = format!(
+                "binary {{\n    sources: [{}]\n    outputs: [{{ platform: \"node\" }}]\n}}\n",
+                sources.join(", ")
+            );
+            std::fs::write(repo.join("REPO.buri"), "# The gate's copy of mixed-10k.\n").unwrap();
+            std::fs::write(repo.join("bench/BUILD.buri"), build).unwrap();
+        }
+        repo
+    })
+    .clone()
 }
 
 fn copy(from: &Path, to: &Path) {

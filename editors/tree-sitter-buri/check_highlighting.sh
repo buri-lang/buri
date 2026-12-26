@@ -244,7 +244,9 @@ SERVER="
 # ---------------------------------------------------------------------------
 
 cd "$here"
-tree-sitter generate >/dev/null
+if [ "${BURI_TS_GENERATED:-0}" != 1 ]; then
+  tree-sitter generate >/dev/null
+fi
 
 # `row column capture text`, in the order the engine reports them, which is the
 # order a later pattern overrides an earlier one in.
@@ -347,7 +349,10 @@ copy=$work/fixture/lib/reference/sections.buri
 
 framed() { LC_ALL=C awk '{ printf "Content-Length: %d\r\n\r\n%s", length($0), $0 }'; }
 
-cargo build -q -p buri --manifest-path "$root/Cargo.toml"
+buri_bin="$root/target/debug/buri"
+if [ ! -x "$buri_bin" ]; then
+  cargo build -q -p buri --manifest-path "$root/Cargo.toml"
+fi
 printf '%s\n' \
   "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"file://$work/fixture\"}}" \
   '{"jsonrpc":"2.0","method":"initialized","params":{}}' \
@@ -356,7 +361,7 @@ printf '%s\n' \
   '{"jsonrpc":"2.0","id":4,"method":"shutdown"}' \
   '{"jsonrpc":"2.0","method":"exit"}' \
   | framed \
-  | cargo run -q -p buri --manifest-path "$root/Cargo.toml" -- lsp >"$work/session" 2>"$work/session.err" || {
+  | "$buri_bin" lsp >"$work/session" 2>"$work/session.err" || {
   echo "FAIL  buri lsp did not answer about the fixture" >&2
   cat "$work/session.err" >&2
   exit 1

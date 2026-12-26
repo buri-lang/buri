@@ -37,7 +37,7 @@ fi
 # output is a build file, which is exactly what this grammar is for.
 build_files() {
   find "$root" \
-    -type d \( -name target -o -name '.buri' -o -path "$root/editors/zed/grammars" \) -prune -o \
+    -type d \( -name target -o -name '.buri' -o -name '.git' -o -name '.claude' -o -path "$root/editors/zed/grammars" \) -prune -o \
     -type f \( -name 'BUILD.buri' -o -name 'REPO.buri' \) \
     -print \
     | sort
@@ -120,6 +120,7 @@ count=0
 skipped=0
 
 build_files > "$scratch/corpus"
+: > "$scratch/to_parse"
 while IFS= read -r file; do
   [ -n "$file" ] || continue
   if templated "$file"; then
@@ -127,12 +128,27 @@ while IFS= read -r file; do
     continue
   fi
   count=$((count + 1))
-  if tree-sitter parse "$file" 2>&1 | grep -q 'ERROR\|MISSING'; then
-    failures=$((failures + 1))
-    echo "FAIL  ${file#"$root"/} is a build file, but its syntax tree has an error" >&2
-    tree-sitter parse "$file" 2>&1 | grep -m 1 'ERROR\|MISSING' >&2
-  fi
+  printf '%s\0' "$file" >> "$scratch/to_parse"
 done < "$scratch/corpus"
+
+cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+xargs -0 -P "$cores" -n 1 sh -c '
+    file=$1
+    if [ ! -f "$file" ]; then
+      printf "%s\n" "$file"
+      exit 0
+    fi
+    if ! out=$(tree-sitter parse "$file" 2>&1) || printf "%s\n" "$out" | grep -q "ERROR\|MISSING"; then
+      printf "%s\n" "$file"
+    fi
+  ' _ < "$scratch/to_parse" > "$scratch/failed"
+
+while IFS= read -r file; do
+  [ -n "$file" ] || continue
+  failures=$((failures + 1))
+  echo "FAIL  ${file#"$root"/} is a build file, but its syntax tree has an error" >&2
+  tree-sitter parse "$file" 2>&1 | grep -m 1 'ERROR\|MISSING' >&2 || tree-sitter parse "$file" 2>&1 | head -n 1 >&2 || true
+done < "$scratch/failed"
 
 # The refused half. Each is written to a name the grammar answers to, because
 # that is how the tree-sitter CLI picks a parser.
