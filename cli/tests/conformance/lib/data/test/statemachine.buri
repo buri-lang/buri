@@ -5,7 +5,7 @@ from "core/testing/assert" import * as assert;
 from "core/testing/statemachine" import * as statemachine;
 from "core/testing/statemachine" import {
     ActionSpec, ActionStep, Fairness, Implementation, Liveness, LivenessSpec, Model,
-    Spec, Trace, TraceAdapter,
+    PartialOrder, Spec, Symmetry, Trace, TraceAdapter,
 };
 from "platform/effect" import { Allocator };
 from "platform/effect/testing" import { alloc };
@@ -2143,4 +2143,1188 @@ test "liveness edge cases: vacuous response, strong fairness pruning with remain
         },
         _ => assert.isTrue(false),
     }
+}
+
+// --- Three identical robots + shared charger (symmetry + POR) -----------------
+
+derive Equal, Hash, Ordered, Show for RobotWorld;
+struct RobotWorld {
+    pos: [Int],
+    claimed: [Bool],
+}
+
+derive Equal, Show for RobotAction;
+enum RobotAction {
+    Move(Int),
+    Claim(Int),
+}
+
+fn replaceIntAt<C: Allocator>(
+    ctx: C,
+    xs: [Int],
+    target: Int,
+    value: Int,
+    at: Int,
+    acc: [Int],
+): [Int] {
+    match (xs.get(at)) {
+        .None => acc,
+        .Some(v) => {
+            let nextVal = if (at == target) { value } else { v };
+            replaceIntAt(ctx, xs, target, value, at + 1, acc.push(ctx, nextVal))
+        },
+    }
+}
+
+fn replaceBoolAt<C: Allocator>(
+    ctx: C,
+    xs: [Bool],
+    target: Int,
+    value: Bool,
+    at: Int,
+    acc: [Bool],
+): [Bool] {
+    match (xs.get(at)) {
+        .None => acc,
+        .Some(v) => {
+            let nextVal = if (at == target) { value } else { v };
+            replaceBoolAt(ctx, xs, target, value, at + 1, acc.push(ctx, nextVal))
+        },
+    }
+}
+
+fn permuteInts<C: Allocator>(
+    ctx: C,
+    xs: [Int],
+    perm: [Int],
+    at: Int,
+    acc: [Int],
+): [Int] {
+    match (perm.get(at)) {
+        .None => acc,
+        .Some(src) => {
+            let v = match (xs.get(src)) {
+                .None => 0,
+                .Some(n) => n,
+            };
+            permuteInts(ctx, xs, perm, at + 1, acc.push(ctx, v))
+        },
+    }
+}
+
+fn permuteBools<C: Allocator>(
+    ctx: C,
+    xs: [Bool],
+    perm: [Int],
+    at: Int,
+    acc: [Bool],
+): [Bool] {
+    match (perm.get(at)) {
+        .None => acc,
+        .Some(src) => {
+            let v = match (xs.get(src)) {
+                .None => false,
+                .Some(b) => b,
+            };
+            permuteBools(ctx, xs, perm, at + 1, acc.push(ctx, v))
+        },
+    }
+}
+
+fn permuteRobots<C: Allocator>(ctx: C, w: RobotWorld, perm: [Int]): RobotWorld {
+    RobotWorld {
+        pos: permuteInts(ctx, w.pos, perm, 0, list.empty<Int>()),
+        claimed: permuteBools(ctx, w.claimed, perm, 0, list.empty<Bool>()),
+    }
+}
+
+fn claimedCount(claimed: [Bool]): Int {
+    claimed.count(fn(b) => b)
+}
+
+fn robotActionStepsLoop<C: Allocator>(
+    ctx: C,
+    w: RobotWorld,
+    maxPos: Int,
+    allowDoubleClaim: Bool,
+    r: Int,
+    acc: [ActionStep<RobotAction, RobotWorld>],
+): [ActionStep<RobotAction, RobotWorld>] {
+    if (r >= 3) {
+        acc
+    } else {
+        let p = match (w.pos.get(r)) {
+            .None => maxPos,
+            .Some(v) => v,
+        };
+        let isClaimed = match (w.claimed.get(r)) {
+            .None => true,
+            .Some(b) => b,
+        };
+        let withMove = if (p < maxPos) {
+            let nextWorld = RobotWorld {
+                pos: replaceIntAt(ctx, w.pos, r, p + 1, 0, list.empty<Int>()),
+                claimed: w.claimed,
+            };
+            acc.push(ctx, ActionStep { action: .Move(r), state: nextWorld })
+        } else {
+            acc
+        };
+        let canClaim = !isClaimed && (allowDoubleClaim || claimedCount(w.claimed) == 0);
+        let withClaim = if (canClaim) {
+            let nextWorld = RobotWorld {
+                pos: w.pos,
+                claimed: replaceBoolAt(ctx, w.claimed, r, true, 0, list.empty<Bool>()),
+            };
+            withMove.push(ctx, ActionStep { action: .Claim(r), state: nextWorld })
+        } else {
+            withMove
+        };
+        robotActionStepsLoop(ctx, w, maxPos, allowDoubleClaim, r + 1, withClaim)
+    }
+}
+
+fn robotActionSteps<C: Allocator>(
+    ctx: C,
+    w: RobotWorld,
+    maxPos: Int,
+    allowDoubleClaim: Bool,
+): [ActionStep<RobotAction, RobotWorld>] {
+    robotActionStepsLoop(
+        ctx,
+        w,
+        maxPos,
+        allowDoubleClaim,
+        0,
+        list.empty<ActionStep<RobotAction, RobotWorld>>(),
+    )
+}
+
+fn robotConcreteSteps<C: Allocator>(
+    ctx: C,
+    w: RobotWorld,
+    maxPos: Int,
+    allowDoubleClaim: Bool,
+): [RobotWorld] {
+    robotActionSteps(ctx, w, maxPos, allowDoubleClaim).map(ctx, fn(s) => s.state)
+}
+
+fn robotsIndependent(a: RobotAction, b: RobotAction): Bool {
+    match ((a, b)) {
+        (.Claim(_), .Claim(_)) => false,
+        (.Move(r1), .Move(r2)) => r1 != r2,
+        _ => true,
+    }
+}
+
+fn robotActionVisible(a: RobotAction): Bool {
+    match (a) {
+        .Move(_) => false,
+        .Claim(_) => true,
+    }
+}
+
+fn containsWorld(xs: [RobotWorld], target: RobotWorld, at: Int): Bool {
+    match (xs.get(at)) {
+        .None => false,
+        .Some(w) => {
+            if (w == target) { true } else { containsWorld(xs, target, at + 1) }
+        },
+    }
+}
+
+fn verifyTraceReplays<C: Allocator>(
+    ctx: C,
+    trace: [RobotWorld],
+    at: Int,
+    stepsFn: fn(C, RobotWorld) => [RobotWorld],
+): Bool {
+    match ((trace.get(at), trace.get(at + 1))) {
+        (.Some(before), .Some(after)) => {
+            if (containsWorld(stepsFn(ctx, before), after, 0)) {
+                verifyTraceReplays(ctx, trace, at + 1, stepsFn)
+            } else {
+                false
+            }
+        },
+        _ => true,
+    }
+}
+
+test "three identical robots: symmetry, POR, and combined match unreduced and reduce search" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let initial = RobotWorld { pos: [0, 0, 0], claimed: [false, false, false] };
+    let spec = Spec {
+        initialState: initial,
+        steps: fn(c, w) => robotConcreteSteps(c, w, 1, false),
+        stateKey: fn(_c, w) => w,
+        maxStates: 200,
+        maxDepth: 20,
+        invariants: [
+            ("at most one charger holder", fn(w) => claimedCount(w.claimed) <= 1),
+        ],
+        stepInvariants: [],
+    };
+    let sym = Symmetry {
+        identityCount: 3,
+        groups: [[0, 1, 2]],
+        pinned: [],
+        permute: fn(c, w, perm) => permuteRobots(c, w, perm),
+    };
+    let por = PartialOrder {
+        steps: fn(c, w) => robotActionSteps(c, w, 1, false),
+        independent: robotsIndependent,
+        visible: robotActionVisible,
+    };
+
+    let base = statemachine.exploreSummary(ctx, spec);
+    let symSummary = statemachine.exploreReducedSummary(
+        ctx,
+        spec,
+        statemachine.symmetryOnly(sym),
+    );
+    let porSummary = statemachine.exploreReducedSummary(
+        ctx,
+        spec,
+        statemachine.partialOrderOnly(por),
+    );
+    let combined = statemachine.exploreReducedSummary(
+        ctx,
+        spec,
+        statemachine.combineReductions(sym, por),
+    );
+
+    assert.isFalse(base.hitStateLimit);
+    assert.isFalse(symSummary.hitStateLimit);
+    assert.isFalse(porSummary.hitStateLimit);
+    assert.isFalse(combined.hitStateLimit);
+
+    assert.lessThan(symSummary.statesExplored, base.statesExplored);
+    assert.greaterThan(symSummary.symmetryHits, 0);
+    assert.lessThan(porSummary.statesExplored, base.statesExplored);
+    assert.lessThan(porSummary.transitionsChecked, base.transitionsChecked);
+    assert.greaterThan(porSummary.porStepsReduced, 0);
+    assert.lessOrEqual(combined.statesExplored, symSummary.statesExplored);
+    assert.lessOrEqual(combined.transitionsChecked, symSummary.transitionsChecked);
+}
+
+test "larger independent robot example explores far fewer states and transitions under reduction" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let initial = RobotWorld { pos: [0, 0, 0], claimed: [false, false, false] };
+    // 3 robots each moving 0..3 plus claiming charger: 4^3 * 4 = 256 concrete states.
+    let spec = Spec {
+        initialState: initial,
+        steps: fn(c, w) => robotConcreteSteps(c, w, 3, false),
+        stateKey: fn(_c, w) => w,
+        maxStates: 500,
+        maxDepth: 30,
+        invariants: [
+            ("at most one charger holder", fn(w) => claimedCount(w.claimed) <= 1),
+        ],
+        stepInvariants: [],
+    };
+    let sym = Symmetry {
+        identityCount: 3,
+        groups: [[0, 1, 2]],
+        pinned: [],
+        permute: fn(c, w, perm) => permuteRobots(c, w, perm),
+    };
+    let por = PartialOrder {
+        steps: fn(c, w) => robotActionSteps(c, w, 3, false),
+        independent: robotsIndependent,
+        visible: robotActionVisible,
+    };
+
+    let base = statemachine.exploreSummary(ctx, spec);
+    let symSummary = statemachine.exploreReducedSummary(
+        ctx,
+        spec,
+        statemachine.symmetryOnly(sym),
+    );
+    let porSummary = statemachine.exploreReducedSummary(
+        ctx,
+        spec,
+        statemachine.partialOrderOnly(por),
+    );
+    let combined = statemachine.exploreReducedSummary(
+        ctx,
+        spec,
+        statemachine.combineReductions(sym, por),
+    );
+
+    assert.equal(base.statesExplored, 256);
+    assert.lessThan(symSummary.statesExplored, 100);
+    assert.lessThan(porSummary.statesExplored, 100);
+    assert.lessThan(porSummary.transitionsChecked, base.transitionsChecked);
+    assert.lessThan(combined.statesExplored, 40);
+    assert.lessThan(combined.transitionsChecked, 80);
+}
+
+test "planted double-claim bug is caught by unreduced, symmetry, POR, and combined, with concrete replay" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    // Asymmetric initial state so canonicalization applies non-identity permutations
+    // from depth 0 onward, exercising concrete trace lifting.
+    let initial = RobotWorld { pos: [1, 0, 1], claimed: [false, false, false] };
+    let stepsFn = fn(c, w) => robotConcreteSteps(c, w, 2, true);
+    let spec = Spec {
+        initialState: initial,
+        steps: stepsFn,
+        stateKey: fn(_c, w) => w,
+        maxStates: 500,
+        maxDepth: 20,
+        invariants: [
+            ("at most one charger holder", fn(w) => claimedCount(w.claimed) <= 1),
+        ],
+        stepInvariants: [],
+    };
+    let sym = Symmetry {
+        identityCount: 3,
+        groups: [[0, 1, 2]],
+        pinned: [],
+        permute: fn(c, w, perm) => permuteRobots(c, w, perm),
+    };
+    let por = PartialOrder {
+        steps: fn(c, w) => robotActionSteps(c, w, 2, true),
+        independent: robotsIndependent,
+        visible: robotActionVisible,
+    };
+
+    let baseErr = assert.err(statemachine.run(ctx, spec));
+    let symErr = assert.err(
+        statemachine.runReduced(ctx, spec, statemachine.symmetryOnly(sym)),
+    );
+    let porErr = assert.err(
+        statemachine.runReduced(ctx, spec, statemachine.partialOrderOnly(por)),
+    );
+    let bothErr = assert.err(
+        statemachine.runReduced(ctx, spec, statemachine.combineReductions(sym, por)),
+    );
+
+    assert.equal(baseErr.name, "at most one charger holder");
+    assert.equal(symErr.name, "at most one charger holder");
+    assert.equal(porErr.name, "at most one charger holder");
+    assert.equal(bothErr.name, "at most one charger holder");
+
+    // Symmetry preserves shortest counterexample depth.
+    assert.equal(symErr.depth, baseErr.depth);
+
+    // Every reported trace starts at the concrete initialState, replays
+    // step-by-step against the unreduced concrete transition function, and
+    // ends at a concrete state violating the invariant.
+    match (symErr.trace.first()) {
+        .Some(first) => assert.equal(first, initial),
+        .None => assert.isTrue(false),
+    };
+    assert.isTrue(verifyTraceReplays(ctx, symErr.trace, 0, stepsFn));
+    let symFinal = assert.some(symErr.trace.last());
+    assert.greaterThan(claimedCount(symFinal.claimed), 1);
+
+    match (bothErr.trace.first()) {
+        .Some(first) => assert.equal(first, initial),
+        .None => assert.isTrue(false),
+    };
+    assert.isTrue(verifyTraceReplays(ctx, bothErr.trace, 0, stepsFn));
+    let bothFinal = assert.some(bothErr.trace.last());
+    assert.greaterThan(claimedCount(bothFinal.claimed), 1);
+}
+
+test "symmetry reduction with pinned identity keeps robot 0 fixed and stays sound" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    // Robot 0 starts at pos 0 and must stay at pos == 0; robots 1 and 2 can
+    // move up to 2 and are interchangeable with each other.
+    let initial = RobotWorld { pos: [0, 1, 0], claimed: [false, false, false] };
+    let onlyOthersMove = fn(c, w: RobotWorld) => {
+        let p1 = match (w.pos.get(1)) {
+            .None => 2,
+            .Some(v) => v,
+        };
+        let p2 = match (w.pos.get(2)) {
+            .None => 2,
+            .Some(v) => v,
+        };
+        let s1 = if (p1 < 2) {
+            [
+                RobotWorld {
+                    pos: replaceIntAt(c, w.pos, 1, p1 + 1, 0, list.empty<Int>()),
+                    claimed: w.claimed,
+                },
+            ]
+        } else {
+            list.empty<RobotWorld>()
+        };
+        if (p2 < 2) {
+            s1.push(c, RobotWorld {
+                pos: replaceIntAt(c, w.pos, 2, p2 + 1, 0, list.empty<Int>()),
+                claimed: w.claimed,
+            })
+        } else {
+            s1
+        }
+    };
+    let symPinned = Symmetry {
+        identityCount: 3,
+        groups: [[0, 1, 2]],
+        pinned: [0],
+        permute: fn(c, w, perm) => permuteRobots(c, w, perm),
+    };
+    let safeSpec = Spec {
+        initialState: initial,
+        steps: onlyOthersMove,
+        stateKey: fn(_c, w) => w,
+        maxStates: 50,
+        maxDepth: 10,
+        invariants: [
+            (
+                "robot 0 stays at 0",
+                fn(w) => {
+                    match (w.pos.get(0)) {
+                        .Some(p) => p == 0,
+                        .None => false,
+                    }
+                },
+            ),
+        ],
+        stepInvariants: [],
+    };
+    // Safe property holds and robots 1 and 2 still get symmetry-reduced.
+    let base = statemachine.exploreSummary(ctx, safeSpec);
+    let reduced = statemachine.exploreReducedSummary(
+        ctx,
+        safeSpec,
+        statemachine.symmetryOnly(symPinned),
+    );
+    assert.lessThan(reduced.statesExplored, base.statesExplored);
+    assert.greaterThan(reduced.symmetryHits, 0);
+
+    // Planted bug: robot 0 moves to 1; pinned symmetry still catches it with a
+    // concrete trace where robot 0 specifically moves.
+    let buggySteps = fn(c, w: RobotWorld) => {
+        let others = onlyOthersMove(c, w);
+        let p0 = match (w.pos.get(0)) {
+            .None => 1,
+            .Some(v) => v,
+        };
+        if (p0 < 1) {
+            others.push(c, RobotWorld {
+                pos: replaceIntAt(c, w.pos, 0, p0 + 1, 0, list.empty<Int>()),
+                claimed: w.claimed,
+            })
+        } else {
+            others
+        }
+    };
+    let v = assert.err(
+        statemachine.runReduced(
+            ctx,
+            Spec {
+                initialState: initial,
+                steps: buggySteps,
+                stateKey: fn(_c, w) => w,
+                maxStates: 50,
+                maxDepth: 10,
+                invariants: [
+                    (
+                        "robot 0 stays at 0",
+                        fn(w) => {
+                            match (w.pos.get(0)) {
+                                .Some(p) => p == 0,
+                                .None => false,
+                            }
+                        },
+                    ),
+                ],
+                stepInvariants: [],
+            },
+            statemachine.symmetryOnly(symPinned),
+        ),
+    );
+    assert.equal(v.name, "robot 0 stays at 0");
+    match (v.trace.first()) {
+        .Some(first) => assert.equal(first, initial),
+        .None => assert.isTrue(false),
+    };
+    assert.isTrue(verifyTraceReplays(ctx, v.trace, 0, buggySteps));
+    let finalState = assert.some(v.trace.last());
+    assert.equal(finalState.pos.get(0), .Some(1));
+}
+
+// --- POR: conflicting charger claim orders both remain reachable --------------
+
+fn raceRobotSteps<C: Allocator>(
+    ctx: C,
+    w: RobotWorld,
+): [ActionStep<RobotAction, RobotWorld>] {
+    let moved = w.pos.getOr(0, 0);
+    let firstClaimer = w.pos.getOr(1, -1);
+    let claims = if (firstClaimer < 0) {
+        [
+            ActionStep {
+                action: RobotAction.Claim(0),
+                state: RobotWorld { pos: [moved, 0, 0], claimed: w.claimed },
+            },
+            ActionStep {
+                action: RobotAction.Claim(1),
+                state: RobotWorld { pos: [moved, 1, 0], claimed: w.claimed },
+            },
+        ]
+    } else {
+        list.empty<ActionStep<RobotAction, RobotWorld>>()
+    };
+    if (moved < 1) {
+        claims.push(ctx, ActionStep {
+            action: .Move(0),
+            state: RobotWorld { pos: [moved + 1, firstClaimer, 0], claimed: w.claimed },
+        })
+    } else {
+        claims
+    }
+}
+
+test "POR keeps both conflicting charger claim orders reachable" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let initial = RobotWorld { pos: [0, -1, 0], claimed: [false, false, false] };
+    let por = PartialOrder {
+        steps: fn(c, w) => raceRobotSteps(c, w),
+        independent: robotsIndependent,
+        visible: robotActionVisible,
+    };
+
+    let v0 = assert.err(
+        statemachine.runReduced(
+            ctx,
+            Spec {
+                initialState: initial,
+                steps: fn(c, w) => raceRobotSteps(c, w).map(c, fn(st) => st.state),
+                stateKey: fn(_c, w) => w,
+                maxStates: 50,
+                maxDepth: 10,
+                invariants: [("robot 0 never wins", fn(w) => w.pos.getOr(1, -1) != 0)],
+                stepInvariants: [],
+            },
+            statemachine.partialOrderOnly(por),
+        ),
+    );
+    assert.equal(v0.name, "robot 0 never wins");
+
+    let v1 = assert.err(
+        statemachine.runReduced(
+            ctx,
+            Spec {
+                initialState: initial,
+                steps: fn(c, w) => raceRobotSteps(c, w).map(c, fn(st) => st.state),
+                stateKey: fn(_c, w) => w,
+                maxStates: 50,
+                maxDepth: 10,
+                invariants: [("robot 1 never wins", fn(w) => w.pos.getOr(1, -1) != 1)],
+                stepInvariants: [],
+            },
+            statemachine.partialOrderOnly(por),
+        ),
+    );
+    assert.equal(v1.name, "robot 1 never wins");
+}
+
+// --- POR: cycle condition (C3) and step-invariant safety fallback -------------
+
+test "POR cycle check falls back safely so an invisible loop cannot hide a bug" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let initial = RobotWorld { pos: [0, 0, 0], claimed: [false, false, false] };
+    let por = PartialOrder {
+        steps: fn(_c, w: RobotWorld) => {
+            let phase = w.pos.getOr(0, 0);
+            let failed = w.claimed.at(0);
+            let toggled = RobotWorld { pos: [1 - phase, 0, 0], claimed: w.claimed };
+            if (failed) {
+                [ActionStep { action: RobotAction.Move(0), state: toggled }]
+            } else {
+                [
+                    ActionStep { action: RobotAction.Move(0), state: toggled },
+                    ActionStep {
+                        action: RobotAction.Claim(0),
+                        state: RobotWorld { pos: w.pos, claimed: [true, false, false] },
+                    },
+                ]
+            }
+        },
+        independent: fn(a, b) => a != b,
+        visible: robotActionVisible,
+    };
+
+    // Without C3, Move(0) would loop 0 -> 1 -> 0 forever and miss Claim(0).
+    // With C3, the back-edge 1 -> 0 is already visited, forcing full expansion.
+    let v = assert.err(
+        statemachine.runReduced(
+            ctx,
+            Spec {
+                initialState: initial,
+                steps: fn(_c, w) => {
+                    [
+                        RobotWorld {
+                            pos: [1 - w.pos.getOr(0, 0), 0, 0],
+                            claimed: w.claimed,
+                        },
+                    ]
+                },
+                stateKey: fn(_c, w) => w,
+                maxStates: 20,
+                maxDepth: 10,
+                invariants: [("never fails", fn(w) => !w.claimed.at(0))],
+                stepInvariants: [],
+            },
+            statemachine.partialOrderOnly(por),
+        ),
+    );
+    assert.equal(v.name, "never fails");
+
+    // When all invariants pass, verify C3 triggered a fallback.
+    let summary = statemachine.exploreReducedSummary(
+        ctx,
+        Spec {
+            initialState: initial,
+            steps: fn(_c, w) => {
+                [RobotWorld { pos: [1 - w.pos.getOr(0, 0), 0, 0], claimed: w.claimed }]
+            },
+            stateKey: fn(_c, w) => w,
+            maxStates: 20,
+            maxDepth: 10,
+            invariants: [
+                (
+                    "valid phase",
+                    fn(w) => w.pos.getOr(0, 0) == 0 || w.pos.getOr(0, 0) == 1,
+                ),
+            ],
+            stepInvariants: [],
+        },
+        statemachine.partialOrderOnly(por),
+    );
+    assert.greaterThan(summary.porFallbacks, 0);
+}
+
+test "POR falls back to full expansion when stepInvariants are present" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let initial = RobotWorld { pos: [0, 0, 0], claimed: [false, false, false] };
+    let por = PartialOrder {
+        steps: fn(c, w) => robotActionSteps(c, w, 1, false),
+        independent: robotsIndependent,
+        visible: robotActionVisible,
+    };
+    let summary = statemachine.exploreReducedSummary(
+        ctx,
+        Spec {
+            initialState: initial,
+            steps: fn(c, w) => robotConcreteSteps(c, w, 1, false),
+            stateKey: fn(_c, w) => w,
+            maxStates: 200,
+            maxDepth: 20,
+            invariants: [
+                ("at most one charger holder", fn(w) => claimedCount(w.claimed) <= 1),
+            ],
+            stepInvariants: [
+                (
+                    "claimed count never shrinks",
+                    fn(a, b) => claimedCount(b.claimed) >= claimedCount(a.claimed),
+                ),
+            ],
+        },
+        statemachine.partialOrderOnly(por),
+    );
+    assert.equal(summary.porStepsReduced, 0);
+    assert.greaterThan(summary.porFallbacks, 0);
+}
+
+test "symmetry reduction preserves symmetric stepInvariants and lifts concrete trace" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let initial = RobotWorld { pos: [1, 0, 1], claimed: [false, false, false] };
+    let stepsFn = fn(c, w) => robotConcreteSteps(c, w, 1, false);
+    let sym = Symmetry {
+        identityCount: 3,
+        groups: [[0, 1, 2]],
+        pinned: [],
+        permute: fn(c, w, perm) => permuteRobots(c, w, perm),
+    };
+    let v = assert.err(
+        statemachine.runReduced(
+            ctx,
+            Spec {
+                initialState: initial,
+                steps: stepsFn,
+                stateKey: fn(_c, w) => w,
+                maxStates: 200,
+                maxDepth: 10,
+                invariants: [],
+                stepInvariants: [
+                    (
+                        "no robot claims charger",
+                        fn(a, b) => claimedCount(b.claimed) == claimedCount(a.claimed),
+                    ),
+                ],
+            },
+            statemachine.symmetryOnly(sym),
+        ),
+    );
+    assert.equal(v.kind, .StepInvariant);
+    assert.equal(v.name, "no robot claims charger");
+    assert.equal(v.depth, 1);
+    match (v.trace.first()) {
+        .Some(first) => assert.equal(first, initial),
+        .None => assert.isTrue(false),
+    };
+    assert.isTrue(verifyTraceReplays(ctx, v.trace, 0, stepsFn));
+}
+
+fn noRobotReduction<C: Allocator>(): statemachine.Reduction<RobotWorld, RobotAction, C> {
+    statemachine.Reduction { symmetry: .None, partialOrder: .None }
+}
+
+test "reduction and exhaustive search cover limits, edge groups, asymmetric independence, and unit-action POR" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let initial = RobotWorld { pos: [0, 0, 0], claimed: [false, false, false] };
+    let stepsFn = fn(c, w) => robotConcreteSteps(c, w, 1, false);
+
+    // Unreduced runExhaustive on RobotWorld: maxStates <= 0, initial invariant fail, maxDepth, maxStates, stepInvariant fail.
+    let exZero = assert.err(
+        statemachine.runExhaustive(ctx, Spec {
+            initialState: initial,
+            steps: stepsFn,
+            stateKey: fn(_c, w) => w,
+            maxStates: 0,
+            maxDepth: 5,
+            invariants: [],
+            stepInvariants: [],
+        }),
+    );
+    match (exZero) {
+        .Incomplete(_) => (),
+        _ => assert.isTrue(false),
+    };
+    let exInitFail = assert.err(
+        statemachine.runExhaustive(ctx, Spec {
+            initialState: initial,
+            steps: stepsFn,
+            stateKey: fn(_c, w) => w,
+            maxStates: 10,
+            maxDepth: 5,
+            invariants: [("non-zero", fn(w) => w.pos.getOr(0, 0) > 0)],
+            stepInvariants: [],
+        }),
+    );
+    match (exInitFail) {
+        .Violation(v) => assert.equal(v.depth, 0),
+        _ => assert.isTrue(false),
+    };
+    let exDepth = assert.err(
+        statemachine.runExhaustive(ctx, Spec {
+            initialState: initial,
+            steps: stepsFn,
+            stateKey: fn(_c, w) => w,
+            maxStates: 50,
+            maxDepth: 1,
+            invariants: [],
+            stepInvariants: [],
+        }),
+    );
+    match (exDepth) {
+        .Incomplete(info) => assert.equal(info.limit, .MaxDepth),
+        _ => assert.isTrue(false),
+    };
+    let exRunLimit = assert.ok(
+        statemachine.run(ctx, Spec {
+            initialState: initial,
+            steps: stepsFn,
+            stateKey: fn(_c, w) => w,
+            maxStates: 2,
+            maxDepth: 10,
+            invariants: [],
+            stepInvariants: [],
+        }),
+    );
+    assert.isTrue(exRunLimit.hitStateLimit);
+    let exStates = assert.err(
+        statemachine.runExhaustive(ctx, Spec {
+            initialState: initial,
+            steps: stepsFn,
+            stateKey: fn(_c, w) => w,
+            maxStates: 2,
+            maxDepth: 10,
+            invariants: [],
+            stepInvariants: [],
+        }),
+    );
+    match (exStates) {
+        .Incomplete(info) => assert.equal(info.limit, .MaxStates),
+        _ => assert.isTrue(false),
+    };
+    let exStepFail = assert.err(
+        statemachine.runExhaustive(ctx, Spec {
+            initialState: initial,
+            steps: stepsFn,
+            stateKey: fn(_c, w) => w,
+            maxStates: 20,
+            maxDepth: 5,
+            invariants: [],
+            stepInvariants: [("no move", fn(a, b) => a.pos == b.pos)],
+        }),
+    );
+    match (exStepFail) {
+        .Violation(v) => assert.equal(v.kind, .StepInvariant),
+        _ => assert.isTrue(false),
+    };
+
+    // Symmetry edge cases: identityCount <= 0, invalid/out-of-range/duplicate group ids, singleton clean group.
+    let symZero = Symmetry {
+        identityCount: 0,
+        groups: [],
+        pinned: [],
+        permute: fn(_c, w: RobotWorld, _p) => w,
+    };
+    let _ = statemachine.exploreReducedSummary(
+        ctx,
+        Spec {
+            initialState: initial,
+            steps: fn(_c, _w) => [],
+            stateKey: fn(_c, w) => w,
+            maxStates: 10,
+            maxDepth: 5,
+            invariants: [],
+            stepInvariants: [],
+        },
+        statemachine.symmetryOnly(symZero),
+    );
+    let symDirty = Symmetry {
+        identityCount: 3,
+        groups: [[-1, 99, 0, 0], [1, 2]],
+        pinned: [],
+        permute: fn(c, w, perm) => permuteRobots(c, w, perm),
+    };
+    let _ = statemachine.exploreReducedSummary(
+        ctx,
+        Spec {
+            initialState: initial,
+            steps: stepsFn,
+            stateKey: fn(_c, w) => w,
+            maxStates: 50,
+            maxDepth: 5,
+            invariants: [],
+            stepInvariants: [],
+        },
+        statemachine.symmetryOnly(symDirty),
+    );
+
+    // runReduced<RobotWorld, RobotWorld, RobotAction> limits, stepInvariant failure, and asymmetric independence.
+    let porAsym = PartialOrder {
+        steps: fn(_c, w: RobotWorld) => {
+            let p0 = w.pos.getOr(0, 0);
+            if (p0 == 0) {
+                [
+                    ActionStep {
+                        action: RobotAction.Move(0),
+                        state: RobotWorld { pos: [1, 0, 0], claimed: w.claimed },
+                    },
+                    ActionStep {
+                        action: RobotAction.Move(1),
+                        state: RobotWorld { pos: [0, 1, 0], claimed: w.claimed },
+                    },
+                ]
+            } else {
+                []
+            }
+        },
+        // Asymmetric: independent(Move(0), Move(1)) == true, independent(Move(1), Move(0)) == false!
+        independent: fn(a, b) => {
+            match ((a, b)) {
+                (.Move(0), .Move(1)) => true,
+                _ => false,
+            }
+        },
+        visible: fn(_a) => false,
+    };
+    let asymSummary = statemachine.exploreReducedSummary(
+        ctx,
+        Spec {
+            initialState: initial,
+            steps: stepsFn,
+            stateKey: fn(_c, w) => w,
+            maxStates: 20,
+            maxDepth: 5,
+            invariants: [],
+            stepInvariants: [],
+        },
+        statemachine.partialOrderOnly(porAsym),
+    );
+    assert.greaterThan(asymSummary.porFallbacks, 0);
+
+    let porAction = statemachine.partialOrderOnly(porAsym);
+    let _ = assert.ok(
+        statemachine.runReduced(
+            ctx,
+            Spec {
+                initialState: initial,
+                steps: stepsFn,
+                stateKey: fn(_c, w) => w,
+                maxStates: 0,
+                maxDepth: 5,
+                invariants: [],
+                stepInvariants: [],
+            },
+            porAction,
+        ),
+    );
+    let _ = assert.err(
+        statemachine.runReduced(
+            ctx,
+            Spec {
+                initialState: initial,
+                steps: stepsFn,
+                stateKey: fn(_c, w) => w,
+                maxStates: 10,
+                maxDepth: 5,
+                invariants: [("fail init", fn(_w) => false)],
+                stepInvariants: [],
+            },
+            porAction,
+        ),
+    );
+    let _ = assert.ok(
+        statemachine.runReduced(
+            ctx,
+            Spec {
+                initialState: initial,
+                steps: stepsFn,
+                stateKey: fn(_c, w) => w,
+                maxStates: 20,
+                maxDepth: 0,
+                invariants: [],
+                stepInvariants: [],
+            },
+            porAction,
+        ),
+    );
+    let _ = assert.ok(
+        statemachine.runReduced(
+            ctx,
+            Spec {
+                initialState: initial,
+                steps: stepsFn,
+                stateKey: fn(_c, w) => w,
+                maxStates: 1,
+                maxDepth: 5,
+                invariants: [],
+                stepInvariants: [],
+            },
+            porAction,
+        ),
+    );
+    let _ = assert.err(
+        statemachine.runReduced(
+            ctx,
+            Spec {
+                initialState: initial,
+                steps: stepsFn,
+                stateKey: fn(_c, w) => w,
+                maxStates: 20,
+                maxDepth: 5,
+                invariants: [],
+                stepInvariants: [("no step", fn(_a, _b) => false)],
+            },
+            porAction,
+        ),
+    );
+    let _ = assert.ok(
+        statemachine.runReduced(
+            ctx,
+            Spec {
+                initialState: initial,
+                steps: stepsFn,
+                stateKey: fn(_c, w) => w,
+                maxStates: 20,
+                maxDepth: 5,
+                invariants: [],
+                stepInvariants: [],
+            },
+            noRobotReduction(),
+        ),
+    );
+
+    // runReduced<RobotWorld, RobotWorld, Int> limits and POR paths (matches symmetryOnly).
+    let intPor = PartialOrder {
+        steps: fn(_c, w: RobotWorld) => {
+            let p0 = w.pos.getOr(0, 0);
+            if (p0 == 0) {
+                [
+                    ActionStep {
+                        action: 0,
+                        state: RobotWorld { pos: [1, 0, 0], claimed: w.claimed },
+                    },
+                    ActionStep {
+                        action: 1,
+                        state: RobotWorld { pos: [2, 0, 0], claimed: w.claimed },
+                    },
+                ]
+            } else if (p0 == 1) {
+                [
+                    ActionStep {
+                        action: 0,
+                        state: RobotWorld { pos: [0, 0, 0], claimed: w.claimed },
+                    },
+                    ActionStep {
+                        action: 1,
+                        state: RobotWorld { pos: [2, 0, 0], claimed: w.claimed },
+                    },
+                ]
+            } else {
+                []
+            }
+        },
+        independent: fn(_a: Int, _b: Int) => true,
+        visible: fn(_a: Int) => false,
+    };
+    let intPorRed = statemachine.partialOrderOnly(intPor);
+    let _ = assert.ok(
+        statemachine.runReduced(
+            ctx,
+            Spec {
+                initialState: initial,
+                steps: stepsFn,
+                stateKey: fn(_c, w) => w,
+                maxStates: 0,
+                maxDepth: 5,
+                invariants: [],
+                stepInvariants: [],
+            },
+            intPorRed,
+        ),
+    );
+    let _ = assert.err(
+        statemachine.runReduced(
+            ctx,
+            Spec {
+                initialState: initial,
+                steps: stepsFn,
+                stateKey: fn(_c, w) => w,
+                maxStates: 10,
+                maxDepth: 5,
+                invariants: [("fail init", fn(_w) => false)],
+                stepInvariants: [],
+            },
+            intPorRed,
+        ),
+    );
+    let _ = assert.ok(
+        statemachine.runReduced(
+            ctx,
+            Spec {
+                initialState: initial,
+                steps: stepsFn,
+                stateKey: fn(_c, w) => w,
+                maxStates: 20,
+                maxDepth: 0,
+                invariants: [],
+                stepInvariants: [],
+            },
+            intPorRed,
+        ),
+    );
+    let _ = assert.ok(
+        statemachine.runReduced(
+            ctx,
+            Spec {
+                initialState: initial,
+                steps: stepsFn,
+                stateKey: fn(_c, w) => w,
+                maxStates: 1,
+                maxDepth: 5,
+                invariants: [],
+                stepInvariants: [],
+            },
+            intPorRed,
+        ),
+    );
+    let _ = assert.ok(
+        statemachine.runReduced(
+            ctx,
+            Spec {
+                initialState: initial,
+                steps: stepsFn,
+                stateKey: fn(_c, w) => w,
+                maxStates: 20,
+                maxDepth: 5,
+                invariants: [],
+                stepInvariants: [],
+            },
+            intPorRed,
+        ),
+    );
+    let _ = assert.ok(
+        statemachine.runReduced(
+            ctx,
+            Spec {
+                initialState: initial,
+                steps: stepsFn,
+                stateKey: fn(_c, w) => w,
+                maxStates: 20,
+                maxDepth: 5,
+                invariants: [],
+                stepInvariants: [("ok", fn(_a, _b) => true)],
+            },
+            intPorRed,
+        ),
+    );
+    let intPorVis = PartialOrder {
+        steps: intPor.steps,
+        independent: fn(_a: Int, _b: Int) => false,
+        visible: fn(_a: Int) => true,
+    };
+    let _ = assert.ok(
+        statemachine.runReduced(
+            ctx,
+            Spec {
+                initialState: initial,
+                steps: stepsFn,
+                stateKey: fn(_c, w) => w,
+                maxStates: 20,
+                maxDepth: 5,
+                invariants: [],
+                stepInvariants: [],
+            },
+            statemachine.partialOrderOnly(intPorVis),
+        ),
+    );
+    let intPorAsym = PartialOrder {
+        steps: intPor.steps,
+        independent: fn(a: Int, b: Int) => a == 0 && b == 1,
+        visible: fn(_a: Int) => false,
+    };
+    let _ = assert.ok(
+        statemachine.runReduced(
+            ctx,
+            Spec {
+                initialState: initial,
+                steps: stepsFn,
+                stateKey: fn(_c, w) => w,
+                maxStates: 20,
+                maxDepth: 5,
+                invariants: [],
+                stepInvariants: [],
+            },
+            statemachine.partialOrderOnly(intPorAsym),
+        ),
+    );
 }
