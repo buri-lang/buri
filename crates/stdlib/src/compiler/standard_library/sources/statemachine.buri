@@ -45,6 +45,10 @@
 //! (a stem plus a repeatable cycle) or deadlocks, and incomplete graphs return
 //! `.Err(.Incomplete(Summary))`.
 //!
+//! Use [`exploreReduced`], [`exploreReducedSummary`], or [`runReduced`] for
+//! opt-in symmetry reduction ([`Symmetry`]) and partial-order reduction
+//! ([`PartialOrder`]).
+//!
 //! **Trace conformance is not a proof.** [`checkTrace`], [`replayTrace`], and
 //! [`assertTraceConforms`] check only the observed execution in a given
 //! [`Trace`]. Passing a trace confirms that one run matches the abstract
@@ -53,6 +57,7 @@
 from "core/list" import * as list;
 from "core/map" import * as map;
 from "core/map" import { Map };
+from "core/order" import { Order, Ordered };
 from "core/set" import * as set;
 from "core/set" import { Set };
 from "core/testing/assert" import * as assert;
@@ -3100,5 +3105,998 @@ fn reconstructCycleToEntry<State, C: Allocator>(
             acc.push(ctx, step),
             false,
         )
+    }
+}
+
+// --- Opt-in symmetry reduction and partial-order reduction --------------------
+
+/// Declares interchangeable identity groups for symmetry reduction.
+///
+/// Identities are integers `0..identityCount - 1`. Each inner list in `groups`
+/// names mutually interchangeable identities. Any identity in `pinned` stays
+/// fixed under every allowed permutation so properties that single out an
+/// identity remain sound. `permute` must satisfy
+/// `permute(ctx, permute(ctx, s, p), inv(p)) == s`.
+export struct Symmetry<State, C> {
+    export identityCount: Int,
+    export groups: [[Int]],
+    export pinned: [Int],
+    export permute: fn(C, State, [Int]) => State,
+}
+
+/// Describes action independence and property visibility for partial-order
+/// reduction.
+///
+/// `independent(a, b)` returns `true` only when `a` and `b` commute and
+/// neither enables nor disables the other. `visible(a)` returns `true` when
+/// `a` can change any checked state invariant.
+export struct PartialOrder<State, Action, C> {
+    export steps: fn(C, State) => [ActionStep<Action, State>],
+    export independent: fn(Action, Action) => Bool,
+    export visible: fn(Action) => Bool,
+}
+
+/// Opt-in reduction configuration for [`exploreReduced`],
+/// [`exploreReducedSummary`], and [`runReduced`].
+export struct Reduction<State, Action, C> {
+    export symmetry: Option<Symmetry<State, C>>,
+    export partialOrder: Option<PartialOrder<State, Action, C>>,
+}
+
+derive Equal, Show for ReducedSummary;
+/// Counts from a reduced exploration where every checked invariant held.
+///
+/// `symmetryHits` counts transitions whose successor canonicalized to an
+/// already-visited equivalence class. `porStepsReduced` counts states where
+/// partial-order reduction expanded a strict subset of enabled actions.
+/// `porFallbacks` counts states with more than one enabled action where
+/// partial-order reduction fell back to full expansion.
+export struct ReducedSummary {
+    export statesExplored: Int,
+    export transitionsChecked: Int,
+    export maxDepthReached: Int,
+    export hitStateLimit: Bool,
+    export hitDepthLimit: Bool,
+    export symmetryHits: Int,
+    export porStepsReduced: Int,
+    export porFallbacks: Int,
+}
+
+/// Builds a [`Reduction`] with symmetry reduction enabled and no partial-order
+/// reduction.
+export fn symmetryOnly<State, C>(
+    symmetry: Symmetry<State, C>,
+): Reduction<State, Int, C> {
+    Reduction { symmetry: .Some(symmetry), partialOrder: .None }
+}
+
+/// Builds a [`Reduction`] with partial-order reduction enabled and no symmetry
+/// reduction.
+export fn partialOrderOnly<State, Action, C>(
+    partialOrder: PartialOrder<State, Action, C>,
+): Reduction<State, Action, C> {
+    Reduction { symmetry: .None, partialOrder: .Some(partialOrder) }
+}
+
+/// Builds a [`Reduction`] with both symmetry reduction and partial-order
+/// reduction enabled.
+export fn combineReductions<State, Action, C>(
+    symmetry: Symmetry<State, C>,
+    partialOrder: PartialOrder<State, Action, C>,
+): Reduction<State, Action, C> {
+    Reduction { symmetry: .Some(symmetry), partialOrder: .Some(partialOrder) }
+}
+
+/// Explores reachable states with opt-in symmetry and/or partial-order
+/// reduction, failing the test via `core/testing/assert` on the first
+/// violation. Any reported trace uses concrete states starting from
+/// `initialState`.
+export fn exploreReduced<State, Key: Equal + Hash + Ordered, Action, C: Allocator>(
+    ctx: C,
+    spec: Spec<State, Key, C>,
+    reduction: Reduction<State, Action, C>,
+): () {
+    let _ = assert.ok(runReduced(ctx, spec, reduction));
+    ()
+}
+
+/// [`exploreReduced`], returning its [`ReducedSummary`] when every check
+/// passes.
+export fn exploreReducedSummary<State, Key: Equal + Hash + Ordered, Action, C: Allocator>(
+    ctx: C,
+    spec: Spec<State, Key, C>,
+    reduction: Reduction<State, Action, C>,
+): ReducedSummary {
+    assert.ok(runReduced(ctx, spec, reduction))
+}
+
+/// Runs bounded breadth-first exploration with opt-in symmetry and/or
+/// partial-order reduction and returns `.Ok(ReducedSummary)` or
+/// `.Err(Violation)` without failing the test itself.
+export fn runReduced<State, Key: Equal + Hash + Ordered, Action, C: Allocator>(
+    ctx: C,
+    spec: Spec<State, Key, C>,
+    reduction: Reduction<State, Action, C>,
+): Result<ReducedSummary, Violation<State>> {
+    if (spec.maxStates <= 0) {
+        .Ok(ReducedSummary {
+            statesExplored: 0,
+            transitionsChecked: 0,
+            maxDepthReached: 0,
+            hitStateLimit: true,
+            hitDepthLimit: false,
+            symmetryHits: 0,
+            porStepsReduced: 0,
+            porFallbacks: 0,
+        })
+    } else {
+        match (firstInvariantFailure(spec.invariants, spec.initialState, 0)) {
+            .Some(name) => {
+                .Err(Violation {
+                    kind: .Invariant,
+                    name: name,
+                    depth: 0,
+                    trace: [spec.initialState],
+                    statesExplored: 1,
+                    transitionsChecked: 0,
+                })
+            },
+            .None => {
+                let perms = match (reduction.symmetry) {
+                    .None => list.empty<[Int]>(),
+                    .Some(sym) => allowedPermutations(ctx, sym),
+                };
+                let canonInit = canonicalize(
+                    ctx,
+                    spec.initialState,
+                    spec.stateKey,
+                    reduction.symmetry,
+                    perms,
+                );
+                let nodes = [
+                    ReducedNode {
+                        state: canonInit.state,
+                        parent: -1,
+                        depth: 0,
+                        incomingPerm: canonInit.perm,
+                    },
+                ];
+                let visited = set.empty<Key>().insert(ctx, canonInit.key);
+                let search = ReducedSearch {
+                    nodes: nodes,
+                    head: 0,
+                    visited: visited,
+                    statesExplored: 1,
+                    transitionsChecked: 0,
+                    maxDepthReached: 0,
+                    hitDepthLimit: false,
+                    symmetryHits: 0,
+                    porStepsReduced: 0,
+                    porFallbacks: 0,
+                };
+                bfsReduced(ctx, spec, reduction, perms, search)
+            },
+        }
+    }
+}
+
+struct ReducedNode<State> {
+    state: State,
+    parent: Int,
+    depth: Int,
+    incomingPerm: [Int],
+}
+
+struct ReducedSearch<State, Key> {
+    nodes: [ReducedNode<State>],
+    head: Int,
+    visited: Set<Key>,
+    statesExplored: Int,
+    transitionsChecked: Int,
+    maxDepthReached: Int,
+    hitDepthLimit: Bool,
+    symmetryHits: Int,
+    porStepsReduced: Int,
+    porFallbacks: Int,
+}
+
+enum ReducedStepOutcome<State, Key> {
+    Continue(ReducedSearch<State, Key>),
+    Done(Result<ReducedSummary, Violation<State>>),
+}
+
+struct Canonical<State, Key> {
+    state: State,
+    key: Key,
+    perm: [Int],
+}
+
+enum AmpleChoice<State> {
+    NoReduction([State]),
+    Reduced([State]),
+    Fallback([State]),
+}
+
+fn bfsReduced<State, Key: Equal + Hash + Ordered, Action, C: Allocator>(
+    ctx: C,
+    spec: Spec<State, Key, C>,
+    reduction: Reduction<State, Action, C>,
+    perms: [[Int]],
+    search: ReducedSearch<State, Key>,
+): Result<ReducedSummary, Violation<State>> {
+    match (search.nodes.get(search.head)) {
+        .None => {
+            .Ok(ReducedSummary {
+                statesExplored: search.statesExplored,
+                transitionsChecked: search.transitionsChecked,
+                maxDepthReached: search.maxDepthReached,
+                hitStateLimit: false,
+                hitDepthLimit: search.hitDepthLimit,
+                symmetryHits: search.symmetryHits,
+                porStepsReduced: search.porStepsReduced,
+                porFallbacks: search.porFallbacks,
+            })
+        },
+        .Some(current) => {
+            let nextHead = search.head + 1;
+            if (current.depth >= spec.maxDepth) {
+                let updated = ReducedSearch {
+                    nodes: search.nodes,
+                    head: nextHead,
+                    visited: search.visited,
+                    statesExplored: search.statesExplored,
+                    transitionsChecked: search.transitionsChecked,
+                    maxDepthReached: search.maxDepthReached,
+                    hitDepthLimit: true,
+                    symmetryHits: search.symmetryHits,
+                    porStepsReduced: search.porStepsReduced,
+                    porFallbacks: search.porFallbacks,
+                };
+                bfsReduced(ctx, spec, reduction, perms, updated)
+            } else {
+                let (successors, porStepsReduced, porFallbacks) = match (
+                    reduction.partialOrder
+                ) {
+                    .None => {
+                        let steps = spec.steps;
+                        (
+                            steps(ctx, current.state),
+                            search.porStepsReduced,
+                            search.porFallbacks,
+                        )
+                    },
+                    .Some(por) => {
+                        let porSteps = por.steps;
+                        let enabled = porSteps(ctx, current.state);
+                        match (
+                            selectAmple(
+                                ctx,
+                                enabled,
+                                por,
+                                !spec.stepInvariants.isEmpty(),
+                                search.visited,
+                                spec.stateKey,
+                                reduction.symmetry,
+                                perms,
+                            )
+                        ) {
+                            .NoReduction(nexts) => {
+                                (nexts, search.porStepsReduced, search.porFallbacks)
+                            },
+                            .Reduced(nexts) => {
+                                (nexts, search.porStepsReduced + 1, search.porFallbacks)
+                            },
+                            .Fallback(nexts) => {
+                                (nexts, search.porStepsReduced, search.porFallbacks + 1)
+                            },
+                        }
+                    },
+                };
+                let updated = ReducedSearch {
+                    nodes: search.nodes,
+                    head: nextHead,
+                    visited: search.visited,
+                    statesExplored: search.statesExplored,
+                    transitionsChecked: search.transitionsChecked,
+                    maxDepthReached: search.maxDepthReached,
+                    hitDepthLimit: search.hitDepthLimit,
+                    symmetryHits: search.symmetryHits,
+                    porStepsReduced: porStepsReduced,
+                    porFallbacks: porFallbacks,
+                };
+                match (
+                    expandReduced(
+                        ctx,
+                        spec,
+                        reduction,
+                        perms,
+                        search.head,
+                        current,
+                        successors,
+                        0,
+                        updated,
+                    )
+                ) {
+                    .Continue(nextSearch) => {
+                        bfsReduced(ctx, spec, reduction, perms, nextSearch)
+                    },
+                    .Done(outcome) => outcome,
+                }
+            }
+        },
+    }
+}
+
+fn expandReduced<State, Key: Equal + Hash + Ordered, Action, C: Allocator>(
+    ctx: C,
+    spec: Spec<State, Key, C>,
+    reduction: Reduction<State, Action, C>,
+    perms: [[Int]],
+    parentIndex: Int,
+    current: ReducedNode<State>,
+    successors: [State],
+    at: Int,
+    search: ReducedSearch<State, Key>,
+): ReducedStepOutcome<State, Key> {
+    match (successors.get(at)) {
+        .None => .Continue(search),
+        .Some(after) => {
+            let checked = search.transitionsChecked + 1;
+            let nextDepth = current.depth + 1;
+            match (firstStepFailure(spec.stepInvariants, current.state, after, 0)) {
+                .Some(name) => {
+                    .Done(
+                        .Err(Violation {
+                            kind: .StepInvariant,
+                            name: name,
+                            depth: nextDepth,
+                            trace: reducedTraceTo(
+                                ctx,
+                                search.nodes,
+                                parentIndex,
+                                after,
+                                reduction.symmetry,
+                            ),
+                            statesExplored: search.statesExplored,
+                            transitionsChecked: checked,
+                        }),
+                    )
+                },
+                .None => {
+                    let canon = canonicalize(
+                        ctx,
+                        after,
+                        spec.stateKey,
+                        reduction.symmetry,
+                        perms,
+                    );
+                    if (search.visited.has(canon.key)) {
+                        let hits = match (reduction.symmetry) {
+                            .None => search.symmetryHits,
+                            .Some(_) => search.symmetryHits + 1,
+                        };
+                        let nextSearch = ReducedSearch {
+                            nodes: search.nodes,
+                            head: search.head,
+                            visited: search.visited,
+                            statesExplored: search.statesExplored,
+                            transitionsChecked: checked,
+                            maxDepthReached: search.maxDepthReached,
+                            hitDepthLimit: search.hitDepthLimit,
+                            symmetryHits: hits,
+                            porStepsReduced: search.porStepsReduced,
+                            porFallbacks: search.porFallbacks,
+                        };
+                        expandReduced(
+                            ctx,
+                            spec,
+                            reduction,
+                            perms,
+                            parentIndex,
+                            current,
+                            successors,
+                            at + 1,
+                            nextSearch,
+                        )
+                    } else if (search.statesExplored >= spec.maxStates) {
+                        .Done(
+                            .Ok(ReducedSummary {
+                                statesExplored: search.statesExplored,
+                                transitionsChecked: checked,
+                                maxDepthReached: search.maxDepthReached,
+                                hitStateLimit: true,
+                                hitDepthLimit: search.hitDepthLimit,
+                                symmetryHits: search.symmetryHits,
+                                porStepsReduced: search.porStepsReduced,
+                                porFallbacks: search.porFallbacks,
+                            }),
+                        )
+                    } else {
+                        let explored = search.statesExplored + 1;
+                        let maxDepthReached = if (nextDepth > search.maxDepthReached) {
+                            nextDepth
+                        } else {
+                            search.maxDepthReached
+                        };
+                        match (firstInvariantFailure(spec.invariants, after, 0)) {
+                            .Some(name) => {
+                                .Done(
+                                    .Err(Violation {
+                                        kind: .Invariant,
+                                        name: name,
+                                        depth: nextDepth,
+                                        trace: reducedTraceTo(
+                                            ctx,
+                                            search.nodes,
+                                            parentIndex,
+                                            after,
+                                            reduction.symmetry,
+                                        ),
+                                        statesExplored: explored,
+                                        transitionsChecked: checked,
+                                    }),
+                                )
+                            },
+                            .None => {
+                                let nodes = search
+                                    .nodes
+                                    .push(ctx, ReducedNode {
+                                        state: canon.state,
+                                        parent: parentIndex,
+                                        depth: nextDepth,
+                                        incomingPerm: canon.perm,
+                                    });
+                                let visited = search.visited.insert(ctx, canon.key);
+                                let nextSearch = ReducedSearch {
+                                    nodes: nodes,
+                                    head: search.head,
+                                    visited: visited,
+                                    statesExplored: explored,
+                                    transitionsChecked: checked,
+                                    maxDepthReached: maxDepthReached,
+                                    hitDepthLimit: search.hitDepthLimit,
+                                    symmetryHits: search.symmetryHits,
+                                    porStepsReduced: search.porStepsReduced,
+                                    porFallbacks: search.porFallbacks,
+                                };
+                                expandReduced(
+                                    ctx,
+                                    spec,
+                                    reduction,
+                                    perms,
+                                    parentIndex,
+                                    current,
+                                    successors,
+                                    at + 1,
+                                    nextSearch,
+                                )
+                            },
+                        }
+                    }
+                },
+            }
+        },
+    }
+}
+
+// --- Partial-order ample-set selection ----------------------------------------
+
+/// Picks a sound singleton ample set when possible (invisible, mutually
+/// independent of all other enabled actions, and leading to an unvisited state),
+/// otherwise falls back to expanding all enabled actions.
+fn selectAmple<State, Key: Equal + Hash + Ordered, Action, C: Allocator>(
+    ctx: C,
+    enabled: [ActionStep<Action, State>],
+    por: PartialOrder<State, Action, C>,
+    hasStepInvariants: Bool,
+    visited: Set<Key>,
+    stateKey: fn(C, State) => Key,
+    symmetry: Option<Symmetry<State, C>>,
+    perms: [[Int]],
+): AmpleChoice<State> {
+    if (enabled.length() <= 1) {
+        .NoReduction(extractNextStates(ctx, enabled, 0, list.empty<State>()))
+    } else if (hasStepInvariants) {
+        .Fallback(extractNextStates(ctx, enabled, 0, list.empty<State>()))
+    } else {
+        match (
+            findAmpleCandidate(ctx, enabled, 0, por, visited, stateKey, symmetry, perms)
+        ) {
+            .Some(nextState) => .Reduced([nextState]),
+            .None => .Fallback(extractNextStates(ctx, enabled, 0, list.empty<State>())),
+        }
+    }
+}
+
+fn findAmpleCandidate<State, Key: Equal + Hash + Ordered, Action, C: Allocator>(
+    ctx: C,
+    enabled: [ActionStep<Action, State>],
+    at: Int,
+    por: PartialOrder<State, Action, C>,
+    visited: Set<Key>,
+    stateKey: fn(C, State) => Key,
+    symmetry: Option<Symmetry<State, C>>,
+    perms: [[Int]],
+): Option<State> {
+    match (enabled.get(at)) {
+        .None => .None,
+        .Some(step) => {
+            let visible = por.visible;
+            if (visible(step.action)) {
+                findAmpleCandidate(
+                    ctx,
+                    enabled,
+                    at + 1,
+                    por,
+                    visited,
+                    stateKey,
+                    symmetry,
+                    perms,
+                )
+            } else if (
+                isIndependentOfOthers(enabled, at, step.action, por.independent, 0)
+            ) {
+                let canon = canonicalize(ctx, step.state, stateKey, symmetry, perms);
+                if (!visited.has(canon.key)) {
+                    .Some(step.state)
+                } else {
+                    findAmpleCandidate(
+                        ctx,
+                        enabled,
+                        at + 1,
+                        por,
+                        visited,
+                        stateKey,
+                        symmetry,
+                        perms,
+                    )
+                }
+            } else {
+                findAmpleCandidate(
+                    ctx,
+                    enabled,
+                    at + 1,
+                    por,
+                    visited,
+                    stateKey,
+                    symmetry,
+                    perms,
+                )
+            }
+        },
+    }
+}
+
+fn isIndependentOfOthers<State, Action>(
+    enabled: [ActionStep<Action, State>],
+    skipIndex: Int,
+    action: Action,
+    independent: fn(Action, Action) => Bool,
+    at: Int,
+): Bool {
+    match (enabled.get(at)) {
+        .None => true,
+        .Some(other) => {
+            if (at == skipIndex) {
+                isIndependentOfOthers(enabled, skipIndex, action, independent, at + 1)
+            } else if (
+                independent(action, other.action) && independent(other.action, action)
+            ) {
+                isIndependentOfOthers(enabled, skipIndex, action, independent, at + 1)
+            } else {
+                false
+            }
+        },
+    }
+}
+
+fn extractNextStates<State, Action, C: Allocator>(
+    ctx: C,
+    enabled: [ActionStep<Action, State>],
+    at: Int,
+    acc: [State],
+): [State] {
+    match (enabled.get(at)) {
+        .None => acc,
+        .Some(step) => {
+            extractNextStates(ctx, enabled, at + 1, acc.push(ctx, step.state))
+        },
+    }
+}
+
+// --- Symmetry permutations, canonicalization, and concrete trace lifting ------
+
+fn identityPerm<C: Allocator>(ctx: C, count: Int): [Int] {
+    buildRange(ctx, 0, count, list.empty<Int>())
+}
+
+fn buildRange<C: Allocator>(ctx: C, at: Int, count: Int, acc: [Int]): [Int] {
+    if (at >= count) { acc } else { buildRange(ctx, at + 1, count, acc.push(ctx, at)) }
+}
+
+/// Generates all allowed permutations fixing every identity in `sym.pinned`.
+fn allowedPermutations<State, C: Allocator>(ctx: C, sym: Symmetry<State, C>): [[Int]] {
+    if (sym.identityCount <= 0) {
+        [list.empty<Int>()]
+    } else {
+        let base = [identityPerm(ctx, sym.identityCount)];
+        expandGroups(ctx, sym.identityCount, sym.groups, 0, sym.pinned, base)
+    }
+}
+
+fn expandGroups<C: Allocator>(
+    ctx: C,
+    identityCount: Int,
+    groups: [[Int]],
+    at: Int,
+    blocked: [Int],
+    perms: [[Int]],
+): [[Int]] {
+    match (groups.get(at)) {
+        .None => perms,
+        .Some(group) => {
+            let (clean, nextBlocked) = cleanGroup(
+                ctx,
+                identityCount,
+                group,
+                0,
+                blocked,
+                list.empty<Int>(),
+            );
+            if (clean.length() < 2) {
+                expandGroups(ctx, identityCount, groups, at + 1, nextBlocked, perms)
+            } else {
+                let groupPerms = permuteList(ctx, clean);
+                let combined = applyGroupPerms(
+                    ctx,
+                    perms,
+                    0,
+                    clean,
+                    groupPerms,
+                    list.empty<[Int]>(),
+                );
+                expandGroups(ctx, identityCount, groups, at + 1, nextBlocked, combined)
+            }
+        },
+    }
+}
+
+fn cleanGroup<C: Allocator>(
+    ctx: C,
+    identityCount: Int,
+    group: [Int],
+    at: Int,
+    blocked: [Int],
+    acc: [Int],
+): ([Int], [Int]) {
+    match (group.get(at)) {
+        .None => (acc, blocked),
+        .Some(id) => {
+            if (id < 0 || id >= identityCount || blocked.contains(id)) {
+                cleanGroup(ctx, identityCount, group, at + 1, blocked, acc)
+            } else {
+                cleanGroup(
+                    ctx,
+                    identityCount,
+                    group,
+                    at + 1,
+                    blocked.push(ctx, id),
+                    acc.push(ctx, id),
+                )
+            }
+        },
+    }
+}
+
+fn permuteList<C: Allocator>(ctx: C, items: [Int]): [[Int]] {
+    if (items.isEmpty()) {
+        [list.empty<Int>()]
+    } else {
+        permutePick(ctx, items, 0, list.empty<[Int]>())
+    }
+}
+
+fn permutePick<C: Allocator>(ctx: C, items: [Int], at: Int, acc: [[Int]]): [[Int]] {
+    match (items.get(at)) {
+        .None => acc,
+        .Some(chosen) => {
+            let rest = removeAt(ctx, items, at, 0, list.empty<Int>());
+            let subPerms = permuteList(ctx, rest);
+            let nextAcc = prependToAll(ctx, chosen, subPerms, 0, acc);
+            permutePick(ctx, items, at + 1, nextAcc)
+        },
+    }
+}
+
+fn removeAt<C: Allocator>(ctx: C, items: [Int], skip: Int, at: Int, acc: [Int]): [Int] {
+    match (items.get(at)) {
+        .None => acc,
+        .Some(item) => {
+            if (at == skip) {
+                removeAt(ctx, items, skip, at + 1, acc)
+            } else {
+                removeAt(ctx, items, skip, at + 1, acc.push(ctx, item))
+            }
+        },
+    }
+}
+
+fn prependToAll<C: Allocator>(
+    ctx: C,
+    head: Int,
+    tails: [[Int]],
+    at: Int,
+    acc: [[Int]],
+): [[Int]] {
+    match (tails.get(at)) {
+        .None => acc,
+        .Some(tail) => {
+            let full = [head].concat(ctx, tail);
+            prependToAll(ctx, head, tails, at + 1, acc.push(ctx, full))
+        },
+    }
+}
+
+fn applyGroupPerms<C: Allocator>(
+    ctx: C,
+    basePerms: [[Int]],
+    at: Int,
+    slots: [Int],
+    groupPerms: [[Int]],
+    acc: [[Int]],
+): [[Int]] {
+    match (basePerms.get(at)) {
+        .None => acc,
+        .Some(base) => {
+            let nextAcc = applyGroupPermsToOne(ctx, base, slots, groupPerms, 0, acc);
+            applyGroupPerms(ctx, basePerms, at + 1, slots, groupPerms, nextAcc)
+        },
+    }
+}
+
+fn applyGroupPermsToOne<C: Allocator>(
+    ctx: C,
+    base: [Int],
+    slots: [Int],
+    groupPerms: [[Int]],
+    at: Int,
+    acc: [[Int]],
+): [[Int]] {
+    match (groupPerms.get(at)) {
+        .None => acc,
+        .Some(values) => {
+            let mapped = replaceSlots(ctx, base, slots, values, 0, list.empty<Int>());
+            applyGroupPermsToOne(
+                ctx,
+                base,
+                slots,
+                groupPerms,
+                at + 1,
+                acc.push(ctx, mapped),
+            )
+        },
+    }
+}
+
+fn replaceSlots<C: Allocator>(
+    ctx: C,
+    base: [Int],
+    slots: [Int],
+    values: [Int],
+    at: Int,
+    acc: [Int],
+): [Int] {
+    match (base.get(at)) {
+        .None => acc,
+        .Some(orig) => {
+            let nextVal = match (indexOfInt(slots, at, 0)) {
+                .None => orig,
+                .Some(slotPos) => values.at(slotPos),
+            };
+            replaceSlots(ctx, base, slots, values, at + 1, acc.push(ctx, nextVal))
+        },
+    }
+}
+
+fn indexOfInt(items: [Int], target: Int, at: Int): Option<Int> {
+    match (items.get(at)) {
+        .None => .None,
+        .Some(v) => {
+            if (v == target) { .Some(at) } else { indexOfInt(items, target, at + 1) }
+        },
+    }
+}
+
+fn canonicalize<State, Key: Ordered, C: Allocator>(
+    ctx: C,
+    state: State,
+    stateKey: fn(C, State) => Key,
+    symmetry: Option<Symmetry<State, C>>,
+    perms: [[Int]],
+): Canonical<State, Key> {
+    match (symmetry) {
+        .None => {
+            Canonical {
+                state: state,
+                key: stateKey(ctx, state),
+                perm: list.empty<Int>(),
+            }
+        },
+        .Some(sym) => {
+            let firstPerm = perms.at(0);
+            let permute = sym.permute;
+            let firstState = permute(ctx, state, firstPerm);
+            let firstKey = stateKey(ctx, firstState);
+            bestCanonical(ctx, state, stateKey, permute, perms, 1, Canonical {
+                state: firstState,
+                key: firstKey,
+                perm: firstPerm,
+            })
+        },
+    }
+}
+
+fn bestCanonical<State, Key: Ordered, C: Allocator>(
+    ctx: C,
+    state: State,
+    stateKey: fn(C, State) => Key,
+    permute: fn(C, State, [Int]) => State,
+    perms: [[Int]],
+    at: Int,
+    best: Canonical<State, Key>,
+): Canonical<State, Key> {
+    match (perms.get(at)) {
+        .None => best,
+        .Some(perm) => {
+            let candState = permute(ctx, state, perm);
+            let candKey = stateKey(ctx, candState);
+            let nextBest = match (candKey.compare(best.key)) {
+                .Less => Canonical { state: candState, key: candKey, perm: perm },
+                _ => best,
+            };
+            bestCanonical(ctx, state, stateKey, permute, perms, at + 1, nextBest)
+        },
+    }
+}
+
+fn invertPerm<C: Allocator>(ctx: C, perm: [Int]): [Int] {
+    invertPermLoop(ctx, perm, 0, perm.length(), list.empty<Int>())
+}
+
+fn findIntPos(items: [Int], target: Int, at: Int): Int {
+    if (items.at(at) == target) { at } else { findIntPos(items, target, at + 1) }
+}
+
+fn invertPermLoop<C: Allocator>(
+    ctx: C,
+    perm: [Int],
+    target: Int,
+    count: Int,
+    acc: [Int],
+): [Int] {
+    if (target >= count) {
+        acc
+    } else {
+        let pos = findIntPos(perm, target, 0);
+        invertPermLoop(ctx, perm, target + 1, count, acc.push(ctx, pos))
+    }
+}
+
+fn applyPermsReverse<State, C: Allocator>(
+    ctx: C,
+    permute: fn(C, State, [Int]) => State,
+    state: State,
+    perms: [[Int]],
+    at: Int,
+): State {
+    if (at < 0) {
+        state
+    } else {
+        let p = perms.at(at);
+        let nextState = permute(ctx, state, p);
+        applyPermsReverse(ctx, permute, nextState, perms, at - 1)
+    }
+}
+
+/// Lifts the canonical path ending at `parentIndex` plus `violating` back to a
+/// concrete trace starting from `initialState`.
+fn reducedTraceTo<State, C: Allocator>(
+    ctx: C,
+    nodes: [ReducedNode<State>],
+    parentIndex: Int,
+    violating: State,
+    symmetry: Option<Symmetry<State, C>>,
+): [State] {
+    let chain = collectReducedChain(
+        ctx,
+        nodes,
+        parentIndex,
+        list.empty<ReducedNode<State>>(),
+    );
+    match (symmetry) {
+        .None => {
+            let base = extractNodeStates(ctx, chain, 0, list.empty<State>());
+            base.push(ctx, violating)
+        },
+        .Some(sym) => {
+            liftConcreteTrace(
+                ctx,
+                sym.permute,
+                chain,
+                0,
+                list.empty<[Int]>(),
+                list.empty<State>(),
+                violating,
+            )
+        },
+    }
+}
+
+fn collectReducedChain<State, C: Allocator>(
+    ctx: C,
+    nodes: [ReducedNode<State>],
+    index: Int,
+    acc: [ReducedNode<State>],
+): [ReducedNode<State>] {
+    match (nodes.get(index)) {
+        .None => acc.reverse(ctx),
+        .Some(node) => {
+            collectReducedChain(ctx, nodes, node.parent, acc.push(ctx, node))
+        },
+    }
+}
+
+fn extractNodeStates<State, C: Allocator>(
+    ctx: C,
+    chain: [ReducedNode<State>],
+    at: Int,
+    acc: [State],
+): [State] {
+    match (chain.get(at)) {
+        .None => acc,
+        .Some(node) => extractNodeStates(ctx, chain, at + 1, acc.push(ctx, node.state)),
+    }
+}
+
+fn liftConcreteTrace<State, C: Allocator>(
+    ctx: C,
+    permute: fn(C, State, [Int]) => State,
+    chain: [ReducedNode<State>],
+    at: Int,
+    invPerms: [[Int]],
+    acc: [State],
+    violating: State,
+): [State] {
+    match (chain.get(at)) {
+        .None => {
+            let concreteViolating = applyPermsReverse(
+                ctx,
+                permute,
+                violating,
+                invPerms,
+                invPerms.length() - 1,
+            );
+            acc.push(ctx, concreteViolating)
+        },
+        .Some(node) => {
+            let inv = invertPerm(ctx, node.incomingPerm);
+            let nextInvPerms = invPerms.push(ctx, inv);
+            let concrete = applyPermsReverse(
+                ctx,
+                permute,
+                node.state,
+                nextInvPerms,
+                nextInvPerms.length() - 1,
+            );
+            liftConcreteTrace(
+                ctx,
+                permute,
+                chain,
+                at + 1,
+                nextInvPerms,
+                acc.push(ctx, concrete),
+                violating,
+            )
+        },
     }
 }
