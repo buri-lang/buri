@@ -80,7 +80,7 @@ module.exports = grammar({
     ),
 
     function_declaration: $ => seq(
-      'fn',
+      choice('fn', 'lemma'),
       field('name', $.identifier),
       optional($.generic_parameters),
       '(',

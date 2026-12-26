@@ -1031,6 +1031,7 @@ fn starts_expr(t: TokenKind) -> bool {
         | TokenKind::KeywordImpl
         | TokenKind::KeywordImport
         | TokenKind::KeywordInvariant
+        | TokenKind::KeywordLemma
         | TokenKind::KeywordLet
         | TokenKind::KeywordRecurses
         | TokenKind::KeywordRequires
@@ -1192,6 +1193,7 @@ fn starts_declaration(t: TokenKind) -> bool {
             | TokenKind::KeywordImpl
             | TokenKind::KeywordDerive
             | TokenKind::KeywordTest
+            | TokenKind::KeywordLemma
             | TokenKind::KeywordConst
     )
 }
@@ -1218,6 +1220,7 @@ fn head_takes(keyword: TokenKind, token: TokenKind) -> bool {
         | TokenKind::KeywordEffect
         | TokenKind::KeywordContext
         | TokenKind::KeywordConst
+        | TokenKind::KeywordLemma
         | TokenKind::KeywordFn => token == TokenKind::Ident,
         _ => false,
     }
@@ -2984,6 +2987,7 @@ impl<'a> Parser<'a> {
                 TokenKind::KeywordFrom
                 | TokenKind::KeywordExport
                 | TokenKind::KeywordFn
+                | TokenKind::KeywordLemma
                 | TokenKind::KeywordStruct
                 | TokenKind::KeywordEnum
                 | TokenKind::KeywordType
@@ -3108,6 +3112,9 @@ impl<'a> Parser<'a> {
         match keyword {
             Some(Keyword::Fn) => {
                 self.declared(|p, _| Ok(Item::Fn(p.fn_decl(exported, docs, start)?)))
+            }
+            Some(Keyword::Lemma) => {
+                self.declared(|p, _| Ok(Item::Fn(p.lemma_decl(exported, docs, start)?)))
             }
             Some(Keyword::Struct) => {
                 self.declared(|p, _| Ok(Item::Struct(p.struct_decl(exported, docs, start)?)))
@@ -3610,6 +3617,58 @@ impl<'a> Parser<'a> {
             contracts,
             body,
             exported,
+            is_lemma: false,
+            span,
+            docs,
+        })
+    }
+
+    /// From after `lemma`, which the caller has read.
+    fn lemma_decl(&mut self, exported: bool, docs: Docs, start: Span) -> PResult<FnDecl> {
+        let name = self.expect_ident()?;
+        let generics = self.generic_params()?;
+        let open = self.expect(Punctuation::LParen)?;
+        let params = self.params()?;
+        self.expect_close(Punctuation::RParen, "parameter list", open)?;
+        let ret = self
+            .tree
+            .push_type(TypeKind::Unit, [0; 4], self.prev_span());
+        let contracts = if self.is(Punctuation::LBrace) {
+            NONE
+        } else if matches!(
+            self.peek(),
+            TokenKind::KeywordRequires
+                | TokenKind::KeywordEnsures
+                | TokenKind::KeywordRecurses
+                | TokenKind::KeywordTerminates
+        ) {
+            self.fn_contracts()?
+        } else {
+            NONE
+        };
+        let body = if self.is(Punctuation::LBrace) {
+            Some(self.block("lemma body")?)
+        } else {
+            let found = self.found();
+            let span = self.span();
+            self.expected(
+                span,
+                "a lemma body",
+                &found,
+                "write `{ ... }` after the lemma header",
+            );
+            return Err(Bail);
+        };
+        let span = start.to(self.prev_span());
+        Ok(FnDecl {
+            name,
+            generics,
+            params,
+            ret,
+            contracts,
+            body,
+            exported,
+            is_lemma: true,
             span,
             docs,
         })
@@ -3636,6 +3695,7 @@ impl<'a> Parser<'a> {
             contracts: NONE,
             body: None,
             exported: false,
+            is_lemma: false,
             span: start.to(end),
             docs,
         })
@@ -6743,10 +6803,22 @@ fn scan(xs: [Int], i: Int): Bool
 {
     true
 }
+
+export lemma preserved(n: Int)
+    requires (n >= 0)
+    ensures (n + 1 > 0)
+    recurses (n decreases)
+{
+    if (n > 0) {
+        preserved(n - 1)
+    } else {
+        ()
+    }
+}
 ";
         let p = parse(src, FileId(0));
         assert!(p.errors.is_empty(), "unexpected errors: {:?}", p.errors);
-        assert_eq!(p.module.items.len(), 3);
+        assert_eq!(p.module.items.len(), 4);
         let Item::Struct(s) = &p.module.items[0] else {
             panic!("expected struct");
         };
@@ -6754,11 +6826,18 @@ fn scan(xs: [Int], i: Int): Bool
         let Item::Fn(clamp) = &p.module.items[1] else {
             panic!("expected fn clamp");
         };
+        assert!(!clamp.is_lemma);
         assert_eq!(p.module.tree.fn_contracts(clamp.contracts).len(), 2);
         let Item::Fn(scan) = &p.module.items[2] else {
             panic!("expected fn scan");
         };
         assert_eq!(p.module.tree.fn_contracts(scan.contracts).len(), 4);
+        let Item::Fn(lem) = &p.module.items[3] else {
+            panic!("expected lemma preserved");
+        };
+        assert!(lem.is_lemma);
+        assert!(lem.exported);
+        assert_eq!(p.module.tree.fn_contracts(lem.contracts).len(), 3);
 
         let formatted = crate::formatting::source(src).expect("formatted");
         let reparsed = parse(&formatted, FileId(0));

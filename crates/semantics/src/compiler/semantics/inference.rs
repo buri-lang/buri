@@ -161,6 +161,7 @@ fn check_fn_contracts_one(c: &mut Checker, fid: FnId) {
     let raw: Vec<tree::Contract> = body_ast(c, info.ast)
         .map(|decl| c.tree(module).fn_contracts(decl.contracts).to_vec())
         .unwrap_or_default();
+    let is_lemma = info.is_lemma;
     let (self_ty, generics, ret_ty) = (info.self_ty, info.generics.clone(), info.ret);
     let params: Vec<(Name, Ty, Span, ParamRole)> = info
         .params
@@ -253,7 +254,7 @@ fn check_fn_contracts_one(c: &mut Checker, fid: FnId) {
     }
 
     match (&recurses, &terminates) {
-        (Some(r), None) => {
+        (Some(r), None) if !(is_lemma && r.dir == tree::RecurseDir::Decreases) => {
             inf.c
                 .templated("unpaired-termination-clause", r.span)
                 .bind("have", "recurses")
@@ -635,12 +636,13 @@ fn check_fn_body(c: &mut Checker, fid: FnId) -> Option<std::sync::Arc<typed::Bod
             == Some(&fid);
     // The parts the body is checked against, copied once: the checker is
     // borrowed mutably from here on, and the declaration lives in its tables.
-    let (module, self_ty, generics, expected, has_contracts) = (
+    let (module, self_ty, generics, expected, has_contracts, is_lemma) = (
         info.module,
         info.self_ty,
         info.generics.clone(),
         info.ret,
         info.has_contracts,
+        info.is_lemma,
     );
     let params: Vec<(Name, Ty, Span, ParamRole)> = info
         .params
@@ -655,6 +657,7 @@ fn check_fn_body(c: &mut Checker, fid: FnId) -> Option<std::sync::Arc<typed::Bod
     inf.in_effect_impl = in_effect_impl;
     inf.in_main = in_main;
     inf.needs_verify = has_contracts
+        || is_lemma
         || (!inf.c.struct_invariants.is_empty()
             && params.iter().any(|(_, ty, _, _)| {
                 matches!(
@@ -895,6 +898,7 @@ fn check_context_decl_body(
         intrinsic: false,
         has_contracts: false,
         has_requires: false,
+        is_lemma: false,
     });
     let checked = CheckedContext { ty, ctor };
     c.tables.ctx_decl_mut(id).checked = Some(checked);
@@ -932,6 +936,7 @@ fn check_tests(c: &mut Checker) {
                 intrinsic: false,
                 has_contracts: false,
                 has_requires: false,
+                is_lemma: false,
             });
             // The case is registered whatever this analysis was asked for, so
             // that `Checked::tests` — and the ids everything after it counts

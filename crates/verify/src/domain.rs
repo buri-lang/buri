@@ -819,6 +819,32 @@ impl State {
         self.prove_eq_d(a, b, MAX_SOLVER_DEPTH)
     }
 
+    fn collect_eq_class(&self, start: &Term) -> Vec<(Term, Proof)> {
+        let mut visited: HashSet<Term> = HashSet::new();
+        let mut queue: VecDeque<(Term, Proof)> = VecDeque::new();
+        let mut out: Vec<(Term, Proof)> = Vec::new();
+        visited.insert(start.clone());
+        let init = Proof::Refl(start.clone());
+        queue.push_back((start.clone(), init.clone()));
+        out.push((start.clone(), init));
+        while let Some((cur, p_cur)) = queue.pop_front() {
+            if let Some(nexts) = self.eqs.get(&cur) {
+                for (nxt, p_edge) in nexts {
+                    if !visited.insert(nxt.clone()) {
+                        continue;
+                    }
+                    let combined = if cur == *start {
+                        p_edge.clone()
+                    } else {
+                        Proof::TransEq(Box::new(p_cur.clone()), Box::new(p_edge.clone()))
+                    };
+                    out.push((nxt.clone(), combined.clone()));
+                    queue.push_back((nxt.clone(), combined));
+                }
+            }
+        }
+        out
+    }
     fn prove_eq_d(&self, a: &Term, b: &Term, depth: usize) -> Option<Proof> {
         let next = depth.checked_sub(1)?;
         if a == b {
@@ -828,64 +854,37 @@ impl State {
             return Some(Proof::LinearNorm(a.clone(), b.clone()));
         }
         // BFS over known equalities from `a`.
-        let mut visited: HashSet<Term> = HashSet::new();
-        let mut queue: VecDeque<(Term, Proof)> = VecDeque::new();
-        visited.insert(a.clone());
-        queue.push_back((a.clone(), Proof::Refl(a.clone())));
-        while let Some((cur, p_cur)) = queue.pop_front() {
-            if let Some(nexts) = self.eqs.get(&cur) {
-                for (nxt, p_edge) in nexts {
-                    if !visited.insert(nxt.clone()) {
-                        continue;
-                    }
-                    let combined = if cur == *a {
-                        p_edge.clone()
-                    } else {
-                        Proof::TransEq(Box::new(p_cur.clone()), Box::new(p_edge.clone()))
-                    };
-                    if nxt == b {
-                        return Some(combined);
-                    }
-                    if cert::linear_eq(nxt, b) {
-                        return Some(Proof::TransEq(
-                            Box::new(combined),
-                            Box::new(Proof::LinearNorm(nxt.clone(), b.clone())),
-                        ));
-                    }
-                    if let Some(p_cong) = self.prove_cong_d(nxt, b, next) {
-                        return Some(Proof::TransEq(Box::new(combined), Box::new(p_cong)));
-                    }
-                    queue.push_back((nxt.clone(), combined));
-                }
+        let class_a = self.collect_eq_class(a);
+        for (u, p_au) in &class_a {
+            if u == b {
+                return Some(p_au.clone());
+            }
+            if cert::linear_eq(u, b) {
+                return Some(Proof::TransEq(
+                    Box::new(p_au.clone()),
+                    Box::new(Proof::LinearNorm(u.clone(), b.clone())),
+                ));
             }
         }
-        // Direct congruence on matching pure applications.
-        if let Some(p_cong) = self.prove_cong_d(a, b, next) {
-            return Some(p_cong);
-        }
-        // Symmetrically, if `a` is an `App`, BFS from `b` to find a congruent `App`.
-        if matches!(a, Term::App(_, _)) && self.eqs.contains_key(b) {
-            let mut visited_b: HashSet<Term> = HashSet::new();
-            let mut queue_b: VecDeque<(Term, Proof)> = VecDeque::new();
-            visited_b.insert(b.clone());
-            queue_b.push_back((b.clone(), Proof::Refl(b.clone())));
-            while let Some((cur, p_cur)) = queue_b.pop_front() {
-                for (nxt, p_edge) in self.eqs.get(&cur).into_iter().flatten() {
-                    if !visited_b.insert(nxt.clone()) {
-                        continue;
-                    }
-                    let combined = if cur == *b {
-                        p_edge.clone()
+        // Congruence across equal terms in `a`'s and `b`'s equality classes.
+        let cong_depth = next.min(2);
+        let class_b = self.collect_eq_class(b);
+        for (u, p_au) in &class_a {
+            if !matches!(u, Term::App(_, _)) {
+                continue;
+            }
+            for (v, p_bv) in &class_b {
+                if let Some(cong) = self.prove_cong_d(u, v, cong_depth) {
+                    let p_av = if u == a {
+                        cong
                     } else {
-                        Proof::TransEq(Box::new(p_cur.clone()), Box::new(p_edge.clone()))
+                        Proof::TransEq(Box::new(p_au.clone()), Box::new(cong))
                     };
-                    if let Some(p_cong) = self.prove_cong_d(a, nxt, next) {
-                        return Some(Proof::TransEq(
-                            Box::new(p_cong),
-                            Box::new(Proof::Sym(Box::new(combined))),
-                        ));
-                    }
-                    queue_b.push_back((nxt.clone(), combined));
+                    return Some(if v == b {
+                        p_av
+                    } else {
+                        Proof::TransEq(Box::new(p_av), Box::new(Proof::Sym(Box::new(p_bv.clone()))))
+                    });
                 }
             }
         }
@@ -1013,6 +1012,28 @@ impl State {
                         b,
                     ));
                 }
+            }
+        }
+        // `0 <= x - y` follows directly from `y <= x` by adding `-y` to both sides.
+        if let (Term::Const(0), Term::Sub(x, y)) = (a, b) {
+            if let Some(p_yx) = self.prove_le_d(y, x, next) {
+                let neg_y = Term::sub(Term::Const(0), (**y).clone());
+                let shifted = Proof::AddLe(
+                    Box::new(p_yx),
+                    Box::new(Proof::EqToLe(Box::new(Proof::Refl(neg_y.clone())))),
+                );
+                let n_l = Proof::EqToLe(Box::new(Proof::LinearNorm(
+                    Term::Const(0),
+                    Term::add((**y).clone(), neg_y.clone()),
+                )));
+                let n_r = Proof::EqToLe(Box::new(Proof::LinearNorm(
+                    Term::add((**x).clone(), neg_y),
+                    b.clone(),
+                )));
+                return Some(Proof::TransLe(
+                    Box::new(Proof::TransLe(Box::new(n_l), Box::new(shifted))),
+                    Box::new(n_r),
+                ));
             }
         }
         // Difference inequalities: `(a1 - a2) + ka <= (b1 - b2) + kb`, e.g.

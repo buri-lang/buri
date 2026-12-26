@@ -16,6 +16,7 @@ use buri_semantics::compiler::semantics::types::{
 use buri_syntax::parsing::tree::RecurseDir;
 
 use crate::cert::{self, Fact, Term};
+use crate::cycles::LemmaCycles;
 use crate::domain::State;
 use crate::VerifiedFn;
 
@@ -30,6 +31,8 @@ enum AppKey {
     ArrayAt,
     ArrayGet,
     EnumVariant(TyConId, u32),
+    EnumTag(TyConId),
+    EnumField(TyConId, u32, u32),
     StructCtor(TyConId),
     Mod,
     StrLit(String),
@@ -113,8 +116,28 @@ struct PushFact {
     get_last_proof: cert::Proof,
 }
 
-/// Path-sensitive verification state (logical facts + active quantifiers + collection defs).
-/// Cloned across branches so facts assumed in one branch never leak.
+/// Deferred conditional boolean fact (`match` or `if`) assumed in a contract
+/// or unfolded pure predicate, triggered once its branch becomes uniquely decided.
+#[derive(Clone)]
+enum CondFact {
+    Match {
+        scrutinee: Expr,
+        arms: Vec<typed::Arm>,
+        truth: bool,
+        bindings: HashMap<LocalId, Term>,
+    },
+    If {
+        cond: Expr,
+        then: Expr,
+        else_: Expr,
+        truth: bool,
+        bindings: HashMap<LocalId, Term>,
+    },
+}
+
+/// Path-sensitive verification state (logical facts + active quantifiers +
+/// collection defs + deferred conditional facts). Cloned across branches so
+/// facts assumed in one branch never leak.
 #[derive(Clone)]
 struct PathState {
     state: State,
@@ -132,6 +155,13 @@ struct PathState {
     set_eq_facts: Vec<(Term, Term)>,
     map_eq_facts: Vec<(Term, Term)>,
     split_notes: Vec<String>,
+    conds: Vec<CondFact>,
+    assumed_ensures: HashSet<Term>,
+    enum_payloads: HashMap<(Term, u32, u32), Term>,
+    /// Known enum constructor tag & payloads for a term, propagated across
+    /// structural equalities (e.g. `c.selected == .None`) so match elimination
+    /// sees constructor disjointness and injectivity immediately.
+    enum_tags: HashMap<Term, (TyConId, VariantId, Vec<Term>)>,
 }
 
 impl PathState {
@@ -152,6 +182,10 @@ impl PathState {
             set_eq_facts: Vec::new(),
             map_eq_facts: Vec::new(),
             split_notes: Vec::new(),
+            conds: Vec::new(),
+            assumed_ensures: HashSet::new(),
+            enum_payloads: HashMap::new(),
+            enum_tags: HashMap::new(),
         }
     }
 }
@@ -159,6 +193,7 @@ impl PathState {
 /// Per-function or per-constant verifier context.
 struct FnVerifier<'a> {
     checked: &'a Checked,
+    cycles: Option<&'a LemmaCycles>,
     fid: Option<FnId>,
     locals: &'a typed::Locals,
     /// When evaluating a contract (`requires`/`ensures`) or struct invariant,
@@ -173,11 +208,15 @@ struct FnVerifier<'a> {
     term_names: HashMap<Term, String>,
     /// Most specific unestablished collection/membership obligation from the latest failed proof.
     last_failure: Option<String>,
+    /// Symbolic pure call records so calls (even bound to locals) can be
+    /// unfolded on demand by one fuel-bounded step.
+    pure_calls: HashMap<Term, (FnId, Vec<Term>)>,
     next_app: u32,
     next_var: u32,
-    /// Guards against re-entrant quantifier instantiation when a quantifier
-    /// body itself mentions `xs.at(k)`, `s.has(x)`, or `m.get(k)`.
+    /// Guards against re-entrant quantifier/conditional instantiation.
     in_trigger: bool,
+    /// Current pure-function unfolding nesting depth (capped at 2).
+    unfold_depth: u8,
     /// Verified optimization spans validated by `cert::check`.
     out: VerifiedFn,
     /// Diagnostics emitted for this item.
@@ -185,9 +224,15 @@ struct FnVerifier<'a> {
 }
 
 impl<'a> FnVerifier<'a> {
-    fn new(checked: &'a Checked, fid: Option<FnId>, locals: &'a typed::Locals) -> Self {
+    fn new(
+        checked: &'a Checked,
+        cycles: Option<&'a LemmaCycles>,
+        fid: Option<FnId>,
+        locals: &'a typed::Locals,
+    ) -> Self {
         FnVerifier {
             checked,
+            cycles,
             fid,
             locals,
             contract_locals: None,
@@ -197,9 +242,11 @@ impl<'a> FnVerifier<'a> {
             app_ids: HashMap::new(),
             term_names: HashMap::new(),
             last_failure: None,
+            pure_calls: HashMap::new(),
             next_app: 1,
             next_var: 1,
             in_trigger: false,
+            unfold_depth: 0,
             out: VerifiedFn::default(),
             diags: Vec::new(),
         }
@@ -240,6 +287,203 @@ impl<'a> FnVerifier<'a> {
     fn app(&mut self, key: AppKey, args: Vec<Term>) -> Term {
         let id = self.app_id(key);
         Term::App(id, args)
+    }
+
+    /// Record enum variant tag and payload field projections on `val`.
+    /// This gives constructor disjointness (`None != Some(x)`) and injectivity
+    /// (`Some(a) == Some(b) => a == b`) using only `cert.rs` equalities.
+    fn assume_enum_ctor(
+        &mut self,
+        con: TyConId,
+        variant: VariantId,
+        val: &Term,
+        payload_terms: &[Term],
+        ps: &mut PathState,
+    ) {
+        let v_idx = variant.index() as u32;
+        let tag = self.app(AppKey::EnumTag(con), vec![val.clone()]);
+        ps.state
+            .assume(Fact::Eq(tag, Term::Const(i128::from(v_idx))));
+        for (i, pt) in payload_terms.iter().enumerate() {
+            let idx = i as u32;
+            let proj = self.app(AppKey::EnumField(con, v_idx, idx), vec![val.clone()]);
+            ps.state.assume(Fact::Eq(proj, pt.clone()));
+            ps.enum_payloads
+                .entry((val.clone(), v_idx, idx))
+                .or_insert_with(|| pt.clone());
+        }
+        ps.enum_tags
+            .entry(val.clone())
+            .or_insert_with(|| (con, variant, payload_terms.to_vec()));
+    }
+
+    /// Assume `lhs == rhs` and propagate any known enum tag/payload facts
+    /// between `lhs` and `rhs`.
+    fn assume_eq_propagating(&mut self, lhs: &Term, rhs: &Term, ps: &mut PathState) {
+        ps.state.assume(Fact::Eq(lhs.clone(), rhs.clone()));
+        if let Some((con, var, payloads)) = ps.enum_tags.get(rhs).cloned() {
+            if !ps.enum_tags.contains_key(lhs) {
+                self.assume_enum_ctor(con, var, lhs, &payloads, ps);
+            }
+        } else if let Some((con, var, payloads)) = ps.enum_tags.get(lhs).cloned() {
+            self.assume_enum_ctor(con, var, rhs, &payloads, ps);
+        }
+    }
+
+    /// Return the checked body of `fid` when it is a pure (or allocator-only),
+    /// non-stdlib-collection function that can be unfolded one step.
+    fn unfoldable_pure_body(&self, fid: FnId) -> Option<&'a typed::Body> {
+        let info = self.checked.tables.fn_info(fid);
+        let stdlib_mods = [
+            self.checked.set_module,
+            self.checked.map_module,
+            self.checked.option_module,
+            self.checked.str_module,
+        ];
+        if stdlib_mods.contains(&Some(info.module)) || !self.is_pure_or_alloc_only(fid) {
+            return None;
+        }
+        self.checked.bodies.get(&fid).map(|v| &**v)
+    }
+
+    /// Assume unconditional `ensures` clauses of `callee` for a pure call term
+    /// `res`, avoiding self-recursion and duplicate assumptions.
+    fn assume_unconditional_ensures(
+        &mut self,
+        callee: FnId,
+        arg_terms: &[Term],
+        res: &Term,
+        ps: &mut PathState,
+    ) {
+        if Some(callee) == self.fid || self.in_trigger || !ps.assumed_ensures.insert(res.clone()) {
+            return;
+        }
+        let Some(fc) = self.checked.fn_contracts.get(&callee).cloned() else {
+            return;
+        };
+        if !fc.requires.is_empty() || fc.ensures.is_empty() {
+            return;
+        }
+        let mut csub = HashMap::new();
+        for (pl, at) in fc.params.iter().zip(arg_terms.iter()) {
+            csub.insert(*pl, at.clone());
+        }
+        csub.extend(fc.ret_local.map(|rl| (rl, res.clone())));
+        for ens in &fc.ensures {
+            self.assume_bool(&ens.expr, true, &csub, ps);
+        }
+    }
+
+    /// Unfold one step of a pure function call `call_term == fid(args)` when
+    /// the active branch of `fid`'s body is uniquely decided in `ps`.
+    fn unfold_pure_call(&mut self, call_term: &Term, ps: &mut PathState) {
+        let Some((fid, args)) = self.pure_calls.get(call_term).cloned() else {
+            return;
+        };
+        let Some(body) = self.unfoldable_pure_body(fid) else {
+            return;
+        };
+        let body_params = body.params.clone();
+        let body_expr = body.expr.clone();
+        let mut sub = HashMap::new();
+        for (p, at) in body_params.iter().zip(args.iter()) {
+            sub.insert(*p, at.clone());
+        }
+        self.unfold_depth = self.unfold_depth.saturating_add(1);
+        let rhs = self.eval_decided_body(&body_expr, call_term, &mut sub, ps);
+        self.unfold_depth = self.unfold_depth.saturating_sub(1);
+        if let Some(rhs_t) = rhs {
+            self.assume_eq_propagating(call_term, &rhs_t, ps);
+        }
+    }
+
+    /// Follow only branches that are already uniquely decided in `ps` to obtain
+    /// a symbolic term for a pure function's body.
+    fn eval_decided_body(
+        &mut self,
+        expr: &Expr,
+        call_term: &Term,
+        subst: &mut HashMap<LocalId, Term>,
+        ps: &mut PathState,
+    ) -> Option<Term> {
+        match &expr.kind {
+            ExprKind::Block { stmts, tail } => {
+                for s in stmts {
+                    match s {
+                        Stmt::Let { pattern, value, .. } => {
+                            let vt = self.expr_to_term(value, subst, ps)?;
+                            self.assume_pattern(pattern, &vt, subst, ps);
+                        }
+                        Stmt::Expr(_) => {}
+                    }
+                }
+                let t = tail.as_deref()?;
+                self.eval_decided_body(t, call_term, subst, ps)
+            }
+            ExprKind::If { cond, then, else_ } => {
+                if self.prove_bool_expr(cond, subst, ps) {
+                    self.eval_decided_body(then, call_term, subst, ps)
+                } else if self.prove_negated_bool_expr(cond, subst, ps) {
+                    self.eval_decided_body(else_, call_term, subst, ps)
+                } else {
+                    None
+                }
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                let scrut_t = self.expr_to_term(scrutinee, subst, ps)?;
+                let mut matched: Option<(&typed::Arm, HashMap<LocalId, Term>, PathState)> = None;
+                for arm in arms {
+                    let mut arm_ps = ps.clone();
+                    let mut arm_sub = subst.clone();
+                    self.assume_pattern(&arm.pattern, &scrut_t, &mut arm_sub, &mut arm_ps);
+                    if let Some(g) = &arm.guard {
+                        self.assume_bool(g, true, &arm_sub, &mut arm_ps);
+                    }
+                    if arm_ps.state.is_unreachable() {
+                        continue;
+                    }
+                    if matched.is_some() {
+                        // More than one arm is reachable: not uniquely decided.
+                        return None;
+                    }
+                    matched = Some((arm, arm_sub, arm_ps));
+                }
+                let (arm, mut arm_sub, arm_ps) = matched?;
+                *ps = arm_ps;
+                self.eval_decided_body(&arm.body, call_term, &mut arm_sub, ps)
+            }
+            ExprKind::StructLit { con, fields, .. } => {
+                let mut fterms = Vec::with_capacity(fields.len());
+                for f in fields {
+                    fterms.push(self.expr_to_term(f, subst, ps)?);
+                }
+                let val = self.app(AppKey::StructCtor(*con), fterms.clone());
+                for (i, ft) in fterms.iter().enumerate() {
+                    let fid = FieldId::declared(i);
+                    let proj_val = self.app(AppKey::Field(*con, fid), vec![val.clone()]);
+                    self.assume_eq_propagating(&proj_val, ft, ps);
+                    let proj_call = self.app(AppKey::Field(*con, fid), vec![call_term.clone()]);
+                    self.assume_eq_propagating(&proj_call, ft, ps);
+                }
+                Some(val)
+            }
+            ExprKind::EnumLit {
+                con, variant, args, ..
+            } => {
+                let mut targs = Vec::with_capacity(args.len());
+                for a in args {
+                    targs.push(self.expr_to_term(a, subst, ps)?);
+                }
+                let val = self.app(
+                    AppKey::EnumVariant(*con, variant.index() as u32),
+                    targs.clone(),
+                );
+                self.assume_enum_ctor(*con, *variant, &val, &targs, ps);
+                self.assume_enum_ctor(*con, *variant, call_term, &targs, ps);
+                Some(val)
+            }
+            _ => self.expr_to_term(expr, subst, ps),
+        }
     }
 
     fn is_len_fn(&self, fid: FnId) -> bool {
@@ -422,6 +666,7 @@ impl<'a> FnVerifier<'a> {
         Self::propagate_def(&mut ps.set_defs, &a, &b);
         Self::propagate_def(&mut ps.map_defs, &a, &b);
         Self::propagate_def(&mut ps.option_defs, &a, &b);
+        self.assume_eq_propagating(&a, &b, ps);
         self.propagate_enum_eqs(ps);
     }
 
@@ -461,9 +706,7 @@ impl<'a> FnVerifier<'a> {
                     let t1 = self.app(AppKey::EnumVariant(*c1, *var1), args1.clone());
                     let t2 = self.app(AppKey::EnumVariant(*c2, *var2), args2.clone());
                     ps.state.assume(Fact::Ne(t1, t2));
-                    if ps.state.is_unreachable() {
-                        return;
-                    }
+                    return;
                 } else {
                     // Constructor injectivity: C(a1, ...) == C(b1, ...) => a1 == b1, ...
                     for (a, b) in args1.iter().zip(args2.iter()) {
@@ -876,6 +1119,22 @@ impl<'a> FnVerifier<'a> {
             ExprKind::Char(c) => Some(self.app(AppKey::CharLit(*c), vec![])),
             ExprKind::Unit => Some(self.app(AppKey::UnitLit, vec![])),
             ExprKind::Local(l) => subst.get(l).cloned(),
+            ExprKind::Block { stmts, tail } if stmts.is_empty() => tail
+                .as_deref()
+                .and_then(|t| self.expr_to_term(t, subst, ps)),
+            ExprKind::StructLit { con, fields, .. } => {
+                let mut fterms = Vec::with_capacity(fields.len());
+                for f in fields {
+                    fterms.push(self.expr_to_term(f, subst, ps)?);
+                }
+                let val = self.app(AppKey::StructCtor(*con), fterms.clone());
+                for (i, ft) in fterms.iter().enumerate() {
+                    let proj =
+                        self.app(AppKey::Field(*con, FieldId::declared(i)), vec![val.clone()]);
+                    self.assume_eq_propagating(&proj, ft, ps);
+                }
+                Some(val)
+            }
             ExprKind::Prim { op, prim, args } => {
                 let [lhs, rhs] = &**args;
                 let lt = self.expr_to_term(lhs, subst, ps)?;
@@ -1010,12 +1269,21 @@ impl<'a> FnVerifier<'a> {
                 // Pure function application (skip `ctx` argument if `Allocator`-only).
                 let info = self.checked.tables.fn_info(func.id);
                 let pure_args: Vec<Term> = targs
-                    .into_iter()
+                    .iter()
                     .zip(info.params.iter())
                     .filter(|(_, p)| p.role != ParamRole::Ctx)
-                    .map(|(t, _)| t)
+                    .map(|(t, _)| t.clone())
                     .collect();
-                Some(self.app(AppKey::Fn(func.id, func.targs.clone()), pure_args))
+                let res = self.app(AppKey::Fn(func.id, func.targs.clone()), pure_args);
+                if let [arr, _ctx, item] = targs.as_slice() {
+                    if self.is_array_fn(func.id, "push") {
+                        self.record_list_push(arr.clone(), item.clone(), res.clone(), ps);
+                    }
+                }
+                self.pure_calls
+                    .insert(res.clone(), (func.id, targs.clone()));
+                self.assume_unconditional_ensures(func.id, &targs, &res, ps);
+                Some(res)
             }
             ExprKind::Index { base, index, .. } => {
                 let arr = self.expr_to_term(base, subst, ps)?;
@@ -1030,12 +1298,13 @@ impl<'a> FnVerifier<'a> {
                 for a in args {
                     targs.push(self.expr_to_term(a, subst, ps)?);
                 }
-                let ctor = self.app(
+                let val = self.app(
                     AppKey::EnumVariant(*con, variant.index() as u32),
                     targs.clone(),
                 );
-                self.register_enum_eq(ctor.clone(), *con, variant.index() as u32, targs, ps);
-                Some(ctor)
+                self.register_enum_eq(val.clone(), *con, variant.index() as u32, targs.clone(), ps);
+                self.assume_enum_ctor(*con, *variant, &val, &targs, ps);
+                Some(val)
             }
             ExprKind::Array { elems, .. } => {
                 let arr = self.fresh_var();
@@ -1110,52 +1379,73 @@ impl<'a> FnVerifier<'a> {
                 });
                 true
             }
-            ExprKind::If { cond, then, else_ } if truth => {
-                if self.prove_bool_expr_d(cond, subst, ps, 0) {
-                    self.assume_bool(then, true, subst, ps)
-                } else if self.prove_negated_bool_expr_d(cond, subst, ps, 0) {
-                    self.assume_bool(else_, true, subst, ps)
+            ExprKind::If { cond, then, else_ } => {
+                if self.try_fire_if(cond, then, else_, truth, subst, ps) {
+                    true
                 } else {
+                    ps.conds.push(CondFact::If {
+                        cond: (**cond).clone(),
+                        then: (**then).clone(),
+                        else_: (**else_).clone(),
+                        truth,
+                        bindings: subst.clone(),
+                    });
                     false
                 }
             }
-            ExprKind::Match { scrutinee, arms } if truth => {
-                let Some(scrut_t) = self.expr_to_term(scrutinee, subst, ps) else {
-                    return false;
-                };
-                // If `scrut_t` provably matches one variant (e.g. `.None` or `.Some(p)`),
-                // assume that arm's body.
-                if let Some(opt_payload) = self.known_option_payload(&scrut_t, ps) {
-                    for arm in arms {
-                        if arm.guard.is_some() {
-                            continue;
-                        }
-                        match (&arm.pattern.kind, &opt_payload) {
-                            (PatKind::Variant { variant, .. }, None)
-                                if *variant == VariantId::NONE =>
-                            {
-                                return self.assume_bool(&arm.body, true, subst, ps);
-                            }
-                            (
-                                PatKind::Variant {
-                                    variant, fields, ..
-                                },
-                                Some(payload),
-                            ) if *variant == VariantId::SOME => {
-                                let mut arm_sub = subst.clone();
-                                for f in fields {
-                                    self.assume_pattern(&f.pattern, payload, &mut arm_sub, ps);
+            ExprKind::Match { scrutinee, arms } => {
+                if truth {
+                    if let Some(scrut_t) = self.expr_to_term(scrutinee, subst, ps) {
+                        // Fast path: if `scrut_t` provably matches one Option variant,
+                        // assume that arm's body.
+                        if let Some(opt_payload) = self.known_option_payload(&scrut_t, ps) {
+                            for arm in arms {
+                                if arm.guard.is_some() {
+                                    continue;
                                 }
-                                return self.assume_bool(&arm.body, true, &arm_sub, ps);
+                                match (&arm.pattern.kind, &opt_payload) {
+                                    (PatKind::Variant { variant, .. }, None)
+                                        if *variant == VariantId::NONE =>
+                                    {
+                                        return self.assume_bool(&arm.body, true, subst, ps);
+                                    }
+                                    (
+                                        PatKind::Variant {
+                                            variant, fields, ..
+                                        },
+                                        Some(payload),
+                                    ) if *variant == VariantId::SOME => {
+                                        let mut arm_sub = subst.clone();
+                                        for f in fields {
+                                            self.assume_pattern(
+                                                &f.pattern,
+                                                payload,
+                                                &mut arm_sub,
+                                                ps,
+                                            );
+                                        }
+                                        return self.assume_bool(&arm.body, true, &arm_sub, ps);
+                                    }
+                                    (PatKind::Wild, _) => {
+                                        return self.assume_bool(&arm.body, true, subst, ps);
+                                    }
+                                    _ => {}
+                                }
                             }
-                            (PatKind::Wild, _) => {
-                                return self.assume_bool(&arm.body, true, subst, ps);
-                            }
-                            _ => {}
                         }
                     }
                 }
-                false
+                if self.try_fire_match(scrutinee, arms, truth, subst, ps) {
+                    true
+                } else {
+                    ps.conds.push(CondFact::Match {
+                        scrutinee: (**scrutinee).clone(),
+                        arms: arms.clone(),
+                        truth,
+                        bindings: subst.clone(),
+                    });
+                    false
+                }
             }
             ExprKind::Prim { op, prim, args } => {
                 let [lhs, rhs] = &**args;
@@ -1185,6 +1475,7 @@ impl<'a> FnVerifier<'a> {
                             ps.state.assume(fact);
                         }
                     }
+                    self.trigger_conds(ps);
                 }
                 true
             }
@@ -1222,6 +1513,7 @@ impl<'a> FnVerifier<'a> {
                             ps.map_defs.entry(recv).or_insert(MapDef::Empty);
                         }
                     }
+                    self.trigger_conds(ps);
                 }
                 true
             }
@@ -1289,9 +1581,46 @@ impl<'a> FnVerifier<'a> {
                 }
                 true
             }
+            ExprKind::CallFn { func, args } => {
+                let mut targs = Vec::with_capacity(args.len());
+                let mut all_ok = true;
+                for a in args {
+                    match self.expr_to_term(a, subst, ps) {
+                        Some(at) => targs.push(at),
+                        None => {
+                            all_ok = false;
+                            break;
+                        }
+                    }
+                }
+                if all_ok {
+                    if let Some(t) = self.expr_to_term(expr, subst, ps) {
+                        self.assume_bool_val(t, truth, ps);
+                    }
+                    // Also unfold one step of a pure boolean predicate so its
+                    // defining `match`/`if` clauses become available when
+                    // branch conditions are decided later.
+                    if self.unfold_depth < 1 {
+                        if let Some(body) = self.unfoldable_pure_body(func.id) {
+                            let body_params = body.params.clone();
+                            let body_expr = body.expr.clone();
+                            let mut bsub = HashMap::new();
+                            for (p, at) in body_params.iter().zip(targs.iter()) {
+                                bsub.insert(*p, at.clone());
+                            }
+                            self.unfold_depth = self.unfold_depth.saturating_add(1);
+                            self.assume_bool(&body_expr, truth, &bsub, ps);
+                            self.unfold_depth = self.unfold_depth.saturating_sub(1);
+                        }
+                    }
+                    self.trigger_conds(ps);
+                }
+                true
+            }
             _ => {
                 if let Some(t) = self.expr_to_term(expr, subst, ps) {
                     self.assume_bool_val(t, truth, ps);
+                    self.trigger_conds(ps);
                 }
                 true
             }
@@ -1326,6 +1655,107 @@ impl<'a> FnVerifier<'a> {
             at_last_proof,
             get_last_proof,
         });
+    }
+
+    fn try_fire_if(
+        &mut self,
+        cond: &Expr,
+        then: &Expr,
+        else_: &Expr,
+        truth: bool,
+        subst: &HashMap<LocalId, Term>,
+        ps: &mut PathState,
+    ) -> bool {
+        if self.prove_bool_expr(cond, subst, ps) {
+            self.assume_bool(then, truth, subst, ps);
+            return true;
+        }
+        if self.prove_negated_bool_expr(cond, subst, ps) {
+            self.assume_bool(else_, truth, subst, ps);
+            return true;
+        }
+        false
+    }
+
+    fn try_fire_match(
+        &mut self,
+        scrutinee: &Expr,
+        arms: &[typed::Arm],
+        truth: bool,
+        subst: &HashMap<LocalId, Term>,
+        ps: &mut PathState,
+    ) -> bool {
+        let Some(scrut_t) = self.expr_to_term(scrutinee, subst, ps) else {
+            return false;
+        };
+        let mut matched: Option<(&typed::Arm, HashMap<LocalId, Term>, PathState)> = None;
+        for arm in arms {
+            let mut arm_ps = ps.clone();
+            let mut arm_sub = subst.clone();
+            self.assume_pattern_inner(&arm.pattern, &scrut_t, &mut arm_sub, &mut arm_ps, false);
+            if let Some(g) = &arm.guard {
+                self.assume_bool(g, true, &arm_sub, &mut arm_ps);
+            }
+            if arm_ps.state.is_unreachable() {
+                continue;
+            }
+            if matched.is_some() {
+                return false;
+            }
+            matched = Some((arm, arm_sub, arm_ps));
+        }
+        let Some((arm, arm_sub, arm_ps)) = matched else {
+            // Every arm is unreachable: contradiction.
+            ps.state.assume(Fact::Lt(Term::Const(0), Term::Const(0)));
+            return true;
+        };
+        *ps = arm_ps;
+        self.assume_bool(&arm.body, truth, &arm_sub, ps);
+        true
+    }
+
+    /// Re-check deferred conditional (`match`/`if`) facts after new branch or
+    /// pattern facts enter `ps`, bounded to 4 rounds for cascading triggers.
+    fn trigger_conds(&mut self, ps: &mut PathState) {
+        if self.in_trigger || ps.conds.is_empty() || ps.state.is_unreachable() {
+            return;
+        }
+        self.in_trigger = true;
+        for _ in 0..4 {
+            let pending = std::mem::take(&mut ps.conds);
+            let mut remaining = Vec::new();
+            let mut fired_any = false;
+            for cf in pending {
+                let fired = match &cf {
+                    CondFact::If {
+                        cond,
+                        then,
+                        else_,
+                        truth,
+                        bindings,
+                    } => self.try_fire_if(cond, then, else_, *truth, bindings, ps),
+                    CondFact::Match {
+                        scrutinee,
+                        arms,
+                        truth,
+                        bindings,
+                    } => self.try_fire_match(scrutinee, arms, *truth, bindings, ps),
+                };
+                if fired {
+                    fired_any = true;
+                } else {
+                    remaining.push(cf);
+                }
+            }
+            // Newly pushed `CondFact`s from fired bodies live in `ps.conds`;
+            // keep both them and any still-pending facts.
+            remaining.extend(std::mem::take(&mut ps.conds));
+            ps.conds = remaining;
+            if !fired_any || ps.conds.is_empty() {
+                break;
+            }
+        }
+        self.in_trigger = false;
     }
 
     /// Instantiate any active `List.push` frame axioms and integer-quantified
@@ -1801,14 +2231,58 @@ impl<'a> FnVerifier<'a> {
                     ps.state.prove(&Fact::BoolTrue(t)).is_some()
                         || matches!(self.known_option_payload(&opt_t, ps), Some(None))
                 }),
+            ExprKind::CallFn { func, args } => {
+                let Some(t) = self.expr_to_term(expr, subst, ps) else {
+                    return false;
+                };
+                if Self::is_known_true(ps, &t) {
+                    return true;
+                }
+                // Try unfolding pure argument calls (e.g. `applyEdit`, `removeShape`,
+                // `applyEditsFrom`) and retrying direct equality/substitution proof.
+                if self.unfold_depth < 2 {
+                    let arg_terms: Vec<Term> = args
+                        .iter()
+                        .filter_map(|a| self.expr_to_term(a, subst, ps))
+                        .collect();
+                    for at in &arg_terms {
+                        self.unfold_pure_call(at, ps);
+                    }
+                    if Self::is_known_true(ps, &t) {
+                        return true;
+                    }
+                    // Try unfolding the predicate itself one step (e.g. `canvasValid`,
+                    // `containsShape`).
+                    if let Some(body) = self.unfoldable_pure_body(func.id) {
+                        let body_params = body.params.clone();
+                        let body_expr = body.expr.clone();
+                        let mut bsub = HashMap::new();
+                        for (p, at) in body_params.iter().zip(arg_terms.iter()) {
+                            bsub.insert(*p, at.clone());
+                        }
+                        self.unfold_depth = self.unfold_depth.saturating_add(1);
+                        let ok = self.prove_bool_expr_d(&body_expr, &bsub, ps, split_depth);
+                        self.unfold_depth = self.unfold_depth.saturating_sub(1);
+                        return ok;
+                    }
+                }
+                false
+            }
             _ => {
                 let Some(t) = self.expr_to_term(expr, subst, ps) else {
                     return false;
                 };
-                ps.state.prove(&Fact::BoolTrue(t.clone())).is_some()
-                    || ps.state.prove(&Fact::Eq(t, Term::Const(1))).is_some()
+                Self::is_known_true(ps, &t)
             }
         }
+    }
+
+    fn is_known_true(ps: &PathState, t: &Term) -> bool {
+        ps.state.prove(&Fact::BoolTrue(t.clone())).is_some()
+            || ps
+                .state
+                .prove(&Fact::Eq(t.clone(), Term::Const(1)))
+                .is_some()
     }
 
     fn extract_option_pair_terms(
@@ -1979,6 +2453,9 @@ impl<'a> FnVerifier<'a> {
                 self.prove_negated_bool_expr_d(lhs, subst, ps, split_depth)
                     || self.prove_negated_bool_expr_d(rhs, subst, ps, split_depth)
             }
+            ExprKind::Block { stmts, tail } if stmts.is_empty() => tail
+                .as_deref()
+                .is_some_and(|t| self.prove_negated_bool_expr_d(t, subst, ps, split_depth)),
             ExprKind::Unary {
                 op: typed::UnaryOp::Not,
                 arg,
@@ -2041,6 +2518,17 @@ impl<'a> FnVerifier<'a> {
         subst: &mut HashMap<LocalId, Term>,
         ps: &mut PathState,
     ) {
+        self.assume_pattern_inner(pat, val, subst, ps, true);
+    }
+
+    fn assume_pattern_inner(
+        &mut self,
+        pat: &typed::Pattern,
+        val: &Term,
+        subst: &mut HashMap<LocalId, Term>,
+        ps: &mut PathState,
+        trigger: bool,
+    ) {
         match &pat.kind {
             PatKind::Wild => {}
             PatKind::Bind { local, sub } => {
@@ -2062,7 +2550,7 @@ impl<'a> FnVerifier<'a> {
                 self.name_local(&lt, *local);
                 self.assume_struct_invariants(&pat.ty, &lt, ps);
                 if let Some(inner) = sub {
-                    self.assume_pattern(inner, &lt, subst, ps);
+                    self.assume_pattern_inner(inner, &lt, subst, ps, false);
                 }
             }
             PatKind::Int(m, neg) => {
@@ -2077,7 +2565,7 @@ impl<'a> FnVerifier<'a> {
             PatKind::Struct { con, fields } => {
                 for f in fields {
                     let ft = self.app(AppKey::Field(*con, f.index), vec![val.clone()]);
-                    self.assume_pattern(&f.pattern, &ft, subst, ps);
+                    self.assume_pattern_inner(&f.pattern, &ft, subst, ps, false);
                 }
             }
             PatKind::Variant {
@@ -2085,13 +2573,19 @@ impl<'a> FnVerifier<'a> {
                 variant,
                 fields,
             } => {
+                let v_idx = variant.index() as u32;
                 let mut payload_terms = Vec::with_capacity(fields.len());
-                for f in fields {
-                    let ft = self.fresh_var();
-                    self.assume_pattern(&f.pattern, &ft, subst, ps);
+                for (i, f) in fields.iter().enumerate() {
+                    let ft = ps
+                        .enum_payloads
+                        .get(&(val.clone(), v_idx, i as u32))
+                        .cloned()
+                        .unwrap_or_else(|| self.fresh_var());
+                    self.assume_pattern_inner(&f.pattern, &ft, subst, ps, false);
                     payload_terms.push(ft);
                 }
-                self.register_enum_eq(val.clone(), *con, variant.index() as u32, payload_terms, ps);
+                self.register_enum_eq(val.clone(), *con, v_idx, payload_terms.clone(), ps);
+                self.assume_enum_ctor(*con, *variant, val, &payload_terms, ps);
                 // Special case: matching `.Some(_)` on `xs.get(i)` proves `0 <= i < xs.length()`.
                 if *con == TyConId::OPTION && *variant == VariantId::SOME {
                     if let Term::App(id, args) = val {
@@ -2115,16 +2609,19 @@ impl<'a> FnVerifier<'a> {
                 for (i, ep) in elems.iter().enumerate() {
                     let elem_t =
                         self.app(AppKey::ArrayAt, vec![val.clone(), Term::Const(i as i128)]);
-                    self.assume_pattern(ep, &elem_t, subst, ps);
+                    self.assume_pattern_inner(ep, &elem_t, subst, ps, false);
                 }
             }
             PatKind::Tuple(elems) => {
                 for (i, ep) in elems.iter().enumerate() {
                     let elem_t = self.app(AppKey::TupleIndex(i as u32), vec![val.clone()]);
-                    self.assume_pattern(ep, &elem_t, subst, ps);
+                    self.assume_pattern_inner(ep, &elem_t, subst, ps, false);
                 }
             }
             _ => {}
+        }
+        if trigger {
+            self.trigger_conds(ps);
         }
     }
 
@@ -2318,7 +2815,7 @@ impl<'a> FnVerifier<'a> {
                 for (i, ft) in fterms.iter().enumerate() {
                     let proj =
                         self.app(AppKey::Field(*con, FieldId::declared(i)), vec![val.clone()]);
-                    ps.state.assume(Fact::Eq(proj, ft.clone()));
+                    self.assume_eq_propagating(&proj, ft, ps);
                 }
                 self.check_struct_invariants(*con, &val, expr.span, ps);
                 val
@@ -2400,9 +2897,14 @@ impl<'a> FnVerifier<'a> {
                     }
                 }
 
-                // 3. Recursive call termination check (`recurses` + `terminates`).
+                // 3. Recursive or mutually-recursive call termination check.
                 if Some(callee) == self.fid {
                     self.check_recursive_call(callee, &arg_terms, expr.span, ps);
+                } else if let Some(caller) = self
+                    .fid
+                    .filter(|&caller| self.cycles.is_some_and(|c| c.same_cycle(caller, callee)))
+                {
+                    self.check_mutual_recursive_call(caller, callee, &arg_terms, expr.span, ps);
                 }
 
                 // 4. Produce result term and assume callee's `ensures` + struct invariants.
@@ -2683,7 +3185,10 @@ impl<'a> FnVerifier<'a> {
                         .filter(|(_, p)| p.role != ParamRole::Ctx)
                         .map(|(t, _)| t.clone())
                         .collect();
-                    self.app(AppKey::Fn(callee, func.targs.clone()), pure_args)
+                    let res = self.app(AppKey::Fn(callee, func.targs.clone()), pure_args);
+                    self.pure_calls
+                        .insert(res.clone(), (callee, arg_terms.clone()));
+                    res
                 } else {
                     self.fresh_var()
                 };
@@ -2745,12 +3250,13 @@ impl<'a> FnVerifier<'a> {
                 for a in args {
                     targs.push(self.verify_expr(a, subst, ps));
                 }
-                let ctor = self.app(
+                let val = self.app(
                     AppKey::EnumVariant(*con, variant.index() as u32),
                     targs.clone(),
                 );
-                self.register_enum_eq(ctor.clone(), *con, variant.index() as u32, targs, ps);
-                ctor
+                self.register_enum_eq(val.clone(), *con, variant.index() as u32, targs.clone(), ps);
+                self.assume_enum_ctor(*con, *variant, &val, &targs, ps);
+                val
             }
             ExprKind::Lambda { params, body, .. } => {
                 // Verify the lambda body assuming struct invariants on its params.
@@ -2832,8 +3338,19 @@ impl<'a> FnVerifier<'a> {
                 self.fresh_var()
             }
             ExprKind::FnRef(callee) => {
-                if self.checked.tables.fn_info(callee.id).has_requires {
-                    let cname = self.checked.tables.fn_info(callee.id).name.clone();
+                let info = self.checked.tables.fn_info(callee.id);
+                if info.is_lemma {
+                    let cname = info.name.clone();
+                    self.fail(
+                        expr.span,
+                        format!(
+                            "cannot use proof-only lemma `{cname}` as a first-class function value"
+                        ),
+                        &ps.state,
+                        None,
+                    );
+                } else if info.has_requires {
+                    let cname = info.name.clone();
                     self.fail(
                         expr.span,
                         format!(
@@ -3218,7 +3735,7 @@ impl<'a> FnVerifier<'a> {
         let Some(fc) = self.checked.fn_contracts.get(&fid).cloned() else {
             return;
         };
-        let (Some(rec), Some(term_cl)) = (&fc.recurses, &fc.terminates) else {
+        let Some(rec) = &fc.recurses else {
             return;
         };
         let mut next_sub = HashMap::new();
@@ -3231,17 +3748,7 @@ impl<'a> FnVerifier<'a> {
             cur_sub.insert(*cl, pt.clone());
         }
 
-        // 1. Must not recurse when `terminates` condition already holds.
-        if !self.prove_negated_bool_expr(&term_cl.expr, &cur_sub, ps) {
-            self.fail(
-                span,
-                "recursive call is unreachable when `terminates` holds".to_string(),
-                &ps.state,
-                None,
-            );
-        }
-
-        // 2. Measure strictly moves in the declared direction.
+        // Unfold pure measure calls on current arguments (e.g. `shapeCount(xs)`).
         let (Some(cur_m), Some(next_m)) = (
             self.expr_to_term(&rec.expr, &cur_sub, ps),
             self.expr_to_term(&rec.expr, &next_sub, ps),
@@ -3254,6 +3761,45 @@ impl<'a> FnVerifier<'a> {
             );
             return;
         };
+        self.unfold_pure_call(&cur_m, ps);
+
+        // Standalone well-founded `recurses (m decreases)` on a `lemma`:
+        // prove `0 <= next_m < cur_m`.
+        let Some(term_cl) = &fc.terminates else {
+            if ps
+                .state
+                .prove(&Fact::Le(Term::Const(0), next_m.clone()))
+                .is_none()
+            {
+                self.fail(
+                    span,
+                    "`recurses` measure stays non-negative (`>= 0`)".to_string(),
+                    &ps.state,
+                    Some(&next_m),
+                );
+            }
+            if ps.state.prove(&Fact::Lt(next_m, cur_m.clone())).is_none() {
+                self.fail(
+                    span,
+                    "`recurses` measure strictly decreases".to_string(),
+                    &ps.state,
+                    Some(&cur_m),
+                );
+            }
+            return;
+        };
+
+        // 1. Must not recurse when `terminates` condition already holds.
+        if !self.prove_negated_bool_expr(&term_cl.expr, &cur_sub, ps) {
+            self.fail(
+                span,
+                "recursive call is unreachable when `terminates` holds".to_string(),
+                &ps.state,
+                None,
+            );
+        }
+
+        // 2. Measure strictly moves in the declared direction.
         let step_goal = match rec.dir {
             RecurseDir::Increases => Fact::Lt(cur_m.clone(), next_m.clone()),
             RecurseDir::Decreases => Fact::Lt(next_m.clone(), cur_m.clone()),
@@ -3359,6 +3905,73 @@ impl<'a> FnVerifier<'a> {
             self.fail(
                 span,
                 "termination bound is approached without skipping or moving away".to_string(),
+                &ps.state,
+                Some(&cur_m),
+            );
+        }
+    }
+
+    /// Check well-founded mutual recursion (`0 <= next_m < cur_m`) between two
+    /// members of the same cyclic lemma SCC.
+    fn check_mutual_recursive_call(
+        &mut self,
+        caller: FnId,
+        callee: FnId,
+        arg_terms: &[Term],
+        span: Span,
+        ps: &mut PathState,
+    ) {
+        let dec_rec = |fid: FnId| {
+            self.checked.fn_contracts.get(&fid).and_then(|fc| {
+                fc.recurses
+                    .as_ref()
+                    .filter(|r| r.dir == RecurseDir::Decreases)
+                    .map(|r| (fc.clone(), r.clone()))
+            })
+        };
+        let (Some((caller_fc, caller_rec)), Some((callee_fc, callee_rec))) =
+            (dec_rec(caller), dec_rec(callee))
+        else {
+            return;
+        };
+        let mut cur_sub = HashMap::new();
+        for (cl, pt) in caller_fc.params.iter().zip(self.param_terms.iter()) {
+            cur_sub.insert(*cl, pt.clone());
+        }
+        let mut next_sub = HashMap::new();
+        for (pl, at) in callee_fc.params.iter().zip(arg_terms.iter()) {
+            next_sub.insert(*pl, at.clone());
+        }
+        let (Some(cur_m), Some(next_m)) = (
+            self.expr_to_term(&caller_rec.expr, &cur_sub, ps),
+            self.expr_to_term(&callee_rec.expr, &next_sub, ps),
+        ) else {
+            self.fail(
+                span,
+                "mutual lemma recursion measure progress".to_string(),
+                &ps.state,
+                None,
+            );
+            return;
+        };
+        self.unfold_pure_call(&cur_m, ps);
+        if ps
+            .state
+            .prove(&Fact::Le(Term::Const(0), next_m.clone()))
+            .is_none()
+        {
+            self.fail(
+                span,
+                "mutual lemma `recurses` measure stays non-negative (`>= 0`)".to_string(),
+                &ps.state,
+                Some(&next_m),
+            );
+        }
+        if ps.state.prove(&Fact::Lt(next_m, cur_m.clone())).is_none() {
+            let cname = self.checked.tables.fn_info(callee).name.clone();
+            self.fail(
+                span,
+                format!("mutual lemma call to `{cname}` strictly decreases `recurses` measure"),
                 &ps.state,
                 Some(&cur_m),
             );
@@ -3478,10 +4091,28 @@ pub fn verify_fn(
     checked: &Checked,
     fid: FnId,
     body: &typed::Body,
+    cycles: &LemmaCycles,
 ) -> (VerifiedFn, Vec<Diagnostic>) {
-    let mut v = FnVerifier::new(checked, Some(fid), &body.locals);
+    let mut v = FnVerifier::new(checked, Some(cycles), Some(fid), &body.locals);
     let mut ps = PathState::new();
     let mut subst: HashMap<LocalId, Term> = HashMap::new();
+
+    // Reject circular lemma dependencies lacking a well-founded `recurses` measure.
+    if let Some(d) = cycles.check_fn_measure(checked, fid) {
+        v.diags.push(d);
+    }
+
+    // Proof-only lemmas cannot depend on runtime effects (other than `Allocator`).
+    let fn_info = checked.tables.fn_info(fid);
+    if fn_info.is_lemma && !v.is_pure_or_alloc_only(fid) {
+        let fname = fn_info.name.clone();
+        v.fail(
+            fn_info.span,
+            format!("lemma `{fname}` cannot require runtime effects"),
+            &ps.state,
+            None,
+        );
+    }
 
     // Bind function parameters and assume struct invariants & non-negative lengths.
     for &p in &body.params {
@@ -3544,7 +4175,7 @@ pub fn verify_const(
     expr: &Expr,
     locals: &typed::Locals,
 ) -> (VerifiedFn, Vec<Diagnostic>) {
-    let mut v = FnVerifier::new(checked, None, locals);
+    let mut v = FnVerifier::new(checked, None, None, locals);
     let mut ps = PathState::new();
     let mut subst: HashMap<LocalId, Term> = HashMap::new();
     let _ = v.verify_expr(expr, &mut subst, &mut ps);

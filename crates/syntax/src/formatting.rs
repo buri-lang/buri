@@ -2359,8 +2359,9 @@ impl<'t> Build<'t> {
         // above the first of them.
         // Outside the parameters' group, so a comment that breaks one list
         // does not break the other.
+        let kw = if d.is_lemma { "lemma" } else { "fn" };
         let head = cat(vec![
-            text(format!("{lead}fn {}", t.name(d.name))),
+            text(format!("{lead}{kw} {}", t.name(d.name))),
             self.generics_doc(t.list(d.generics)),
         ]);
         let ps = t.list(d.params);
@@ -2399,8 +2400,12 @@ impl<'t> Build<'t> {
             parts.push(after_contracts);
             cat(parts)
         };
-        // And the answer outside them too.
-        let answer = cat(vec![text(": "), self.type_doc(d.ret), contract_docs]);
+        // And the answer outside them too (omitted on `lemma`, which is always unit).
+        let answer = if d.is_lemma {
+            contract_docs
+        } else {
+            cat(vec![text(": "), self.type_doc(d.ret), contract_docs])
+        };
         if ps.is_empty() {
             return cat(vec![head, text("()"), answer]);
         }

@@ -140,6 +140,7 @@ token_tables! {
     If "if" KeywordIf,
     Impl "impl" KeywordImpl,
     Import "import" KeywordImport,
+    Lemma "lemma" KeywordLemma,
     Let "let" KeywordLet,
     Match "match" KeywordMatch,
     Recurses "recurses" KeywordRecurses,
@@ -2327,7 +2328,7 @@ mod keyword_tests {
         // `self` and `Self` differ only in case, so the count is the guard.
         assert_eq!(
             Keyword::ALL.len(),
-            32,
+            33,
             "a keyword was added without updating `ALL`"
         );
     }

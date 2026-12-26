@@ -6,6 +6,7 @@
 //! [`cert::check`], whose soundness is proved in `formal/Buri/Verify/Cert.lean`.
 
 pub mod cert;
+mod cycles;
 mod domain;
 mod extract;
 
@@ -112,9 +113,10 @@ fn verify_items(
     cids: &[ConstId],
     diags: &mut Diagnostics,
 ) -> VerifiedProgram {
+    let cycles = cycles::LemmaCycles::analyze(checked);
     let fn_results = parallel::map(fids.len(), |i| {
         let &(fid, body) = fids.get(i)?;
-        Some((fid, extract::verify_fn(checked, fid, body)))
+        Some((fid, extract::verify_fn(checked, fid, body, &cycles)))
     });
     let mut program = VerifiedProgram::default();
     for (fid, (vf, fn_diags)) in fn_results.into_iter().flatten() {
@@ -258,5 +260,35 @@ mod tests {
             sb.is_unreachable(),
             "BoolTrue(p1) && BoolFalse(p2) && p1 == p2 is unreachable"
         );
+    }
+
+    #[test]
+    fn domain_proves_ne_across_equality_and_sub_nonneg() {
+        let mut s = State::new();
+        let head = Term::Var(0);
+        let id = Term::Var(1);
+        let target = Term::Var(2);
+        let idx = Term::Var(3);
+        let len = Term::Var(4);
+        s.assume(Fact::Eq(head.clone(), id.clone()));
+        s.assume(Fact::Ne(id, target.clone()));
+        assert!(s.prove(&Fact::Ne(head, target)).is_some());
+
+        s.assume(Fact::Lt(idx.clone(), len.clone()));
+        let rem = Term::sub(len, Term::add(idx, Term::Const(1)));
+        assert!(s.prove(&Fact::Le(Term::Const(0), rem)).is_some());
+    }
+
+    #[test]
+    fn domain_proves_congruence_through_equality_classes() {
+        let mut s = State::new();
+        let x = Term::Var(0);
+        let y = Term::Var(1);
+        let z = Term::Var(2);
+        let fx = Term::App(3, vec![x.clone()]);
+        let fy = Term::App(3, vec![y.clone()]);
+        s.assume(Fact::Eq(x, y));
+        s.assume(Fact::Eq(z.clone(), fy));
+        assert!(s.prove(&Fact::Eq(fx, z)).is_some());
     }
 }

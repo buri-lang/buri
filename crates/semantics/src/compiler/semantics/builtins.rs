@@ -120,6 +120,7 @@ impl<'a> Checker<'a> {
             intrinsic: true,
             has_contracts: false,
             has_requires: false,
+            is_lemma: false,
         });
         self.tables.add_method(con, "toJson", fid);
         fid
@@ -153,6 +154,7 @@ impl<'a> Checker<'a> {
             intrinsic: true,
             has_contracts: false,
             has_requires: false,
+            is_lemma: false,
         })
     }
 
@@ -233,6 +235,7 @@ impl<'a> Checker<'a> {
             intrinsic: true,
             has_contracts: false,
             has_requires: false,
+            is_lemma: false,
         });
         self.tables.add_method(con, name, fid);
         fid
@@ -392,6 +395,7 @@ impl<'a> Checker<'a> {
             intrinsic: true,
             has_contracts: false,
             has_requires: false,
+            is_lemma: false,
         });
         self.tables.add_method(con, "show", fid);
         fid
@@ -417,6 +421,7 @@ impl<'a> Checker<'a> {
             intrinsic: true,
             has_contracts: false,
             has_requires: false,
+            is_lemma: false,
         })
     }
 

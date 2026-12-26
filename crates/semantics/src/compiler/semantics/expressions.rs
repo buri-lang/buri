@@ -873,13 +873,14 @@ impl<'a, 'b> Infer<'a, 'b> {
         let targs = self.instantiate_fn(f, explicit, span);
         let info = self.c.tables.fn_info(f);
         let has_requires = info.has_requires;
+        let is_lemma = info.is_lemma;
         let params: Vec<Ty> = info
             .params
             .iter()
             .map(|p| substitute(&p.ty, &targs, None))
             .collect();
         let ret = substitute(&info.ret, &targs, None);
-        self.needs_verify |= has_requires;
+        self.needs_verify |= has_requires || is_lemma;
         let ty = Ty::func(params, ret);
         typed::Expr::new(
             typed::ExprKind::FnRef(typed::Callee { id: f, targs }),
@@ -1310,7 +1311,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         // The parameter types live only as long as this call is checked, so
         // the list is borrowed from the body's spares and given back below.
         let mut params = self.ty_lists.pop().unwrap_or_default();
-        let (ret, has_requires) = {
+        let (ret, has_requires, is_lemma) = {
             let info = self.c.tables.fn_info(f);
             params.extend(
                 info.params
@@ -1320,6 +1321,7 @@ impl<'a, 'b> Infer<'a, 'b> {
             (
                 substitute(&info.ret, &targs, self_ty.as_ref()),
                 info.has_requires,
+                info.is_lemma,
             )
         };
 
@@ -1397,7 +1399,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         if self.in_contract {
             self.check_contract_call_purity(f, span);
         }
-        self.needs_verify |= has_requires;
+        self.needs_verify |= has_requires || is_lemma;
         typed::Expr::new(
             typed::ExprKind::CallFn {
                 func: typed::Callee { id: f, targs },

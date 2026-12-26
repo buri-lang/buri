@@ -724,6 +724,8 @@ pub struct FnInfo {
     pub has_contracts: bool,
     /// Whether the declaration carries at least one `requires` precondition.
     pub has_requires: bool,
+    /// Whether this declaration is a proof-only `lemma` (erased from runtime code).
+    pub is_lemma: bool,
 }
 
 /// Where a declaration's syntax lives.
