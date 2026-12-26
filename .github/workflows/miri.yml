@@ -1,0 +1,52 @@
+name: Miri
+
+# Undefined-behavior, strict-provenance, alignment, and memory-leak checking
+# for the native runtime (`cli/runtime`) under Miri (both Stacked Borrows and
+# Tree Borrows). Runs on Linux only so macOS CI capacity stays untouched.
+
+on:
+  pull_request:
+    paths:
+      - "cli/runtime/**"
+      - "runtime-tests/**"
+      - ".github/workflows/miri.yml"
+  push:
+    branches: [main]
+    paths:
+      - "cli/runtime/**"
+      - "runtime-tests/**"
+      - ".github/workflows/miri.yml"
+  schedule:
+    - cron: "0 7 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  miri:
+    name: Miri (${{ matrix.model }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - model: stacked-borrows
+            flags: "-Zmiri-symbolic-alignment-check -Zmiri-strict-provenance -Zmiri-deterministic-floats"
+          - model: tree-borrows
+            flags: "-Zmiri-tree-borrows -Zmiri-symbolic-alignment-check -Zmiri-strict-provenance -Zmiri-deterministic-floats"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install nightly Rust with Miri
+        run: |
+          rustup toolchain install nightly --profile minimal --component miri,rust-src
+      - name: Run Miri on buri-rt-tests
+        env:
+          MIRIFLAGS: ${{ matrix.flags }}
+        run: |
+          cargo +nightly miri test -p buri-rt-tests --no-default-features -- --test-threads=1

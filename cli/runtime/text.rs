@@ -2856,10 +2856,25 @@ mod tests {
     #[test]
     fn byte_order_is_the_slice_order() {
         let mut all: Vec<Vec<u8>> = Vec::new();
-        for len in 0..=20usize {
+        let lengths: Vec<usize> = if cfg!(miri) {
+            vec![0, 1, 7, 8, 9, 16]
+        } else {
+            (0..=20).collect()
+        };
+        let bytes: &[u8] = if cfg!(miri) {
+            &[0x00, 0x7f, 0x80, 0xff]
+        } else {
+            &[0x00, b'A', b'z', 0x7f, 0x80, 0xff]
+        };
+        for len in lengths {
             let base: Vec<u8> = (0..len).map(|i| b'a' + (i % 26) as u8).collect();
-            for at in 0..len {
-                for b in [0x00, b'A', b'z', 0x7f, 0x80, 0xff] {
+            let positions: Vec<usize> = if cfg!(miri) && len > 3 {
+                vec![0, len / 2, len - 1]
+            } else {
+                (0..len).collect()
+            };
+            for at in positions {
+                for &b in bytes {
                     let mut v = base.clone();
                     v[at] = b;
                     all.push(v);
@@ -2942,7 +2957,8 @@ mod tests {
             s ^= s << 17;
             s
         };
-        for _ in 0..200_000 {
+        let iters = if cfg!(miri) { 200 } else { 200_000 };
+        for _ in 0..iters {
             let len = (next() % 40) as usize;
             // Three letters plus a high byte, so matches and near-misses are common.
             let pick = |r: u64| [b'a', b'b', b'c', 0xE2][(r % 4) as usize];
@@ -2975,7 +2991,8 @@ mod tests {
         let mut acc = BuriStr::empty();
         let (bp, bl) = borrowed("xy");
         let mut allocations = 0u32;
-        for _ in 0..1000 {
+        let reps: usize = if cfg!(miri) { 100 } else { 1000 };
+        for _ in 0..reps {
             let mut out = BuriStr::empty();
             // SAFETY: `acc` is this test's only reference, which the join
             // takes, and "xy" is live.
@@ -2995,13 +3012,13 @@ mod tests {
             }
             acc = out;
         }
-        assert_eq!(acc.len & BURI_RT_STR_LEN_MASK, 2000);
+        assert_eq!(acc.len & BURI_RT_STR_LEN_MASK, (2 * reps) as u64);
         assert_eq!(acc.len & BURI_RT_STR_ASCII, BURI_RT_STR_ASCII);
-        // SAFETY: the block holds the two thousand bytes just written.
+        // SAFETY: the block holds the bytes just written.
         assert!(
             unsafe { acc.bytes() }
                 .iter()
-                .eq(b"xy".iter().cycle().take(2000))
+                .eq(b"xy".iter().cycle().take(2 * reps))
         );
         assert!(
             allocations <= 20,

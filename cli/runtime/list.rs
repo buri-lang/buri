@@ -165,39 +165,58 @@ type Wide = u128;
 /// As [`std::ptr::copy`], with `n <= 64`.
 #[inline(always)]
 unsafe fn up_to_64(src: *const u8, dst: *mut u8, n: usize) {
+    use std::mem::MaybeUninit;
     use std::ptr::{read_unaligned as get, write_unaligned as put};
-    // SAFETY: each read and write stays inside `[0, n)` of its range.
+    // SAFETY: each read and write stays inside `[0, n)` of its range; copying
+    // through `MaybeUninit<T>` preserves uninitialized padding bytes and
+    // pointer provenance without triggering invalid-value UB.
     unsafe {
         let (from, to) = (src.add(n), dst.add(n));
         if n >= 32 {
-            let (a, b) = (get(src.cast::<Wide>()), get(src.add(16).cast::<Wide>()));
-            let (c, d) = (
-                get(from.sub(32).cast::<Wide>()),
-                get(from.sub(16).cast::<Wide>()),
+            let (a, b) = (
+                get(src.cast::<MaybeUninit<Wide>>()),
+                get(src.add(16).cast::<MaybeUninit<Wide>>()),
             );
-            put(dst.cast::<Wide>(), a);
-            put(dst.add(16).cast::<Wide>(), b);
-            put(to.sub(32).cast::<Wide>(), c);
-            put(to.sub(16).cast::<Wide>(), d);
+            let (c, d) = (
+                get(from.sub(32).cast::<MaybeUninit<Wide>>()),
+                get(from.sub(16).cast::<MaybeUninit<Wide>>()),
+            );
+            put(dst.cast::<MaybeUninit<Wide>>(), a);
+            put(dst.add(16).cast::<MaybeUninit<Wide>>(), b);
+            put(to.sub(32).cast::<MaybeUninit<Wide>>(), c);
+            put(to.sub(16).cast::<MaybeUninit<Wide>>(), d);
         } else if n >= 16 {
-            let (a, b) = (get(src.cast::<Wide>()), get(from.sub(16).cast::<Wide>()));
-            put(dst.cast::<Wide>(), a);
-            put(to.sub(16).cast::<Wide>(), b);
+            let (a, b) = (
+                get(src.cast::<MaybeUninit<Wide>>()),
+                get(from.sub(16).cast::<MaybeUninit<Wide>>()),
+            );
+            put(dst.cast::<MaybeUninit<Wide>>(), a);
+            put(to.sub(16).cast::<MaybeUninit<Wide>>(), b);
         } else if n >= 8 {
-            let (a, b) = (get(src.cast::<u64>()), get(from.sub(8).cast::<u64>()));
-            put(dst.cast::<u64>(), a);
-            put(to.sub(8).cast::<u64>(), b);
+            let (a, b) = (
+                get(src.cast::<MaybeUninit<u64>>()),
+                get(from.sub(8).cast::<MaybeUninit<u64>>()),
+            );
+            put(dst.cast::<MaybeUninit<u64>>(), a);
+            put(to.sub(8).cast::<MaybeUninit<u64>>(), b);
         } else if n >= 4 {
-            let (a, b) = (get(src.cast::<u32>()), get(from.sub(4).cast::<u32>()));
-            put(dst.cast::<u32>(), a);
-            put(to.sub(4).cast::<u32>(), b);
+            let (a, b) = (
+                get(src.cast::<MaybeUninit<u32>>()),
+                get(from.sub(4).cast::<MaybeUninit<u32>>()),
+            );
+            put(dst.cast::<MaybeUninit<u32>>(), a);
+            put(to.sub(4).cast::<MaybeUninit<u32>>(), b);
         } else if n > 0 {
             // The middle byte of three, or the last of two.
             let mid = usize::from(n > 1);
-            let (a, b, c) = (*src, *src.add(mid), *from.sub(1));
-            *dst = a;
-            *dst.add(mid) = b;
-            *to.sub(1) = c;
+            let (a, b, c) = (
+                src.cast::<MaybeUninit<u8>>().read(),
+                src.add(mid).cast::<MaybeUninit<u8>>().read(),
+                from.sub(1).cast::<MaybeUninit<u8>>().read(),
+            );
+            dst.cast::<MaybeUninit<u8>>().write(a);
+            dst.add(mid).cast::<MaybeUninit<u8>>().write(b);
+            to.sub(1).cast::<MaybeUninit<u8>>().write(c);
         }
     }
 }
@@ -1285,18 +1304,26 @@ mod tests {
     /// must read as before, and at most one answer may share its block.
     #[test]
     fn threads_pushing_onto_one_borrowed_marked_list_each_get_their_own_element() {
-        const THREADS: usize = 8;
+        #[derive(Clone, Copy)]
+        struct SendPtr(*mut u8);
+        // SAFETY: used only to pass shared immutable/owned test pointers across scoped threads.
+        unsafe impl Send for SendPtr {}
+        unsafe impl Sync for SendPtr {}
+
+        const THREADS: usize = if cfg!(miri) { 3 } else { 8 };
+        const ROUNDS: usize = if cfg!(miri) { 2 } else { 2000 };
         let _latch = crate::memory::latch();
         crate::memory::share_now();
-        for _round in 0..2000 {
+        for _round in 0..ROUNDS {
             let base = nine();
             let start = std::sync::Barrier::new(THREADS);
-            let (ptr, len) = (base.ptr as usize, base.len);
-            let answers: Vec<(usize, u64)> = std::thread::scope(|s| {
+            let (ptr, len) = (SendPtr(base.ptr), base.len);
+            let answers: Vec<(SendPtr, u64)> = std::thread::scope(|s| {
                 let handles: Vec<_> = (0..THREADS)
                     .map(|t| {
                         let start = &start;
                         s.spawn(move || {
+                            let ptr = ptr;
                             let item = 100 + t as i64;
                             let mut out = BuriList {
                                 ptr: std::ptr::null_mut(),
@@ -1307,7 +1334,7 @@ mod tests {
                             // thread borrows it without a count.
                             unsafe {
                                 buri_rt_list_push(
-                                    ptr as *const u8,
+                                    ptr.0.cast_const(),
                                     len,
                                     (&raw const item).cast(),
                                     8,
@@ -1315,15 +1342,14 @@ mod tests {
                                     &raw mut out,
                                 );
                             }
-                            (out.ptr as usize, out.len)
+                            (SendPtr(out.ptr), out.len)
                         })
                     })
                     .collect();
                 handles.into_iter().map(|h| h.join().unwrap()).collect()
             });
             let mut in_place = 0;
-            for (t, &(p, n)) in answers.iter().enumerate() {
-                let p = p as *mut u8;
+            for (t, &(SendPtr(p), n)) in answers.iter().enumerate() {
                 assert_eq!(n, 10);
                 // SAFETY: each answer is a live list of ten `i64`s.
                 let got: Vec<i64> = (0..10)
@@ -1342,9 +1368,9 @@ mod tests {
                 .map(|i| unsafe { base.ptr.add(i * 8).cast::<i64>().read() })
                 .collect();
             assert_eq!(kept, (0..9).collect::<Vec<i64>>());
-            for &(p, _) in &answers {
+            for &(SendPtr(p), _) in &answers {
                 // SAFETY: each answer holds one reference.
-                unsafe { crate::memory::buri_rt_decref(p as *mut u8, None) };
+                unsafe { crate::memory::buri_rt_decref(p, None) };
             }
             // SAFETY: the last reference.
             unsafe { crate::memory::buri_rt_decref(base.ptr, None) };

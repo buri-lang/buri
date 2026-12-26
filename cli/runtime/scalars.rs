@@ -130,14 +130,19 @@ impl Drop for Marks {
 struct Index {
     /// The block the view is in, as an address.
     base: usize,
-    /// The address of the first byte indexed.
-    start: usize,
+    /// Pointer to the first byte indexed, preserving provenance for strict-provenance reads.
+    start: *const u8,
     /// How many bytes were indexed.
     len: usize,
     /// `marks[k]` is how many scalars start in the first `k * STRIDE` bytes,
     /// for every `k` from `0` to `len / STRIDE`.
     marks: Marks,
 }
+
+// SAFETY: `Index` is only accessed while holding `KEPT`, and `bytes()` is only
+// called while the caller holds a live reference to the underlying immutable
+// string block.
+unsafe impl Send for Index {}
 
 struct Kept {
     slots: [Option<Index>; SLOTS],
@@ -235,14 +240,15 @@ impl Index {
         }
         Index {
             base,
-            start: bytes.as_ptr() as usize,
+            start: bytes.as_ptr(),
             len: bytes.len(),
             marks: Marks { ptr: raw, len: i },
         }
     }
 
     fn covers(&self, base: usize, start: usize, len: usize) -> bool {
-        self.base == base && self.start <= start && start + len <= self.start + self.len
+        let ix_start = self.start.addr();
+        self.base == base && ix_start <= start && start + len <= ix_start + self.len
     }
 
     /// The indexed bytes.
@@ -252,8 +258,8 @@ impl Index {
     /// it, so it holds a reference, and [`forget`] has not run since the index
     /// was built, so the bytes are the ones it was built over.
     unsafe fn bytes(&self) -> &[u8] {
-        // SAFETY: as above.
-        unsafe { std::slice::from_raw_parts(self.start as *const u8, self.len) }
+        // SAFETY: as above; `self.start` retains the original slice provenance.
+        unsafe { std::slice::from_raw_parts(self.start, self.len) }
     }
 
     /// How many scalars start before byte `at`, for `at <= len`.
@@ -313,8 +319,8 @@ unsafe fn indexable(base: *mut u8, bytes: &[u8], ascii: bool) -> bool {
 /// Run `answer` against the index covering `bytes`, building one first if no
 /// kept index does. `answer` gets the index and the view's offset inside it.
 fn with_index<T>(base: *mut u8, bytes: &[u8], answer: impl FnOnce(&Index, usize) -> T) -> T {
-    let key = base as usize;
-    let start = bytes.as_ptr() as usize;
+    let key = base.addr();
+    let start = bytes.as_ptr().addr();
     let mut kept = kept();
     let found = kept.slots.iter().position(|s| {
         s.as_ref()
@@ -338,7 +344,7 @@ fn with_index<T>(base: *mut u8, bytes: &[u8], answer: impl FnOnce(&Index, usize)
         }
     };
     match kept.slots.get(slot).and_then(Option::as_ref) {
-        Some(ix) => answer(ix, start - ix.start),
+        Some(ix) => answer(ix, start - ix.start.addr()),
         // Unreachable: the slot was found full or filled just above.
         None => answer(&Index::build(key, bytes), 0),
     }
@@ -546,9 +552,14 @@ mod tests {
             .map(|(at, _)| at)
             .chain([text.len()])
             .collect();
-        let cuts = [0usize, 1, 2, 63, 64, 65, 200];
-        for &a in &cuts {
-            for &b in &cuts {
+        let cuts: &[usize] = if cfg!(miri) {
+            &[0, 1, 64, 200]
+        } else {
+            &[0, 1, 2, 63, 64, 65, 200]
+        };
+        let step = if cfg!(miri) { 17 } else { 1 };
+        for &a in cuts {
+            for &b in cuts {
                 let from = bounds[a];
                 let to = bounds[bounds.len() - 1 - b];
                 if to < from {
@@ -560,12 +571,12 @@ mod tests {
                     .expect("cuts on char boundaries")
                     .chars()
                     .count();
-                for i in 0..scalars + 3 {
+                for i in (0..scalars + 3).step_by(step) {
                     // SAFETY: `block` is live and `view` is inside it.
                     let got = unsafe { byte_offset(block.0, view, false, i) };
                     assert_eq!(got, walked(view, i), "view {from}..{to}, scalar {i}");
                 }
-                for at in 0..=view.len() {
+                for at in (0..=view.len()).step_by(step) {
                     // SAFETY: as above.
                     let got = unsafe { scalars_before(block.0, view, false, at) };
                     assert_eq!(
@@ -583,14 +594,16 @@ mod tests {
     #[test]
     fn a_second_question_does_not_read_the_view_again() {
         let _alone = super::tests_alone();
-        let text = "é".repeat(4096);
+        let count = if cfg!(miri) { 512 } else { 4096 };
+        let step = if cfg!(miri) { 16 } else { 1 };
+        let text = "é".repeat(count);
         let block = Block::of(&text);
         let view = block.bytes(0, text.len());
         // SAFETY: `block` is live and `view` is inside it.
-        let first = unsafe { byte_offset(block.0, view, false, 4000) };
-        assert_eq!(first, 8000);
+        let first = unsafe { byte_offset(block.0, view, false, count - 16) };
+        assert_eq!(first, 2 * (count - 16));
         let before = buri_rt_str_scanned_bytes();
-        for i in 0..4096 {
+        for i in (0..count).step_by(step) {
             // SAFETY: as above.
             assert_eq!(unsafe { byte_offset(block.0, view, false, i) }, 2 * i);
         }
