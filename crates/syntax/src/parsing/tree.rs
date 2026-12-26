@@ -83,6 +83,7 @@ pub enum Item {
     Derive(DeriveDecl),
     Context(ContextDecl),
     Test(TestDecl),
+    Refinement(RefinementDecl),
     /// A declaration that did not parse, as the extent recovery skipped over.
     Error(Span),
 }
@@ -158,6 +159,10 @@ impl Module {
                     at(&mut d.name_span);
                     at(&mut d.span);
                 }
+                Item::Refinement(d) => {
+                    name(&mut d.name);
+                    at(&mut d.span);
+                }
                 Item::Error(span) => at(span),
             }
         }
@@ -181,6 +186,7 @@ impl Item {
             Item::Derive(i) => i.span,
             Item::Context(i) => i.span,
             Item::Test(i) => i.span,
+            Item::Refinement(i) => i.span,
             Item::Error(at) => *at,
         }
     }
@@ -475,6 +481,55 @@ pub struct TestDecl {
     pub body: crate::parsing::flat::BlockId,
     pub span: Span,
     pub docs: Docs,
+}
+
+#[derive(Clone, Debug)]
+pub struct RefinementDecl {
+    pub name: Name,
+    pub generics: List<GenericParam>,
+    pub clauses: List<RefinementClause>,
+    pub span: Span,
+    pub docs: Docs,
+}
+
+#[derive(Clone, Debug)]
+pub struct RefinementClause {
+    pub kind: RefinementClauseKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum RefinementClauseKind {
+    Project {
+        params: List<Param>,
+        ret: TypeId,
+        body: crate::parsing::flat::BlockId,
+    },
+    Init {
+        name: Name,
+        params: List<Param>,
+        requires: List<ExprId>,
+        goal: RefinementGoal,
+    },
+    Step {
+        name: Name,
+        params: List<Param>,
+        requires: List<ExprId>,
+        goal: RefinementGoal,
+    },
+    Internal {
+        name: Name,
+        params: List<Param>,
+        requires: List<ExprId>,
+        decreases: Option<ExprId>,
+        concrete: ExprId,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub enum RefinementGoal {
+    MapsTo { concrete: ExprId, abstract_: ExprId },
+    Ensures(ExprId),
 }
 
 // ---------------------------------------------------------------------------

@@ -66,6 +66,7 @@ fn exported_name(item: &Item) -> Option<Span> {
         | Item::Impl(_)
         | Item::Derive(_)
         | Item::Test(_)
+        | Item::Refinement(_)
         | Item::Error(_) => None,
     }
 }

@@ -132,6 +132,7 @@ Item            ::= Import
                   | ImplDecl               (* never exported as a whole; a  *)
                   | DeriveDecl             (* method inside one may be       *)
                   | TestDecl               (* test sources only; SPEC 11.2   *)
+                  | RefinementDecl         (* erased refinement proof        *)
 
 
 (* --------------------------------------------------------------------------
@@ -390,6 +391,24 @@ ContextBinding  ::= effect=NamedType ":" value=Expr
    is a STRING because test names are prose. *)
 
 TestDecl        ::= "test" name=STRING body=Block
+
+RefinementDecl  ::= "refinement" name=IDENT GenericParams? "{" RefinementClause* "}"
+
+(* @hidden *)
+RefinementClause ::= "project" "(" Params? ")" ":" return_type=Type body=Block
+                   | "init" name=IDENT "(" Params? ")" RefinementReq* RefinementGoal ";"
+                   | "step" name=IDENT "(" Params? ")" RefinementReq* RefinementGoal ";"
+                   | "internal" name=IDENT "(" Params? ")" RefinementReq* RefinementDec? ":" Expr ";"
+
+(* @hidden *)
+RefinementReq   ::= "requires" "(" Expr ")"
+
+(* @hidden *)
+RefinementDec   ::= "decreases" "(" Expr ")"
+
+(* @hidden *)
+RefinementGoal  ::= "ensures" "(" Expr ")"
+                  | ":" Expr "=>" Expr
 
 
 (* --------------------------------------------------------------------------

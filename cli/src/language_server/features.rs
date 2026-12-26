@@ -605,6 +605,7 @@ pub fn workspace_symbols(analyzed: &Analyzed, query: &str) -> Vec<Value> {
                 Item::TypeAlias(d) => (tree.name(d.name).to_string(), 26),
                 Item::Context(d) => (tree.name(d.name).to_string(), 23),
                 Item::Test(d) => (d.name.clone(), 12),
+                Item::Refinement(d) => (tree.name(d.name).to_string(), 23),
                 Item::Impl(d) => {
                     // An `impl` is not itself a searchable name, but the
                     // methods it supplies are — and they are declared nowhere
@@ -645,6 +646,7 @@ fn declared_name_span(item: &Item) -> crate::diagnostics::Span {
         Item::TypeAlias(d) => d.name.span,
         Item::Context(d) => d.name.span,
         Item::Test(d) => d.name_span,
+        Item::Refinement(d) => d.name.span,
         _ => item.span(),
     }
 }

@@ -64,6 +64,51 @@ impl State {
         self.contradiction.is_some()
     }
 
+    /// True if `self` is already marked unreachable, or if any assumed `a < b`
+    /// or `a == b` in `env` is contradicted by a certificate-checked proof.
+    pub fn is_contradictory(&self) -> bool {
+        if self.contradiction.is_some() {
+            return true;
+        }
+        let sentinel = Fact::Lt(Term::Const(0), Term::Const(0));
+        for (idx, fact) in self.env.iter().enumerate() {
+            let lt_self = match fact {
+                Fact::Lt(a, b) => self
+                    .prove_le(b, a)
+                    .map(|p_le| Proof::TransLtLe(Box::new(Proof::Given(idx)), Box::new(p_le))),
+                Fact::Eq(a, b) => self
+                    .prove_lt(a, b)
+                    .map(|p_lt| {
+                        let p_le = Proof::EqToLe(Box::new(Proof::Sym(Box::new(Proof::Given(idx)))));
+                        Proof::TransLtLe(Box::new(p_lt), Box::new(p_le))
+                    })
+                    .or_else(|| {
+                        self.prove_lt(b, a).map(|p_lt| {
+                            let p_le = Proof::EqToLe(Box::new(Proof::Given(idx)));
+                            Proof::TransLtLe(Box::new(p_lt), Box::new(p_le))
+                        })
+                    }),
+                Fact::Ne(a, b) => {
+                    self.prove_le(a, b)
+                        .zip(self.prove_le(b, a))
+                        .map(|(p_ab, p_ba)| {
+                            let p_lt = Proof::LeNeToLt(Box::new(p_ab), Box::new(Proof::Given(idx)));
+                            Proof::TransLtLe(Box::new(p_lt), Box::new(p_ba))
+                        })
+                }
+                _ => None,
+            };
+            if let Some(lt_self) = lt_self {
+                let p = Proof::ContradictionLt {
+                    p: Box::new(lt_self),
+                    goal: sentinel.clone(),
+                };
+                return cert::check_goal(&self.env, &p, &sentinel);
+            }
+        }
+        false
+    }
+
     /// Record a contradiction only after validating its certificate via `cert::check_goal`.
     fn set_contradiction(&mut self, c: Contradiction) {
         let sentinel = Fact::Lt(Term::Const(0), Term::Const(0));
@@ -884,6 +929,14 @@ impl State {
         // Congruence across equal terms in `a`'s and `b`'s equality classes.
         let cong_depth = next.min(2);
         let class_b = self.collect_eq_class(b);
+        for (v, p_bv) in &class_b {
+            if cert::linear_eq(v, a) {
+                return Some(Proof::Sym(Box::new(Proof::TransEq(
+                    Box::new(p_bv.clone()),
+                    Box::new(Proof::LinearNorm(v.clone(), a.clone())),
+                ))));
+            }
+        }
         for (u, p_au) in &class_a {
             if !matches!(u, Term::App(_, _)) {
                 continue;
@@ -900,6 +953,28 @@ impl State {
                     } else {
                         Proof::TransEq(Box::new(p_av), Box::new(Proof::Sym(Box::new(p_bv.clone()))))
                     });
+                }
+            }
+        }
+        // Expansion via known equalities (`Subst` + `LinearNorm`).
+        for prefer_arith in [false, true] {
+            let (na, pa) = self.expand_eq_mode(a, prefer_arith);
+            let (nb, pb) = self.expand_eq_mode(b, prefer_arith);
+            if na != *a || nb != *b {
+                if na == nb {
+                    return Some(Proof::TransEq(
+                        Box::new(pa),
+                        Box::new(Proof::Sym(Box::new(pb))),
+                    ));
+                }
+                if cert::linear_eq(&na, &nb) {
+                    return Some(Proof::TransEq(
+                        Box::new(pa),
+                        Box::new(Proof::TransEq(
+                            Box::new(Proof::LinearNorm(na, nb)),
+                            Box::new(Proof::Sym(Box::new(pb))),
+                        )),
+                    ));
                 }
             }
         }
@@ -921,6 +996,151 @@ impl State {
             fn_id: *f1,
             args: arg_proofs,
         })
+    }
+
+    /// Pick a simpler/defining equal term for `atom` via BFS in `self.eqs`,
+    /// preferring `Const`, then `Add`/`Sub` defining expressions, then the
+    /// canonical minimum term (`nxt < atom`) in the equivalence class.
+    fn best_eq_def(
+        &self,
+        atom: &Term,
+        forbidden: &HashSet<Term>,
+        prefer_arith: bool,
+    ) -> Option<(Term, Proof)> {
+        let mut visited: HashSet<Term> = HashSet::new();
+        let mut queue: VecDeque<(Term, Proof)> = VecDeque::new();
+        visited.insert(atom.clone());
+        queue.push_back((atom.clone(), Proof::Refl(atom.clone())));
+        let mut best_const: Option<(Term, Proof)> = None;
+        let mut best_arith: Option<(Term, Proof)> = None;
+        let mut best_canon: Option<(Term, Proof)> = None;
+        while let Some((cur, p_cur)) = queue.pop_front() {
+            if let Some(nexts) = self.eqs.get(&cur) {
+                for (nxt, p_edge) in nexts {
+                    if !visited.insert(nxt.clone()) {
+                        continue;
+                    }
+                    let combined = if cur == *atom {
+                        p_edge.clone()
+                    } else {
+                        Proof::TransEq(Box::new(p_cur.clone()), Box::new(p_edge.clone()))
+                    };
+                    if matches!(nxt, Term::Const(_)) {
+                        if !prefer_arith {
+                            return Some((nxt.clone(), combined));
+                        }
+                        if best_const.is_none() {
+                            best_const = Some((nxt.clone(), combined.clone()));
+                        }
+                    } else if best_arith.is_none()
+                        && matches!(nxt, Term::Add(_, _) | Term::Sub(_, _))
+                        && !matches!(p_edge, Proof::Sym(inner) if matches!(**inner, Proof::Subst { .. }))
+                        && !term_contains(nxt, atom)
+                        && !forbidden.iter().any(|f| term_contains(nxt, f))
+                    {
+                        best_arith = Some((nxt.clone(), combined.clone()));
+                    } else if matches!(nxt, Term::Var(_) | Term::App(_, _))
+                        && nxt < atom
+                        && !term_contains(nxt, atom)
+                        && !forbidden.iter().any(|f| term_contains(nxt, f))
+                        && best_canon.as_ref().is_none_or(|(b, _)| nxt < b)
+                    {
+                        best_canon = Some((nxt.clone(), combined.clone()));
+                    }
+                    queue.push_back((nxt.clone(), combined));
+                }
+            }
+        }
+        if prefer_arith {
+            best_arith.or(best_const).or(best_canon)
+        } else {
+            best_const.or(best_arith).or(best_canon)
+        }
+    }
+
+    /// Expand a `Var` or `App` term by substituting known defining equalities
+    /// (`Const` or `Add`/`Sub`) using `Proof::Subst`, returning `(expanded, proof of a == expanded)`.
+    fn expand_eq(&self, a: &Term) -> (Term, Proof) {
+        self.expand_eq_mode(a, false)
+    }
+
+    fn expand_eq_mode(&self, a: &Term, prefer_arith_root: bool) -> (Term, Proof) {
+        let mut cur = a.clone();
+        let mut proof = Proof::Refl(a.clone());
+        let mut replaced: HashSet<Term> = HashSet::new();
+        // First step: if `a` itself has a direct defining equality, step to it.
+        if matches!(a, Term::Var(_) | Term::App(_, _)) {
+            if let Some((def, p_def)) = self.best_eq_def(a, &replaced, prefer_arith_root) {
+                replaced.insert(a.clone());
+                cur = def;
+                proof = p_def;
+            }
+        }
+        // Subsequent steps: replace any subterm `sub` of `cur` that does NOT occur
+        // in `a` with its defining equality via `Proof::Subst`.
+        for _ in 0..16 {
+            let mut sub_to_replace: Option<(Term, Term, Proof)> = None;
+            let mut stack = vec![cur.clone()];
+            while let Some(node) = stack.pop() {
+                match &node {
+                    Term::Add(x, y) | Term::Sub(x, y) | Term::Mul(x, y) | Term::TDiv(x, y) => {
+                        stack.push((**x).clone());
+                        stack.push((**y).clone());
+                    }
+                    Term::Var(_) | Term::App(_, _) => {
+                        if !term_contains(a, &node) {
+                            if let Some((def, p_def)) = self.best_eq_def(&node, &replaced, false) {
+                                sub_to_replace = Some((node, def, p_def));
+                                break;
+                            }
+                        }
+                    }
+                    Term::Const(_) => {}
+                }
+            }
+            let Some((sub, def, p_def)) = sub_to_replace else {
+                break;
+            };
+            replaced.insert(sub.clone());
+            cur = subst_term_local(&cur, &sub, &def);
+            proof = Proof::Subst {
+                eq: Box::new(p_def),
+                target: Box::new(proof),
+            };
+        }
+        (cur, proof)
+    }
+
+    /// Expand an arithmetic term `t` into `nt` with proofs of both `t <= nt` and `nt <= t`.
+    fn expand_le_pair(&self, t: &Term) -> (Term, Proof, Proof) {
+        match t {
+            Term::Var(_) | Term::App(_, _) => {
+                let (nt, p_eq) = self.expand_eq(t);
+                let p_le = Proof::EqToLe(Box::new(p_eq.clone()));
+                let p_ge = Proof::EqToLe(Box::new(Proof::Sym(Box::new(p_eq))));
+                (nt, p_le, p_ge)
+            }
+            Term::Add(x, y) => {
+                let (nx, px_le, px_ge) = self.expand_le_pair(x);
+                let (ny, py_le, py_ge) = self.expand_le_pair(y);
+                let nt = Term::add(nx, ny);
+                let p_le = Proof::AddLe(Box::new(px_le), Box::new(py_le));
+                let p_ge = Proof::AddLe(Box::new(px_ge), Box::new(py_ge));
+                (nt, p_le, p_ge)
+            }
+            Term::Sub(x, y) => {
+                let (nx, px_le, px_ge) = self.expand_le_pair(x);
+                let (ny, py_le, py_ge) = self.expand_le_pair(y);
+                let nt = Term::sub(nx.clone(), ny.clone());
+                let p_le = prove_sub_le(x, y, &nx, &ny, 0, px_le, py_ge, t, &nt);
+                let p_ge = prove_sub_le(&nx, &ny, x, y, 0, px_ge, py_le, &nt, t);
+                (nt, p_le, p_ge)
+            }
+            _ => {
+                let p = Proof::EqToLe(Box::new(Proof::Refl(t.clone())));
+                (t.clone(), p.clone(), p)
+            }
+        }
     }
 
     fn prove_ne(&self, a: &Term, b: &Term) -> Option<Proof> {
@@ -1089,6 +1309,108 @@ impl State {
                     ));
                 }
             }
+        }
+        // Addition monotonicity: `a <= x + y` when `a <= x && 0 <= y` (or `0 <= x && a <= y`),
+        // and `x + y <= u + v` when `x <= u && y <= v` (or swapped).
+        if let (Term::Add(x, y), Term::Add(u, v)) = (a, b) {
+            if let (Some(px), Some(py)) = (self.prove_le_d(x, u, next), self.prove_le_d(y, v, next))
+            {
+                return Some(Proof::AddLe(Box::new(px), Box::new(py)));
+            }
+            if let (Some(px), Some(py)) = (self.prove_le_d(x, v, next), self.prove_le_d(y, u, next))
+            {
+                let sum = Proof::AddLe(Box::new(px), Box::new(py));
+                let swap = Proof::EqToLe(Box::new(Proof::LinearNorm(
+                    Term::add((**v).clone(), (**u).clone()),
+                    b.clone(),
+                )));
+                return Some(Proof::TransLe(Box::new(sum), Box::new(swap)));
+            }
+        }
+        // Swapped additive monotonicity: `0 <= x && a <= y => a <= x + y`.
+        // (`a <= x && 0 <= y` is already handled by the `collect_eq_class(b)` loop above.)
+        if let Term::Add(x, y) = b {
+            if let (Some(p0), Some(pa)) = (
+                self.prove_le_d(&Term::Const(0), x, next),
+                self.prove_le_d(a, y, next),
+            ) {
+                let norm = Proof::EqToLe(Box::new(Proof::LinearNorm(
+                    a.clone(),
+                    Term::add(Term::Const(0), a.clone()),
+                )));
+                let sum = Proof::AddLe(Box::new(p0), Box::new(pa));
+                return Some(Proof::TransLe(Box::new(norm), Box::new(sum)));
+            }
+        }
+        if depth > 1 {
+            // Linear-shift match against any assumed inequality in `env`:
+            // if `u <= v` is known and `norm(b - a) == norm(v - u)`, then adding
+            // `shift = a - u` to both sides of `u <= v` proves `a <= b` via `AddLe` + `LinearNorm`.
+            if let Some(p) = self.prove_le_by_linear_shift(a, b) {
+                return Some(p);
+            }
+            // Try expanding defining equalities in `a` and `b` and re-proving.
+            let (na, pa_le, _) = self.expand_le_pair(a);
+            let (nb, _, pb_ge) = self.expand_le_pair(b);
+            if na != *a || nb != *b {
+                if let Some(p_mid) = self.prove_le_d(&na, &nb, next) {
+                    return Some(Proof::TransLe(
+                        Box::new(Proof::TransLe(Box::new(pa_le), Box::new(p_mid))),
+                        Box::new(pb_ge),
+                    ));
+                }
+            }
+        }
+        None
+    }
+
+    fn prove_le_by_linear_shift(&self, a: &Term, b: &Term) -> Option<Proof> {
+        let (na, pa_le, _) = self.expand_le_pair(a);
+        let (nb, _, pb_ge) = self.expand_le_pair(b);
+        let goal_diff = Term::sub(nb.clone(), na.clone());
+        for (idx, fact) in self.env.iter().enumerate() {
+            let (u, v, p_uv) = match fact {
+                Fact::Le(u, v) => (u.clone(), v.clone(), Proof::Given(idx)),
+                Fact::Lt(u, v) => (
+                    Term::add(u.clone(), Term::Const(1)),
+                    v.clone(),
+                    Proof::LtToLeSucc(Box::new(Proof::Given(idx))),
+                ),
+                _ => continue,
+            };
+            let (nu, _, pu_ge) = self.expand_le_pair(&u);
+            let (nv, pv_le, _) = self.expand_le_pair(&v);
+            let known_diff = Term::sub(nv.clone(), nu.clone());
+            if !cert::linear_eq(&goal_diff, &known_diff) {
+                continue;
+            }
+            // `nu <= u <= v <= nv`
+            let p_nuv = Proof::TransLe(
+                Box::new(Proof::TransLe(Box::new(pu_ge), Box::new(p_uv))),
+                Box::new(pv_le),
+            );
+            let shift = Term::sub(na.clone(), nu.clone());
+            let p_shifted = Proof::AddLe(
+                Box::new(p_nuv),
+                Box::new(Proof::EqToLe(Box::new(Proof::Refl(shift.clone())))),
+            );
+            let p_l = Proof::EqToLe(Box::new(Proof::LinearNorm(
+                na.clone(),
+                Term::add(nu, shift.clone()),
+            )));
+            let p_r = Proof::EqToLe(Box::new(Proof::LinearNorm(
+                Term::add(nv, shift),
+                nb.clone(),
+            )));
+            let p_mid = Proof::TransLe(
+                Box::new(Proof::TransLe(Box::new(p_l), Box::new(p_shifted))),
+                Box::new(p_r),
+            );
+            let full = Proof::TransLe(
+                Box::new(Proof::TransLe(Box::new(pa_le.clone()), Box::new(p_mid))),
+                Box::new(pb_ge.clone()),
+            );
+            return Some(full);
         }
         None
     }
@@ -1341,4 +1663,37 @@ fn prove_sub_hi(a: &Term, b: &Term, ha: i128, lb: i128, pa: Proof, pb: Proof, di
         Box::new(Proof::TransLe(Box::new(n_l), Box::new(sum))),
         Box::new(n_r),
     )
+}
+
+fn term_contains(haystack: &Term, needle: &Term) -> bool {
+    if haystack == needle {
+        return true;
+    }
+    match haystack {
+        Term::Add(a, b) | Term::Sub(a, b) | Term::Mul(a, b) | Term::TDiv(a, b) => {
+            term_contains(a, needle) || term_contains(b, needle)
+        }
+        Term::App(_, args) => args.iter().any(|a| term_contains(a, needle)),
+        Term::Const(_) | Term::Var(_) => false,
+    }
+}
+
+fn subst_term_local(t: &Term, lhs: &Term, rhs: &Term) -> Term {
+    if t == lhs {
+        return rhs.clone();
+    }
+    match t {
+        Term::Const(n) => Term::Const(*n),
+        Term::Var(id) => Term::Var(*id),
+        Term::Add(a, b) => Term::add(subst_term_local(a, lhs, rhs), subst_term_local(b, lhs, rhs)),
+        Term::Sub(a, b) => Term::sub(subst_term_local(a, lhs, rhs), subst_term_local(b, lhs, rhs)),
+        Term::Mul(a, b) => Term::mul(subst_term_local(a, lhs, rhs), subst_term_local(b, lhs, rhs)),
+        Term::TDiv(a, b) => {
+            Term::tdiv(subst_term_local(a, lhs, rhs), subst_term_local(b, lhs, rhs))
+        }
+        Term::App(id, args) => Term::App(
+            *id,
+            args.iter().map(|a| subst_term_local(a, lhs, rhs)).collect(),
+        ),
+    }
 }

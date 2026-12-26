@@ -267,6 +267,14 @@ fn item_symbol(text: &str, module: &Module, item: &Item) -> Option<Value> {
             d.name_span,
             Vec::new(),
         )),
+        Item::Refinement(d) => Some(symbol(
+            text,
+            tree.name(d.name),
+            kind::STRUCT,
+            d.span,
+            d.name.span,
+            Vec::new(),
+        )),
         Item::Import(_) | Item::ReExport(_) | Item::Derive(_) | Item::Error(_) => None,
     }
 }

@@ -1034,6 +1034,7 @@ fn starts_expr(t: TokenKind) -> bool {
         | TokenKind::KeywordLemma
         | TokenKind::KeywordLet
         | TokenKind::KeywordRecurses
+        | TokenKind::KeywordRefinement
         | TokenKind::KeywordRequires
         | TokenKind::KeywordSelfType
         | TokenKind::KeywordStruct
@@ -1194,6 +1195,7 @@ fn starts_declaration(t: TokenKind) -> bool {
             | TokenKind::KeywordDerive
             | TokenKind::KeywordTest
             | TokenKind::KeywordLemma
+            | TokenKind::KeywordRefinement
             | TokenKind::KeywordConst
     )
 }
@@ -2997,6 +2999,7 @@ impl<'a> Parser<'a> {
                 | TokenKind::KeywordImpl
                 | TokenKind::KeywordDerive
                 | TokenKind::KeywordTest
+                | TokenKind::KeywordRefinement
                     if depth <= 0 =>
                 {
                     return;
@@ -3097,6 +3100,10 @@ impl<'a> Parser<'a> {
         }
         if self.is_keyword(Keyword::Test) {
             return self.declared(|p, keyword| Ok(Item::Test(p.test_decl(docs, keyword)?)));
+        }
+        if self.is_keyword(Keyword::Refinement) {
+            return self
+                .declared(|p, keyword| Ok(Item::Refinement(p.refinement_decl(docs, keyword)?)));
         }
 
         let export_at = self.is_keyword(Keyword::Export).then(|| self.span());
@@ -4213,6 +4220,141 @@ impl<'a> Parser<'a> {
             span: start.to(self.prev_span()),
             docs,
         })
+    }
+
+    fn refinement_decl(&mut self, docs: Docs, keyword: Span) -> PResult<RefinementDecl> {
+        let early = self.early_span();
+        let start = early.unwrap_or(keyword);
+        let name = self.expect_ident()?;
+        let generics = self.generic_params()?;
+        let open = self.expect(Punctuation::LBrace)?;
+        let mut parsed_clauses = Vec::new();
+        while !self.is(Punctuation::RBrace) && !self.at_eof() {
+            let clause_start = self.span();
+            let kw = self.expect_ident()?;
+            let kind = match self.slice(kw.span) {
+                "project" => {
+                    let po = self.expect(Punctuation::LParen)?;
+                    let params = self.params()?;
+                    self.expect_close(Punctuation::RParen, "`project` parameter list", po)?;
+                    self.expect(Punctuation::Colon)?;
+                    let ret = self.ty()?;
+                    let body = self.block("`project` body")?;
+                    RefinementClauseKind::Project { params, ret, body }
+                }
+                "init" | "step" => {
+                    let is_init = self.slice(kw.span) == "init";
+                    let cname = self.expect_ident()?;
+                    let po = self.expect(Punctuation::LParen)?;
+                    let params = self.params()?;
+                    self.expect_close(Punctuation::RParen, "refinement clause parameter list", po)?;
+                    let requires = self.refinement_requires()?;
+                    let goal = if self.take_keyword(Keyword::Ensures).is_some() {
+                        let eo = self.expect(Punctuation::LParen)?;
+                        let pred = self.expr()?;
+                        self.expect_close(Punctuation::RParen, "`ensures` clause", eo)?;
+                        self.expect(Punctuation::Semi)?;
+                        RefinementGoal::Ensures(pred)
+                    } else {
+                        self.expect(Punctuation::Colon)?;
+                        let concrete = self.expr()?;
+                        self.expect(Punctuation::FatArrow)?;
+                        let abstract_ = self.expr()?;
+                        self.expect(Punctuation::Semi)?;
+                        RefinementGoal::MapsTo {
+                            concrete,
+                            abstract_,
+                        }
+                    };
+                    if is_init {
+                        RefinementClauseKind::Init {
+                            name: cname,
+                            params,
+                            requires,
+                            goal,
+                        }
+                    } else {
+                        RefinementClauseKind::Step {
+                            name: cname,
+                            params,
+                            requires,
+                            goal,
+                        }
+                    }
+                }
+                "internal" => {
+                    let cname = self.expect_ident()?;
+                    let po = self.expect(Punctuation::LParen)?;
+                    let params = self.params()?;
+                    self.expect_close(Punctuation::RParen, "`internal` parameter list", po)?;
+                    let requires = self.refinement_requires()?;
+                    let decreases = if self.peek() == TokenKind::Ident
+                        && self.slice(self.span()) == "decreases"
+                    {
+                        self.bump();
+                        let dm = self.expect(Punctuation::LParen)?;
+                        let measure = self.expr()?;
+                        self.expect_close(Punctuation::RParen, "`decreases` clause", dm)?;
+                        Some(measure)
+                    } else {
+                        None
+                    };
+                    self.expect(Punctuation::Colon)?;
+                    let concrete = self.expr()?;
+                    self.expect(Punctuation::Semi)?;
+                    RefinementClauseKind::Internal {
+                        name: cname,
+                        params,
+                        requires,
+                        decreases,
+                        concrete,
+                    }
+                }
+                found => {
+                    let found = found.to_string();
+                    self.expected(
+                        kw.span,
+                        "`project`, `init`, `step`, or `internal`",
+                        format!("`{found}`"),
+                        "write a `project`, `init`, `step`, or `internal` clause inside `refinement`",
+                    );
+                    return Err(Bail);
+                }
+            };
+            let clause_span = clause_start.to(self.prev_span());
+            parsed_clauses.push(RefinementClause {
+                kind,
+                span: clause_span,
+            });
+        }
+        self.expect_close(Punctuation::RBrace, "`refinement` declaration", open)?;
+        let at = self.tree.len_of::<RefinementClause>();
+        for c in parsed_clauses {
+            self.tree.add(c);
+        }
+        let clauses = self.tree.since::<RefinementClause>(at);
+        Ok(RefinementDecl {
+            name,
+            generics,
+            clauses,
+            span: start.to(self.prev_span()),
+            docs,
+        })
+    }
+
+    fn refinement_requires(&mut self) -> PResult<List<ExprId>> {
+        let mut reqs = Vec::new();
+        while self.take_keyword(Keyword::Requires).is_some() {
+            let ro = self.expect(Punctuation::LParen)?;
+            let e = self.expr()?;
+            self.expect_close(Punctuation::RParen, "`requires` clause", ro)?;
+            reqs.push(e);
+        }
+        let at = self.tree.len_of::<ExprId>();
+        for e in reqs {
+            self.tree.add(e);
+        }
+        Ok(self.tree.since::<ExprId>(at))
     }
 
     // -- types --------------------------------------------------------------
@@ -6910,6 +7052,47 @@ export fn issue(d: Dispenser): Int
         assert!(formatted.contains("ghost note: Int,"));
         assert!(formatted.contains("ghost: Int,"));
         assert!(formatted.contains("ensures (!old(d.issued).has(return))"));
+        let formatted2 = crate::formatting::source(&formatted).expect("idempotent");
+        assert_eq!(formatted, formatted2, "formatter is not idempotent");
+    }
+
+    #[test]
+    fn refinement_parses_and_formats() {
+        let src = "\
+refinement TwoListQueueRefinement<C: Allocator> {
+    project(ctx: C, q: TwoListQueue): [Int] {
+        q.front.reverse(ctx).concat(ctx, q.back)
+    }
+
+    init empty(ctx: C): concreteEmpty() => [];
+
+    step enqueue(ctx: C, q: TwoListQueue, x: Int):
+        concreteEnqueue(ctx, q, x) => project(ctx, q).push(ctx, x);
+
+    internal rebalance(ctx: C, q: TwoListQueue)
+        requires (q.front.length() == 0 && q.back.length() > 0)
+        decreases (q.back.length()):
+        rebalance(ctx, q);
+
+    step dequeue(ctx: C, q: TwoListQueue)
+        ensures (project(ctx, q).length() >= 0);
+}
+";
+        let p = parse(src, FileId(0));
+        assert!(p.errors.is_empty(), "unexpected errors: {:?}", p.errors);
+        assert_eq!(p.module.items.len(), 1);
+        let Item::Refinement(r) = &p.module.items[0] else {
+            panic!("expected refinement");
+        };
+        assert_eq!(p.module.tree.list(r.clauses).len(), 5);
+
+        let formatted = crate::formatting::source(src).expect("formatted");
+        let reparsed = parse(&formatted, FileId(0));
+        assert!(
+            reparsed.errors.is_empty(),
+            "formatted refinement failed to reparse:\n{formatted}\nerrors: {:?}",
+            reparsed.errors
+        );
         let formatted2 = crate::formatting::source(&formatted).expect("idempotent");
         assert_eq!(formatted, formatted2, "formatter is not idempotent");
     }

@@ -63,6 +63,7 @@ pub fn check_all(c: &mut Checker) {
     }
     if any_contracts {
         check_contract_termination(c, base_fns);
+        check_refinements(c);
     }
     check_tests(c);
     check_bodies_the_extractor_folds(c);
@@ -964,6 +965,347 @@ fn check_tests(c: &mut Checker) {
         }
     }
     c.tests = cases;
+}
+
+#[cold]
+#[inline(never)]
+fn check_refinements(c: &mut Checker) {
+    let mods: Vec<ModuleId> = c
+        .own_module_ids()
+        .filter(|&m| c.module(m).ast.tree.has_contracts())
+        .collect();
+    for module in mods {
+        let decls: Vec<tree::RefinementDecl> = {
+            let m = &c.module(module).ast;
+            m.items
+                .iter()
+                .filter_map(|item| match item {
+                    tree::Item::Refinement(d) => Some(d.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        for decl in decls {
+            let ast_mod = &c.loaded.module(module).ast;
+            spell_as(ast_mod, || check_refinement_one(c, module, &decl));
+        }
+    }
+}
+
+fn check_refinement_one(c: &mut Checker, module: ModuleId, decl: &tree::RefinementDecl) {
+    let (ref_name, raw_generics, raw_clauses) = {
+        let t = c.tree(module);
+        (
+            t.name(decl.name).to_string(),
+            t.list(decl.generics).to_vec(),
+            t.list(decl.clauses).to_vec(),
+        )
+    };
+    let generics: std::sync::Arc<[GenericInfo]> =
+        c.elaborate_generics(module, &raw_generics).into();
+    let bool_ty = c.tables.prim(Prim::Bool);
+
+    // 1. Check `project` clause (if present).
+    let mut project: Option<typed::RefinementProject> = None;
+    let mut project_fn_ty: Option<Ty> = None;
+    for clause in &raw_clauses {
+        if let tree::RefinementClauseKind::Project { params, ret, body } = clause.kind {
+            let raw_params: Vec<tree::Param> = c.tree(module).list(params).to_vec();
+            let mut param_info: Vec<(Name, Ty, Span, bool)> = Vec::with_capacity(raw_params.len());
+            for p in &raw_params {
+                let pname = c.tree(module).name(p.name).to_string();
+                let is_ctx = pname == "ctx";
+                let ty = p
+                    .written_type()
+                    .map_or(Ty::ERROR, |ty| c.elaborate(module, &generics, ty));
+                param_info.push((Name::new(&pname), ty, p.span, is_ctx));
+            }
+            let abstract_ty = c.elaborate(module, &generics, ret);
+            let state_param = param_info
+                .iter()
+                .position(|(_, ty, _, is_ctx)| {
+                    !*is_ctx && !c.tables.is_effect_carrying(ty, &generics)
+                })
+                .unwrap_or_else(|| param_info.len().saturating_sub(1));
+            let concrete_ty = param_info
+                .get(state_param)
+                .map(|(_, ty, _, _)| *ty)
+                .unwrap_or(Ty::ERROR);
+            let param_tys: Vec<Ty> = param_info.iter().map(|(_, ty, _, _)| *ty).collect();
+            project_fn_ty = Some(Ty::func(param_tys, abstract_ty));
+
+            let mut inf = Infer::new(c, module, generics.clone(), abstract_ty);
+            let _scope = inf.push_scope();
+            let mut param_locals = Vec::with_capacity(param_info.len());
+            for (name, ty, span, _) in param_info {
+                let local = inf.bind_new(name, ty, span);
+                inf.note_capture_risk(local, &ty);
+                param_locals.push(local);
+            }
+            let mut body_expr = inf.check_block(body, Some(&abstract_ty));
+            let bspan = body_expr.span;
+            inf.unify_at(bspan, &body_expr.ty, &abstract_ty, "`project` body expects");
+            inf.finalize_contract_exprs(&mut [&mut body_expr]);
+            let locals = std::mem::take(&mut inf.locals);
+            drop(inf);
+
+            project = Some(typed::RefinementProject {
+                locals,
+                params: param_locals,
+                state_param,
+                concrete_ty,
+                abstract_ty,
+                body: body_expr,
+                span: clause.span,
+            });
+            break;
+        }
+    }
+
+    let concrete_ty = project.as_ref().map(|p| p.concrete_ty);
+    let abstract_ty = project.as_ref().map(|p| p.abstract_ty);
+
+    // 2. Check each `init`, `step`, and `internal` clause.
+    let mut obligations = Vec::new();
+    for clause in &raw_clauses {
+        match &clause.kind {
+            tree::RefinementClauseKind::Project { .. } => {}
+            tree::RefinementClauseKind::Init {
+                name,
+                params,
+                requires,
+                goal,
+            }
+            | tree::RefinementClauseKind::Step {
+                name,
+                params,
+                requires,
+                goal,
+            } => {
+                let is_init = matches!(clause.kind, tree::RefinementClauseKind::Init { .. });
+                let (cname, raw_params, raw_reqs) = {
+                    let t = c.tree(module);
+                    (
+                        t.name(*name).to_string(),
+                        t.list(*params).to_vec(),
+                        t.list(*requires).to_vec(),
+                    )
+                };
+                let mut param_info = Vec::with_capacity(raw_params.len());
+                for p in &raw_params {
+                    let pname = c.tree(module).name(p.name).to_string();
+                    let ty = p
+                        .written_type()
+                        .map_or(Ty::ERROR, |ty| c.elaborate(module, &generics, ty));
+                    param_info.push((Name::new(&pname), ty, p.span));
+                }
+
+                let mut inf = Infer::new(c, module, generics.clone(), bool_ty);
+                let _scope = inf.push_scope();
+                let project_local =
+                    project_fn_ty.map(|fty| inf.bind_new(Name::new("project"), fty, Span::NONE));
+                let mut param_locals = Vec::with_capacity(param_info.len());
+                for (pname, ty, span) in param_info {
+                    let local = inf.bind_new(pname, ty, span);
+                    inf.note_capture_risk(local, &ty);
+                    param_locals.push(local);
+                }
+                let mut checked_reqs = Vec::with_capacity(raw_reqs.len());
+                for &req_id in &raw_reqs {
+                    let e = inf.check_expr(req_id, Some(&bool_ty));
+                    let es = e.span;
+                    inf.unify_at(es, &e.ty, &bool_ty, "`requires` expects");
+                    checked_reqs.push(typed::ContractClause { expr: e, span: es });
+                }
+
+                let kind = match goal {
+                    tree::RefinementGoal::MapsTo {
+                        concrete,
+                        abstract_,
+                    } => {
+                        let mut c_expr = inf.check_expr(*concrete, None);
+                        let mut a_expr = inf.check_expr(*abstract_, None);
+                        if let (Some(cty), Some(aty)) = (concrete_ty, abstract_ty) {
+                            let cr = inf.resolve(&c_expr.ty);
+                            let ar = inf.resolve(&a_expr.ty);
+                            if let (TyKind::Tuple(cs), TyKind::Tuple(as_)) = (cr.kind(), ar.kind())
+                            {
+                                if let ([c0, c1], [a0, a1]) = (&**cs, &**as_) {
+                                    let c0 = *c0;
+                                    let c1 = *c1;
+                                    let a0 = *a0;
+                                    let a1 = *a1;
+                                    inf.unify_at(
+                                        c_expr.span,
+                                        &c0,
+                                        &cty,
+                                        "refinement concrete state expects",
+                                    );
+                                    inf.unify_at(
+                                        a_expr.span,
+                                        &a0,
+                                        &aty,
+                                        "refinement abstract state expects",
+                                    );
+                                    inf.unify_at(
+                                        c_expr.span,
+                                        &c1,
+                                        &a1,
+                                        "refinement observable output expects",
+                                    );
+                                }
+                            } else {
+                                inf.unify_at(
+                                    c_expr.span,
+                                    &cr,
+                                    &cty,
+                                    "refinement concrete state expects",
+                                );
+                                inf.unify_at(
+                                    a_expr.span,
+                                    &ar,
+                                    &aty,
+                                    "refinement abstract state expects",
+                                );
+                            }
+                        }
+                        let mut exprs: Vec<&mut typed::Expr> =
+                            checked_reqs.iter_mut().map(|r| &mut r.expr).collect();
+                        exprs.push(&mut c_expr);
+                        exprs.push(&mut a_expr);
+                        inf.finalize_contract_exprs(&mut exprs);
+                        if is_init {
+                            typed::RefinementObligationKind::InitMapsTo {
+                                concrete: c_expr,
+                                abstract_: a_expr,
+                            }
+                        } else {
+                            typed::RefinementObligationKind::StepMapsTo {
+                                concrete: c_expr,
+                                abstract_: a_expr,
+                            }
+                        }
+                    }
+                    tree::RefinementGoal::Ensures(pred) => {
+                        let mut p_expr = inf.check_expr(*pred, Some(&bool_ty));
+                        let ps = p_expr.span;
+                        inf.unify_at(ps, &p_expr.ty, &bool_ty, "refinement `ensures` expects");
+                        let mut exprs: Vec<&mut typed::Expr> =
+                            checked_reqs.iter_mut().map(|r| &mut r.expr).collect();
+                        exprs.push(&mut p_expr);
+                        inf.finalize_contract_exprs(&mut exprs);
+                        if is_init {
+                            typed::RefinementObligationKind::InitEnsures { pred: p_expr }
+                        } else {
+                            typed::RefinementObligationKind::StepEnsures { pred: p_expr }
+                        }
+                    }
+                };
+                let locals = std::mem::take(&mut inf.locals);
+                drop(inf);
+                obligations.push(typed::RefinementObligation {
+                    name: cname,
+                    span: clause.span,
+                    locals,
+                    params: param_locals,
+                    project_local,
+                    requires: checked_reqs,
+                    kind,
+                });
+            }
+            tree::RefinementClauseKind::Internal {
+                name,
+                params,
+                requires,
+                decreases,
+                concrete,
+            } => {
+                let (cname, raw_params, raw_reqs) = {
+                    let t = c.tree(module);
+                    (
+                        t.name(*name).to_string(),
+                        t.list(*params).to_vec(),
+                        t.list(*requires).to_vec(),
+                    )
+                };
+                let mut param_info = Vec::with_capacity(raw_params.len());
+                for p in &raw_params {
+                    let pname = c.tree(module).name(p.name).to_string();
+                    let is_ctx = pname == "ctx";
+                    let ty = p
+                        .written_type()
+                        .map_or(Ty::ERROR, |ty| c.elaborate(module, &generics, ty));
+                    param_info.push((Name::new(&pname), ty, p.span, is_ctx));
+                }
+                let state_param = concrete_ty
+                    .and_then(|cty| param_info.iter().position(|(_, ty, _, _)| *ty == cty))
+                    .or_else(|| {
+                        param_info.iter().position(|(_, ty, _, is_ctx)| {
+                            !*is_ctx && !c.tables.is_effect_carrying(ty, &generics)
+                        })
+                    })
+                    .unwrap_or_else(|| param_info.len().saturating_sub(1));
+
+                let mut inf = Infer::new(c, module, generics.clone(), bool_ty);
+                let _scope = inf.push_scope();
+                let project_local =
+                    project_fn_ty.map(|fty| inf.bind_new(Name::new("project"), fty, Span::NONE));
+                let mut param_locals = Vec::with_capacity(param_info.len());
+                for (pname, ty, span, _) in param_info {
+                    let local = inf.bind_new(pname, ty, span);
+                    inf.note_capture_risk(local, &ty);
+                    param_locals.push(local);
+                }
+                let mut checked_reqs = Vec::with_capacity(raw_reqs.len());
+                for &req_id in &raw_reqs {
+                    let e = inf.check_expr(req_id, Some(&bool_ty));
+                    let es = e.span;
+                    inf.unify_at(es, &e.ty, &bool_ty, "`requires` expects");
+                    checked_reqs.push(typed::ContractClause { expr: e, span: es });
+                }
+                let mut c_expr = inf.check_expr(*concrete, concrete_ty.as_ref());
+                if let Some(cty) = concrete_ty {
+                    let cs = c_expr.span;
+                    inf.unify_at(cs, &c_expr.ty, &cty, "refinement `internal` step expects");
+                }
+                let mut checked_dec = decreases.map(|m_id| {
+                    let e = inf.check_expr(m_id, None);
+                    let es = e.span;
+                    typed::ContractClause { expr: e, span: es }
+                });
+                let mut exprs: Vec<&mut typed::Expr> =
+                    checked_reqs.iter_mut().map(|r| &mut r.expr).collect();
+                exprs.push(&mut c_expr);
+                if let Some(d) = &mut checked_dec {
+                    exprs.push(&mut d.expr);
+                }
+                inf.finalize_contract_exprs(&mut exprs);
+                let locals = std::mem::take(&mut inf.locals);
+                drop(inf);
+                obligations.push(typed::RefinementObligation {
+                    name: cname,
+                    span: clause.span,
+                    locals,
+                    params: param_locals,
+                    project_local,
+                    requires: checked_reqs,
+                    kind: typed::RefinementObligationKind::Internal {
+                        state_param,
+                        concrete: c_expr,
+                        decreases: checked_dec,
+                    },
+                });
+            }
+        }
+    }
+
+    c.refinements.push(typed::Refinement {
+        name: ref_name,
+        module,
+        span: decl.span,
+        project,
+        obligations,
+    });
 }
 
 // ---------------------------------------------------------------------------

@@ -9,6 +9,7 @@ pub mod cert;
 mod cycles;
 mod domain;
 mod extract;
+mod refinement;
 
 use std::collections::{HashMap, HashSet};
 
@@ -78,7 +79,8 @@ pub fn verify_all(checked: &Checked, diags: &mut Diagnostics) -> VerifiedProgram
         .keys()
         .filter(|&cid| checked.tables.const_(cid).needs_verify)
         .collect();
-    verify_items(checked, &fids, &cids, diags)
+    let rids: Vec<usize> = (0..checked.refinements.len()).collect();
+    verify_items(checked, &fids, &cids, &rids, diags)
 }
 
 /// Verify only functions and constants declared in `files`.
@@ -104,13 +106,21 @@ pub fn verify_files(
             info.needs_verify && file_set.contains(&info.span.file)
         })
         .collect();
-    verify_items(checked, &fids, &cids, diags)
+    let rids: Vec<usize> = checked
+        .refinements
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| file_set.contains(&r.span.file))
+        .map(|(i, _)| i)
+        .collect();
+    verify_items(checked, &fids, &cids, &rids, diags)
 }
 
 fn verify_items(
     checked: &Checked,
     fids: &[(FnId, &buri_semantics::compiler::semantics::typed::Body)],
     cids: &[ConstId],
+    rids: &[usize],
     diags: &mut Diagnostics,
 ) -> VerifiedProgram {
     let cycles = cycles::LemmaCycles::analyze(checked);
@@ -132,6 +142,14 @@ fn verify_items(
     for (cid, (vf, const_diags)) in const_results.into_iter().flatten() {
         diags.items.extend(const_diags);
         program.consts.insert(cid, vf);
+    }
+    let ref_results = parallel::map(rids.len(), |i| {
+        let &rid = rids.get(i)?;
+        let r = checked.refinements.get(rid)?;
+        Some(refinement::verify_refinement(checked, r))
+    });
+    for ref_diags in ref_results.into_iter().flatten() {
+        diags.items.extend(ref_diags);
     }
     program
 }
@@ -290,5 +308,110 @@ mod tests {
         s.assume(Fact::Eq(x, y));
         s.assume(Fact::Eq(z.clone(), fy));
         assert!(s.prove(&Fact::Eq(fx, z)).is_some());
+    }
+
+    #[test]
+    fn domain_proves_nested_reverse_index_identity_with_certificate() {
+        // len_tail == len_front - 1, j1 == len_tail - 1 - i, j2 == len_front - 1 - j1
+        // => j2 == i + 1 (used in two-list queue dequeue refinement)
+        let mut s = State::new();
+        let len_front = Term::Var(1);
+        let len_tail = Term::Var(2);
+        let i = Term::Var(3);
+        let j1 = Term::Var(4);
+        let j2 = Term::Var(5);
+        s.assume(Fact::Eq(
+            len_tail.clone(),
+            Term::sub(len_front.clone(), Term::Const(1)),
+        ));
+        s.assume(Fact::Eq(
+            j1.clone(),
+            Term::sub(Term::sub(len_tail, Term::Const(1)), i.clone()),
+        ));
+        s.assume(Fact::Eq(
+            j2.clone(),
+            Term::sub(Term::sub(len_front, Term::Const(1)), j1),
+        ));
+        let p = s.prove(&Fact::Eq(j2, Term::add(i, Term::Const(1))));
+        assert!(p.is_some(), "should prove j2 == i + 1 with certificate");
+    }
+
+    #[test]
+    fn domain_proves_enqueue_branch_contradictions() {
+        // Reproduce enqueue:
+        // len_f >= 0, len_b >= 0
+        // len_fr1 == len_f, len_bp == len_b + 1, len_lhs == len_fr1 + len_bp
+        // len_fr2 == len_f, len_c2 == len_fr2 + len_b, len_rhs == len_c2 + 1
+        // 0 <= i < len_lhs
+        let mut s = State::new();
+        let len_f = Term::App(1, vec![Term::Var(1)]);
+        let len_b = Term::App(1, vec![Term::Var(2)]);
+        let len_fr1 = Term::App(1, vec![Term::Var(3)]);
+        let len_bp = Term::App(1, vec![Term::Var(4)]);
+        let len_lhs = Term::App(1, vec![Term::Var(5)]);
+        let len_fr2 = Term::App(1, vec![Term::Var(6)]);
+        let len_c2 = Term::App(1, vec![Term::Var(7)]);
+        let len_rhs = Term::App(1, vec![Term::Var(8)]);
+        let i = Term::Var(9);
+        s.assume(Fact::Le(Term::Const(0), len_f.clone()));
+        s.assume(Fact::Le(Term::Const(0), len_b.clone()));
+        s.assume(Fact::Eq(len_fr1.clone(), len_f.clone()));
+        s.assume(Fact::Eq(
+            len_bp.clone(),
+            Term::add(len_b.clone(), Term::Const(1)),
+        ));
+        s.assume(Fact::Eq(
+            len_lhs.clone(),
+            Term::add(len_fr1.clone(), len_bp),
+        ));
+        s.assume(Fact::Eq(len_fr2.clone(), len_f));
+        s.assume(Fact::Eq(
+            len_c2.clone(),
+            Term::add(len_fr2.clone(), len_b.clone()),
+        ));
+        s.assume(Fact::Eq(
+            len_rhs.clone(),
+            Term::add(len_c2.clone(), Term::Const(1)),
+        ));
+        s.assume(Fact::Le(Term::Const(0), i.clone()));
+        s.assume(Fact::Lt(i.clone(), len_lhs.clone()));
+
+        // 1. Lengths equal
+        assert!(
+            s.prove(&Fact::Eq(len_lhs, len_rhs)).is_some(),
+            "len_lhs == len_rhs"
+        );
+
+        // 2. Branch i < len_fr1 && i == len_c2 is contradictory
+        let mut b1 = s.clone();
+        b1.assume(Fact::Lt(i.clone(), len_fr1.clone()));
+        b1.assume(Fact::Eq(i.clone(), len_c2.clone()));
+        assert!(
+            b1.is_contradictory(),
+            "i < len_fr1 && i == len_c2 must be contradictory"
+        );
+
+        // 3. Branch i >= len_fr1, j == i - len_fr1, j < len_b, i == len_c2 is contradictory
+        let mut b2 = s.clone();
+        let j = Term::Var(10);
+        b2.assume(Fact::Le(len_fr1.clone(), i.clone()));
+        b2.assume(Fact::Eq(j.clone(), Term::sub(i.clone(), len_fr1.clone())));
+        b2.assume(Fact::Lt(j.clone(), len_b.clone()));
+        b2.assume(Fact::Eq(i.clone(), len_c2.clone()));
+        assert!(
+            b2.is_contradictory(),
+            "j < len_b && i == len_c2 must be contradictory"
+        );
+
+        // 4. Branch i >= len_fr1, j == i - len_fr1, j == len_b, i < len_c2 is contradictory
+        let mut b3 = s;
+        b3.assume(Fact::Le(len_fr1.clone(), i.clone()));
+        b3.assume(Fact::Eq(j.clone(), Term::sub(i.clone(), len_fr1)));
+        b3.assume(Fact::Eq(j, len_b));
+        b3.assume(Fact::Lt(i, len_c2));
+        assert!(
+            b3.is_contradictory(),
+            "j == len_b && i < len_c2 must be contradictory"
+        );
     }
 }
