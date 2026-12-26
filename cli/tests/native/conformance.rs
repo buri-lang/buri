@@ -517,6 +517,10 @@ const PACKAGES: &[Case] = &[
     // `core/set` reporting failures through `core/testing/assert`. Pure Buri
     // with no backend-specific entries.
     included("data/statemachine.buri"),
+    // `core/testing/relation`, bounded backtracking enumeration of finite
+    // binary relations and state-machine seeding. Pure Buri over
+    // `core/testing/statemachine` and `core/testing/assert`.
+    included("data/relation.buri"),
     included("data/optionresult.buri"),
     included("data/patterns.buri"),
     // `core/character`'s eight, which used to be excluded as "a

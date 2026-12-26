@@ -440,6 +440,13 @@ pub const MODULES: &[StdModule] = &[
         "core/testing/statemachine",
         include_str!("sources/statemachine.buri"),
     ),
+    // Bounded enumeration of finite relational models, with constraint pruning
+    // and state-machine seeding. Ordinary Buri over `core/testing/statemachine`
+    // and `core/testing/assert`.
+    m(
+        "core/testing/relation",
+        include_str!("sources/relation.buri"),
+    ),
     // State for an effect's test implementation. Not a platform module: it
     // declares no effect. The `testing` segment keeps it out of production code,
     // and `platform-testing-only-import` keeps it out of ordinary tests too.

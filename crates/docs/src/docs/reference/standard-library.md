@@ -164,6 +164,7 @@ See [testing](./build/testing.md) and [platforms](./build/platforms.md) for host
 | [`web/timezone/testing`](../../../../stdlib/src/compiler/standard_library/sources/web_timezone_testing.buri) | Test sources only | `TestTimeZone` double with fixed offsets or custom rules. |
 | [`core/testing/assert`](../../../../stdlib/src/compiler/standard_library/sources/assert.buri) | Test sources only | Rich value, collection, ordering, float, and `Result`/`Option` assertions. |
 | [`core/testing/check`](../../../../stdlib/src/compiler/standard_library/sources/check.buri) | Test sources only | Fixed-seed property testing (`forAll`, `forAllCtx`) over `core/random`'s `Generator`. |
+| [`core/testing/relation`](../../../../stdlib/src/compiler/standard_library/sources/relation.buri) | Test sources only | Bounded finite relational model enumeration (`findWitness`, `checkAll`, `assertAll`) and state-machine seeding (`exploreModels`, `assertExploreModels`). |
 | [`core/testing/statemachine`](../../../../stdlib/src/compiler/standard_library/sources/statemachine.buri) | Test sources only | Bounded BFS state-space exploration (`explore`, `exploreExhaustive`, `exploreActions`, `exploreLiveness`, `exploreReduced`, `exploreParallel`, `run`) with fairness, reductions, parallel frontiers, and trace conformance. |
 | [`core/platforms/testing/state`](../../../../stdlib/src/compiler/standard_library/sources/platforms_testing_state.buri) | `platform/effect/.../testing` only | Atomic `State<T>` cell (`new`, `read`, `update`) for building custom effect test doubles. |
 
