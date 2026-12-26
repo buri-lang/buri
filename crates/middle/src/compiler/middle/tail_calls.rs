@@ -674,28 +674,31 @@ fn shared_slots(program: &Program, group: &[FuncIdx]) -> Option<Slots> {
     let mut narrowest: Vec<usize> = (0..group.len()).collect();
     narrowest.sort_by_key(|i| params.get(*i).map_or(0, Vec::len));
 
-    let mut types: Vec<Ty> = Vec::new();
+    let mut interned: Vec<Ty> = Vec::new();
+    let mut intern = |ty: Ty| -> u32 {
+        if let Some(pos) = interned.iter().position(|existing| *existing == ty) {
+            pos as u32
+        } else {
+            let id = interned.len() as u32;
+            interned.push(ty);
+            id
+        }
+    };
+
+    let mut type_ids: Vec<u32> = Vec::new();
     let mut order: Vec<Vec<usize>> = vec![Vec::new(); group.len()];
     for i in narrowest {
         let mine = params.get(i)?;
-        let mut taken = vec![false; mine.len()];
-        let mut filled: Vec<usize> = Vec::with_capacity(mine.len());
-        for ty in &types {
-            let k = mine
-                .iter()
-                .zip(taken.iter())
-                .position(|(m, spoken)| !*spoken && m == ty)?;
-            taken[k] = true;
-            filled.push(k);
-        }
-        for ((k, ty), spoken) in mine.iter().enumerate().zip(taken.iter()) {
-            if !*spoken {
-                types.push(*ty);
-                filled.push(k);
-            }
-        }
+        let member_ids: Vec<u32> = mine.iter().map(|ty| intern(*ty)).collect();
+        let (updated_ids, filled) =
+            buri_kernel::tail_calls::match_member_slots(&type_ids, &member_ids)?;
+        type_ids = updated_ids;
         order[i] = filled;
     }
+    let types: Vec<Ty> = type_ids
+        .into_iter()
+        .map(|id| interned[id as usize])
+        .collect();
     Some(Slots { types, order })
 }
 

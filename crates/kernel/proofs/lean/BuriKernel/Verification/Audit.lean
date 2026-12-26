@@ -106,3 +106,38 @@ to verify that every exported theorem depends only on Lean's standard axioms
 #print axioms BuriKernel.Verification.Hashing.sha256_pad_zero_count_sound
 #print axioms BuriKernel.Verification.Hashing.encode_decode_u64_le_roundtrip
 #print axioms BuriKernel.Verification.Hashing.framed_field_prefix_free_injective
+
+-- Shortcut-fusion combinator admissibility and rewrite semantics kernel
+#print axioms BuriKernel.Verification.Fuse.step_arg_index_sound
+#print axioms BuriKernel.Verification.Fuse.can_fuse_pair_sound
+#print axioms BuriKernel.Verification.Fuse.fuse_map_map_semantics
+#print axioms BuriKernel.Verification.Fuse.fuse_filter_filter_semantics
+#print axioms BuriKernel.Verification.Fuse.fuse_fold_map_and_filter_semantics
+#print axioms BuriKernel.Verification.Fuse.fuse_length_filter_eq_count
+
+-- Inlining local-id shift and RC reference-counting lattice kernel
+#print axioms BuriKernel.Verification.Inline.shift_local_id_sound
+#print axioms BuriKernel.Verification.Inline.shift_local_id_injective
+#print axioms BuriKernel.Verification.Inline.join_counted_pair_lattice_laws
+#print axioms BuriKernel.Verification.Inline.join_counted_sound
+#print axioms BuriKernel.Verification.Inline.join_counted_monotone
+
+-- LEB128 varint and ZigZag integer codecs kernel
+#print axioms BuriKernel.Verification.Codecs.zigzag_i64_encode_decode_roundtrip
+#print axioms BuriKernel.Verification.Codecs.zigzag_i64_decode_encode_roundtrip
+#print axioms BuriKernel.Verification.Codecs.decode_leb128_u64_single_byte_prefix_free
+#print axioms BuriKernel.Verification.Codecs.decode_leb128_u64_two_byte_prefix_free
+#print axioms BuriKernel.Verification.Codecs.decode_leb128_u64_rejects_overflow_10th_byte
+
+-- JS identifier mangler and strict-mode reserved-word kernel
+#print axioms BuriKernel.Verification.JsMangle.ident_byte_sound
+#print axioms BuriKernel.Verification.JsMangle.first_alphabet_roundtrip_and_valid
+#print axioms BuriKernel.Verification.JsMangle.rest_alphabet_roundtrip_and_valid
+#print axioms BuriKernel.Verification.JsMangle.short_name_bytes_valid_js_ident
+#print axioms BuriKernel.Verification.JsMangle.short_name_decode_roundtrip
+#print axioms BuriKernel.Verification.JsMangle.js_reserved_blocks_strict_mode_keywords
+
+-- Mutual tail-call shared-slot assignment kernel
+#print axioms BuriKernel.Verification.TailCalls.find_unused_type_match_sound
+#print axioms BuriKernel.Verification.TailCalls.match_existing_prefix_sound
+#print axioms BuriKernel.Verification.TailCalls.match_member_slots_sound

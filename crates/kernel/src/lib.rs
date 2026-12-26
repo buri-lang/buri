@@ -4,12 +4,17 @@
 
 pub mod asm_arm64;
 pub mod cert;
+pub mod codecs;
 pub mod consteval;
 pub mod crossing;
 pub mod decision;
 pub mod exhaustiveness;
+pub mod fuse;
 pub mod graph;
 pub mod hashing;
+pub mod inline;
+pub mod js_mangle;
 pub mod layout;
 pub mod llvm_attrs;
 pub mod rc_ir;
+pub mod tail_calls;

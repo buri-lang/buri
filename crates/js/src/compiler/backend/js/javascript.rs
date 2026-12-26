@@ -4484,66 +4484,14 @@ fn raw_idents<'a>(stmts: &'a [Stmt], out: &mut HashSet<&'a str>) {
 // -- mangling ----------------------------------------------------------------
 
 /// Short names, in the order a base-54 counter produces them.
-#[expect(
-    clippy::indexing_slicing,
-    reason = "each index is a remainder by the length of the very table being indexed"
-)]
-fn short_name(mut n: usize) -> String {
-    const FIRST: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_$";
-    const REST: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_$0123456789";
-    let mut out = String::new();
-    out.push(FIRST[n % FIRST.len()] as char);
-    n /= FIRST.len();
-    while n > 0 {
-        n -= 1;
-        out.push(REST[n % REST.len()] as char);
-        n /= REST.len();
-    }
-    out
+fn short_name(n: usize) -> String {
+    let bytes = buri_kernel::js_mangle::short_name_bytes(n);
+    String::from_utf8(bytes).unwrap_or_default()
 }
 
-const RESERVED: &[&str] = &[
-    "do",
-    "if",
-    "in",
-    "for",
-    "let",
-    "new",
-    "try",
-    "var",
-    "case",
-    "else",
-    "enum",
-    "eval",
-    "null",
-    "this",
-    "true",
-    "void",
-    "with",
-    "await",
-    "break",
-    "catch",
-    "class",
-    "const",
-    "false",
-    "super",
-    "throw",
-    "while",
-    "yield",
-    "delete",
-    "export",
-    "import",
-    "return",
-    "switch",
-    "typeof",
-    "default",
-    "extends",
-    "finally",
-    "continue",
-    "function",
-    "instanceof",
-    "of",
-];
+fn is_reserved_ident(name: &str) -> bool {
+    buri_kernel::js_mangle::is_js_reserved(name.as_bytes())
+}
 
 /// Renames every declaration the program owns. Top-level names are mangled
 /// globally; a function's parameters and locals are mangled per scope, so
@@ -4573,7 +4521,7 @@ fn mangle_program(stmts: Vec<Stmt>, roots: &[String]) -> Vec<Stmt> {
         loop {
             let candidate = short_name(counter);
             counter += 1;
-            if RESERVED.contains(&candidate.as_str()) || untouchable.contains(candidate.as_str()) {
+            if is_reserved_ident(candidate.as_str()) | untouchable.contains(candidate.as_str()) {
                 continue;
             }
             map.insert(g.clone(), candidate);
@@ -4671,7 +4619,7 @@ impl Pool {
             }
             let candidate = short_name(self.next);
             self.next += 1;
-            if RESERVED.contains(&candidate.as_str()) || by_short.contains_key(&candidate) {
+            if is_reserved_ident(candidate.as_str()) | by_short.contains_key(&candidate) {
                 continue;
             }
             self.names.push(candidate);
@@ -5502,6 +5450,34 @@ const $c = 1;
         let mut seen = HashSet::default();
         for i in 0..2000 {
             assert!(seen.insert(short_name(i)), "collision at {i}");
+        }
+    }
+
+    #[test]
+    fn reserved_keywords_block_debugger_and_strict_mode_words() {
+        for word in [
+            "debugger",
+            "arguments",
+            "eval",
+            "implements",
+            "interface",
+            "package",
+            "private",
+            "protected",
+            "public",
+            "static",
+        ] {
+            assert!(
+                is_reserved_ident(word),
+                "expected {word:?} to be rejected as a JS reserved identifier"
+            );
+        }
+        for byte in 0u8..=u8::MAX {
+            assert_eq!(
+                crate::compiler::backend::js::ident::ident_byte(byte),
+                buri_kernel::js_mangle::ident_byte(byte),
+                "ident_byte mismatch at {byte}"
+            );
         }
     }
 }

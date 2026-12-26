@@ -439,7 +439,9 @@ pub struct Shift<I> {
 impl<I: DenseId> Shift<I> {
     /// The id the appended list's `id` has now.
     pub fn of(&self, id: I) -> I {
-        mint(id.to_index().saturating_add(self.by))
+        let shifted =
+            buri_kernel::inline::shift_local_id(self.by, id.to_index()).unwrap_or(usize::MAX);
+        mint(shifted)
     }
 }
 

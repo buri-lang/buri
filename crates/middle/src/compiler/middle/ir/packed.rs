@@ -382,12 +382,11 @@ struct Writer {
 
 impl Writer {
     /// A LEB128 varint.
-    fn n(&mut self, mut v: u64) {
-        while v >= 0x80 {
-            self.out.push(v as u8 | 0x80);
-            v >>= 7;
-        }
-        self.out.push(v as u8);
+    fn n(&mut self, v: u64) {
+        let (buf, len) = buri_kernel::codecs::encode_leb128_u64(v);
+        let _ = buf
+            .get(..len)
+            .map(|slice| self.out.extend_from_slice(slice));
     }
 
     fn len(&mut self, n: usize) {
@@ -1000,16 +999,10 @@ struct Reader<'a> {
 )]
 impl Reader<'_> {
     fn n(&mut self) -> u64 {
-        let mut v = 0;
-        let mut shift = 0u32;
-        loop {
-            let b = self.byte();
-            v |= u64::from(b & 0x7f) << shift;
-            if b < 0x80 {
-                return v;
-            }
-            shift = shift.wrapping_add(7);
-        }
+        let (v, next) = buri_kernel::codecs::decode_leb128_u64(self.buf, self.at)
+            .unwrap_or((0, self.buf.len()));
+        self.at = next;
+        v
     }
 
     fn u32(&mut self) -> u32 {
