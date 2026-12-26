@@ -37,16 +37,16 @@ tail_rebound_tuple: 3450 bytes artifact, 1480 generated
 tail_self: 3554 bytes artifact, 1877 generated
 tail_short_circuit: 3534 bytes artifact, 2107 generated
 traits: 2771 bytes artifact, 737 generated
-ui_animation: 41856 bytes artifact, 10583 generated
-ui_animation_dynamic: 44437 bytes artifact, 9137 generated
-ui_counter: 42750 bytes artifact, 12737 generated
+ui_animation: 41983 bytes artifact, 10583 generated
+ui_animation_dynamic: 44564 bytes artifact, 9137 generated
+ui_counter: 42877 bytes artifact, 12737 generated
 ui_signals: 9852 bytes artifact, 8563 generated
-ui_styles: 45418 bytes artifact, 11577 generated
-ui_styles_dynamic: 44639 bytes artifact, 10040 generated
-ui_styles_handed: 52837 bytes artifact, 38591 generated
-ui_theme: 45483 bytes artifact, 14539 generated
-ui_theme_and_computed: 46050 bytes artifact, 9535 generated
+ui_styles: 45545 bytes artifact, 11577 generated
+ui_styles_dynamic: 44766 bytes artifact, 10040 generated
+ui_styles_handed: 52964 bytes artifact, 38591 generated
+ui_theme: 45610 bytes artifact, 14539 generated
+ui_theme_and_computed: 46177 bytes artifact, 9535 generated
 unused_closure: 3030 bytes artifact, 642 generated
 
-total: 526996 bytes artifact, 189587 generated
+total: 528012 bytes artifact, 189587 generated
 largest function: 572 bytes, ui_animation/$host
