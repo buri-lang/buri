@@ -4614,3 +4614,929 @@ export fn deepBoolNeg(
         );
     }
 }
+
+#[test]
+fn verify_ticket_dispenser_ghost_history_and_old_contracts() {
+    let s = Scratch::new("ghost-dispenser-ok");
+    s.write("lib/m/BUILD.buri", "library {}\n");
+    s.write(
+        "lib/m/lib.buri",
+        r#"from "core/set" import * as set;
+from "core/set" import { Set };
+
+export struct Dispenser {
+    export next: Int,
+    export ghost issued: Set<Int>,
+    invariant (self.next >= 0),
+    invariant (forall (k: Int) (self.issued.has(k) => k < self.next)),
+}
+
+export fn newDispenser(): Dispenser
+    ensures (return.next == 0)
+    ensures (forall (k: Int) (!return.issued.has(k)))
+{
+    Dispenser {
+        next: 0,
+        issued: set.empty<Int>(),
+    }
+}
+
+export fn issue(d: Dispenser): (Int, Dispenser)
+    ensures (!old(d.issued).has(return.0))
+    ensures (forall (k: Int) (return.1.issued.has(k) == (old(d.issued).has(k) || k == return.0)))
+    ensures (return.1.next == old(d.next) + 1)
+{
+    let ticket = d.next;
+    let next = Dispenser {
+        next: d.next + 1,
+        issued: d.issued.insert(ticket),
+    };
+    (ticket, next)
+}
+
+export fn skip(d: Dispenser, delta: Int): Dispenser
+    requires (delta >= 0)
+    ensures (return.next == old(d.next) + delta)
+    ensures (forall (k: Int) (return.issued.has(k) == old(d.issued).has(k)))
+{
+    Dispenser {
+        next: d.next + delta,
+        issued: d.issued,
+    }
+}
+
+export fn reset(d: Dispenser, floor: Int): Dispenser
+    requires (floor >= d.next)
+    ensures (return.next == floor)
+    ensures (forall (k: Int) (return.issued.has(k) == old(d.issued).has(k)))
+{
+    Dispenser {
+        next: floor,
+        issued: d.issued,
+    }
+}
+"#,
+    );
+    let out = s.buri(&["verify", "--force", "//lib/m"]);
+    assert!(
+        out.status.success(),
+        "expected dispenser verification to pass:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+}
+
+#[test]
+fn verify_rejects_faulty_dispenser_reset_clearing_history_or_reissuing() {
+    let cases = [
+        (
+            "clears-history",
+            r#"from "core/set" import * as set;
+from "core/set" import { Set };
+
+export struct Dispenser {
+    export next: Int,
+    export ghost issued: Set<Int>,
+    invariant (self.next >= 0),
+    invariant (forall (k: Int) (self.issued.has(k) => k < self.next)),
+}
+
+export fn badReset(d: Dispenser): Dispenser
+    ensures (forall (k: Int) (return.issued.has(k) == old(d.issued).has(k)))
+{
+    Dispenser {
+        next: 0,
+        issued: set.empty<Int>(),
+    }
+}
+"#,
+        ),
+        (
+            "reissues-old-number",
+            r#"from "core/set" import { Set };
+
+export struct Dispenser {
+    export next: Int,
+    export ghost issued: Set<Int>,
+    invariant (self.next >= 0),
+    invariant (forall (k: Int) (self.issued.has(k) => k < self.next)),
+}
+
+export fn badReset(d: Dispenser): Dispenser
+    ensures (forall (k: Int) (return.issued.has(k) == old(d.issued).has(k)))
+{
+    Dispenser {
+        next: 0,
+        issued: d.issued,
+    }
+}
+"#,
+        ),
+    ];
+
+    for (label, src) in cases {
+        let s = Scratch::new(&format!("ghost-bad-{label}"));
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write("lib/m/lib.buri", src);
+        let out = s.buri(&["verify", "--force", "//lib/m"]);
+        assert!(
+            !out.status.success(),
+            "{label}: expected buri verify --force to reject faulty reset"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("verification-failed"),
+            "{label}: expected [verification-failed], got:\n{stderr}"
+        );
+    }
+}
+
+#[test]
+fn verify_rejects_ghost_reads_in_executable_code_and_old_outside_ensures() {
+    let cases = [
+        (
+            "branch-on-ghost",
+            "ghost-in-executable",
+            r#"from "core/set" import { Set };
+
+export struct Dispenser {
+    export next: Int,
+    export ghost issued: Set<Int>,
+}
+
+export fn leak(d: Dispenser): Int {
+    if (d.issued.has(0)) { 1 } else { 0 }
+}
+"#,
+        ),
+        (
+            "return-ghost",
+            "ghost-in-executable",
+            r#"from "core/set" import { Set };
+
+export struct Dispenser {
+    export next: Int,
+    export ghost issued: Set<Int>,
+}
+
+export fn leak(d: Dispenser): Set<Int> {
+    d.issued
+}
+"#,
+        ),
+        (
+            "pattern-bind-ghost",
+            "ghost-in-executable",
+            r#"from "core/set" import { Set };
+
+export struct Dispenser {
+    export next: Int,
+    export ghost issued: Set<Int>,
+}
+
+export fn leak(d: Dispenser): Bool {
+    let Dispenser { next: _, issued } = d;
+    issued.has(0)
+}
+"#,
+        ),
+        (
+            "old-in-requires",
+            "old-outside-ensures",
+            r#"export fn bad(x: Int): Int
+    requires (old(x) >= 0)
+{
+    x
+}
+"#,
+        ),
+    ];
+
+    for (label, expected_code, src) in cases {
+        let s = Scratch::new(&format!("ghost-sem-{label}"));
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write("lib/m/lib.buri", src);
+        let out = s.buri(&["build", "//lib/m"]);
+        assert!(
+            !out.status.success(),
+            "{label}: expected buri build to fail with [{expected_code}]"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains(expected_code),
+            "{label}: expected [{expected_code}], got:\n{stderr}"
+        );
+    }
+}
+
+#[test]
+fn verify_ghost_history_erases_with_zero_allocation_and_unchanged_repr() {
+    let s = Scratch::new("ghost-erasure");
+    s.write(
+        "lib/m/BUILD.buri",
+        "library {\n    test {\n        sources: [\"test/dispenser_test.buri\"]\n    }\n}\n",
+    );
+    s.write(
+        "lib/m/lib.buri",
+        r#"from "core/set" import * as set;
+from "core/set" import { Set };
+
+export struct Dispenser {
+    export next: Int,
+    export ghost issued: Set<Int>,
+    invariant (self.next >= 0),
+    invariant (forall (k: Int) (self.issued.has(k) => k < self.next)),
+}
+
+derive Equal, Show for Dispenser;
+
+export fn newDispenser(): Dispenser {
+    Dispenser {
+        next: 0,
+        issued: set.empty<Int>(),
+    }
+}
+
+export fn issue(d: Dispenser): (Int, Dispenser) {
+    let ticket = d.next;
+    let next = Dispenser {
+        next: d.next + 1,
+        issued: d.issued.insert(ticket),
+    };
+    (ticket, next)
+}
+
+export fn skip(d: Dispenser, delta: Int): Dispenser
+    requires (delta >= 0)
+{
+    Dispenser {
+        next: d.next + delta,
+        issued: d.issued,
+    }
+}
+"#,
+    );
+    s.write(
+        "lib/m/test/dispenser_test.buri",
+        r#"from "//lib/m" import { Dispenser, issue, newDispenser, skip };
+from "core/testing/assert" import * as assert;
+from "platform/effect" import { Allocator };
+from "platform/effect/testing" import { alloc };
+
+test "ghost history erases with zero allocation and unchanged repr" {
+    let d0 = newDispenser();
+    let (t0, d1) = issue(d0);
+    let (t1, d2) = issue(d1);
+    let d3 = skip(d2, 3);
+    assert.equal(t0, 0);
+    assert.equal(t1, 1);
+    assert.equal(d3.next, 5);
+    let sameNext = skip(newDispenser(), 5);
+    assert.equal(d3, sameNext);
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    assert.equal(d3.show(ctx), "Dispenser { next: 5 }");
+}
+"#,
+    );
+    let out = s.buri(&["test", "//lib/m"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success() && stdout.contains("1 passed"),
+        "expected buri test to run and pass with erased ghost fields:\nstdout:\n{stdout}\nstderr:\n{stderr}",
+    );
+}
+
+#[test]
+fn verify_ghost_edge_cases_formatting_erasure_and_set_algebra() {
+    // 1. Formatting (`buri format --check`) and reference docs (`buri doc`) with ghost fields,
+    //    contextual `ghost` field name, local/static `old` shadowing, and ghost fn fields.
+    let s_fmt = Scratch::new("ghost-fmt-doc");
+    s_fmt.write("lib/m/BUILD.buri", "library {}\n");
+    s_fmt.write(
+        "lib/m/lib.buri",
+        r#"export struct WithGhost {
+    export value: Int,
+    export ghost history: Int,
+}
+
+export struct ContextualGhost {
+    export ghost: Int,
+}
+
+export fn old(x: Int): Int {
+    x
+}
+
+export fn callShadowedOld(x: Int): Int {
+    let a = old(x);
+    let old = fn(y: Int) => y + 1;
+    a + old(x)
+}
+"#,
+    );
+    let fmt_out = s_fmt.buri(&["format", "--check", "lib/m/lib.buri"]);
+    assert!(
+        fmt_out.status.success(),
+        "expected `buri format --check` to succeed on ghost fields:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&fmt_out.stdout),
+        String::from_utf8_lossy(&fmt_out.stderr),
+    );
+    let doc_out = s_fmt.buri(&["docs", "search", "WithGhost"]);
+    assert!(
+        doc_out.status.success(),
+        "expected `buri doc` to succeed on ghost fields:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&doc_out.stdout),
+        String::from_utf8_lossy(&doc_out.stderr),
+    );
+    let build_fmt = s_fmt.buri(&["build", "//lib/m"]);
+    assert!(
+        build_fmt.status.success(),
+        "expected build of contextual ghost & shadowed old to succeed:\n{}",
+        String::from_utf8_lossy(&build_fmt.stderr),
+    );
+
+    // 2. Runtime erasure edge cases:
+    //    - Ghost-only struct `Show` (`GhostOnly {}`)
+    //    - `Json` derive skipping ghost fields
+    //    - `Option<WithStrAndGhost>` niche layout with ghost field
+    //    - Struct update updating ONLY ghost field vs updating both non-ghost and ghost
+    //    - Tuple `return.0` in `ensures` lowered in dev test
+    //    - Pattern matching ghost field: wildcard in exec, binding in contract & ghost init
+    //    - Calling non-ghost fn field in exec, ghost fn field in ghost init & contract
+    let s_rt = Scratch::new("ghost-runtime-edges");
+    s_rt.write(
+        "lib/m/BUILD.buri",
+        "library {\n    test {\n        sources: [\"test/edges_test.buri\"]\n    }\n}\n",
+    );
+    s_rt.write(
+        "lib/m/lib.buri",
+        r#"from "core/json" import { ToJson };
+from "core/set" import * as set;
+from "core/set" import { Set };
+
+export struct GhostOnly {
+    export ghost tag: Int,
+}
+
+derive Equal, Show for GhostOnly;
+
+export struct Entry {
+    export label: Str,
+    export count: Int,
+    export ghost seen: Set<Int>,
+}
+
+derive Equal, Show, ToJson for Entry;
+
+export struct Callbacks {
+    export run: fn(Int) => Int,
+    export ghost spec: fn(Int) => Int,
+}
+
+export fn makeGhostOnly(n: Int): GhostOnly {
+    GhostOnly { tag: n }
+}
+
+export fn makeEntry(label: Str, count: Int): Entry {
+    Entry {
+        label,
+        count,
+        seen: set.empty<Int>(),
+    }
+}
+
+export fn recordGhostOnly(e: Entry, k: Int): Entry {
+    Entry {
+        ..e,
+        seen: e.seen.insert(k),
+    }
+}
+
+export fn bumpAndRecord(e: Entry, k: Int): Entry
+    requires (match (e) {
+        Entry { label: _, count, seen } => count >= 0 && !seen.has(-1),
+    })
+    ensures (return.seen.insert(k).has(k))
+{
+    let Entry { label: _, count, seen: _ } = e;
+    Entry {
+        ..e,
+        count: count + 1,
+        seen: match (e) {
+            Entry { label: _, count: _, seen } => seen.insert(k),
+        },
+    }
+}
+
+export fn pairWithContract(pair: (Int, Entry)): (Int, Entry)
+    requires (pair.0 >= 0)
+    ensures (return.0 >= 0)
+{
+    pair
+}
+
+export fn wrapOptional(e: Entry, present: Bool): Option<Entry> {
+    if (present) {
+        .Some(e)
+    } else {
+        .None
+    }
+}
+
+export fn runCallbacks(c: Callbacks, x: Int): Int
+    requires (c.spec(x) == c.spec(x))
+{
+    let _g = GhostOnly { tag: c.spec(x) };
+    c.run(x)
+}
+"#,
+    );
+    s_rt.write(
+        "lib/m/test/edges_test.buri",
+        r#"from "//lib/m" import {
+    Callbacks,
+    bumpAndRecord,
+    makeEntry,
+    makeGhostOnly,
+    pairWithContract,
+    recordGhostOnly,
+    runCallbacks,
+    wrapOptional,
+};
+from "core/testing/assert" import * as assert;
+from "platform/effect" import { Allocator };
+from "platform/effect/testing" import { alloc };
+
+test "ghost-only show" {
+    let ctx = context { Allocator: alloc() };
+    let g = makeGhostOnly(7);
+    assert.equal(g.show(ctx), "GhostOnly {}");
+}
+
+test "entry recordGhostOnly" {
+    let e0 = makeEntry("ok", 1);
+    let e1 = recordGhostOnly(e0, 10);
+    assert.equal(e0, e1);
+}
+
+test "entry bumpAndRecord" {
+    let e0 = makeEntry("ok", 1);
+    let e2 = bumpAndRecord(e0, 20);
+    assert.equal(e2.count, 2);
+}
+
+test "entry json" {
+    let ctx = context { Allocator: alloc() };
+    let e0 = makeEntry("ok", 1);
+    let _j = e0.toJson(ctx);
+}
+
+test "tuple contract and option niche" {
+    let e0 = makeEntry("ok", 1);
+    let (n, _) = pairWithContract((1, e0));
+    assert.equal(n, 1);
+    let opt = wrapOptional(e0, true);
+    let got = match (opt) {
+        .Some(v) => v.count,
+        .None => -1,
+    };
+    assert.equal(got, 1);
+}
+
+test "callbacks fn fields" {
+    let cb = Callbacks {
+        run: fn(x: Int) => x + 1,
+        spec: fn(x: Int) => x + 1,
+    };
+    assert.equal(runCallbacks(cb, 4), 5);
+}
+"#,
+    );
+    let rt_out = s_rt.buri(&["test", "//lib/m"]);
+    let rt_stdout = String::from_utf8_lossy(&rt_out.stdout);
+    let rt_stderr = String::from_utf8_lossy(&rt_out.stderr);
+    assert!(
+        rt_out.status.success() && rt_stdout.contains("6 passed"),
+        "expected ghost runtime edge-case test to pass:\nstdout:\n{rt_stdout}\nstderr:\n{rt_stderr}",
+    );
+
+    // 3. Semantic error edge cases for `old(...)`, ghost fn field call, wrong arg count,
+    //    and non-Allocator effectful call with omitted ctx inside ghost initializer.
+    let sem_cases = [
+        (
+            "old-return",
+            "return-outside-ensures",
+            r#"export fn f(x: Int): Int
+    ensures (old(return) == x)
+{
+    x
+}
+"#,
+        ),
+        (
+            "old-two-args",
+            "old-outside-ensures",
+            r#"export fn f(x: Int): Int
+    ensures (old(x, x) == x)
+{
+    x
+}
+"#,
+        ),
+        (
+            "ghost-fn-field-exec",
+            "ghost-in-executable",
+            r#"export struct Callbacks {
+    export ghost spec: fn(Int) => Int,
+}
+
+export fn bad(c: Callbacks, x: Int): Int {
+    c.spec(x)
+}
+"#,
+        ),
+        (
+            "wrong-arg-count",
+            "argument-count",
+            r#"fn add(a: Int, b: Int): Int { a + b }
+
+export fn bad(x: Int): Int {
+    add(x)
+}
+"#,
+        ),
+        (
+            "ghost-non-alloc-effect",
+            "argument-count",
+            r#"from "platform/effect" import { Clock };
+
+fn readNow<C: Clock>(ctx: C, offset: Int): Int {
+    offset
+}
+
+export struct S {
+    export x: Int,
+    export ghost t: Int,
+}
+
+export fn bad(x: Int): S {
+    S {
+        x,
+        t: readNow(x),
+    }
+}
+"#,
+        ),
+    ];
+    for (label, expected_code, src) in sem_cases {
+        let s = Scratch::new(&format!("ghost-sem-edge-{label}"));
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write("lib/m/lib.buri", src);
+        let out = s.buri(&["build", "//lib/m"]);
+        assert!(
+            !out.status.success(),
+            "{label}: expected buri build to fail with [{expected_code}]"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains(expected_code),
+            "{label}: expected [{expected_code}], got:\n{stderr}"
+        );
+    }
+
+    // 4. Positive Set algebra & boolean equivalence verification (covering insert/remove/union/
+    //    intersect/difference in both positive and negated membership, plus `!=` on Bool).
+    let s_alg = Scratch::new("ghost-set-algebra-ok");
+    s_alg.write("lib/m/BUILD.buri", "library {}\n");
+    s_alg.write(
+        "lib/m/lib.buri",
+        r#"from "core/set" import * as set;
+from "core/set" import { Set };
+from "platform/effect" import { Allocator };
+
+export struct Holder {
+    export ghost s: Set<Int>,
+}
+
+export fn insertNeg(h: Holder, x: Int): Holder
+    ensures (forall (k: Int) (!return.s.has(k) == (!old(h.s).has(k) && k != x)))
+    ensures (forall (k: Int) (return.s.has(k) != (!old(h.s).has(k) && k != x)))
+{
+    Holder { s: h.s.insert(x) }
+}
+
+export fn removeBoth(h: Holder, x: Int): Holder
+    ensures (forall (k: Int) (return.s.has(k) == (old(h.s).has(k) && k != x)))
+    ensures (forall (k: Int) (!return.s.has(k) == (k == x || !old(h.s).has(k))))
+{
+    Holder { s: h.s.remove(x) }
+}
+
+export fn unionBoth(a: Holder, b: Holder): Holder
+    ensures (forall (k: Int) (return.s.has(k) == (old(a.s).has(k) || old(b.s).has(k))))
+    ensures (forall (k: Int) (!return.s.has(k) == (!old(a.s).has(k) && !old(b.s).has(k))))
+{
+    Holder { s: a.s.union(b.s) }
+}
+
+export fn intersectBoth(a: Holder, b: Holder): Holder
+    ensures (forall (k: Int) (return.s.has(k) == (old(a.s).has(k) && old(b.s).has(k))))
+    ensures (forall (k: Int) (!return.s.has(k) == (!old(a.s).has(k) || !old(b.s).has(k))))
+{
+    Holder { s: a.s.intersect(b.s) }
+}
+
+export fn diffBoth(a: Holder, b: Holder): Holder
+    ensures (forall (k: Int) (return.s.has(k) == (old(a.s).has(k) && !old(b.s).has(k))))
+    ensures (forall (k: Int) (!return.s.has(k) == (!old(a.s).has(k) || old(b.s).has(k))))
+{
+    Holder { s: a.s.difference(b.s) }
+}
+
+export fn orNeAnd(a: Holder, b: Holder): Holder
+    ensures (forall (k: Int) ((old(a.s).has(k) || old(b.s).has(k)) != (!old(a.s).has(k) && !old(b.s).has(k))))
+    ensures (forall (k: Int) (!(old(a.s).has(k) && old(b.s).has(k)) == (!old(a.s).has(k) || !old(b.s).has(k))))
+{
+    a
+}
+
+export fn insertHasEq(h: Holder, x: Int, k: Int): Holder
+    requires (k == x)
+    ensures (return.s.has(k))
+{
+    Holder { s: h.s.insert(x) }
+}
+
+export fn removeNotHasEq(h: Holder, x: Int, k: Int): Holder
+    requires (k == x)
+    ensures (!return.s.has(k))
+{
+    Holder { s: h.s.remove(x) }
+}
+
+export fn checkNegOpt(o1: Option<Int>, o2: Option<Int>): Bool
+    requires (!o1.isSome() && !o2.isNone())
+    ensures (!o1.isSome() && !o2.isNone())
+{
+    true
+}
+
+export fn checkNegOr(a: Bool, b: Bool): Bool
+    requires (!a && !b)
+    ensures (!(a || b))
+{
+    true
+}
+
+export fn deepInsertChain<C: Allocator>(ctx: C, s: Set<Int>, k: Int): Bool
+    requires (k != 1 && k != 2 && k != 3 && k != 4 && k != 5 && k != 6 && k != 7 && k != 8 && k != 9)
+    ensures (true)
+{
+    let s1 = s.insert(ctx, 1);
+    let s2 = s1.insert(ctx, 2);
+    let s3 = s2.insert(ctx, 3);
+    let s4 = s3.insert(ctx, 4);
+    let s5 = s4.insert(ctx, 5);
+    let s6 = s5.insert(ctx, 6);
+    let s7 = s6.insert(ctx, 7);
+    let s8 = s7.insert(ctx, 8);
+    let s9 = s8.insert(ctx, 9);
+    s9.has(k)
+}
+
+export fn modSigned(a: Int, b: Int): Int
+    requires (b > 0)
+    ensures (true)
+{
+    a % b
+}
+"#,
+    );
+    let alg_out = s_alg.buri(&["verify", "--force", "//lib/m"]);
+    assert!(
+        alg_out.status.success(),
+        "expected set algebra verification to pass:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&alg_out.stdout),
+        String::from_utf8_lossy(&alg_out.stderr),
+    );
+
+    // 5. Negative Set algebra & depth-limit & unlowerable Set.has cases.
+    let neg_alg_cases = [
+        (
+            "or-lhs-fail",
+            r#"from "core/set" import { Set };
+export struct Holder { export ghost s: Set<Int> }
+export fn f(a: Holder, b: Holder): Holder
+    ensures (forall (k: Int) ((old(b.s).has(k) || old(a.s).has(k)) == old(a.s).has(k)))
+{ a }
+"#,
+        ),
+        (
+            "not-and-lhs-fail",
+            r#"from "core/set" import { Set };
+export struct Holder { export ghost s: Set<Int> }
+export fn f(a: Holder, b: Holder): Holder
+    ensures (forall (k: Int) (!(old(b.s).has(k) && old(a.s).has(k)) == !old(a.s).has(k)))
+{ a }
+"#,
+        ),
+        (
+            "remove-neg-eq-fail",
+            r#"from "core/set" import { Set };
+export struct Holder { export ghost s: Set<Int> }
+export fn f(h: Holder, x: Int): Holder
+    ensures (forall (k: Int) (!return.s.has(k) == !old(h.s).has(k)))
+{ Holder { s: h.s.remove(x) } }
+"#,
+        ),
+        (
+            "intersect-neg-fail",
+            r#"from "core/set" import { Set };
+export struct Holder { export ghost s: Set<Int> }
+export fn f(a: Holder, b: Holder): Holder
+    ensures (forall (k: Int) (!return.s.has(k) == !old(b.s).has(k)))
+{ Holder { s: a.s.intersect(b.s) } }
+"#,
+        ),
+        (
+            "diff-neg-fail",
+            r#"from "core/set" import { Set };
+export struct Holder { export ghost s: Set<Int> }
+export fn f(a: Holder, b: Holder): Holder
+    ensures (forall (k: Int) (!return.s.has(k) == old(b.s).has(k)))
+{ Holder { s: a.s.difference(b.s) } }
+"#,
+        ),
+        (
+            "bool-ne-fail",
+            r#"from "core/set" import { Set };
+export struct Holder { export ghost s: Set<Int> }
+export fn f(a: Holder, b: Holder): Holder
+    ensures (forall (k: Int) (old(a.s).has(k) != old(b.s).has(k)))
+{ a }
+"#,
+        ),
+        (
+            "depth-limit-assumed",
+            r#"from "core/set" import { Set };
+export struct Holder { export ghost s: Set<Int> }
+export fn f(h: Holder): Holder
+    ensures (forall (k: Int) (return.s.has(k) => (k == 5 || k == 4 || k == 3 || k == 2 || old(h.s).has(k))))
+{
+    Holder { s: h.s.insert(1).insert(2).insert(3).insert(4).insert(5) }
+}
+"#,
+        ),
+        (
+            "depth-limit-true-false",
+            r#"from "core/set" import { Set };
+export struct Holder { export ghost s: Set<Int> }
+export fn f(h: Holder, k: Int): Holder
+    requires (k != 1 && k != 2 && k != 3 && k != 4 && k != 5)
+    requires (h.s.has(k))
+    ensures (return.s.has(k) && !return.s.has(0))
+{
+    Holder { s: h.s.insert(1).insert(2).insert(3).insert(4).insert(5) }
+}
+"#,
+        ),
+        (
+            "intersect-true-fail",
+            r#"from "core/set" import { Set };
+export struct Holder { export ghost s: Set<Int> }
+export fn f(a: Holder, b: Holder, k: Int): Holder
+    ensures (return.s.has(k))
+{ Holder { s: a.s.intersect(b.s) } }
+"#,
+        ),
+        (
+            "diff-true-fail",
+            r#"from "core/set" import { Set };
+export struct Holder { export ghost s: Set<Int> }
+export fn f(a: Holder, b: Holder, k: Int): Holder
+    ensures (return.s.has(k))
+{ Holder { s: a.s.difference(b.s) } }
+"#,
+        ),
+        (
+            "insert-false-depth-fail",
+            r#"from "core/set" import { Set };
+export struct Holder { export ghost s: Set<Int> }
+export fn f(h: Holder, k: Int): Holder
+    requires (k != 1 && k != 2 && k != 3 && k != 4 && k != 5)
+    ensures (!return.s.has(k))
+{
+    Holder { s: h.s.insert(1).insert(2).insert(3).insert(4).insert(5) }
+}
+"#,
+        ),
+        (
+            "insert-false-ne-fail",
+            r#"from "core/set" import { Set };
+export struct Holder { export ghost s: Set<Int> }
+export fn f(h: Holder, x: Int, k: Int): Holder
+    requires (!h.s.has(k))
+    ensures (!return.s.has(k))
+{ Holder { s: h.s.insert(x) } }
+"#,
+        ),
+        (
+            "remove-false-fail",
+            r#"from "core/set" import { Set };
+export struct Holder { export ghost s: Set<Int> }
+export fn f(h: Holder, x: Int, k: Int): Holder
+    ensures (!return.s.has(k))
+{ Holder { s: h.s.remove(x) } }
+"#,
+        ),
+        (
+            "unlowerable-set-has",
+            r#"from "core/set" import { Set };
+export struct Holder { export ghost s: Set<Int> }
+export fn f(h: Holder, b: Bool): Holder
+    requires (h.s.has(if (b) { 1 } else { 2 }))
+    ensures (return.s.has(if (b) { 1 } else { 2 }) == true)
+    ensures (!return.s.has(if (b) { 1 } else { 2 }))
+{ h }
+"#,
+        ),
+        (
+            "neg-split-depth-limit",
+            r#"export fn f(
+    o1: Option<Int>,
+    o2: Option<Int>,
+    o3: Option<Int>,
+    o4: Option<Int>,
+    o5: Option<Int>,
+    o6: Option<Int>,
+    flag: Bool,
+): Int
+    requires (
+        o1.withDefault(0) >= 0
+            && o2.withDefault(0) >= 0
+            && o3.withDefault(0) >= 0
+            && o4.withDefault(0) >= 0
+            && o5.withDefault(0) >= 0
+            && o6.withDefault(0) >= 0
+    )
+    ensures (!flag)
+{ 0 }
+"#,
+        ),
+        (
+            "union-false-lhs-fail",
+            r#"from "core/set" import { Set };
+export struct Holder { export ghost s: Set<Int> }
+export fn f(a: Holder, b: Holder, k: Int): Holder
+    ensures (!return.s.has(k))
+{ Holder { s: a.s.union(b.s) } }
+"#,
+        ),
+        (
+            "union-false-rhs-fail",
+            r#"from "core/set" import { Set };
+export struct Holder { export ghost s: Set<Int> }
+export fn f(a: Holder, b: Holder, k: Int): Holder
+    requires (!a.s.has(k))
+    ensures (!return.s.has(k))
+{ Holder { s: a.s.union(b.s) } }
+"#,
+        ),
+        (
+            "intersect-false-fail",
+            r#"from "core/set" import { Set };
+export struct Holder { export ghost s: Set<Int> }
+export fn f(a: Holder, b: Holder, k: Int): Holder
+    ensures (!return.s.has(k))
+{ Holder { s: a.s.intersect(b.s) } }
+"#,
+        ),
+        (
+            "diff-false-fail",
+            r#"from "core/set" import { Set };
+export struct Holder { export ghost s: Set<Int> }
+export fn f(a: Holder, b: Holder, k: Int): Holder
+    ensures (!return.s.has(k))
+{ Holder { s: a.s.difference(b.s) } }
+"#,
+        ),
+    ];
+    for (label, src) in neg_alg_cases {
+        let s = Scratch::new(&format!("ghost-alg-neg-{label}"));
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write("lib/m/lib.buri", src);
+        let out = s.buri(&["verify", "--force", "//lib/m"]);
+        assert!(
+            !out.status.success(),
+            "{label}: expected verification to fail"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("verification-failed"),
+            "{label}: expected [verification-failed], got:\n{stderr}"
+        );
+    }
+}

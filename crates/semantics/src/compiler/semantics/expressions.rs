@@ -1134,6 +1134,13 @@ impl<'a, 'b> Infer<'a, 'b> {
         span: Span,
         expected: Option<&Ty>,
     ) -> typed::Expr {
+        // `old(expr)` in `ensures` evaluates `expr` in entry state.
+        if self.in_ensures {
+            if let V::Ident { name: "old", .. } = self.tree().expr(callee) {
+                return self.check_old_expr(args, span, expected);
+            }
+        }
+
         // `.Some(x)` — the inferred-type dot form as a constructor.
         if let V::DotVariant {
             name, span: dspan, ..
@@ -1205,6 +1212,11 @@ impl<'a, 'b> Infer<'a, 'b> {
                 }
             }
             _ => {
+                if let V::Ident { name: "old", .. } = self.tree().expr(callee) {
+                    if self.lookup_local("old").is_none() {
+                        return self.report_old_outside_ensures(args, span);
+                    }
+                }
                 // A call through a value of function type.
                 let c = self.check_expr(callee, None);
                 let cty = self.resolve(&c.ty);
@@ -1294,7 +1306,16 @@ impl<'a, 'b> Infer<'a, 'b> {
         if intrinsic {
             self.refuse_platform_declaration(f, span);
         }
-        let targs = self.instantiate_fn(f, explicit, span);
+        let ghost_ctx_idx = if self.in_ghost || self.in_contract {
+            self.ghost_omitted_alloc_ctx_index(f, receiver.is_some(), args.len())
+        } else {
+            None
+        };
+        let targs = if ghost_ctx_idx.is_some() {
+            self.instantiate_fn_ghost_alloc(f, explicit, span)
+        } else {
+            self.instantiate_fn(f, explicit, span)
+        };
         // A bodyless declaration is the runtime's, and its key carries no type
         // arguments: what is written here is the only record of what the value
         // it answers holds. `Infer::check_erased_calls` is where that is held
@@ -1360,7 +1381,9 @@ impl<'a, 'b> Infer<'a, 'b> {
             param_types = rest;
             hir_args.push(r);
         }
-        if args.len() == expected_args {
+        if let Some(ctx_rel) = ghost_ctx_idx {
+            self.check_ghost_args_into(args, param_types, ctx_rel, span, &mut hir_args);
+        } else if args.len() == expected_args {
             self.check_args_into(args, param_types, &mut hir_args);
         } else {
             let (name, declared) = {
@@ -1396,7 +1419,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         {
             self.check_literal_operand(f, m.get(), *negative, *at);
         }
-        if self.in_contract {
+        if self.in_contract && ghost_ctx_idx.is_none() {
             self.check_contract_call_purity(f, span);
         }
         self.needs_verify |= has_requires || is_lemma;
@@ -1417,6 +1440,11 @@ impl<'a, 'b> Infer<'a, 'b> {
     #[cold]
     #[inline(never)]
     fn check_return_value(&mut self, span: Span) -> typed::Expr {
+        if self.in_old {
+            self.templated("return-outside-ensures", span)
+                .note("`old(...)` evaluates in entry state, before `return` exists");
+            return self.error_expr(span);
+        }
         match self.lookup_local("return") {
             Some(l) => typed::Expr::new(typed::ExprKind::Local(l), self.local_ty(l), span),
             None => {
@@ -1424,6 +1452,132 @@ impl<'a, 'b> Infer<'a, 'b> {
                 self.error_expr(span)
             }
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn check_old_expr(
+        &mut self,
+        args: &'b [ExprId],
+        span: Span,
+        expected: Option<&Ty>,
+    ) -> typed::Expr {
+        let [arg_id] = args else {
+            let _ = self.check_unpaired(args);
+            self.templated("old-outside-ensures", span)
+                .note("`old(...)` expects exactly one argument");
+            return self.error_expr(span);
+        };
+        let prev_old = self.in_old;
+        self.in_old = true;
+        let inner = self.check_expr(*arg_id, expected);
+        self.in_old = prev_old;
+        let ty = inner.ty;
+        typed::Expr::new(typed::ExprKind::Old(Box::new(inner)), ty, span)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn report_old_outside_ensures(&mut self, args: &'b [ExprId], span: Span) -> typed::Expr {
+        let _ = self.check_unpaired(args);
+        self.templated("old-outside-ensures", span);
+        self.error_expr(span)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn report_ghost_in_executable(&mut self, name: &str, name_span: Span) {
+        self.templated("ghost-in-executable", name_span)
+            .bind("field", name.to_string());
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn check_ghost_args_into(
+        &mut self,
+        args: &[ExprId],
+        param_types: &[Ty],
+        ctx_rel: usize,
+        span: Span,
+        hir_args: &mut Vec<typed::Expr>,
+    ) {
+        for (&a, want) in args.iter().zip(param_types.iter().take(ctx_rel)) {
+            let checked = self.check_expr(a, Some(want));
+            let aspan = self.tree().span(a);
+            self.unify_at(aspan, &checked.ty, want, "the argument is");
+            hir_args.push(checked);
+        }
+        for want in param_types.iter().skip(ctx_rel).take(1) {
+            let unit = typed::Expr::new(typed::ExprKind::Unit, Ty::UNIT, span);
+            let _ = self.subst.unify(&self.c.tables, want, &Ty::UNIT);
+            hir_args.push(unit);
+        }
+        for (&a, want) in args
+            .iter()
+            .skip(ctx_rel)
+            .zip(param_types.iter().skip(ctx_rel.saturating_add(1)))
+        {
+            let checked = self.check_expr(a, Some(want));
+            let aspan = self.tree().span(a);
+            self.unify_at(aspan, &checked.ty, want, "the argument is");
+            hir_args.push(checked);
+        }
+    }
+
+    /// In ghost or contract context, returns the relative index (in non-receiver
+    /// params) of an omitted `Allocator`-only `ctx` parameter so pure proof
+    /// code can update ghost `Set`/`Map` values without runtime allocation.
+    #[cold]
+    #[inline(never)]
+    fn ghost_omitted_alloc_ctx_index(
+        &self,
+        f: FnId,
+        has_receiver: bool,
+        arg_count: usize,
+    ) -> Option<usize> {
+        let info = self.c.tables.fn_info(f);
+        let tables = &self.c.tables;
+        let expected_args = if has_receiver {
+            info.params.len().saturating_sub(1)
+        } else {
+            info.params.len()
+        };
+        if arg_count.saturating_add(1) != expected_args {
+            return None;
+        }
+        let only_alloc_effects = info.generics.iter().all(|g| {
+            g.bounds
+                .iter()
+                .all(|t| *t == TraitId::ALLOCATOR || !tables.trait_(*t).is_effect)
+        });
+        if !only_alloc_effects {
+            return None;
+        }
+        let skip = usize::from(has_receiver);
+        info.params
+            .iter()
+            .skip(skip)
+            .position(|p| p.role == ParamRole::Ctx)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn instantiate_fn_ghost_alloc(
+        &mut self,
+        f: FnId,
+        explicit: Option<Vec<Ty>>,
+        span: Span,
+    ) -> Vec<Ty> {
+        let targs = self.type_args(self.c.tables.fn_info(f).generics.len(), explicit, span);
+        let generics = &self.c.tables.fn_info(f).generics;
+        for (g, &ty) in generics.iter().zip(targs.iter()) {
+            for &tr in &g.bounds {
+                if tr != TraitId::ALLOCATOR {
+                    self.obligations.push((ty, tr, span));
+                }
+            }
+        }
+        targs
     }
 
     #[cold]
@@ -1749,6 +1903,9 @@ impl<'a, 'b> Infer<'a, 'b> {
                 .map(|i| (i, self.c.tables.tycon(*con).fields().get(i).clone()));
             if let Some((i, f)) = found {
                 self.check_field_visible(*con, &f, name_span);
+                if f.ghost && !self.in_contract && !self.in_ghost {
+                    self.report_ghost_in_executable(&f.name, name_span);
+                }
                 let decl_ty = f.ty;
                 let fty = substitute(&decl_ty, targs, None);
                 let base_hir = typed::Expr::new(
@@ -2500,6 +2657,9 @@ impl<'a, 'b> Infer<'a, 'b> {
                     .map(|i| (i, self.c.tables.tycon(*con).fields().get(i).clone()));
                 if let Some((i, f)) = found {
                     self.check_field_visible(*con, &f, name_span);
+                    if f.ghost && !self.in_contract && !self.in_ghost {
+                        self.report_ghost_in_executable(&f.name, name_span);
+                    }
                     let decl_ty = f.ty;
                     let ty = substitute(&decl_ty, targs, None);
                     return typed::Expr::new(
@@ -3070,6 +3230,10 @@ impl<'a, 'b> Infer<'a, 'b> {
                 self.check_field_visible(con, field, ispan);
             }
             let want = substitute(&field.ty, targs, None);
+            let prev_ghost = self.in_ghost;
+            if field.ghost {
+                self.in_ghost = true;
+            }
             let value = match t.opt(init.value) {
                 Some(v) => {
                     let c = self.check_expr(v, Some(&want));
@@ -3084,6 +3248,7 @@ impl<'a, 'b> Infer<'a, 'b> {
                     c
                 }
             };
+            self.in_ghost = prev_ghost;
             *slot = Some(value);
         }
         values

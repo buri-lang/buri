@@ -222,6 +222,7 @@ pub struct TestEntry {
 pub struct DescField {
     pub name: String,
     pub ty: usize,
+    pub ghost: bool,
 }
 
 /// A runtime type descriptor, for the structural operations `derive` generates.
@@ -722,7 +723,12 @@ fn shapes_of(tables: &Tables, module_paths: &[String]) -> Shapes {
         let mut candidate = false;
         let shape = match &c.def {
             TyDef::Prim(p) => ConShape::Prim(*p),
-            TyDef::Struct { fields, .. } => ConShape::Struct(fields.iter().map(|f| f.ty).collect()),
+            TyDef::Struct { fields, .. } => ConShape::Struct(
+                fields
+                    .iter()
+                    .map(|f| if f.ghost { Ty::UNIT } else { f.ty })
+                    .collect(),
+            ),
             TyDef::Enum { variants } => {
                 if let [v0, v1] = variants.as_slice() {
                     candidate = v0.fields.is_empty() != v1.fields.is_empty();
@@ -2266,7 +2272,7 @@ impl Monomorphizer<'_> {
         }
         let mut stmts = Vec::new();
         for req in &contracts.requires {
-            if expr_has_forall(&req.expr) {
+            if expr_is_proof_only(&self.checked.tables, &req.expr) {
                 continue;
             }
             let cond = self.rewrite_contract_expr(&req.expr, &contracts.locals, &param_map, targs);
@@ -2337,7 +2343,7 @@ impl Monomorphizer<'_> {
         let mut clauses: Vec<&typed::ContractClause> = invs
             .clauses
             .iter()
-            .filter(|c| !expr_has_forall(&c.expr))
+            .filter(|c| !expr_is_proof_only(&self.checked.tables, &c.expr))
             .collect();
         if clauses.is_empty() {
             return built;
@@ -3000,7 +3006,22 @@ impl Monomorphizer<'_> {
                 targs: st,
                 fields,
             } => {
-                let fields = self.rewrite_all(fields, targs);
+                let decl_fields = self.checked.tables.tycon(*con).fields();
+                let fields: Vec<typed::Expr> = fields
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f_expr)| {
+                        if decl_fields.get(FieldId::declared(i)).ghost {
+                            typed::Expr {
+                                kind: ExprKind::Unit,
+                                ty: Ty::UNIT,
+                                span: f_expr.span,
+                            }
+                        } else {
+                            self.rewrite(f_expr, targs)
+                        }
+                    })
+                    .collect();
                 if let Some(word) = self.flags_word(&ty, span) {
                     return word.pack(fields);
                 }
@@ -3018,8 +3039,10 @@ impl Monomorphizer<'_> {
             }
             ExprKind::StructUpdate { con, base, updates } => {
                 let base = self.rewrite_boxed(base, targs);
+                let decl_fields = self.checked.tables.tycon(*con).fields();
                 let updates: Vec<(FieldId, typed::Expr)> = updates
                     .iter()
+                    .filter(|(i, _)| !decl_fields.get(*i).ghost)
                     .map(|(i, v)| (*i, self.rewrite(v, targs)))
                     .collect();
                 if let Some(word) = self.flags_word(&ty, span) {
@@ -3030,6 +3053,9 @@ impl Monomorphizer<'_> {
                     TyKind::Con(_, args) => args.to_vec(),
                     _ => Vec::new(),
                 };
+                if updates.is_empty() {
+                    return self.wrap_invariant_guards(*con, ty, &st_sub, *base, span);
+                }
                 let upd = typed::Expr {
                     kind: ExprKind::StructUpdate {
                         con: *con,
@@ -3229,10 +3255,18 @@ impl Monomorphizer<'_> {
                     .map(|s| Box::new(self.rewrite_pattern(s, targs))),
             },
             PatKind::Tuple(ps) => PatKind::Tuple(self.rewrite_patterns(ps, targs)),
-            PatKind::Struct { con, fields } => PatKind::Struct {
-                con: *con,
-                fields: self.rewrite_fields(fields, targs),
-            },
+            PatKind::Struct { con, fields } => {
+                let decl_fields = self.checked.tables.tycon(*con).fields();
+                let fields = fields
+                    .iter()
+                    .filter(|f| !decl_fields.get(f.index).ghost)
+                    .map(|f| typed::FieldPat {
+                        index: f.index,
+                        pattern: self.rewrite_pattern(&f.pattern, targs),
+                    })
+                    .collect();
+                PatKind::Struct { con: *con, fields }
+            }
             PatKind::Variant {
                 con,
                 variant,
@@ -3873,6 +3907,7 @@ impl Monomorphizer<'_> {
                                     .map(|f| DescField {
                                         name: f.name.clone(),
                                         ty: bool_desc,
+                                        ghost: false,
                                     })
                                     .collect(),
                                 prim,
@@ -3885,10 +3920,15 @@ impl Monomorphizer<'_> {
                             let described: Dense<FieldId, DescField> = fields
                                 .iter()
                                 .map(|f| {
-                                    let t = substitute(&f.ty, args, None);
+                                    let t = if f.ghost {
+                                        Ty::UNIT
+                                    } else {
+                                        substitute(&f.ty, args, None)
+                                    };
                                     DescField {
                                         name: f.name.clone(),
                                         ty: self.descriptor(&t),
+                                        ghost: f.ghost,
                                     }
                                 })
                                 .collect();
@@ -3916,6 +3956,7 @@ impl Monomorphizer<'_> {
                                     DescField {
                                         name: f.name.clone(),
                                         ty: self.descriptor(&t),
+                                        ghost: false,
                                     }
                                 });
                                 DescVariant {
@@ -4679,12 +4720,26 @@ fn base36(mut h: u64, digits: usize) -> String {
     out
 }
 
-fn expr_has_forall(expr: &typed::Expr) -> bool {
+fn expr_is_proof_only(tables: &Tables, expr: &typed::Expr) -> bool {
     let mut found = false;
-    typed::walk(expr, &mut |e| {
-        if matches!(e.kind, ExprKind::Forall(_)) {
-            found = true;
+    typed::walk(expr, &mut |e| match &e.kind {
+        ExprKind::Forall(_) | ExprKind::Old(_) => found = true,
+        ExprKind::Field { base, index } => {
+            found |= match base.ty.kind() {
+                TyKind::Con(con, _) => tables.tycon(*con).fields().get(*index).ghost,
+                _ => false,
+            };
         }
+        ExprKind::Match { arms, .. } => {
+            for arm in arms {
+                if let typed::PatKind::Struct { con, fields } = &arm.pattern.kind {
+                    found |= fields
+                        .iter()
+                        .any(|fp| tables.tycon(*con).fields().get(fp.index).ghost);
+                }
+            }
+        }
+        _ => {}
     });
     found
 }

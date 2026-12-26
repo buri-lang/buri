@@ -207,6 +207,13 @@ impl State {
                     self.set_contradiction(Contradiction::LtSelf(proof));
                     return;
                 }
+                if let Some(eq_p) = self.prove_eq(&a, &b) {
+                    let lt_self = Proof::Subst {
+                        eq: Box::new(eq_p),
+                        target: Box::new(proof.clone()),
+                    };
+                    self.set_contradiction(Contradiction::LtSelf(lt_self));
+                }
                 let le_p = Proof::LtToLe(Box::new(proof.clone()));
                 self.add_le_edge(a.clone(), b.clone(), 0, le_p);
                 let ne_p = Proof::LtToNe(Box::new(proof.clone()));
@@ -791,6 +798,14 @@ impl State {
         Some(p)
     }
 
+    /// Returns every term currently known equal to `t` (including `t` itself).
+    pub fn eq_class(&self, t: &Term) -> Vec<Term> {
+        self.collect_eq_class(t)
+            .into_iter()
+            .map(|(term, _)| term)
+            .collect()
+    }
+
     /// Prove `goal`, validating the constructed proof through [`cert::check_goal`]
     /// before returning it.
     pub fn prove(&self, goal: &Fact) -> Option<Proof> {
@@ -1055,6 +1070,24 @@ impl State {
                 self.prove_le_d(&v2, a2, next),
             ) {
                 return Some(prove_sub_le(a1, a2, b1, &v2, ka, p_pos, p_neg, a, b));
+            }
+        }
+        // Additive monotonicity: `a <= x` and `0 <= y` => `a <= x + y` (and equal to `b`).
+        for (b_eq, p_b_to_beq) in self.collect_eq_class(b) {
+            if let Term::Add(x, y) = &b_eq {
+                if let (Some(p_ax), Some(p_0y)) = (
+                    self.prove_le_d(a, x, next),
+                    self.prove_le_d(&Term::Const(0), y, next),
+                ) {
+                    let p_sum = Proof::AddLe(Box::new(p_ax), Box::new(p_0y));
+                    let p_norm = Proof::LinearNorm(a.clone(), Term::add(a.clone(), Term::Const(0)));
+                    let p_le_add =
+                        Proof::TransLe(Box::new(Proof::EqToLe(Box::new(p_norm))), Box::new(p_sum));
+                    return Some(Proof::TransLe(
+                        Box::new(p_le_add),
+                        Box::new(Proof::EqToLe(Box::new(Proof::Sym(Box::new(p_b_to_beq))))),
+                    ));
+                }
             }
         }
         None

@@ -1922,6 +1922,7 @@ impl FnLower<'_> {
                 dest,
                 value: Const::Bool(true),
             }),
+            ExprKind::Old(inner) => self.expr(inner),
 
             ExprKind::Prim { op, prim, args } => self.prim(ty, *op, *prim, args, e.span),
             ExprKind::Unary { op, prim, arg } => {

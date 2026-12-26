@@ -208,7 +208,9 @@ fn check_fn_contracts_one(c: &mut Checker, fid: FnId) {
                     *ret_local.get_or_insert_with(|| inf.new_local("return", ret_ty, clause.span));
                 let ens_scope = inf.push_scope();
                 inf.bind("return", r_local);
+                inf.in_ensures = true;
                 let e = inf.check_expr(e_id, Some(&bool_ty));
+                inf.in_ensures = false;
                 inf.pop_scope(ens_scope);
                 let es = e.span;
                 inf.unify_at(es, &e.ty, &bool_ty, "`ensures` expects");
@@ -1077,6 +1079,12 @@ pub struct Infer<'a, 'b> {
     /// Whether the expression being checked sits inside a contract clause
     /// (`requires`, `ensures`, `invariant`, `recurses`, `terminates`).
     pub(crate) in_contract: bool,
+    /// Whether the expression being checked sits inside an `ensures` clause.
+    pub(crate) in_ensures: bool,
+    /// Whether the expression being checked sits inside `old(...)`.
+    pub(crate) in_old: bool,
+    /// Whether the expression being checked sits inside a `ghost` field initializer.
+    pub(crate) in_ghost: bool,
     /// Whether this function body triggers any static verification obligation.
     pub(crate) needs_verify: bool,
     /// The or-pattern being checked, if any.
@@ -1203,6 +1211,9 @@ impl<'a, 'b> Infer<'a, 'b> {
             in_main: false,
             in_test_body: false,
             in_contract: false,
+            in_ensures: false,
+            in_old: false,
+            in_ghost: false,
             needs_verify: false,
             or_scope: None,
             pattern_names,
@@ -1457,6 +1468,7 @@ impl<'a, 'b> Infer<'a, 'b> {
                 q.cond.iter_mut().for_each(|c| self.resolve_expr(c));
                 self.resolve_expr(&mut q.body);
             }
+            typed::ExprKind::Old(inner) => self.resolve_expr(inner),
             typed::ExprKind::Template { parts } => {
                 for p in parts {
                     if let typed::TemplatePart::Hole(h)
@@ -2397,7 +2409,9 @@ impl<'a, 'b> Infer<'a, 'b> {
             return args.to_vec();
         }
         let components: Vec<Ty> = match &self.c.tables.tycon(con).def {
-            TyDef::Struct { fields, .. } => fields.iter().map(|f| f.ty).collect(),
+            TyDef::Struct { fields, .. } => {
+                fields.iter().filter(|f| !f.ghost).map(|f| f.ty).collect()
+            }
             TyDef::Enum { variants } => variants
                 .iter()
                 .flat_map(|v| v.fields.iter().map(|f| f.ty))
@@ -2795,7 +2809,9 @@ impl<'a, 'b> Infer<'a, 'b> {
     fn component_types(&self, con: TyConId, args: &[Ty]) -> Vec<Ty> {
         let tycon = self.c.tables.tycon(con);
         let declared: Vec<Ty> = match &tycon.def {
-            TyDef::Struct { fields, .. } => fields.iter().map(|f| f.ty).collect(),
+            TyDef::Struct { fields, .. } => {
+                fields.iter().filter(|f| !f.ghost).map(|f| f.ty).collect()
+            }
             TyDef::Enum { variants } => variants
                 .iter()
                 .flat_map(|v| v.fields.iter().map(|f| f.ty))

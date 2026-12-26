@@ -353,6 +353,7 @@ pub enum StructBody {
 #[derive(Clone, Debug)]
 pub struct FieldDecl {
     pub exported: bool,
+    pub ghost: bool,
     pub name: Name,
     pub ty: TypeId,
     pub span: Span,

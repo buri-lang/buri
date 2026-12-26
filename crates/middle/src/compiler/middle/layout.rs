@@ -976,7 +976,13 @@ impl<'a> Layouts<'a> {
                 TyDef::Struct { fields, .. } => {
                     let tys: Vec<Ty> = fields
                         .iter()
-                        .map(|f| types::substitute(&f.ty, args, None))
+                        .map(|f| {
+                            if f.ghost {
+                                Ty::UNIT
+                            } else {
+                                types::substitute(&f.ty, args, None)
+                            }
+                        })
                         .collect();
                     let (size, align, offsets) = self.record(Some(ty), &tys);
                     let repr = if size == 0 {
@@ -1338,7 +1344,13 @@ impl<'a> Layouts<'a> {
                 TyDef::Struct { fields, .. } => {
                     let tys: Vec<Ty> = fields
                         .iter()
-                        .map(|f| types::substitute(&f.ty, args, None))
+                        .map(|f| {
+                            if f.ghost {
+                                Ty::UNIT
+                            } else {
+                                types::substitute(&f.ty, args, None)
+                            }
+                        })
                         .collect();
                     self.niche_in(ty, &tys)
                 }
@@ -1802,7 +1814,7 @@ mod tests {
                 TyKind::Con(id, args) => match &tables.tycon(*id).def {
                     TyDef::Struct { fields, .. } => fields
                         .iter()
-                        .map(|f| self.boxes(ty, &types::substitute(&f.ty, args, None)))
+                        .map(|f| !f.ghost && self.boxes(ty, &types::substitute(&f.ty, args, None)))
                         .collect(),
                     _ => Vec::new(),
                 },
@@ -1882,6 +1894,7 @@ mod tests {
             name: name.into(),
             ty: *ty,
             exported: true,
+            ghost: false,
             span: Span::NONE,
         }
     }

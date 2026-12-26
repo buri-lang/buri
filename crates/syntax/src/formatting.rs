@@ -2575,8 +2575,9 @@ impl<'t> Build<'t> {
     /// A field of a struct or a variant, with the comments inside its type.
     fn field_doc(&mut self, f: &FieldDecl) -> Doc<'t> {
         let ex = if f.exported { "export " } else { "" };
+        let gh = if f.ghost { "ghost " } else { "" };
         let name = self.tree().name(f.name);
-        cat(vec![text(format!("{ex}{name}: ")), self.type_doc(f.ty)])
+        cat(vec![text(format!("{ex}{gh}{name}: ")), self.type_doc(f.ty)])
     }
 
     // -- statements --------------------------------------------------------
@@ -3982,8 +3983,9 @@ fn expr_prec(t: &Tree, e: ExprId) -> u8 {
 
 pub fn field_decl(t: &Tree, f: &FieldDecl) -> String {
     format!(
-        "{}{}: {}",
+        "{}{}{}: {}",
         if f.exported { "export " } else { "" },
+        if f.ghost { "ghost " } else { "" },
         t.name(f.name),
         type_text(t, f.ty)
     )
