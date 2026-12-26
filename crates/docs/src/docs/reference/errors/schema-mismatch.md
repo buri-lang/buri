@@ -16,9 +16,4 @@ reproduction: none
 # proto-message: Route
 ```
 
-A tool with a contract checks the file against the contract's `type_schema`. A
-different `"$schema"`, or a text format header naming another schema or message,
-contradicts it.
-
-Two tools with different contracts reading one file is the same mistake: a file
-has one schema.
+Two tools with different contracts also trigger this error if both read the same file.

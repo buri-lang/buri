@@ -9,16 +9,8 @@ warning: `one` is bound and never used [unused-variable]
   = a binding nothing reads is either a computation whose result is dead or a value that was meant to be wired in and was not
   = fix: use it, or delete the `let`
 
-    An unused local is usually one of three things:
-
-    - A result nobody consumes. Delete the computation, not just the binding.
-    - A leftover from a refactor.
-    - A value you meant to use and forgot to wire in. That's the real bug.
-
-    Decide which before deleting. If the right-hand side does work you need, its
-    value says how that went: check it, pass it on, or return it. If the value
-    was meant to be returned or passed on, finish that instead of silencing the
-    warning.
+    Delete the computation along with the binding if nothing needs its result.
+    If the right-hand side does needed work, check, pass, or return its value.
 
 warning: `two` is bound and never used [unused-variable]
  --> app/two/main.buri:6:9
@@ -44,11 +36,8 @@ error: "//lib/gone" is in no package of this repository [unknown-module]
   |
   = fix: create the file the path names, or correct the path — a module path maps to exactly one file, with no search
 
-    There's no search path and no fallback, so a path never has two candidates.
-
-    Each rule is rooted at a file: a binary at main.buri, a library at lib.buri,
-    a tool at tool.buri and a platform at platform.buri. A missing one is
-    reported where a build file names the rule, or at a binary's own rule.
+    Each rule requires its root file: main.buri for a binary, lib.buri for a
+    library, tool.buri for a tool, and platform.buri for a platform.
 
 warning: `gone` is imported but not used [unused-import]
  --> lib/words/test/words.buri:4:28

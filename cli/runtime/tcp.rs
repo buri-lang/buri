@@ -306,7 +306,7 @@ pub extern "C" fn buri_rt_host_tcp_close(handle: i64) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(miri)))]
 mod tests {
     use super::*;
     use std::net::TcpListener;

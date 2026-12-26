@@ -29,7 +29,7 @@ impl ActionKey {
     /// how one cache entry names another. `None` for anything that isn't 64
     /// hex digits.
     pub fn parse(text: &str) -> Option<ActionKey> {
-        (text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit()))
+        buri_kernel::hashing::is_valid_action_key(text.as_bytes())
             .then(|| ActionKey(text.to_string()))
     }
 

@@ -1,4 +1,4 @@
-//! web/storage — bytes a page keeps across a reload.
+//! web/storage: persistent key-value byte storage in the browser.
 //!
 //! ```buri
 //! from "core/str" import * as str;
@@ -16,15 +16,8 @@
 //! }
 //! ```
 //!
-//! Only `web` offers `Storage`: `WebHost.storage` keeps each value in the
-//! browser's IndexedDB, under the page's origin. Every call waits on the
-//! browser without blocking the page. A test binds `web/storage/testing`'s
-//! in-memory store instead.
-//!
-//! A browser can refuse to store anything. A full quota is `.QuotaExceeded`,
-//! and anything else the browser won't do, such as storage in a private window
-//! or with site data blocked, is `.Refused` with the browser's reason. Neither
-//! stops the program.
+//! `WebHost.storage` persists values in IndexedDB under the page origin. Tests
+//! can bind `web/storage/testing` instead.
 
 from "platform/effect" import { Allocator };
 
@@ -45,8 +38,7 @@ derive Equal, Show for StorageError;
 export enum StorageError {
     /// The origin's storage quota is spent.
     QuotaExceeded,
-    /// The browser won't store anything, with its reason: a private window,
-    /// blocked site data, or no IndexedDB at all.
+    /// The browser refused storage (private window, blocked site data, or no IndexedDB).
     Refused(Str),
 }
 

@@ -852,12 +852,19 @@ impl Syntactic {
 /// A value is counted when any component is, unknown when a component is
 /// unknown and none is counted, and uncounted only when every component is.
 fn join(parts: &[Answer]) -> Answer {
-    if parts.contains(&Answer::Yes) {
-        Answer::Yes
-    } else if parts.contains(&Answer::Unknown) {
-        Answer::Unknown
-    } else {
-        Answer::No
+    use buri_kernel::inline::{join_counted, CountedAnswer};
+    let mapped: Vec<CountedAnswer> = parts
+        .iter()
+        .map(|part| match part {
+            Answer::No => CountedAnswer::No,
+            Answer::Unknown => CountedAnswer::Unknown,
+            Answer::Yes => CountedAnswer::Yes,
+        })
+        .collect();
+    match join_counted(&mapped) {
+        CountedAnswer::No => Answer::No,
+        CountedAnswer::Unknown => Answer::Unknown,
+        CountedAnswer::Yes => Answer::Yes,
     }
 }
 
@@ -1347,7 +1354,15 @@ fn scan_func(
             scan.owned.reset(n);
             scan.used.reset(n);
             scan.plain.reset(n);
-            scan.plain.extend(f.params.iter().copied());
+            // A multi-entry merged tail-call loop does not balance its entries
+            // against each other and only drops unread parameters at entry 0, so
+            // `inline_read` must not omit liveness/drops for its parameters
+            // when an entry reads only uncounted fields of an owned parameter.
+            let multi_entry = match &body.kind {
+                ExprKind::Loop { entries } => entries.len() > 1,
+                _ => false,
+            };
+            (opts.sharing | !multi_entry).then(|| scan.plain.extend(f.params.iter().copied()));
             for (k, p) in f.params.iter().enumerate() {
                 if plan.params.get(k).copied() == Some(ir::Ownership::Own) && scan.is_counted(*p) {
                     scan.owned.insert(*p);

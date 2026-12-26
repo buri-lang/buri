@@ -12,12 +12,11 @@
 | `Str` | an immutable UTF-8 string |
 | `Template` | an interpolated string literal (Section 3.6) |
 
-There is no `null` and no `undefined`. Absence is `Option<T>`.
+Buri has no `null` or `undefined`. Use `Option<T>` for optional values.
 
 ### 5.1.1 Numbers
 
-Everyday code writes `Int` and `Float`; code that cares about size writes an
-exact width.
+Everyday code writes `Int` and `Float`; width-sensitive code writes an exact width:
 
 ```buri wrap=body
 let count: Int = 7; // `I64`, the default integer
@@ -27,19 +26,13 @@ let byte: Byte = 255; // `U8`
 let same: I64 = count;
 ```
 
-These are **aliases**: `Int` and `I64` are the same type and mix freely.
-Diagnostics print whichever spelling the program used. No `struct`, `enum` or
-`type` may take an alias's name or a primitive's, because a type annotation
-always reads it as the built-in type.
+`Int`, `Float`, `Uint`, and `Byte` are built-in aliases for their underlying types. Diagnostics print whichever spelling your code uses. User types cannot shadow primitive or alias names.
 
-**Every integer type holds its whole range on every backend.** On JavaScript,
-widths up to 32 bits are a `number` and wider ones a heap-allocated `BigInt`, so
-hot code that doesn't need the range should use `I32`.
+Every integer type holds its full range on all backends. On JavaScript, types wider than 32 bits use `BigInt`, so use `I32` in hot loops when 32 bits suffice.
 
 #### Literals are polymorphic until they are pinned
 
-A numeric literal can be any integer type (or any float type, for a float
-literal) until inference pins it. If nothing does, it's `Int` or `Float`.
+Inference pins numeric literals to any matching integer or float type, defaulting to `Int` or `Float`:
 
 ```buri
 # fn takesU16(n: U16): U16 {
@@ -56,10 +49,7 @@ literal) until inference pins it. If nothing does, it's `Int` or `Float`.
 # }
 ```
 
-This applies to *literals only*: `a + b` still requires `a` and `b` to have the
-same type.
-
-**A literal that doesn't fit its type is a compile error:**
+This rule applies to literals only; variables in `a + b` must already share a type. Out-of-range literals fail at compile time:
 
 ```buri wrap=body
 let x: U8 = 300; // ERROR: 300 is not representable in `U8`
@@ -68,13 +58,11 @@ let z: U32 = -1; // ERROR: -1 is not representable in `U32`
 let w: U64 = 18_446_744_073_709_551_615; // fine
 ```
 
-There are no literal suffixes like `5u8`. To change a value's type, use a
-conversion method (Section 6.2.1).
+Literals have no type suffixes. Use conversion methods to change a value's type (Section 6.2.1).
 
 #### Generic numeric code
 
-Generic arithmetic uses the operator traits of Section 5.12: `Add`, `Subtract`,
-`Multiply`, `Divide`, `Remainder`, `Negate`, `Ordered`.
+Generic arithmetic uses the operator traits in Section 5.12 (`Add`, `Subtract`, `Multiply`, `Divide`, `Remainder`, `Negate`, `Ordered`) and the integer traits in Section 6.2.2 (`Bounded`, `Checked`, `Wrapping`, `Saturating`):
 
 ```buri sig
 fn total<N: Add>(zero: N, xs: [N]): N;
@@ -82,13 +70,9 @@ fn total<N: Add>(zero: N, xs: [N]): N;
 fn clamp<N: Ordered>(lo: N, hi: N, x: N): N;
 ```
 
-No bound is privileged. Integer-specific operations are ordinary traits too:
-`Bounded`, `Checked`, `Wrapping`, and `Saturating` (Section 6.2.2).
-
 ### 5.2 Unit
 
-The unit type and its only value are both `()`. Functions called only for their
-effect return it.
+The unit type and its sole value are both `()`. Functions called only for effects return `()`:
 
 ```buri
 # from "core/io" import * as io;
@@ -101,7 +85,7 @@ fn log<C: Stdout>(ctx: C, msg: Str): () {
 
 ### 5.3 Tuples
 
-Tuples have arity 2 or more. `(T)` is a parenthesized type, not a 1-tuple.
+Tuples hold two or more elements. `(T)` is a parenthesized type rather than a 1-tuple:
 
 ```buri wrap=body
 let pair: (Int, Str) = (1, "one");
@@ -109,11 +93,11 @@ let first = pair.0;
 let (n, name) = pair;
 ```
 
-`0.1` lexes as a float, so nested access needs parentheses: `(t.0).1`.
+Parenthesize nested tuple access (`(t.0).1`) because `0.1` lexes as a float.
 
 ### 5.4 Arrays
 
-`[T]` is an immutable, densely packed sequence of `T`.
+`[T]` is an immutable, densely packed sequence. Indexing returns `Option<T>` and never goes out of bounds:
 
 ```buri wrap=body
 let xs: [Int] = [1, 2, 3];
@@ -121,22 +105,15 @@ let n = xs.length(); // pure: no allocation
 let maybe = xs[0]; // Option<Int>, not Int
 ```
 
-**Indexing yields `Option<T>`**, so it can't go out of bounds.
-
-An array literal needs no allocator. An operation whose result length depends on
-runtime data, like `map`, `filter`, `concat`, `sort` or `range`, needs an
-`Allocator`.
+Array literals need no allocator. Operations whose output length depends on runtime data (`map`, `filter`, `concat`, `sort`, `range`) require an `Allocator`.
 
 ### 5.5 No records
 
-There are no anonymous record types. Every product type is a named `struct`, and
-every type, including trait conformance, is nominal. There is no row
-polymorphism.
+Buri has no anonymous record types or row polymorphism. Every product type is a nominal `struct`.
 
 ### 5.6 Structs
 
-Two structs with identical fields are different types. Fields are
-**module-private unless exported**:
+Two structs with identical fields are distinct types. Struct fields are module-private unless marked `export`:
 
 ```buri
 # struct UserId(Str);
@@ -161,7 +138,7 @@ fn examples(id: UserId, name: Str, passwordHash: Str, hash: Str): F64 {
 }
 ```
 
-Tuple-struct fields are exported the same way:
+Tuple-struct fields export the same way:
 
 ```buri
 struct Meters(export F64); // the F64 is readable as `m.0` anywhere
@@ -169,9 +146,9 @@ struct Meters(export F64); // the F64 is readable as `m.0` anywhere
 struct UserId(Str); // the Str is readable only in this module
 ```
 
-A tuple-struct declaration ends with `;`; a record struct doesn't.
+Tuple-struct declarations end with `;`; record structs do not.
 
-A literal may leave out a field declared `Option<...>`; it becomes `.None`.
+A struct literal may omit fields whose declared type is `Option<...>` (or an alias to it). Omitted optional fields default to `.None`:
 
 ```buri
 struct World {
@@ -188,15 +165,9 @@ fn given(): World {
 }
 ```
 
-The declared type decides, not the instantiation. A field declared `Maybe`,
-where `type Maybe = Option<Str>`, may be left out. A field declared `T` in
-`struct S<T>` may not, even in `S<Option<Int>>`. A left-out `Option<Option<T>>`
-is the *outer* `.None`.
+Generic fields like `T` in `struct S<T>` cannot be omitted even when instantiated as `Option<Int>`. An omitted `Option<Option<T>>` defaults to the outer `.None`. A spread (`World { ..base }`) copies omitted fields from `base`.
 
-A spread fills every field the literal doesn't write, so `World { ..base }` takes
-`hello` from `base` rather than resetting it.
-
-The type name may be left out where the expected type is known:
+You may omit the struct name when the expected type is known from a `let` annotation, call argument, field value, match arm, or return type:
 
 ```buri
 struct World {
@@ -222,27 +193,13 @@ fn result(): World {
 }
 ```
 
-The type comes from an annotated `let`, a call argument, a field value, a match
-arm, or a function's result; it is never inferred from the fields. Without one,
-or when the expected type is an enum, a primitive, or a generic struct with an
-unsettled type argument, the literal is `untyped-struct-literal`.
+Buri never infers a struct type from field names alone. Missing or non-struct expected types produce `untyped-struct-literal`. Braces parse as a struct literal when `{` is followed by `..` or `name :`, and as a block otherwise.
 
-Braces are a literal when `{` is followed by `..` or `name :`, and a block
-otherwise. So `World { hi }` and `{}` need their type name, while
-`{ hi: hi, hello }` doesn't.
-
-Outside the declaring module you can't read, write or match a private field, so
-you can't build such a struct from scratch. Functional update still works:
-`User { ..u, name: "new" }` compiles anywhere, while a literal naming
-`passwordHash` compiles only in the declaring module.
-
-There is no `opaque` modifier: a struct with no exported fields already hides its
-representation.
+Outside the declaring module, callers cannot read, write, match, or construct private fields. Functional update (`User { ..u, name: "new" }`) still works on exported fields. A struct with no exported fields hides its representation without an `opaque` modifier.
 
 ### 5.7 Enums
 
-Enums are Rust-style sum types. Variants may be nullary, tuple-like, or
-record-like, mixed freely.
+Enums are sum types supporting nullary, tuple, and record variants:
 
 ```buri name=shape
 enum Shape {
@@ -257,17 +214,11 @@ enum Tree<T> {
 }
 ```
 
-Every type can be built. `enum Never {}`, `struct Loop { next: Loop }`, and types
-that only hold each other are the `unconstructible-type` error.
-`enum Wrap { W(Option<Wrap>) }` is fine, because `.W(.None)` is a value.
-A type that contains itself at bigger arguments, like `Grow<Option<T>>` inside
-`Grow<T>`, is the `endless-type` error: it would need endless instantiations.
+Every type must be inhabitable. Empty enums (`enum Never {}`) and non-terminating cycles (`struct Loop { next: Loop }`) produce `unconstructible-type`. Self-reference through `Option` (such as `enum Wrap { W(Option<Wrap>) }`) is valid. Growing recursive instantiations (`Grow<Option<T>>` inside `Grow<T>`) produce `endless-type`.
 
-An exported enum exports every variant and payload field; a private one exports
-none. `export` on a variant is the `variant-export` error. To hide a
-representation, use a struct with a private field.
+Exporting an enum exports all of its variants and payload fields. Putting `export` on a variant produces `variant-export`.
 
-Construct a variant with a qualified path or the dot form:
+Construct variants with a qualified path or dot syntax when the expected type is known from a `let` annotation, parameter, return type, or `match` scrutinee:
 
 ```buri wrap=body use=shape
 let a = Shape.Circle(1.0);
@@ -275,10 +226,7 @@ let b: Shape = .Rect { width: 2.0, height: 1.0 };
 let c: Shape = .Empty;
 ```
 
-The dot form needs an expected type: a `let` annotation, a parameter type, the
-function's return type, or a `match` scrutinee's type.
-
-The prelude defines:
+The prelude defines `Option`, `Result`, and `Order`:
 
 ```buri
 enum Option<T> {
@@ -300,8 +248,7 @@ enum Order {
 
 #### 5.7.1 `Result` is must-use
 
-**A `Result` may not be discarded**, whether by a `_` anywhere in a `let`
-pattern or as an expression statement (legal only in test sources):
+Programs cannot discard a `Result` with `_` in a `let` pattern or as an expression statement:
 
 ```buri role=test
 # from "core/fs" import * as fs;
@@ -316,7 +263,7 @@ pattern or as an expression statement (legal only in test sources):
 # }
 ```
 
-Consume it instead:
+Consume it with `?`, `match`, `withDefault`, or `.ignore()`:
 
 ```buri
 # from "core/fs" import * as fs;
@@ -337,13 +284,7 @@ Consume it instead:
 # }
 ```
 
-`ignore` is a method only, so it's greppable, and `buri lint` reports each one as
-`ignored-result`.
-
-The rule follows the type, so a pure function's `Result` is must-use too. So is
-`io.println`'s `Result<(), IoError>`: pipes close and disks fill.
-
-`Option` is **not** must-use (`.notes/non-goals.md`).
+`buri lint` flags `.ignore()` as `ignored-result`. The rule applies to all `Result` values, including pure functions and `io.println`. `Option` is not must-use.
 
 ### 5.8 Function types
 
@@ -361,8 +302,7 @@ type Thunk = fn() => ();
 type Parser = fn(Str) => Result<Config, ParseError>;
 ```
 
-The `fn` keyword keeps `(A, B)` unambiguously a tuple. Function types are
-rank-1: there are no polymorphic function *values*.
+The `fn` keyword distinguishes function types from tuples. Function types are rank-1; values cannot be polymorphic.
 
 ### 5.9 Type aliases
 
@@ -372,20 +312,11 @@ type UserId = Str;
 type Handler<T> = fn(T) => Result<(), Str>;
 ```
 
-Aliases are transparent: `UserId` and `Str` are the same type. For a distinct
-type, use a tuple struct: `struct UserId(Str);`.
-
-Aliases export, import and re-export like any declaration (Section 4.2), and
-expand in the declaring module, so `type Handle = LocalStruct` means the same
-everywhere.
-
-An alias that reaches itself, directly or through other aliases in any module, is
-`circular-type-alias`. Two aliases reaching the same type by different routes
-aren't a cycle. Write recursive types with a struct or enum.
+Type aliases are transparent (`UserId` and `Str` are the same type). Use a tuple struct (`struct UserId(Str);`) for a distinct type. Aliases expand in their declaring module and follow normal export rules (Section 4.2). Self-referential aliases produce `circular-type-alias`.
 
 ### 5.10 Generics
 
-Type parameters go in angle brackets:
+Declare type parameters in angle brackets:
 
 ```buri sig
 # from "platform/effect" import { Allocator, Stdout };
@@ -399,7 +330,7 @@ fn map<A, B, C: Allocator>(ctx: C, xs: [A], f: fn(A) => B): [B];
 fn tee<T, C: Stdout>(ctx: C, x: T): T;
 ```
 
-**Bounds** name traits a type argument must satisfy, joined with `+`:
+Join trait bounds with `+`:
 
 ```buri sig
 # from "platform/effect" import { Allocator };
@@ -409,20 +340,11 @@ fn largest<T: Ordered>(xs: [T]): Option<T>;
 fn report<T: Ordered + Show, C: Allocator>(ctx: C, xs: [T]): Str;
 ```
 
-A generic body may call only the bounds' methods, like `x.compare(y)`. Pass any
-other operation as a function: `sortBy(xs, cmp)`.
+Generic bodies may call only methods declared by their bounds. Pass other operations as function parameters.
 
-A type argument nothing determines, like `T` in `sized(.None)`, is `()`, and
-`()` must satisfy the bounds too. Where it doesn't, the call is
-`undetermined-bounded-type`; write the type out: `sized<Box>(.None)`.
+Unconstrained type arguments default to `()`, which must satisfy any bounds or trigger `undetermined-bounded-type`. Recursive calls with growing type arguments (directly or through trait methods) produce `endless-function`.
 
-A generic function that calls itself at bigger type arguments, like
-`nest(Option.Some(x))` inside `nest<T>`, is the `endless-function` error: it
-would need endless instantiations. A trait method counts as a call to the
-`impl` it runs, so `x.grow()` inside `step<T>` calls `Boxed<U>`'s `grow` at
-`T = Boxed<U>`, and that `grow` calling `step(Boxed { value: self })` is one too.
-
-Explicit type arguments go on the expression:
+Supply explicit type arguments on expressions:
 
 ```buri
 # from "core/list" import * as list;
@@ -440,17 +362,9 @@ Explicit type arguments go on the expression:
 
 ### 5.11 Equality and ordering
 
-**Equality is structural.** `a == b` compares struct fields in declaration
-order, an enum's variant and payload, and arrays and tuples element-wise, all
-the way down.
+Equality is structural across struct fields, enum variants, arrays, and tuples. Buri has no references or referential equality (Section 8.1). Model identity explicitly with a wrapper type like `struct NodeId(U64)`.
 
-There are no references, so there is no referential equality; the runtime may
-share or copy equal values freely (Section 8.1). Carry identity as data:
-`struct NodeId(U64)`.
-
-`==` and `!=` call `Equal.equal`; `<` `<=` `>` `>=` call `Ordered.compare`
-(Section 5.12.4), except at a float. Primitives, and arrays and tuples of types that have them,
-satisfy both. Your structs and enums opt in:
+`==` and `!=` call `Equal.equal`. `<`, `<=`, `>`, and `>=` call `Ordered.compare` (Section 5.12.4), except on floats. Primitives, arrays, and tuples implement both; structs and enums opt in:
 
 ```buri
 derive Equal, Ordered for Version;
@@ -465,31 +379,16 @@ fn same(): Bool {
 }
 ```
 
-Function types and `Template` have no `Equal`, so comparing them is a compile
-error.
+Function types and `Template` do not implement `Equal`.
 
-- **A derived `Equal` is an equivalence relation, as is float `==`.** Since
-  `NaN == NaN` (Section 6.2), a struct holding a `NaN` equals any copy of itself.
-- **A float's `compare` is a total order**, `-inf < … < -0.0 == 0.0 < … < inf <
-  NaN`, so sorts and `OrderedMap` keys don't depend on input order. It agrees
-  with `==`: the two zeros are `.Equal`, and every `NaN` is `.Equal` to every
-  other, whatever its sign or payload. So `Map` and `OrderedMap` hold the same
-  keys. That's where it parts from IEEE-754's `totalOrder`, which orders zeros
-  and `NaN`s by sign: the sign of a `NaN` that arithmetic makes depends on the
-  CPU. A derived `Ordered` orders a float field the same way. The operators `<`
-  `<=` `>` `>=` stay IEEE-754's at a float, behind an `Ordered` bound too
-  (Section 6.2).
-- **A hand-written `impl Equal` need not be structural.** Nothing checks it's an
-  equivalence, so a case-insensitive `Str` wrapper is possible, and so is a
-  broken one.
-- **`Str` orders by Unicode scalar value**, the unit `length` counts and `charAt`
-  returns. That's UTF-8 byte order, not JavaScript's UTF-16 order, on every
-  backend, and `sort`, `OrderedMap<Str, _>` and `core/order`'s `str` all use it.
-  `Char` orders by scalar value. There is no locale-aware comparison.
+- Derived `Equal` is an equivalence relation. Float `==` treats `NaN == NaN` as `true` (Section 6.2).
+- Float `compare` defines a total order (`-inf < ... < -0.0 == 0.0 < ... < inf < NaN`) so `Map` and `OrderedMap` agree on keys. Float comparison operators (`<`, `<=`, `>`, `>=`) keep IEEE-754 behavior (Section 6.2).
+- Hand-written `impl Equal` need not be structural or an equivalence relation.
+- `Str` and `Char` order by Unicode scalar value (UTF-8 byte order) across all backends, without locale-aware collation.
 
 ### 5.12 Traits
 
-A trait is an interface: a named set of method signatures.
+A trait declares a named set of method signatures:
 
 ```buri
 # from "platform/effect" import { Allocator };
@@ -503,21 +402,15 @@ trait Show {
 }
 ```
 
-`Self` is the implementing type. Trait methods take an untyped `self` first, like
-any method (Section 6.7.1).
-
-An `effect` trait is an ordinary trait whose implementors fall under the `ctx`
-rule of Section 10.2.
+`Self` refers to the implementing type. Trait methods take an untyped `self` first (Section 6.7.1). An `effect` trait follows the `ctx` rules in Section 10.2.
 
 #### 5.12.1 Conformance is nominal
 
-A type satisfies a trait only where an `impl` or `derive` says so, never by having
-matching methods. Checking `T: Ordered` is one lookup keyed by `(trait, type)`: no
-coherence pass, orphan rule, or instance search.
+A type satisfies a trait only through an explicit `impl` or `derive`. Conformance checks look up `(trait, type)` directly.
 
 #### 5.12.2 `impl`
 
-`impl Trait for Type` declares conformance and supplies the methods.
+`impl Trait for Type` implements a trait in the type's defining module:
 
 ```buri
 # struct Version {
@@ -535,15 +428,9 @@ impl Ordered for Version {
 }
 ```
 
-Its methods share a namespace with the type's own (Section 6.7.3), but are never
-`export`ed. Like any `impl`, it lives in the type's defining module, so you can't
-implement a trait for someone else's type.
+Trait methods share a namespace with inherent methods (Section 6.7.3) and are never marked `export`. Method signatures must match the trait with `Self` substituted by the implementing type.
 
-A supplied method's signature, including its type parameters and their bounds,
-must match the trait's with `Self` read as the implementing type. So `compare`
-may write `Version` or `Self` for `other`.
-
-A bound on an `impl`'s type parameter is a condition:
+Bounds on `impl` type parameters make conformance conditional:
 
 ```buri
 # from "platform/effect" import { Clock };
@@ -565,9 +452,7 @@ impl<C: Clock> Clock for Delayed<C> {
 }
 ```
 
-`Delayed<C>` is a `Clock` only where `C` is one. Every place that asks for a
-`Clock`, a bound or a `context { Clock: ... }` binding, checks the condition
-too, so `Delayed<Str>` is rejected there.
+`Delayed<C>` satisfies `Clock` only when `C` satisfies `Clock`.
 
 #### 5.12.3 `derive` generates the implementation
 
@@ -579,60 +464,13 @@ derive Equal, Ordered, Show for Version;
 # }
 ```
 
-`derive` generates methods structurally, over fields and variants in declaration
-order. It works for `Equal`, `Ordered`, `Show`, `Hash`, `ToJson`, `FromJson`, and
-the operator traits, and fails if a field's type doesn't satisfy the trait.
-Each field goes through its own type's implementation, so a field whose `Show`
-is written by hand prints the way that `impl` says, inside any derived type.
+`derive` generates structural implementations in field and variant declaration order. It supports `Equal`, `Ordered`, `Show`, `Hash`, `ToJson`, `FromJson`, and the operator traits, delegating each field to its own implementation.
 
-`ToJson` and `FromJson` can *only* be derived; a hand-written one would apply to
-the type alone but not where it's nested. `core/json` documents the JSON
-mapping.
+`ToJson`, `FromJson`, `Flags`, and `Index` can only be derived:
 
-`derive Flags` stores a struct whose fields are all `Bool` as one unsigned word
-with a bit per field: a `U8` up to 8 fields, then `U16`, `U32` and `U64`, and
-at most 64. Fields still read as `x.read` and update as `Access { ..x, read:
-true }`. The `Flags` trait in `core/flags` adds the set operations, and
-`flags.none` and `flags.all` build the two ends:
-
-```buri
-# from "core/flags" import * as flags;
-# from "core/flags" import { Flags };
-
-derive Flags, Equal, Ordered, Show for Access;
-struct Access {
-    read: Bool,
-    write: Bool,
-}
-
-# fn demo(): Bool {
-    let editor = Access { ..flags.none<Access>(), write: true };
-    editor.union(flags.all<Access>()).count() == 2
-# }
-```
-
-`Equal`, `Ordered` and `Hash` compare the word, ordering as a plain struct's
-derived `Ordered` does. `Show`, `ToJson` and `FromJson` read and write the plain
-struct. `Flags` can only be derived.
-
-`derive Index` marks a tuple struct over one unsigned integer, `U8` to `U64`, as
-a position. It adds no methods. `core/indexset`'s `IndexSet<K>` reads the
-number, and holds each member as one bit:
-
-```buri
-# from "core/indexset" import * as indexSet;
-# from "core/indexset" import { Index, IndexSet };
-# from "platform/effect" import { Allocator };
-
-derive Index, Equal for Slot;
-struct Slot(U32);
-
-# fn demo<C: Allocator>(ctx: C): Bool {
-    indexSet.of(ctx, [Slot(3), Slot(70)]).has(Slot(70))
-# }
-```
-
-`Index` can only be derived.
+- `ToJson` and `FromJson` map structs and enums to JSON (see `buri docs core/json`).
+- `derive Flags` packs an all-`Bool` struct (up to 64 fields) into a single unsigned integer (`U8` through `U64`) with set operations from `core/flags`.
+- `derive Index` marks a single-field unsigned integer tuple struct (`U8` through `U64`) for bitset storage in `core/indexset`.
 
 #### 5.12.4 Operators are trait methods
 
@@ -647,7 +485,7 @@ struct Slot(U32);
 | `a == b`, `a != b` | `Equal.equal` |
 | `a < b`, `a <= b`, `a > b`, `a >= b` | `Ordered.compare` |
 
-That makes newtypes work:
+Operators work on newtypes that derive or implement the traits:
 
 ```buri
 derive Add, Subtract, Ordered, Show for Meters;
@@ -661,7 +499,7 @@ struct Meters(F64);
 # }
 ```
 
-A derived operator works field by field, so every field's type needs the trait:
+Derived operators apply field by field:
 
 ```buri
 derive Add, Equal for Point;
@@ -675,15 +513,10 @@ struct Point {
 # }
 ```
 
-**An operator can't allocate or perform an effect**, since `a + b` has nowhere to
-pass a context. Matrix addition allocates, so it's `a.add(ctx, b)`, not
-`a + b`.
+Operators cannot allocate or perform effects because they take no `ctx` parameter. Use a method like `a.add(ctx, b)` for effectful operations.
 
 #### 5.12.5 What traits deliberately lack
 
-No blanket implementations, associated types, `where` clauses, supertraits, trait
-objects, or dynamic dispatch. Each would turn resolution from a lookup into a
-search. Generic bodies are typechecked once, with bounds verified at each call
-site, then monomorphized.
+Buri omits blanket implementations, associated types, `where` clauses, supertraits, trait objects, and dynamic dispatch. The compiler typechecks generic bodies once, verifies bounds at each call site, and monomorphizes.
 
 ---

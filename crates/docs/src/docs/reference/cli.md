@@ -1,47 +1,32 @@
 # The CLI
 
-One binary builds, runs, tests, formats, lints, generates build files, queries
-the graph, serves this documentation and hosts the language server. The only
-configuration is [`repo-config.md`](./build/repo-config.md).
+The `buri` binary builds, runs, tests, formats, lints, generates build files, queries the graph, serves documentation, and hosts the language server.
 
-Each command's synopsis and flag table come from the code that dispatches it, so
-they always match the binary. This page covers what every command shares.
+Configure a repository in [`REPO.buri`](./build/repo-config.md). Run `buri docs cli <command>` for a command's synopsis and flags.
 
 ## Naming targets
 
-Target arguments take labels and patterns: `//lib/money`, `//cmd/server`,
-`//lib/...`, `//...`. A label names a package and every target in it. With no
-argument a command covers `//...`; your current directory never changes what a
-command means. Commands can run concurrently.
+Commands accept labels and patterns such as `//lib/money`, `//cmd/server`, `//lib/...`, and `//...`. A label selects every target in that package. Omitting targets defaults to `//...` from any working directory. Commands run safely in parallel.
 
-`buri format` also takes a path, since it formats files no build file declares.
+`buri format` also accepts file paths.
 
 ## The two global flags
 
-`--color=never` drops the ANSI escapes. `--error-format=json` prints diagnostics
-as one JSON object per line, and implies `--color=never`. Every other flag
-belongs to one command, and its page lists it.
+`--color=never` disables ANSI escapes. `--error-format=json` prints one JSON diagnostic per line and implies `--color=never`. Every other flag belongs to a single command.
 
 ## Exit codes
 
-`0` success · `1` the thing you asked about is wrong · `2` the thing you asked
-*with* is wrong.
+| Code | Meaning |
+|---|---|
+| `0` | Success. |
+| `1` | Input error (compile error, lint finding, failing test, or syntax error). |
+| `2` | Invocation error (unknown flag, unmatched target pattern, or stdout write error). |
 
-A lint finding, compile error, failing test or syntax error in a source or a
-build file exits `1`. `2` means the run never started: a target pattern that
-names nothing, or an unknown flag.
-
-When the reader of stdout goes away, as in `buri test | head -1`, the command
-stops at once and silently, killed by `SIGPIPE` like any Unix tool. Shells
-report that as `141`. A program `buri` builds isn't killed: its print answers
-`.Err`, on every backend.
-
-Any other failed write to stdout, such as a full disk, prints
-`error: cannot write to stdout: …` and exits `2`.
+A closed stdout pipe (such as `buri test | head -1`) ends `buri` with `SIGPIPE` (exit `141`). Compiled Buri programs return `.Err` instead.
 
 ## Diagnostics
 
-Every diagnostic answers four questions in the same order:
+Diagnostics report the source span, expected and actual types on mismatches, and a `fix`:
 
 ```
 error: expected `I32`, found `I64`
@@ -56,24 +41,11 @@ error: expected `I32`, found `I64`
   = fix: convert explicitly with `.toI32()?`, which returns a `Result<I32, RangeError>` because not every `I64` fits
 ```
 
-| | |
-|---|---|
-| **where** | the span, as a caret under the source line |
-| **expected** | what the language required there |
-| **actual** | what the source says instead |
-| **fix** | the edit that resolves it |
-
-An error that isn't a mismatch, like a duplicate declaration, drops `expected`
-and `actual`. Every diagnostic has a `fix`.
-
-Every compile error carries a code in brackets after the message, and every code
-has a page: `buri docs error <code>` reads one, `buri docs error` lists them.
-Each page holds a program that provokes the error. `buri lint` findings carry
-codes too.
+Compile errors and lint findings include a bracketed code. Run `buri docs error <code>` for details and reproductions, or `buri docs error` to list all codes.
 
 ### `--error-format=json`
 
-One JSON object per diagnostic, one per line, on stderr:
+Prints one JSON object per diagnostic on stderr:
 
 ```
 buri build //... --error-format=json
@@ -83,16 +55,15 @@ buri build //... --error-format=json
 {"severity":"error","message":"this `match` does not cover `.Empty`","location":{"file":"cmd/shapes/main.buri","line":8,"column":3,"endLine":11,"endColumn":4,"text":"  match (s) {","label":"not covered"},"fix":"add an arm for `.Empty`, or a `_` arm for everything left","notes":["every `match` must cover its scrutinee's type"],"related":[]}
 ```
 
-| Field | |
+| Field | Description |
 |---|---|
-| `severity` | `error`, `warning`, or `note` |
-| `message` | the one-line summary |
-| `code` | the lint name, on lint findings only |
-| `location` | `file`, `line`, `column`, `endLine`, `endColumn`, the source `text` of that line, and an optional `label`. `null` where the diagnostic is about the invocation rather than a place in a file |
-| `expected`, `actual` | present on a mismatch |
-| `notes` | background, in order |
-| `fix` | the edit to make. Always present |
-| `related` | other locations, each shaped like `location` |
+| `severity` | `error`, `warning`, or `note`. |
+| `message` | One-line summary. |
+| `code` | Lint name (lint findings only). |
+| `location` | `file`, `line`, `column`, `endLine`, `endColumn`, `text`, and optional `label` (`null` for invocation errors). |
+| `expected`, `actual` | Present on type mismatches. |
+| `notes` | Ordered background notes. |
+| `fix` | Suggested edit (always present). |
+| `related` | Additional locations matching `location`. |
 
-Lines are independent, so you can stream them. A missing field means "not
-applicable".
+Omitted fields do not apply.

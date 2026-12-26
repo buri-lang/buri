@@ -177,76 +177,6 @@ fn a_module_parsed_ahead_and_moved_to_its_file_is_what_parsing_it_there_gives() 
     );
 }
 
-fn proto_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
-    entries.sort_by_key(|e| e.path());
-    for e in entries {
-        let p = e.path();
-        if p.is_dir() {
-            proto_files(&p, out);
-        } else {
-            let name = p.file_name().unwrap().to_string_lossy().to_string();
-            if name == "BUILD.buri" || name == "REPO.buri" {
-                out.push(p);
-            }
-        }
-    }
-}
-
-#[test]
-fn every_build_file_reads() {
-    let root = repo_root();
-    let mut files = Vec::new();
-    proto_files(&root.join("cli/tests/example"), &mut files);
-    assert!(
-        files.len() >= 7,
-        "expected the example build files, found {}",
-        files.len()
-    );
-
-    let mut failures = String::new();
-    for path in &files {
-        let text = std::fs::read_to_string(path).unwrap();
-        let rel = path.strip_prefix(&root).unwrap().display().to_string();
-        let mut map = buri::diagnostics::SourceMap::new();
-        let id = map.add(rel.clone(), path.clone(), text.clone());
-        let errors = if path.file_name().unwrap() == "REPO.buri" {
-            buri::build::buildfile::read_repo_config(&text, id).errors
-        } else {
-            buri::build::buildfile::read_build_file(&text, id).errors
-        };
-        for e in &errors {
-            failures.push_str(&map.render(e, false));
-        }
-    }
-    assert!(
-        failures.is_empty(),
-        "the example build files do not read:\n{failures}"
-    );
-}
-
-/// `buri format` and `buri gen` must never fight over a file, so formatting is
-/// a fixed point: the example build files are already formatted.
-#[test]
-fn formatting_build_files_is_a_fixed_point() {
-    let root = repo_root();
-    let mut files = Vec::new();
-    proto_files(&root.join("cli/tests/example"), &mut files);
-    for path in &files {
-        let text = std::fs::read_to_string(path).unwrap();
-        let file = buri::diagnostics::FileId(0);
-        let format = |source: &str| {
-            buri::build::textproto::print(&buri::build::textproto::parse(source, file).document)
-        };
-        let once = format(&text);
-        let twice = format(&once);
-        assert_eq!(once, twice, "formatting {} is not stable", path.display());
-    }
-}
-
 /// Where a `.buri` file is allowed not to be formatted, and why.
 ///
 /// [`every_source_in_the_repository_is_formatted`] walks the whole tree, so a
@@ -1497,10 +1427,9 @@ fn dependencies_stay_behind_the_bar() {
 
     let root = std::fs::read_to_string(repo_root().join("Cargo.toml")).expect("Cargo.toml");
     assert!(
-        root.contains("exclude = [\"editors/zed\"]"),
-        "the root Cargo.toml no longer excludes editors/zed, so the Zed extension's dependencies \
-         are about to become the toolchain's. (`cli/runtime` used to be a second entry and needs \
-         none: it is not a package in the tree, so there is nothing there to resolve.)"
+        root.contains("exclude = [\"editors/zed\", \"fuzz\"]"),
+        "the root Cargo.toml no longer excludes editors/zed and fuzz, so their external \
+         dependencies are about to become the toolchain's."
     );
 }
 

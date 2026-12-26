@@ -6,7 +6,8 @@ error: `Secret<Str>` does not implement `Ordered` [missing-impl]
    |
    = fix: `Secret<Str>` comes from `core/secret`, which leaves out `Ordered`: `buri docs core/secret` says what to use instead
 
-     A context binding and a bound both ask for an impl. Having the right
-     methods isn't enough: a type conforms only once an impl says so. That's why
-     a test double is a struct plus an impl block.
+     Write an explicit impl block for the trait or effect. Matching method
+     signatures alone do not satisfy a bound.
+
+     Toolchain types follow the same rule:
 

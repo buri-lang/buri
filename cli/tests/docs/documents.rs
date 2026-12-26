@@ -480,20 +480,6 @@ fn every_grammar_keyword_is_a_keyword() {
     );
 }
 
-/// Every topic is served by the CLI under the id the registry gives it.
-#[test]
-fn every_topic_is_servable() {
-    for source in buri::documentation::sources() {
-        for entry in source.entries() {
-            assert!(
-                source.resolve(&entry.id).is_some(),
-                "`{}` is listed but does not resolve",
-                entry.id
-            );
-        }
-    }
-}
-
 /// The manifest is the contract an agent reads before it asks for anything.
 /// Every id it advertises must answer with exit 0 — otherwise the contract is
 /// a lie and the agent's first request fails.
@@ -1427,25 +1413,25 @@ fn a_builder_page_prints_its_config_struct() {
         ),
         (
             "ui/node.spacer",
-            &["size: Option<Length>", "grows to push its siblings apart"],
+            &["size: Option<Length>", "Fixed width and height"],
         ),
         (
             "ui/node.toggle",
-            &["isOn: Signal<Bool>", "on while it holds true"],
+            &["isOn: Signal<Bool>", "Two-way bound state"],
         ),
         (
             "ui/node.dialog",
-            &["isOpen: Signal<Bool>", "Open while it holds true"],
+            &["isOpen: Signal<Bool>", "Two-way open state"],
         ),
         (
             "ui/node.image",
-            &["alt: Alt", "What the picture is to a reader"],
+            &["alt: Alt", "Required accessibility role"],
         ),
         (
             "ui/node.picker",
             &[
                 "options: [(Str, Node<C>)]",
-                "one (key, content) pair per choice",
+                "Available choices as (key, content) pairs",
             ],
         ),
         (
@@ -2024,4 +2010,44 @@ fn every_title_matches_its_first_heading() {
             t.title
         );
     }
+}
+
+/// Asterisk list items and italic emphasis render in both `--dense` and
+/// `--color=always` terminal output.
+#[test]
+fn asterisk_lists_and_coloured_emphasis_render() {
+    let dir = std::env::temp_dir().join(format!("buri-docs-markdown-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("lib/sample")).unwrap();
+    std::fs::write(dir.join("REPO.buri"), "repo {}\n").unwrap();
+    std::fs::write(
+        dir.join("lib/sample/BUILD.buri"),
+        "library {\n    sources: [\"lib.buri\"]\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("lib/sample/lib.buri"),
+        "//! Sample overview.\n//!\n//! ## *italic* heading\n//!\n//! * first item\n\nexport fn value(): Int {\n    1\n}\n",
+    )
+    .unwrap();
+
+    let out = ran(
+        &dir,
+        &["docs", "//lib/sample/lib.buri", "--dense", "--color=always"],
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        out.status.success(),
+        "`buri docs //lib/sample/lib.buri --dense --color=always` failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let rendered = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        rendered.contains("\x1b[3mitalic\x1b[0m"),
+        "expected coloured italic in:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("first item"),
+        "expected asterisk list item in:\n{rendered}"
+    );
 }

@@ -12,8 +12,7 @@ error: `http://json-schema.org/draft-07/schema#` is not JSON Schema 2020-12 [jso
  --> lib/deploy/regions.schema.json:2:16
 ```
 
-Drafts disagree on keywords: `items` holding a list is a tuple in draft 7 and
-an error in 2020-12. Moving a draft-07 schema is mostly renaming:
+Common Draft 7 to 2020-12 keyword renames:
 
 | Draft 7                   | 2020-12                                    |
 |---|---|

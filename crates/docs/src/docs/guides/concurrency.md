@@ -1,11 +1,8 @@
 # Tasks and actors
 
-Two modules cover concurrency. `core/tasks` runs a piece of a program more than
-once at a time, and runs work in the background. `core/actor` keeps state that
-outlives one call. Both carry `Tasks` in their bounds, because running a
-program's own work concurrently is authority like any other.
+Use `core/tasks` for parallel and background work, and `core/actor` for state that outlives a single call.
 
-## `parallel` runs a list of work
+## Running work in parallel
 
 ```buri run
 from "core/io" import * as io;
@@ -32,35 +29,18 @@ export fn main(host: NativeHost): Result<(), Str> {
 0:5 1:2 2:5
 ```
 
-The results come back **in the items' order**, whatever order the work finished
-in, and each call gets the item's own index.
+`tasks.parallel` returns results in input order and passes each item's index to the callback. Every task finishes before `parallel` returns.
 
-The `c` a task receives is the caller's whole context, so a task may do anything
-its caller could and nothing it could not. It arrives as a parameter because a
-lambda may not capture an effect-carrying value
-([effects](../language/effects.md)).
+Each task receives the caller's full context `c` as a parameter because lambdas cannot capture effect-carrying values ([effects](../language/effects.md)).
 
-Every task has finished before `parallel` returns, so nothing outlives the
-context that granted it.
-
-How much actually overlaps is the platform's business, and deliberately not the
-signature's:
-
-| Backend | Today |
+| Backend | Behavior |
 |---|---|
-| JavaScript | Started together and awaited together, so two tasks that *wait* overlap; two that compute do not, because the engine has one thread |
-| Native | Each task on a thread of its own, so waiting and computing both overlap |
+| JavaScript | Starts and awaits tasks together; I/O overlaps, CPU work runs on one thread |
+| Native | Runs each task on its own OS thread; both I/O and CPU work overlap |
 
-Both answer the same list, which is the point of fixing the order.
+## Background work with `scope` and `spawn`
 
-## `scope` and `spawn` run work in the background
-
-A socket that stays open, a retry, a timer. That work is not a list, and
-`parallel` is the wrong shape for it: it starts once and runs beside everything
-else.
-
-`scope` opens a place for it, `spawn` puts one task there, and the scope returns
-once the body and every task spawned into it have finished.
+Use `tasks.scope` and `tasks.spawn` for long-lived or background tasks like open sockets and retries. `scope` returns once its body and every spawned task finish.
 
 ```buri run
 from "core/io" import * as io;
@@ -93,35 +73,14 @@ the timer fired
 the scope is closed
 ```
 
-A task that sleeps is a timer, as long as you hold a scope. Code that holds
-only a context — a callback, a handler — schedules with `after` instead, below.
+- `Scope` holds no context, so lambdas can capture it and handlers can spawn tasks into it later.
+- Libraries expose a function to run; applications open the scope and spawn it.
+- Spawned tasks stop cooperatively when their body returns. An abort exits the whole process ([effects](../language/effects.md)).
+- Native builds run spawned tasks immediately on separate threads. JavaScript builds and `TestTasks` run the body first, then run spawned tasks in rounds until none remain.
 
-**`Scope` is inert.** It holds no context, so a lambda may capture one, and an
-interface can hand a scope to a handler that spawns into it later. That is what
-makes a page work: `mount` returns, `main` returns, and a click still opens a
-socket in the scope the page was built in.
+## Timers with `after` and `cancel`
 
-**A library cannot spawn.** It exposes a `run` and the application spawns it,
-because a scope is the application's to open.
-
-**Stopping is cooperative.** A spawned task can't be cancelled. It ends when its own body
-ends, so a loop stops by finding its socket closed, or by asking an actor
-whether to carry on. An abort is a write to standard error and an exit
-([effects](../language/effects.md)), never something a second task survives.
-
-In a native program, under `buri run` and `--release`, a spawned task starts at
-once, on a thread of its own, while the body keeps running. On JavaScript, and
-in a test that uses the `TestTasks` double, the body runs first, then the scope
-runs what was spawned in rounds, one round for whatever the last one spawned,
-until nothing is waiting. A task spawned *after* the body has
-returned — which on a page is what a handler does — runs on the task that
-spawned it.
-
-## A timer needs no scope
-
-`after` runs a function once a `Duration` has passed and answers at once.
-`cancel` stops it. Both need only `Tasks`, so they work on every platform and
-from any code that holds a context.
+`tasks.after` schedules a function after a `Duration` and returns a handle you can pass to `tasks.cancel`. Both require only `Tasks` and need no scope.
 
 ```buri run
 from "core/io" import * as io;
@@ -163,23 +122,15 @@ tick 2
 tick 3
 ```
 
-`run` gets a context of its own when it fires: the one `after` was called with.
-A periodic tick is a `run` that schedules the next one.
+The callback receives the context passed to `after`. Schedule a periodic tick by calling `after` again inside the callback.
 
-**A pending timer keeps the program running** after `main` returns `.Ok`, until
-it fires or is cancelled — node's event loop rule, on every platform. A `main`
-that answers `.Err`, an abort and `exitWith` end the program at once.
+Pending timers keep the program alive after `main` returns `.Ok`. Returning `.Err`, aborting, or calling `exitWith` exits immediately.
 
-**A timer fires while the program waits.** On JavaScript it's a `setTimeout`.
-A native program fires it on `main`'s thread whenever that thread waits — a
-sleep, a fetch, a `parallel` being joined — and after `main` returns. It never
-interrupts code that is computing.
+On JavaScript, timers use `setTimeout`. On native, timers fire on `main`'s thread while it waits or after `main` returns.
 
-## An actor is a value
+## Actors
 
-An actor is an initial state and a step, and two enums are its protocol: one for
-what you may send, one for what comes back. The state is reachable only through
-the messages the enum declares.
+An actor pairs an initial state with a `step` function and an optional `onStop` hook. Two enums define its request and response protocol.
 
 ```buri name=books
 from "core/actor" import { Actor, Stepped };
@@ -213,21 +164,11 @@ fn ledger<C: Allocator + Stdout + Tasks>(): Actor<C, Int, Ledger, Entered> {
 }
 ```
 
-The step answers a `Stepped`: the state the next message sees, and the answer
-this one gets. A message nobody needs an answer to answers a variant that says
-so — `.Recorded`. `onStop` is an `Option` a literal may leave out, and leaving it
-out means no hook at all.
+`step` returns a `Stepped` value containing the next state and the reply. The actor's `C` bound constrains what `step` and `onStop` can do, fixed at `actor.start` ([effects and capabilities](./effects.md)).
 
-The mailbox holds sixty-four messages and is not configurable. A send runs the
-mailbox down before it answers, so the bound is what limits how much work may
-wait for a driver busy somewhere else.
+Each mailbox holds 64 messages. Keep a step's self-sends at 64 or fewer because the mailbox only drains after the current step finishes.
 
-The one way a program reaches the bound is a step posting to its own actor,
-because nothing drains while a step holds the state. Keep a step's fan-out at
-sixty-four or under: a sixty-fifth message from there waits for room nobody is
-coming to make.
-
-## `sendMessage` and `stop`
+## Sending messages and stopping
 
 ```buri run use=books
 from "core/actor" import * as actor;
@@ -261,15 +202,9 @@ closed at 2355
 after stop: true
 ```
 
-`start` gives the actor a mailbox and answers an `Address`, which is inert data.
-It holds no context, so a lambda may capture one — which is what lets an address
-be a request handler's shared state, or another actor's.
+`actor.start` returns an `Address`. An address holds no context, so lambdas and handlers can capture it.
 
-`stop` closes the mailbox, discards what is still in it, and runs `onStop` once
-with the final state. Every `sendMessage` and second `stop` after that answers
-`.Err(.Stopped)`.
-
-`sendMessage` fails with a `SendError`, which says why:
+`sendMessage` posts a message, drains the mailbox on the caller's task until its reply is ready, and returns the reply. `stop` closes the mailbox, drops queued messages, and runs `onStop` once with the final state.
 
 ```buri
 from "core/actor" import { SendError };
@@ -284,53 +219,13 @@ export fn shown(answer: Result<Int, SendError>): Str {
 }
 ```
 
-**The actor steps on the task that drives it.** `sendMessage` posts, runs the
-mailbox down until its own answer is there, and hands that answer back. `stop`
-closes and then runs the hook. One sender's messages arrive in order, the actor
-steps each message exactly once, and a send sees the state its own message left.
-So an actor is not yet a way to get work done in the background.
-
-Two tasks may send at once. A sender that finds another task stepping the actor
-waits for that step to finish, then gets its own answer, or `.Err(.TimedOut)`
-after thirty seconds. When no other task, timer or I/O is left that could ever
-finish that step, `.Err(.TimedOut)` comes at once.
-
-A step that sends to the actor running it gets `.Err(.WouldDeadlock)` back, and
-so does a task that step started. The state is already out, and waiting for it
-would be waiting for itself, so the send doesn't wait. The message is posted all
-the same, and the loop already running steps it before it puts the state back.
-
-A step that stops the actor running it gets `.Ok(())` at once, and so does a
-task that step started. The mailbox closes right away, dropping anything the
-step sent itself, and `onStop` runs once the step is done, with the state it
-leaves behind.
-
-## Why the state goes behind a mailbox
-
-State threaded through arguments works for as long as there is one call to
-thread it through, and a long-lived program does not have one: a server's
-handler answers and returns, and the next request arrives on a fresh frame.
-
-Behind a mailbox the state is a local of the actor's own loop, and nothing else
-in the program has a name for it. An update is a rebinding rather than a write,
-and the protocol enum is the complete list of what anybody may do to it.
-[Build a web server](./web-server.md) is that shape at work: the handler holds
-an address, not a counter.
-
-## Effects bound what a step may do
-
-`Actor<C, S, M, R>`'s `C` is the caller's context, exactly as `parallel`'s is,
-so a step may do anything the code around it could and nothing more. `ledger`
-above says `C: Allocator + Stdout + Tasks` because its `onStop` prints. One whose
-hook did not print would not name `Stdout`, and nothing a caller binds could add
-it. The bound is settled at `actor.start`, on the context the step will be
-handed ([effects and capabilities](./effects.md)).
+- Concurrent senders wait for the active step to finish, or fail with `.Err(.TimedOut)` after 30 seconds (or immediately if no task can make progress).
+- Sending to an actor from its own step queues the message for the active loop and returns `.Err(.WouldDeadlock)`.
+- Stopping an actor from its own step closes the mailbox immediately, returns `.Ok(())`, and runs `onStop` when the step finishes.
 
 ## Testing
 
-`step` is an ordinary function in a struct field, so a test that wants to know
-what one message does calls it: no mailbox, no address, and no context but the
-one the step itself needs.
+Test an actor's logic directly by calling its `step` function with a test context.
 
 ```buri role=test use=books
 from "core/testing/assert" import * as assert;
@@ -347,19 +242,10 @@ test "a recorded amount is added to the running total" {
 }
 ```
 
-`core/actor` ships no test double: a mailbox is a queue, and the order is the
-order. `core/tasks` does have one — `tasks()` makes the order the work runs in a
-value the test writes down, with `anyOrder()`, `seed(n)` and `everyOrder()`, and
-it covers a spawned task too, because a scope runs its round through
-`Tasks.parallel`. So a test of background work asserts an order it chose rather
-than one it hoped for, and none of it waits on real time. Both are
-[testing your code](./testing.md).
+Use `platform/effect/testing`'s `tasks()` double (`anyOrder()`, `seed(n)`, `everyOrder()`) to control task and scope scheduling deterministically ([testing your code](./testing.md)).
 
 ## Next
 
-- [Build a web server](./web-server.md) — `Listen`, `Sockets`, and an actor
-  behind a handler.
-- [Effects and capabilities](./effects.md) — where a program's authority is
-  written.
-- [The standard library](../reference/standard-library.md) — where a message
-  lives while the runtime holds it.
+- [Build a web server](./web-server.md) for `Listen`, `Sockets`, and actors behind request handlers.
+- [Effects and capabilities](./effects.md) for capability bounds and contexts.
+- [The standard library](../reference/standard-library.md) for `core/tasks` and `core/actor` references.

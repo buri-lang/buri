@@ -1,7 +1,6 @@
 ## What it does
 
-Serves the language, build system and CLI references from the binary, so what
-you read matches this toolchain.
+Serves the language, build system, and CLI reference directly from the `buri` binary. Works outside a repository.
 
 ```text
 buri docs                          every page, grouped
@@ -15,42 +14,25 @@ buri docs manifest                 every id and output shape, for an agent
 buri docs assemble                 regenerate crates/docs/src/docs/SPEC.md
 ```
 
-It works outside a repository.
-
 ## Searching
 
-`buri docs search <words>` finds every page those words are about:
+`buri docs search <words>` searches names, page prose (including `///` and `//!` comments), and concept aliases such as "compare" (`core/order`) or "pad" (`core/str`):
 
 ```text
 $ buri docs search compare ints
-buri docs core/list.compare  method compare
-  The type's own order, lexicographically over the list — compareBy
 buri docs core/order.int  fn int
-  A comparator value, for sortBy.
+  Compares two Int values.
+buri docs core/list.compare  method compare
+  Compares two lists lexicographically using T's Ordered order.
 …
 ```
 
-Each result line is the command that reads that page. Search covers names, the
-prose of every page (including `///` and `//!` comments), and a small table of
-concepts that puts `core/order` under "compare" and `core/str` under "pad" even
-where the page never uses the word. `--format=json` gives the same hits with a
-`command` on each.
+Each result prints the command to open that page. Pass `--format=json` to include a `command` field on each hit.
 
 ## For agents
 
-`--format=json` prints one object on one line. `--dense` drops prose but keeps
-every heading and every example. `buri docs manifest` lists every id you can
-fetch.
+`--format=json` prints one JSON object per line. `--dense` omits prose while keeping headings and examples. `buri docs manifest` lists every fetchable ID.
 
-## Why this cannot go stale
+## Keeping docs accurate
 
-The test suite compiles every fenced example against the real standard library,
-including examples in `///` and `//!` comments, and checks the output of the
-ones that print. `buri docs test` reads a source file through its comments, and
-a failure names the `.buri` line the example is on.
-
-Every example must also match `buri format`'s layout. Run `buri format` over the
-documentation to fix one.
-
-`crates/docs/src/docs/SPEC.md` is generated from these topics, and a test fails if the
-checked-in copy drifts.
+The test suite compiles all fenced examples (including `///` and `//!` doc comments), checks printed output, and enforces `buri format` layout. `buri docs test` reports failures by `.buri` line number, and tests fail if `crates/docs/src/docs/SPEC.md` drifts from the language topics.

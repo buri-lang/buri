@@ -1,38 +1,23 @@
-//! ui/prop — a value that may vary.
+//! Reactive UI properties (`Prop<T>`) and cached derivations (`memo`).
 //!
-//! Wherever a value can vary, there is a `Computed` variant taking
-//! `fn(Scope) => X`. The runtime supplies the `Scope` at evaluation time, and
-//! the closure can never capture one.
-//!
-//! A component cannot tell which variant it got. One that may write takes the
-//! `Signal` itself, or a callback.
-//!
-//! A `Scope` allocates, so a derivation may map, filter, sort or format:
-//! `.Computed(fn(s) => xs.get(s).filter(s, isEven))` is a `Prop<[Int]>`, and
-//! `.Computed(fn(s) => str.format(s, "${n.get(s)} items"))` is a `Prop<Str>`
-//! that re-renders when the cell moves.
-//!
-//! `memo` lives here rather than in `ui/signal` because it returns a `Prop`,
-//! and a module may not import the module that imports it.
+//! A `Prop<T>` can be constant, backed by a `Signal<T>`, or computed from a
+//! `Scope` (which also provides allocation for transforming values).
 
 from "platform/effect" import { Scope, Ui };
 from "ui/signal" import { Signal };
 
-/// A time-varying value.
+/// A constant, signal-backed, or computed UI value.
 export enum Prop<T> {
-    /// Never changes. The runtime registers nothing.
+    /// Constant value with no reactive subscription.
     Const(T),
-    /// Backed by a writable cell.
+    /// Value read from a writable `Signal`.
     Cell(Signal<T>),
-    /// A derivation. Buildable in a pure component, since the `Scope` arrives as
-    /// a parameter rather than from an enclosing context — and the `Scope`
-    /// allocates, so the derivation may build its answer rather than only pick
-    /// one out.
+    /// Derived value evaluated with a runtime-supplied `Scope`.
     Computed(fn(Scope) => T),
 }
 
 impl<T> Prop<T> {
-    /// The current value.
+    /// Reads the current value within `ctx`.
     export fn read(self, ctx: Scope): T {
         match (self) {
             .Const(v) => v,
@@ -42,17 +27,10 @@ impl<T> Prop<T> {
     }
 }
 
-/// A derived value, computed on demand and cached until something it read
-/// changes.
+/// Creates a lazy, cached derived `Prop<T>`.
 ///
-/// Lazy: `compute` does not run here, and a memo nothing ever reads never runs.
-/// Once read, it re-runs only when a cell it actually read is written. A memo
-/// that reads one of two cells depending on a third subscribes to the third and
-/// to the branch it took, not to the branch it skipped.
-///
-/// Whatever reads the memo subscribes to the memo, not to its sources. So when
-/// the sources move, the memo recomputes once and everything downstream sees
-/// one change.
+/// Recomputes only when a signal read during the last evaluation changes, and
+/// shares the cached result across all downstream readers.
 export fn memo<C: Ui, T>(ctx: C, compute: fn(Scope) => T): Prop<T> {
     let id = ctx.memo(compute);
     .Computed(fn(scope) => scope.read(id))

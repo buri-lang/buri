@@ -7,10 +7,6 @@ error: `//tools/gen` is built from //lib/wire, which is the target that runs it 
   = the tool reaches back through //tools/gen -> //lib/helper -> //lib/wire
   = fix: move what the tool needs into a third library, or run the generator from a target the tool does not depend on
 
-    The build links a tool before running it, and linking compiles everything
-    the tool depends on. That includes the rule that declared the generator,
-    whose modules don't exist until the tool runs. No order works.
-
-    Usually the fix is a third library: what the tool needs from the declaring
-    target isn't generated, so it can move somewhere both may depend on.
+    A generator tool compiles before it runs, so it cannot depend on the target
+    it generates code for.
 

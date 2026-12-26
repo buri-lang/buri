@@ -1,23 +1,11 @@
-//! core/codegen — a generator's request and response, over standard streams.
+//! Protocol helpers for standalone code generators communicating over stdin and stdout.
 //!
-//! The build runs a `tool` rule's `generate` rather than a binary: see
-//! `core/tool`, which re-exports [`Diagnostic`]. What is here is the same
-//! work as a program of your own. [`run`] reads one JSON line from
-//! `Stdin`, hands your function the [`Request`], and writes the [`Response`]
-//! back as one JSON line on `Stdout`.
+//! [`run`] reads one JSON [`Request`] line from `Stdin`, calls your generator,
+//! prints returned AST modules with source anchors, and writes one JSON [`Response`]
+//! line to `Stdout`. Keep generator contexts limited to `Allocator + Stdin + Stdout`
+//! so outputs remain reproducible.
 //!
-//! **[`run`] hands your function a context bounded by `Allocator`, `Stdin` and
-//! `Stdout`.** Build `main`'s context out of those three, as below, and the
-//! clock and the filesystem are a type error inside it. Bind more than `run`
-//! needs and it is yours to answer for — what a generator writes has to be a
-//! function of what it was handed, and `--check-reproducible` is what asks.
-//!
-//! **It sends text plus anchors, never the tree.** `run` calls
-//! `core/buri/ast`'s `print` on every module you return, so what reaches the
-//! compiler is source its one ordinary parser reads, with one anchor per node
-//! saying which span of which input produced it.
-//!
-//! The two documents:
+//! Wire format:
 //!
 //! ```text
 //! -> {"inputs":[["lib/wire/point.proto","edition = \"2026\";\n"]],"dependencies":[]}
@@ -25,13 +13,6 @@
 //!     "anchors":[{"start":0,"end":21,"file":"lib/wire/point.proto","span":{"start":0,"end":2}}]}],
 //!     "diagnostics":[]}
 //! ```
-//!
-//! Every offset is a plain non-negative integer, and an unset `note`, `fix` or
-//! `origin` is `null`.
-//!
-//! `run` answers `.Err(message)` when standard input holds no line, or holds a
-//! line that is not a request. Returning that from `main` is how a generator
-//! fails where you can see it.
 //!
 //! ```buri run
 //! from "core/buri/ast" import * as ast;
@@ -92,20 +73,17 @@ from "core/str" import * as str;
 from "platform/effect" import { Allocator, Stdin, Stdout };
 
 derive Equal, Show for Request;
-/// What the build hands a generator: the files the rule declared, and the
-/// files its dependencies own. Each pair is `(repository-relative path, text)`,
-/// in the order the rule declared them.
+/// Input and dependency files passed to a generator as `(repo-relative path, text)` pairs.
 export struct Request {
     export inputs: [(Str, Str)],
     export dependencies: [(Str, Str)],
 }
 
 derive Equal, Show for Diagnostic;
-/// Something the generator has to say about its input.
+/// A diagnostic reported by a generator.
 ///
-/// `code` is looked up in the toolchain's catalogue. `origin` is `.None` for a
-/// diagnostic about no particular place, which the build then anchors on the
-/// `generators` entry that ran the tool.
+/// `code` matches a toolchain diagnostic code. When `origin` is `.None`, the
+/// build anchors the diagnostic on the `generators` entry.
 export struct Diagnostic {
     export code: Str,
     export message: Str,
@@ -114,18 +92,15 @@ export struct Diagnostic {
     export origin: Option<ast.Origin>,
 }
 
-/// What a generator answers: modules by name, and what it wants to say.
+/// Generated modules and diagnostics returned by a generator.
 ///
-/// A module named `N` in a package labelled `//lib/wire` is importable as
-/// `//lib/wire/N`.
+/// A module named `N` in package `//lib/wire` is importable as `//lib/wire/N`.
 export struct Response {
     export modules: [(Str, ast.Module)],
     export diagnostics: [Diagnostic],
 }
 
-/// Reads the request, calls `generate`, writes the response.
-///
-/// The whole of a generator's `main`. See the module header for one.
+/// Reads a JSON request from stdin, runs `generate`, and writes the JSON response to stdout.
 export fn run<C: Allocator + Stdin + Stdout>(
     ctx: C,
     generate: fn(C, Request) => Response,
@@ -169,8 +144,7 @@ fn decodeRequest<C: Allocator>(ctx: C, line: Str): Result<Request, Str> {
     }
 }
 
-/// `inputs` or `dependencies`. An absent member and a `null` one both mean the
-/// empty list, so a build that has nothing to send may say so either way.
+// Parses `inputs` or `dependencies`; absent or `null` becomes `[]`.
 fn pairs<C: Allocator>(ctx: C, doc: Json, name: Str): Result<[(Str, Str)], Str> {
     match (doc.get(name).filter(fn(v) => !v.isNull())) {
         .None => .Ok([]),
@@ -278,7 +252,7 @@ fn textOrNull(text: Option<Str>): Json {
     }
 }
 
-/// A byte offset.
+// Encodes a byte offset as a JSON number.
 fn offset<C: Allocator>(ctx: C, n: Int): Json {
     Json.Num(str.fromInt(ctx, n))
 }

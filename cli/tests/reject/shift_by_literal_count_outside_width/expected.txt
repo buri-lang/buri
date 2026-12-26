@@ -6,10 +6,8 @@ error: a shift by 64 always aborts [shift-out-of-range]
   |
   = fix: shift by a count from 0 to 63
 
-    A shift moves bits within the value's width, so its count runs from zero to
-    one less than the width. Any other count aborts, so a literal one aborts
-    every time the line runs. A rotate takes any count, since it wraps around
-    the width.
+    Shift counts must be less than the value's bit width. Use a rotate if you
+    want the count to wrap around.
 
 error: a shift by 65 always aborts [shift-out-of-range]
  --> cmd/shift_by_literal_count_outside_width/main.buri:6:50

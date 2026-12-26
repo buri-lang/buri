@@ -7,6 +7,8 @@ error: `Bag` cannot derive `Show`: `items` has type `OrderedMap<Int, Item>` [und
    = a derived implementation is a fold over the type's components, and `OrderedMap<Int, Item>` does not satisfy `Show`
    = fix: make `Item` satisfy `Show` first — `derive Show for Item;` in its own module, or an `impl` — or drop `Show` from this `derive`
 
-     Make the component's type satisfy the trait first, with a derive in its own
-     module or an impl, or drop the trait from this derive.
+     Derive or implement the trait for the field's type first, or remove the
+     trait from this derive.
+
+     Built-in types like Secret<T> intentionally omit traits such as Hash:
 

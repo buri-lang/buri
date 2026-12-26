@@ -15,12 +15,7 @@ struct Loop {
 }
 ```
 
-Building a `Loop` needs a `Loop` already, so give it a way to end: an `Option`
-field, or a variant that doesn't hold the type. `enum Wrap { W(Option<Wrap>) }`
-is fine, because `.W(.None)` is a value.
-
-An enum with no variants can't be built either, and nor can types that only
-hold each other.
+Break the cycle with an `Option` field or a base variant. Empty enums and mutually recursive types without a base case also fail:
 
 ```buri fail code=unconstructible-type
 enum Never {}
@@ -34,5 +29,4 @@ enum Pong {
 }
 ```
 
-Where a `Result` can't fail, return the value itself rather than a `Result` whose
-error type can't be built.
+If a function cannot fail, return the value directly instead of a `Result` with an empty error type.

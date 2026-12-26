@@ -233,6 +233,12 @@ impl Ty {
         self.0.flags & (HAS_PARAM | HAS_SELF) != 0
     }
 
+    /// Whether unresolved `Self` occurs anywhere in this type.
+    #[inline]
+    pub fn has_self(self) -> bool {
+        self.0.flags & HAS_SELF != 0
+    }
+
     /// Whether the poison type occurs anywhere in this type.
     #[inline]
     pub fn has_error(self) -> bool {

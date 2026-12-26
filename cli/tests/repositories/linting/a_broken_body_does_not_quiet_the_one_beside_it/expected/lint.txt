@@ -6,9 +6,8 @@ error: there is nothing named `one` in scope [unknown-name]
    |
    = fix: declare `one`, or import it — a name is in scope only from this module's own declarations and its imports
 
-     A module sees only what it declares, what its own imports name, and the
-     prelude, which is why the suggestion is trustworthy. buri docs
-     reference/standard-library lists what the prelude holds.
+     Check the spelling or import the name into this module. See buri docs
+     reference/standard-library for names available in the prelude.
 
 warning: `showing` is bound and never used [unused-variable]
   --> lib/money/cents.buri:19:9
@@ -19,14 +18,6 @@ warning: `showing` is bound and never used [unused-variable]
    = a binding nothing reads is either a computation whose result is dead or a value that was meant to be wired in and was not
    = fix: use it, or delete the `let`
 
-     An unused local is usually one of three things:
-
-     - A result nobody consumes. Delete the computation, not just the binding.
-     - A leftover from a refactor.
-     - A value you meant to use and forgot to wire in. That's the real bug.
-
-     Decide which before deleting. If the right-hand side does work you need,
-     its value says how that went: check it, pass it on, or return it. If the
-     value was meant to be returned or passed on, finish that instead of
-     silencing the warning.
+     Delete the computation along with the binding if nothing needs its result.
+     If the right-hand side does needed work, check, pass, or return its value.
 

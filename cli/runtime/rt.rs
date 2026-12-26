@@ -3522,7 +3522,10 @@ fn give_back_at_exit() {
         crate::memory::arm_heap_audit();
         // SAFETY: `give_back` is an `extern "C" fn()` taking no arguments and
         // returning normally, which is the whole of `atexit`'s contract.
-        unsafe { atexit(give_back) };
+        #[cfg(not(miri))]
+        unsafe {
+            atexit(give_back)
+        };
     });
 }
 

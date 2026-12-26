@@ -18,7 +18,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub mod browser;
-mod case;
+pub(crate) mod case;
 pub mod ci;
 pub mod counted;
 pub mod hang;
@@ -30,7 +30,7 @@ pub mod pty;
 pub mod restricted;
 pub mod shape;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-mod signals;
+pub(crate) mod signals;
 #[macro_use]
 pub mod shard;
 pub mod source_tree;

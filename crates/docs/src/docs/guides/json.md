@@ -1,7 +1,6 @@
 # Check JSON against a schema
 
-List a JSON file in a generator's `inputs`, and the build checks it against its
-schema:
+List a JSON file in a generator's `inputs` to validate it against its JSON Schema during builds, tests, lints, and editing.
 
 ```textproto schema=build
 library {
@@ -29,7 +28,7 @@ library {
 }
 ```
 
-A mistake stops the generator:
+Violations stop the generator:
 
 ```text
 error: expected a string, found an integer [json-schema-violation]
@@ -42,24 +41,18 @@ error: expected a string, found an integer [json-schema-violation]
   = fix: write a string here
 ```
 
-`buri build`, `buri test`, `buri lint` and the language server run the check.
-The check and formatter come from the built-in `json` tool; `//tools/routes` is
-a [tool](../reference/build/tools.md) of your own with a `generate` entry
-point. Built-in tools have bare names, and yours are `//label`s.
+The built-in `json` tool checks and formats files. Custom [tools](../reference/build/tools.md) use `//label` names.
 
 ## Which files
 
-Only files a rule's `inputs` lists. A `package.json` or a runtime config is
-left alone.
+Buri checks only files listed in `inputs` and ignores unlisted files like `package.json`. Extensions select the dialect:
 
-The extension decides the language:
-
-|                 | `.json`      | `.jsonc` | `.json5`                                |
+|                 | `.json`      | `.jsonc` | `.json5`                        |
 |---|---|---|---|
-| Comments        | syntax error | kept     | kept                                    |
-| Trailing commas | syntax error | removed  | written when a list breaks across lines |
+| Comments        | syntax error | kept     | kept                            |
+| Trailing commas | syntax error | removed  | kept on multi-line lists        |
 
-`REPO.buri` can give a language more extensions:
+Add extensions in `REPO.buri`:
 
 ```textproto schema=repo
 language {
@@ -70,24 +63,14 @@ language {
 
 ## The schema
 
-- **Every file names one** with a top-level `"$schema"`.
-- **It's checked in.** `"$schema"` is relative to the file, or a `//` path.
-  Nothing is fetched, so a URL is refused.
-- **It's JSON Schema 2020-12.** A schema's own `"$schema"` is
-  `https://json-schema.org/draft/2020-12/schema`, the one URL allowed. A file
-  with that `"$schema"` is checked as a schema.
-- **`"$schema"` is an ordinary property.** A schema with
-  `"additionalProperties": false` must list it in `properties`.
-- **`$ref` stays in the repository.** It reaches a pointer or anchor in its own
-  file, another checked-in file by relative or `//` path, or a schema by its
-  absolute `$id`.
+- Data files require a top-level `"$schema"` with a relative or `//` repo path. Buri rejects URLs except the meta-schema URL.
+- Schemas use JSON Schema 2020-12 (`"$schema": "https://json-schema.org/draft/2020-12/schema"`).
+- List `"$schema"` in `properties` when `"additionalProperties": false`.
+- `$ref` resolves locally, via repo path, or via absolute `$id`.
+- Buri enforces core, applicator, unevaluated, and validation keywords. Annotations (`title`, `format`, `contentMediaType`) do not assert.
+- JSON5 `Infinity`, `-Infinity`, and `NaN` pass `"number"` and fail `"integer"`, `minimum`, `maximum`, and `multipleOf`.
 
-Every keyword of the core, applicator, unevaluated and validation vocabularies
-is enforced. `format`, `contentMediaType` and annotations like `title` assert
-nothing, per 2020-12.
-
-`pattern` and `patternProperties` are ECMA-262 regular expressions, matched
-anywhere in the string. Supported syntax:
+`pattern` and `patternProperties` use unanchored ECMA-262 regexes (no lookbehind, back-references, or `\p{…}`):
 
 ```text
 a|b  (x)  (?:x)  (?<name>x)  (?=x)  (?!x)
@@ -96,17 +79,9 @@ a|b  (x)  (?:x)  (?<name>x)  (?=x)  (?!x)
 \t \n \r \v \f \0  \xHH  \uHHHH  \u{H…}  \cX
 ```
 
-Lookbehind, back-references and `\p{…}` are refused.
-
-JSON5's `Infinity`, `-Infinity` and `NaN` are numbers: they pass
-`"type": "number"`, and fail `"type": "integer"` and every `minimum`,
-`maximum` and `multipleOf`.
-
 ## Formatting
 
-`buri format` uses `.buri` width and indent, and keeps every comment. It never
-adds `"$schema"`. A file that doesn't parse is left alone, and
-`buri format --check` names it.
+`buri format` uses `.buri` indentation, keeps comments, never inserts `"$schema"`, and skips unparseable files (`--check` reports them):
 
 ```json
 { "$schema": "regions.schema.json", "regions": ["eu-west", "us-east"] }
@@ -114,7 +89,7 @@ adds `"$schema"`. A file that doesn't parse is left alone, and
 
 ## Generating types
 
-`json` in `generators` gives a module named after each file:
+The `json` generator emits one module per file:
 
 ```textproto schema=build repo=cli/tests/docs/repositories/json-guide file=lib/deploy/BUILD.buri
 library {
@@ -129,32 +104,27 @@ from "//lib/deploy/regions.json" import { regions };
 from "//lib/deploy/regions.schema.json" import { Regions };
 ```
 
-- **A schema file** gives the types it describes.
-- **A data file** gives the types its `"$schema"` describes, and its contents
-  as `export let regions: Regions`, named after the file.
-- **The root type** is named after the schema's `title`, or else its file
-  name up to the first `.`.
-
-A tool with a [contract](../reference/build/tools.md#input-contracts) gets the
-same types, plus a `decode` for the values it's handed.
+- Schema files export generated types.
+- Data files export schema types plus their value (`export let regions: Regions`).
+- The root type uses `title` or the file stem.
+- Contract [tools](../reference/build/tools.md#input-contracts) also receive `decode`.
 
 ### The mapping
 
 | JSON Schema | Buri |
 |---|---|
-| `"type": "object"` with `properties` | a struct, one exported field per property |
-| a property in `required` | the field's type |
-| any other property | `Option` of it |
-| `"type": "array"` with `items` | `[T]` |
-| `"enum"` of strings | an enum, one variant per string |
-| `$ref` to `$defs` | the named type, declared once |
-| `oneOf` of objects told apart by one required `const` string | an enum, a variant per branch carrying its struct |
+| `"object"` with `properties` | struct with exported fields |
+| `required` property / optional property | `T` / `Option<T>` |
+| `"array"` with `items` | `[T]` |
+| string `"enum"` | enum with one variant per string |
+| `$ref` to `$defs` | named type, declared once |
+| `oneOf` of objects tagged by required `const` string | enum carrying each branch's struct |
 | `"string"`, `"integer"`, `"number"`, `"boolean"` | `Str`, `Int`, `F64`, `Bool` |
-| `"null"` beside one other type, in `type` or `anyOf`/`oneOf` | `Option` of that type |
-| `"type": "null"` alone | `()` |
-| `"object"` with only `additionalProperties` | `[(Str, T)]`, in document order |
-| `{}`, `true`, or an object with neither | `core/json`'s `Json` |
-| `const` | the constant's type |
+| `"null"` beside one type (`type`, `anyOf`, `oneOf`) | `Option<T>` |
+| `"null"` alone | `()` |
+| `"object"` with only `additionalProperties` | `[(Str, T)]` in document order |
+| `{}`, `true`, or unconstrained object | `core/json` `Json` |
+| `const` | constant's type |
 
 ```json
 {
@@ -182,19 +152,9 @@ export enum ConfigTier {
 }
 ```
 
-- **Names.** A type is named after its `title`, then its `$defs` name, then
-  its place: `tier` inside `Config` is `ConfigTier`. Fields and variants are
-  camel case, and a keyword gets a trailing `_`, so `"type"` is `type_`.
-- **Every type derives `Equal` and `Show`.**
-- **`"$schema"` and `const` properties get no field.** That's also what drops
-  the tag from a `oneOf`'s variants.
-- **Validation keywords** like `pattern` and `minimum` don't affect types; the
-  check already enforced them.
-- JSON5's `Infinity`, `-Infinity` and `NaN` read as `F64`.
+- Names come from `title`, `$defs`, or enclosing path (`ConfigTier`). Fields and variants use camelCase, with `_` appended to keywords (`type_`).
+- Generated types derive `Equal` and `Show`.
+- `"$schema"` and `const` properties omit fields (including `oneOf` tags).
+- Validation keywords do not change types. JSON5 `Infinity`, `-Infinity`, and `NaN` decode as `F64`.
 
-A construct with no single Buri type is refused as [`json-untyped-keyword`](../reference/errors/json-untyped-keyword.md): `if`,
-`then` and `else`; `allOf`; an `anyOf`, or a `oneOf` with no `const` tag;
-`patternProperties`; `dependentSchemas`; `additionalProperties` holding a
-schema beside `properties`; `unevaluatedProperties` or `unevaluatedItems`
-holding a schema; `prefixItems`; `$dynamicRef`; an `enum` of anything but
-strings; and a `type` of several types.
+Unsupported constructs raise [`json-untyped-keyword`](../reference/errors/json-untyped-keyword.md): `if`/`then`/`else`, `allOf`, `anyOf`, untagged `oneOf`, `patternProperties`, `dependentSchemas`, schema `additionalProperties` beside `properties`, schema `unevaluatedProperties`/`unevaluatedItems`, `prefixItems`, `$dynamicRef`, non-string `enum`, and multi-type `type`.

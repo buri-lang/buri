@@ -1,4 +1,4 @@
-//! std/textproto/read — protobuf's text format, read against a `.proto` schema.
+//! Protobuf text format parser and schema validator.
 //!
 //! ```text
 //! # proto-file: lib/deploy/server.proto
@@ -8,14 +8,9 @@
 //! limits { cpu: 0.5 }
 //! ```
 //!
-//! [`parse`] reads the text into a tree whose every node carries its span.
-//! [`check`] measures the tree against a message, and answers the value as the
-//! proto3 JSON the message's generated `decode...Json` reads. That makes one
-//! walk serve the check, the value a data file exports, and the typed value a
-//! tool under a contract is handed.
-//!
-//! The grammar is the one protobuf.dev's text format specification states. An
-//! extension or `Any` field, written `[name]`, is refused by name.
+//! [`parse`] produces a spanned syntax tree, and [`check`] validates it against
+//! a `.proto` message and emits proto3 JSON for generated `decode...Json`
+//! decoders. Extensions and `Any` fields (`[name]`) are rejected.
 
 from "core/buri/ast" import * as ast;
 from "core/bytes" import * as bytes;
@@ -31,21 +26,21 @@ from "std/codegen/proto/schema" import * as schema;
 // The tree
 // -----------------------------------------------------------------------------
 
-/// One value, as written.
+/// A parsed textproto value.
 export enum Value {
-    /// `{ ... }` or `< ... >`.
+    /// Nested message (`{ ... }` or `< ... >`).
     Message([Field], ast.Origin),
-    /// `[a, b]`.
+    /// List literal (`[a, b]`).
     List([Value], ast.Origin),
-    /// One or more adjacent quoted strings, as the bytes their escapes spell.
+    /// One or more adjacent quoted strings, with escapes decoded.
     Bytes([Int], ast.Origin),
-    /// A number as written, sign included: `-0x1f`, `1.5f`.
+    /// Raw number token, including sign (for example `-0x1f`, `1.5f`).
     Number(Str, ast.Origin),
-    /// A bare word, sign included: `RED`, `true`, `-inf`.
+    /// Bare identifier or keyword (for example `RED`, `true`, `-inf`).
     Word(Str, ast.Origin),
 }
 
-/// `name: value`, or `name { ... }`.
+/// A `name: value` or `name { ... }` field.
 export struct Field {
     export name: Str,
     export nameAt: ast.Origin,
@@ -90,7 +85,6 @@ enum Kind {
 struct Token {
     kind: Kind,
     text: Str,
-    /// A quoted string's bytes, escapes applied.
     bytes: [Int],
     start: Int,
     end: Int,
@@ -98,7 +92,6 @@ struct Token {
 
 struct L {
     cs: [Char],
-    /// The byte offset of each character, one longer than `cs`.
     offsets: [Int],
     file: Str,
     at: Int,
@@ -139,9 +132,7 @@ fn utf8Len(c: Char): Int {
     if (v < 128) { 1 } else if (v < 2048) { 2 } else if (v < 65536) { 3 } else { 4 }
 }
 
-/// The byte offset of every character, and of the end. The running offset
-/// rides beside the list, as in `std/codegen/proto/schema`'s `byteOffsets`, so
-/// that no push finds the list held twice and copies it.
+// Computes per-character byte offsets plus final byte length.
 fn offsetsOf<C: Allocator>(ctx: C, cs: [Char]): [Int] {
     let first: [Int] = [0];
     let (_, offsets) = cs.foldCtx(
@@ -164,8 +155,8 @@ fn isWordPart(c: Char): Bool {
     isWordStart(c) || c.isDigit()
 }
 
-/// Reads `text` as the document at `file`. The first thing that does not parse
-/// is the one diagnostic.
+/// Parses `text` as a textproto document at `file`, returning the first parse
+/// diagnostic on error.
 export fn parse<C: Allocator>(
     ctx: C,
     text: Str,
@@ -238,8 +229,6 @@ fn wordEnd(l: L, index: Int): Int {
     }
 }
 
-/// Past the digits, letters, points and exponent signs of one number. Which of
-/// them make a valid number is the check's business.
 fn numberEnd(l: L, index: Int, hex: Bool): Int {
     let c = charAt(l, index);
     let exponent = (c == '+' || c == '-')
@@ -252,8 +241,7 @@ fn numberEnd(l: L, index: Int, hex: Bool): Int {
     }
 }
 
-/// A `#` comment. One above the first token whose text is `key: value` is a
-/// header.
+// Consumes a `#` comment, recording leading `key: value` lines as headers.
 fn comment<C: Allocator>(ctx: C, l: L): L {
     let end = lineEnd(l, l.at);
     if (!l.tokens.isEmpty()) {
@@ -304,8 +292,6 @@ fn lineEnd(l: L, index: Int): Int {
     }
 }
 
-/// The rest of a quoted string from `index`, just past its opening quote: where
-/// it ends, and the bytes it spells.
 fn quoted<C: Allocator>(
     ctx: C,
     l: L,
@@ -343,7 +329,6 @@ fn quoted<C: Allocator>(
     }
 }
 
-/// One escape, from its `\`: where it ends, and its bytes.
 fn escape<C: Allocator>(ctx: C, l: L, index: Int): Result<(Int, [Int]), Diagnostic> {
     let e = charAt(l, index + 1);
     let simple: Option<Int> = if (e == 'a') {
@@ -425,7 +410,6 @@ fn digitsValue<C: Allocator>(ctx: C, l: L, start: Int, end: Int, radix: Int): In
         .fold(fn(acc, c) => acc * radix + c.toDigit(radix).withDefault(0), 0)
 }
 
-/// The UTF-8 bytes of one code point.
 fn utf8<C: Allocator>(ctx: C, n: Int): [Int] {
     if (n < 128) {
         [n]
@@ -501,8 +485,6 @@ fn expected<C: Allocator>(
     )
 }
 
-/// Fields up to `close`, or to the end of the file when `close` is empty: the
-/// index of the token that ended them, and the fields.
 fn fieldsUntil<C: Allocator>(
     ctx: C,
     ts: [Token],
@@ -615,7 +597,6 @@ fn field<C: Allocator>(
     }
 }
 
-/// The index of the `]` that ends a bracketed name, or of the end.
 fn closing(ts: [Token], i: Int): Int {
     let t = tok(ts, i);
     if (isEnd(t) || isSymbol(t, "]")) { i } else { closing(ts, i + 1) }
@@ -693,7 +674,6 @@ fn valueAt<C: Allocator>(
     }
 }
 
-/// Adjacent strings are one value: `"a" "b"` is `"ab"`.
 fn strings<C: Allocator>(
     ctx: C,
     ts: [Token],
@@ -752,31 +732,28 @@ enum Declared {
     Enum(schema.Enum),
 }
 
-/// One message or enum, wherever it was declared.
 struct Decl {
     buri: Str,
     file: Str,
     package: Str,
-    /// The messages it is nested in, outermost first.
     scope: [Str],
-    /// The features of what encloses it.
     inherited: schema.Features,
     declared: Declared,
 }
 
-/// Every schema a check reads, indexed.
+/// Indexed set of parsed `.proto` schemas.
 export struct Schemas {
     files: [(Str, schema.Schema)],
     decls: [Decl],
 }
 
-/// A message, found.
+/// A resolved protobuf message declaration.
 export struct Message {
     decl: Decl,
     message: schema.Message,
 }
 
-/// Indexes the schemas at their repository paths.
+/// Indexes parsed schemas by repository path.
 export fn schemas<C: Allocator>(ctx: C, files: [(Str, schema.Schema)]): Schemas {
     let decls = files.flatMapCtx(ctx, fn(c, f) => {
         let package = f.1.package.withDefault("");
@@ -845,14 +822,12 @@ fn messageDecls<C: Allocator>(
         )
 }
 
-/// The repository path an `import` in a schema names.
+/// Normalizes a schema `import` path to its repository path.
 export fn importPath<C: Allocator>(ctx: C, written: Str): Str {
     let modulePath = proto.importModulePath(ctx, written);
     modulePath.slice(2, modulePath.length())
 }
 
-/// The names a field in `file` can reach: its own declarations, and its
-/// imports'.
 fn tableOf<C: Allocator>(ctx: C, s: Schemas, file: Str): proto.Table {
     let none: Option<Str> = .None;
     match (s.files.find(fn(f) => f.0 == file)) {
@@ -887,8 +862,7 @@ fn declOf(s: Schemas, e: proto.Entry): Option<Decl> {
     s.decls.find(fn(d) => d.buri == e.buri && d.file == e.origin.file)
 }
 
-/// The message `name` names, read from `file`: package-relative, or whole
-/// with a leading `.`.
+/// Resolves message `name` from `file` (package-relative, or absolute with leading `.`).
 export fn message<C: Allocator>(
     ctx: C,
     s: Schemas,
@@ -981,19 +955,14 @@ export fn enumOf(s: Schemas, e: proto.Entry): Option<schema.Enum> {
 // Checking a value against a message
 // -----------------------------------------------------------------------------
 
-/// Where a field's name led.
 enum Target {
     Plain(proto.ResolvedField),
-    /// A case of a `oneof`: the oneof's Buri field, and the case.
     Case(Str, proto.ResolvedField),
 }
 
-/// What reading one message's fields has built so far.
 struct Acc {
     members: [(Str, Json)],
-    /// Singular fields already set, by declared name.
     set: [Str],
-    /// `(oneof, case)` for each oneof already chosen.
     chosen: [(Str, Str)],
     diagnostics: [Diagnostic],
 }
@@ -1018,8 +987,8 @@ fn wrong<C: Allocator>(ctx: C, o: ast.Origin, message: Str, fix: Str): [Diagnost
     [problem(ctx, "textproto-invalid-value", o, message, fix)]
 }
 
-/// Checks `fields` as a value of `m`, and answers it as proto3 JSON. The JSON
-/// is whole only when there are no diagnostics.
+/// Validates `fields` against `m` and converts them to proto3 JSON (complete
+/// only when `diagnostics` is empty).
 export fn check<C: Allocator>(
     ctx: C,
     s: Schemas,
@@ -1223,7 +1192,6 @@ fn repeatedInto<C: Allocator>(
     Acc { ..acc, members: members, diagnostics: acc.diagnostics.concat(ctx, read.1) }
 }
 
-/// One value of `field`, as proto3 JSON.
 fn valueOf<C: Allocator>(
     ctx: C,
     s: Schemas,
@@ -1529,9 +1497,7 @@ fn scalar<C: Allocator>(
     }
 }
 
-/// The values an integer kind holds. Every one is written as a JSON string,
-/// which the generated readers take for any width. An unsigned 64-bit value past what a Buri `Int` holds is refused,
-/// because the generated field is an `Int`.
+// Valid integer bounds per proto scalar (uint64 is capped at signed Buri Int max).
 fn range(kind: Str): (Int, Int) {
     if (kind == "int32" || kind == "sint32" || kind == "sfixed32") {
         (-2147483648, 2147483647)
@@ -1544,8 +1510,6 @@ fn range(kind: Str): (Int, Int) {
     }
 }
 
-/// An integer as the text format writes one: decimal, `0x` hex, or `0` octal,
-/// with an optional `-`.
 fn integer(text: Str): Option<Int> {
     let negative = text.startsWith("-");
     let body = if (negative) { text.slice(1, text.length()) } else { text };
@@ -1562,7 +1526,6 @@ fn integer(text: Str): Option<Int> {
     }
 }
 
-/// Digits that read as an integer were it not too wide.
 fn integerShaped(text: Str): Bool {
     let body = if (text.startsWith("-")) { text.slice(1, text.length()) } else { text };
     let hex = body.startsWith("0x") || body.startsWith("0X");
@@ -1581,8 +1544,6 @@ fn digitsOnly(text: Str, radix: Int): Option<Int> {
     }
 }
 
-/// A float as the text format writes one: `1.5`, `.5`, `1e3`, `2f`, or any
-/// integer.
 fn floating<C: Allocator>(ctx: C, text: Str): Option<Float> {
     match (integer(text)) {
         .Some(i) => .Some(i.toF64()),
@@ -1639,11 +1600,8 @@ fn floating<C: Allocator>(ctx: C, text: Str): Option<Float> {
 // A tool's input, decoded
 // -----------------------------------------------------------------------------
 
-/// Reads `text` as the message `name` of the schema at `file`, given every
-/// schema it reaches as `(path, text)`, and hands the proto3 JSON to `decode`.
-///
-/// What a contract module's `decode` calls: the build checked the input before
-/// any tool sees it, so a failure here names the first problem and no more.
+/// Parses and validates `text` as message `name` from `file` (given `(path, text)`
+/// schemas), then passes the resulting proto3 JSON to `decode`.
 export fn decode<T, C: Allocator>(
     ctx: C,
     text: Str,

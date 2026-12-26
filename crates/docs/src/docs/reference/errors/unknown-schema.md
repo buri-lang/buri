@@ -11,6 +11,4 @@ error: there is no schema at `lib/deploy/regions.schema.json` [unknown-schema]
  --> lib/deploy/regions.json:2:16
 ```
 
-A relative path is read from the directory of the file that holds it, the way
-a browser resolves a link. A path starting `//` is read from the repository
-root.
+Relative paths resolve from the current file's directory. Paths starting with `//` resolve from the repository root.

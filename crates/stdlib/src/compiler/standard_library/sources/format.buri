@@ -1,8 +1,6 @@
-//! core/format — the document a tool's `format` returns.
+//! core/format: layout documents returned by formatting tools.
 //!
-//! A formatter describes where lines may break, and the toolchain picks the
-//! breaks at the margin and indent every `.buri` file gets. So no formatter
-//! chooses its own width.
+//! Describes line breaks and indentation; the toolchain picks breaks for the target width.
 //!
 //! ```buri
 //! from "core/format" import { Doc };
@@ -18,8 +16,8 @@
 //! }
 //! ```
 //!
-//! Keep every comment: an end-of-line comment is a `LineSuffix` followed by
-//! `BreakParent`, and any other comment is `Text` on a line of its own.
+//! Preserve end-of-line comments with `LineSuffix` followed by `BreakParent`,
+//! and standalone comments as `Text`.
 
 derive Equal, Show for Doc;
 export enum Doc {

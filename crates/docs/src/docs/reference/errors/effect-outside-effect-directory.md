@@ -16,9 +16,7 @@ effect Mischief {
 }
 ```
 
-An effect is authority, so where one is declared is fixed. Effects live apart
-from platforms, so two platforms can offer one effect and a library bounded by
-it runs on both:
+Place each effect and its test double under `//platform/effect/`:
 
 ```text
 platform/effect/kv/lib.buri           effect Kv, and get and put

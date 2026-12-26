@@ -1,4 +1,4 @@
-//! web/clipboard/testing — a `Clipboard` a test reads back.
+//! In-memory `Clipboard` fake for tests.
 //!
 //! ```buri role=test
 //! from "core/testing/assert" import * as assert;
@@ -15,14 +15,11 @@
 //!     assert.equal(board.text(), .Some("hello"));
 //! }
 //! ```
-//!
-//! Each `clipboard()` starts empty. `refusing` makes the browser's two refusals
-//! happen on demand.
 
 from "core/platforms/testing/state" import * as state;
 from "web/clipboard" import { Clipboard, ClipboardError };
 
-/// A clipboard held in memory, shared by every copy.
+/// In-memory `Clipboard` implementation shared across copies.
 export struct TestClipboard {
     held: state.State<Option<Str>>,
     refusal: Option<ClipboardError>,
@@ -37,18 +34,18 @@ impl Clipboard for TestClipboard {
     }
 }
 
-/// An empty clipboard that takes every write.
+/// Creates an empty `TestClipboard` that accepts writes.
 export fn clipboard(): TestClipboard {
     TestClipboard { held: state.new(.None), refusal: .None }
 }
 
-/// An empty clipboard whose browser answers every write with `why`.
+/// Creates a `TestClipboard` that fails every write with `why`.
 export fn refusing(why: ClipboardError): TestClipboard {
     TestClipboard { ..clipboard(), refusal: .Some(why) }
 }
 
 impl TestClipboard {
-    /// The text the last write put there, or `.None` before any did.
+    /// Returns the last written text, or `.None` if nothing was written.
     export fn text(self): Option<Str> {
         state.read(self.held)
     }

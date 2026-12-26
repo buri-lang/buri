@@ -6,11 +6,8 @@ error: `Boxed.grow` needs endless instantiations: `Boxed.grow<T>` calls `Boxed.g
    |
    = fix: where `Boxed.grow` calls itself, call it at its own type parameters: `Boxed.grow<T>`
 
-     Each instantiation of a generic function compiles on its own, so nest<Int>
-     would need nest<Option<Int>>, then a bigger one, forever. Where a function
-     calls itself, directly or through others, pass its own type parameters,
-     like count<T> calling count<T>. Swapped is fine too: swap<B, A> inside
-     swap<A, B>.
+     Recursive generic calls must pass the same type parameters (or a
+     permutation of them) instead of wrapping them in larger types.
 
 error: `Wrap.deepen` needs endless instantiations: `Wrap.deepen<T>` calls `Wrap.deepen<Wrap<T>>`, which calls `Wrap.deepen<Wrap<Wrap<T>>>`, and so on [endless-function]
   --> cmd/functions_that_grow_through_trait_calls/main.buri:48:6

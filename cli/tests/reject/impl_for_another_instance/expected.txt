@@ -7,8 +7,10 @@ error: `Holder` cannot derive `Show`: `inner` has type `Box<Str>` [underivable-f
    = a derived implementation is a fold over the type's components, and `Box<Str>` does not satisfy `Show`
    = fix: the `impl Show` is for `Box<Int>` only: widen it to cover `Box<Str>`, or drop `Show` from this `derive`
 
-     Make the component's type satisfy the trait first, with a derive in its own
-     module or an impl, or drop the trait from this derive.
+     Derive or implement the trait for the field's type first, or remove the
+     trait from this derive.
+
+     Built-in types like Secret<T> intentionally omit traits such as Hash:
 
 error: `Box<Str>` does not implement `Show` [missing-impl]
   --> cmd/impl_for_another_instance/main.buri:43:11
@@ -19,9 +21,10 @@ error: `Box<Str>` does not implement `Show` [missing-impl]
    = the `impl Show` is for `Box<Int>`, and `Box<Str>` isn't one
    = fix: pass a `Box<Int>`, or widen the `impl` to cover `Box<Str>`
 
-     A context binding and a bound both ask for an impl. Having the right
-     methods isn't enough: a type conforms only once an impl says so. That's why
-     a test double is a struct plus an impl block.
+     Write an explicit impl block for the trait or effect. Matching method
+     signatures alone do not satisfy a bound.
+
+     Toolchain types follow the same rule:
 
 error: `Pair<Int, Str>` does not implement `Show` [missing-impl]
   --> cmd/impl_for_another_instance/main.buri:44:11

@@ -26,6 +26,4 @@ export fn main(host: NativeHost): Result<(), Str> {
 }
 ```
 
-Overriding a spread is how a test replaces a default:
-`context { ..Fixture(), FileSystemRead: fs().files([]) }`. Two explicit
-bindings have no such reading, so the later one doesn't silently win.
+To override a default from a spread, write `context { ..Fixture(), FileSystemRead: fs().files([]) }`.

@@ -7,10 +7,8 @@ error: this `match` does not cover `.B` [match-not-exhaustive]
    = every `match` must cover its scrutinee's type
    = fix: add an arm for `.B`, or a `_` arm for everything left
 
-     Add an arm for the named case, or a _ arm for everything left.
-
-     Exhaustiveness turns a new variant into a compile error everywhere that has
-     to handle it. A _ arm opts that match out.
+     Add an arm for the missing case, or add a _ arm to match all remaining
+     cases.
 
 error: this arm is unreachable [unreachable-arm]
   --> cmd/match_repeating_its_arms/main.buri:16:5
@@ -26,8 +24,8 @@ error: this arm is unreachable [unreachable-arm]
    = the arms before it already cover everything it matches
    = fix: delete it, or move it above the arm that subsumes it
 
-     A guarded arm covers nothing, because its guard may fail. The usual cause
-     is an arm in the wrong place, and a dead arm reads as handled.
+     Guarded arms never make later arms unreachable because their guards can
+     fail.
 
 error: this arm is unreachable [unreachable-arm]
   --> cmd/match_repeating_its_arms/main.buri:17:5

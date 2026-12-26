@@ -1,10 +1,7 @@
-//! core/actor — state that outlives one call, behind a mailbox.
+//! Stateful actors behind a typed mailbox.
 //!
-//! An actor is a **value**: an initial state and a step. `start` gives it a
-//! mailbox and answers an `Address`. `sendMessage` posts a message and answers
-//! what the step answered for it. `stop` closes the mailbox and runs the
-//! actor's last hook. Nothing else here is addressable, so the state is
-//! reachable only through the protocol its own enum declares.
+//! Call `start` on an `Actor` to open a mailbox and get an `Address`.
+//! Send messages with `sendMessage` and shut the actor down with `stop`.
 //!
 //! ```buri run
 //! from "core/actor" import * as actor;
@@ -61,19 +58,7 @@
 //! count is 2
 //! ```
 //!
-//! ## Two enums are the protocol
-//!
-//! `M` is what you may send and `R` is what comes back. A message nobody needs
-//! an answer to still answers a variant that says so — `.Done` above. Every
-//! step answers *something*, so by the time `sendMessage` returns the actor has
-//! finished with the message. `R` is any type, so `Actor<C, Int, Tick, ()>` is
-//! an actor nobody asks anything.
-//!
-//! ## Testing an actor is calling `step`
-//!
-//! `step` is an ordinary `fn(C, S, M) => Stepped<S, R>` in an ordinary struct
-//! field. A test that wants to know what one message does just calls it — no
-//! mailbox, no address, and no context beyond the one the step itself needs:
+//! Test an actor by calling its `step` function directly without starting a mailbox:
 //!
 //! ```buri
 //! from "core/actor" import { Actor, Stepped };
@@ -95,229 +80,99 @@
 //! }
 //! ```
 //!
-//! answers `8`. So this module ships **no test double**: there is nothing here
-//! to fake.
-//!
-//! ## When the actor runs
-//!
-//! **The actor steps on the task that drives it.** `sendMessage` posts a
-//! message, runs the mailbox down until its own answer is there, and hands that
-//! answer back. `stop` closes the mailbox, discards what is left, and runs
-//! `onStop`. Whatever drives the actor, and in whatever order:
-//!
-//! - One sender's messages arrive in order.
-//! - The actor steps each message exactly once.
-//! - `sendMessage` sees the state its own message left behind.
-//! - `onStop` runs once, with the final state.
-//!
-//! Two tasks may send at once. A sender that finds another task stepping the
-//! actor waits for that step to finish, then gets its own answer. It waits
-//! thirty seconds at most, then gets `.Err(.TimedOut)`. When no other task,
-//! timer or I/O is left that could ever finish that step, it gets
-//! `.Err(.TimedOut)` at once.
-//!
-//! A step that sends to the actor running it gets `.Err(.WouldDeadlock)`, and
-//! so does a task that step fanned out. That send would wait for itself, so it
-//! doesn't wait at all. The message is not lost: the loop already running steps
-//! it before it puts the state back.
-//!
-//! A step that stops the actor running it gets `.Ok(())` at once, and so does
-//! a task that step fanned out. The mailbox closes right away, dropping
-//! anything the step sent itself, and `onStop` runs once the step is done,
-//! with the state it leaves behind.
-//!
-//! That is also the only way to fill the mailbox, which holds sixty-four:
-//! nothing drains while a step holds the state. A step that posts a
-//! sixty-fifth message waits there for room nobody is coming to make, and gets
-//! `.Err(.TimedOut)` at once if nothing else is still running, after
-//! thirty seconds if something is.
-//!
-//! An actor does not run *between* the calls that drive it, so it is not yet a
-//! way to get work done in the background.
-//!
-//! ## Where the messages live
-//!
-//! In the runtime, as whole blocks. A message is posted as a one-element
-//! `[Carried<Posted<M>>]` and handed back as one. The runtime takes a reference
-//! on the block, keeps the pointer, and gives every one of them back — to the
-//! step, or to `stop`, which takes whatever is left in one list and drops it.
-//!
-//! Four crossings hand a value over: `start`'s initial state, `sendMessage`'s
-//! message, the state a step leaves behind, and the answer a step gives. All
-//! four outlive the call that made them, so a value made inside an
-//! `alloc.scoped` body would reach the runtime *in pages the scope is about to
-//! unmap*. **While any scope holds pages, `core/alloc`'s `copyAcross` builds
-//! every one of those blocks**: a deep copy made with every arena left behind.
-//! While none does, no value is in an arena, so the value crosses as it is and
-//! a step that leaves a large state alone costs nothing extra. Inside a scope,
-//! the copy shares whatever an earlier crossing already copied, so it costs
-//! what the step changed rather than the whole state.
+//! An actor steps synchronously on the task that calls `sendMessage`.
+//! Mailboxes hold up to 64 messages, and waiting senders time out after 30 seconds (or immediately if no other task can make progress).
+//! Sending to an actor from its own `step` returns `.Err(.WouldDeadlock)`.
 
 from "core/alloc" import * as alloc;
 from "platform/effect" import { Allocator, Tasks };
 
 // --- The vocabulary -----------------------------------------------------------
 
-/// An actor, whole: what it starts as, and what one message does to it.
+/// Actor definition holding initial state, message handler, and optional shutdown hook.
 ///
-/// `C` is the context the step is handed — the caller's own, just as
-/// `Tasks.parallel` hands a step the caller's own. A step may do anything the
-/// code around it could: allocate, print, read a clock, ask another actor. `S`
-/// is the state, `M` is what you may send, and `R` is what comes back.
-///
-/// A literal may leave `onStop` out, and the checker fills in `.None` (SPEC
-/// 5.6).
+/// Omit `onStop` to default it to `.None`.
 export struct Actor<C, S, M, R> {
-    /// The state before any message.
+    /// Initial state before any message is handled.
     export state: S,
-    /// One message, applied: the state the next message sees, and the answer
-    /// this one gets.
+    /// Handles one message and returns the next state and reply.
     export step: fn(C, S, M) => Stepped<S, R>,
-    /// Runs once, with the final state, when the actor stops. `.None` is no
-    /// hook rather than an empty one, so nothing is called.
+    /// Runs once with the final state when the actor stops.
     export onStop: Option<fn(C, S) => ()>,
 }
 
 derive Equal, Show for Stepped;
-/// What one step produced: the state to carry forward, and the answer to the
-/// message.
+/// Result of handling one actor message.
 export struct Stepped<S, R> {
-    /// What the next message sees.
+    /// State passed to the next message.
     export state: S,
-    /// What `sendMessage` hands back to whoever posted this message.
+    /// Reply returned to `sendMessage`.
     export answer: R,
 }
 
-/// Where messages go — the actor's public half.
+/// Address used to send messages to a running actor or stop it.
 ///
-/// It carries the mailbox's handle and the two functions `Actor` declared,
-/// because `sendMessage` and `stop` need them.
-///
-/// Otherwise it is inert data. It holds no context, so a lambda may capture one
-/// (SPEC 10.6), which is what makes an address usable as another actor's
-/// state.
+/// Holds no context, so closures and other actors can store an address in their state.
 export struct Address<C, S, M, R> {
-    /// The mailbox, as the runtime knows it. It stays this module's own: an
-    /// address is the authority to send, not the number that authority is
-    /// spelled with.
     handle: Int,
-    /// `Actor::step`, carried.
     step: fn(C, S, M) => Stepped<S, R>,
-    /// `Actor::onStop`, carried.
     onStop: Option<fn(C, S) => ()>,
 }
 
-/// The slot an answer comes back through.
-///
-/// Private, and a program never names one. `sendMessage` opens the slot,
-/// `draining` fills it from the step's `answer`, and the same `sendMessage`
-/// takes it. It is phantom in `R`: the answer lives in the runtime, and the
-/// type argument is here only so the block comes back at the type it went in
-/// at.
+// Phantom-typed reply slot handle.
 struct Reply<R>(Int);
 
 derive Equal, Show for Stopped;
-/// The one way `stop` fails: there is no actor any more.
+/// Error returned by `stop` when the actor is already stopped.
 export enum Stopped {
-    /// The mailbox is closed. `stop` did it, and nothing reopens it.
+    /// The mailbox is closed and cannot be reopened.
     Stopped,
 }
 
 derive Equal, Show for SendError;
-/// Why `sendMessage` came back without an answer.
+/// Error returned when `sendMessage` cannot produce a reply.
 export enum SendError {
-    /// The actor was stopped before or while handling the message.
+    /// The actor stopped before replying.
     Stopped,
-    /// The send waited thirty seconds, for room in the mailbox or for another
-    /// task's step to finish, and gave up. It gives up at once when nothing left
-    /// running could ever make that room or finish that step.
+    /// Waiting for mailbox space or an active step exceeded 30 seconds or deadlocked with no remaining tasks.
     TimedOut,
-    /// The caller is the actor's own step, or a task that step started. The
-    /// state comes back only after the caller returns, so waiting for it would
-    /// never end. The message still gets stepped, by the loop that holds the
-    /// state.
+    /// The caller is this actor's own step (or a task it spawned), though the message remains queued to run.
     WouldDeadlock,
 }
 
-/// Why `mailboxClose` answered no state, by index (`lib.rs` §2.1).
+// Reason `mailboxClose` returned no state.
 enum Unclosed {
-    /// The mailbox was closed already, or the step holding the state outlasted
-    /// the deadline.
     Stopped,
-    /// The caller's own step holds the state, or the step that started the
-    /// caller's task does.
     Held,
 }
 
-/// One value on its way through the runtime.
-///
-/// Everything this module hands the runtime is a one-element `[Carried<T>]`. A
-/// `[T]` is two words whatever `T` is, so nothing about the
-/// element crosses and the runtime needs no stride, no glue and no descriptor
-/// to hold a message, queue it and give it back.
-///
-/// A block comes back holding that one element, so this module reads it with a
-/// fold rather than a `first()` whose `.None` nothing could reach.
-///
-/// The `Int` is not decoration. A `[T]` whose element occupies **no** bytes has
-/// no block at all — `list.get` answers `.None` on a null block, at any index —
-/// so an actor whose state is `()` or whose answer is `()` would hand over a
-/// carrier nothing could read out of. One word beside the value puts every
-/// carrier's stride above zero.
+// Non-zero-sized carrier wrapper for passing values across runtime intrinsics.
 struct Carried<T> {
-    /// Zero, always. See above: it is here to be *some* bytes.
     pad: Int,
-    /// The value itself.
     value: T,
 }
 
-/// A message, and the slot its answer goes into.
-///
-/// The pairing rides with the message rather than inside it, so every message
-/// has a slot and no protocol enum says so.
+// Queued message paired with its reply slot.
 struct Posted<M> {
-    /// The reply slot `sendMessage` opened for this message.
     slot: Int,
-    /// The message itself.
     message: M,
 }
 
-/// A value, wrapped for the crossing.
 fn carried<T>(value: T): Carried<T> {
     Carried { pad: 0, value: value }
 }
 
-/// `value`, as a block no scope will unmap.
-///
-/// While any scope holds pages that takes `copyAcross`, which shares every
-/// block an earlier crossing already copied out of the arenas
-/// (`cli/runtime/memory.rs`'s settled blocks). While none does, no block
-/// anywhere is in an arena, so `value` already is one and the runtime takes
-/// another reference to it. Either way a large state that a step leaves alone
-/// does not cost a copy per drive. Sharing is safe across threads: before a
-/// second thread runs Buri code the runtime marks every block shared, so each
-/// is counted atomically. A block is written in place only by the holder of its
-/// one reference, and while the runtime holds a reference too nobody is that
-/// holder.
+// Copies `value` out of any live `alloc.scoped` arena before handing it to the runtime.
 fn across<T>(value: T): T {
     if (scopesLive()) { alloc.copyAcross(value) } else { value }
 }
 
-/// How many messages may wait in a mailbox: 64.
-///
-/// The number is here, not only in the runtime, because a reader has to know
-/// it. `mailboxPush` waits for room, so a driver that filled a mailbox and then
-/// stopped driving it waits here.
+// Maximum queued messages per mailbox.
 let MAILBOX: Int = 64;
 
 // --- Starting -----------------------------------------------------------------
 
-/// Gives the actor a mailbox and answers where to send it messages.
-///
-/// The initial state moves into the runtime as a one-element `[Carried<S>]` and
-/// does not come back out until a step asks for it. It crosses through
-/// `across`, because an actor started inside an `alloc.scoped` body outlives
-/// that body.
+/// Starts `actor` with a new mailbox and returns its `Address`.
 export fn start<C: Allocator + Tasks, S, M, R>(
     ctx: C,
     actor: Actor<C, S, M, R>,
@@ -330,23 +185,9 @@ export fn start<C: Allocator + Tasks, S, M, R>(
 }
 
 impl<C: Allocator + Tasks, S, M, R> Address<C, S, M, R> {
-    /// Posts `message`, runs the mailbox down, and answers what the step
-    /// answered for it.
+    /// Posts `message`, drains the mailbox, and returns the step's reply.
     ///
-    /// The message crosses through `across`, so the mailbox holds a block on
-    /// the platform allocator whatever scope this call was made inside.
-    ///
-    /// The runtime says which `SendError` it was:
-    ///
-    /// - `.Stopped`: the actor was gone before the message was posted, or went
-    ///   before the answer came.
-    /// - `.TimedOut`: the mailbox stayed full, or another task's step held the
-    ///   state, past the thirty-second deadline.
-    /// - `.WouldDeadlock`: the caller is a step of this same actor, or a task
-    ///   that step started.
-    ///
-    /// A state wait that timed out and `.WouldDeadlock` both leave the message
-    /// in the mailbox, where the loop that holds the state steps it.
+    /// Returns `.Err(.Stopped)`, `.Err(.TimedOut)`, or `.Err(.WouldDeadlock)` if no reply arrives.
     export fn sendMessage(self, ctx: C, message: M): Result<R, SendError> {
         let reply = Reply(replyOpen(ctx));
         let posted = Posted { slot: reply.0, message: message };
@@ -376,13 +217,10 @@ impl<C: Allocator + Tasks, S, M, R> Address<C, S, M, R> {
         }
     }
 
-    /// Closes the mailbox, discards what is still in it, and runs `onStop`
-    /// once with the final state.
+    /// Closes the mailbox, discards queued messages, and runs `onStop` once with the final state.
     ///
-    /// A second `stop` answers `.Err(.Stopped)`, and so does every
-    /// `sendMessage` after this one, with `SendError`'s `.Stopped`. From
-    /// inside the actor's own step it answers at once, and `onStop` runs once
-    /// that step is done.
+    /// Returns `.Err(.Stopped)` if already stopped.
+    /// When called from inside the actor's own step, returns `.Ok(())` immediately and runs `onStop` after the step finishes.
     export fn stop(self, ctx: C): Result<(), Stopped> {
         match (closing(ctx, self)) {
             .Err(.Stopped) => .Err(.Stopped),
@@ -414,8 +252,7 @@ impl<C: Allocator + Tasks, S, M, R> Address<C, S, M, R> {
 // `step`, so an update is a rebinding rather than a write. It is a self tail
 // call, so an actor that answers a million messages uses one frame.
 
-/// Every message now in the mailbox, in the order it arrived, each one answered
-/// into the slot it came with.
+// Drains queued messages in FIFO order, tail-recursing with updated state.
 fn draining<C: Allocator + Tasks, S, M, R>(
     ctx: C,
     address: Address<C, S, M, R>,
@@ -436,8 +273,7 @@ fn draining<C: Allocator + Tasks, S, M, R>(
     }
 }
 
-/// The state in `held` after its address's step, with the answer put into the
-/// slot `entry` came with.
+// Runs one step and writes its answer into the message's reply slot.
 fn stepping<C: Allocator + Tasks, S, M, R>(
     ctx: C,
     held: (Address<C, S, M, R>, S),
@@ -452,17 +288,7 @@ fn stepping<C: Allocator + Tasks, S, M, R>(
     (address, stepped.state)
 }
 
-/// Takes the state, runs the mailbox down, puts the state back, and answers
-/// what a send whose answer isn't there reports.
-///
-/// Where there was no state to take, that's why: a stopped actor, one this
-/// caller's own step is holding, or a wait for another task's step that ran
-/// out. Where the drive ran, it stepped every message posted before it, so
-/// the caller's answer is there and this is never read; it's `.Stopped`.
-///
-/// The state going back crosses through `across`, for `start`'s reason: a step
-/// that ran inside an `alloc.scoped` body built the next state *there*, and the
-/// runtime keeps it long after that body has answered.
+// Takes the actor's state, drains the mailbox, and returns the state.
 fn drive<C: Allocator + Tasks, S, M, R>(
     ctx: C,
     address: Address<C, S, M, R>,
@@ -482,10 +308,7 @@ fn drive<C: Allocator + Tasks, S, M, R>(
     }
 }
 
-/// Runs the mailbox down from `state` and puts what that leaves back.
-///
-/// Where the actor was stopped from inside this drive, nothing takes the state
-/// back, so `onStop` runs here with it.
+// Drains from `state`, returns it to the runtime, or runs `onStop` if stopped mid-step.
 fn putting<C: Allocator + Tasks, S, M, R>(
     ctx: C,
     before: (Address<C, S, M, R>, SendError),
@@ -511,7 +334,7 @@ fn putting<C: Allocator + Tasks, S, M, R>(
     }
 }
 
-/// `onStop`, where there is one.
+// Runs `onStop` if present.
 fn ending<C: Allocator + Tasks, S>(
     ctx: C,
     hook: Option<fn(C, S) => ()>,
@@ -542,7 +365,7 @@ fn ending<C: Allocator + Tasks, S>(
 // held. An `Address<C, S, M, R>` determines all of its types and a `Reply<R>`
 // determines its one, so the wrappers below make that leak unwriteable.
 
-/// The oldest message in `address`'s mailbox, at the type it was posted at.
+// Typed wrappers around generic runtime intrinsics so element types stay concrete for RC release.
 fn popped<C: Tasks, S, M, R>(
     ctx: C,
     address: Address<C, S, M, R>,
@@ -550,7 +373,6 @@ fn popped<C: Tasks, S, M, R>(
     mailboxPop(ctx, address.handle)
 }
 
-/// `address`'s state, at the type the actor was started with.
 fn taking<C: Tasks, S, M, R>(
     ctx: C,
     address: Address<C, S, M, R>,
@@ -558,18 +380,6 @@ fn taking<C: Tasks, S, M, R>(
     stateTake(ctx, address.handle)
 }
 
-/// Every message still in `address`'s mailbox, oldest first, at the type it was
-/// posted at.
-///
-/// Dropping the list releases each message and everything under it: the
-/// runtime gives its references away in the list, and ordinary reference
-/// counting does the rest. The slot a discarded message carries is already
-/// back, because the `sendMessage` that opened it took it when its own drive
-/// answered nothing.
-///
-/// **A wrapper and not `mailboxRest` itself.** `stop` never looks inside the
-/// list, so a direct call would leave the intrinsic's `M` determined by nothing
-/// at all.
 fn leftover<C: Tasks, S, M, R>(
     ctx: C,
     address: Address<C, S, M, R>,
@@ -577,7 +387,6 @@ fn leftover<C: Tasks, S, M, R>(
     mailboxRest(ctx, address.handle)
 }
 
-/// Closes `address`'s mailbox and answers its final state, at that same type.
 fn closing<C: Tasks, S, M, R>(
     ctx: C,
     address: Address<C, S, M, R>,
@@ -585,102 +394,42 @@ fn closing<C: Tasks, S, M, R>(
     mailboxClose(ctx, address.handle)
 }
 
-/// What was put in `reply`, at the type the sender is waiting for.
-///
-/// Taking an *unanswered* slot answers `.None` and is not an error. Two sends
-/// end there: one into a closed mailbox, and one a step made to its own actor.
-/// The take gives the slot back for the next message either way, so neither
-/// leaks a slot per message, and the runtime moves the slot's generation with
-/// it so the answer a step writes afterwards lands nowhere.
 fn answering<C: Tasks, R>(ctx: C, reply: Reply<R>): Option<[Carried<R>]> {
     replyTake(ctx, reply.0)
 }
 
-/// Puts `value` in `reply`, at the type the sender is waiting for.
-///
-/// `.None` where the slot is gone. The block is not taken on that path, so the
-/// caller here releases an answer nobody is waiting for.
 fn filling<C: Allocator + Tasks, R>(ctx: C, reply: Reply<R>, value: R): Option<Int> {
     replyPut(ctx, reply.0, across([carried(value)]))
 }
 
 // --- The runtime's half -------------------------------------------------------
-//
-// Ten operations, and every one of them moves a **whole block** rather than a
-// value: a message crosses as a one-element `[Posted<M>]`, the state as a `[S]`,
-// an answer as an `[R]`. That is what makes them implementable against a runtime
-// compiled once that knows no Buri type — a `[T]` is two words whatever `T` is,
-// so nothing about the element crosses and no stride, glue or descriptor is
-// needed.
-//
-// Each one is bound by `Tasks` but is a module function rather than an effect
-// method, for `core/list`'s reason: an actor is scheduling and memory, not the
-// outside world, and there is no second implementation for a test to bind.
 
-/// Opens a mailbox with `state` inside it and `bound` messages of room, and
-/// answers its handle. A negative bound asks the runtime for its own.
 fn mailboxOpen<C: Tasks, S>(ctx: C, state: [Carried<S>], bound: Int): Int;
 
-/// Posts one message and answers how many are now waiting. `.Stopped` once
-/// the mailbox is closed and `.TimedOut` past the deadline, and the block is not
-/// taken on either path.
-///
-/// **Waits while the mailbox is full.** That and `stateTake` are the two places
-/// another task's actor can suspend a caller of this module.
 fn mailboxPush<C: Tasks, M>(
     ctx: C,
     handle: Int,
     message: [Carried<M>],
 ): Result<Int, SendError>;
 
-/// Takes the oldest message, or `.None` for an empty mailbox. A closed mailbox
-/// still hands back what was in it, so a drive that was running when `stop`
-/// closed it steps every message it can reach.
 fn mailboxPop<C: Tasks, M>(ctx: C, handle: Int): Option<[Carried<M>]>;
 
-/// Takes every message still waiting, oldest first, as one list of the blocks
-/// `mailboxPush` took. Empty for an empty mailbox. `stop` asks once the state
-/// is back, and a message is left only where a send posted it and a `stop`
-/// came before that send's drive.
 fn mailboxRest<C: Tasks, M>(ctx: C, handle: Int): [[Carried<M>]];
 
-/// Closes the mailbox and answers the final state, once. `.Stopped` for a
-/// mailbox that was already closed.
-///
-/// **Waits for the state**, so a `stop` racing a step lets that step finish.
-/// Never for itself: `.Held` at once where the caller's own step holds the
-/// state, and that step's `statePut` hands the state back to it.
 fn mailboxClose<C: Tasks, S>(ctx: C, handle: Int): Result<[Carried<S>], Unclosed>;
 
-/// Takes the state out. `.Stopped` for a closed actor, `.WouldDeadlock` for one
-/// the caller's own step is holding, and `.TimedOut` past the deadline.
-///
-/// **Waits while another task holds the state**, so a sender that arrives
-/// mid-step gets its answer once that step is done.
 fn stateTake<C: Tasks, S>(ctx: C, handle: Int): Result<[Carried<S>], SendError>;
 
-/// Puts a state back, and answers `.None`. Where the actor was stopped while
-/// this caller held the state, nothing will take it back, so it comes straight
-/// back as `.Some`.
 fn statePut<C: Tasks, S>(
     ctx: C,
     handle: Int,
     state: [Carried<S>],
 ): Option<[Carried<S>]>;
 
-/// A fresh reply slot, and its handle.
 fn replyOpen<C: Tasks>(ctx: C): Int;
 
-/// Fills a reply slot. `.None` where it was filled already or never existed,
-/// and the block is not taken on that path.
 fn replyPut<C: Tasks, R>(ctx: C, handle: Int, value: [Carried<R>]): Option<Int>;
 
-/// Takes a reply slot's answer, once, and gives the slot back either way.
-/// `.None` where there is no answer in it.
 fn replyTake<C: Tasks, R>(ctx: C, handle: Int): Option<[Carried<R>]>;
 
-/// Whether any `alloc.scoped` arena holds pages right now, anywhere in the
-/// process. The one entry here that moves no block, so it takes no context.
-/// Not the calling thread's own arena: a `Tasks.parallel` step runs
-/// outside its caller's arena and still reads blocks in it.
 fn scopesLive(): Bool;

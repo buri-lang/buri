@@ -171,9 +171,9 @@ fn page_of(t: &'static Topic) -> Page {
 pub struct Normative;
 
 const NORMATIVE: &[(&str, &str, &str)] = &[
-    ("grammar", "The normative grammar", "ebnf"),
-    ("schema/build", "The BUILD.buri schema", "proto"),
-    ("schema/repo", "The REPO.buri schema", "proto"),
+    ("grammar", "Language grammar", "ebnf"),
+    ("schema/build", "BUILD.buri schema", "proto"),
+    ("schema/repo", "REPO.buri schema", "proto"),
 ];
 
 impl DocSource for Normative {
@@ -201,7 +201,7 @@ impl DocSource for Normative {
             .map(|(id, title, lang)| Entry {
                 id: (*id).to_string(),
                 title: (*title).to_string(),
-                summary: format!("hand-written {lang}, held to the implementation by a test"),
+                summary: format!("Normative {lang} specification"),
                 text: normative_text(id).unwrap_or_default().to_string(),
             })
             .collect()
@@ -499,9 +499,7 @@ impl DocSource for Errors {
             String::new()
         } else {
             format!(
-                "\nThe program above is compiled by the test suite, which checks that it still \
-                 produces `{code}` — so this page cannot describe an error the compiler has \
-                 stopped emitting.\n"
+                "\nThe test suite compiles the example above and verifies it produces `{code}`.\n"
             )
         };
         // The promise stays directly under the program it is about; the
@@ -563,11 +561,11 @@ fn titled(page: &frontmatter::Page) -> String {
 /// placeholders left standing, which is what somebody editing the page needs
 /// to see.
 fn wording(front: &frontmatter::Frontmatter) -> String {
-    let mut out = String::from("\n## The wording\n\n");
+    let mut out = String::from("\n## Diagnostic text\n\n");
     let _ = writeln!(
         out,
-        "What the diagnostic prints, from the page's frontmatter. A `{{name}}` is filled in \
-         from the code the compiler was given.\n"
+        "Templates from this page's frontmatter. Placeholders like `{{name}}` are filled in from \
+         your code.\n"
     );
     out.push_str("| Part | Template |\n|---|---|\n");
     let rows = [
@@ -761,18 +759,15 @@ fn lint_index(presentation: &Presentation) -> String {
     let (bold, dim, reset) = markdown::emphasis(presentation.render.color());
     let _ = write!(
         out,
-        "{bold}buri docs lint <code>{reset} — one lint in full\n\n"
+        "{bold}buri docs lint <code>{reset}: view one lint rule\n\n"
     );
     for l in crate::documentation::lints::LINTS {
         let _ = writeln!(out, "  {:<28} {}", l.code, l.title());
     }
     let _ = write!(
         out,
-        "\n{dim}A lint is what `buri lint` reports: a rule about a program that type checks\n\
-         and is still a mistake. Every finding names its code, and every code has a page.\n\
-         A repository turns one off by that code, for the whole repository, in `REPO.buri`'s\n\
-         `lint {{ rules }}` block, and a report run under one says which rules it turned off.\
-         {reset}\n"
+        "\n{dim}Run `buri lint` to check these rules. Disable a rule repository-wide in\n\
+         `REPO.buri` under `lint {{ rules }}`.{reset}\n"
     );
     out
 }
@@ -783,16 +778,15 @@ fn error_index(presentation: &Presentation) -> String {
     let (bold, dim, reset) = markdown::emphasis(presentation.render.color());
     let _ = write!(
         out,
-        "{bold}buri docs error <code>{reset} — one diagnostic in full\n\n"
+        "{bold}buri docs error <code>{reset}: view one error code\n\n"
     );
     for e in crate::documentation::errors::ERRORS {
         let _ = writeln!(out, "  {:<28} {}", e.code, e.title());
     }
     let _ = write!(
         out,
-        "\n{dim}Every code is printed in the diagnostic itself, in brackets after the\n\
-         message. Where one file can provoke a code, its page carries that program,\n\
-         and the test suite checks that it still does.{reset}\n"
+        "\n{dim}Diagnostics print their code in brackets after the message. Each page\n\
+         includes a verified example when a single file can trigger the error.{reset}\n"
     );
     out
 }
@@ -803,15 +797,14 @@ fn command_index(presentation: &Presentation) -> String {
     let (bold, dim, reset) = markdown::emphasis(presentation.render.color());
     let _ = write!(
         out,
-        "{bold}buri docs cli <command>{reset} — one command in full\n\n"
+        "{bold}buri docs cli <command>{reset}: view one command\n\n"
     );
     for c in crate::commands::COMMANDS {
         let _ = writeln!(out, "  cli/{:<10} {}", c.name, c.blurb);
     }
     let _ = write!(
         out,
-        "\n{dim}The synopsis and flag table on each page are generated from the\n\
-                          same table that dispatches, so they cannot drift.{reset}\n"
+        "\n{dim}Command synopses and flag tables are generated directly from the CLI.{reset}\n"
     );
     out
 }
@@ -834,7 +827,7 @@ fn show(id: &str, presentation: &Presentation) -> i32 {
     if let Some(near) = crate::build::buildfile::nearest(id, &ids) {
         eprintln!("  = did you mean `{near}`?");
     }
-    eprintln!("  = `buri docs` lists every topic; `buri docs search <words>` looks inside them");
+    eprintln!("  = run `buri docs` to list topics, or `buri docs search <words>` to search");
     2
 }
 
@@ -900,7 +893,7 @@ fn index(presentation: &Presentation) -> String {
     let (bold, dim, reset) = markdown::emphasis(presentation.render.color());
     let _ = writeln!(
         out,
-        "{bold}buri docs{reset} — the language, the build system, and this CLI\n"
+        "{bold}buri docs{reset}: language, build system, and CLI reference\n"
     );
 
     // Diátaxis, in the order a reader needs it: learn, then do, then the
@@ -926,12 +919,12 @@ fn index(presentation: &Presentation) -> String {
 
     let _ = writeln!(
         out,
-        "{bold}Diagnostics{reset}\n  {} codes — `buri docs error <code>`, or `buri docs error` to list them",
+        "{bold}Diagnostics{reset}\n  {} errors: `buri docs error <code>` (or `buri docs error` to list)",
         crate::documentation::errors::ERRORS.len()
     );
     let _ = writeln!(
         out,
-        "  {} lints — `buri docs lint <code>`, or `buri docs lint` to list them",
+        "  {} lints: `buri docs lint <code>` (or `buri docs lint` to list)",
         crate::documentation::lints::LINTS.len()
     );
     out.push('\n');
@@ -952,7 +945,7 @@ fn index(presentation: &Presentation) -> String {
     let _ = writeln!(out, "{}", line.trim_end());
     let _ = writeln!(
         out,
-        "  {dim}…and every item in them: `buri docs core/list.map`{reset}\n"
+        "  {dim}Look up individual items with `buri docs core/list.map`.{reset}\n"
     );
 
     let _ = writeln!(out, "{bold}Normative artifacts{reset}");
@@ -962,11 +955,11 @@ fn index(presentation: &Presentation) -> String {
 
     let _ = writeln!(
         out,
-        "\n{dim}buri docs <topic>              read one\n\
-         buri docs search <words>       by name or by intent; each hit is a command\n\
-         buri docs <topic> --format=json    structured, for tools\n\
+        "\n{dim}buri docs <topic>                  read a page\n\
+         buri docs search <words>           search all pages\n\
+         buri docs <topic> --format=json    output as JSON\n\
          buri docs <topic> --dense          headings and examples only\n\
-         buri docs manifest             every id and shape, for an agent{reset}"
+         buri docs manifest                 list all page IDs as JSON{reset}"
     );
     out
 }
@@ -1441,13 +1434,13 @@ fn manifest() -> String {
         ",\"howTo\":{{\"read\":\"buri docs <id> --format=json\",\
          \"search\":\"buri docs search <words> --format=json\",\
          \"list\":\"buri docs --format=json\",\
-         \"compact\":\"add --dense to drop prose but keep every example\"}}"
+         \"compact\":\"add --dense to omit prose and keep examples\"}}"
     );
     let _ = write!(
         out,
         ",\"exitCodes\":{{\"0\":\"success\",\
-         \"1\":\"the thing you asked about is wrong\",\
-         \"2\":\"the thing you asked with is wrong\"}}"
+         \"1\":\"build, test, or check failed\",\
+         \"2\":\"invalid arguments or invocation\"}}"
     );
     out.push_str("}\n");
     out

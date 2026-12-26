@@ -12,8 +12,6 @@ warning: `platform/effect` is imported twice [duplicate-import]
    = two statements for one module drift apart, and the top of the file stops being the whole account of what it borrows
    = fix: merge the two into one import
 
-     Merge them into one statement that names everything this file takes from
-     that module. If the split was deliberate — a type-only import kept separate
-     from a value import — say that with the language's own type-import syntax
-     rather than two plain imports that look accidental.
+     Use the language's type-import syntax when separating type imports from
+     value imports.
 

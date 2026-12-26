@@ -22,7 +22,13 @@ members = ["cli", "crates/*", "website", "runtime-tests", "coverage/stdlib", "co
 # `runtime-tests` compiles the same sources as an ordinary rlib, so the
 # runtime's unit tests are a test binary like any other:
 # `cargo nextest run --workspace --exclude website --exclude buri-llvm`.
-exclude = ["editors/zed"]
+# Two packages deliberately outside the workspace:
+# - `editors/zed`: a Zed extension targeting WASM (`zed_extension_api`), which
+#   `cargo test -p buri` has no business resolving.
+# - `fuzz`: a standalone `cargo-fuzz` harness (`libfuzzer-sys` + `arbitrary`),
+#   kept outside the workspace so the compiler's zero-dependency build and
+#   `cargo test` never resolve fuzzing crates.
+exclude = ["editors/zed", "fuzz"]
 resolver = "2"
 
 # The dependency policy. It used to be "none at all", and native code
@@ -114,6 +120,9 @@ resolver = "2"
 # the same exemption at the top of each file: a test that unwraps fails on the
 # line that broke, which is what a test is for. The promise is about the
 # toolchain, not about the harness that drives it.
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(hax)'] }
+
 [workspace.lints.clippy]
 # -- panics -------------------------------------------------------------------
 unwrap_used = "deny"
@@ -183,6 +192,8 @@ opt-level = 1
 opt-level = 1
 [profile.dev.package.buri-js]
 opt-level = 1
+[profile.dev.package.buri-kernel]
+opt-level = 1
 [profile.dev.package.buri-llvm]
 opt-level = 1
 [profile.dev.package.buri-middle]
@@ -223,6 +234,15 @@ debug = "line-tables-only"
 lto = "off"
 [profile.test.package.buri-syntax]
 codegen-units = 1
+# Non-runtime utility crates whose test binaries are not CPU-bound: compiling
+# them at opt-level 0 trims cold test-build CPU without slowing down compiler
+# or `buri-rt-tests` execution (design/PERFORMANCE.md §6.100).
+[profile.test.package.website]
+opt-level = 0
+[profile.test.package.buri-compiler-coverage]
+opt-level = 0
+[profile.test.package.buri-stdlib-coverage]
+opt-level = 0
 
 [profile.release]
 opt-level = 3

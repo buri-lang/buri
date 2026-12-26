@@ -19,6 +19,4 @@ impl Equal for Version {
 }
 ```
 
-Wherever the type is visible, every method of its trait `impl`s is too.
-Hiding one would break the conformance. In an `impl` block for the type's own
-methods, `export` does mean something.
+Use `export` only on inherent methods in an `impl Type` block.

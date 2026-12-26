@@ -14,10 +14,4 @@ error: `return` is a reserved word and may not be used as an identifier [reserve
 fn return(n: Int): Int { n }
 ```
 
-A keyword such as `test`, `match` or `context` is reserved the same way, and
-gets the same error where a name goes.
-
-You get the error once per word. Later uses read the word as that name, so
-they add nothing.
-
-`buri docs grammar` lists every reserved word under `ReservedWord`.
+Run `buri docs grammar` to see the full `ReservedWord` list.

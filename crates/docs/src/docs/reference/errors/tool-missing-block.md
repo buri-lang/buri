@@ -7,6 +7,4 @@ reproduction: none
 ---
 # A tool declares every entry point it exports
 
-`check`, `format` and `generate` are the entry point names. A tool that exports
-one without its block would have an entry point nothing could reach, and one
-that reads the `BUILD.buri` would not know it was there.
+Declare a matching `check`, `format`, or `generate` block in `BUILD.buri` for each entry point the tool exports.

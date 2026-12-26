@@ -1,24 +1,13 @@
 ---
 name: buri-testing
-description: Use when writing, running, or debugging Buri tests — the test declaration, assertions, contexts and fakes, golden files, and what buri test reports.
+description: Use when writing, running, or debugging Buri tests, assertions, test contexts, doubles, fakes, and buri test flags.
 ---
 
 # Buri: writing and running tests
 
-Tests belong to the target they test and reach only what a dependent could:
-there's no separate test target and no testing private functions. The
-normative pages are
-`buri docs build/testing` and `buri docs cli test`.
+Tests belong to the target they test and access only its public surface. See `buri docs build/testing`, `buri docs guides/testing`, and `buri docs cli test` for full details.
 
 ## Declaring a suite
-
-```
-lib/money/
-  BUILD.buri
-  lib.buri
-  cents.buri
-  test/cents.buri
-```
 
 ```textproto schema=build
 library {
@@ -33,11 +22,9 @@ library {
 }
 ```
 
-**Only a module listed in `test.sources` is a test source.** `test`
-declarations and imports of test-only modules are legal there and nowhere else.
-`buri gen` maintains `test.sources`.
+Only files listed in `test.sources` may contain `test` declarations or import test-only modules. `buri gen` maintains `test.sources`.
 
-## A test
+## Writing tests and assertions
 
 ```buri repo=cli/tests/example role=test
 from "core/testing/assert" import * as assert;
@@ -57,86 +44,55 @@ test "addition composes" {
 }
 ```
 
-- A test takes no parameters and returns nothing. It passes unless an assertion
-  fails, and a failing assertion ends only that test.
-- **A title appears once per file** (`duplicate-test`); two files may
-  share one.
-- A pure assertion needs no context. `assert` isn't a keyword; the name comes
-  from `import * as assert`.
+- Test titles must be unique within a file (`duplicate-test`). Pure assertions need no context.
+- If `assert.equal` fails with `missing-impl`, add `derive Equal, Show for ThatType;` in the type's defining module.
 
-### Assertions
-
-| Function | Meaning |
+| Assertion | Meaning |
 |---|---|
-| `assert.equal(a, b)` / `notEqual` | fails unless `a == b`; needs `Equal`, and `Show` for the message |
-| `assert.isTrue(b)` / `isFalse` | on a `Bool` |
-| `assert.contains(xs, x)`, `isEmpty(xs)` / `notEmpty`, `length(xs, n)` | on a list |
-| `assert.greaterThan(a, b)` / `ge` / `lt` / `le`, `approximatelyEqual(a, b, tolerance)` | on an `Ordered`, and on `Float` within an absolute tolerance |
-| `assert.ok(r)` | fails unless `r` is `.Ok`; **returns the wrapped value** |
-| `assert.err(r)` | fails unless `r` is `.Err`; returns the error |
-| `assert.some(o)` / `none(o)` | fails unless `o` is `.Some` / `.None`; `some` returns the wrapped value |
+| `assert.equal(a, b)` / `assert.notEqual(a, b)` | Compares with `Equal`; formats failures with `Show` |
+| `assert.isTrue(b)` / `assert.isFalse(b)` | Checks a `Bool` |
+| `assert.contains(xs, x)`, `assert.isEmpty(xs)` / `assert.notEmpty(xs)`, `assert.length(xs, n)` | Checks list contents and length |
+| `assert.greaterThan(a, b)` / `assert.greaterOrEqual` / `assert.lessThan` / `assert.lessOrEqual`, `assert.approximatelyEqual(a, b, tolerance)` | Compares `Ordered` values or `Float` within tolerance |
+| `assert.ok(r)` / `assert.err(r)` | Unwraps `.Ok` or `.Err` and returns the inner value |
+| `assert.some(o)` / `assert.none(o)` | Checks `.Some` (returns inner value) or `.None` |
 
-- Use the narrowest one. `assert.isTrue(xs.contains(x))` reports only
-  "expected true, got false".
-- There is no `assert.fail`. Assert on the value you have:
-  `assert.equal(verdict, "settled")`, or `assert.none(o)`.
-- `ok`, `err` and `some` return a value, which uses up a must-use `Result`. The
-  rest return `()` and stand alone as statements, which only a test source
-  allows (type `()`, ending in `;`).
+Use the narrowest assertion for clear failure output. `assert.ok`, `assert.err`, and `assert.some` return the unwrapped value (satisfying must-use `Result`). The rest return `()` and work as standalone statements in test sources.
 
-```buri role=test use=skill-tests
-test "reads the config it wrote" {
-    let disk = memory(); // one filesystem, two effects
-    let ctx = context {
-        Allocator: alloc(),
-        FileSystemRead: disk,
-        FileSystemWrite: disk,
-    };
-    let cfg = path.of(ctx, "cfg"); // core/fs takes a Path
-    assert.ok(fs.writeText(ctx, cfg, "port=8080")); // returns (), so a statement
-    let text = assert.ok(fs.readText(ctx, cfg)); // returns Str, so a binding
-    assert.equal(text, "port=8080");
-}
-```
+## Test doubles and contexts
 
-If `assert.equal` reports `missing-impl`, add
-`derive Equal, Show for ThatType;` in the type's **own** module.
+`platform/effect/testing` provides fresh test doubles for test sources. Call each constructor to create an isolated double.
 
-## The runner's context
-
-`platform/effect/testing` holds the test doubles, named after the host's fields.
-**Call** each one to get a fresh double. Only a test source may import it.
-
-| Member | Effect | In a test |
+| Constructor | Effect | Default behavior |
 |---|---|---|
-| `alloc()` | `Allocator` | real, from a per-test arena the runner reclaims |
-| `stdout()`, `stderr()` | `Stdout`, `Stderr` | captured and never printed; `captured()` reads either back |
-| `stdin()` | `Stdin` | at end of input, so a suite never blocks on a pipe |
-| `fs()` | `FileSystemRead`, `FileSystemWrite` | in-memory and empty; writes discarded after the test. One call is one filesystem answering **both** effects, so a context that reads and writes binds the same value under both names |
-| `net()` | `Network` | refuses every request until `respond` says what to answer |
-| `clock()` | `Clock` | at zero; `sleepMilliseconds` advances it without sleeping |
-| `rand()` | `Random` | seeded at zero, so a failure reproduces |
-| `env()` | `Environment` | no variables and no arguments |
-| `proc()` | `Process` | absorbs the exit, so the test carries on |
-| `tasks()` | `Tasks` | runs the tasks one at a time, in program order |
+| `alloc()` | `Allocator` | Real per-test arena reclaimed after the test |
+| `stdout()`, `stderr()` | `Stdout`, `Stderr` | Captured silently; inspect with `captured()` |
+| `stdin()` | `Stdin` | Immediate EOF |
+| `fs()` | `FileSystemRead`, `FileSystemWrite` | Empty in-memory filesystem; bind one instance to both effects to read what you write |
+| `net()` | `Network` | Refuses requests until configured with `respond` |
+| `clock()` | `Clock` | Starts at zero; `sleepMilliseconds` advances without sleeping |
+| `rand()` | `Random` | Seeded at zero for reproducible runs |
+| `env()` | `Environment` | Empty variables and arguments |
+| `proc()` | `Process` | Absorbs exit status |
+| `tasks()` | `Tasks` | Runs tasks sequentially in program order |
 
-Configure a double with a **method that returns a new handle**, leaving the
-original alone:
-
-- `clock().at(n)`, `rand().seed(n)`, `fs().readOnly()`, `tasks().anyOrder()`
-- `env().variables([...]).withArguments([...])`
-- `stdin().lines(...)` or `.bytes(...)`, which replace
-- `fs().files(...)` and `.filesBytes(...)`, which compose
-- `net().respond(fn(Request) => ...)`
-- `faults([...])` says what fails; a fault whose call never happens fails the test
-
-Read back what happened with `captured()`, `fs().read(p)`, `fs().snapshot()` and
-`calls()`, which lists what the code under test **asked** for.
+Builder methods return a new handle without mutating the original: `clock().at(n)`, `rand().seed(n)`, `fs().readOnly()`, `tasks().anyOrder()`, `env().variables([...]).withArguments([...])`, `stdin().lines(...)` / `.bytes(...)`, `fs().files(...)` / `.filesBytes(...)`, `net().respond(fn(req) => ...)`, and `faults([...])` (an unused fault fails the test). Inspect state with `captured()`, `fs().read(p)`, `fs().snapshot()`, and `calls()`.
 
 ```buri role=test use=skill-tests
 context Fixture {
     Allocator: alloc(),
     Environment: env().variables([("LEDGER_LOG", "custom.log")]).withArguments(["-v"]),
+}
+
+test "reads the config it wrote" {
+    let disk = memory();
+    let ctx = context {
+        Allocator: alloc(),
+        FileSystemRead: disk,
+        FileSystemWrite: disk,
+    };
+    let cfg = path.of(ctx, "cfg");
+    assert.ok(fs.writeText(ctx, cfg, "port=8080"));
+    assert.equal(assert.ok(fs.readText(ctx, cfg)), "port=8080");
 }
 
 test "reads the log path from the environment" {
@@ -153,61 +109,12 @@ test "falls back when the variable is unset" {
 }
 ```
 
-**Each `Fixture()` call builds a fresh context**, so tests never see each
-other's writes or output. A `context` declaration's two bindings are two `fs()`
-calls, so code that reads *and* writes binds one named double, as in
-"reads the config it wrote". Bind only what the function needs.
+Calling `Fixture()` builds a fresh context per test. To fake an effect directly, implement the effect interface on a plain struct (`buri docs guides/testing#writing-your-own`). For golden files, populate an in-memory filesystem with `fs().files([...])` or assert directly on the expected value.
 
-## Fakes
+## Reachability, `main`, and shared fixtures
 
-Effects are ordinary interfaces, so a fake is an ordinary struct with methods.
-There's no mocking framework and no global to stub.
-
-```buri role=test use=skill-tests
-struct StubNet {
-    failing: Str,
-}
-
-impl Network for StubNet {
-    fn fetch(self, request: Request): Result<Response, NetError> {
-        if (request.url == self.failing) {
-            .Err(.Timeout)
-        } else {
-            .Ok(http.status(200))
-        }
-    }
-}
-
-test "a timeout reaches the caller as an error" {
-    let ctx = context {
-        Allocator: alloc(),
-        Network: StubNet { failing: "https://x.test" },
-    };
-    assert.equal(assert.err(status(ctx, "https://x.test")), NetError.Timeout);
-}
-```
-
-- A fake has no mutation, so it can't count calls. "The third write fails" is a
-  fault plan: `fs().faults([...])`.
-- To test a crash *between* two calls, split the work into pure `prepare`,
-  effectful `persist` and pure `publish`, and hand the chosen step an `.Err`.
-- A read-only fake implements `FileSystemRead`: four methods, not twelve.
-- A suite that never binds `Network` can't open a socket.
-
-## What a test source may import
-
-- **May import** the target (`//lib/money`, or `//cmd/server/main.buri` for a
-  binary), its `dependencies`, the suite's `test.dependencies`, `core/*`
-  including the test platform, and any test-only path.
-- **May not import** a library-internal module (`//lib/money/cents.buri` is
-  `test-internal-import`) or another test source, since each compiles
-  independently. It can't be imported and can't `export`.
-
-A test that needs an internal function either wants it in `lib.buri` or is
-testing an implementation detail.
-
-**You can't test `main` itself.** It takes a host only the CLI can build. Put
-the logic in a function taking an ordinary bounded `ctx`:
+- Test sources may import the target (`//lib/money` or `//cmd/server/main.buri`), target `dependencies`, `test.dependencies`, `core/*`, and test-only paths. They cannot import library-internal modules (`test-internal-import`) or other test files, and cannot `export`.
+- You cannot call `main` directly in a test because only the CLI constructs a platform host. Move logic into an exported helper taking bounded `ctx`:
 
 ```buri use=skills
 export fn run<C: Allocator + FileSystemWrite>(ctx: C, at: Path): Result<(), Str> {
@@ -226,68 +133,24 @@ test "run fails cleanly when the log is unwritable" {
 }
 ```
 
-## Shared fixtures
+- Put helpers shared across suites in a library's `testing { sources: [...] }` block (rooted at `testing/lib.buri`). It can import library internals, never links into production, and consumers add it to `test.dependencies`.
 
-A helper several suites share goes in a `testing { sources: [...] }` block, under
-a `testing` path. It may import the library's internals, has its own
-`dependencies`, inherits the library's `visibility` and `tags`, and never links
-into production. Consumers list it in `test { dependencies }`. A public fixture
-is an API.
-
-## Golden files
-
-Write the suite's filesystem in the suite with `fs().files`:
-
-```buri role=test use=skill-tests
-from "platform/effect/testing" import { alloc, fs as memory };
-
-test "renders the statement" {
-    let ctx = context {
-        Allocator: alloc(),
-        FileSystemRead: memory().files([("statement.txt", "coffee")]),
-    };
-    let want = assert.ok(fs.readText(ctx, path.of(ctx, "statement.txt")));
-    assert.equal(render(ctx, sample()), want);
-}
-```
-
-If the code under test doesn't read files, put the expected value in the
-assertion instead.
-
-## Running
+## Running tests
 
 ```
-buri test //...                      every test in the repository
-buri test //lib/money                one package's suites
-buri test //lib/money --filter=pads  substring match on test names
-buri test //... --output=js          send the suites that name no backend to JS
-buri test //... --watch              re-run on every change to a declared input
-buri test //... --explain            one line per action: ran, or served by the cache
-buri test //... --coverage           branch coverage, and .buri/coverage/lcov.info
-buri test //... --coverage=mcdc      MC/DC on top, per condition and instantiation
+buri test //...                      # run all tests in the repository
+buri test //lib/money                # run one package's suites
+buri test //lib/money --filter=pads  # substring match on test names
+buri test //... --output=js          # run unpinned suites on JS
+buri test //... --watch              # rerun on declared input changes
+buri test //... --explain            # show cache hit or execution per action
+buri test //... --coverage           # branch coverage and .buri/coverage/lcov.info
+buri test //... --coverage=mcdc      # add MC/DC coverage
 ```
 
-`buri test` exits `0` when every test passed and `1` otherwise.
+`buri test` exits `0` when all tests pass and `1` otherwise. Unchanged suites stay cached, and suites run natively unless configured with `test { backends: [JS] }` or `--output=js`.
 
-```
-FAIL //lib/money  test/cents.buri  "pads the cents place"
-  assert.equal failed
-    actual:   "$19.5"
-    expected: "$19.05"
-  --> lib/money/test/cents.buri:8:3
+## State-machine checking and test lints
 
-12 passed, 1 failed, 0 skipped (0.4s, 11 cached)
-```
-
-- A suite that didn't compile is counted separately; unchanged suites and unaffected tests stay **cached**.
-- The runner always shards and reorders, running natively unless `test { backends: [JS] }` or `--output=js` (`test-run-unavailable` if missing).
-- Suites naming no backend share one binary per tag-compatible batch; `test { backends }`, `timeout_seconds` or `--output=` opts out.
-
-## State-machine model checking
-
-Import `core/testing/statemachine` for bounded state-space exploration over immutable types (`invariants`, `stepInvariants`, minimal counterexample traces via `statemachine.explore(ctx, spec)` or `statemachine.run(ctx, spec)`).
-
-## Lint findings about tests
-
-- `empty-test-suite`, `test-title-newline`, `test-timeout`, `test-run-unavailable`.
-- `test-missing-assertion`: nothing reachable asserts, snapshots, plans a fault, or calls `statemachine.explore`.
+- Import `core/testing/statemachine` for bounded state-space exploration over immutable types (`statemachine.explore(ctx, spec)` or `statemachine.run(ctx, spec)`).
+- Test-specific diagnostics: `empty-test-suite`, `test-title-newline`, `test-timeout`, `test-run-unavailable`, and `test-missing-assertion` (no reachable assertion, snapshot, fault plan, or `statemachine.explore`).

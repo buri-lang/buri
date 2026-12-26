@@ -1,10 +1,8 @@
-//! core/cli — a command-line interface, declared once and read four ways.
+//! core/cli: declarative command-line parsing, help, and dispatch.
 //!
-//! `core/env` is the raw half: `env.arguments(ctx)` is the `[Str]` the process got,
-//! with the program's own name already dropped. This is the opinionated half.
-//! One `Cli` value carries the flags, the subcommands, *and the function each
-//! subcommand runs*, so parsing, `--help`, `--version` and the error message a
-//! bad command line earns all read off one declaration.
+//! Declare flags, subcommands, and handlers in one `Cli` value; `cli.run`
+//! handles parsing, `--help`, `--version`, and error messages. Use `core/env`
+//! directly if you want raw argument strings.
 //!
 //! ```buri run
 //! from "core/cli" import * as cli;
@@ -88,44 +86,14 @@
 //!       --version  print the version and exit
 //! ```
 //!
-//! ## What a command line may look like
+//! Global flags (`Cli.flags`) come before the subcommand; command flags come
+//! after. Flags accept `--long`, `--long=value`, `-l`, `-l=value`, and `--` to
+//! stop flag parsing. Short flags do not cluster (`-ab` is an error).
 //!
-//! The parse is one walk from the left, in two phases. Before the subcommand's
-//! name it reads the **global** flags — `Cli.flags` — and after it the
-//! command's own. That is what `flags: Option<[Flag]>` on `Cli` means by
-//! "accepted before the subcommand": `hi --shout greet you` is the switch, and
-//! `hi greet --shout you` is an unknown flag. You can write a flag five ways:
+//! `--help` and `--version` are reserved long names and print without error. An
+//! empty argument list prints top-level help and returns `.Ok(())`.
 //!
-//! | Written | Means |
-//! |---|---|
-//! | `--long` | the switch `long`, or the flag whose value is the next token |
-//! | `--long=value` | the same flag, with its value attached |
-//! | `-l` | the same, found by `Flag.short` |
-//! | `-l=value` | the same, with its value attached |
-//! | `--` | stop reading flags; every token after it is a positional |
-//!
-//! A value taken from the *next* token may be anything that does not begin
-//! with `--`, so `--out -` and `--n -1` both work, and `--out --help` is
-//! `MissingValue` rather than an `--out` whose value is `--help`. Short flags
-//! do not cluster: `-ab` is an unknown flag, not `-a -b`.
-//!
-//! `--help` and `--version` are recognized wherever a flag may appear, and
-//! neither is an error. They answer with *text*, which `run` prints, and they
-//! answer where they are read — so `hi greet --help` never reaches the missing
-//! `<name>` under it. They are the two long names a spec cannot take; `-h` and
-//! `-v` are a spec's own to spend.
-//!
-//! ## Nothing at all is a question
-//!
-//! **An empty argument list prints the help and answers `.Ok(())`.** Global
-//! flags and *then* nothing is different — `hi --shout` named no command and
-//! meant to — so that is an error with the usage under it and exit 1.
-//!
-//! ## Testing a spec
-//!
-//! `run` reads `env.arguments`, and a test hands it `platform/effect/testing`'s
-//! environment double instead — with a captured `Stdout` and `Stderr` to read
-//! the answer back out of. No file, no process, no real host:
+//! Test a `Cli` with `platform/effect/testing`'s `env`, `stdout`, and `stderr`:
 //!
 //! ```buri role=test
 //! from "core/cli" import * as cli;
@@ -186,21 +154,6 @@
 //!     );
 //! }
 //! ```
-//!
-//! ## What is not here
-//!
-//! **The parsed arguments are not a struct of your fields.** `Arguments` hands
-//! back `Option<Str>` and the caller reaches for `str.toInt`. A typed handler
-//! would want reflection or macros, and this language has neither
-//! (`.notes/non-goals.md`). Read `Arguments` into your own struct at the top of
-//! a handler.
-//!
-//! **This module does not merge the environment for you.** A tool whose `--dir`
-//! falls back to `$BURI_DIR` merges `env.get` in itself, because the precedence
-//! rule is a decision only that tool can make.
-//!
-//! **There is no `argv[0]`.** Both hosts drop the program's own name before a
-//! Buri program sees it, so `Cli.name` is what `--help` calls the program.
 
 from "core/env" import * as env;
 from "core/io" import * as io;
@@ -216,80 +169,60 @@ from "platform/effect" import { Allocator, Environment, Stderr, Stdout };
 // The declaration
 // ---------------------------------------------------------------------------
 
-/// How many values a flag takes, and what `--help` calls them.
-///
-/// The `Str` in `Value` and `Many` names the value rather than being it:
-/// `.Value("path")` renders as `--out <path>` on the help page, which is the
-/// one place a reader learns what to put there.
+/// How many values a flag takes and the placeholder name shown in `--help`.
 export enum Arity {
-    /// No value. `--quiet`, and `--quiet=loud` is `UnexpectedValue`.
+    /// Boolean flag taking no value.
     Switch,
-    /// One value, and the last one written wins.
+    /// Single value (last occurrence wins).
     Value(Str),
-    /// One value per occurrence, kept in the order they were written and read
-    /// back with `Arguments.many`.
+    /// Repeatable value, collected in order via `Arguments.many`.
     Many(Str),
 }
 
-/// One flag: how it is written, what it takes, and what it is for.
+/// A command-line flag definition.
 export struct Flag {
-    /// Spelled without the dashes — `"quiet"` is written `--quiet`.
+    /// Long name without leading `--`.
     export long: Str,
-    /// The one-letter spelling, if it has one. `.None` is long-only.
+    /// Optional single-character short name.
     export short: Option<Char>,
     export arity: Arity,
-    /// The sentence `--help` prints beside it.
+    /// Description printed in `--help`.
     export help: Str,
 }
 
-/// One declared positional argument of a command.
-///
-/// Declaring them is what makes `Arguments.arg("file")` work, and what makes a
-/// missing one an error rather than a `.None` a handler has to notice. A
-/// command that takes an unbounded list of them declares none and reads
-/// `Arguments.positionals` instead.
+/// A declared positional argument bound by position and readable via `Arguments.arg`.
 export struct Arg {
-    /// Spelled without the angle brackets; `--help` adds those.
+    /// Argument name without angle brackets.
     export name: Str,
     export help: Str,
-    /// A required argument the line leaves out is `MissingArg`, and the command
-    /// does not fire.
+    /// When true, omitting this argument fails parsing before running the command.
     export required: Bool,
 }
 
-/// One subcommand and the function that fires when it is chosen.
-///
-/// `C` is the caller's own context, exactly like `core/net/server`'s
-/// `Server.onRequest`. A handler may do anything the context it was written
-/// beside can do — print, read a file, `process.exit` — and `core/cli` never
-/// learns what that is. A `Command<C>` is data rather than a second context
-/// (SPEC 10.2).
+/// A subcommand and its handler function.
 export struct Command<C> {
-    /// What is written on the command line to choose it.
+    /// Subcommand name on the command line.
     export name: Str,
-    /// The sentence `--help` prints beside it.
+    /// Description printed in `--help`.
     export about: Str,
-    /// What runs. Its `.Err` is the message `main` exits 1 with. A command that
-    /// owns a *particular* status calls `process.exit` itself.
+    /// Handler invoked when chosen; `.Err` exits with status 1.
     export run: fn(C, Arguments) => Result<(), Str>,
-    /// Flags accepted after this command's name. `.None` is none of its own.
+    /// Optional flags accepted after this subcommand's name.
     export flags: Option<[Flag]>,
-    /// Positional arguments, bound in the order they are declared.
+    /// Optional positional arguments bound in order.
     export arguments: Option<[Arg]>,
 }
 
-/// The whole interface: the name, the version, the subcommands, and the flags
-/// that come before one.
+/// Top-level CLI specification.
 export struct Cli<C> {
-    /// There is no `argv[0]`, so `--help` takes the name from here.
+    /// Program name shown in `--help` and error messages.
     export name: Str,
-    /// What `--version` prints, on its own line and nothing else.
+    /// Version string printed by `--version`.
     export version: Str,
-    /// The sentence at the top of `--help`.
+    /// Summary printed at the top of `--help`.
     export about: Str,
     export commands: [Command<C>],
-    /// Global flags, accepted *before* the subcommand's name and readable from
-    /// every handler. `.None` is none.
+    /// Optional global flags accepted before the subcommand name.
     export flags: Option<[Flag]>,
 }
 
@@ -297,9 +230,7 @@ export struct Cli<C> {
 // What a parse answers
 // ---------------------------------------------------------------------------
 
-/// What one command line said, read back by name.
-///
-/// The fields are not exported. The five accessors below are the whole of it.
+/// Parsed flags and positional arguments passed to a command handler.
 export struct Arguments {
     values: Map<Str, Str>,
     switches: Set<Str>,
@@ -309,79 +240,63 @@ export struct Arguments {
 }
 
 impl Arguments {
-    /// Whether a `.Switch` flag was given.
+    /// Returns true if the `.Switch` flag `long` was passed.
     export fn on(self, long: Str): Bool {
         self.switches.has(long)
     }
 
-    /// The value of a `.Value` flag, spelled by its long name whichever way it
-    /// was written. A `Str`, because a command line is text: a number is
-    /// `arguments.value("port").andThen(fn(v) => v.toInt())`.
+    /// Returns the value of `.Value` flag `long`, if passed.
     export fn value(self, long: Str): Option<Str> {
         self.values.get(long)
     }
 
-    /// Every value a `.Many` flag was given, in the order they were written.
-    /// Empty when it was not given at all.
+    /// Returns all values passed to `.Many` flag `long` in order.
     export fn many(self, long: Str): [Str] {
         self.multiples.get(long).withDefault(list.empty<Str>())
     }
 
-    /// A declared positional, by the `Arg.name` it was declared under.
+    /// Returns a declared positional argument by `Arg.name`.
     export fn arg(self, name: Str): Option<Str> {
         self.named.get(name)
     }
 
-    /// Every positional the command was given, in order — the declared ones
-    /// included. This is what a command that takes a list of files reads.
+    /// Returns all positional arguments in order, including declared ones.
     export fn positionals(self): [Str] {
         self.positionalValues
     }
 }
 
-/// Why a command line was refused. Not exported: `run` renders it, and the
-/// rendering is all a caller ever sees.
+// Internal parse errors rendered by `fire`.
 enum ParseError {
-    /// The token as it was written, dashes and all.
     UnknownFlag(Str),
     MissingValue(Str),
     UnexpectedValue(Str),
     UnknownCommand(Str),
     NoCommand,
-    /// The `Arg.name` of the required positional that was not supplied.
     MissingArg(Str),
 }
 
-/// What the parse decided: fire a command, or print a page.
-///
-/// `--help` and `--version` answer *here* rather than printing, which keeps
-/// `parse` and everything under it at the `Allocator` tier. The runner is the only
-/// thing here that needs a `Stdout`.
+// Parse outcome: run a command or print help/version text.
 enum Selection<C> {
     Fire { command: Command<C>, arguments: Arguments },
     Print(Str),
 }
 
-/// One token, read but not yet resolved against a flag list.
+// Classified argv token before flag lookup.
 enum Token {
-    /// A flag: how it was written, which spelling it used, and the value `=`
-    /// attached to it, if any.
     Named { display: Str, name: Spelling, value: Option<Str> },
-    /// `--`, after which nothing is a flag.
     Terminator,
-    /// A command name, or a positional.
     Plain(Str),
-    /// Shaped like a flag and spelled like nothing — `-ab`, `-ab=c`.
     Bad(Str),
 }
 
-/// The name a flag token used: `--name` or `-n`. A token has exactly one.
+// Long or short flag spelling.
 enum Spelling {
     Long(Str),
     Short(Char),
 }
 
-/// A flag applied, and where the walk continues from.
+// Result of applying one flag token.
 struct Step {
     arguments: Arguments,
     at: Int,
@@ -391,15 +306,9 @@ struct Step {
 // Running one
 // ---------------------------------------------------------------------------
 
-/// Read the arguments, parse them, and fire the command they name.
-///
-/// The one call a `main` needs, and the only exported function here. A test
-/// reaches it by handing `platform/effect/testing`'s environment double an argv of its
-/// own (see the module header).
-///
-/// `.Ok(())` is exit 0. A parse error goes to stderr with the usage under it
-/// and comes back as `.Err`, which `main`'s contract turns into exit 1
-/// (SPEC 11.4). `--help` and `--version` print and answer `.Ok(())`.
+/// Parses `env.arguments(ctx)` against `spec` and runs the selected command.
+/// Prints `--help`/`--version` to stdout and returns `.Ok(())`; writes parse
+/// errors and usage to stderr and returns `.Err`.
 export fn run<C: Allocator + Environment + Stderr + Stdout>(
     ctx: C,
     spec: Cli<C>,
@@ -407,8 +316,7 @@ export fn run<C: Allocator + Environment + Stderr + Stdout>(
     fire(ctx, spec, env.arguments(ctx))
 }
 
-/// `run`, with the arguments given rather than read. Private: a caller with an
-/// argv in hand is a test, which `platform/effect/testing` already serves.
+// Runs `spec` against an explicit `argv`.
 fn fire<C: Allocator + Stderr + Stdout>(
     ctx: C,
     spec: Cli<C>,
@@ -457,7 +365,7 @@ fn parse<C: Allocator, X>(
     }
 }
 
-/// The first phase: the global flags, up to the subcommand's name.
+// Phase 1: parse global flags up to the subcommand name.
 fn globals<C: Allocator, X>(
     ctx: C,
     spec: Cli<X>,
@@ -501,7 +409,7 @@ fn globals<C: Allocator, X>(
     }
 }
 
-/// The token at `at` names the command. Look it up, then read its own tail.
+// Resolves the subcommand at `at` and parses its remaining arguments.
 fn chosen<C: Allocator, X>(
     ctx: C,
     spec: Cli<X>,
@@ -520,7 +428,7 @@ fn chosen<C: Allocator, X>(
     }
 }
 
-/// The second phase: the command's own flags and its positionals.
+// Phase 2: parse command-specific flags and positionals.
 fn tail<C: Allocator, X>(
     ctx: C,
     spec: Cli<X>,
@@ -613,9 +521,7 @@ fn tail<C: Allocator, X>(
     }
 }
 
-/// `--help` and `--version` are the two long names a spec cannot take. This
-/// reads the name alone, so `--help=x` is still `--help` rather than
-/// `UnexpectedValue`, and a short flag is never one of them.
+// Checks for reserved long flags `--help` and `--version`.
 fn reserved(spelling: Spelling): Option<Str> {
     match (spelling) {
         .Short(_letter) => .None,
@@ -644,7 +550,7 @@ fn answer<C: Allocator, X>(
     }
 }
 
-/// One flag token, resolved against `flags` and folded into the accumulator.
+// Resolves one flag token against `flags` and updates `acc`.
 fn apply<C: Allocator>(
     ctx: C,
     flags: [Flag],
@@ -701,8 +607,7 @@ fn apply<C: Allocator>(
     }
 }
 
-/// A flag's value, and where the walk continues from: the value `=` attached
-/// and the token after it, or the next token and the one after that.
+// Value consumed for a flag and the next argv index.
 struct Taken {
     value: Str,
     next: Int,
@@ -750,9 +655,7 @@ fn positional<C: Allocator>(ctx: C, acc: Arguments, word: Str): Arguments {
     Arguments { ..acc, positionalValues: acc.positionalValues.push(ctx, word) }
 }
 
-/// Bind the declared positionals, in declaration order, to the positionals the
-/// line supplied. Extra ones are not an error: they stay in `positionals`,
-/// which is what a command that takes a list of files reads.
+// Binds declared positionals by index; extra positionals stay in `positionalValues`.
 fn bind<C: Allocator>(
     ctx: C,
     args: [Arg],
@@ -943,9 +846,7 @@ fn commandHelp<C: Allocator, X>(ctx: C, spec: Cli<X>, command: Command<X>): Str 
     page(ctx, sections)
 }
 
-/// One titled two-column section, or nothing at all when it has no rows — a
-/// command with no positionals gets no `arguments:` heading rather than an
-/// empty one.
+// Formats a titled two-column help section, or `""` if empty.
 fn section<C: Allocator>(ctx: C, title: Str, rows: [(Str, Str)]): Str {
     match (rows.isEmpty()) {
         true => "",
@@ -953,12 +854,12 @@ fn section<C: Allocator>(ctx: C, title: Str, rows: [(Str, Str)]): Str {
     }
 }
 
-/// The sections that have something in them, a blank line between each.
+// Joins non-empty help sections with blank lines.
 fn page<C: Allocator>(ctx: C, sections: [Str]): Str {
     sections.filter(ctx, fn(s) => s.isEmpty().not()).join(ctx, "\n\n")
 }
 
-/// `<file> [tag]` — the declared positionals as the usage line spells them.
+// Formats declared positionals for the usage line (`<req> [opt]`).
 fn slots<C: Allocator>(ctx: C, args: [Arg]): Str {
     args.foldCtx(
         ctx,
@@ -976,8 +877,7 @@ fn argRows<C: Allocator>(ctx: C, args: [Arg]): [(Str, Str)] {
     args.mapCtx(ctx, fn(c, arg) => (str.format(c, "<${arg.name}>"), arg.help))
 }
 
-/// The declared flags, then the two every interface has. `--version` belongs to
-/// the top-level page alone: a subcommand has no version of its own.
+// Builds option rows, appending `--help` (and `--version` at top level).
 fn optionRows<C: Allocator>(ctx: C, flags: [Flag], top: Bool): [(Str, Str)] {
     let declared = flags.mapCtx(ctx, fn(c, flag) => (flagColumn(c, flag), flag.help));
     let builtin = match (top) {
@@ -1006,8 +906,7 @@ fn flagColumn<C: Allocator>(ctx: C, flag: Flag): Str {
     }
 }
 
-/// Two columns, indented two and separated by two, with the left one padded to
-/// the widest entry in *this* table.
+// Formats two aligned columns with 2-space indent and separator.
 fn table<C: Allocator>(ctx: C, rows: [(Str, Str)]): Str {
     let width = rows.foldCtx(
         ctx,

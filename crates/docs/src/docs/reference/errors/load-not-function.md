@@ -19,7 +19,7 @@ fn eager(): Int {
 }
 ```
 
-Declare the function and hand `load` its name:
+Pass a declared function name:
 
 ```buri
 from "core/io" import * as io;
@@ -36,8 +36,4 @@ fn route<C: Stdout>(ctx: C): () {
 }
 ```
 
-`load` moves a function into its own chunk, so it needs a declared function to
-move. A lambda at the call site is part of the surrounding body. A local holding
-a function is a value, and the compiler can't see which body it holds. The
-signature, `load<F>(f: F): F`, accepts anything, so this check does the
-refusing.
+Lambdas and local variables holding function values are not allowed because `load` splits a named function into its own chunk.

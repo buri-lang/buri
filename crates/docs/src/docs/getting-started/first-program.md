@@ -1,11 +1,8 @@
 # Your first program
 
-You are going to create a Buri repository, run its tests, change its one
-library, and watch that change come out on the terminal. It takes about ten
-minutes.
+Create a Buri repository, run its tests, edit its library, and run the updated binary.
 
-You need `buri` on your `PATH` — [installing](./installing.md) has the three
-ways to get it.
+Install `buri` on your `PATH` first using [Installing](./installing.md).
 
 ## Create the repository
 
@@ -26,26 +23,15 @@ wrote .agents/skills/buri-testing/SKILL.md
 wrote .agents/skills/buri-cli/SKILL.md
 ```
 
-Move into it:
+Move into the new directory:
 
 ```text
 $ cd hello-buri
 ```
 
-The five files under `.agents/skills` are this toolchain's agent skills, for a
-coding agent working here.
-
 ## Look at what it wrote
 
-`REPO.buri` marks the repository root: `//` in every label and every module path
-resolves against the directory holding it. `libs/greeting/BUILD.buri` declares
-one library, listing its sources and its tests one path at a time.
-`libs/greeting/greeting.buri` holds that library's one function, `greeting`.
-
-`apps/hello/main.buri` is the program. `main` takes the host of the platform it
-runs on — `node`, since the binary names no output — and the `context` it
-builds from the host's fields is the whole effect budget: this program can
-allocate and print, and nothing else.
+`REPO.buri` marks the repository root for `//` labels and imports. `libs/greeting/` defines a library with its sources and tests in `BUILD.buri`. `apps/hello/main.buri` runs on the default `node` platform and builds a `context` with only `Allocator` and `Stdout`:
 
 ```buri repo=crates/docs/src/docs/init package=//apps/hello role=entry
 from "core/io" import * as io;
@@ -75,11 +61,9 @@ $ buri run //apps/hello
 hello world
 ```
 
-(Timings vary, here and below.)
-
 ## Make the greeting ours
 
-Open `libs/greeting/greeting.buri` and change the string it answers:
+Edit `libs/greeting/greeting.buri` to return a new string:
 
 ```buri
 /// The greeting this repository was born with.
@@ -88,7 +72,7 @@ export fn greeting(): Str {
 }
 ```
 
-Run the tests again:
+Run the tests:
 
 ```text
 $ buri test
@@ -101,19 +85,15 @@ FAIL //libs/greeting  test/greeting.buri  "the greeting"
 0 passed, 1 failed, 0 skipped (0.3s)
 ```
 
-The suite is right: you changed what the library answers without changing what
-you claim it answers.
-
 ## Make the test agree
 
-Open `libs/greeting/test/greeting.buri` and change the expected string in its
-one assertion to `"hello, Buri"`, so the line reads:
+Update the assertion in `libs/greeting/test/greeting.buri` to expect `"hello, Buri"`:
 
 ```text
     assert.equal(greeting(), "hello, Buri");
 ```
 
-Run them once more, and run the program:
+Re-run the tests and the binary:
 
 ```text
 $ buri test
@@ -122,10 +102,6 @@ $ buri run //apps/hello
 hello, Buri
 ```
 
-That is the whole loop: change the code, run the suite, run the program.
-
 ## Next
 
-[Tutorial: a small program, end to end](./tutorial.md) builds a command line
-program from an empty directory: two libraries, a binary, and the tests that
-hold them up.
+Follow [Tutorial: a small program, end to end](./tutorial.md) to build a multi-library CLI from scratch.

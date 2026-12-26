@@ -17,12 +17,4 @@ fn peek(n: Signal<Int>): Int {
 }
 ```
 
-Add `export` to the declaration, or go through a method the type provides.
-
-Without `export`, a declaration, field, method or variant of a private enum is
-reachable only from its own module.
-
-A struct with any private field can't be constructed outside its module at all,
-because writing `Scope(0)` names the hidden field. That makes a private field an
-invariant, and it's how the standard library mints a type only from the inside.
-Functional update still works, because it never names the hidden fields.
+Add `export` to the declaration, or use a public constructor or method on the type. A struct with any private field cannot be constructed outside its module, though functional updates still work.

@@ -84,7 +84,12 @@ const PAGE: usize = 32 << 10;
 /// The page header's share of each page: two cache lines.
 const HEADER: usize = 256;
 /// Address space, not memory: pages are committed as they're touched.
+/// Under Miri we back the range with a smaller aligned Rust allocation so the
+/// full slab/page/pool/decay implementation is checked without `mmap`.
+#[cfg(not(miri))]
 const RANGE: usize = 32 << 30;
+#[cfg(miri)]
+const RANGE: usize = 128 * PAGE;
 
 /// `BASE` before the range is reserved, and after reserving failed. Both are at
 /// or above 2^63, so no real pointer is ever within `RANGE` of them.
@@ -106,7 +111,10 @@ static POOL: AtomicPtr<Page> = AtomicPtr::new(null_mut());
 static POOL_TAIL: AtomicPtr<Page> = AtomicPtr::new(null_mut());
 static POOLED: AtomicUsize = AtomicUsize::new(0);
 const KEEP: usize = KEEP_BYTES / PAGE;
+#[cfg(not(miri))]
 const KEEP_BYTES: usize = 8 << 20;
+#[cfg(miri)]
+const KEEP_BYTES: usize = 4 * PAGE;
 
 /// Ticks of [`decay`]: a window ends at each multiple of [`WINDOW`].
 static TICKS: AtomicUsize = AtomicUsize::new(0);
@@ -223,13 +231,13 @@ thread_local! {
 
 /// [`HEAP`] again, where a thread-local read is a call: in a pthread key read
 /// inline. Null until the thread's first small allocation.
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri)))]
 static HEAP_SLOT: slot::Slot = slot::Slot::new();
 
 /// Points the calling thread at `heap`.
 fn set_heap(heap: *mut Heap) {
     let _ = HEAP.try_with(|h| h.set(heap));
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri)))]
     HEAP_SLOT.set(heap.cast());
 }
 
@@ -239,7 +247,7 @@ fn set_heap(heap: *mut Heap) {
 /// The read assumes key `k`'s value sits `k` words into that data, as Go's
 /// runtime does. [`Slot::set`] checks that once, and [`Slot::get`] reads null
 /// on every thread if it doesn't hold.
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri)))]
 pub(crate) mod slot {
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -480,7 +488,7 @@ fn page_of(p: *mut u8) -> Option<*mut Page> {
     (offset < RANGE).then(|| p.map_addr(|a| a & !(PAGE - 1)).cast::<Page>())
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(all(any(target_os = "macos", target_os = "linux"), not(miri)))]
 fn reserve() -> *mut u8 {
     use std::ffi::c_void;
     // `c_void`, as `memory.rs` declares them in the runtime.
@@ -523,7 +531,33 @@ fn reserve() -> *mut u8 {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(miri)]
+fn reserve() -> *mut u8 {
+    let layout = match Layout::from_size_align(RANGE, PAGE) {
+        Ok(l) => l,
+        Err(_) => return ptr::without_provenance_mut(NO_RANGE),
+    };
+    // SAFETY: `RANGE` and `PAGE` are non-zero powers of two.
+    let p = unsafe { std::alloc::alloc_zeroed(layout) };
+    let base = if p.is_null() {
+        ptr::without_provenance_mut(NO_RANGE)
+    } else {
+        p
+    };
+    let unreserved = ptr::without_provenance_mut(UNRESERVED);
+    match BASE.compare_exchange(unreserved, base, Relaxed, Relaxed) {
+        Ok(_) => base,
+        Err(theirs) => {
+            if !p.is_null() {
+                // SAFETY: `p` was allocated above with `layout` and never published.
+                unsafe { std::alloc::dealloc(p, layout) };
+            }
+            theirs
+        }
+    }
+}
+
+#[cfg(all(not(any(target_os = "macos", target_os = "linux")), not(miri)))]
 fn reserve() -> *mut u8 {
     let unreserved = ptr::without_provenance_mut(UNRESERVED);
     let none = ptr::without_provenance_mut(NO_RANGE);
@@ -644,7 +678,7 @@ fn heap_here() -> *mut Heap {
 /// [`start_thread`] looks at [`HEAP`] before it starts anything.
 #[inline(always)]
 fn heap_inline() -> *mut Heap {
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri)))]
     {
         let heap = HEAP_SLOT.get().cast_mut().cast::<Heap>();
         if heap.is_null() {
@@ -652,7 +686,7 @@ fn heap_inline() -> *mut Heap {
         }
         heap
     }
-    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64", not(miri))))]
     HEAP.try_with(Cell::get).unwrap_or(SYSTEM)
 }
 
@@ -1034,7 +1068,7 @@ pub fn pages_released_and_reused() -> (u64, u64) {
 }
 
 /// Giving a page's memory back to the system, and taking it again.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(all(any(target_os = "macos", target_os = "linux"), not(miri)))]
 mod os {
     use super::PAGE;
 
@@ -1095,7 +1129,16 @@ mod os {
     pub fn used(_page: *mut u8) {}
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(miri)]
+mod os {
+    pub const RELEASES: bool = true;
+    pub const DUMPED: usize = 64;
+    pub fn release(_page: *mut u8) {}
+    pub fn reuse(_page: *mut u8) {}
+    pub fn used(_page: *mut u8) {}
+}
+
+#[cfg(all(not(any(target_os = "macos", target_os = "linux")), not(miri)))]
 mod os {
     pub const RELEASES: bool = false;
     pub const DUMPED: usize = 64;
@@ -1694,6 +1737,11 @@ mod tests {
     struct Block(*mut u8, usize, usize);
     unsafe impl Send for Block {}
 
+    #[derive(Clone, Copy)]
+    struct Ptr(*mut u8);
+    unsafe impl Send for Ptr {}
+    unsafe impl Sync for Ptr {}
+
     /// Mostly small, sometimes past `MAX_SMALL`, and often right at a boundary.
     fn size(seed: usize) -> usize {
         let x = seed.wrapping_mul(2_654_435_761) % 1000;
@@ -1719,10 +1767,11 @@ mod tests {
     }
 
     fn freed_on_other_threads<A: GlobalAlloc + Sync>(a: &A) {
-        const THREADS: usize = 16;
-        const PER_THREAD: usize = 60_000;
+        const THREADS: usize = if cfg!(miri) { 2 } else { 16 };
+        const PER_THREAD: usize = if cfg!(miri) { 8 } else { 60_000 };
+        const ROUNDS: usize = if cfg!(miri) { 2 } else { 4 };
         // Each round's threads adopt the heaps the last round's left behind.
-        for round in 0..4 {
+        for round in 0..ROUNDS {
             let (senders, receivers): (Vec<_>, Vec<_>) =
                 (0..THREADS).map(|_| mpsc::channel::<Block>()).unzip();
             std::thread::scope(|s| {
@@ -1784,30 +1833,31 @@ mod tests {
         let _one = serial();
         // Fill whole pages of one class on one thread, free them all on
         // another, then allocate as many again: no new page should be needed.
-        const N: usize = 4 * PAGE / 48;
+        const PAGES: usize = if cfg!(miri) { 2 } else { 4 };
+        const N: usize = PAGES * PAGE / 48;
         std::thread::scope(|s| {
             s.spawn(|| {
-                let blocks: Vec<usize> = (0..N)
-                    .map(|_| unsafe { Allocator.alloc(layout(48)) } as usize)
+                let blocks: Vec<Ptr> = (0..N)
+                    .map(|_| Ptr(unsafe { Allocator.alloc(layout(48)) }))
                     .collect();
                 std::thread::scope(|s| {
                     s.spawn(|| {
-                        for &p in &blocks {
-                            unsafe { Allocator.dealloc(p as *mut u8, layout(48)) };
+                        for &Ptr(p) in &blocks {
+                            unsafe { Allocator.dealloc(p, layout(48)) };
                         }
                     });
                 });
                 let before = NEXT_PAGE.load(Relaxed);
-                let again: Vec<usize> = (0..N)
-                    .map(|_| unsafe { Allocator.alloc(layout(48)) } as usize)
+                let again: Vec<Ptr> = (0..N)
+                    .map(|_| Ptr(unsafe { Allocator.alloc(layout(48)) }))
                     .collect();
-                let mut sorted = again.clone();
+                let mut sorted: Vec<usize> = again.iter().map(|p| p.0.addr()).collect();
                 sorted.sort_unstable();
                 sorted.dedup();
                 assert_eq!(sorted.len(), N);
                 assert_eq!(NEXT_PAGE.load(Relaxed), before);
-                for p in again {
-                    unsafe { Allocator.dealloc(p as *mut u8, layout(48)) };
+                for Ptr(p) in again {
+                    unsafe { Allocator.dealloc(p, layout(48)) };
                 }
             });
         });
@@ -1816,28 +1866,30 @@ mod tests {
     #[test]
     fn a_page_emptied_by_remote_frees_serves_another_class() {
         let _one = serial();
-        const N: usize = 16 * PAGE / 48;
+        const PAGES: usize = if cfg!(miri) { 4 } else { 16 };
+        const OTHER_PAGES: usize = if cfg!(miri) { 2 } else { 8 };
+        const N: usize = PAGES * PAGE / 48;
         std::thread::scope(|s| {
             s.spawn(|| {
-                let blocks: Vec<usize> = (0..N)
-                    .map(|_| unsafe { Allocator.alloc(layout(48)) } as usize)
+                let blocks: Vec<Ptr> = (0..N)
+                    .map(|_| Ptr(unsafe { Allocator.alloc(layout(48)) }))
                     .collect();
                 std::thread::scope(|s| {
                     s.spawn(|| {
-                        for &p in &blocks {
-                            unsafe { Allocator.dealloc(p as *mut u8, layout(48)) };
+                        for &Ptr(p) in &blocks {
+                            unsafe { Allocator.dealloc(p, layout(48)) };
                         }
                     });
                 });
                 // The first allocation to find its list empty drains the queue
                 // and pools the emptied pages.
                 let before = NEXT_PAGE.load(Relaxed);
-                let other: Vec<usize> = (0..8 * PAGE / 1000)
-                    .map(|_| unsafe { Allocator.alloc(layout(1000)) } as usize)
+                let other: Vec<Ptr> = (0..OTHER_PAGES * PAGE / 1000)
+                    .map(|_| Ptr(unsafe { Allocator.alloc(layout(1000)) }))
                     .collect();
                 assert_eq!(NEXT_PAGE.load(Relaxed), before);
-                for p in other {
-                    unsafe { Allocator.dealloc(p as *mut u8, layout(1000)) };
+                for Ptr(p) in other {
+                    unsafe { Allocator.dealloc(p, layout(1000)) };
                 }
             });
         });
@@ -1846,32 +1898,35 @@ mod tests {
     #[test]
     fn trimmed_pages_are_released_and_used_again() {
         let _one = serial();
-        let n = (KEEP + 64) * PAGE / 1024;
+        let extra = if cfg!(miri) { 6 } else { 64 };
+        let min_released = if cfg!(miri) { 3 } else { 32 };
+        let check_len = if cfg!(miri) { 64 } else { 1000 };
+        let n = (KEEP + extra) * PAGE / 1024;
         std::thread::scope(|s| {
             s.spawn(|| {
-                let blocks: Vec<usize> = (0..n)
-                    .map(|_| unsafe { Allocator.alloc(layout(1000)) } as usize)
+                let blocks: Vec<Ptr> = (0..n)
+                    .map(|_| Ptr(unsafe { Allocator.alloc(layout(1000)) }))
                     .collect();
-                for &p in &blocks {
-                    unsafe { Allocator.dealloc(p as *mut u8, layout(1000)) };
+                for &Ptr(p) in &blocks {
+                    unsafe { Allocator.dealloc(p, layout(1000)) };
                 }
                 assert!(POOLED.load(Relaxed) > KEEP);
                 let released = RELEASED_TOP.load(Relaxed);
                 trim();
                 assert_eq!(POOLED.load(Relaxed), KEEP);
-                assert!(RELEASED_TOP.load(Relaxed) >= released + 32);
+                assert!(RELEASED_TOP.load(Relaxed) >= released + min_released);
                 // Every page comes back from the pool or the released stack.
                 let before = NEXT_PAGE.load(Relaxed);
-                let again: Vec<usize> = (0..n)
-                    .map(|_| unsafe { Allocator.alloc(layout(1000)) } as usize)
+                let again: Vec<Ptr> = (0..n)
+                    .map(|_| Ptr(unsafe { Allocator.alloc(layout(1000)) }))
                     .collect();
                 assert_eq!(NEXT_PAGE.load(Relaxed), before);
-                for (i, &p) in again.iter().enumerate() {
-                    unsafe { fill(p as *mut u8, 1000, i) };
+                for (i, &Ptr(p)) in again.iter().enumerate() {
+                    unsafe { fill(p, check_len, i) };
                 }
-                for (i, &p) in again.iter().enumerate() {
-                    unsafe { check(p as *mut u8, 1000, i) };
-                    unsafe { Allocator.dealloc(p as *mut u8, layout(1000)) };
+                for (i, &Ptr(p)) in again.iter().enumerate() {
+                    unsafe { check(p, check_len, i) };
+                    unsafe { Allocator.dealloc(p, layout(1000)) };
                 }
             });
         });
@@ -1884,16 +1939,20 @@ mod tests {
     fn pooled_pages_go_back_after_a_window_no_heap_took_them_in() {
         let _one = serial();
         let per_page = PAGE / 1024;
+        let extra = if cfg!(miri) { 16 } else { 64 };
+        let min_grown = if cfg!(miri) { 8 } else { 32 };
+        let take_pages = if cfg!(miri) { 6 } else { 16 };
+        let min_diff = if cfg!(miri) { 2 } else { 8 };
         std::thread::scope(|s| {
             s.spawn(|| {
-                let alloc = |pages: usize| -> Vec<usize> {
+                let alloc = |pages: usize| -> Vec<Ptr> {
                     (0..pages * per_page)
-                        .map(|_| unsafe { Allocator.alloc(layout(1000)) } as usize)
+                        .map(|_| Ptr(unsafe { Allocator.alloc(layout(1000)) }))
                         .collect()
                 };
-                let free = |blocks: Vec<usize>| {
-                    for p in blocks {
-                        unsafe { Allocator.dealloc(p as *mut u8, layout(1000)) };
+                let free = |blocks: Vec<Ptr>| {
+                    for Ptr(p) in blocks {
+                        unsafe { Allocator.dealloc(p, layout(1000)) };
                     }
                 };
                 let window = || {
@@ -1904,19 +1963,19 @@ mod tests {
                 trim();
                 TICKS.store(0, Relaxed);
                 window();
-                free(alloc(KEEP + 64));
+                free(alloc(KEEP + extra));
                 let grown = POOLED.load(Relaxed);
-                assert!(grown > KEEP + 32);
+                assert!(grown > KEEP + min_grown);
                 let released = RELEASES.load(Relaxed);
                 // The pool grew in this window, so nothing goes.
                 window();
                 assert_eq!(POOLED.load(Relaxed), grown);
                 assert_eq!(RELEASES.load(Relaxed), released);
-                let taken = alloc(16);
+                let taken = alloc(take_pages);
                 let low = POOLED.load(Relaxed);
                 free(taken);
                 let back = POOLED.load(Relaxed);
-                assert!(low + 8 < back);
+                assert!(low + min_diff < back);
                 // Only the pages no heap took go.
                 window();
                 assert_eq!(POOLED.load(Relaxed), KEEP + back - low);
@@ -1988,32 +2047,32 @@ mod tests {
     }
 
     /// The heap that owns the page `p` is on.
-    fn owner(p: usize) -> *mut Heap {
-        unsafe { (*page_of(p as *mut u8).unwrap()).owner }
+    fn owner(p: *mut u8) -> *mut Heap {
+        unsafe { (*page_of(p).unwrap()).owner }
     }
 
     #[test]
     fn what_a_lane_makes_sits_apart_from_what_the_thread_keeps() {
         let _one = serial();
         std::thread::spawn(|| {
-            let mine = unsafe { Allocator.alloc(layout(48)) } as usize;
+            let mine = unsafe { Allocator.alloc(layout(48)) };
             let home = heap_inline();
             let mut lane = Lane::new();
             let (made, kept) = lane.run(|| {
-                let made = unsafe { Allocator.alloc(layout(48)) } as usize;
-                let kept = at_home(|| unsafe { Allocator.alloc(layout(48)) } as usize);
+                let made = unsafe { Allocator.alloc(layout(48)) };
+                let kept = at_home(|| unsafe { Allocator.alloc(layout(48)) });
                 (made, kept)
             });
             assert_eq!(heap_inline(), home);
             assert_eq!(owner(mine), home);
             assert_eq!(owner(kept), home);
             assert_ne!(owner(made), home);
-            assert_ne!(page_of(made as *mut u8), page_of(mine as *mut u8));
+            assert_ne!(page_of(made), page_of(mine));
             // Outside a lane, `at_home` is just a call.
-            let plain = at_home(|| unsafe { Allocator.alloc(layout(48)) } as usize);
+            let plain = at_home(|| unsafe { Allocator.alloc(layout(48)) });
             assert_eq!(owner(plain), home);
             for p in [mine, made, kept, plain] {
-                unsafe { Allocator.dealloc(p as *mut u8, layout(48)) };
+                unsafe { Allocator.dealloc(p, layout(48)) };
             }
         })
         .join()
@@ -2027,11 +2086,11 @@ mod tests {
             let (mut outer, mut inner) = (Lane::new(), Lane::new());
             // Read once the thread has started: `Lane::new` starts it.
             let home = heap_inline();
-            let kept = outer
-                .run(|| inner.run(|| at_home(|| unsafe { Allocator.alloc(layout(48)) } as usize)));
+            let kept =
+                outer.run(|| inner.run(|| at_home(|| unsafe { Allocator.alloc(layout(48)) })));
             assert_eq!(owner(kept), home);
             assert_eq!(heap_inline(), home);
-            unsafe { Allocator.dealloc(kept as *mut u8, layout(48)) };
+            unsafe { Allocator.dealloc(kept, layout(48)) };
         })
         .join()
         .unwrap();
@@ -2040,34 +2099,34 @@ mod tests {
     #[test]
     fn blocks_a_lane_made_and_the_thread_freed_are_used_again() {
         let _one = serial();
-        const N: usize = 4 * PAGE / 48;
+        const N: usize = if cfg!(miri) { 64 } else { 4 * PAGE / 48 };
         std::thread::spawn(|| {
             let mut lane = Lane::new();
-            let blocks: Vec<usize> = lane.run(|| {
+            let blocks: Vec<Ptr> = lane.run(|| {
                 (0..N)
                     .map(|i| {
                         let p = unsafe { Allocator.alloc(layout(48)) };
                         unsafe { fill(p, 48, i) };
-                        p as usize
+                        Ptr(p)
                     })
                     .collect()
             });
-            for (i, &p) in blocks.iter().enumerate() {
-                unsafe { check(p as *mut u8, 48, i) };
-                unsafe { Allocator.dealloc(p as *mut u8, layout(48)) };
+            for (i, &Ptr(p)) in blocks.iter().enumerate() {
+                unsafe { check(p, 48, i) };
+                unsafe { Allocator.dealloc(p, layout(48)) };
             }
             let before = NEXT_PAGE.load(Relaxed);
-            let again: Vec<usize> = lane.run(|| {
+            let again: Vec<Ptr> = lane.run(|| {
                 (0..N)
-                    .map(|_| unsafe { Allocator.alloc(layout(48)) } as usize)
+                    .map(|_| Ptr(unsafe { Allocator.alloc(layout(48)) }))
                     .collect()
             });
             assert_eq!(NEXT_PAGE.load(Relaxed), before);
             // A lane dropped with blocks still out: they stay intact and free
             // as any other block does.
             drop(lane);
-            for (i, &p) in again.iter().enumerate() {
-                unsafe { fill(p as *mut u8, 48, i) };
+            for (i, &Ptr(p)) in again.iter().enumerate() {
+                unsafe { fill(p, 48, i) };
             }
             std::thread::spawn(|| {
                 let adopted = unsafe { Allocator.alloc(layout(48)) };
@@ -2075,9 +2134,9 @@ mod tests {
             })
             .join()
             .unwrap();
-            for (i, &p) in again.iter().enumerate() {
-                unsafe { check(p as *mut u8, 48, i) };
-                unsafe { Allocator.dealloc(p as *mut u8, layout(48)) };
+            for (i, &Ptr(p)) in again.iter().enumerate() {
+                unsafe { check(p, 48, i) };
+                unsafe { Allocator.dealloc(p, layout(48)) };
             }
         })
         .join()

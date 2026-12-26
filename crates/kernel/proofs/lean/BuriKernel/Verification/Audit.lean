@@ -1,0 +1,143 @@
+import BuriKernel
+
+/-!
+# Axiom Audit for `buri-kernel` Proofs
+
+Run `lake env lean BuriKernel/Verification/Audit.lean` and inspect the output
+to verify that every exported theorem depends only on Lean's standard axioms
+(`propext`, `Classical.choice`, `Quot.sound`) — never `sorryAx`.
+-/
+
+-- Exhaustiveness kernel
+#print axioms BuriKernel.Verification.Exhaustiveness.plainly_covered_finite_sound
+#print axioms BuriKernel.Verification.Exhaustiveness.specialize_row_sound
+#print axioms BuriKernel.Verification.Exhaustiveness.specialize_matrix_sound
+#print axioms BuriKernel.Verification.Exhaustiveness.default_row_sound
+#print axioms BuriKernel.Verification.Exhaustiveness.default_matrix_sound
+#print axioms BuriKernel.Verification.Exhaustiveness.single_column_matrix_spec
+#print axioms BuriKernel.Verification.Exhaustiveness.expand_top_disjuncts_sound
+#print axioms BuriKernel.Verification.Exhaustiveness.is_useful_false_implies_covered
+#print axioms BuriKernel.Verification.Exhaustiveness.is_exhaustive_sound
+
+-- Type-certificate, purity, and post-monomorphization kernel
+#print axioms BuriKernel.Verification.Cert.int_fits_kind_iff_in_range
+#print axioms BuriKernel.Verification.Cert.prim_binop_result_sound
+#print axioms BuriKernel.Verification.Cert.prim_unop_result_sound
+#print axioms BuriKernel.Verification.Cert.is_concrete_ty_sound
+#print axioms BuriKernel.Verification.Cert.ty_may_carry_effect_sound
+#print axioms BuriKernel.Verification.Cert.check_lambda_captures_sound
+#print axioms BuriKernel.Verification.Cert.check_call_signature_sound
+#print axioms BuriKernel.Verification.Cert.check_loop_continue_sound
+#print axioms BuriKernel.Verification.Cert.core_weaken
+#print axioms BuriKernel.Verification.Cert.core_subst_closed_preserves_type
+#print axioms BuriKernel.Verification.Cert.core_progress
+#print axioms BuriKernel.Verification.Cert.core_preservation
+#print axioms BuriKernel.Verification.Cert.checked_never_stuck
+
+-- Decision-tree grouping kernel
+#print axioms BuriKernel.Verification.Decision.validate_heads_sound
+#print axioms BuriKernel.Verification.Decision.check_collapse_column_sound
+#print axioms BuriKernel.Verification.Decision.valid_group_plan_preserves_first_match_wins
+
+-- SSA IR ownership / RC verifier kernel
+#print axioms BuriKernel.Verification.RcIr.all_owned_released_sound
+#print axioms BuriKernel.Verification.RcIr.states_equal_sound
+#print axioms BuriKernel.Verification.RcIr.step_rc_op_sound
+#print axioms BuriKernel.Verification.RcIr.check_rc_term_sound
+#print axioms BuriKernel.Verification.RcIr.verify_rc_block_sound
+#print axioms BuriKernel.Verification.RcIr.heap_safe_of_step_rc_op
+
+-- Value-layout and RC-header bit-packing kernel
+#print axioms BuriKernel.Verification.Layout.align_up_zero_identity
+#print axioms BuriKernel.Verification.Layout.align_up_sound
+#print axioms BuriKernel.Verification.Layout.tagged_enum_layout_sound
+#print axioms BuriKernel.Verification.Layout.record_layout_sound
+#print axioms BuriKernel.Verification.Layout.cap_pack_roundtrip
+#print axioms BuriKernel.Verification.Layout.rc_immortal_fixed_point
+#print axioms BuriKernel.Verification.Layout.rc_dec_step_sound
+
+-- LLVM function-attribute inference kernel
+#print axioms BuriKernel.Verification.LlvmAttrs.opaque_or_effectful_or_rc_counts_is_everything
+#print axioms BuriKernel.Verification.LlvmAttrs.speculatable_implies_pure_total_and_readnone
+#print axioms BuriKernel.Verification.LlvmAttrs.willreturn_implies_pure_nonaborting_nondiverging
+#print axioms BuriKernel.Verification.LlvmAttrs.writes_args_or_sret_preserves_argmem_write
+#print axioms BuriKernel.Verification.LlvmAttrs.allocating_sets_inaccessible_errno_other
+#print axioms BuriKernel.Verification.LlvmAttrs.indirect_param_sets_far_access
+#print axioms BuriKernel.Verification.LlvmAttrs.compute_raw_memory_effects_monotone
+
+-- ARM64 instruction encoders, branch patchers, and runtime allocator size classes
+#print axioms BuriKernel.Verification.AsmArm64.encode_mov_halfword_roundtrip
+#print axioms BuriKernel.Verification.AsmArm64.encode_add_imm_roundtrip
+#print axioms BuriKernel.Verification.AsmArm64.encode_sub_imm_roundtrip
+#print axioms BuriKernel.Verification.AsmArm64.encode_and_ones_roundtrip
+#print axioms BuriKernel.Verification.AsmArm64.encode_ldur_below_roundtrip
+#print axioms BuriKernel.Verification.AsmArm64.encode_str_uimm8_roundtrip
+#print axioms BuriKernel.Verification.AsmArm64.encode_ldr_uimm8_roundtrip
+#print axioms BuriKernel.Verification.AsmArm64.patch_cond19_preserves_opcode_and_reg
+#print axioms BuriKernel.Verification.AsmArm64.patch_uncond26_preserves_opcode
+#print axioms BuriKernel.Verification.AsmArm64.allocator_size_class_out_of_range
+#print axioms BuriKernel.Verification.AsmArm64.allocator_size_class_sound
+
+-- Constant integer evaluation kernel
+#print axioms BuriKernel.Verification.Consteval.int_fits_i128_sound
+#print axioms BuriKernel.Verification.Consteval.eval_int_binop_sound
+#print axioms BuriKernel.Verification.Consteval.eval_int_unop_sound
+#print axioms BuriKernel.Verification.Consteval.eval_int_cmp_sound
+
+-- JS-FFI crossing rules kernel
+#print axioms BuriKernel.Verification.Crossing.classify_prim_sound
+#print axioms BuriKernel.Verification.Crossing.option_payload_allowed_sound
+#print axioms BuriKernel.Verification.Crossing.result_crossing_allowed_sound
+
+-- Graph, dominator, reachability, and Horn-clause inhabitation kernel
+#print axioms BuriKernel.Verification.Graph.dom_interval_contains_sound
+#print axioms BuriKernel.Verification.Graph.dom_interval_partial_order
+#print axioms BuriKernel.Verification.Graph.chk_intersect_finds_common_ancestor
+#print axioms BuriKernel.Verification.Graph.mark_bool_slot_sound
+#print axioms BuriKernel.Verification.Graph.all_deps_inhabited_sound
+#print axioms BuriKernel.Verification.Graph.inhabitation_step_sound
+#print axioms BuriKernel.Verification.Graph.inhabitation_fixpoint_sound
+
+-- SHA-256 bit-mixing, padding, framing, and action-key validation kernel
+#print axioms BuriKernel.Verification.Hashing.is_ascii_hex_byte_sound
+#print axioms BuriKernel.Verification.Hashing.is_valid_action_key_sound
+#print axioms BuriKernel.Verification.Hashing.sha256_ch_selects_bit
+#print axioms BuriKernel.Verification.Hashing.sha256_maj_symmetric
+#print axioms BuriKernel.Verification.Hashing.sha256_pad_zero_count_sound
+#print axioms BuriKernel.Verification.Hashing.encode_decode_u64_le_roundtrip
+#print axioms BuriKernel.Verification.Hashing.framed_field_prefix_free_injective
+
+-- Shortcut-fusion combinator admissibility and rewrite semantics kernel
+#print axioms BuriKernel.Verification.Fuse.step_arg_index_sound
+#print axioms BuriKernel.Verification.Fuse.can_fuse_pair_sound
+#print axioms BuriKernel.Verification.Fuse.fuse_map_map_semantics
+#print axioms BuriKernel.Verification.Fuse.fuse_filter_filter_semantics
+#print axioms BuriKernel.Verification.Fuse.fuse_fold_map_and_filter_semantics
+#print axioms BuriKernel.Verification.Fuse.fuse_length_filter_eq_count
+
+-- Inlining local-id shift and RC reference-counting lattice kernel
+#print axioms BuriKernel.Verification.Inline.shift_local_id_sound
+#print axioms BuriKernel.Verification.Inline.shift_local_id_injective
+#print axioms BuriKernel.Verification.Inline.join_counted_pair_lattice_laws
+#print axioms BuriKernel.Verification.Inline.join_counted_sound
+#print axioms BuriKernel.Verification.Inline.join_counted_monotone
+
+-- LEB128 varint and ZigZag integer codecs kernel
+#print axioms BuriKernel.Verification.Codecs.zigzag_i64_encode_decode_roundtrip
+#print axioms BuriKernel.Verification.Codecs.zigzag_i64_decode_encode_roundtrip
+#print axioms BuriKernel.Verification.Codecs.decode_leb128_u64_single_byte_prefix_free
+#print axioms BuriKernel.Verification.Codecs.decode_leb128_u64_two_byte_prefix_free
+#print axioms BuriKernel.Verification.Codecs.decode_leb128_u64_rejects_overflow_10th_byte
+
+-- JS identifier mangler and strict-mode reserved-word kernel
+#print axioms BuriKernel.Verification.JsMangle.ident_byte_sound
+#print axioms BuriKernel.Verification.JsMangle.first_alphabet_roundtrip_and_valid
+#print axioms BuriKernel.Verification.JsMangle.rest_alphabet_roundtrip_and_valid
+#print axioms BuriKernel.Verification.JsMangle.short_name_bytes_valid_js_ident
+#print axioms BuriKernel.Verification.JsMangle.short_name_decode_roundtrip
+#print axioms BuriKernel.Verification.JsMangle.js_reserved_blocks_strict_mode_keywords
+
+-- Mutual tail-call shared-slot assignment kernel
+#print axioms BuriKernel.Verification.TailCalls.find_unused_type_match_sound
+#print axioms BuriKernel.Verification.TailCalls.match_existing_prefix_sound
+#print axioms BuriKernel.Verification.TailCalls.match_member_slots_sound

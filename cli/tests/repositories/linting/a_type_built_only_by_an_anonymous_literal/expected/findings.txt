@@ -7,17 +7,11 @@ warning: nothing reads `Stamp.note` [unused-field]
    = filling a field in is not reading it, so a field every literal supplies and nothing ever consults is storage the program carries and never opens
    = fix: delete the field, or read it
 
-     Deleting the field means editing every literal, and those are exactly the
-     places computing a value for nobody.
+     This rule skips:
 
-     If callers outside this library read the field, it belongs on the library's
-     surface. The rule never reports exported fields of a type lib.buri
-     re-exports (or testing/lib.buri, under testing/).
-
-     Two things read every field at once, so their types are never reported:
-
-     - a derived Equal, Ordered, Hash or Show;
-     - handing the value to the runtime, or comparing it structurally.
+     - exported fields on types re-exported by lib.buri or testing/lib.buri
+     - types with a derived Equal, Ordered, Hash, or Show
+     - types passed to the runtime or compared structurally
 
 warning: nothing uses `Ghost` [unused-type]
   --> lib/money/stamps.buri:18:8
@@ -28,16 +22,7 @@ warning: nothing uses `Ghost` [unused-type]
    = a type nothing names, builds or matches is a shape the program does not have
    = fix: delete it, or use it — a type meant to be published belongs on the library's surface
 
-     An unused type is usually one of three things:
+     This rule skips types re-exported by lib.buri or testing/lib.buri.
 
-     - A leftover. Delete it, with anything that only supported it: its impl,
-       its derive, the constructor nobody calls.
-     - Meant to be published. Re-export it from lib.buri. The rule never reports
-       a name on the surface. Types under testing/ are measured against
-       testing/lib.buri.
-     - Meant to be wired in. The code that builds it was never written. Write
-       it.
-
-     A type's own impl and derive blocks don't count as uses, so a dead type
-     with ten methods is still dead.
+     A type's own impl and derive blocks do not count as uses.
 

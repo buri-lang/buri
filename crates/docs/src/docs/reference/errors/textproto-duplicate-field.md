@@ -18,6 +18,4 @@ zone: "eu-west-1a"
 # `region` and `zone` are cases of one `oneof`
 ```
 
-A `repeated` field may be written any number of times, and its values join in
-order. Any other field holds one value, and so does a `oneof`, whichever case
-holds it.
+This also applies to `oneof` groups, where only one case may be set.

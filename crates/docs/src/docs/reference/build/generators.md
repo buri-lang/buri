@@ -1,7 +1,6 @@
 # `generators`
 
-A generator is a [tool](./tools.md)'s `generate`, run by the build. Its modules
-belong to the rule that declared it, like a `.buri` source.
+A generator runs a [tool](./tools.md)'s `generate` entry point during the build to produce modules for the declaring rule.
 
 ```textproto schema=build
 # lib/wire/BUILD.buri
@@ -10,28 +9,17 @@ library {
 }
 ```
 
-Nothing reaches the source tree, so there's no generated file to check in.
+Generated modules stay in memory and never write files to the source tree.
 
 | Field | Meaning |
 |---|---|
-| `tool` | A `//label` naming a `tool` rule with a `generate` entry point, `json` for [types from JSON](../../guides/json.md#generating-types), `proto` for `.proto` schemas, or `textproto` for [a text format file's value](../../guides/textproto.md#generating-its-value). |
-| `inputs` | The files handed to the tool, package-relative, no globs. |
+| `tool` | A `//label` naming a `tool` rule with `generate {}`, or a built-in tool: `json` ([types from JSON](../../guides/json.md#generating-types)), `proto` (`.proto` schemas), or `textproto` ([text format values](../../guides/textproto.md#generating-its-value)). |
+| `inputs` | Package-relative input paths passed to the tool (no globs). |
 
-You write `generators` by hand, like `visibility` and `outputs`. `buri gen`
-can't know which generator owns a file, so it never touches the field.
-
-An input in a language the repository knows is **checked before the tool reads
-it**. If the check fails, the entry doesn't run. See [`guides/json.md`](../../guides/json.md) and
-[`repo-config.md`](./repo-config.md).
-
-An input counts as declared, like a `sources` entry. Undeclared files are
-flagged only if a generator in the package reads their extension: once an entry
-names a `.units`, a second `.units` nothing names is
-[`unused-source`](../errors/unused-source.md). A stray `README.md` isn't.
-
-An input is read as text, even a `.buri`. Two entries can name the same file,
-and so can an entry and `sources`, without a
-[`duplicate-source`](../errors/duplicate-source.md).
+- Write `generators` by hand; `buri gen` leaves the field untouched.
+- Inputs in a known language are checked before the generator runs ([`guides/json.md`](../../guides/json.md), [`repo-config.md`](./repo-config.md)).
+- Once a package lists a file extension in `inputs`, any unlisted file with that extension triggers [`unused-source`](../errors/unused-source.md).
+- Inputs are read as text and may overlap across `generators` entries or with `sources` without triggering [`duplicate-source`](../errors/duplicate-source.md).
 
 ## Writing one
 
@@ -75,64 +63,33 @@ fn width(path: Str): ast.Item {
 }
 ```
 
-You build modules from `core/buri/ast` nodes, so a generator can't emit a parse
-error. The toolchain prints them as text plus anchors, and the compiler parses
-that text like any source.
+Build modules with `core/buri/ast` nodes so generators cannot emit syntax errors. To parse Buri input with source origins preserved, call `ast.parse(ctx, file, source)`.
 
-To *read* Buri input, use `ast.parse(ctx, file, source)`. Every node carries an
-`Origin` pointing at its bytes, so what you build from it anchors like
-hand-built nodes.
-
-A `binary` named as a generator is
-[`generator-not-tool`](../errors/generator-not-tool.md): move the package
-under `tools/`, rename `main.buri` to `tool.buri`, export `generate`, and declare
-`generate {}`.
+Naming a `binary` as a generator fails with [`generator-not-tool`](../errors/generator-not-tool.md). Move the package under `tools/`, rename `main.buri` to `tool.buri`, export `generate`, and declare `generate {}`.
 
 ## The modules it produces
 
-A module named `N` is importable as `<declaring package>/N`. So `//lib/wire`
-running the tool above gets `//lib/wire/units`, and its `lib.buri` re-exports
-what leaves the library: `from "//lib/wire/units" export { width };`.
+A generated module named `N` is importable inside the declaring rule as `<declaring package>/N` (for example `//lib/wire/units`). Re-export public items from `lib.buri`.
 
-The module is internal to the rule. `unused-import` and `dead-code` skip it,
-since there's no file to edit.
+- `unused-import` and `dead-code` skip generated modules.
+- Duplicate module names or collisions with `.buri` files (including `lib.buri`) fail with [`generator-duplicate-module`](../errors/generator-duplicate-module.md).
 
 In your editor:
 
-- Go-to-definition, on a generated name, a re-export, or the import path, opens
-  the input at the name's origin.
-- Hover shows the generated signature and the comment above that line of the
-  input.
-- Rename is refused, naming the tool and the input.
-- Find-references lists your uses, not the generated declaration, and generated
-  names aren't workspace symbols.
-
-Two entries naming one module, or a module named after a `.buri` file in the
-package (`lib.buri` included), is
-[`generator-duplicate-module`](../errors/generator-duplicate-module.md); the build
-compiles whichever came first.
+- Go-to-definition jumps to the input span recorded in the node's `origin`.
+- Hover displays the generated signature and the comment above that input line.
+- Rename is refused, naming the tool and input file.
+- Find-references lists call sites only, and generated names do not appear in workspace symbols.
 
 ## What a generator says
 
-A generator returns diagnostics alongside modules. One whose `code` has a
-catalogue page prints under that code, with the tool's sentence. Any other code
-prints under [`tool-diagnostic`](../errors/tool-diagnostic.md), naming the code.
-A diagnostic with an origin lands on that span of the input; one without lands
-on the `generators` entry.
+Generators return diagnostics alongside modules. Diagnostics with a known catalogue `code` print under that code; others print under [`tool-diagnostic`](../errors/tool-diagnostic.md). A diagnostic with an `origin` points at that input span; one without points at the `generators` entry.
 
-A tool that exits non-zero, is killed by a signal, or writes something that
-isn't an answer is [`tool-failed`](../errors/tool-failed.md), with the reason
-and the tail of stderr in the note, once, at the tool's `generate {}` block. A
-tool that doesn't build reports its own errors once, in its own source. Either
-way the entries that run it say nothing more. A tool built from the
-target that declares it is [`circular-generator`](../errors/circular-generator.md).
-
-There's no timeout: the build waits as long as a tool runs.
+A tool that crashes or returns invalid output fails once at its `generate {}` block with [`tool-failed`](../errors/tool-failed.md). A tool that depends on the target declaring it fails with [`circular-generator`](../errors/circular-generator.md). Generators have no execution timeout.
 
 ## The cache
 
-Running a generator is an action keyed on the tool's program and every input's
-contents:
+A `generate` action hashes the tool program and every input's contents:
 
 ```
 $ buri build //lib/wire --explain
@@ -140,11 +97,4 @@ keyed  generate //lib/wire js 4c1f0b8e2a71
 keyed  compile //lib/wire js 07d2690d5c30
 ```
 
-Editing an input or the tool re-runs it and rebuilds what read its modules, and
-`--check-reproducible` covers generators too. See
-[hermeticity](./hermeticity.md).
-
-A tool compiles to an executable for the build machine and runs there. `proto` is one too:
-a Buri program calling `std/codegen/proto`'s `emit`. It compiles once per machine, on first
-use, into `~/.buri/tools`, so other repositories and builds after `buri clean`
-reuse it.
+Editing the tool or an input re-runs the generator and rebuilds dependents. `--check-reproducible` covers generators too ([hermeticity](./hermeticity.md)). Tools compile for the build host, and built-in tools like `proto` cache once per machine in `~/.buri/tools`.

@@ -7,10 +7,6 @@ error: "//lib/schemas/files" does not export `A_TXT` [unknown-export]
   = the module exports `a_txt` and `b_txt`
   = fix: check the spelling; "//lib/schemas/files" is generated, so it exports what its generator writes
 
-    A re-export names only what its module exports, so a library's surface is
-    never wider than the modules behind it. A namespace like fs stands for the
-    module its import named, and only that module's exports may follow the dot.
-    This covers types, bounds and impl heads too, such as list.Vector<Int> and
-    <T: order.Comparable>. If no import bound the namespace at all, the error is
-    unknown-name instead.
+    This applies to imports, re-exports, and namespace-qualified names like
+    fs.appendBytes or list.Vector<Int>.
 

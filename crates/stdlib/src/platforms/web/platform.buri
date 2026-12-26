@@ -1,14 +1,6 @@
-//! web — a page in a browser, built by the `JS` backend.
+//! Browser platform host (`WebHost`) built by the `JS` backend.
 //!
-//! `main` is handed a `WebHost`: the effects a page has. A page has a
-//! document, so it has `ui` and `watch`, which the backend implements, and
-//! `location`, `storage`, `clipboard` and `timeZone`, which this platform
-//! implements itself in `main.mjs`. It has no filesystem, no standard input, no
-//! environment, no process and no port of its own.
-//!
-//! Every output gets `main.mjs`, the page's module, and `index.html`, the
-//! document that loads it, with `main.css` beside them when the page uses
-//! styles.
+//! Outputs `index.html`, `main.mjs`, and (when styles are used) `main.css`.
 //!
 //! ```buri platform=web
 //! # from "platform/effect" import { Allocator, Ui };
@@ -36,7 +28,7 @@ from "web/clipboard" import { Clipboard, ClipboardError };
 from "web/storage" import { Storage, StorageError };
 from "web/timezone" import { TimeZone };
 
-/// What a `web` entry is handed.
+/// Browser effects passed to `main` on the `web` platform.
 export struct WebHost {
     export alloc: HostAllocator,
     export stdout: HostStdout,
@@ -56,16 +48,7 @@ export struct WebHost {
     export timeZone: HostTimeZone,
 }
 
-/// The address bar, over the browser's own `location` and `history`. A page
-/// binds it to route on the path it was opened at and to re-route when the
-/// reader navigates.
-///
-/// `main.mjs` implements it: `path` is a signal holding `location.pathname`,
-/// written again on every `popstate`, `push`, `replace` and `back` are
-/// `history.pushState`, `history.replaceState` and `history.back`, and
-/// `scrollTo` is the window's. `scrollOffset` is a signal holding `scrollX`
-/// and `scrollY`, written again on every `scroll`. `push` also scrolls the
-/// window to the top. `baseUrl` is `document.baseURI`.
+/// Browser `location` and `history` implementation of `Location`.
 export struct HostLocation {}
 
 impl Location for HostLocation {
@@ -84,12 +67,7 @@ impl Location for HostLocation {
     fn baseUrl(self): Str;
 }
 
-/// The page's store, over the browser's IndexedDB: one object store in a
-/// database named `buri`, under the page's origin.
-///
-/// `main.mjs` implements `IndexedDb`, which this wraps. A failure arrives as
-/// the browser's error name, and `QuotaExceededError` is the one that isn't a
-/// refusal.
+/// IndexedDB implementation of `Storage` (stored in the `buri` database).
 export struct HostStorage {}
 
 impl Storage for HostStorage {
@@ -127,11 +105,7 @@ impl IndexedDb {
     fn keys(self, prefix: Str): Result<[Str], Str>;
 }
 
-/// The system clipboard, over the browser's `navigator.clipboard`.
-///
-/// `main.mjs` implements `SystemClipboard`, which this wraps. It calls
-/// `writeText` before it waits on anything, so a write a press handler asks
-/// for happens during the reader's press, which is when a browser allows one.
+/// Browser `navigator.clipboard` implementation of `Clipboard`.
 export struct HostClipboard {}
 
 impl Clipboard for HostClipboard {
@@ -152,11 +126,7 @@ impl SystemClipboard {
     fn writeText(self, text: Str): Result<(), Str>;
 }
 
-/// The reader's time zone, over the browser's `Date`.
-///
-/// `main.mjs` implements `LocalClock`, which this wraps: the offset at an
-/// instant is `-new Date(at).getTimezoneOffset()`, so the browser's own rules
-/// say when the clocks move.
+/// Browser `Date.getTimezoneOffset` implementation of `TimeZone`.
 export struct HostTimeZone {}
 
 impl TimeZone for HostTimeZone {
@@ -172,6 +142,5 @@ impl LocalClock {
     fn offsetMinutes(self, millis: Int): Int;
 }
 
-/// The page. It runs once, when the page loads; `.Err(msg)` prints `msg` to
-/// the console.
+/// Page entry point invoked on load. `.Err(msg)` logs `msg` to the console.
 export fn main(host: WebHost): Result<(), Str>;

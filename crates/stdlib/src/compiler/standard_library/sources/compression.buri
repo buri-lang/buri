@@ -1,7 +1,4 @@
-//! core/compression — DEFLATE, and gzip over it.
-//!
-//! A `Content-Encoding: gzip` body is the common case at both ends of
-//! `core/net`, and nobody wants to write DEFLATE at the call site.
+//! core/compression: DEFLATE (RFC 1951) and gzip (RFC 1952) compression.
 //!
 //! ```buri run
 //! from "core/bytes" import * as bytes;
@@ -26,29 +23,9 @@
 //! 36 in, 36 back
 //! ```
 //!
-//! ## What it reads, and what it writes
-//!
-//! [`inflate`] reads **all of RFC 1951**: stored blocks, fixed-Huffman blocks
-//! and dynamic-Huffman blocks, any number of them. So it reads what zlib, gzip
-//! and every web server produce.
-//!
-//! [`deflate`] writes **one fixed-Huffman block**, over a greedy LZ77 match
-//! finder with a 32 KiB window. No dynamic tree, so the output is a few percent
-//! larger than `gzip -9` on text and identical in kind — every reader takes it.
-//! The match finder is deterministic: the same bytes always give the same bytes,
-//! on every backend, because there is no time budget anywhere in it.
-//!
-//! ## What it costs
-//!
-//! Compressing is O(n log n) for the match index and O(n) for the emit, with a
-//! chain of at most 16 candidates per position. Decompressing is O(n) in the
-//! output. Both build the answer with `push`, so neither copies the whole buffer
-//! per byte.
-//!
-//! The tables are RFC 1951 §3.2.5's own: 29 lengths and 30 distances, as base
-//! and extra-bit pairs, 118 `Int`s in all. There is no Huffman table and no
-//! CRC table — the fixed tree is arithmetic and the CRC is a bit at a time,
-//! because a 256-entry table is the same arithmetic precomputed.
+//! [`inflate`] decodes all RFC 1951 block types (stored, fixed Huffman, and
+//! dynamic Huffman). [`deflate`] emits a deterministic fixed-Huffman stream
+//! using a 32 KiB LZ77 window.
 
 from "core/bits" import * as bits;
 from "core/bytes" import * as bytes;
@@ -60,7 +37,7 @@ from "core/bytes" export { DecodeError };
 
 // --- The public four ----------------------------------------------------------
 
-/// A raw DEFLATE stream — RFC 1951, no header and no checksum.
+/// Compresses `raw` as a raw DEFLATE stream (RFC 1951, no header or checksum).
 ///
 /// ```buri
 /// from "core/compression" import * as compression;
@@ -70,10 +47,6 @@ from "core/bytes" export { DecodeError };
 ///     compression.deflate(ctx, raw)
 /// }
 /// ```
-///
-/// One fixed-Huffman block, always the last one. The empty input is a
-/// three-bit stream rather than nothing at all, because a reader has to be told
-/// where the data ends.
 export fn deflate<C: Allocator>(ctx: C, raw: [U8]): [U8] {
     let started = putBits(ctx, list.empty<U8>(), 0, 0, 3, 3);
     let body = emitting(ctx, raw, chains(ctx, raw), 0, started.0, started.1, started.2);
@@ -81,7 +54,7 @@ export fn deflate<C: Allocator>(ctx: C, raw: [U8]): [U8] {
     finish(ctx, ended.0, ended.1, ended.2)
 }
 
-/// The bytes a DEFLATE stream stands for.
+/// Decompresses a raw DEFLATE stream. Returns the failing input offset on error.
 ///
 /// ```buri
 /// from "core/bytes" import { DecodeError };
@@ -92,10 +65,6 @@ export fn deflate<C: Allocator>(ctx: C, raw: [U8]): [U8] {
 ///     compression.inflate(ctx, body)
 /// }
 /// ```
-///
-/// `.Err` carries the **input** offset the reader stopped at: a stream that ran
-/// out, a block type that does not exist, a Huffman tree that claims more codes
-/// than its lengths allow, or a match that copies from before the start.
 export fn inflate<C: Allocator>(ctx: C, body: [U8]): Result<[U8], DecodeError> {
     let done = inflating(
         ctx,
@@ -106,7 +75,7 @@ export fn inflate<C: Allocator>(ctx: C, body: [U8]): Result<[U8], DecodeError> {
     if (done.0.error >= 0) { .Err(DecodeError(done.0.error)) } else { .Ok(done.1) }
 }
 
-/// A gzip member — RFC 1952 — around one [`deflate`] stream.
+/// Compresses `raw` as a deterministic RFC 1952 gzip member with CRC-32 and length trailer.
 ///
 /// ```buri
 /// from "core/compression" import * as compression;
@@ -116,10 +85,6 @@ export fn inflate<C: Allocator>(ctx: C, body: [U8]): Result<[U8], DecodeError> {
 ///     compression.gzip(ctx, raw)
 /// }
 /// ```
-///
-/// The header carries no modification time, no name and no operating system, so
-/// the same bytes always give the same bytes. The trailer is the CRC-32 of the
-/// input and its length modulo 2^32, both little-endian.
 export fn gzip<C: Allocator>(ctx: C, raw: [U8]): [U8] {
     let head: [U8] = [31, 139, 8, 0, 0, 0, 0, 0, 0, 255];
     head
@@ -128,8 +93,8 @@ export fn gzip<C: Allocator>(ctx: C, raw: [U8]): [U8] {
         .concat(ctx, bytes.fromU32LittleEndian(raw.length().wrapToU32()))
 }
 
-/// The bytes a gzip member stands for, with its checksum and its length
-/// checked.
+/// Decompresses a single gzip member and verifies its CRC-32 and length trailer.
+/// Returns the failing input offset on error.
 ///
 /// ```buri
 /// from "core/bytes" import { DecodeError };
@@ -140,15 +105,6 @@ export fn gzip<C: Allocator>(ctx: C, raw: [U8]): [U8] {
 ///     compression.gunzip(ctx, body)
 /// }
 /// ```
-///
-/// Reads the optional extra field, file name, comment and header checksum, and
-/// skips all four. **The trailer is the last eight bytes**, so this reads one
-/// member: two members concatenated check the first member's output against the
-/// second one's trailer and fail.
-///
-/// `.Err` carries the input offset that failed — a bad magic number, a
-/// compression method that is not DEFLATE, a truncated header, whatever
-/// [`inflate`] refused, or a trailer that does not match what came out.
 export fn gunzip<C: Allocator>(ctx: C, body: [U8]): Result<[U8], DecodeError> {
     match (memberStart(body)) {
         .Err(e) => .Err(e),
@@ -171,8 +127,7 @@ export fn gunzip<C: Allocator>(ctx: C, body: [U8]): Result<[U8], DecodeError> {
 
 // --- Where a gzip member's data starts ----------------------------------------
 
-/// The offset of the first DEFLATE byte, past a header of whatever length the
-/// flags give it.
+// Offset of the first DEFLATE byte after the gzip header.
 fn memberStart(body: [U8]): Result<Int, DecodeError> {
     match (
         (
@@ -199,8 +154,7 @@ fn memberStart(body: [U8]): Result<Int, DecodeError> {
     }
 }
 
-/// The rest of [`memberStart`], given the header's first four bytes and the
-/// extra field's length, all of which an 18-byte member has.
+// Parses gzip header flags to find where DEFLATE data starts.
 fn headerEnd(
     body: [U8],
     id1: U8,
@@ -230,8 +184,7 @@ fn headerEnd(
     }
 }
 
-/// One past the next zero byte at or after `at`, or one past the end when there
-/// is none — which the length check in [`memberStart`] then refuses.
+// Returns one past the next zero byte at or after `at`, or `body.length() + 1`.
 fn zeroAfter(body: [U8], at: Int): Int {
     match (body.get(at)) {
         .None => body.length() + 1,
@@ -239,7 +192,7 @@ fn zeroAfter(body: [U8], at: Int): Int {
     }
 }
 
-/// The trailer — the last eight bytes — against what came out of the stream.
+// Verifies the 8-byte gzip CRC-32 and length trailer.
 fn checked(body: [U8], end: Int, out: [U8]): Result<[U8], DecodeError> {
     let trailer = body.length() - 8;
     // `memberStart` saw eighteen bytes, so both words are there whenever the
@@ -290,7 +243,7 @@ fn crc32Byte(crc: U32, left: Int): U32 {
 
 // --- RFC 1951 §3.2.5 ----------------------------------------------------------
 
-/// The first length symbols 257 to 285 stand for.
+// Base lengths for DEFLATE symbols 257..285.
 let LENGTH_BASE: [Int] = [
     3,
     4,
@@ -323,7 +276,7 @@ let LENGTH_BASE: [Int] = [
     258,
 ];
 
-/// How many extra bits each of them reads.
+// Extra bits for DEFLATE length symbols.
 let LENGTH_EXTRA: [Int] = [
     0,
     0,
@@ -356,7 +309,7 @@ let LENGTH_EXTRA: [Int] = [
     0,
 ];
 
-/// The first distance codes 0 to 29 stand for.
+// Base distances for DEFLATE distance codes 0..29.
 let DISTANCE_BASE: [Int] = [
     1,
     2,
@@ -390,7 +343,7 @@ let DISTANCE_BASE: [Int] = [
     24577,
 ];
 
-/// How many extra bits each distance code reads.
+// Extra bits for DEFLATE distance codes.
 let DISTANCE_EXTRA: [Int] = [
     0,
     0,
@@ -424,7 +377,7 @@ let DISTANCE_EXTRA: [Int] = [
     13,
 ];
 
-/// The order RFC 1951 §3.2.7 writes a dynamic block's code lengths in.
+// RFC 1951 §3.2.7 dynamic code-length order.
 let LENGTH_ORDER: [Int] = [
     16,
     17,
@@ -447,19 +400,17 @@ let LENGTH_ORDER: [Int] = [
     15,
 ];
 
-/// How far back a match may reach, and how long one may be.
+// LZ77 window size and match length bounds.
 let WINDOW: Int = 32768;
 
 let MIN_MATCH: Int = 3;
 
 let MAX_MATCH: Int = 258;
 
-/// How many candidates one position tries before taking what it has. A count
-/// rather than a time budget: a deadline would make the output depend on how
-/// busy the machine was.
+// Max hash-chain candidates checked per position.
 let CHAIN: Int = 16;
 
-/// The sentinel for "no earlier position", and for "no error yet".
+// Sentinel for no match / no error.
 let NONE: Int = -1;
 
 // --- Writing bits -------------------------------------------------------------
@@ -470,7 +421,7 @@ let NONE: Int = -1;
 // accumulator has to reach `push` with nothing else holding it — that is what
 // makes appending amortized O(1) rather than a copy of the whole output.
 
-/// A plain field: the low bit goes out first.
+// Writes `width` bits low-bit first.
 fn putBits<C: Allocator>(
     ctx: C,
     out: [U8],
@@ -483,7 +434,7 @@ fn putBits<C: Allocator>(
     draining(ctx, out, held | bits.shiftLeft(value & mask, count), count + width)
 }
 
-/// A Huffman code: the high bit goes out first.
+// Writes a Huffman code high-bit first.
 fn putCode<C: Allocator>(
     ctx: C,
     out: [U8],
@@ -513,12 +464,12 @@ fn draining<C: Allocator>(ctx: C, out: [U8], held: Int, count: Int): ([U8], Int,
     }
 }
 
-/// The last partial byte, padded with zeroes.
+// Flushes any remaining partial byte padded with zeros.
 fn finish<C: Allocator>(ctx: C, out: [U8], held: Int, count: Int): [U8] {
     if (count > 0) { out.push(ctx, (held & 255).wrapToU8()) } else { out }
 }
 
-/// The fixed literal/length tree of RFC 1951 §3.2.6, as `(code, width)`.
+// Fixed literal/length Huffman `(code, width)` from RFC 1951 §3.2.6.
 fn fixedCode(symbol: Int): (Int, Int) {
     if (symbol <= 143) {
         (48 + symbol, 8)
@@ -540,8 +491,7 @@ fn fixedCode(symbol: Int): (Int, Int) {
 // left is always the nearest earlier match. That is a chain, exactly, and it is
 // exact rather than hashed — the key is the three bytes themselves.
 
-/// For each position, the nearest earlier one starting with the same three
-/// bytes, or [`NONE`].
+// Maps each position to the nearest earlier position with the same 3 bytes, or `NONE`.
 fn chains<C: Allocator>(ctx: C, raw: [U8]): [Int] {
     let n = raw.length();
     let m = if (n >= MIN_MATCH) { n - 2 } else { 0 };
@@ -556,9 +506,7 @@ fn chains<C: Allocator>(ctx: C, raw: [U8]): [Int] {
         .map(ctx, fn(pair) => pair.1)
 }
 
-/// The position before `j` in sorted order, when it starts with the same three
-/// bytes. The first in sorted order has none before it: `at` answers [`NONE`]
-/// for that place and for its key, and no three bytes make a negative key.
+// Previous position in sorted order if it shares the same 3-byte key.
 fn earlier(keys: [Int], order: [Int], j: Int): Int {
     if (at(keys, at(order, j - 1)) == at(keys, at(order, j))) {
         at(order, j - 1)
@@ -567,9 +515,7 @@ fn earlier(keys: [Int], order: [Int], j: Int): Int {
     }
 }
 
-/// For each position with three bytes from it, those bytes as one number. Exact,
-/// so two positions share a key only when they really do begin alike. `key` is
-/// the bytes up to `i` that a key can still hold.
+// Encodes every 3-byte window as an exact integer key.
 fn keysFrom<C: Allocator>(ctx: C, raw: [U8], i: Int, key: Int, keys: [Int]): [Int] {
     match (raw.get(i)) {
         .None => keys,
@@ -587,8 +533,7 @@ fn at(xs: [Int], i: Int): Int {
 
 // --- Emitting -----------------------------------------------------------------
 
-/// One symbol at a time until the input runs out. A self tail call, so a
-/// megabyte costs one frame.
+// Tail-recursive symbol emission loop.
 fn emitting<C: Allocator>(
     ctx: C,
     raw: [U8],
@@ -627,7 +572,7 @@ fn emitting<C: Allocator>(
     }
 }
 
-/// One length-and-distance pair, as its four fields.
+// Emits a DEFLATE length-distance back-reference.
 fn backRef<C: Allocator>(
     ctx: C,
     out: [U8],
@@ -659,7 +604,7 @@ fn backRef<C: Allocator>(
     )
 }
 
-/// The last entry of an ascending table whose base is at or below `value`.
+// Last index in an ascending table whose value is <= `value`.
 fn indexFor(table: [Int], value: Int): Int {
     scanning(table, value, 0, 0)
 }
@@ -674,8 +619,7 @@ fn scanning(table: [Int], value: Int, i: Int, best: Int): Int {
     }
 }
 
-/// The longest match at `start`, walking the chain newest first for at most
-/// [`CHAIN`] steps. `(0, 0)` for none.
+// Finds the longest match at `start` within `WINDOW` (up to `CHAIN` steps).
 fn longest(
     raw: [U8],
     prev: [Int],
@@ -734,9 +678,7 @@ fn smaller(a: Int, b: Int): Int {
 
 // --- Reading ------------------------------------------------------------------
 
-/// Where the reader is, and where it stopped. `error` is [`NONE`] until
-/// something goes wrong and the offending input offset afterwards, and every
-/// step below is a no-op once it is set.
+// Bit-reader cursor; `error` holds the failing byte offset or `NONE`.
 struct Cursor {
     at: Int,
     bit: Int,
@@ -747,8 +689,7 @@ fn failed(c: Cursor): Cursor {
     if (c.error >= 0) { c } else { Cursor { ..c, error: c.at } }
 }
 
-/// One bit, low bit of the byte first. Both callers stop at a cursor that has
-/// failed, so `c` never has.
+// Reads one bit (LSB first).
 fn takeBit(data: [U8], c: Cursor): (Int, Cursor) {
     match (data.get(c.at)) {
         .None => (0, failed(c)),
@@ -763,7 +704,7 @@ fn takeBit(data: [U8], c: Cursor): (Int, Cursor) {
     }
 }
 
-/// `width` bits as a number, the first one read being the low one.
+// Reads `width` bits (LSB first).
 fn takeBits(data: [U8], c: Cursor, width: Int): (Int, Cursor) {
     gathering(data, c, width, 0, 0)
 }
@@ -777,18 +718,14 @@ fn gathering(data: [U8], c: Cursor, width: Int, i: Int, acc: Int): (Int, Cursor)
     }
 }
 
-/// A canonical Huffman code, as its per-length counts and its symbols in
-/// `(length, symbol)` order. That is zlib's `puff` shape: decoding walks one
-/// bit at a time and needs no tree.
+// Canonical Huffman decoder table (counts per length + sorted symbols).
 struct Huffman {
     counts: [Int],
     symbols: [Int],
     ok: Bool,
 }
 
-/// The code those lengths describe. `ok` is false for an over-subscribed set —
-/// more codes claimed at some length than the lengths above it leave room for —
-/// which is corruption rather than a legal incomplete tree.
+// Builds a canonical Huffman decoder; `ok` is false if oversubscribed.
 fn huffmanOf<C: Allocator>(ctx: C, lengths: [Int]): Huffman {
     let counts = list
         .range(ctx, 0, 16)
@@ -811,7 +748,7 @@ fn room(counts: [Int], length: Int, left: Int): Bool {
     }
 }
 
-/// One symbol, a bit at a time.
+// Decodes one Huffman symbol bit by bit.
 fn takeSymbol(data: [U8], c: Cursor, h: Huffman): (Int, Cursor) {
     stepping(data, c, h, 1, 0, 0, 0)
 }
@@ -851,7 +788,7 @@ fn stepping(
     }
 }
 
-/// Block after block until the one marked last.
+// Decodes DEFLATE blocks until the final block.
 fn inflating<C: Allocator>(ctx: C, data: [U8], c: Cursor, out: [U8]): (Cursor, [U8]) {
     let last = takeBits(data, c, 1);
     let kind = takeBits(data, last.1, 2);
@@ -875,8 +812,7 @@ fn inflating<C: Allocator>(ctx: C, data: [U8], c: Cursor, out: [U8]): (Cursor, [
     }
 }
 
-/// A stored block: to the next byte boundary, then a length, its complement,
-/// and that many bytes as they are.
+// Decodes an uncompressed stored block.
 fn storedBlock<C: Allocator>(ctx: C, data: [U8], c: Cursor, out: [U8]): (Cursor, [U8]) {
     let aligned = if (c.bit == 0) { c } else { Cursor { ..c, at: c.at + 1, bit: 0 } };
     let length = takeBits(data, aligned, 16);
@@ -936,8 +872,7 @@ fn fixedBlock<C: Allocator>(ctx: C, data: [U8], c: Cursor, out: [U8]): (Cursor, 
     pairs(ctx, data, c, out, literals, distances)
 }
 
-/// A dynamic block: the two trees are written into the stream ahead of the
-/// data, themselves compressed by a third.
+// Decodes a dynamic Huffman block.
 fn dynamicBlock<C: Allocator>(
     ctx: C,
     data: [U8],
@@ -981,7 +916,7 @@ fn dynamicBlock<C: Allocator>(
     }
 }
 
-/// `n` three-bit values, in the order the stream writes them.
+// Reads `n` 3-bit integers.
 fn threeBits<C: Allocator>(
     ctx: C,
     data: [U8],
@@ -997,8 +932,7 @@ fn threeBits<C: Allocator>(
     }
 }
 
-/// The nineteen code lengths, put back into symbol order from the order RFC
-/// 1951 §3.2.7 writes them in.
+// Reorders the 19 code-length values into symbol order.
 fn ordered<C: Allocator>(ctx: C, read: [Int]): [Int] {
     list
         .range(ctx, 0, 19)
@@ -1007,7 +941,7 @@ fn ordered<C: Allocator>(ctx: C, read: [Int]): [Int] {
         .map(ctx, fn(pair) => pair.1)
 }
 
-/// `want` code lengths, with the three repeat symbols expanded.
+// Expands `want` run-length-encoded code lengths.
 fn runLengths<C: Allocator>(
     ctx: C,
     data: [U8],
@@ -1064,8 +998,7 @@ fn runLengths<C: Allocator>(
     }
 }
 
-/// The body of a compressed block: literals and back-references until the
-/// end-of-block symbol.
+// Decodes literals and back-references until end-of-block (256).
 fn pairs<C: Allocator>(
     ctx: C,
     data: [U8],
@@ -1118,9 +1051,7 @@ fn pairs<C: Allocator>(
     }
 }
 
-/// `length` bytes copied from `distance` back. The source may overlap the
-/// destination, which is how DEFLATE spells a run: the copy then repeats the
-/// last `distance` bytes, so it is that window over and over.
+// Copies `length` bytes from `distance` back, handling overlapping runs.
 fn copyBack<C: Allocator>(ctx: C, out: [U8], distance: Int, length: Int): [U8] {
     let window = out.slice(ctx, out.length() - distance, out.length());
     repeating(ctx, out, window, length)

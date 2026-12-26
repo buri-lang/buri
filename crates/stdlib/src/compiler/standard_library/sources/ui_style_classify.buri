@@ -1,14 +1,4 @@
-//! ui/style/classify — how a style a node is handed becomes the stylesheet's
-//! classes when the program runs.
-//!
-//! A `Style` stays the value the source wrote until a node reads it. Where the
-//! compiler can't tell which value that is, it wraps the node's styles in
-//! `classify`, which names each property the way the compiler named its class
-//! and looks the name up among those the compiler found could get there.
-//!
-//! The compiler loads this module only into a program with a module of its
-//! own that imports from `ui/`, and calls `classify` itself. It is internal: no
-//! module imports it.
+//! Internal compiler helper that resolves runtime `Style` values into extracted stylesheet classes.
 
 from "core/alloc" import * as alloc;
 from "core/str" import * as str;
@@ -18,31 +8,13 @@ from "ui/style" import {
     Track,
 };
 
-/// What a style, or a list of them, comes to here.
 enum Found {
-    /// Its classes, the last per slot winning, each one the stylesheet holds.
     Classes([(Int, Str)]),
-    /// A name the stylesheet holds no class for.
     Missing(Str),
-    /// Not settled yet: a `When`, a `Computed`, or classes already.
     Dynamic,
 }
 
-/// `styles` as the stylesheet's classes for them.
-///
-/// The compiler wraps a node's styles in this where the node is handed a
-/// parameter, a field or a result rather than a literal, so that every other
-/// reader of the value sees the variant the source wrote. It names each class
-/// the way the compiler does, and `known` pairs every name a value reaching
-/// here can have with the class the sheet holds for it. A name is the class
-/// itself, except where the class ends in a digest: then the name holds the
-/// text that was digested.
-///
-/// A list whose names are not all known keeps each part that is, and the rest
-/// stays a value the runtime writes inline. `strict` says the compiler saw
-/// every value that can reach here, which `unextracted` checks in a test build.
-/// `make` is `ui/style`'s own `Extracted` for a list of classes, which only
-/// that module can write.
+// Resolves a style list into extracted stylesheet classes where known.
 fn classify(
     styles: [Style],
     known: [(Str, Str)],
@@ -52,7 +24,6 @@ fn classify(
     classifyList(alloc.generalPurpose(), styles, known, strict, make, -1, -1)
 }
 
-/// `classify` for one `Style`.
 fn classifyStyle(
     style: Style,
     known: [(Str, Str)],
@@ -62,9 +33,6 @@ fn classifyStyle(
     classifyOne(alloc.generalPurpose(), style, known, strict, make, -1, -1)
 }
 
-/// `classify` for a list a node may be given or not: a field such as a
-/// dialog's `scrimStyles`, handed a whole `Option` rather than `.Some` of a
-/// list.
 fn classifyOption(
     styles: Option<[Style]>,
     known: [(Str, Str)],
@@ -77,7 +45,7 @@ fn classifyOption(
     }
 }
 
-/// Stops a test build whose compiler left a style it saw out of the sheet.
+// Fails test builds if a statically known style is missing from the sheet.
 fn unextracted(strict: Bool, name: Str): ();
 
 fn classifyList<C: Allocator>(
@@ -129,8 +97,6 @@ fn classifyOne<C: Allocator>(
     }
 }
 
-/// A style that is not classes whole, with each part that is made classes. A
-/// condition goes into the classes of what it holds, as the compiler puts it.
 fn within<C: Allocator>(
     ctx: C,
     style: Style,
@@ -189,7 +155,6 @@ fn found<C: Allocator>(
     }
 }
 
-/// Each atom's class, or the first name the stylesheet has none for.
 fn named<C: Allocator>(
     ctx: C,
     atoms: [(Int, Str)],
@@ -210,8 +175,7 @@ fn named<C: Allocator>(
     }
 }
 
-/// The last atom per slot, in the slot's first position, as the compiler
-/// resolves a conflict.
+// Keeps the last atom per slot in the slot's first position.
 fn place<C: Allocator>(ctx: C, out: [(Int, Str)], atom: (Int, Str)): [(Int, Str)] {
     match (out.findIndex(fn(o) => o.0 == atom.0)) {
         .Some(i) => out.replaceAt(ctx, i, atom),
@@ -237,8 +201,6 @@ fn atomsIn<C: Allocator>(
     )
 }
 
-/// The `(slot, name)` atoms of one style under a condition, or `.None` for
-/// one that is not settled.
 fn atomsOf<C: Allocator>(
     ctx: C,
     style: Style,
@@ -265,7 +227,6 @@ fn atomsOf<C: Allocator>(
     }
 }
 
-/// One `(slot, name)`, slot and prefix as the compiler numbers and names them.
 fn atom<C: Allocator>(
     ctx: C,
     variant: Int,
@@ -322,18 +283,12 @@ fn screenIndex(screen: Screen): Int {
     }
 }
 
-/// What one style is to `atomsOf`.
 enum Declared {
-    /// A property's variant, sub-key, abbreviation and key, as the compiler
-    /// declares it.
     Atom(Int, Int, Str, Str),
-    /// Styles under a state and a screen.
     Nested([Style], Int, Int),
-    /// A style that is not settled, so the list isn't either.
     Unsettled,
 }
 
-/// What `style` is under a state and a screen.
 fn declared<C: Allocator>(ctx: C, style: Style, state: Int, screen: Int): Declared {
     match (style) {
         .Group(items) => .Nested(items, state, screen),
@@ -607,7 +562,6 @@ fn alignKey(align: Align): Str {
     }
 }
 
-/// A distribution means nothing across the axis and lands on `stretch`.
 fn crossKey(align: Align): Str {
     match (align) {
         .Start => "start",
@@ -714,8 +668,6 @@ fn shadowCss<C: Allocator>(ctx: C, shadow: Shadow): Str {
     str.format(ctx, "${offset} ${size} ${colorCss(ctx, shadow.color)}")
 }
 
-/// A namespace and a name of plain letters and digits name the class, and any
-/// other pair is digested.
 fn tokenKey<C: Allocator>(ctx: C, token: TokenReference): Str {
     match ((plain(ctx, token.namespace()), plain(ctx, token.name()))) {
         (true, true) => str.format(ctx, "t_${token.namespace()}_${token.name()}"),
@@ -747,13 +699,11 @@ fn plain<C: Allocator>(ctx: C, text: Str): Bool {
     }
 }
 
-/// The name of a class that ends in a digest: the digested text, behind a `#`
-/// no class holds. `known` pairs it with the class.
+// Marks digested class names with `#` for lookup in `known`.
 fn digest<C: Allocator>(ctx: C, text: Str): Str {
     str.format(ctx, "#${text}")
 }
 
-/// Two lowercase hex digits, or a name no class has for a channel out of range.
 fn hex<C: Allocator>(ctx: C, n: Int): Str {
     let digits = "0123456789abcdef";
     match ((n >= 0, n < 256)) {
@@ -773,7 +723,7 @@ fn integerKey<C: Allocator>(ctx: C, n: Int): Str {
     }
 }
 
-/// A float as the compiler renders one: a whole number has no `.0`.
+// Formats a float matching compiler output (stripping trailing `.0`).
 fn number<C: Allocator>(ctx: C, n: Float): Str {
     let text = str.fromFloat(ctx, n);
     match (text.endsWith(".0")) {
@@ -782,7 +732,6 @@ fn number<C: Allocator>(ctx: C, n: Float): Str {
     }
 }
 
-/// A point is not legal in a class name and a minus sign reads as a range.
 fn numberKey<C: Allocator>(ctx: C, n: Float): Str {
     number(ctx, n).replace(ctx, ".", "_").replace(ctx, "-", "n")
 }

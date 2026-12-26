@@ -1,23 +1,12 @@
-//! std/codegen/proto/wellknown — `google/protobuf`'s well-known types.
+//! Built-in `google/protobuf` well-known type schemas and custom JSON codecs.
 //!
-//! A schema imports one as protoc does, `import "google/protobuf/duration.proto";`,
-//! and nothing has to be vendored: the generator reads the schema here, and the
-//! types and their codecs are a standard-library module, `core/proto/duration`.
-//! Those modules are this generator's own output for the schemas below, checked
-//! in, and `build::generators` holds them to being byte for byte what it writes.
-//!
-//! The schemas are protobuf's, cut to their declarations and migrated to
-//! edition 2026 the way protoc migrates proto3: a singular scalar has no
-//! presence.
-//!
-//! Six of these have a JSON form of their own rather than an object, and
-//! [`json`] is that form, as the source the generator puts in their module in
-//! place of the generic codecs. A schema may declare one itself with explicit
-//! presence, so that source reads each field as its message declared it.
+//! Schemas use protobuf edition 2026 with implicit field presence and map to
+//! standard-library modules like `core/proto/duration`. [`json`] provides custom
+//! proto3 JSON codec source for well-known types with non-object JSON representations.
 
 from "platform/effect" import { Allocator };
 
-/// `(import path, module, schema)` for each file.
+/// Built-in well-known schemas as `(import path, module, schema)` tuples.
 export let FILES: [(Str, Str, Str)] = [
     (
         "google/protobuf/any.proto",
@@ -56,8 +45,7 @@ export let FILES: [(Str, Str, Str)] = [
     ),
 ];
 
-/// A message whose JSON is one value: its codecs, given what writes and reads
-/// that value.
+// Emits JSON encode/decode functions for a single-value well-known type.
 fn single<C: Allocator>(ctx: C, name: Str, doc: Str, write: Str, read: Str): Str {
     [
         "/// ",
@@ -97,13 +85,12 @@ fn single<C: Allocator>(ctx: C, name: Str, doc: Str, write: Str, read: Str): Str
     ].join(ctx, "")
 }
 
-/// `let _ = ctx;` where the body does not use the context.
+// Emits `let _ = ctx;` when `body` does not reference `ctx`.
 fn unused(body: Str): Str {
     if (body.contains("ctx")) { "" } else { "    let _ = ctx;\n" }
 }
 
-/// `value.<field>` as a bare value. An absent `optional` field reads as `zero`,
-/// which is what the JSON mapping makes of it.
+// Reads `value.<field>`, defaulting absent optional fields to `zero`.
 fn get<C: Allocator>(ctx: C, optional: [Str], field: Str, zero: Str): Str {
     if (optional.contains(field)) {
         ["value.", field, ".withDefault(", zero, ")"].join(ctx, "")
@@ -112,13 +99,12 @@ fn get<C: Allocator>(ctx: C, optional: [Str], field: Str, zero: Str): Str {
     }
 }
 
-/// `read` as the value of `field`, present.
+// Wraps `read` in `.Some(...)` when `field` is optional.
 fn put<C: Allocator>(ctx: C, optional: [Str], field: Str, read: Str): Str {
     if (optional.contains(field)) { [".Some(", read, ")"].join(ctx, "") } else { read }
 }
 
-/// `seconds` and `nanos`, written and read by the two `core/proto` functions
-/// named for the type.
+// Emits JSON codecs for `Duration` and `Timestamp`.
 fn instant<C: Allocator>(ctx: C, optional: [Str], name: Str, form: Str, doc: Str): Str {
     single(
         ctx,
@@ -148,8 +134,7 @@ fn instant<C: Allocator>(ctx: C, optional: [Str], name: Str, form: Str, doc: Str
     )
 }
 
-/// A wrapper: the value's own JSON, `write` with the value in place of `$`,
-/// which always writes. An absent value writes as `zero`.
+// Emits JSON codecs for a scalar wrapper type.
 fn wrapper<C: Allocator>(
     ctx: C,
     optional: [Str],
@@ -174,8 +159,7 @@ fn wrapper<C: Allocator>(
     )
 }
 
-/// The JSON codecs of a well-known type whose JSON is not an object, as Buri
-/// source, by its full name; `.None` for every other type.
+/// Returns custom proto3 JSON codec source for a well-known type, or `.None` for others.
 export fn json<C: Allocator>(ctx: C, full: Str, optional: [Str]): Option<Str> {
     if (full == "google.protobuf.Duration") {
         .Some(
@@ -319,8 +303,7 @@ export fn json<C: Allocator>(ctx: C, full: Str, optional: [Str]): Option<Str> {
     }
 }
 
-/// Whether a field of this type reads JSON `null` as a value rather than as
-/// absence: only `Value` and `NullValue` do.
+/// Returns `true` if `full` treats JSON `null` as a value (`Value` or `NullValue`).
 export fn holdsNull(full: Str): Bool {
     full == "google.protobuf.Value" || full == "google.protobuf.NullValue"
 }

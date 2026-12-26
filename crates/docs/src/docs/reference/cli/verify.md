@@ -4,17 +4,16 @@
 buri verify //...
 ```
 
-Runs Buri's static verifier over every target in scope, checking all `requires`, `ensures`, struct `invariant`, and `recurses`/`terminates` clauses with its in-tree proof-producing solver and certificate checker.
+Runs Buri's static verifier over all selected targets, checking `requires`, `ensures`, struct `invariant`, and `recurses`/`terminates` clauses.
 
-Functions with no contracts, no calls to `requires`-constrained functions, and no invariant-carrying structs are skipped in O(1), keeping verification linear in the verified code.
+Functions without contracts, constrained calls, or invariant-carrying structs skip verification in `O(1)`.
 
-`buri build --release` runs the same verification pass as a hard gate before code generation and uses the checked certificates to elide proven `at()` bounds checks, safe integer division checks, and proven overflow checks.
+`buri build --release` runs this same verification pass before code generation and uses checked certificates to elide proven `at()` bounds, safe division, and overflow checks.
 
 ## What it reads
 
-Every library, binary, and test source declared by the selected targets (and their transitive dependencies).
+Reads every library, binary, and test source declared by the selected targets and their transitive dependencies.
 
 ## Exit status
 
-- `0` — every contract and invariant verified cleanly
-- `1` — one or more type errors or unproved contract obligations
+Exits `0` when every contract and invariant verifies cleanly, and `1` on any type error or unproved obligation.

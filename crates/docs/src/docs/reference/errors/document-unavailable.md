@@ -10,7 +10,3 @@ reproduction: none
 ```text
 error: a native build has no document for `ui_web.render` [document-unavailable]
 ```
-
-A native artifact has nothing to render into. A test that checks what a tree
-shows can stay native: `platform/effect/testing`'s `render` answers the tree
-headless, and a test presses, follows and reads it from there.

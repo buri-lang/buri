@@ -1200,6 +1200,16 @@ impl<'a> Checker<'a> {
         let list_module = self.loaded.find("core/list");
         let str_module = self.loaded.find("core/str");
         self.tables.add_narrowed_contexts();
+        #[cfg(debug_assertions)]
+        if !self.diags.has_errors() {
+            crate::compiler::semantics::cert::verify_checked(
+                &self.tables,
+                &self.bodies,
+                &self.const_values,
+                walked.fns_from,
+                walked.consts_from,
+            );
+        }
         Checked {
             tables: self.tables,
             scopes: self.scopes,

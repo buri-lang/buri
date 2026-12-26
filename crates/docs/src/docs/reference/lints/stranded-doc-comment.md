@@ -5,10 +5,6 @@ message: this `///` documents nothing here
 note: only a declaration, a field or a variant takes a doc comment, and `buri format` prints this one as a `//` comment
 fix: make it a `//` comment, or move it above what it documents
 ---
-A `///` line documents the declaration, field or variant written right
-below it. Written anywhere else, such as inside an import's braces or a
-generic parameter list, it documents nothing:
-
 ```buri lint code=stranded-doc-comment
 fn same<
     /// any type at all
@@ -18,4 +14,4 @@ fn same<
 }
 ```
 
-`buri lint --fix` turns it into a `//` comment where it is.
+`buri lint --fix` converts it to a `//` comment in place.

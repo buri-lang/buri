@@ -11,9 +11,7 @@ reproduction: none
 error: `fetch.mjs` exports `HostKv` without `put`, which `Kv` declares with 4 parameters [host-file-missing-method]
 ```
 
-Each method a platform's `platform.buri` declares without a body, on a struct the
-entry's host reaches, is the entry's `js` file's to implement, under the
-struct's name, with the same parameter count:
+Implement every bodyless method from `platform.buri` with the same parameter count:
 
 ```buri repo=cli/tests/repositories/custom-platforms/cloudflare_kv/repo file=platform/cloudflare_worker/platform.buri
 # from "platform/effect" import { Request, Response };
@@ -42,6 +40,3 @@ export const HostKv = {
   put: async (self, namespace, key, value) => bindings[namespace].put(key, value),
 };
 ```
-
-The build checks this, so a missing method fails `buri build` rather than the
-first request that calls it.

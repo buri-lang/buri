@@ -11,9 +11,7 @@ reproduction: none
 error: //cmd/site builds `fetch` for `//platform/cloudflare_worker`, and its `js` file calls it, so there is nothing to start [entry-not-runnable]
 ```
 
-An entry with a `js` file is called by whatever loads that file: a worker
-runtime, a browser extension, a test script. Build it and hand the output
-directory to that host:
+Build the target and hand the output directory to the host runtime that loads its `js` file:
 
 ```sh
 buri build //cmd/site

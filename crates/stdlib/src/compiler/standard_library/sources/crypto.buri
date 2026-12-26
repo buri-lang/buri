@@ -1,48 +1,14 @@
-//! core/crypto — hashing in Buri, and randomness from the platform.
+//! Cryptographic hashing, HMAC, authenticated encryption, signature
+//! verification, and OS randomness.
 //!
-//! SHA-256, SHA-512 and their HMACs, written in the language rather than handed
-//! to the platform, and checked against the NIST vectors. SHA-1 is here too, for
-//! reading formats that already use it — see its own note.
+//! `sha256`, `sha512`, `sha1`, `hmacSha256`, and `hmacSha512` run in pure Buri.
+//! `randomBytes` and `token` draw unpredictable bytes from the `Entropy` effect
+//! (use `platform/effect/testing`'s `entropy()` in tests). `seal` and `open`
+//! encrypt with ChaCha20-Poly1305, and `verifyEs256`, `verifyRs256`, and
+//! `verifyEd25519` check signatures.
 //!
-//! # Post-quantum by default
-//!
-//! `seal`, `open`, `sha256`, `sha512` and both HMACs stay secure against a
-//! quantum computer, and so does a native program's TLS: `core/net` negotiates
-//! hybrid X25519MLKEM768 key exchange by default. The `verify*` functions check
-//! classical signatures, because that is what identity providers send.
-//! Public-key encryption and signing come later, as a versioned post-quantum API.
-//!
-//! # Randomness that cannot be guessed
-//!
-//! `randomBytes` and `token` are **not** written in the language. They perform
-//! the `Entropy` effect, and the octets come from the operating system's
-//! generator through the host's `entropy`.
-//!
-//! They live here rather than in `core/random`, which is *seeded and
-//! reproducible on purpose*. `core/random.bytes` is uniform. These are
-//! unpredictable, and a program says which it meant by which it imports.
-//!
-//! **Neither takes a `Generator`.** A token you can replay is a token somebody can
-//! predict. The seeded path a test needs is `platform/effect/testing`'s `entropy()`, a
-//! seeded implementation of the same effect that only a test source can reach.
-//!
-//! # Sealing and signatures
-//!
-//! `seal` and `open` encrypt with ChaCha20-Poly1305, and `Entropy` mints the
-//! nonce rather than the caller. `verifyEs256`, `verifyRs256` and
-//! `verifyEd25519` check a signature somebody else made. These five are the
-//! platform's rather than Buri's: `ring` natively, and the JavaScript runtime's
-//! own synchronous code.
-//!
-//! # What is not here
-//!
-//! - **No signing and no key generation.** Only checking, until the
-//!   post-quantum API above.
-//! - **No RSA-PSS and no RSA encryption.** RS256 is the one RSA scheme.
-//! - **No key derivation and no password hashing.**
-//!
-//! **`sha256` is not a password hash.** It is fast, which is the wrong
-//! property. Passwords want a memory-hard function with a work factor.
+//! Do not use `sha256` for password hashing. Key generation, signing, and
+//! password hashing are not included.
 //!
 //! ```buri run
 //! from "core/crypto" import * as crypto;
@@ -64,8 +30,6 @@
 //! ```stdout
 //! ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
 //! ```
-//!
-//! A token's value cannot go in this file. Its *shape* can:
 //!
 //! ```buri run
 //! from "core/crypto" import * as crypto;
@@ -100,20 +64,17 @@ from "core/secret" import { Secret };
 from "platform/effect" import { Allocator, Entropy };
 
 derive Equal, Show for Digest;
-/// A digest, as many bytes as the function that made it: 32 from SHA-256, 64
-/// from SHA-512, 20 from SHA-1. The type does not say which, so compare two
-/// digests only when the same function made both.
+/// A hash digest (32 bytes for SHA-256, 64 for SHA-512, 20 for SHA-1).
 export struct Digest(export [U8]);
 
 impl Digest {
-    /// The digest as lowercase hex, which is how you write one down.
+    /// Formats the digest as lowercase hex.
     export fn toHex<C: Allocator>(self, ctx: C): Str {
         bytes.toHex(ctx, self.0)
     }
 }
 
-/// The initial state: the fractional parts of the square roots of the first
-/// eight primes.
+// Initial SHA-256 hash values.
 fn initialState(): Working {
     Working {
         a: 1779033703,
@@ -127,8 +88,7 @@ fn initialState(): Working {
     }
 }
 
-/// The round constants: the fractional parts of the cube roots of the first
-/// sixty-four primes.
+// SHA-256 round constants.
 fn roundConstants<C: Allocator>(ctx: C): [U32] {
     let k: [U32] = [
         1116352408,
@@ -199,8 +159,7 @@ fn roundConstants<C: Allocator>(ctx: C): [U32] {
     k.map(ctx, fn(x) => x)
 }
 
-/// The message, padded: a one bit, then zeros, then the length in bits as a
-/// big-endian 64-bit number, to a multiple of 64 bytes.
+// Pads message to a multiple of 64 bytes with 0x80, zeros, and 64-bit bit length.
 fn pad<C: Allocator>(ctx: C, message: [U8]): [U8] {
     let n = message.length();
     // One byte for the `0x80`, eight for the length; zeros to fill the block.
@@ -211,7 +170,6 @@ fn pad<C: Allocator>(ctx: C, message: [U8]): [U8] {
         .concat(ctx, bytes.fromU64BigEndian((n * 8).wrapToU64()))
 }
 
-/// A block's 32-bit big-endian words, from `at` on, after `acc`.
 fn words32<C: Allocator>(ctx: C, block: [U8], at: Int, acc: [U32]): [U32] {
     match (bytes.toU32BigEndian(block, at)) {
         .Some(w) => words32(ctx, block, at + 4, acc.push(ctx, w)),
@@ -219,13 +177,10 @@ fn words32<C: Allocator>(ctx: C, block: [U8], at: Int, acc: [U32]): [U32] {
     }
 }
 
-/// The 64-entry message schedule for one block.
 fn schedule<C: Allocator>(ctx: C, block: [U8]): [U32] {
     extend(ctx, words32(ctx, block, 0, list.empty<U32>()), 16)
 }
 
-/// Rounds 16 to 63, each from four earlier words. Tail-recursive, so the
-/// sixty-four steps cost one frame.
 fn extend<C: Allocator>(ctx: C, w: [U32], i: Int): [U32] {
     match ((i < 64, w.get(i - 16), w.get(i - 15), w.get(i - 7), w.get(i - 2))) {
         (true, .Some(w16), .Some(a), .Some(w7), .Some(b)) => {
@@ -242,8 +197,6 @@ fn extend<C: Allocator>(ctx: C, w: [U32], i: Int): [U32] {
     }
 }
 
-/// The eight working variables, so a round is one value in and one value out.
-/// The hash's state between blocks is one too.
 struct Working {
     a: U32,
     b: U32,
@@ -269,9 +222,6 @@ fn compress<C: Allocator>(ctx: C, state: Working, block: [U8]): Working {
     }
 }
 
-/// Sixty-four rounds, one per round constant and schedule word. Pure and
-/// tail-recursive: nothing here allocates, because `Working` is a fixed-size
-/// struct rather than a growing list.
 fn rounds(v: Working, w: [U32], k: [U32], i: Int): Working {
     match ((k.get(i), w.get(i))) {
         (.Some(ki), .Some(wi)) => {
@@ -331,14 +281,7 @@ export fn sha256Text<C: Allocator>(ctx: C, text: Str): Digest {
 }
 
 // --- SHA-512 ------------------------------------------------------------------
-//
-// The same shape one width up: 64-bit words, 128-byte blocks, eighty rounds, and
-// a 128-bit length in the padding. Only the constants and the rotation amounts
-// differ, so read `sha256` above first — this is that algorithm with `U64` in
-// place of `U32`.
 
-/// The initial state at 64 bits: the fractional parts of the square roots of
-/// the first eight primes.
 fn initialState512(): Working512 {
     Working512 {
         a: 0x6a09e667f3bcc908,
@@ -352,8 +295,6 @@ fn initialState512(): Working512 {
     }
 }
 
-/// The eighty round constants: the fractional parts of the cube roots of the
-/// first eighty primes.
 fn roundConstants512<C: Allocator>(ctx: C): [U64] {
     let k: [U64] = [
         0x428a2f98d728ae22,
@@ -440,9 +381,7 @@ fn roundConstants512<C: Allocator>(ctx: C): [U64] {
     k.map(ctx, fn(x) => x)
 }
 
-/// The message padded to a multiple of 128 bytes. The length goes in as a
-/// 128-bit big-endian number whose top eight bytes are always zero — no message
-/// this can hash is 2^64 bits long.
+// Pads message to a multiple of 128 bytes with 0x80, zeros, and 128-bit bit length.
 fn pad512<C: Allocator>(ctx: C, message: [U8]): [U8] {
     let n = message.length();
     let zeros = (111 - n % 128 + 128) % 128;
@@ -452,12 +391,10 @@ fn pad512<C: Allocator>(ctx: C, message: [U8]): [U8] {
         .concat(ctx, bytes.fromU64BigEndian((n * 8).wrapToU64()))
 }
 
-/// The eighty-entry message schedule for one 128-byte block.
 fn schedule512<C: Allocator>(ctx: C, block: [U8]): [U64] {
     extend512(ctx, words64(ctx, block, 0, list.empty<U64>()), 16)
 }
 
-/// A block's 64-bit big-endian words, from `at` on, after `acc`.
 fn words64<C: Allocator>(ctx: C, block: [U8], at: Int, acc: [U64]): [U64] {
     match (bytes.toU64BigEndian(block, at)) {
         .Some(w) => words64(ctx, block, at + 8, acc.push(ctx, w)),
@@ -465,7 +402,6 @@ fn words64<C: Allocator>(ctx: C, block: [U8], at: Int, acc: [U64]): [U64] {
     }
 }
 
-/// Rounds 16 to 79, each from four earlier words. Tail-recursive.
 fn extend512<C: Allocator>(ctx: C, w: [U64], i: Int): [U64] {
     match ((i < 80, w.get(i - 16), w.get(i - 15), w.get(i - 7), w.get(i - 2))) {
         (true, .Some(w16), .Some(a), .Some(w7), .Some(b)) => {
@@ -482,8 +418,6 @@ fn extend512<C: Allocator>(ctx: C, w: [U64], i: Int): [U64] {
     }
 }
 
-/// The eight working variables at 64 bits, so a round is one value in and one
-/// value out. The hash's state between blocks is one too.
 struct Working512 {
     a: U64,
     b: U64,
@@ -509,7 +443,6 @@ fn compress512<C: Allocator>(ctx: C, state: Working512, block: [U8]): Working512
     }
 }
 
-/// Eighty rounds. Pure and tail-recursive, and nothing here allocates.
 fn rounds512(v: Working512, w: [U64], k: [U64], i: Int): Working512 {
     match ((k.get(i), w.get(i))) {
         (.Some(ki), .Some(wi)) => {
@@ -566,7 +499,7 @@ fn blocks512<C: Allocator>(
     }
 }
 
-/// The SHA-512 digest of a byte string — sixty-four bytes.
+/// Returns the 64-byte SHA-512 digest of `message`.
 ///
 /// ```buri run
 /// from "core/bytes" import * as bytes;
@@ -602,7 +535,6 @@ export fn sha512Text<C: Allocator>(ctx: C, text: Str): Digest {
 
 // --- SHA-1 --------------------------------------------------------------------
 
-/// The initial state, which SHA-1 writes down rather than derives.
 fn initialState1(): Working1 {
     Working1 {
         a: 0x67452301,
@@ -613,8 +545,6 @@ fn initialState1(): Working1 {
     }
 }
 
-/// The eighty-entry schedule. Every word past the first sixteen is four earlier
-/// ones xor-ed and turned by one bit.
 fn schedule1<C: Allocator>(ctx: C, block: [U8]): [U32] {
     extend1(ctx, words32(ctx, block, 0, list.empty<U32>()), 16)
 }
@@ -628,7 +558,6 @@ fn extend1<C: Allocator>(ctx: C, w: [U32], i: Int): [U32] {
     }
 }
 
-/// SHA-1's five working variables, and its state between blocks.
 struct Working1 {
     a: U32,
     b: U32,
@@ -702,13 +631,10 @@ fn blocks1<C: Allocator>(ctx: C, padded: [U8], state: Working1, i: Int): Working
     }
 }
 
-/// The SHA-1 digest of a byte string — twenty bytes.
+/// Returns the 20-byte SHA-1 digest of `message`.
 ///
-/// **Legacy interop only.** SHA-1 is broken for collisions: a chosen-prefix
-/// collision has been published, and anything that trusts two different inputs
-/// to have two different digests can be forged. Use it to read what already
-/// exists — a git object id, an S3 ETag, an old signature — and never to protect
-/// something new. `sha256` is the one to reach for.
+/// Use only for legacy interoperability (such as git object IDs or old
+/// signatures). SHA-1 is broken for collisions; use `sha256` for new designs.
 export fn sha1<C: Allocator>(ctx: C, message: [U8]): Digest {
     let s = blocks1(ctx, pad(ctx, message), initialState1(), 0);
     let words: [U32] = [s.a, s.b, s.c, s.d, s.e];
@@ -719,11 +645,7 @@ export fn sha1<C: Allocator>(ctx: C, message: [U8]): Digest {
 
 let BLOCK: Int = 64;
 
-/// HMAC-SHA-256, per RFC 2104.
-///
-/// A key longer than the block gets hashed first; a shorter one gets padded with
-/// zeros. The key is a `Secret`, so one read from the environment goes straight
-/// in:
+/// Computes HMAC-SHA-256 (RFC 2104) of `message` with `key`.
 ///
 /// ```buri
 /// # from "core/bytes" import * as bytes;
@@ -751,8 +673,7 @@ export fn hmacSha256<C: Allocator>(ctx: C, key: Secret<[U8]>, message: [U8]): Di
 
 let BLOCK_512: Int = 128;
 
-/// HMAC-SHA-512, per RFC 2104. SHA-512's block is 128 bytes rather than 64, and
-/// that is the only difference from `hmacSha256`.
+/// Computes HMAC-SHA-512 (RFC 2104) of `message` with `key`.
 export fn hmacSha512<C: Allocator>(ctx: C, key: Secret<[U8]>, message: [U8]): Digest {
     let key = key.reveal();
     let shortened = if (key.length() > BLOCK_512) { sha512(ctx, key).0 } else { key };
@@ -768,41 +689,24 @@ export fn hmacSha512<C: Allocator>(ctx: C, key: Secret<[U8]>, message: [U8]): Di
 
 // --- Randomness ------------------------------------------------------------------
 
-/// `count` octets from the platform's cryptographic generator.
+/// Returns `count` cryptographically random bytes from the `Entropy` effect.
 ///
-/// `getrandom(2)` or `getentropy(2)` under a native binary,
-/// `crypto.getRandomValues` under a JavaScript one. It does not reproduce. A
-/// test that needs the same octets twice binds `platform/effect/testing`'s
-/// `entropy()`.
-///
-/// A negative `count` aborts, and so does a platform that cannot answer. Neither
-/// is a `Result`: fewer octets than the caller asked for must never reach them.
+/// Aborts if `count` is negative or the platform generator fails.
 export fn randomBytes<C: Entropy>(ctx: C, count: Int): [U8] {
     ctx.bytes(count)
 }
 
-/// A bearer token: `octets` octets of entropy, written as lowercase hex. It's a
-/// `Secret`, so it shows as `***` until `reveal()`.
+/// Generates `octets` random bytes encoded as lowercase hex inside a `Secret`.
 ///
-/// **`octets`, not characters** — the text comes out twice as long. 16 is a
-/// reasonable floor, and 32 is what a session's resume token should be.
-///
-/// Hex rather than base64url: a hex token is URL-safe, filename-safe,
-/// header-safe and case-insensitive, with no padding to strip, and
-/// `bytes.fromHex` reads it back.
-///
-/// Compare two of these with `equalsConstantTime` over their bytes, not with
-/// `==` over their text.
+/// The resulting string is `2 * octets` characters long. Compare tokens using
+/// `equalsConstantTime` on their bytes rather than `==`.
 export fn token<C: Allocator + Entropy>(ctx: C, octets: Int): Secret<Str> {
     secret.of(bytes.toHex(ctx, randomBytes(ctx, octets)))
 }
 
 // --- Comparison ------------------------------------------------------------------
 
-/// Compares two byte strings without stopping at the first difference.
-///
-/// No library can promise constant time under a JIT. What this promises is that
-/// the *algorithm* has no early exit.
+/// Compares two byte lists without short-circuiting on the first difference.
 export fn equalsConstantTime(first: [U8], second: [U8]): Bool {
     if (first.length() != second.length()) {
         false
@@ -820,8 +724,7 @@ fn accumulate(a: [U8], b: [U8], i: Int, acc: Int): Int {
 
 // --- Sealing ---------------------------------------------------------------------
 
-/// ChaCha20-Poly1305 (RFC 8439): the ciphertext with its tag appended. A key
-/// that is not 32 bytes or a nonce that is not 12 aborts.
+// ChaCha20-Poly1305 (RFC 8439) returning ciphertext || tag; aborts on bad key/nonce length.
 fn chacha20Poly1305Seal<C: Allocator>(
     ctx: C,
     key: [U8],
@@ -830,7 +733,7 @@ fn chacha20Poly1305Seal<C: Allocator>(
     aad: [U8],
 ): [U8];
 
-/// The plaintext, or `.None` when the tag does not match.
+// ChaCha20-Poly1305 decryption, or `.None` on authentication failure.
 fn chacha20Poly1305Open<C: Allocator>(
     ctx: C,
     key: [U8],
@@ -845,7 +748,11 @@ let NONCE_BYTES: Int = 12;
 
 let TAG_BYTES: Int = 16;
 
-/// Encrypts and authenticates `plaintext` under a 32-byte `key`.
+/// Encrypts and authenticates `plaintext` with ChaCha20-Poly1305 under a 32-byte `key`.
+///
+/// Returns `nonce ++ ciphertext ++ tag` (12 + plaintext length + 16 bytes) with
+/// a random nonce from `Entropy`. `aad` is authenticated but unencrypted (pass
+/// `[]` if unused). Rotate keys well before 2^32 seals to avoid nonce reuse.
 ///
 /// ```buri run
 /// from "core/bytes" import * as bytes;
@@ -875,20 +782,6 @@ let TAG_BYTES: Int = 16;
 /// ```stdout
 /// 41 refresh-token
 /// ```
-///
-/// The answer is `nonce ++ ciphertext ++ tag`: 12 + the plaintext's length + 16
-/// bytes. The nonce comes from `Entropy`, so sealing the same plaintext twice
-/// gives two different answers.
-///
-/// `aad` is authenticated but not encrypted. Bind a value to where it belongs,
-/// such as a user id or a column name, and `open` refuses it anywhere else.
-/// Pass `[]` when there is nothing to bind.
-///
-/// A random 12-byte nonce repeats by chance after about 2^32 seals under one
-/// key, and a repeat leaks both plaintexts. Rotate keys well before that.
-///
-/// A `key` that is not 32 bytes is an error, and nothing is sealed. Make one
-/// with `secret.of(randomBytes(ctx, 32))`.
 export fn seal<C: Allocator + Entropy>(
     ctx: C,
     key: Secret<[U8]>,
@@ -904,11 +797,9 @@ export fn seal<C: Allocator + Entropy>(
     }
 }
 
-/// The plaintext `seal` encrypted, or why it cannot be had.
+/// Decrypts and verifies a value produced by `seal`.
 ///
-/// It fails when the key is wrong, when `aad` differs from what was sealed, or
-/// when any byte of `sealed` changed. The tag is checked before anything is
-/// decrypted, so a failure releases no plaintext.
+/// Fails if the key is wrong, `aad` does not match, or any byte was modified.
 export fn open<C: Allocator>(
     ctx: C,
     key: Secret<[U8]>,
@@ -932,21 +823,20 @@ export fn open<C: Allocator>(
 
 // --- Signatures ------------------------------------------------------------------
 
-/// ECDSA over P-256 with SHA-256. `key` is a 65-byte uncompressed point and
-/// `signature` is `r ++ s`.
+// ECDSA P-256 SHA-256 verification (65-byte uncompressed key, r || s signature).
 fn ecdsaP256Sha256Verify(key: [U8], message: [U8], signature: [U8]): Bool;
 
-/// Ed25519 (RFC 8032). `key` is 32 bytes and `signature` 64.
+// Ed25519 verification (32-byte key, 64-byte signature).
 fn ed25519Verify(key: [U8], message: [U8], signature: [U8]): Bool;
 
-/// A P-256 public key, for `verifyEs256`. Make one with
-/// `p256PublicKeyFromJwk`, `p256PublicKeyFromSec1` or `p256PublicKeyFromSpki`.
+/// A P-256 public key for `verifyEs256`.
 ///
-/// Those check the encoding, not the curve: a point that is not on P-256 fails
-/// every `verifyEs256`.
+/// Constructors check the encoding; an off-curve point fails verification.
 export struct P256PublicKey([U8]);
 
-/// A P-256 key from a JWK's `x` and `y` members, which are base64url.
+/// Parses a P-256 public key from base64url JWK `x` and `y` coordinates.
+///
+/// Verify the JWK's `kty` is `"EC"` and `crv` is `"P-256"` before calling.
 ///
 /// ```buri
 /// from "core/crypto" import * as crypto;
@@ -960,8 +850,6 @@ export struct P256PublicKey([U8]);
 ///     )
 /// }
 /// ```
-///
-/// Check the JWK's `kty` is `"EC"` and its `crv` is `"P-256"` before calling this.
 export fn p256PublicKeyFromJwk<C: Allocator>(
     ctx: C,
     x: Str,
@@ -989,9 +877,7 @@ export fn p256PublicKeyFromSec1(point: [U8]): Result<P256PublicKey, Str> {
     }
 }
 
-/// DER's `SubjectPublicKeyInfo` header for an uncompressed P-256 key: the
-/// `id-ecPublicKey` and `prime256v1` object identifiers and the bit string's
-/// opening. DER is canonical, so every such key starts with exactly these.
+// DER SubjectPublicKeyInfo prefix for an uncompressed P-256 public key.
 let SPKI_P256: [U8] = [
     0x30,
     0x59,
@@ -1021,8 +907,7 @@ let SPKI_P256: [U8] = [
     0x00,
 ];
 
-/// A P-256 key from DER `SubjectPublicKeyInfo` bytes, which is what a PEM
-/// `PUBLIC KEY` block holds once its base64 is decoded.
+/// Parses a P-256 public key from DER `SubjectPublicKeyInfo` bytes.
 export fn p256PublicKeyFromSpki<C: Allocator>(
     ctx: C,
     der: [U8],
@@ -1034,11 +919,9 @@ export fn p256PublicKeyFromSpki<C: Allocator>(
     }
 }
 
-/// Whether `signature` is `key`'s ES256 signature over `message`.
+/// Verifies an ES256 signature (`r ++ s`, 64 bytes) over `message`.
 ///
-/// `signature` is `r ++ s`, 64 bytes, which is how JWS writes it. For a JWT,
-/// `message` is the ASCII of `header.payload` and `signature` is the third part,
-/// base64url-decoded:
+/// For JWTs, check the `alg`, `exp`, `aud`, and `iss` claims separately.
 ///
 /// ```buri
 /// from "core/bytes" import * as bytes;
@@ -1058,9 +941,6 @@ export fn p256PublicKeyFromSpki<C: Allocator>(
 ///     }
 /// }
 /// ```
-///
-/// A true answer says who signed. Checking the header's `alg`, and the claims'
-/// `exp`, `aud` and `iss`, is still the caller's job.
 export fn verifyEs256(key: P256PublicKey, message: [U8], signature: [U8]): Bool {
     ecdsaP256Sha256Verify(key.0, message, signature)
 }
@@ -1078,7 +958,7 @@ export fn ed25519PublicKeyFromRaw(raw: [U8]): Result<Ed25519PublicKey, Str> {
     }
 }
 
-/// Whether `signature` is `key`'s Ed25519 signature over `message`.
+/// Verifies a 64-byte Ed25519 signature over `message`.
 ///
 /// ```buri run
 /// from "core/bytes" import * as bytes;
@@ -1114,32 +994,26 @@ export fn ed25519PublicKeyFromRaw(raw: [U8]): Result<Ed25519PublicKey, Str> {
 /// ```stdout
 /// true false
 /// ```
-///
-/// A signature must be 64 bytes, and its `S` below the group order. Any other
-/// signature answers `false`.
 export fn verifyEd25519(key: Ed25519PublicKey, message: [U8], signature: [U8]): Bool {
     ed25519Verify(key.0, message, signature)
 }
 
-/// RSASSA-PKCS1-v1_5 with SHA-256. `n` and `e` are big-endian with no leading
-/// zero octet.
+// RSASSA-PKCS1-v1_5 SHA-256 verification (big-endian n and e with no leading zeros).
 fn rsaPkcs1Sha256Verify(n: [U8], e: [U8], message: [U8], signature: [U8]): Bool;
 
-/// An RSA public key, for `verifyRs256`. Make one with `rsaPublicKeyFromJwk` or
-/// `rsaPublicKeyFromSpki`.
+/// An RSA public key for `verifyRs256`.
 ///
-/// Both refuse a key outside these bounds:
-///
-/// - the modulus is odd and 2048 to 8192 bits long;
-/// - the exponent is odd, at least 3 and below 2^33.
-///
-/// The keys identity providers publish fit: 2048 to 4096 bits, and 65537.
+/// Constructors require an odd 2048-to-8192-bit modulus and an odd exponent
+/// between 3 and 2^33.
 export struct RsaPublicKey {
     n: [U8],
     e: [U8],
 }
 
-/// An RSA key from a JWK's `n` and `e` members, which are base64url.
+/// Parses an RSA public key from base64url JWK `n` and `e` members.
+///
+/// Verify the JWK's `kty` is `"RSA"` before calling. Leading zero bytes are
+/// ignored.
 ///
 /// ```buri
 /// from "core/crypto" import * as crypto;
@@ -1154,9 +1028,6 @@ export struct RsaPublicKey {
 ///     )
 /// }
 /// ```
-///
-/// Check the JWK's `kty` is `"RSA"` before calling this. A leading zero octet,
-/// which some encoders add, is ignored.
 export fn rsaPublicKeyFromJwk<C: Allocator>(
     ctx: C,
     n: Str,
@@ -1168,11 +1039,7 @@ export fn rsaPublicKeyFromJwk<C: Allocator>(
     }
 }
 
-/// An RSA key from DER `SubjectPublicKeyInfo` bytes holding an `rsaEncryption`
-/// key, which is what a PEM `PUBLIC KEY` block holds once its base64 is decoded.
-///
-/// The DER must be exact: minimal lengths and integers, the `NULL` parameters,
-/// and nothing after the end.
+/// Parses an RSA public key from strict DER `SubjectPublicKeyInfo` bytes.
 export fn rsaPublicKeyFromSpki<C: Allocator>(
     ctx: C,
     der: [U8],
@@ -1183,18 +1050,12 @@ export fn rsaPublicKeyFromSpki<C: Allocator>(
     }
 }
 
-/// Whether `signature` is `key`'s RS256 signature over `message`.
-///
-/// For a JWT, `message` is the ASCII of `header.payload` and `signature` is the
-/// third part, base64url-decoded, as for `verifyEs256`.
-///
-/// A signature must be exactly as long as the modulus, and its padding exactly
-/// PKCS #1 v1.5's. Any other signature answers `false`.
+/// Verifies an RS256 (PKCS#1 v1.5 SHA-256) signature over `message`.
 export fn verifyRs256(key: RsaPublicKey, message: [U8], signature: [U8]): Bool {
     rsaPkcs1Sha256Verify(key.n, key.e, message, signature)
 }
 
-/// The key, once `n` and `e` are in bounds. Leading zero octets are dropped.
+// Validates RSA modulus and exponent bounds after stripping leading zero bytes.
 fn rsaPublicKey<C: Allocator>(
     ctx: C,
     modulus: [U8],
@@ -1227,7 +1088,6 @@ fn bitLength(x: Int): Int {
     if (x <= 0) { 0 } else { 1 + bitLength(x / 2) }
 }
 
-/// Up to seven octets, big-endian, as an `Int`.
 fn bigEndian(octets: [U8], i: Int, acc: Int): Int {
     if (i >= octets.length()) {
         acc
@@ -1236,7 +1096,6 @@ fn bigEndian(octets: [U8], i: Int, acc: Int): Int {
     }
 }
 
-/// The octet at `i`, or -1 outside `octets`.
 fn octet(octets: [U8], i: Int): Int {
     match (octets.get(i)) {
         .Some(b) => b.toI64(),
@@ -1244,7 +1103,7 @@ fn octet(octets: [U8], i: Int): Int {
     }
 }
 
-/// DER's `AlgorithmIdentifier` for `rsaEncryption`, with its `NULL` parameters.
+// DER AlgorithmIdentifier for rsaEncryption with NULL parameters.
 let RSA_ENCRYPTION: [U8] = [
     0x30,
     0x0d,
@@ -1263,9 +1122,7 @@ let RSA_ENCRYPTION: [U8] = [
     0x00,
 ];
 
-/// A `SubjectPublicKeyInfo`'s modulus and exponent, from
-/// `SEQUENCE { RSA_ENCRYPTION, BIT STRING { 0x00, SEQUENCE { INTEGER n, INTEGER e } } }`.
-/// Each item must fill its parent exactly.
+// Extracts (modulus, exponent) from DER SubjectPublicKeyInfo.
 fn rsaSpki<C: Allocator>(ctx: C, der: [U8]): Option<([U8], [U8])> {
     let outer = derItem(der, 0, 0x30).filter(fn(item) => item.1 == der.length());
     let bits = outer
@@ -1293,15 +1150,13 @@ fn rsaSpki<C: Allocator>(ctx: C, der: [U8]): Option<([U8], [U8])> {
     }
 }
 
-/// Whether `der` holds `expected` from `at` on.
 fn matchesAt(der: [U8], at: Int, expected: [U8], i: Int): Bool {
     i >= expected.length()
         || octet(der, at + i) == octet(expected, i)
             && matchesAt(der, at, expected, i + 1)
 }
 
-/// The DER item tagged `tag` at `at`: where its contents start and end. The
-/// length must be minimal, and at most two octets.
+// Reads a DER TLV item with minimal length (at most 2 length bytes).
 fn derItem(der: [U8], at: Int, tag: Int): Option<(Int, Int)> {
     let first = octet(der, at + 1);
     let (start, length) = if (octet(der, at) != tag) {
@@ -1322,9 +1177,7 @@ fn derItem(der: [U8], at: Int, tag: Int): Option<(Int, Int)> {
     }
 }
 
-/// A positive DER `INTEGER` at `at`: where its magnitude starts, past the zero
-/// octet that keeps it positive, and where it ends. Zero, a negative number and
-/// a needless zero octet are refused.
+// Reads a positive minimal DER INTEGER and returns its magnitude slice bounds.
 fn derInteger(der: [U8], at: Int): Option<(Int, Int)> {
     derItem(der, at, 0x02).andThen(fn(item) => {
         let first = octet(der, item.0);

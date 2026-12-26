@@ -6,12 +6,4 @@ note: a binding nothing reads is either a computation whose result is dead or a 
 fix: use it, or delete the `let`
 adapted-from: habit-hooks (https://github.com/habit-hooks/habit-hooks) guides/unused-variable.md, © 2026 Ivett Ördög, used under the MIT license
 ---
-An unused local is usually one of three things:
-
-- A result nobody consumes. Delete the computation, not just the binding.
-- A leftover from a refactor.
-- A value you meant to use and forgot to wire in. That's the real bug.
-
-Decide which before deleting. If the right-hand side does work you need, its
-value says how that went: check it, pass it on, or return it. If the value was
-meant to be returned or passed on, finish that instead of silencing the warning.
+Delete the computation along with the binding if nothing needs its result. If the right-hand side does needed work, check, pass, or return its value.

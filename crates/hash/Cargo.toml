@@ -8,6 +8,7 @@ repository = "https://github.com/buri-lang/buri"
 rust-version = "1.89"
 
 [dependencies]
+buri-kernel = { path = "../kernel", version = "0.3.19" }
 
 [lints]
 workspace = true

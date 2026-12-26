@@ -1,38 +1,13 @@
-//! core/testing/assert — assertions.
+//! Test assertions (importable only from test files).
 //!
-//! An ordinary module, imported like any other: `assert` is not a keyword, and
-//! the name comes from `import * as assert`. A file is free to call it
-//! something else.
-//!
-//! Two things about this module are not ordinary, and both follow from it being
-//! a platform module rather than a library:
-//!
-//!   - its functions render a failure message with nowhere to write it. The
-//!     runner does the rendering, not the program. That is why these signatures
-//!     would be a lie anywhere else, and why only a test source may import the
-//!     module. The three that take a `ctx` take it to *compare* with — sorting
-//!     a list, or calling a collection's own `equals` — never to print with.
-//!   - a failure ends that test and no other. The runner reports the file, the
-//!     line, and both values.
-//!
-//! The set is wide because every assertion names the two values it compared.
-//! `isTrue(xs.contains(x))` reports "expected true, got false", which names
-//! neither the list nor the element, so reach for the narrowest assertion that
-//! fits.
-//!
-//! There is no `fail`. A test that has to fail asserts on the value it has: a
-//! verdict rendered as a `Str`, or the `Option` itself.
+//! A failing assertion ends the current test and reports the file, line, and
+//! compared values through the test runner. Prefer the most specific assertion
+//! so failure output names the actual and expected values.
 
 from "core/order" import { Equal };
 from "platform/effect" import { Allocator };
 
-/// Fails unless `a == b`. Requires `Equal`, and nothing else.
-///
-/// The comparison goes through `Equal`, so a hand-written implementation decides
-/// what equal means. A failure prints each value through its `Show`, so a secret
-/// whose `Show` answers `"***"` prints `***`. A type with no `Show` prints field
-/// by field, each field through its own `Show`, so a type is assertable as soon
-/// as it is comparable.
+/// Fails unless `actual == expected`.
 export fn equal<T: Equal>(actual: T, expected: T): () {
     report(actual == expected, "equal", actual, expected)
 }
@@ -41,14 +16,8 @@ export fn notEqual<T: Equal>(actual: T, expected: T): () {
     report(actual != expected, "notEqual", actual, expected)
 }
 
-/// `equal` for a type with no `Equal`: you pass the comparison, and a failure still
-/// reports both values.
-///
-/// `Map`, `Set`, `OrderedMap`, `OrderedSet` and `Queue` answer
-/// `equals(ctx, other)` rather than deriving `Equal` — two of them holding the
-/// same entries need not hold them in the same shape — so `assert.equal` cannot
-/// take one, and the test had to fall back to `isTrue(a.equals(ctx, b))`, which
-/// names neither map.
+/// Fails unless `same(ctx, actual, expected)` is `true`, reporting both values
+/// on failure. Useful for collections like `Map` and `Set` that use `equals`.
 ///
 /// ```buri role=test
 /// from "core/map" import * as map;
@@ -65,13 +34,6 @@ export fn notEqual<T: Equal>(actual: T, expected: T): () {
 ///     assert.equalWith(ctx, one, two, fn(c, a, b) => a.equals(c, b));
 /// }
 /// ```
-///
-/// The comparison is yours, so this promises nothing about it. A `same` that is
-/// not reflexive fails a value against itself, and the report then shows two
-/// values that look alike.
-///
-/// A failure shows each map by its entries, in iteration order, so two maps
-/// that differ only in order print their entries in different orders.
 export fn equalWith<T, C: Allocator>(
     ctx: C,
     actual: T,
@@ -89,15 +51,12 @@ export fn isFalse(actual: Bool): () {
     report(actual == false, "isFalse", actual, false)
 }
 
-/// Fails unless `needle` is one of `haystack`'s elements. The whole list goes on
-/// the `actual` line, and the missing element goes on the `expected` line as a
-/// one-element list.
+/// Fails unless `needle` is an element of `haystack`.
 export fn contains<T: Equal>(haystack: [T], needle: T): () {
     report(haystack.contains(needle), "contains", haystack, [needle])
 }
 
-/// Fails unless `needle` appears somewhere in `haystack`, and reports both
-/// strings — `isTrue(haystack.contains(needle))` names neither.
+/// Fails unless `needle` is a substring of `haystack` (exact scalar match).
 ///
 /// ```buri role=test
 /// from "core/testing/assert" import * as assert;
@@ -106,14 +65,11 @@ export fn contains<T: Equal>(haystack: [T], needle: T): () {
 ///     assert.containsText("hello, world", "world");
 /// }
 /// ```
-///
-/// Matched by scalar value, so nothing is case folded or normalised first.
 export fn containsText(haystack: Str, needle: Str): () {
     report(haystack.contains(needle), "containsText", haystack, needle)
 }
 
-/// Fails unless `haystack` begins with `prefix`, and reports both strings.
-/// Every string starts with `""`.
+/// Fails unless `haystack` starts with `prefix`.
 ///
 /// ```buri role=test
 /// from "core/testing/assert" import * as assert;
@@ -126,13 +82,12 @@ export fn startsWith(haystack: Str, prefix: Str): () {
     report(haystack.startsWith(prefix), "startsWith", haystack, prefix)
 }
 
-/// Fails unless `items` is empty. The report shows what was in it.
+/// Fails unless `items` is empty.
 export fn isEmpty<T>(items: [T]): () {
     report(items.isEmpty(), "isEmpty", items, [])
 }
 
-/// Fails when `items` is empty. The one assertion here that reports a sentence
-/// rather than a diff, because it can only fail at one value.
+/// Fails if `items` is empty.
 export fn notEmpty<T>(items: [T]): () {
     if (items.isEmpty()) {
         failWith("assert.notEmpty failed: the list is empty")
@@ -141,18 +96,13 @@ export fn notEmpty<T>(items: [T]): () {
     }
 }
 
-/// Fails unless `items` holds exactly `expected` elements. The report compares the
-/// two lengths.
+/// Fails unless `items.length() == expected`.
 export fn length<T>(items: [T], expected: Int): () {
     report(items.length() == expected, "length", items.length(), expected)
 }
 
-/// Fails unless the two lists hold the same elements in any order. Duplicates
-/// count, so `[1, 1, 2]` and `[1, 2]` are not the same.
-///
-/// **The report shows the sorted lists.** The order the caller wrote is the one
-/// thing this assertion has already decided not to care about, and sorted lines
-/// up beside sorted.
+/// Fails unless `actual` and `expected` have the same elements in any order
+/// (including duplicate counts). Failure output shows the sorted lists.
 ///
 /// ```buri role=test
 /// from "core/testing/assert" import * as assert;
@@ -166,8 +116,6 @@ export fn length<T>(items: [T], expected: Int): () {
 ///     assert.unordered(ctx, [3, 1, 2], [1, 2, 3]);
 /// }
 /// ```
-///
-/// Sorting costs O(n log n) and two lists.
 export fn unordered<T: Ordered, C: Allocator>(ctx: C, actual: [T], expected: [T]): () {
     let sortedActual = actual.sort(ctx);
     let sortedExpected = expected.sort(ctx);
@@ -179,8 +127,7 @@ export fn unordered<T: Ordered, C: Allocator>(ctx: C, actual: [T], expected: [T]
     )
 }
 
-/// Fails unless `actual > bound`. The report names the bound on its
-/// `expected` line: `gt(3, 5)` reads `actual: 3`, `expected: 5`.
+/// Fails unless `actual > bound`.
 export fn greaterThan<T: Ordered>(actual: T, bound: T): () {
     report(actual > bound, "greaterThan", actual, bound)
 }
@@ -200,27 +147,18 @@ export fn lessOrEqual<T: Ordered>(actual: T, bound: T): () {
     report(actual <= bound, "lessOrEqual", actual, bound)
 }
 
-/// Fails unless `actual` and `expected` are within `tolerance` of each other.
-///
-/// The tolerance is absolute, and a parameter rather than a constant: how close
-/// counts as close enough is a fact about the computation. A `NaN` on either side
-/// fails, since it is within nothing.
+/// Fails unless `|actual - expected| <= tolerance`. Always fails if either
+/// side is `NaN`.
 export fn approximatelyEqual(actual: Float, expected: Float, tolerance: Float): () {
-    // `math.absoluteFloat` would do, but would make every test source that imports
-    // this one load `core/math`. A `NaN` on either side makes `>` false, so the
-    // subtraction takes the other branch and is a `NaN` too — and a `NaN` is `<=`
-    // nothing, because the ordering operators stay IEEE's (SPEC 6.2).
+    // Inline abs avoids importing `core/math` into every test file; NaN fails `<=`.
     let apart = if (actual > expected) { actual - expected } else { expected - actual };
     report(apart <= tolerance, "approximatelyEqual", actual, expected)
 }
 
-/// Fails unless the two are within `tolerance` *of the larger of them*, so the
-/// tolerance is a fraction rather than a distance.
+/// Fails unless `|actual - expected| <= tolerance * max(|actual|, |expected|)`.
 ///
-/// An absolute tolerance is the wrong bar wherever the numbers span orders of
-/// magnitude: `0.001` is loose at 1.0 and impossibly tight at 1000000.0. A
-/// relative `0.0001` means "the same to four significant figures" at either
-/// size.
+/// Two zeroes pass, while any non-zero value compared to zero fails (use
+/// `approximatelyEqual` near zero). Always fails if either side is `NaN`.
 ///
 /// ```buri role=test
 /// from "core/testing/assert" import * as assert;
@@ -229,10 +167,6 @@ export fn approximatelyEqual(actual: Float, expected: Float, tolerance: Float): 
 ///     assert.approximatelyEqualRelative(1000000.0, 1000050.0, 0.0001);
 /// }
 /// ```
-///
-/// Two zeroes pass. Anything else against zero fails at every finite tolerance,
-/// because the scale is zero too — use `approximatelyEqual` where one side may be zero. A
-/// `NaN` on either side fails, as it does there.
 export fn approximatelyEqualRelative(
     actual: Float,
     expected: Float,
@@ -245,14 +179,11 @@ export fn approximatelyEqualRelative(
     report(apart <= tolerance * scale, "approximatelyEqualRelative", actual, expected)
 }
 
-/// `math.absoluteFloat`, written out for the reason `approximatelyEqual` gives: importing
-/// `core/math` here makes every test source that imports this one load it.
 fn magnitude(x: Float): Float {
     if (x > 0.0 - x) { x } else { 0.0 - x }
 }
 
-/// Fails unless `r` is `.Ok`, and returns the wrapped value. That is how a test
-/// consumes a `Result`, which is still must-use here.
+/// Fails unless `r` is `.Ok`, returning the inner value.
 export fn ok<T, E>(r: Result<T, E>): T {
     match (r) {
         .Ok(v) => v,
@@ -267,8 +198,7 @@ export fn err<T, E>(r: Result<T, E>): E {
     }
 }
 
-/// The report shows the `Option` itself, so a failure reads `actual: .None`
-/// against `expected: .Some` — both in the syntax you write the value in.
+/// Fails unless `option` is `.Some`, returning the inner value.
 export fn some<T>(option: Option<T>): T {
     match (option) {
         .Some(v) => v,
@@ -276,7 +206,7 @@ export fn some<T>(option: Option<T>): T {
     }
 }
 
-/// The mirror of `some`: `actual: .Some("none")` against `expected: .None`.
+/// Fails unless `option` is `.None`.
 export fn none<T>(option: Option<T>): () {
     match (option) {
         .Some(_) => failExpected("none", option),
@@ -284,13 +214,9 @@ export fn none<T>(option: Option<T>): () {
     }
 }
 
-// The runner's side. `report` renders both values only when the assertion
-// failed, so a passing test costs one comparison and nothing else. Rendering
-// goes through each type's `Show`, and field by field where it has none.
+// Runner intrinsics; `report` only formats values when `passed` is false.
 fn report<T>(passed: Bool, kind: Str, actual: T, expected: T): ();
 
 fn failWith(message: Str): ();
 
-/// Returns the bottom type: a failed assertion ends the test, the way `crash`
-/// ends a program.
 fn failExpected<T, R>(kind: Str, got: T): R;

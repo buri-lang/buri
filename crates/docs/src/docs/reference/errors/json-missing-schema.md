@@ -18,7 +18,3 @@ error: this file has no `"$schema"` [json-missing-schema]
     "regions": ["eu-west", "us-east"]
 }
 ```
-
-Without a schema, a typo in a key reaches the generator as data and shows up
-as wrong generated code instead of an error at the typo. `buri format` never
-adds the key: which schema a file follows is yours to say.

@@ -4,84 +4,37 @@
 buri lint //...
 ```
 
-Runs the static checks that aren't type errors: declared sources that are
-missing, a visibility or tag violation, and the hygiene rules (an unused
-import, an `export` nothing reaches, a type nothing names or builds, a field
-nothing reads, a variant nothing constructs, a test that asserts nothing).
+Runs static hygiene, visibility, tag, and build-graph checks (missing or duplicate sources, undeclared or duplicate dependencies, and package cycles). Each finding prints a stable code: run `buri docs lint <code>` or `buri docs error <code>` for details, or `buri docs lint` to list all rules.
 
-Every lint finding is a warning with a stable code, and the code names its
-page: `buri docs lint <code>` reads one, `buri docs lint` lists them all.
-
-The report also holds the build graph's errors, which `buri build` and
-`buri test` stop on too: a source no rule names or two rules name, a dependency
-that's undeclared or listed twice, and a package cycle. `buri docs error <code>`
-reads one.
-
-`REPO.buri`'s [`lint` block](../build/repo-config.md#lint) sets the rest.
-`check_during_build` runs these checks during `buri build` and `buri test`.
-`fail_on_finding` makes a finding fail the command.
-[`rules`](../build/repo-config.md#rules) turns a rule off by the name the finding
-prints: `enabled(rule) = override.unwrap_or(default)`, so `default: DISABLED`
-gives you an allow list. [`no-comments`](../lints/no-comments.md) is off until
-`rules` names it. There's no per-rule severity, per-directory exemption or
-suppression comment, so that one file answers "is this rule on here".
-
-A rule that's off drops out of the report, and the report says so:
+Configure `check_during_build`, `fail_on_finding`, and rule overrides in `REPO.buri`'s [`lint` block](../build/repo-config.md#lint). [`no-comments`](../lints/no-comments.md) stays off until enabled in [`rules`](../build/repo-config.md#rules). Disabled rules drop out of the report and print in the header:
 
 ```
 REPO.buri turns off 2 of 24 lint rules: hand-rolled-hex-digits, ignored-result
 no findings
 ```
 
-Import order isn't a lint. `buri format` sorts imports.
+`buri format` handles import sorting.
 
 ## What it reads
 
-Every source a rule declares: `sources`, the `test { sources }` beside them, and
-the `testing { sources }` a suite imports. `--fix` rewrites test and testing
-sources just like library sources.
+Reads all declared `sources`, `test { sources }`, and `testing { sources }`. `--fix` rewrites all three.
 
-Two rules never fire in a test source:
+Test sources skip two rules:
 
-- `dead-code`, because a test source can't `export` and nothing imports one. The
-  runner reaches every `test` declaration.
-- `ctx-rebinding`, because a test source may build a context, just like `main`.
+- `dead-code`, because the test runner reaches every `test` declaration.
+- `ctx-rebinding`, because test sources build their own contexts.
 
-A `testing/` module's surface is `testing/lib.buri`. `dead-code` reports an
-`export` that file doesn't carry, and `unused-type`, `unused-field` and
-`unused-variant` leave alone what it does carry, since the suites that use a
-fixture live in packages this run never loaded.
+For `testing/` modules, `testing/lib.buri` defines the public surface. `dead-code` flags exports omitted from `testing/lib.buri`, while `unused-type`, `unused-field`, and `unused-variant` skip exported items.
 
-A JSON file a generator lists is checked against its schema, and a file in your
-own language by its tool's `check`, just as `buri build` does. A failure there is
-an error, not a finding, so it fails the run whatever `REPO.buri` says.
+Generator JSON inputs run schema checks, and custom-language inputs run their tool's `check`. Failures there are errors and fail the run regardless of `REPO.buri`.
 
 ## Exit status
 
-`0` if there's nothing to report, `1` if there's anything: a warning, or a type
-error in the same report. So `buri lint //...` works as a gate with no extra
-flag.
-
-`2` means the run couldn't start: a target pattern that names nothing, or a
-build file that doesn't read.
+Exits `0` with no findings, `1` on any warning or error, and `2` if the run cannot start (unmatched target pattern or unreadable build file).
 
 ## When the code does not compile
 
-The report holds the front end's errors plus every finding those errors can't
-have caused. The errors cover the whole closure, tests included, so `buri lint`
-reports more than `buri build`. A syntax error is just another error: the linter
-analyses whatever declarations the parser recovered, and still reads the files
-beside it.
-
-A rule that reads bodies goes quiet for the one declaration an error landed in,
-so a use that went missing never turns into "unused". Rules that read source
-text answer the same either way: parameter counts, nesting depth, function
-length, warning comments, test titles, duplicate and unused imports. The linter
-may miss a finding in a broken body, but never invents one. Fix the error and
-run it again.
-
-A `BUILD.buri` or `REPO.buri` that doesn't parse stops the run and names the
-file, since nothing downstream knows what a package holds.
+Reports compiler errors across the full closure (including tests) plus unaffected lint findings. Body-level rules stay quiet inside declarations with errors so missing uses never trigger false positives. Source-level rules (parameter counts, nesting depth, function length, warning comments, test titles, and import checks) still run. An unparseable `BUILD.buri` or `REPO.buri` stops the run immediately.
 
 ## `--fix`
 
@@ -89,36 +42,17 @@ file, since nothing downstream knows what a package holds.
 buri lint //... --fix
 ```
 
-Applies every finding that has exactly one mechanical answer, then re-runs the
-whole check from disk and reports what's left. An edit can uncover a new
-finding, so the count comes from the linter, not subtraction.
+Applies every unambiguous mechanical fix, then re-runs from disk and reports remaining findings:
 
-- A build file that disagrees with the code goes to `buri gen`, which keeps
-  `tags`, `visibility`, `outputs` and comments.
-- A source edit lands as bytes, one per statement, because adjacent unused names
-  share a comma.
-- Anything else, like a cycle, is reported and left alone. Which edge to cut is
-  your call.
+- Build-file fixes delegate to `buri gen`, preserving `tags`, `visibility`, `outputs`, and comments.
+- Source fixes patch exact byte ranges without reformatting (run `buri format` afterward).
+- Ambiguous issues such as cycles stay untouched.
 
-`--fix` edits; it doesn't reformat. It writes only the bytes the findings name
-and checks the result still parses. Run `buri format` for the rest. If two edits
-in one file overlap, it applies none of that file's edits and reports the
-findings instead.
-
-A file it can't write, say a read-only one, is named, and the run ends with
-`error: found 1 fix but couldn't write it` and exits `2`.
+If two edits overlap in one file, `buri lint` skips all edits to that file and reports the findings instead. An unwritable file prints `error: found 1 fix but couldn't write it` and exits `2`.
 
 ## What a second run costs
 
-A finding depends only on the build graph and the bytes of the files a target's
-analysis read. So each target keeps one record under `.buri/cache`: the files it
-read, a hash of each, and what the catalogue found. If every file still matches,
-the run reports the record. Otherwise it analyses the target again and rewrites
-the record. After a one-file edit, only targets whose closure holds that file
-re-run, and the report is byte-identical either way.
-
-The record holds what the whole catalogue found. `rules` applies after reading
-it, so an old record can't bring back a rule you turned off.
+Each target caches its read files, their hashes, and full-catalogue findings under `.buri/cache`. Unchanged targets replay the cached report, applying `REPO.buri` `rules` afterward so disabled rules stay hidden. Edits re-analyse only affected targets, and concurrent runs update cache entries atomically.
 
 ```
 buri lint //... --explain
@@ -129,14 +63,4 @@ cached lint //lib/money - 8b2e77c1904a
 run    lint //cmd/web - 5fda356eb977
 ```
 
-The fourth column is `-`, not a platform: a lint covers a target's whole closure
-whatever it's built for. The key covers the target and the build graph, not the
-files, so one target keeps one entry however much you edit.
-
-A record goes unused, and the target re-analysed, when a file it names changed,
-appeared or vanished, when any `BUILD.buri` or `REPO.buri` changed, or when the
-`buri` version changed.
-
-`buri clean` drops the records with the rest of the cache. Overlapping
-`buri lint` runs are safe: each record is written to a temporary file and renamed
-into place.
+The fourth column prints `-` because lints cover a target's whole closure across all platforms. `buri clean` clears lint records along with the rest of `.buri/cache`.

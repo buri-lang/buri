@@ -1,8 +1,6 @@
 # Platforms
 
-Every output targets one platform. `native`, `node` and `web` come with the
-toolchain. A repository writes its own as a `platform` rule under `platform/`,
-and an output names it by label:
+Every binary output targets either a built-in platform (`native`, `node`, `web`) or a repository `platform` rule declared under `platform/`.
 
 ```textproto schema=build
 binary {
@@ -25,33 +23,15 @@ platform {
 }
 ```
 
-- **Location.** Under `platform/`, outside `platform/effect/`. Anywhere else is
-  `misplaced-rule`.
-- **`entry`** names one way in, its `backend` (`NATIVE` or `JS`), and on `JS` an
-  optional `js` file. An output builds every entry, each to a file named after
-  it: `fetch.mjs`, or a native `bootstrap`. A rule has at least one entry
-  (`platform-missing-entry`), each with a `name` and a `backend`
-  (`platform-entry-missing-field`), and no two with one name
-  (`duplicate-platform-entry`). `js` on a `NATIVE` entry is
-  `js-outside-js-entry`.
-- **An entry's `variants`** are names an output picks between with `variant`,
-  and `variant_required: true` makes every output pick one. An output's
-  variant is one every entry declares. A `NATIVE` entry reads its target from
-  the variant, `<os>-<arch>` as in `linux-arm64` (anything else is
-  `invalid-platform-variant`), and builds the host's without one.
-- **`assets`** are files copied beside every output. An `index.html` among
-  them makes every output a page, which `buri run` serves after building every
-  entry. The assets load each entry by its file's name, so an output of a
-  platform with assets takes no `artifact_name` (`misplaced-artifact-name`).
-- **`sources`** and **`dependencies`** are the rule's other `.buri` files and
-  the libraries `platform.buri` imports. An output's platform is a dependency of
-  its binary without being listed, and its dependencies are held to visibility,
-  tags and `platforms` like the binary's own.
+- Place `platform` rules under `platform/`, outside `platform/effect/` (`misplaced-rule`).
+- Declare at least one `entry` (`platform-missing-entry`) with unique `name` (`duplicate-platform-entry`) and `backend` (`NATIVE` or `JS`, `platform-entry-missing-field`). Each entry compiles to a file named after it (`fetch.mjs` or native `bootstrap`). Setting `js` on a `NATIVE` entry fails with `js-outside-js-entry`.
+- `variants` lists valid `variant` names for outputs; `variant_required: true` requires every output to pick one. Every entry must declare the chosen variant. `NATIVE` entries parse variants as `<os>-<arch>` (such as `linux-arm64`, else `invalid-platform-variant`) and default to the host target.
+- `assets` copies files beside every output. Including `index.html` lets `buri run` serve the built page. Outputs of platforms with assets cannot set `artifact_name` (`misplaced-artifact-name`).
+- `sources` and `dependencies` supply the rule's other `.buri` files and libraries imported by `platform.buri`. An output's platform is an implicit dependency of its binary and obeys visibility, tags, and `platforms` rules.
 
 ## `platform.buri`
 
-The platform's surface: its host type, its entries without bodies, and its own
-production structs.
+`platform.buri` declares the host struct, bodiless entry signatures, and custom production structs ([full walkthrough](../../guides/custom-platforms.md#the-platform)):
 
 ```text
 export struct CloudflareHost { export alloc: HostAllocator, export kv: HostKv }
@@ -61,32 +41,15 @@ struct HostKv {}
 impl Kv for HostKv { fn get(self, namespace: Str, key: Str): Option<Str>; ... }
 ```
 
-The whole file is in [the guide](../../guides/custom-platforms.md#the-platform).
-
-- **The host type** lists what the platform offers, one production struct per
-  field: a struct with no fields, from `platform/host` or the platform's own.
-  Anything else is `host-field-not-production`. The CLI builds the value and
-  hands it to the entry.
-- **The function filling an entry** has the declaration's signature. It's the
-  function of the same name unless the output's `entries` names another.
-  Another host is `entry-host-mismatch`, and no host is `entry-missing-host`.
-- **A field the backend lacks** is `effect-not-on-backend`: `JS` has no `Listen`
-  or `Tcp`, and `NATIVE` no `Ui` or `Watch`. Any `JS` platform may offer
-  `HostUi` and `HostWatch`.
-- **The platform's own structs** have bodiless methods, which the entry's `js`
-  file implements for each struct its host reaches: a field's struct, and any
-  struct that one's fields or methods use. A struct only another entry's host
-  reaches isn't this file's. Only `JS` entries have one, so on `NATIVE` such a field is
-  `custom-effect-outside-js`, and on a `JS` entry without one it's
-  `missing-host-file`.
-- Only `platform.buri` may import `platform/host` or declare a function without
-  a body.
+- Every field on the host struct must be a fieldless production struct from `platform/host` or the platform itself (`host-field-not-production`). The CLI constructs the host and passes it to the entry.
+- The binary function implementing an entry must match its signature and host type (`entry-host-mismatch`, `entry-missing-host`). It defaults to the entry's name unless overridden in `entries`.
+- Backend-unsupported host fields fail with `effect-not-on-backend`: `JS` lacks `Listen` and `Tcp`, and `NATIVE` lacks `Ui` and `Watch`. Any `JS` platform may include `HostUi` and `HostWatch`.
+- Bodiless methods on custom production structs are implemented by the entry's `js` file for every struct reachable from that entry's host. Custom structs require a `JS` entry (`custom-effect-outside-js`) with a `js` file (`missing-host-file`).
+- Only `platform.buri` may import `platform/host` or declare bodiless functions.
 
 ## The `js` file
 
-The CLI bundles each entry's `js` file with the compiled program into one
-module, written at the entry's name. The file imports the entry from
-`buri:program`:
+The CLI bundles each entry's `js` file with the compiled program, importing the entry from `buri:program`:
 
 ```js
 import { fetch } from "buri:program";
@@ -99,32 +62,16 @@ export const HostKv = {
 };
 ```
 
-- **An export named after a production struct implements it**, as an object
-  with one function per method: `export const HostKv = { get: (self, ...) => ... }`.
-  The build checks every method is there with the same parameter count, `self`
-  included. A gap is `host-file-missing-method`.
-- **Every other export is the module's own**, such as `default` here. The file
-  may re-export from other modules, and may `await` at its top level.
-- **`buri:program` exports the artifact's entry**, by the entry's name, and
-  nothing else. Importing another name, a default included, is
-  `unknown-export`.
-- **An `async` method is awaited, and any other answers at once.** Write a
-  method that returns a promise `async`, and leave `async` off one that
-  doesn't: a caller of an `async` method waits too, and a `ui.each` row can't.
-  A method without `async` that returns a promise throws at the call, naming
-  itself. One whose answer holds a `Request` or a `Response` is awaited either
-  way, since reading one waits.
-- **`buri:ui` hands the file the reactive graph**, for a method that answers a
-  signal: `signal(value)` makes one and answers its id, and `write(id, value)`
-  replaces its value. A `Str` is a string.
-- An entry without a `js` file starts itself, so it has the program signature,
-  `fn(host: H): Result<(), Str>`, and `buri run` runs it. One with a `js` file
-  is `entry-not-runnable`, unless the platform ships an `index.html`.
+- Export an object named after each custom production struct with one function per method (`self` included). Missing methods or parameter-count mismatches fail with `host-file-missing-method`.
+- Other exports (such as `default`), re-exports, and top-level `await` work normally.
+- `buri:program` exports only the entry by name (`unknown-export`).
+- Mark Promise-returning methods `async`. The compiler awaits `async` methods and methods returning `Request` or `Response`; a non-`async` method returning a Promise throws at runtime.
+- Import `signal(value)` and `write(id, value)` from `buri:ui` to drive reactive signals from JS.
+- Entries without a `js` file must use `fn(host: H): Result<(), Str>` and run directly under `buri run`. Entries with a `js` file fail with `entry-not-runnable` unless the platform ships `index.html`.
 
 ## `web`
 
-`web` is written the same way. Its `main.mjs` starts `main` and implements
-`HostLocation`, the address bar, over `location` and `history`:
+The built-in `web` platform follows the same model. Its `main.mjs` starts `main` and implements `HostLocation` over `location`, `history`, and `popstate`:
 
 ```js
 import { main } from "buri:program";
@@ -144,27 +91,18 @@ export const HostLocation = {
 await main();
 ```
 
-The real file also writes the signal on `popstate`. `WebHost` takes `ui` and
-`watch` from the backend and `location` from `main.mjs`, and `index.html` loads
-`/main.mjs` and `/main.css`.
+`WebHost` combines backend `ui` and `watch` with browser effects implemented in `main.mjs`:
 
-`storage` is `web`'s own effect, `Storage` from `web/storage`, which no other
-platform offers. `HostStorage` calls an `IndexedDb` struct that `main.mjs`
-implements over the browser's IndexedDB, and turns the error the browser throws
-into a `StorageError`. [Build a website](../../guides/websites.md#keep-data-across-a-reload)
-shows it in use.
+- `location` (`Location`) over browser history
+- `storage` (`Storage` from `web/storage`) over IndexedDB ([example](../../guides/websites.md#keep-data-across-a-reload))
+- `clipboard` (`Clipboard` from `web/clipboard`) over the system clipboard
+- `timeZone` (`TimeZone` from `web/timezone`) over `Date` timezone offsets
 
-`clipboard` is the same: `Clipboard` from `web/clipboard`, which `HostClipboard`
-implements over a `SystemClipboard` struct in `main.mjs`.
-
-`timeZone` is too: `TimeZone` from `web/timezone`, which `HostTimeZone`
-implements over a `LocalClock` struct in `main.mjs`, asking the browser's
-`Date` for the offset.
+Its `index.html` asset loads `/main.mjs` and `/main.css`.
 
 ## The crossing table
 
-What an entry with a `js` file takes and answers, and what a method the file
-implements takes and answers, crosses to JavaScript like this:
+Values cross between Buri and a platform's `js` file as follows:
 
 | Buri                    | JavaScript                     |
 |---|---|
@@ -177,33 +115,26 @@ implements takes and answers, crosses to JavaScript like this:
 | a struct                | a plain object of its fields   |
 | `Request`, `Response`   | the Fetch standard's           |
 
-`Result` crosses only as a whole answer, and `null` arrives as `None`.
-`Option<Option<T>>` and `Option<()>` don't cross, because `None` and `Some`
-would both be `undefined`. Anything else is `type-not-crossable`. A production
-struct's `self` arrives as `{}`.
+- `Result` crosses only as a return value, and JS `null` arrives as `None`.
+- `Option<Option<T>>`, `Option<()>`, and other unsupported types fail with `type-not-crossable`.
+- A production struct's `self` arrives as `{}`.
 
 ## Effect packages
 
-A custom effect lives in a library under `platform/effect/`, shared by every
-platform:
+Define custom effects in libraries under `platform/effect/` so every platform can share them:
 
 ```text
 platform/effect/kv/lib.buri           effect Kv, and the functions get and put
 platform/effect/kv/testing/lib.buri   TestKv, the test implementation
 ```
 
-- **Declared anywhere else**, an effect is `effect-outside-effect-directory`.
-- **Every effect has a test implementation** in the package's `testing`
-  surface, or it's `effect-missing-test-implementation`. Its state, when it
-  needs any, lives in `core/platforms/testing/state`, which only an effect's
-  testing surface may import.
-- **Code calls the wrapper functions**, `kv.get(ctx, ...)`. Only the package
-  itself calls the effect's methods.
+- Declaring an effect outside `platform/effect/` fails with `effect-outside-effect-directory`.
+- Every effect requires a test implementation in its `testing` surface (`effect-missing-test-implementation`), storing mutable state in `core/platforms/testing/state`.
+- Callers use the package's wrapper functions (`kv.get(ctx, ...)`) rather than calling effect methods directly.
 
 ## Libraries and tags
 
-A library's `platforms` and a tag's `requires` and `forbids` name a repository
-platform by label:
+Target a repository platform by label in `library.platforms` or in tag `requires`/`forbids`:
 
 ```textproto schema=build
 library {
@@ -211,15 +142,8 @@ library {
 }
 ```
 
-That library goes only into the worker's outputs. `backends: [JS]` admits every
-platform the `JS` backend builds, a repository's own included. A label that
-names no `platform` rule is `unknown-platform`.
+`backends: [JS]` admits all `JS` platforms, including repository platforms. Unknown platform labels fail with `unknown-platform`.
 
 ## Caching and layout
 
-An output's key holds its platform's `BUILD.buri`, `platform.buri`, sources,
-`js` files, assets and dependencies, so editing any of them rebuilds the outputs
-that use it, and `--watch` watches the same files. A repository platform's
-outputs land in `.buri/out/platform/<name>/<package>/`, with the variant after
-the name when the output names one. A bundled platform's land in
-`.buri/out/<platform>/<package>/`, such as `.buri/out/web/cmd/site/`.
+An output's key hashes its platform's `BUILD.buri`, `platform.buri`, `sources`, `js` files, `assets`, and `dependencies`; `--watch` monitors the same files. Repository platform outputs write to `.buri/out/platform/<name>/<package>/` (with `<variant>/` after `<name>` when set). Built-in platforms write to `.buri/out/<platform>/<package>/`.

@@ -108,25 +108,7 @@ pub fn run(program: &mut Program, mint: &mut Minting) {
     }
 }
 
-/// Which `core/list` combinator a call is.
-///
-/// The argument positions below are `core/list`'s own declaration order, and
-/// they are the same six keys `backend::intrinsic_keys::list_call` reads.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Combinator {
-    /// `map(self, ctx, f)`.
-    Map,
-    /// `filter(self, ctx, keep)`.
-    Filter,
-    /// `fold(self, f, init)`.
-    Fold,
-    /// `count(self, pred)`.
-    Count,
-    /// `any(self, pred)`.
-    Any,
-    /// `all(self, pred)`.
-    All,
-}
+use buri_kernel::fuse::{can_fuse_pair, is_reducing_consumer, step_arg_index, Combinator};
 
 /// The combinators this pass fuses, and the intrinsic key each is.
 ///
@@ -142,26 +124,16 @@ const KEYS: &[(Combinator, &str)] = &[
     (Combinator::All, "list.all"),
 ];
 
-impl Combinator {
-    fn of(key: &str) -> Option<Combinator> {
-        KEYS.iter().find(|(_, k)| *k == key).map(|(c, _)| *c)
-    }
+fn combinator_of(key: &str) -> Option<Combinator> {
+    KEYS.iter().find(|(_, k)| *k == key).map(|(c, _)| *c)
+}
 
-    fn key(self) -> &'static str {
-        match KEYS.iter().find(|(c, _)| *c == self) {
-            Some((_, k)) => k,
-            // Unreachable: `KEYS` has a row per variant, and `Combinator::of` is the
-            // only way one is made.
-            None => "",
-        }
-    }
-
-    /// Where the step function sits in the argument list.
-    fn step_at(self) -> usize {
-        match self {
-            Combinator::Map | Combinator::Filter => 2,
-            Combinator::Fold | Combinator::Count | Combinator::Any | Combinator::All => 1,
-        }
+fn combinator_key(combinator: Combinator) -> &'static str {
+    match KEYS.iter().find(|(c, _)| *c == combinator) {
+        Some((_, k)) => k,
+        // Unreachable: `KEYS` has a row per variant, and `combinator_of` is the
+        // only way one is made.
+        None => "",
     }
 }
 
@@ -186,7 +158,7 @@ impl Fuse<'_> {
     fn combinator(&self, f: FuncIdx) -> Option<Combinator> {
         // A chain fuses one stage at a time, so the instance this pass minted a
         // moment ago is exactly the one the next stage has to recognise.
-        Combinator::of(self.funcs.get(f).intrinsic_key()?)
+        combinator_of(self.funcs.get(f).intrinsic_key()?)
     }
 
     /// One fusion at this node, or nothing.
@@ -223,7 +195,7 @@ impl Fuse<'_> {
         if self.combinator(from) != Some(Combinator::Filter) || !readonly(&inner[1]) {
             return false;
         }
-        let keep = take(&mut inner[Combinator::Filter.step_at()]);
+        let keep = take(&mut inner[step_arg_index(Combinator::Filter)]);
         let source = take(&mut inner[0]);
         let tys = vec![source.ty, keep.ty];
         *callee = self.mint(Combinator::Count, from, tys, ty);
@@ -249,15 +221,13 @@ impl Fuse<'_> {
             return None;
         };
         let producer = self.combinator(*func)?;
-        // The two shapes that are not fusions at all.
-        if matches!(
-            (consumer, producer),
-            (Combinator::Filter, Combinator::Map) | (Combinator::Map, Combinator::Filter)
-        ) {
+        // Only list-producing combinators (`map`, `filter`) fuse as producers,
+        // and `(filter, map)` / `(map, filter)` are not fusions.
+        if !can_fuse_pair(consumer, producer) {
             return None;
         }
         // `rest` starts after the source, which every combinator takes first.
-        let step = rest.get_mut(consumer.step_at().saturating_sub(1))?;
+        let step = rest.get_mut(step_arg_index(consumer).saturating_sub(1))?;
         let span = step.span;
         let ExprKind::Lambda {
             params,
@@ -273,7 +243,7 @@ impl Fuse<'_> {
         if !inner_rest.first().is_some_and(readonly) {
             return None;
         }
-        let inner_step = inner_rest.get_mut(producer.step_at().saturating_sub(1))?;
+        let inner_step = inner_rest.get_mut(step_arg_index(producer).saturating_sub(1))?;
         let ExprKind::Lambda {
             params: inner_params,
             body: inner_body,
@@ -368,7 +338,7 @@ impl Fuse<'_> {
             debug_name: debug_name.clone(),
             params: locals.ids().collect(),
             locals,
-            kind: FuncKind::Intrinsic(combinator.key().to_string()),
+            kind: FuncKind::Intrinsic(combinator_key(combinator).to_string()),
             ret,
             desc: None,
             env: false,
@@ -399,10 +369,8 @@ impl Chain<'_> {
     )]
     pub(crate) fn counted_source<'e>(&self, func: FuncIdx, args: &'e [Expr]) -> Option<&'e Expr> {
         let key = self.funcs.get(func).intrinsic_key()?;
-        match Combinator::of(key) {
-            Some(Combinator::Fold | Combinator::Count | Combinator::Any | Combinator::All) => {
-                Some(self.down(&args[0]))
-            }
+        match combinator_of(key) {
+            Some(c) if is_reducing_consumer(c) => Some(self.down(&args[0])),
             Some(_) => None,
             None => list_reader(key).then(|| &args[0]),
         }
@@ -419,10 +387,10 @@ impl Chain<'_> {
                 .funcs
                 .get(*func)
                 .intrinsic_key()
-                .and_then(Combinator::of)
+                .and_then(combinator_of)
             {
-                Some(_) => source = &args[0],
-                None => break,
+                Some(Combinator::Map | Combinator::Filter) => source = &args[0],
+                _ => break,
             }
         }
         source
@@ -886,5 +854,55 @@ mod tests {
             }
         });
         assert_eq!(calls, 1, "one traversal, no intermediate list");
+    }
+
+    /// A `fold` that happens to return a list is a reducing consumer, not a
+    /// list producer (`Map` / `Filter`): `Chain::counted_source` must stop at
+    /// the `fold` rather than walking through to the `fold`'s input list, and
+    /// `Fuse::run` must leave `count(fold(...))` unfused.
+    #[test]
+    fn counted_source_and_fuse_do_not_walk_through_fold() {
+        let inner_fold = call(
+            1,
+            vec![
+                e(ExprKind::Local(local_id(0)), list()),
+                lambda(vec![1, 2], e(ExprKind::Local(local_id(1)), list())),
+                e(ExprKind::Local(local_id(3)), list()),
+            ],
+            list(),
+        );
+        let outer_count = call(
+            2,
+            vec![
+                inner_fold,
+                lambda(vec![4], e(ExprKind::Bool(true), Ty::UNIT)),
+            ],
+            Ty::UNIT,
+        );
+        let mut p = program(&["list.fold", "list.count"], outer_count);
+
+        {
+            let body = p.funcs.as_slice()[0].body().unwrap();
+            let ExprKind::CallFunc { func, args } = &body.kind else {
+                panic!("expected outer count call");
+            };
+            let source = super::Chain { funcs: &p.funcs }
+                .counted_source(*func, args)
+                .expect("count is a reducing consumer");
+            assert!(
+                matches!(source.kind, ExprKind::CallFunc { func, .. } if func == func_id(1)),
+                "counted_source must stop at list.fold, not walk into its input list"
+            );
+        }
+
+        run(&mut p, &mut Minting::default());
+        let ExprKind::CallFunc { func, args } = &p.funcs.as_slice()[0].body().unwrap().kind else {
+            panic!("still a call");
+        };
+        assert_eq!(*func, func_id(2));
+        assert!(
+            matches!(args[0].kind, ExprKind::CallFunc { func, .. } if func == func_id(1)),
+            "count over fold must remain unfused"
+        );
     }
 }

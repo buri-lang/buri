@@ -163,9 +163,20 @@ mod tests {
 
     #[test]
     fn the_tables_and_the_instructions_agree_with_the_definition() {
-        let source: Vec<u8> = (0..4200u32).map(|i| (i * 167 + 13) as u8).collect();
-        for start in 0..9 {
-            for n in (0..41).chain([63, 64, 65, 255, 4096, 4097]) {
+        let len: u32 = if cfg!(miri) { 300 } else { 4200 };
+        let source: Vec<u8> = (0..len).map(|i| (i * 167 + 13) as u8).collect();
+        let starts: &[usize] = if cfg!(miri) {
+            &[0, 1, 7]
+        } else {
+            &[0, 1, 2, 3, 4, 5, 6, 7, 8]
+        };
+        let lengths: Vec<usize> = if cfg!(miri) {
+            vec![0, 1, 7, 8, 9, 15, 16, 31, 32, 64, 255]
+        } else {
+            (0..41).chain([63, 64, 65, 255, 4096, 4097]).collect()
+        };
+        for &start in starts {
+            for &n in &lengths {
                 let w = &source[start..start + n];
                 assert_eq!(!sliced(!0, w), bitwise(w), "tables, {start}+{n}");
                 assert_eq!(crc(w), bitwise(w), "{start}+{n}");

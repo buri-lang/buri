@@ -1,13 +1,4 @@
-//! core/queue — a double-ended queue.
-//!
-//! A circular buffer over `[T]`: `head` is the index of the first element and
-//! `count` is the active length. Pushing at either end writes into a free slot
-//! in place when the queue is unshared, doubling the buffer when full; popping
-//! from either end advances an index and compacts once the buffer is mostly
-//! empty. Every operation at either end is O(1) amortized.
-//!
-//! Everything that grows or compacts the queue names `Allocator`, and
-//! everything that only looks at it does not — the split SPEC 10.5 draws.
+//! Double-ended queue backed by a circular buffer with O(1) amortized operations at both ends.
 //!
 //! ```buri run
 //! from "core/io" import * as io;
@@ -41,45 +32,33 @@ from "core/list" import * as list;
 from "core/order" import { Show };
 from "platform/effect" import { Allocator };
 
-/// Circular buffer over `[T]`: `head` is the index of the first element and
-/// `count` is the active length. When `count == 0`, `buf` is empty and
-/// `head == 0`.
-///
-/// The fields stay private, because two different buffer rotations can stand
-/// for the same queue. `derive Equal` would compare the representation, so
-/// equality is `equals` below instead.
+/// A double-ended queue backed by a circular buffer.
 export struct Queue<T> {
     buf: [T],
     head: Int,
     count: Int,
 }
 
-/// The empty queue. Pure: no element exists yet to allocate for.
+/// Returns an empty queue.
 export fn empty<T>(): Queue<T> {
     Queue { buf: list.empty<T>(), head: 0, count: 0 }
 }
 
-/// A queue holding the elements of a list, front first.
-///
-/// Pure: borrows the list without copying it.
+/// Wraps `items` as a queue without copying, with the first element at the front.
 export fn of<T>(items: [T]): Queue<T> {
     Queue { buf: items, head: 0, count: items.length() }
 }
 
-/// Wraps an index `i` in `0..2*cap` into `0..cap` without integer division.
 fn wrapIndex(i: Int, cap: Int): Int {
     if (i >= cap) { i - cap } else { i }
 }
 
-/// Extracts `count` elements starting at `head` in queue order.
 fn sliceRing<T, C: Allocator>(ctx: C, buf: [T], head: Int, count: Int): [T] {
     let cap = buf.length();
     buf.slice(ctx, head, head + count).concat(ctx, buf.take(ctx, head + count - cap))
 }
 
-/// Doubles a full ring buffer (`count == buf.length() > 0`), laying its
-/// existing elements out from index 0 and filling the upper half with `item`,
-/// so `item` sits ready at `cap` (for `push`) and `cap * 2 - 1` (for `pushFront`).
+// Doubles a full ring buffer and fills the upper half with `item`.
 fn grow<T, C: Allocator>(ctx: C, buf: [T], head: Int, item: T): [T] {
     let cap = buf.length();
     let linear = if (head == 0) {
@@ -90,8 +69,7 @@ fn grow<T, C: Allocator>(ctx: C, buf: [T], head: Int, item: T): [T] {
     linear.concat(ctx, list.repeat(ctx, item, cap))
 }
 
-/// Advances or compacts the ring after removing one element, keeping memory
-/// proportional to the live count and releasing popped elements.
+// Compacts the ring when occupancy drops to a quarter of capacity.
 fn afterPop<T, C: Allocator>(
     ctx: C,
     buf: [T],
@@ -163,8 +141,7 @@ impl<T> Queue<T> {
         }
     }
 
-    /// Removes the first element, returning it and the rest. On an empty
-    /// queue, `.None` and the empty queue. O(1) amortized.
+    /// Removes and returns the front element and the remaining queue.
     export fn pop<C: Allocator>(self, ctx: C): (Option<T>, Queue<T>) {
         let Queue { buf, head, count } = self;
         if (count <= 1) {
@@ -176,8 +153,7 @@ impl<T> Queue<T> {
         }
     }
 
-    /// Removes the last element, returning it and the rest. On an empty
-    /// queue, `.None` and the empty queue. O(1) amortized.
+    /// Removes and returns the back element and the remaining queue.
     export fn popBack<C: Allocator>(self, ctx: C): (Option<T>, Queue<T>) {
         let Queue { buf, head, count } = self;
         if (count <= 1) {
@@ -189,16 +165,14 @@ impl<T> Queue<T> {
         }
     }
 
-    /// The elements, front first. What `Show` and `equals` are defined in terms
-    /// of.
+    /// Returns all elements in front-to-back order as a list.
     export fn toList<C: Allocator>(self, ctx: C): [T] {
         sliceRing(ctx, self.buf, self.head, self.count)
     }
 }
 
 impl<T: Equal> Queue<T> {
-    /// Two queues are equal when they hold the same elements in the same order,
-    /// whatever buffer rotation they happen to have.
+    /// Returns `true` if both queues contain equal elements in the same order.
     export fn equals<C: Allocator>(self, ctx: C, other: Queue<T>): Bool {
         if (self.count != other.count) {
             false
@@ -210,7 +184,6 @@ impl<T: Equal> Queue<T> {
     }
 }
 
-/// The elements as a list, front first: `[1, 3]`.
 impl<T: Show> Show for Queue<T> {
     fn show<C: Allocator>(self, ctx: C): Str {
         let shown = self.toList(ctx).mapCtx(ctx, fn(c, m) => m.show(c)).join(ctx, ", ");

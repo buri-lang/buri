@@ -1,7 +1,4 @@
-//! core/testing/statemachine — bounded state-space exploration.
-//!
-//! Write a state machine's initial state, transition function, key projection,
-//! and invariants, then let [`explore`] walk reachable states breadth-first.
+//! Bounded breadth-first state-space exploration for testing state machines.
 //!
 //! ```buri role=test
 //! from "core/testing/statemachine" import * as statemachine;
@@ -25,33 +22,19 @@
 //! }
 //! ```
 //!
-//! **Breadth-first means shortest counterexamples.** Every state invariant runs
-//! on `initialState` and on each newly discovered state. Every `stepInvariant`
-//! runs on every `(before, after)` transition `steps` returns, even when
-//! `after` was already visited — a back-edge in a cycle can still break a
-//! monotonicity rule.
-//!
-//! **Cost.** Exploration indexes a flat BFS node list (O(1) push/pop) and a
-//! `core/set` (expected O(1) membership) over `stateKey`. Memory is O(V) in
-//! explored states up to `maxStates`; time is O(V + E) in explored states and
-//! checked transitions, plus invariant evaluation per state and transition.
-//!
-//! [`explore`] and [`exploreSummary`] report failures through
-//! `core/testing/assert`, which renders [`Violation`] with the failing
-//! invariant name, depth, and shortest trace of states from `initialState` —
-//! through `State`'s `Show` when it has one, and field by field otherwise.
+//! Breadth-first search finds the shortest counterexample trace. State
+//! invariants check `initialState` and each newly discovered state, while
+//! `stepInvariants` check every `(before, after)` transition including cycles.
 
 from "core/set" import * as set;
 from "core/set" import { Set };
 from "core/testing/assert" import * as assert;
 from "platform/effect" import { Allocator };
 
-/// A bounded breadth-first state-space exploration problem.
+/// Specification for bounded breadth-first state-space exploration.
 ///
-/// `steps` returns every successor state reachable in one step. `stateKey`
-/// maps a state to a deduplication key: two states with equal keys count as
-/// one visited state, while `stepInvariants` still check every `(before,
-/// after)` edge `steps` returns.
+/// `steps` returns all one-step successors, and `stateKey` deduplicates visited
+/// states (`stepInvariants` still run on every edge).
 export struct Spec<State, Key, C> {
     export initialState: State,
     export steps: fn(C, State) => [State],
@@ -63,12 +46,7 @@ export struct Spec<State, Key, C> {
 }
 
 derive Equal, Show for Summary;
-/// Counts from an exploration where every checked invariant held.
-///
-/// `hitStateLimit` is `true` when BFS encountered an unvisited state while
-/// already at `maxStates` (or when `maxStates <= 0`). `hitDepthLimit` is
-/// `true` when BFS reached a state at `maxDepth` and stopped expanding from
-/// it.
+/// Counts from a passing exploration.
 export struct Summary {
     export statesExplored: Int,
     export transitionsChecked: Int,
@@ -78,20 +56,14 @@ export struct Summary {
 }
 
 derive Equal, Show for ViolationKind;
-/// Whether a failing check was a single-state invariant or a two-state step
-/// invariant.
+/// Whether a failure came from a state invariant or a step invariant.
 export enum ViolationKind {
     Invariant,
     StepInvariant,
 }
 
 derive Equal, Show for Violation;
-/// The first failing check and the shortest trace reaching it from
-/// `initialState`.
-///
-/// For an initial-state failure `depth` is `0` and `trace` is `[initialState]`.
-/// For any deeper failure `trace` has length `depth + 1`, ending at the
-/// violating state.
+/// First failing invariant and the shortest trace from `initialState` to it.
 export struct Violation<State> {
     export kind: ViolationKind,
     export name: Str,
@@ -101,9 +73,8 @@ export struct Violation<State> {
     export transitionsChecked: Int,
 }
 
-/// Explores reachable states breadth-first up to `maxStates` and `maxDepth`,
-/// failing the test via `core/testing/assert` on the first invariant or
-/// `stepInvariant` that returns `false`.
+/// Explores reachable states up to `maxStates` and `maxDepth`, failing the test
+/// on the first violated invariant.
 export fn explore<State, Key: Equal + Hash, C: Allocator>(
     ctx: C,
     spec: Spec<State, Key, C>,
@@ -112,8 +83,7 @@ export fn explore<State, Key: Equal + Hash, C: Allocator>(
     ()
 }
 
-/// [`explore`], returning its [`Summary`] when every check passes so a test
-/// can assert on explored counts or confirm no limit was hit.
+/// Like [`explore`], returning its [`Summary`] when all checks pass.
 ///
 /// ```buri role=test
 /// from "core/testing/assert" import * as assert;
@@ -147,9 +117,8 @@ export fn exploreSummary<State, Key: Equal + Hash, C: Allocator>(
     assert.ok(run(ctx, spec))
 }
 
-/// Runs bounded breadth-first exploration and returns `.Ok(Summary)` when
-/// every check holds or `.Err(Violation)` on the first failure, without
-/// failing the test itself.
+/// Runs exploration and returns `.Ok(Summary)` or `.Err(Violation)` without
+/// failing the test.
 export fn run<State, Key: Equal + Hash, C: Allocator>(
     ctx: C,
     spec: Spec<State, Key, C>,
@@ -194,14 +163,12 @@ export fn run<State, Key: Equal + Hash, C: Allocator>(
     }
 }
 
-/// Stored state, parent index (`-1` for `initialState`), and BFS depth.
 struct Node<State> {
     state: State,
     parent: Int,
     depth: Int,
 }
 
-/// Mutable-free BFS state threaded through tail-recursive steps.
 struct Search<State, Key> {
     nodes: [Node<State>],
     head: Int,
@@ -217,8 +184,6 @@ enum StepOutcome<State, Key> {
     Done(Result<Summary, Violation<State>>),
 }
 
-/// Pops states breadth-first until `head` reaches the end of `nodes`,
-/// `maxStates` stops the search, or an invariant fails.
 fn bfs<State, Key: Equal + Hash, C: Allocator>(
     ctx: C,
     spec: Spec<State, Key, C>,
@@ -270,8 +235,7 @@ fn bfs<State, Key: Equal + Hash, C: Allocator>(
     }
 }
 
-/// Checks each successor of `current` in order. Step invariants run before
-/// `stateKey` deduplication so revisited cycles cannot hide a bad transition.
+// Checks step invariants before stateKey deduplication so cycles are checked too.
 fn expand<State, Key: Equal + Hash, C: Allocator>(
     ctx: C,
     spec: Spec<State, Key, C>,
@@ -389,7 +353,6 @@ fn expand<State, Key: Equal + Hash, C: Allocator>(
     }
 }
 
-/// The name of the first state invariant returning `false`, or `.None`.
 fn firstInvariantFailure<State>(
     invariants: [(Str, fn(State) => Bool)],
     state: State,
@@ -408,7 +371,6 @@ fn firstInvariantFailure<State>(
     }
 }
 
-/// The name of the first step invariant returning `false`, or `.None`.
 fn firstStepFailure<State>(
     stepInvariants: [(Str, fn(State, State) => Bool)],
     before: State,
@@ -428,8 +390,7 @@ fn firstStepFailure<State>(
     }
 }
 
-/// Walks parent pointers from `index` back to `initialState` (`parent == -1`),
-/// returning the shortest counterexample path in forward order.
+// Reconstructs the shortest path from `initialState` to `index`.
 fn traceTo<State, C: Allocator>(
     ctx: C,
     nodes: [Node<State>],

@@ -6,7 +6,3 @@ error: `ui` is a `HostUi`, and the NATIVE backend has no implementation of `Ui` 
   |
   = `JS` lacks `Listen` and `Tcp`, and `NATIVE` lacks `Ui` and `Watch`
   = fix: drop the field from `//platform/lambda`'s host, or build the entry with the other backend
-
-    JS holds no port open and dials no raw socket. NATIVE runs the reactive
-    graph only for tests, so it has no Ui or Watch to hand an entry.
-

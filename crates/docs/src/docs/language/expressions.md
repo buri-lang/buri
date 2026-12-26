@@ -1,6 +1,6 @@
 ## 6. Expressions
 
-`if`, `match`, and blocks are expressions. Only `let` is not.
+`if`, `match`, and blocks are expressions; `let` is a binding statement.
 
 ### 6.1 Precedence
 
@@ -20,26 +20,15 @@ Lowest to highest:
 | 9 | `-` `!` `~` (prefix) | right |
 | 10 | `.f` `.0` `(args)` `[i]` `?` `<T>` `{ ... }` | left |
 
-`a < b < c` is a parse error. Bitwise operators bind tighter than comparison, as
-in Rust: `a & MASK == 0` means `(a & MASK) == 0`.
-
-There is no `<<` or `>>`; use `bits.shiftLeft(x, n)` and `bits.shiftRight(x, n)`.
+Chained comparisons like `a < b < c` are parse errors. Bitwise operators bind tighter than comparisons (`a & MASK == 0` parses as `(a & MASK) == 0`). Buri has no `<<` or `>>` operators; call `bits.shiftLeft(x, n)` and `bits.shiftRight(x, n)`.
 
 ### 6.2 Arithmetic
 
-`+ - * / %` desugar to the operator traits of Section 5.12.4. On built-in
-numeric types both operands and the result share one type. **There is no
-implicit promotion**: `a: I32 + b: I64` is an error, and so is `1.0 + 1`.
+`+`, `-`, `*`, `/`, and `%` desugar to the operator traits in Section 5.12.4. Built-in numeric operators require identical operand types with no implicit promotion (`1.0 + 1` is an error).
 
-Integer `/` truncates toward zero and `%` takes the dividend's sign, so
-`a == (a / b) * b + (a % b)` for every non-zero `b`.
+Integer `/` truncates toward zero and `%` keeps the dividend's sign (`a == (a / b) * b + (a % b)`). Integer division by zero aborts at runtime, and a literal zero divisor is a compile error. Float division by zero follows IEEE-754 (`+inf`, `-inf`, `NaN`).
 
-*Integer* division by zero **aborts**, and a literal zero divisor is a compile
-error. Float division by zero follows IEEE-754:
-`1.0 / 0.0` is `+inf`, `-1.0 / 0.0` is `-inf`, `0.0 / 0.0` is `NaN`.
-
-An integer answer outside its type **aborts** with `integer overflow`, on every
-backend:
+Integer overflow aborts with `integer overflow` on all backends across `+`, `-`, `*`, negation, `abs`, and `MIN / -1`:
 
 ```buri
 fn next(x: I8): I8 {
@@ -47,44 +36,20 @@ fn next(x: I8): I8 {
 }
 ```
 
-That covers `+`, `-`, `*`, negation, `abs`, and `MIN / -1`. For another answer,
-pick one: `Checked` answers `.None`, `Wrapping` the low bits, `Saturating` the
-bound.
+Use `Checked`, `Wrapping`, or `Saturating` (Section 6.2.2) for defined overflow behavior.
 
-Floats follow IEEE-754 except that **`==` is an equivalence relation**. It
-compares numerically (`-0.0 == 0.0`, `0.1 + 0.2 != 0.3`) and is reflexive:
-**`NaN == NaN` is true**, whatever the sign or payload. `Map` keys, `Set`
-members, `list.contains` and `derive Equal` all need that.
+Float `==` is an equivalence relation (`-0.0 == 0.0`, `NaN == NaN`), while `<`, `<=`, `>`, and `>=` follow IEEE-754 and return `false` for `NaN` operands (even behind an `Ordered` bound). Use `math.isNan(x)` to test for `NaN`, or `compare` for a total order (Section 5.11). `bytes.f64FromBytes` canonicalizes all `NaN` bit patterns to one quiet `NaN`.
 
-The **ordering** operators stay IEEE-754's: any `<`, `<=`, `>` or `>=` with a
-`NaN` operand is false, including `NaN < NaN`. So neither `a <= b && b <= a` nor
-`!(a < b) && !(a > b)` implies `a == b`. Use `math.isNan(x)` to test for `NaN`.
-That holds behind an `Ordered` bound too: `a < b` at a `T` that is a float is
-IEEE's, not `compare`'s.
+Floats format as the shortest round-tripping decimal across all backends:
 
-`compare` is the total order (Section 5.11): `-0.0` and `0.0` are `.Equal`,
-and every `NaN` comes after `inf` and is `.Equal` to every other `NaN`.
-
-A `NaN`'s payload isn't part of its value, so nothing preserves one:
-`bytes.f64FromBytes` answers the canonical quiet NaN for every NaN pattern, which
-round-trips to the same eight bytes.
-
-A float renders as the shortest decimal that round-trips, so `1.0 / 3.0` prints
-the same characters on every backend. The first rule that matches picks the
-spelling:
-
-- `NaN` prints `NaN`, and the infinities print `inf` and `-inf`.
-- A whole number below `1e21` in size prints its digits and `.0`: `1.0`, `-0.0`,
-  `100000000000000000000.0`.
-- A number from `0.000001` up to `1e21` in size prints as a plain decimal:
-  `0.30000000000000004`, `0.000001`, `-1.5`.
-- Anything else prints its first digit, then a point and the other digits if
-  there are any, then `e`, a sign and the exponent: `1e+21`, `1.5e+300`, `1e-7`,
-  `5e-324`.
+- `NaN`, `inf`, and `-inf` print literally.
+- Whole numbers with magnitude below `1e21` print with `.0` (`1.0`, `-0.0`).
+- Values with magnitude in `[0.000001, 1e21)` print as plain decimals (`0.000001`, `-1.5`).
+- All other values use scientific notation (`1e+21`, `1e-7`, `5e-324`).
 
 #### 6.2.1 Conversions
 
-Numeric conversions are explicit methods:
+Numeric conversions are explicit methods in `core/number`. Buri has no `as` cast (`as` appears only in imports):
 
 ```buri
 # from "core/number" import { RangeError };
@@ -99,35 +64,19 @@ Numeric conversions are explicit methods:
 # }
 ```
 
-Three families:
-
 | Shape | Returns | When it does not fit |
 |---|---|---|
 | `x.toT()` where every `T` value fits | `T` | cannot happen |
 | `x.toT()` where it might not | `Result<T, RangeError>` | `.Err` |
 | `x.wrapToT()` | `T` | keeps the low bits (integer `T`) or rounds (float `T`) |
 
-So `i32.toI64()` yields `I64` while `i64.toI32()` yields
-`Result<I32, RangeError>`: the type says whether a conversion can fail.
-
-`toF64` on an integer is the exception: it never fails, but is exact only up to
-2^53 and rounds beyond, identically on every backend. Converting a count to a
-float is too common to return a `Result`.
-
-`Char` converts the same way: `c.toU32()` is exact, `n.toChar()` yields
-`Result<Char, RangeError>`.
-
-A float converts to an integer only if it's whole and in range, so
-`2.5.toI64()`, `NaN` and the infinities are `.Err`. Use `wrapToT` to truncate:
-it rounds toward zero and keeps the low bits, so `3e9.wrapToI32()` is
-`-1294967296`, and `NaN` and the infinities wrap to `0`.
-
-These methods live in `core/number`. There is no `as` cast; `as` appears only in
-imports.
+- `toF64` on integers never fails; it is exact up to 2^53 and rounds identically on all backends.
+- `Char` follows the same convention: `c.toU32()` is exact and `n.toChar()` returns `Result<Char, RangeError>`.
+- Float-to-integer `toT()` succeeds only for whole, in-range values (`2.5`, `NaN`, and infinities return `.Err`). `wrapToT()` truncates toward zero and keeps the low bits (`NaN` and infinities become `0`).
 
 #### 6.2.2 Checked and wrapping arithmetic
 
-For defined overflow, call one of these trait methods:
+For defined overflow, call these trait methods:
 
 ```buri
 trait Checked {
@@ -166,17 +115,11 @@ trait Bounded {
 # }
 ```
 
-Every built-in integer type satisfies all four; float types satisfy only
-`Bounded`. A `Checked` method answers `.None` exactly when the true result
-doesn't fit. `Bounded` and `Saturating` use the type's own bounds on every
-backend.
+All built-in integer types implement all four traits; floats implement `Bounded` only. `Checked` returns `.None` on overflow, and `Bounded` and `Saturating` use the type's exact bounds on every backend.
 
 ### 6.3 Blocks
 
-A block is zero or more `let` bindings followed by a result expression. The
-[grammar](../grammar.ebnf) makes the result optional, but the checker
-rejects a block without one. A `test` body is the exception: it's a run of
-statements, not a value.
+A block contains zero or more `let` bindings followed by a result expression. The [grammar](../grammar.ebnf) allows omitting the result expression, but the typechecker requires one everywhere except `test` bodies:
 
 ```buri
 # from "core/math" import * as math;
@@ -191,16 +134,13 @@ statements, not a value.
 # }
 ```
 
-Bindings evaluate in order (Section 8.2) and are in scope for the rest of the
-block. Shadowing is allowed, even within one block:
+Bindings evaluate in order (Section 8.2) and allow shadowing within the same block. `let` patterns must be irrefutable:
 
 ```buri wrap=body
 # let raw = "  Ada ";
 let name = raw.trim();
 let name = name.toLower(ctx); // legal; the earlier `name` is inaccessible
 ```
-
-A `let` pattern must be irrefutable; use `match` otherwise.
 
 ### 6.4 `if`
 
@@ -215,8 +155,7 @@ let label = if (n < 0) {
 };
 ```
 
-- The condition is parenthesized and has type `Bool`. There is no truthiness.
-- Both branches are blocks of the same type, and `else` is **mandatory**.
+Conditions must be parenthesized `Bool` expressions (no truthiness). Both branches must be blocks of the same type, and `else` is required.
 
 ### 6.5 `match`
 
@@ -238,14 +177,11 @@ let label = if (n < 0) {
 # }
 ```
 
-- The scrutinee is parenthesized.
-- Arms are **comma-separated**, even after a brace-terminated body, with an
-  optional trailing comma.
-- The first matching arm wins.
-- A guard (`if expr`) may follow a pattern. Guards don't count toward
-  exhaustiveness.
-- The match must be **exhaustive** (Section 7.3); the error names a missing
-  case.
+- Parenthesize the scrutinee.
+- Separate arms with commas, even after block bodies; trailing commas are optional.
+- The first matching arm executes.
+- Guards (`if expr`) do not contribute to exhaustiveness.
+- Every `match` must be exhaustive (Section 7.3).
 
 ### 6.6 Calls and lambdas
 
@@ -262,14 +198,7 @@ fn add(a: Int, b: Int): Int {
 # }
 ```
 
-Lambdas begin with `fn` so `(x)` is never mistaken for a parameter list. Their
-parameter and return types may be omitted where inferable, but are still checked:
-`let f: fn(Int) => Str = fn(_x) => 5` is a `type-mismatch` at the `5`.
-
-A lambda body extends as far right as possible, so `2 * fn(x) => x` is a parse
-error; write `2 * (fn(x) => x)`.
-
-There is no partial application; write a lambda.
+Lambdas start with `fn` and omit parameter or return types when inference can determine them. A lambda body extends as far right as possible, so parenthesize lambdas inside binary expressions (`2 * (fn(x) => x)`). Buri has no partial application.
 
 ### 6.7 Method calls
 
@@ -298,13 +227,11 @@ There is no partial application; write a lambda.
 # }
 ```
 
-The dotted forms all parse the same way; name resolution tells them apart.
+Field access, tuple indexing, module qualification, and method calls share one dotted syntax resolved by name resolution.
 
 #### 6.7.1 Declaring a method
 
-A method is declared **inside an `impl` block for its type** and takes `self`
-first. A top-level `fn` taking `self` is an error, and so is an `impl` function
-without one:
+Declare inherent methods inside an `impl` block in the type's defining module, with an untyped `self` first parameter:
 
 ```buri
 export struct Square {
@@ -328,18 +255,9 @@ export fn combine(a: Square, b: Square): Square {
 }
 ```
 
-An `impl` with a `for` clause declares trait conformance instead
-(Section 5.12.2).
+Typing `self` produces `typed-self`. A top-level `fn` cannot take `self`, and an `impl` function must take `self`. `impl` and `derive` blocks are never exported; inherent methods carry their own `export` modifier. Use `impl Trait for Type` for trait conformance (Section 5.12.2).
 
-`self` takes no type; the `impl` head already gives it. Writing one is the
-`typed-self` error.
-
-An `impl` block may appear only in the module that declares its type. Neither it
-nor a `derive` is ever `export`ed. Methods carry their own `export`, except
-methods supplied to a trait, whose conformance travels with the type.
-
-Generic parameters the self type mentions belong to the `impl`; the rest belong
-to the method.
+Type parameters mentioned in the `self` type belong to `impl`; additional ones belong to the method:
 
 ```buri
 export struct Pair<T>(T, T);
@@ -353,9 +271,7 @@ impl<T> Pair<T> {
 
 #### 6.7.2 Calling a method
 
-`x.f(a, b)` passes `x` as `self`, then `a` and `b`. **The receiver comes first**,
-then the context parameter if there is one. `core/list` declares `map` as
-`fn map<B, C: Allocator>(self, ctx: C, f: fn(A) => B): [B]` in `impl<A> [A]`, so:
+`x.f(a, b)` passes `x` as `self`, followed by `ctx` if present, then the remaining arguments (Section 10.7):
 
 ```buri wrap=body
 # let xs = [1, 2, 3];
@@ -363,9 +279,7 @@ then the context parameter if there is one. `core/list` declares `map` as
 let doubled = xs.map(ctx, double); // reads as: this list, in this world, mapped
 ```
 
-That's the calling convention of Section 10.7.
-
-**Methods need no import:**
+Methods resolve through the receiver's type and need no import:
 
 ```buri repo=cli/tests/example package=//lib/ledger
 from "//lib/money" import { Cents }; // the type, not `add` or `isZero`
@@ -375,19 +289,13 @@ fn cancels(a: Cents, b: Cents): Bool {
 }
 ```
 
-If you never name the type, you need no import at all.
-
 #### 6.7.3 Resolution
 
-`x.f(...)` resolves in order:
+`x.f(...)` resolves in three steps:
 
-1. If `x`'s type has a field named `f`, this is field access. A field of function
-   type is called as `(x.f)(...)`.
-2. If `x`'s type is concrete, `f` must be a method from an `impl` block in that
-   type's **defining module**, inherent or supplied to a trait. Only inherent
-   methods are subject to `export`.
-3. If `x`'s type is a type parameter, `f` must be declared by one of its
-   **bounds** (Section 5.10). A bare parameter with no bounds has no methods.
+1. If `x` has a field `f`, it accesses that field. Call a function-typed field as `(x.f)(...)`.
+2. If `x` has a concrete type, `f` resolves to an inherent or trait method in that type's defining module. Only inherent methods check `export`.
+3. If `x` has a type parameter, `f` must come from one of its trait bounds (Section 5.10).
 
 | Type | Defining module |
 |---|---|
@@ -399,36 +307,15 @@ If you never name the type, you need no import at all.
 | every integer and float type | `core/number` |
 | `Option<T>` | `core/option` |
 | `Result<T, E>` | `core/result` |
-| tuples, function types, `Template` | none — no methods |
+| tuples, function types, `Template` | none (no methods) |
 
-Type aliases are transparent, so `Int` and `I64` have the same methods.
+Type aliases are transparent, so `Int` and `I64` share all methods. Effect methods cannot be called directly outside the standard library or an effect `impl`; pass `ctx` to a module function instead (Section 10.2).
 
-**Steps 2 and 3 exclude an effect's methods.** Perform an effect by passing the
-context to a function: `io.println(ctx, t)`, not `ctx.println(t)`. Only the
-standard library and the body of an `impl` that supplies an effect may use the
-method form (Section 10.2). The `effect-method-call` error names the function to
-call.
-
-Each step is one table lookup by name and type: no candidate set, autoref,
-autoderef, or coherence check. Because it needs the receiver's type, name
-resolution consults inference.
-
-If two bounds declare the same method name, the call is ambiguous; call the trait
-method as a function instead: `Ordered.compare(x, y)`.
-
-Consequences:
-
-- **Methods aren't extensible.** `impl Str { ... }` in your module is an error;
-  write a free function.
-- **Methods aren't values.** Neither `sq.area` nor `area` is one; wrap
-  `sq.area()` in a lambda to pass it on.
-- **The receiver's type must be known.** Inside `fn f<T>(x: T)`, `x.anything()`
-  is an error unless a bound on `T` declares it (Section 5.12).
+If two bounds declare the same method name, qualify the call through the trait (`Ordered.compare(x, y)`). Methods cannot be added outside a type's defining module and cannot be passed as function values without a lambda.
 
 ### 6.8 `?` — error propagation
 
-Postfix `?` unwraps a `Result` or `Option`, or returns the failure from the
-enclosing function.
+Postfix `?` unwraps a `Result` or `Option`, returning the failure from the enclosing function:
 
 ```buri
 # from "core/fs" import * as fs;
@@ -458,27 +345,15 @@ fn loadPort<C: Allocator + FileSystemRead>(ctx: C, at: Path): Result<Int, Config
 }
 ```
 
-- On `Result<T, E>`, the function must return `Result<_, E>`. Errors aren't
-  converted automatically; use `result.mapErr`.
-- On `Option<T>`, the function must return `Option<_>`.
+`?` requires a matching return type (`Result<_, E>` for `Result<T, E>`, `Option<_>` for `Option<T>`). Errors never convert automatically; use `mapErr`. `?` is the only early exit; Buri has no `return`.
 
-`?` is the only early exit. There is no `return`.
-
-To fall back instead, use `withDefault`: `cfg.port.withDefault(8080)`. Its
-argument is always evaluated, so use a `match` when the default must only run if
-needed.
+For an eager fallback value, call `withDefault` (`cfg.port.withDefault(8080)`). Use `match` when the fallback should evaluate lazily.
 
 ### 6.9 Aborting
 
-You can't write that a branch is impossible. `panic` and `unreachable` are
-reserved (Section 3.4), `crash` is an ordinary identifier, and there is no bottom
-type. Handle every case instead: `withDefault` or `match` an `Option`, and make
-impossible states unrepresentable.
+Buri has no bottom type, `panic`, or `unreachable` (Section 3.4). Handle every case explicitly or make invalid states unrepresentable.
 
-Division by zero, integer overflow, a shift at or beyond its type's width, and
-stack exhaustion **abort**: the program prints the reason on stderr and exits
-with status 70. When your own code divided or overflowed, the next line says
-where. Tests and web pages don't print it yet.
+Division by zero, integer overflow, out-of-range shifts, and stack exhaustion abort the process with exit status 70 and a message on stderr (including the source location for user-code arithmetic faults outside tests and web pages):
 
 ```text
 abort: division by zero
@@ -486,10 +361,6 @@ abort: division by zero
 abort: stack exhausted
 ```
 
-A `main` that answers `.Err(msg)` prints `msg` alone and exits 1, so a script
-can tell a bug from a failure the program handled.
-
-An abort needs no context and can happen anywhere, but nothing can observe or
-catch one.
+Returning `.Err(msg)` from `main` prints `msg` and exits with status 1. Aborts need no context and cannot be caught.
 
 ---

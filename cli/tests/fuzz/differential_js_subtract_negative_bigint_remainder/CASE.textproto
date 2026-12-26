@@ -1,0 +1,3 @@
+doc:    "Found by the type-directed differential fuzzer: the JavaScript printer emitted `x%1000n--9n%1000n` (an invalid `--` decrement token) for `(x % 1000) - (-9 % 1000)` because `starts_with_sign` only checked the top-level right operand and did not recurse into unparenthesized higher-precedence expressions starting with a negative literal. Fixed by making `starts_with_sign` precedence-aware and recursive across leftmost subexpressions."
+property: "differential"
+status: FIXED

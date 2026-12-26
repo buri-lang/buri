@@ -1,9 +1,8 @@
 # Write your own platform
 
-A platform is where a program runs: what calls it, and what it may do there.
-This guide writes a Cloudflare Worker with KV storage, which no bundled platform
-has. The finished repository is
-`cli/tests/repositories/custom-platforms/cloudflare_kv/repo`.
+Define custom effects and platforms in your repository to target runtimes Buri does not bundle, such as a Cloudflare Worker with KV storage.
+
+The finished repository lives at `cli/tests/repositories/custom-platforms/cloudflare_kv/repo`:
 
 ```text
 platform/effect/kv/          the Kv effect, its wrappers, and TestKv
@@ -14,9 +13,7 @@ cmd/site/                    the worker
 
 ## The effect
 
-KV is something a program does to the world, so it's an effect. Effects live in
-packages under `platform/effect/`, apart from any platform, so another platform
-could offer `Kv` too.
+Place custom effects in packages under `platform/effect/` so multiple platforms can share them.
 
 ```buri repo=cli/tests/repositories/custom-platforms/cloudflare_kv/repo package=//platform/effect/kv
 export effect Kv {
@@ -33,9 +30,7 @@ export fn put<C: Kv>(ctx: C, namespace: Str, key: Str, value: Str): () {
 }
 ```
 
-Every effect ships a test implementation in its package's `testing` surface.
-An effect method can't mutate anything, so `TestKv` keeps its store in
-`core/platforms/testing/state`, and each `kv()` starts empty:
+Ship a test double in the package's `testing` surface, using `core/platforms/testing/state` for mutable state:
 
 ```buri repo=cli/tests/repositories/custom-platforms/cloudflare_kv/repo package=//platform/effect/kv role=testing
 from "core/map" import * as map;
@@ -73,7 +68,7 @@ library {
 
 ## The platform
 
-A platform rule names its entries and the backend that builds each:
+Declare the platform's entries and backend in `BUILD.buri`:
 
 ```textproto schema=build
 # platform/cloudflare_worker/BUILD.buri
@@ -88,9 +83,7 @@ platform {
 }
 ```
 
-Its `platform.buri` declares the host type, one field per thing a worker may
-do, and the entry without a body. `HostKv` is the platform's own production
-struct, and its methods have no body either:
+Declare the host struct, entry signature, and bodyless host effect methods in `platform.buri`:
 
 ```buri repo=cli/tests/repositories/custom-platforms/cloudflare_kv/repo file=platform/cloudflare_worker/platform.buri
 from "platform/effect" import { Request, Response };
@@ -117,8 +110,7 @@ impl Kv for HostKv {
 }
 ```
 
-`fetch.mjs` adapts the worker runtime's call and implements `HostKv`. It gets
-the compiled entry from `buri:program`:
+Implement the entry adapter and host methods in `fetch.mjs`, importing the compiled entry from `buri:program`:
 
 ```js
 import { fetch } from "buri:program";
@@ -131,17 +123,11 @@ export const HostKv = {
 };
 ```
 
-The build checks `HostKv` has `get` and `put`, with three and four parameters.
-It awaits both because they're `async`. A method without `async` answers at
-once. A `Request` arrives as the Fetch standard's, and
-the `Response` leaves as one. [The crossing table](../reference/build/platforms.md#the-crossing-table)
-says how every other type crosses.
+The compiler verifies that `HostKv` exports `get` (3 parameters) and `put` (4 parameters), awaiting `async` methods automatically. `Request` and `Response` map directly to Fetch API types; see [the crossing table](../reference/build/platforms.md#the-crossing-table) for other types.
 
 ## The program
 
-A library bounds its context by the effect and calls the wrappers. It never
-sees `HostKv` or `TestKv`, so it compiles anywhere and runs wherever an entry
-can bind a `Kv`:
+Libraries bound `ctx` by `Kv` and compile on any backend:
 
 ```buri repo=cli/tests/repositories/custom-platforms/cloudflare_kv/repo package=//lib/sessions
 from "core/str" import * as str;
@@ -154,7 +140,7 @@ export fn user<C: Allocator + Kv>(ctx: C, token: Str): Option<Str> {
 }
 ```
 
-The worker's entry takes the host, binds what it needs, and delegates:
+The worker entry binds `host.kv` and delegates to `handle`:
 
 ```buri repo=cli/tests/repositories/custom-platforms/cloudflare_kv/repo package=//cmd/site role=entry
 from "core/net/http" import * as http;
@@ -196,7 +182,7 @@ binary {
 }
 ```
 
-A test calls `handle` with test implementations, on either backend:
+Test `handle` on both native and JS backends with `//platform/effect/kv/testing`:
 
 ```buri repo=cli/tests/repositories/custom-platforms/cloudflare_kv/repo package=//cmd/site role=test
 from "core/testing/assert" import * as assert;
@@ -240,21 +226,18 @@ test "a known token is greeted" {
 }
 ```
 
-## Build it
+## Building
 
 ```sh
 buri test //...
 buri build //cmd/site
 ```
 
-The worker lands at `.buri/out/platform/cloudflare_worker/cmd/site/fetch.mjs`,
-ready for the worker runtime. `buri run` refuses it: a worker is called, not
-started.
+The build writes the worker to `.buri/out/platform/cloudflare_worker/cmd/site/fetch.mjs`. `buri run` rejects worker outputs because the host runtime invokes them.
 
 ## Vars and secrets
 
-A worker's vars and secrets arrive in the `env` the runtime passes beside each
-request. Reading them is one more effect, `Vars`:
+Expose Cloudflare Worker `env` string bindings through a `Vars` effect that wraps every value in `Secret<Str>`:
 
 ```buri repo=cli/tests/repositories/custom-platforms/cloudflare_worker/repo package=//platform/effect/vars
 from "core/secret" import * as secret;
@@ -277,13 +260,7 @@ export fn all<C: Allocator + Vars>(ctx: C): [(Str, Secret<Str>)] {
 }
 ```
 
-Every value is a `Secret<Str>`, the way `env.get`'s is. A var and a secret
-arrive in `env` as the same kind of string, so `Vars` can't tell them apart.
-Reveal a var where you use it, such as `vars.get(ctx, "GREETING")?.reveal()`.
-
-The platform adds `vars: HostVars` to `CloudflareHost`, and `fetch.mjs` keeps
-the `env` and implements it. A KV namespace is a binding too, but not a string,
-so it's no variable:
+Reveal non-secret values at the call site with `vars.get(ctx, "GREETING")?.reveal()`. Add `vars: HostVars` to `CloudflareHost` and filter string bindings in `fetch.mjs`:
 
 ```js
 import { fetch } from "buri:program";
@@ -302,15 +279,11 @@ export const HostVars = {
 };
 ```
 
-A test binds `TestVars` from `//platform/effect/vars/testing` instead. The
-repository is `cli/tests/repositories/custom-platforms/cloudflare_worker/repo`.
+Tests bind `TestVars` from `//platform/effect/vars/testing` (see `cli/tests/repositories/custom-platforms/cloudflare_worker/repo`).
 
-## What a platform can't do
+## Limits
 
-- **A native platform offers bundled effects only.** A method without a body
-  needs a `js` file, and only a `JS` entry has one. Ship ordinary functions over
-  the bundled effects instead.
-- **A platform can't add a backend, linker flags or native libraries.** Those
-  are the toolchain's.
+- Native platforms offer bundled effects only because bodyless host methods require a `JS` entry file.
+- Platforms cannot add backends, linker flags, or native libraries.
 
-The rules in full are in [platforms](../reference/build/platforms.md).
+See [platforms](../reference/build/platforms.md) for the full specification.

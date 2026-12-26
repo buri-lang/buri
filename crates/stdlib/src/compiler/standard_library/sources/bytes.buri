@@ -1,18 +1,6 @@
-//! core/bytes — sequences of octets.
+//! `core/bytes` provides UTF-8, hex, base64, varint, fixed-width integer, and slicing utilities for `[U8]`.
 //!
-//! A byte string is a `[U8]`, an ordinary list: `length`, `get`, `slice` and the
-//! rest come from `core/list`, and this module does not repeat them. What it
-//! adds is the two things a list of numbers cannot do for itself — turning text
-//! into bytes and back, and the encodings that get bytes through something that
-//! only carries text.
-//!
-//! **These are free functions, not methods on `[U8]`.** A method may only be
-//! declared in its type's defining module (SPEC 6.7.3), and `[T]`'s is
-//! `core/list`.
-//!
-//! **Decoding is strict.** An overlong UTF-8 encoding, a truncated sequence, or
-//! a surrogate is an error, not a replacement character. Each decoder stops at
-//! the first byte that is not what it claims, and reports that index.
+//! Decoders are strict by default and report the index of the first invalid byte or character.
 //!
 //! ```buri run
 //! from "core/bytes" import * as bytes;
@@ -50,32 +38,20 @@ from "core/str" import * as str;
 from "platform/effect" import { Allocator };
 
 derive Equal, Show for Utf8Error;
-/// Where a byte sequence stopped being UTF-8: the index of the first byte that
-/// could not be part of a valid encoding.
+/// Byte index where UTF-8 decoding failed.
 export struct Utf8Error(export Int);
 
 derive Equal, Show for DecodeError;
-/// Where a decoding stopped making sense.
+/// Byte or character index where decoding failed.
 export struct DecodeError(export Int);
 
-/// The UTF-8 encoding of a string.
+/// Encodes `text` as UTF-8 bytes.
 export fn toUtf8<C: Allocator>(ctx: C, text: Str): [U8];
 
-/// The string those bytes encode, or where they stopped being one.
+/// Decodes UTF-8 bytes into a `Str`, or returns the first invalid byte index.
 export fn fromUtf8<C: Allocator>(ctx: C, bytes: [U8]): Result<Str, Utf8Error>;
 
-/// The same decoding, with every byte that cannot be part of a valid encoding
-/// replaced by U+FFFD instead of refused.
-///
-/// One replacement per *maximal subpart*, which is the Unicode substitution rule
-/// and the one `fs.readText` and every browser follow: a truncated three-byte
-/// sequence costs one replacement character, not three. Overlongs, surrogates
-/// and anything past U+10FFFF are refused a byte at a time, so `ed a0 80` — a
-/// lone surrogate — becomes three.
-///
-/// Reach for this on a body somebody else wrote. Reach for `fromUtf8` on
-/// anything whose bytes you have a claim about, because a replacement character
-/// is a wrong answer that reads like a right one.
+/// Decodes UTF-8 bytes into a `Str`, replacing each invalid maximal subpart with U+FFFD.
 ///
 /// ```buri run
 /// from "core/bytes" import * as bytes;
@@ -107,16 +83,13 @@ export fn fromUtf8Lossy<C: Allocator>(ctx: C, bytes: [U8]): Str {
     fromUtf8Trusted(ctx, cleaned(ctx, bytes, 0, list.empty<U8>()))
 }
 
-/// The string valid UTF-8 encodes: `fromUtf8` with nothing to refuse.
-///
-/// Private: only `cleaned`'s octets are valid by construction.
+// Converts already-validated UTF-8 bytes into a Str.
 fn fromUtf8Trusted<C: Allocator>(ctx: C, octets: [U8]): Str;
 
-/// U+FFFD's own UTF-8 encoding, which is what a bad sequence becomes.
+// UTF-8 encoding of U+FFFD.
 let REPLACEMENT: [U8] = [0xef, 0xbf, 0xbd];
 
-/// The input with every maximal subpart that is not a valid sequence swapped for
-/// U+FFFD. Tail-recursive over the whole run.
+// Replaces each invalid UTF-8 maximal subpart with U+FFFD.
 fn cleaned<C: Allocator>(ctx: C, bytes: [U8], i: Int, acc: [U8]): [U8] {
     match (bytes.get(i)) {
         .None => acc,
@@ -149,8 +122,7 @@ fn cleaned<C: Allocator>(ctx: C, bytes: [U8], i: Int, acc: [U8]): [U8] {
     }
 }
 
-/// How many bytes a lead byte claims, or 1 for a byte that can lead nothing —
-/// a continuation byte on its own, `c0`, `c1`, or anything from `f5` up.
+// Expected UTF-8 sequence length for a lead byte, or 1 if invalid.
 fn sequenceWidth(lead: Int): Int {
     if (lead >= 0xc2 && lead <= 0xdf) {
         2
@@ -163,10 +135,7 @@ fn sequenceWidth(lead: Int): Int {
     }
 }
 
-/// How many of the `width` bytes at `i`, the first of them `lead`, are what the
-/// sequence needs. `width` means the whole sequence is there; anything less
-/// names the first byte that is not, and a lead byte that leads nothing
-/// answers 0.
+// Counts valid bytes in the UTF-8 sequence starting at `i`.
 fn valid(bytes: [U8], i: Int, lead: Int, width: Int): Int {
     if (width == 1) {
         0
@@ -214,7 +183,7 @@ fn continuations(bytes: [U8], i: Int, width: Int, low: Int, high: Int, at: Int):
 
 // --- Hexadecimal ---------------------------------------------------------------
 
-/// Lowercase, two characters per byte, no separator.
+/// Encodes `bytes` as lowercase hexadecimal with no separator.
 export fn toHex<C: Allocator>(ctx: C, bytes: [U8]): Str {
     bytes
         .mapCtx(ctx, fn(c, octet) => {
@@ -224,12 +193,9 @@ export fn toHex<C: Allocator>(ctx: C, bytes: [U8]): Str {
         .join(ctx, "")
 }
 
-/// The sixteen digits, which `toHex` slices rather than converting a nibble to
-/// a `Char` that might not be one.
 let HEX: Str = "0123456789abcdef";
 
-/// Reads either case. An odd number of digits, or a character that is not one,
-/// is an error at the offending index.
+/// Decodes a hex string (either case) into bytes. Fails on odd length or non-hex characters.
 export fn fromHex<C: Allocator>(ctx: C, text: Str): Result<[U8], DecodeError> {
     let cs = text.chars(ctx);
     if (cs.length() % 2 != 0) {
@@ -239,9 +205,7 @@ export fn fromHex<C: Allocator>(ctx: C, text: Str): Result<[U8], DecodeError> {
     }
 }
 
-/// The octets from `at` on, one digit at a time: `high` holds the first digit
-/// of a pair until the second arrives. An error is the index of the character
-/// that failed, not of the whole string.
+// Decodes hex characters starting at `at`, pairing nibbles into bytes.
 fn hexFrom<C: Allocator>(
     ctx: C,
     cs: [Char],
@@ -280,16 +244,14 @@ fn hexFrom<C: Allocator>(
 
 let B64: Str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-/// RFC 4648 §5: `-` and `_` where the standard alphabet has `+` and `/`.
+// RFC 4648 section 5 URL-safe base64 alphabet.
 let B64URL: Str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 export fn toBase64<C: Allocator>(ctx: C, bytes: [U8]): Str {
     encode64(ctx, bytes, B64)
 }
 
-/// The URL- and filename-safe alphabet, **unpadded**: `-` and `_` for `+` and
-/// `/`, and no trailing `=`. This is the spelling a JWT, a signed cookie and a
-/// URL-safe id use, and the one `fromBase64Url` reads back.
+/// Encodes `bytes` using the unpadded URL-safe base64 alphabet (`-` and `_`).
 ///
 /// ```buri run
 /// from "core/bytes" import * as bytes;
@@ -321,8 +283,7 @@ fn encode64<C: Allocator>(ctx: C, bytes: [U8], alphabet: Str): Str {
     groupsFrom(ctx, bytes, alphabet, 0, list.empty<Str>()).join(ctx, "")
 }
 
-/// Each group of three octets from `at` on as four characters, the last group
-/// padded with `=` for each octet it lacks.
+// Encodes 3-byte chunks starting at `at` into 4-character base64 groups.
 fn groupsFrom<C: Allocator>(
     ctx: C,
     bytes: [U8],
@@ -339,8 +300,7 @@ fn groupsFrom<C: Allocator>(
     }
 }
 
-/// The four characters of one group: one for each sextet the octets reach
-/// into, and `=` for each octet missing.
+// Encodes 1 to 3 bytes into a 4-character base64 group with `=` padding.
 fn quad<C: Allocator>(
     ctx: C,
     alphabet: Str,
@@ -364,12 +324,12 @@ fn quad<C: Allocator>(
     str.format(ctx, "${first}${second}${third}${fourth}")
 }
 
-/// The alphabet's character for a sextet, as text.
+// Returns the alphabet character at index `sextet`.
 fn sextetText(alphabet: Str, sextet: Int): Str {
     alphabet.slice(sextet, sextet + 1)
 }
 
-/// Pure: `slice` is a view, so this walks back over the `=`s without copying.
+// Strips trailing `=` padding characters.
 fn withoutPadding(text: Str): Str {
     if (text.endsWith("=")) {
         withoutPadding(text.slice(0, text.length() - 1))
@@ -382,8 +342,7 @@ export fn fromBase64<C: Allocator>(ctx: C, text: Str): Result<[U8], DecodeError>
     decode64(ctx, text, B64)
 }
 
-/// Reads the URL-safe alphabet, padded or not. A length that no base64 has —
-/// one character past a group of four — is an error at the end of the input.
+/// Decodes URL-safe base64 (padded or unpadded).
 export fn fromBase64Url<C: Allocator>(ctx: C, text: Str): Result<[U8], DecodeError> {
     let short = text.length() % 4;
     if (short == 1) {
@@ -410,7 +369,7 @@ fn decode64<C: Allocator>(ctx: C, text: Str, alphabet: Str): Result<[U8], Decode
     }
 }
 
-/// How many of the trailing bytes the padding says are not there.
+// Counts trailing `=` padding characters (0, 1, or 2).
 fn padding(cs: [Char]): Int {
     let n = cs.length();
     match ((cs.get(n - 2), cs.get(n - 1))) {
@@ -420,8 +379,7 @@ fn padding(cs: [Char]): Int {
     }
 }
 
-/// The octets of each group of four sextets from `at` on. The length is already
-/// a multiple of four.
+// Decodes groups of 4 sextets into 3 bytes each.
 fn decodeFrom<C: Allocator>(ctx: C, places: [Int], at: Int, acc: [U8]): [U8] {
     match (
         (places.get(at), places.get(at + 1), places.get(at + 2), places.get(at + 3))
@@ -437,8 +395,7 @@ fn decodeFrom<C: Allocator>(ctx: C, places: [Int], at: Int, acc: [U8]): [U8] {
     }
 }
 
-/// Each character's place in the alphabet from `i` on, with padding as 0. The
-/// error is the first character that is neither, or a `=` before the last two.
+// Maps base64 characters to sextet values, validating padding placement.
 fn sextetsFrom<C: Allocator>(
     ctx: C,
     cs: [Char],
@@ -481,18 +438,12 @@ fn alphabetIndex(ch: Char, alphabet: Str, i: Int): Option<Int> {
 // preprocessing. A delimiter here is a boundary marker or a CRLF, so m is small
 // and the table a smarter algorithm would build costs more than it saves.
 
-/// Where `needle` first appears in `haystack`, or `.None`. An empty needle is at
-/// 0.
+/// Returns the first index of `needle` in `haystack`, or `.None`. An empty needle matches at `0`.
 export fn indexOf(haystack: [U8], needle: [U8]): Option<Int> {
     indexOfFrom(haystack, needle, 0)
 }
 
-/// The same search, started at `start`. A negative `start` reads as 0, and one
-/// past the end answers `.None` — except for an empty needle, which is at the
-/// end too.
-///
-/// The parameter is `start` rather than the `from` the shape suggests, because
-/// `from` opens an import.
+/// Searches for `needle` in `haystack` starting at `start` (clamped to `0`).
 export fn indexOfFrom(haystack: [U8], needle: [U8], start: Int): Option<Int> {
     scanFor(haystack, needle, if (start < 0) { 0 } else { start })
 }
@@ -507,19 +458,18 @@ fn scanFor(haystack: [U8], needle: [U8], at: Int): Option<Int> {
     }
 }
 
-/// Whether `haystack` begins with `prefix`. An empty prefix always does.
+/// Returns `true` if `haystack` starts with `prefix`.
 export fn startsWith(haystack: [U8], prefix: [U8]): Bool {
     prefix.length() <= haystack.length() && equalAt(haystack, prefix, 0, 0)
 }
 
-/// Whether `haystack` ends with `suffix`. An empty suffix always does.
+/// Returns `true` if `haystack` ends with `suffix`.
 export fn endsWith(haystack: [U8], suffix: [U8]): Bool {
     suffix.length() <= haystack.length()
         && equalAt(haystack, suffix, haystack.length() - suffix.length(), 0)
 }
 
-/// Whether `needle` sits at `at`. Every caller has checked that it fits, so the
-/// haystack runs out only after the needle does.
+// Checks whether `needle` matches `haystack` starting at `at`.
 fn equalAt(haystack: [U8], needle: [U8], at: Int, i: Int): Bool {
     match ((needle.get(i), haystack.get(at + i))) {
         (.Some(n), .Some(h)) => {
@@ -529,9 +479,7 @@ fn equalAt(haystack: [U8], needle: [U8], at: Int, i: Int): Bool {
     }
 }
 
-/// The pieces between the occurrences of `separator`, empty ones included: n
-/// separators give n + 1 pieces. An empty separator answers the whole input as
-/// one piece rather than one piece per byte.
+/// Splits `bytes` on each occurrence of `separator`. An empty separator returns `[bytes]`.
 export fn split<C: Allocator>(ctx: C, bytes: [U8], separator: [U8]): [[U8]] {
     if (separator.isEmpty()) {
         [bytes]
@@ -561,8 +509,7 @@ fn splitFrom<C: Allocator>(
     }
 }
 
-/// The parts with `separator` between each pair — `split`'s inverse when no part
-/// holds the separator.
+/// Joins `parts` with `separator` between each element.
 export fn join<C: Allocator>(ctx: C, parts: [[U8]], separator: [U8]): [U8] {
     parts.intersperse(ctx, separator).flatten(ctx)
 }
@@ -578,18 +525,12 @@ export fn join<C: Allocator>(ctx: C, parts: [[U8]], separator: [U8]): [U8] {
 
 let TWO32: Int = 4294967296;
 
-/// The varint encoding of `value`.
-///
-/// A negative value is ten bytes: its two's complement at 64 bits, exactly as
-/// protocol buffers writes a negative `int64`. Encode a negative number as a
-/// zigzag instead — `toVarint(ctx, zigzag(x))` — and -1 costs two bytes rather
-/// than ten, which is the whole reason `sint64` exists.
+/// Encodes `value` as a base-128 varint (10 bytes for negative 64-bit two's complement values).
 export fn toVarint<C: Allocator>(ctx: C, value: Int): [U8] {
     varintBytes(ctx, bits.shiftRight(value, 32), value & TWO32 - 1)
 }
 
-/// Seven bits at a time off the low end of a 64-bit value held as two halves.
-/// The carry from the high half into the low one is `hi % 128` scaled by 2^25.
+// Emits 7-bit varint chunks from a 64-bit value split into 32-bit halves.
 fn varintBytes<C: Allocator>(ctx: C, hi: Int, lo: Int): [U8] {
     let byte = lo % 128;
     let nextLo = (lo - byte) / 128 + hi % 128 * 33554432;
@@ -601,10 +542,7 @@ fn varintBytes<C: Allocator>(ctx: C, hi: Int, lo: Int): [U8] {
     }
 }
 
-/// The varint beginning at `at`: its value, and the index just past it.
-///
-/// An encoding that runs off the end of the input, or past ten bytes, is an
-/// error at the index it started from.
+/// Reads a base-128 varint at `at`, returning `(value, nextIndex)`. Fails on truncation or over 10 bytes.
 export fn readVarint(bytes: [U8], at: Int): Result<(Int, Int), DecodeError> {
     match (varintFrom(bytes, at, 0)) {
         .None => .Err(DecodeError(at)),
@@ -612,11 +550,7 @@ export fn readVarint(bytes: [U8], at: Int): Result<(Int, Int), DecodeError> {
     }
 }
 
-/// The same varint, read as its low 32 bits.
-///
-/// Not `readVarint(...) % 2^32`: a varint carries 64 bits and an `Int` is exact
-/// to 53, so the whole number may already have rounded. This keeps the low half
-/// from the start, which is exact for every input.
+/// Reads the low 32 bits of a base-128 varint at `at`, returning `(value, nextIndex)`.
 export fn readVarint32(bytes: [U8], at: Int): Result<(Int, Int), DecodeError> {
     match (varintFrom(bytes, at, 0)) {
         .None => .Err(DecodeError(at)),
@@ -624,10 +558,7 @@ export fn readVarint32(bytes: [U8], at: Int): Result<(Int, Int), DecodeError> {
     }
 }
 
-/// The varint from `i` on, as its high and low 32-bit halves and the index just
-/// past it. The groups after this one are read first, so the fold runs from the
-/// most significant end down and never needs a power of two: each step is a
-/// multiply by 128 with a carry between the halves.
+// Reads a varint into `(hi32, lo32, nextIndex)`.
 fn varintFrom(bytes: [U8], i: Int, taken: Int): Option<(Int, Int, Int)> {
     if (taken >= 10) {
         .None
@@ -658,25 +589,17 @@ fn varintFrom(bytes: [U8], i: Int, taken: Int): Option<(Int, Int, Int)> {
     }
 }
 
-/// Two 32-bit halves read as one signed 64-bit number. A value with the top bit
-/// set comes back negative, which is what a signed reading of those bits is —
-/// and is why a `uint64` above 2^63 reads as a negative `Int`.
+// Combines two 32-bit halves into a signed 64-bit integer.
 fn joinHalves(hi: Int, lo: Int): Int {
     if (hi >= 2147483648) { (hi - TWO32) * TWO32 + lo } else { hi * TWO32 + lo }
 }
 
-/// The zigzag transform: a small negative number becomes a small positive one,
-/// so that a varint of it is short. -1 is 1, 1 is 2, -2 is 3.
-///
-/// The answer is the 64-bit pattern read as an `Int`, so past 2^62 it is
-/// negative: `zigzag(2^62)` is -2^63. Shifts rather than `*` keep it exact on
-/// every backend, where `*` would overflow.
+/// Zigzag-encodes a signed `Int` so small negative values produce short varints.
 export fn zigzag(value: Int): Int {
     bits.shiftLeft(value, 1) ^ bits.shiftRightArithmetic(value, 63)
 }
 
-/// Its inverse, for every `Int`. The shift is logical: the top bit is part of
-/// the magnitude, not a sign.
+/// Decodes a zigzag-encoded `Int`.
 export fn unzigzag(value: Int): Int {
     bits.shiftRight(value, 1) ^ -(value & 1)
 }
@@ -686,21 +609,16 @@ export fn unzigzag(value: Int): Int {
 // Little-endian, because that is the byte order every fixed-width protobuf
 // field uses.
 
-/// The eight bytes of an IEEE 754 double.
+/// Encodes a `Float` as 8 little-endian IEEE 754 bytes.
 export fn f64ToBytes<C: Allocator>(ctx: C, value: Float): [U8];
 
-/// The double encoded by the eight bytes at `at`, or `.None` if there are not
-/// eight. A NaN comes back as the canonical quiet NaN on every backend — the
-/// payload bits are not part of a `Float`'s value (SPEC 6.2). A zero keeps its
-/// sign.
+/// Decodes 8 little-endian IEEE 754 bytes at `at`, canonicalizing `NaN` and preserving signed zero.
 export fn f64FromBytes(bytes: [U8], at: Int): Option<Float>;
 
-/// The four bytes of an IEEE 754 single. A `Float` that single precision cannot
-/// represent rounds, exactly as storing one in a `float` field does.
+/// Encodes a `Float` as 4 little-endian IEEE 754 single-precision bytes.
 export fn f32ToBytes<C: Allocator>(ctx: C, value: Float): [U8];
 
-/// The double the four bytes at `at` encode, or `.None` if there are not four.
-/// A NaN canonicalizes, as it does at eight bytes.
+/// Decodes 4 little-endian IEEE 754 single-precision bytes at `at`, canonicalizing `NaN`.
 export fn f32FromBytes(bytes: [U8], at: Int): Option<Float>;
 
 // --- Fixed-width integers -------------------------------------------------------
@@ -712,7 +630,7 @@ export fn f32FromBytes(bytes: [U8], at: Int): Option<Float>;
 // context has to grant, so `fromU64BigEndian(x)` is a pure function; only the readers
 // that produce a *slice* name `Allocator`.
 
-/// Eight octets, most significant first.
+/// Encodes a `U64` as 8 big-endian bytes.
 export fn fromU64BigEndian(value: U64): [U8] {
     [
         bits.shiftRightU64(value, 56).wrapToU8(),
@@ -726,7 +644,7 @@ export fn fromU64BigEndian(value: U64): [U8] {
     ]
 }
 
-/// Eight octets, least significant first.
+/// Encodes a `U64` as 8 little-endian bytes.
 export fn fromU64LittleEndian(value: U64): [U8] {
     [
         value.wrapToU8(),
@@ -740,7 +658,7 @@ export fn fromU64LittleEndian(value: U64): [U8] {
     ]
 }
 
-/// Four octets, most significant first.
+/// Encodes a `U32` as 4 big-endian bytes.
 export fn fromU32BigEndian(value: U32): [U8] {
     [
         bits.shiftRightU32(value, 24).wrapToU8(),
@@ -750,7 +668,7 @@ export fn fromU32BigEndian(value: U32): [U8] {
     ]
 }
 
-/// Four octets, least significant first.
+/// Encodes a `U32` as 4 little-endian bytes.
 export fn fromU32LittleEndian(value: U32): [U8] {
     [
         value.wrapToU8(),
@@ -760,21 +678,19 @@ export fn fromU32LittleEndian(value: U32): [U8] {
     ]
 }
 
-/// Two octets, most significant first. This is the width every length-prefixed
-/// record format uses, so it is here beside the other two.
+/// Encodes a `U16` as 2 big-endian bytes.
 export fn fromU16BigEndian(value: U16): [U8] {
     let v = value.toI64();
     [(v / 256).wrapToU8(), v.wrapToU8()]
 }
 
-/// Two octets, least significant first.
+/// Encodes a `U16` as 2 little-endian bytes.
 export fn fromU16LittleEndian(value: U16): [U8] {
     let v = value.toI64();
     [v.wrapToU8(), (v / 256).wrapToU8()]
 }
 
-/// The `U16` the two octets at `at` spell, most significant first, or `.None` if
-/// there are not two of them.
+/// Reads a big-endian `U16` at `at`, or `.None` if fewer than 2 bytes remain.
 export fn toU16BigEndian(bytes: [U8], at: Int): Option<U16> {
     match ((bytes.get(at), bytes.get(at + 1))) {
         (.Some(high), .Some(low)) => {
@@ -784,7 +700,7 @@ export fn toU16BigEndian(bytes: [U8], at: Int): Option<U16> {
     }
 }
 
-/// The same two octets read least significant first.
+/// Reads a little-endian `U16` at `at`, or `.None` if fewer than 2 bytes remain.
 export fn toU16LittleEndian(bytes: [U8], at: Int): Option<U16> {
     match ((bytes.get(at), bytes.get(at + 1))) {
         (.Some(low), .Some(high)) => {
@@ -794,8 +710,7 @@ export fn toU16LittleEndian(bytes: [U8], at: Int): Option<U16> {
     }
 }
 
-/// The `U64` the eight octets at `at` spell, most significant first, or `.None`
-/// if there are not eight of them — never a truncated reading.
+/// Reads a big-endian `U64` at `at`, or `.None` if fewer than 8 bytes remain.
 export fn toU64BigEndian(bytes: [U8], at: Int): Option<U64> {
     match ((toU32BigEndian(bytes, at), toU32BigEndian(bytes, at + 4))) {
         (.Some(high), .Some(low)) => {
@@ -805,7 +720,7 @@ export fn toU64BigEndian(bytes: [U8], at: Int): Option<U64> {
     }
 }
 
-/// The same eight octets read least significant first.
+/// Reads a little-endian `U64` at `at`, or `.None` if fewer than 8 bytes remain.
 export fn toU64LittleEndian(bytes: [U8], at: Int): Option<U64> {
     match ((toU32LittleEndian(bytes, at), toU32LittleEndian(bytes, at + 4))) {
         (.Some(low), .Some(high)) => {
@@ -815,7 +730,7 @@ export fn toU64LittleEndian(bytes: [U8], at: Int): Option<U64> {
     }
 }
 
-/// Four octets at `at`, most significant first.
+/// Reads a big-endian `U32` at `at`, or `.None` if fewer than 4 bytes remain.
 export fn toU32BigEndian(bytes: [U8], at: Int): Option<U32> {
     match ((bytes.get(at), bytes.get(at + 1), bytes.get(at + 2), bytes.get(at + 3))) {
         (.Some(a), .Some(b), .Some(c), .Some(d)) => {
@@ -830,7 +745,7 @@ export fn toU32BigEndian(bytes: [U8], at: Int): Option<U32> {
     }
 }
 
-/// Four octets at `at`, least significant first.
+/// Reads a little-endian `U32` at `at`, or `.None` if fewer than 4 bytes remain.
 export fn toU32LittleEndian(bytes: [U8], at: Int): Option<U32> {
     match ((bytes.get(at), bytes.get(at + 1), bytes.get(at + 2), bytes.get(at + 3))) {
         (.Some(a), .Some(b), .Some(c), .Some(d)) => {
@@ -859,30 +774,29 @@ export fn toU32LittleEndian(bytes: [U8], at: Int): Option<U32> {
 // `[U8]` name `Allocator`**, because `[T].slice` copies.
 
 derive Equal, Show for Reader;
-/// A position in a run of octets: the octets, and how far in.
+/// Immutable cursor over a byte slice.
 export struct Reader {
     export bytes: [U8],
     export at: Int,
 }
 
-/// A reader positioned at the first octet.
+/// Creates a `Reader` at index `0`.
 export fn reader(bytes: [U8]): Reader {
     Reader { bytes: bytes, at: 0 }
 }
 
-/// A reader positioned at `at`, for a frame whose header some other decoder
-/// already read.
+/// Creates a `Reader` starting at index `at`.
 export fn readerAt(bytes: [U8], at: Int): Reader {
     Reader { bytes: bytes, at }
 }
 
 impl Reader {
-    /// Whether every octet has been read.
+    /// Returns `true` if the cursor has reached the end.
     export fn isDone(self): Bool {
         self.at >= self.bytes.length()
     }
 
-    /// The next octet, and the reader after it.
+    /// Reads the next byte and returns it with the advanced reader.
     ///
     /// ```buri run
     /// from "core/bytes" import * as bytes;
@@ -916,16 +830,13 @@ impl Reader {
         }
     }
 
-    /// The varint beginning here, and the reader just past it.
+    /// Reads a varint and returns it with the advanced reader.
     export fn takeVarint(self): Result<(Int, Reader), DecodeError> {
         let (value, next) = readVarint(self.bytes, self.at)?;
         .Ok((value, Reader { ..self, at: next }))
     }
 
-    /// The next `n` octets, copied.
-    ///
-    /// A negative `n`, or one that runs off the end, is an error at the index
-    /// the read began.
+    /// Reads and copies the next `n` bytes. Fails if `n < 0` or past the end.
     export fn takeSlice<C: Allocator>(
         self,
         ctx: C,
@@ -939,11 +850,7 @@ impl Reader {
         }
     }
 
-    /// A varint length, then that many octets — the framing `core/proto`'s
-    /// length-delimited wire type uses.
-    ///
-    /// The error index is where the *frame* began rather than where its body
-    /// did.
+    /// Reads a varint length prefix followed by that many bytes. Reports errors at the frame start.
     export fn takeFramed<C: Allocator>(
         self,
         ctx: C,

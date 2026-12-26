@@ -1,7 +1,6 @@
 # Methods, and traits as interfaces
 
-You declare a method **inside an `impl` block for its type**, with `self` as its
-first parameter:
+Declare methods inside an `impl` block in the type's defining module, with `self` as the first parameter.
 
 ```buri
 # struct Square {
@@ -16,22 +15,17 @@ impl Square {
 }
 ```
 
-`x.f(a)` looks `f` up among the methods of `x`'s type, which live only in that
-type's **defining module**. There's no dispatch and no vtable: the name resolves
-through the type instead of through scope, so a type's operations travel with
-it.
+Method calls like `x.f(a)` resolve statically on `x`'s type, so importing a type brings its methods into scope automatically:
 
 ```buri repo=cli/tests/example
-from "//lib/money" import { Cents }; // the type, not `add` or `isZero`
+from "//lib/money" import { Cents };
 
 fn settles(owed: Cents, paid: Cents): Bool {
-    owed.add(paid).isZero() // both resolve with no further imports
+    owed.add(paid).isZero() // resolves without importing `add` or `isZero`
 }
 ```
 
-A **trait is an interface**, and conformance is **nominal**: a type satisfies it
-only where an `impl` or `derive` says so, never by shape. The prelude declares
-`Ordered`:
+Traits define nominal interfaces. The prelude declares `Ordered`:
 
 ```buri sig
 trait Ordered {
@@ -39,7 +33,7 @@ trait Ordered {
 }
 ```
 
-A type conforms in one of two ways:
+Satisfy a trait with `derive` or an `impl Trait for Type` block:
 
 ```buri
 # struct Version(Int);
@@ -48,23 +42,15 @@ A type conforms in one of two ways:
 struct Playlist(Int);
 
 impl Ordered for Version {
-    // supplies the methods, checked against the trait
     fn compare(self, other: Version): Order {
         self.0.compare(other.0)
     }
 }
 ```
 
-`impl Type { ... }` declares what the type does on its own; `impl Trait for
-Type { ... }` declares how it fills an interface.
+Each `(trait, type)` pair has at most one implementation in the type's defining module. See [`language/types.md`](../language/types.md) (§5.12) for trait rules and omitted features.
 
-A type has one defining module and conformance is declared, so there is exactly
-one candidate per `(trait, type)`. Coherence, orphan rules and instance search
-don't exist. Blanket impls, associated types, `where` clauses, supertraits and
-trait objects are deliberately absent, because each turns resolution from a
-lookup into a search.
-
-Operators are trait methods, which is what makes newtypes usable:
+Operators dispatch to trait methods, so newtypes can derive arithmetic:
 
 ```buri
 derive Add, Subtract, Ordered, Show for Meters;
@@ -77,5 +63,4 @@ struct Meters(F64);
 # }
 ```
 
-An operator implementation **cannot allocate or perform an effect**, because
-`a + b` has no place to pass a context. An expensive `+` can't be written.
+Operator implementations cannot take a `ctx` parameter, so operators never allocate or perform effects.

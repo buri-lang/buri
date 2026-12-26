@@ -6,7 +6,6 @@ error: there is no schema at `tools/b/missing.schema.json` [unknown-schema]
   |
   = fix: create the schema, or correct the path
 
-    A relative path is read from the directory of the file that holds it, the
-    way a browser resolves a link. A path starting // is read from the
-    repository root.
+    Relative paths resolve from the current file's directory. Paths starting
+    with // resolve from the repository root.
 

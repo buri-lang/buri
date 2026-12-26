@@ -6,10 +6,7 @@ error: `main` takes `NodeHost`, and the web platform hands its entry a `WebHost`
    |
    = fix: take `WebHost`, imported with `from "web" import { WebHost };` — or build this function for node, and give this output an entry of its own
 
-     What to do
-     ──────────
-
-     Take the host of the platform the output names:
+     Take the host type for the target platform:
 
        from "node" import { NodeHost };
 
@@ -17,8 +14,7 @@ error: `main` takes `NodeHost`, and the web platform hands its entry a `WebHost`
            .Ok(())
        }
 
-     A program built for two platforms gives each output an entry of its own,
-     and both delegate to one function that takes ctx:
+     For multiple platforms, give each output its own entry function:
 
        binary {
            outputs: [
@@ -29,12 +25,6 @@ error: `main` takes `NodeHost`, and the web platform hands its entry a `WebHost`
                },
            ]
        }
-
-     Why
-     ───
-
-     Each platform offers different effects, so each declares its own host type.
-     One entry can't take two.
 
 error: `NodeHost` has no field `listen` [unknown-field]
   --> cmd/app/main.buri:19:22

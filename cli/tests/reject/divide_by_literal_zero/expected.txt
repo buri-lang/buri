@@ -6,12 +6,9 @@ error: dividing by a literal zero always aborts [divide-by-zero]
   |
   = fix: divide by a value that isn't zero, or check for zero first
 
-    An integer division by zero aborts the program, so a literal zero divisor is
-    an abort every time the line runs. The same goes for % and for the division
-    functions in core/number and Duration.divide.
-
-    Divide by the value you meant, or check for zero first. A divisor that's
-    only known at run time still aborts when it's zero.
+    This also applies to %, the division functions in core/number, and
+    Duration.divide. Check for zero before dividing if the divisor comes from
+    runtime input.
 
 error: dividing by a literal zero always aborts [divide-by-zero]
  --> cmd/divide_by_literal_zero/main.buri:7:35

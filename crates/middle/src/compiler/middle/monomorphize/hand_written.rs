@@ -952,6 +952,10 @@ impl Monomorphizer<'_> {
     }
 
     /// `[T]`'s method `name` at `Str`, with `Show`'s context.
+    ///
+    /// Note that `impl [Str] { fn join<C: Allocator>(...) }` has only one type
+    /// parameter `[C]`, whereas `impl<T> [T]` methods like `push` and `reverse`
+    /// have two `[T, C]`.
     fn closers_method(&mut self, d: &Deriving, name: &str) -> (FuncIdx, Expr) {
         let (c, ct) = d.ctx.or_ice("`Show` is handed a context");
         let f = self
@@ -960,8 +964,12 @@ impl Monomorphizer<'_> {
             .get(name)
             .copied()
             .or_ice("`[T]` has the method");
-        let str_ty = self.tables().prim(Prim::Str);
-        (self.request(Key::Fn(f, vec![str_ty, ct])), local(c, ct))
+        let targs = if self.tables().fn_info(f).generics.len() == 1 {
+            vec![ct]
+        } else {
+            vec![self.tables().prim(Prim::Str), ct]
+        };
+        (self.request(Key::Fn(f, targs)), local(c, ct))
     }
 
     /// `close.push(ctx, s)`: `s` owed, innermost.

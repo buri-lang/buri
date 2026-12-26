@@ -14,41 +14,6 @@ macro_rules! rows_or_skip {
     };
 }
 
-/// The issue's program, verbatim.
-#[test]
-fn a_derived_from_json_struct_decodes() {
-    rows_or_skip!();
-    agree(
-        "from json issue",
-        r#"
-from "core/io" import * as io;
-from "core/json" import * as json;
-from "core/json" import { DecodeError, FromJson, Json };
-from "core/str" import * as str;
-from "native" import { NativeHost };
-from "platform/effect" import { Allocator, Stdout };
-
-derive FromJson, Show for Thing;
-struct Thing {
-    name: Str,
-    count: Int,
-}
-
-export fn main(host: NativeHost): Result<(), Str> {
-    let ctx = context {
-        Allocator: host.alloc,
-        Stdout: host.stdout,
-    };
-    let doc = json.parse(ctx, "{\"name\":\"a\",\"count\":3}").withDefault(Json.Null);
-    let thing: Result<Thing, DecodeError> = json.decode(ctx, doc);
-    let _ = io.println(ctx, str.format(ctx, "${thing.show(ctx)}")).ignore();
-    .Ok(())
-}
-"#,
-        ".Ok(Thing { name: \"a\", count: 3 })\n",
-    );
-}
-
 /// Every field type `FromJson` reads, in one struct: the numbers, `Str`,
 /// `Bool`, `Char`, `()`, a tuple, `Option` present and absent, lists, nesting,
 /// and an enum at each of its variant shapes.

@@ -380,7 +380,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p target/units
-          cargo test -p buri-rt-tests -p buri -p buri-hash -p buri-stdlib -p buri-docs -p buri-diagnostics -p buri-syntax -p buri-project -p buri-semantics -p buri-verify -p buri-middle -p buri-backend -p buri-js -p buri-stencil -p buri-stdlib-coverage -p buri-compiler-coverage -p website --no-run --message-format=json-render-diagnostics \
+          cargo test -p buri-rt-tests -p buri -p buri-hash -p buri-kernel -p buri-stdlib -p buri-docs -p buri-diagnostics -p buri-syntax -p buri-project -p buri-semantics -p buri-verify -p buri-middle -p buri-backend -p buri-js -p buri-stencil -p buri-stdlib-coverage -p buri-compiler-coverage -p website --lib --bins --tests --no-run --message-format=json-render-diagnostics \
             | jq -r 'select(.profile.test == true) | .executable | select(. != null)' > target/units.txt
           test -s target/units.txt
           slowest="$(grep -E '/language-[0-9a-f]+$' target/units.txt)"
@@ -530,7 +530,7 @@ jobs:
         run: |
           set -euo pipefail
           npm install -g tree-sitter-cli
-          cargo build -p buri --example parse_verdicts
+          cargo build -p buri --bin buri --example parse_verdicts
           (cd editors/tree-sitter-buri && ./check.sh)
           (cd editors/tree-sitter-buri-build && ./check.sh)
       - uses: ./.github/actions/build-cache
@@ -635,12 +635,10 @@ jobs:
       - uses: ./.github/actions/build-cache
         with:
           step: restore
-      - run: nix develop .#perf -c cargo bench -p buri --bench compiler -- --goals=count --size=ci,monorepo-ci
-      # The instruction-count gate's aarch64 half:
-      # the runtime benchmark's stencil build and the runtime kernels' release
-      # and dev builds, counted twice.
-      - if: always()
-        run: nix develop .#perf -c cargo bench -p buri --features backend-llvm --bench instructions -- --runs=2
+      # Run both perf gates inside a single `nix develop .#perf` evaluation so
+      # the shell is only evaluated once; the instruction-count gate still runs
+      # even if `goals` fails.
+      - run: nix develop .#perf -c bash -uo pipefail -c 'status=0; cargo bench -p buri --bench compiler -- --goals=count --size=ci,monorepo-ci || status=$?; cargo bench -p buri --features backend-llvm --bench instructions -- --runs=2 || status=$?; exit "$status"'
       - *prune
       - uses: ./.github/actions/build-cache
         with:
@@ -828,10 +826,7 @@ jobs:
       - uses: DeterminateSystems/nix-installer-action@v23
         with:
           determinate: false
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: .bun-version
-      # The build cache, as in the `test` job.
+      # The build cache, as in the `test` job. `.#coverage` already bundles `bun`.
       - uses: ./.github/actions/build-cache
         with:
           step: restore
@@ -893,12 +888,12 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  # The formal development: the build must succeed, the audit must record no
-  # sorryAx, and no proof may contain `sorry`/`admit`.
+  # The formal development: both `formal/` and the Hax-extracted `buri-kernel`
+  # proofs must build cleanly, record no `sorryAx`, and contain no `sorry`/`admit`.
   lean:
     needs: tested
     if: needs.tested.outputs.skip != 'true'
-    timeout-minutes: 30
+    timeout-minutes: 45
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -927,6 +922,30 @@ jobs:
           fi
           if grep -rn 'sorry\|admit' Buri/; then
             echo "::error::sorry or admit appears in formal/Buri/ (listed above)"
+            exit 1
+          fi
+      # Extract `crates/kernel` into Lean 4 on demand with Hax (generated files
+      # stay gitignored) and check all handwritten proofs in `BuriKernel/Verification/`.
+      - shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          rustup toolchain install
+          cargo install --locked --version 0.5.1 cargo-hax
+          cargo hax -C --manifest-path crates/kernel/Cargo.toml ';' into lean
+      - working-directory: crates/kernel/proofs/lean
+        shell: bash
+        run: |
+          lake exe cache get || true
+          lake build BuriKernel
+          lake env lean BuriKernel/Verification/Audit.lean | tee audit.out
+          if grep -q sorryAx audit.out; then
+            echo "::error::a kernel proof depends on sorryAx:"
+            grep sorryAx audit.out
+            exit 1
+          fi
+          if grep -rnE '\bsorry\b|\badmit\b' BuriKernel/Verification/; then
+            echo "::error::sorry or admit appears in crates/kernel/proofs/lean/BuriKernel/Verification/ (listed above)"
             exit 1
           fi
 

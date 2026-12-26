@@ -24,8 +24,7 @@ fn none(): Int {
 }
 ```
 
-`.None` says nothing about `T`, so `T` is `()`, and `()` isn't a `Size`. Name
-the type:
+Specify the type argument:
 
 ```buri
 # trait Size {
@@ -52,5 +51,4 @@ fn none(): Int {
 }
 ```
 
-A bound `()` satisfies needs no type named. `()` is `Equal`, `Ordered`, `Show`,
-`Hash`, `ToJson` and `FromJson`.
+Bounds that `()` satisfies (`Equal`, `Ordered`, `Show`, `Hash`, `ToJson`, `FromJson`) do not need an explicit type.

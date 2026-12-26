@@ -18,6 +18,4 @@ error: expected `,` or `]`, found `443` [textproto-syntax]
  --> lib/deploy/server.txtpb:4:12
 ```
 
-The first thing that does not parse is reported, and nothing after it is
-checked. A scalar takes `:`, a message takes `{ ... }` or `< ... >`, and a list
-separates its values with `,`.
+The parser stops at the first error. Use `:` for scalars, `{ ... }` or `< ... >` for messages, and `,` between list items.

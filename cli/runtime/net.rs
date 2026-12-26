@@ -5681,6 +5681,7 @@ mod tests {
     /// since it reserves its place in `outstanding` before it accepts and the
     /// drain waited for that number to reach zero — so a connection made
     /// afterwards is never answered.
+    #[cfg(not(miri))]
     #[test]
     fn a_drain_answers_the_request_it_took_and_then_stops_the_listener() {
         let plan = ServePlan {
@@ -5765,6 +5766,7 @@ mod tests {
     /// deadline (a drain that returned at once would not have waited for
     /// anything) and it stopped well inside a bound (a drain that ignored its
     /// deadline would sit here until the head deadline thirty seconds away).
+    #[cfg(not(miri))]
     #[test]
     fn a_drain_gives_up_on_a_request_nobody_answers() {
         let plan = ServePlan {
@@ -5846,6 +5848,7 @@ mod tests {
     /// asserted from here, because another row's listener may be open at the
     /// same moment. It is asserted where a process is the unit:
     /// `cli/tests/native`'s signal rows.
+    #[cfg(not(miri))]
     #[test]
     fn a_bound_listener_holds_the_shutdown_signals() {
         let (handle, _port, _handlers) =
@@ -5872,6 +5875,7 @@ mod tests {
     /// is the part a returned closure doesn't prove. What is left holding the
     /// listener is the table and this test. Before #346 the step ended at the
     /// dial, with the thread on its way out of `accept(2)` beside it.
+    #[cfg(not(miri))]
     #[test]
     fn a_drains_first_step_ends_with_the_acceptor_thread_gone() {
         let (handle, _port, _handlers) =
@@ -5898,6 +5902,7 @@ mod tests {
     /// **Closing a listener ends its acceptor thread before it returns**, for
     /// [`Listening::stop_acceptor`]'s reason: a program whose last port closes
     /// may end the moment `close` answers.
+    #[cfg(not(miri))]
     #[test]
     fn closing_a_listener_ends_its_acceptor_thread() {
         let (handle, _port, _handlers) =
@@ -5918,6 +5923,7 @@ mod tests {
     /// **A signal's drain settles once no acceptor thread is running**, and
     /// not before: settling is what lets a second signal end the process, and
     /// a process ended beside a thread on its way out is #346's leak.
+    #[cfg(not(miri))]
     #[test]
     fn a_signals_drain_settles_once_every_acceptor_thread_has_ended() {
         let listeners: Vec<(i64, Arc<Listening>)> = (0..2)
@@ -6001,6 +6007,7 @@ mod tests {
     /// a `&[u8]`, because what is being checked is the *read loop* as much as
     /// the parse: a head that arrives in two writes, a `content-length` body
     /// that arrives after it, and a deadline on both.
+    #[cfg(not(miri))]
     #[test]
     fn a_request_is_read_off_a_socket_whole() {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
@@ -6074,6 +6081,7 @@ mod tests {
         status
     }
 
+    #[cfg(not(miri))]
     #[test]
     fn the_acceptor_answers_a_request_it_cannot_serve() {
         assert_eq!(refused_status(b"not a request line\r\n\r\n", 1024), 400);
@@ -6187,6 +6195,7 @@ mod tests {
     /// deadlines on the exchange, and a joined writer thread — for the reason
     /// `cli/tests/native/runtime.rs` states about its own mirror of this: a
     /// server test that could hang is a suite that runs until CI kills it.
+    #[cfg(not(miri))]
     #[test]
     fn a_bound_listener_answers_one_request_and_then_says_it_is_closed() {
         let (handle, port, _handlers) = bind(
@@ -6270,6 +6279,7 @@ mod tests {
     /// This is the knob every test in this repository sets, and it is the one
     /// that makes a server testable at all: without it the accept below waits
     /// for a client that is never coming.
+    #[cfg(not(miri))]
     #[test]
     fn an_idle_listener_gives_up_when_it_was_told_to() {
         let (handle, port, _handlers) =
@@ -6310,6 +6320,7 @@ mod tests {
     /// every time and the new code passes every time. [`deadlines`] is where the
     /// property is established and where the whole of that story is written
     /// down.
+    #[cfg(not(miri))]
     #[test]
     fn a_client_that_pauses_before_writing_is_still_framed() {
         let (handle, port, _handlers) = bind(
@@ -6434,6 +6445,7 @@ mod tests {
     /// `listenBind` has no argument left to carry a preference — so the value of
     /// this constant being a *constant* is what lets a test assert that fifty
     /// requests overlap. [`MAX_HANDLERS`] says why it is sixty-four.
+    #[cfg(not(miri))]
     #[test]
     fn a_bind_answers_the_handler_count_it_will_host() {
         let (handle, _port, handlers) =
@@ -6458,6 +6470,7 @@ mod tests {
     /// Every wait is bounded — an idle deadline on the listener, socket
     /// deadlines on every exchange, a bounded barrier, and every thread joined —
     /// which is the rule this file's other server cases already state.
+    #[cfg(not(miri))]
     #[test]
     fn eight_workers_hold_eight_requests_at_once() {
         const WORKERS: usize = 8;
@@ -6549,6 +6562,7 @@ mod tests {
     /// because a thread that never exits is a leak rather than a failure; what
     /// asserts it is `a_bound_listener_answers_one_request_and_then_says_it_is_closed`
     /// finishing under a test binary that joins its threads at exit.
+    #[cfg(not(miri))]
     #[test]
     fn closing_a_listener_wakes_the_workers_blocked_on_it() {
         let (handle, _port, _handlers) =
@@ -6577,6 +6591,7 @@ mod tests {
     /// This is the case the counter moved for: while `served` was incremented at
     /// the response, four workers could each take a request before any of them
     /// answered, and a server told to answer one question answered four.
+    #[cfg(not(miri))]
     #[test]
     fn a_limit_of_one_hands_out_one_request_however_many_workers_wait() {
         let (handle, port, _handlers) = bind(

@@ -6,10 +6,8 @@ error: this list of styles is not statically known, and `On` and `At` exist only
    |
    = fix: write the value out, or make it a module-level `let`, or apply it outside the `On`/`At`, where it can be an inline style
 
-     A style the compiler can't evaluate usually falls back to an inline style,
-     where Computed already lives. On and At can't: :hover and @media have no
-     inline form. They exist only as stylesheet rules, which the compiler writes
-     at compile time.
+     CSS :hover and @media rules have no inline form, so the compiler must
+     evaluate styles inside On and At at compile time.
 
 error: which state or screen this applies to is not statically known [style-not-static]
   --> cmd/ui_style_on_a_parameter/main.buri:17:3

@@ -12,12 +12,8 @@ error: `/etc/hosts` is not in this repository [needs-outside-repository]
  --> lib/wire/BUILD.buri:3:9
 ```
 
-A tool's `check` or `generate` answers with the files it `needs`, and gets them
-back in `files` on its next call. Each is a repository path:
+List only repository paths in `needs`; absolute paths, URLs, and paths escaping the repository are rejected:
 
 ```text
 needs: ["//schemas/regions.json", "lib/wire/extra.txt"]
 ```
-
-An absolute path, a URL, or a path that climbs out of the repository is
-refused.

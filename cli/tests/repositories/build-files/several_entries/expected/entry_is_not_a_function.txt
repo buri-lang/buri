@@ -8,12 +8,6 @@ error: //cmd/both exports no `Page` [unknown-entry-function]
   = `main.buri` exports: main, mainForNode
   = fix: export `Page` from its `main.buri`, or point this output at a function it does export
 
-    What to do
-    ──────────
-
-    Export the function the output names, or name one the binary already
-    exports.
-
     For example:
 
       from "node" import { NodeHost };
@@ -39,11 +33,5 @@ error: //cmd/both exports no `Page` [unknown-entry-function]
           ]
       }
 
-    Why
-    ───
-
-    The build file names the function and main.buri declares it, so the two can
-    disagree. The error lists what main.buri does export, and names a near miss:
-    "if you meant fetch, use that". An output with no entries enters through
-    main, and a binary without one is missing-main.
+    An output without an entries field defaults to main.
 

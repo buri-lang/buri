@@ -6,6 +6,5 @@ error: `?` on an `Option` needs an `Option` return type, not `Result<Int, Str>` 
   |
   = fix: return an `Option` from this function, or turn absence into an error with `.okOr(e)?`
 
-    ? returns the error early, so the function has to be able to return one.
     Return a Result, or handle the error in place with match or withDefault.
 

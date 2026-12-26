@@ -764,6 +764,7 @@ mod tests {
     /// egress blackholed has and a developer's laptop does not — and the bound
     /// has to be provable on both. What is under test is [`within`]: the caller
     /// stops waiting even though the work has not stopped working.
+    #[cfg(not(miri))]
     #[test]
     fn a_step_that_never_finishes_ends_at_the_deadline() {
         let start = Instant::now();
@@ -929,6 +930,7 @@ mod tests {
     /// to be true on all of them: `fetch` comes back, and it comes back when
     /// this client's deadline says so rather than when the kernel's own connect
     /// timeout does, which on this platform is over a minute.
+    #[cfg(not(miri))]
     #[test]
     fn a_dial_that_goes_nowhere_ends_at_the_deadline() {
         let start = Instant::now();
@@ -976,6 +978,7 @@ mod tests {
     /// everything would pass the first assertion alone. Both go through
     /// [`bound`], so this is the milliseconds a caller asked for reaching a real
     /// exchange rather than a number read and dropped.
+    #[cfg(not(miri))]
     #[test]
     fn a_server_that_accepts_and_never_answers_ends_at_the_caller_bound() {
         use std::io::{Read, Write};
@@ -1069,6 +1072,7 @@ mod tests {
 
     /// And the bound is the one the exchange actually runs under, rather than a
     /// number that is read and dropped.
+    #[cfg(not(miri))]
     #[test]
     fn a_bound_a_caller_asked_for_is_the_deadline_the_dial_uses() {
         let start = Instant::now();

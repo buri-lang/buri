@@ -7,9 +7,10 @@ error: `Int` does not implement `Clock` [missing-impl]
    = `Int` implements `Add`, `Bounded`, `Checked`, `Divide`, `Equal`, `Hash`, `Multiply`, `Negate`, `Ordered`, `Remainder`, `Saturating`, `Show`, `Subtract` and `Wrapping`, but not `Clock`
    = fix: `Int` comes from `core/number`, which leaves out `Clock`: `buri docs core/number` says what to use instead
 
-     A context binding and a bound both ask for an impl. Having the right
-     methods isn't enough: a type conforms only once an impl says so. That's why
-     a test double is a struct plus an impl block.
+     Write an explicit impl block for the trait or effect. Matching method
+     signatures alone do not satisfy a bound.
+
+     Toolchain types follow the same rule:
 
 error: this block is missing its closing `}` [unclosed-delimiter]
   --> lib/fixtures/testing/lib.buri:14:15
@@ -24,10 +25,6 @@ error: this block is missing its closing `}` [unclosed-delimiter]
   |
   = fix: write `}}` here
 
-    An unclosed construct claims the next closer it meets, and every error after
-    that would be about the miscount. Naming the opener stops that cascade.
-
-    Where an unclosed block ends is the parser's guess, so this is the only
-    error you get about it. The editor still completes and hovers the names
-    bound inside, but nothing else in it is reported until you close it.
+    Close the delimiter first, since the compiler suppresses further errors
+    inside an unclosed block.
 

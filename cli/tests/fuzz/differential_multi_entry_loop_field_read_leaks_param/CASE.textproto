@@ -1,0 +1,3 @@
+doc:    "Found by the type-directed differential fuzzer: in a merged multi-entry mutual tail-call loop where one entry reads only a scalar field of an owned parameter (`rec.flag`), `middle::rc::Scan::inline_read` skipped tracking liveness and drops for that parameter assuming unread entries drop it on entry. Multi-entry loops do not balance entries and only drop unread parameters at entry 0, leaking one heap block per iteration. Fixed by excluding function parameters from `scan.plain` in native multi-entry loops."
+property: "differential"
+status: FIXED

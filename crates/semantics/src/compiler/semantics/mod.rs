@@ -10,6 +10,7 @@
 //! `typed` is the output — the tree `middle` and `backend` consume.
 
 pub mod builtins;
+pub mod cert;
 pub mod consteval;
 pub mod crossing;
 pub mod decorative;

@@ -11,9 +11,7 @@ reproduction: none
 error: `load` is declared by `//platform/kit` with no body, so there is nothing to call [platform-declaration-called]
 ```
 
-An entry's declaration is the signature a platform calls. The program fills it
-with a function of its own, named in its `BUILD.buri`, and calls that function
-directly when it needs to:
+Bind the entry to your own function in `BUILD.buri` and call that function directly:
 
 ```text
 binary {

@@ -131,13 +131,13 @@ pub fn cap() -> Duration {
 
 /// The processor time a healthy tree never reaches: twenty minutes. The most
 /// any child used in a full local run was 135 s, an LLVM `--release` build.
-const WORK: Duration = Duration::from_secs(20 * 60);
+pub(crate) const WORK: Duration = Duration::from_secs(20 * 60);
 
 /// The memory a healthy tree never holds at once: 4 GiB, or 512 MiB a core
 /// where that is more. The most any child held in a full local run was
 /// 1.3 GiB, the same build, on twelve cores; a build's memory grows with its
 /// parallelism.
-fn memory() -> u64 {
+pub(crate) fn memory() -> u64 {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     u64::try_from(cores)
         .unwrap_or(u64::MAX)
@@ -147,12 +147,12 @@ fn memory() -> u64 {
 
 /// How much more work and memory a tree under Valgrind may use: it runs a
 /// program tens of times slower, and keeps a shadow of its memory.
-const VALGRIND: (u32, u64) = (20, 4);
+pub(crate) const VALGRIND: (u32, u64) = (20, 4);
 
 /// The machine's physical memory, where the host says. No ceiling goes past
 /// half of it: Valgrind's 16 GiB on a 16 GB runner let a swelling child kill
 /// the runner first, which left no log at all (run 48205813999).
-fn machine() -> Option<u64> {
+pub(crate) fn machine() -> Option<u64> {
     #[cfg(target_os = "macos")]
     const NAMES: (i32, i32) = (200, 29);
     #[cfg(not(target_os = "macos"))]
@@ -233,7 +233,7 @@ impl Bounds {
 ///
 /// A fraction of the cap rather than a constant, so that a test which moves the
 /// cap moves this with it and a short cap stays reachable.
-fn busy_enough(cap: Duration) -> Duration {
+pub(crate) fn busy_enough(cap: Duration) -> Duration {
     cap / 100
 }
 
@@ -250,16 +250,16 @@ fn sample_every(cap: Duration) -> Duration {
 }
 
 /// When the child was last seen alive, and what it had spent by then.
-struct Progress {
+pub(crate) struct Progress {
     /// The last moment the tree was runnable or its processor time moved.
-    at: Instant,
+    pub(crate) at: Instant,
     /// The time reading taken at that moment. `None` until the first one, and
     /// on a host that will not answer.
-    spent: Option<Duration>,
+    pub(crate) spent: Option<Duration>,
     /// Whether the last reading found anything runnable, for the report.
-    runnable: bool,
+    pub(crate) runnable: bool,
     /// When to read again.
-    next: Instant,
+    pub(crate) next: Instant,
 }
 
 impl Progress {
@@ -277,7 +277,7 @@ impl Progress {
     /// reading of the word, and treating it as silence would kill a build for
     /// finishing a subprocess. And a first reading is not evidence of anything,
     /// so it starts the clock rather than running against it.
-    fn note(&mut self, now: Instant, reading: Option<Look>, busy: Duration) {
+    pub(crate) fn note(&mut self, now: Instant, reading: Option<Look>, busy: Duration) {
         let Some(look) = reading else { return };
         self.runnable = look.runnable;
         let moved = look.runnable
@@ -425,8 +425,10 @@ fn launched(
     child: &mut Child,
     exited: &mut impl FnMut(&mut Child) -> std::io::Result<Option<ExitStatus>>,
 ) {
+    let mut nap = Duration::from_micros(200);
     while !has_run(child.id()) && matches!(exited(child), Ok(None)) {
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(nap);
+        nap = (nap * 2).min(Duration::from_millis(10));
     }
 }
 
@@ -732,7 +734,11 @@ fn forget(pid: u32) {
 pub struct Pipe(Option<(Said, std::thread::JoinHandle<Option<std::io::Error>>)>);
 
 impl Pipe {
-    fn of<R: Read + Send + 'static>(pid: u32, name: &'static str, stream: Option<R>) -> Self {
+    pub(crate) fn of<R: Read + Send + 'static>(
+        pid: u32,
+        name: &'static str,
+        stream: Option<R>,
+    ) -> Self {
         Self(stream.map(|mut stream| {
             let said = Said::default();
             {
@@ -1417,320 +1423,4 @@ fn reading(_pid: u32) -> Option<Look> {
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn tree(pid: u32) -> Vec<u32> {
     vec![pid]
-}
-
-/// The cap, proved to fire on a child that will certainly not answer, and
-/// proved not to on one that is working.
-///
-/// A gate that has never been seen to fire is a gate nobody can tell from a
-/// no-op — which is the whole lesson of the file this module replaced. So:
-/// `sleep 600` under a cap of a fifth of a second, and the progress rule fed by
-/// hand. Every test here is fast and deterministic, and the set costs a fifth
-/// of a second in each of the thirteen binaries that include this harness — so
-/// the halves that need a real busy process live in `ci.rs`, which is one
-/// binary, and are named from `work_is_a_reading_that_moved` below.
-#[cfg(test)]
-mod hang_tests {
-    use super::*;
-
-    /// A child's output that could not be read is a failure that says why,
-    /// not output that reads as empty.
-    #[test]
-    #[should_panic(expected = "reading a child's output failed after 2 bytes: bad descriptor")]
-    fn a_failed_read_of_a_childs_output_says_so() {
-        struct Failing(bool);
-        impl Read for Failing {
-            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-                if std::mem::replace(&mut self.0, true) {
-                    return Err(std::io::Error::other("bad descriptor"));
-                }
-                buf[..2].copy_from_slice(b"hi");
-                Ok(2)
-            }
-        }
-        Pipe::of(0, "stdout", Some(Failing(false))).take();
-    }
-
-    #[test]
-    fn the_cap_fires_and_names_what_it_killed() {
-        let mut child = std::process::Command::new("sleep")
-            .arg("600")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("`sleep` is on PATH");
-        let id = child.id();
-        let fired = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            wait_capped(&mut child, "sleep 600", Duration::from_millis(200))
-        }));
-
-        let panic = fired.expect_err("a child that sleeps for ten minutes outlives a 200ms cap");
-        let said = panic
-            .downcast_ref::<String>()
-            .map(String::as_str)
-            .or_else(|| panic.downcast_ref::<&str>().copied())
-            .unwrap_or("");
-        assert!(
-            said.contains("the hang cap fired") && said.contains("sleep 600"),
-            "the cap fired and did not say what it killed: {said:?}"
-        );
-        assert!(
-            said.contains("the_cap_fires_and_names_what_it_killed"),
-            "the cap fired and did not name the test it fired in, which is the one thing a \
-             job-level timeout cannot do: {said:?}"
-        );
-        // Where it was waiting, for a hang nobody can look at again.
-        let waiting = if cfg!(target_os = "macos") {
-            "nanosleep"
-        } else {
-            "system call"
-        };
-        assert!(
-            said.contains(&format!("process {id}, `")) && said.contains(waiting),
-            "the cap fired and did not say where `sleep` was waiting: {said:?}"
-        );
-
-        // Killed, not merely abandoned: `wait_capped` reaps the child before it
-        // panics, so a second `wait` here would have nothing to reap. What is
-        // asserted instead is that the process id is gone.
-        let alive = std::process::Command::new("kill")
-            .args(["-0", &id.to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .expect("`kill` is on PATH");
-        assert!(
-            !alive.success(),
-            "the cap fired and left process {id} running"
-        );
-    }
-
-    /// A command run under Valgrind gets Valgrind's ceilings, whether or not
-    /// the environment asks for a tool: the Valgrind tool's own rerun
-    /// command doesn't set it.
-    #[test]
-    fn a_command_under_valgrind_gets_valgrinds_ceilings() {
-        let cap = Duration::from_secs(1);
-        let under = Bounds::of(&std::process::Command::new("/usr/bin/valgrind"), cap);
-        let half = machine().map_or(u64::MAX, |m| m / 2);
-        assert_eq!(under.memory, (memory() * VALGRIND.1).min(half));
-        assert_eq!(under.work, WORK * VALGRIND.0);
-        assert_eq!(under.idle, cap);
-    }
-
-    /// No tree may hold more than half the machine, so a swelling one is
-    /// killed by name before it takes the runner, and its log, with it.
-    #[test]
-    fn no_ceiling_lets_a_tree_hold_more_than_half_the_machine() {
-        let machine = machine().expect("the host says how much memory it has");
-        let cap = Duration::from_secs(1);
-        for (which, bounds) in [
-            (
-                "standard",
-                Bounds::of(&std::process::Command::new("buri"), cap),
-            ),
-            (
-                "Valgrind's",
-                Bounds::of(&std::process::Command::new("/usr/bin/valgrind"), cap),
-            ),
-        ] {
-            assert!(
-                bounds.memory <= machine / 2,
-                "the {which} ceiling is {} MiB on a machine of {} MiB",
-                bounds.memory >> 20,
-                machine >> 20
-            );
-        }
-    }
-
-    /// A zero cap fires however fast the child is. Here the child has already
-    /// exited before the wait begins, which is the race a fast `buri build`
-    /// used to win.
-    #[test]
-    fn a_zero_cap_fires_on_a_child_that_has_already_exited() {
-        let mut child = std::process::Command::new("true")
-            .spawn()
-            .expect("`true` is on PATH");
-        exited_unreaped(child.id());
-        let verdict = watch(&mut child, "true", Bounds::idle(Duration::ZERO))
-            .expect_err("a zero cap let a child through");
-        assert!(
-            verdict.verdict().contains("was killed"),
-            "{}",
-            verdict.verdict()
-        );
-    }
-
-    /// Blocks until `pid` has exited, leaving it for its parent to reap.
-    fn exited_unreaped(pid: u32) {
-        // `waitid(P_PID, pid, &info, WEXITED | WNOWAIT)`.
-        unsafe extern "C" {
-            fn waitid(idtype: i32, id: u32, info: *mut u64, options: i32) -> i32;
-        }
-        const P_PID: i32 = 1;
-        #[cfg(target_os = "macos")]
-        const OPTIONS: i32 = 0x04 | 0x20;
-        #[cfg(not(target_os = "macos"))]
-        const OPTIONS: i32 = 0x04 | 0x0100_0000;
-        let mut info = [0u64; 32];
-        assert_eq!(
-            unsafe { waitid(P_PID, pid, info.as_mut_ptr(), OPTIONS) },
-            0,
-            "waitid failed"
-        );
-    }
-
-    /// A child that answers is waited for, not capped, and its status comes
-    /// back — the other half of the claim, and the one every invocation in
-    /// this suite depends on.
-    #[test]
-    fn a_child_that_answers_is_left_alone() {
-        let mut cmd = std::process::Command::new("echo");
-        cmd.arg("hello");
-        let out = capped_output(cmd, "echo hello", cap());
-        assert!(out.status.success());
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hello");
-    }
-
-    /// **The rule the cap turns on, with the machine taken out of it.**
-    ///
-    /// Runnable is enough on its own; otherwise a reading that rose by the
-    /// threshold is work, one that stood still is not, and one that *fell* is a
-    /// descendant exiting, which is work too. Fed by hand rather than by a
-    /// process, because every version of this fed by a real one has been a
-    /// flake: a spinning child can go a fifth of a second without a tick on a
-    /// loaded runner, and on macOS its counters can lag by seconds whatever the
-    /// load. `ci.rs` holds the two halves that need real processes — that the
-    /// reading tells a spinner from a sleeper, and that a sleeping tree is
-    /// still killed — and it is one binary rather than thirteen.
-    #[test]
-    fn work_is_a_reading_that_moved() {
-        let cap = Duration::from_secs(300);
-        let busy = busy_enough(cap);
-        assert_eq!(busy, Duration::from_secs(3), "one per cent of five minutes");
-        let asleep = |spent: u64| {
-            Some(Look {
-                runnable: false,
-                spent: Duration::from_secs(spent),
-                memory: 0,
-            })
-        };
-        let start = Instant::now();
-        let mut progress = Progress {
-            at: start,
-            spent: None,
-            runnable: false,
-            next: start,
-        };
-
-        // The first reading starts the clock rather than running against it.
-        let first = start + Duration::from_secs(1);
-        progress.note(first, asleep(10), busy);
-        assert_eq!(progress.at, first);
-
-        // Two seconds of work in a minute, from a tree that is asleep, is a
-        // hang: the mark stays put.
-        let quiet = first + Duration::from_secs(60);
-        progress.note(quiet, asleep(12), busy);
-        assert_eq!(progress.at, first);
-
-        // And the second that follows it counts, because what a reading is
-        // compared against is the last mark rather than the last reading. A
-        // tree spending a little the whole time is spending it.
-        let later = quiet + Duration::from_secs(60);
-        progress.note(later, asleep(13), busy);
-        assert_eq!(
-            progress.at, later,
-            "13s against a 10s mark is the 3s threshold, exactly"
-        );
-
-        // A sum that fell is a subprocess that finished and took its time with
-        // it. Reading that as silence would kill a build for making progress.
-        let shrunk = later + Duration::from_secs(60);
-        progress.note(shrunk, asleep(1), busy);
-        assert_eq!(progress.at, shrunk);
-
-        // A host that will not say leaves the clock alone, so the cap falls
-        // back to the wall clock it was before any of this.
-        progress.note(shrunk + Duration::from_secs(60), None, busy);
-        assert_eq!(progress.at, shrunk);
-    }
-
-    /// **A runnable tree is working, whatever the clock says about it.**
-    ///
-    /// The half the processor-time rule cannot state, and the one that
-    /// separates a starved machine from a stuck build: a thread queued for a
-    /// core is runnable at nought per cent of one, so a reading that says
-    /// "runnable" moves the mark whether the time moved or not.
-    #[test]
-    fn a_runnable_tree_is_never_stuck() {
-        let cap = Duration::from_secs(300);
-        let busy = busy_enough(cap);
-        let start = Instant::now();
-        let mut progress = Progress {
-            at: start,
-            spent: None,
-            runnable: false,
-            next: start,
-        };
-
-        // A first reading, and then an hour of a tree that is runnable and has
-        // spent nothing at all — which is what a starved spinner looks like,
-        // and what a mac's lagging counters make an ordinary one look like.
-        progress.note(
-            start,
-            Some(Look {
-                runnable: false,
-                spent: Duration::ZERO,
-                memory: 0,
-            }),
-            busy,
-        );
-        for minute in 1..=60 {
-            let now = start + Duration::from_secs(60 * minute);
-            progress.note(
-                now,
-                Some(Look {
-                    runnable: true,
-                    spent: Duration::ZERO,
-                    memory: 0,
-                }),
-                busy,
-            );
-            assert_eq!(
-                progress.at, now,
-                "a runnable tree was left behind by the clock"
-            );
-        }
-
-        // The moment it stops being runnable and stops spending, the mark stops
-        // moving — and the cap is what fires on that.
-        let asleep = start + Duration::from_secs(60 * 61);
-        progress.note(
-            asleep,
-            Some(Look {
-                runnable: false,
-                spent: Duration::ZERO,
-                memory: 0,
-            }),
-            busy,
-        );
-        assert_eq!(progress.at, start + Duration::from_secs(60 * 60));
-    }
-
-    /// The default is the period the deleted `nextest.toml` named, and the
-    /// override is read rather than remembered.
-    ///
-    /// Both arms assert. A test that returned quietly when the variable is set
-    /// would be a skip, and this repository has a name for those.
-    #[test]
-    fn the_default_cap_is_the_period_the_deleted_config_named() {
-        match std::env::var("BURI_HANG_SECS") {
-            Err(_) => assert_eq!(cap(), Duration::from_secs(300)),
-            Ok(text) => {
-                let secs: u64 = text.trim().parse().expect("BURI_HANG_SECS is a number");
-                assert_eq!(cap(), Duration::from_secs(secs));
-            }
-        }
-    }
 }

@@ -126,6 +126,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/macos-toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: nightly-pgo-instrument-aarch64-apple-darwin
       - name: build the instrumented compiler
         run: sh .github/pgo.sh aarch64-apple-darwin instrument
       - uses: actions/upload-artifact@v7
@@ -151,6 +154,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/macos-toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: nightly-pgo-train-aarch64-apple-darwin
       # What ci.yml's test job has, so the suites run as far as they do there
       # and the profile covers that much. LLVM 21 is the one keg left here.
       - uses: ./.github/actions/test-tools

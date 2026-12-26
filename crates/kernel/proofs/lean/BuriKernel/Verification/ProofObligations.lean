@@ -1,0 +1,54 @@
+import BuriKernel.Verification.ExhaustivenessSpec
+import BuriKernel.Verification.ExhaustivenessProofs
+import BuriKernel.Verification.CertSpec
+import BuriKernel.Verification.CertProofs
+import BuriKernel.Verification.DecisionSpec
+import BuriKernel.Verification.DecisionProofs
+import BuriKernel.Verification.RcIrSpec
+import BuriKernel.Verification.RcIrProofs
+import BuriKernel.Verification.LayoutSpec
+import BuriKernel.Verification.LayoutProofs
+import BuriKernel.Verification.LlvmAttrsSpec
+import BuriKernel.Verification.LlvmAttrsProofs
+import BuriKernel.Verification.AsmArm64Spec
+import BuriKernel.Verification.AsmArm64Proofs
+import BuriKernel.Verification.ConstevalSpec
+import BuriKernel.Verification.ConstevalProofs
+import BuriKernel.Verification.CrossingSpec
+import BuriKernel.Verification.CrossingProofs
+import BuriKernel.Verification.GraphSpec
+import BuriKernel.Verification.GraphProofs
+import BuriKernel.Verification.HashingSpec
+import BuriKernel.Verification.HashingProofs
+import BuriKernel.Verification.FuseSpec
+import BuriKernel.Verification.FuseProofs
+import BuriKernel.Verification.InlineSpec
+import BuriKernel.Verification.InlineProofs
+import BuriKernel.Verification.CodecsSpec
+import BuriKernel.Verification.CodecsProofs
+import BuriKernel.Verification.JsMangleSpec
+import BuriKernel.Verification.JsMangleProofs
+import BuriKernel.Verification.TailCallsSpec
+import BuriKernel.Verification.TailCallsProofs
+
+/-!
+# Proof Obligations for `buri-kernel`
+
+`BuriKernel.lean` (generated on demand by Hax) imports this module, so
+`lake build BuriKernel` type-checks every specification and proof below
+against the freshly extracted Rust definitions in `BuriKernel.Extraction`.
+
+- `BuriKernel.Verification.ExhaustivenessSpec` & `ExhaustivenessProofs`:
+  soundness proofs directly on the Hax-extracted Rust exhaustiveness kernel.
+- `BuriKernel.Verification.CertSpec` & `CertProofs`:
+  soundness proofs directly on the Hax-extracted Rust type-certificate,
+  integer-range, primitive-op, concreteness, purity/effect-isolation, and
+  loop-continue checkers, plus first-principles core progress & preservation.
+- `BuriKernel.Verification.DecisionSpec` & `DecisionProofs`:
+  soundness and first-match-wins equivalence proofs directly on the
+  Hax-extracted Rust decision-tree grouping kernel.
+- `BuriKernel.Verification.RcIrSpec` & `RcIrProofs`:
+  memory-safety (no UAF, no double-free, no freeing borrowed values) and
+  zero-leak soundness proofs directly on the Hax-extracted Rust SSA IR
+  ownership/RC verifier.
+-/

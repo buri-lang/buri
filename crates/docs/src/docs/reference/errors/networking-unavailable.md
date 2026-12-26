@@ -10,8 +10,3 @@ reproduction: none
 ```text
 error: this toolchain was built without networking, so `host.HostListen.listen` cannot be compiled [networking-unavailable]
 ```
-
-Your program is fine: a different toolchain compiles it unchanged.
-
-`BURI_RUNTIME_NET=0` turns networking off. A build machine that couldn't reach
-the runtime's dependencies also leaves it out, with a warning in the build log.

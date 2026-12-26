@@ -1083,6 +1083,10 @@ pub struct Infer<'a, 'b> {
     /// How many diagnostics had been reported before this body was looked at.
     /// The parser's own sit below it, so retracting counts from here.
     pub(crate) mark: usize,
+    /// `Tables::ctx_types.len()` when checking of this body began, so
+    /// [`Infer::finish`] resolves every inference variable inside context types
+    /// minted during this body before `self.subst` is cleared.
+    pub(crate) ctx_types_from: usize,
 }
 
 /// The buffers inference fills and empties within one body, kept on the
@@ -1149,6 +1153,7 @@ impl<'a, 'b> Infer<'a, 'b> {
     ) -> Self {
         let role = c.module(module).role;
         let mark = c.diags.items.len();
+        let ctx_types_from = c.tables.ctx_types.len();
         let t = &c.module(module).ast.tree;
         let Scratch {
             subst,
@@ -1191,6 +1196,7 @@ impl<'a, 'b> Infer<'a, 'b> {
             pattern_names,
             broken: Vec::new(),
             mark,
+            ctx_types_from,
         }
     }
 
@@ -1252,6 +1258,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         self.retract_from_broken_blocks();
         let mut expr = expr;
         self.resolve_expr(&mut expr);
+        self.resolve_ctx_types();
         let mut locals = std::mem::take(&mut self.locals);
         locals
             .iter_mut()
@@ -1284,6 +1291,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         for e in exprs {
             self.resolve_expr(e);
         }
+        self.resolve_ctx_types();
         let mut locals = std::mem::take(&mut self.locals);
         locals
             .iter_mut()
@@ -1320,6 +1328,23 @@ impl<'a, 'b> Infer<'a, 'b> {
 
     fn resolve_all(&self, tys: &mut [Ty]) {
         tys.iter_mut().for_each(|t| self.subst.resolve_in_place(t));
+    }
+
+    /// Resolves inference variables left inside `CtxType` bindings that were
+    /// allocated during this body before their field types settled.
+    #[inline]
+    fn resolve_ctx_types(&mut self) {
+        match self.ctx_types_from < self.c.tables.ctx_types.len() {
+            false => {}
+            true => {
+                for cid in self.c.tables.ctx_types.ids().skip(self.ctx_types_from) {
+                    let ctx = self.c.tables.ctx_types.get_mut(cid);
+                    for (_, ty) in ctx.bindings.iter_mut() {
+                        self.subst.resolve_in_place(ty);
+                    }
+                }
+            }
+        }
     }
 
     /// Applies the substitution to every type in a checked body, in place.

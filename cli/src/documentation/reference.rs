@@ -715,9 +715,8 @@ fn trait_or_effect(t: &crate::parsing::flat::Tree, d: &tree::TraitDecl) -> ApiIt
 /// heading rather than on each of the two hundred functions below it. Public
 /// for the website's own module pages, so that the terminal and the site make
 /// the reader the same promise in the same words.
-pub const PURITY: &str = "*Pure* means the function takes no context parameter, so it cannot \
-                          allocate, read, write, or observe anything — the guarantee is the \
-                          absence of an argument rather than an annotation.";
+pub const PURITY: &str = "*Pure* functions take no context parameter. They cannot allocate, \
+                          read, write, or observe external state.";
 
 /// One module as a markdown page.
 pub fn render(m: &ApiModule) -> String {

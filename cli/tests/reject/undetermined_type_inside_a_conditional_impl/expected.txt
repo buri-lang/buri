@@ -7,7 +7,7 @@ error: nothing determines a type that must satisfy `Size` [undetermined-bounded-
    = a type nothing determines is `()`, and `Holder<()>` doesn't satisfy `Size`
    = fix: write the type arguments out, as in `f<Int>(x)`, or annotate the value that should say it
 
-     .None says nothing about T, so T is (), and () isn't a Size. Name the type:
+     Specify the type argument:
 
        struct Box(Int);
 
@@ -21,6 +21,6 @@ error: nothing determines a type that must satisfy `Size` [undetermined-bounded-
            sized<Box>(.None)
        }
 
-     A bound () satisfies needs no type named. () is Equal, Ordered, Show, Hash,
-     ToJson and FromJson.
+     Bounds that () satisfies (Equal, Ordered, Show, Hash, ToJson, FromJson) do
+     not need an explicit type.
 

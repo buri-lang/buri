@@ -7,10 +7,8 @@ error: "platform/host" is importable only by a platform [host-import-outside-pla
   = a production value is authority, and an entry receives it through its host rather than importing it
   = fix: take the platform's host as the entry's parameter, `export fn main(host: NativeHost)`, and bind its fields
 
-    What to do
-    ──────────
-
-    Take the host as the entry's parameter and bind its fields:
+    Bind fields from the entry's host parameter instead, or use
+    platform/effect/testing in tests:
 
       from "core/io" import * as io;
       from "node" import { NodeHost };
@@ -23,8 +21,6 @@ error: "platform/host" is importable only by a platform [host-import-outside-pla
           };
           io.println(ctx, "hello").mapErr(fn(_e) => "could not write")
       }
-
-    A test binds test implementations from platform/effect/testing instead.
 
 warning: `HostFileSystem` is imported but not used [unused-import]
  --> lib/native/lib.buri:5:31

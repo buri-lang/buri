@@ -1,20 +1,7 @@
-//! core/date — the calendar.
+//! Proleptic Gregorian calendar arithmetic, ISO 8601, RFC 3339, and HTTP dates.
 //!
-//! `core/time` is the clock: reading it is an effect, because the answer
-//! depends on when you ask. This module is the arithmetic, and none of it is:
-//! what day of the week 2026-08-15 falls on does not depend on anything, so
-//! every function here is pure except the ones that build a string.
-//!
-//! **There is no timezone database, and there will not be one.** tzdata is
-//! megabytes that change several times a year, and this toolchain ships no data
-//! files. `Zoned` is here instead: a civil date-time and a fixed offset in
-//! minutes. That covers UTC, a stored offset, and arithmetic within one offset.
-//! It does not cover "America/New_York". A page asks the browser instead:
-//! `web/timezone`'s `local` reads an instant at the reader's own offset.
-//!
-//! The conversion between a date and a day number is Howard Hinnant's
-//! `days_from_civil`, which is exact for the proleptic Gregorian calendar over
-//! the whole range of `Int` and uses nothing but integer arithmetic.
+//! Covers civil dates, fixed-offset `Zoned` timestamps, and pure date math without a timezone database.
+//! For local browser offsets, see `web/timezone`.
 //!
 //! ```buri run
 //! from "core/date" import * as date;
@@ -55,18 +42,17 @@ from "platform/effect" import { Allocator };
 from "core/time" export { Duration };
 
 derive Equal, Ordered, Show, Hash for Date;
-/// A civil date. Any year, including negative ones: the calendar is proleptic
-/// Gregorian, so it extends backwards past its own adoption.
+/// Proleptic Gregorian calendar date (supports negative years).
 export struct Date {
     export year: Int,
-    /// 1 to 12.
+    /// Month (`1` to `12`).
     export month: Int,
-    /// 1 to 31, and no more than the month holds.
+    /// Day of month (`1` to `31`).
     export day: Int,
 }
 
 derive Equal, Ordered, Show, Hash for Time;
-/// A time of day, to the millisecond.
+/// Time of day with millisecond precision.
 export struct Time {
     export hour: Int,
     export minute: Int,
@@ -115,8 +101,7 @@ export fn isLeapYear(year: Int): Bool {
     year % 4 == 0 && year % 100 != 0 || year % 400 == 0
 }
 
-/// How many days the month has. Out of range gives zero rather than an error:
-/// the caller is asking about a month that does not exist.
+/// Returns the number of days in `month` of `year`, or `0` if `month` is out of range.
 export fn daysInMonth(year: Int, month: Int): Int {
     if (
         month == 1
@@ -137,8 +122,7 @@ export fn daysInMonth(year: Int, month: Int): Int {
     }
 }
 
-/// A date, if the parts name one. This is the only way to build a `Date`, so
-/// no `Date` value is ever a day the calendar does not have.
+/// Constructs a validated `Date`, or `.None` if the fields do not form a real calendar day.
 export fn date(year: Int, month: Int, day: Int): Option<Date> {
     if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) {
         .None
@@ -169,7 +153,7 @@ export fn time(hour: Int, minute: Int, second: Int, millisecond: Int): Option<Ti
     }
 }
 
-/// Midnight, which every date has.
+/// Returns `date` at `00:00:00.000`.
 export fn midnight(date: Date): DateTime {
     DateTime {
         date: date,
@@ -183,7 +167,7 @@ export fn midnight(date: Date): DateTime {
 // puts the leap day at the end where it does not disturb the arithmetic, then
 // count era by era. Exact, and integer-only.
 
-/// Days from 1970-01-01 to this date. Negative before it.
+/// Returns days since `1970-01-01` (negative for earlier dates).
 export fn toDays(date: Date): Int {
     let y = if (date.month <= 2) { date.year - 1 } else { date.year };
     let era = number.divideFloor(y, 400);
@@ -194,7 +178,7 @@ export fn toDays(date: Date): Int {
     era * 146097 + doe - 719468
 }
 
-/// The inverse.
+/// Converts days since `1970-01-01` to a `Date`.
 export fn fromDays(days: Int): Date {
     let z = days + 719468;
     let era = number.divideFloor(z, 146097);
@@ -208,7 +192,7 @@ export fn fromDays(days: Int): Date {
     Date { year: if (month <= 2) { y + 1 } else { y }, month: month, day: day }
 }
 
-/// 1970-01-01 was a Thursday, which is what anchors this.
+/// Returns the day of the week for `date`.
 export fn weekday(date: Date): Weekday {
     let n = number.remainderEuclidean(toDays(date) + 3, 7);
     if (n == 0) {
@@ -228,7 +212,7 @@ export fn weekday(date: Date): Weekday {
     }
 }
 
-/// 1 on the first of January.
+/// Returns the 1-based day of the year (`1` on January 1).
 export fn dayOfYear(date: Date): Int {
     toDays(date) - toDays(Date { year: date.year, month: 1, day: 1 }) + 1
 }
@@ -238,14 +222,12 @@ impl Date {
         fromDays(toDays(self) + count)
     }
 
-    /// How many days from `self` to `other`, negative if `other` is earlier.
+    /// Returns days from `self` to `other` (negative if `other` is earlier).
     export fn daysUntil(self, other: Date): Int {
         toDays(other) - toDays(self)
     }
 
-    /// Adds months, clamping the day to what the resulting month holds — so
-    /// January 31st plus one month is the 28th or the 29th, not the 3rd of
-    /// March.
+    /// Adds `count` months, clamping the day to the target month's last day.
     export fn addMonths(self, count: Int): Date {
         let total = self.year * 12 + (self.month - 1) + count;
         let year = number.divideFloor(total, 12);
@@ -262,14 +244,7 @@ impl Date {
         self.addMonths(count * 12)
     }
 
-    /// How many *whole* months from `self` to `other`, negative if `other` is
-    /// earlier. The 31st of January to the 28th of February is zero months, not
-    /// one: the day of the month has not come round yet.
-    ///
-    /// That makes this the inverse of `addDays`-style counting rather than of
-    /// `addMonths`, which clamps — `d.addMonths(d.monthsUntil(other))` lands on
-    /// or before `other`, and on it whenever the day of the month exists in the
-    /// target.
+    /// Returns whole months from `self` to `other` (negative if `other` is earlier).
     export fn monthsUntil(self, other: Date): Int {
         let raw = (other.year - self.year) * 12 + (other.month - self.month);
         if (raw > 0 && other.day < self.day) {
@@ -281,19 +256,17 @@ impl Date {
         }
     }
 
-    /// Whole years, on the same rule: `monthsUntil` divided by twelve, rounding
-    /// toward zero. A birthday counts on the day, not the day before.
+    /// Returns whole years from `self` to `other`, rounding toward zero.
     export fn yearsUntil(self, other: Date): Int {
         self.monthsUntil(other) / 12
     }
 
-    /// The first of this month.
+    /// Returns the first day of this month.
     export fn startOfMonth(self): Date {
         Date { year: self.year, month: self.month, day: 1 }
     }
 
-    /// The last day of this month — the 28th, 29th, 30th or 31st, whichever the
-    /// month and the year make it.
+    /// Returns the last day of this month.
     export fn endOfMonth(self): Date {
         Date {
             year: self.year,
@@ -303,11 +276,9 @@ impl Date {
     }
 }
 
-/// The ISO 8601 week-based year and the week number in it, from 1 to 53.
+/// Returns the ISO 8601 `(weekYear, weekNumber)` pair (`1` to `53`).
 ///
-/// **The year is not always the calendar year.** A week belongs to the year its
-/// Thursday falls in, so the 1st of January 2027 is a Friday and lands in week
-/// 53 of 2026. That is the whole reason this answers a pair.
+/// The ISO week year can differ from the calendar year near January 1 or December 31.
 ///
 /// ```buri run
 /// from "core/date" import * as date;
@@ -337,7 +308,7 @@ export fn isoWeek(date: Date): (Int, Int) {
     (thursday.year, (dayOfYear(thursday) - 1) / 7 + 1)
 }
 
-/// Monday is 1 and Sunday is 7, which is the numbering ISO 8601 uses.
+// ISO 8601 weekday number: Monday = 1, Sunday = 7.
 fn isoWeekday(d: Date): Int {
     number.remainderEuclidean(toDays(d) + 3, 7) + 1
 }
@@ -375,13 +346,12 @@ export fn toInstant(dateTime: DateTime): Instant {
     )
 }
 
-/// The length of time between two instants. `b.duration(a)` says the same thing
-/// on the receiver, and is the spelling to reach for.
+/// Returns the duration from `start` to `end` (same as `end.duration(start)`).
 export fn between(start: Instant, end: Instant): Duration {
     end.duration(start)
 }
 
-/// A point, moved by a length. `i.plus(d)`, likewise.
+/// Adds `duration` to `i` (same as `i.plus(duration)`).
 export fn plus(i: Instant, duration: Duration): Instant {
     i.plus(duration)
 }
@@ -390,10 +360,7 @@ export fn plus(i: Instant, duration: Duration): Instant {
 // ISO 8601
 // -----------------------------------------------------------------------------
 
-/// `2026-08-15`. Allocating, because it builds a string.
-///
-/// A year before zero writes a leading minus, which `parseDate` does not read:
-/// the calendar goes back further than the format does.
+/// Formats `date` as `YYYY-MM-DD` (negative years include a leading `-`).
 export fn formatDate<C: Allocator>(ctx: C, date: Date): Str {
     let y = pad(ctx, date.year, 4);
     let m = pad(ctx, date.month, 2);
@@ -401,8 +368,7 @@ export fn formatDate<C: Allocator>(ctx: C, date: Date): Str {
     str.format(ctx, "${y}-${m}-${day}")
 }
 
-/// `13:45:00.000` — always with milliseconds, which is what `parseTime` reads
-/// back.
+/// Formats `time` as `HH:MM:SS.mmm`.
 export fn formatTime<C: Allocator>(ctx: C, time: Time): Str {
     let h = pad(ctx, time.hour, 2);
     let mi = pad(ctx, time.minute, 2);
@@ -411,7 +377,7 @@ export fn formatTime<C: Allocator>(ctx: C, time: Time): Str {
     str.format(ctx, "${h}:${mi}:${s}.${ms}")
 }
 
-/// `2026-08-15T13:45:00.000Z` — always UTC, always with milliseconds.
+/// Formats `dateTime` in UTC as `YYYY-MM-DDTHH:MM:SS.mmmZ`.
 export fn formatDateTime<C: Allocator>(ctx: C, dateTime: DateTime): Str {
     let d = formatDate(ctx, dateTime.date);
     let t = formatTime(ctx, dateTime.time);
@@ -426,8 +392,7 @@ fn pad<C: Allocator>(ctx: C, n: Int, width: Int): Str {
     if (negative) { str.format(ctx, "-${digits}") } else { digits }
 }
 
-/// Reads `YYYY-MM-DD`. Strict: exactly that shape, and a date the calendar
-/// has. Anything else is `None` rather than a guess.
+/// Parses a strict `YYYY-MM-DD` date string.
 export fn parseDate<C: Allocator>(ctx: C, text: Str): Option<Date> {
     let parts = text.split(ctx, "-");
     match ((parts.get(0), parts.get(1), parts.get(2), parts.get(3))) {
@@ -441,12 +406,7 @@ export fn parseDate<C: Allocator>(ctx: C, text: Str): Option<Date> {
     }
 }
 
-/// Reads `HH:MM:SS`, with or without a fraction of a second.
-///
-/// Two digits for each of the three, and at least one digit after the point when
-/// there is one. Anything finer than a millisecond is dropped rather than
-/// rounded, so `.9999` is 999 milliseconds. A second of 60 is refused — a leap
-/// second is a real time of day that `Time` has nowhere to put.
+/// Parses `HH:MM:SS` with optional fractional seconds (truncated to milliseconds; rejects leap second `60`).
 export fn parseTime<C: Allocator>(ctx: C, text: Str): Option<Time> {
     match (text.splitOnce(".")) {
         .Some(split) => {
@@ -457,8 +417,7 @@ export fn parseTime<C: Allocator>(ctx: C, text: Str): Option<Time> {
     }
 }
 
-/// The milliseconds a fraction-of-a-second spells, truncated to three digits.
-/// `.None` for an empty fraction or one that is not all digits.
+// Parses fractional second digits into milliseconds, truncating after three digits.
 fn milliOf(fraction: Str): Option<Int> {
     if (fraction.isEmpty() || !allDigits(fraction, 0)) {
         .None
@@ -467,8 +426,7 @@ fn milliOf(fraction: Str): Option<Int> {
     }
 }
 
-/// The first three digits of a fraction already known to be digits, a missing
-/// one read as zero, as the number after `acc`.
+// Reads the first three digits of `fraction`, padding missing trailing digits with zero.
 fn millisFrom(fraction: Str, i: Int, acc: Int): Int {
     if (i >= 3) {
         acc
@@ -501,7 +459,7 @@ fn hourMinuteSecond<C: Allocator>(
     }
 }
 
-/// Exactly two digits, as a number. `9` and `009` are not `09`.
+// Parses an exact two-digit integer.
 fn twoDigits(text: Str): Option<Int> {
     if (text.length() != 2 || !allDigits(text, 0)) { .None } else { text.toInt() }
 }
@@ -521,11 +479,7 @@ fn allDigits(text: Str, i: Int): Bool {
 // answers UTC, so it inverts `formatDateTime` exactly. Both read the same
 // grammar.
 
-/// Reads RFC 3339 and answers the moment in UTC, so
-/// `parseDateTime(ctx, formatDateTime(ctx, dt))` is `.Some(dt)`.
-///
-/// `2026-08-15T13:45:00Z` and `2026-08-15T15:45:00+02:00` are the same moment
-/// and give the same answer. Keep the offset with `parseZoned` instead.
+/// Parses an RFC 3339 timestamp and converts it to a UTC `DateTime`.
 ///
 /// ```buri run
 /// from "core/date" import * as date;
@@ -554,12 +508,9 @@ export fn parseDateTime<C: Allocator>(ctx: C, text: Str): Option<DateTime> {
     parseZoned(ctx, text).map(fn(z) => fromInstant(zonedToInstant(z)))
 }
 
-/// Reads RFC 3339 and keeps the offset as written.
+/// Parses an RFC 3339 timestamp while preserving its written offset.
 ///
-/// `Z` and `z` both mean UTC, and `T` and `t` both separate the halves. Strict
-/// about everything else: four digits of year, two of everything else, seconds
-/// present, and an offset present. A space in place of the `T` is refused — RFC
-/// 3339 admits it only by prior agreement, and there is none here.
+/// Requires `T` or `t` between date and time, seconds, and an explicit `Z`/`z` or `±HH:MM` offset.
 export fn parseZoned<C: Allocator>(ctx: C, text: Str): Option<Zoned> {
     match (text.charAt(10)) {
         .Some(c) => {
@@ -576,7 +527,7 @@ export fn parseZoned<C: Allocator>(ctx: C, text: Str): Option<Zoned> {
     }
 }
 
-/// Everything after the `T`: the time of day, then `Z` or `+HH:MM`.
+// Parses the time and offset portion following `T`.
 fn timeAndOffset<C: Allocator>(ctx: C, d: Date, rest: Str): Option<Zoned> {
     let n = rest.length();
     let zulu = match (rest.charAt(n - 1)) {
@@ -614,8 +565,7 @@ fn at(d: Date, t: Time, offsetMinutes: Int): Zoned {
     Zoned { at: DateTime { date: d, time: t }, offsetMinutes: offsetMinutes }
 }
 
-/// `HH:MM` as minutes. Refuses an hour past 23 or a minute past 59, so `+99:99`
-/// is not an offset.
+// Parses `HH:MM` into total minutes, rejecting hours > 23 or minutes > 59.
 fn offsetOf<C: Allocator>(ctx: C, text: Str): Option<Int> {
     let parts = text.split(ctx, ":");
     match ((parts.get(0), parts.get(1), parts.get(2))) {
@@ -631,8 +581,7 @@ fn offsetOf<C: Allocator>(ctx: C, text: Str): Option<Int> {
     }
 }
 
-/// The moment, read in an offset. `zoned(instant, -300)` is that moment as
-/// UTC-05:00 writes it.
+/// Expresses `instant` at a fixed offset in minutes east of UTC.
 export fn zoned(instant: Instant, offsetMinutes: Int): Zoned {
     Zoned {
         at: fromInstant(Instant(instant.0 + offsetMinutes * MILLISECONDS_PER_MINUTE)),
@@ -640,13 +589,12 @@ export fn zoned(instant: Instant, offsetMinutes: Int): Zoned {
     }
 }
 
-/// Back to the moment: the civil time, less its offset.
+/// Converts a `Zoned` date-time back to an `Instant`.
 export fn zonedToInstant(zoned: Zoned): Instant {
     Instant(toInstant(zoned.at).0 - zoned.offsetMinutes * MILLISECONDS_PER_MINUTE)
 }
 
-/// `2026-08-15T13:45:00.000+02:00`, and `Z` for an offset of zero — which makes
-/// it read exactly as `formatDateTime` writes the same moment.
+/// Formats `zoned` as RFC 3339 with milliseconds (`Z` when `offsetMinutes == 0`).
 export fn formatZoned<C: Allocator>(ctx: C, zoned: Zoned): Str {
     let d = formatDate(ctx, zoned.at.date);
     let t = formatTime(ctx, zoned.at.time);
@@ -674,11 +622,7 @@ fn offsetText<C: Allocator>(ctx: C, offsetMinutes: Int): Str {
 // to accept two obsolete spellings as well, so `parseHttpDate` reads all three
 // and `formatHttpDate` writes one.
 
-/// `Sun, 06 Nov 1994 08:49:37 GMT` — the IMF-fixdate a `Date`, `Expires` or
-/// `Last-Modified` header carries.
-///
-/// Always GMT, always these English abbreviations, always this width.
-/// Milliseconds go: the format has nowhere to put them.
+/// Formats `dateTime` as an RFC 9110 IMF-fixdate in GMT (dropping milliseconds).
 ///
 /// ```buri run
 /// from "core/date" import * as date;
@@ -712,21 +656,9 @@ export fn formatHttpDate<C: Allocator>(ctx: C, dateTime: DateTime): Str {
     str.format(ctx, "${name}, ${day} ${month} ${year} ${h}:${mi}:${s} GMT")
 }
 
-/// Reads all three spellings RFC 9110 makes a recipient accept: IMF-fixdate,
-/// the obsolete RFC 850 form, and asctime.
+/// Parses an RFC 9110 HTTP date in IMF-fixdate, RFC 850, or asctime format as UTC.
 ///
-/// ```text
-/// Sun, 06 Nov 1994 08:49:37 GMT
-/// Sunday, 06-Nov-94 08:49:37 GMT
-/// Sun Nov  6 08:49:37 1994
-/// ```
-///
-/// The weekday is not checked against the date — RFC 9110 calls it redundant,
-/// and a header whose two halves disagree is still a date. Everything is UTC.
-///
-/// **A two-digit year reads 00-68 as 2000-2068 and 69-99 as 1969-1999.** RFC
-/// 9110 asks for "more than fifty years in the future" measured against now, and
-/// now is a clock reading this cannot take.
+/// Ignores the weekday name and maps two-digit years `00`–`68` to `2000`–`2068` and `69`–`99` to `1969`–`1999`.
 export fn parseHttpDate<C: Allocator>(ctx: C, text: Str): Option<DateTime> {
     // `splitAny` drops the empty pieces, so the two spaces before a one-digit
     // asctime day are one separator. The form is told by the number of fields.
@@ -745,7 +677,7 @@ export fn parseHttpDate<C: Allocator>(ctx: C, text: Str): Option<DateTime> {
     }
 }
 
-/// `Sun, 06 Nov 1994 08:49:37 GMT`.
+// Parses `Sun, 06 Nov 1994 08:49:37 GMT`.
 fn imfFixdate<C: Allocator>(
     ctx: C,
     weekday: Str,
@@ -762,7 +694,7 @@ fn imfFixdate<C: Allocator>(
     }
 }
 
-/// `Sunday, 06-Nov-94 08:49:37 GMT`.
+// Parses `Sunday, 06-Nov-94 08:49:37 GMT`.
 fn rfc850<C: Allocator>(
     ctx: C,
     weekday: Str,
@@ -786,9 +718,7 @@ fn rfc850<C: Allocator>(
     }
 }
 
-/// `Sun Nov  6 08:49:37 1994`. The day is one or two digits and there is no
-/// `GMT` on the end — asctime has no timezone at all, and RFC 9110 reads it as
-/// UTC.
+// Parses `Sun Nov  6 08:49:37 1994` as UTC.
 fn asctime<C: Allocator>(
     ctx: C,
     month: Str,
@@ -805,7 +735,7 @@ fn asctime<C: Allocator>(
     civil(ctx, fourDigits(year), monthNumber(month), dayNumber, clock)
 }
 
-/// The three numbers and the clock, if every one of them is there.
+// Combines parsed date fields and clock string into a `DateTime`.
 fn civil<C: Allocator>(
     ctx: C,
     year: Option<Int>,
@@ -828,8 +758,7 @@ fn civil<C: Allocator>(
     }
 }
 
-/// A weekday name with the comma RFC 9110's two dated forms put after it. The
-/// name itself is not checked: the standard calls it redundant with the date.
+// Checks for a trailing-comma weekday token.
 fn isDayComma(text: Str): Bool {
     text.endsWith(",") && text.length() > 3
 }
@@ -838,8 +767,7 @@ fn fourDigits(text: Str): Option<Int> {
     if (text.length() != 4 || !allDigits(text, 0)) { .None } else { text.toInt() }
 }
 
-/// `Mon` .. `Sun`, in English and never localised — the abbreviations RFC 9110
-/// fixes.
+// Returns the RFC 9110 English weekday abbreviation.
 fn weekdayName(d: Date): Str {
     match (weekday(d)) {
         .Monday => "Mon",
@@ -880,7 +808,7 @@ fn monthName(month: Int): Str {
     }
 }
 
-/// The inverse, and case-sensitive: RFC 9110's grammar writes exactly these.
+// Parses a case-sensitive RFC 9110 English month abbreviation.
 fn monthNumber(name: Str): Option<Int> {
     if (name == "Jan") {
         .Some(1)

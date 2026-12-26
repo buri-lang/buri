@@ -7,7 +7,8 @@ error: `Box<T>` does not implement `Show` [missing-impl]
    = the `impl Show` is for `Box<Int>`, and `Box<T>` isn't one
    = fix: pass a `Box<Int>`, or widen the `impl` to cover `Box<T>`
 
-     A context binding and a bound both ask for an impl. Having the right
-     methods isn't enough: a type conforms only once an impl says so. That's why
-     a test double is a struct plus an impl block.
+     Write an explicit impl block for the trait or effect. Matching method
+     signatures alone do not satisfy a bound.
+
+     Toolchain types follow the same rule:
 

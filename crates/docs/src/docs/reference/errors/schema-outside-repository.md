@@ -12,15 +12,11 @@ error: `https://example.com/regions.schema.json` is not a file in this repositor
  --> lib/deploy/regions.json:2:16
 ```
 
-`"$schema"` and every `$ref` to another file name a file in this repository:
+`"$schema"` and external `$ref` values must point to files inside the repository:
 
 ```json
 { "$schema": "regions.schema.json" }
 { "$schema": "//schemas/regions.schema.json" }
 ```
 
-A URL, an absolute path, or a relative path that climbs out of the repository is
-refused.
-
-The one URL allowed is the JSON Schema 2020-12 meta-schema,
-`https://json-schema.org/draft/2020-12/schema`, which marks a file as a schema.
+The only allowed URL is the JSON Schema 2020-12 meta-schema (`https://json-schema.org/draft/2020-12/schema`).

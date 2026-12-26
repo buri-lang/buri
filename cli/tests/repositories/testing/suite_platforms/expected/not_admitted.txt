@@ -8,7 +8,6 @@ error: //lib/codec's test suite cannot be built for NATIVE [platform-violation]
    = "browser": runs in a web page, and nowhere else
    = fix: take NATIVE out of `test.backends`
 
-     Every library a binary reaches, and every tag those libraries carry, must
-     admit the platform each output names. The note says which member rules it
-     out: a library's own backends or platforms, or a tag's requires or forbids.
+     Every transitive dependency and tag must allow the target platform via its
+     backends, platforms, requires, or forbids settings.
 

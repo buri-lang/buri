@@ -1,82 +1,42 @@
-//! platform/effect — the effect declarations.
+//! Core effect declarations for platform capabilities.
 //!
-//! An effect is an interface declared with `effect` instead of `trait`. Its
-//! methods are the operations it grants. Only platform modules may declare
-//! effects, so a program's platform fixes what that program can do to the
-//! world (SPEC 10.1).
-//!
-//! Two rules separate an effect from an ordinary trait:
-//!   - its implementors are effect-carrying, so they may be passed only as
-//!     `self` or `ctx`;
-//!   - no type may implement both an effect and a trait.
+//! Only platform modules may declare effects. Effect implementors can only be
+//! passed as `self` or `ctx`, and no type can implement both an effect and a trait.
 
 from "core/time" import { Duration };
 
 derive Equal, Show for Region;
-/// A region of memory. `Allocator` is a *resource* effect: it can fail and it costs
-/// something, but nobody can observe it. That is what keeps a function bounded
-/// only by `Allocator` deterministic (SPEC 10.5).
+/// A region handle returned by `Allocator.allocate`.
 export struct Region(export I64);
 
-/// What allocating costs, as a **definition**.
+/// Memory allocation effect.
 ///
-/// | Operation | Charge, in bytes |
+/// Charges are determined from type layouts so allocation counts match across backends:
+///
+/// | Operation | Charge (bytes) |
 /// |---|---|
-/// | a `[T]` of `n` elements | `16 + n * stride(T)` |
-/// | a `Str` of `n` UTF-8 bytes | `16 + n` |
-/// | a `Str` view — `slice`, `trim`, `splitOnce` | `0` |
-/// | a closure environment of fields `F` | `16 + size(record(F))` |
-/// | a heap-promoted struct, tuple or enum payload | `0` |
+/// | `[T]` of `n` elements | `16 + n * stride(T)` |
+/// | `Str` of `n` UTF-8 bytes | `16 + n` |
+/// | `Str` view (`slice`, `trim`, `splitOnce`) | `0` |
+/// | closure environment with fields `F` | `16 + size(record(F))` |
+/// | heap-promoted struct, tuple, or enum payload | `0` |
 /// | `allocate(ctx, n)` | `n` |
-///
-/// The charge comes from the *types*, computed from their layout, so the same
-/// program charges the same number on every backend and every platform. It
-/// never measures what an allocator did.
-///
-/// A **view charges nothing** because `slice`, `trim` and `splitOnce` are
-/// declared without an `Allocator` bound. A **fixed-size construction charges
-/// nothing** even where the implementation heap-allocates, because SPEC 10.5
-/// says fixed-size construction never requires `Allocator`.
-///
-/// Change a row and you break observable behaviour. `core/alloc` counts the
-/// charges, and it says which of these rows an allocator hears about today.
 export effect Allocator {
     fn allocate(self, bytes: Int): Region;
 }
 
-/// Writing to standard output.
+/// Writes to standard output.
 ///
-/// **Every operation answers `Result<(), IoError>`**: a closed pipe, a full
-/// disk and a revoked permission are all things that happen to a print.
-///
-/// You have to look at the `Result`. Discarding one is `result-discarded`, in
-/// both of the two places a value can be dropped, and `buri lint` reports every
-/// one as `ignored-result`. A program that does not care says so:
-///
-/// ```text
-/// io.println(ctx, "ready").ignore();
-/// ```
-///
-/// A program that does care answers instead, and `mapErr` carries the `IoError`
-/// into whatever error type it uses.
-///
-/// **Prints are buffered, and delivered before the program waits.** A run of
-/// prints becomes one write, but everything printed is on the descriptor before
-/// the program blocks — a sleep, an accept, a full mailbox, a read of standard
-/// input — terminal or pipe. So a server's "listening" line reaches a
-/// redirected log while the server is still listening.
+/// Output is buffered and flushed before the program blocks. Operations return
+/// `Result<(), IoError>` because writes can fail on closed pipes or full disks.
 export effect Stdout {
     fn print(self, text: Template): Result<(), IoError>;
     fn println(self, text: Template): Result<(), IoError>;
-    /// Octets, written through unchanged.
-    ///
-    /// `print` takes a `Template` and the platform encodes it; this takes bytes
-    /// and the platform encodes nothing.
+    /// Writes raw bytes unchanged without text encoding.
     fn writeBytes(self, bytes: [U8]): Result<(), IoError>;
 }
 
-/// Writing to standard error, on `Stdout`'s terms, `Result` included. The two
-/// streams fail in the same ways.
+/// Writes to standard error, returning `Result<(), IoError>` like `Stdout`.
 export effect Stderr {
     fn eprint(self, text: Template): Result<(), IoError>;
     fn eprintln(self, text: Template): Result<(), IoError>;
@@ -84,13 +44,7 @@ export effect Stderr {
 
 export effect Stdin {
     fn readLine(self): Option<Str>;
-    /// Exactly `count` octets, or fewer at end of input — `.None` when there were
-    /// none at all.
-    ///
-    /// Blocks until the octets arrive. `readLine` reads the input to its end,
-    /// so a program using it cannot answer before the other side has finished
-    /// speaking; this is how a request/response protocol over a pipe is
-    /// written.
+    /// Blocks until up to `count` raw bytes arrive, or returns `.None` at EOF.
     fn readBytes(self, count: Int): Option<[U8]>;
 }
 
@@ -99,9 +53,7 @@ export effect Stdin {
 // module sits below `core/path`.
 
 export effect Network {
-    /// One request, one response. `Request` and `Response` are declared below,
-    /// and they are the same two types `core/net/http` re-exports and a server
-    /// hands its handler.
+    /// Sends an HTTP request and returns the response.
     fn fetch(self, request: Request): Result<Response, NetError>;
 }
 
@@ -109,87 +61,45 @@ export effect Clock {
     fn nowMilliseconds(self): I64;
     fn sleepMilliseconds(self, milliseconds: Int): ();
 
-    /// A reading off a clock that only ever goes forward, in nanoseconds.
+    /// Returns a monotonic clock reading in nanoseconds.
     ///
-    /// **The number means nothing on its own.** Its zero is wherever the
-    /// platform put it — process start, machine start — so the only thing to do
-    /// with two readings is subtract them. `core/time`'s `Monotonic` is the type
-    /// that says so.
-    ///
-    /// This is what an elapsed measurement wants, and `nowMilliseconds` is not: wall
-    /// time steps when NTP corrects it and can step backwards, and it counts
-    /// whole milliseconds.
+    /// Only differences between two readings are meaningful. Use `core/time`'s
+    /// `Monotonic` for elapsed-time measurements.
     fn monotonicNanoseconds(self): I64;
 }
 
-/// Uniform numbers, and **only** uniform ones.
+/// Non-cryptographic uniform pseudorandom number generator.
 ///
-/// This effect promises a *distribution* and nothing about unpredictability.
-/// The host runs xoshiro256++ natively and `Math.random` on JavaScript, and an
-/// observer who has seen enough output of either can predict the rest.
-///
-/// A program that needs unpredictability names `Entropy` below. A program that
-/// wants a generator it can *replay* uses `core/random`'s `Generator`: a seeded value
-/// rather than an effect, with the same distribution and the same numbers
-/// twice.
+/// Use `Entropy` for unpredictable bytes, or `core/random`'s `Generator` for a
+/// replayable seeded stream.
 export effect Random {
     fn nextInt(self, low: Int, high: Int): Int;
     fn nextFloat(self): Float;
 }
 
-/// Octets nobody can predict, from the operating system's own generator.
+/// Cryptographically unpredictable bytes from the operating system.
 ///
-/// **This is not `Random` with a better distribution.** `Random` promises
-/// *uniformity*, a claim about the shape of a sequence. This promises
-/// *unpredictability*, a claim about somebody who has already seen part of one.
-/// A seeded generator keeps the first promise and cannot keep the second — and
-/// `platform/effect/testing`'s `rand()` is seeded deliberately, so that a hermetic
-/// test gets the same numbers every run. A program minting a session token
-/// needs this one.
-///
-/// The source is the platform's: `getrandom(2)` or `getentropy(2)` behind
-/// `cli/runtime`, and `crypto.getRandomValues` on JavaScript.
-///
-/// `core/crypto` is the door, not `core/random`.
+/// Backed by `getrandom`/`getentropy` natively and `crypto.getRandomValues` on JS.
+/// Exposed through `core/crypto`.
 export effect Entropy {
-    /// `count` octets, each drawn from the platform's generator.
+    /// Returns `count` cryptographically random bytes.
     ///
-    /// **A failure aborts rather than answering.** Every other fallible
-    /// operation on this page returns a `Result`, and this one does not: an
-    /// ignored `.Err` here is a guessable key with no symptom, and fewer octets
-    /// than were asked for is the one answer that must never reach a caller.
-    ///
-    /// A negative `count` aborts. Zero is the empty list.
+    /// Aborts if the OS source fails or if `count` is negative. Zero returns `[]`.
     fn bytes(self, count: Int): [U8];
 }
 
-/// The process's environment: its variables and the arguments it was started
-/// with.
-///
-/// `arguments` and not `args`: `core/env` exports `arguments(ctx)` and is the
-/// only caller of this method. A type's methods are one map keyed by name, so
-/// `platform/effect/testing`'s builder takes the other name — `env().withArguments`
-/// is how a test says what the arguments are.
+/// Process environment variables, arguments, working directory, and OS name.
 export effect Environment {
     fn variable(self, name: Str): Option<Str>;
     fn arguments(self): [Str];
 
-    /// Where the process is running, as text. `core/env` turns it into a
-    /// `Path`.
+    /// Returns the current working directory as text.
     fn currentDirectory(self): Str;
 
-    /// Every variable, as `(name, value)` pairs, in the platform's own order.
-    ///
-    /// `allVariables` and not `variables`, for the reason `args` is not
-    /// `arguments`: a type's methods are one map keyed by name, and
-    /// `platform/effect/testing`'s `TestEnvironment` already spends `variables` on the
-    /// builder a test writes its environment with.
+    /// Returns all environment variables as `(name, value)` pairs in platform order.
     fn allVariables(self): [(Str, Str)];
 
-    /// The operating system's short name, lower case: `"linux"`, `"macos"`.
-    ///
-    /// The one fact about the platform that no variable carries honestly, and
-    /// the reason this effect has a third method rather than two.
+    /// Returns the lowercase OS name (such as `"linux"` or `"macos"`).
     fn operatingSystemName(self): Str;
 }
 
@@ -197,124 +107,26 @@ export effect Process {
     fn exitWith(self, code: Int): ();
 }
 
-/// Running a piece of a program more than once at a time.
+/// Structured parallel execution over a list of items.
 ///
-/// `parallel` is the whole of it. There is no detached spawn and no handle to
-/// join: a task takes the caller's context, runs while the caller waits, and has
-/// finished before `parallel` returns. A task that outlived the call would
-/// outlive the context that granted it.
-///
-/// **Results come back in the order the items were given**, whatever order the
-/// tasks finished in, and the `Int` is the item's own index. That is a promise
-/// rather than an implementation detail.
-///
-/// **The context is a parameter of its own, and the closure names it.** A task
-/// receives the caller's *whole* context. It arrives as a parameter rather than
-/// by capture because an effect-carrying value may be passed only as `self` or
-/// `ctx` (SPEC 10.6).
-///
-/// It is deliberately **not** spelled `Self`. `Self` is the type implementing
-/// this effect, and it grants this one effect, so a step handed `Self` could not
-/// read a clock, print a line or allocate.
-///
-/// The receiver and `ctx` are the same value at every call site the standard
-/// library has: `core/tasks`'s `parallel` writes `ctx.parallel(ctx, …)`. The
-/// effect dispatches on the first, and the work happens with the second.
-///
-/// **Granted on every platform, WEB included.**
-///
-/// How much of it runs at once belongs to the platform and not to this
-/// signature. JavaScript starts the tasks together and awaits them together, on
-/// one thread. The native runtime, under `buri run` and `--release`, fans them
-/// out onto its thread pool, and they run at the same time on as many
-/// processors. Both answer the same list. `core/tasks` has the table.
+/// Available on all platforms. Native targets run tasks on a thread pool; JS
+/// runs them concurrently on the event loop. All tasks finish before `parallel`
+/// returns, and results preserve input order.
 export effect Tasks {
-    /// Runs `step` over every item and answers the results in the items' order,
-    /// handing every step `ctx` — the caller's whole context.
+    /// Runs `step(ctx, index, item)` for each item and returns results in input order.
     fn parallel<C, A, B>(self, ctx: C, items: [A], step: fn(C, Int, A) => B): [B];
 }
 
-/// Accepting connections.
+/// Accepts incoming HTTP and WebSocket connections on a bound port.
 ///
-/// `Network` is "I make requests"; this is "I accept them". Two authorities, so two
-/// grants: a program that fetches a URL has not thereby earned the right to hold
-/// a port open. `Sockets` is declared beside this one and granted with it, since
-/// a platform that accepts connections can write back on them.
-///
-/// **Seven operations, and none of them is the loop.** `listenBind` opens the
-/// port and says how many handlers it will host on it, `listenAccept` waits for
-/// the next connection with a whole request on it, `listenRequest` reads that
-/// request, `listenRespond` answers it, and `listenClose` gives the port back.
-/// `listenUpgrade` turns a connection into a socket where the client asked for
-/// one, and `listenReceive` waits for the next thing to arrive on that socket.
-/// The loops over them belong to `core/net/server` and are written in Buri, and
-/// that decides every other shape here:
-///
-///   * **the handler runs under the caller's own context.** `serve` calls it
-///     directly, so a handler may allocate, print, read a clock or start a task
-///     — every authority its `C` carries — without any of that crossing this
-///     effect.
-///   * **there may be several loops at once.** `core/net/server`'s `run` fans
-///     the loop out with `Tasks.parallel`, one worker per handler the acceptor
-///     will host, so a slow handler holds up its own connection and nothing
-///     else. Each worker says which request it is answering: `listenAccept`
-///     answers a connection, and `listenRespond` names that connection.
-///   * **the runtime keeps no Buri value between calls.** Every value here is
-///     built, handed over and finished with inside one call.
-///
-/// **Accepting and reading are two calls.** `listenAccept` is where a server
-/// spends its idle life: it waits, it is the one call in this effect that can
-/// wait forever, and it is the one a shutdown has to be able to interrupt.
-/// `listenRequest` waits on nothing — the request was framed and read whole
-/// before the connection was handed out.
-///
-/// Nothing calls these methods directly. `core/net/server` does, and a program
-/// hands *that* module a `Server` value carrying every knob.
-///
-/// The methods carry a prefix for `Sockets`' reason, one declaration down: a
-/// bare `bind` or `accept` would claim an ordinary verb out of the namespace
-/// every effect bound beside this one shares.
-///
-/// **A socket is `Listen`'s to hand out and `Sockets`' to write on.** Accepting a
-/// connection and reading what arrives on it is one authority however the bytes
-/// are framed, so the upgrade and the receive live here. Pushing on a socket is
-/// the other, and it *outlives* the loop that accepted it.
-///
-/// **A `Listener` is inert data, not a resource**, and so is an accepted
-/// connection: integers copied freely, meaningful only to the acceptor that
-/// minted them. `port` rides on it because the bind is what discovers the port —
-/// a `ListenOptions.port` of `0` asks the operating system to choose one. A
-/// handle from another acceptor, or one already closed, is a `.Err(ServeError)`
-/// and never a crash.
-///
-/// **Every knob is its own parameter, and "unset" is part of the encoding.** A
-/// `Server`'s `.None` fields become an empty `Str` and a negative `Int` on the
-/// way here, so the runtime picks the defaults it knows it can honour.
-///
-/// Two knobs do not cross at all and stay the acceptor's own constants: how long
-/// one connection may take to send its head, and the largest body it will read.
-/// `Serve` is where they land if a program ever needs to name them.
-///
-/// **How many handlers a listener hosts is not in the plan either.** It is an
-/// answer rather than a setting, so it rides back on `Listener`.
-///
-/// **Granted on LINUX and MACOS**, together with `Sockets`, and never on `JS` or
-/// `WEB`: a page does not hold a port open.
+/// Available on Linux and macOS. Use `core/net/server` rather than calling
+/// these low-level methods directly. Listener and connection handles are opaque
+/// integers; closed or invalid handles return `.Err(ServeError)`.
 export effect Listen {
-    /// Opens a port, and answers with it.
+    /// Binds a listening port and returns a `Listener`.
     ///
-    /// `address` is `""` for "the runtime chooses", `port` is `0` for "the
-    /// operating system chooses", `plan` is `[]` for the same, and each `Int`
-    /// knob is negative for it. `Listener.port` is what the operating system
-    /// actually gave.
-    ///
-    /// `.AddressInUse`, `.AddressNotAvailable` and `.PermissionDenied` are the
-    /// three the operating system reports by name. `.Unsupported` is a protocol
-    /// this toolchain's runtime does not speak, which is a fact about how the
-    /// toolchain was built rather than about the program. `.Transport` is a
-    /// certificate the plan named and the runtime could not use — read at the
-    /// bind, once, so that a server with a certificate it cannot present does
-    /// not start.
+    /// Pass `""` for `address`, `0` for `port`, `[]` for `plan`, or negative
+    /// integers to use defaults. `Listener.port` reports the actual bound port.
     fn listenBind(
         self,
         address: Str,
@@ -324,44 +136,18 @@ export effect Listen {
         idleTimeoutMilliseconds: Int,
     ): Result<Listener, ServeError>;
 
-    /// The next connection on this listener with a whole request on it.
+    /// Waits for the next connection with a complete request and returns its handle.
     ///
-    /// Waits. The `Int` is the connection, opaque on `Listener`'s terms: what
-    /// `listenRequest` reads and what `listenRespond` answers.
-    ///
-    /// `.Err(.Closed)` is how a listener says it will answer no more — its
-    /// request limit is spent, it has been closed, or **the platform was asked
-    /// to stop and has finished draining**. It is the ordinary end of a server
-    /// rather than a failure, which is why `core/net/server`'s `run` turns that
-    /// one cause into `.Ok(())`. `.Err(.Timeout)` is the idle deadline expiring
-    /// with nobody connected.
-    ///
-    /// A graceful shutdown stops the platform taking new connections, lets the
-    /// requests already in flight be answered, and only then answers this with
-    /// `.Closed`. So a server that was asked to stop ends the same way a server
-    /// that spent its request limit does.
-    ///
-    /// A connection that speaks nonsense never surfaces here: the runtime
-    /// answers a malformed request itself. Every connection this answers has a
-    /// whole request already read off it.
+    /// Returns `.Err(.Closed)` when the listener closes, reaches its request
+    /// limit, or finishes draining. Returns `.Err(.Timeout)` on idle timeout.
     fn listenAccept(self, handle: Int): Result<Int, ServeError>;
 
-    /// The request that arrived on a connection `listenAccept` answered with.
-    ///
-    /// Does not wait: the request was read whole before the connection was
-    /// handed out. `.Err(.Closed)` is a connection that has already been
-    /// answered, or one whose listener was closed under it.
+    /// Returns the request already read for `connection`, or `.Err(.Closed)` if closed.
     fn listenRequest(self, connection: Int): Result<Request, ServeError>;
 
-    /// Answers one accepted request, named by its connection, with a
-    /// `Response`'s three fields.
+    /// Sends an HTTP response for `connection`.
     ///
-    /// One response per accepted request, paired **by identifier and not by
-    /// position**: several workers on one listener means as many outstanding
-    /// requests as there are workers.
-    ///
-    /// A connection nobody is holding — one already answered, or one whose
-    /// listener was closed under it — is `.Ok(())` and writes nothing.
+    /// Returns `.Ok(())` without writing if the connection was already answered or closed.
     fn listenRespond(
         self,
         connection: Int,
@@ -370,240 +156,85 @@ export effect Listen {
         body: [U8],
     ): Result<(), ServeError>;
 
-    /// Gives the port back.
-    ///
-    /// Closing twice is not an error: the second call has nothing to do.
+    /// Closes the listener. Calling it on an already-closed handle is a no-op.
     fn listenClose(self, handle: Int): ();
 
-    /// Turns an accepted connection into a socket, if that is what the client
-    /// asked for.
+    /// Upgrades `connection` to a WebSocket and returns its socket handle.
     ///
-    /// The `Int` is the socket, on `listenAccept`'s terms: opaque, minted by the
-    /// acceptor, and the thing `Sockets`' three methods name. A socket is not
-    /// answered with a `Response`, so a connection this upgrades is one
-    /// `listenRespond` will never be called for.
-    ///
-    /// **`.Err` is the ordinary answer and not a failure.** A request that is not
-    /// an upgrade, an upgrade this acceptor cannot complete, a transport that
-    /// cannot carry one — all of them leave the connection exactly as it was,
-    /// still holding its request and still answerable. So `core/net/server` reads
-    /// any `.Err` here as "this is an ordinary request" and hands it to
-    /// `onRequest`. It is the one call in this effect whose `.Err` is not a
-    /// reason to stop.
+    /// On `.Err`, the connection stays intact and can still be answered with `listenRespond`.
     fn listenUpgrade(self, connection: Int): Result<Int, ServeError>;
 
-    /// The next thing to arrive on a socket, once one has.
+    /// Waits for the next frame on `socket` and flushes queued outbound frames.
     ///
-    /// **Waits**, as `listenAccept` does, and it is the second call in this
-    /// effect that can wait forever. It is also where the socket's outbound
-    /// buffer is flushed: a message another task enqueued while this socket's own
-    /// loop was busy goes out when the loop next asks what arrived. That is what
-    /// makes `socketSendText` a call that never waits.
-    ///
-    /// **One caller per socket, and that is the ordering rule.** The events on
-    /// one socket go to whoever asks, in the order they arrived, and
-    /// `core/net/server` asks from one task per socket. So the hooks on a socket
-    /// run in order by construction rather than by a lock.
-    ///
-    /// **`.Closed` is the last answer a socket gives**, and after it the socket
-    /// is gone: a message sent to it is dropped, and asking again is
-    /// `.Err(.Closed)`.
-    ///
-    /// `.Err` is a socket that is already gone — closed, never opened, or its
-    /// listener closed under it — and a loop reads it as an abnormal end and
-    /// reports it to the close hook.
+    /// Call from a single task per socket. `.Closed` is the final frame; later calls return `.Err(.Closed)`.
     fn listenReceive(self, socket: Int): Result<Received, ServeError>;
 }
 
-/// Writing to a connection somebody else accepted.
+/// Sends frames and closes open WebSockets.
 ///
-/// A websocket is not a request and a response, so the authority to push on one
-/// is neither `Listen` nor `Network`. It is separate because it *outlives* the
-/// handler: a socket handle can go to an actor and be pushed to from there long
-/// after the request that opened it returned.
-///
-/// **Every method here names the noun it acts on**, and that is a rule rather
-/// than a style. Method lookup through a context searches every bound effect and
-/// reports two matches as `ambiguous-trait-method`, so an effect that claims a
-/// common verb makes that verb unusable for every effect bound beside it.
-/// `Ui.read` and `Watch.read` are the shipped cautionary case: the two are meant
-/// to be bound together, and `ctx.read(id)` is ambiguous for everyone who does.
-/// The `socket…` prefix reserves a namespace instead of a word.
-///
-/// **The operations are declared, rather than this being a marker effect.**
-/// Anyone may write a type satisfying an effect (SPEC 10.9), which is safe only
-/// because a hand-written `Stdout` writes nowhere. A hand-written `Sockets`
-/// satisfying a marker would be a key to operations somebody else implemented.
-///
-/// A socket is an `Int` handle here and `core/net/server` wraps it in a
-/// `Socket`. The close code is an `Int` for the same reason: `CloseReason` is an
-/// enum in the module above, and wire codes never appear in Buri code.
-///
-/// **Granted on every platform**, because there are two ways to come by a
-/// socket and only one of them is a server's. `listenUpgrade` mints one on
-/// `LINUX` and `MACOS`; `WebSocketClient.connectSocket` mints one everywhere, a
-/// page included.
-///
-/// A handle that names no open socket counts as one that has already gone, so a
-/// made-up handle and a spent one are deliberately indistinguishable.
+/// Available on all platforms. Socket handles are opaque integers minted by
+/// `Listen.listenUpgrade` or `WebSocketClient.connectSocket`. Operations on
+/// unknown or closed handles are ignored.
 export effect Sockets {
-    /// Enqueues a text frame. Never waits: the frame goes to the socket's
-    /// outbound buffer, and a socket whose buffer is full is closed rather than
-    /// its writer blocked.
+    /// Enqueues a text frame without blocking.
     ///
-    /// **Enqueued and not sent.** The bytes leave when the socket's own loop
-    /// next asks what arrived (`listenReceive`), so a message pushed from an
-    /// actor is on its way as soon as that loop is between messages.
-    /// `Serve.SocketBuffer` is how deep the queue is; overflowing it closes the
-    /// socket, and the loop hears about that like any other close.
+    /// Closes the socket if the outbound buffer (`Serve.SocketBuffer`) overflows.
     fn socketSendText(self, socket: Int, text: Str): ();
-    /// Enqueues a binary frame, on `socketSendText`'s terms. Two operations
-    /// rather than one, because they are two framings on the wire.
+    /// Enqueues a binary frame without blocking, using the same buffering rules as `socketSendText`.
     fn socketSendBytes(self, socket: Int, body: [U8]): ();
-    /// Enqueues a ping frame, on `socketSendText`'s terms. The far side's pong
-    /// is the platform's and never reaches the program.
-    ///
-    /// **A no-op on `JS` and `WEB`**: a browser's `WebSocket` cannot send one.
+    /// Enqueues a ping frame. No-op on `JS` and `WEB`.
     fn socketPing(self, socket: Int): ();
-    /// Closes the socket, with the wire code and reason the far side is told. A
-    /// message sent afterwards is dropped rather than refused: the other end may
-    /// already be gone, so "did this arrive" was never answerable here.
+    /// Closes `socket` with a wire close `code` and `reason`.
     ///
-    /// **On `JS` and `WEB` the far side is told 1000 unless the code is 1000 or
-    /// in 3000–4999.** A browser's `WebSocket.close` throws on every other
-    /// number, so `.GoingAway` and `.InternalError` go out as `.Normal` there:
-    /// closing for the wrong reason beats not closing at all. A native program
-    /// writes the number whole.
+    /// On `JS` and `WEB`, codes outside `1000` and `3000..=4999` are sent as `1000`.
     fn socketClose(self, socket: Int, code: Int, reason: Str): ();
 }
 
-/// Being a WebSocket client rather than a WebSocket server.
+/// Connects to a remote WebSocket server and receives frames.
 ///
-/// `Listen` is the accepting half: a program that holds a port, takes a
-/// connection, and upgrades it. This is the other half — a program that dials
-/// somebody else's socket and reads what they push at it. Dialling out is not
-/// accepting in, so they are two authorities.
-///
-/// **Two methods, and they are `listenUpgrade` and `listenReceive` from the
-/// other end.** The first mints a socket, the second waits for what arrives on
-/// it, and everything between them — the framing, the masking, answering a
-/// ping, the close handshake — is the platform's exactly as it is for a server.
-/// `core/net/websocket` is the module a program calls, and its `Client` carries
-/// the same three hooks `core/net/server`'s `WebSocket` does.
-///
-/// **Writing on the socket is `Sockets`' and not this effect's.** A socket
-/// minted here is the same inert handle a server's is, so a client that pushes
-/// says `C: WebSocketClient + Sockets`.
-///
-/// **Every method names the noun it acts on**, on `Sockets`' rule.
-///
-/// **On every bundled host.** Dialling out is what a page does; it is holding a
-/// port open that a page cannot do. On `JS` the two methods suspend without
-/// holding the event loop.
+/// Available on all platforms. Pair with `Sockets` to send frames, or use `core/net/websocket`.
 export effect WebSocketClient {
-    /// Dials `url` and completes the opening handshake, answering the socket and
-    /// the response that opened it.
+    /// Connects to a `ws://` or `wss://` URL and completes the opening handshake.
     ///
-    /// **Waits.** A name is resolved, a connection is made, and on `wss://` a
-    /// TLS handshake happens before a byte of WebSocket is spoken.
-    ///
-    /// `url` is `ws://…` or `wss://…`. Any other scheme is
-    /// `.Err(.Unsupported)`; a connection that could not be made, a server that
-    /// answered something other than `101`, and a handshake whose
-    /// `sec-websocket-accept` did not check out are `.Err(.Transport)` with a
-    /// sentence saying which.
-    ///
-    /// **On LINUX and MACOS this runtime writes the handshake and checks every
-    /// clause of the answer itself.** Everywhere else the platform's own
-    /// `WebSocket` owns it, and how strictly it checks is that engine's
-    /// decision — `node` refuses a `101` that signs another handshake's key and
-    /// `bun` accepts it. A page never sees the key it sent, so there is nothing
-    /// here to check it with.
-    ///
-    /// **Headers and a subprotocol are not arguments here.** A program that
-    /// wants either builds the URL and reads the answer: `Connected` carries the
-    /// response's own header fields, where a negotiated subprotocol arrives.
+    /// Returns `.Err(.Unsupported)` for other schemes and `.Err(.Transport)` on
+    /// connection or handshake failures.
     fn connectSocket(self, url: Str): Result<Connected, ServeError>;
 
-    /// The next thing to arrive on a socket this effect minted.
+    /// Waits for the next frame on a client `socket` and flushes queued outbound frames.
     ///
-    /// **Waits**, and it is `listenReceive` from the other end — the same
-    /// `Received`, the same three frames, the same rule that `.Closed` is the
-    /// last answer a socket gives and that asking again is `.Err(.Closed)`. It
-    /// flushes the outbound queue on its way in for the same reason, which is
-    /// what makes `socketSendText` a call that never waits on a client socket
-    /// either.
-    ///
-    /// **One caller per socket**, on `listenReceive`'s terms.
+    /// Call from a single task per socket. `.Closed` is the final frame.
     fn connectReceive(self, socket: Int): Result<Received, ServeError>;
 }
 
-/// Speaking a protocol nobody here has heard of.
+/// Outbound raw TCP streams.
 ///
-/// `Network` is one request and one answer. `Listen` accepts connections. This is
-/// the one below both of them: a connection dialled out, bytes each way, and no
-/// opinion at all about what they mean. It is what a Redis client, a Postgres
-/// client or a line protocol is written out of.
-///
-/// **Every method names the noun it acts on**, on `Sockets`' rule: method
-/// lookup searches every effect a context binds, so a common verb here would
-/// take that verb away from every effect bound beside it.
-///
-/// **Granted on LINUX and MACOS**, beside `Listen`. A page and a worker have no
-/// sockets of their own — a browser can dial a WebSocket and nothing else, and
-/// that authority is `WebSocketClient`'s and already granted everywhere.
-///
-/// A handle that names no open stream counts as one that has already been
-/// closed, so a made-up handle and a spent one are deliberately alike:
-/// `tcpRead` and `tcpWrite` answer `.Err(.NotFound)` and `tcpClose` does
-/// nothing.
-///
-/// **The operations are declared rather than this being a marker effect**, on
-/// `Sockets`' rule again: anyone may write a type satisfying an effect
-/// (SPEC 10.9), and a hand-written `Tcp` that satisfied a marker would be a key
-/// to operations somebody else implemented.
+/// Available on Linux and macOS. Unknown or closed handles return `.Err(.NotFound)`
+/// on read/write and are ignored by `tcpClose`.
 export effect Tcp {
-    /// Dials `host` on `port` and answers a handle for the stream.
+    /// Connects to `host` on `port` and returns a stream handle.
     ///
-    /// **Waits.** A name is resolved and a connection is made, both bounded —
-    /// a dial that could hang forever would hang the thread it is on.
-    ///
-    /// `host` is a name or an address literal; an IPv6 literal is written
-    /// without brackets, because there is no URL around it to need them.
+    /// Pass IPv6 literals without brackets.
     fn tcpConnect(self, host: Str, port: Int): Result<Int, IoError>;
 
-    /// **Waits** for at least one byte, and answers **at most** `limit` of
-    /// them.
-    ///
-    /// A short answer is the ordinary case and not an error: this is a stream,
-    /// so a reader that wants a whole message reads until it has one. The
-    /// empty list means the far side closed cleanly, which is the only way this
-    /// answers nothing without failing.
+    /// Waits for at least one byte and returns up to `limit` bytes, or `[]` on clean EOF.
     fn tcpRead(self, handle: Int, limit: Int): Result<[U8], IoError>;
 
-    /// **Waits** until every byte is written, or fails. There is no short
-    /// write: a caller that got `.Ok` knows the whole body went.
+    /// Writes all bytes in `body` to the stream or returns an error.
     fn tcpWrite(self, handle: Int, body: [U8]): Result<(), IoError>;
 
-    /// Closes the stream. Anything unread is dropped, and closing a handle that
-    /// is already gone does nothing rather than failing — the far side may have
-    /// gone first, so "was it open" was never answerable here.
+    /// Closes the stream. Closing an already-closed handle is a no-op.
     fn tcpClose(self, handle: Int): ();
 }
 
 derive Equal, Show for IoError;
-/// Declared here rather than in `core/fs` because the three stream effects above
-/// answer it too. `core/fs` re-exports it, so a program that only reads files
-/// names one module.
+/// I/O error shared by filesystem, standard stream, and TCP effects. Re-exported by `core/fs`.
 export enum IoError {
     NotFound,
     PermissionDenied,
     ReadOnly,
     AlreadyExists,
     NotADirectory,
-    /// A rename whose two paths are on different filesystems — the one case
-    /// where the operation is a copy and therefore not atomic. A caller that
-    /// wanted atomicity has to tell this apart from a failure it can retry.
+    /// Rename crossed filesystem boundaries and cannot be atomic.
     CrossDevice,
     Other(Str),
 }
@@ -614,25 +245,14 @@ export enum NetError {
     Refused,
     BadUrl(Str),
     Transport(Str),
-    /// The request was called off before an answer arrived — a cancelled task, a
-    /// closed connection, a deadline the caller set. Distinct from `Timeout`,
-    /// which is the *transport* giving up: this one is the program's own doing,
-    /// and a caller that retries a `Timeout` should not retry this.
+    /// The caller cancelled the request before a response arrived.
     Aborted,
 }
 
 derive Equal, Show for Protocol;
-/// An HTTP version a server may be asked to speak.
+/// HTTP protocol version for a server listener.
 ///
-/// The **declaration order is the ABI**: the variant index is what crosses to
-/// the runtime — `cli/runtime/net.rs`'s `Protocol` is this list transcribed — so
-/// a variant may be appended and never reordered. `Method` travels the same way
-/// and for the same reason.
-///
-/// A `Server` naming a protocol its toolchain's runtime was not built with is
-/// refused when it binds, with `.Unsupported` and a message naming the build
-/// switch. The refusal is at run time on purpose: nothing about the program is
-/// wrong, and a server that only ever speaks HTTP/1.1 should still run.
+/// Variant order is part of the runtime ABI; append new variants only.
 export enum Protocol {
     Http1,
     Http2,
@@ -640,109 +260,50 @@ export enum Protocol {
 }
 
 derive Equal, Show for Serve;
-/// One thing a listener is being asked for — **the bind's whole plan, one
-/// element at a time.**
+/// Listener configuration option passed to `Listen.listenBind`.
 ///
-/// A runtime call carries ten integer arguments and `listenBind` spends all ten,
-/// but a list crosses as a pointer and a length whatever its elements are. So a
-/// list of *tagged options* carries as many `Str`s and `Int`s as anyone wants for
-/// the price of one argument.
-///
-/// The **declaration order is the ABI**, as `Protocol`'s is: the variant index
-/// and its payload are what cross, and `cli/runtime/net.rs`'s `BuriServe` is this
-/// declaration transcribed. Append, never reorder.
-///
-/// `core/net/server`'s `bind` renders a `Server` into one of these, and an empty
-/// plan is a caller who chose nothing.
+/// Variant order is part of the runtime ABI; append new variants only.
 export enum Serve {
     /// An HTTP version to speak. Naming none is naming HTTP/1.1.
     Speak(Protocol),
-    /// Where to read the server's certificate chain, as a path to a PEM file.
-    ///
-    /// A **path** and not the certificate itself: certificates expire and get
-    /// rotated, and a key written into a source file is a key in version
-    /// control.
+    /// Path to a PEM certificate chain file.
     Certificate(Str),
-    /// Where to read the private key that goes with it, on the same terms.
+    /// Path to a PEM private key file.
     PrivateKey(Str),
-    /// How long a shutdown may wait for the requests already in flight.
-    ///
-    /// A platform that can be asked to stop — by a supervisor, or by somebody at
-    /// a terminal — stops taking connections, answers what it already took, and
-    /// only then says `.Closed`. This is how long the second step may take before
-    /// the third happens anyway. Naming none leaves the number to the runtime.
-    ///
-    /// **It bounds the waiting and not the handlers.** A handler still running
-    /// when this expires still answers the connection it was given; what expires
-    /// is the patience of the workers that have nothing to do.
+    /// Maximum milliseconds to wait for in-flight requests to finish during shutdown.
     DrainMilliseconds(Int),
-    /// How many messages a socket's outbound buffer holds before the socket is
-    /// closed.
-    ///
-    /// `socketSendText` never waits, so something has to say what happens when
-    /// the far side reads more slowly than this side writes: the buffer is
-    /// bounded, and a socket that fills it is **closed**. Naming none leaves the
-    /// number to the runtime.
+    /// Maximum queued outbound WebSocket messages before the socket is closed.
     SocketBuffer(Int),
 }
 
 derive Equal, Show for ServeFailure;
-/// Why a server stopped, as a closed set.
-///
-/// Separate from `NetError` because being a server fails in different ways from
-/// talking to one, so a `match` on either covers cases that can actually happen.
-///
-/// The **declaration order is the ABI**, as `Protocol`'s is.
+/// Cause of a server or WebSocket failure. Variant order is part of the runtime ABI.
 export enum ServeFailure {
-    /// Somebody else holds the port.
+    /// Port is already in use.
     AddressInUse,
-    /// The address does not name an interface on this machine.
+    /// Address is not available on this host.
     AddressNotAvailable,
-    /// A privileged port, or a sandbox that forbids listening.
+    /// Permission denied when binding the port.
     PermissionDenied,
-    /// A protocol this toolchain's runtime does not speak. The message names the
-    /// build switch that would add it.
+    /// Protocol is not enabled in this runtime build.
     Unsupported,
-    /// The listener waited its idle deadline and nobody connected.
+    /// Idle timeout expired with no incoming connections.
     Timeout,
-    /// The listener will answer no more: its request limit is spent, or it has
-    /// been closed. **Not a failure** — `core/net/server`'s `run` turns this one
-    /// cause into `.Ok(())`, and it is the ordinary way a bounded server ends.
+    /// Listener closed or reached its request limit. `core/net/server`'s `run` treats this as `.Ok(())`.
     Closed,
-    /// Anything the operating system or the wire reported that the six above do
-    /// not name. The message is the platform's own.
+    /// Platform or wire-level transport error.
     Transport,
 }
 
 derive Equal, Show for ServeError;
-/// Why a server stopped, and what the platform said about it.
-///
-/// A **struct** rather than an enum with payloads: `cause` is what a program
-/// branches on and `detail` is what it prints. `cli/runtime/lib.rs` §2.1 also
-/// gives a non-enum error its own out-pointer, so the message crosses the C ABI
-/// whole, where an enum error's payload would not cross at all.
+/// Server error pairing a machine-readable `cause` with a human-readable `detail`.
 export struct ServeError {
     export cause: ServeFailure,
     export detail: Str,
 }
 
 derive Equal, Show for Listener;
-/// An open port. Inert data: three integers the acceptor understands and nobody
-/// else does.
-///
-/// `port` is the port actually bound, which is why this is a record rather than a
-/// handle. `ListenOptions.port` of `0` asks the operating system to choose, and a
-/// program that has to tell somebody where to connect — a test, a supervisor, a
-/// line on standard output — reads the answer here.
-///
-/// `handlers` is **how many handlers this acceptor will host at once on this
-/// listener**, and it is what `core/net/server`'s `run` fans its accept loop out
-/// to. The number is the acceptor's and not the program's: a program that has to
-/// bound its concurrency bounds it in its handler.
-///
-/// It is inert like the rest of this value, so a program may write a `Listener`
-/// of its own with any number in it. `core/net/server` therefore believes it only
-/// inside a range it can host, and says so where the clamp is.
+/// An open listening port handle with its bound `port` and concurrency `handlers` count.
 export struct Listener {
     export handle: Int,
     export port: Int,
@@ -750,109 +311,57 @@ export struct Listener {
 }
 
 impl Listener {
-    /// Closes the listener, so `run` on it ends with `.Ok`. Call it from
-    /// another task to stop a server; `core/net/server`'s "Stopping" has an
-    /// example.
+    /// Closes the listener so `run` exits with `.Ok(())`.
     ///
-    /// A handler that is already running still answers. A connection waiting
-    /// for a handler is dropped, and an open WebSocket ends with `.Abnormal`.
-    /// Closing twice does nothing.
+    /// In-flight handlers finish; queued connections are dropped and open WebSockets end abnormally.
     export fn close<C: Listen>(self, ctx: C): () {
         ctx.listenClose(self.handle)
     }
 }
 
 derive Equal, Show for Frame;
-/// Which of the three things `listenReceive` answered with.
+/// Kind of WebSocket frame returned by `listenReceive` or `connectReceive`.
 ///
-/// **Three and not five**: a ping and a pong are the transport keeping a
-/// connection alive and the platform answers them, so nothing above this line
-/// ever sees one.
-///
-/// The **declaration order is the ABI**, as `Protocol`'s is.
+/// Ping and pong frames are handled automatically by the platform. Variant order is part of the runtime ABI.
 export enum Frame {
-    /// A text message. `Received.text` is the whole of it.
+    /// Text message in `Received.text`.
     Text,
-    /// A binary message. `Received.data` is the whole of it.
+    /// Binary message in `Received.data`.
     Binary,
-    /// The socket is gone, and this is the last thing it will ever answer.
-    /// `Received.code` says why.
+    /// Final close frame with status in `Received.code`.
     Closed,
 }
 
 derive Equal, Show for Received;
-/// One thing that arrived on a socket.
+/// A WebSocket frame returned by `listenReceive` or `connectReceive`.
 ///
-/// **A struct with a kind beside it, rather than an enum with payloads**, on
-/// `ServeError`'s terms: it crosses the C ABI whole. The enum with payloads that
-/// a reader wants is `core/net/server`'s `Message`, built from this on the Buri
-/// side of the boundary.
-///
-/// The fields a `frame` does not name are empty: a `.Text` carries nothing in
-/// `data`, a `.Binary` nothing in `text`, and neither carries a `code`.
+/// Fields not matching `frame` are empty or zero.
 export struct Received {
-    /// Which of the three this is, and therefore which field to read.
+    /// Frame kind indicating which payload field is populated.
     export frame: Frame,
-    /// A `.Text` message's payload.
+    /// Payload for `.Text` frames.
     export text: Str,
-    /// A `.Binary` message's payload.
+    /// Payload for `.Binary` frames.
     export data: [U8],
-    /// Why a `.Closed` socket closed, as the wire's own number.
-    /// `core/net/server` maps it to a `CloseReason` before any program sees it.
-    ///
-    /// **A negative code is the platform's own and never the far side's.** Wire
-    /// codes are unsigned, so a number below zero cannot have come off a socket:
-    /// it is how a platform says a socket ended for a reason that was never on
-    /// the wire at all, such as an outbound buffer that filled.
-    ///
-    /// **On `JS` and `WEB` the number is the engine's reading of the close
-    /// event, not the octets on the wire**, and engines differ: against one
-    /// server that closes with 1001, `node` says 1001 and `bun` says 1000 with
-    /// `wasClean` false, which arrives here as 1006. So a program that must know
-    /// *why* a socket closed should be told in a message rather than in a code.
+    /// Close code for `.Closed` frames. Negative codes indicate platform-internal closes (such as buffer overflow).
     export code: Int,
 }
 
 derive Equal, Show for Connected;
-/// A WebSocket client's opening handshake, answered.
-///
-/// **Flat, and a struct rather than a pair**, on `Received`'s terms: it crosses
-/// the C ABI whole. `core/net/websocket` builds the `Response` a program wanted
-/// out of the last three fields.
-///
-/// The response is the `101` the server answered, and it is where a negotiated
-/// subprotocol arrives.
+/// Result of a completed WebSocket client handshake.
 export struct Connected {
-    /// The socket, on `listenUpgrade`'s terms: opaque, minted by the platform,
-    /// and the thing `Sockets`' three methods name.
+    /// Opaque socket handle for `Sockets` and `WebSocketClient.connectReceive`.
     export socket: Int,
-    /// The response's status. `101` on every handshake that finished, because a
-    /// handshake that answered anything else is an `.Err` and never reaches
-    /// here.
+    /// HTTP handshake status code (`101`).
     export status: Int,
-    /// The response's header fields, lowercased on the way in like every other
-    /// `Header` in this language.
-    ///
-    /// **A page knows less than a native program does.** The browser's own
-    /// `WebSocket` never shows the handshake response, so on `JS` and `WEB` this
-    /// carries what the platform does expose — the negotiated subprotocol and
-    /// extensions — and nothing else. On `LINUX` and `MACOS` it is the head the
-    /// server actually sent.
+    /// Lowercased handshake response headers. On `JS` and `WEB`, only browser-exposed headers appear.
     export headers: [Header],
-    /// The response's body. Empty on every handshake that finished: a `101`
-    /// carries none, and the octets after it are the socket.
+    /// Response body (always empty for `101`).
     export body: [U8],
 }
 
 derive Equal, Show for Method;
-/// The request method.
-///
-/// Its **wire spelling never appears in Buri code**: `GET` is written `.Get`,
-/// and the three letters are the platform's business. The set is closed, so a
-/// typo is a compile error rather than a 501.
-///
-/// The **declaration order is the ABI**: the variant index is what crosses to the
-/// runtime, so a variant may be appended and never reordered.
+/// HTTP request method. Variant order is part of the runtime ABI.
 export enum Method {
     Get,
     Head,
@@ -864,43 +373,25 @@ export enum Method {
 }
 
 derive Equal, Show for Header;
-/// One header field.
-///
-/// **Names are lowercase.** HTTP/2 and HTTP/3 require it on the wire, every
-/// platform here lowercases what it receives, and `withHeader` lowercases what it
-/// is given. So `header` is an exact comparison rather than a case-insensitive
-/// scan. A name written any other way is not an error; it is lowercased on the
-/// way in.
+/// An HTTP header field. Names are normalized to lowercase.
 export struct Header {
     export name: Str,
     export value: Str,
 }
 
 derive Equal, Show for Request;
-/// An HTTP request: what `Network.fetch` takes, and what a server's handler is given.
-///
-/// The body is octets rather than text: a decoded `Str` would have to be lossy or
-/// fallible, and both are wrong for a byte range or a protobuf. `core/net/http`
-/// has the text-shaped constructors and `core/bytes` the conversions.
+/// An HTTP request used by `Network.fetch` and `core/net/server`.
 export struct Request {
     export method: Method,
     export url: Str,
     export headers: [Header],
     export body: [U8],
-    /// How long `Network.fetch` may take on this request, in milliseconds, counting
-    /// every step: the name lookup, the connect, the TLS handshake and each read
-    /// and write. **Zero is the platform's own bound**, which is what every
-    /// request that has not asked for one carries.
-    ///
-    /// Milliseconds and not a `Duration`, because `core/time` names `Clock` and
-    /// so sits above this module — the same reason `Clock.sleepMilliseconds` counts in
-    /// milliseconds and `time.sleep` takes the `Duration`.
+    /// Request timeout in milliseconds, or `0` for the platform default.
     export timeoutMillis: Int,
 }
 
 derive Equal, Show for Response;
-/// An HTTP response: what `Network.fetch` answers, and what a server's handler
-/// returns. The body is octets, for `Request`'s reason.
+/// An HTTP response returned by `Network.fetch` and `core/net/server` handlers.
 export struct Response {
     export status: Int,
     export headers: [Header],
@@ -908,11 +399,7 @@ export struct Response {
 }
 
 impl Request {
-    /// The path component of `url`, always beginning with `/` and carrying
-    /// neither query nor fragment. `"/"` when the URL names no path.
-    ///
-    /// Pure: every step is a view, so this costs no allocation and needs no
-    /// context.
+    /// Returns the URL path starting with `/`, without query or fragment. Returns `"/"` if absent.
     export fn path(self): Str {
         let after = match (self.url.splitOnce("://")) {
             .Some((_scheme, rest)) => rest,
@@ -932,8 +419,7 @@ impl Request {
         }
     }
 
-    /// Everything after the first `?` and before any `#`, without the `?` itself;
-    /// the empty string when there is no query.
+    /// Returns the query string after `?` and before `#`, or `""` if absent.
     export fn query(self): Str {
         let noFragment = match (self.url.splitOnce("#")) {
             .Some((only, _fragment)) => only,
@@ -945,7 +431,7 @@ impl Request {
         }
     }
 
-    /// The value of the first header with this name, which must be lowercase.
+    /// Returns the first header matching lowercase `name`.
     export fn header(self, name: Str): Option<Str> {
         match (self.headers.find(fn(h) => h.name == name)) {
             .Some(found) => .Some(found.value),
@@ -953,8 +439,7 @@ impl Request {
         }
     }
 
-    /// The same request with one more header. Appends rather than replaces,
-    /// because `set-cookie` legitimately repeats.
+    /// Returns a copy with an additional header appended (lowercasing `name`).
     export fn withHeader<C: Allocator>(self, ctx: C, name: Str, value: Str): Request {
         Request {
             ..self,
@@ -964,20 +449,12 @@ impl Request {
         }
     }
 
-    /// Every value under this name, in the order they arrived.
-    ///
-    /// `header` answers the first, which is right for every field but the ones
-    /// that legitimately repeat — `set-cookie` on the way back, and a client
-    /// sending `accept` twice on the way out.
+    /// Returns all header values matching lowercase `name` in order.
     export fn headerValues<C: Allocator>(self, ctx: C, name: Str): [Str] {
         self.headers.filterMap(ctx, fn(h) => matching(h, name))
     }
 
-    /// The same request with exactly one header under this name: every earlier
-    /// one is dropped, and this value is appended.
-    ///
-    /// `withHeader` appends and never replaces, so this is the other half — and
-    /// the only way to change a field you have already set.
+    /// Returns a copy replacing any existing headers named `name` with `value`.
     export fn setHeader<C: Allocator>(self, ctx: C, name: Str, value: Str): Request {
         let lower = name.toLower(ctx);
         Request {
@@ -997,15 +474,9 @@ impl Request {
         Request { ..self, body: body }
     }
 
-    /// The same request, bounded. `milliseconds` at or below zero puts the platform's
-    /// own bound back.
+    /// Sets the request timeout in milliseconds. Values `<= 0` restore the platform default.
     ///
-    /// **Every platform honours it.** A native `fetch` bounds the lookup, the
-    /// connect, the handshake and each read and write by it; a JavaScript one
-    /// aborts the request when it runs out. Either way an expired request is
-    /// `.Err(.Timeout)`.
-    ///
-    /// A `Duration` converts: `request.withTimeout(time.seconds(5).milliseconds())`.
+    /// Expired requests return `.Err(.Timeout)`.
     export fn withTimeout(self, milliseconds: Int): Request {
         Request {
             ..self,
@@ -1015,13 +486,12 @@ impl Request {
 }
 
 impl Response {
-    /// `2xx`. A redirect is not a success: natively `fetch` hands one back
-    /// unfollowed, and a caller that wants its target sends to its `location`.
+    /// Returns `true` for 2xx status codes. Redirects are not followed automatically.
     export fn isOk(self): Bool {
         self.status >= 200 && self.status < 300
     }
 
-    /// The value of the first header with this name, which must be lowercase.
+    /// Returns the first header matching lowercase `name`.
     export fn header(self, name: Str): Option<Str> {
         match (self.headers.find(fn(h) => h.name == name)) {
             .Some(found) => .Some(found.value),
@@ -1029,7 +499,7 @@ impl Response {
         }
     }
 
-    /// The same response with one more header. Appends, for `Request`'s reason.
+    /// Returns a copy with an additional header appended (lowercasing `name`).
     export fn withHeader<C: Allocator>(self, ctx: C, name: Str, value: Str): Response {
         Response {
             status: self.status,
@@ -1040,14 +510,12 @@ impl Response {
         }
     }
 
-    /// Every value under this name, in the order they arrived —
-    /// `Request.headerValues`, on the other message.
+    /// Returns all header values matching lowercase `name` in order.
     export fn headerValues<C: Allocator>(self, ctx: C, name: Str): [Str] {
         self.headers.filterMap(ctx, fn(h) => matching(h, name))
     }
 
-    /// The same response with exactly one header under this name.
-    /// `Request.setHeader`, on the other message.
+    /// Returns a copy replacing any existing headers named `name` with `value`.
     export fn setHeader<C: Allocator>(self, ctx: C, name: Str, value: Str): Response {
         let lower = name.toLower(ctx);
         Response {
@@ -1068,7 +536,7 @@ impl Response {
     }
 }
 
-/// One header's value when its name matches, for the two `headerValues`.
+// Returns the header value if its name matches.
 fn matching(field: Header, name: Str): Option<Str> {
     if (field.name == name) { .Some(field.value) } else { .None }
 }
@@ -1087,24 +555,16 @@ fn matching(field: Header, name: Str): Option<Str> {
 // `ui/prop`, are ordinary capturable data; nothing in them can do anything
 // without one of the effects below.
 
-/// Reading signals, alone.
-///
-/// Separate from `Ui` so a computation can hold read authority and nothing else.
-/// A `fn(Scope) => T` can observe the graph and cannot change it.
+/// Read-only access to reactive signals.
 export effect Watch {
-    /// The current value of the cell `id` names.
-    ///
-    /// Reading inside a computation records a dependency, so the computation
-    /// re-runs when that cell changes. Reading outside one records nothing.
+    /// Reads signal `id`, recording a dependency when called inside a computation.
     fn read<T>(self, id: Int): T;
 }
 
-/// Creating and writing signals, and registering computations.
+/// Creates and writes reactive signals, memos, watchers, and timers.
 ///
-/// **`Ui` and `Watch` are independent bounds, and a function that reads what it
-/// wrote names both.** A `C: Ui` does not satisfy `Watch`: a bound is a list of
-/// interfaces the type parameter must satisfy, and nothing in the language makes
-/// one bound stand in for another.
+/// `Ui` and `Watch` are separate bounds, so functions that both read and write
+/// signals bind both:
 ///
 /// ```buri sig
 /// # from "platform/effect" import { Ui, Watch };
@@ -1114,79 +574,37 @@ export effect Watch {
 ///     cell.set(ctx, cell.get(ctx) + 1)
 /// }
 /// ```
-///
-/// `read` is declared here as well because `update` reads the old value on its
-/// way to writing the new one.
 export effect Ui {
-    /// A fresh cell holding `initial`. The returned `Int` names it for the
-    /// lifetime of the program.
+    /// Creates a signal initialized to `initial` and returns its id.
     fn signal<T>(self, initial: T): Int;
-    /// The current value of the cell `id` names.
+    /// Reads the current value of signal `id`.
     fn read<T>(self, id: Int): T;
-    /// Replaces the value of the cell `id` names, marking everything that read
-    /// it out of date.
+    /// Updates signal `id` to `value` and invalidates its dependents.
     fn write<T>(self, id: Int, value: T): ();
-    /// A derived cell: `compute` runs on demand, and again only after something
-    /// it read has changed. Lazy, so a memo nothing reads never runs.
+    /// Creates a lazy derived signal recomputed when its dependencies change.
     fn memo<T>(self, compute: fn(Scope) => T): Int;
-    /// A computation run for its effect on the world rather than its value. It
-    /// runs once immediately, which is how it learns what it depends on, then
-    /// again whenever any of that changes.
-    ///
-    /// Named `watch` rather than `effect` because `effect` is a keyword.
+    /// Runs `run` immediately and re-runs it whenever any signal it reads changes.
     fn watch(self, run: fn(Scope) => ()): ();
-    /// Registers `run` to fire on the graph's own turn once `millis`
-    /// milliseconds have passed, and answers a handle that names it.
-    ///
-    /// The runtime hands `run` a context of its own — the same one this method
-    /// was called on — so the callback may write signals, exactly as a handler
-    /// does. That is why `run` takes `Self` rather than a `Scope`, and why it
-    /// is the runtime that supplies it: a lambda captures no context (SPEC
-    /// 10.6), so the way a delayed body reaches one is to be handed it, the way
-    /// `each`'s row builder is.
+    /// Schedules `run` to execute after `millis` milliseconds and returns a timer id.
     fn schedule(self, millis: Int, run: fn(Self) => ()): Int;
-    /// Stops a pending scheduled run by its handle. One that has already fired
-    /// or already been stopped is a no-op.
+    /// Cancels a scheduled callback by id. No-op if already fired or cancelled.
     fn unschedule(self, id: Int): ();
 }
 
-/// A pending scheduled run, returned by `after` and stopped by `cancel`.
-///
-/// Opaque on purpose: the field is a graph index and nothing more, so holding
-/// one carries no authority — the authority to schedule and to cancel travels
-/// through `ctx`, the way it does for a `Signal`. A lambda may capture one,
-/// which is what lets a hover-pause hold the timer it means to cancel.
+/// Handle for a pending timer created by [`after`] and stopped by [`cancel`].
 export struct Timer(Int);
 
-/// Runs `run` on the graph's own turn once `duration` has passed, and answers a
-/// `Timer` that names the pending run.
-///
-/// `Ui`-granted, so it is reachable from an event handler — which is the whole
-/// point: a handler runs to completion, so nothing it does can happen *after* a
-/// delay unless the delay is scheduled on the graph rather than waited on in
-/// place. `run` is handed a context of its own when it fires, so it may write
-/// signals: a toast's handler calls `after` on the write and the toast takes
-/// itself away when the timer fires.
-///
-/// The duration is read in whole milliseconds — a length finer than that
-/// schedules on the next turn.
+/// Schedules `run` after `duration` (rounded to whole milliseconds) and returns a [`Timer`].
 export fn after<C: Ui>(ctx: C, duration: Duration, run: fn(C) => ()): Timer {
     Timer(ctx.schedule(duration.milliseconds(), run))
 }
 
-/// Stops a pending timer. A timer that has already fired, or already been
-/// cancelled, is a no-op — so the hover-pause that cancels on pointer-enter and
-/// schedules a fresh one on pointer-leave never has to ask which state it is in.
+/// Cancels a pending timer. No-op if it already fired or was cancelled.
 export fn cancel<C: Ui>(ctx: C, timer: Timer): () {
     ctx.unschedule(timer.0)
 }
 
-/// What a reactive closure is handed: reading the graph, and allocating.
-///
-/// Minted only by the runtime, when it evaluates a computation. Concrete so
-/// that closure types can name it, which keeps `Prop` and `Style` free of a
-/// context type parameter. Its field is private, so no program can build one,
-/// and it is effect-carrying, so it may only arrive as `ctx`.
+/// Context passed to reactive computations, granting `Watch` and `Allocator` (read-only).
 ///
 /// ```buri
 /// from "platform/effect" import { Scope };
@@ -1195,95 +613,38 @@ export fn cancel<C: Ui>(ctx: C, timer: Timer): () {
 ///     xs.filter(ctx, fn(value) => value % 2 == 0)
 /// }
 /// ```
-///
-/// **It cannot write.** Reading and allocating are what a derivation does;
-/// writing a signal it read would be a loop the runtime schedules rather than a
-/// value it caches. `Ui` is the effect that writes, and a `Scope` is not one.
 export struct Scope(Int);
 
 impl Watch for Scope {
     fn read<T>(self, id: Int): T;
 }
 
-/// Allocating hands out nothing: `Allocator` is the one effect whose
-/// implementation carries no authority, because a `Region` is a number
-/// (`core/alloc`'s own header says why that module is importable anywhere).
-/// So a `Scope` charges the request and counts nothing, exactly as the host's
-/// allocator does — a derived value is reclaimed when the last reference to it
-/// goes, and no budget is attached to a computation.
-///
-/// Without this a derivation could not map, filter, sort or format, and an app
-/// whose state lives in signals would render once and go stale.
+/// Allows reactive derivations to allocate without attaching a budget.
 impl Allocator for Scope {
     fn allocate(self, bytes: Int): Region {
         Region(bytes)
     }
 }
 
-/// Something a reader did.
-///
-/// Opaque in this version. There are two shapes of handler — a press, on a
-/// button, and a submission, on a form — and both receive one of these. There is
-/// no change handler: a field and a toggle bind to a `Signal`, so what the
-/// reader typed is already there. Hover, focus and pressed are appearance, so
-/// they live in `ui/style`.
-///
-/// Holds no authority, so a lambda may capture one. Its field is private, so
-/// only the runtime can mint one.
+/// Opaque UI event value passed to press and form-submission handlers.
 export struct Event(Int);
 
-/// The address the page is at.
+/// Browser address bar, history navigation, and scroll position.
 ///
-/// **Offered by `web` alone.** Nothing else has an address bar: a worker is
-/// handed a request and reads the path off that, and a native program has
-/// neither. Its production implementation is `web`'s own `HostLocation`,
-/// which the platform's `main.mjs` implements; the backends implement every
-/// other effect here.
-///
-/// It answers a signal rather than a string. `ui/web`'s `path` reads it and
-/// `ui/web`'s `route` wraps it in a `Prop`, so a computation that read the path
-/// re-runs when the reader navigates and nothing else does.
-///
-/// The two writers are the history's, not the signal's: they put an address in
-/// the address bar and say whether the reader can come back to the one they
-/// left. `ui/web`'s `navigate` and `replace` are the doors, and each writes the
-/// signal itself — so the address the graph sees is the address the bar shows,
-/// whichever of the two moved it.
-///
-/// `back` is the third move, and the one the page doesn't make itself: the
-/// browser goes back an entry and fires `popstate`, which writes the signal.
-/// `ui/web`'s `back` is its door.
-///
-/// `scrollOffset` and `scrollTo` are where on the page the reader is, which a
-/// history entry keeps beside its address: `push` opens the new entry at the
-/// top, and going back or forward returns to where the reader had scrolled, as
-/// a browser does.
+/// Available on `web` only. Accessed through `ui/web`.
 export effect Location {
-    /// The cell holding the path of the page's address, as `/guide/routing`.
-    /// The runtime writes it when the reader navigates.
+    /// Returns the signal id holding the current URL path (for example, `"/guide/routing"`).
     fn path(self): Int;
-    /// A new history entry at `path`, which the reader can press Back out of.
-    /// The window scrolls to the top, as it does when a document loads.
+    /// Pushes a new history entry at `path` and scrolls to the top.
     fn push(self, path: Str): ();
-    /// `path` in place of the entry the reader is on, which Back does not
-    /// return to. What a redirect wants.
+    /// Replaces the current history entry with `path`.
     fn replace(self, path: Str): ();
-    /// The entry before the one the reader is on, the way their Back button
-    /// goes there: no entry is added, and the one left stays ahead of them.
-    /// The signal `path` names is written once the reader arrives. On the
-    /// history's first entry it does nothing, and on the page's first entry in
-    /// a tab that came from another site it leaves for that site, as the
-    /// button would.
+    /// Navigates back one history entry, updating the path signal when it arrives.
     fn back(self): ();
-    /// Scrolls the window to `x` and `y` CSS pixels from the page's top left
-    /// corner, at once rather than smoothly.
+    /// Immediately scrolls the window to `(x, y)` CSS pixels.
     fn scrollTo(self, x: Float, y: Float): ();
-    /// The cell holding how far the window is scrolled, as `(x, y)` CSS
-    /// pixels from the page's top left corner. It starts where the window is
-    /// and the runtime writes it on every scroll, a position the browser
-    /// restores included.
+    /// Returns the signal id holding the window scroll position as `(x, y)` CSS pixels.
     fn scrollOffset(self): Int;
-    /// The absolute URL a relative link on the page resolves against: the
-    /// document's `<base href>` if it has one, and its address if not.
+    /// Returns the document's `<base href>` URL, or the current page URL if unset.
     fn baseUrl(self): Str;
 }

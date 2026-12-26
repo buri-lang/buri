@@ -13,15 +13,9 @@ error: this file has no `# proto-file:` and `# proto-message:` header [textproto
       # proto-message: Server
       name: "api"
 
-    The two comments above the first field are the text format's header
-    (https://protobuf.dev/reference/protobuf/textformat-spec/#header).
-    proto-file is the schema: a path relative to the file, or a // path from the
-    repository root. proto-message is the message, by its name or with its
-    package, as deploy.v1.Server.
-
-    Without them, a typo in a field name reaches the generator as data. A file
-    read by a tool with a contract (../build/tools.md#input-contracts) may leave
-    both out, because the contract names the message.
+    proto-message accepts a bare name or a package-qualified name like
+    deploy.v1.Server. Files read by a tool with a contract
+    (../build/tools.md#input-contracts) may omit both headers.
 
 error: `b` and `a` both use field number 1 [proto-duplicate-field]
  --> lib/bad/broken.proto:5:5
@@ -44,9 +38,8 @@ error: `b` and `a` both use field number 1 [proto-duplicate-field]
         int64 legacy_total = 4; // `Order` reserves the name
       }
 
-    A oneof's cases count as fields of the message around them. reserved keeps a
-    deleted field's number and name from coming back with a new meaning, so a
-    field may use neither.
+    Fields cannot reuse numbers or names listed in reserved. oneof cases share
+    the enclosing message's namespace.
 
 error: an extension or `Any` field, written `[name]`, is not supported [textproto-unsupported]
  --> lib/bad/extension.txtpb:3:1
@@ -65,11 +58,8 @@ error: an extension or `Any` field, written `[name]`, is not supported [textprot
       [pkg.ext]: 1
       [type.googleapis.com/pkg.Point] { x: 1 }
 
-    - `# proto-import:`. The specification gives it no meaning. proto-file names
-      the schema, and the schema's own imports bring in what it uses.
-    - `[name]` fields. An extension or an expanded Any. The schemas this
-      toolchain reads declare no extensions, and an Any names a type its schema
-      does not.
+    Remove # proto-import: headers because proto-file already loads the schema's
+    imports. Extensions and expanded Any fields ([name]) are not supported.
 
 error: `# proto-import:` is not supported [textproto-unsupported]
  --> lib/bad/import.txtpb:3:17
@@ -87,9 +77,8 @@ error: there is no schema at `lib/bad/gone.proto` [unknown-schema]
   |
   = fix: create the schema, or correct the path
 
-    A relative path is read from the directory of the file that holds it, the
-    way a browser resolves a link. A path starting // is read from the
-    repository root.
+    Relative paths resolve from the current file's directory. Paths starting
+    with // resolve from the repository root.
 
 error: this file has no `# proto-message:` header [textproto-missing-header]
  --> lib/bad/no_message.txtpb:1:1
@@ -108,17 +97,14 @@ error: `../../../shop.proto` is not a file in this repository [schema-outside-re
   = a schema is read from the repository and never fetched, so every machine checks against the same one
   = fix: check the schema in, and name it by a path relative to this file or a `//` path
 
-    "$schema" and every $ref to another file name a file in this repository:
+    "$schema" and external $ref values must point to files inside the
+    repository:
 
       { "$schema": "regions.schema.json" }
       { "$schema": "//schemas/regions.schema.json" }
 
-    A URL, an absolute path, or a relative path that climbs out of the
-    repository is refused.
-
-    The one URL allowed is the JSON Schema 2020-12 meta-schema,
-    https://json-schema.org/draft/2020-12/schema, which marks a file as a
-    schema.
+    The only allowed URL is the JSON Schema 2020-12 meta-schema
+    (https://json-schema.org/draft/2020-12/schema).
 
 error: `https://example.com/shop.proto` is not a file in this repository [schema-outside-repository]
  --> lib/bad/remote.txtpb:1:15
@@ -143,9 +129,8 @@ error: expected `,` or `]`, found `count` [textproto-syntax]
       name: "api"
       ports: [80 443]
 
-    The first thing that does not parse is reported, and nothing after it is
-    checked. A scalar takes :, a message takes { ... } or < ... >, and a list
-    separates its values with ,.
+    The parser stops at the first error. Use : for scalars, { ... } or < ... >
+    for messages, and , between list items.
 
 error: `lib/bad/shop.proto` declares no message `Ordr` [textproto-unknown-message]
  --> lib/bad/unknown_message.txtpb:2:18
@@ -160,9 +145,8 @@ error: `lib/bad/shop.proto` declares no message `Ordr` [textproto-unknown-messag
       # proto-file: server.proto
       # proto-message: Sever
 
-    proto-message is read the way a field's type is: relative to the schema's
-    package, or whole with a leading .. A contract's type_schema names its
-    message after a :, as server.proto:Server.
+    In a contract's type_schema, separate the schema file and message with :
+    (for example, server.proto:Server).
 
 error: `id` is set twice, and it holds one value [textproto-duplicate-field]
  --> lib/bad/values.txtpb:5:1
@@ -184,9 +168,7 @@ error: `id` is set twice, and it holds one value [textproto-duplicate-field]
       zone: "eu-west-1a"
       # `region` and `zone` are cases of one `oneof`
 
-    A repeated field may be written any number of times, and its values join in
-    order. Any other field holds one value, and so does a oneof, whichever case
-    holds it.
+    This also applies to oneof groups, where only one case may be set.
 
 error: `count` is of type `int32`, and this is not a whole number [textproto-invalid-value]
  --> lib/bad/values.txtpb:6:8
@@ -224,8 +206,7 @@ error: `count` is of type `int32`, and this is not a whole number [textproto-inv
       an enum        a value's name, or a 32-bit number
       a message      { ... } or < ... >
 
-    A uint64 or fixed64 past what a Buri Int holds is refused, because the
-    generated field is an Int.
+    Values for uint64 and fixed64 must fit in a Buri Int.
 
 error: `-1` does not fit `weight`, of type `uint32` [textproto-invalid-value]
  --> lib/bad/values.txtpb:7:9

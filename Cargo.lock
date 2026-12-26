@@ -98,6 +98,9 @@ version = "0.3.19"
 [[package]]
 name = "buri-hash"
 version = "0.3.19"
+dependencies = [
+ "buri-kernel",
+]
 
 [[package]]
 name = "buri-js"
@@ -106,9 +109,14 @@ dependencies = [
  "buri-backend",
  "buri-diagnostics",
  "buri-hash",
+ "buri-kernel",
  "buri-middle",
  "buri-semantics",
 ]
+
+[[package]]
+name = "buri-kernel"
+version = "0.3.19"
 
 [[package]]
 name = "buri-llvm"
@@ -117,6 +125,7 @@ dependencies = [
  "buri-backend",
  "buri-diagnostics",
  "buri-hash",
+ "buri-kernel",
  "buri-middle",
  "buri-project",
  "buri-semantics",
@@ -129,6 +138,7 @@ version = "0.3.19"
 dependencies = [
  "buri-diagnostics",
  "buri-hash",
+ "buri-kernel",
  "buri-semantics",
  "buri-syntax",
 ]
@@ -168,6 +178,7 @@ dependencies = [
  "buri-diagnostics",
  "buri-docs",
  "buri-hash",
+ "buri-kernel",
  "buri-project",
  "buri-stdlib",
  "buri-syntax",
@@ -188,6 +199,7 @@ dependencies = [
  "buri-backend",
  "buri-diagnostics",
  "buri-hash",
+ "buri-kernel",
  "buri-middle",
  "buri-project",
  "buri-semantics",

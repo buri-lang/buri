@@ -4,24 +4,10 @@
 buri lsp
 ```
 
-A Language Server Protocol server over stdin and stdout, which your editor
-starts for you.
+Runs a Language Server Protocol server over stdin and stdout for `.buri`, `BUILD.buri`, and `REPO.buri` files, using the same analysis as `buri build`. Logs go to stderr.
 
-It runs the same analysis as `buri build`, so your editor shows what a build
-would say. It serves diagnostics, hover, go-to-definition and the other
-navigation requests, references, rename, completion, signature help,
-formatting, the outline, inlay hints, code actions and code lenses, in `.buri`
-sources, `BUILD.buri` and `REPO.buri` alike.
-
-A JSON file a generator lists is checked against its schema as you type and
-formatted like `buri format` would. A file in a language of your own is checked
-and formatted by its tool's `check` and `format`. A save runs the whole
-analysis.
-
-Only the protocol goes to stdout; logging goes to stderr.
+Serves diagnostics, hover, navigation, references, rename, completion, signature help, formatting, outline, inlay hints, code actions, and code lenses. Generator-listed JSON and custom-language files run their schema or tool checks and formatting as you type, with full analysis on save.
 
 ## Setting it up
 
-Follow [set up your editor](../../guides/editor-setup.md). Any editor that
-speaks the protocol can start `buri lsp` for `*.buri` files. A Zed extension
-and the tree-sitter grammars ship in [`editors/`](../../../../../../editors/).
+Follow [set up your editor](../../guides/editor-setup.md). A Zed extension and tree-sitter grammars ship in [`editors/`](../../../../../../editors/).

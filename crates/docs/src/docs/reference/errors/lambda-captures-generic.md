@@ -16,14 +16,7 @@ fn hide<T>(x: T): fn() => T {
 }
 ```
 
-This is `lambda-captures-effect` for a type that can't say whether it's a
-context. Otherwise `hide(ctx)` would type-check and return a closure holding a
-capability behind a type that mentions none.
+Two kinds of generic values can be captured:
 
-Two kinds of type parameter are exempt:
-
-- One with an ordinary trait bound. A `T: Equal` is data, never a context, so
-  `xs.any(fn(x) => x == needle)` is fine inside `impl<T: Equal> [T]`.
-- A function type, because this rule already checks what that closure captured.
-  `fn compose<A, B, C>(f: fn(A) => B, g: fn(B) => C): fn(A) => C { fn(x) => g(f(x)) }`
-  is fine.
+- A type parameter with an ordinary trait bound, such as `T: Equal`.
+- A function type, such as `fn(A) => B`.

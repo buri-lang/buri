@@ -17,8 +17,4 @@ fn total(): Int {
 }
 ```
 
-Build a value in steps with one `let` per step. Build it in a loop with
-recursion or a fold, and use what that returns.
-
-There's no assignment, no `mut` and no interior mutability, so a name means one
-value everywhere it's in scope.
+To update a value across iterations, use recursion or a fold.

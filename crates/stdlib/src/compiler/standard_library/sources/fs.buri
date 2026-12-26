@@ -1,13 +1,7 @@
-//! core/fs — the filesystem: two effects, and the doors onto them.
+//! Filesystem effects (`FileSystemRead`, `FileSystemWrite`) and helpers.
 //!
-//! Every function here names `FileSystemRead` or `FileSystemWrite` in its bounds. The disk is
-//! visible in the signature, and so is *which half* of the disk.
-//!
-//! ## Reading and writing are two authorities
-//!
-//! `FileSystemRead` has seven methods, `FileSystemWrite` has nine. They are two grants: a
-//! program that reads its configuration hasn't thereby earned the right to
-//! delete it.
+//! Read and write permissions are separate effects, so a function bounded only
+//! by `FileSystemRead` cannot modify the disk:
 //!
 //! ```buri sig
 //! # from "core/fs" import * as fs;
@@ -22,64 +16,12 @@
 //! }
 //! ```
 //!
-//! Nothing `settings` calls can write, because nothing it hands `ctx` to can
-//! ask for `FileSystemWrite` from a context that doesn't bind it. A program doing both
-//! binds both: `FileSystemRead: host.fs, FileSystemWrite: host.fs`.
+//! All operations take a normalized `Path` from `core/path`.
+//! `readText` replaces invalid UTF-8 with U+FFFD; use `readBytes` for binary files.
 //!
-//! ## Every operation takes a `Path`
-//!
-//! Not a `Str`. `core/path` normalizes text once, at the boundary where it
-//! becomes a path. See that module for what normalizing does and what it
-//! won't do.
-//!
-//! ## Directories
-//!
-//! `makeDir` creates a directory and every missing parent of it. `removeDir`
-//! removes one that is **empty**: creation is `mkdir -p`, removal is `rmdir`.
-//! [`removeTree`] is the recursive one, and it is the walk over `listDir`,
-//! `remove` and `removeDir` written once rather than a flag on either.
-//!
-//! `listDir` answers names. [`listDirectoryEntries`] answers names and what
-//! each one is, which is what a program that recurses actually needs, and
-//! [`walk`] is that recursion.
-//!
-//! ## Text and octets
-//!
-//! `readText` and `writeText` are the text pair. `readBytes` and `writeBytes`
-//! are the same two operations without an encoding step. Reading text
-//! substitutes U+FFFD for anything that is not valid UTF-8, so read a file
-//! that is not text as octets to get it back unchanged.
-//!
-//! ## What is atomic, and what is durable
-//!
-//! Two different promises.
-//!
-//! **Atomic** is `rename`, and only `rename`. Once it returns, the destination
-//! names either the file it named before or the file the source named — never
-//! a mixture, never nothing. Within one filesystem that is POSIX `rename(2)`,
-//! which the JavaScript runner reaches through `fs.renameSync`. Across two
-//! filesystems the answer is `.Err(.CrossDevice)`.
-//!
-//! **Durable** is `sync`, and only `sync`. `writeBytes` and `append` return
-//! once the platform accepted the octets, which is not the same as the storage
-//! device holding them. What each backend promises:
-//!
-//! | Backend | `sync` is | Survives |
-//! |---|---|---|
-//! | native, Linux | `fsync(2)` | the process, and the operating system |
-//! | native, macOS | `fcntl(F_FULLFSYNC)` | those two, and the drive's own cache |
-//! | JavaScript runner | `fs.fsyncSync` | the process, and the operating system |
-//! | `platform/effect/testing`'s `TestFileSystem` | nothing to flush | the test that wrote it |
-//!
-//! Watch the macOS rows. Node's `fsync` is the plain `fsync(2)`, which on
-//! macOS asks the drive to write its cache and does not wait for it. The
-//! native backend asks for `F_FULLFSYNC` there, which does wait.
-//!
-//! `sync` on a **directory** flushes the directory entry rather than a file's
-//! contents, which is what makes a preceding `rename` durable rather than
-//! merely visible. So a checkpoint is four calls — `writeBytes` the temporary,
-//! `sync` it, `rename` it over the old one, `sync` the directory holding both
-//! — and [`writeAtomic`] is those four written once.
+//! `rename` is atomic within one filesystem (returns `.Err(.CrossDevice)` across
+//! filesystems). `sync` flushes writes to durable storage (`fsync` on Linux/JS,
+//! `F_FULLFSYNC` on native macOS). Use [`writeAtomic`] for crash-safe file replacement.
 
 from "core/crypto" import * as crypto;
 from "core/env" import * as env;
@@ -96,15 +38,10 @@ from "core/path" export { Path };
 from "core/time" export { Instant };
 
 derive Equal, Show for EntryKind;
-/// What a directory entry is.
+/// Type of a filesystem entry. Variant order is part of the runtime ABI.
 ///
-/// The **declaration order is the ABI**: the variant index is what crosses to
-/// the runtime, so a variant may be appended and never reordered.
-///
-/// `.Symlink` is a link itself rather than what it points at, because
-/// [`metadata`] does not follow one. `.Other` is a device, a socket or a
-/// pipe — something a program that walks a tree should step over rather than
-/// read.
+/// `.Symlink` identifies the link itself because [`metadata`] does not follow links.
+/// `.Other` covers devices, sockets, and pipes.
 export enum EntryKind {
     File,
     Directory,
@@ -113,67 +50,50 @@ export enum EntryKind {
 }
 
 derive Equal, Show for Metadata;
-/// What the filesystem knows about a path without opening it.
-///
-/// `size` is octets, and it means nothing for a directory: what a directory's
-/// own entry costs is the filesystem's business, and it is not the size of what
-/// is inside. `modified` is when the contents last changed.
+/// File metadata returned by [`metadata`]. `size` is in bytes (unspecified for directories).
 export struct Metadata {
     export kind: EntryKind,
     export size: Int,
     export modified: Instant,
 }
 
-/// Looking at what is on the filesystem.
-///
-/// The half of the filesystem that changes nothing. A context that binds this
-/// and not `FileSystemWrite` grants a program authority to read and none to write.
+/// Read-only filesystem access.
 export effect FileSystemRead {
     fn readFile(self, path: Path): Result<Str, IoError>;
     fn fileExists(self, path: Path): Bool;
     fn readDir(self, path: Path): Result<[Str], IoError>;
 
-    /// The octets, unchanged. `readFile` decodes UTF-8 and substitutes U+FFFD
-    /// for anything that is not; use this for a file that is not text.
+    /// Reads raw file bytes without UTF-8 decoding.
     fn readFileBytes(self, path: Path): Result<[U8], IoError>;
 
-    /// What the filesystem knows about the path, without opening it and
-    /// **without following a symbolic link**.
+    /// Reads metadata for `path` without following symbolic links.
     fn metadata(self, path: Path): Result<Metadata, IoError>;
 
-    /// `count` octets from `at`, or fewer where the file ends first.
+    /// Reads up to `count` bytes starting at byte offset `at`.
     fn readRange(self, path: Path, at: Int, count: Int): Result<[U8], IoError>;
 
-    /// The path with every symbolic link and every `..` resolved, as text.
-    /// `core/fs` turns it back into a `Path`.
+    /// Resolves all symbolic links and `..` segments, returning an absolute path string.
     fn realPath(self, path: Path): Result<Str, IoError>;
 }
 
-/// Changing what is on the filesystem.
-///
-/// Nine methods, none of which reads. A program that only writes — a logger, a
-/// recorder — binds this and nothing else.
+/// Write-only filesystem access.
 export effect FileSystemWrite {
     fn writeFile(self, path: Path, body: Str): Result<(), IoError>;
-    /// Truncates an existing file, and creates one that is absent.
+    /// Writes raw bytes, creating or truncating the file.
     fn writeFileBytes(self, path: Path, body: [U8]): Result<(), IoError>;
-    /// Appends the whole body, creating the file when it is absent.
+    /// Appends `body` to the file, creating it if absent.
     fn appendFile(self, path: Path, body: [U8]): Result<(), IoError>;
-    /// Replaces `destination`, atomically within one filesystem.
+    /// Moves `source` over `destination`, atomically within one filesystem.
     fn renameFile(self, source: Path, destination: Path): Result<(), IoError>;
     fn removeFile(self, path: Path): Result<(), IoError>;
-    /// Removes the directory, which must be **empty**. `.Err(.Other)` where it
-    /// is not, and `.Err(.NotFound)` where the path names nothing. `removeDir`
-    /// below states the whole rule.
+    /// Removes an empty directory. Returns `.Err(.Other)` if non-empty.
     fn removeDir(self, path: Path): Result<(), IoError>;
-    /// Parents included; an existing directory is `.Ok`.
+    /// Creates `path` and any missing parent directories. Succeeds if it already exists.
     fn makeDir(self, path: Path): Result<(), IoError>;
-    /// The commit point: what was written to `path` is durable once this
-    /// returns. `sync` below states what each platform promises.
+    /// Flushes `path` (file contents or directory entry) to durable storage.
     fn syncFile(self, path: Path): Result<(), IoError>;
 
-    /// Copies the file's contents over `destination`, creating it when it is
-    /// absent. Not atomic: `rename` is the only thing that is.
+    /// Copies `source` bytes over `destination` (not atomic).
     fn copyFile(self, source: Path, destination: Path): Result<(), IoError>;
 }
 
@@ -196,13 +116,10 @@ export fn exists<C: FileSystemRead>(ctx: C, path: Path): Bool {
     ctx.fileExists(path)
 }
 
-/// The names in the directory, in the platform's own order.
+/// Lists entry names in `path` (excluding `.` and `..`) in unspecified order.
 ///
-/// Not sorted, and not the order they were created in — sort it where the order
-/// matters. `.` and `..` are not among them.
-///
-/// Names, not paths: `directory.join(ctx, name)` is the path, and
-/// [`listDirectoryEntries`] is the same call with what each name *is* beside it.
+/// Join each name with `path.join(ctx, name)`, or use [`listDirectoryEntries`]
+/// to include entry kinds.
 export fn listDir<C: Allocator + FileSystemRead>(
     ctx: C,
     path: Path,
@@ -210,12 +127,7 @@ export fn listDir<C: Allocator + FileSystemRead>(
     ctx.readDir(path)
 }
 
-/// The file's octets, unchanged.
-///
-/// `.Err(.NotFound)` where the path names nothing, exactly as `readText` does.
-/// The only difference from `readText` is the encoding step: a file holding a
-/// protobuf message or a log record wants this one, because `readText` would
-/// substitute U+FFFD into it.
+/// Reads a file as raw bytes without UTF-8 decoding.
 export fn readBytes<C: Allocator + FileSystemRead>(
     ctx: C,
     path: Path,
@@ -223,15 +135,9 @@ export fn readBytes<C: Allocator + FileSystemRead>(
     ctx.readFileBytes(path)
 }
 
-/// The file's octets, or `.None` where the path names nothing.
+/// Reads a file as raw bytes, returning `.Ok(.None)` if it does not exist.
 ///
-/// "Read it, or carry on without it" — a cache, an optional override, a
-/// checkpoint nobody has written yet. Unlike `exists` followed by `readBytes`,
-/// this is *one* call, with no window for the file to vanish in between. The
-/// `.None` comes from `.NotFound` on the read itself and nowhere else.
-///
-/// Every other failure is still a failure. A file that is there and cannot be
-/// read is `.Err(.PermissionDenied)`, not `.Ok(.None)`.
+/// Other errors (such as `.PermissionDenied`) are returned as `.Err`.
 ///
 /// ```buri run
 /// from "core/fs" import * as fs;
@@ -271,10 +177,7 @@ export fn readBytesIfExists<C: Allocator + FileSystemRead>(
     }
 }
 
-/// Replaces the file's contents with these octets, creating it when it is
-/// absent.
-///
-/// Durable only after `sync`; see the module header.
+/// Writes raw bytes to `path`, creating or truncating it. Call [`sync`] for durability.
 export fn writeBytes<C: Allocator + FileSystemWrite>(
     ctx: C,
     path: Path,
@@ -283,24 +186,9 @@ export fn writeBytes<C: Allocator + FileSystemWrite>(
     ctx.writeFileBytes(path, body)
 }
 
-/// Replaces the file's contents with these octets, or leaves the file exactly
-/// as it was.
+/// Atomically replaces `path` by writing and syncing `<path>.tmp`, renaming it, and syncing the parent directory.
 ///
-/// The checkpoint sequence the module header spells out, written once: it
-/// writes and syncs a sibling temporary, renames it over the destination, then
-/// syncs the directory holding both. A reader of the destination sees the old
-/// contents or the new ones, never a mixture and never nothing, including
-/// across a crash.
-///
-/// **The temporary is `<path>.tmp`, a sibling.** `rename` is atomic only within
-/// one filesystem, and a sibling is the one place guaranteed to be on the same
-/// one. So two writers of one path share the temporary and the last rename
-/// wins, except that no reader ever sees half of either.
-///
-/// The first failure is the answer, and the temporary stays where it is.
-///
-/// `.Err(.Other)` where the path has no last component — the root, and `.` —
-/// because there is no sibling to write beside it.
+/// Returns `.Err(.Other)` if `path` has no final file name (such as `/` or `.`).
 export fn writeAtomic<C: Allocator + FileSystemWrite>(
     ctx: C,
     path: Path,
@@ -320,13 +208,7 @@ export fn writeAtomic<C: Allocator + FileSystemWrite>(
     }
 }
 
-/// Adds these octets to the end of the file, creating it when it is absent.
-///
-/// Whole-body, so one call is one record. It takes the position and writes the
-/// octets as one operation, so two writers appending to one log interleave
-/// records rather than overwriting each other.
-///
-/// Durable only after `sync`.
+/// Appends `body` to `path` in one write, creating the file if absent. Call [`sync`] for durability.
 export fn append<C: Allocator + FileSystemWrite>(
     ctx: C,
     path: Path,
@@ -335,15 +217,9 @@ export fn append<C: Allocator + FileSystemWrite>(
     ctx.appendFile(path, body)
 }
 
-/// Moves `source` onto `destination`, replacing it if it is there.
+/// Moves `source` onto `destination`, replacing it atomically within one filesystem.
 ///
-/// Atomic within one filesystem: a reader of the destination sees the old file
-/// or the new one, never a partial write. That is what makes "write a
-/// temporary, then rename it over the real one" a crash-safe checkpoint.
-/// `.Err(.CrossDevice)` where the two paths are not on one filesystem.
-///
-/// The rename is *visible* when this returns and *durable* after you `sync`
-/// the directory holding it. `writeAtomic` is the whole sequence.
+/// Returns `.Err(.CrossDevice)` across filesystems. Sync the parent directory for durability.
 export fn rename<C: FileSystemWrite>(
     ctx: C,
     source: Path,
@@ -352,56 +228,27 @@ export fn rename<C: FileSystemWrite>(
     ctx.renameFile(source, destination)
 }
 
-/// Deletes the file.
-///
-/// `.Err(.NotFound)` where the path names nothing, because a path that was
-/// never right is the most common way for a deletion to be wrong. "Delete it if
-/// it is there" is `result.ignore(fs.remove(ctx, p))`.
-///
-/// Files only. `removeDir` is the directory half, and neither is recursive.
+/// Deletes a file. Returns `.Err(.NotFound)` if missing. Use [`removeDir`] for directories.
 export fn remove<C: FileSystemWrite>(ctx: C, path: Path): Result<(), IoError> {
     ctx.removeFile(path)
 }
 
-/// Deletes the directory, which must be **empty**.
+/// Removes an empty directory.
 ///
-/// This is `makeDir`'s inverse, and it is how a program that made a scratch
-/// directory leaves the filesystem as it found it.
-///
-/// **Empty, and not recursive.** On every backend with a real filesystem this
-/// is `rmdir(2)`, and a directory that still holds something is `.Err(.Other)`
-/// carrying the platform's own `ENOTEMPTY` sentence. There is no recursive form
-/// and no flag that turns one on: a program that wants one writes the walk
-/// itself out of `listDir` and these two removals.
-///
-/// `.Err(.NotFound)` where the path names nothing, and `.Err(.NotADirectory)`
-/// where the path names a file. "Remove it if it is there" is
-/// `fs.removeDir(ctx, p).ignore()`.
+/// Returns `.Err(.Other)` if non-empty, `.Err(.NotFound)` if missing, or
+/// `.Err(.NotADirectory)` for a file. Use [`removeTree`] for recursive removal.
 export fn removeDir<C: FileSystemWrite>(ctx: C, path: Path): Result<(), IoError> {
     ctx.removeDir(path)
 }
 
-/// Creates the directory, and every missing parent of it.
+/// Creates `path` and any missing parent directories.
 ///
-/// An existing directory is `.Ok`, so a tenant's directory is one call rather
-/// than a check and a race: two callers who both find it missing both succeed.
-/// A path that already names a *file* is `.Err(.AlreadyExists)`.
-///
-/// Unlike `remove`, this states a postcondition — this directory exists — that
-/// somebody else reaching it first does not violate.
+/// Succeeds if `path` is already a directory; returns `.Err(.AlreadyExists)` if it is a file.
 export fn makeDir<C: FileSystemWrite>(ctx: C, path: Path): Result<(), IoError> {
     ctx.makeDir(path)
 }
 
-/// Waits until what was written to `path` is durable.
-///
-/// This is a program's commit point. `writeBytes`, `append` and `rename` return
-/// once the platform accepted the operation; they survive a power cut only
-/// after this returns. On a directory path it flushes the directory entry,
-/// which is what a preceding `rename` needs.
-///
-/// The module header's table says what each backend promises. They are not all
-/// the same promise, and the two macOS rows differ.
+/// Flushes `path` to durable storage (file contents or directory entry).
 export fn sync<C: FileSystemWrite>(ctx: C, path: Path): Result<(), IoError> {
     ctx.syncFile(path)
 }
@@ -410,7 +257,7 @@ export fn sync<C: FileSystemWrite>(ctx: C, path: Path): Result<(), IoError> {
 // Looking at what is there
 // -----------------------------------------------------------------------------
 
-/// What the filesystem knows about `path`, without opening it.
+/// Reads metadata for `path` without opening it or following symbolic links.
 ///
 /// ```buri run
 /// from "core/fs" import * as fs;
@@ -442,23 +289,12 @@ export fn sync<C: FileSystemWrite>(ctx: C, path: Path): Result<(), IoError> {
 /// directory
 /// ```
 ///
-/// **It does not follow a symbolic link.** A link is `.Symlink`, whatever it
-/// points at, and its `size` is the length of the target text. That is what
-/// makes `EntryKind` worth having: a walk that followed links would loop the
-/// first time one pointed at its own parent. [`canonicalize`] is how a program
-/// asks about the target instead.
-///
-/// `.Err(.NotFound)` where the path names nothing.
+/// Returns `.Err(.NotFound)` if missing. Use [`canonicalize`] to follow links.
 export fn metadata<C: FileSystemRead>(ctx: C, path: Path): Result<Metadata, IoError> {
     ctx.metadata(path)
 }
 
-/// Whether the path names a directory.
-///
-/// `false` for everything else, a path that names nothing and a path that
-/// cannot be read included: this is the question `readDir` is about to be
-/// asked, and the honest answer to all three is the same. Use [`metadata`] to
-/// tell a missing path from an unreadable one.
+/// Returns `true` if `path` is a directory, or `false` if missing, unreadable, or another kind.
 export fn isDirectory<C: FileSystemRead>(ctx: C, path: Path): Bool {
     match (ctx.metadata(path)) {
         .Ok(info) => info.kind == .Directory,
@@ -466,10 +302,7 @@ export fn isDirectory<C: FileSystemRead>(ctx: C, path: Path): Bool {
     }
 }
 
-/// Whether the path names an ordinary file.
-///
-/// `false` for a symbolic link to one, because [`metadata`] does not follow
-/// links.
+/// Returns `true` if `path` is a regular file (does not follow symbolic links).
 export fn isFile<C: FileSystemRead>(ctx: C, path: Path): Bool {
     match (ctx.metadata(path)) {
         .Ok(info) => info.kind == .File,
@@ -477,16 +310,7 @@ export fn isFile<C: FileSystemRead>(ctx: C, path: Path): Bool {
     }
 }
 
-/// The directory's entries, each with what it is.
-///
-/// `listDir` answers names, and a name cannot be told from a directory. This is
-/// the call that can: one `readDir` for the directory and one `metadata` per
-/// entry, written once so that a program that wants to recurse does not write
-/// the loop.
-///
-/// Names, not paths, exactly as `listDir` gives them — `directory.join(ctx,
-/// name)` is the path — and in the platform's own order, which is not sorted.
-/// The first failure is the answer.
+/// Lists `(name, EntryKind)` pairs in `path` in unspecified order.
 export fn listDirectoryEntries<C: Allocator + FileSystemRead>(
     ctx: C,
     path: Path,
@@ -511,17 +335,9 @@ fn kindedEntries<C: Allocator + FileSystemRead>(
     }
 }
 
-/// Every path under `root`, depth first, `root` itself not included.
+/// Lists all paths under `root` in depth-first pre-order, excluding `root` itself.
 ///
-/// A directory appears before what is inside it. Symbolic links are listed and
-/// never followed, so a link pointing at its own parent is one entry rather
-/// than a loop.
-///
-/// The whole tree in memory: one `Path` per entry. A tree too big to hold is a
-/// walk a program writes itself out of [`listDirectoryEntries`].
-///
-/// `.Err` at the first directory that will not open — including `root`, so a
-/// `root` that names a file is `.Err(.NotADirectory)`.
+/// Does not follow symbolic links. Returns `.Err(.NotADirectory)` if `root` is a file.
 export fn walk<C: Allocator + FileSystemRead>(
     ctx: C,
     root: Path,
@@ -561,15 +377,9 @@ fn walkedEntries<C: Allocator + FileSystemRead>(
     }
 }
 
-/// `count` octets of the file from `at`, or fewer where the file ends first.
+/// Reads up to `count` bytes from `path` starting at byte offset `at`.
 ///
-/// The head of a large file without reading the rest of it — a magic number, a
-/// header, the first line of a log. `at` is an octet offset and not a character
-/// one, so a range that cuts a multi-byte character in half gives back half of
-/// it: this is [`readBytes`]'s window, not [`readText`]'s.
-///
-/// An `at` past the end is the empty list rather than an error, which is what a
-/// read at end of file is. A negative `at` or `count` is `.Err(.Other)`.
+/// Returns `[]` if `at` is past EOF, and `.Err(.Other)` if `at` or `count` is negative.
 export fn readRange<C: Allocator + FileSystemRead>(
     ctx: C,
     path: Path,
@@ -579,13 +389,9 @@ export fn readRange<C: Allocator + FileSystemRead>(
     ctx.readRange(path, at, count)
 }
 
-/// The path with every symbolic link and every `..` resolved.
+/// Resolves all symbolic links and `..` segments, returning an absolute `Path`.
 ///
-/// `core/path` deliberately leaves `..` alone — `a/../b` and `b` are two files
-/// where `a` is a link — so this is the only thing that can answer what a path
-/// really names. Every component has to exist: `.Err(.NotFound)` otherwise.
-///
-/// What comes back is absolute.
+/// Returns `.Err(.NotFound)` if any component does not exist.
 export fn canonicalize<C: Allocator + FileSystemRead>(
     ctx: C,
     at: Path,
@@ -600,15 +406,9 @@ export fn canonicalize<C: Allocator + FileSystemRead>(
 // Changing what is there
 // -----------------------------------------------------------------------------
 
-/// Copies the file's contents over `destination`, creating it when it is
-/// absent.
+/// Copies file bytes from `source` to `destination` (not atomic, contents only).
 ///
-/// **Not atomic**, and that is the difference from [`rename`]: a reader of
-/// `destination` can see half of the new contents. Copy to a sibling temporary
-/// and rename it where that matters.
-///
-/// Contents only. Permissions, ownership and timestamps are not carried over,
-/// and a `source` that is a directory is `.Err(.Other)`.
+/// Returns `.Err(.Other)` if `source` is a directory.
 export fn copy<C: FileSystemRead + FileSystemWrite>(
     ctx: C,
     source: Path,
@@ -617,18 +417,9 @@ export fn copy<C: FileSystemRead + FileSystemWrite>(
     ctx.copyFile(source, destination)
 }
 
-/// Deletes the path and everything under it.
+/// Recursively deletes `path` and its contents without following symbolic links.
 ///
-/// The recursive removal `removeDir` refuses to be, written once out of
-/// [`listDirectoryEntries`], [`remove`] and [`removeDir`] — which is exactly
-/// the walk that module's header tells a program to write.
-///
-/// A symbolic link is removed and never followed, so this cannot delete
-/// something outside the tree it was pointed at.
-///
-/// `.Err(.NotFound)` where the path names nothing, as `remove` is. The first
-/// failure stops the walk, so a partly removed tree is a real outcome and the
-/// error names what stopped it.
+/// Stops on the first error, which may leave a partially removed tree.
 export fn removeTree<C: Allocator + FileSystemRead + FileSystemWrite>(
     ctx: C,
     path: Path,
@@ -659,19 +450,9 @@ fn removedEntries<C: Allocator + FileSystemRead + FileSystemWrite>(
     }
 }
 
-/// A new directory under the temporary directory, named `prefix` and sixteen
-/// hex characters nobody can guess.
+/// Creates a new directory under `env.temporaryDirectory` named `<prefix><16 random hex chars>`.
 ///
-/// `Entropy` rather than `Random`, and that is the whole of why this is not three
-/// lines a caller writes: a predictable name in a shared directory is a
-/// predictable name somebody else can create first. `core/env`'s
-/// `temporaryDirectory` says where it goes.
-///
-/// **`prefix` is joined on, so a `/` in it makes the directory deeper** — every
-/// missing parent is created, exactly as `makeDir` does. Keep a prefix a name
-/// rather than a path unless that is what you meant.
-///
-/// The caller owns it, and nothing removes it: [`removeTree`] is the other half.
+/// Uses `Entropy` for unpredictable names. The caller is responsible for removing it.
 export fn makeTemporaryDirectory<C: Allocator + Entropy + Environment + FileSystemWrite>(
     ctx: C,
     prefix: Str,

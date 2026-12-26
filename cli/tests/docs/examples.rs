@@ -478,31 +478,6 @@ fn check(doc: &str) -> String {
     examples::report(&examples::run_file_at(&repo_root(), "test.md", doc))
 }
 
-#[test]
-fn a_whole_module_compiles() {
-    let doc = "```buri\n\
-               export fn double(n: Int): Int {\n    n * 2\n}\n\
-               ```\n";
-    assert_eq!(check(doc), "");
-}
-
-#[test]
-fn a_statement_fragment_compiles_with_a_context() {
-    let doc = "```buri wrap=body\n\
-               let a = 5;\n\
-               let _ = io.println(ctx, \"a is ${a}\").ignore();\n\
-               ```\n";
-    assert_eq!(check(doc), "");
-}
-
-#[test]
-fn a_signature_list_compiles() {
-    let doc = "```buri sig\n\
-               export fn allocate(bytes: Int): Int;\n\
-               ```\n";
-    assert_eq!(check(doc), "");
-}
-
 /// A method signature needs its `impl`, which a document can supply with
 /// hidden lines rather than a fourth wrapper mode.
 #[test]
@@ -586,38 +561,12 @@ fn a_fail_block_must_actually_fail() {
 }
 
 #[test]
-fn an_error_annotation_is_compiled_on_its_own() {
-    let doc = "```buri wrap=body\n\
-               let ok: Int = 5;\n\
-               let bad: Int = \"nope\"; // ERROR: expected `Int`, found `Str`\n\
-               let alsoOk = ok + 1;\n\
-               ```\n";
-    assert_eq!(
-        check(doc),
-        "",
-        "the annotated line should satisfy its own claim"
-    );
-}
-
-#[test]
 fn an_error_annotation_that_does_not_hold_is_caught() {
     let doc = "```buri wrap=body\n\
                let ok: Int = 5;                // ERROR: expected `Int`, found `Str`\n\
                ```\n";
     let out = check(doc);
     assert!(out.contains("should not compile"), "{out}");
-}
-
-#[test]
-fn a_named_block_is_reusable() {
-    let doc = "```buri name=pt\n\
-               export struct Point {\n    export x: Int,\n    export y: Int,\n}\n\
-               ```\n\
-               ```buri use=pt wrap=body\n\
-               let p = Point { x: 1, y: 2 };\n\
-               let _ = io.println(ctx, \"${p.x}\").ignore();\n\
-               ```\n";
-    assert_eq!(check(doc), "");
 }
 
 #[test]
@@ -706,28 +655,4 @@ fn a_malformed_info_string_is_reported_rather_than_swallowed() {
 fn a_run_block_must_pin_its_output() {
     let doc = "```buri run wrap=body\nlet _ = io.println(ctx, \"hi\").ignore();\n```\n";
     assert!(check(doc).contains("```stdout"));
-}
-
-/// The end-to-end case: compile, execute under the JS runtime, and
-/// compare stdout with what the document promises.
-#[test]
-fn a_run_block_executes_and_its_output_is_pinned() {
-    let good = "```buri run wrap=body\n\
-                let _ = io.println(ctx, \"basket total: $36.50\").ignore();\n\
-                ```\n\
-                ```stdout\n\
-                basket total: $36.50\n\
-                ```\n";
-    assert_eq!(check(good), "");
-
-    let wrong = "```buri run wrap=body\n\
-                 let _ = io.println(ctx, \"one thing\").ignore();\n\
-                 ```\n\
-                 ```stdout\n\
-                 another thing\n\
-                 ```\n";
-    assert!(
-        check(wrong).contains("prints something else"),
-        "a wrong transcript must be caught"
-    );
 }

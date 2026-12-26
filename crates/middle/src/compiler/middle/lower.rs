@@ -282,6 +282,8 @@ pub fn run_making<'m>(
         runtimes: keys.runtimes.keys,
         roots,
     };
+    #[cfg(debug_assertions)]
+    ir::verify(&lowered);
     (lowered, kept)
 }
 
@@ -1549,6 +1551,12 @@ impl FnLower<'_> {
                 continue;
             }
             let f = self.field_type(rec, i);
+            // A number, `Bool` or `()` holds no reference, so there is nothing
+            // to retain or release.
+            match f {
+                Type::Agg(_) | Type::Ptr => {}
+                _ => continue,
+            }
             let value = self.emit(f, |dest| Inst::GetField {
                 dest,
                 agg,
@@ -3136,6 +3144,10 @@ impl FnLower<'_> {
         for (i, _) in updates {
             if self.sites.moved(node, *i) {
                 let f = self.field_type(rec, *i);
+                match f {
+                    Type::Agg(_) | Type::Ptr => {}
+                    _ => continue,
+                }
                 let old = self.emit(f, |dest| Inst::GetField {
                     dest,
                     agg: b,
@@ -3160,7 +3172,9 @@ impl FnLower<'_> {
                         ty: rec,
                         field: i,
                     });
-                    self.push(Inst::IncRef { value: kept });
+                    matches!(f, Type::Agg(_) | Type::Ptr).then(|| {
+                        self.push(Inst::IncRef { value: kept });
+                    });
                     fields.push(kept);
                 }
             }

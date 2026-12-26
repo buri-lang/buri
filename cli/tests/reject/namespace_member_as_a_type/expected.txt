@@ -7,10 +7,6 @@ error: "core/list" does not export `Vector` [unknown-export]
    = the module exports 94 names
    = fix: correct the member name, or check `buri docs core/list`
 
-     A re-export names only what its module exports, so a library's surface is
-     never wider than the modules behind it. A namespace like fs stands for the
-     module its import named, and only that module's exports may follow the dot.
-     This covers types, bounds and impl heads too, such as list.Vector<Int> and
-     <T: order.Comparable>. If no import bound the namespace at all, the error
-     is unknown-name instead.
+     This applies to imports, re-exports, and namespace-qualified names like
+     fs.appendBytes or list.Vector<Int>.
 

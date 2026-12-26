@@ -8,18 +8,7 @@ message: `{name}` carries an effect, so it must be named `ctx`
 error: `handle` carries an effect, so it must be named `ctx` [effect-parameter-not-ctx]
 ```
 
-## What to do
-
-Rename `handle` to `ctx` and put it first, or drop the effect bound if this
-parameter is ordinary data.
-
-## Why
-
-A function is effectful exactly when it has a `ctx` parameter or an
-effect-carrying `self`, which is what lets you stop reading after the first two
-parameters.
-
-## A program that provokes it
+Rename `handle` to `ctx` and put it first, or remove the effect bound if the parameter is plain data.
 
 ```buri fail code=effect-parameter-not-ctx
 # from "core/fs" import * as fs;

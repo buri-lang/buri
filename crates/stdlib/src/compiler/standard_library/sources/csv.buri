@@ -1,8 +1,4 @@
-//! core/csv — delimited text, as RFC 4180 defines it.
-//!
-//! Quoting is the whole reason this module exists. A field may hold the
-//! delimiter, a newline or a quote, and a hand-rolled `split(",")` gets every
-//! one of those wrong.
+//! RFC 4180 CSV parser and renderer.
 //!
 //! ```buri run
 //! from "core/csv" import * as csv;
@@ -26,42 +22,24 @@
 //! 2 rows, and the note is one, two
 //! ```
 //!
-//! ## What the reader accepts
-//!
-//! A record ends at `\n` or at `\r\n`, and a final terminator adds no empty
-//! record. Inside quotes every byte is data, newlines included, and `""` is one
-//! quote. A quote that opens and never closes is [`CsvError::Unterminated`].
-//!
-//! A blank line in the middle of a file is a record of one empty field, so a
-//! file whose other records are wider fails as [`CsvError::RaggedRow`] rather
-//! than quietly losing a row.
-//!
-//! Text after a closing quote — `"ab"c` — joins the field, so that field reads
-//! `abc`. RFC 4180 does not allow it, and refusing it would turn a file that
-//! every other reader accepts into an error.
-//!
-//! ## What the writer does
-//!
-//! [`render`] quotes a field only when it has to: when it holds a comma, a
-//! quote, a carriage return or a newline. Records are joined with `\r\n`, which
-//! is what RFC 4180 says a record ends with, and the last one carries no
-//! terminator — so `parse(render(rows))` gives `rows` back.
+//! Records end at `\n` or `\r\n`, and a trailing terminator adds no empty record.
+//! Quoted fields preserve embedded newlines and unescape `""` to `"`.
+//! [`render`] quotes fields containing `,`, `"`, `\r`, or `\n` and joins records with `\r\n`.
 
 from "core/list" import * as list;
 from "core/str" import * as str;
 from "platform/effect" import { Allocator };
 
 derive Equal, Show for CsvError;
-/// Why a file is not a table. Both carry a **0-based record index**: the record
-/// that opened the quote, and the record whose width is wrong.
+/// Error returned when parsing CSV fails, carrying the 0-based record index.
 export enum CsvError {
-    /// A quoted field that reached the end of the text still open.
+    /// A quoted field reached the end of input without a closing quote.
     Unterminated(Int),
-    /// A record with a different number of fields than the first one.
+    /// A record had a different number of fields than the first record.
     RaggedRow(Int),
 }
 
-/// The records of a comma-separated file.
+/// Parses comma-separated text into rows in O(n) time. Returns `[]` for empty input.
 ///
 /// ```buri
 /// from "core/csv" import * as csv;
@@ -74,24 +52,11 @@ export enum CsvError {
 ///     }
 /// }
 /// ```
-///
-/// The empty text is no records at all, not one empty one. O(n) in the
-/// characters, and one pass.
 export fn parse<C: Allocator>(ctx: C, text: Str): Result<[[Str]], CsvError> {
     parseWith(ctx, text, ',')
 }
 
-/// [`parse`] over a delimiter of your own — a tab, a semicolon, a pipe.
-///
-/// The delimiter changes what separates two fields and nothing else: quoting,
-/// the record terminators and the errors are the same. [`render`] always writes
-/// commas, so a file read with another delimiter does not round-trip through
-/// it.
-///
-/// Three characters make poor delimiters and are not refused. A `"` opens a
-/// quoted field wherever a field starts, so it separates only fields already
-/// under way. A `\n` or a `\r` is asked about as a delimiter before it is asked
-/// about as a terminator, so it splits fields and the whole file is one record.
+/// Parses delimited text using a custom `delimiter` (such as `'\t'` or `';'`).
 ///
 /// ```buri
 /// from "core/csv" import * as csv;
@@ -124,7 +89,9 @@ export fn parseWith<C: Allocator>(
     }
 }
 
-/// [`parse`], with the first record read as the column names.
+/// Parses CSV text and splits the first record off as column headers.
+///
+/// Returns `([], [])` for empty input.
 ///
 /// ```buri
 /// from "core/csv" import * as csv;
@@ -134,8 +101,6 @@ export fn parseWith<C: Allocator>(
 ///     csv.parseWithHeader(ctx, text).map(fn(table) => table.0.length())
 /// }
 /// ```
-///
-/// The empty text has no header and no records, so it answers `([], [])`.
 export fn parseWithHeader<C: Allocator>(
     ctx: C,
     text: Str,
@@ -151,7 +116,7 @@ export fn parseWithHeader<C: Allocator>(
     }
 }
 
-/// The records as a comma-separated file, quoting only the fields that need it.
+/// Renders rows as RFC 4180 CSV joined by `\r\n`, quoting fields only when needed.
 ///
 /// ```buri run
 /// from "core/csv" import * as csv;
@@ -175,9 +140,6 @@ export fn parseWithHeader<C: Allocator>(
 /// ```stdout
 /// plain,"one, two" | "a""b",
 /// ```
-///
-/// Records are joined with `\r\n` and the last one has no terminator. O(n) in
-/// the characters written.
 export fn render<C: Allocator>(ctx: C, rows: [[Str]]): Str {
     rows
         .mapCtx(ctx, fn(c, row) => {
@@ -199,12 +161,7 @@ let QUOTED: Int = 2;
 
 let AFTER_QUOTE: Int = 3;
 
-/// One character, then the next. A self tail call, so a megabyte costs one
-/// frame.
-///
-/// `started` says whether a record is under way, which is what separates a text
-/// that ended on a terminator from one that ended on a delimiter: `"a\n"` is one
-/// record and `"a,"` is one record of two fields.
+// Tail-recursive character scanner. `started` distinguishes trailing terminators from trailing delimiters.
 fn scanning<C: Allocator>(
     ctx: C,
     cs: [Char],
@@ -305,7 +262,7 @@ fn scanning<C: Allocator>(
     }
 }
 
-/// The text ran out. A quote still open is the one way that is an error.
+// Finalizes the last field/row at EOF or returns `.Unterminated`.
 fn ending<C: Allocator>(
     ctx: C,
     state: Int,
@@ -323,7 +280,7 @@ fn ending<C: Allocator>(
     }
 }
 
-/// Every record as wide as the first, or the index of the first that is not.
+// Verifies all rows match the first row's width.
 fn rectangular(rows: [[Str]], at: Int): Result<[[Str]], CsvError> {
     match ((rows.first(), rows.get(at))) {
         (.Some(first), .Some(row)) => {
@@ -339,7 +296,7 @@ fn rectangular(rows: [[Str]], at: Int): Result<[[Str]], CsvError> {
 
 // --- The writer ---------------------------------------------------------------
 
-/// One field, quoted when it holds something a reader would otherwise split on.
+// Quotes a field if it contains `,`, `"`, `\n`, or `\r`.
 fn quoted<C: Allocator>(ctx: C, text: Str): Str {
     if (
         text.contains(",")

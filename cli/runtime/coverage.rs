@@ -24,7 +24,10 @@ pub extern "C" fn buri_rt_coverage_hit(key: i64) {
     let counts = counts.get_or_insert_with(|| {
         // SAFETY: `write` is an `extern "C" fn()` taking no arguments and
         // returning normally, which is the whole of `atexit`'s contract.
-        unsafe { atexit(write) };
+        #[cfg(not(miri))]
+        unsafe {
+            atexit(write)
+        };
         HashMap::new()
     });
     let count = counts.entry(key).or_insert(0);

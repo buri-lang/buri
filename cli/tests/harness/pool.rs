@@ -25,7 +25,8 @@
 //! Nothing else is shared. A case's scratch tree is named for the process and a
 //! counter ([`super::Scratch::empty`]), its goldens live in its own directory,
 //! and no case in a corpus that comes through here opens a socket.
-use super::hang::CappedChild;
+#![allow(dead_code)]
+
 use std::any::Any;
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -34,7 +35,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 /// How many cases may be running anywhere in this test run at once.
-fn width() -> usize {
+pub(crate) fn width() -> usize {
     std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4)
@@ -46,7 +47,7 @@ fn width() -> usize {
 /// every 10 ms, so on asking alone whoever holds the seats keeps them. So a
 /// waiting thread also puts itself down in `queue` at its process's seat count,
 /// and nobody takes a seat while a process holding fewer waits.
-struct Pool {
+pub(crate) struct Pool {
     seats: Vec<PathBuf>,
     /// A waiting thread holds a read lock on byte `held << 32 | slot`. `fcntl`
     /// locks belong to the process, so a process never sees its own, and the OS
@@ -54,11 +55,11 @@ struct Pool {
     queue: File,
     held: AtomicUsize,
     /// This process's threads down in `queue`.
-    waiting: AtomicUsize,
+    pub(crate) waiting: AtomicUsize,
 }
 
 impl Pool {
-    fn at(dir: &Path, width: usize) -> Pool {
+    pub(crate) fn at(dir: &Path, width: usize) -> Pool {
         std::fs::create_dir_all(dir).unwrap();
         let queue = File::options()
             .create(true)
@@ -127,6 +128,7 @@ impl<'p> Seats<'p> {
             seats: self,
             byte: None,
         };
+        let mut nap = Duration::from_micros(500);
         loop {
             let held = self.pool.held.load(Ordering::SeqCst);
             if !self.pool.someone_poorer_waits(held) {
@@ -139,7 +141,8 @@ impl<'p> Seats<'p> {
                 }
             }
             queued.at(held);
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(nap);
+            nap = (nap * 2).min(Duration::from_millis(10));
         }
     }
 }
@@ -278,7 +281,11 @@ pub fn map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> 
     map_in(Pool::run(), items, f)
 }
 
-fn map_in<T: Sync, R: Send>(pool: &Pool, items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub(crate) fn map_in<T: Sync, R: Send>(
+    pool: &Pool,
+    items: &[T],
+    f: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
     let threads = pool.seats.len().min(items.len()).max(1);
     let next = Mutex::new(0usize);
     let done: Mutex<Vec<(usize, Answer<R>)>> = Mutex::new(Vec::new());
@@ -316,161 +323,4 @@ fn map_in<T: Sync, R: Send>(pool: &Pool, items: &[T], f: impl Fn(&T) -> R + Sync
         }
     }
     out
-}
-
-#[cfg(test)]
-mod pool_tests {
-    use super::*;
-    use std::io::{BufRead, Write};
-    use std::process::{Command, Stdio};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::mpsc;
-
-    /// The answers are the items', in the items' order, however the work landed
-    /// on the threads.
-    #[test]
-    fn the_answers_come_back_in_the_order_the_items_were_in() {
-        let items: Vec<usize> = (0..200).collect();
-        assert_eq!(
-            map(&items, |n| n * 2),
-            items.iter().map(|n| n * 2).collect::<Vec<_>>()
-        );
-    }
-
-    /// Never more cases in flight than the machine is wide, which is the claim
-    /// the gate exists to make.
-    #[test]
-    fn no_more_cases_run_at_once_than_there_are_permits() {
-        static LIVE: AtomicUsize = AtomicUsize::new(0);
-        static PEAK: AtomicUsize = AtomicUsize::new(0);
-        let items: Vec<usize> = (0..64).collect();
-        map(&items, |_| {
-            let live = LIVE.fetch_add(1, Ordering::SeqCst) + 1;
-            PEAK.fetch_max(live, Ordering::SeqCst);
-            std::thread::sleep(std::time::Duration::from_millis(2));
-            LIVE.fetch_sub(1, Ordering::SeqCst);
-        });
-        assert!(
-            PEAK.load(Ordering::SeqCst) <= width(),
-            "{} cases ran at once on a machine {} wide",
-            PEAK.load(Ordering::SeqCst),
-            width()
-        );
-    }
-
-    /// The first case to panic *in the corpus's order* is the one the run
-    /// reports, whichever thread reached its own panic first.
-    #[test]
-    fn the_earliest_panic_is_the_one_raised() {
-        let items: Vec<usize> = (0..40).collect();
-        let raised = std::panic::catch_unwind(|| {
-            map(&items, |n| {
-                if *n == 7 || *n == 23 {
-                    panic!("case {n} is broken");
-                }
-            })
-        })
-        .expect_err("a panicking case fails the run");
-        let said = raised
-            .downcast_ref::<String>()
-            .map(String::as_str)
-            .unwrap_or_default();
-        assert_eq!(said, "case 7 is broken");
-    }
-
-    /// Set in the busy process the test below starts: the pool it fills.
-    const BUSY: &str = "BURI_POOL_BUSY";
-
-    #[derive(Debug, PartialEq)]
-    enum Seen {
-        BusyTook,
-        WaiterTook,
-    }
-
-    /// A process waiting for a seat gets the next one a busy process frees,
-    /// rather than the busy process taking it back. Counted in seats handed
-    /// out, not time: the busy process is this test binary, run again, holding
-    /// both seats of a private pool and ending one case per line it reads.
-    #[test]
-    fn a_waiting_process_gets_the_next_seat_a_busy_one_frees() {
-        if let Some(dir) = std::env::var_os(BUSY) {
-            return busy(Path::new(&dir));
-        }
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("pool-fairness-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let pool = &Pool::at(&dir, 2);
-        let this = module_path!().split_once("::").unwrap().1;
-        let mut child = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                &format!("{this}::a_waiting_process_gets_the_next_seat_a_busy_one_frees"),
-            ])
-            .arg("--nocapture")
-            .env(BUSY, &dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut ends = child.stdin.take().unwrap();
-        let out = child.stdout.take().unwrap();
-        let (seen, events) = mpsc::channel();
-        let took = seen.clone();
-        std::thread::spawn(move || {
-            for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
-                if line.starts_with("took") && took.send(Seen::BusyTook).is_err() {
-                    return;
-                }
-            }
-        });
-        // Only a hang guard: the order of events is the assertion.
-        let next = || {
-            events
-                .recv_timeout(Duration::from_secs(120))
-                .expect("the pool hung")
-        };
-        assert_eq!((next(), next()), (Seen::BusyTook, Seen::BusyTook));
-
-        let (release, released) = mpsc::channel::<()>();
-        let released = Mutex::new(released);
-        let mut taken_back = 0;
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                map_in(pool, &[()], |_| {
-                    seen.send(Seen::WaiterTook).unwrap();
-                    released.lock().unwrap().recv().unwrap();
-                })
-            });
-            while pool.waiting.load(Ordering::SeqCst) == 0 {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            while taken_back < 20 {
-                writeln!(ends).unwrap();
-                match next() {
-                    Seen::BusyTook => taken_back += 1,
-                    Seen::WaiterTook => break,
-                }
-            }
-            // Lets both sides finish, whatever happened.
-            drop(ends);
-            release.send(()).unwrap();
-        });
-        assert!(child.capped_wait().unwrap().success());
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(
-            taken_back, 0,
-            "the busy process took back {taken_back} seats while another waited"
-        );
-    }
-
-    /// Fills both seats of the pool at `dir` and keeps them filled, ending one
-    /// case per line on stdin, every case at once when stdin closes.
-    fn busy(dir: &Path) {
-        let items: Vec<usize> = (0..100).collect();
-        map_in(&Pool::at(dir, 2), &items, |n| {
-            println!("took {n}");
-            std::io::stdin().read_line(&mut String::new()).unwrap();
-        });
-    }
 }

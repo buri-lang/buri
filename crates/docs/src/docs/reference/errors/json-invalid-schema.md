@@ -11,12 +11,7 @@ error: `minimum` is a number [json-invalid-schema]
  --> lib/deploy/regions.schema.json:5:20
 ```
 
-The schema is checked before any data, so its mistakes are reported in the
-schema. Two refusals are valid 2020-12:
+Buri also rejects two valid JSON Schema 2020-12 constructs:
 
-- A draft-07 keyword with a 2020-12 replacement, such as `dependencies` or
-  `additionalItems`. 2020-12 silently ignores it, so data the author meant to
-  refuse would pass.
-- A `pattern` this toolchain can't read. Patterns are ECMA-262 regular
-  expressions over code points, without lookbehind, back-references or `\p{…}`.
-  `buri docs guides/json` lists the supported syntax.
+- Draft-07 keywords that 2020-12 silently ignores, such as `dependencies` and `additionalItems`.
+- `pattern` regexes using lookbehind, back-references, or `\p{...}` (see `buri docs guides/json`).

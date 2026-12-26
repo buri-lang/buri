@@ -1,10 +1,8 @@
-//! core/decimal — money, and everything else counted in tenths.
+//! Exact base-10 decimal numbers for currency and fixed-precision values.
 //!
-//! Money in a `Float` is a bug: `0.1 + 0.2` is `0.30000000000000004`, because a
-//! tenth is not a binary fraction. Money in `Int` cents is a convention every
-//! program re-invents and half of them get the rounding wrong. A `Decimal` is
-//! an `Int` of units and a scale that says where the point goes, so the value
-//! *is* the digits you wrote.
+//! Stores a 64-bit `Int` of units and a non-negative `scale` (about 19 significant digits).
+//! Arithmetic methods return `Option<Decimal>`, returning `.None` on overflow, and never round implicitly.
+//! Construct values with [`of`] or [`parse`] to maintain canonical form for `Equal` and `Hash`.
 //!
 //! ```buri run
 //! from "core/decimal" import * as decimal;
@@ -28,28 +26,6 @@
 //! ```stdout
 //! 1.2
 //! ```
-//!
-//! **Every arithmetic method answers an `Option`.** The units are an `Int` and
-//! overflow is undefined (SPEC 6.2), so `.None` is how this type says the answer
-//! does not fit. It is the same promise `Checked` makes: `.Some(v)` is always
-//! the exact value.
-//!
-//! **Exact, and never rounds on its own.** `add`, `subtract` and `multiply` keep every
-//! digit; `roundTo` is the only thing here that throws one away, and it rounds
-//! ties to even — banker's rounding, the rule a column of money wants, because
-//! it sends half the ties each way instead of drifting upward.
-//!
-//! This is not `core/bigint` with a point: the units are one `Int`, which is
-//! about nineteen significant digits. That covers money, percentages and
-//! measurements. A ledger that needs more wants `core/bigint`.
-//!
-//! # The canonical form
-//!
-//! `units` never ends in a zero the scale could absorb, and `scale` is never
-//! negative — so `of(100, 2)` and `of(1, 0)` are the same value and the same
-//! bits. That is what lets `Equal` and `Hash` be derived: the representation is the
-//! number. `of` and `parse` are what establish it, so build a `Decimal` through
-//! one of them rather than writing the literal out.
 
 from "core/math" import * as math;
 from "core/number" import * as number;
@@ -58,24 +34,14 @@ from "core/str" import * as str;
 from "platform/effect" import { Allocator };
 
 derive Equal, Hash for Decimal;
-/// A number as its digits: `units` scaled down by `scale` powers of ten, so
-/// `of(1999, 2)` is `19.99`.
+/// An exact decimal value representing `units * 10^(-scale)`.
 ///
-/// The fields are exported because a stored decimal is those two numbers, and a
-/// row in a database holds them. Read them freely; build through `of`, which is
-/// what puts the value in the canonical form `Equal` and `Hash` depend on.
+/// Construct via [`of`] or [`parse`] so trailing zeros are normalized for `Equal` and `Hash`.
 export struct Decimal {
     export units: Int,
     export scale: Int,
 }
 
-/// Numeric order, which a derived one would not be: `units` sorts before
-/// `scale` in the declaration, and `of(1, 0)` would come out below `of(5, 1)` —
-/// `1` below `0.5`.
-///
-/// Exact, and it cannot overflow: only the *smaller* scale is raised, and a
-/// value that will not fit at the larger one is the larger magnitude by that
-/// very fact, which its own sign turns into an answer.
 impl Ordered for Decimal {
     fn compare(self, other: Decimal): Order {
         if (self.scale >= other.scale) {
@@ -98,7 +64,7 @@ impl Show for Decimal {
     }
 }
 
-/// `units` with the point `scale` digits from the right.
+/// Creates a canonical `Decimal` from `units` and `scale`. Negative scales are clamped to `0`.
 ///
 /// ```buri
 /// from "core/decimal" import * as decimal;
@@ -107,15 +73,13 @@ impl Show for Decimal {
 ///     decimal.of(1999, 2)
 /// }
 /// ```
-///
-/// **A negative `scale` is read as zero.** The scale counts digits *after* the
-/// point, so there is no such thing as a negative one: `of(5, -2)` is `5`.
-/// Multiply by `of(100, 0)` where you wanted `500`.
 export fn of(units: Int, scale: Int): Decimal {
     canonical(units, number.max(scale, 0))
 }
 
-/// The number this text spells, or `.None` when it does not spell one.
+/// Parses a decimal string with an optional leading `-` and optional `.` surrounded by digits.
+///
+/// Returns `.None` for spaces, `+`, exponents, invalid syntax, or `Int` overflow.
 ///
 /// ```buri
 /// from "core/decimal" import * as decimal;
@@ -124,15 +88,6 @@ export fn of(units: Int, scale: Int): Decimal {
 ///     decimal.parse(text)
 /// }
 /// ```
-///
-/// Strict, and `str.toInt`'s strictness with a point added: an optional leading
-/// `-`, digits, at most one `.`, and a digit on each side of it if it is there.
-/// No spaces, no separators, no exponent, no leading `+`.
-///
-/// The scale comes from the text, so `"1.50"` parses to `of(150, 2)` — which is
-/// `of(15, 1)` once canonical, and prints as `1.5`.
-///
-/// `.None` also covers a number with more digits than an `Int` holds.
 export fn parse(text: Str): Option<Decimal> {
     let negative = text.startsWith("-");
     let start = if (negative) { 1 } else { 0 };
@@ -153,7 +108,7 @@ export fn parse(text: Str): Option<Decimal> {
 }
 
 impl Decimal {
-    /// The sum, or `.None` when it does not fit.
+    /// Returns the exact sum, or `.None` on overflow.
     ///
     /// ```buri
     /// from "core/decimal" import * as decimal;
@@ -162,14 +117,11 @@ impl Decimal {
     ///     a.add(b)
     /// }
     /// ```
-    ///
-    /// Both sides are raised to the larger scale first, so nothing is rounded:
-    /// `of(1, 0).add(of(1, 2))` is `1.01` and not `1`.
     export fn add(self, other: Decimal): Option<Decimal> {
         together(self, other, true)
     }
 
-    /// The difference, or `.None` when it does not fit.
+    /// Returns the exact difference, or `.None` on overflow.
     ///
     /// ```buri
     /// from "core/decimal" import * as decimal;
@@ -178,13 +130,11 @@ impl Decimal {
     ///     a.subtract(b)
     /// }
     /// ```
-    ///
-    /// `add`'s rule about scales, and its rule about `.None`.
     export fn subtract(self, other: Decimal): Option<Decimal> {
         together(self, other, false)
     }
 
-    /// The product, or `.None` when it does not fit.
+    /// Returns the exact product, or `.None` on overflow.
     ///
     /// ```buri
     /// from "core/decimal" import * as decimal;
@@ -193,9 +143,6 @@ impl Decimal {
     ///     a.multiply(b)
     /// }
     /// ```
-    ///
-    /// The scales add, so `0.5 * 0.5` is `0.25` — every digit of the true
-    /// product, which is why a chain of them wants a `roundTo` at the end.
     export fn multiply(self, other: Decimal): Option<Decimal> {
         self
             .units
@@ -205,8 +152,9 @@ impl Decimal {
             })
     }
 
-    /// The same number at `scale` digits after the point, with ties going to the
-    /// even digit.
+    /// Rounds to `scale` decimal places using round-half-to-even (banker's rounding).
+    ///
+    /// Negative scales are clamped to `0`. Leaves `self` unchanged if `scale >= self.scale`.
     ///
     /// ```buri
     /// from "core/decimal" import * as decimal;
@@ -215,17 +163,6 @@ impl Decimal {
     ///     amount.roundTo(2)
     /// }
     /// ```
-    ///
-    /// **Banker's rounding.** `of(25, 2).roundTo(1)` is `0.2` and
-    /// `of(35, 2).roundTo(1)` is `0.4`: each tie goes to the even neighbour, so
-    /// a column of them does not drift. Everything that is not a tie goes to the
-    /// nearer number, as you would expect.
-    ///
-    /// A `scale` at or above this one changes nothing — there is nothing left to
-    /// drop — and a negative one is read as zero.
-    ///
-    /// This is the only method here that loses a digit, and it never fails: the
-    /// answer is always smaller than what it came from.
     export fn roundTo(self, scale: Int): Decimal {
         let target = number.max(scale, 0);
         if (target >= self.scale) {
@@ -235,7 +172,7 @@ impl Decimal {
         }
     }
 
-    /// The nearest `Float`.
+    /// Converts to the nearest `Float`. Returns `0.0` if `scale` exceeds `Float` range.
     ///
     /// ```buri
     /// from "core/decimal" import * as decimal;
@@ -244,18 +181,11 @@ impl Decimal {
     ///     a.toFloat()
     /// }
     /// ```
-    ///
-    /// **This is the conversion that loses the point of the type**, so it is
-    /// here for the places that need a double — a chart axis, a rate, a
-    /// physical quantity — and not for arithmetic. `of(1, 1).toFloat()` is
-    /// `0.1`, which is not a tenth.
-    ///
-    /// A scale past a double's range gives `0.0`.
     export fn toFloat(self): Float {
         self.units.toF64() / tenAsFloat(self.scale, 1.0)
     }
 
-    /// The digits, with a point when the scale asks for one.
+    /// Formats `self` as a decimal string that round-trips with [`parse`].
     ///
     /// ```buri
     /// from "core/decimal" import * as decimal;
@@ -265,10 +195,6 @@ impl Decimal {
     ///     a.text(ctx)
     /// }
     /// ```
-    ///
-    /// Exactly `scale` digits after the point, and at least one before it, so
-    /// `of(5, 2)` prints `0.05`. `parse` reads back what this writes, and the
-    /// two round-trip: the canonical form has no trailing zero to lose.
     export fn text<C: Allocator>(self, ctx: C): Str {
         if (self.scale <= 0) {
             str.fromInt(ctx, self.units)
@@ -289,8 +215,7 @@ impl Decimal {
         }
     }
 
-    /// The same number with the other sign, or `.None` at the one value whose
-    /// negation is not an `Int`.
+    /// Negates `self`, returning `.None` if `units` is `Int.minValue`.
     ///
     /// ```buri
     /// from "core/decimal" import * as decimal;
@@ -303,7 +228,7 @@ impl Decimal {
         0.checkedSubtract(self.units).map(fn(u) => canonical(u, self.scale))
     }
 
-    /// Whether this is zero.
+    /// Returns `true` if `self` is zero.
     ///
     /// ```buri
     /// from "core/decimal" import * as decimal;
@@ -317,9 +242,8 @@ impl Decimal {
     }
 }
 
-// --- The canonical form, and the arithmetic under it -------------------------------
+// Canonicalization and arithmetic helpers.
 
-/// Trailing zeros absorbed into the scale, and zero given the one shape it has.
 fn canonical(units: Int, scale: Int): Decimal {
     if (units == 0) {
         Decimal { units: 0, scale: 0 }
@@ -330,7 +254,6 @@ fn canonical(units: Int, scale: Int): Decimal {
     }
 }
 
-/// `add` and `subtract`, which differ only in the operation at the common scale.
 fn together(a: Decimal, b: Decimal, adding: Bool): Option<Decimal> {
     let scale = number.max(a.scale, b.scale);
     scaleUp(a.units, scale - a.scale).andThen(fn(left) => {
@@ -345,10 +268,7 @@ fn together(a: Decimal, b: Decimal, adding: Bool): Option<Decimal> {
     })
 }
 
-/// `units * 10^by`, or `.None` when that is not an `Int`.
-///
-/// Zero short-circuits, because a scale far past `Int`'s range would otherwise
-/// multiply zero by ten a great many times to reach zero.
+// Computes `units * 10^by`, returning `.None` on overflow.
 fn scaleUp(units: Int, by: Int): Option<Int> {
     if (units == 0 || by <= 0) {
         .Some(units)
@@ -360,8 +280,7 @@ fn scaleUp(units: Int, by: Int): Option<Int> {
     }
 }
 
-/// `units` with its last `drop` digits removed, rounded to nearest with ties to
-/// even.
+// Removes `drop` trailing decimal digits using round-half-to-even.
 fn dropDigits(units: Int, drop: Int): Int {
     match (tenTo(drop)) {
         .Some(divisor) => {
@@ -383,8 +302,6 @@ fn dropDigits(units: Int, drop: Int): Int {
     }
 }
 
-/// The quotient nudged by the remainder: away from zero above a half, toward the
-/// even neighbour exactly at one.
 fn nearest(quotient: Int, remainder: Int, divisor: Int): Int {
     let size = if (remainder < 0) { 0 - remainder } else { remainder };
     let step = if (remainder < 0) { -1 } else { 1 };
@@ -400,14 +317,10 @@ fn nearest(quotient: Int, remainder: Int, divisor: Int): Int {
     }
 }
 
-/// The one digit a quotient of zero can round to. A value exactly at the half
-/// stays at zero, which is the even neighbour.
 fn pastHalf(units: Int, half: Int): Int {
     if (units > half) { 1 } else if (units < 0 - half) { -1 } else { 0 }
 }
 
-/// `10^n` as an `Int`, or `.None` past the range. Tail-recursive, and it gives
-/// up after nineteen steps whatever `n` is.
 fn tenTo(n: Int): Option<Int> {
     tenUp(n, 1)
 }
@@ -423,13 +336,11 @@ fn tenUp(n: Int, acc: Int): Option<Int> {
     }
 }
 
-/// `10^n` as a `Float`, stopping at infinity rather than looping.
 fn tenAsFloat(n: Int, acc: Float): Float {
     if (n <= 0 || math.isInfinite(acc)) { acc } else { tenAsFloat(n - 1, acc * 10.0) }
 }
 
-/// The text, digit by digit, with the sign already decided and the accumulator
-/// at or below zero.
+// Scans decimal digits into a negative accumulator so `Int.minValue` parses.
 fn scan(text: Str, at: Int, acc: Int, places: Int, digits: Int): Option<(Int, Int)> {
     match (text.charAt(at)) {
         .None => {
