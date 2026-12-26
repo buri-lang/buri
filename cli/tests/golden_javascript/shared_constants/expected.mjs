@@ -37,24 +37,16 @@ function __cmd_x_main_buri$tally(n_0,acc_1){
       const $t2=n_2<0n?$k1:n_2===0n?$k4:[2,n_2];
       switch($t2[0]){
         case 0:
-          {
-            $t1=0n;
-          }
+          $t1=0n;
           break;
         case 1:
-          {
-            $t1=1n;
-          }
+          $t1=1n;
           break;
         case 2:
-          {
-            $t1=$t2[1];
-          }
+          $t1=$t2[1];
           break;
         default:
-          {
-            $abort('no arm matched');
-          }
+          $abort('no arm matched');
           break;
       }
       n_0=$t3;

@@ -130,10 +130,15 @@ enum Rest {
 /// where it names. `Some` platform: a build is the per-output check. See
 /// `Unit::platform`.
 fn entry_unit(target: TargetId, output: &Output) -> Unit {
+    let entry = output
+        .handler_pairs()
+        .into_iter()
+        .next()
+        .map_or_else(|| output.entry_name().to_string(), |(_, f)| f);
     Unit {
         target: Some(target),
         platform: Some(output.platform()),
-        entry: Some(output.entry_name().to_string()),
+        entry: Some(entry),
         with_tests: false,
     }
 }
@@ -514,14 +519,26 @@ fn monomorphized(
         .package(target.package)
         .module_path("main.buri");
     let started = analysis.started(&main, name);
+    let pairs = output.handler_pairs();
+    let mut handed_entries: Vec<(monomorphize::Handed<'_>, &str)> = Vec::new();
     let roots = if handed {
-        let point = output.entry_point();
-        // A handed entry that takes a host was minted a `Started` too.
-        let entry = match started {
-            Some(entry) => Some(monomorphize::Handed::Hosted(entry)),
-            None => analysis.entry(&main, name).map(monomorphize::Handed::Bare),
-        };
-        entry.map(|entry| monomorphize::Roots::Handed { entry, name: point })
+        let mut all_found = !pairs.is_empty();
+        for (point, fn_name) in &pairs {
+            let entry = match analysis.started(&main, fn_name) {
+                Some(entry) => Some(monomorphize::Handed::Hosted(entry)),
+                None => analysis
+                    .entry(&main, fn_name)
+                    .map(monomorphize::Handed::Bare),
+            };
+            match entry {
+                Some(entry) => handed_entries.push((entry, point.as_str())),
+                None => {
+                    all_found = false;
+                    break;
+                }
+            }
+        }
+        all_found.then(|| monomorphize::Roots::Handed(&handed_entries))
     } else {
         started.map(monomorphize::Roots::Main)
     };
@@ -704,9 +721,13 @@ fn compile_analyzed(
         diagnostics,
     )?;
     let module = match host_file {
-        Some(file) => {
-            crate::build::hosted::bundle(&module, &file.text, &file.exports, &file.structs)
-        }
+        Some(file) => crate::build::hosted::bundle_with(
+            &module,
+            &file.text,
+            &file.exports,
+            &file.structs,
+            flags.mode.is_release(),
+        ),
         None => module,
     };
     Ok(Compiled {
@@ -805,7 +826,18 @@ fn host_file(
     diagnostics: &mut Diagnostics,
 ) -> Result<Option<HostFile>, Diagnostics> {
     let point = output.entry_point();
-    let needed = needed_structs(analysis, &module, point);
+    let pairs = output.handler_pairs();
+    let mut needed = Vec::new();
+    for (handler, _) in &pairs {
+        for item in needed_structs(analysis, &module, handler) {
+            if !needed
+                .iter()
+                .any(|existing: &crate::build::hosted::Needed| existing.name == item.name)
+            {
+                needed.push(item);
+            }
+        }
+    }
     let Some(js) = js else {
         if let Some(first) = needed.first() {
             diagnostics.push(
@@ -844,11 +876,12 @@ fn host_file(
     };
     let text = session.map.text(file).to_string();
     let exports = crate::build::hosted::read(&text);
-    // `buri:program` holds this artifact's entry and nothing else, and
+    // `buri:program` holds this artifact's handler(s) and nothing else, and
     // `buri:ui` its two functions. Any other name would arrive `undefined`.
+    let program_exports: Vec<&str> = pairs.iter().map(|(h, _)| h.as_str()).collect();
     for (module, name, at) in &exports.named {
         let offered: &[&str] = if *module == "buri:program" {
-            &[point]
+            &program_exports
         } else {
             &["signal", "write"]
         };

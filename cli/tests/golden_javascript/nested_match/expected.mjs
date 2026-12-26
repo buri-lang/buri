@@ -31,19 +31,24 @@ function __cmd_x_main_buri$main(){
 function __cmd_x_main_buri$render(o_0){
   if(o_0[0]===0&&o_0[1]===0){
     return '1A';
-  }else if(o_0[0]===0&&o_0[1]===1){
-    return '1B';
-  }else if(o_0[0]===0&&o_0[1]===2){
-    return '1C';
-  }else if(o_0[0]===0&&o_0[1]===3){
-    return '1D';
-  }else if(o_0[0]===1&&o_0[1]===0){
-    return o_0[2]>0n?'2A+':'2A-';
-  }else if(o_0[0]===1){
-    return '2*';
-  }else if(o_0[0]===2){
-    return '3';
-  }else{
-    $abort('no arm matched');
   }
+  if(o_0[0]===0&&o_0[1]===1){
+    return '1B';
+  }
+  if(o_0[0]===0&&o_0[1]===2){
+    return '1C';
+  }
+  if(o_0[0]===0&&o_0[1]===3){
+    return '1D';
+  }
+  if(o_0[0]===1&&o_0[1]===0){
+    return o_0[2]>0n?'2A+':'2A-';
+  }
+  if(o_0[0]===1){
+    return '2*';
+  }
+  if(o_0[0]===2){
+    return '3';
+  }
+  $abort('no arm matched');
 }

@@ -74,10 +74,9 @@ function __cmd_x_main_buri$anyAtLeast(xs_0,limit_1,i_2){
       }
       if($t1>=limit_1){
         return true;
-      }else{
-        i_2=$ovI64(i_2+1n,'cmd/x/main.buri:31:68');
-        continue;
       }
+      i_2=$ovI64(i_2+1n,'cmd/x/main.buri:31:68');
+      continue;
     }
   }
 }

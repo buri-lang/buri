@@ -83,7 +83,7 @@ pub fn program_roots(program: &Program) -> Vec<FuncIdx> {
         ProgramRoots::Main(entry) => vec![entry.func()],
         ProgramRoots::Tests(tests) => tests.iter().map(|t| t.func.func()).collect(),
     };
-    if let Some(export) = &program.hosted.export {
+    for export in &program.hosted.exports {
         roots.push(export.func);
     }
     // A reactive cell's comparison is named by no call: a write is handed it.

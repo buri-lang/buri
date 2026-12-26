@@ -2204,8 +2204,8 @@ export fn main(host: NodeHost): Result<(), Str> {
     let js_path = find_mjs(&s.root.join(".buri")).expect("find built .mjs");
     let js_src = std::fs::read_to_string(&js_path).expect("read release js");
     assert!(
-        js_src.contains("$share("),
-        "expected $share on list.at result in JS:\n{js_src}"
+        js_src.contains("Symbol(\"shared\")"),
+        "expected $share helper on list.at result in JS:\n{js_src}"
     );
     assert!(
         !js_src.contains("list.at index out of bounds"),

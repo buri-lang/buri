@@ -400,6 +400,17 @@ pub fn unimplemented_intrinsics(program: &Program, tables: &Tables) -> Vec<Strin
 }
 
 pub fn generate(program: &Program, tables: &Tables, profile: Profile) -> Output {
+    generate_with(program, tables, profile, profile.pretty())
+}
+
+/// [`generate`], letting the caller select the pre-stripped runtime even on a
+/// debug profile (used by `Js::emit_unminified` for fast test bundles).
+pub fn generate_with(
+    program: &Program,
+    tables: &Tables,
+    profile: Profile,
+    pretty_runtime: bool,
+) -> Output {
     let (sharing, mut parking) = analyses(program, tables);
     let waits = std::mem::take(&mut parking.waits);
     let mut g = Gen::over(program, tables, profile, &sharing);
@@ -428,7 +439,7 @@ pub fn generate(program: &Program, tables: &Tables, profile: Profile) -> Output 
     // drop what a program does not reach. It is hand-written JavaScript, so it
     // is compacted by the tokenizer in `javascript::strip` rather than by the AST
     // printer.
-    for decl in runtime_declarations(profile.pretty()) {
+    for decl in runtime_declarations(pretty_runtime) {
         stmts.push(Stmt::RawDecl(decl));
     }
     // Where the shared constants go, once the bodies below have said which
@@ -490,17 +501,42 @@ pub fn generate(program: &Program, tables: &Tables, profile: Profile) -> Output 
     }
 
     // Type descriptors, for the structural operations `derive` stands for.
-    // Declared empty first and filled afterwards, because a recursive type's
-    // descriptor names itself and a mutually recursive pair names each other.
-    for i in 0..program.descriptors.len() {
-        stmts.push(Stmt::Var {
-            kind: VarKind::Const,
-            name: descriptor_name(i),
-            init: Some(Expr::Array(Vec::new())),
+    // Descriptors that only reference earlier descriptors are initialized
+    // directly (`const $Di = [...]`); self-recursive or forward-referencing
+    // descriptors are declared empty first and filled afterwards via `.push()`.
+    let desc_start = stmts.len();
+    let desc_items: Vec<Vec<Expr>> = program
+        .descriptors
+        .iter()
+        .map(|d| g.descriptor(d))
+        .collect();
+    let mut deferred_descs: Vec<(usize, Vec<Expr>)> = Vec::new();
+    for (i, items) in desc_items.into_iter().enumerate() {
+        let mut idents = crate::hash::Set::default();
+        for e in &items {
+            javascript::collect_idents_in_expr(e, &mut idents);
+        }
+        let needs_push = idents.into_iter().any(|name| {
+            name.strip_prefix("$D")
+                .and_then(|s| s.parse::<usize>().ok())
+                .is_some_and(|j| j >= i)
         });
+        if needs_push {
+            stmts.push(Stmt::Var {
+                kind: VarKind::Const,
+                name: descriptor_name(i),
+                init: Some(Expr::Array(Vec::new())),
+            });
+            deferred_descs.push((i, items));
+        } else {
+            stmts.push(Stmt::Var {
+                kind: VarKind::Const,
+                name: descriptor_name(i),
+                init: Some(Expr::Array(items)),
+            });
+        }
     }
-    for (i, d) in program.descriptors.iter().enumerate() {
-        let items = g.descriptor(d);
+    for (i, items) in deferred_descs {
         stmts.push(Stmt::Expr(Expr::call(
             Expr::member(Expr::ident(descriptor_name(i)), "push"),
             items,
@@ -545,6 +581,38 @@ pub fn generate(program: &Program, tables: &Tables, profile: Profile) -> Output 
         stmts.push(g.adopt(e));
     }
 
+    // Tier 1 `$k*` inlining (Release only, keeping dev-codegen work minimal):
+    // any shared constant whose sole reference is inside another top-level
+    // `$k*` initializer is inlined directly into that initializer.
+    let n_consts = g.consts.len();
+    let mut inlined = vec![false; n_consts];
+    if profile == Profile::Release && n_consts > 0 {
+        let mut in_consts = vec![0u32; n_consts];
+        let mut in_other = vec![0u32; n_consts];
+        for e in &g.consts {
+            javascript::count_const_refs_expr(e, &mut in_consts);
+        }
+        for s in stmts.get(desc_start..).unwrap_or_default() {
+            javascript::count_const_refs_stmt(s, &mut in_other);
+        }
+        for (i, slot) in inlined.iter_mut().enumerate() {
+            let other = in_other.get(i).copied().unwrap_or(0);
+            let c_cnt = in_consts.get(i).copied().unwrap_or(0);
+            if other == 0 && c_cnt == 1 {
+                let name = const_name(i);
+                let val = g.consts.get(i).cloned().unwrap_or(Expr::Null);
+                for later in g.consts.get_mut(i.saturating_add(1)..).unwrap_or_default() {
+                    javascript::each_expr_in(later, &mut |e| {
+                        if matches!(e, Expr::Ident(id) if id == &name) {
+                            *e = val.clone();
+                        }
+                    });
+                }
+                *slot = true;
+            }
+        }
+    }
+
     // The shared constants the bodies above reached for, spliced in ahead of
     // them. Function declarations hoist, so their order relative to these does
     // not matter; the entry epilogue is a statement and does run, which is why
@@ -553,6 +621,7 @@ pub fn generate(program: &Program, tables: &Tables, profile: Profile) -> Output 
         .consts
         .iter()
         .enumerate()
+        .filter(|(i, _)| !inlined.get(*i).copied().unwrap_or(false))
         .map(|(i, e)| Stmt::Var {
             kind: VarKind::Const,
             name: const_name(i),
@@ -566,13 +635,16 @@ pub fn generate(program: &Program, tables: &Tables, profile: Profile) -> Output 
     // file is called by that file; everything else runs itself and reports how
     // it went. The two epilogues are the whole of that difference in the
     // artifact.
-    if let Some(export) = &program.hosted.export {
-        // A repository platform's entry with a `js` file: the file calls it,
-        // so the artifact hands it over rather than starting it.
-        let f = program.funcs.get(export.func);
-        let sym = f.symbol.clone();
-        roots.push(sym.clone());
-        stmts.push(g.hosted_export(&export.name, &sym, f));
+    if !program.hosted.exports.is_empty() {
+        // A repository platform's entry with a `js` file: the file calls its
+        // handler(s), so the artifact hands them over rather than starting itself.
+        let mut entries = Vec::with_capacity(program.hosted.exports.len());
+        for export in &program.hosted.exports {
+            let f = program.funcs.get(export.func);
+            roots.push(f.symbol.clone());
+            entries.push((export.name.as_str(), f.symbol.as_str(), f));
+        }
+        stmts.push(g.hosted_exports(&entries));
         roots.push(String::from(HOSTED_PROGRAM));
         if program.hosted.ui {
             stmts.push(Stmt::Raw(String::from(
@@ -1048,7 +1120,7 @@ fn split_chunks(
 /// `Stdin` is on neither side of this: it reads `process.stdin`, which is a
 /// global rather than a module.
 fn needs_require(program: &Program) -> bool {
-    if program.hosted.export.is_none() {
+    if program.hosted.exports.is_empty() {
         return true;
     }
     program.funcs.iter().any(|f| {
@@ -1439,6 +1511,26 @@ fn const_name(i: usize) -> String {
 /// runtime's `$k` names go on with a letter.
 fn const_index(name: &str) -> Option<usize> {
     name.strip_prefix("$k")?.parse().ok()
+}
+
+/// Whether values of `ty` can hold a mutable/shared aggregate in JS.
+/// Primitives, `Flags` bitmasks, payloadless enums, and `Option`s of those
+/// are represented as JS primitives/`undefined`, so `$fromShared` is a no-op.
+fn can_be_shared(tables: &Tables, ty: &Ty) -> bool {
+    if tables.as_prim(ty).is_some() || tables.flags_word_of(ty).is_some() {
+        return false;
+    }
+    if let Some(payload) = tables.option_payload(ty) {
+        return can_be_shared(tables, payload);
+    }
+    if let crate::compiler::semantics::types::TyKind::Con(con, _) = ty.kind() {
+        if let TyDef::Enum { variants } = &tables.tycon(*con).def {
+            if variants.iter().all(|v| v.fields.is_empty()) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// The artifact's thunk holding everything chunk `n` borrows from it.
@@ -1911,7 +2003,7 @@ impl<'a> Gen<'a> {
         let mut pieces = Vec::new();
         self.bound_paths(pattern, subject, &mut Vec::new(), &mut pieces);
         for (l, ty, path) in pieces {
-            if self.tables.as_prim(&ty).is_none() {
+            if can_be_shared(self.tables, &ty) {
                 self.inherit_mark(l, &path, out);
             }
         }
@@ -2800,7 +2892,7 @@ impl<'a> Gen<'a> {
                 let b = self.expr(base, out);
                 let carried: Dense<FieldId, bool> = field_types(self.tables, &e.ty)
                     .iter()
-                    .map(|ty| self.tables.as_prim(ty).is_none())
+                    .map(|ty| can_be_shared(self.tables, ty))
                     .collect();
                 let carries = |i: FieldId| *carried.get(i) && !updates.iter().any(|(j, _)| *j == i);
                 let name = self.fresh();

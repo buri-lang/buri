@@ -53,11 +53,10 @@ function __cmd_x_main_buri$countDigits(n_0,acc_1){
   while(true){
     if(n_0<10n){
       return $ovI64(acc_1+1n,'cmd/x/main.buri:17:19');
-    }else{
-      n_0=n_0/10n;
-      acc_1=$ovI64(acc_1+1n,'cmd/x/main.buri:17:56');
-      continue;
     }
+    n_0=n_0/10n;
+    acc_1=$ovI64(acc_1+1n,'cmd/x/main.buri:17:56');
+    continue;
   }
 }
 function __cmd_x_main_buri$swapDown(a_0,b_1,fuel_2){

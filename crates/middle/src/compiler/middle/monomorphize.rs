@@ -537,9 +537,9 @@ pub struct Hosted {
     /// standard's.
     pub request: Option<TyConId>,
     pub response: Option<TyConId>,
-    /// The entry the artifact hands to its `js` file, in place of starting
+    /// The entries the artifact hands to its `js` file, in place of starting
     /// itself: [`Roots::Handed`]'s.
-    pub export: Option<Export>,
+    pub exports: Vec<Export>,
     /// Whether that file imports `buri:ui`, so the artifact hands it the
     /// reactive graph too.
     pub ui: bool,
@@ -902,7 +902,7 @@ pub struct Monomorphizer<'a> {
     calls: HashMap<usize, Vec<(u32, u32, u32)>>,
     /// A started entry's wrapper and the entry it calls, which
     /// [`Unfinished::finish`] names together ([`Monomorphizer::started`]).
-    wrapper: Option<(FuncIdx, FuncIdx)>,
+    wrappers: Vec<(FuncIdx, FuncIdx)>,
     /// Whether static verification passed (`--release`): skips dev runtime
     /// traps for `requires` and struct `invariant` clauses.
     verified_active: bool,
@@ -1144,20 +1144,22 @@ fn run_unfinished_with_verified<'a>(
         site_in_test: false,
         trees,
         calls: HashMap::default(),
-        wrapper: None,
+        wrappers: Vec::new(),
         verified_active,
         in_contract_guard: false,
     };
 
-    let mut export = None;
+    let mut exports = Vec::new();
     let program_roots = match roots {
         Roots::Main(entry) => ProgramRoots::Main(m.started(entry)),
-        Roots::Handed { entry, name } => {
-            let func = m.handed(entry);
-            export = Some(Export {
-                name: name.to_string(),
-                func,
-            });
+        Roots::Handed(entries) => {
+            for &(entry, name) in entries {
+                let func = m.handed(entry);
+                exports.push(Export {
+                    name: name.to_string(),
+                    func,
+                });
+            }
             ProgramRoots::Tests(Vec::new())
         }
         Roots::Tests | Roots::TestsIn(_) => {
@@ -1236,7 +1238,7 @@ fn run_unfinished_with_verified<'a>(
             response: checked.known_types.get("Response").copied(),
             js_implemented: m.js_implemented,
             synchronous: std::collections::BTreeSet::new(),
-            export,
+            exports,
             ui: false,
         },
     };
@@ -1245,10 +1247,10 @@ fn run_unfinished_with_verified<'a>(
         extracted,
         module_paths: m.module_paths,
         keys,
-        wrapper: m.wrapper,
+        wrappers: m.wrappers,
         // Only a test checks that the stylesheet holds every class `classify`
         // finds a name for.
-        classes_checked: matches!(roots, Roots::Main(_) | Roots::Handed { .. }),
+        classes_checked: matches!(roots, Roots::Main(_) | Roots::Handed(_)),
     };
     (program, unfinished)
 }
@@ -1267,7 +1269,7 @@ pub struct Unfinished<'a> {
     /// Each function's key, by slot. A started entry's wrapper has none.
     keys: Vec<(FuncIdx, Key)>,
     /// See [`Monomorphizer::wrapper`].
-    wrapper: Option<(FuncIdx, FuncIdx)>,
+    wrappers: Vec<(FuncIdx, FuncIdx)>,
     /// Whether the stylesheet must hold every class `classify` finds a name
     /// for: a program that is not a test's.
     classes_checked: bool,
@@ -1282,7 +1284,7 @@ impl Unfinished<'_> {
             extracted,
             module_paths,
             keys,
-            wrapper,
+            wrappers,
             classes_checked,
         } = self;
         let mut namer = Namer {
@@ -1302,7 +1304,7 @@ impl Unfinished<'_> {
         }
         // The wrapper takes the entry's symbol, and the entry is renamed
         // ([`Monomorphizer::started`]).
-        if let Some((wrapper, entry)) = wrapper {
+        for (wrapper, entry) in wrappers {
             let entry = program.funcs.get_mut(entry);
             let symbol = entry.symbol.clone();
             let debug_name = format!("{}, building its host", entry.debug_name);
@@ -1484,11 +1486,9 @@ fn one_symbol_per_function(funcs: &[Func]) -> Option<SymbolClash<'_>> {
 pub enum Roots<'a> {
     /// An entry the program starts by itself, handing it its host.
     Main(&'a Started),
-    /// An entry a `js` file calls, under `name`, with its own arguments.
-    Handed {
-        entry: Handed<'a>,
-        name: &'a str,
-    },
+    /// One or more entries a `js` file calls, each under its handler name,
+    /// with its own arguments.
+    Handed(&'a [(Handed<'a>, &'a str)]),
     Tests,
     /// The tests declared in these modules only. `buri test` monomorphizes each
     /// binary a batch of suites is divided into from the batch's one type check.
@@ -1551,7 +1551,7 @@ impl<'a> Monomorphizer<'a> {
                 span,
             },
         );
-        self.wrapper = Some((root.func(), inner));
+        self.wrappers.push((root.func(), inner));
         root
     }
 
@@ -1597,7 +1597,7 @@ impl<'a> Monomorphizer<'a> {
             env: false,
             span,
         });
-        self.wrapper = Some((wrapper, inner));
+        self.wrappers.push((wrapper, inner));
         wrapper
     }
 

@@ -1173,9 +1173,25 @@ impl Workspace {
         let Some(bin) = self.package(package).build.binary() else {
             return Vec::new();
         };
-        bin.outputs
-            .iter()
-            .map(|o| DeclaredEntry {
+        let mut out = Vec::with_capacity(bin.outputs.len());
+        for o in &bin.outputs {
+            if let Some(custom) = &o.custom {
+                if let Some(handlers) = &custom.handlers {
+                    for (point, fn_name) in handlers.iter() {
+                        let mut one = custom.clone();
+                        one.point = point.clone();
+                        out.push(DeclaredEntry {
+                            name: fn_name.clone(),
+                            named: fn_name != point,
+                            span: o.span,
+                            platform: o.platform(),
+                            custom: Some(one),
+                        });
+                    }
+                    continue;
+                }
+            }
+            out.push(DeclaredEntry {
                 name: o.entry_name().to_string(),
                 named: o.entry.is_some(),
                 // The `entry` field where there is one, the output itself
@@ -1183,8 +1199,9 @@ impl Workspace {
                 span: o.entry.as_ref().map_or(o.span, |e| e.span),
                 platform: o.platform(),
                 custom: o.custom.clone(),
-            })
-            .collect()
+            });
+        }
+        out
     }
 
     /// Everything an output of `target` for `platform` is built from: the
@@ -1562,6 +1579,19 @@ fn resolve_custom_outputs(
                         }
                     },
                 };
+                let handlers = entry.handlers.as_ref().map(|hs| {
+                    Box::new(
+                        hs.iter()
+                            .map(|h| {
+                                let fn_name = filled
+                                    .iter()
+                                    .find(|(k, _)| k.value == h.value)
+                                    .map_or_else(|| h.value.clone(), |(_, f)| f.value.clone());
+                                (h.value.clone(), fn_name)
+                            })
+                            .collect(),
+                    )
+                });
                 let one = buildfile::Output {
                     target,
                     artifact_name: written.artifact_name.clone(),
@@ -1572,6 +1602,7 @@ fn resolve_custom_outputs(
                         point: entry.name.value.clone(),
                         backend: entry.backend.value,
                         js: entry.js.as_ref().map(|j| j.value.clone()),
+                        handlers,
                         platform: platform.clone(),
                     }),
                     span: written.span,
