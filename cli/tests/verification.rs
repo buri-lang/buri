@@ -2638,7 +2638,7 @@ export struct S {}
 
 impl Flag for S {
     fn ok(self): Bool {
-        true
+        false
     }
 }
 
@@ -3557,4 +3557,1008 @@ export fn failUnionUnknown<C: Allocator>(
         err_neg.contains("m.has(k)") && err_neg.contains("set.empty()"),
         "expected map.has and set.empty diagnostics, got:\n{err_neg}"
     );
+}
+
+#[test]
+fn verify_drawing_editor_lemmas_and_inductive_transition_invariant() {
+    let s = Scratch::new("drawing-editor");
+    write_native_app(
+        &s,
+        r#"from "core/io" import * as io;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Stdout };
+
+export enum ShapeList {
+    Nil,
+    Cons(Int, ShapeList),
+}
+
+export struct Canvas {
+    export shapes: ShapeList,
+    export selected: Option<Int>,
+}
+
+export enum Edit {
+    Add(Int),
+    Select(Int),
+    Remove(Int),
+}
+
+export fn shapeCount(xs: ShapeList): Int
+    ensures (return >= 0)
+{
+    match (xs) {
+        .Nil => 0,
+        .Cons(_, rest) => 1 + shapeCount(rest),
+    }
+}
+
+export fn containsShape(xs: ShapeList, id: Int): Bool {
+    match (xs) {
+        .Nil => false,
+        .Cons(head, rest) => if (head == id) { true } else { containsShape(rest, id) },
+    }
+}
+
+export fn removeShape(xs: ShapeList, target: Int): ShapeList {
+    match (xs) {
+        .Nil => .Nil,
+        .Cons(head, rest) => if (head == target) {
+            removeShape(rest, target)
+        } else {
+            .Cons(head, removeShape(rest, target))
+        },
+    }
+}
+
+export fn canvasValid(c: Canvas): Bool {
+    match (c.selected) {
+        .None => true,
+        .Some(id) => containsShape(c.shapes, id),
+    }
+}
+
+export fn applyEdit(c: Canvas, edit: Edit): Canvas {
+    match (edit) {
+        .Add(id) => Canvas {
+            shapes: .Cons(id, c.shapes),
+            selected: c.selected,
+        },
+        .Select(id) => if (containsShape(c.shapes, id)) {
+            Canvas {
+                shapes: c.shapes,
+                selected: .Some(id),
+            }
+        } else {
+            c
+        },
+        .Remove(id) => match (c.selected) {
+            .None => Canvas {
+                shapes: removeShape(c.shapes, id),
+                selected: .None,
+            },
+            .Some(sel) => if (sel == id) {
+                Canvas {
+                    shapes: removeShape(c.shapes, id),
+                    selected: .None,
+                }
+            } else {
+                Canvas {
+                    shapes: removeShape(c.shapes, id),
+                    selected: .Some(sel),
+                }
+            },
+        },
+    }
+}
+
+export fn applyEditsFrom(c: Canvas, edits: [Edit], idx: Int): Canvas
+    requires (0 <= idx && idx <= edits.length())
+    recurses (edits.length() - idx decreases)
+    terminates (idx == edits.length())
+{
+    if (idx == edits.length()) {
+        c
+    } else {
+        applyEditsFrom(applyEdit(c, edits.at(idx)), edits, idx + 1)
+    }
+}
+
+export lemma initialCanvasValid(shapes: ShapeList)
+    ensures (canvasValid(Canvas { shapes: shapes, selected: .None }))
+{}
+
+export lemma addPreservesContains(xs: ShapeList, added: Int, id: Int)
+    requires (containsShape(xs, id))
+    ensures (containsShape(.Cons(added, xs), id))
+{
+    if (added == id) {
+        ()
+    } else {
+        ()
+    }
+}
+
+export lemma removePreservesOther(xs: ShapeList, target: Int, id: Int)
+    requires (containsShape(xs, id) && id != target)
+    ensures (containsShape(removeShape(xs, target), id))
+    recurses (shapeCount(xs) decreases)
+{
+    match (xs) {
+        .Nil => (),
+        .Cons(head, rest) => if (head == id) {
+            ()
+        } else if (head == target) {
+            removePreservesOther(rest, target, id)
+        } else {
+            removePreservesOther(rest, target, id)
+        },
+    }
+}
+
+export lemma applyEditPreserves(c: Canvas, edit: Edit)
+    requires (canvasValid(c))
+    ensures (canvasValid(applyEdit(c, edit)))
+{
+    match (edit) {
+        .Add(id) => match (c.selected) {
+            .None => (),
+            .Some(sel) => addPreservesContains(c.shapes, id, sel),
+        },
+        .Select(id) => if (containsShape(c.shapes, id)) {
+            ()
+        } else {
+            ()
+        },
+        .Remove(id) => match (c.selected) {
+            .None => (),
+            .Some(sel) => if (sel == id) {
+                ()
+            } else {
+                removePreservesOther(c.shapes, id, sel)
+            },
+        },
+    }
+}
+
+export lemma applyEditsFromPreserves(c: Canvas, edits: [Edit], idx: Int)
+    requires (0 <= idx && idx <= edits.length() && canvasValid(c))
+    ensures (canvasValid(applyEditsFrom(c, edits, idx)))
+    recurses (edits.length() - idx decreases)
+{
+    if (idx == edits.length()) {
+        ()
+    } else {
+        let next = applyEdit(c, edits.at(idx));
+        let () = applyEditPreserves(c, edits.at(idx));
+        applyEditsFromPreserves(next, edits, idx + 1)
+    }
+}
+
+export fn runSession(shapes: ShapeList, edits: [Edit]): Canvas
+    ensures (canvasValid(return))
+{
+    let init = Canvas {
+        shapes: shapes,
+        selected: .None,
+    };
+    let () = initialCanvasValid(shapes);
+    let () = applyEditsFromPreserves(init, edits, 0);
+    applyEditsFrom(init, edits, 0)
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = context {
+        Allocator: host.alloc,
+        Stdout: host.stdout,
+    };
+    let edits: [Edit] = [.Add(1), .Add(2), .Select(2), .Remove(1), .Remove(2)];
+    let finalCanvas = runSession(.Nil, edits);
+    let label = match (finalCanvas.selected) {
+        .None => "none",
+        .Some(_) => "some",
+    };
+    let () = io.println(ctx, "${label}:${shapeCount(finalCanvas.shapes)}").ignore();
+    .Ok(())
+}
+"#,
+    );
+
+    let verify_out = s.buri(&["verify", "//..."]);
+    assert!(
+        verify_out.status.success(),
+        "expected drawing editor proof to verify:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&verify_out.stdout),
+        String::from_utf8_lossy(&verify_out.stderr),
+    );
+
+    let run_out = s.buri(&["run", "//cmd/app"]);
+    assert!(
+        run_out.status.success(),
+        "expected verified native run to succeed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&run_out.stdout),
+        String::from_utf8_lossy(&run_out.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "none:0");
+}
+
+#[test]
+fn verify_rejects_invalid_base_case_and_dangling_selection_edit() {
+    assert_lib_fails_verify(
+        "bad-base-case",
+        r#"export enum ShapeList {
+    Nil,
+    Cons(Int, ShapeList),
+}
+
+export struct Canvas {
+    export shapes: ShapeList,
+    export selected: Option<Int>,
+}
+
+export fn containsShape(xs: ShapeList, id: Int): Bool {
+    match (xs) {
+        .Nil => false,
+        .Cons(head, rest) => if (head == id) { true } else { containsShape(rest, id) },
+    }
+}
+
+export fn canvasValid(c: Canvas): Bool {
+    match (c.selected) {
+        .None => true,
+        .Some(id) => containsShape(c.shapes, id),
+    }
+}
+
+export lemma badInitialCanvasValid(id: Int)
+    ensures (canvasValid(Canvas { shapes: .Nil, selected: .Some(id) }))
+{}
+"#,
+    );
+
+    assert_lib_fails_verify(
+        "dangling-selection-edit",
+        r#"export enum ShapeList {
+    Nil,
+    Cons(Int, ShapeList),
+}
+
+export struct Canvas {
+    export shapes: ShapeList,
+    export selected: Option<Int>,
+}
+
+export enum Edit {
+    Add(Int),
+    ClearShapes,
+}
+
+export fn containsShape(xs: ShapeList, id: Int): Bool {
+    match (xs) {
+        .Nil => false,
+        .Cons(head, rest) => if (head == id) { true } else { containsShape(rest, id) },
+    }
+}
+
+export fn canvasValid(c: Canvas): Bool {
+    match (c.selected) {
+        .None => true,
+        .Some(id) => containsShape(c.shapes, id),
+    }
+}
+
+export fn applyEdit(c: Canvas, edit: Edit): Canvas {
+    match (edit) {
+        .Add(id) => Canvas {
+            shapes: .Cons(id, c.shapes),
+            selected: c.selected,
+        },
+        .ClearShapes => Canvas {
+            shapes: .Nil,
+            selected: c.selected,
+        },
+    }
+}
+
+export lemma addPreservesContains(xs: ShapeList, added: Int, id: Int)
+    requires (containsShape(xs, id))
+    ensures (containsShape(.Cons(added, xs), id))
+{
+    if (added == id) {
+        ()
+    } else {
+        ()
+    }
+}
+
+export lemma applyEditPreserves(c: Canvas, edit: Edit)
+    requires (canvasValid(c))
+    ensures (canvasValid(applyEdit(c, edit)))
+{
+    match (edit) {
+        .Add(id) => match (c.selected) {
+            .None => (),
+            .Some(sel) => addPreservesContains(c.shapes, id, sel),
+        },
+        .ClearShapes => (),
+    }
+}
+"#,
+    );
+}
+
+#[test]
+fn verify_rejects_circular_lemmas_and_accepts_well_founded_mutual_induction() {
+    assert_lib_fails_verify(
+        "circular-lemma-direct",
+        r#"export lemma loopBad(n: Int)
+    ensures (false)
+{
+    loopBad(n)
+}
+"#,
+    );
+
+    assert_lib_fails_verify(
+        "circular-lemma-mutual",
+        r#"export lemma pingBad(n: Int)
+    ensures (false)
+{
+    pongBad(n)
+}
+
+export lemma pongBad(n: Int)
+    ensures (false)
+{
+    pingBad(n)
+}
+"#,
+    );
+
+    assert_lib_fails_verify(
+        "circular-lemma-mutual-non-decreasing",
+        r#"export lemma pingStuck(n: Int)
+    requires (n >= 0)
+    ensures (false)
+    recurses (n decreases)
+{
+    pongStuck(n)
+}
+
+export lemma pongStuck(n: Int)
+    requires (n >= 0)
+    ensures (false)
+    recurses (n decreases)
+{
+    pingStuck(n)
+}
+"#,
+    );
+
+    assert_lib_verifies(
+        "well-founded-mutual-induction",
+        r#"export lemma evenStep(n: Int)
+    requires (n >= 0)
+    ensures (n >= 0)
+    recurses (n decreases)
+{
+    if (n > 0) {
+        oddStep(n - 1)
+    } else {
+        ()
+    }
+}
+
+export lemma oddStep(n: Int)
+    requires (n >= 0)
+    ensures (n >= 0)
+    recurses (n decreases)
+{
+    if (n > 0) {
+        evenStep(n - 1)
+    } else {
+        ()
+    }
+}
+"#,
+    );
+}
+
+#[test]
+fn release_erases_proof_only_lemmas_from_execution() {
+    let s = Scratch::new("lemma-erasure");
+    write_native_app(
+        &s,
+        r#"from "core/io" import * as io;
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Stdout };
+
+export lemma hugeProofOnlyLemma(n: Int)
+    requires (n >= 0)
+    ensures (n >= 0)
+    recurses (n decreases)
+{
+    if (n > 0) {
+        hugeProofOnlyLemma(n - 1)
+    } else {
+        ()
+    }
+}
+
+export fn compute(n: Int): Int
+    requires (n >= 0)
+    ensures (return >= 0)
+{
+    let () = hugeProofOnlyLemma(n);
+    n
+}
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = context {
+        Allocator: host.alloc,
+        Stdout: host.stdout,
+    };
+    let v = compute(1000000000);
+    let () = io.println(ctx, "${v}").ignore();
+    .Ok(())
+}
+"#,
+    );
+
+    let verify_out = s.buri(&["verify", "//..."]);
+    assert!(
+        verify_out.status.success(),
+        "expected lemma verification to succeed:\nstderr:\n{}",
+        String::from_utf8_lossy(&verify_out.stderr),
+    );
+
+    let out = s.buri(&["run", "//cmd/app"]);
+    assert!(
+        out.status.success(),
+        "expected native run with erased huge lemma to succeed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "1000000000");
+
+    // Also verify the lemma symbol is completely absent from emitted release JS.
+    let s_js = Scratch::new("lemma-erasure-js");
+    write_node_app(
+        &s_js,
+        r#"from "core/io" import * as io;
+from "node" import { NodeHost };
+from "platform/effect" import { Stdout };
+
+export lemma hugeProofOnlyLemma(n: Int)
+    requires (n >= 0)
+    ensures (n >= 0)
+    recurses (n decreases)
+{
+    if (n > 0) {
+        hugeProofOnlyLemma(n - 1)
+    } else {
+        ()
+    }
+}
+
+export fn main(host: NodeHost): Result<(), Str> {
+    let ctx = context {
+        Stdout: host.stdout,
+    };
+    let () = hugeProofOnlyLemma(1000000000);
+    let () = io.println(ctx, "ok").ignore();
+    .Ok(())
+}
+"#,
+    );
+    let build_js = s_js.buri(&["build", "--release", "--output=node", "//cmd/app"]);
+    assert!(
+        build_js.status.success(),
+        "expected release JS build to succeed:\nstderr:\n{}",
+        String::from_utf8_lossy(&build_js.stderr),
+    );
+    let js_path = s_js.root.join("out/cmd/app/node/main.mjs");
+    if let Ok(js) = std::fs::read_to_string(&js_path) {
+        assert!(
+            !js.contains("hugeProofOnlyLemma"),
+            "expected proof-only lemma to be erased from emitted JS"
+        );
+    }
+}
+
+#[test]
+fn verify_lemma_edge_cases_and_formatting() {
+    // 1. Formatting a file with `lemma` declarations (with and without contracts).
+    let s_fmt = Scratch::new("lemma-fmt");
+    s_fmt.write("lib/m/BUILD.buri", "library {}\n");
+    s_fmt.write(
+        "lib/m/lib.buri",
+        r#"lemma trivial() {}
+
+export lemma withContract(n: Int)
+    requires (n >= 0)
+    ensures (n >= 0)
+{}
+"#,
+    );
+    let fmt_out = s_fmt.buri(&["format", "--check", "lib/m/lib.buri"]);
+    assert!(
+        fmt_out.status.success(),
+        "expected `buri format --check` to succeed on formatted lemmas:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&fmt_out.stdout),
+        String::from_utf8_lossy(&fmt_out.stderr),
+    );
+    let ver_fmt = s_fmt.buri(&["verify", "--force", "//lib/m"]);
+    assert!(
+        ver_fmt.status.success(),
+        "expected trivial + contract lemmas to verify:\n{}",
+        String::from_utf8_lossy(&ver_fmt.stderr),
+    );
+
+    // 2. Positive edge cases:
+    //    - lemma with `recurses (n increases)` + `terminates` called from another cyclic lemma SCC
+    //    - `assume_unconditional_ensures` during `trigger_conds`, with no-ensures fn, and no-ret ensures fn
+    //    - `eval_decided_body` with `Stmt::Let`, `Stmt::Expr`, `match` guard, undecided `if`, undecided `match`
+    //    - `unfold_pure_call` on stdlib fn (`option.withDefault`)
+    //    - `expr_to_term` with `List.push` inside `ensures`, non-empty `Block`, impure `CallFn` in `if`
+    //    - `try_fire_match` when `ps` is unreachable (`false && match ...`), cascading contradiction in `trigger_conds`
+    //    - `prove_bool_expr_d` via `Eq(t, 1)` both directly and after unfolding pure argument
+    assert_lib_verifies(
+        "lemma-positive-edge-cases",
+        r#"from "core/option" import * as option;
+from "core/option" import { Option };
+from "platform/effect" import { Allocator, Stdout };
+
+export lemma upToTen(n: Int)
+    requires (n <= 10)
+    recurses (n increases)
+    terminates (n >= 10)
+{
+    if (n < 10) {
+        let () = upToTen(n + 1);
+        ()
+    } else {
+        ()
+    }
+}
+
+export lemma downFrom(n: Int)
+    requires (n >= 0)
+    recurses (n decreases)
+{
+    if (n > 0) {
+        let () = upToTen(0);
+        let () = downFrom(n - 1);
+        ()
+    } else {
+        ()
+    }
+}
+
+fn inc(x: Int): Int
+    ensures (return == x + 1)
+{
+    x + 1
+}
+
+fn deferredWithCall(flag: Bool, x: Int): Bool {
+    if (flag) {
+        inc(x) > x
+    } else {
+        true
+    }
+}
+
+export fn triggerDeferredCall(flag: Bool, x: Int): Int
+    requires (deferredWithCall(flag, x))
+    ensures (return == x)
+{
+    if (flag) {
+        x
+    } else {
+        x
+    }
+}
+
+fn countDownNoEns(n: Int): Int
+    recurses (n decreases)
+    terminates (n <= 0)
+{
+    if (n <= 0) {
+        0
+    } else {
+        countDownNoEns(n - 1)
+    }
+}
+
+fn noRetEns(x: Int): Int
+    ensures (x == x)
+{
+    x
+}
+
+export fn useNoEnsAndNoRet(x: Int): Int
+    requires (countDownNoEns(x) == countDownNoEns(x))
+    requires (noRetEns(x) == x)
+    ensures (({ return }) == x)
+{
+    x
+}
+
+export fn selfRecInEnsures(n: Int): Int
+    requires (n >= 0)
+    ensures (selfRecInEnsures(n - 1) == selfRecInEnsures(n - 1))
+    recurses (n decreases)
+    terminates (n <= 0)
+{
+    if (n <= 0) {
+        0
+    } else {
+        selfRecInEnsures(n - 1)
+    }
+}
+
+fn withBlock(x: Int): Int {
+    let y = x + 1;
+    y
+}
+
+fn guardedMatch(o: Option<Int>): Int {
+    match (o) {
+        .Some(v) if v > 0 => v,
+        .Some(_) => 0,
+        .None => 1,
+    }
+}
+
+fn isPos(x: Int): Bool {
+    x > 0
+}
+
+export fn unfoldBlockAndGuard(x: Int): Int
+    requires (x > 0)
+    ensures (isPos(withBlock(x)) && isPos(guardedMatch(.None)))
+{
+    x
+}
+
+fn wrapId(x: Int): Int {
+    x
+}
+
+fn opaquePred(x: Int): Bool {
+    x > 0
+}
+
+struct BoxB {
+    v: Bool,
+}
+
+lemma needPred(x: Int)
+    requires (opaquePred(x))
+{}
+
+export fn eqTrueDirectAndUnfolded(x: Int): Int
+    ensures (return == x)
+{
+    let bx = BoxB { v: true };
+    if (opaquePred(x) == bx.v) {
+        let () = needPred(x);
+        x
+    } else {
+        x
+    }
+}
+
+export fn negatedEmptyBlock(x: Int): Int
+    requires (x <= 0)
+    ensures (!({ x > 0 }))
+{
+    x
+}
+
+export fn pushInIf<C: Allocator>(ctx: C, xs: [Int], x: Int): Int
+    ensures (return >= 0)
+{
+    if (xs.push(ctx, x).length() == xs.length() + 1) {
+        xs.length()
+    } else {
+        0
+    }
+}
+
+fn checkIo<C: Stdout>(ctx: C): Bool {
+    true
+}
+
+export fn impureIfAndBlock<C: Stdout>(ctx: C, x: Int): Int
+    requires (x > 0)
+    ensures (return > 0)
+{
+    if (checkIo(ctx)) {
+        if ({ let y = x; y > 0 }) {
+            x
+        } else {
+            x
+        }
+    } else {
+        x
+    }
+}
+
+export fn unreachableMatchAndCascade(o: Option<Int>, b: Bool, c: Bool): Int
+    requires (if (b) { false } else { true })
+    requires (if (c) { true } else { false })
+    ensures (return == 0)
+{
+    if (b) {
+        0
+    } else {
+        0
+    }
+}
+
+export fn falseAndMatch(o: Option<Int>): Int
+    requires (false && match (o) { .None => true, .Some(_) => true })
+    ensures (return == 1)
+{
+    0
+}
+"#,
+    );
+
+    // 3. Negative syntax/semantic/verification edge cases:
+    //    - parser: lemma missing `{` body
+    let s_parse = Scratch::new("lemma-bad-body");
+    s_parse.write("lib/m/BUILD.buri", "library {}\n");
+    s_parse.write("lib/m/lib.buri", "lemma badBody(x: Int);\n");
+    let out_parse = s_parse.buri(&["verify", "--force", "//lib/m"]);
+    assert!(
+        !out_parse.status.success(),
+        "expected parse error for lemma without body"
+    );
+
+    //    - semantics: lemma with unpaired `recurses (... increases)`
+    let s_inc = Scratch::new("lemma-unpaired-inc");
+    s_inc.write("lib/m/BUILD.buri", "library {}\n");
+    s_inc.write(
+        "lib/m/lib.buri",
+        r#"lemma badInc(n: Int)
+    recurses (n increases)
+{
+}
+"#,
+    );
+    let out_inc = s_inc.buri(&["verify", "--force", "//lib/m"]);
+    assert!(
+        !out_inc.status.success(),
+        "expected unpaired-termination-clause error"
+    );
+
+    //    - verifier negative cases covering:
+    //      * lemma with runtime effect (`Stdout`)
+    //      * lemma used as first-class function value (`FnRef`)
+    //      * recursive lemma failing `next_m >= 0` and `next_m < cur_m`
+    //      * mutual cycle with no-contract lemma, `increases` measure, untranslatable measure, negative `next_m`
+    //      * `unfold_depth >= 2` (3-deep predicate), stdlib `unfold_pure_call`, undecided `if`/`match` in `eval_decided_body`
+    let neg_cases = [
+        (
+            "lemma-runtime-effect",
+            r#"from "platform/effect" import { Stdout };
+
+export lemma ioLemma<C: Stdout>(ctx: C) {}
+"#,
+            "cannot require runtime effects",
+        ),
+        (
+            "lemma-as-fn-value",
+            r#"lemma helper() {}
+
+export fn takeHelper(): fn() => () {
+    helper
+}
+"#,
+            "first-class function value",
+        ),
+        (
+            "lemma-bad-neg-measure",
+            r#"export lemma badNeg(n: Int)
+    recurses (n decreases)
+{
+    if (n > -5) {
+        let () = badNeg(n - 1);
+        ()
+    } else {
+        ()
+    }
+}
+"#,
+            "non-negative",
+        ),
+        (
+            "lemma-bad-no-decrease",
+            r#"export lemma badNoDec(n: Int)
+    requires (n >= 0)
+    recurses (n decreases)
+{
+    let () = badNoDec(n);
+    ()
+}
+"#,
+            "strictly decreases",
+        ),
+        (
+            "mutual-no-contract",
+            r#"export lemma a(n: Int) {
+    let () = b(n);
+    ()
+}
+
+export lemma b(n: Int) {
+    let () = a(n);
+    ()
+}
+"#,
+            "circular lemma dependency",
+        ),
+        (
+            "mutual-increases-dir",
+            r#"export lemma a(n: Int)
+    requires (n <= 10)
+    recurses (n increases)
+    terminates (n >= 10)
+{
+    if (n < 10) {
+        let () = b(n + 1);
+        ()
+    } else {
+        ()
+    }
+}
+
+export lemma b(n: Int)
+    requires (n <= 10)
+    recurses (n increases)
+    terminates (n >= 10)
+{
+    if (n < 10) {
+        let () = a(n + 1);
+        ()
+    } else {
+        ()
+    }
+}
+"#,
+            "circular lemma dependency",
+        ),
+        (
+            "mutual-untranslatable-measure",
+            r#"export lemma a(n: Int)
+    recurses (if (n > 0) { n } else { 0 } decreases)
+{
+    if (n > 0) {
+        let () = b(n - 1);
+        ()
+    } else {
+        ()
+    }
+}
+
+export lemma b(n: Int)
+    recurses (if (n > 0) { n } else { 0 } decreases)
+{
+    if (n > 0) {
+        let () = a(n - 1);
+        ()
+    } else {
+        ()
+    }
+}
+"#,
+            "mutual lemma recursion measure progress",
+        ),
+        (
+            "mutual-negative-next-measure",
+            r#"export lemma a(n: Int)
+    recurses (n decreases)
+{
+    if (n > -5) {
+        let () = b(n - 1);
+        ()
+    } else {
+        ()
+    }
+}
+
+export lemma b(n: Int)
+    recurses (n decreases)
+{
+    if (n > -5) {
+        let () = a(n - 1);
+        ()
+    } else {
+        ()
+    }
+}
+"#,
+            "non-negative",
+        ),
+        (
+            "unfold-depth-and-undecided",
+            r#"from "core/option" import { Option };
+from "core/str" import * as str;
+
+fn p3(x: Int): Bool {
+    x > 0
+}
+
+fn p2(x: Int): Bool {
+    p3(x)
+}
+
+fn p1(x: Int): Bool {
+    p2(x)
+}
+
+fn pickIf(b: Bool, x: Int, y: Int): Int {
+    if (b) { x } else { y }
+}
+
+fn pickMatch(o: Option<Int>, x: Int): Int {
+    match (o) {
+        .Some(v) => v,
+        .None => x,
+    }
+}
+
+fn checkBool(v: Bool): Bool {
+    v
+}
+
+export fn deepPred(x: Int): Int
+    requires (x > 0)
+    ensures (p1(x))
+{
+    x
+}
+
+export fn undecidedIfPred(b: Bool, x: Int, y: Int): Int
+    requires (x > 0 && y > 0)
+    ensures (p3(pickIf(b, x, y)))
+{
+    x
+}
+
+export fn undecidedMatchPred(o: Option<Int>, x: Int): Int
+    requires (x > 0)
+    ensures (p3(pickMatch(o, x)))
+{
+    x
+}
+
+export fn stdlibUnfoldSkip(s: Str): Str
+    ensures (checkBool(s.contains("a")))
+{
+    s
+}
+"#,
+            "verification-failed",
+        ),
+    ];
+
+    for (label, src, expected) in neg_cases {
+        let s = Scratch::new(label);
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write("lib/m/lib.buri", src);
+        let out = s.buri(&["verify", "--force", "//lib/m"]);
+        assert!(
+            !out.status.success(),
+            "{label}: expected verification to fail"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains(expected),
+            "{label}: expected diagnostic containing `{expected}`, got:\n{stderr}"
+        );
+    }
 }

@@ -2892,6 +2892,9 @@ impl Monomorphizer<'_> {
         }
         let kind = match &e.kind {
             ExprKind::CallFn { func, args } => {
+                if self.checked.tables.fn_info(func.id).is_lemma {
+                    return typed::Expr::new(ExprKind::Unit, Ty::UNIT, span);
+                }
                 if let Some(call) = self.upsert_inline(func, args, span, targs) {
                     return self.rewrite(&typed::Expr::new(call, ty, span), targs);
                 }

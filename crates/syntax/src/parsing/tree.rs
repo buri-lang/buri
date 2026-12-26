@@ -324,6 +324,8 @@ pub struct FnDecl {
     /// The body lives in [`Module::tree`]; this names it.
     pub body: Option<crate::parsing::flat::BlockId>,
     pub exported: bool,
+    /// Proof-only `lemma` declaration: verified statically, erased from runtime execution.
+    pub is_lemma: bool,
     pub span: Span,
     pub docs: Docs,
 }
