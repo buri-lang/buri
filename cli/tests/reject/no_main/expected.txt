@@ -1,11 +1,8 @@
 error: //cmd/no_main exports no `main` [missing-main]
   = fix: add `export fn main(...)` to its `main.buri`, with the signature its platform declares
 
-    An output with no entries is filled by the function named after the
-    platform's entry: main for the bundled platforms, or the name a repository
-    platform's entry gives, such as fetch.
-
-    For example:
+    Export the entry function your platform expects (main for bundled platforms,
+    or the custom entry name for a repository platform):
 
       from "node" import { NodeHost };
 

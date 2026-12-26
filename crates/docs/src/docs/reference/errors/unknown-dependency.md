@@ -17,7 +17,4 @@ binary {
 }
 ```
 
-A `dependencies` entry is a `//` label naming a package with a `library` rule,
-that library's `testing` surface as `//lib/money/testing`, or a repository
-platform under `//platform/`. A binary or a tool can't be depended on: move
-what both need into a library.
+`dependencies` accepts a library (`//lib/money`), its testing surface (`//lib/money/testing`), or a repository platform under `//platform/`. Move shared code from a binary or tool into a library.

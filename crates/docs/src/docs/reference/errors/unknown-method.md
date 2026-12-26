@@ -18,6 +18,4 @@ let greeting = "hello";
 let _ = io.println(ctx, "${greeting.len()}").ignore();
 ```
 
-Methods live only in the module that declares the receiver's type. Nothing can
-add a method from outside, so for a toolchain type the fix points at its page
-instead of an `impl` block you couldn't write.
+Only the module that defines a type can add methods to it.

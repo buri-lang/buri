@@ -11,6 +11,4 @@ reproduction: none
 # proto-message: Sever
 ```
 
-`proto-message` is read the way a field's type is: relative to the schema's
-`package`, or whole with a leading `.`. A contract's `type_schema` names its
-message after a `:`, as `server.proto:Server`.
+In a contract's `type_schema`, separate the schema file and message with `:` (for example, `server.proto:Server`).

@@ -7,7 +7,5 @@ error: an `impl` method is not separately exported [impl-method-export]
    = conformance is a property of the type, visible wherever the type is
    = fix: drop the `export`
 
-     Wherever the type is visible, every method of its trait impls is too.
-     Hiding one would break the conformance. In an impl block for the type's own
-     methods, export does mean something.
+     Use export only on inherent methods in an impl Type block.
 

@@ -6,6 +6,5 @@ error: `?` on a `Result` needs a `Result` return type, not `Int` [try-return-mis
   |
   = fix: return a `Result` from this function, or handle the error here with `match` or `withDefault`
 
-    ? returns the error early, so the function has to be able to return one.
     Return a Result, or handle the error in place with match or withDefault.
 

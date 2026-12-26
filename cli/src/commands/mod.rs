@@ -112,7 +112,7 @@ pub const FLAGS: &[Flag] = &[
         name: "release",
         value: Value::None,
         choices: &[],
-        blurb: "optimize and minify; the default is a readable debug build",
+        blurb: "optimize and minify (default: debug)",
         global: false,
         set: |f, _| {
             f.mode = arguments::BuildMode::Release;
@@ -123,7 +123,7 @@ pub const FLAGS: &[Flag] = &[
         name: "debug",
         value: Value::None,
         choices: &[],
-        blurb: "the default build mode, stated explicitly",
+        blurb: "build in debug mode (the default)",
         global: false,
         set: |f, _| {
             f.mode = arguments::BuildMode::Debug;
@@ -134,7 +134,7 @@ pub const FLAGS: &[Flag] = &[
         name: "check",
         value: Value::None,
         choices: &[],
-        blurb: "report what would change and exit 1, writing nothing",
+        blurb: "report changes and exit 1 without writing files",
         global: false,
         set: |f, _| {
             f.check = true;
@@ -145,7 +145,7 @@ pub const FLAGS: &[Flag] = &[
         name: "fix",
         value: Value::None,
         choices: &[],
-        blurb: "apply the findings that have one mechanical answer",
+        blurb: "apply automatic fixes where available",
         global: false,
         set: |f, _| {
             f.fix = true;
@@ -156,7 +156,7 @@ pub const FLAGS: &[Flag] = &[
         name: "force",
         value: Value::None,
         choices: &[],
-        blurb: "ignore the cache and run the action",
+        blurb: "ignore the cache and rerun",
         global: false,
         set: |f, _| {
             f.force = true;
@@ -167,7 +167,7 @@ pub const FLAGS: &[Flag] = &[
         name: "check-reproducible",
         value: Value::None,
         choices: &[],
-        blurb: "build twice in separate directories and compare the artifacts byte for byte",
+        blurb: "build twice in separate directories and verify byte-identical output",
         global: false,
         set: |f, _| {
             f.check_reproducible = true;
@@ -189,7 +189,7 @@ pub const FLAGS: &[Flag] = &[
         name: "output",
         value: Value::Required("<selector>"),
         choices: &[],
-        blurb: "name one output: which to build, or which a suite runs on",
+        blurb: "select one output to build or test",
         global: false,
         set: |f, v| {
             f.output = v.map(String::from);
@@ -200,7 +200,7 @@ pub const FLAGS: &[Flag] = &[
         name: "filter",
         value: Value::Required("<substring>"),
         choices: &[],
-        blurb: "run only the tests whose name contains this",
+        blurb: "run only tests whose name contains this substring",
         global: false,
         set: |f, v| {
             f.filter = v.map(String::from);
@@ -211,7 +211,7 @@ pub const FLAGS: &[Flag] = &[
         name: "watch",
         value: Value::None,
         choices: &[],
-        blurb: "re-run on every change to a declared input, until interrupted",
+        blurb: "rerun when declared inputs change",
         global: false,
         set: |f, _| {
             f.watch = true;
@@ -222,13 +222,14 @@ pub const FLAGS: &[Flag] = &[
         name: "port",
         value: Value::Required("<port>"),
         choices: &[],
-        blurb: "where the page `buri run` serves listens; 0 takes whatever is free",
+        blurb: "port for `buri run` to listen on (0 picks any free port)",
         global: false,
         set: |f, v| {
             let text = v.unwrap_or_default();
-            f.port = Some(text.parse::<u16>().map_err(|_| {
-                format!("`--port` takes a number from 0 to 65535, not `{text}`")
-            })?);
+            f.port =
+                Some(text.parse::<u16>().map_err(|_| {
+                    format!("`--port` takes a number from 0 to 65535, not `{text}`")
+                })?);
             Ok(())
         },
     },
@@ -236,7 +237,7 @@ pub const FLAGS: &[Flag] = &[
         name: "update",
         value: Value::None,
         choices: &[],
-        blurb: "record what each `snapshot` painted as its golden instead of comparing",
+        blurb: "overwrite snapshot goldens with current output",
         global: false,
         set: |f, _| {
             f.update = true;
@@ -247,7 +248,7 @@ pub const FLAGS: &[Flag] = &[
         name: "jobs",
         value: Value::Required("<n>"),
         choices: &[],
-        blurb: "build and run this many suites at once; the default fits the cores and memory",
+        blurb: "run up to this many test suites in parallel",
         global: false,
         set: |f, v| {
             let text = v.unwrap_or_default();
@@ -256,7 +257,9 @@ pub const FLAGS: &[Flag] = &[
                     f.jobs = Some(n);
                     Ok(())
                 }
-                _ => Err(format!("`--jobs` takes a whole number from 1 up, not `{text}`")),
+                _ => Err(format!(
+                    "`--jobs` takes a whole number from 1 up, not `{text}`"
+                )),
             }
         },
     },
@@ -264,7 +267,7 @@ pub const FLAGS: &[Flag] = &[
         name: "coverage",
         value: Value::Optional("<kind>"),
         choices: &["branch", "mcdc"],
-        blurb: "count the branches the tests take, or MC/DC with `mcdc`, and write .buri/coverage/lcov.info",
+        blurb: "collect branch or MC/DC coverage and write .buri/coverage/lcov.info",
         global: false,
         set: |f, v| match v {
             None | Some("branch") => {
@@ -276,14 +279,16 @@ pub const FLAGS: &[Flag] = &[
                 f.mcdc = true;
                 Ok(())
             }
-            Some(other) => Err(format!("unknown --coverage `{other}`; expected `branch` or `mcdc`")),
+            Some(other) => Err(format!(
+                "unknown --coverage `{other}`; expected `branch` or `mcdc`"
+            )),
         },
     },
     Flag {
         name: "self-check",
         value: Value::None,
         choices: &[],
-        blurb: "type-check the embedded standard library against itself",
+        blurb: "type-check the embedded standard library",
         global: false,
         set: |f, _| {
             f.self_check = true;
@@ -294,7 +299,7 @@ pub const FLAGS: &[Flag] = &[
         name: "explain",
         value: Value::None,
         choices: &[],
-        blurb: "one line per action: whether it ran or the cache served it, and the key",
+        blurb: "print whether each action ran or hit the cache, with its cache key",
         global: false,
         set: |f, _| {
             f.explain = true;
@@ -305,7 +310,7 @@ pub const FLAGS: &[Flag] = &[
         name: "format",
         value: Value::Required("<format>"),
         choices: &["human", "markdown", "json"],
-        blurb: "how `buri docs` prints a page",
+        blurb: "output format for `buri docs`",
         global: false,
         set: |f, v| {
             f.format = match v {
@@ -325,8 +330,8 @@ pub const FLAGS: &[Flag] = &[
         name: "dense",
         value: Value::None,
         choices: &[],
-        blurb: "headings and examples only — fewer tokens, every example kept; on a build, \
-                diagnostics without the explanation under them",
+        blurb: "headings and examples only for docs; concise diagnostics without explanations for \
+                builds",
         global: false,
         set: |f, _| {
             f.dense = true;
@@ -337,7 +342,7 @@ pub const FLAGS: &[Flag] = &[
         name: "verbose",
         value: Value::None,
         choices: &[],
-        blurb: "say more; on `buri test`, every test with its verdict and how long it took",
+        blurb: "show extra output (for `buri test`, list every test and its duration)",
         global: true,
         set: |f, _| {
             f.verbose = true;
@@ -348,7 +353,7 @@ pub const FLAGS: &[Flag] = &[
         name: "color",
         value: Value::Optional("<when>"),
         choices: &["always", "never"],
-        blurb: "ANSI escapes; also honours NO_COLOR",
+        blurb: "control ANSI color output (also respects NO_COLOR)",
         global: true,
         set: |f, v| {
             f.color = Some(!matches!(v, Some("never" | "off" | "0")));
@@ -359,7 +364,7 @@ pub const FLAGS: &[Flag] = &[
         name: "error-format",
         value: Value::Required("<format>"),
         choices: &["human", "json"],
-        blurb: "diagnostics as one JSON object per line, for tools and coding agents",
+        blurb: "format diagnostics as human text or one JSON object per line",
         global: true,
         set: |f, v| {
             f.error_format = match v {
@@ -397,7 +402,7 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "init",
         args: "[directory]",
-        blurb: "write a new repository: a library, a binary, a test, and the skills",
+        blurb: "create a new repository with a library, binary, test, and agent skills",
         doc: crate::documentation::embedded::cli::INIT,
         flags: &[],
         run: init::command_init,
@@ -407,7 +412,7 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "build",
         args: "[targets]",
-        blurb: "compile",
+        blurb: "compile targets",
         doc: crate::documentation::embedded::cli::BUILD,
         flags: &[
             "release",
@@ -438,7 +443,7 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "run",
         args: "<target> [-- args]",
-        blurb: "build one binary and execute it",
+        blurb: "build and run a binary",
         doc: crate::documentation::embedded::cli::RUN,
         flags: &[
             "release", "debug", "output", "force", "explain", "dense", "port", "watch",
@@ -460,7 +465,7 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "lint",
         args: "[targets]",
-        blurb: "static checks beyond type checking",
+        blurb: "run static checks beyond type checking",
         doc: crate::documentation::embedded::cli::LINT,
         flags: &["fix", "explain", "dense"],
         run: |args| counted(args, lint::command_lint),
@@ -490,7 +495,7 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "query",
         args: "<expr>",
-        blurb: "ask about the build graph",
+        blurb: "query the build graph",
         doc: crate::documentation::embedded::cli::QUERY,
         flags: &[],
         run: query::command_query,
@@ -500,7 +505,7 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "docs",
         args: "[topic]",
-        blurb: "the language, the build system, and this CLI",
+        blurb: "read language, build system, and CLI documentation",
         doc: crate::documentation::embedded::cli::DOCS,
         flags: &["format", "dense", "check"],
         run: crate::documentation::command_docs,
@@ -511,7 +516,7 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "lsp",
         args: "",
-        blurb: "language server, over stdio",
+        blurb: "start the language server over stdio",
         doc: crate::documentation::embedded::cli::LSP,
         flags: &[],
         run: crate::language_server::command_language_server,
@@ -521,7 +526,7 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "clean",
         args: "",
-        blurb: "drop the local cache",
+        blurb: "remove the local build cache",
         doc: crate::documentation::embedded::cli::CLEAN,
         flags: &["outputs"],
         run: clean::command_clean,
@@ -531,7 +536,7 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "version",
         args: "",
-        blurb: "toolchain version, and --verbose its executable's hash",
+        blurb: "print the toolchain version (add --verbose for the binary hash)",
         doc: crate::documentation::embedded::cli::VERSION,
         flags: &["self-check"],
         run: version::command_version,
@@ -680,7 +685,7 @@ fn rows() -> Vec<(String, &'static str, &'static str)> {
 /// The help for one namespace: what `buri add` alone prints, and what its two
 /// refusals print under them. Generated from the same table that dispatches.
 pub fn subcommand_usage(c: &Command) -> String {
-    let mut out = format!("buri {} — {}\n\n", c.name, c.blurb);
+    let mut out = format!("buri {}: {}\n\n", c.name, c.blurb);
     let name_width = c
         .subcommands
         .iter()
@@ -700,13 +705,17 @@ pub fn subcommand_usage(c: &Command) -> String {
             c.name, s.name, s.args, s.blurb
         );
     }
-    let _ = write!(out, "\n`buri docs cli {}` documents it in full.\n", c.name);
+    let _ = write!(
+        out,
+        "\nRun `buri docs cli {}` for full documentation.\n",
+        c.name
+    );
     out
 }
 
 /// `buri --help`, generated.
 pub fn usage() -> String {
-    let mut out = String::from("buri — the toolchain for the Buri language\n\n");
+    let mut out = String::from("buri: the toolchain for the Buri language\n\n");
     // Both columns are measured rather than pinned: a name longer than the
     // widest one at the time the constant was chosen pushed every blurb on its
     // line out of the column and left the rest of the table where it was.
@@ -722,19 +731,16 @@ pub fn usage() -> String {
         let _ = writeln!(out, "  buri {name:<name_width$} {args:<width$}  {blurb}");
     }
     out.push_str(
-        "\nTarget arguments accept labels and patterns: //lib/money, //lib/..., //...\n\
-         With no argument, commands operate on the whole repository, wherever you\n\
-         happen to be standing in it. `buri format` takes a path too — a file or\n\
-         a directory, and everything under it.\n\n",
+        "\nTargets accept labels and patterns: //lib/money, //lib/..., //...\n\
+         With no target, commands run on the whole repository.\n\
+         `buri format` also accepts file or directory paths.\n\n",
     );
     for f in FLAGS.iter().filter(|f| f.global) {
         let _ = writeln!(out, "  {:<24} {}", spelling(f), f.blurb);
     }
     out.push_str(
-        "\n`buri docs` is the documentation: it works outside a repository, every\n\
-         example in it is compiled by the test suite, and `buri docs search <words>`\n\
-         looks inside every page at once. `buri docs cli <command>` documents one\n\
-         command and every flag it takes.\n",
+        "\nRun `buri docs` to browse the docs, `buri docs search <words>` to search,\n\
+         or `buri docs cli <command>` for full command help.\n",
     );
     out
 }
@@ -784,8 +790,8 @@ pub fn reference(c: &Command) -> String {
 
     let _ = writeln!(
         out,
-        "Exit codes: `0` success · `1` the thing you asked about is wrong · \
-         `2` the thing you asked *with* is wrong.\n"
+        "Exit codes: `0` success · `1` build, test, or check failed · \
+         `2` invalid arguments or invocation.\n"
     );
     out.push_str(c.doc);
     out

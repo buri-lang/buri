@@ -10,6 +10,4 @@ reproduction: none
 error: //cmd/app cannot be built for node [platform-violation]
 ```
 
-Every library a binary reaches, and every tag those libraries carry, must admit
-the platform each output names. The note says which member rules it out:
-a library's own `backends` or `platforms`, or a tag's `requires` or `forbids`.
+Every transitive dependency and tag must allow the target platform via its `backends`, `platforms`, `requires`, or `forbids` settings.

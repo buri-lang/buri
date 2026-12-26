@@ -1,12 +1,10 @@
 # Import a `.proto` schema
 
-A `.proto` file in a package becomes a module. Nothing is written to your
-source tree, so there's no `_pb.buri` to check in.
+A `.proto` file compiles directly to a Buri module with no generated files in your source tree.
 
 ## Put the schema in the package
 
-The schema must be edition 2026. The compiler refuses proto2, proto3 and older
-editions.
+Buri requires Protobuf edition 2026 and rejects proto2, proto3, and older editions.
 
 ```proto
 // libs/wire/point.proto
@@ -22,8 +20,7 @@ message Point {
 
 ## Declare it
 
-Write the `generators` entry yourself; `buri gen` can't know which generator
-owns a file:
+Declare the schema in `BUILD.buri` (unlisted schemas fail with `unused-source`):
 
 ```textproto schema=build
 # libs/wire/BUILD.buri
@@ -33,12 +30,9 @@ library {
 }
 ```
 
-A schema no entry lists is `unused-source`.
-
 ## Decide what leaves the library
 
-A schema exports everything it declares, and `lib.buri` picks what leaves the
-library:
+Re-export symbols from `lib.buri` using the schema path:
 
 ```text
 // libs/wire/lib.buri
@@ -47,14 +41,9 @@ from "//libs/wire/point.proto" export {
 };
 ```
 
-The import path is the schema's own path, extension included.
-
 ## Use the types
 
-Each message brings a default, a binary codec and a JSON codec: for `Point`,
-`defaultPoint`, `encodePoint`/`decodePoint` and
-`encodePointJson`/`decodePointJson`. The codecs allocate, so they take a
-context:
+Each message generates `default<Name>`, binary codecs (`encode`/`decode`), and JSON codecs (`encode...Json`/`decode...Json`). Codecs allocate and take `ctx`:
 
 ```buri repo=cli/tests/conformance package=//lib/proto
 from "core/proto" import { ProtoError };
@@ -66,9 +55,7 @@ export fn roundTrip<C: Allocator>(ctx: C, a: Address): Result<Address, ProtoErro
 }
 ```
 
-**Every singular field is an `Option`**, since editions track presence.
-`.Some(...)` and `.None` are different messages on the wire. Start from
-`default...()` and set only what you need:
+Singular fields map to `Option` for presence tracking. Start from `default...()` and set needed fields:
 
 ```buri repo=cli/tests/conformance package=//lib/proto
 from "//lib/proto/demo.proto" import { defaultEverything, Everything, Shade };
@@ -78,15 +65,11 @@ export fn dark(): Everything {
 }
 ```
 
-A failure is a `ProtoError` carrying a byte offset, a field number or a path.
-Writing JSON can fail too: `encodePointJson` answers a `Result`, because proto3
-JSON has no way to write some values, such as a `Duration` past ten thousand
-years.
+Decoding and JSON encoding return `Result<..., ProtoError>` with byte offset, field number, or path.
 
 ## Check and format it
 
-`buri build`, `buri test`, `buri lint` and your editor check a schema before
-generating from it:
+`buri build`, `buri test`, `buri lint`, and the LSP validate schemas before codegen:
 
 ```text
 error: `radius` and `sides` both use field number 3 [proto-duplicate-field]
@@ -96,7 +79,7 @@ error: `radius` and `sides` both use field number 3 [proto-duplicate-field]
    |     ^^^^^^^^^^^^^^^^^^
 ```
 
-`buri format` lays the schema out, and `--check` fails when it would change:
+`buri format` formats `.proto` files (`--check` fails on diffs):
 
 ```proto
 // libs/wire/point.proto
@@ -110,18 +93,8 @@ message Point {
 }
 ```
 
-## Share a schema between packages
+## Share across packages
 
-Depend on the library and use what its `lib.buri` re-exports. A schema may
-`import` another only from the same rule.
+Depend on the library and import its `lib.buri` re-exports. A schema can `import` only schemas in the same rule.
 
-## Write a message's values
-
-A `.txtpb` file holds one message value in protobuf's text format, checked
-against the schema: see [check text format files against a
-message](./textproto.md).
-
----
-
-[`proto.md`](../reference/build/proto.md) is the full mapping, including the
-wire and JSON formats and what's refused.
+See [text format files](./textproto.md) for `.txtpb` values and [`proto.md`](../reference/build/proto.md) for the full wire and JSON mapping.

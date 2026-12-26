@@ -11,10 +11,7 @@ reproduction: none
 error: `Kv` has no test implementation in `//platform/effect/kv/testing` [effect-missing-test-implementation]
 ```
 
-A test plugs in a test implementation where production binds a host's field, so
-an effect without one is an effect nobody can test. Keep its state in
-`core/platforms/testing/state`, which only an effect's testing surface may
-import:
+Store mutable test state with `core/platforms/testing/state`, which only an effect's testing surface can import:
 
 ```buri repo=cli/tests/repositories/custom-platforms/cloudflare_kv/repo package=//platform/effect/kv role=testing
 from "core/map" import * as map;

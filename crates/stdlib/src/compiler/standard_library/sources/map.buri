@@ -1,19 +1,10 @@
-//! core/map — a hash map.
+//! core/map: an immutable hash map.
 //!
-//! Keys are anything that is `Hash` and `Equal`. `get`, `insert` and `remove`
-//! take expected constant time, and `length` is O(1). Building a map of `n`
-//! entries, whether with `of` or a fold of `insert`, is O(n).
+//! Keys must implement `Hash` and `Equal`. `get`, `insert`, and `remove` are
+//! expected O(1); `length` is O(1). Updates happen in place when unshared.
 //!
-//! **A map is a value.** `insert` answers a new map and leaves the one it was
-//! given alone. Where nothing else holds the map, the write happens in place,
-//! so a fold of `insert` never copies. Where something else does, the write
-//! copies the table once, and the copy belongs to the new map.
-//!
-//! **Iteration order is unspecified, but fixed.** `entries`, `keys` and
-//! `values` visit every entry exactly once. The same writes in the same order
-//! give the same order on every backend and every run. Don't rely on what that
-//! order is: sort `entries`, or reach for `core/orderedmap`, which keeps its
-//! keys sorted.
+//! Iteration order is unspecified but deterministic. Use `core/orderedmap` if
+//! you need sorted keys.
 //!
 //! ```buri run
 //! from "core/io" import * as io;
@@ -61,49 +52,45 @@ from "platform/effect" import { Allocator };
 // Every decision about the index lives in a function that isn't generic, so
 // it is one piece of code for every key and value type.
 
-/// An entry: its key and its value.
+// Key-value entry stored densely in `slots`.
 struct Slot<K, V>(K, V);
 
-/// The map's index and tags, its entries, and how many there are.
+/// A hash map from keys `K` to values `V`.
 export struct Map<K, V> {
     table: [U64],
     slots: [Slot<K, V>],
     export size: Int,
 }
 
-/// The low 32 bits, where a word keeps the position and a hash its tag.
+// Low 32-bit mask for index words and tags.
 let LOW: U64 = 4294967295;
 
-/// The smallest index a map that holds anything has.
+// Initial index capacity.
 let FIRST: Int = 8;
 
-/// A key's hash folded to 32 bits and mixed into the tag the index keeps: a
-/// multiply by 2^32 over the golden ratio, and its high half folded onto its
-/// low half. The low bits pick where the probe starts, so keys whose hashes
-/// differ only in their high bits, such as small integers, still spread
-/// across the index.
+// Mixes a 64-bit hash into a 32-bit probe tag.
 fn tagOf(hash: U64): U64 {
     let product = (hash ^ bits.shiftRightU64(hash, 32)).wrappingMultiply(2654435761)
         & LOW;
     product ^ bits.shiftRightU64(product, 16)
 }
 
-/// Where the probe for `tag` starts in an index of `mask + 1` places.
+// Starting probe slot for `tag`.
 fn homeOf(tag: U64, mask: Int): Int {
     tag.wrapToI64() & mask
 }
 
-/// The index word for the entry at `position` of `slots`.
+// Packs a 32-bit tag and 1-based slot position into an index word.
 fn wordOf(tag: U64, position: Int): U64 {
     bits.shiftLeftU64(tag, 32) | (position + 1).wrapToU64()
 }
 
-/// How many entries an index of `room` places holds before it doubles.
+// Load limit (75%) before doubling index capacity.
 fn limitOf(room: Int): Int {
     room - room / 4
 }
 
-/// The word at place `at`, or `0`, an empty place, outside the table.
+// Returns the index word at `at`, or 0 if out of bounds.
 fn wordAt(table: [U64], at: Int): U64 {
     match (table.get(at)) {
         .None => 0,
@@ -111,8 +98,7 @@ fn wordAt(table: [U64], at: Int): U64 {
     }
 }
 
-/// The first place from `at` on that is empty or holds a word with `tag`. An
-/// `at` outside the index stays as it is.
+// Linearly probes from `at` for an empty slot or matching `tag`.
 fn probe(table: [U64], mask: Int, tag: U64, at: Int): Int {
     match (table.get(at)) {
         .None => at,
@@ -126,27 +112,12 @@ fn probe(table: [U64], mask: Int, tag: U64, at: Int): Int {
     }
 }
 
-/// Where a search goes after the word at `place` named the entry at
-/// `position`: to `-1 - position`, which names no place, when that entry
-/// holds the key, and to the next place otherwise. `place` is inside the
-/// index, so the step can't overflow. It takes no index: inlined
-/// into `seek`'s loop, a function that did would bind a second name to it,
-/// which JavaScript then copies at the next write.
+// Advances `seek` to `-1 - position` on match or the next probe slot.
 fn stepOf(same: Bool, place: Int, position: Int, mask: Int): Int {
     if (same) { -1 - position } else { place.wrappingAdd(1) & mask }
 }
 
-/// The position in `slots` of `key`, whose tag is `tag`, searching the index
-/// from `place`, or `-1 - p` for the empty place `p` the search ends at.
-///
-/// A search that finds `key` at position `q` steps once more with
-/// `-1 - q`, which is outside the index, so it answers `q`, and the only
-/// branch here is whether the place `probe` stopped at names an entry. An
-/// empty index has no word at any place. Every decision is in a function
-/// that isn't generic, so each key and value type adds none.
-/// It reads the entry's position from the word itself: a helper that took
-/// the index would bind a second name to it once inlined, and JavaScript
-/// would then copy the index at the next write.
+// Returns the slot index of `key`, or `-1 - emptyPlace` if absent.
 fn seek<K: Equal, V>(
     table: [U64],
     slots: [Slot<K, V>],
@@ -165,14 +136,13 @@ fn seek<K: Equal, V>(
     }
 }
 
-/// The position in `slots` of `key`, whose tag is `tag`, or `-1 - p` when it
-/// isn't there, for the empty place `p` of the index a new entry takes.
+// Finds `key` in `table`/`slots`, returning slot index or `-1 - emptyPlace`.
 fn find<K: Equal, V>(table: [U64], slots: [Slot<K, V>], tag: U64, key: K): Int {
     let mask = table.length() - slots.length() - 1;
     seek(table, slots, mask, tag, key, tag.wrapToI64() & mask)
 }
 
-/// The value of the entry at `position`, or `.None` for `-1`.
+// Returns the value at `position`, or `.None` if out of bounds.
 fn valueAt<K, V>(slots: [Slot<K, V>], position: Int): Option<V> {
     match (slots.get(position)) {
         .None => .None,
@@ -180,13 +150,12 @@ fn valueAt<K, V>(slots: [Slot<K, V>], position: Int): Option<V> {
     }
 }
 
-/// The first empty place from `at` on.
+// First empty index slot starting at `at`.
 fn vacantFrom(table: [U64], mask: Int, at: Int): Int {
     if (wordAt(table, at) == 0) { at } else { vacantFrom(table, mask, at + 1 & mask) }
 }
 
-/// The place of the word naming position `want - 1`, searching from `at`,
-/// which the table holds.
+// Index slot holding `want` (1-based position), starting at `at`.
 fn placeOf(table: [U64], mask: Int, want: U64, at: Int): Int {
     if (wordAt(table, at) & LOW == want) {
         at
@@ -195,9 +164,7 @@ fn placeOf(table: [U64], mask: Int, want: U64, at: Int): Int {
     }
 }
 
-/// `table` with place `hole` emptied: each later word of its probe run that
-/// may sit earlier moves back into the hole, as linear probing's deletion
-/// does, so no search stops short.
+// Backward-shift deletes `hole` in the linear-probing index.
 fn vacate<C: Allocator>(ctx: C, table: [U64], mask: Int, hole: Int, at: Int): [U64] {
     let word = wordAt(table, at);
     if (word == 0) {
@@ -211,10 +178,7 @@ fn vacate<C: Allocator>(ctx: C, table: [U64], mask: Int, hole: Int, at: Int): [U
     }
 }
 
-/// The table of `n` entries after the search that answered `at` added an
-/// entry with `tag` at position `n`. A search that found its key, `at >= 0`,
-/// added nothing. The index doubles first when the entry would fill more than
-/// three quarters of it.
+// Inserts a new index entry (growing and rehashing if at 75% load).
 fn entered<C: Allocator>(ctx: C, table: [U64], n: Int, at: Int, tag: U64): [U64] {
     let room = table.length() - n;
     if (at >= 0) {
@@ -231,8 +195,7 @@ fn entered<C: Allocator>(ctx: C, table: [U64], n: Int, at: Int, tag: U64): [U64]
     }
 }
 
-/// `fresh` with a word and a tag for each entry from position `i` on, read
-/// from the tags `old` keeps after its `room` places.
+// Re-inserts existing tags into a resized index.
 fn moved<C: Allocator>(
     ctx: C,
     old: [U64],
@@ -251,8 +214,7 @@ fn moved<C: Allocator>(
     }
 }
 
-/// The table of `n` entries after the entry at `position` left `slots`, and
-/// the last entry moved into its position.
+// Updates the index after swap-removing `position` from `slots`.
 fn vacated<C: Allocator>(ctx: C, table: [U64], n: Int, position: Int): [U64] {
     let room = table.length() - n;
     let mask = room - 1;
@@ -273,24 +235,16 @@ fn vacated<C: Allocator>(ctx: C, table: [U64], n: Int, position: Int): [U64] {
     }
 }
 
-/// `xs` with `x` over the element at `at`, or with `x` pushed at the end for an
-/// `at` outside the list. A shared `xs` is copied first, which the runtime
-/// counts, so a write to a shared map copies its entries once.
+// Replaces `xs[at]` with `x`, or pushes `x` if out of bounds (COW).
 fn putAt<T, C: Allocator>(ctx: C, xs: [T], at: Int, x: T): [T];
 
-/// `xs` without the element at `at`, the last element moved into its place.
-/// An `at` outside the list changes nothing. It copies a shared `xs` as
-/// `putAt` does.
+// Removes `xs[at]` by swapping in the last element (COW).
 fn swapRemove<T, C: Allocator>(ctx: C, xs: [T], at: Int): [T];
 
-/// The element at `at`, moved out rather than copied, and `xs` with a hole in
-/// its place that the caller fills before anything reads it. It copies a
-/// shared `xs` as `putAt` does. `at` is always inside the list.
+// Moves `xs[at]` out without copying, leaving a hole to refill (COW).
 fn takeAt<T, C: Allocator>(ctx: C, xs: [T], at: Int): ([T], T);
 
-/// The map with `value` under `key`, after the search that answered `at`. A
-/// found key's entry, at position `at`, is written over, and a new key is
-/// added. The position a found key names may be a hole `takeAt` left.
+// Inserts or overwrites `(key, value)` using prior search result `at`.
 fn put<K, V, C: Allocator>(
     ctx: C,
     table: [U64],
@@ -309,7 +263,7 @@ fn put<K, V, C: Allocator>(
     }
 }
 
-/// The map without the entry at `position`.
+// Removes the entry at `position`.
 fn cut<K, V, C: Allocator>(
     ctx: C,
     table: [U64],
@@ -321,10 +275,7 @@ fn cut<K, V, C: Allocator>(
     Map { table: vacated(ctx, table, n, position), slots: rest, size: rest.length() }
 }
 
-/// `m.insert(ctx, key, change(ctx, m.get(key).withDefault(fallback), arg))`
-/// with one search. The compiler writes a `get`, `withDefault` and `insert` of
-/// one key as a call to this, so the value isn't held by the map while it
-/// changes.
+// Compiler-fused single-lookup upsert for `get().withDefault()` + `insert()`.
 fn upserted<K: Hash + Equal, V, C: Allocator, A>(
     ctx: C,
     m: Map<K, V>,
@@ -345,9 +296,7 @@ fn upserted<K: Hash + Equal, V, C: Allocator, A>(
     }
 }
 
-/// `m.insert(ctx, key, make(ctx, m.get(key), arg))` with one search. The
-/// compiler writes a value worked out from `m.get(key)` and read only by the
-/// insert under `key` right after it as a call to this.
+// Compiler-fused single-lookup update for `get()` + `insert()`.
 fn remade<K: Hash + Equal, V, C: Allocator, A>(
     ctx: C,
     m: Map<K, V>,
@@ -367,11 +316,7 @@ fn remade<K: Hash + Equal, V, C: Allocator, A>(
     }
 }
 
-/// The empty map. Pure, and holding two empty lists that allocate nothing: the
-/// first `insert` builds the table. That is what makes the function callable.
-/// The compiler generates a context type and gives it no name (SPEC 11.3), so
-/// nobody can write `empty<Str, Int, C>()`, and a written type argument list is
-/// all-or-nothing.
+/// Returns an empty map.
 export fn empty<K, V>(): Map<K, V> {
     Map { table: list.empty<U64>(), slots: list.empty<Slot<K, V>>(), size: 0 }
 }
@@ -409,7 +354,7 @@ impl<K: Hash + Equal, V> Map<K, V> {
         rest
     }
 
-    /// Every entry, in an unspecified but fixed order — see the module comment.
+    /// Returns all entries in an unspecified, deterministic order.
     export fn entries<C: Allocator>(self, ctx: C): [(K, V)] {
         self
             .slots
@@ -437,12 +382,7 @@ impl<K: Hash + Equal, V> Map<K, V> {
             })
     }
 
-    /// Insert, replace or remove in one call. `update` gets what is stored
-    /// under `key` — `.Some(v)` or `.None` — and what it answers is what gets
-    /// stored afterwards, with `.None` meaning "not there".
-    ///
-    /// A counter is `alter(ctx, k, fn(n) => .Some(n.withDefault(0) + 1))`.
-    /// `core/orderedmap` has the same method with the same meaning.
+    /// Inserts, updates, or removes `key` in one lookup. Returning `.None` removes it.
     ///
     /// ```buri run
     /// from "core/io" import * as io;
@@ -499,13 +439,7 @@ impl<K: Hash + Equal, V> Map<K, V> {
         }
     }
 
-    /// `key`'s value put through `change`. A missing key leaves the map as it
-    /// is and never calls `change`, like `list.updateAt` past the end; reach
-    /// for `alter` to insert as well.
-    ///
-    /// On a map nothing else holds, `change` gets the value with nothing else
-    /// holding it either, so a list or map in it is changed in place. A `get`
-    /// and then an `insert` leaves the map holding it too, and that copies it.
+    /// Transforms the value at `key` in place if present. Does nothing if absent.
     ///
     /// ```buri run
     /// from "core/io" import * as io;
@@ -541,8 +475,7 @@ impl<K: Hash + Equal, V> Map<K, V> {
         self.updateCtx(ctx, key, fn(_c, v) => change(v))
     }
 
-    /// `update` for a `change` that needs the context: a lambda can't capture
-    /// one, so it arrives as `change`'s first argument.
+    /// Like `update`, passing `ctx` to `change`.
     ///
     /// ```buri run
     /// from "core/io" import * as io;
@@ -584,10 +517,7 @@ impl<K: Hash + Equal, V> Map<K, V> {
         }
     }
 
-    /// The same keys, every value put through `transform`.
-    ///
-    /// The keys stay where they were, so this shares the index and keeps the
-    /// iteration order.
+    /// Transforms every value while keeping the same keys and iteration order.
     export fn mapValues<W, C: Allocator>(
         self,
         ctx: C,
@@ -601,8 +531,7 @@ impl<K: Hash + Equal, V> Map<K, V> {
         Map { table, slots: changed, size }
     }
 
-    /// The same keys, each value `transform` keeps. A `.None` drops the entry,
-    /// so this is `mapValues` and `filter` in one pass.
+    /// Transforms values and drops entries where `transform` returns `.None`.
     export fn filterMapValues<W, C: Allocator>(
         self,
         ctx: C,
@@ -623,10 +552,7 @@ impl<K: Hash + Equal, V> Map<K, V> {
             )
     }
 
-    /// Both maps' entries, `other`'s winning where a key is in both.
-    ///
-    /// Right-biased on purpose: `defaults.merge(ctx, overrides)` reads the way
-    /// it is used. Reach for `mergeWith` when a collision is not a replacement.
+    /// Merges `other` into `self`, with `other`'s values winning on key collisions.
     export fn merge<C: Allocator>(self, ctx: C, other: Map<K, V>): Map<K, V> {
         other
             .entries(ctx)
@@ -640,8 +566,7 @@ impl<K: Hash + Equal, V> Map<K, V> {
             )
     }
 
-    /// Both maps' entries, with `combine(mine, theirs)` deciding a key that is
-    /// in both. `combine` is called only for those keys.
+    /// Merges `other` into `self`, calling `combine(mine, theirs)` on key collisions.
     ///
     /// ```buri run
     /// from "core/io" import * as io;
@@ -703,13 +628,7 @@ impl<K: Hash + Equal, V> Map<K, V> {
             )
     }
 
-    /// The value under `key`, if it is there, and the map without it. Taking an
-    /// entry out and using it is one call rather than a `get` beside a
-    /// `remove`, and a missing key hands the map back as it was.
-    ///
-    /// On a map nothing else holds, neither answer copies: the value comes out
-    /// with nothing else holding it, so taking it, changing it and inserting
-    /// it back writes it in place.
+    /// Removes and returns the value at `key` along with the remaining map.
     ///
     /// ```buri run
     /// from "core/io" import * as io;
@@ -748,8 +667,7 @@ impl<K: Hash + Equal, V> Map<K, V> {
         }
     }
 
-    /// Only the entries whose keys are in `keys`. A key that is not in the map
-    /// is skipped rather than an error.
+    /// Keeps only entries whose keys appear in `keys`, ignoring missing keys.
     export fn takeKeys<C: Allocator>(self, ctx: C, keys: [K]): Map<K, V> {
         let wanted = of(ctx, keys.map(ctx, fn(k) => (k, ())));
         self
@@ -780,11 +698,7 @@ impl<K: Hash + Equal, V> Map<K, V> {
     }
 }
 
-/// The elements of `items` collected under `key(x)`, each group in the order the
-/// elements arrived in.
-///
-/// A free function rather than a method on `[T]`: `core/list` sits at the bottom
-/// of the dependency order and cannot name a `Map`.
+/// Groups `items` by `key(x)`, preserving input order within each group.
 ///
 /// ```buri run
 /// from "core/io" import * as io;
@@ -824,11 +738,7 @@ export fn groupBy<A, K: Hash + Equal, C: Allocator>(
     )
 }
 
-/// One element per key rather than a group of them: `key(x)` to `x`, with a
-/// later element replacing an earlier one that answered the same key.
-///
-/// This is the index you look a list up through. Reach for `groupBy` when the
-/// key is not unique: this one *silently* keeps the last.
+/// Indexes `items` by `key(x)`. Later elements overwrite earlier ones with the same key.
 export fn indexBy<A, K: Hash + Equal, C: Allocator>(
     ctx: C,
     items: [A],
@@ -854,8 +764,7 @@ export fn of<K: Hash + Equal, V, C: Allocator>(ctx: C, entries: [(K, V)]): Map<K
 }
 
 impl<K: Hash + Equal, V: Equal> Map<K, V> {
-    /// Same entries, whatever order each arrived in. `derive Equal` would compare
-    /// the tables, which two equal maps built in different orders need not share.
+    /// Returns true if both maps have the same key-value pairs, regardless of order.
     export fn equals<C: Allocator>(self, ctx: C, other: Map<K, V>): Bool {
         if (self.size != other.size) {
             false
@@ -871,8 +780,7 @@ impl<K: Hash + Equal, V: Equal> Map<K, V> {
     }
 }
 
-/// How many elements answer each key. One pass over the list, so it costs what
-/// `groupBy` costs without building the groups.
+/// Counts how many elements of `xs` map to each key in one pass.
 ///
 /// ```buri run
 /// from "core/io" import * as io;
@@ -911,8 +819,7 @@ export fn countBy<A, K: Hash + Equal, C: Allocator>(
     )
 }
 
-/// How many times each element appears. `countBy` with the element as its own
-/// key, which is the histogram every word count wants.
+/// Counts how many times each element appears in `xs`.
 export fn frequencies<T: Hash + Equal, C: Allocator>(ctx: C, xs: [T]): Map<T, Int> {
     xs.foldCtx(
         ctx,

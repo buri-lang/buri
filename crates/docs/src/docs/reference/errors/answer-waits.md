@@ -12,12 +12,7 @@ reproduction: none
 error: this function waits, and the page needs its answer at once [answer-waits]
 ```
 
-A row and an `onKey` answer the page while it's busy: a row while it draws the
-list, and an `onKey` while the browser is still handling the key. Neither can
-sleep, read storage, call the network or reach anything else that waits.
-
-A press handler can wait, because the page doesn't need an answer from it.
-Wait there and put the result in a signal the rows read:
+Row builders and `onKey` handlers cannot sleep, read storage, or call the network. Move waiting work into a press handler and store the result in a signal:
 
 ```buri
 # from "core/time" import * as time;

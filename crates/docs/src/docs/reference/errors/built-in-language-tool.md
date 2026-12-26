@@ -13,7 +13,3 @@ language {
     extensions: [".code-workspace"]
 }
 ```
-
-If `json` could be checked by a tool of your own, a `.json` file would mean
-something different in each repository, and a schema that passed here could
-fail next door.

@@ -26,17 +26,4 @@ impl ToJson for Point {
 }
 ```
 
-`core/json`'s `ToJson` and `FromJson`, `core/flags`'s `Flags` and
-`core/indexset`'s `Index` are always derived.
-
-One runtime walker encodes every derived type by its shape. So encoding a
-`Date` directly would call a hand-written `impl ToJson for Date`, but encoding
-an `Appointment` that holds a `Date` would walk straight past it. For a
-different document, convert to another type first, through a function visible
-at the call site.
-
-`Flags`'s operations work on the word `derive Flags` packs the fields into, so
-there is nothing for an `impl` to say.
-
-`Index` adds no methods: its position is the number the struct wraps, which
-`core/indexset` reads, so there is nothing for an `impl` to say either.
+`ToJson`, `FromJson`, `Flags`, and `Index` are always derived. To encode a different JSON shape, convert the value to another type first.

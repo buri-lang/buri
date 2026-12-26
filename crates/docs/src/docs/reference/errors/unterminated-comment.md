@@ -14,6 +14,4 @@ error: unterminated block comment [unterminated-comment]
 export fn area(side: Int): Int { side * side }
 ```
 
-Nesting lets you comment out code that already holds a comment, but a missing
-`*/` swallows the rest of the file. So the error points at where the comment
-opened, not where the file ran out.
+The error points to the opening `/*` that lacks a matching `*/`.

@@ -1,7 +1,6 @@
 # Check text format files against a message
 
-A `.txtpb` file holds one protobuf message value. List it in a generator's
-`inputs`, and the build checks it against its message:
+List a `.txtpb` file in a generator's `inputs` to check it against its Protobuf message during builds, tests, lints, and editing.
 
 ```textproto schema=build repo=cli/tests/docs/repositories/textproto-guide file=lib/deploy/BUILD.buri
 library {
@@ -37,7 +36,7 @@ message Server {
 }
 ```
 
-A mistake stops the generator:
+Errors stop the generator:
 
 ```text
 error: `ports` is of type `int32`, and this is not a whole number [textproto-invalid-value]
@@ -49,12 +48,9 @@ error: `ports` is of type `int32`, and this is not a whole number [textproto-inv
   = fix: write a whole number
 ```
 
-`buri build`, `buri test`, `buri lint` and your editor run the check.
-
 ## Which files
 
-Files a rule's `inputs` lists, ending `.txtpb` or `.textproto`. `REPO.buri`
-can add extensions:
+Buri checks `.txtpb` and `.textproto` files listed in `inputs`. Add extensions in `REPO.buri`:
 
 ```textproto schema=repo
 language {
@@ -65,44 +61,20 @@ language {
 
 ## The header
 
-- **It's required.** `# proto-file:` and `# proto-message:` go in comments
-  above the first field, per the
-  [text format specification](https://protobuf.dev/reference/protobuf/textformat-spec/#header).
-  Without them it's
-  [`textproto-missing-header`](../reference/errors/textproto-missing-header.md).
-- **`proto-file`** is relative to the file, or a `//` path. A URL or a path
-  outside the repository is
-  [`schema-outside-repository`](../reference/errors/schema-outside-repository.md).
-- **`proto-message`** is relative to the schema's `package`, or fully
-  qualified, as `deploy.v1.Server`.
-- `# proto-import:` is refused; the schema's own `import`s bring in what it
-  uses.
+Standalone files require `# proto-file:` and `# proto-message:` above the first field ([spec](https://protobuf.dev/reference/protobuf/textformat-spec/#header)). Missing headers raise [`textproto-missing-header`](../reference/errors/textproto-missing-header.md).
 
-A file read by a tool with a
-[contract](../reference/build/tools.md#input-contracts) may omit the header; if
-present, it must name the contract's schema and message.
+- `proto-file`: relative or `//` repo path. URLs and outside paths raise [`schema-outside-repository`](../reference/errors/schema-outside-repository.md).
+- `proto-message`: relative to `package`, or fully qualified (`deploy.v1.Server`).
+- `# proto-import:` is rejected. Use schema `import` statements instead.
+- Tools with a [contract](../reference/build/tools.md#input-contracts) may omit the header, or match the contract.
 
-## What the check holds a file to
+## Validation rules
 
-- every field is one the message declares, by its schema name;
-- every value is its field's type: a quoted string for `string` and `bytes`, a
-  whole number in range for the integers, a number or `inf` or `nan` for
-  `float` and `double`, `true` or `false` for `bool`, a value's name or a
-  number for an enum, and `{ ... }` for a message;
-- a field that is not `repeated` is set once, and takes no list;
-- a `oneof` holds one of its cases.
-
-No field is required: a missing field is unset, or zero where
-`features.field_presence = IMPLICIT`. The schema is checked as
-[`proto`](./proto.md) checks it.
-
-An extension or `Any` field (`[name]`) is
-[`textproto-unsupported`](../reference/errors/textproto-unsupported.md).
+Schemas follow [`proto`](./proto.md) rules. Values must match declared field names and types (including `inf`/`nan` floats and enum names or numbers), set non-`repeated` fields once without lists, and set at most one `oneof` case. Extensions and `Any` fields (`[name]`) raise [`textproto-unsupported`](../reference/errors/textproto-unsupported.md).
 
 ## Formatting
 
-`buri format` writes one field per line, at `.buri` width and indent, and
-keeps every comment:
+`buri format` writes one field per line with `.buri` indentation, keeps comments and literal spellings, normalizes `< >` to `{ }`, strips trailing `,` and `;`, and skips unparseable files (`--check` reports them):
 
 ```textproto repo=cli/tests/docs/repositories/deploy file=lib/deploy/server.txtpb
 # proto-file: server.proto
@@ -115,24 +87,12 @@ limits {
 history: [{ cpu: 0.25 }, { cpu: 0.75 }]
 ```
 
-A scalar takes `:`, a message takes `{ }`, and `< >` becomes `{ }`. Trailing
-`;` or `,` goes. Lists stay on one line when they fit. Literals keep their
-spelling, so the value never changes. A file that doesn't parse is left alone,
-and `buri format --check` names it.
-
 ## Generating its value
 
-`textproto` in `generators` gives a module named after the file, holding the
-message's types and the file's value:
+The `textproto` generator emits a module with the message types and parsed value:
 
 ```buri repo=cli/tests/docs/repositories/textproto-guide file=lib/deploy/lib.buri
 from "//lib/deploy/server.txtpb" import { Server, server };
 ```
 
-The value is an `export let` named after the file up to its first `.`, in
-camel case: `server: Server`. The types are what
-[`proto`](../reference/build/proto.md) generates. A type the schema imports
-comes from that file's own module, so list that schema under `proto` too.
-
-A tool with a `textproto` [contract](../reference/build/tools.md#input-contracts)
-gets the same types and each file as a typed value.
+The value exports as a camelCase `let` from the file stem (`server: Server`). Types follow [`proto`](../reference/build/proto.md); list imported schemas under `proto`. Contract [tools](../reference/build/tools.md#input-contracts) receive the same types and values.

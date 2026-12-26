@@ -24,8 +24,4 @@ fn greeting(h: Hello): Str {
 }
 ```
 
-The usual cause is a pattern in the wrong place, and dead text in an arm reads
-as handled. An arm with no live alternative is an `unreachable-arm` instead.
-
-An alternation nested in a constructor is checked the same way. After
-`.Some(true) => 1`, the `true` in `.Some(true | false) => 2` is unreachable.
+This also applies to nested alternatives, such as `true` in `.Some(true | false)` after `.Some(true)`. If the entire arm is dead, Buri reports `unreachable-arm` instead.

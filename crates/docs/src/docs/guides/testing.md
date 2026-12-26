@@ -1,18 +1,12 @@
 # Testing your code
 
-A test lives in the package it tests. That package's build rule declares it, and
-it can reach exactly what a dependent could reach. There is no mocking
-framework, because there is nothing for one to do: an effect arrives as an
-argument, so a test that wants a different filesystem passes one.
+Buri tests live beside the package they test and pass effect doubles through `ctx`.
 
-The exact rules are in
-[`reference/build/testing.md`](../reference/build/testing.md): the `test`
-block's fields, what a test source may import, and every member of
-`platform/effect/testing`.
+See [`reference/build/testing.md`](../reference/build/testing.md) for `test` block fields, import rules, assertions, and the full list of doubles in `platform/effect/testing`.
 
 ## Declare the suite
 
-Tests go in `test/`, beside the code, and the rule lists them:
+Put test files in `test/` and list them in `BUILD.buri` (or run `buri gen`):
 
 ```textproto schema=build
 library {
@@ -24,10 +18,7 @@ library {
 }
 ```
 
-Listing a file in `test.sources` is the whole of what makes it a test source.
-`test` declarations are legal there and nowhere else, the compiler puts the file
-in a test binary rather than in the library, and `buri gen` keeps the list in
-step with the directory.
+`test` declarations are valid only in `test.sources` files, and the compiler builds them into a separate test binary.
 
 ## Your first test
 
@@ -54,35 +45,15 @@ Run it:
 buri test //lib/money
 ```
 
-A test takes no parameters and returns nothing. It passes by reaching the end
-with no assertion failing. The first failure inside it ends that test alone, and
-the rest of the file still runs. A failure reports the title, and `--filter`
-matches on it, so two tests in one file may not share one.
+Each `test` takes no arguments and passes when all assertions succeed. A failing assertion stops only that test, and `--filter` matches test titles (which must be unique within a file).
 
-Notice the import: the suite reaches its own library through `//lib/money`, the
-name a dependent writes, and not through `//lib/money/parse.buri`. Reaching for
-an internal module is an error, so a test asserts on what dependents can call and
-refactoring behind the surface never rewrites one.
-
-A binary's suite works the same way, except that its entry point is a file:
-`from "//cmd/server/main.buri" import { route };`. `main` itself is not testable,
-because it takes a host that only the CLI can build — which is the pressure that
-keeps logic in functions taking an ordinary `ctx`.
+Library tests import the package's public surface (`//lib/money`), never internal files. Binary tests import functions from `//cmd/server/main.buri` directly; keep logic out of `main` so tests can pass a `ctx`.
 
 ## Assertions
 
-`core/testing/assert` is an ordinary module, and `assert` is the name this file
-gave it. Two kinds of function live in it:
+`core/testing/assert` provides statement assertions (such as `assert.equal` and `assert.contains`) and unwrapping assertions (`assert.ok`, `assert.err`, `assert.some`). See [`reference/build/testing.md`](../reference/build/testing.md) for the complete list.
 
-| | |
-|---|---|
-| `assert.equal`, `assert.notEqual`, `assert.isTrue`, `assert.isFalse`, `assert.contains`, `assert.isEmpty`, `assert.notEmpty`, `assert.length`, `assert.greaterThan`, `assert.greaterOrEqual`, `assert.lessThan`, `assert.lessOrEqual`, `assert.approximatelyEqual` | Answer `()`, so they stand alone as statements |
-| `assert.ok`, `assert.err`, `assert.some` | Answer the unwrapped value, which is how a test consumes a `Result` or an `Option` |
-
-Reach for the narrowest one: every assertion in the first row names the two
-values it compared, while `assert.isTrue(xs.contains(x))` reports only "expected
-true, got false". The second kind makes a test read forwards — unwrap, then
-assert on what came out.
+Prefer specific assertions over `assert.isTrue` so failures print both compared values. Unwrapping assertions let a test read forward:
 
 ```buri repo=cli/tests/example role=test
 # from "core/testing/assert" import * as assert;
@@ -94,19 +65,11 @@ test "the error says which text it choked on" {
 }
 ```
 
-A type an assertion compares needs `Equal`, so `derive Equal for ParseError;` is
-what lets you write both lines above. A failure prints each value through its
-`Show`, hand-written or derived, so a secret whose `Show` answers `"***"` prints
-`***`. A type with no `Show` prints field by field, each field through its own.
-A function prints as `<function>` and a context as `<context>`, never their code
-or bindings.
-`Result` is must-use in tests too, so a test cannot silently skip the check it
-looks like it makes.
+Compared types need `Equal`, and failure output formats values with `Show` (or field by field if `Show` is absent). `Result` remains must-use in tests.
 
-## A test needs a context exactly when the code does
+## Contexts and test doubles
 
-`parse` is pure, with no `ctx` parameter, so its suite builds no context at all.
-`format` allocates, says so with `C: Allocator`, and its test has to supply one:
+Pure functions like `parse` need no context. Effectful functions require a `context` block built with doubles from `platform/effect/testing` (available only in test and testing sources):
 
 ```buri repo=cli/tests/example role=test
 from "core/testing/assert" import * as assert;
@@ -122,29 +85,7 @@ test "pads the cents place" {
 }
 ```
 
-That is the same `context` form an entry uses: a test source and an entry's body
-are the only places that *create* a context rather than receive one, and only a
-test source may import `platform/effect/testing`. Bind what the function under test needs
-and nothing more — a context that does not name `Network` proves that nothing it
-calls, however deep, reaches the network.
-
-## Doubles are values, not a framework
-
-Every member of `platform/effect/testing` is a function, and each call mints a fresh
-double, so nothing leaks from one test to the next. The defaults fail loudly
-rather than plausibly:
-
-- `fs()` is an empty in-memory filesystem. One double answers both `FileSystemRead` and
-  `FileSystemWrite`, so a context that reads and writes binds the *same* value under
-  both names.
-- `net()` refuses every request.
-- `clock()` is stopped at zero.
-- `rand()` is seeded.
-- `stdin()` is at end of input.
-- `stdout()` captures rather than prints.
-
-Configure one by calling a builder on it, which answers a *new* double and
-leaves the old one alone. Read the environment back at the end of the test:
+Each call to a double constructor (`fs()`, `net()`, `clock()`, `rand()`, `stdin()`, `stdout()`) creates an isolated instance with strict defaults. Configure doubles with builder methods, and inspect side effects afterward with `snapshot()`, `captured()`, or `calls()`:
 
 ```buri role=test
 # from "core/fs" import * as fs;
@@ -170,8 +111,7 @@ from "platform/effect/testing" import { alloc, fs };
 # }
 
 test "archiving leaves the original alone and writes the copy beside it" {
-    // One filesystem, bound under both names: `FileSystemRead: fs(), FileSystemWrite: fs()`
-    // would be two of them, and the copy would land in the one nobody read.
+    // Bind one filesystem under both names so reads and writes share state.
     let disk = fs().files([("notes.txt", "hello")]);
     let ctx = context {
         Allocator: alloc(),
@@ -195,15 +135,11 @@ test "a read-only filesystem refuses the write, and nothing is written" {
 }
 ```
 
-The outcome of a test is what the function answered *plus* what the environment
-holds afterwards. `snapshot()` reads a filesystem back, `captured()` reads a
-stream back, and `calls()` lists what the code under test asked for. None of the
-three needs its effect bound.
+Bind one `fs()` value to both `FileSystemRead` and `FileSystemWrite` when a test reads and writes the same filesystem.
 
 ### Writing your own
 
-A double the runner does not provide is a struct with methods, bound in a
-context the way the runner's own are:
+Implement an effect on a struct to build a custom double:
 
 ```buri role=test
 # from "core/net/http" import * as http;
@@ -242,15 +178,11 @@ test "a timeout reaches the caller as an error" {
 }
 ```
 
-A fake you write answers from its fields rather than from a counter, because
-there is no mutation to keep a counter in; the runner's own doubles are the ones
-that record. For `Network` you rarely need this at all —
-`net().respond(fn(request) => ...)` is already written.
+Custom doubles answer from their fields; for `Network`, `net().respond(fn(request) => ...)` covers most cases.
 
 ## What breaks: fault plans
 
-Fixtures say what a call *finds*. A fault plan says what a call **fails
-with**:
+Attach `.faults([...])` to a double to inject specific call failures:
 
 ```buri role=test
 # from "core/fs" import * as fs;
@@ -273,25 +205,11 @@ test "a file that cannot be read is reported rather than skipped" {
 }
 ```
 
-You spell a fault as the call it names: `readFile(path)`, `writeFile(path,
-body)`, `fetch(request)`. The path there is the `Str` a `Path` spells, which is
-what `calls()` reports it as. `fails(e)` fails every occurrence, and
-`failsOnCall(n, e)` fails the `n`th. **A fault whose call never happens fails
-the test**, so a plan cannot quietly stop describing the code.
+Match calls with `readFile(path)`, `writeFile(path, body)`, or `fetch(request)`. Use `fails(e)` to fail every match or `failsOnCall(n, e)` to fail the `n`th match. An unmatched fault fails the test.
 
-A fault fails one call and says nothing about the state between two of them. For
-code that must survive a crash, split each durable operation into a pure
-`prepare`, one effectful `persist` that writes once, and a pure `publish` that
-folds the outcome back in. A test calls the pure halves directly.
+## Ordering and replay
 
-## Ordering, and the seed that replays it
-
-`Tasks.parallel` promises its results in the items' order and nothing about the
-order the work runs in. `tasks()` makes that second order a value the test
-writes: program order by default, `anyOrder()` to let the suite pick one,
-`seed(n)` to name one, `everyOrder()` to run the body under all of them. Use
-`anyOrder()` to *find* an order that breaks a program, and the report names the
-seed:
+`tasks()` controls task execution order for `Tasks.parallel`: program order by default, `anyOrder()` to search for order bugs, `seed(n)` to replay a specific order, and `everyOrder()` to run all permutations. When `anyOrder()` fails, the report prints the replay seed:
 
 ```text
 FAIL //lib/merge  test/merge.buri  "the merge does not depend on which read finished first"
@@ -302,35 +220,24 @@ FAIL //lib/merge  test/merge.buri  "the merge does not depend on which read fini
   --> lib/merge/test/merge.buri:19:5
 ```
 
-Paste the `seed(...)` back over the `anyOrder()` and you replay the run that
-failed. Keep it that way: a test asserting on an order names the order it
-means.
+Replace `anyOrder()` with the reported `seed(...)` to keep a deterministic regression test.
 
-## Golden values and fixture files
+## Golden values and snapshots
 
-A golden is a value in the suite's own source, compared with `assert.equal`. You
-rewrite one in your editor, and a diff review approves it.
-Hand a test a filesystem only when the code under test is what does the reading,
-as in `fs().files([("statement.txt", "coffee")])` — one holding an expected
-string is a golden written the hard way.
+Store expected data inline in the test file and compare it with `assert.equal`. Use `fs().files(...)` only when the code under test reads from the filesystem.
 
-A picture is the exception, because nobody hand-writes a PNG. `platform/effect/testing`'s
-`snapshot` compares what a tree paints against a golden in
-`test/__snapshots__/` beside the suite, and `buri test --update` records it. The
-[user interfaces guide](user-interfaces.md#snapshots) has the rest.
+For UI visuals, `platform/effect/testing`'s `snapshot` compares rendered output against PNG goldens in `test/__snapshots__/` (`buri test --update` records them; see [user interfaces](user-interfaces.md#snapshots)).
 
-## Fixtures more than one suite wants
+## Shared fixtures
 
-A helper two suites need is not a test source. It is ordinary library code that
-happens to be test-only, behind a path with a `testing` segment:
+Share test helpers across packages by placing them in a `testing/` directory declared with a `testing { sources: [...] }` block:
 
 ```buri repo=cli/tests/example package=//lib/ledger role=testing
 # from "core/fs" import { FileSystemRead };
 # from "platform/effect" import { Allocator };
 # from "platform/effect/testing" import { alloc, fs };
 
-// lib/ledger/testing/fixtures.buri — inside //lib/ledger, so it can use the
-// library's internals to build a fixture.
+// lib/ledger/testing/fixtures.buri: inside //lib/ledger, so it can access internals.
 
 from "//lib/ledger/entry.buri" import { Entry, entry };
 from "//lib/money" import { fromCents, fromDollars };
@@ -352,15 +259,7 @@ export context WithLedger {
 }
 ```
 
-A named context binds `FileSystemRead` and not `FileSystemWrite` because its bindings are
-separate expressions: naming both halves would call `fs()` twice and hand every
-suite two unrelated filesystems. A fixture that must be written to as well as
-read is a function answering the double.
-
-A `testing { sources: [...] }` block puts it in the build, and a consuming suite
-names `//lib/ledger/testing` in its own `test.dependencies`. Reach for this the
-moment a second suite wants the fixture, and not before: a fixture on a public
-surface is an API.
+Consuming suites add `//lib/ledger/testing` to `test.dependencies`. Named contexts bind `FileSystemRead` alone because each field evaluates separately; return a double from a function when callers need read-write access.
 
 ## Running
 
@@ -372,22 +271,9 @@ buri test //... --watch              re-run on every save, until interrupted
 buri test //... --coverage           count the branches the tests take
 ```
 
-`--filter` is a substring match on the test's title, which is the other reason
-to write titles carefully. A suite with no matching title isn't compiled at
-all, so a filter keeps a large repository's run small. `--watch` re-runs the same invocation whenever a
-declared input changes. A file you have just created is an input of nothing, so
-run `buri gen` and the loop picks it up with the build file.
-
-A failure names the target, the file, the test, and the two values that did not
-match. The runner skips a suite whose declared inputs have not moved, and the
-summary counts what was cached.
-[The exact shape of a run](../reference/build/testing.md#running) is in the
-reference. `buri test` exits `0` only when every test passed, so it works as a
-CI gate.
+`--filter` matches test titles by substring and skips compiling unmatched suites. `--watch` re-runs when declared inputs change (run `buri gen` first for new files). `buri test` skips unchanged suites and exits `0` only when all tests pass. See [running tests](../reference/build/testing.md#running) for output details.
 
 ## Next
 
-- [`buri docs cli test`](../reference/cli/test.md) — flags, the watch loop, and
-  where a suite runs.
-- [Effects and capabilities](./effects.md) — why a bound is what confines a
-  test.
+- [`buri docs cli test`](../reference/cli/test.md): CLI flags and watch behavior.
+- [Effects and capabilities](./effects.md): confining code with effect bounds.

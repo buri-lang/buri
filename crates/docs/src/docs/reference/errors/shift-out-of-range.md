@@ -11,6 +11,4 @@ export fn byte(x: U8): U8 {
 }
 ```
 
-A shift moves bits within the value's width, so its count runs from zero to
-one less than the width. Any other count aborts, so a literal one aborts every
-time the line runs. A rotate takes any count, since it wraps around the width.
+Shift counts must be less than the value's bit width. Use a rotate if you want the count to wrap around.

@@ -23,9 +23,7 @@ fn chart<C>(bars: [Node<C>]): Node<C> {
 }
 ```
 
-A `label` is the name a reader hears for what a stack is. A stack with no
-`role` is a plain box a reader isn't told about, so there's nothing to name.
-Give it the role it plays:
+Add a `role`:
 
 ```buri
 # from "ui/node" import * as ui;
@@ -41,9 +39,4 @@ fn chart<C>(bars: [Node<C>]): Node<C> {
 }
 ```
 
-A decorative stack can't take a label either: it's hidden from a reader, and it
-takes no role ([`decorative-with-role`](decorative-with-role.md)).
-
-The compiler reads both fields where the stack is written, in the call or not.
-A pair it can't read is refused too, because it can't tell that the stack has
-a role.
+Decorative stacks cannot take a `label` or `role` (see [`decorative-with-role`](decorative-with-role.md)).

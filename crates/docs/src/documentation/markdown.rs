@@ -1028,12 +1028,11 @@ mod tests {
 
     #[test]
     fn dense_is_shorter_than_the_original() {
-        // A quarter is the floor, not the target — the observed saving on
-        // SPEC.md is over 40%. The floor is set well below it so the test
-        // fails when dense stops working, not when a document gains prose.
+        // A 10% floor catches regressions where `dense` stops trimming prose
+        // even after SPEC.md itself is kept concise.
         let d = dense(SPEC);
         assert!(
-            d.len() * 4 < SPEC.len() * 3,
+            d.len() * 10 < SPEC.len() * 9,
             "dense SPEC is {} of {}",
             d.len(),
             SPEC.len()

@@ -1,17 +1,7 @@
-//! std/proto — the program behind `proto`, the `.proto` tool this toolchain
-//! ships.
+//! `std/proto` implements the built-in `proto` schema tool.
 //!
-//! [`generate`] turns each schema a `generators` entry lists into a module
-//! named after the file, through `std/codegen/proto`'s `emit`:
-//!
-//! ```text
-//! library {
-//!     generators: [{ tool: "proto", inputs: ["point.proto"] }]
-//! }
-//! ```
-//!
-//! [`check`] reads each schema the way `generate` does, against the schemas it
-//! imports, and answers only what it found. Formatting is in-tree.
+//! `generate` emits a Buri module for each `.proto` input.
+//! `check` validates schemas and their imports without emitting modules.
 
 from "core/codegen" import { Request };
 from "core/tool" import { Checked, CheckRequest, Generated, GenerateRequest };
@@ -29,9 +19,7 @@ export fn generate<C: Allocator>(ctx: C, request: GenerateRequest<Str>): Generat
     }
 }
 
-/// Every diagnostic `generate` would raise. An import is asked for by its
-/// repository path, and one that leaves the repository is never read, so it
-/// names no schema.
+/// Validates `.proto` inputs and returns diagnostics and imported repository paths.
 export fn check<C: Allocator>(ctx: C, request: CheckRequest<Str>): Checked {
     let inputs = request.inputs.map(ctx, fn(input) => (input.path, input.value));
     let response = proto.emit(ctx, Request {
@@ -49,7 +37,7 @@ export fn check<C: Allocator>(ctx: C, request: CheckRequest<Str>): Checked {
     }
 }
 
-/// An import's repository path, or `None` for one outside the repository.
+// Returns an import's repository path, or None if it leaves the repository.
 fn local<C: Allocator>(ctx: C, path: Str): Option<Str> {
     let wanted = proto.importModulePath(ctx, path);
     let rest = wanted.slice(2, wanted.length());

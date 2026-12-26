@@ -1,35 +1,8 @@
-//! ui/node — the tree a user interface is, and the vocabulary that builds it.
+//! UI node tree and widget constructors.
 //!
-//! HTML conflates layout and meaning. This vocabulary splits them. **Meaning
-//! comes from a `Role`**, taken from the accessibility taxonomy, which is
-//! already cross-platform: a browser lowers a role to a semantic element, a
-//! native backend lowers it to an accessibility trait. **Arrangement comes
-//! from a `Style`**, which says nothing about what a thing is. No constructor
-//! here is named after an HTML element, and there is no tag-string escape
-//! hatch. Anything you could only reach by tag name is a role or a widget, or
-//! you cannot reach it.
-//!
-//! The other rule runs through all of it: **whatever an assistive technology
-//! cannot do without is a parameter**, not an attribute somebody may remember
-//! to set. An image takes its `alt`, a link takes its `dest`, a field and a
-//! toggle take their `label`. You cannot write an unlabelled input here. An
-//! `icon` is the other side of that rule: it is decorative by construction,
-//! so it carries no name and what it means is said by what it sits in.
-//!
-//! Building a tree needs no context, no allocator and no authority. Every
-//! constructor below is pure, and `C` is unbounded in all of them. A `Node<C>`
-//! keeps its one type parameter because handlers are open-ended: a press may
-//! legitimately need `Network`, and `main` picks the budget of effects a program
-//! permits. `C` occurs only in argument position, so holding a `Node<C>` is not
-//! holding a `C`, which is what lets `mount` take one as ordinary data
-//! (SPEC 10.2).
-//!
-//! Three constructors put reactivity *in* the tree, and each re-runs the
-//! smallest thing it can. `choose` re-renders one of two subtrees when its
-//! condition changes. `computed` re-renders its subtree when anything it read
-//! changes. `each` reconciles a list by key, so it moves a row that is still
-//! there rather than rebuilding it. Everything else runs once — a component is
-//! an ordinary function, and it is called once.
+//! Layout comes from `Style` and semantics come from `Role` or widget constructors.
+//! Required accessibility inputs (`alt`, `dest`, `label`) are non-optional parameters.
+//! Constructors are pure; only `choose`, `computed`, `each`, and `rebuild` add reactive subtrees.
 
 from "core/alloc" import * as alloc;
 from "core/bytes" import * as bytes;
@@ -45,211 +18,138 @@ from "ui/style" import {
 };
 from "ui/theme" import { Theme };
 
-/// What a region *is*, as against what it looks like.
-///
-/// Eighteen names, all from the accessibility taxonomy rather than from HTML.
-/// Some are missing because they need behaviour and not just a name: tabs and
-/// menus need a roving focus and a key model, and a dialog needs a focus trap
-/// and a scroll lock, which is why it is the `dialog` widget below. There is
-/// no `Grid` role: visual arrangement is `Style::Layout`, and a data table is
-/// the four table roles below.
+/// Accessibility role for a `stack` container.
 export enum Role {
-    /// A set of links to elsewhere. `nav`.
+    /// Navigation links (`nav`).
     Navigation,
-    /// The content of the page, once. `main`.
+    /// Primary page content (`main`).
     Main,
-    /// Introductory content at the top of the page. `header`.
+    /// Page header (`header`).
     Banner,
-    /// Authorship, copyright, links at the foot. `footer`.
+    /// Page footer (`footer`).
     ContentInfo,
-    /// Related but separable content. `aside`.
+    /// Related sidebar or aside (`aside`).
     Complementary,
-    /// A self-contained composition. `article`.
+    /// Self-contained article (`article`).
     Article,
-    /// The controls that search. `search`.
+    /// Search controls (`search`).
     Search,
-    /// A list. A screen reader announces how many items it holds, which is why
-    /// a list of things is this rather than a stack of things. `ul`.
+    /// List container (`ul`).
     List,
-    /// One item of a list. `li`.
+    /// List item (`li`).
     ListItem,
-    /// A labelled cluster of related controls. `div role="group"`.
+    /// Labelled group of related controls (`div role="group"`).
     Group,
-    /// A break between sections. `hr`.
+    /// Section divider (`hr`).
     Separator,
-    /// A polite live region: the reader announces its changes once it goes
-    /// idle. Without it, a reactive change to text is silent.
-    /// `div role="status"`.
+    /// Polite live region announced when idle (`div role="status"`).
     Status,
-    /// An assertive live region: its changes interrupt. Validation failures.
-    /// `div role="alert"`.
+    /// Assertive live region that interrupts for errors or alerts (`div role="alert"`).
     Alert,
-    /// A data table — a structure of cells related to their headers, which is
-    /// semantics and not arrangement. `table`.
+    /// Data table (`table`).
     Table,
-    /// One row of a table. `tr`.
+    /// Table row (`tr`).
     TableRow,
-    /// A header for the row it is in. `th scope="row"`.
+    /// Row header cell (`th scope="row"`).
     RowHeader,
-    /// A header for the column it is in. `th scope="col"`.
+    /// Column header cell (`th scope="col"`).
     ColumnHeader,
-    /// One cell. `td`.
+    /// Table data cell (`td`).
     Cell,
 }
 
-/// What a field accepts.
-///
-/// `Multiline` rather than a second constructor named after a `textarea`.
-/// `Number`, `Email` and `Search` choose the keyboard on a phone as well as the
-/// validation in a browser.
-///
-/// There is no `Range`: a slider's value is a number picked off a track, not a
-/// run of text, and it shares none of a field's text-input behaviour — no
-/// placeholder, no keyboard kind, no text value. It is its own primitive,
-/// `slider`, which binds a `Signal<Float>` rather than dressing a text field up
-/// as something it is not.
+/// Input type for a `field`.
 export enum FieldKind {
-    /// A line of text. Line breaks in the value aren't shown.
+    /// Single-line text.
     Text,
-    /// Several lines.
+    /// Multi-line text area.
     Multiline,
-    /// A secret: never shown, never spoken. Line breaks aren't kept.
+    /// Masked password input.
     Password,
-    /// An address, shown without line breaks or the spaces around it. A form
-    /// won't submit while one holds something that isn't an address.
+    /// Email address with browser validation.
     Email,
-    /// A number, whole or not: `1.5` and `-0.25` are as valid as `2`. Text
-    /// that isn't a number shows as nothing.
+    /// Numeric input.
     Number,
-    /// A query. Line breaks in the value aren't shown.
+    /// Search query input.
     Search,
 }
 
-/// What a toggle looks like, and which mark it draws inside itself.
-///
-/// The two are one control with two marks. A screen reader is told them apart
-/// — a switch announces "on" and "off" where a checkbox announces "ticked" —
-/// so the kind is a parameter rather than a style, and the mark is the
-/// widget's own drawing rather than a child the caller supplies.
+/// Visual and accessible style of a `toggle`.
 export enum ToggleKind {
-    /// A box with a tick in it when it is on.
+    /// Checkbox with a tick mark when on.
     Checkbox,
-    /// A track with a thumb in it, at the near end when it is off and at the
-    /// far end when it is on.
+    /// Switch track with a sliding thumb.
     Switch,
 }
 
-/// What a button does when it is pressed, as against what its handler does.
-///
-/// A `.Button` is an ordinary button: it runs its own `onPress` and never
-/// submits the form it happens to be inside, so a Cancel beside a Send stays a
-/// Cancel. A `.Submit` submits its enclosing form — the form's `onSubmit` is
-/// its handler, and pressing it and pressing Enter in a field both arrive
-/// there — so it takes no `onPress` of its own. This absorbs what used to be a
-/// separate `submit` node: the one irreducible capability, triggering
-/// submission from a control, is a property of a button.
+/// Activation behavior of a `button`.
 export enum ButtonKind {
-    /// Runs its `onPress`, and submits nothing.
+    /// Ordinary button that runs `onPress` without submitting any form.
     Button,
-    /// Submits the enclosing form, and takes no `onPress`.
+    /// Submits the enclosing `form` and takes no `onPress`.
     Submit,
 }
 
-/// What a picture is *to a reader*, which is the one thing about it that cannot
-/// be left out.
-///
-/// `.Decorative` is a picture a reader is told nothing about, because what it
-/// means is said by what it sits in — the button's label, the link's
-/// destination. It is drawn as inline artwork in the element's own colour, so
-/// `currentColor` follows the text beside it: the `source` is an `<svg>` and
-/// the shapes inside it, read at compile time. This is what used to be `icon`.
-///
-/// `.AccessibilityText(name)` is a picture that *is* the content, so it carries
-/// the name a reader hears in its place. Its `source` is an address the browser
-/// fetches. This is what used to be `image`.
-///
-/// The name is a required part of the enum either way — a decorative picture
-/// says so, and a meaningful one gives its text — so "you forgot the alt" stays
-/// impossible to write.
+/// Accessibility role of an `image` or `drawing`.
 export enum Alt {
-    /// Decorative: no name, drawn inline in the element's colour (was `icon`).
+    /// Decorative artwork hidden from screen readers; rendered inline in `currentColor`.
     Decorative,
-    /// Meaningful: the text a reader hears in the picture's place (was `image`).
+    /// Meaningful image announced with the given text.
     AccessibilityText(Str),
 }
 
-/// How a choice is drawn, as against what it *is*.
-///
-/// A `picker` is the one choice primitive, and the style picks its shape without
-/// changing its accessible model — a single selected key, bound two-way to a
-/// `Signal<Str>`. `.Radio` is a set of real radios (one tab stop, arrows that
-/// move and select); the other three are the shapes a design system reaches for
-/// when the list is long or the room is short. This is the choice axis's answer
-/// to `FieldKind`: one primitive, styled, rather than a node per style.
+/// Visual presentation of a `picker`.
 export enum ChoiceStyle {
-    /// One real radio per option, in a `role="radiogroup"`.
+    /// Radio buttons in a `role="radiogroup"`.
     Radio,
-    /// One control split into a segment per option.
+    /// Segmented control.
     Segmented,
-    /// A button that opens the options in a menu.
+    /// Button that opens an options menu.
     Menu,
-    /// A native select.
+    /// Native dropdown select.
     Dropdown,
 }
 
-/// The place a scroll came to rest, handed to an `onScroll` handler.
+/// Scroll position passed to `onScroll`.
 export struct ScrollOffset {
-    /// How far the content has scrolled from its start along the inline axis.
+    /// Horizontal scroll offset from the start edge.
     export x: Float,
-    /// How far the content has scrolled from its start down the block axis.
+    /// Vertical scroll offset from the top edge.
     export y: Float,
 }
 
-/// Where an element's border box is, in CSS pixels, handed to an `onResize`
-/// handler and answered by `Measure.bounds`.
+/// Element border box in CSS pixels, passed to `onResize` and returned by `Measure.bounds`.
 export struct Bounds {
-    /// From the left edge of the viewport to the element's left edge.
+    /// Distance from the viewport's left edge.
     export x: Float,
-    /// From the top edge of the viewport to the element's top edge.
+    /// Distance from the viewport's top edge.
     export y: Float,
-    /// How wide the element is.
+    /// Element width.
     export width: Float,
-    /// How tall the element is.
+    /// Element height.
     export height: Float,
 }
 
-/// What `onVisible` watches for: whether the viewport shows at least `share`
-/// of an element, and what runs when that changes.
+/// Visibility threshold and callback for `onVisible`.
 export struct Visible<C> {
-    /// How much of the element's area must be inside the viewport, from `0.0`
-    /// to `1.0`. At `0.0`, any of it counts, even an edge touching the
-    /// viewport's; at `1.0`, all of it must show.
+    /// Fraction of the element's area (`0.0` to `1.0`) that must be visible in the viewport.
     export share: Float,
-    /// Runs once the element is laid out, with whether the viewport shows at
-    /// least `share` of it, and again each time that changes, whether a scroll
-    /// or a change of layout moved it.
+    /// Called on layout and whenever visibility crosses `share`.
     export run: fn(C, Bool) => (),
 }
 
-/// A handle that reads where an element is, right now.
+/// Handle for querying an element's current `Bounds`.
 ///
-/// Make one with `measure`, hand it to an element's `measure` field, and call
-/// `bounds` from a handler. A handle names one element at a time: handing it
-/// to a second one makes `bounds` answer for the one mounted last.
+/// Create with [`measure`], attach to an element's `measure` field, and call [`Measure::bounds`].
 export struct Measure(Signal<Option<Bounds>>);
 
-/// A handle for an element's `measure` field that reads nothing yet.
+/// Creates a new `Measure` handle.
 export fn measure<C: Ui>(ctx: C): Measure {
     Measure(signal(ctx, .None))
 }
 
 impl Measure {
-    /// Where the element holding this handle is now, after any scroll and
-    /// layout since it was mounted.
-    ///
-    /// `.None` while no element holding it is mounted in a browser: before it
-    /// mounts, after it unmounts, and always in `platform/effect/testing`'s
-    /// `render` and in a snapshot, which lay nothing out.
+    /// Returns the mounted element's current bounds, or `.None` when unmounted or outside a browser.
     export fn bounds<C: Ui>(self, ctx: C): Option<Bounds> {
         let cell = self.0.index();
         let _ = measureNow(cell);
@@ -257,111 +157,46 @@ impl Measure {
     }
 }
 
-/// Writes the cell `at` names with the bounds of the element holding its
-/// `Measure`, or `.None` while no element holding it is mounted in a browser.
 fn measureNow(at: Int): ();
 
-/// A key, as the name a browser gives one: `"Escape"`, `"ArrowDown"`, `"Enter"`.
+/// Browser keyboard key name (for example `"Escape"`, `"ArrowDown"`, `"Enter"`).
 export type Key = Str;
 
-/// Where the pointer is, handed to `onPointerDown`, `onPointerMove` and
-/// `onPointerUp`. Positions are CSS pixels, except that a `drawing`'s `x` and
-/// `y` are in its own units.
+/// Pointer coordinates passed to pointer handlers.
+///
+/// Coordinates are CSS pixels, except in `drawing` where `x` and `y` use the drawing's coordinate units.
 export struct PointerAt {
-    /// From the left edge of the element whose handler runs.
+    /// Distance from the element's left edge.
     export x: Float,
-    /// From the top edge of the element whose handler runs.
+    /// Distance from the element's top edge.
     export y: Float,
-    /// From the left edge of the viewport.
+    /// Distance from the viewport's left edge.
     export viewportX: Float,
-    /// From the top edge of the viewport.
+    /// Distance from the viewport's top edge.
     export viewportY: Float,
-    /// The key of the row under the pointer, when this element sits in a row of
-    /// an `each`: one of that list's keys, so a drop reads as "onto row X"
-    /// without measuring anything. It looks through the element's own row, so a
-    /// row that follows the pointer still reports the row beneath it. `.None`
-    /// when the pointer is over no row of that list, or the element is in none.
+    /// Key of the `each` row underneath the pointer (ignoring the dragged row itself), if any.
     export overRow: Option<Str>,
 }
 
-/// The generic events any element carries, each an omittable handler, and the
-/// `Measure` that reads where it is.
-///
-/// Named handlers rather than an `on: [Event]` list — omittable, discoverable,
-/// and consistent with `onPress`/`onSubmit`. There is deliberately **no generic
-/// `onTap`**: activation is a `button`'s or a `link`'s concern (a press on a
-/// plain box is the "clickable div" anti-pattern), so it stays on those nodes.
-///
-/// A snapshot has no pointer, keyboard, scroll or layout, so every one of these
-/// is inert in `describe`. `platform/effect/testing`'s `render` registers all
-/// but `onScroll`, `onResize`, `onVisible` and `measure`, because it moves the
-/// pointer and the focus and presses keys but scrolls and lays out nothing. In
-/// a browser all of them are wired.
+// Generic event handlers and layout measurement attached to elements.
 struct Events<C> {
-    /// True as the pointer enters this element, false as it leaves.
     onHover: Option<fn(C, Bool) => ()>,
-    /// True as focus moves into this element, false as it leaves (blur).
     onFocus: Option<fn(C, Bool) => ()>,
-    /// The offset this element's own scroll came to rest at.
     onScroll: Option<fn(C, ScrollOffset) => ()>,
-    /// A key pressed while focus is within this element. Answering `true` claims
-    /// the key: the platform's own handling of it is suppressed
-    /// (`preventDefault`), so Tab does not leave the field, Enter does not submit
-    /// the form, an arrow does not move the caret, and Escape does not shut the
-    /// dialog. Answering `false` lets the key through, which is what a handler
-    /// that only observed it wants.
     onKey: Option<fn(C, Key) => Bool>,
-    /// A press that lands anywhere outside this element — what dismisses an
-    /// overlay. Lowers to one document-level listener that lives exactly as long
-    /// as the element.
     onPressOutside: Option<fn(C) => ()>,
-    /// The pointer pressed on this element. The element captures the pointer
-    /// (`setPointerCapture`), so the moves and the release that follow reach it
-    /// even once the pointer has left it, which is what keeps a drag alive.
-    /// The innermost element with `onPointerDown` or `onPointerUp` takes the
-    /// capture. A press on a control inside it, such as a button, a link or a
-    /// picker, takes it only at the first move, so a press without one still
-    /// clicks, follows or picks, and a drag from it is a drag handle's. A
-    /// field takes none, so it keeps its caret and drag selection.
     onPointerDown: Option<fn(C, PointerAt) => ()>,
-    /// The pointer moved over this element, or anywhere while it holds the press.
-    /// Hearing moves alone takes no capture, so following the pointer over a
-    /// field leaves its presses alone.
     onPointerMove: Option<fn(C, PointerAt) => ()>,
-    /// The pointer released over this element, or anywhere while it holds the
-    /// press. The capture ends here.
     onPointerUp: Option<fn(C, PointerAt) => ()>,
-    /// This element's bounds, once it is laid out and each time its size
-    /// changes: a `ResizeObserver` on the web.
     onResize: Option<fn(C, Bounds) => ()>,
-    /// Whether the viewport shows enough of this element, once it is laid out
-    /// and each time that changes: an `IntersectionObserver` on the web.
     onVisible: Option<Visible<C>>,
-    /// The handle `Measure.bounds` finds this element by while it is mounted.
     measure: Option<Measure>,
 }
 
-/// A user interface, as a value.
-///
-/// Opaque on purpose. The field is private, so the constructors below are the
-/// whole vocabulary. No program can build a node the runtime has no lowering
-/// for, or take one apart.
+/// An opaque UI node whose handlers run with context `C`.
 export struct Node<C>(NodeKind<C>);
 
-/// What a node is, kept private so `Node` stays opaque. The variant order is
-/// load-bearing — the JavaScript runtime (`$tree_render`), the stylesheet's
-/// chrome reset (`semantics::styles`) and the icon reader (`semantics::icons`)
-/// all read a node by its tag, and the three must move together.
-///
-/// The public vocabulary is smaller than this list: one constructor per
-/// irreducible capability, several of which pick between two variants here — a
-/// `text` with a heading level is a `Heading`, a `.Decorative` `image` is an
-/// `Icon`, a `.Submit` `button` is a `Submit`, a `stack` with a role is a
-/// `Region`. The split is the renderer's, kept because each half lowers to a
-/// different element and takes a different reset.
-///
-/// Every element-producing variant ends in an `Events<C>` — the generic
-/// handlers and the `Measure` — which the browser wires and a snapshot ignores.
+// Internal node variants. Variant order is load-bearing across JS runtime and stylesheet resets.
 enum NodeKind<C> {
     Empty,
     Text(Prop<Str>),
@@ -441,18 +276,8 @@ enum NodeKind<C> {
     Drawing(Alt, Prop<Str>, fn(C, Scope) => Prop<Str>, [Style], [Shape<C>], Events<C>, fn(Builder, fn(Scope) => ()) => ()),
 }
 
-// --- Building the tree -------------------------------------------------------
-//
-// Each constructor takes one config struct, so a call reads `button({ label:
-// … })`: SPEC's type elision reads the literal's type off the parameter, and an
-// `Option` field left out of the literal is `.None`, which the constructor
-// reads as that field's default. Required fields are plain, non-`Option` — a
-// label, an `alt`, a `dest`, a `kind` — and that is where the accessibility
-// guarantee lives: you cannot leave one out. Behaviour is named `onX` handlers,
-// gathered from a config's generic ones into `Events` by `listen`.
+// Tree builder helpers.
 
-/// The generic handlers and the `Measure` a config carries, gathered into one
-/// `Events`.
 fn listen<C>(
     onHover: Option<fn(C, Bool) => ()>,
     onFocus: Option<fn(C, Bool) => ()>,
@@ -481,20 +306,15 @@ fn listen<C>(
     }
 }
 
-/// Where an element stands with the focus: the signal the platform writes as
-/// the focus moves, and whether moving the focus forward or back reaches it.
-/// Both left out is an element that keeps its default.
 struct Focus {
     signal: Option<Signal<Bool>>,
     order: Option<Prop<Bool>>,
 }
 
-/// The `Focus` a node with no `hasFocus` and no `isInFocusOrder` carries.
 fn noFocus(): Focus {
     Focus { signal: .None, order: .None }
 }
 
-/// The `Events` a node with no `onX` config carries — every handler unset.
 fn noEvents<C>(): Events<C> {
     Events {
         onHover: .None,
@@ -511,7 +331,6 @@ fn noEvents<C>(): Events<C> {
     }
 }
 
-/// A `Prop<Bool>` config field, defaulting to `false` when it was left out.
 fn orFalse(flag: Option<Prop<Bool>>): Prop<Bool> {
     match (flag) {
         .Some(prop) => prop,
@@ -519,7 +338,6 @@ fn orFalse(flag: Option<Prop<Bool>>): Prop<Bool> {
     }
 }
 
-/// A `Prop<Str>` config field, defaulting to the empty string — no hint at all.
 fn orBlank(text: Option<Prop<Str>>): Prop<Str> {
     match (text) {
         .Some(prop) => prop,
@@ -527,7 +345,6 @@ fn orBlank(text: Option<Prop<Str>>): Prop<Str> {
     }
 }
 
-/// A `[Style]` config field, defaulting to none.
 fn orNoStyles(styles: Option<[Style]>): [Style] {
     match (styles) {
         .Some(list) => list,
@@ -535,7 +352,6 @@ fn orNoStyles(styles: Option<[Style]>): [Style] {
     }
 }
 
-/// A `[Node<C>]` config field, defaulting to none.
 fn orNoChildren<C>(children: Option<[Node<C>]>): [Node<C>] {
     match (children) {
         .Some(list) => list,
@@ -543,81 +359,50 @@ fn orNoChildren<C>(children: Option<[Node<C>]>): [Node<C>] {
     }
 }
 
-/// Nothing at all.
-///
-/// The other arm of a one-armed `choose`, and what a component answers when it
-/// has nothing to show. It takes up no space and produces no element. Renamed
-/// from `nothing`.
+/// Renders nothing and produces no element.
 export fn empty<C>(): Node<C> {
     Node(.Empty)
 }
 
-/// A container. Arrangement lives in `styles`; give it a `role` and it *means*
-/// something — a landmark, a list, a table row, a labelled group.
-///
-/// This is the one container primitive. A column is a `stack` with a
-/// `Layout(.Column)` style, a row is `Layout(.Row)`, the layers case is
-/// `Layout(.Layers)`, and a region is a `stack` with a `role` — so `column`,
-/// `row` and `region` are gone, and the direction, the stacking and the meaning
-/// are all data.
+/// A container node with optional semantic `role` and layout `styles`.
 struct Stack<C> {
-    /// Arrangement, size, spacing, colour and borders — `Layout(.Row)` for a
-    /// row, `Layout(.Column)` for a column, `Layout(.Layers)` to stack.
+    /// Layout and visual styles (such as `Layout(.Row)`, `Layout(.Column)`, or `Layout(.Layers)`).
     export styles: [Style],
-    /// The nodes laid out inside, in order.
+    /// Child nodes laid out in order.
     export children: [Node<C>],
-    /// What the container *means* — a landmark, a list, a table row, a labelled
-    /// group. Left out, it is a plain box.
+    /// Accessibility role; omit for a plain container.
     export role: Option<Role>,
-    /// The name a reader hears for what the stack is: a group's summary, or
-    /// which of two navigation landmarks this one is. `aria-label` on the web.
-    /// Only a stack with a `role` takes one, because a plain or decorative box
-    /// is nothing a reader is told about (`label-without-role`).
+    /// Accessible name (`aria-label`). Requires `role`.
     export label: Option<Prop<Str>>,
-    /// Written only when `true`: announced as the current page, the field
-    /// `Button` and `Link` have. A breadcrumb's last step isn't a link.
+    /// Marks this container as the current page (`aria-current`) when `true`.
     export isCurrent: Option<Prop<Bool>>,
-    /// Hides the stack and everything in it from assistive technology: a
-    /// separator glyph, a caption that repeats a field's name. The subtree form
-    /// of `Image.alt: .Decorative`. A stack with a `role` takes none, because a
-    /// hidden element has nothing to announce (`decorative-with-role`).
+    /// Hides this subtree from assistive technology. Cannot be combined with `role`.
     export isDecorative: Option<Bool>,
-    /// `true` while this element has the focus. The platform writes it as the
-    /// focus moves, and writing `true` moves the focus here — the shape
-    /// `Field.selection` has. When the element unmounts with the focus, it is
-    /// written `false`.
+    /// Two-way focus signal: reflects focus state and moves focus here when set to `true`.
     export hasFocus: Option<Signal<Bool>>,
-    /// Whether moving the focus forward or back reaches this element. Left
-    /// out, its default. Out of the order, `hasFocus` still focuses it, which
-    /// is what roving focus needs.
+    /// Controls whether tab navigation reaches this element.
     export isInFocusOrder: Option<Prop<Bool>>,
-    /// Runs as the pointer enters this element (`true`) and as it leaves (`false`).
+    /// Called with `true` on pointer enter and `false` on leave.
     export onHover: Option<fn(C, Bool) => ()>,
-    /// Runs as focus moves into this element (`true`) and as it leaves (`false`).
+    /// Called with `true` on focus and `false` on blur.
     export onFocus: Option<fn(C, Bool) => ()>,
-    /// The offset this element's own scroll came to rest at.
+    /// Called with the element's scroll offset.
     export onScroll: Option<fn(C, ScrollOffset) => ()>,
-    /// A key pressed while focus is within this element.
+    /// Called on key press while focus is inside; return `true` to prevent default handling.
     export onKey: Option<fn(C, Key) => Bool>,
-    /// A press that lands anywhere outside this element — what dismisses an overlay.
+    /// Called on a press outside this element.
     export onPressOutside: Option<fn(C) => ()>,
-    /// The pointer pressed on this element. It captures the pointer, so the
-    /// moves and the release that follow reach this element wherever they land.
-    /// A press on a button inside it stays the button's until the pointer
-    /// moves, then becomes this element's drag. A field keeps its drag.
+    /// Called on pointer down; captures subsequent move and up events.
     export onPointerDown: Option<fn(C, PointerAt) => ()>,
-    /// The pointer moved over this element, or anywhere while it holds the press.
+    /// Called on pointer move over this element or while captured.
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
-    /// The pointer released over this element, or anywhere while it holds the press.
+    /// Called on pointer release over this element or while captured.
     export onPointerUp: Option<fn(C, PointerAt) => ()>,
-    /// Runs once the browser has laid this element out, with its bounds, and
-    /// again each time its width or height changes, for whatever reason.
+    /// Called on layout and whenever the element's size changes.
     export onResize: Option<fn(C, Bounds) => ()>,
-    /// Runs once the browser has laid this element out, with whether the
-    /// viewport shows at least the share of it `Visible` names, and again each
-    /// time that changes.
+    /// Called on layout and whenever viewport visibility crosses `Visible.share`.
     export onVisible: Option<Visible<C>>,
-    /// Lets `Measure.bounds` read where this element is.
+    /// Handle for reading this element's current `Bounds`.
     export measure: Option<Measure>,
 }
 
@@ -670,15 +455,9 @@ export fn stack<C>(config: Stack<C>): Node<C> {
     }
 }
 
-/// Empty space between two things. Left flexible it grows to push its siblings
-/// apart; given a `size` it is a fixed gap.
-///
-/// A grown or fixed empty box, so it is a child's share of the main axis rather
-/// than a margin — this vocabulary has no margins.
+/// Empty spacer box: flexible when `size` is `.None`, or fixed when `size` is set.
 struct Spacer {
-    /// A fixed gap when set; left out, the spacer grows to push its siblings
-    /// apart. `{}` is unit, not an empty struct, so an unsized spacer is
-    /// `spacer({ size: .None })`.
+    /// Fixed width and height; pass `.None` for a flexible spacer (`spacer({ size: .None })`).
     export size: Option<Length>,
 }
 
@@ -702,24 +481,13 @@ export fn spacer<C>(config: Spacer): Node<C> {
     }
 }
 
-/// Text. A run of characters, which a browser holds in a `<span>` of its own so
-/// that sibling texts are laid out one by one rather than run together. Give it
-/// a `headingLevel` and it becomes a heading in the document's outline, an
-/// `<h1>`–`<h6>` a reader navigates by.
-///
-/// The level is not a size: an unstyled heading is the size and weight of the
-/// text around it, and `styles` — which apply only when it is a heading — say
-/// the rest, the sheet dropping the size, weight and margins a browser paints on
-/// a heading by itself. Levels below one and above six clamp. This absorbs the
-/// old `heading` node.
+/// Text run, or a document heading (`h1`-`h6`) when `headingLevel` is set.
 struct Text {
-    /// The characters to show.
+    /// Text content to display.
     export content: Prop<Str>,
-    /// Set it and the text becomes a heading at this level (`1`–`6`, clamped)
-    /// in the document outline. Left out, it is ordinary text.
+    /// Heading level (`1`-`6`, clamped). Omit for ordinary text.
     export headingLevel: Option<Int>,
-    /// Applied only when this is a heading, to drop the size, weight and margins
-    /// a browser paints on one by itself.
+    /// Styles applied when `headingLevel` is set.
     export styles: Option<[Style]>,
 }
 
@@ -732,89 +500,51 @@ export fn text<C>(config: Text): Node<C> {
     }
 }
 
-/// Something to press, and what is drawn inside it.
+/// Pressable button with a required accessible `label`.
 ///
-/// The label is required because a reader announces a button with no accessible
-/// name as "button", and it stays the name however the children are drawn — the
-/// markup carries it as `aria-label`, so what a reader hears is never the
-/// glyphs. **A button with no children shows its label**, which is what makes a
-/// mark and a word one element rather than a row of two.
-///
-/// `onPress` runs for a tap, for Enter and for Space, and takes its context as a
-/// parameter since a lambda may not capture one. A `.Submit` button omits it —
-/// the enclosing form's `onSubmit` is its handler, and pressing this and Enter
-/// in a field both arrive there — and submits that form; every other button
-/// submits nothing, so a Cancel beside a Send stays a Cancel. This absorbs the
-/// old `submit` node.
-///
-/// The styles land on the button itself, which is what makes `On(.Hover, ...)`,
-/// `On(.Focus, ...)` and `On(.Disabled, ...)` fire. `isDisabled` takes the
-/// button out of the tab order and refuses the press before the handler is
-/// reached; `isExpanded` carries `aria-expanded` for a button that opens a menu
-/// or popover; `isCurrent` carries `aria-current` for the one in a set that is
-/// the current page. Each is announced, which is why it is a parameter and not
-/// a style, and each is written only when it is `true`.
+/// Displays `label` when `children` is omitted. Set `kind: .Some(.Submit)` to submit the enclosing `form`.
 struct Button<C> {
-    /// The accessible name, required. Stays what a reader hears however the
-    /// children are drawn, and shows in place of them when there are none.
+    /// Accessible name (`aria-label`), also displayed when `children` is omitted.
     export label: Prop<Str>,
-    /// Applied to the button itself, so `On(.Hover, ...)`, `On(.Focus, ...)`
-    /// and `On(.Disabled, ...)` fire.
+    /// Styles applied to the button element.
     export styles: [Style],
-    /// Drawn inside the button. Left out, the button shows its `label`.
+    /// Custom content inside the button. Omit to display `label`.
     export children: Option<[Node<C>]>,
-    /// Runs for a tap, for Enter and for Space, taking the context a lambda may
-    /// not capture. A `.Submit` button omits it — the form's `onSubmit` is its
-    /// handler.
+    /// Called on tap, Enter, or Space. Omitted for `.Submit` buttons.
     export onPress: Option<fn(C) => ()>,
-    /// `.Submit` submits the enclosing form; every other kind submits nothing.
-    /// Left out, an ordinary button.
+    /// `.Submit` submits the enclosing form; defaults to `.Button`.
     export kind: Option<ButtonKind>,
-    /// Written only when `true`: takes the button out of the tab order and
-    /// refuses the press before the handler is reached.
+    /// Disables activation and removes from tab order when `true`.
     export isDisabled: Option<Prop<Bool>>,
-    /// Written only when `true`: `aria-expanded` for a button that opens a menu
-    /// or popover.
+    /// Sets `aria-expanded` when `true`.
     export isExpanded: Option<Prop<Bool>>,
-    /// Written only when `true`: `aria-current` for the one in a set that is the
-    /// current page.
+    /// Sets `aria-current` when `true`.
     export isCurrent: Option<Prop<Bool>>,
-    /// `true` while this element has the focus. The platform writes it as the
-    /// focus moves, and writing `true` moves the focus here — the shape
-    /// `Field.selection` has. When the element unmounts with the focus, it is
-    /// written `false`.
+    /// Two-way focus signal: reflects focus state and moves focus here when set to `true`.
     export hasFocus: Option<Signal<Bool>>,
-    /// Whether moving the focus forward or back reaches this element. Left
-    /// out, its default. Out of the order, `hasFocus` still focuses it, which
-    /// is what roving focus needs.
+    /// Controls whether tab navigation reaches this element.
     export isInFocusOrder: Option<Prop<Bool>>,
-    /// Runs as the pointer enters this element (`true`) and as it leaves (`false`).
+    /// Called with `true` on pointer enter and `false` on leave.
     export onHover: Option<fn(C, Bool) => ()>,
-    /// Runs as focus moves into this element (`true`) and as it leaves (`false`).
+    /// Called with `true` on focus and `false` on blur.
     export onFocus: Option<fn(C, Bool) => ()>,
-    /// The offset this element's own scroll came to rest at.
+    /// Called with the element's scroll offset.
     export onScroll: Option<fn(C, ScrollOffset) => ()>,
-    /// A key pressed while focus is within this element.
+    /// Called on key press while focus is inside; return `true` to prevent default handling.
     export onKey: Option<fn(C, Key) => Bool>,
-    /// A press that lands anywhere outside this element — what dismisses an overlay.
+    /// Called on a press outside this element.
     export onPressOutside: Option<fn(C) => ()>,
-    /// The pointer pressed on this element. It captures the pointer, so the
-    /// moves and the release that follow reach this element wherever they land.
-    /// A press on a button inside it stays the button's until the pointer
-    /// moves, then becomes this element's drag. A field keeps its drag.
+    /// Called on pointer down; captures subsequent move and up events.
     export onPointerDown: Option<fn(C, PointerAt) => ()>,
-    /// The pointer moved over this element, or anywhere while it holds the press.
+    /// Called on pointer move over this element or while captured.
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
-    /// The pointer released over this element, or anywhere while it holds the press.
+    /// Called on pointer release over this element or while captured.
     export onPointerUp: Option<fn(C, PointerAt) => ()>,
-    /// Runs once the browser has laid this element out, with its bounds, and
-    /// again each time its width or height changes, for whatever reason.
+    /// Called on layout and whenever the element's size changes.
     export onResize: Option<fn(C, Bounds) => ()>,
-    /// Runs once the browser has laid this element out, with whether the
-    /// viewport shows at least the share of it `Visible` names, and again each
-    /// time that changes.
+    /// Called on layout and whenever viewport visibility crosses `Visible.share`.
     export onVisible: Option<Visible<C>>,
-    /// Lets `Measure.bounds` read where this element is.
+    /// Handle for reading this element's current `Bounds`.
     export measure: Option<Measure>,
 }
 
@@ -855,9 +585,6 @@ export fn button<C>(config: Button<C>): Node<C> {
     }
 }
 
-/// A public `onPress: fn(C) => ()` adapted to the runtime's `fn(C, Event) => ()`,
-/// which ignores the event. A button with no `onPress` gets one that does
-/// nothing, which is what a `.Submit`'s form-driven press wants.
 fn pressHandler<C>(onPress: Option<fn(C) => ()>): fn(C, Event) => () {
     match (onPress) {
         .Some(handler) => fn(c, _event) => handler(c),
@@ -865,67 +592,43 @@ fn pressHandler<C>(onPress: Option<fn(C) => ()>): fn(C, Event) => () {
     }
 }
 
-/// Somewhere to go. The destination is required — a reader announces a link by
-/// where it goes.
-///
-/// Set `onFollow` and a same-origin `dest` routes client-side: the anchor is a
-/// real `<a href>` (middle-click, ⌘-click, "open in new tab" and the status-bar
-/// preview all work), but a plain left-click runs `onFollow` in place of the
-/// browser's own navigation, and every modified click is left to the browser.
-/// Left out, it is a plain anchor. This absorbs the old `routeLink`; `ui/web`'s
-/// `routeLink` takes this same config and fills `onFollow` with a client-side
-/// `navigate`. `isCurrent` carries `aria-current` for the link to the page you
-/// are on.
+/// Navigation link (`<a href>`), with optional client-side routing via `onFollow`.
 export struct Link<C> {
-    /// Where the link goes — the `href`.
+    /// Destination URL (`href`).
     export dest: Prop<Str>,
-    /// Drawn inside the link.
+    /// Content rendered inside the link.
     export children: [Node<C>],
-    /// Applied to the anchor itself.
+    /// Styles applied to the anchor element.
     export styles: [Style],
-    /// Written only when `true`: `aria-current` for the link to the page you
-    /// are on.
+    /// Sets `aria-current` when `true`.
     export isCurrent: Option<Prop<Bool>>,
-    /// Runs on a plain left-click in place of the browser's navigation, given
-    /// the destination; modified clicks are left to the browser. Left out, a
-    /// plain anchor.
+    /// Intercepts plain left-clicks for client-side navigation; modified clicks follow the link normally.
     export onFollow: Option<fn(C, Str) => ()>,
-    /// `true` while this element has the focus. The platform writes it as the
-    /// focus moves, and writing `true` moves the focus here — the shape
-    /// `Field.selection` has. When the element unmounts with the focus, it is
-    /// written `false`.
+    /// Two-way focus signal: reflects focus state and moves focus here when set to `true`.
     export hasFocus: Option<Signal<Bool>>,
-    /// Whether moving the focus forward or back reaches this element. Left
-    /// out, its default. Out of the order, `hasFocus` still focuses it, which
-    /// is what roving focus needs.
+    /// Controls whether tab navigation reaches this element.
     export isInFocusOrder: Option<Prop<Bool>>,
-    /// Runs as the pointer enters this element (`true`) and as it leaves (`false`).
+    /// Called with `true` on pointer enter and `false` on leave.
     export onHover: Option<fn(C, Bool) => ()>,
-    /// Runs as focus moves into this element (`true`) and as it leaves (`false`).
+    /// Called with `true` on focus and `false` on blur.
     export onFocus: Option<fn(C, Bool) => ()>,
-    /// The offset this element's own scroll came to rest at.
+    /// Called with the element's scroll offset.
     export onScroll: Option<fn(C, ScrollOffset) => ()>,
-    /// A key pressed while focus is within this element.
+    /// Called on key press while focus is inside; return `true` to prevent default handling.
     export onKey: Option<fn(C, Key) => Bool>,
-    /// A press that lands anywhere outside this element — what dismisses an overlay.
+    /// Called on a press outside this element.
     export onPressOutside: Option<fn(C) => ()>,
-    /// The pointer pressed on this element. It captures the pointer, so the
-    /// moves and the release that follow reach this element wherever they land.
-    /// A press on a button inside it stays the button's until the pointer
-    /// moves, then becomes this element's drag. A field keeps its drag.
+    /// Called on pointer down; captures subsequent move and up events.
     export onPointerDown: Option<fn(C, PointerAt) => ()>,
-    /// The pointer moved over this element, or anywhere while it holds the press.
+    /// Called on pointer move over this element or while captured.
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
-    /// The pointer released over this element, or anywhere while it holds the press.
+    /// Called on pointer release over this element or while captured.
     export onPointerUp: Option<fn(C, PointerAt) => ()>,
-    /// Runs once the browser has laid this element out, with its bounds, and
-    /// again each time its width or height changes, for whatever reason.
+    /// Called on layout and whenever the element's size changes.
     export onResize: Option<fn(C, Bounds) => ()>,
-    /// Runs once the browser has laid this element out, with whether the
-    /// viewport shows at least the share of it `Visible` names, and again each
-    /// time that changes.
+    /// Called on layout and whenever viewport visibility crosses `Visible.share`.
     export onVisible: Option<Visible<C>>,
-    /// Lets `Measure.bounds` read where this element is.
+    /// Handle for reading this element's current `Bounds`.
     export measure: Option<Measure>,
 }
 
@@ -956,58 +659,35 @@ export fn link<C>(config: Link<C>): Node<C> {
     )
 }
 
-/// A picture, and what it is to a reader. `alt` is required — `.Decorative` for
-/// artwork a reader is told nothing about, or `.AccessibilityText(name)` for a
-/// picture that is the content and carries the name a reader hears in its place.
-///
-/// `.Decorative` is what used to be `icon`: the `source` is inline `<svg>`
-/// artwork, read at compile time and drawn in the element's own `Foreground`,
-/// so `currentColor` follows the text beside it and a theme switch recolours it
-/// for nothing. `.AccessibilityText` is what used to be `image`: the `source`
-/// is an address the browser fetches.
-///
-/// The styles land on the picture itself, the rule `button` and `field` follow:
-/// sizing it, shaping it with `AspectRatio` and rounding it with `Radius` are
-/// things only the picture can be told.
+/// Image or inline decorative SVG icon, distinguished by `alt`.
 struct Image<C> {
-    /// Where the picture comes from — inline `<svg>` read at compile time for a
-    /// `.Decorative` picture, an address the browser fetches for
-    /// `.AccessibilityText`.
+    /// Inline `<svg>` source for `.Decorative`, or an image URL for `.AccessibilityText`.
     export source: Prop<Str>,
-    /// What the picture is to a reader, required. `.Decorative` for artwork a
-    /// reader is told nothing about, `.AccessibilityText(name)` for a picture
-    /// that is the content and carries the name a reader hears in its place.
+    /// Required accessibility role: `.Decorative` or `.AccessibilityText(name)`.
     export alt: Alt,
-    /// Applied to the picture — size it, shape it with `AspectRatio`, round it
-    /// with `Radius`.
+    /// Styles applied to the image element.
     export styles: [Style],
-    /// Runs as the pointer enters this element (`true`) and as it leaves (`false`).
+    /// Called with `true` on pointer enter and `false` on leave.
     export onHover: Option<fn(C, Bool) => ()>,
-    /// Runs as focus moves into this element (`true`) and as it leaves (`false`).
+    /// Called with `true` on focus and `false` on blur.
     export onFocus: Option<fn(C, Bool) => ()>,
-    /// The offset this element's own scroll came to rest at.
+    /// Called with the element's scroll offset.
     export onScroll: Option<fn(C, ScrollOffset) => ()>,
-    /// A key pressed while focus is within this element.
+    /// Called on key press while focus is inside; return `true` to prevent default handling.
     export onKey: Option<fn(C, Key) => Bool>,
-    /// A press that lands anywhere outside this element — what dismisses an overlay.
+    /// Called on a press outside this element.
     export onPressOutside: Option<fn(C) => ()>,
-    /// The pointer pressed on this element. It captures the pointer, so the
-    /// moves and the release that follow reach this element wherever they land.
-    /// A press on a button inside it stays the button's until the pointer
-    /// moves, then becomes this element's drag. A field keeps its drag.
+    /// Called on pointer down; captures subsequent move and up events.
     export onPointerDown: Option<fn(C, PointerAt) => ()>,
-    /// The pointer moved over this element, or anywhere while it holds the press.
+    /// Called on pointer move over this element or while captured.
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
-    /// The pointer released over this element, or anywhere while it holds the press.
+    /// Called on pointer release over this element or while captured.
     export onPointerUp: Option<fn(C, PointerAt) => ()>,
-    /// Runs once the browser has laid this element out, with its bounds, and
-    /// again each time its width or height changes, for whatever reason.
+    /// Called on layout and whenever the element's size changes.
     export onResize: Option<fn(C, Bounds) => ()>,
-    /// Runs once the browser has laid this element out, with whether the
-    /// viewport shows at least the share of it `Visible` names, and again each
-    /// time that changes.
+    /// Called on layout and whenever viewport visibility crosses `Visible.share`.
     export onVisible: Option<Visible<C>>,
-    /// Lets `Measure.bounds` read where this element is.
+    /// Handle for reading this element's current `Bounds`.
     export measure: Option<Measure>,
 }
 
@@ -1033,37 +713,23 @@ export fn image<C>(config: Image<C>): Node<C> {
     }
 }
 
-/// What `drawing` takes.
+/// Configuration for [`drawing`].
 struct Drawing<C> {
-    /// What the drawing is to a reader, required. `.Decorative` for one a
-    /// reader is told nothing about, `.AccessibilityText(name)` for one that
-    /// is the content.
+    /// Required accessibility role: `.Decorative` or `.AccessibilityText(name)`.
     export alt: Alt,
-    /// The width and height of the drawing's own units. The shapes are laid
-    /// out in them, and the drawing stretches them over its box.
+    /// Coordinate space `(width, height)` stretched across the drawing's box.
     export size: Prop<(Float, Float)>,
-    /// Applied to the drawing. Size it here: it fills the box they give it.
+    /// Styles applied to the drawing box.
     export styles: [Style],
-    /// What it shows, in order, each one over the ones before it.
+    /// Shapes rendered in paint order.
     export shapes: [Shape<C>],
-    /// The pointer moved over the drawing, or anywhere while it holds the
-    /// press. Its `x` and `y` are in the drawing's own units, so they map
-    /// straight back to the data. A document with no layout, like
-    /// `platform/effect/testing`'s `render`, takes the drawing's box to span
-    /// its units, so the point a test moves to is the point the handler hears.
+    /// Called on pointer move with `x` and `y` in the drawing's coordinate units.
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
-    /// Runs once the browser has laid the drawing out, with its bounds in CSS
-    /// pixels, and again each time its width or height changes: what decides
-    /// how many labels fit along an axis.
+    /// Called on layout and whenever the drawing's CSS pixel bounds change.
     export onResize: Option<fn(C, Bounds) => ()>,
 }
 
-/// A picture built from shapes, so its geometry can come from data.
-///
-/// The shapes are `ui/shape`'s, in units of the drawing's own: `size` is how
-/// wide and tall those units span, and the drawing stretches them over the
-/// box its styles give it. A labelled shape joins the focus order, read by its
-/// label.
+/// Vector drawing built from `ui/shape` primitives in its own coordinate space.
 ///
 /// ```buri
 /// from "ui/node" import * as ui;
@@ -1110,11 +776,7 @@ export fn drawing<C>(config: Drawing<C>): Node<C> {
     Node(.Drawing(config.alt, box, artwork, config.styles, shapes, events, lay))
 }
 
-/// Puts `shape` under the open element the way a browser holds it: an element
-/// per shape, and an `each`'s rows reconciled by key, so a row whose key stays
-/// keeps its elements and the focus on them. Each element holds its SVG as its
-/// text, and `repaint` runs whenever that changes. A labelled shape is a stop
-/// in the focus order, named by its label.
+// Mounts shape elements under the open drawing and triggers `repaint` on updates.
 fn layShape<C>(builder: Builder, repaint: fn(Scope) => (), shape: Shape<C>): () {
     shape.lay(
         fn(name, svg, label, onFocus, inner) => {
@@ -1148,8 +810,6 @@ fn layShape<C>(builder: Builder, repaint: fn(Scope) => (), shape: Shape<C>): () 
     )
 }
 
-/// The `<svg>` a drawing of `inner` is, read through `ctx`: what the scene
-/// carries, the way it carries an icon's artwork.
 fn framed(ctx: Scope, box: Prop<Str>, inner: Str): Str {
     str.format(
         ctx,
@@ -1157,102 +817,55 @@ fn framed(ctx: Scope, box: Prop<Str>, inner: Str): Str {
     )
 }
 
-/// A decorative picture's source is inline artwork the compiler reads, so it is
-/// written out as a constant `<svg>`. A source that is not a constant is refused
-/// by `semantics::icons` before this runs, so reading it reads the constant and
-/// subscribes to nothing.
 fn artworkOf(source: Prop<Str>): Str {
     source.read(rootScope())
 }
 
-/// Somewhere to type, and what it is for. The one text-input primitive: a line,
-/// several lines, a secret, an address, a number or a query, picked by `kind`.
-/// A slider is not one of these — its value is a number, not text — so it is its
-/// own node, `slider`.
-///
-/// The label is required: an unlabelled input is the commonest accessibility
-/// failure there is, and unlike a missing `alt` it has no visual fallback. There
-/// is no change event — the field binds to a `Signal`, so what the reader types
-/// lands in the signal and whatever writes the signal lands in the field.
-///
-/// **Two style lists, because a labelled control is two boxes.** `styles` land
-/// on the input — the thing a reader focuses and a browser disables. `around`
-/// lands on the label the input and its text are wrapped in, the box a
-/// surrounding stack lays out: `Grow`, `Shrink`, `AlignSelf` and `Width` belong
-/// there.
-///
-/// `isInvalid` carries `aria-invalid` and puts the input in `State::Invalid`;
-/// `isDisabled` refuses what a reader types and puts it in `State::Disabled`.
-/// `hint` is the sample value inside the empty box — `aria-placeholder`-shaped,
-/// announced after the name, gone the moment there is a value — never a
-/// substitute for the required label.
+/// Text input control bound two-way to a `Signal<Str>`.
 struct Field<C> {
-    /// The accessible name, required — an unlabelled input has no visual
-    /// fallback the way a missing `alt` does.
+    /// Required accessible label.
     export label: Prop<Str>,
-    /// What the field is for — a line, several lines, a secret, an address, a
-    /// number or a query — which picks the keyboard and the validation.
+    /// Input kind controlling keyboard and browser validation.
     export kind: FieldKind,
-    /// The two-way binding: what the reader types lands here, and whatever
-    /// writes this lands in the field. There is no change event.
+    /// Two-way bound text value.
     export value: Signal<Str>,
-    /// The caret and the selection, as an `(anchor, focus)` pair of offsets into
-    /// the text — the DOM's `selectionStart`/`selectionEnd`. The two are equal
-    /// for a plain caret and differ for a selection. The platform writes it as
-    /// the reader moves, and writing it back moves the caret or selects a span
-    /// (`setSelectionRange`), which is how an editor writes ahead of the caret or
-    /// replaces what is selected. Left out, the field keeps none.
+    /// Optional two-way `(anchor, focus)` caret and selection offsets.
     export selection: Option<Signal<(Int, Int)>>,
-    /// Applied to the input — the thing a reader focuses and a browser disables.
+    /// Styles applied to the input element.
     export styles: [Style],
-    /// The sample value shown in the empty box, gone the moment there is a
-    /// value. Never a substitute for the label.
+    /// Placeholder text shown while the input is empty.
     export hint: Option<Prop<Str>>,
-    /// Applied to the label the input and its text are wrapped in — where
-    /// `Grow`, `Shrink`, `AlignSelf` and `Width` belong.
+    /// Styles applied to the outer `<label>` wrapper.
     export around: Option<[Style]>,
-    /// Written only when `true`: `aria-invalid`, and puts the input in
-    /// `State::Invalid`.
+    /// Sets `aria-invalid` and `State::Invalid` when `true`.
     export isInvalid: Option<Prop<Bool>>,
-    /// Written only when `true`: refuses what a reader types and puts the input
-    /// in `State::Disabled`.
+    /// Disables editing and sets `State::Disabled` when `true`.
     export isDisabled: Option<Prop<Bool>>,
-    /// `true` while this element has the focus. The platform writes it as the
-    /// focus moves, and writing `true` moves the focus here — the shape
-    /// `Field.selection` has. When the element unmounts with the focus, it is
-    /// written `false`.
+    /// Two-way focus signal: reflects focus state and moves focus here when set to `true`.
     export hasFocus: Option<Signal<Bool>>,
-    /// Whether moving the focus forward or back reaches this element. Left
-    /// out, its default. Out of the order, `hasFocus` still focuses it, which
-    /// is what roving focus needs.
+    /// Controls whether tab navigation reaches this element.
     export isInFocusOrder: Option<Prop<Bool>>,
-    /// Runs as the pointer enters this element (`true`) and as it leaves (`false`).
+    /// Called with `true` on pointer enter and `false` on leave.
     export onHover: Option<fn(C, Bool) => ()>,
-    /// Runs as focus moves into this element (`true`) and as it leaves (`false`).
+    /// Called with `true` on focus and `false` on blur.
     export onFocus: Option<fn(C, Bool) => ()>,
-    /// The offset this element's own scroll came to rest at.
+    /// Called with the element's scroll offset.
     export onScroll: Option<fn(C, ScrollOffset) => ()>,
-    /// A key pressed while focus is within this element.
+    /// Called on key press while focus is inside; return `true` to prevent default handling.
     export onKey: Option<fn(C, Key) => Bool>,
-    /// A press that lands anywhere outside this element — what dismisses an overlay.
+    /// Called on a press outside this element.
     export onPressOutside: Option<fn(C) => ()>,
-    /// The pointer pressed on this element. It captures the pointer, so the
-    /// moves and the release that follow reach this element wherever they land.
-    /// A press on a button inside it stays the button's until the pointer
-    /// moves, then becomes this element's drag. A field keeps its drag.
+    /// Called on pointer down; captures subsequent move and up events.
     export onPointerDown: Option<fn(C, PointerAt) => ()>,
-    /// The pointer moved over this element, or anywhere while it holds the press.
+    /// Called on pointer move over this element or while captured.
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
-    /// The pointer released over this element, or anywhere while it holds the press.
+    /// Called on pointer release over this element or while captured.
     export onPointerUp: Option<fn(C, PointerAt) => ()>,
-    /// Runs once the browser has laid this element out, with its bounds, and
-    /// again each time its width or height changes, for whatever reason.
+    /// Called on layout and whenever the element's size changes.
     export onResize: Option<fn(C, Bounds) => ()>,
-    /// Runs once the browser has laid this element out, with whether the
-    /// viewport shows at least the share of it `Visible` names, and again each
-    /// time that changes.
+    /// Called on layout and whenever viewport visibility crosses `Visible.share`.
     export onVisible: Option<Visible<C>>,
-    /// Lets `Measure.bounds` read where this element is.
+    /// Handle for reading this element's current `Bounds`.
     export measure: Option<Measure>,
 }
 
@@ -1287,76 +900,49 @@ export fn field<C>(config: Field<C>): Node<C> {
     )
 }
 
-/// A number picked off a track, between a smallest and a largest, in steps of a
-/// size. The numeric control split out of the old `FieldKind.Range`.
-///
-/// A slider shares no text-input behaviour — no placeholder, no keyboard kind,
-/// no text value — so it binds a `Signal<Float>` rather than dressing a `field`
-/// up as something it is not. `min` and `max` are required because a reader is
-/// told the range it is dragging inside; `step` is what an arrow key moves by,
-/// and defaults to a continuous track when left out. The label is required for a
-/// `field`'s reason.
-///
-/// The thumb sits where a browser puts it: on the track and on the nearest step
-/// from `min`, and in the middle for a value that isn't a number. The signal
-/// keeps the number the program wrote.
+/// Numeric range slider bound two-way to a `Signal<Float>`.
 struct Slider<C> {
-    /// The accessible name, required for a `field`'s reason.
+    /// Required accessible label.
     export label: Prop<Str>,
-    /// The two-way binding to the number picked off the track.
+    /// Two-way bound numeric value.
     export value: Signal<Float>,
-    /// The smallest value the track allows, required — a reader is told the
-    /// range being dragged inside.
+    /// Minimum allowed value.
     export min: Float,
-    /// The largest value the track allows, required.
+    /// Maximum allowed value.
     export max: Float,
-    /// Applied to the slider.
+    /// Styles applied to the slider control.
     export styles: [Style],
-    /// Applied to the `<label>` the track and its text are wrapped in — where
-    /// `Grow`, `Shrink`, `AlignSelf` and `Width` belong, the way a `field`'s and
-    /// a `toggle`'s `around` does.
+    /// Styles applied to the outer `<label>` wrapper.
     export around: Option<[Style]>,
-    /// What an arrow key moves by. Left out, a continuous track.
+    /// Step increment for keyboard and dragging; omit for continuous movement.
     export step: Option<Float>,
-    /// Written only when `true`: takes the slider out of the tab order and
-    /// refuses input.
+    /// Disables input and removes from tab order when `true`.
     export isDisabled: Option<Prop<Bool>>,
-    /// `true` while this element has the focus. The platform writes it as the
-    /// focus moves, and writing `true` moves the focus here — the shape
-    /// `Field.selection` has. When the element unmounts with the focus, it is
-    /// written `false`.
+    /// Two-way focus signal: reflects focus state and moves focus here when set to `true`.
     export hasFocus: Option<Signal<Bool>>,
-    /// Whether moving the focus forward or back reaches this element. Left
-    /// out, its default. Out of the order, `hasFocus` still focuses it, which
-    /// is what roving focus needs.
+    /// Controls whether tab navigation reaches this element.
     export isInFocusOrder: Option<Prop<Bool>>,
-    /// Runs as the pointer enters this element (`true`) and as it leaves (`false`).
+    /// Called with `true` on pointer enter and `false` on leave.
     export onHover: Option<fn(C, Bool) => ()>,
-    /// Runs as focus moves into this element (`true`) and as it leaves (`false`).
+    /// Called with `true` on focus and `false` on blur.
     export onFocus: Option<fn(C, Bool) => ()>,
-    /// The offset this element's own scroll came to rest at.
+    /// Called with the element's scroll offset.
     export onScroll: Option<fn(C, ScrollOffset) => ()>,
-    /// A key pressed while focus is within this element.
+    /// Called on key press while focus is inside; return `true` to prevent default handling.
     export onKey: Option<fn(C, Key) => Bool>,
-    /// A press that lands anywhere outside this element — what dismisses an overlay.
+    /// Called on a press outside this element.
     export onPressOutside: Option<fn(C) => ()>,
-    /// The pointer pressed on this element. It captures the pointer, so the
-    /// moves and the release that follow reach this element wherever they land.
-    /// A press on a button inside it stays the button's until the pointer
-    /// moves, then becomes this element's drag. A field keeps its drag.
+    /// Called on pointer down; captures subsequent move and up events.
     export onPointerDown: Option<fn(C, PointerAt) => ()>,
-    /// The pointer moved over this element, or anywhere while it holds the press.
+    /// Called on pointer move over this element or while captured.
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
-    /// The pointer released over this element, or anywhere while it holds the press.
+    /// Called on pointer release over this element or while captured.
     export onPointerUp: Option<fn(C, PointerAt) => ()>,
-    /// Runs once the browser has laid this element out, with its bounds, and
-    /// again each time its width or height changes, for whatever reason.
+    /// Called on layout and whenever the element's size changes.
     export onResize: Option<fn(C, Bounds) => ()>,
-    /// Runs once the browser has laid this element out, with whether the
-    /// viewport shows at least the share of it `Visible` names, and again each
-    /// time that changes.
+    /// Called on layout and whenever viewport visibility crosses `Visible.share`.
     export onVisible: Option<Visible<C>>,
-    /// Lets `Measure.bounds` read where this element is.
+    /// Handle for reading this element's current `Bounds`.
     export measure: Option<Measure>,
 }
 
@@ -1390,71 +976,47 @@ export fn slider<C>(config: Slider<C>): Node<C> {
     )
 }
 
-/// Something with two states, what it looks like, and what it is for.
-///
-/// Binds to a `Signal<Bool>`, for the reason a field binds to a signal. The kind
-/// picks the mark the control draws inside itself — a tick for a `Checkbox`, a
-/// thumb that moves for a `Switch` — so a toggle needs no children and there is
-/// no way to leave one unmarked.
-///
-/// The two style lists are a field's: `styles` land on the box, so
-/// `On(.Checked, ...)` is the box being on, and `around` lands on the label the
-/// box and its text are wrapped in. The mark is drawn in the box's `Foreground`.
-/// `isInvalid` and `isDisabled` mean what a field's do.
+/// Boolean checkbox or switch bound two-way to a `Signal<Bool>`.
 struct Toggle<C> {
-    /// The accessible name, required for a `field`'s reason.
+    /// Required accessible label.
     export label: Prop<Str>,
-    /// What the control looks like and which mark it draws — a tick for a
-    /// `.Checkbox`, a moving thumb for a `.Switch`.
+    /// Visual and accessible kind (`.Checkbox` or `.Switch`).
     export kind: ToggleKind,
-    /// The two-way binding to the toggle's state: on while it holds `true`.
+    /// Two-way bound state (`true` when checked/on).
     export isOn: Signal<Bool>,
-    /// Applied to the box, so `On(.Checked, ...)` is the box being on.
+    /// Styles applied to the toggle box (`On(.Checked, ...)` matches when on).
     export styles: [Style],
-    /// Applied to the label the box and its text are wrapped in.
+    /// Styles applied to the outer `<label>` wrapper.
     export around: Option<[Style]>,
-    /// Written only when `true`: `aria-invalid`, and puts the box in
-    /// `State::Invalid`.
+    /// Sets `aria-invalid` and `State::Invalid` when `true`.
     export isInvalid: Option<Prop<Bool>>,
-    /// Written only when `true`: refuses the toggle and puts the box in
-    /// `State::Disabled`.
+    /// Disables toggling and sets `State::Disabled` when `true`.
     export isDisabled: Option<Prop<Bool>>,
-    /// `true` while this element has the focus. The platform writes it as the
-    /// focus moves, and writing `true` moves the focus here — the shape
-    /// `Field.selection` has. When the element unmounts with the focus, it is
-    /// written `false`.
+    /// Two-way focus signal: reflects focus state and moves focus here when set to `true`.
     export hasFocus: Option<Signal<Bool>>,
-    /// Whether moving the focus forward or back reaches this element. Left
-    /// out, its default. Out of the order, `hasFocus` still focuses it, which
-    /// is what roving focus needs.
+    /// Controls whether tab navigation reaches this element.
     export isInFocusOrder: Option<Prop<Bool>>,
-    /// Runs as the pointer enters this element (`true`) and as it leaves (`false`).
+    /// Called with `true` on pointer enter and `false` on leave.
     export onHover: Option<fn(C, Bool) => ()>,
-    /// Runs as focus moves into this element (`true`) and as it leaves (`false`).
+    /// Called with `true` on focus and `false` on blur.
     export onFocus: Option<fn(C, Bool) => ()>,
-    /// The offset this element's own scroll came to rest at.
+    /// Called with the element's scroll offset.
     export onScroll: Option<fn(C, ScrollOffset) => ()>,
-    /// A key pressed while focus is within this element.
+    /// Called on key press while focus is inside; return `true` to prevent default handling.
     export onKey: Option<fn(C, Key) => Bool>,
-    /// A press that lands anywhere outside this element — what dismisses an overlay.
+    /// Called on a press outside this element.
     export onPressOutside: Option<fn(C) => ()>,
-    /// The pointer pressed on this element. It captures the pointer, so the
-    /// moves and the release that follow reach this element wherever they land.
-    /// A press on a button inside it stays the button's until the pointer
-    /// moves, then becomes this element's drag. A field keeps its drag.
+    /// Called on pointer down; captures subsequent move and up events.
     export onPointerDown: Option<fn(C, PointerAt) => ()>,
-    /// The pointer moved over this element, or anywhere while it holds the press.
+    /// Called on pointer move over this element or while captured.
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
-    /// The pointer released over this element, or anywhere while it holds the press.
+    /// Called on pointer release over this element or while captured.
     export onPointerUp: Option<fn(C, PointerAt) => ()>,
-    /// Runs once the browser has laid this element out, with its bounds, and
-    /// again each time its width or height changes, for whatever reason.
+    /// Called on layout and whenever the element's size changes.
     export onResize: Option<fn(C, Bounds) => ()>,
-    /// Runs once the browser has laid this element out, with whether the
-    /// viewport shows at least the share of it `Visible` names, and again each
-    /// time that changes.
+    /// Called on layout and whenever viewport visibility crosses `Visible.share`.
     export onVisible: Option<Visible<C>>,
-    /// Lets `Measure.bounds` read where this element is.
+    /// Handle for reading this element's current `Bounds`.
     export measure: Option<Measure>,
 }
 
@@ -1487,51 +1049,35 @@ export fn toggle<C>(config: Toggle<C>): Node<C> {
     )
 }
 
-/// A group of controls you submit.
-///
-/// A widget rather than a role, because submitting is behaviour: pressing Enter
-/// in a field inside one runs `onSubmit`. That is why `Role` has no `Form`.
-///
-/// **Put a `.Submit` button in it.** Enter is the platform's own dispatch, and
-/// its rule comes with it: a form is submitted implicitly through its submit
-/// button, and a form with none is submitted only while it holds exactly one
-/// field. So a form of one field works either way, and a form of two that ends
-/// in an ordinary `button` discards the keypress.
+/// Form container that handles submission via `.Submit` buttons or Enter in fields.
 struct Form<C> {
-    /// Runs when the form is submitted — by a `.Submit` button or by Enter in a
-    /// field inside it.
+    /// Called when the form is submitted.
     export onSubmit: fn(C) => (),
-    /// The controls in the form. Put a `.Submit` button among them.
+    /// Form controls. Include a `.Submit` button when there are multiple fields.
     export children: [Node<C>],
-    /// Applied to the form.
+    /// Styles applied to the form element.
     export styles: [Style],
-    /// Runs as the pointer enters this element (`true`) and as it leaves (`false`).
+    /// Called with `true` on pointer enter and `false` on leave.
     export onHover: Option<fn(C, Bool) => ()>,
-    /// Runs as focus moves into this element (`true`) and as it leaves (`false`).
+    /// Called with `true` on focus and `false` on blur.
     export onFocus: Option<fn(C, Bool) => ()>,
-    /// The offset this element's own scroll came to rest at.
+    /// Called with the element's scroll offset.
     export onScroll: Option<fn(C, ScrollOffset) => ()>,
-    /// A key pressed while focus is within this element.
+    /// Called on key press while focus is inside; return `true` to prevent default handling.
     export onKey: Option<fn(C, Key) => Bool>,
-    /// A press that lands anywhere outside this element — what dismisses an overlay.
+    /// Called on a press outside this element.
     export onPressOutside: Option<fn(C) => ()>,
-    /// The pointer pressed on this element. It captures the pointer, so the
-    /// moves and the release that follow reach this element wherever they land.
-    /// A press on a button inside it stays the button's until the pointer
-    /// moves, then becomes this element's drag. A field keeps its drag.
+    /// Called on pointer down; captures subsequent move and up events.
     export onPointerDown: Option<fn(C, PointerAt) => ()>,
-    /// The pointer moved over this element, or anywhere while it holds the press.
+    /// Called on pointer move over this element or while captured.
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
-    /// The pointer released over this element, or anywhere while it holds the press.
+    /// Called on pointer release over this element or while captured.
     export onPointerUp: Option<fn(C, PointerAt) => ()>,
-    /// Runs once the browser has laid this element out, with its bounds, and
-    /// again each time its width or height changes, for whatever reason.
+    /// Called on layout and whenever the element's size changes.
     export onResize: Option<fn(C, Bounds) => ()>,
-    /// Runs once the browser has laid this element out, with whether the
-    /// viewport shows at least the share of it `Visible` names, and again each
-    /// time that changes.
+    /// Called on layout and whenever viewport visibility crosses `Visible.share`.
     export onVisible: Option<Visible<C>>,
-    /// Lets `Measure.bounds` read where this element is.
+    /// Handle for reading this element's current `Bounds`.
     export measure: Option<Measure>,
 }
 
@@ -1552,78 +1098,45 @@ export fn form<C>(config: Form<C>): Node<C> {
     Node(.Form(submitHandler(config.onSubmit), config.styles, config.children, events))
 }
 
-/// A public `onSubmit: fn(C) => ()` adapted to the runtime's `fn(C, Event) => ()`,
-/// which ignores the event.
 fn submitHandler<C>(onSubmit: fn(C) => ()): fn(C, Event) => () {
     fn(c, _event) => onSubmit(c)
 }
 
-/// A panel over the page, and the signal that opens and shuts it.
+/// Modal dialog panel controlled by a two-way `isOpen` signal.
 ///
-/// A widget rather than a stack with a pin, because a modal needs three things
-/// from the platform that no style can say: the page behind it must stop
-/// scrolling, what is behind must go inert, and the focus must stay inside. A
-/// browser gives all three to a `<dialog>` opened with `showModal`, along with
-/// the top layer and the Escape key, and gives a `<div>` none of them.
-///
-/// **`isOpen` is writable because the platform writes it.** Escape shuts the
-/// dialog without asking, so a `Prop` would leave the program holding a panel
-/// the reader can no longer see. Write `true` to open it and `false` to shut it;
-/// the browser writes `false` back when it shuts one itself. To dismiss it on a
-/// press outside the panel, set `onPressOutside` and write it shut there.
-///
-/// The label is the accessible name, the rule `button`'s label follows. `styles`
-/// land on the panel; **`scrimStyles` land on the scrim**, a box over the whole
-/// viewport that holds the panel, black at half strength and centring it by
-/// default. A tint, a `BackdropBlur`, an `Opacity` that fades the panel too,
-/// and an arrangement that moves the panel all draw the same in a browser and
-/// in a picture.
-///
-/// Shut, it draws nothing and what is inside it is out of reach. Open, it is
-/// pinned to the viewport, so like every pin it never decides how tall a page
-/// is. One inside a shut dialog or a shut `disclosure` stays shut whatever
-/// `isOpen` holds, and opens when what holds it does.
+/// Traps focus, locks background scrolling, and writes `false` to `isOpen` when closed via Escape.
 struct Dialog<C> {
-    /// The two-way binding that opens and shuts it: Open while it holds `true`.
-    /// Writable because the platform writes it — the browser writes `false`
-    /// back when Escape shuts the dialog.
+    /// Two-way open state (`true` when shown; updated to `false` on Escape).
     export isOpen: Signal<Bool>,
-    /// The accessible name, the rule `button`'s label follows.
+    /// Required accessible name for the dialog.
     export label: Prop<Str>,
-    /// What the panel holds.
+    /// Panel contents.
     export children: [Node<C>],
-    /// Applied to the panel.
+    /// Styles applied to the dialog panel.
     export styles: [Style],
-    /// Applied to the scrim that holds the panel, after its own black at half
-    /// strength and the arrangement that centres the panel.
+    /// Additional styles applied to the viewport scrim behind the panel.
     export scrimStyles: Option<[Style]>,
-    /// Runs as the pointer enters this element (`true`) and as it leaves (`false`).
+    /// Called with `true` on pointer enter and `false` on leave.
     export onHover: Option<fn(C, Bool) => ()>,
-    /// Runs as focus moves into this element (`true`) and as it leaves (`false`).
+    /// Called with `true` on focus and `false` on blur.
     export onFocus: Option<fn(C, Bool) => ()>,
-    /// The offset this element's own scroll came to rest at.
+    /// Called with the element's scroll offset.
     export onScroll: Option<fn(C, ScrollOffset) => ()>,
-    /// A key pressed while focus is within this element.
+    /// Called on key press while focus is inside; return `true` to prevent default handling.
     export onKey: Option<fn(C, Key) => Bool>,
-    /// A press that lands anywhere outside this element — what dismisses an overlay.
+    /// Called on a press outside the panel.
     export onPressOutside: Option<fn(C) => ()>,
-    /// The pointer pressed on this element. It captures the pointer, so the
-    /// moves and the release that follow reach this element wherever they land.
-    /// A press on a button inside it stays the button's until the pointer
-    /// moves, then becomes this element's drag. A field keeps its drag.
+    /// Called on pointer down; captures subsequent move and up events.
     export onPointerDown: Option<fn(C, PointerAt) => ()>,
-    /// The pointer moved over this element, or anywhere while it holds the press.
+    /// Called on pointer move over this element or while captured.
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
-    /// The pointer released over this element, or anywhere while it holds the press.
+    /// Called on pointer release over this element or while captured.
     export onPointerUp: Option<fn(C, PointerAt) => ()>,
-    /// Runs once the browser has laid this element out, with its bounds, and
-    /// again each time its width or height changes, for whatever reason.
+    /// Called on layout and whenever the element's size changes.
     export onResize: Option<fn(C, Bounds) => ()>,
-    /// Runs once the browser has laid this element out, with whether the
-    /// viewport shows at least the share of it `Visible` names, and again each
-    /// time that changes.
+    /// Called on layout and whenever viewport visibility crosses `Visible.share`.
     export onVisible: Option<Visible<C>>,
-    /// Lets `Measure.bounds` read where this element is.
+    /// Handle for reading this element's current `Bounds`.
     export measure: Option<Measure>,
 }
 
@@ -1653,78 +1166,45 @@ export fn dialog<C>(config: Dialog<C>): Node<C> {
     )
 }
 
-/// One choice among a few, styled. The one choice primitive (was `radioGroup`).
-///
-/// `.Radio` lands real radios — one tab stop, the arrow keys that *move and
-/// select*, `aria-checked` and the roving `tabindex`, all the browser's own the
-/// moment the options are `<input type="radio">` in a `role="radiogroup"`. The
-/// other `ChoiceStyle`s draw the same accessible model as a segmented control, a
-/// menu or a native select. One primitive on the choice axis, styled — the way
-/// `field(kind)` is one input primitive — rather than a node per style.
-///
-/// `label` is the group's accessible name, required for the reason every
-/// widget's label is. `options` is one `(key, content)` per choice: the key is
-/// what the signal holds when that option is picked, and the content is any node
-/// drawn beside it, not just a caption. `value` holds the selected key — the
-/// option whose key equals it is the checked one, and picking another writes its
-/// key back, so two-way binding replaces a change event. A key the signal holds
-/// that no option carries checks nothing, which is an unset choice.
-///
-/// `styles` land on the group, the box a surrounding stack lays out. `style`
-/// picks the shape and defaults to `.Radio`.
+/// Single-choice picker bound two-way to a `Signal<Str>`.
 struct Picker<C> {
-    /// The group's accessible name, required for a widget's reason.
+    /// Required accessible group label.
     export label: Prop<Str>,
-    /// The choices — one `(key, content)` pair per choice. The key is what the
-    /// signal holds when that option is picked; the content is any node drawn
-    /// beside it, not just a caption.
+    /// Available choices as `(key, content)` pairs.
     export options: [(Str, Node<C>)],
-    /// The two-way binding holding the selected key: the option whose key
-    /// equals it is checked, and picking another writes its key back. A key no
-    /// option carries is an unset choice.
+    /// Two-way bound key of the selected option (unmatched keys leave nothing selected).
     export value: Signal<Str>,
-    /// Applied to the group.
+    /// Styles applied to the picker group.
     export styles: [Style],
-    /// The shape drawn — `.Radio`, a segmented control, a menu or a native
-    /// select. Defaults to `.Radio`.
+    /// Visual presentation (`.Radio`, `.Segmented`, `.Menu`, or `.Dropdown`). Defaults to `.Radio`.
     export style: Option<ChoiceStyle>,
-    /// Written only when `true`: takes the group out of the tab order and
-    /// refuses a pick.
+    /// Disables selection and removes from tab order when `true`.
     export isDisabled: Option<Prop<Bool>>,
-    /// `true` while one of the options has the focus. The platform writes it as
-    /// the focus moves, and writing `true` focuses the checked option, or the
-    /// first when none is.
+    /// Two-way focus signal for the checked (or first) option.
     export hasFocus: Option<Signal<Bool>>,
-    /// Whether moving the focus forward or back reaches the group, at its
-    /// checked option. Left out, it does.
+    /// Controls whether tab navigation reaches the group.
     export isInFocusOrder: Option<Prop<Bool>>,
-    /// Runs as the pointer enters this element (`true`) and as it leaves (`false`).
+    /// Called with `true` on pointer enter and `false` on leave.
     export onHover: Option<fn(C, Bool) => ()>,
-    /// Runs as focus moves into this element (`true`) and as it leaves (`false`).
+    /// Called with `true` on focus and `false` on blur.
     export onFocus: Option<fn(C, Bool) => ()>,
-    /// The offset this element's own scroll came to rest at.
+    /// Called with the element's scroll offset.
     export onScroll: Option<fn(C, ScrollOffset) => ()>,
-    /// A key pressed while focus is within this element.
+    /// Called on key press while focus is inside; return `true` to prevent default handling.
     export onKey: Option<fn(C, Key) => Bool>,
-    /// A press that lands anywhere outside this element — what dismisses an overlay.
+    /// Called on a press outside this element.
     export onPressOutside: Option<fn(C) => ()>,
-    /// The pointer pressed on this element. It captures the pointer, so the
-    /// moves and the release that follow reach this element wherever they land.
-    /// A press on a button inside it stays the button's until the pointer
-    /// moves, then becomes this element's drag. A field keeps its drag.
+    /// Called on pointer down; captures subsequent move and up events.
     export onPointerDown: Option<fn(C, PointerAt) => ()>,
-    /// The pointer moved over this element, or anywhere while it holds the press.
+    /// Called on pointer move over this element or while captured.
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
-    /// The pointer released over this element, or anywhere while it holds the press.
+    /// Called on pointer release over this element or while captured.
     export onPointerUp: Option<fn(C, PointerAt) => ()>,
-    /// Runs once the browser has laid this element out, with its bounds, and
-    /// again each time its width or height changes, for whatever reason.
+    /// Called on layout and whenever the element's size changes.
     export onResize: Option<fn(C, Bounds) => ()>,
-    /// Runs once the browser has laid this element out, with whether the
-    /// viewport shows at least the share of it `Visible` names, and again each
-    /// time that changes.
+    /// Called on layout and whenever viewport visibility crosses `Visible.share`.
     export onVisible: Option<Visible<C>>,
-    /// Lets `Measure.bounds` read where this element is.
+    /// Handle for reading this element's current `Bounds`.
     export measure: Option<Measure>,
 }
 
@@ -1761,19 +1241,14 @@ export fn picker<C>(config: Picker<C>): Node<C> {
 }
 
 derive Equal, Show for PickedFile;
-/// One file a reader chose, read as text.
+/// A local file selected via [`filePicker`], decoded as UTF-8 text.
 export struct PickedFile {
-    /// The file's name, with no folder: `sales.csv`.
+    /// File name without directory path.
     export name: Str,
-    /// What the file holds, decoded as UTF-8, with a leading byte-order mark
-    /// dropped.
+    /// UTF-8 file contents with any leading BOM removed.
     export text: Str,
 }
 
-/// What the platform hands a file picker: the chosen file's name, its type as
-/// the platform reports it (`""` when unknown), its size in bytes, and its text.
-/// `text` is `.None` when the file was refused before it was read, or could not
-/// be read as UTF-8.
 struct Offer {
     name: Str,
     mimeType: Str,
@@ -1781,77 +1256,49 @@ struct Offer {
     text: Option<Str>,
 }
 
-/// A button that lets the reader choose one local file, and hands the program
-/// its name and text.
-///
-/// The file never leaves the page. `onPick` gets `.Ok` with the file, or `.Err`
-/// with a sentence saying why not:
-///
-/// - its name and type match no `accept` entry,
-/// - it is bigger than `maxBytes` (it is refused unread),
-/// - or its bytes are not UTF-8.
-///
-/// The browser's own chooser only suggests the `accept` filter, since a reader
-/// can switch it to "All files", so the picker checks it again.
+/// Button that opens a local file chooser and passes the validated UTF-8 file to `onPick`.
 struct FilePicker<C> {
-    /// The accessible name, and the words drawn on the button.
+    /// Accessible name and button text.
     export label: Prop<Str>,
-    /// The largest file, in bytes, the picker reads. A bigger one is `.Err`.
+    /// Maximum allowed file size in bytes. Larger files fail with `.Err`.
     export maxBytes: Int,
-    /// Runs once per chosen file with the file, or with why it was refused.
+    /// Called with `.Ok(PickedFile)` or `.Err(reason)` if rejected by type, size, or UTF-8 decoding.
     export onPick: fn(C, Result<PickedFile, Str>) => (),
-    /// Applied to the button.
+    /// Styles applied to the button.
     export styles: [Style],
-    /// The files to offer, the way HTML's `accept` spells them: `.csv` matches
-    /// a name ending in it, `text/csv` a type, and `text/*` every `text/` type,
-    /// all ignoring case. Left out, any file.
+    /// Accepted extensions or MIME types (for example `[".csv", "text/*"]`). Omit to allow any file.
     export accept: Option<[Str]>,
-    /// Written only when `true`: takes the button out of the tab order and
-    /// opens no chooser.
+    /// Disables the button when `true`.
     export isDisabled: Option<Prop<Bool>>,
-    /// `true` while this element has the focus. The platform writes it as the
-    /// focus moves, and writing `true` moves the focus here — the shape
-    /// `Field.selection` has. When the element unmounts with the focus, it is
-    /// written `false`.
+    /// Two-way focus signal: reflects focus state and moves focus here when set to `true`.
     export hasFocus: Option<Signal<Bool>>,
-    /// Whether moving the focus forward or back reaches this element. Left
-    /// out, its default. Out of the order, `hasFocus` still focuses it, which
-    /// is what roving focus needs.
+    /// Controls whether tab navigation reaches this element.
     export isInFocusOrder: Option<Prop<Bool>>,
-    /// Runs as the pointer enters this element (`true`) and as it leaves (`false`).
+    /// Called with `true` on pointer enter and `false` on leave.
     export onHover: Option<fn(C, Bool) => ()>,
-    /// Runs as focus moves into this element (`true`) and as it leaves (`false`).
+    /// Called with `true` on focus and `false` on blur.
     export onFocus: Option<fn(C, Bool) => ()>,
-    /// The offset this element's own scroll came to rest at.
+    /// Called with the element's scroll offset.
     export onScroll: Option<fn(C, ScrollOffset) => ()>,
-    /// A key pressed while focus is within this element.
+    /// Called on key press while focus is inside; return `true` to prevent default handling.
     export onKey: Option<fn(C, Key) => Bool>,
-    /// A press that lands anywhere outside this element — what dismisses an overlay.
+    /// Called on a press outside this element.
     export onPressOutside: Option<fn(C) => ()>,
-    /// The pointer pressed on this element. It captures the pointer, so the
-    /// moves and the release that follow reach this element wherever they land.
-    /// A press on a button inside it stays the button's until the pointer
-    /// moves, then becomes this element's drag. A field keeps its drag.
+    /// Called on pointer down; captures subsequent move and up events.
     export onPointerDown: Option<fn(C, PointerAt) => ()>,
-    /// The pointer moved over this element, or anywhere while it holds the press.
+    /// Called on pointer move over this element or while captured.
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
-    /// The pointer released over this element, or anywhere while it holds the press.
+    /// Called on pointer release over this element or while captured.
     export onPointerUp: Option<fn(C, PointerAt) => ()>,
-    /// Runs once the browser has laid this element out, with its bounds, and
-    /// again each time its width or height changes, for whatever reason.
+    /// Called on layout and whenever the element's size changes.
     export onResize: Option<fn(C, Bounds) => ()>,
-    /// Runs once the browser has laid this element out, with whether the
-    /// viewport shows at least the share of it `Visible` names, and again each
-    /// time that changes.
+    /// Called on layout and whenever viewport visibility crosses `Visible.share`.
     export onVisible: Option<Visible<C>>,
-    /// Lets `Measure.bounds` read where this element is.
+    /// Handle for reading this element's current `Bounds`.
     export measure: Option<Measure>,
 }
 
-/// On the web it is a `<button>` that opens a hidden `<input type="file">`, so
-/// the button is what a reader focuses, hears and styles. A snapshot paints the
-/// button with its label, the way it paints a `button`, and `platform/effect/testing`'s
-/// `pickFile` stands in for the reader choosing a file.
+/// Renders a file picker button backed by a hidden file input.
 export fn filePicker<C>(config: FilePicker<C>): Node<C> {
     let events = listen(
         config.onHover,
@@ -1886,7 +1333,6 @@ export fn filePicker<C>(config: FilePicker<C>): Node<C> {
     )
 }
 
-/// What `onPick` hears about an offered file: the file, or why not.
 fn verdict(offer: Offer, accept: [Str], maxBytes: Int): Result<PickedFile, Str> {
     let refused = refusal(offer.name, offer.mimeType, offer.size, accept, maxBytes);
     if (!refused.isEmpty()) {
@@ -1903,8 +1349,6 @@ fn verdict(offer: Offer, accept: [Str], maxBytes: Int): Result<PickedFile, Str> 
     }
 }
 
-/// Why a file of this name, type and size is refused before it is read, or
-/// `""` when it may be read.
 fn refusal(name: Str, mimeType: Str, size: Int, accept: [Str], maxBytes: Int): Str {
     let mem = alloc.generalPurpose();
     if (!accepts(mem, accept, name, mimeType, 0)) {
@@ -1917,8 +1361,6 @@ fn refusal(name: Str, mimeType: Str, size: Int, accept: [Str], maxBytes: Int): S
     }
 }
 
-/// Whether an `accept` list lets a file through. An empty list lets every file
-/// through.
 fn accepts<C: Allocator>(
     ctx: C,
     accept: [Str],
@@ -1940,8 +1382,6 @@ fn accepts<C: Allocator>(
     }
 }
 
-/// One `accept` entry against a lower-cased name and type: `.ext` is the name's
-/// ending, `type/*` a type's family, and anything else a whole type.
 fn matchesAccept<C: Allocator>(ctx: C, entry: Str, name: Str, mimeType: Str): Bool {
     if (entry.startsWith(".")) {
         name.endsWith(entry)
@@ -1953,62 +1393,37 @@ fn matchesAccept<C: Allocator>(ctx: C, entry: Str, name: Str, mimeType: Str): Bo
     }
 }
 
-/// How far along a task has come, announced as well as drawn.
-///
-/// A widget rather than a role, because the value is what the role is for: a bar
-/// that says `role="progressbar"` and nothing else is announced as a progress
-/// bar with no progress. So the value is a parameter — the module's own rule,
-/// that whatever an assistive technology cannot do without is a parameter.
-///
-/// **Set `value` for a determinate bar, leave it out for a spinner.** A value
-/// from `0.0` to `1.0` lowers to `aria-valuenow` as a whole number of hundredths
-/// beside `aria-valuemin="0"` and `aria-valuemax="100"`. Left out, the bar is
-/// indeterminate — no `aria-valuenow`, which is how a reader is told a task is
-/// running without a figure for how far — the shape a spinner takes. `label` is
-/// the accessible name: a reader is told what is loading, not only that
-/// something is.
-///
-/// **The fill is the caller's.** `children` are what is drawn inside the bar and
-/// `styles` land on the bar itself; the widget adds the announcement and nothing
-/// to the picture.
+/// Progress bar (`role="progressbar"`), determinate when `value` is set or indeterminate when omitted.
 struct Progress<C> {
-    /// The accessible name: a reader is told what is loading, not only that
-    /// something is.
+    /// Required accessible name describing what is loading.
     export label: Prop<Str>,
-    /// Applied to the bar.
+    /// Styles applied to the progress container.
     export styles: [Style],
-    /// A fraction from `0.0` to `1.0` for a determinate bar. Left out, the bar
-    /// is indeterminate — a spinner.
+    /// Completion fraction from `0.0` to `1.0`. Omit for an indeterminate spinner.
     export value: Option<Prop<Float>>,
-    /// Drawn inside the bar — the fill is the caller's.
+    /// Visual fill or indicator nodes rendered inside.
     export children: Option<[Node<C>]>,
-    /// Runs as the pointer enters this element (`true`) and as it leaves (`false`).
+    /// Called with `true` on pointer enter and `false` on leave.
     export onHover: Option<fn(C, Bool) => ()>,
-    /// Runs as focus moves into this element (`true`) and as it leaves (`false`).
+    /// Called with `true` on focus and `false` on blur.
     export onFocus: Option<fn(C, Bool) => ()>,
-    /// The offset this element's own scroll came to rest at.
+    /// Called with the element's scroll offset.
     export onScroll: Option<fn(C, ScrollOffset) => ()>,
-    /// A key pressed while focus is within this element.
+    /// Called on key press while focus is inside; return `true` to prevent default handling.
     export onKey: Option<fn(C, Key) => Bool>,
-    /// A press that lands anywhere outside this element — what dismisses an overlay.
+    /// Called on a press outside this element.
     export onPressOutside: Option<fn(C) => ()>,
-    /// The pointer pressed on this element. It captures the pointer, so the
-    /// moves and the release that follow reach this element wherever they land.
-    /// A press on a button inside it stays the button's until the pointer
-    /// moves, then becomes this element's drag. A field keeps its drag.
+    /// Called on pointer down; captures subsequent move and up events.
     export onPointerDown: Option<fn(C, PointerAt) => ()>,
-    /// The pointer moved over this element, or anywhere while it holds the press.
+    /// Called on pointer move over this element or while captured.
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
-    /// The pointer released over this element, or anywhere while it holds the press.
+    /// Called on pointer release over this element or while captured.
     export onPointerUp: Option<fn(C, PointerAt) => ()>,
-    /// Runs once the browser has laid this element out, with its bounds, and
-    /// again each time its width or height changes, for whatever reason.
+    /// Called on layout and whenever the element's size changes.
     export onResize: Option<fn(C, Bounds) => ()>,
-    /// Runs once the browser has laid this element out, with whether the
-    /// viewport shows at least the share of it `Visible` names, and again each
-    /// time that changes.
+    /// Called on layout and whenever viewport visibility crosses `Visible.share`.
     export onVisible: Option<Visible<C>>,
-    /// Lets `Measure.bounds` read where this element is.
+    /// Handle for reading this element's current `Bounds`.
     export measure: Option<Measure>,
 }
 
@@ -2037,64 +1452,41 @@ export fn progress<C>(config: Progress<C>): Node<C> {
     )
 }
 
-/// A section that opens and shuts, and the summary that opens it.
-///
-/// A widget rather than a role, and the reason is `dialog`'s: the element
-/// carries behaviour no style and no `Role` can name. A `<details>` with a
-/// `<summary>` is the open-and-shut state, the Enter and Space that toggle it,
-/// and what a reader is told about all of it. An accordion is an `each` of these.
-///
-/// `summary` is the always-visible label; `children` are what it hides and
-/// shows; `styles` land on the `<details>`. **`isOpen` is writable because the
-/// platform writes it** — a reader opens and shuts a `<details>` without asking
-/// the program — the rule `dialog`'s `isOpen` follows.
+/// Collapsible `<details>`/`<summary>` section controlled by a two-way `isOpen` signal.
 struct Disclosure<C> {
-    /// The always-visible label that opens and shuts the section.
+    /// Always-visible summary label that toggles the section.
     export summary: Prop<Str>,
-    /// The two-way binding for the open state: open while it holds `true`.
-    /// Writable because the platform writes it — a reader opens and shuts a
-    /// `<details>` without asking the program.
+    /// Two-way open state (`true` when expanded).
     export isOpen: Signal<Bool>,
-    /// What the section hides and shows.
+    /// Content shown when open.
     export children: [Node<C>],
-    /// Applied to the `<details>`.
+    /// Styles applied to the `<details>` container.
     export styles: [Style],
-    /// `true` while the summary has the focus. The platform writes it as the
-    /// focus moves, and writing `true` moves the focus to the summary — the
-    /// shape `Field.selection` has. When it unmounts with the focus, it is
-    /// written `false`.
+    /// Two-way focus signal for the summary element.
     export hasFocus: Option<Signal<Bool>>,
-    /// Whether moving the focus forward or back reaches the summary. Left
-    /// out, it does. Out of the order, `hasFocus` still focuses it, which is
-    /// what roving focus needs.
+    /// Controls whether tab navigation reaches the summary.
     export isInFocusOrder: Option<Prop<Bool>>,
-    /// Runs as the pointer enters this element (`true`) and as it leaves (`false`).
+    /// Called with `true` on pointer enter and `false` on leave.
     export onHover: Option<fn(C, Bool) => ()>,
-    /// Runs as focus moves into this element (`true`) and as it leaves (`false`).
+    /// Called with `true` on focus and `false` on blur.
     export onFocus: Option<fn(C, Bool) => ()>,
-    /// The offset this element's own scroll came to rest at.
+    /// Called with the element's scroll offset.
     export onScroll: Option<fn(C, ScrollOffset) => ()>,
-    /// A key pressed while focus is within this element.
+    /// Called on key press while focus is inside; return `true` to prevent default handling.
     export onKey: Option<fn(C, Key) => Bool>,
-    /// A press that lands anywhere outside this element — what dismisses an overlay.
+    /// Called on a press outside this element.
     export onPressOutside: Option<fn(C) => ()>,
-    /// The pointer pressed on this element. It captures the pointer, so the
-    /// moves and the release that follow reach this element wherever they land.
-    /// A press on a button inside it stays the button's until the pointer
-    /// moves, then becomes this element's drag. A field keeps its drag.
+    /// Called on pointer down; captures subsequent move and up events.
     export onPointerDown: Option<fn(C, PointerAt) => ()>,
-    /// The pointer moved over this element, or anywhere while it holds the press.
+    /// Called on pointer move over this element or while captured.
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
-    /// The pointer released over this element, or anywhere while it holds the press.
+    /// Called on pointer release over this element or while captured.
     export onPointerUp: Option<fn(C, PointerAt) => ()>,
-    /// Runs once the browser has laid this element out, with its bounds, and
-    /// again each time its width or height changes, for whatever reason.
+    /// Called on layout and whenever the element's size changes.
     export onResize: Option<fn(C, Bounds) => ()>,
-    /// Runs once the browser has laid this element out, with whether the
-    /// viewport shows at least the share of it `Visible` names, and again each
-    /// time that changes.
+    /// Called on layout and whenever viewport visibility crosses `Visible.share`.
     export onVisible: Option<Visible<C>>,
-    /// Lets `Measure.bounds` read where this element is.
+    /// Handle for reading this element's current `Bounds`.
     export measure: Option<Measure>,
 }
 
@@ -2124,57 +1516,35 @@ export fn disclosure<C>(config: Disclosure<C>): Node<C> {
     )
 }
 
-/// A short description of what it wraps, shown while that is hovered or
-/// focused and announced with it.
-///
-/// A widget rather than a style, for `dialog`'s and `disclosure`'s reason: the
-/// description relationship and the show, hide and Escape behaviour are things
-/// no `Style` or `Role` can name. The platform shows it on hover and on focus,
-/// and Escape hides it until the pointer and the focus have both left. On the
-/// web the bubble is a `role="tooltip"` the trigger names with
-/// `aria-describedby`; a browser's own `title` shows on hover only and never
-/// on focus, so it isn't used.
-///
-/// **Text only.** The bubble holds a string, never nodes, so nothing in it can
-/// be pressed or focused. Interactive content belongs in a `dialog`.
-///
-/// `styles` land on the bubble, which the widget places below the trigger at
-/// its start edge, over what follows. A `Pin` moves it.
+/// Text-only tooltip (`role="tooltip"`) shown when its trigger is hovered or focused and dismissed on Escape.
 struct Tooltip<C> {
-    /// The description: shown while the trigger is hovered or focused, and
-    /// announced with it.
+    /// Description text shown in the bubble and linked via `aria-describedby`.
     export text: Prop<Str>,
-    /// The trigger the description belongs to.
+    /// Trigger node(s) wrapped by the tooltip.
     export children: [Node<C>],
-    /// Applied to the bubble.
+    /// Styles applied to the tooltip bubble.
     export styles: [Style],
-    /// Runs as the pointer enters this element (`true`) and as it leaves (`false`).
+    /// Called with `true` on pointer enter and `false` on leave.
     export onHover: Option<fn(C, Bool) => ()>,
-    /// Runs as focus moves into this element (`true`) and as it leaves (`false`).
+    /// Called with `true` on focus and `false` on blur.
     export onFocus: Option<fn(C, Bool) => ()>,
-    /// The offset this element's own scroll came to rest at.
+    /// Called with the element's scroll offset.
     export onScroll: Option<fn(C, ScrollOffset) => ()>,
-    /// A key pressed while focus is within this element.
+    /// Called on key press while focus is inside; return `true` to prevent default handling.
     export onKey: Option<fn(C, Key) => Bool>,
-    /// A press that lands anywhere outside this element — what dismisses an overlay.
+    /// Called on a press outside this element.
     export onPressOutside: Option<fn(C) => ()>,
-    /// The pointer pressed on this element. It captures the pointer, so the
-    /// moves and the release that follow reach this element wherever they land.
-    /// A press on a button inside it stays the button's until the pointer
-    /// moves, then becomes this element's drag. A field keeps its drag.
+    /// Called on pointer down; captures subsequent move and up events.
     export onPointerDown: Option<fn(C, PointerAt) => ()>,
-    /// The pointer moved over this element, or anywhere while it holds the press.
+    /// Called on pointer move over this element or while captured.
     export onPointerMove: Option<fn(C, PointerAt) => ()>,
-    /// The pointer released over this element, or anywhere while it holds the press.
+    /// Called on pointer release over this element or while captured.
     export onPointerUp: Option<fn(C, PointerAt) => ()>,
-    /// Runs once the browser has laid this element out, with its bounds, and
-    /// again each time its width or height changes, for whatever reason.
+    /// Called on layout and whenever the element's size changes.
     export onResize: Option<fn(C, Bounds) => ()>,
-    /// Runs once the browser has laid this element out, with whether the
-    /// viewport shows at least the share of it `Visible` names, and again each
-    /// time that changes.
+    /// Called on layout and whenever viewport visibility crosses `Visible.share`.
     export onVisible: Option<Visible<C>>,
-    /// Lets `Measure.bounds` read where this element is.
+    /// Handle for reading this element's current `Bounds`.
     export measure: Option<Measure>,
 }
 
@@ -2195,47 +1565,19 @@ export fn tooltip<C>(config: Tooltip<C>): Node<C> {
     Node(.Tooltip(config.text, config.styles, config.children, events))
 }
 
-/// One subtree or the other, decided by a condition that may vary.
-///
-/// When the condition changes, the showing subtree tears down — its
-/// computations go with it — and the other one builds. When it does not
-/// change, nothing here runs at all.
-///
-/// Named `choose` rather than `when` because `when` is a reserved word, the
-/// same substitution `ui/signal` makes when it calls `watch` what would
-/// otherwise be `effect`.
+/// Conditionally renders `then` or `otherwise`, tearing down the inactive subtree when `cond` flips.
 export fn choose<C>(cond: Prop<Bool>, then: Node<C>, otherwise: Node<C>): Node<C> {
     Node(.When(cond, then, otherwise))
 }
 
-/// A subtree derived from whatever it reads.
-///
-/// The closure gets a `Scope` at evaluation time and can never capture one,
-/// which lets a pure component hold a derivation. It re-runs when anything it
-/// actually read changes, and rebuilds its subtree when it does. That makes it
-/// the coarse instrument: reach for a `Prop` on a leaf when only a string is
-/// changing.
+/// Rebuilds a subtree whenever any signal read through `Scope` changes.
 export fn computed<C>(build: fn(Scope) => Node<C>): Node<C> {
     Node(.Computed(build))
 }
 
-/// One row per item, reconciled by key.
+/// Renders a list of items reconciled by `key`.
 ///
-/// The key is a parameter rather than a convention: keying a list by position
-/// silently corrupts it the moment anything reorders the list. A key that
-/// repeats gives each repeat a row of its own, and the nth row with a key keeps
-/// the row the nth one had.
-///
-/// A row whose key is still in the list *moves*, never rebuilds, which keeps the
-/// focus, the scroll position and the computations inside a row alive across a
-/// reorder. It also means a row is built from its item once. If what a row shows
-/// can change while its key stays the same, make the changing part a `Prop`.
-/// A row's index is one: it follows the row's place in the list as the list is
-/// reordered.
-///
-/// `T` carries an ordinary bound because the closures below capture a
-/// `Prop<[T]>`, and an unbounded type parameter could be a context. `derive
-/// Equal` supplies it.
+/// Existing rows move rather than rebuild on reorder; pass a reactive `Prop` for fields that change under the same key.
 export fn each<C, T: Equal>(
     items: Prop<[T]>,
     key: fn(T) => Str,
@@ -2266,12 +1608,10 @@ export fn each<C, T: Equal>(
     )
 }
 
-/// How many of `keys` are `k`: which repeat of `k` the next row is.
 fn repeats(ctx: Scope, keys: [Str], k: Str): Int {
     keys.filter(ctx, fn(other) => other == k).length()
 }
 
-/// Where the `nth` `k` is among `keys`, as they change: a row's index.
 fn placeOf(keys: fn(Scope) => [Str], k: Str, nth: Int): Prop<Int> {
     .Computed(fn(s) => {
         let all = keys(s);
@@ -2283,24 +1623,9 @@ fn placeOf(keys: fn(Scope) => [Str], k: Str, nth: Int): Prop<Int> {
     })
 }
 
-/// Rebuilds a subtree from the mount context whenever `on` changes.
+/// Rebuilds a subtree with mount context `C` whenever `on.show(...)` changes.
 ///
-/// The reactive constructor a router reaches for. `choose` hands its builder
-/// nothing and `computed` hands it a `Scope`, so neither can build a page that
-/// mints signals — `signal(ctx, …)` needs `Ui` — or routes, and a client
-/// site is left building every page at startup and using `computed` only to
-/// pick one already built. `rebuild` is `each` narrowed to one row, keyed by
-/// `on`, under a name that says so: it hands `build` the mount context, and
-/// when `on` changes the old subtree tears down with its computations and the
-/// new one is built with the real context. So the page a route matches is built
-/// when the route matches, and not before.
-///
-/// `build` runs only when `on` changes, and untracked — the signals the page it
-/// builds reads are the page's own, not this rebuild's, so a page's reactivity
-/// is not tied to its route. `K` carries `Show` because the region keys on how
-/// `on` renders: two values that render alike are the same subtree and it
-/// stays, and one that renders differently is a new subtree and the old one
-/// goes with its computations.
+/// `build` runs untracked so signals read inside the built subtree do not trigger a full rebuild.
 export fn rebuild<C, K: Show>(on: Prop<K>, build: fn(C, K) => Node<C>): Node<C> {
     Node(
         .Each(
@@ -2311,38 +1636,14 @@ export fn rebuild<C, K: Show>(on: Prop<K>, build: fn(C, K) => Node<C>): Node<C> 
     )
 }
 
-/// Puts a tree on the screen, and leaves it there.
+/// Mounts `root` onto the page with `themes` and returns immediately.
 ///
-/// The context is what the tree's handlers get, so it is the budget `main`
-/// chose and nothing wider. `themes` is one theme per package whose design
-/// tokens this program uses, and it is where a chain of tokens resolves — a
-/// library's token to the app's token to a colour — into the one
-/// custom-property block the page reads (see `ui/theme`). An app with no
-/// tokens passes the empty list.
-///
-/// Answers `.Ok(())` and returns immediately. The page stays live because the
-/// entry wrapper only exits on an `.Err`, and the listeners this registered keep
-/// running. `.Err` is for a platform with nowhere to mount — in a browser, a
-/// document with no body yet.
-///
-/// Run outside a browser, under `bun` or `node`, there is no document at all, so
-/// the runtime supplies one. A program written for a page builds, mounts and
-/// reacts from a command line, which is what lets a test and a golden run it.
-/// `platform/effect/testing` lists what a substitute cannot answer.
+/// Event handlers run with `ctx`. Returns `.Err` if the host has no mountable body.
 export fn mount<C: Ui>(ctx: C, root: Node<C>, themes: [Theme]): Result<(), Str>;
 
-/// `mount`, inside the element whose `id` is `target` on a page the program
-/// doesn't own, after whatever that element already holds.
+/// Mounts `root` inside the element with id `target`, scoping styles and `themes` to that element.
 ///
-/// Everything around the target stays as it was. The default styles a tree
-/// brings, such as a container being a column and a button losing a
-/// browser's bevel, reach only inside the target, and `themes` land on the
-/// target rather than on the document, so the page around it keeps its own
-/// layout and colours. Two trees mounted in two targets update on their own.
-///
-/// `.Err` when the page has no element with that `id`, and the document is
-/// left unchanged. A host with no document has no element to find, so it
-/// answers the same.
+/// Returns `.Err` without modifying the document if no element matches `target`.
 export fn mountIn<C: Ui>(
     ctx: C,
     target: Str,
@@ -2350,114 +1651,18 @@ export fn mountIn<C: Ui>(
     themes: [Theme],
 ): Result<(), Str>;
 
-// --- The scene document ------------------------------------------------------
-//
-// `describe` writes down what a tree would look like instead of putting it on a
-// screen. `platform/effect/testing`'s `snapshot` paints what comes out, and
-// `cli/runtime/paint.rs` reads it.
-//
-// It is ordinary Buri and not an intrinsic: a node holds closures, and a runtime
-// written in C cannot call one.
+// Scene document serialization for snapshot tests.
 
-/// An untracked scope: reading through it records no dependency.
-///
-/// What the walk below reads props under. A snapshot observes the graph once
-/// and subscribes to nothing, so nothing here re-runs.
 fn rootScope(): Scope;
 
-/// The tree, resolved to a scene document — every prop read, every style
-/// expanded, every child in order.
-///
-/// The document is line-oriented UTF-8. `buri-scene 1`, then
-/// `viewport <width> <height>`, then one line per box (`e <depth>
-/// <declarations>`) or run of text (`t <depth> <text>`). A line at depth `d`
-/// is a child of the nearest line above it at depth `d - 1`.
-///
-/// **The page is 800 across and as tall as what it holds.** Across is a
-/// viewport width and so is stated rather than measured: `At(.Small)` and
-/// every percentage resolve against it, and a number read off the tree would
-/// make a breakpoint depend on what it decides. Down is the word `fit`, which
-/// asks the painter for the height the paint came to — so a picture of a
-/// button is the size of a button, and a page taller than a screen is painted
-/// whole rather than cut off. `describeWide` is the same document at another
-/// width.
-///
-/// An image is a box carrying `image:<source>`, its `;` and `\` escaped. The
-/// painter reads a `data:` URI holding a PNG or an SVG and paints every other
-/// source — an address, a path — as a placeholder box of the same size,
-/// because a snapshot fetches nothing.
-///
-/// An icon is a box carrying `icon:<artwork>`, escaped the same way and with
-/// its line breaks flattened. The artwork is in the scene rather than behind an
-/// address, so the painter draws it with `currentColor` bound to the colour the
-/// element paints in — which is what an icon is for, and what an `image` cannot
-/// do, its source being a document of its own.
-///
-/// A `Table` carries `role:table` and a `TableRow` `role:table-row`. The
-/// painter sizes a table's columns over all its rows, the way a browser does.
-///
-/// `state` is the pseudo-class the snapshot is taken in. An `On(s, ...)`
-/// contributes its styles when `s` is that state and nothing otherwise. An
-/// `At(...)` contributes nothing at all — a breakpoint's rules are in the
-/// stylesheet, and the painter reads that for itself.
-///
-/// Two of the six states are not the snapshot's to name, because the tree
-/// already holds the answer, and a widget's line says so. A toggle carries
-/// `checked:<true|false>`, which is its signal — the same thing its mark is
-/// drawn from: a page holding one toggle that is on and one that is off paints
-/// two answers, and the snapshot's `.Checked` reaches only what holds no
-/// answer of its own. A button, a field and a toggle whose `disabled` is set
-/// carry `disabled:true`; that one is a direction rather than an answer, so
-/// the snapshot's `.Disabled` still asks every element what it would look like
-/// unavailable.
-///
-/// A heading's level says nothing here. The level is the document's outline
-/// and the sheet paints no size or weight for one, so a heading's line carries
-/// its own styles and nothing else — which is what the markup carries too.
-///
-/// A field's and a toggle's `<label>` is the runtime's element rather than the
-/// program's, so its line carries the arrangement the sheet's reset gives it —
-/// the control and its text on one line, and a line of its own for a control as
-/// wide as the line is — and then whatever `around` said. A field's own line
-/// carries `field:<kind>`, which is the `type` its markup carries: the painter
-/// masks a password's value on it.
-///
-/// A range carries `range:<min> <max> <value>` beside its kind and no run of
-/// text under it, because a browser draws a slider and never the number behind
-/// one. The painter reads the three and puts the thumb where the value is.
-///
-/// A field with a hint carries `placeholder:<hint>` beside its kind, whatever
-/// its value is — the attribute stays in the markup whatever is typed, and it
-/// is the painter that stops drawing the hint once the run under the input has
-/// something in it. A range carries none.
-///
-/// A toggle's box carries a line for its mark, which is the widget's own
-/// drawing rather than anything a program wrote: `mark:thumb` for a switch,
-/// always, and `mark:tick` for a checkbox that is on. Both are painted in the
-/// box's own foreground.
-///
-/// A file picker writes the lines a childless button does: its styles, and its
-/// label under them. The hidden file input a browser opens writes none.
-///
-/// A shut `dialog` writes no lines at all, because a browser draws none of
-/// one. An open one writes two boxes: the scrim it sits on, pinned to the
-/// viewport and centring what it holds, and the panel inside that. The scrim
-/// is the `<dialog>` a browser draws, and the panel the box inside it.
+/// Serializes `root` at width 800 in `state` into a `buri-scene 1` document for snapshot painting.
 export fn describe<C: Allocator>(ctx: C, root: Node<C>, state: PaintState): Str {
     describeWide(ctx, root, state, 800)
 }
 
-/// The state a scene is painted in: at rest, where no `On` style fires, or in
-/// one `State`.
-///
-/// A state reaches only the elements a browser can put in it. `Hover` and
-/// `Active` reach any element. `Focus` reaches a control, a link and a box in
-/// the focus order, and `FocusWithin` an element with one of those inside it.
-/// `Disabled` reaches a control, and `Checked` a toggle or a radio. An element
-/// that holds its own answer keeps it in every state: a toggle's signal, a
-/// `hasFocus` signal, and an `isDisabled` flag.
+/// Pseudo-class state used when painting a snapshot with [`describe`] or [`describeWide`].
 export enum PaintState {
-    /// No pointer, no keyboard, and nothing pressed.
+    /// Default state with no active pseudo-class.
     Rest,
     Hover,
     Focus,
@@ -2468,7 +1673,6 @@ export enum PaintState {
     Invalid,
 }
 
-/// The `State` a scene painted in `state` asks for, and none at rest.
 fn askedState(state: PaintState): Option<State> {
     match (state) {
         .Rest => .None,
@@ -2482,15 +1686,7 @@ fn askedState(state: PaintState): Option<State> {
     }
 }
 
-/// `describe`, laid out on a page `width` across rather than on the 800-wide
-/// one.
-///
-/// The one thing a width buys is a **breakpoint**: `At(.Small)` and its four
-/// siblings resolve against the page, so the same tree at 390 and at 800 is
-/// the only way to see one apply and not apply. Everything else about the
-/// document is what `describe` says it is, the height included — the page
-/// still fits what it holds, because a stated height is a picture with
-/// something cut off it.
+/// Like [`describe`], laid out at the given viewport `width` so responsive breakpoints resolve against it.
 export fn describeWide<C: Allocator>(
     ctx: C,
     root: Node<C>,
@@ -2501,41 +1697,14 @@ export fn describeWide<C: Allocator>(
     head.concat(ctx, nodeLines(ctx, askedState(state), root, 0)).join(ctx, "\n")
 }
 
-/// A handle to the document `render` is building — the runtime's element arena.
-///
-/// Opaque, and it carries no authority, so it crosses as data. Only `render`
-/// mints one, by way of the runtime, and hands it to `renderInto`.
+/// Opaque handle to the runtime's element arena passed to [`renderInto`].
 export struct Builder(I64);
 
-/// Walks `node` into the document `builder` holds, the way `describe` walks one
-/// into `[Str]`.
-///
-/// The split the native backends need: the *destructuring* of a `Node` stays
-/// here, in Buri, where `describe` already does it and where it is legal, and
-/// the mutable document stays in the runtime. `render` reaches this through the
-/// walk trampoline, and the runtime hands every walk the context the document
-/// was rendered with, so an `each`'s `rowAt` and every handler get that
-/// context. `C` is unbounded, which is what lets a handler need any effect.
-///
-/// **Static, and only static.** A `Prop` is read once through the untracked
-/// `rootScope`, and `when`/`computed`/`each` are built once; the watcher that
-/// re-reads and the reconciler that re-walks are a later phase. It mirrors
-/// `nodeLines` arm for arm, and every element carries the same scene
-/// declarations its line does — the allocator that builds them is minted from
-/// `core/alloc` where it is needed, because those bytes are the runtime's and
-/// need no capability from `render`'s context.
+/// Walks `node` into `builder` using `ctx` for handlers and reactive row builders.
 export fn renderInto<C>(ctx: C, builder: Builder, node: Node<C>): () {
     emitNode(ctx, builder, node, .Some(.Hover))
 }
 
-/// A run of text that follows its prop — the native `$tree_bind`.
-///
-/// A `Const` registers nothing, which is the whole reason it is a visible
-/// variant: a static interface holds no computations at all, so it is emitted
-/// once and never watched. Anything that can change opens the run once, minting
-/// its identity, and registers a watcher that re-reads the prop and patches
-/// that same record — the element and its identity are never remade, so a write
-/// moves the text and not the node.
 fn emitReactiveText(builder: Builder, content: Prop<Str>): () {
     match (content) {
         .Const(v) => {
@@ -2549,29 +1718,11 @@ fn emitReactiveText(builder: Builder, content: Prop<Str>): () {
     }
 }
 
-/// A region whose contents are decided by something that can change — the
-/// native `$tree_dynamic`. Two markers hold the place; a watcher removes
-/// everything between them and re-walks `build(scope)`, so every element the
-/// region shows is built again and minted again. Everything that run created
-/// belongs to the run, so the watchers a subtree registered are disposed with
-/// it when the region is rebuilt — the graph's `run` disposes the previous
-/// run's children (`cli/runtime/ui.rs`), which is what a departed subtree needs
-/// and what this reuses rather than rebuilds.
-///
-/// The watcher captures no context — a lambda may not (SPEC 10.6) — so it hands
-/// the re-walk to `rebuildRegion` as `renderInto` itself, a walk that *takes*
-/// its context as a parameter the runtime supplies and drops, exactly as
-/// `render` hands `renderInto` to `mount`. `build` and the region handle carry
-/// no effect, so the watcher captures those.
 fn bindDynamic<C>(builder: Builder, build: fn(Scope) => Node<C>): () {
     let region = enterDynamic(builder);
     reactive(fn(scope) => rebuildRegion(builder, region, build(scope), renderInto))
 }
 
-/// A drawing is emitted once and kept, its shapes laid under it the way a
-/// browser holds them (`layShape`), so an `each`'s row whose key stays keeps
-/// its elements. The body carries the artwork those elements write out, and is
-/// painted again whenever one of them or a style changes.
 fn emitDrawing<C>(
     builder: Builder,
     state: Option<State>,
@@ -2597,8 +1748,6 @@ fn emitDrawing<C>(
     exitElement(builder)
 }
 
-/// One node's records, and everything under it — `nodeLines`, emitting to the
-/// document instead of building `[Str]`.
 fn emitNode<C>(ctx: C, builder: Builder, node: Node<C>, state: Option<State>): () {
     let mem = alloc.generalPurpose();
     let scope = rootScope();
@@ -3064,17 +2213,10 @@ fn emitNode<C>(ctx: C, builder: Builder, node: Node<C>, state: Option<State>): (
     }
 }
 
-/// A tooltip's bubble. The painter places it the way the sheet's reset places
-/// it in a browser: below its trigger at the start edge, out of the flow so it
-/// covers what follows rather than moving it, on one line, and in the top
-/// layer, the way a `PinAnchor` panel is. Like that reset, the role is weaker
-/// than every class, so a caller's `Pin` moves the bubble.
 fn bubbleScene(): [Str] {
     ["role:tooltip"]
 }
 
-/// Whether a snapshot taken in `state` draws a tooltip's bubble: in every state
-/// where the trigger is hovered or focused, which a press is too.
 fn tipShows<C>(ctx: C, state: Option<State>, trigger: [Node<C>]): Bool {
     match (state) {
         .Some(.Hover) => true,
@@ -3085,9 +2227,6 @@ fn tipShows<C>(ctx: C, state: Option<State>, trigger: [Node<C>]): Bool {
     }
 }
 
-/// Whether anything in `nodes` from `at` on can take the focus a snapshot
-/// asks about: a control or a link, or a box that asks for the focus, unless
-/// a `hasFocus` signal says it doesn't have it.
 fn focusableIn<C>(ctx: C, nodes: [Node<C>], at: Int): Bool {
     match (nodes.get(at)) {
         .None => false,
@@ -3095,7 +2234,6 @@ fn focusableIn<C>(ctx: C, nodes: [Node<C>], at: Int): Bool {
     }
 }
 
-/// Whether any of an `each`'s rows from `at` on can take the focus.
 fn rowFocusable<C>(
     ctx: C,
     rowAt: fn(C, Scope, Int) => Node<C>,
@@ -3107,7 +2245,6 @@ fn rowFocusable<C>(
             || rowFocusable(ctx, rowAt, count, at + 1))
 }
 
-/// Whether any of `shapes` from `at` on takes the focus.
 fn shapeFocusable<C>(ctx: C, shapes: [Shape<C>], at: Int): Bool {
     match (shapes.get(at)) {
         .None => false,
@@ -3178,7 +2315,6 @@ fn focusable<C>(ctx: C, node: Node<C>): Bool {
     }
 }
 
-/// Whether an element with `focus` can hold the focus a snapshot asks about.
 fn asked(focus: Focus, natural: Bool): Bool {
     match (focus.signal) {
         .Some(signal) => signal.get(rootScope()),
@@ -3186,10 +2322,6 @@ fn asked(focus: Focus, natural: Bool): Bool {
     }
 }
 
-/// The file `platform/effect/testing`'s `pickFile` offered, read back off the document. The
-/// bytes are decoded here, strictly, the way a browser's `TextDecoder` with
-/// `fatal` decodes them, and a leading byte-order mark is dropped the way it
-/// drops one.
 fn offered(builder: Builder): Offer {
     let mem = alloc.generalPurpose();
     let content = offeredBytes(builder);
@@ -3210,8 +2342,6 @@ fn offered(builder: Builder): Offer {
     }
 }
 
-/// Whether a prop is a constant — one that never changes, so the widget holding
-/// it needs no watcher for it.
 fn constProp<T>(prop: Prop<T>): Bool {
     match (prop) {
         .Const(_) => true,
@@ -3219,10 +2349,6 @@ fn constProp<T>(prop: Prop<T>): Bool {
     }
 }
 
-/// A button's emit: its element, the kept press, its events, and its label or
-/// its children. Emitted once and kept: its body follows whatever of its
-/// styles, its `disabled` and its focus can change, its name and its text
-/// follow its label, and none of it rebuilds the element.
 fn emitButton<C>(
     ctx: C,
     builder: Builder,
@@ -3250,10 +2376,6 @@ fn emitButton<C>(
     exitElement(builder)
 }
 
-/// Opens `name` with the body its styles, its `disabled` and its focus answer
-/// for, and keeps that body following whichever of them can change: a watcher
-/// patches it in place, so the element and its identity stay. One whose three
-/// are all constant registers nothing.
 fn openWatched(
     builder: Builder,
     name: Str,
@@ -3296,10 +2418,6 @@ fn openWatched(
     }
 }
 
-/// `painted`, with the focus it can hold: the one a `hasFocus` signal holds,
-/// read once, untracked, the way `describe` reads every prop; the snapshot's
-/// to say for a link, `natural`, or a box `focus` puts in the order; and none
-/// for any other box, which a browser never focuses.
 fn answered(painted: Painted, focus: Focus, natural: Bool): Painted {
     let focused: Hold = match (focus.signal) {
         .Some(signal) => .Is(signal.get(rootScope())),
@@ -3308,8 +2426,6 @@ fn answered(painted: Painted, focus: Focus, natural: Bool): Painted {
     Painted { ..painted, focused: focused }
 }
 
-/// What a control answers for itself, read under `scope`: its `disabled`, and
-/// its focus when a `hasFocus` signal holds it.
 fn answering(
     ctx: Scope,
     state: Option<State>,
@@ -3328,8 +2444,6 @@ fn answering(
     }
 }
 
-/// A control's `isDisabled` as the answer it holds. A control given one
-/// answers for itself; one left without is the snapshot's to ask.
 fn flagHold(ctx: Scope, flag: Option<Prop<Bool>>): Hold {
     match (flag) {
         .Some(prop) => .Is(prop.read(ctx)),
@@ -3337,25 +2451,15 @@ fn flagHold(ctx: Scope, flag: Option<Prop<Bool>>): Hold {
     }
 }
 
-/// Whether a `Focus` asks for anything — a signal or an order — so a box that
-/// isn't focusable by default becomes one.
 fn asksFocus(focus: Focus): Bool {
     focus.signal.isSome() || focus.order.isSome()
 }
 
-/// Hands the open element the focus `key` stands for, and watches the order and
-/// the signal `focus` names. For an element emitted once.
 fn bindFocus(builder: Builder, key: Int, natural: Bool, focus: Focus): () {
     let _ = attachFocus(builder, key, natural);
     watchFocus(builder, key, focus, false)
 }
 
-/// Watches the order and the signal `focus` names for the focus `key` stands
-/// for: the order is written into the document as it changes, and the signal
-/// moves the focus when it is written. Registered once per element, outside
-/// any rebuild, so a rebuild neither drops nor repeats the request.
-/// `within` says the signal is a group's, true while the focus is anywhere
-/// inside it.
 fn watchFocus(builder: Builder, key: Int, focus: Focus, within: Bool): () {
     let _ = match (focus.order) {
         .Some(order) => {
@@ -3379,10 +2483,6 @@ fn watchFocus(builder: Builder, key: Int, focus: Focus, within: Bool): () {
     }
 }
 
-/// A toggle's static emit, reading its signal, `disabled` and focus under
-/// `scope` so the watcher that drives it subscribes to each. No node crosses,
-/// so it needs no context: a toggle holds a control and a caption and no
-/// program children.
 fn emitToggle<C>(
     ctx: Scope,
     builder: Builder,
@@ -3422,9 +2522,6 @@ fn emitToggle<C>(
     exitElement(builder)
 }
 
-/// A field's static emit, reading its signal, hint, `disabled` and focus under
-/// `scope` so the watcher subscribes to each. It holds no program children, so
-/// no context crosses.
 fn emitField<C>(
     ctx: Scope,
     builder: Builder,
@@ -3463,11 +2560,6 @@ fn emitField<C>(
     exitElement(builder)
 }
 
-/// A picker's emit. The group's box is emitted once with the caller's context,
-/// since an option's content is any node; each option's input and dot follow the
-/// selection in a reactive region of their own. A `hasFocus` is the group's:
-/// true while any option has the focus. A disabled picker disables every
-/// option's input, as a browser's disabled radios are.
 fn emitPicker<C>(
     ctx: C,
     builder: Builder,
@@ -3502,13 +2594,6 @@ fn emitPicker<C>(
     exitElement(builder)
 }
 
-/// Every option, in order: a `<label>` wrapping a reactive input-and-dot region
-/// and the option's content node. The region re-reads the selection, so picking
-/// one re-checks and re-dots it without touching the content beside it.
-///
-/// The focus order is a radio group's: one stop for the group, at the checked
-/// option, or at the first when none is, and none at all when `order` says the
-/// group is out of it.
 fn emitPickerOptions<C>(
     ctx: C,
     builder: Builder,
@@ -3576,9 +2661,6 @@ fn emitPickerOptions<C>(
     }
 }
 
-/// A slider's static emit, reading its value, `disabled` and focus under
-/// `scope` so the watcher subscribes to each. It holds no program children, so
-/// no context crosses.
 fn emitSlider<C>(
     ctx: Scope,
     builder: Builder,
@@ -3617,9 +2699,6 @@ fn emitSlider<C>(
     exitElement(builder)
 }
 
-/// A slider's control: an `<input type=range>` carrying `field:range` and the
-/// `range:<min> <max> <value>` a painter reads the thumb from, bound to the
-/// signal. Its scene is the old `FieldKind.Range`'s, so the painter is unchanged.
 fn emitSliderControl(
     builder: Builder,
     painted: Painted,
@@ -3649,15 +2728,6 @@ fn emitSliderControl(
     exitElement(builder)
 }
 
-/// Registers the generic events a scene document can carry: `onPressOutside`, a
-/// document listener the runtime pairs with the open element, disposed with the
-/// subtree; `onKey`, which `platform/effect/testing`'s `key` fires; and the three
-/// pointer handlers its `pointerDown`, `pointerMove` and `pointerUp` drive. The
-/// other three (`onHover`, `onFocus`, `onScroll`) are the browser's alone, wired
-/// only in `runtime.js`'s `$tree_events`. Each public handler is adapted here to
-/// the intrinsic's `fn(C, Event)`: a pointer handler reads its `PointerAt` back
-/// off the document, and a key handler reads its key and writes back whether it
-/// claimed it.
 fn registerEvents<C>(builder: Builder, events: Events<C>): () {
     let _ = registerEdges(builder, 0, events.onHover);
     let _ = registerEdges(builder, 2, events.onFocus);
@@ -3678,9 +2748,6 @@ fn registerEvents<C>(builder: Builder, events: Events<C>): () {
     registerPointerPhase(builder, 2, events.onPointerUp)
 }
 
-/// A hover's or a focus's handler, kept on the open element as its two edges:
-/// `first` is the edge that hears `true` — 0 for the pointer entering, 2 for
-/// the focus arriving — and the one after it hears `false`.
 fn registerEdges<C>(
     builder: Builder,
     first: Int,
@@ -3695,8 +2762,6 @@ fn registerEdges<C>(
     }
 }
 
-/// One pointer handler, kept on the open element under `phase` — 0 down, 1
-/// move, 2 up.
 fn registerPointerPhase<C>(
     builder: Builder,
     phase: Int,
@@ -3710,9 +2775,6 @@ fn registerPointerPhase<C>(
     }
 }
 
-/// The `PointerAt` the dispatch in flight set for the handler it is firing. A
-/// scene document has no layout, so the element sits at the viewport's origin
-/// and the two pairs of coordinates agree.
 fn pointerAt(builder: Builder): PointerAt {
     let x = pointerX(builder);
     let y = pointerY(builder);
@@ -3724,9 +2786,6 @@ fn pointerAt(builder: Builder): PointerAt {
     PointerAt { x: x, y: y, viewportX: x, viewportY: y, overRow: overRow }
 }
 
-/// A box: its element, its `onPressOutside` listener, then every child one level
-/// in. The listener is kept on the open element, so it lands before the
-/// children and is disposed with the subtree.
 fn emitBox<C>(
     ctx: C,
     builder: Builder,
@@ -3740,8 +2799,6 @@ fn emitBox<C>(
     emitBoxWith(ctx, builder, name, painted, [], styles, children, state, events)
 }
 
-/// `emitBox` for a box a reader hears by `label`: a progress bar, or an open
-/// dialog's panel.
 fn emitNamed<C>(
     ctx: C,
     builder: Builder,
@@ -3769,8 +2826,6 @@ fn emitNamed<C>(
     )
 }
 
-/// `emitBox`, with the scene-only declarations `leading` names on the element
-/// ahead of what its styles write out — what `widgetLine` takes for a line.
 fn emitBoxWith<C>(
     ctx: C,
     builder: Builder,
@@ -3799,11 +2854,6 @@ fn emitBoxWith<C>(
     )
 }
 
-/// `emitBoxWith`, with what a reader is told about the box beside what it
-/// paints — whether it is the current page, whether it is hidden from
-/// assistive technology, and the name a region's `label` gives it, none of
-/// which is in the scene a painter reads — and the focus a box takes when
-/// `focus` asks for one. A box is never in the focus order unless it says so.
 fn emitAnnounced<C>(
     ctx: C,
     builder: Builder,
@@ -3868,8 +2918,6 @@ fn emitAnnounced<C>(
     exitElement(builder)
 }
 
-/// Keeps `label` as the accessible name of the element `openElement` answered
-/// `at`, and keeps it following the prop. A constant registers no watcher.
 fn bindLabel(builder: Builder, at: I64, label: Prop<Str>): () {
     match (label) {
         .Const(name) => registerLabel(builder, name),
@@ -3877,9 +2925,6 @@ fn bindLabel(builder: Builder, at: I64, label: Prop<Str>): () {
     }
 }
 
-/// Tells the document what a reader hears about the element `at`: that it is
-/// the current page while `current` holds, and that it and everything in it
-/// is hidden when it is decorative. A constant registers no watcher.
 fn announce(builder: Builder, at: I64, current: Prop<Bool>, decorative: Bool): () {
     let _ = if (decorative) { markDecorative(builder) } else {};
     match (current) {
@@ -3888,10 +2933,6 @@ fn announce(builder: Builder, at: I64, current: Prop<Bool>, decorative: Bool): (
     }
 }
 
-/// Whether a style list holds a computation — a `Computed`, or a `When` whose
-/// condition can change — so the element carrying it needs a watcher. A list
-/// of constants registers none, which is what lets a static interface hold no
-/// computations at all.
 fn stylesReactive(styles: [Style]): Bool {
     stylesReactiveAt(styles, 0)
 }
@@ -3918,7 +2959,6 @@ fn stylesReactiveAt(styles: [Style], at: Int): Bool {
     }
 }
 
-/// Every child, in order.
 fn emitChildren<C>(
     ctx: C,
     builder: Builder,
@@ -3935,24 +2975,11 @@ fn emitChildren<C>(
     }
 }
 
-/// A leaf element — one line, no children.
 fn emitLeaf(builder: Builder, name: Str, body: Str): () {
     let _ = emitElement(builder, name, body);
     exitElement(builder)
 }
 
-/// A keyed list — the native `$tree_each`. `enterEach` opens the two markers
-/// and the owner the rows hang off; a watcher then reconciles on every change to
-/// what the keys read.
-///
-/// The watcher body is a lambda, so it captures no context (SPEC 10.6) — which
-/// is why the row is built through `renderInto` handed to the runtime, exactly
-/// as a region rebuild is. `count` and `keyAt` take only a `Scope`, so the
-/// watcher drives them itself to compute the keys (their reads are the list's
-/// dependencies); `rowAt` takes the context, so the runtime supplies and drops
-/// one, driving `build` per new key. `build` renders the row's node under the
-/// row's own owner and untracked, so the watchers a row registers are that
-/// owner's and die with the row.
 fn emitEach<C>(
     builder: Builder,
     count: fn(Scope) => Int,
@@ -3974,10 +3001,6 @@ fn emitEach<C>(
     })
 }
 
-/// The keys of a list, in order — `keyAt` at every index up to `count`, built
-/// with the scope as the allocator (a `Scope` is one). The reads subscribe the
-/// watcher these run under, so writing what the list is derived from reconciles
-/// it.
 fn keysOf(ctx: Scope, count: fn(Scope) => Int, keyAt: fn(Scope, Int) => Str): [Str] {
     keysUpTo(ctx, keyAt, count(ctx), 0, [])
 }
@@ -3996,7 +3019,6 @@ fn keysUpTo(
     }
 }
 
-/// A field's control and the run of text it holds — `fieldLines`, emitting.
 fn emitFieldControl(
     builder: Builder,
     painted: Painted,
@@ -4032,8 +3054,6 @@ fn emitFieldControl(
     exitElement(builder)
 }
 
-/// A toggle's mark — `markLines`, emitting. A synthetic element the widget
-/// draws, so it carries no element name.
 fn emitMark(builder: Builder, kind: ToggleKind, on: Bool): () {
     let mem = alloc.generalPurpose();
     match (kind) {
@@ -4056,7 +3076,6 @@ fn emitMark(builder: Builder, kind: ToggleKind, on: Bool): () {
     }
 }
 
-/// A radio's dot when it is the checked one — `dotLines`, emitting.
 fn emitDot(builder: Builder, on: Bool): () {
     let mem = alloc.generalPurpose();
     if (on) {
@@ -4068,17 +3087,6 @@ fn emitDot(builder: Builder, on: Bool): () {
     } else {}
 }
 
-/// The `<min> <max> <value>` of the `range:` declaration a slider carries. It
-/// allocates for itself, so it is made once rather than for every context. The
-/// painter reads the three and puts the thumb where the
-/// value is, and the headless document moves it from there.
-///
-/// The value is the one a browser's range input holds: HTML's value
-/// sanitization, which Chromium's `StepRange::ClampValue` does. A largest below
-/// the smallest is the smallest. A value that isn't a number is the middle, one
-/// past an end is that end, and one off its step is the nearest step from the
-/// smallest, the higher on a tie and never past the largest. The signal keeps
-/// what the program wrote.
 fn sliderBounds(min: Float, max: Float, step: Option<Float>, value: Float): Str {
     let mem = alloc.generalPurpose();
     let top = if (max < min) { min } else { max };
@@ -4088,16 +3096,11 @@ fn sliderBounds(min: Float, max: Float, step: Option<Float>, value: Float): Str 
     str.format(mem, "${lo} ${hi} ${at}")
 }
 
-/// A slider's step, or nought for a continuous track: a step left out, not
-/// above nought, or not finite, all of which a browser's markup writes `any`.
 fn stepOf(step: Option<Float>): Float {
     let s = step.withDefault(0.0);
     if (s > 0.0 && math.isFinite(s)) { s } else { 0.0 }
 }
 
-/// `value` on the track from `min` to `max` (`max` not below `min`), snapped to
-/// `step` unless that is nought. The native `slide`'s and `$scene_slide`'s
-/// `snap`.
 fn sanitizedSlide(min: Float, max: Float, step: Float, value: Float): Float {
     let given = if (math.isFinite(value)) { value } else { min + (max - min) / 2.0 };
     let on = if (given < min) { min } else if (given > max) { max } else { given };
@@ -4109,31 +3112,20 @@ fn sanitizedSlide(min: Float, max: Float, step: Float, value: Float): Float {
     }
 }
 
-/// `value` with the float noise of `min + n * step` rounded off: to as many
-/// places as `min` or `step` has, the way a browser's decimal arithmetic
-/// lands, so three steps of 0.1 are 0.3 and not 0.30000000000000004.
 fn exact(min: Float, step: Float, value: Float): Float {
     let a = places(min, 0);
     let b = places(step, 0);
     math.roundTo(value, if (a > b) { a } else { b })
 }
 
-/// The places after the point `x` is written with, up to seventeen.
 fn places(x: Float, at: Int): Int {
     if (at >= 17 || math.roundTo(x, at) == x) { at } else { places(x, at + 1) }
 }
 
-/// A slider's track: the size a browser gives one, and then the caller's own.
-/// Twelve lines wide, one line tall, and it does not shrink — the sheet's reset
-/// says the same to a browser, because with the chrome cleared an unsized range
-/// is a control nobody can see or hit.
 fn sliderTrack(styles: [Style]): [Style] {
     [.Width(.Rem(12.0)), .Height(.Rem(1.0)), .Shrink(0), .Group(styles)]
 }
 
-/// What a dialog is, read under `ctx`: open, a scrim `div` holding the
-/// `dialog` panel, as `.Raw` trees; shut, nothing. The document rebuilds its
-/// region from it, and `describe` draws it.
 fn dialogScene<C>(
     ctx: Scope,
     open: Signal<Bool>,
@@ -4158,31 +3150,19 @@ fn dialogScene<C>(
     }
 }
 
-/// The scene-only declarations a renderer's own element carries. Its one `div`
-/// is an open dialog's scrim, which is in the top layer `showModal` puts the
-/// dialog in: it and the panel paint over the whole page, whatever is written
-/// after the dialog.
 fn rawLeading(name: Str): [Str] {
     if (name == "div") { ["top-layer:true"] } else { [] }
 }
 
-/// A disclosure's body, read under `ctx`: its children while it is open, and
-/// nothing while it is shut.
 fn disclosureBody<C>(ctx: Scope, open: Signal<Bool>, children: [Node<C>]): Node<C> {
     if (open.get(ctx)) { Node(.Fragment(children)) } else { Node(.Empty) }
 }
 
-/// A dialog's scrim styles: the widget's own drawing, then the caller's
-/// `scrimStyles` after them, so a caller's tint or arrangement wins. An empty list
-/// adds a `.Group([])`, which contributes nothing, so the default scrim is
-/// byte-identical when `scrimStyles` is omitted.
 fn scrimWith(extra: [Style]): [Style] {
     let mem = alloc.generalPurpose();
     scrim().push(mem, .Group(extra))
 }
 
-/// What a `FieldKind`'s control element is called — `textarea` for the one kind
-/// that wraps, and `input` for the rest.
 fn fieldName(kind: FieldKind): Str {
     match (kind) {
         .Multiline => "textarea",
@@ -4194,8 +3174,6 @@ fn fieldName(kind: FieldKind): Str {
     }
 }
 
-/// The element a heading of this level becomes, clamped to `h1`–`h6` — the
-/// document's outline, which is why the level is not a size.
 fn headingName(level: Int): Str {
     if (level <= 1) {
         "h1"
@@ -4212,8 +3190,6 @@ fn headingName(level: Int): Str {
     }
 }
 
-/// The element a role becomes — the accessibility taxonomy lowered to the tags
-/// `count` and `identity` address, the same lowering `mount` makes.
 fn roleName(role: Role): Str {
     match (role) {
         .Navigation => "nav",
@@ -4237,57 +3213,28 @@ fn roleName(role: Role): Str {
     }
 }
 
-/// Emits an element with `name` and its scene declarations `body`, and enters
-/// it: everything until the matching `exitElement` is its child.
 fn emitElement(builder: Builder, name: Str, body: Str): ();
 
-/// Closes the element `emitElement` opened.
 fn exitElement(builder: Builder): ();
 
-/// Emits a run of text under the open element.
 fn emitText(builder: Builder, content: Str): ();
 
-/// Opens an empty run of text under the open element and answers the handle a
-/// reactive leaf patches it by. Its identity is minted here, once, and the
-/// watcher `emitReactiveText` registers writes over its text and never its
-/// identity.
 fn openText(builder: Builder): I64;
 
-/// Writes `content` over the run `openText` answered `at`.
 fn patchText(builder: Builder, at: I64, content: Str): ();
 
-/// Emits an element with `name` and `body` and enters it, the way `emitElement`
-/// does, and answers the index a reactive style patches its body by. Its
-/// identity is minted once; the watcher `emitReactiveBox` registers writes over
-/// its `body` and never its identity, so a style that changes moves no element.
 fn openElement(builder: Builder, name: Str, body: Str): I64;
 
-/// Writes `body` over the element `openElement` answered `at`, leaving its
-/// identity, its children and its place as they were.
 fn patchBody(builder: Builder, at: I64, body: Str): ();
 
-/// Registers `body` to run now and again on every change to what it reads —
-/// the renderer's own `watch`, reached with no `Ui` in hand because the runtime
-/// owns the graph the reconciler builds. Everything the run creates belongs to
-/// the run, so a rebuilt region disposes the watchers its last build left.
 fn reactive(body: fn(Scope) => ()): ();
 
-/// Opens a changeable region: two markers holding a place that emits nothing,
-/// and the handle `rebuildRegion` names it by.
 fn enterDynamic(builder: Builder): I64;
 
-/// Clears `region` and points the builder at the gap, so the emits that follow
-/// land between its markers — `rebuildRegion` split open, for a reactive widget
-/// whose body builds no `Node` and needs no context. `endRegion` closes it.
 fn beginRegion(builder: Builder, region: I64): ();
 
-/// Restores where the builder emits after `beginRegion`.
 fn endRegion(builder: Builder): ();
 
-/// Rebuilds `region`: removes everything between its markers, points the builder
-/// at the gap, walks `node` there with `walk`, and restores the builder. `walk`
-/// is `renderInto`, handed over rather than captured so the runtime supplies and
-/// drops its context — the native `$tree_dynamic`'s remove-and-re-render.
 fn rebuildRegion<C>(
     builder: Builder,
     region: I64,
@@ -4295,17 +3242,8 @@ fn rebuildRegion<C>(
     walk: fn(C, Builder, Node<C>) => (),
 ): ();
 
-/// Opens a keyed list: two markers holding its place and the graph owner its
-/// rows hang off, and the handle `reconcile` names it by — the native
-/// `$tree_each`'s setup.
 fn enterEach(builder: Builder): I64;
 
-/// Reconciles the list against `keys`: moves a surviving key's row, builds a new
-/// key's through `build`, and disposes a departed key's owner. `build` is the
-/// row body `renderInto(c, builder, rowAt(c, rootScope(), index))`, handed over
-/// rather than captured so the runtime supplies and drops its context; its
-/// middle parameter is the row's owner, which the runtime has already pointed
-/// the graph at before it drives one — the native `$tree_reconcile`.
 fn reconcile<C>(
     builder: Builder,
     region: I64,
@@ -4313,157 +3251,74 @@ fn reconcile<C>(
     build: fn(C, Int, Int) => (),
 ): ();
 
-/// Keeps a button's or a form's `fn(C, Event) => ()` on the open element, for a
-/// press or a submit to fire — the native twin of a listener on an element. The
-/// handler lives in the graph, so disposing the row it is in disposes it.
 fn registerPress<C>(builder: Builder, onPress: fn(C, Event) => ()): ();
 
-/// Keeps an `onPressOutside`'s `fn(C, Event) => ()` on the document, paired with
-/// the open element, so a press whose target is not inside that element fires
-/// it. The handler lives in the graph, so disposing the subtree it is in takes
-/// the listener with it — the native twin of `$dom_outside`.
 fn registerOutside<C>(builder: Builder, handler: fn(C, Event) => ()): ();
 
-/// Keeps a pointer handler on the open element under `phase` — 0 down, 1 move,
-/// 2 up — for `platform/effect/testing`'s pointer dispatch to fire.
 fn registerPointer<C>(builder: Builder, phase: Int, handler: fn(C, Event) => ()): ();
 
-/// Keeps one edge of a hover or a focus on the open element — 0 the pointer
-/// entering, 1 leaving, 2 the focus arriving, 3 leaving — for
-/// `platform/effect/testing` to fire as the pointer and the focus move, the
-/// way a browser fires `mouseenter`, `mouseleave`, `focusin` and `focusout`.
 fn registerEdge<C>(builder: Builder, edge: Int, handler: fn(C, Event) => ()): ();
 
-/// The x of the pointer the dispatch in flight carries.
 fn pointerX(builder: Builder): Float;
 
-/// The y of the pointer the dispatch in flight carries.
 fn pointerY(builder: Builder): Float;
 
-/// Whether the dispatch in flight found a row under the pointer for the
-/// element it is firing at.
 fn pointerOverRow(builder: Builder): Bool;
 
-/// That row's key, or `""` when `pointerOverRow` says there is none.
 fn pointerRow(builder: Builder): Str;
 
-/// The SVG of every shape under the element `openElement` answered `at`, in
-/// order. `layShape` keeps each shape's own SVG as its element's text: a whole
-/// element, or a start tag the shapes under it close.
 fn drawnUnder(builder: Builder, at: I64): Str;
 
-/// Stores the signal a field's or a toggle's value is bound to on the open
-/// element, so `fill` writes it a string and `flip` its negation.
 fn registerValue(builder: Builder, signal: Int): ();
 
-/// Stores the signal a field's caret/selection is bound to on the open element,
-/// so `select` writes it an `(anchor, focus)` pair and a browser binds it to
-/// `setSelectionRange`. Never read while the scene is built — a caret is not in
-/// the paint — so a write to it moves no scene.
 fn registerSelection(builder: Builder, signal: Int): ();
 
-/// Keeps a control's accessible name on the open element, so `press` can
-/// address a button by the label a reader hears even when its glyphs are its
-/// children — the scene twin of the `aria-label` a button carries.
 fn registerLabel(builder: Builder, label: Str): ();
 
-/// Keeps a route link's `fn(C, Str) => ()` and its destination on the open
-/// anchor, so `follow` fires it with that destination — a plain left-click that
-/// navigates in place — while `openInNewTab` leaves it to the browser and fires
-/// nothing. The handler lives in the graph, disposed with the subtree.
 fn registerFollow<C>(builder: Builder, dest: Str, onFollow: fn(C, Str) => ()): ();
 
-/// Flags the open button as the one whose press submits its form — the native
-/// `type="submit"`, the whole of what makes a press or Enter submit.
 fn markSubmit(builder: Builder): ();
 
-/// Makes the open input a radio of the group whose selected key `signal`
-/// holds, checked while it holds `key` — what the arrow keys and Space pick,
-/// the way a browser's radio writes its `value` back.
 fn registerChoice(builder: Builder, signal: Int, key: Str): ();
 
-/// Keeps how far one arrow key moves the open slider — the native `step`. Nought
-/// or less is a continuous track.
 fn registerStep(builder: Builder, step: Float): ();
 
-/// Keeps a dialog's `isOpen` signal with the region the dialog is drawn in,
-/// so Escape writes it `false`, the way a browser shutting the dialog does.
 fn registerDialog(builder: Builder, region: I64, open: Int): ();
 
-/// Says whether the element `openElement` answered `at` is announced as the
-/// current page — the scene twin of `aria-current`. Not in the scene a painter
-/// reads, so it moves no line.
 fn markCurrent(builder: Builder, at: I64, on: Bool): ();
 
-/// Hides the open element and everything in it from assistive technology —
-/// the scene twin of `aria-hidden`. Not in the scene a painter reads.
 fn markDecorative(builder: Builder): ();
 
-/// Makes the open element a tooltip's wrapper and answers the `Bool` cell the
-/// document writes while what it wraps is hovered or focused, and Escape has
-/// not hidden it — the cell the bubble's region reads.
 fn openTip(builder: Builder): Int;
 
-/// Keeps `text` as the description a reader hears with the tooltip wrapper
-/// `openElement` answered `at`.
 fn describeTip(builder: Builder, at: I64, text: Str): ();
 
-/// Keeps an `onKey`'s `fn(C, Event) => ()` on the open element, for `key` to
-/// fire from the focused element out to the root.
 fn registerKey<C>(builder: Builder, handler: fn(C, Event) => ()): ();
 
-/// The key the dispatch in flight carries.
 fn keyPressed(builder: Builder): Str;
 
-/// Says the handler being fired claimed its key, so the platform's own
-/// handling of it is suppressed.
 fn claimKey(builder: Builder): ();
 
-/// Mints the focus a focusable element stands for, once per element. The
-/// focus belongs to it rather than to the record it is drawn as, so a widget
-/// that rebuilds its record keeps the focus.
 fn focusKey(builder: Builder): Int;
 
-/// Hands the focus `key` to the open element. `natural` says it is a control
-/// or a link: focusable, and in the order, unless it says otherwise.
 fn attachFocus(builder: Builder, key: Int, natural: Bool): ();
 
-/// Puts the focus `key` in the order moving the focus forward or back follows,
-/// or takes it out.
 fn setFocusOrder(builder: Builder, key: Int, on: Bool): ();
 
-/// Keeps the `hasFocus` signal `signal` for the focus `key`, for the document to
-/// write as the focus moves. `within` makes it a group's: true while the focus
-/// is anywhere inside it.
 fn bindFocusSignal(builder: Builder, key: Int, signal: Int, within: Bool): ();
 
-/// The program wrote `on` to the focus `key`'s signal: `true` moves the focus
-/// there, and `false` takes it away from there.
 fn requestFocus(builder: Builder, key: Int, on: Bool): ();
 
-/// Writes `label` over the accessible name of the element `openElement`
-/// answered `at` — `registerLabel` for a name that can change.
 fn relabel(builder: Builder, at: I64, label: Str): ();
 
-/// Keeps a file picker's `fn(C, Event) => ()` on the open element, in a slot of
-/// its own so `press` never fires it and `pickFile` does. It lives in the
-/// graph, disposed with the subtree.
 fn registerPick<C>(builder: Builder, onPick: fn(C, Event) => ()): ();
 
-/// The name of the file `pickFile` last offered this document.
 fn offeredName(builder: Builder): Str;
 
-/// The type of the file `pickFile` last offered this document.
 fn offeredType(builder: Builder): Str;
 
-/// The bytes of the file `pickFile` last offered this document.
 fn offeredBytes(builder: Builder): [U8];
 
-/// The lines one node contributes, and the lines of everything under it.
-///
-/// Mirrors the runtime's own render, minus the document: a box is an `e` line
-/// and its children are one level deeper, text is a `t` line, and the three
-/// reactive constructors are read once and expanded.
 fn nodeLines<C: Allocator>(
     ctx: C,
     state: Option<State>,
@@ -4784,8 +3639,6 @@ fn nodeLines<C: Allocator>(
     }
 }
 
-/// Every option's lines, in order: a `<label>` wrapper, the radio box, its dot
-/// when it is the checked one, and the caption beside it.
 fn pickerOptionLines<C: Allocator>(
     ctx: C,
     state: Option<State>,
@@ -4829,16 +3682,6 @@ fn pickerOptionLines<C: Allocator>(
     }
 }
 
-/// A radio's box: a circle one line square that does not shrink, centring the
-/// dot the widget draws in it, and a hairline ring around that dot.
-///
-/// The sheet's reset says the same sizes and the `border-radius` to a browser,
-/// because with the chrome cleared an unsized radio is a control nobody can see
-/// or hit — the same bargain a checkbox's box makes. The ring is the widget's
-/// own, in the group's `Foreground` the way the dot is: a checkbox's box comes
-/// from the caller's `Background` and border, but a radio has no per-option
-/// style list by design, so an unchecked option would otherwise draw nothing at
-/// all and only the chosen one would be visible.
 fn radioBox(): [Style] {
     [
         .Layout(.Row),
@@ -4852,11 +3695,6 @@ fn radioBox(): [Style] {
     ]
 }
 
-/// The dot a checked radio draws in its own box, as the line it contributes.
-///
-/// `mark:dot` is a scene-only declaration, as a toggle's `mark:tick` is: a disc
-/// half the box across, centred, in the box's own foreground. An unchecked radio
-/// draws none, the way an unchecked checkbox draws no tick.
 fn dotLines<C: Allocator>(ctx: C, on: Bool, depth: Int): [Str] {
     if (on) {
         [elementLine(ctx, depth, [], ["mark:dot", "width:50%", "height:50%"])]
@@ -4865,12 +3703,6 @@ fn dotLines<C: Allocator>(ctx: C, on: Bool, depth: Int): [Str] {
     }
 }
 
-/// The scrim an open dialog sits on: a box over the whole viewport, black at
-/// half strength, centring the panel it holds.
-///
-/// The widget's own drawing rather than anything a program wrote, the way a
-/// toggle's mark is. A browser draws it as the `<dialog>` itself, with the
-/// panel as its one child, so both renderers draw one box from one list.
 fn scrim(): [Style] {
     [
         .Position(.PinViewport),
@@ -4885,31 +3717,10 @@ fn scrim(): [Style] {
     ]
 }
 
-/// The `<label>` a field and a toggle are wrapped in: the arrangement the
-/// runtime gives it, and then the caller's own.
-///
-/// The wrapper is the runtime's element rather than the program's, and it is a
-/// flow: the control and its text sit on one line, and a control as wide as the
-/// line takes one of its own. That arrangement is written here in the
-/// vocabulary rather than as declarations, so `around` overrides it the way a
-/// later entry overrides an earlier one — which is the same rule that lets a
-/// caller's `Layout` beat `row`'s.
-///
-/// The wrap is part of the `Flow`, not a `Wrap` of its own, so a caller's
-/// column doesn't keep it (#367): a browser stretches a wrapping column's input
-/// only to the input's own width, past a narrow column.
 fn wrapper(around: [Style]): [Style] {
     [.Layout(.Flow), .AlignCross(.Center), .Group(around)]
 }
 
-/// A toggle's box: the arrangement that puts its mark where the mark goes, and
-/// then the caller's own.
-///
-/// The box is a row that centres what is in it, one line tall and one line wide
-/// until the caller says otherwise, and it does not shrink — an unstyled toggle
-/// is still a box a reader can see and hit. `AlignMain` is where the mark sits:
-/// the near end when the toggle is off and the far end when it is on, which is
-/// what makes a switch's thumb travel.
 fn boxStyles(on: Bool, styles: [Style]): [Style] {
     let placement: [Style] = if (on) {
         [.AlignMain(.End)]
@@ -4927,13 +3738,6 @@ fn boxStyles(on: Bool, styles: [Style]): [Style] {
     ]
 }
 
-/// The mark inside a toggle's box, as the line it contributes.
-///
-/// `mark:<shape>` is a scene-only declaration, as `field:` and `image:` are. It
-/// says *what to draw in the element's own foreground*, because neither shape
-/// is a box: a switch's thumb is a disc that travels, and a checkbox's tick is
-/// a stroke this vocabulary has no property for. A switch always has its thumb;
-/// a checkbox has its tick only when it is on.
 fn markLines<C: Allocator>(ctx: C, kind: ToggleKind, on: Bool, depth: Int): [Str] {
     match (kind) {
         .Switch => {
@@ -4961,10 +3765,6 @@ fn markLines<C: Allocator>(ctx: C, kind: ToggleKind, on: Bool, depth: Int): [Str
     }
 }
 
-/// The lines an input contributes: its own, and the run of text it holds.
-///
-/// A field's input line, and the run of text it holds. Every text kind shows
-/// what is in it, so the value is a `t` line under the input.
 fn fieldLines<C: Allocator>(
     ctx: C,
     painted: Painted,
@@ -4981,14 +3781,6 @@ fn fieldLines<C: Allocator>(
     ]
 }
 
-/// The `e` line an input contributes: what it accepts, then its styles.
-///
-/// `field:<kind>` is a scene-only declaration, as `image:` is. It is what the
-/// markup spells as `type="password"` or as a `textarea`, and it is the whole
-/// of what the painter has to tell one kind of input from another — a secret is
-/// masked rather than shown, and only a `textarea` wraps. It comes first, so a
-/// style still wins over it the way a later declaration wins over an earlier
-/// one.
 fn fieldLine<C: Allocator>(
     ctx: C,
     painted: Painted,
@@ -5003,10 +3795,6 @@ fn fieldLine<C: Allocator>(
     widgetLine(ctx, painted, leading, styles, depth)
 }
 
-/// What a browser shows of `value` in a field of `kind`, which is what its
-/// `value` reads back: HTML's value sanitization. A line drops its line breaks,
-/// an address its surrounding spaces too, and a number field anything that isn't
-/// a number. The signal keeps what the program wrote.
 fn shownValue(kind: FieldKind, value: Str): Str {
     match (kind) {
         .Multiline => value,
@@ -5016,15 +3804,11 @@ fn shownValue(kind: FieldKind, value: Str): Str {
     }
 }
 
-/// `value` without its line breaks.
 fn oneLine(value: Str): Str {
     let mem = alloc.generalPurpose();
     value.replace(mem, "\n", "").replace(mem, "\r", "")
 }
 
-/// HTML's valid floating-point number, the only text a number field holds: a
-/// minus sign at most, digits with a point between them or before them, and an
-/// exponent. No plus sign, no point at the end, and nothing past a double.
 fn isNumberText(text: Str): Bool {
     match ((text.charAt(0), text.charAt(text.length() - 1))) {
         (.Some(first), .Some(last)) => {
@@ -5039,12 +3823,6 @@ fn isNumberText(text: Str): Bool {
     }
 }
 
-/// The `placeholder:` declaration a hint carries, and nothing for a field that
-/// has none.
-///
-/// It rides on the line whatever the value is, the way the attribute stays in
-/// the markup whatever is typed: the painter draws it only while the run under
-/// the input is empty, which is where "gone once there is a value" lives.
 fn placeholder<C: Allocator>(ctx: C, hint: Str): [Str] {
     if (hint.isEmpty()) {
         []
@@ -5053,8 +3831,6 @@ fn placeholder<C: Allocator>(ctx: C, hint: Str): [Str] {
     }
 }
 
-/// What a `FieldKind` is called in a scene: the `type` the markup carries, and
-/// `multiline` for the `textarea` that has none.
 fn kindName(kind: FieldKind): Str {
     match (kind) {
         .Text => "text",
@@ -5066,7 +3842,6 @@ fn kindName(kind: FieldKind): Str {
     }
 }
 
-/// The `e` line one styled element contributes, with no children under it.
 fn styledLine<C: Allocator>(
     ctx: C,
     painted: Painted,
@@ -5076,12 +3851,6 @@ fn styledLine<C: Allocator>(
     widgetLine(ctx, painted, [], styles, depth)
 }
 
-/// One `e` line: the classes the styles chose, then `leading` — the scene-only
-/// declarations that say what this element *is* — then everything the styles
-/// wrote out.
-///
-/// The scene-only declarations come first, so a style still wins over one the
-/// way a later declaration wins over an earlier one.
 fn widgetLine<C: Allocator>(
     ctx: C,
     painted: Painted,
@@ -5092,14 +3861,6 @@ fn widgetLine<C: Allocator>(
     str.format(ctx, "e ${depth} ${widgetBody(ctx, painted, leading, styles)}")
 }
 
-/// The declarations half of a widget's `e` line, without the depth: the classes,
-/// then the scene-only declarations `leading` names, then the styles written
-/// out. What `renderInto` hands the runtime for one element.
-/// The style list flattened to the concrete declarations and extracted classes
-/// an element carries, with every `Computed`/`When`/`Group` resolved
-/// **once**. `lowered` then walks a list that holds no
-/// computation, so a `Computed` style's body runs a single time per render
-/// rather than once for the classes and once for the inline tier.
 fn resolve(
     ctx: Scope,
     painted: Painted,
@@ -5144,14 +3905,6 @@ fn widgetBody<C: Allocator>(
     )
 }
 
-/// `widgetBody`, read under a watcher's `scope` rather than the untracked root:
-/// a reactive element's watcher computes its body this way so the styles it
-/// reads subscribe it, and a write to one re-runs the watcher and patches the
-/// body in place. A `Scope` is an allocator, so it builds the strings too.
-///
-/// No element painted here is checked: a toggle or a radio rebuilds its whole
-/// region when it flips and paints itself with `widgetBody`, so `painted` never
-/// holds a `checked` and only the other states are answered.
 fn widgetBodyUnder(ctx: Scope, painted: Painted, leading: [Str], styles: [Style]): Str {
     let flat = resolve(ctx, painted, styles, 0, []);
     let (classes, inline) = lowered(ctx, painted, flat);
@@ -5162,15 +3915,6 @@ fn widgetBodyUnder(ctx: Scope, painted: Painted, leading: [Str], styles: [Style]
     )
 }
 
-/// The states an element answers for itself, as the declarations its line
-/// carries.
-///
-/// `checked:<true|false>` is a toggle's or a radio's signal, and only those
-/// write one. `disabled:true` is a control whose flag is set, and
-/// `focused:<true|false>` an element bound to a `hasFocus` signal. An element
-/// that can be in a state the snapshot asks for and holds no answer says
-/// `disabled:open` or `focused:open`. An element with none of these is never
-/// in that state.
 fn answers<C: Allocator>(ctx: C, painted: Painted): [Str] {
     let checked = match (painted.checked) {
         .Some(on) => [decl(ctx, "checked", boolName(on))],
@@ -5179,7 +3923,6 @@ fn answers<C: Allocator>(ctx: C, painted: Painted): [Str] {
     stateAnswers(ctx, painted, checked)
 }
 
-/// `answers` past the `checked` one, after `checked`.
 fn stateAnswers<C: Allocator>(ctx: C, painted: Painted, checked: [Str]): [Str] {
     let refused = match (painted.disabled) {
         .Is(on) => {
@@ -5201,14 +3944,10 @@ fn stateAnswers<C: Allocator>(ctx: C, painted: Painted, checked: [Str]): [Str] {
     }
 }
 
-/// `declaration`, an element's saying it holds no answer, when the snapshot
-/// asks for one of `states`; nothing otherwise. A document is never painted
-/// in such a state, so only a snapshot's line carries one.
 fn opened(painted: Painted, states: [State], declaration: Str): [Str] {
     if (asking(painted, states)) { [declaration] } else { [] }
 }
 
-/// Whether the snapshot asks for one of `states`.
 fn asking(painted: Painted, states: [State]): Bool {
     match (painted.state) {
         .Some(state) => states.any(fn(s) => stateRank(s) == stateRank(state)),
@@ -5220,7 +3959,6 @@ fn boolName(value: Bool): Str {
     if (value) { "true" } else { "false" }
 }
 
-/// An `e` line for a box, then everything inside it one level deeper.
 fn container<C: Allocator>(
     ctx: C,
     state: Option<State>,
@@ -5231,7 +3969,6 @@ fn container<C: Allocator>(
     boxed(ctx, plain(state), styles, children, depth)
 }
 
-/// `container`, for a box a reader hears by `label`.
 fn namedBox<C: Allocator>(
     ctx: C,
     state: Option<State>,
@@ -5244,7 +3981,6 @@ fn namedBox<C: Allocator>(
     [line].concat(ctx, childLines(ctx, state, children, depth + 1, 0, []))
 }
 
-/// The name `label` holds now, when there is one.
 fn readLabel(ctx: Scope, label: Option<Prop<Str>>): Option<Str> {
     match (label) {
         .Some(name) => .Some(name.read(ctx)),
@@ -5252,7 +3988,6 @@ fn readLabel(ctx: Scope, label: Option<Prop<Str>>): Option<Str> {
     }
 }
 
-/// The accessible name `alt` gives a picture: none for a decorative one.
 fn altName(alt: Alt): Option<Str> {
     match (alt) {
         .AccessibilityText(name) => .Some(name),
@@ -5260,10 +3995,6 @@ fn altName(alt: Alt): Option<Str> {
     }
 }
 
-/// The `e` line `line`, at `depth`, with the accessible name `label` written
-/// last as a `label:` declaration — the scene twin of `aria-label`. The painter
-/// draws no name, so it reads past the declaration; `markup()` writes the same
-/// one from the name the document keeps. An empty name writes none.
 fn named<C: Allocator>(ctx: C, line: Str, depth: Int, label: Option<Str>): Str {
     match (label) {
         .Some(name) => {
@@ -5279,8 +4010,6 @@ fn named<C: Allocator>(ctx: C, line: Str, depth: Int, label: Option<Str>): Str {
     }
 }
 
-/// The same, for a box that answers for a state of its own — a button holding
-/// children, which still carries its own `disabled`.
 fn boxed<C: Allocator>(
     ctx: C,
     painted: Painted,
@@ -5292,7 +4021,6 @@ fn boxed<C: Allocator>(
     [line].concat(ctx, childLines(ctx, painted.state, children, depth + 1, 0, []))
 }
 
-/// Every child's lines, in order.
 fn childLines<C: Allocator>(
     ctx: C,
     state: Option<State>,
@@ -5310,10 +4038,6 @@ fn childLines<C: Allocator>(
     }
 }
 
-/// One subtree per row, in index order.
-///
-/// The row closure is called directly. It takes its context as a parameter, so
-/// there is nothing to capture and no computation to run it under.
 fn rowLines<C: Allocator>(
     ctx: C,
     state: Option<State>,
@@ -5332,8 +4056,6 @@ fn rowLines<C: Allocator>(
     }
 }
 
-/// One `e` line: the depth, the classes the styles chose, and the declarations
-/// they wrote out. The classes come first, as the pseudo-property `class`.
 fn elementLine<C: Allocator>(
     ctx: C,
     depth: Int,
@@ -5343,10 +4065,6 @@ fn elementLine<C: Allocator>(
     str.format(ctx, "e ${depth} ${elementBody(ctx, classes, declarations)}")
 }
 
-/// The declarations half of an `e` line — the classes the styles chose, then
-/// what they wrote out, joined — without the depth in front. `elementLine`
-/// prepends the depth; `renderInto` hands this to the runtime and lets the
-/// document count the depth off the nesting instead.
 fn elementBody<C: Allocator>(ctx: C, classes: [Str], declarations: [Str]): Str {
     let all = if (classes.isEmpty()) {
         declarations
@@ -5357,9 +4075,6 @@ fn elementBody<C: Allocator>(ctx: C, classes: [Str], declarations: [Str]): Str {
     all.join(ctx, ";")
 }
 
-/// What a role adds to an element's own styles: a header box is bold and
-/// centred, which is what every browser's own stylesheet does to a `<th>`. The
-/// caller's styles come after, so a caller who sets their own still wins.
 fn roleStyles(role: Role, styles: [Style]): [Style] {
     match (role) {
         .ColumnHeader => [.FontWeight(.Bold), .TextAlign(.Center), .Group(styles)],
@@ -5368,12 +4083,6 @@ fn roleStyles(role: Role, styles: [Style]): [Style] {
     }
 }
 
-/// The scene-only declarations a role's line leads with.
-///
-/// A browser lays out `<table>` and `<tr>` as a table, sizing each column over
-/// every row. `role:table` and `role:table-row` tell the painter to do the same.
-/// They stand in for the browser's own sheet, so any style beats them: a row
-/// with its own `Layout` is laid out by that, in both renderers.
 fn roleScene<C: Allocator>(ctx: C, role: Role): [Str] {
     match (role) {
         .Table => [decl(ctx, "role", "table")],
@@ -5382,26 +4091,14 @@ fn roleScene<C: Allocator>(ctx: C, role: Role): [Str] {
     }
 }
 
-/// A declaration's value, with the two characters the scene format reserves
-/// escaped: the backslash, and the semicolon that ends a declaration. An image
-/// source is a data URI and a data URI is full of both.
 fn escapeValue<C: Allocator>(ctx: C, value: Str): Str {
     value.replace(ctx, "\\", "\\\\").replace(ctx, ";", "\\;")
 }
 
-/// A declaration value that has to stay on one line: the two characters the
-/// format reserves escaped, and every line break a space.
-///
-/// A declaration is one line, and neither value that needs this loses anything
-/// by it — the whitespace between two tags of an icon's artwork and the
-/// whitespace inside a path are the same whitespace either way, and HTML says
-/// a `placeholder` holds no line break at all.
 fn escapeInline<C: Allocator>(ctx: C, value: Str): Str {
     escapeValue(ctx, value).replace(ctx, "\n", " ").replace(ctx, "\r", " ")
 }
 
-/// One `t` line. A backslash, a newline and a carriage return are the three
-/// characters the format escapes, and there is no fourth.
 fn textLine<C: Allocator>(ctx: C, depth: Int, content: Str): Str {
     let body = content
         .replace(ctx, "\\", "\\\\")
@@ -5417,44 +4114,19 @@ fn textLine<C: Allocator>(ctx: C, depth: Int, content: Str): Str {
 // `When` and `Computed`, both take an `On` only when it applies to the element
 // being written, and both skip an `At` — a breakpoint lives in the stylesheet.
 
-/// Which states one element is in. One rule covers every state: an element a
-/// browser never puts in a state is never in it, an element that holds its
-/// own answer is in it when the answer says so, and every other element is in
-/// it when the snapshot asks for it.
-///
-/// `Hover` and `Active` reach any element. `Focus` reaches a control, a link
-/// and a box in the focus order, and a `hasFocus` signal is that element's
-/// answer. `FocusWithin` reaches an element with one of those inside it.
-/// `Disabled` reaches a control, and an `isDisabled` flag is its answer.
-/// `Checked` reaches a toggle and a radio, whose signal
-/// is always the answer.
 struct Painted {
     state: Option<State>,
-    /// A toggle's or a radio's signal. `.None` is an element a browser never
-    /// checks.
     checked: Option<Bool>,
-    /// A control's `isDisabled`. `Never` is an element a browser never
-    /// disables.
     disabled: Hold,
-    /// The element's focus: the answer a `hasFocus` signal holds, the
-    /// snapshot's to say for a control, a link or a box in the order, and
-    /// `Never` for a box a browser never focuses.
     focused: Hold,
 }
 
-/// What an element answers for a state it may be in.
 enum Hold {
-    /// A browser never puts the element in the state.
     Never,
-    /// The element can be in it and holds no answer, so the snapshot's state
-    /// says.
     Open,
-    /// The element's own answer, whatever the snapshot asks.
     Is(Bool),
 }
 
-/// Whether an element that answers `hold` is in a state a snapshot of `asked`
-/// is scoped to: the rank `scoped` against the rank the snapshot asked for.
 fn holding(hold: Hold, scoped: Int, asked: Int): Bool {
     match (hold) {
         .Never => false,
@@ -5463,16 +4135,10 @@ fn holding(hold: Hold, scoped: Int, asked: Int): Bool {
     }
 }
 
-/// An element that answers for none of it: everything but a widget.
 fn plain(state: Option<State>): Painted {
     Painted { state: state, checked: .None, disabled: .Never, focused: .Never }
 }
 
-/// Whether a style scoped to `scoped` — a `State`'s rank, or `-1` for a style
-/// that applies whatever the state is — reaches this element.
-///
-/// `FocusWithin` is left to the painter, which sees what is inside the
-/// element: here it reaches every element when the snapshot asks for it.
 fn applies(scoped: Int, painted: Painted): Bool {
     let named = match (painted.state) {
         .Some(state) => stateRank(state),
@@ -5494,18 +4160,11 @@ fn applies(scoped: Int, painted: Painted): Bool {
     }
 }
 
-/// The classes an element carries, the class each conflict slot ended up
-/// with, and the declarations it writes out inline, in order. The list is
-/// `resolve`'s, so it holds no `Group`, `On`, `When`, `Computed` or `At`.
 fn lowered<C: Allocator>(ctx: C, painted: Painted, styles: [Style]): ([Str], [Str]) {
     let (pairs, inline) = lowerFrom(ctx, painted, styles, 0, [], []);
     (lastPerSlot(ctx, pairs, 0, []), inline)
 }
 
-/// Every `(slot, class)` pair and every inline declaration the list
-/// contributes from `at` on. Last slot wins, which is the scan the runtime
-/// makes over the same pairs; a later declaration of the same property wins,
-/// which is what the painter does with them.
 fn lowerFrom<C: Allocator>(
     ctx: C,
     painted: Painted,
@@ -5544,15 +4203,6 @@ fn lowerFrom<C: Allocator>(
     }
 }
 
-/// The pairs of an extracted style that apply in `state`.
-///
-/// **This is where a pseudo-class is read back.** The compiler folds an
-/// `On(s, ...)` into the classes it emits, so the group itself is gone by the
-/// time this walk sees one; what is left is the conflict slot, which carries
-/// the condition the class was scoped to. A slot's low digits are that
-/// condition — forty of them per property, five breakpoints to a state,
-/// and zero for "in every state" — so a hover class can be told from a plain
-/// one and left out of every document but the hovered one.
 fn statePairs<C: Allocator>(
     ctx: C,
     painted: Painted,
@@ -5574,17 +4224,10 @@ fn statePairs<C: Allocator>(
     }
 }
 
-/// The state a conflict slot is scoped to, as a `State`'s rank, and `-1` for a
-/// slot that applies whatever the state is. A breakpoint is the other half of
-/// the condition and is not a state, so it answers `-1` too.
-///
-/// Forty is `semantics::styles`'s `CONDITIONS`, and the two move together:
-/// eight states counting "none", by five breakpoints counting "none".
 fn slotState(slot: Int): Int {
     slot % 40 / 5 - 1
 }
 
-/// The class of each slot's last pair.
 fn lastPerSlot<C: Allocator>(ctx: C, pairs: [(Int, Str)], at: Int, acc: [Str]): [Str] {
     match (pairs.get(at)) {
         .None => acc,
@@ -5600,7 +4243,6 @@ fn lastPerSlot<C: Allocator>(ctx: C, pairs: [(Int, Str)], at: Int, acc: [Str]): 
     }
 }
 
-/// Whether any pair from `at` onwards names `slot`.
 fn slotAgain(pairs: [(Int, Str)], at: Int, slot: Int): Bool {
     match (pairs.get(at)) {
         .None => false,
@@ -5611,27 +4253,6 @@ fn slotAgain(pairs: [(Int, Str)], at: Int, slot: Int): Bool {
     }
 }
 
-/// The variable-backed lowering of a dynamic value the compiler could not fold
-/// (#195): the conflict slot its class takes, the class, and the declarations
-/// it writes out inline. A dynamic value's open part is written out as
-/// `--buri-<name>` and the `<name>-var` rule reads it, so the property comes
-/// from a class and a breakpoint rule can still override it, rather than an
-/// inline declaration outranking every rule at every width. An extracted style
-/// has none.
-///
-/// The values are the CSS `semantics::styles` writes into the stylesheet, so a
-/// style that folded and one that did not paint the same. Any other property
-/// has a finite set of values, every `Layout` but `Grid` among them: the
-/// compiler ships each value's class, and `classify` gives the node the one its
-/// value names.
-///
-/// A property keyed by an edge or a corner has a class and a slot per edge or
-/// corner, named after the CSS one. A line count of zero takes `trunc-0`, the
-/// class a zero written in place takes, and reads nothing. The slot is
-/// `semantics::styles::slot(variant, sub, plain)`: the variant's index times
-/// two hundred, plus forty per edge or corner. So this stays in step with that
-/// table, with `styles.rs::variable_rules` and with `runtime.js`'s
-/// `$TREE_VAR_ABBR`. `Shadows` shares `Shadow`'s slot and class.
 fn variable<C: Allocator>(ctx: C, style: Style): Option<(Int, Str, [Str])> {
     match (style) {
         .Layout(.Grid(tracks)) => {
@@ -5728,8 +4349,6 @@ fn variable<C: Allocator>(ctx: C, style: Style): Option<(Int, Str, [Str])> {
     }
 }
 
-/// `variable` for the property whose class is `<name>-var`, at `slot`: the
-/// class, and `value` written out as the `--buri-<name>` it reads.
 fn readBy<C: Allocator>(
     ctx: C,
     slot: Int,
@@ -5745,8 +4364,6 @@ fn readBy<C: Allocator>(
     )
 }
 
-/// `variable` for a property keyed by `edge`, whose slots start at `slot`.
-/// Logical edges, so a right-to-left page is right by construction.
 fn edged<C: Allocator>(
     ctx: C,
     slot: Int,
@@ -5763,9 +4380,6 @@ fn edged<C: Allocator>(
     readBy(ctx, slot + sub * 40, str.format(ctx, "${abbreviation}-${name}"), value)
 }
 
-/// `variable` for a `Pin`, with the `--buri-try-…` a `Fallback` or a `FitRoom`
-/// re-reads it from: a percentage of the anchor's size, as
-/// `styles.rs::anchored` writes it.
 fn pinned<C: Allocator>(ctx: C, edge: Edge, length: Length): Option<(Int, Str, [Str])> {
     let (sub, name, side) = match (edge) {
         .Top => (0, "block-start", "height"),
@@ -5796,7 +4410,6 @@ fn pinned<C: Allocator>(ctx: C, edge: Edge, length: Length): Option<(Int, Str, [
     )
 }
 
-/// One `name:value` pair.
 fn decl<C: Allocator>(ctx: C, name: Str, value: Str): Str {
     str.format(ctx, "${name}:${value}")
 }
@@ -5829,9 +4442,6 @@ fn lengthCss<C: Allocator>(ctx: C, length: Length): Str {
     }
 }
 
-/// A radius's length, as CSS. `.Full` is a pill on every box, `9999px`, as
-/// `semantics::styles` writes it: `100%` would be an ellipse on a box that
-/// isn't square.
 fn radiusCss<C: Allocator>(ctx: C, length: Length): Str {
     match (length) {
         .Full => "9999px",
@@ -5839,12 +4449,6 @@ fn radiusCss<C: Allocator>(ctx: C, length: Length): Str {
     }
 }
 
-/// A length as a property that can't take every length writes it, as
-/// `semantics::styles::length` does. A browser drops an invalid declaration in
-/// a class but resets the property when it reads one from a variable, so each
-/// path writes the nearest value the property takes instead. With `floor`, a
-/// negative length is `0px`. `.Auto` is `auto`. With `absolute`, a percentage
-/// and `.Full` are `0px`.
 fn fitCss<C: Allocator>(
     ctx: C,
     length: Length,
@@ -5862,74 +4466,54 @@ fn fitCss<C: Allocator>(
     }
 }
 
-/// `0px` if `zero`, and `length` as it is otherwise.
 fn zeroOr<C: Allocator>(ctx: C, length: Length, zero: Bool): Str {
     if (zero) { "0px" } else { lengthCss(ctx, length) }
 }
 
-/// A gap, a padding or a radius: a negative or `.Auto` one is none.
 fn spaceCss<C: Allocator>(ctx: C, length: Length): Str {
     fitCss(ctx, length, true, "0px", false)
 }
 
-/// A width, a height, a minimum or a fixed grid track: a negative one is zero.
 fn sizeCss<C: Allocator>(ctx: C, length: Length): Str {
     fitCss(ctx, length, true, "auto", false)
 }
 
-/// A maximum: `.Auto` is no limit, and a negative one is zero.
 fn limitCss<C: Allocator>(ctx: C, length: Length): Str {
     fitCss(ctx, length, true, "none", false)
 }
 
-/// A text size: `.Auto` is the size the text inherits, and a negative one is
-/// zero.
 fn textSizeCss<C: Allocator>(ctx: C, length: Length): Str {
     fitCss(ctx, length, true, "1em", false)
 }
 
-/// A translate or a letter spacing, which go either way: `.Auto` is none.
 fn shiftCss<C: Allocator>(ctx: C, length: Length): Str {
     fitCss(ctx, length, false, "0px", false)
 }
 
-/// A shadow's offset or spread: a percentage, `.Auto` or `.Full` is none.
 fn offsetCss<C: Allocator>(ctx: C, length: Length): Str {
     fitCss(ctx, length, false, "0px", true)
 }
 
-/// A border width or a blur radius: a percentage, `.Auto`, `.Full` or a
-/// negative length is none. Read from a variable as written, a browser would
-/// draw a border as CSS's 3px `medium` default.
 fn thicknessCss<C: Allocator>(ctx: C, length: Length): Str {
     fitCss(ctx, length, true, "0px", true)
 }
 
-/// `n`, or `least` if `n` is below it.
 fn atLeast(n: Int, least: Int): Int {
     if (n < least) { least } else { n }
 }
 
-/// An aspect ratio: one of zero or less keeps no proportion.
 fn ratioCss<C: Allocator>(ctx: C, ratio: Float): Str {
     if (ratio > 0.0) { cssNumber(ctx, ratio) } else { "auto" }
 }
 
-/// A line height: a negative one is zero.
 fn heightCss<C: Allocator>(ctx: C, amount: Float): Str {
     if (amount < 0.0) { "0" } else { cssNumber(ctx, amount) }
 }
 
-/// A fade's share, which `color-mix` takes from 0 to 1 only.
 fn share(a: Float): Float {
     if (a < 0.0) { 0.0 } else { if (a > 1.0) { 1.0 } else { a } }
 }
 
-/// A bleed's length, as the margin it writes.
-///
-/// A bleed is a distance outwards, so the margin is its negation. A negative
-/// distance and `.Auto` — which is no distance at all — bleed nothing: inward
-/// is the space between things, and that belongs to the container.
 fn outwardsCss<C: Allocator>(ctx: C, length: Length): Str {
     match (length) {
         .Px(n) => if (n > 0) { str.format(ctx, "-${n}px") } else { "0px" },
@@ -5947,10 +4531,6 @@ fn outwardsCss<C: Allocator>(ctx: C, length: Length): Str {
     }
 }
 
-/// A colour, as CSS.
-///
-/// A token stays a `var()`, exactly as the stylesheet writes it: a theme says
-/// what it is worth, and a theme is installed at mount.
 fn colorCss<C: Allocator>(ctx: C, color: Color): Str {
     match (color) {
         .Rgb(r, g, b) => str.format(ctx, "rgb(${r},${g},${b})"),
@@ -5978,12 +4558,6 @@ fn colorCss<C: Allocator>(ctx: C, color: Color): Str {
     }
 }
 
-/// A number the way CSS writes one: `50`, not the `50.0` a `Float` shows as.
-///
-/// A `Float`'s own rendering always carries a point so `1.0` cannot read as an
-/// integer, and the DOM renderer's does not — so a percentage would come out
-/// of the two halves as two different declarations. Stripping the trailing
-/// `.0` is exactly the inverse of what the float printer adds.
 fn cssNumber<C: Allocator>(ctx: C, value: Float): Str {
     let shown = str.fromFloat(ctx, value);
     match (shown.stripSuffix(".0")) {
@@ -5992,7 +4566,6 @@ fn cssNumber<C: Allocator>(ctx: C, value: Float): Str {
     }
 }
 
-/// Every layer of a `Shadows`, in the order they were written.
 fn shadowList<C: Allocator>(ctx: C, shadows: [Shadow], at: Int, acc: [Str]): [Str] {
     match (shadows.get(at)) {
         .None => acc,
@@ -6011,9 +4584,6 @@ fn shadowCss<C: Allocator>(ctx: C, shadow: Shadow): Str {
     str.format(ctx, "${x} ${y} ${blur} ${spread} ${color}")
 }
 
-/// The `font-family` each `FontFamily` lowers to: `semantics::styles`,
-/// `ui_style_classify.buri`'s `fontStack` and `runtime.js`'s `$tree_font`,
-/// word for word.
 fn fontStack<C: Allocator>(ctx: C, family: FontFamily): Str {
     match (family) {
         .Sans => "ui-sans-serif,system-ui,sans-serif",
@@ -6030,9 +4600,6 @@ fn fontStack<C: Allocator>(ctx: C, family: FontFamily): Str {
     }
 }
 
-/// `text` as a quoted CSS string a browser reads back as `text`: a backslash
-/// and a double quote escaped, and each line break, which a string can't hold,
-/// as its hex escape.
 fn cssString<C: Allocator>(ctx: C, text: Str): Str {
     let body = text
         .replace(ctx, "\\", "\\\\")
@@ -6043,10 +4610,6 @@ fn cssString<C: Allocator>(ctx: C, text: Str): Str {
     str.format(ctx, "\"${body}\"")
 }
 
-/// The `animation` each `Animation` lowers to: `semantics::styles`'s
-/// `ANIMATIONS` and `runtime.js`'s `$TREE_MOTION`, word for word. The
-/// keyframes it names are in the stylesheet, and the painter draws neither: a
-/// snapshot is the still frame.
 fn animationCss(motion: Animation): Str {
     match (motion) {
         .Pulse => "buri-pulse 2s cubic-bezier(0.4,0,0.6,1) infinite",
@@ -6054,8 +4617,6 @@ fn animationCss(motion: Animation): Str {
     }
 }
 
-/// A state's position in `State`, so two of them compare without an `Equal` the
-/// vocabulary does not derive.
 fn stateRank(state: State): Int {
     match (state) {
         .Hover => 0,

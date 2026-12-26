@@ -1,44 +1,7 @@
-//! std/codegen/proto/schema — a reader for `.proto` *schemas*.
+//! Parser for Protobuf Edition 2026 (`.proto`) schemas.
 //!
-//! [`parse`] answers the declarations a schema makes, plus every diagnostic it
-//! has to raise about them. `std/codegen/proto` turns that into a module.
-//!
-//! **Editions only, and one edition.** A schema declares `edition = "2026";` —
-//! not `syntax = "proto3"`, not proto2, not an earlier edition. See
-//! [`REQUIRED_EDITION`].
-//!
-//! ```text
-//! edition = "2026";
-//! package example.v1;
-//! import "proto/address.proto";
-//!
-//! enum Colour { COLOUR_UNSPECIFIED = 0; RED = 1; }
-//!
-//! message Person {
-//!   string name = 1;                                     // presence tracked
-//!   int32 age = 2 [features.field_presence = IMPLICIT];  // and here it is not
-//!   repeated string emails = 3;
-//!   Address home = 4;
-//!   oneof contact { string phone = 5; string email = 6; }
-//!   message Nickname { string text = 1; }
-//! }
-//! ```
-//!
-//! Editions replaced the `optional` and `required` labels with a *feature*:
-//! `features.field_presence`, which defaults to `EXPLICIT` and can be set per
-//! file, per message, or per field. It decides whether a singular field is
-//! `Option<T>` or `T`. See `crates/docs/src/docs/reference/build/proto.md`.
-//!
-//! What is *not* here is refused by name rather than ignored: `service`,
-//! `extend`, `extensions`, groups, the two removed labels, and every
-//! feature value this mapping cannot express. Each would change what a message
-//! means on the wire. An `option` that is not a `features.` one is skipped
-//! instead, and `reserved` is kept only to check that no field uses it.
-//!
-//! Cost: one pass to split the text into characters and one to read it, so
-//! O(n). Alongside the characters it keeps one `Int` per character — the byte
-//! offset of each — because a diagnostic's span is measured in bytes and a
-//! `Str` is measured in scalar values.
+//! Call [`parse`] to extract declarations and diagnostics; `std/codegen/proto` generates Buri modules from the result.
+//! Only `edition = "2026"` is accepted (see [`REQUIRED_EDITION`]); legacy `syntax`, `service`, `extend`, `extensions`, groups, and unsupported features produce named diagnostics.
 //!
 //! ```buri run
 //! from "core/io" import * as io;
@@ -101,37 +64,29 @@ derive Equal, Show for TypeRef;
 /// What a field's type word named.
 export enum TypeRef {
     Scalar(Scalar),
-    /// A message or enum, by the name the schema wrote. Resolved against the
-    /// file's own declarations and its imports' when the module is generated.
+    /// Unresolved message or enum name, resolved during code generation.
     Named(Str),
 }
 
 derive Equal, Show for Label;
 /// Whether a field holds one value or many.
 export enum Label {
-    /// A singular field. Whether its presence is tracked is
-    /// `features.field_presence`, not the label — editions removed `optional`.
+    /// Singular field (presence is controlled by `features.field_presence`).
     Single,
     Repeated,
     /// `map<K, V>`, keyed by this scalar. The field's `ty` is `V`.
     Map(Scalar),
 }
 
-/// The edition this reader implements, and the only one it accepts.
-///
-/// Every wire- and JSON-affecting feature resolves identically at editions 2023,
-/// 2024 and 2026, so moving the requirement forward is this line and the
-/// fixtures, and nothing in the mapping.
+/// Protobuf edition required by this parser.
 export let REQUIRED_EDITION: Str = "2026";
 
 derive Equal, Show for Presence;
-/// `features.field_presence`.
+/// Value of `features.field_presence`.
 export enum Presence {
-    /// The editions default: the field is on the wire only if it was set, and a
-    /// field set to its zero value is still on the wire.
+    /// Tracks explicit presence (`Option<T>`); zero values are serialized when set.
     Explicit,
-    /// What proto3 called a singular field: no presence, and a value equal to
-    /// the type's default is indistinguishable from an absent one.
+    /// Omits presence tracking (`T`); default values are omitted on the wire.
     Implicit,
 }
 
@@ -143,12 +98,7 @@ export enum RepeatedEncoding {
 }
 
 derive Equal, Show for Features;
-/// The subset of `FeatureSet` this reader models, unresolved: `.None` is
-/// "inherited from the enclosing scope, or from the edition".
-///
-/// Everything else protobuf's `FeatureSet` carries is either a source-retention
-/// lint — `enforce_naming_style`, `default_symbol_visibility` — or refused by
-/// name where it is written.
+/// Unresolved protobuf `FeatureSet` overrides (`.None` inherits from the enclosing scope or edition defaults).
 export struct Features {
     export fieldPresence: Option<Presence>,
     export repeatedFieldEncoding: Option<RepeatedEncoding>,
@@ -192,17 +142,12 @@ export struct Field {
     export label: Label,
     export ty: TypeRef,
     export origin: ast.Origin,
-    /// This field's own `features.…`, before resolution against the message and
-    /// the file.
+    /// Field-level `features.*` overrides before scope resolution.
     export features: Features,
 }
 
 derive Equal, Show for OneofCase;
-/// One case of a `oneof`.
-///
-/// **It has no label.** A `repeated` case is not a thing protobuf has — a oneof
-/// is already a choice of exactly one — so the type cannot hold a label at all,
-/// and a labelled case is refused where a [`Field`] becomes a `OneofCase`.
+/// Single case of a `oneof` (cannot carry a `repeated` or `map` label).
 export struct OneofCase {
     export name: Str,
     export number: Int,
@@ -252,13 +197,12 @@ export struct Message {
     /// Fields not inside a `oneof`, in declaration order.
     export fields: [Field],
     export oneofs: [Oneof],
-    /// Nested messages. A Buri type recurses through `[T]`, and this is one.
+    /// Nested message declarations.
     export messages: [Message],
     export enums: [Enum],
-    /// What no field may use: `reserved` numbers and names.
+    /// Reserved field numbers and names.
     export reserved: [Reserved],
-    /// Declared on the message, and inherited by its fields and its nested
-    /// types.
+    /// Message-level feature overrides inherited by fields and nested types.
     export features: Features,
 }
 
@@ -276,14 +220,12 @@ export struct Schema {
     export imports: [Import],
     export messages: [Message],
     export enums: [Enum],
-    /// The file's own `option features.…`, layered over [`editionDefaults`]
-    /// when a field is resolved.
+    /// File-level `option features.*` overrides layered over [`editionDefaults`].
     export features: Features,
 }
 
 derive Equal, Show for Parsed;
-/// What [`parse`] answers. A schema always comes back, however broken the text
-/// was, so one bad declaration does not hide what the rest of the file says.
+/// Result of [`parse`], always returning a partial `Schema` alongside any diagnostics.
 export struct Parsed {
     export schema: Schema,
     export errors: [codegen.Diagnostic],
@@ -293,10 +235,7 @@ export struct Parsed {
 // Reading
 // -----------------------------------------------------------------------------
 
-/// Reads `text` as the schema at `file`.
-///
-/// `file` is the repository-relative path, and every diagnostic's origin names
-/// it. Offsets are bytes, which is what the compiler resolves a span against.
+/// Parses `.proto` schema `text` using `file` as the repository-relative path for byte-offset diagnostics.
 export fn parse<C: Allocator>(ctx: C, text: Str, file: Str): Parsed {
     let cs = text.chars(ctx);
     let (size, offsets) = byteOffsets(ctx, cs);
@@ -323,12 +262,10 @@ fn emptySchema(): Schema {
     }
 }
 
-/// The reader's whole state: the text, where it is in it, and what it has said.
+// Parser state holding characters, UTF-8 byte offsets, cursor, and diagnostics.
 struct P {
     cs: [Char],
-    /// The byte offset of each character, one longer than `cs`.
     offsets: [Int],
-    /// The text's length in bytes, which is where a span past the end ends.
     size: Int,
     file: Str,
     at: Int,
@@ -336,18 +273,16 @@ struct P {
     depth: Int,
 }
 
-/// One token. A `.proto` schema needs no more vocabulary than this.
+// Lexer token.
 enum Token {
     Word(Str),
     Num(Int),
     Str(Str),
-    /// One character, as text, so a stray `é` is a token rather than a crash.
     Punctuation(Str),
     End,
 }
 
-/// How many diagnostics one file may produce. Past this the reader stops
-/// talking.
+// Maximum diagnostics emitted per file.
 let LIMIT: Int = 32;
 
 let DECLARATIONS: Str =
@@ -364,14 +299,7 @@ let KNOWN_FEATURES: [Str] = [
 
 // --- positions ----------------------------------------------------------------
 
-/// The byte offset of every character, and of the end; and the end on its own.
-///
-/// A `Str` indexes by scalar value and a span is measured in bytes, so this
-/// converts between them once.
-///
-/// The running offset rides beside the list rather than being read back out of
-/// it. A step that reads the list it pushes onto holds it twice, and each push
-/// then copies the whole list: quadratic in the length of the file.
+// Computes total byte length and per-character UTF-8 byte offsets.
 fn byteOffsets<C: Allocator>(ctx: C, cs: [Char]): (Int, [Int]) {
     let first: [Int] = [0];
     cs.foldCtx(
@@ -385,7 +313,7 @@ fn byteOffsets<C: Allocator>(ctx: C, cs: [Char]): (Int, [Int]) {
     )
 }
 
-/// How many bytes a character occupies in UTF-8.
+// Returns UTF-8 byte length of `c`.
 fn utf8Len(c: Char): Int {
     let v = c.toU32().toI64();
     if (v < 128) { 1 } else if (v < 2048) { 2 } else if (v < 65536) { 3 } else { 4 }
@@ -395,12 +323,12 @@ fn byteOf(p: P, index: Int): Int {
     p.offsets.get(index).withDefault(p.size)
 }
 
-/// The origin of `cs[start..end]`, in bytes.
+// Builds a byte-offset `Origin` for `cs[start..end]`.
 fn span(p: P, start: Int, end: Int): ast.Origin {
     ast.origin(p.file, byteOf(p, start), byteOf(p, end))
 }
 
-/// The end of a span the reader wants to be at least one character wide.
+// Ensures a span covers at least one character.
 fn atLeastOne(p: P, start: Int): Int {
     if (p.at > start) { p.at } else { start + 1 }
 }
@@ -421,8 +349,7 @@ fn text<C: Allocator>(ctx: C, p: P, start: Int, end: Int): Str {
 
 // --- what the reader says -----------------------------------------------------
 
-/// Every way a schema can be malformed shares one code, so the sentence and the
-/// edit are what each site supplies.
+// Records a syntax error diagnostic under `LIMIT`.
 fn err<C: Allocator>(ctx: C, p: P, origin: ast.Origin, problem: Str, remedy: Str): P {
     capped(ctx, p, codegen.Diagnostic {
         code: "proto-syntax",
@@ -433,8 +360,7 @@ fn err<C: Allocator>(ctx: C, p: P, origin: ast.Origin, problem: Str, remedy: Str
     })
 }
 
-/// A construct this reader refuses rather than ignores. Named, always: an
-/// "unsupported" with no noun is a message you cannot act on.
+// Records a named unsupported-construct diagnostic.
 fn unsupported<C: Allocator>(
     ctx: C,
     p: P,
@@ -456,8 +382,7 @@ fn capped<C: Allocator>(ctx: C, p: P, d: codegen.Diagnostic): P {
     if (p.errors.length() >= LIMIT) { p } else { record(ctx, p, d) }
 }
 
-/// A diagnostic the limit does not apply to. Every file gets to hear about its
-/// edition, however much else is wrong with it.
+// Appends a diagnostic without applying `LIMIT`.
 fn record<C: Allocator>(ctx: C, p: P, d: codegen.Diagnostic): P {
     P { ..p, errors: p.errors.push(ctx, d) }
 }
@@ -507,8 +432,7 @@ fn skipBlock<C: Allocator>(ctx: C, p: P, start: Int): P {
     }
 }
 
-/// ASCII, the way protoc's lexer is: a stray `é` is one punctuation character
-/// rather than the start of a word.
+// ASCII letter check matching protoc's lexer.
 fn isLetter(c: Char): Bool {
     c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
@@ -521,13 +445,12 @@ fn isWordStart(c: Char): Bool {
     isLetter(c) || c == '_'
 }
 
-/// A word carries `.` so that `google.protobuf.Any` and `features.field_presence`
-/// are each one token.
+// Allows `.` inside words so qualified names lex as one token.
 fn isWordPart(c: Char): Bool {
     isLetter(c) || isDigit(c) || c == '_' || c == '.'
 }
 
-/// The next token, consuming it.
+// Consumes and returns the next token.
 fn nextToken<C: Allocator>(ctx: C, p0: P): (P, Token) {
     let p = skipTrivia(ctx, p0);
     if (p.at >= p.cs.length()) {
@@ -594,7 +517,7 @@ fn readInt(raw: Str): Option<Int> {
     }
 }
 
-/// The rest of a quoted string, from just past its opening quote.
+// Lexes a quoted string after its opening quote.
 fn quoted<C: Allocator>(
     ctx: C,
     p: P,
@@ -648,15 +571,13 @@ fn escape(c: Char): Char {
     }
 }
 
-/// The next token without consuming it. Anything the lexer had to say about it
-/// is dropped, and said by whatever consumes the token, so a broken token is
-/// reported once rather than at every look.
+// Peeks at the next token without advancing or recording lexer errors.
 fn peekToken<C: Allocator>(ctx: C, p: P): (P, Token) {
     let (_, t) = nextToken(ctx, p);
     (p, t)
 }
 
-/// The character a punctuation token is, and nothing for any other token.
+// Extracts the text of a `Punctuation` token, or `""`.
 fn punct(t: Token): Str {
     match (t) {
         .Punctuation(c) => c,
@@ -674,7 +595,7 @@ fn describe<C: Allocator>(ctx: C, t: Token): Str {
     }
 }
 
-/// Consumes one punctuation character, reporting when it is not there.
+// Consumes `want` punctuation or reports an error.
 fn expect<C: Allocator>(ctx: C, p0: P, want: Str, after: Str): (P, Bool) {
     let p = skipTrivia(ctx, p0);
     let start = p.at;
@@ -718,8 +639,7 @@ fn word<C: Allocator>(ctx: C, p0: P, what: Str): (P, Option<(Str, ast.Origin)>) 
     }
 }
 
-/// A type a field names. A leading `.` makes it absolute, read from the root
-/// rather than from the scope the field is in: `.pkg.Type`.
+// Parses a relative or leading-dot absolute type name.
 fn typeName<C: Allocator>(ctx: C, p0: P, what: Str): (P, Option<(Str, ast.Origin)>) {
     let p = skipTrivia(ctx, p0);
     if (charAt(p, p.at) == '.' && isWordStart(charAt(p, p.at + 1))) {
@@ -730,8 +650,7 @@ fn typeName<C: Allocator>(ctx: C, p0: P, what: Str): (P, Option<(Str, ast.Origin
     }
 }
 
-/// Everything up to and including the next `;`, for the statements this reader
-/// records nothing from.
+// Skips tokens through the next `;`.
 fn skipStatement<C: Allocator>(ctx: C, p: P): P {
     let (q, t) = nextToken(ctx, p);
     match (t) {
@@ -769,8 +688,7 @@ fn skipBraces<C: Allocator>(ctx: C, p: P, depth: Int): P {
     }
 }
 
-/// After an unsupported block-shaped declaration: step over the block if there
-/// is one, so one refusal does not become twenty.
+// Skips an unsupported block or statement to recover parsing.
 fn recoverBlock<C: Allocator>(ctx: C, p: P): P {
     let (q, t) = nextToken(ctx, p);
     match (t) {
@@ -790,11 +708,7 @@ fn recoverBlock<C: Allocator>(ctx: C, p: P): P {
 
 // --- features -----------------------------------------------------------------
 
-/// An `option` statement, after the word `option`.
-///
-/// A `features.…` one is read; everything else is skipped, because an ordinary
-/// option is how a schema talks to code generators that are not this one and
-/// says nothing about the shape of a message.
+// Parses an `option` statement, recording `features.*` and skipping other options.
 fn featureOption<C: Allocator>(ctx: C, p0: P): (P, Option<Features>) {
     let p = skipTrivia(ctx, p0);
     let start = p.at;
@@ -813,8 +727,7 @@ fn featureOption<C: Allocator>(ctx: C, p0: P): (P, Option<Features>) {
     }
 }
 
-/// `option features = { ... };` sets several at once. Refused rather than read,
-/// because the block form nests.
+// Rejects block-form `option features = { ... };`.
 fn featureBlock<C: Allocator>(ctx: C, p: P, start: Int): (P, Option<Features>) {
     let (p1, t) = peekToken(ctx, p);
     if (punct(t) != "=") {
@@ -858,7 +771,7 @@ fn featureAssignment<C: Allocator>(
     }
 }
 
-/// A feature's value that is not a word, refused where it is written.
+// Reports a non-word feature value.
 fn badFeatureValue<C: Allocator>(ctx: C, p: P, valueAt: Int, found: Token): P {
     let shown = describe(ctx, found);
     err(
@@ -870,10 +783,7 @@ fn badFeatureValue<C: Allocator>(ctx: C, p: P, valueAt: Int, found: Token): P {
     )
 }
 
-/// One `features.<name> = <value>`, wherever it was written.
-///
-/// Every value protobuf's `FeatureSet` admits is named here, and each one is
-/// either honoured or refused *by name*.
+// Applies or rejects a single `features.<name> = <value>` entry.
 fn feature<C: Allocator>(
     ctx: C,
     p: P,
@@ -973,8 +883,7 @@ fn feature<C: Allocator>(
     }
 }
 
-/// A feature this reader knows, set to a value it does not take. The fix
-/// names the values it does take rather than the feature it already is.
+// Reports an unknown value for a known feature.
 fn unknownValue<C: Allocator>(
     ctx: C,
     p: P,
@@ -1036,10 +945,7 @@ fn unknownFeature<C: Allocator>(
     })
 }
 
-/// The closest of `known` to `word`, when one is close enough to guess at.
-///
-/// Costs one edit-distance table per candidate, O(k·n·m), paid only when a
-/// feature name was already wrong.
+// Finds the closest candidate in `known` to `word` by edit distance.
 fn nearest<C: Allocator>(ctx: C, word: Str, known: [Str]): Option<Str> {
     let best = known.foldCtx(
         ctx,
@@ -1086,8 +992,7 @@ fn editDistance<C: Allocator>(ctx: C, a: Str, b: Str): Int {
     distance
 }
 
-/// One row of the Levenshtein table from the row above it, `i`, whose first
-/// entry is `i` too; and the new row's last entry, which is the distance so far.
+// Advances one row of the Levenshtein DP table.
 fn nextRow<C: Allocator>(
     ctx: C,
     i: Int,
@@ -1246,11 +1151,7 @@ fn declaration<C: Allocator>(
     }
 }
 
-/// `syntax` is what a proto2 or proto3 file declares, and neither is accepted.
-///
-/// The diagnostic is about migrating rather than about the word: presence,
-/// defaults and enum openness all differ, so a file that says `proto3` means
-/// something this mapping no longer implements.
+// Rejects legacy `syntax = "proto2"/"proto3";` declarations with migration guidance.
 fn syntaxDeclaration<C: Allocator>(ctx: C, p: P, start: Int): P {
     let (p1, _) = expect(ctx, p, "=", "`syntax`");
     let p2 = skipTrivia(ctx, p1);
@@ -1370,8 +1271,7 @@ fn badImport<C: Allocator>(ctx: C, p: P, at: Int, found: Token): P {
 
 // --- messages -----------------------------------------------------------------
 
-/// How deeply messages may nest. Nesting is read by recursion, so a file that is
-/// nothing but `message M {` would otherwise exhaust the stack.
+// Maximum message nesting depth to prevent stack overflow.
 let MAX_NESTING: Int = 16;
 
 fn message<C: Allocator>(ctx: C, p: P): (P, Option<Message>) {
@@ -1598,9 +1498,7 @@ fn oneofBody<C: Allocator>(ctx: C, p0: P, o: Oneof): (P, Oneof) {
     }
 }
 
-/// The one place a [`Field`] becomes a [`OneofCase`], and so the only place a
-/// label can be refused — past here a case has nowhere to keep one. The case is
-/// still kept, so one broken field does not hide the rest of the schema.
+// Parses a `oneof` case, rejecting `repeated` or `map` labels while keeping the case for recovery.
 fn oneofCase<C: Allocator>(ctx: C, p: P, o: Oneof): (P, Oneof) {
     let (q, f) = field(ctx, p);
     match (f) {
@@ -1629,7 +1527,7 @@ fn oneofCase<C: Allocator>(ctx: C, p: P, o: Oneof): (P, Oneof) {
     }
 }
 
-/// The entries of a `reserved` statement, after the word, up to its `;`.
+// Parses comma-separated `reserved` entries up to `;`.
 fn reservedEntries<C: Allocator>(ctx: C, p: P, acc: [Reserved]): (P, [Reserved]) {
     let (p1, t) = nextToken(ctx, p);
     match (t) {
@@ -1665,15 +1563,14 @@ fn reservedEntries<C: Allocator>(ctx: C, p: P, acc: [Reserved]): (P, [Reserved])
     }
 }
 
-/// One field of a message, `oneof` cases included.
+// Field entry (including `oneof` cases) for duplicate/reserved checks.
 struct Numbered {
     name: Str,
     number: Int,
     origin: ast.Origin,
 }
 
-/// No two fields of a message share a number or a name, and none uses what the
-/// message reserved.
+// Checks that field names and numbers are unique and not reserved.
 fn fieldsAreDistinct<C: Allocator>(ctx: C, p: P, m: Message): P {
     let own = m
         .fields
@@ -1782,7 +1679,7 @@ fn reused<C: Allocator>(
 
 // --- fields -------------------------------------------------------------------
 
-/// `[repeated] Type name = N [options];`
+// Parses `[repeated] Type name = N [options];`.
 fn field<C: Allocator>(ctx: C, p0: P): (P, Option<Field>) {
     let p = skipTrivia(ctx, p0);
     let start = p.at;
@@ -1844,9 +1741,7 @@ fn fieldRest<C: Allocator>(
     }
 }
 
-/// `map<K, V> name = N;`, from the `<`. A key is a scalar that is not a
-/// floating-point number or `bytes`, which is protobuf's own rule, and a map is
-/// never `repeated`: it already holds many.
+// Parses `map<K, V> name = N;` starting at `<`.
 fn mapField<C: Allocator>(
     ctx: C,
     p: P,
@@ -1992,8 +1887,7 @@ fn fieldNumbered<C: Allocator>(
     }
 }
 
-/// The field's own options. `features.…` is read and everything else —
-/// `ctype`, `deprecated`, `json_name` — is stepped over.
+// Parses `[options]` on a field, reading `features.*` and skipping other options.
 fn fieldOptions<C: Allocator>(ctx: C, p: P, features: Features): (P, Features) {
     let (p1, bracket) = peekToken(ctx, p);
     if (punct(bracket) != "[") {
@@ -2213,8 +2107,7 @@ fn skipToBracket<C: Allocator>(ctx: C, p: P): P {
     }
 }
 
-/// An open enum's first value must be zero, and the mapping leans on it: it is
-/// what an unset field decodes to.
+// Validates that an open enum's first value is `0`.
 fn enumStartsAtZero<C: Allocator>(ctx: C, p: P, e: Enum): P {
     match (e.values.first()) {
         .None => {

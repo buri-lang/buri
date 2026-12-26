@@ -26,7 +26,3 @@ impl Measurable for Bag {
     }
 }
 ```
-
-The code generator also rebuilds the `impl` method's type arguments from the
-trait's. An `impl` with an extra parameter or a different type would break at
-some later call site, if at all.

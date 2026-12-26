@@ -19,6 +19,4 @@ message Order {
 }
 ```
 
-A `oneof`'s cases count as fields of the message around them. `reserved`
-keeps a deleted field's number and name from coming back with a new meaning,
-so a field may use neither.
+Fields cannot reuse numbers or names listed in `reserved`. `oneof` cases share the enclosing message's namespace.

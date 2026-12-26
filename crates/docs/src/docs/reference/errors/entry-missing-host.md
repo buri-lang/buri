@@ -13,10 +13,13 @@ fix: take the platform's host and bind its fields:
      }
 ```
 
-## What to do
+```buri fail code=entry-missing-host
+export fn main(): Result<(), Str> {
+    .Ok(())
+}
+```
 
-Import the host type from the platform and take it as the entry's one
-parameter:
+Import `NativeHost`, `NodeHost`, or `WebHost` from `"native"`, `"node"`, or `"web"` and accept it as the entry parameter:
 
 ```buri
 from "core/io" import * as io;
@@ -29,22 +32,5 @@ export fn main(host: NativeHost): Result<(), Str> {
         Stdout: host.stdout,
     };
     io.println(ctx, "hello").mapErr(fn(_e) => "could not write")
-}
-```
-
-The host types are `NativeHost`, `NodeHost` and `WebHost`, from `"native"`,
-`"node"` and `"web"`. A field is named after the effect it implements:
-`host.fs`, `host.env`, `host.clock`.
-
-## Why
-
-A host type lists exactly what its platform offers, so the type checker says
-which effects a program can bind.
-
-## A program that provokes it
-
-```buri fail code=entry-missing-host
-export fn main(): Result<(), Str> {
-    .Ok(())
 }
 ```

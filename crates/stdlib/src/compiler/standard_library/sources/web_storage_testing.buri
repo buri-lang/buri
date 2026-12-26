@@ -1,4 +1,4 @@
-//! web/storage/testing — an in-memory `Storage` for a test.
+//! In-memory `Storage` fake for tests.
 //!
 //! ```buri role=test
 //! from "core/testing/assert" import * as assert;
@@ -22,10 +22,6 @@
 //!     assert.equal(storage.get(reloaded, "draft"), .Ok(.Some([104, 105])));
 //! }
 //! ```
-//!
-//! Each `storage()` starts empty. `reload` opens the same store again, the way
-//! a page reloaded in the same browser does. `refused` and `withQuota` make the
-//! browser's two refusals happen on demand.
 
 from "core/orderedmap" import * as orderedmap;
 from "core/orderedmap" import { OrderedMap };
@@ -33,7 +29,7 @@ from "core/platforms/testing/state" import * as state;
 from "platform/effect" import { Allocator };
 from "web/storage" import { Storage, StorageError };
 
-/// A store held in memory, shared by every copy and every `reload`.
+/// In-memory `Storage` implementation shared across copies and `reload`.
 export struct TestStorage {
     store: state.State<OrderedMap<Str, [U8]>>,
     quota: Option<Int>,
@@ -48,8 +44,7 @@ impl Storage for TestStorage {
         }
     }
 
-    /// `.QuotaExceeded` when the values held would total more bytes than the
-    /// quota, and the store keeps what it had.
+    // Returns `.QuotaExceeded` without modifying the store if total stored bytes would exceed `quota`.
     fn set(self, key: Str, value: [U8]): Result<(), StorageError> {
         let quota = self.quota;
         match (self.refusal) {
@@ -93,25 +88,23 @@ fn fits<C: Allocator>(ctx: C, m: OrderedMap<Str, [U8]>, quota: Option<Int>): Boo
     }
 }
 
-/// An empty store with no quota.
+/// Creates an empty `TestStorage` with no quota.
 export fn storage(): TestStorage {
     TestStorage { store: state.new(orderedmap.empty()), quota: .None, refusal: .None }
 }
 
-/// A store whose browser refuses everything, saying `why`: what a private
-/// window or blocked site data looks like. Every call answers `.Refused(why)`.
+/// Creates a `TestStorage` that fails every operation with `.Refused(why)`.
 export fn refused(why: Str): TestStorage {
     TestStorage { ..storage(), refusal: .Some(why) }
 }
 
 impl TestStorage {
-    /// The same store, opened again: what a reloaded page sees.
+    /// Returns another handle to the same underlying store, simulating a page reload.
     export fn reload(self): TestStorage {
         TestStorage { ..self }
     }
 
-    /// The same store, holding at most `bytes` bytes of values. A `set` past
-    /// that answers `.QuotaExceeded`.
+    /// Returns a handle to the same store that fails `set` with `.QuotaExceeded` beyond `bytes` total bytes.
     export fn withQuota(self, bytes: Int): TestStorage {
         TestStorage { ..self, quota: .Some(bytes) }
     }

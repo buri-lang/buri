@@ -1,10 +1,7 @@
-//! ui/web — a website: rendered on the server, resumed on the page.
+//! Server-rendered and client-resumed websites.
 //!
-//! A website in Buri is one binary with two entries. A worker answers the
-//! request: it builds the tree, renders it to HTML, and sends the document with
-//! the state it rendered from embedded in it. A page picks that document up: it
-//! reads the state back out, builds the same tree from it, and resumes on top of
-//! the markup that arrived.
+//! A worker renders a UI tree to HTML and embeds its JSON state in the document.
+//! The browser page reads that state back, builds the same tree, and resumes on top of the existing markup.
 //!
 //! ```buri
 //! from "core/json" import { Json };
@@ -35,39 +32,8 @@
 //! }
 //! ```
 //!
-//! **There is one renderer.** `render` is the one `mount` uses, pointed at a
-//! document the runtime supplies rather than at a browser's, so what the worker
-//! writes is what the page would have built.
-//!
-//! **A resumed page is live, and is not rebuilt.** `resume` runs that same
-//! renderer against the document the reader is already looking at: each element
-//! and each run of text is the one the server wrote, and what the walk adds is
-//! the handlers and the computations. So a button works, a signal re-renders
-//! the smallest thing that read it, and nothing flashes.
-//!
-//! **Routing is ordinary Buri.** There is no route table and no matcher: a page
-//! function takes the path as a `Prop<Str>` and matches on it. The worker passes
-//! `.Const(request.path())`, which reads once and registers nothing; the page
-//! passes `route`, which re-runs what read it when the reader navigates.
-//!
-//! **A page navigates itself.** `navigate` puts an address in the address bar
-//! and writes the cell `route` wraps, and `replace` does the same in place of
-//! the entry the reader is on. Nothing is fetched and nothing is rebuilt but
-//! what read the path, so every signal the program holds survives — which is
-//! what a link cannot do.
-//!
-//! **A link can navigate too.** `routeLink` is an `<a href>` whose plain
-//! left-click does what `navigate` does rather than loading a document, while a
-//! middle-click or a ⌘-click is left to the browser. So in-app navigation keeps
-//! everything an anchor is — the status bar, "open in new tab", and a reader's
-//! "link" — which a `button` calling `navigate` throws away.
-//!
-//! The document half is JavaScript's. A native artifact has nothing to render
-//! into, so a native build that reaches `render`, `shell`, `resume`,
-//! `resumeIn`, `state` or `title` stops at code generation naming the
-//! operation. `path`, `route`, `navigate`, `replace`, `back`, `scrollTo`,
-//! `scrollOffset`, `baseUrl` and `routeLink` are ordinary Buri over the graph,
-//! and run wherever a `Location` does.
+//! Document operations (`render`, `shell`, `resume`, `resumeIn`, `state`, and `title`) require the JavaScript target.
+//! Routing and scroll helpers (`path`, `route`, `navigate`, `replace`, `back`, `scrollTo`, `scrollOffset`, `baseUrl`, and `routeLink`) work anywhere `Location` is available.
 
 from "core/json" import * as json;
 from "core/json" import { Json };
@@ -78,29 +44,15 @@ from "ui/prop" import { Prop };
 
 // --- The server's half ---------------------------------------------------------
 
-/// The tree as HTML: every element in order, every prop read once, every style
-/// on the element it belongs to.
+/// Renders `root` to an HTML string.
 ///
-/// Reactivity is resolved rather than registered: a `Computed` prop is read
-/// once, a `choose` renders the branch its condition takes, and an `each`
-/// renders the rows the list has. Handlers are never called, because what this
-/// answers is text.
-///
-/// `ctx` is what a row builder gets, as `mount` and `resume` hand theirs, so a
-/// row that makes a signal makes it on the server too.
-///
-/// An element that holds nothing still writes its closing tag — `<main></main>`
-/// — except for the ones HTML says hold nothing, which close themselves:
-/// `<img />`, `<input />`, `<hr />`. A parser reads `<main />` as an opening tag
-/// and puts the rest of the page inside it.
+/// Reads reactive props once without registering subscriptions and skips event handlers.
+/// Non-void elements always emit closing tags.
 export fn render<C>(ctx: C, root: Node<C>): Str;
 
-/// What a document says about itself: the name of the tab and the language the
-/// page is written in.
+/// HTML document metadata for `shell`.
 ///
-/// A struct rather than more parameters on `shell`, because a head grows and a
-/// call site should not have to be rewritten each time it does. Build one from
-/// `defaultDocument` and write the fields this page differs in:
+/// Start from `defaultDocument` and override the fields you need:
 ///
 /// ```buri role=std
 /// # from "ui/web" import * as web;
@@ -110,53 +62,21 @@ export fn render<C>(ctx: C, root: Node<C>): Str;
 /// }
 /// ```
 export struct Document {
-    /// The tab, the bookmark, the history entry, and what a screen reader
-    /// announces the document as. Escaped, so a title is text and not markup.
+    /// Escaped text for `<title>`.
     export title: Str,
-    /// The BCP 47 tag on `<html lang="…">`: what language the page is in, which
-    /// is what a screen reader picks a voice from and what a translator reads.
+    /// BCP 47 language tag for `<html lang="...">`.
     export lang: Str,
 }
 
-/// A document with nothing said about it yet: no title, and English.
-///
-/// Routing is a match, so a page names its own tab by writing the one field it
-/// differs in over this.
+/// Returns a `Document` with an empty title and `"en"` as the language.
 export fn defaultDocument(): Document {
     Document { title: "", lang: "en" }
 }
 
-/// The document `body` goes in, with `state` and the `path` it was rendered at
-/// embedded in it for the page to pick up.
+/// Wraps rendered `body` HTML in a full document with extracted styles and embedded `state`.
 ///
-/// The state is written as JSON in a `<script id="buri-state">`, which a
-/// browser neither runs nor renders, and `resume` reads it back. Every `<` in it
-/// is written `\u003c`, which JSON reads back as `<`, so a string holding
-/// `</script>` closes nothing.
-///
-/// `path` is the address this tree was rendered for — `request.path()` on a
-/// worker. It rides on the same script as `data-path`, and `resume` refuses a
-/// page whose address is somewhere else. Without it, two routes that render the
-/// same *shape* resume into each other, and the reader is left looking at one
-/// page's markup with another page's handlers on it.
-///
-/// `document` says what the head says about the page: its `title` names the tab
-/// and its `lang` names the language. A viewport meta comes with them, because
-/// a page without one is laid out for a desktop and then shrunk on a phone.
-///
-/// The stylesheet the compiler extracted goes in the head. A resumed page keeps
-/// the styles the server sent it.
-///
-/// A body holding a `<dialog>` also gets a one-line inline script after it,
-/// which calls `showModal` on each dialog the tree wrote open, in document
-/// order. A dialog inside a shut dialog or disclosure is written shut, so it
-/// stays shut, and one inside what a style removes at the reader's width is
-/// shut until `resume` opens it where it shows. Markup can only write a dialog
-/// open and *not* modal, so without it
-/// the dialog sits outside the top layer until the page resumes: the page
-/// behind takes the focus and Escape does nothing. A page whose
-/// Content-Security-Policy refuses inline scripts gets that until `resume`
-/// makes the dialog modal.
+/// Embeds `state` as JSON and `path` as `data-path` on `<script id="buri-state">`, escaping `<` as `\u003c`.
+/// Includes a viewport meta tag and an inline script to promote open `<dialog>` elements to modal before `resume` runs.
 export fn shell<C: Allocator>(
     ctx: C,
     path: Str,
@@ -199,93 +119,36 @@ export fn shell<C: Allocator>(
     ].join(ctx, "")
 }
 
-/// A string as text between tags. `&` goes first, or the escapes escape each
-/// other. A quote and an apostrophe mean nothing there and are left alone.
+// Escapes HTML text content.
 fn escaped<C: Allocator>(ctx: C, text: Str): Str {
     text.replace(ctx, "&", "&amp;").replace(ctx, "<", "&lt;").replace(ctx, ">", "&gt;")
 }
 
-/// A string as the value of an attribute: the same three, and the quote that
-/// would end it.
+// Escapes an HTML attribute value.
 fn attribute<C: Allocator>(ctx: C, text: Str): Str {
     escaped(ctx, text).replace(ctx, "\"", "&quot;")
 }
 
-/// The stylesheet the compiler extracted for this artifact.
-///
-/// Private: the one place it belongs is the document `shell` builds.
+// Returns the compiler-extracted stylesheet for this artifact.
 fn stylesheet(): Str;
 
 // --- The page's half -----------------------------------------------------------
 
-/// Takes over the page the server sent, with `root` — the tree the worker
-/// rendered — made live on top of it.
+/// Attaches handlers and reactive computations from `root` to existing server-rendered markup in `document.body`.
 ///
-/// The markup stays exactly as it arrived. Nothing here creates an element or a
-/// run of text: the renderer walks `root` against the document, takes the node
-/// already sitting where each one belongs, and adds the handlers and the
-/// computations that re-run when a signal changes.
-///
-/// Build `root` from the state the worker sent, which `state` answers before
-/// this is called. A tree built from something else does not match the markup.
-///
-/// What the markup says is its *shape*: an element that is not there, one that
-/// is not the same element, or one the tree never accounted for. A run of text
-/// or an attribute that differs is written rather than refused, because a page
-/// renders from a state that is allowed to have moved on.
-///
-/// A dialog `shell`'s script made modal stays as the reader left it: the
-/// focus stays where it is, and one the reader shut has its `isOpen` written
-/// `false`.
-///
-/// Resume once. A second call walks markup the first one has already taken
-/// over, and answers the same `.Err`.
-///
-/// **The address is checked first.** `shell` writes the path it rendered beside
-/// the state, and a page whose address is somewhere else is refused naming both
-/// — because two routes that render the same shape would otherwise resume into
-/// each other. A query string and a fragment are not part of a path and are not
-/// compared: `Request.path` and the address bar both leave them out. Markup no
-/// `shell` wrote carries no path, and only the shape is checked.
-///
-/// `.Err` three times: a platform with nowhere to resume — a browser whose
-/// document has no body yet, or a JavaScript host with no document at all — a
-/// page at an address the server did not render, and a tree that is not what the
-/// markup says.
+/// Checks the embedded `data-path` (ignoring query and fragment) and DOM element shape, updating differing text or attributes in place.
+/// Returns `.Err` if there is no document body, the path or shape mismatches, or the page was already resumed.
 export fn resume<C: Ui>(ctx: C, root: Node<C>): Result<(), Str>;
 
-/// `resume`, for a tree a server rendered into the element whose `id` is
-/// `target` on a page the program doesn't own.
+/// Resumes `root` inside the element with ID `target`, leaving the rest of the page untouched.
 ///
-/// The server writes `render`'s HTML inside that element, and the rest of the
-/// page is whatever the server's own page is. This takes over what the target
-/// holds the way `resume` takes over a body, and touches nothing around it.
-/// The default styles a tree brings reach only inside the target, so the page
-/// around it keeps its layout, and two trees resumed in two targets update on
-/// their own.
-///
-/// What the target holds is checked as `resume` checks a body, and so is the
-/// address when `shell` wrote the page. `.Err` when the page has no element
-/// with that `id`, and the document is left unchanged; and `.Err` as `resume`
-/// answers it otherwise.
+/// Returns `.Err` if no element matches `target` or if validation fails as in `resume`.
 export fn resumeIn<C: Ui>(ctx: C, target: Str, root: Node<C>): Result<(), Str>;
 
-/// The state the server embedded, as the JSON text `shell` was given.
-///
-/// `.None` on a page no server rendered. Read it with `json.parse` and
-/// `json.decode`, which is the same pair the worker encoded it with, and build
-/// the tree `resume` takes out of what comes back.
+/// Returns the raw JSON state embedded by `shell`, or `.None` if none is present.
 export fn state<C: Ui>(ctx: C): Option<Str>;
 
-/// Names the tab, and renames it whenever the reader navigates.
-///
-/// This is the page's half of `Document.title`. A worker names the tab in the
-/// document it sends; a page that mounts arrives at an `.html` carrying the
-/// artifact's name and nothing about the route, so it says its own.
-///
-/// `text` is a `Prop<Str>`, so it follows the route the way the tree does: a
-/// `.Const` names the tab once, and a computation over `route` renames it on
-/// every navigation. Routing is a match, so a title is a match too.
+/// Sets the browser tab title and updates it whenever `text` changes.
 ///
 /// ```buri role=std
 /// # from "platform/effect" import { Location, Ui };
@@ -308,69 +171,35 @@ export fn title<C: Ui>(ctx: C, text: Prop<Str>): () {
     ctx.watch(fn(scope) => setTitle(text.read(scope)))
 }
 
-/// Writes the document's title, once, with no reactivity of its own.
-///
-/// Private: `title` is the door, because the watch around this is what keeps
-/// the tab named after the route rather than after the mount.
+// Writes `document.title` directly.
 fn setTitle(text: Str): ();
 
-/// The path of the page's address now, as `/guide/routing`.
-///
-/// The same cell `route` wraps, read once. A page that only wants to know where
-/// it is needs no prop for it.
+/// Reads the current page path once (for example, `"/guide/routing"`).
 export fn path<C: Location + Watch>(ctx: C): Str {
     ctx.read(ctx.path())
 }
 
-/// The path, as a value that varies.
-///
-/// This is the argument a page function takes. `choose`, `computed` and every
-/// prop built out of it re-run when the reader navigates, and nothing else
-/// does, so navigation re-renders the smallest thing that read the path rather
-/// than the page.
+/// Returns the current page path as a reactive `Prop<Str>`.
 export fn route<C: Location>(ctx: C): Prop<Str> {
     let id = ctx.path();
     .Computed(fn(scope) => scope.read(id))
 }
 
-/// Goes to `path` without loading a document: a new history entry, and the cell
-/// `route` wraps written.
+/// Pushes a same-origin `path` onto browser history and updates `route` without reloading the document.
 ///
-/// This is what a page does instead of following a link. The tree stays where
-/// it is, every signal in the program keeps its value, and what re-renders is
-/// the smallest thing that read the path — so an app whose state is a store of
-/// signals survives its own navigation, which a link cannot manage.
-///
-/// The entry goes on the history first and the cell after it, so anything the
-/// write wakes reads an address bar that already agrees with it.
-///
-/// The new page opens at its top, as a document a link loads does. Back and
-/// Forward return to where the reader had scrolled.
-///
-/// `path` is an address on this site, as `/guide/routing`. Nothing here reaches
-/// another origin: that is a link, and a reader deserves to see where one goes.
+/// Scrolls the new view to the top while preserving existing signals and DOM state.
 export fn navigate<C: Location + Ui>(ctx: C, path: Str): () {
     let _ = ctx.push(path);
     ctx.write(ctx.path(), path)
 }
 
-/// The same, replacing the entry the reader is on rather than adding one.
-///
-/// What a redirect wants. A page that sends the reader on from an address it
-/// has no route for should not leave that address behind Back, because pressing
-/// it would send them straight on again.
+/// Replaces the current history entry with `path` and updates `route` without reloading.
 export fn replace<C: Location + Ui>(ctx: C, path: Str): () {
     let _ = ctx.replace(path);
     ctx.write(ctx.path(), path)
 }
 
-/// Goes back one history entry, the way the reader's Back button does.
-///
-/// What an in-page "Back" button wants. `navigate` to the page the reader came
-/// from would push it again, so the browser's own Back would then go forward;
-/// this adds no entry and leaves the one the reader left ahead of them, for
-/// Forward. The cell `route` wraps is written when the reader arrives, so what
-/// read the path re-runs as it does for any other navigation.
+/// Navigates back one history entry and updates `route`.
 ///
 /// ```buri role=std
 /// # from "platform/effect" import { Location, Ui };
@@ -387,18 +216,12 @@ export fn replace<C: Location + Ui>(ctx: C, path: Str): () {
 /// }
 /// ```
 ///
-/// On the history's first entry it does nothing. On the page's first entry in
-/// a tab the reader opened from another site, it goes back to that site, as the
-/// browser's button would.
+/// Does nothing on the first history entry.
 export fn back<C: Location>(ctx: C): () {
     ctx.back()
 }
 
-/// Scrolls the window to `x` and `y` CSS pixels from the page's top left
-/// corner, at once.
-///
-/// `navigate` already opens each page at its top. This is for the rest, such as
-/// a "Back to top" button:
+/// Immediately scrolls the window to `(x, y)` CSS pixels from the top-left corner.
 ///
 /// ```buri role=std
 /// # from "platform/effect" import { Location, Ui };
@@ -414,20 +237,11 @@ export fn back<C: Location>(ctx: C): () {
 ///     })
 /// }
 /// ```
-///
-/// A headless `Location` has no window, so there it moves `scrollOffset` and
-/// nothing else.
 export fn scrollTo<C: Location>(ctx: C, x: Float, y: Float): () {
     ctx.scrollTo(x, y)
 }
 
-/// How far the window is scrolled, as a value that varies.
-///
-/// The document scrolls, not an element of it, so this is the offset a long
-/// page's reader moves, which an `onScroll` on the page's own stack never sees.
-/// It holds where the window is when it's asked for, a position the browser
-/// restored included, and changes on every scroll after that. What read it
-/// re-runs then, and nothing else does.
+/// Returns the window's scroll offset as a reactive `Prop<ScrollOffset>`.
 ///
 /// ```buri role=std
 /// # from "platform/effect" import { Location, Ui };
@@ -448,8 +262,6 @@ export fn scrollTo<C: Location>(ctx: C, x: Float, y: Float): () {
 ///     )
 /// }
 /// ```
-///
-/// A headless `Location` starts at `0.0, 0.0`, and `scrollTo` moves it.
 export fn scrollOffset<C: Location>(ctx: C): Prop<ScrollOffset> {
     let id = ctx.scrollOffset();
     .Computed(fn(scope) => {
@@ -458,11 +270,7 @@ export fn scrollOffset<C: Location>(ctx: C): Prop<ScrollOffset> {
     })
 }
 
-/// The absolute URL a relative link on this page resolves against.
-///
-/// It's the document's `<base href>` if the page has one, and the page's own
-/// address if not, read when asked. Give it to `Url.resolve`, and the same
-/// binary links right at any origin and port:
+/// Returns the document's `<base href>` URL, or the current page URL if none is set.
 ///
 /// ```buri role=std
 /// # from "core/net/url" import * as url;
@@ -478,38 +286,14 @@ export fn scrollOffset<C: Location>(ctx: C): Prop<ScrollOffset> {
 /// }
 /// ```
 ///
-/// At `https://example.org:8443/docs/page`, `absolute(ctx, "./guide")` is
-/// `https://example.org:8443/docs/guide`, or `https://example.org:8443/v2/guide`
-/// under `<base href="/v2/">`. A headless `Location` answers its path on
-/// `http://localhost`.
+/// A headless `Location` returns its path on `http://localhost`.
 export fn baseUrl<C: Location>(ctx: C): Str {
     ctx.baseUrl()
 }
 
-/// A link that navigates without loading a document.
+/// Renders a same-origin `<a href>` that calls `navigate` on plain left-clicks while letting modified clicks behave normally.
 ///
-/// The other half of a router. `navigate` is what a page does *instead* of
-/// following a link; this is that same navigation *as* a link — a real
-/// `<a href>` to `dest`, so a reader keeps everything an anchor is: middle-click
-/// and ⌘-click open it in a new tab, the status bar previews where it goes,
-/// "copy link address" copies it, and a screen reader announces it as a link
-/// rather than as an action. A `ui.button` calling `navigate` is none of those.
-///
-/// A plain left-click is the page's: it does exactly what `navigate` does — a
-/// history entry, the cell `route` wraps written, and the tree left where it
-/// is — so every signal the program holds survives the address changing, which
-/// is the whole reason to route rather than link. Every modified click is the
-/// browser's: the middle button, and ⌘, Ctrl, Shift or Alt with the left one,
-/// fall through to the anchor and open a tab or a window the way a reader who
-/// held that key down asked them to.
-///
-/// `dest` is an address on this site, the same as `navigate`'s `path`. A link
-/// to another origin is an ordinary `ui.link`: it *is* a document load, and a
-/// reader following one is leaving.
-///
-/// It takes `ui.link`'s own config, so a navigation rail marks the page it is
-/// on with `isCurrent`. An `onFollow` left `.None` is filled with `navigate`;
-/// one given is kept, for a page that wants to do something first.
+/// If `config.onFollow` is `.None`, it defaults to `navigate`.
 ///
 /// ```buri role=std
 /// # from "platform/effect" import { Location, Ui };
@@ -527,11 +311,6 @@ export fn baseUrl<C: Location>(ctx: C): Str {
 ///     })
 /// }
 /// ```
-///
-/// It wants `Location` and `Ui` because a plain click navigates, and that is
-/// what navigating needs. A `native` build has no document to click in, so one
-/// that mounts a `routeLink` renders the anchor and its plain click does
-/// nothing there.
 export fn routeLink<C: Location + Ui>(config: Link<C>): Node<C> {
     let onFollow: fn(C, Str) => () = match (config.onFollow) {
         .Some(follow) => follow,

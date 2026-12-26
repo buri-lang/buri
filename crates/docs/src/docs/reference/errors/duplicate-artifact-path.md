@@ -11,7 +11,7 @@ reproduction: none
 error: two artifacts of //cmd/app write `.buri/out/web/cmd/app/main.mjs` [duplicate-artifact-path]
 ```
 
-One `web` output is enough:
+Remove the duplicate output:
 
 ```textproto schema=build
 binary {
@@ -19,6 +19,4 @@ binary {
 }
 ```
 
-A platform with several entries names each artifact after its entry, so an
-output of it takes no `artifact_name`. Two outputs of one platform with no
-entries of their own need different `artifact_name`s.
+Set distinct `artifact_name` values when a target declares multiple outputs for the same single-entry platform.

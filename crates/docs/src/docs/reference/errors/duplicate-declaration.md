@@ -36,7 +36,4 @@ fn size(a: Str): Int {
 }
 ```
 
-Rename one of them. Two things with one name in one scope leave a reference
-to that name with no answer. There is no overloading: two functions of one
-name are refused like two structs. Methods in different `impl`s are fine,
-because a receiver picks one.
+Rename one of the declarations. Buri does not support function overloading, though methods in different `impl` blocks can share a name.

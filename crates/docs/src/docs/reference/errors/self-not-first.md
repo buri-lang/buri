@@ -14,6 +14,3 @@ fn scaled(factor: Int, self): Int {
     self.side * factor
 }
 ```
-
-`self` first and `ctx` right after is the whole calling convention, so the front
-of a signature tells you what a function takes and what it may do.

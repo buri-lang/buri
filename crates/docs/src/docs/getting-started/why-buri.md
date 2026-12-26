@@ -1,26 +1,8 @@
 # Why Buri
 
-In most languages a signature tells you what a function takes and what it
-returns. Nothing else. Does it write a file? Read the clock? Mutate the array
-you handed it? To find out you read the body, then the bodies of everything the
-body calls.
+Buri is a statically typed, immutable language that compiles to native binaries and JavaScript.
 
-That is expensive for a person. For an agent it does not work at all, since an
-agent writes from a fraction of a repository and often cannot run what it wrote.
-Both readers need claims that are local, and checked rather than believed. In
-Buri the compiler answers them.
-
-| A question you have to answer constantly | What answers it in Buri |
-|---|---|
-| Can this function touch the world? | Its first parameter. No `ctx`, no effects — no I/O, no clock, no allocation. |
-| Can it change what I passed in? | No. Nothing can; there is no mutation, no reference, no alias. |
-| Did I handle every case? | `match` is exhaustive or the program does not compile. |
-| Can this be null? | There is no `null`. Absence is `Option`, and opening one is a case you write. |
-| Did I drop an error? | `Result` is must-use. Discarding one is a compile error. |
-| Is this index in range? | Indexing returns `Option`, so the question is asked at the index. |
-| What does this file mean by itself? | All of it. No macros, no reflection, no conditional compilation, no overloads. |
-
-A whole program, with every one of those answers visible in it:
+Function signatures declare all side effects, so you can understand a file without reading its dependencies.
 
 ```buri run
 from "core/io" import * as io;
@@ -34,8 +16,7 @@ enum Entry {
 }
 
 impl Entry {
-    // No context parameter, so this cannot allocate, print, read a file, or
-    // open a socket. The signature alone says so.
+    // Pure: no context parameter, so no allocation or I/O.
     fn delta(self): Int {
         match (self) {
             .Deposit(n) => n,
@@ -45,8 +26,7 @@ impl Entry {
     }
 }
 
-// `main` takes no arguments and builds the program's one context. Those two
-// bindings are the whole budget, so nothing here can touch the filesystem.
+// Allocator and Stdout are the full effect budget; filesystem access is impossible.
 export fn main(host: NativeHost): Result<(), Str> {
     let ctx = context {
         Allocator: host.alloc,
@@ -64,129 +44,46 @@ export fn main(host: NativeHost): Result<(), Str> {
 balance: 140
 ```
 
-## The priorities
+## Core guarantees
 
-**Safe, fast to run, fast to compile, friendly.** They conflict, and when they
-do the earlier one wins. Under those four: one language that targets both a
-native binary and JavaScript. Every trade follows that order, and each one cost
-something.
-
-| Goal | What it bought, and what it cost |
+| Property | How Buri enforces it |
 |---|---|
-| **Safe** | No `null`, no exceptions, no mutation, no aliasing. Exhaustive `match`. Indexing returns `Option`. `Result` is must-use. Effects require an effect value you were handed, in a parameter position the compiler enforces. Out-of-range numeric literals are compile errors. *Costs:* every absence and every failure is a case you write out. |
-| **Fast to run** | Strict evaluation in a fully specified order, so no thunks and no space leaks. Monomorphized generics, no dictionaries. Guaranteed tail calls, lowered to loops where the host lacks them. Immutability lets the runtime reuse memory in place when a value is provably unshared. *Costs:* a function that allocates says so in its signature, and that propagates to its callers. |
-| **Fast to compile** | An unambiguous grammar, LR(1) but for one production. Nothing feeds name resolution or types back into the parser, so parsing is one parallel pass. Mandatory signatures keep inference inside each function body, so modules check independently. No macros, no reflection, no overload resolution. Conformance is nominal, so a bound is a table lookup rather than a search. *Costs:* annotations you would rather infer, and one concession — method resolution needs the receiver's type, so name resolution and inference interleave. |
-| **Friendly** | Errors name a fix rather than a symptom, and each one has a page: `buri docs error <code>` prints the diagnostic, the program that provokes it, and the way out. Lints argue about architecture, not whitespace. The toolchain is one binary that builds, tests, formats, lints, generates build files, and serves this documentation. *Costs:* friendliness loses the other three arguments — parenthesized conditions and a mandatory `else` are here because the parser wants them. |
-| **Binary and JS** | Nothing in the semantics assumes a machine word: `Int` is `I64` everywhere, integer overflow aborts rather than quietly wrapping, and evaluation order is specified rather than left to the backend. A JS platform simply hands its entry a different host. *Costs:* the 64-bit integer types are `BigInt`s on the JavaScript backend, which is correct and slower than a `number`. |
+| Side effects | Functions only perform I/O or allocate through an explicit `ctx` parameter. |
+| Immutability | All bindings are final, with no references or aliasing. |
+| Null safety | Values use `Option` instead of `null`. Callers handle missing values explicitly. |
+| Error handling | `Result` is must-use. Ignoring one fails compilation. |
+| Safe indexing | Indexing returns `Option` instead of panicking on out-of-bounds access. |
+| Exhaustiveness | `match` expressions must cover every variant. |
+| Local meaning | No macros, reflection, conditional compilation, or operator overloads. |
 
-Where the goals pull against each other, the compiler absorbs the strain, not
-the language: guaranteed tail calls become loops on a JS target, since no
-engine but JavaScriptCore implements them natively
-([`language/evaluation.md` §8.3.1](../language/evaluation.md)).
-[How Buri compiles fast](../guides/compile-speed.md) writes down what has to
-stay true for the compile-speed goal to keep holding.
+## Design priorities
 
-## Three ideas
+When goals conflict, Buri resolves them in priority order:
 
-### There is no mutation
+1. **Safe:** No `null`, exceptions, or mutation. Out-of-range numeric literals fail at compile time.
+2. **Fast to run:** Strict evaluation, monomorphized generics, and guaranteed tail calls keep execution predictable. See [`language/evaluation.md`](../language/evaluation.md). The runtime updates unshared immutable values in place.
+3. **Fast to compile:** An unambiguous grammar, mandatory function signatures, and nominal traits let modules parse and check independently. See [How Buri compiles fast](../guides/compile-speed.md).
+4. **Friendly:** Diagnostics suggest concrete fixes (`buri docs error <code>`). One binary builds, tests, formats, lints, and serves docs.
+5. **Native and JS:** `Int` is 64-bit everywhere with a fixed evaluation order. Each platform passes its own host struct to `main`.
 
-Every binding is final. No references, no borrowing, no lifetimes, and no
-question about who else can see the change you just made. "Updating" a value
-produces a new one, which the runtime makes cheap through structural sharing and
-in-place update when a value is provably unshared.
+## Core design ideas
 
-### Effects travel as arguments
+### Immutability
 
-An **effect** is an interface, declared with `effect` instead of `trait`, and
-only platform modules may declare one. A function names the effects it needs as
-bounds on its context parameter:
+Every binding is immutable, with no borrowing or lifetimes. Updating a value returns a new value backed by structural sharing or in-place reuse when unshared.
 
-```buri sig role=platform
-# from "platform/effect" import { Allocator, IoError };
+### Explicit effects
 
-# struct User(Int);
+Functions declare capabilities as bounds on `ctx` or `self`. `main` builds a context from the platform host. Functions without `ctx` or an effect-carrying `self` are pure (deterministic and effect-free). Buri tracks `Allocator` separately from I/O; see [the effects guide](../guides/effects.md) and [the purity tiers](../reference/standard-library.md#the-purity-tiers).
 
-# enum LoadError {
-#     NotFound,
-# }
+### Unambiguous grammar
 
-// The real pair, in `core/fs`. Reading and writing are separate grants: a
-// program that reads its configuration has not earned the right to delete it.
-effect FileSystemRead {
-    fn readFile(self, path: Str): Result<Str, IoError>;
-}
-
-effect FileSystemWrite {
-    fn writeFile(self, path: Str, body: Str): Result<(), IoError>;
-}
-
-fn loadUser<C: Allocator + FileSystemRead>(ctx: C, id: Str): Result<User, LoadError>;
-```
-
-**An effect-carrying parameter must be `self` or `ctx`**, never any other name
-or position, so you answer "can this function touch the world?" by reading the
-first two parameters. No type may implement both an effect and a trait.
-
-The implementations that really do anything reach a program one way: `main`
-takes its platform's host, `main(host: NodeHost)`, whose fields are those
-implementations. `main` names the effects it wants, binds each to a field, and
-passes the result down. A program whose `main` never binds `Network` cannot open a socket
-anywhere in its call graph, because nothing anywhere can obtain a value bounded
-by `Network`. To hand a callee less of the world, name fewer bounds. The bound is
-what confines it:
-
-```buri
-# from "core/fs" import * as fs;
-# from "core/fs" import { FileSystemRead, Path };
-# from "core/io" import * as io;
-# from "platform/effect" import { Stdout };
-
-/// A caller may hand this the context that also carries `FileSystemRead`. The value is
-/// the same one; the bound is what this function can do with it.
-fn logOnly<C: Stdout>(ctx: C, msg: Str, at: Path): () {
-    let _ = io.println(ctx, msg).ignore();
-    let _f = fs.readText(ctx, at); // ERROR: `C` does not implement `FileSystemRead`
-    ()
-}
-```
-
-No copy, no wrapper, no runtime cost, and `C` is just as opaque at every call
-`logOnly` makes. A test builds its context the way `main` does, so a test double
-is a struct with methods and there is no mocking framework to learn.
-
-Purity is therefore not a keyword and not an inferred effect row. It is the
-*absence* of one argument:
-
-> If a function has no `ctx` parameter, no effect-carrying `self`, captures no
-> effect, and builds no context, then it is deterministic, effect-free, and
-> freely cacheable.
-
-A context is built in `main` and in a test and nowhere else, so in ordinary code
-the check is still just: *is there a `ctx` parameter?* Three tiers fall out —
-pure, deterministic, effectful — and allocation is tracked separately from I/O,
-so "does no I/O" and "does not allocate" are separate claims.
-[The standard library](../reference/standard-library.md#the-purity-tiers) has
-the rule that decides which tier an operation is in, and
-[the effects guide](../guides/effects.md) shows the whole pattern at work.
-
-### The grammar is context-free and unambiguous
-
-Parsing never consults name resolution or the type checker, so a file's syntax
-tree depends on nothing outside it, and a reader can be certain how a snippet
-reads without the rest of the repository. It cost real ergonomics:
-parenthesized `if` conditions, no expression statements, non-associative
-comparison, a mandatory `else`, and more.
+Parsing never consults name resolution or types, so syntax depends only on the current file. This requires parenthesized `if` conditions, non-associative comparisons, and mandatory `else` branches.
 
 ## The name
 
-Búri, in Norse myth, is the first god, the one the others are descended from.
-The language is named for the ambition, not the achievement.
+Búri is the first god in Norse myth, from whom the others descend.
 
-## Where to go next
+## Next steps
 
-This repository is the specification and the toolchain that implements it.
-`buri docs` serves all of it from the binary and compiles every example in it.
-`buri docs cli docs` says what that guarantees and how.
-
-[Installing](./installing.md) takes about a minute, and
-[your first program](./first-program.md) is the next page.
+Read [Installing](./installing.md) to set up the toolchain, or start [Your first program](./first-program.md). Run `buri docs cli docs` to see how documentation examples are compiled and tested.

@@ -1,57 +1,7 @@
-//! core/alloc — the counting implementations of `Allocator`, and the scope.
+//! `core/alloc` provides counting allocators (`GeneralPurpose`, `Arena`, `FixedBuffer`), cost-model helpers, and arena-backed scopes (`scoped`).
 //!
-//! The host's `alloc` implements `Allocator` the only way a platform can: `allocate`
-//! hands back the bytes it was asked for, nothing counts, and no request is
-//! ever refused. The three below count, and one of them refuses.
-//!
-//! They are budgets and accounting policies over the one real allocator, not
-//! three allocators. None of the three
-//! reserves memory, and swapping one for another changes what a program is
-//! *told*, never where a value lives.
-//!
-//! `scoped` and `Scoped<C>` at the end of this file are the fourth thing, and
-//! the only one that is more than accounting. A scope's arena reserves the
-//! bytes it charges, serves the body's blocks out of the same mappings, and
-//! gives every page back when the scope returns. One value leaves: `body`'s
-//! answer, deep-copied out first.
-//!
-//! ## The charge is defined, not measured
-//!
-//! The table beside `Allocator` in `platform/effect` is the whole cost model. The
-//! charge for an operation is a function of the *types*, so the same program
-//! charges the same number on every backend and every platform.
-//!
-//! ## What is counted
-//!
-//! **Every `allocate(ctx, n)`, at `n` bytes, on both backends. Nothing else.**
-//!
-//! That is smaller than the cost model. The model charges the list, string and
-//! closure rows *by definition* and reports them to *no* allocator: `xs.map(ctx,
-//! f)` and `s.split(ctx, ",")` take the context and drop it. On JavaScript the
-//! runtime is untyped and has no `stride(T)` to work from; natively the ABI
-//! drops the context argument from every `buri_rt_*` call
-//! (`backend/runtime_table.rs`), so the function that builds the list never
-//! learns which allocator asked.
-//!
-//! A program that wants those rows counted charges them itself, which is what
-//! `strBytes` and its neighbours below are for:
-//! `ctx.allocate(alloc.listBytes(xs.length(), 8))` is exactly the model's
-//! `16 + n * stride(T)`.
-//!
-//! ## The counters live outside the values
-//!
-//! Buri has no mutation, so a running total cannot live in the struct that
-//! reports it. Each of the three carries a handle and the total lives beside
-//! it. Two consequences:
-//!
-//!   * **A copy shares its counter.** Pass a `FixedBuffer` into a context and
-//!     keep the original, and the budget does not fork.
-//!   * **A constructor is *called*.** `alloc.arena()` twice gives two arenas
-//!     with two totals, which is what makes an arena per phase expressible.
-//!
-//! None of the three implements a trait, and none can: SPEC 10.1 forbids a type
-//! implementing both an effect and a trait. So `stats` is an inherent method on
-//! each, and `Show` sits on `Stats`.
+//! `GeneralPurpose`, `Arena`, and `FixedBuffer` track explicit `allocate` charges against a shared counter handle.
+//! `scoped` runs a body inside a temporary bump-allocated arena, deep-copies its return value out, and releases the arena's pages.
 //!
 //! ```buri run
 //! from "core/alloc" import * as alloc;
@@ -101,14 +51,7 @@ from "platform/effect" import {
 
 // --- The door onto the effect -------------------------------------------------
 
-/// `bytes` bytes, charged to whichever allocator the context binds.
-///
-/// This is `Allocator`'s only operation and the only way to reach it. You perform
-/// an effect by handing the context to a function, never by calling a method on
-/// it (SPEC 10.2). Everything else in this module is either an allocator to bind
-/// or arithmetic over the cost model, and the two meet here:
-/// `alloc.allocate(ctx, alloc.listBytes(xs.length(), 8))` is the model's
-/// `16 + n * stride(T)`, charged.
+/// Charges `bytes` to the context's `Allocator` and returns the resulting `Region`.
 export fn allocate<C: Allocator>(ctx: C, bytes: Int): Region {
     ctx.allocate(bytes)
 }
@@ -118,31 +61,23 @@ export fn allocate<C: Allocator>(ctx: C, bytes: Int): Region {
 // `platform/effect`'s table states the model; these evaluate it. Ordinary pure
 // functions, so both backends compute them from one body.
 
-/// The block header every heap value carries, in bytes.
+/// Heap block header size in bytes (`16`).
 export let HEADER_BYTES: Int = 16;
 
-/// A `Str` view — `slice`, `trim`, `splitOnce` — charges nothing, and so does
-/// a fixed-size construction. The model counts what the *language* says
-/// allocates (SPEC 10.5), not what an implementation happens to do.
+/// Cost-model charge for zero-copy views (`0`).
 export let VIEW_BYTES: Int = 0;
 
-/// The charge for a `Str` of `count` UTF-8 bytes: `16 + n`.
-///
-/// UTF-8 bytes, not scalars — `"é".length()` is 1 and its charge is 18.
+/// Returns the cost-model charge for a `Str` of `count` UTF-8 bytes (`16 + count`).
 export fn strBytes(count: Int): Int {
     HEADER_BYTES + count
 }
 
-/// The charge for a `[T]` of `count` elements: `16 + n * stride`.
-///
-/// The stride is a parameter because the language has no `sizeOf<T>()`. The
-/// model's `stride(T)` comes from the type's layout, which the compiler knows
-/// and a program cannot ask for.
+/// Returns the cost-model charge for a `[T]` of `count` elements with element `stride` (`16 + count * stride`).
 export fn listBytes(count: Int, stride: Int): Int {
     HEADER_BYTES + count * stride
 }
 
-/// The charge for a closure environment of `size` bytes: `16 + size`.
+/// Returns the cost-model charge for a closure environment of `size` bytes (`16 + size`).
 export fn closureBytes(size: Int): Int {
     HEADER_BYTES + size
 }
@@ -150,11 +85,7 @@ export fn closureBytes(size: Int): Int {
 derive Equal, Show for Stats;
 // --- What an allocator has been asked for -------------------------------------
 
-/// What `GeneralPurpose.stats`, `Arena.stats` and `FixedBuffer.stats`
-/// answer: every charge since the allocator was made.
-///
-/// `allocations` counts *requests*, a request for zero bytes included, so a
-/// program can tell "asked once for nothing" from "never asked".
+/// Cumulative allocation count (including zero-byte requests) and total bytes charged.
 export struct Stats {
     export allocations: Int,
     export bytes: Int,
@@ -165,24 +96,18 @@ export struct Stats {
 // One counter behind three types. Nothing tells the three policies apart
 // except which counter they open and whether it has a budget.
 
-/// A fresh counter.
+// Counter intrinsics shared by GeneralPurpose, Arena, and FixedBuffer.
 fn newCounter(): I64;
 
-/// Adds `bytes` to the counter and answers them.
 fn charge(handle: I64, bytes: Int): Int;
 
-/// How many charges this counter has taken.
 fn count(handle: I64): Int;
 
-/// How many bytes this counter has taken.
 fn total(handle: I64): Int;
 
 // --- GeneralPurpose -----------------------------------------------------------
 
-/// Unbounded, and counts.
-///
-/// The one to reach for when the question is "how much does this cost?" rather
-/// than "does this fit?".
+/// Unbounded counting allocator.
 export struct GeneralPurpose {
     handle: I64,
 }
@@ -193,7 +118,7 @@ impl Allocator for GeneralPurpose {
     }
 }
 
-/// A fresh general-purpose allocator, with its own counter at zero.
+/// Creates a `GeneralPurpose` allocator with a fresh zeroed counter.
 export fn generalPurpose(): GeneralPurpose {
     GeneralPurpose { handle: newCounter() }
 }
@@ -206,21 +131,7 @@ impl GeneralPurpose {
 
 // --- Arena --------------------------------------------------------------------
 
-/// A separate counter, and **nothing more than a counter** in this version.
-///
-/// An arena in the usual sense frees in bulk at the end of a scope. This one
-/// does not, because it has no scope to end at. Every allocator here hands its
-/// blocks to the same reference-counted heap, which frees each one when the last
-/// reference to it goes, so an `Arena` reclaims nothing a
-/// `GeneralPurpose` would not have.
-///
-/// What it is for is *attribution*: an arena per phase answers "how much did
-/// parsing charge?" without the caller subtracting two totals.
-///
-/// **`scoped` at the end of this file is the other half.** It serves the body's
-/// blocks out of its own mappings and deep-copies the answer on the way out,
-/// which is what lets it free in bulk. Reach for this one to
-/// attribute charges, and for `scoped` to put a bound on a request.
+/// Counting allocator for attributing charges to a phase. Does not bulk-free; use `scoped` for arena-backed reclamation.
 export struct Arena {
     handle: I64,
 }
@@ -231,14 +142,13 @@ impl Allocator for Arena {
     }
 }
 
-/// A fresh arena, with its own counter at zero.
+/// Creates an `Arena` with a fresh zeroed counter.
 export fn arena(): Arena {
     Arena { handle: newCounter() }
 }
 
 impl Arena {
-    /// Everything charged to this arena since it was made. Nothing subtracts
-    /// from it, because nothing gets reclaimed early — see the type.
+    /// Returns cumulative charges recorded by this arena.
     export fn stats(self): Stats {
         Stats { allocations: count(self.handle), bytes: total(self.handle) }
     }
@@ -246,20 +156,12 @@ impl Arena {
 
 // --- FixedBuffer --------------------------------------------------------------
 
-/// A byte budget, handed to the body of `fixedBuffer`.
-///
-/// A request that would pass the budget is refused: it charges nothing, and
-/// neither does any request after it. `fixedBuffer` then answers an error that
-/// names the request, and a body that fits answers its value.
-///
-/// The check is against the *defined* charge, so it is byte-exact and refuses
-/// the same request on both backends. That makes a budget a test a program can
-/// write: give a function 64 bytes and see whether it fits.
+/// Fixed-budget allocator passed to the body of `fixedBuffer`. Refuses requests that exceed `budget`.
 export struct FixedBuffer {
     handle: I64,
-    /// The first request this buffer refused, charged to a counter of its own.
+    // Counter recording the first refused request size.
     refused: I64,
-    /// What this buffer was made with, in bytes.
+    /// Byte budget this buffer was created with.
     export budget: Int,
 }
 
@@ -276,19 +178,8 @@ impl Allocator for FixedBuffer {
     }
 }
 
-/// Runs `body` with a buffer of exactly `budget` bytes. `ctx` allocates the
-/// error, never the body's requests.
-///
-/// ```text
-/// alloc.fixedBuffer(ctx, 64, fn(buffer) => parse(buffer, text))
-/// ```
-///
-/// A request past the budget makes the answer
-/// `.Err("allocation budget exhausted: 40 bytes requested, 32 of 64 already used")`,
-/// naming the first request that did not fit. The body still runs to its end.
-///
-/// A negative budget is **clamped to zero** rather than refused, and it does
-/// not mean "unbounded". So the first request for a byte or more is refused.
+/// Runs `body` with a `FixedBuffer` of `budget` bytes (negative budgets clamp to `0`).
+/// Returns `.Err` naming the first overflowing request if the budget was exceeded, using `ctx` to allocate the error string.
 export fn fixedBuffer<C: Allocator, T>(
     ctx: C,
     budget: Int,
@@ -320,8 +211,7 @@ impl FixedBuffer {
         Stats { allocations: count(self.handle), bytes: total(self.handle) }
     }
 
-    /// `budget` less what it has charged so far. Never negative: a request that
-    /// would make it negative is refused instead.
+    /// Returns remaining uncharged bytes in the budget.
     export fn remaining(self): Int {
         self.budget - total(self.handle)
     }
@@ -329,87 +219,30 @@ impl FixedBuffer {
 
 // --- Scoped, and the scope it belongs to ---------------------------------------
 
-/// A fresh arena, and its handle.
+// Scoped arena runtime intrinsics.
 fn arenaCreate(): I64;
 
-/// Reserves `bytes` from the arena and answers them.
 fn arenaAllocate(handle: I64, bytes: Int): Int;
 
-/// Gives every page the arena took back to the platform, and answers how many
-/// bytes that was.
 fn arenaRelease(handle: I64): Int;
 
-/// How many charges this arena has taken.
 fn arenaCount(handle: I64): Int;
 
-/// How many bytes this arena has taken.
 fn arenaTotal(handle: I64): Int;
 
-/// The handle no arena has. So `arenaEnter(NO_SCOPE)` *leaves* whichever arena
-/// the thread is in without entering another, and still answers what it left —
-/// the whole of what `copyAcross` needs.
-///
-/// The runtime encodes "no arena at all" in the same `I64` the pair carries
-/// (`cli/runtime/memory.rs`'s `ArenaSlot::NONE`). A handle a scope was actually
-/// given is never negative, so nothing collides with it.
+// Sentinel handle representing no active arena (matches runtime ArenaSlot::NONE).
 let NO_SCOPE: I64 = -1;
 
-/// Makes this arena the one the platform allocator serves blocks from, for the
-/// thread this runs on, and answers whichever arena was active before.
-/// `arenaLeave` takes that number back.
-///
-/// Every runtime call drops its context argument, so nothing can *tell* the
-/// function that builds a list which allocator asked. Making the answer a
-/// property of the thread for the dynamic extent of the scope tells it anyway.
-///
-/// `NO_SCOPE` above is the handle that means "none of them".
+// Activates an arena on the current thread and returns the previous handle.
 fn arenaEnter(handle: I64): I64;
 
-/// Puts back what `arenaEnter` answered.
+// Restores the previously active arena handle.
 fn arenaLeave(previous: I64): I64;
 
-/// **A deep copy of `value`, on whichever allocator is active.**
-///
-/// It duplicates every counted block reachable from `value` — a nested
-/// `[[Str]]`, an enum's payload, a closure's captured environment — so the
-/// answer shares nothing with the argument at any depth. A *copy*, not a second
-/// reference: the counts of the original's blocks do not move.
-///
-/// One exception, in a program whose values cross tasks: a block an earlier
-/// copy already put outside every arena is shared rather than copied again
-/// (`cli/runtime/memory.rs`'s settled blocks). Such a block is never written
-/// in place, so nothing can tell.
-///
-/// Compiled rather than called: each backend generates the walk for the
-/// concrete `T` at the call site (`middle/monomorphize.rs`).
-///
-/// **"Whichever allocator is active" is load-bearing.** The copy goes through
-/// the same `buri_rt_alloc` every other allocation does, so inside an
-/// `alloc.scoped` body it lands in *that body's arena*. That is right for a
-/// scope inside a scope, and wrong for anything that has to outlive every scope.
-/// `scoped` gets what it wants by leaving the arena **before** it calls this.
-///
-/// This is the primitive: the copy without the leave, for a caller that has
-/// decided which allocator it wants the answer on. If you are not making that
-/// decision, reach for [`copyAcross`].
+/// Deep-copies `value` onto the currently active allocator. Use `copyAcross` when copying out of a scope.
 export fn copyOut<T>(value: T): T;
 
-/// **A deep copy of `value` that is in no arena at all**, whichever one the
-/// thread is standing in.
-///
-/// This is [`copyOut`] with [`scoped`]'s leave-first dance written into it:
-/// leave every arena, copy, go back. So the answer is a block the platform
-/// allocator owns and no scope will `munmap`, at every depth.
-///
-/// **It is the copy a value takes on its way *into the runtime*.** `core/actor`
-/// hands the runtime a mailbox message, an initial state, a stepped state and a
-/// step's answer, and the runtime keeps each past the frame of the call that
-/// supplied it (`cli/runtime/rt.rs` §2, `cli/runtime/lib.rs` §3). A value posted
-/// from inside an `alloc.scoped` body outlives that body, and `copyOut` alone
-/// would have copied it into the very pages the scope is about to give back.
-///
-/// A caller that is *not* inside a scope pays two runtime calls that read and
-/// write one thread-local word, plus the copy it would have made anyway.
+/// Deep-copies `value` onto the platform heap outside any active `scoped` arena.
 export fn copyAcross<T>(value: T): T {
     let previous = arenaEnter(NO_SCOPE);
     let out = copyOut(value);
@@ -417,85 +250,11 @@ export fn copyAcross<T>(value: T): T {
     out
 }
 
-/// **An attenuating wrapper whose `Allocator` is a scope's own arena and whose
-/// every other effect is the wrapped context's.**
-///
-/// `ReadOnly<C>` in `core/testing/context` is the shape, and the same two rules
-/// make it expressible:
-///
-///   * **the type parameter carries no bound**, so a `Scoped<C>` is not
-///     effect-carrying *by mention* of its field (SPEC 10.2) and the struct
-///     can be declared at all;
-///   * **the arena is an opaque `I64`**, so the second field is a handle rather
-///     than a second capability.
-///
-/// What it satisfies, it satisfies **conditionally**. `Scoped<C>` is an
-/// `FileSystemRead` only where `C` is one, a `Clock` only where `C` is one, and so on
-/// for every effect the platform declares. This language has no blanket
-/// implementations and no delegation, so each is written out below, once. A new
-/// effect in `platform/effect` means a new block here.
-///
-/// **`Allocator` is the one that does not forward**, and it is the whole point of
-/// the type. See `scoped` below.
+/// Context wrapper that redirects `Allocator` to a scope's arena while forwarding all other effects to `C`.
 export struct Scoped<C>(C, I64);
 
-/// **Runs `body` with a context whose allocator is a fresh arena, and releases
-/// the arena's pages when it returns.**
-///
-/// ```text
-/// alloc.scoped(ctx, fn(c) => handle(c, request))
-/// ```
-///
-/// `ctx` must already grant `Allocator`. A scope **narrows** what an allocation is
-/// charged to and never widens what the callee may do, so entering one is no
-/// way to obtain the effect. Everything else `ctx` grants passes through
-/// unchanged — the body prints on the same stdout, reads the same filesystem
-/// and fans out onto the same tasks.
-///
-/// ## What is in the arena
-///
-/// **The charges, and the values.** `c.allocate(n)` inside the scope reserves
-/// `n` bytes from the arena — a real anonymous mapping, bump-allocated — and
-/// charges them to the arena rather than to `ctx`, so the caller's own
-/// allocator's totals do not move. That divergence is what `stats` below
-/// reports.
-///
-/// A `[Str]` the body builds is in the arena too. The mechanism is dynamic
-/// rather than passed: `arenaEnter` makes the arena the one the platform
-/// allocator serves from, for this thread and for the dynamic extent of `body`,
-/// and `arenaLeave` puts back whatever was there before.
-///
-/// A task started inside a scope runs on another thread and allocates on the
-/// platform heap, not in this arena. That is the safe direction: a block on the
-/// heap outliving the scope is ordinary, and a block in the arena escaping it is
-/// what the copy below prevents.
-///
-/// ## The answer is copied out, and that is what makes the release sound
-///
-/// The single value that leaves a scope *this way* is `body`'s answer, and
-/// `copyOut` **deep-copies** it onto the caller's allocator before the pages go
-/// back. It duplicates every counted block reachable from the answer, at every
-/// depth, so what the caller receives points at nothing this arena mapped. The
-/// original's counts do not move, and the copy's are fresh.
-///
-/// The reference count releases everything else the body allocated before this
-/// function returns, and the arena's bulk free reclaims the *address space*
-/// those blocks sat in. The invariant: **a value's lifetime never exceeds the
-/// dynamic extent it was created in, except by being the answer — and the
-/// answer is copied.**
-///
-/// One other place extends a value's lifetime, and a *scope* cannot see it. The
-/// **runtime** keeps blocks between two calls of its own — today `core/actor`'s
-/// mailboxes, states and reply slots (`cli/runtime/lib.rs` §3). Such a value is
-/// not the answer, so it takes the same copy at its own site: [`copyAcross`],
-/// which leaves every arena first.
-///
-/// ## The handle dies with the scope
-///
-/// `body`'s return type is an unbounded `T`, so a body may hand its `Scoped<C>`
-/// back out. Allocating through one afterwards charges nothing and reserves
-/// nothing: this function retires the arena's handle when it returns, and a
-/// retired handle matches no arena.
+/// Runs `body` with a fresh bump-allocated arena, deep-copies the result onto the caller's allocator, and releases the arena's pages.
+/// All other effects on `ctx` forward unchanged. Allocating through an escaped `Scoped<C>` handle after return is a no-op.
 export fn scoped<C: Allocator, T>(ctx: C, body: fn(Scoped<C>) => T): T {
     let handle = arenaCreate();
     let outer = arenaEnter(handle);
@@ -507,8 +266,7 @@ export fn scoped<C: Allocator, T>(ctx: C, body: fn(Scoped<C>) => T): T {
 }
 
 impl<C> Scoped<C> {
-    /// Everything charged to **this scope's** arena. A sibling scope's charges
-    /// are not here, and neither are the wrapped context's.
+    /// Returns cumulative charges made to this scope's arena.
     export fn stats(self): Stats {
         Stats { allocations: arenaCount(self.1), bytes: arenaTotal(self.1) }
     }

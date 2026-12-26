@@ -13,12 +13,4 @@ reproduction: none
 name: "api"
 ```
 
-The two comments above the first field are the text format's
-[header](https://protobuf.dev/reference/protobuf/textformat-spec/#header).
-`proto-file` is the schema: a path relative to the file, or a `//` path from
-the repository root. `proto-message` is the message, by its name or with its
-package, as `deploy.v1.Server`.
-
-Without them, a typo in a field name reaches the generator as data. A file read
-by a tool with a [contract](../build/tools.md#input-contracts) may leave both
-out, because the contract names the message.
+`proto-message` accepts a bare name or a package-qualified name like `deploy.v1.Server`. Files read by a tool with a [contract](../build/tools.md#input-contracts) may omit both headers.

@@ -20,9 +20,7 @@ library {
 }
 ```
 
-A package outside `apps/`, such as a library in `libs/`, a tool in `tools/` or
-a platform, is shared. Shared code may not depend on or import any app's
-package, whatever its `visibility` says. Move what both need into `libs/`:
+Shared packages outside `apps/` cannot depend on any app package, regardless of `visibility`. Move shared code into `libs/`:
 
 ```textproto schema=build
 # libs/bridge/BUILD.buri
@@ -31,6 +29,3 @@ library {
     visibility: ["//visibility:public"]
 }
 ```
-
-A platform's `dependencies` are read with the build graph, so naming an app
-there stops every command until it's fixed.

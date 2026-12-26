@@ -7,12 +7,3 @@ error: expected `Int`, found a variant `.Px` [type-mismatch]
    = expected: `Int`
    = actual: a variant `.Px`
    = a value written with a leading dot names a variant of the enum the position expects, and this position expects `Int`
-
-     A .Variant is a variant
-     ───────────────────────
-
-     A leading dot takes its enum from its position, so a position that isn't an
-     enum can't resolve it. expected is the type to write instead. The found
-     side names the variant, not a type, because the compiler won't guess an
-     enum from the payload.
-

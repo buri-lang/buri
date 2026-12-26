@@ -2,8 +2,7 @@
 
 ### 8.1 Immutability
 
-Every binding is final: no assignment, no `mut`, no interior mutability, so no
-borrow checker or lifetimes. "Modifying" a value builds a new one:
+Every binding is immutable. Buri has no assignment, no `mut`, and no interior mutability. Updating a value builds a new one:
 
 ```buri
 # struct User {
@@ -17,24 +16,19 @@ borrow checker or lifetimes. "Modifying" a value builds a new one:
 # }
 ```
 
-An implementation should make this cheap by sharing structure, or updating in
-place where it can prove a value isn't shared. Nothing can observe which.
+Implementations may share structure or update unshared values in place, with no observable difference.
 
 ### 8.2 Strictness and order
 
-Buri is strict, and evaluation order is fully specified:
+Buri evaluates strictly in a fixed order:
 
 - A block evaluates its `let` bindings top to bottom, then its result.
 - A call evaluates its arguments left to right, then applies the function.
-- A binary operator evaluates its operands left to right; `&&` and `||`
-  short-circuit.
-- `if` evaluates its condition, then exactly one branch.
-- `match` evaluates its scrutinee, then tests arms in order, evaluating a guard
-  only when its pattern matched.
+- A binary operator evaluates its operands left to right; `&&` and `||` short-circuit.
+- `if` evaluates its condition, then one branch.
+- `match` evaluates its scrutinee, then tests arms in order, running a guard only when its pattern matches.
 
-Effects are ordinary function calls, not a monad, so **this order is what
-sequences effects.** An implementation may reorder or drop work only where the
-result is indistinguishable, and a call that consumes an effect never is.
+Effects are ordinary function calls, so this evaluation order sequences them. Implementations may reorder or drop work only when the result stays indistinguishable.
 
 ```buri wrap=body run
 let _ = io.println(ctx, "first").ignore();
@@ -48,35 +42,24 @@ second
 
 ### 8.3 Recursion and tail calls
 
-Recursion is the only looping construct. Implementations **must** eliminate tail
-calls, including mutually recursive ones, so tail-recursive functions run in
-constant stack. That makes `fold` and every accumulator-passing helper a real
-loop.
+Recursion is the only looping construct. Implementations **must** eliminate tail calls, including mutually recursive calls, so tail-recursive functions run in constant stack.
 
 Non-tail recursion that exhausts the stack aborts.
 
 #### 8.3.1 How, on a target without native tail calls
 
-Native backends lower a tail call directly. On JavaScript the **compiler
-eliminates it**:
+Native backends lower a tail call directly. On JavaScript, the compiler eliminates tail calls by shape:
 
 | Shape | Transformation | Cost |
 |---|---|---|
-| A function tail-calls itself | rewrite to a loop with parameter rebinding | none |
-| A statically known group of functions tail-call each other | merge the group into one function with a dispatch switch | one branch per bounce |
-| A tail call through a value of function type | trampoline: return a thunk, drive it from a loop | one allocation per bounce |
+| Self tail call | Loop with parameter rebinding | None |
+| Statically known mutual tail calls | Merged function with a dispatch switch | One branch per bounce |
+| Tail call through a function value | Trampoline returning a thunk driven by a loop | One allocation per bounce |
 
-The first two cover nearly all Buri code and emit the loop you'd write by hand.
-An implementation should use the cheapest transformation the callee allows, and
-may specialize a call site whose function value it knows to drop the trampoline.
-
-An abort inside a transformed group reports fewer stack frames than the source
-suggests, because those frames no longer exist. Implementations should carry
-source positions through, so the reported location stays correct.
+An abort inside a transformed group reports fewer stack frames than the source suggests, while preserving source locations.
 
 ### 8.4 Closures
 
-Lambdas capture by value. Since values are immutable, nothing can observe the
-capture, except through the capture rule of Section 10.6.
+Lambdas capture immutable values by value, subject to the capture rule in Section 10.6.
 
 ---

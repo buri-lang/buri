@@ -1,58 +1,44 @@
 # Using the build system
 
-A Buri repository declares which files a target compiles, which libraries it
-may use, and who may use it. Nothing is discovered, and there are three rule
-kinds instead of a rule language. The full rules are in
-[`reference/build/overview.md`](../reference/build/overview.md) and
-[`reference/build/build-files.md`](../reference/build/build-files.md).
+A Buri repository declares every source file, dependency, and visibility boundary in `BUILD.buri` files.
 
-## The root, and what a package is
+## Packages and layout
 
-`REPO.buri`, written by `buri init`, marks the root that `//` resolves against.
-It holds the tag vocabulary and lint policy
-([`repo-config.md`](../reference/build/repo-config.md)).
-
-**A directory holding a `BUILD.buri` is a package**, the unit you build, test
-and depend on:
+`REPO.buri` (created by `buri init`) marks the repository root for `//` paths and holds tag and lint settings ([`repo-config.md`](../reference/build/repo-config.md)). Any directory containing a `BUILD.buri` file is a **package**:
 
 ```
 REPO.buri
 lib/
   money/
     BUILD.buri                # declares //lib/money
-    lib.buri                  # the library's entire public surface
+    lib.buri                  # public surface
     cents.buri                # internal
     parse.buri                # internal
     test/
-      cents.buri              # tests, against lib.buri only
+      cents.buri              # tests against lib.buri only
       parse.buri
   ledger/
     BUILD.buri
     lib.buri
     entry.buri
-    posting/                  # a subdirectory, not a package: still //lib/ledger
+    posting/                  # subdirectory, still part of //lib/ledger
       rules.buri
     test/
       ledger.buri
 cmd/
   server/
     BUILD.buri                # declares //cmd/server
-    main.buri                 # compilation entry point
+    main.buri                 # binary entry point
     routes.buri
     test/
       routes.buri
 ```
 
-A subdirectory without its own `BUILD.buri` is no boundary:
-`posting/rules.buri` is a source of `//lib/ledger`, listed by that path.
+Subdirectories without a `BUILD.buri` belong to their parent package (like `posting/rules.buri` in `//lib/ledger`). A package holds at most one `lib.buri` (its public surface) and one `main.buri` (its binary entry point).
 
-`lib.buri` is a library's public surface and `main.buri` a binary's entry
-point. A package holds at most one of each, so a label never needs a target
-name.
+## Libraries
 
-## A library, end to end
-
-`lib/money/BUILD.buri` is all the build system knows about it:
+`lib/money/BUILD.buri` declares the library and its tests:
 
 ```textproto schema=build
 library {
@@ -65,14 +51,13 @@ library {
 }
 ```
 
-`lib.buri` is implied, so it isn't in `sources`. Every other file is listed, and
-a `.buri` file no rule lists is an error that `buri gen` fixes.
+`lib.buri` is implicit, so omit it from `sources`. List every other `.buri` file, or run `buri gen` to update `sources`.
 
-The surface is a file, not a field:
+`lib.buri` defines the package's public surface:
 
 ```buri repo=cli/tests/example package=//lib/money
-//! The public surface of //lib/money. cents.buri also exports `toCents`, but
-//! only this library can see it.
+//! Public surface of //lib/money. cents.buri also exports `toCents`,
+//! which stays internal to this library.
 
 from "//lib/money/cents.buri" export {
     add, Cents, format, fromCents, fromDollars, isZero,
@@ -81,13 +66,10 @@ from "//lib/money/cents.buri" export {
 from "//lib/money/parse.buri" export { parse, ParseError };
 ```
 
-Module paths are absolute. Other packages import the surface as
-`//lib/money`; a path like `//lib/money/cents.buri` resolves only inside the
-library. An internal file exports what the library needs, and `lib.buri`
-decides what leaves the package:
+Other packages import `//lib/money` and see only what `lib.buri` re-exports. Internal paths like `//lib/money/cents.buri` resolve only inside the library:
 
 ```buri
-/// The field isn't exported, so no caller can add a Cents to an I64.
+/// Unexported field prevents callers from mixing Cents with I64.
 export struct Cents(I64);
 
 export fn fromDollars(d: I64): Cents {
@@ -103,21 +85,18 @@ impl Cents {
         Cents(self.0 + other.0)
     }
 
-    /// `parse.buri` can call this. lib.buri doesn't re-export it, so other
-    /// packages can't, as a function or as a method.
+    /// Available to parse.buri, hidden from other packages by lib.buri.
     export fn toCents(self): I64 {
         self.0
     }
 }
 ```
 
-[`libraries.md`](../reference/build/libraries.md) has the re-export forms and
-how imports resolve.
+See [`libraries.md`](../reference/build/libraries.md) for re-export forms and import resolution.
 
-## A binary
+## Binaries
 
-Nothing may depend on a binary, so it declares its artifacts instead of a
-visibility list:
+Binaries declare target `outputs` instead of `visibility`:
 
 ```textproto schema=build
 binary {
@@ -136,18 +115,11 @@ binary {
 }
 ```
 
-`main.buri` is required, exports `main`, and isn't in `sources`. Each output is
-checked separately, so `buri build //cmd/server` produces two artifacts and can
-fail for one only. `tags` say what the code *is*, and `REPO.buri` declares what
-follows ([`tags-policy.md`](./tags-policy.md),
-[`tags.md`](../reference/build/tags.md)).
-
-A package may hold both rules; the binary still imports the library by its
-label.
+`main.buri` exports `main` and stays out of `sources`. `buri build //cmd/server` checks each `outputs` entry separately. `tags` classify the target for policy rules in `REPO.buri` ([`tags-policy.md`](./tags-policy.md), [`tags.md`](../reference/build/tags.md)). A package can define both a `library` and a `binary`; the binary imports the library by label.
 
 ## Labels and patterns
 
-A label is a package path and never carries a target name:
+Labels identify packages and never include target names:
 
 | Written | Means |
 |---|---|
@@ -155,7 +127,7 @@ A label is a package path and never carries a target name:
 | `//lib/...` | Every target under `lib/`, including `lib` itself |
 | `//...` | Every target in the repository |
 
-Patterns work on the command line, never in a build file:
+Patterns work on the command line from any directory, never in build files:
 
 ```sh
 buri build //...                  every target
@@ -164,30 +136,23 @@ buri run //cmd/server             build and run the binary
 buri query 'rdeps(//lib/money)'   what would break if this changed
 ```
 
-They work from any directory.
+## Dependencies and visibility
 
-## Adding a dependency
+The compiler checks three rules for every dependency:
 
-The compiler checks three things.
-
-**You use it.** Importing isn't the only use. A method resolves through its
-receiver's type, so calling `format` on a `Cents` uses `//lib/money` even when
-no import names it:
+1. **Use:** Every listed dependency must be used. Calling a method on a type counts as a use even without an explicit import:
 
 ```buri repo=cli/tests/example
 # from "platform/effect" import { Allocator };
 from "//lib/ledger" import { Entry };
 
-// `amount` is a Cents from //lib/money, and `format` is one of its methods —
-// no import names //lib/money, and this target still depends on it.
+// `amount` is a Cents from //lib/money, so calling `format` depends on //lib/money.
 fn line<C: Allocator>(ctx: C, e: Entry): Str {
     e.amount.format(ctx)
 }
 ```
 
-**You declare it.** Add the label to `dependencies`, or let `buri gen` do it.
-An entry no source uses is an error too. `core/*` ships with the toolchain and
-is never listed.
+2. **Declaration:** List every used package in `dependencies` (except built-in `core/*` modules), or run `buri gen`:
 
 ```
 error: cmd/server/routes.buri imports //lib/money, which is not in dependencies
@@ -199,11 +164,10 @@ error: cmd/server/routes.buri imports //lib/money, which is not in dependencies
    = fix: add "//lib/money" to dependencies in cmd/server/BUILD.buri — `buri gen //cmd/server` does this automatically
 ```
 
-**You're allowed to.** The dependency's `visibility` decides who may depend on
-it. Without one, a rule is private to its package:
+3. **Visibility:** A library without `visibility` is private to its package:
 
 ```textproto schema=build
-# lib/store/BUILD.buri — the database layer is not for general use
+# lib/store/BUILD.buri: private to //cmd/server
 library {
     sources: ["codec.buri", "file_store.buri"]
     dependencies: ["//lib/ledger", "//lib/money"]
@@ -211,8 +175,6 @@ library {
     visibility: ["//cmd/server"]
 }
 ```
-
-The error names the file to change, which is the library's:
 
 ```
 error: //cmd/web depends on //lib/store, which is not visible to it
@@ -225,13 +187,11 @@ error: //cmd/web depends on //lib/store, which is not visible to it
    = to allow this, add "//cmd/web" to visibility in lib/store/BUILD.buri
 ```
 
-Widen it with a pattern (`//cmd/...`) or the one package, or move the shared
-code to a library both may see.
+To grant access, add the caller or a pattern like `//cmd/...` to the library's `visibility`.
 
-## Let `buri gen` write the boring fields
+## Generating build files
 
-`buri gen` rewrites `sources`, `dependencies` and their `test` and `testing`
-counterparts from the files on disk and the imports they write:
+`buri gen` updates `sources`, `dependencies`, `test`, and `testing` fields from files and imports on disk:
 
 ```sh
 buri gen              # the whole repository, the same as `buri gen //...`
@@ -239,25 +199,11 @@ buri gen //lib/money  # one package
 buri gen --check      # writes nothing; exits 1 if anything would change
 ```
 
-Run it after adding a file or an import, and in CI as `--check`.
-
-- **It never invents a rule block.** A new package needs a `BUILD.buri` first;
-  an empty `library {}` is enough.
-- **It never touches a decision.** `generators`, `tags`, `platforms`,
-  `visibility`, `outputs`, `timeout_seconds` and comments survive, so
-  `buri gen //...` never widens what a library is allowed to be.
-
-Most build-file work looks like this: write the code, run `buri gen`, read the
-diff.
+Run `buri gen` after adding files or imports, and `buri gen --check` in CI. `buri gen` never creates a new `BUILD.buri` (create one with `library {}` first) and preserves `generators`, `tags`, `platforms`, `visibility`, `outputs`, `timeout_seconds`, and comments.
 
 ## Next
 
-- [Testing your code](./testing.md): the `test` block, and what a suite may
-  reach.
-- [Tags and policy](./tags-policy.md): keeping server code out of the browser
-  bundle.
-- [Reproducible builds](./reproducibility.md): what the cache keys on.
-- The exact rules: [the build model](../reference/build/overview.md),
-  [`BUILD.buri`](../reference/build/build-files.md),
-  [libraries](../reference/build/libraries.md), and
-  [`REPO.buri`](../reference/build/repo-config.md).
+- [Testing your code](./testing.md)
+- [Tags and policy](./tags-policy.md)
+- [Reproducible builds](./reproducibility.md)
+- Build reference: [overview](../reference/build/overview.md), [`BUILD.buri`](../reference/build/build-files.md), [libraries](../reference/build/libraries.md), and [`REPO.buri`](../reference/build/repo-config.md)

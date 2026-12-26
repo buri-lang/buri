@@ -39,7 +39,4 @@ export fn main(host: NativeHost): Result<(), Str> {
 }
 ```
 
-Each `context { ... }` has a type the compiler generates. Two contexts share it
-when they bind the same effects to the same types, in any order, so
-`context { Clock: clock().at(1) }` and `context { Clock: clock().at(2) }` are
-interchangeable.
+Binding order does not matter; only the effect names and types must match.

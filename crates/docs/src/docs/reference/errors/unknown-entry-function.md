@@ -10,10 +10,6 @@ reproduction: none
 error: //cmd/site exports no `mainForNode` [unknown-entry-function]
 ```
 
-## What to do
-
-Export the function the output names, or name one the binary already exports.
-
 ```buri role=entry
 from "node" import { NodeHost };
 from "web" import { WebHost };
@@ -39,9 +35,4 @@ binary {
 }
 ```
 
-## Why
-
-The build file names the function and `main.buri` declares it, so the two can
-disagree. The error lists what `main.buri` does export, and names a near miss:
-"if you meant `fetch`, use that". An output with no `entries` enters through
-`main`, and a binary without one is `missing-main`.
+An output without an `entries` field defaults to `main`.

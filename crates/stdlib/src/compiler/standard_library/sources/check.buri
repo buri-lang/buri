@@ -1,8 +1,6 @@
-//! core/testing/check — property testing.
+//! Deterministic property-based testing.
 //!
-//! You write the shape of an input and a claim about every one of them.
-//! `forAll` draws a hundred inputs and stops at the first that breaks the
-//! claim.
+//! `forAll` and `forAllCtx` draw [`CASES`] inputs using a fixed seed and fail on the first counterexample without shrinking.
 //!
 //! ```buri role=test
 //! from "core/list" import * as list;
@@ -20,11 +18,7 @@
 //! }
 //! ```
 //!
-//! **Nothing here draws from the platform.** A generator is
-//! `core/random`'s `Generator` — a seed in, a value and the next generator out — so a
-//! run is the same run on every backend, in every process, forever. That is
-//! what makes the failure replayable: the report names the seed the failing
-//! case was drawn from, and
+//! Replay any reported seed by passing `random.seeded(seed)` to the same generator:
 //!
 //! ```buri role=test
 //! from "core/random" import * as random;
@@ -35,17 +29,6 @@
 //!     let _ = value;
 //! }
 //! ```
-//!
-//! gives you that one case back to step through.
-//!
-//! **There is no shrinking.** The counterexample you get is the one the
-//! generator drew, not a smaller one, so keep the generators tight — a
-//! `listOf(ctx, int(0, 3), 4)` fails with something you can read, and a
-//! `listOf(ctx, int(0, 1000000), 1000)` does not.
-//!
-//! A failure reports through `core/testing/assert`, so it lands in `buri test`'s
-//! report the way every other assertion does: the file, the line, and both
-//! values.
 
 from "core/list" import * as list;
 from "core/random" import * as random;
@@ -53,28 +36,18 @@ from "core/random" import { Generator };
 from "core/testing/assert" import * as assert;
 from "platform/effect" import { Allocator };
 
-/// How many cases [`forAll`] and [`forAllCtx`] draw. A hundred is enough to
-/// meet the shapes a generator makes often and cheap enough to sit in a suite
-/// that runs on every keystroke.
+/// Number of cases drawn by [`forAll`] and [`forAllCtx`].
 export let CASES: Int = 100;
 
-/// The seed the first case comes from.
-///
-/// Fixed, and that is the point: two runs of the same suite draw the same
-/// hundred cases, so a property that fails fails in the report every time
-/// rather than on a Tuesday.
 let FIRST_SEED: Int = 0;
 
-/// The case that broke the property, and the seed it was drawn from.
-///
-/// `random.seeded(seed)` handed back to the same generator draws `case` again,
-/// which is how a failure is replayed.
+/// Failing input and the seed that produced it.
 export struct Counterexample<T> {
     export seed: Int,
     export case: T,
 }
 
-/// Fails unless `property` holds for every one of [`CASES`] drawn inputs.
+/// Asserts that `property` holds for [`CASES`] generated inputs, stopping at the first failure.
 ///
 /// ```buri role=test
 /// from "core/testing/check" import * as check;
@@ -83,17 +56,6 @@ export struct Counterexample<T> {
 ///     check.forAll(check.int(0, 100), fn(n) => n < 100);
 /// }
 /// ```
-///
-/// A failure reports the [`Counterexample`]:
-///
-/// ```text
-///   assert.none failed
-///     actual:   .Some(Counterexample { seed: 4372, case: 87 })
-///     expected: .None
-/// ```
-///
-/// Drawing stops at the first failure, so a broken property costs one case
-/// rather than a hundred.
 export fn forAll<T>(
     generator: fn(Generator) => (T, Generator),
     property: fn(T) => Bool,
@@ -101,8 +63,7 @@ export fn forAll<T>(
     assert.none(firstFailure(generator, property, random.seeded(FIRST_SEED), CASES))
 }
 
-/// [`forAll`] where the generator and the property both need a context —
-/// which anything that builds a list does.
+/// Like [`forAll`], passing `ctx` to both `generator` and `property`.
 ///
 /// ```buri role=test
 /// from "core/list" import * as list;
@@ -129,7 +90,7 @@ export fn forAllCtx<T, C: Allocator>(
     )
 }
 
-/// Uniform in `[low, high)`, as a generator to hand to [`forAll`].
+/// Generates uniform integers in `[low, high)`. Empty ranges always yield `low`.
 ///
 /// ```buri role=test
 /// from "core/testing/check" import * as check;
@@ -138,19 +99,13 @@ export fn forAllCtx<T, C: Allocator>(
 ///     check.forAll(check.int(1, 7), fn(face) => face >= 1 && face <= 6);
 /// }
 /// ```
-///
-/// An empty range draws `low` every time and steps nothing, which is
-/// `Generator.nextInt`'s answer rather than an abort.
 export fn int(low: Int, high: Int): fn(Generator) => (Int, Generator) {
     fn(g) => g.nextInt(low, high)
 }
 
-/// Lists of `item`, between empty and `maxLength` long, with the length drawn
-/// first and uniform over that range.
+/// Generates lists of `item` with length uniformly chosen in `0..=maxLength` for [`forAllCtx`].
 ///
-/// The `ctx` says which context the lists are built in; the generator takes one
-/// again because a lambda cannot capture a context (SPEC 10.6). So this is the
-/// generator [`forAllCtx`] takes, never [`forAll`]'s.
+/// A negative `maxLength` always yields an empty list.
 ///
 /// ```buri role=test
 /// from "core/list" import * as list;
@@ -167,8 +122,6 @@ export fn int(low: Int, high: Int): fn(Generator) => (Int, Generator) {
 ///     });
 /// }
 /// ```
-///
-/// A negative `maxLength` gives the empty list every time.
 export fn listOf<T, C: Allocator>(
     ctx: C,
     item: fn(Generator) => (T, Generator),
@@ -183,8 +136,6 @@ export fn listOf<T, C: Allocator>(
     }
 }
 
-/// One case at a time, stopping at the first that fails. Tail-recursive, so a
-/// hundred cases cost one frame.
 fn firstFailure<T>(
     generator: fn(Generator) => (T, Generator),
     property: fn(T) => Bool,
@@ -222,7 +173,6 @@ fn firstFailureCtx<T, C: Allocator>(
     }
 }
 
-/// `count` draws, appended in the order they came out.
 fn drawn<T, C: Allocator>(
     ctx: C,
     item: fn(Generator) => (T, Generator),

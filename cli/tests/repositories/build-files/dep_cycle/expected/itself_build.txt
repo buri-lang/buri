@@ -6,9 +6,6 @@ error: //lib/b depends on itself [redundant-dependency]
   |
   = fix: delete the entry from `dependencies`
 
-    An entry for the package itself, or for a dependency already listed, adds no
-    edge. It only makes the next reader wonder what it was for.
-
-    - dependencies: ["//lib/b", "//lib/b"] names //lib/b twice.
-    - In //lib/b, dependencies: ["//lib/b"] names the package to itself.
+    - dependencies: ["//lib/b", "//lib/b"] lists //lib/b twice.
+    - dependencies: ["//lib/b"] inside //lib/b depends on itself.
 

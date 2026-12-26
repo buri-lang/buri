@@ -1,9 +1,7 @@
-//! node — a program that runs as one JavaScript module under bun or node.
+//! JavaScript module platform for Bun and Node.
 //!
-//! `main` is handed a `NodeHost`: one production value per effect the `JS`
-//! backend implements outside a page. It is `NativeHost` without `listen` and
-//! `tcp`, because a JavaScript program holds no port open and dials no raw
-//! socket.
+//! `main` receives a `NodeHost` with all JS-supported effects (everything in
+//! `NativeHost` except `listen` and `tcp`).
 //!
 //! ```buri platform=node
 //! from "node" import { NodeHost };
@@ -27,7 +25,7 @@ from "platform/host" import {
     HostTasks, HostWebSocketClient,
 };
 
-/// What a `node` entry is handed.
+/// Production effect handles passed to a `node` program's `main`.
 export struct NodeHost {
     export alloc: HostAllocator,
     export stdout: HostStdout,
@@ -46,6 +44,5 @@ export struct NodeHost {
     export websocketClient: HostWebSocketClient,
 }
 
-/// The program. `.Ok(())` exits 0; `.Err(msg)` prints `msg` to standard error
-/// and exits 1.
+/// Program entry point. Returns `.Ok(())` for exit code 0, or `.Err(msg)` to print `msg` to stderr and exit 1.
 export fn main(host: NodeHost): Result<(), Str>;

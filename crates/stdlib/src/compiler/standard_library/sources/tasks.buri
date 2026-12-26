@@ -1,38 +1,10 @@
-//! core/tasks — running a piece of a program more than once at a time.
-//!
-//! Two shapes. `parallel` runs a list of work and waits for all of it. `scope`
-//! and `spawn` start work that runs *beside* the code that started it: a scope
-//! returns when its body and every task spawned into it have finished.
+//! Structured concurrency: `parallel`, `scope`/`spawn`, and `after`/`cancel` timers.
 //!
 //! ## `parallel`
 //!
-//! `parallel(ctx, items, f)` runs `f` over every item and answers the results
-//! **in the items' order**, whatever order the work finished in, and hands each
-//! call the item's own index. Fixing the order buys a program whose answer is
-//! the same on every backend and on every run.
-//!
-//! `f` receives the caller's whole context as its first parameter, so a task can
-//! do anything its caller could — read a file, make a request, sleep — and
-//! nothing its caller could not. It arrives as a *parameter* rather than by
-//! capture because a lambda may not capture an effect-carrying value (SPEC
-//! 10.6).
-//!
-//! Every task has finished before `parallel` returns, so a task cannot outlive
-//! the context that granted it. That keeps "a program that never names
-//! `host.fs` cannot read a file" true of the program's lifetime and not only of
-//! its call graph. `scope`, below, buys background work without giving that up:
-//! the waiting moves from the call to the scope.
-//!
-//! How much of it actually runs at once is a property of the platform, not of
-//! the signature:
-//!
-//! | Backend | Today |
-//! |---|---|
-//! | JavaScript | genuinely concurrent — it starts the tasks together and awaits them together, so two that wait overlap. Two that *compute* do not: the engine has one thread |
-//! | native, `buri run` and `--release` | genuinely **parallel** — each task runs on a thread of its own, on a processor of its own, so two that wait overlap and two that compute overlap |
-//!
-//! Both answer the same list, and that is the whole of what this module
-//! promises.
+//! `parallel(ctx, items, step)` runs `step(ctx, index, item)` for each item and
+//! returns results in input order. Native builds run tasks across OS threads;
+//! JavaScript runs them concurrently on the event loop.
 //!
 //! ```buri
 //! from "core/io" import * as io;
@@ -56,18 +28,11 @@
 //! }
 //! ```
 //!
-//! prints `0:a 1:b 2:c` — the items' order, whichever task finished first.
-//!
 //! ## `scope` and `spawn`
 //!
-//! `parallel` is for work you have a list of. Background work is not that
-//! shape: a socket loop, a retry, a timer that fires in five minutes. Those
-//! start once and run beside everything else.
-//!
-//! `scope(ctx, body)` opens a place for that work and closes it. `spawn(ctx,
-//! scope, f)` puts one task there. The scope returns when the body **and every
-//! task spawned into it** have finished, so nothing runs after the call that
-//! opened it.
+//! `scope(ctx, body)` creates a task scope and waits for `body` and every task
+//! spawned into it before returning. `Scope` is inert and capturable by lambdas.
+//! Stopping is cooperative; spawned tasks cannot be forcibly cancelled.
 //!
 //! ```buri
 //! from "core/io" import * as io;
@@ -95,53 +60,14 @@
 //! }
 //! ```
 //!
-//! **A task that sleeps is a timer**, for code that holds a scope. Code that
-//! holds only a context — a callback, a handler — uses `after`, below.
-//!
-//! **`Scope` is inert.** It holds no context, so a lambda may capture one (SPEC
-//! 10.6) — which is what lets an interface hand a scope to a handler that will
-//! spawn into it later.
-//!
-//! **A library cannot spawn.** It exposes a `run` and the application spawns
-//! it, because a scope is the application's to open. `core/net/server`'s `run`
-//! is already that shape.
-//!
-//! **Stopping is cooperative.** A spawned task can't be cancelled. It ends when its own
-//! body ends, so a loop stops by finding its socket closed, or by asking an
-//! actor whether to carry on. An abort in this language is a write to standard
-//! error and an exit (SPEC 6.9), not something a second task can survive.
-//!
-//! ### When a spawned task actually runs
-//!
-//! On a native build, under `buri run` and `--release` alike, a spawned task
-//! starts at once, on a thread of its own, while the body keeps running. Spawn
-//! a socket loop and a timer, and both run.
-//!
-//! Two places run the body first: JavaScript, and a test block that makes a
-//! `TestTasks` double, so the double still decides the order. A test block that
-//! schedules through a `Tasks` of its own runs a scope as its program would.
-//! There the scope runs what was spawned in rounds through `parallel`, one round
-//! for whatever the last one spawned, until nothing is waiting. On JavaScript
-//! the tasks of a round overlap. Under a `TestTasks` double they run one after
-//! another, in the order the double chooses.
-//!
-//! A `Tasks` of your own may run only part of a round. The scope runs the rest
-//! itself, in order, so every spawned task still runs, on every backend.
-//!
-//! On either, a spawned task that never ends starves the ones behind it,
-//! because they wait for a round that never finishes.
-//!
-//! A task spawned **after** its scope's body has returned — which on a page is
-//! what a handler does — runs on the task that spawned it, because the scope's
-//! own drain has already ended. A page is the outer scope and it closes when
-//! the page does.
+//! Native builds start spawned tasks immediately on worker threads. JavaScript
+//! and `TestTasks` doubles run `body` first, then drain spawned tasks in rounds.
 //!
 //! ## `after` and `cancel`
 //!
-//! `after(ctx, duration, run)` runs `run` once `duration` has passed and
-//! answers a `Timer` at once; `cancel(ctx, timer)` stops it. Both need only
-//! `Tasks`, so a callback that holds nothing but its context can schedule, on
-//! every platform.
+//! `after(ctx, duration, run)` schedules `run` after `duration` and returns a
+//! `Timer` immediately. `cancel(ctx, timer)` stops it. Pending timers keep the
+//! program alive after `main` returns until they fire or are cancelled.
 //!
 //! ```buri
 //! from "core/io" import * as io;
@@ -171,25 +97,15 @@
 //! }
 //! ```
 //!
-//! prints `tick 1`, `tick 2` and `tick 3` after `main` has returned: a pending
-//! timer keeps the program running until it fires or is cancelled. A `main`
-//! that answers `.Err`, an abort and `exitWith` end it at once.
-//!
-//! On JavaScript a timer is a `setTimeout`. A native program fires it on
-//! `main`'s thread whenever that thread waits — a sleep, a fetch, a `parallel`
-//! being joined — and after `main` returns, never in the middle of code that
-//! is computing.
+//! On native builds, due timers fire whenever `main`'s thread waits and after `main` returns.
 
 from "core/alloc" import * as alloc;
 from "core/time" import { Duration };
 from "platform/effect" import { Allocator, Tasks };
 
-/// Runs `step` over every item and answers the results in the items' order.
+/// Runs `step(ctx, index, item)` for each item and returns results in input order.
 ///
-/// The `Int` `step` receives is the item's own index, so a task knows where it is
-/// without the closure counting.
-///
-/// An empty list answers an empty list and runs nothing.
+/// Returns `[]` for an empty list.
 export fn parallel<C: Allocator + Tasks, A, B>(
     ctx: C,
     items: [A],
@@ -200,23 +116,10 @@ export fn parallel<C: Allocator + Tasks, A, B>(
 
 // --- Background work ----------------------------------------------------------
 
-/// Where spawned tasks run, and what waits for them.
-///
-/// Inert data: one handle the runtime issued, and no context. A lambda may
-/// capture one (SPEC 10.6), which is what lets a page hand a scope to a
-/// handler that spawns into it later. The handle stays this module's own: a
-/// scope is the authority to spawn, not the number it is spelled with.
+/// Opaque handle to a task scope created by [`scope`]. Inert and capturable by lambdas.
 export struct Scope(Int);
 
-/// Opens a scope, runs `body` in it, and answers what `body` answered — once
-/// every task spawned into it has finished.
-///
-/// The body is handed the caller's whole context and the scope, in that order.
-/// Nothing spawned here outlives this call: a task cannot outlive the context
-/// that granted it.
-///
-/// A body that spawns nothing costs one round through the runtime to find that
-/// nothing is waiting.
+/// Opens a scope, runs `body(ctx, scope)`, and waits for all spawned tasks before returning.
 export fn scope<C: Allocator + Tasks, A>(ctx: C, body: fn(C, Scope) => A): A {
     let here = Scope(scopeOpen(ctx));
     let answer = match (scopeBeside(ctx, here.0)) {
@@ -230,20 +133,10 @@ export fn scope<C: Allocator + Tasks, A>(ctx: C, body: fn(C, Scope) => A): A {
     answer
 }
 
-/// Starts `step` in `scope`, and answers without waiting for it.
+/// Spawns `step` into `scope` without waiting for it to finish.
 ///
-/// `step` is handed the caller's whole context, so a task may do anything the code
-/// around it could and nothing more: a lambda may not capture an
-/// effect-carrying value (SPEC 10.6).
-///
-/// `core/alloc`'s `copyAcross` deep-copies the task **out of every arena**
-/// before it is queued, because the runtime holds it past this call. Without
-/// it a task spawned inside an `alloc.scoped` body would reach the runtime in
-/// pages the scope is about to unmap.
-///
-/// A spawn that arrives while the scope's own drain is running is picked up by
-/// that drain. One that arrives after it has ended — which on a page is what a
-/// handler does — runs here, on the task that spawned it.
+/// Deep-copies `step` out of any active arena before queueing. If the scope has
+/// already finished draining, runs `step` immediately on the caller's task.
 export fn spawn<C: Allocator + Tasks>(ctx: C, scope: Scope, step: fn(C) => ()): () {
     let _ = scopePush(ctx, scope.0, alloc.copyAcross([carried(step)]));
     match (scopeEnter(ctx, scope.0)) {
@@ -254,48 +147,26 @@ export fn spawn<C: Allocator + Tasks>(ctx: C, scope: Scope, step: fn(C) => ()): 
 
 // --- Timers -------------------------------------------------------------------
 
-/// A pending run, returned by `after` and stopped by `cancel`.
-///
-/// Inert data: a number the runtime issued, and no context. A lambda may
-/// capture one (SPEC 10.6), which is what lets a callback hold the timer it
-/// means to cancel. The authority to cancel travels through `ctx`.
+/// Opaque handle for a pending timer created by [`after`] and cancelled with [`cancel`].
 export struct Timer(Int);
 
-/// Runs `run` once `duration` has passed, and answers a `Timer` that names the
-/// pending run. Answers at once: nothing waits here.
+/// Schedules `run` to execute after `duration` (in whole milliseconds) and returns a [`Timer`].
 ///
-/// `run` is handed a context of its own when it fires, the same one `after`
-/// was called with, because a lambda may not capture one (SPEC 10.6).
-///
-/// It needs no `Scope`, so a callback that holds only a context can schedule:
-/// a heartbeat after each frame, a retry after a failed send. A periodic tick
-/// is a `run` that calls `after` again.
-///
-/// The duration is read in whole milliseconds, and a length of zero or less
-/// fires as soon as the program next waits. A pending timer keeps the program
-/// running after `main` returns, until it has fired or been cancelled.
-///
-/// `core/alloc`'s `copyAcross` copies `run` out of every arena first, because
-/// the runtime keeps it past this call.
+/// Durations `<= 0` fire at the next wait point. Pending timers keep the program
+/// alive after `main` returns.
 export fn after<C: Tasks>(ctx: C, duration: Duration, run: fn(C) => ()): Timer {
     let fire: fn(C, Int) => () = alloc.copyAcross(fn(c, _handle) => run(c));
     Timer(timerStart(ctx, duration.milliseconds(), fire))
 }
 
-/// Stops a pending timer. A timer that has already fired, or already been
-/// cancelled, is a no-op, so a caller never has to ask which state it is in.
+/// Cancels a pending timer. No-op if it already fired or was cancelled.
 export fn cancel<C: Tasks>(ctx: C, timer: Timer): () {
     timerStop(ctx, timer.0)
 }
 
 // --- Beside the body ----------------------------------------------------------
 
-/// Runs `body` and the scope's workers at once, and answers what `body`
-/// answered once they have all finished.
-///
-/// The workers start what the body spawns as soon as it is spawned, each task
-/// on a thread of its own. The two halves are the items `parallel` runs, so
-/// each one is its own code and nothing asks which half it is.
+// Runs `body` concurrently beside worker tasks until both complete.
 fn beside<C: Allocator + Tasks, A>(ctx: C, here: Scope, body: fn(C, Scope) => A): A {
     let both: [fn(C) => Option<A>] = [
         fn(c) => {
@@ -325,12 +196,7 @@ fn beside<C: Allocator + Tasks, A>(ctx: C, here: Scope, body: fn(C, Scope) => A)
     }
 }
 
-/// Runs claimed tasks until the scope is done.
-///
-/// A worker that claims a task while no other worker is free splits in two
-/// first, so there is always one free for the next spawn and a task that
-/// never ends holds up nothing spawned after it. A self tail call, so a worker
-/// that runs a million tasks uses one frame.
+// Tail-recursive worker loop; splits when no spare worker is parked.
 fn working<C: Allocator + Tasks>(ctx: C, scope: Scope): Bool {
     let at = scopeClaim(ctx, scope.0);
     match (at < 0) {
@@ -362,7 +228,7 @@ fn working<C: Allocator + Tasks>(ctx: C, scope: Scope): Bool {
     }
 }
 
-/// The claimed task at `at`, run, and counted as finished.
+// Runs a claimed task and marks it finished.
 fn ran<C: Allocator + Tasks>(ctx: C, scope: Scope, at: Int): Bool {
     let _ = running(ctx, scope, at);
     scopeRan(ctx, scope.0, true)
@@ -373,21 +239,7 @@ fn ran<C: Allocator + Tasks>(ctx: C, scope: Scope, at: Int): Bool {
 // `draining` is a self tail call, so a scope that runs a million tasks uses one
 // frame (`middle/tail_calls.rs`).
 
-/// Every task waiting in `scope`, and everything those tasks spawn, run to the
-/// end.
-///
-/// One **round** at a time: the runtime moves what is waiting into the round
-/// and answers that round's indices, `parallel` runs them, and whatever they
-/// spawned is the next round. So a task spawned by a task is waited for, and
-/// the overlap inside a round is `parallel`'s.
-///
-/// A scheduler of the program's own may leave some of a round unrun. Those run
-/// here, in order, after `parallel` returns, so the scope still waits for
-/// every task.
-///
-/// The empty round that ends this also gives the drain up, in the same call
-/// that found nothing waiting. So a task spawned as the drain ends was either
-/// in that round or finds no drain, and runs on the task that spawned it.
+// Drains queued tasks in rounds until none remain.
 fn draining<C: Allocator + Tasks>(ctx: C, scope: Scope): () {
     let round = scopeRound(ctx, scope.0);
     match (round.isEmpty()) {
@@ -400,13 +252,7 @@ fn draining<C: Allocator + Tasks>(ctx: C, scope: Scope): () {
     }
 }
 
-/// The round's task at `at`, run once.
-///
-/// `false` where the slot is already empty. Answering a `Bool` rather than `()`
-/// keeps `parallel`'s result element above zero bytes.
-///
-/// The slot comes back as a list of none or one, so running what is in it is a
-/// fold and asks nothing.
+// Runs the task at slot `at` if present. Returns `Bool` so `parallel` has a non-ZST element.
 fn running<C: Allocator + Tasks>(ctx: C, scope: Scope, at: Int): Bool {
     taking(ctx, scope, at).foldCtx(
         ctx,
@@ -419,31 +265,17 @@ fn running<C: Allocator + Tasks>(ctx: C, scope: Scope, at: Int): Bool {
     )
 }
 
-/// The round's task at `at`, **at the type it was spawned at**.
-///
-/// The entries are type-erased at the key, so the type argument written at the
-/// call is the only thing that says what the block holds, and the compiler
-/// generates the release from it. A bare `scopeTaskAt` here would leave `T`
-/// determined by nothing and release a block that lets go of nothing.
+// Takes the task at `at` with its concrete closure type for proper drop glue.
 fn taking<C: Tasks>(ctx: C, scope: Scope, at: Int): [Carried<fn(C) => ()>] {
     scopeTaskAt(ctx, scope.0, at)
 }
 
-/// One task on its way through the runtime.
-///
-/// A `[T]` is two words whatever `T` is, so nothing about
-/// the element crosses and the runtime needs no stride, no glue and no
-/// descriptor to hold a task, queue it and give it back. The `Int` is there to
-/// be *some* bytes: a `[T]` whose element occupies none has no block at all,
-/// and the runtime would be holding nothing.
+// Non-zero-sized wrapper so `[Carried<T>]` always allocates a heap block.
 struct Carried<T> {
-    /// Zero, always.
     pad: Int,
-    /// The task itself.
     value: T,
 }
 
-/// A task, wrapped for the crossing.
 fn carried<T>(value: T): Carried<T> {
     Carried { pad: 0, value: value }
 }
@@ -459,51 +291,37 @@ fn carried<T>(value: T): Carried<T> {
 // The runtime never calls one of these tasks. It holds the block, hands it
 // back, and `running` above enters it.
 
-/// A fresh scope, and its handle. The caller is its drain until it leaves.
+// Opens a fresh scope and returns its handle.
 fn scopeOpen<C: Tasks>(ctx: C): Int;
 
-/// Queues one task and answers how many are now waiting. `.None` for a handle
-/// naming no scope, and the block is not taken on that path.
+// Queues a task and returns the waiting count, or `.None` if the handle is invalid.
 fn scopePush<C: Tasks, T>(ctx: C, handle: Int, task: [Carried<T>]): Option<Int>;
 
-/// Moves everything waiting into a round and answers that round's indices.
-/// An empty list where nothing is waiting, which ends the drain and gives it
-/// up.
+// Moves waiting tasks into a round and returns their indices (empty ends the drain).
 fn scopeRound<C: Tasks>(ctx: C, handle: Int): [Int];
 
-/// Takes the round's task at `index`, once: a one-element block, or an empty
-/// one where it is already taken.
+// Takes the task at `index` once as a 1-element list, or `[]` if already taken.
 fn scopeTaskAt<C: Tasks, T>(ctx: C, handle: Int, index: Int): [Carried<T>];
 
-/// Becomes the scope's drain, where it has none. `false` where somebody else
-/// already is, and that somebody will pick up what this caller queued.
+// Claims drain ownership if none is active.
 fn scopeEnter<C: Tasks>(ctx: C, handle: Int): Bool;
 
-/// Whether this scope's tasks run beside its body. `true` only natively where
-/// `parallel` fans out, outside a test block that made a `TestTasks` double.
-/// The body then counts as running until `scopeRan`.
+// Reports whether tasks run concurrently beside the scope body.
 fn scopeBeside<C: Tasks>(ctx: C, handle: Int): Bool;
 
-/// The next task for a worker, as an index `scopeTaskAt` takes, or `-1` once
-/// nothing is waiting and nothing is running. **Waits** in between.
+// Blocks until a task index is available, or returns `-1` when the scope is done.
 fn scopeClaim<C: Tasks>(ctx: C, handle: Int): Int;
 
-/// Whether another worker is free for the next spawn: parked in `scopeClaim`,
-/// on its way there, or started and not yet claiming. Where none is, the
-/// caller is about to start one, and it counts as free from here.
+// Reports whether another worker is free for the next spawn.
 fn scopeSpare<C: Tasks>(ctx: C, handle: Int): Bool;
 
-/// The body, or a claimed task where `task` is true, has finished. A worker
-/// that finished a task is free again.
+// Marks the body or a claimed task as finished.
 fn scopeRan<C: Tasks>(ctx: C, handle: Int, task: Bool): Bool;
 
-// The timers' two. Unlike a spawned task, a timer's body is the runtime's to
-// call: it is kept as a handler is, with the context beside it, and the runtime
-// fires it when it is due. The `Int` it is handed is the timer's own handle.
+// Timer intrinsics.
 
-/// Registers `run` to fire once `millis` milliseconds have passed, and answers
-/// its handle.
+// Schedules `run` after `millis` ms and returns its timer handle.
 fn timerStart<C: Tasks>(ctx: C, millis: Int, run: fn(C, Int) => ()): Int;
 
-/// Stops the timer `handle` names, where it is still pending.
+// Cancels a pending timer by handle.
 fn timerStop<C: Tasks>(ctx: C, handle: Int): ();

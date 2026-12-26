@@ -11,17 +11,4 @@ reproduction: none
 error: this toolchain was built without cryptography, so `host.HostEntropy.bytes` cannot be compiled [cryptography-unavailable]
 ```
 
-The program is fine; a different toolchain compiles it unchanged. The `crypto`
-feature is on by default, so a plain `cargo build -p buri` has it, and
-`BURI_RUNTIME_CRYPTO=0` turns it off. A machine that couldn't fetch the
-runtime's dependencies at build time loses the whole runtime archive, with a
-warning in the build log.
-
-The same feature carries `ring`, so `core/crypto`'s `seal`, `open`,
-`verifyEs256`, `verifyRs256` and `verifyEd25519` are refused the same way.
-
-There's no fallback to `core/random`. It promises only uniform output, while
-`Entropy` promises that watching the output can't predict the rest. No test
-tells them apart, so swapping one for the other would be a silent security
-failure. If uniform bytes are all you need, `core/random`'s `bytes` needs no
-feature.
+The `crypto` feature also enables `core/crypto` (`seal`, `open`, `verifyEs256`, `verifyRs256`, `verifyEd25519`). If you only need non-cryptographic randomness, use `core/random`.

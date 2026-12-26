@@ -7,7 +7,8 @@ error: `fn(Int) => Int` does not implement `Hash` [missing-impl]
    = a function implements no trait, so two functions can't be compared, ordered, hashed or shown
    = fix: pass a value whose type implements `Hash` instead of a function
 
-     A context binding and a bound both ask for an impl. Having the right
-     methods isn't enough: a type conforms only once an impl says so. That's why
-     a test double is a struct plus an impl block.
+     Write an explicit impl block for the trait or effect. Matching method
+     signatures alone do not satisfy a bound.
+
+     Toolchain types follow the same rule:
 

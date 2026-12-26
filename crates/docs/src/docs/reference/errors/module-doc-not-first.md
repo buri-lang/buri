@@ -15,7 +15,3 @@ export fn area(side: Int): Int { side * side }
 //! This belongs at the top of the file, above everything.
 export fn perimeter(side: Int): Int { side * 4 }
 ```
-
-`///` documents the declaration below it. `//!` documents what contains it,
-which at the top of a file is the module. Anywhere lower, it's almost always a
-`///` typo.

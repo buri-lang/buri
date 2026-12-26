@@ -11,8 +11,3 @@ error: `roll` does not have the signature `Roll` declares [impl-signature-mismat
   |
   = a call through a bound is checked against the trait's declaration and dispatched to the `impl`'s method, so the two are one signature
   = fix: give `roll` the signature `Roll` declares
-
-    The code generator also rebuilds the impl method's type arguments from the
-    trait's. An impl with an extra parameter or a different type would break at
-    some later call site, if at all.
-

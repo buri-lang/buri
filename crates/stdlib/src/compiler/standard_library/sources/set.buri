@@ -1,12 +1,6 @@
-//! core/set — a hash set.
+//! Hash set backed by `core/map`.
 //!
-//! A `Map<T, ()>`, which is what a set is. Everything true of `core/map` is true
-//! here: expected-constant membership, an insert that writes in place unless
-//! something else holds the set, and an iteration order that is fixed but not
-//! something to rely on.
-//!
-//! It is a wrapper rather than an alias so that `insert` takes one argument
-//! instead of two, and so that `union` can exist.
+//! Membership is O(1) expected time. Iteration order is unspecified.
 //!
 //! ```buri run
 //! from "core/io" import * as io;
@@ -45,12 +39,12 @@ export struct Set<T> {
     entries: Map<T, ()>,
 }
 
-/// The empty set. Pure, for the same reason `map.empty` is.
+/// Creates an empty set.
 export fn empty<T>(): Set<T> {
     Set { entries: map.empty<T, ()>() }
 }
 
-/// A set holding the given items, duplicates collapsed.
+/// Creates a set from `items`, removing duplicates.
 export fn of<T: Hash + Equal, C: Allocator>(ctx: C, items: [T]): Set<T> {
     items.foldCtx(ctx, fn(c, acc, x) => acc.insert(c, x), empty<T>())
 }
@@ -76,7 +70,7 @@ impl<T: Hash + Equal> Set<T> {
         Set { entries: self.entries.remove(ctx, item) }
     }
 
-    /// Every member, in no particular order.
+    /// Returns all members in unspecified order.
     export fn toList<C: Allocator>(self, ctx: C): [T] {
         self.entries.keys(ctx)
     }
@@ -91,7 +85,7 @@ impl<T: Hash + Equal> Set<T> {
         of(ctx, kept)
     }
 
-    /// The members of `self` that are not in `other`.
+    /// Returns members in `self` that are not in `other`.
     export fn difference<C: Allocator>(self, ctx: C, other: Set<T>): Set<T> {
         let theirs = other;
         let kept = self.toList(ctx).filterCtx(ctx, fn(_c, x) => !theirs.has(x));
@@ -103,22 +97,19 @@ impl<T: Hash + Equal> Set<T> {
         self.toList(ctx).all(fn(x) => theirs.has(x))
     }
 
-    /// Whether every member of `other` is also in `self`. `isSubsetOf` read
-    /// from the other end.
+    /// Returns `true` if `self` contains every member of `other`.
     export fn isSupersetOf<C: Allocator>(self, ctx: C, other: Set<T>): Bool {
         other.isSubsetOf(ctx, self)
     }
 
-    /// The members in exactly one of the two.
+    /// Returns members present in either set, but not both.
     export fn symmetricDifference<C: Allocator>(self, ctx: C, other: Set<T>): Set<T> {
         self.difference(ctx, other).union(ctx, other.difference(ctx, self))
     }
 
-    /// Whether the two share no member at all.
+    /// Returns `true` if `self` and `other` share no members.
     ///
-    /// **It builds no set.** `intersect` then `isEmpty` allocates the whole
-    /// intersection to ask a yes-or-no question; this walks the smaller side and
-    /// stops at the first member the other one holds.
+    /// Walks the smaller set without allocating an intersection.
     export fn isDisjointFrom<C: Allocator>(self, ctx: C, other: Set<T>): Bool {
         // Walk the shorter list against the other's constant-time membership.
         if (self.length() <= other.length()) {
@@ -130,27 +121,18 @@ impl<T: Hash + Equal> Set<T> {
         }
     }
 
-    /// The members `keep` answers true for.
+    /// Returns a new set with members for which `keep` returns `true`.
     export fn filter<C: Allocator>(self, ctx: C, keep: fn(T) => Bool): Set<T> {
         of(ctx, self.toList(ctx).filterCtx(ctx, fn(_c, x) => keep(x)))
     }
 
-    /// Same members, whatever order either was built in.
+    /// Returns `true` if both sets contain the same members.
     export fn equals<C: Allocator>(self, ctx: C, other: Set<T>): Bool {
         self.length() == other.length() && self.isSubsetOf(ctx, other)
     }
 }
 
-/// The list with later duplicates dropped, the first of each kept and the order
-/// left alone.
-///
-/// **O(n).** It carries a set of what it has seen, so each element costs one
-/// expected-constant membership test — where `core/list`'s `uniqueBy` asks
-/// about everything already kept and costs O(n²) comparisons. That one takes a
-/// comparison function and works on anything; this one needs `Hash + Equal`.
-///
-/// A free function rather than a method on `[T]`, for `map.groupBy`'s reason:
-/// `core/list` is the bottom of the dependency order and cannot name a `Set`.
+/// Removes duplicate elements from `xs` in O(n) time, keeping the first occurrence in order.
 ///
 /// ```buri run
 /// from "core/io" import * as io;
@@ -185,8 +167,7 @@ export fn distinct<T: Hash + Equal, C: Allocator>(ctx: C, xs: [T]): [T] {
     kept
 }
 
-/// [`distinct`] over a key: the first element answering each key is kept, and
-/// the rest go. O(n), and one `key` call per element.
+/// Removes duplicate elements by `key` in O(n) time, keeping the first element for each key.
 export fn distinctBy<A, K: Hash + Equal, C: Allocator>(
     ctx: C,
     xs: [A],
@@ -204,7 +185,7 @@ export fn distinctBy<A, K: Hash + Equal, C: Allocator>(
     kept
 }
 
-/// The members as a list, in iteration order: `[3, 1]`.
+/// Formats the set as `[a, b]` in unspecified iteration order.
 impl<T: Hash + Equal + Show> Show for Set<T> {
     fn show<C: Allocator>(self, ctx: C): Str {
         let shown = self.toList(ctx).mapCtx(ctx, fn(c, m) => m.show(c)).join(ctx, ", ");

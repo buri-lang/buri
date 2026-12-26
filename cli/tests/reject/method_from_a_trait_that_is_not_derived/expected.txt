@@ -7,7 +7,5 @@ error: `State` has no method `show` [unknown-method]
    = `show` comes from `Show`, which `State` does not implement; `derive Show for State;` generates it
    = fix: add `derive Show for State;`
 
-     Methods live only in the module that declares the receiver's type. Nothing
-     can add a method from outside, so for a toolchain type the fix points at
-     its page instead of an impl block you couldn't write.
+     Only the module that defines a type can add methods to it.
 

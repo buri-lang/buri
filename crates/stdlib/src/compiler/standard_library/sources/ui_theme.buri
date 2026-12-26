@@ -1,95 +1,45 @@
-//! ui/theme — what a package's design tokens mean, decided by the app.
+//! Design token themes, color schemes, and page colors.
 //!
-//! A library that uses tokens declares its own closed vocabulary as an ordinary
-//! enum and styles itself against that. The app closes the loop at mount with
-//! one theme per library, mapping that library's tokens to its own or to raw
-//! values. Exhaustiveness is the whole contract: when a library adds a token,
-//! every consumer fails to compile until its theme maps it.
-//!
-//! **The package that owns a vocabulary writes a `themed`.** That is one small
-//! function taking a mapping, `fn(Token) => Color`, and answering the `themed`
-//! below applied to one binding per token: `(Token.Surface.color(),
-//! f(.Surface))`, and so on down the enum. Only that package knows what its
-//! tokens are.
-//!
-//! **The app that uses the package writes the mapping.** It is an ordinary
-//! function whose `match` over the package's enum is the compatibility check.
-//! The app hands `cardlib.themed(cardTheme)` to `mount`, alongside one entry
-//! for every other package it uses. The guide's standard-library page works the
-//! example through under "Design tokens".
-//!
-//! A binding's left half is the token *written the way the owning package
-//! writes it*. Its right half is what that token is worth, and it may be another
-//! token, so a library's token can chain to the app's token to a value. Mount
-//! follows the chain once.
-//!
-//! A token is a custom property, so every class is settled at compile time.
-//! Installing a theme writes one `:root` block of values, and switching one
-//! rewrites the same block.
+//! Packages define their own token enums and expose a `themed` helper mapping each token to a `Color`.
+//! Apps pass those themes to `mount`, which writes CSS custom properties onto `:root` so switching themes updates styles without changing classes.
 
 from "core/str" import * as str;
 from "platform/effect" import { Allocator, Scope };
 from "ui/prop" import { Prop };
 from "ui/style" import { Color, TokenReference };
 
-/// One package's tokens, resolved to values.
-///
-/// Opaque: `themed` and `switching` build one, and only `mount` reads it. The
-/// field is private, so no program outside this module can build a theme or take
-/// one apart.
+/// Opaque theme value passed to `mount`.
 export struct Theme(ThemeKind);
 
-/// What a theme is, kept private so that `Theme` stays opaque. The variant
-/// order is load-bearing — the JavaScript runtime reads a theme by its tag.
+// Internal theme representation; variant order matches JS runtime tags.
 enum ThemeKind {
-    /// Each token, paired with what it is worth.
     Values([(Color, Color)]),
-    /// The first list while the condition reads true, the second while it reads
-    /// false. Each list holds one theme; an array is how a value refers to its
-    /// own type.
     Switching(Prop<Bool>, [Theme], [Theme]),
-    /// Which scheme the page is in while this theme applies.
     Scheme(Scheme),
-    /// The page's own ground and text colour: a background and a foreground,
-    /// landing on the document rather than on any box inside it.
     Page(Color, Color),
 }
 
-/// Whether a page is dark or light.
-///
-/// Not a colour: it is what the *platform* paints its own things in — a native
-/// control, the document scrollbar, a date picker, the form autofill. A page
-/// that paints itself near-black and never says so gets all of them in white.
+/// Platform color scheme for native controls, scrollbars, and form autofill.
 export enum Scheme {
-    /// A light page.
+    /// Light color scheme.
     Light,
-    /// A dark one.
+    /// Dark color scheme.
     Dark,
 }
 
-/// A package's tokens, resolved.
+/// Maps design tokens to resolved colors or other tokens.
 ///
-/// Each binding pairs a token — written the way the owning package writes it,
-/// which is `Token.Surface.color()` — with the colour it is worth. That colour
-/// may be another package's token, and the chain resolves at mount.
-///
-/// A binding whose left half is not a token names nothing, and `mount` skips
-/// it: there is no custom property for `.Rgb(0, 0, 0)` to be the value of.
+/// Bindings whose left side is not a `Color::Token` are ignored at mount.
 export fn themed(bindings: [(Color, Color)]): Theme {
     Theme(.Values(bindings))
 }
 
-/// Whichever of two themes the condition currently picks. This is dark mode.
-///
-/// When the condition changes, the runtime rewrites the custom-property block
-/// and every class on every element stays as it was. The condition is a
-/// `Prop<Bool>`, so it can be a constant, a signal the app writes, or a
-/// computation over one.
+/// Selects between `whenTrue` and `whenFalse` reactively based on `condition`.
 export fn switching(condition: Prop<Bool>, whenTrue: Theme, whenFalse: Theme): Theme {
     Theme(.Switching(condition, [whenTrue], [whenFalse]))
 }
 
-/// A theme that binds no token and says only which scheme the page is in.
+/// Sets the page's color scheme (`Light` or `Dark`).
 ///
 /// ```buri
 /// from "ui/theme" import * as theme;
@@ -99,16 +49,11 @@ export fn switching(condition: Prop<Bool>, whenTrue: Theme, whenFalse: Theme): T
 ///     theme.scheme(.Dark)
 /// }
 /// ```
-///
-/// It goes in `mount`'s list beside a package's own themes, and it belongs to
-/// the app rather than to a package: a library writes `themed` and has no idea
-/// which scheme the app is in. `switching` takes one on either side, so the
-/// scheme flips with the values it goes with.
 export fn scheme(which: Scheme): Theme {
     Theme(.Scheme(which))
 }
 
-/// A theme that binds no token and says what the page itself is painted in.
+/// Sets the document's `background-color` and `color` (supporting raw colors or tokens).
 ///
 /// ```buri
 /// from "ui/theme" import * as theme;
@@ -118,18 +63,6 @@ export fn scheme(which: Scheme): Theme {
 ///     theme.page(.Rgb(10, 10, 10), .Rgb(250, 250, 250))
 /// }
 /// ```
-///
-/// The ground of a page belongs to the page. A box inside one paints only as
-/// far as it reaches, so a root box leaves the browser's own white behind an
-/// overscroll and anywhere it does not cover, and no program can reach `<body>`
-/// to say otherwise. This lands there: `background-color` and `color` on the
-/// document, in the block `mount` rewrites, so the window is the ground colour
-/// to its edges and every box inherits the text colour.
-///
-/// Either colour may be a token, read the way a class reads one: the value
-/// comes from the themes beside it, so what switches those switches the page.
-/// It goes in `mount`'s list beside a package's own themes, and `switching`
-/// takes one on either side.
 export fn page(background: Color, foreground: Color): Theme {
     Theme(.Page(background, foreground))
 }
@@ -143,60 +76,26 @@ export fn page(background: Color, foreground: Color): Theme {
 // the painter has to know what a token is worth before it can put a colour on a
 // pixel.
 
-/// An untracked scope: reading a prop through it records no dependency.
-///
-/// A snapshot looks at the graph once, so a `switching` theme's condition is
-/// read the same way `ui/node`'s walk reads every other prop.
+// Untracked scope used for one-shot theme flattening.
 fn rootScope(): Scope;
 
-/// `themes`, flattened to the document the toolchain's own renderer reads.
-///
-/// This is the seam between a theme and a painter, and nothing else needs it:
-/// `mount` installs a theme through the runtime, and this is how the one caller
-/// with no runtime to install into — a snapshot — says the same thing. The text
-/// is UTF-8 and line-oriented, `buri-theme 1` first, then a `theme` line per
-/// applying theme with its bindings under it.
+/// Flattens `themes` into the `buri-theme 1` text format used by native snapshot renderers.
 export fn document(themes: [Theme]): Str {
     documentUnder(rootScope(), themes)
 }
 
-/// `document`, run under a `Scope` rather than a plain allocator, so a
-/// `switching` theme's condition is read through *that* scope.
-///
-/// A reactive caller — `platform/effect/testing`'s `install` — hands its computation's scope
-/// here, so following a switch to its branch subscribes the computation to the
-/// condition's signal. Writing that signal then re-runs the flatten, and the
-/// block installed changes to the other branch's. The scope is the allocator
-/// too, because a `Scope` is one, so the whole flatten runs under it — which is
-/// why `document` reaches it with the untracked `rootScope`, whose reads
-/// subscribe nothing.
+/// Flattens `themes` under a tracked `Scope` so `switching` conditions subscribe to signals.
 export fn documentUnder(ctx: Scope, themes: [Theme]): Str {
     ["buri-theme 1"].concat(ctx, blocks(ctx, themes, 0, [])).join(ctx, "\n")
 }
 
-/// Resolves the flattened `document` `doc` to its custom-property block —
-/// following each chain and writing one `:root`/`body`/scheme block per applied
-/// theme — installs it as the block `variables` reads, and answers it.
-///
-/// The resolution is `cli/runtime/ui.rs`'s on the native backend and
-/// `$ui_theme_render_doc`'s on the JavaScript one, the two written to agree byte
-/// for byte. A switching theme is the caller's business: `platform/effect/testing`'s
-/// `install` re-flattens through a tracked scope and installs again, so no
-/// closure crosses here.
+/// Resolves a flattened `buri-theme 1` document into a CSS custom-property block, installs it, and returns it.
 export fn installDoc(doc: Str): Str;
 
-/// The custom-property block installed right now.
-///
-/// `platform/effect/testing`'s `variables` answers this, and reading it again after a
-/// `switching` condition's signal is written is how a test sees a theme switch.
+/// Returns the currently installed CSS custom-property block.
 export fn variables(): Str;
 
-/// The lines of every theme that applies, in the order they were passed.
-///
-/// A switch is followed to whichever branch its condition picks — read through
-/// `ctx`, the scope this runs under — and deciding that in one place is what
-/// keeps the block that is written and the map it is resolved through from ever
-/// disagreeing about which side of a switch the program is on.
+// Flattens active themes into document lines under `ctx`.
 fn blocks(ctx: Scope, themes: [Theme], at: Int, acc: [Str]): [Str] {
     match (themes.get(at)) {
         .None => acc,
@@ -222,7 +121,7 @@ fn blocks(ctx: Scope, themes: [Theme], at: Int, acc: [Str]): [Str] {
     }
 }
 
-/// What a scheme is called, in the document and in the declaration alike.
+// Formats a `Scheme` as `"light"` or `"dark"`.
 fn schemeName(which: Scheme): Str {
     match (which) {
         .Light => "light",
@@ -230,7 +129,7 @@ fn schemeName(which: Scheme): Str {
     }
 }
 
-/// One theme's bindings, in declaration order.
+// Formats a theme's token bindings in declaration order.
 fn binds<C: Allocator>(ctx: C, bindings: [(Color, Color)], at: Int, acc: [Str]): [Str] {
     match (bindings.get(at)) {
         .None => acc,
@@ -241,10 +140,7 @@ fn binds<C: Allocator>(ctx: C, bindings: [(Color, Color)], at: Int, acc: [Str]):
     }
 }
 
-/// One `bind` line, or nothing at all where the left half names no token.
-///
-/// A binding whose left half is a plain colour names nothing there is a custom
-/// property for, and `mount` skips it for the same reason.
+// Formats a single `bind` line, skipping non-token left-hand sides.
 fn bindLine<C: Allocator>(ctx: C, left: Color, right: Color): [Str] {
     match (left) {
         .Token(reference) => {
@@ -264,18 +160,14 @@ fn bindLine<C: Allocator>(ctx: C, left: Color, right: Color): [Str] {
     }
 }
 
-/// The custom property a token reference names, without its leading dashes.
+// Formats a token reference as `namespace-name`.
 fn propertyName<C: Allocator>(ctx: C, reference: TokenReference): Str {
     let space = reference.namespace();
     let name = reference.name();
     str.format(ctx, "${space}-${name}")
 }
 
-/// A colour as CSS — the same text `ui/node`'s walk writes into a declaration.
-///
-/// `bindLine` answers a token on the right before this is reached, because
-/// there it names the chain to follow. A page's ground is a use, so a token
-/// there is the same `var()` a class would have held.
+// Serializes a `Color` to CSS syntax.
 fn valueText<C: Allocator>(ctx: C, color: Color): Str {
     match (color) {
         .Rgb(r, g, b) => str.format(ctx, "rgb(${r},${g},${b})"),

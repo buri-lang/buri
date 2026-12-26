@@ -6,13 +6,9 @@ error: a `Result` may not be discarded [result-discarded]
    |
    = fix: consume it: `?` to propagate, `match` to handle both cases, `.withDefault(...)` to supply one — or, when you really mean to drop it, the explicit and greppable `.ignore()`
 
-     A Result can be thrown away in only two places: bound to _ in a let, or
-     left as an expression statement. Both are this error, so .ignore() is the
-     one spelling of a deliberate drop, and buri lint reports it as
-     ignored-result.
-
-     A _ anywhere in the pattern counts, so let (count, _) = (1, mayFail()); is
-     this error too.
+     Leaving a Result as an expression statement or binding it to _ (even inside
+     a nested pattern) triggers this error. Call .ignore() to drop a Result
+     explicitly.
 
 error: a `Result` may not be discarded [result-discarded]
   --> cmd/discarded_result_in_pattern/main.buri:20:28

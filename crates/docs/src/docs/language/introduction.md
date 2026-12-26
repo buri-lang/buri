@@ -1,23 +1,6 @@
 ## 1. Introduction
 
-Buri is a strict, purely functional, statically typed language. It has
-TypeScript's syntax, Rust's data declarations, and Roc's ideas about platforms
-and effects.
-
-- **No mutation.** Every binding is final. No references, borrowing or
-  lifetimes.
-- **Effects travel through arguments.** The ability to allocate, read a file, or
-  open a socket is a *value* of an unforgeable type. A function nobody handed one
-  can't perform that effect, so you read purity off a signature.
-- **The grammar is context-free and unambiguous.** Parsing never consults name
-  resolution or types.
-
-Version 0.3 has primitives, arrays, tuples, structs, enums, functions, methods,
-and traits. Data and behaviour are declared separately. A method is an ordinary
-function whose first parameter is `self`; a trait is an interface a type
-satisfies nominally. There's no inheritance, no dynamic dispatch, and no loops:
-you iterate with tail-call-eliminated recursion or a fold
-(`.notes/non-goals.md`).
+Buri is a strict, purely functional, statically typed language. Every binding is immutable, and effects pass explicitly as typed arguments. Parsing is context-free and unambiguous without consulting name resolution or types. Data and methods live in separate declarations, with nominal traits, no inheritance, and no loops.
 
 ### 1.1 A taste
 

@@ -1,63 +1,26 @@
 ---
 name: buri-language
-description: Use when reading or writing Buri (.buri) source — syntax, immutability, expressions, patterns, modules, and the rules that catch out anyone arriving from Rust, TypeScript, or Go.
+description: Use when reading or writing Buri (.buri) source code, syntax, expressions, patterns, modules, contracts, and rules that trip up developers arriving from Rust, TypeScript, or Go.
 ---
 
 # Buri: the language
 
-Strict, purely functional, statically typed. TypeScript-shaped syntax,
-Rust-shaped data declarations, Roc-shaped platforms and effects.
+Buri is strict, purely functional, and statically typed, with TypeScript-shaped syntax, Rust-shaped data declarations, and Roc-shaped platforms and effects. Run `buri docs` for all language topics and stdlib modules, or `buri docs search <words>` to search by intent before hand-rolling helpers.
 
-The full rules ship in the binary: `buri docs language/lexical`,
-`language/modules`, `language/types`, `language/expressions`, `language/patterns`,
-`language/evaluation`, `language/functions`, `language/effects` and
-`language/programs`. `buri docs search <words>` searches every page.
+## Twelve rules that trip people up
 
-**Check the library before writing a helper.** Bare `buri docs` lists every
-`core/*` and `ui/*` module, `buri docs core/str` renders one, and
-`buri docs core/str.padStart` one item. Comparators, hex, base64, varints,
-grouping, checksums, dates, argument parsing and a CLI already exist. A
-hand-rolled one compiles and gives the wrong answer. Crypto is post-quantum by
-default: `seal`, `open`, SHA-2, the HMACs and native TLS. Public-key encryption
-and signing come later as a versioned post-quantum API.
-
-## The twelve things that will trip you up
-
-- **No mutation.** Every binding is final. No assignment, no `mut`, no
-  interior mutability, no references, no borrow checker, no lifetimes.
-- **No loops.** Use recursion or a fold. Tail calls are eliminated, mutual ones included.
+- **No mutation.** Every binding is immutable. Buri has no assignment, `mut`, references, or borrow checker.
+- **No loops.** Use recursion or folds. The compiler eliminates tail calls, including mutual tail calls.
 - **No `return`.** Postfix `?` is the only early exit.
-- **No `null` or `undefined`.** Absence is `Option<T>`, and indexing an array
-  yields `Option<T>`.
-- **`else` is mandatory**, conditions are parenthesised, and there's no
-  truthiness: `if (n < 0) { ... } else { ... }`.
-- **No implicit numeric conversion.** `1.0 + 1` is an error, and so is
-  `I32 + I64`. Convert with a method: `a.toI64()`.
-- **Effects arrive as a parameter named `ctx`, and you perform one by passing
-  `ctx` to a function.** A function with no `ctx` and no effect-carrying `self`
-  can't touch the world. Print with `io.println(ctx, "hi")`, not
-  `ctx.println("hi")` (`effect-method-call`). The doors are `core/io`,
-  `core/fs`, `core/env`, `core/time`, `core/random`, `core/alloc`,
-  `core/net/http`, `core/net/server`, `core/process`, `core/tasks` and
-  `ui/signal`. The filesystem is **two** effects, `FileSystemRead` and
-  `FileSystemWrite`, declared in `core/fs`, and every function there takes a
-  `Path`. `process.run` waits for a child; `process.start` answers a `Child` to
-  `signal`, `wait` and `tryWait` on later. See the `buri-types` skill.
-- **A bare identifier in a pattern is always a binding.** `None` binds a
-  variable; write `.None` or `Option.None` to match the variant.
-- **You may not discard a `Result`.** `let _ = someResult()` is a compile
-  error (`result-discarded`), and so is a nested `_` like
-  `let (n, _) = (1, someResult())`, or the bare call as a statement. Consume it
-  with `?`, `match` or `.withDefault(...)`, or drop it on purpose with
-  `.ignore()`, which `buri lint` reports as `ignored-result`. **Prints return
-  one too:** `let _ = io.println(ctx, "hi").ignore();`.
-- **No relative imports.** A module path is `core/...`, `ui/...`, `std/...`, or
-  `//...` from the repository root.
-- **Methods live in an `impl` block in their type's own module.** They're found
-  through the receiver's type, so they need no import, and you can't add one to
-  someone else's type.
-- **No `panic`, no `unreachable`, no bottom type.** Every case is handled.
-  Division by zero and stack exhaustion *abort*; nothing catches.
+- **No `null` or `undefined`.** Use `Option<T>`. Array indexing returns `Option<T>`.
+- **Mandatory `else` and parenthesised conditions.** Write `if (n < 0) { ... } else { ... }`. Conditions must be `Bool`.
+- **No implicit numeric conversion.** `1.0 + 1` and `I32 + I64` fail. Convert explicitly with methods like `a.toI64()`.
+- **Effects pass through `ctx`.** A function without `ctx` or an effect-carrying `self` is pure. Call effect modules with `ctx` (`io.println(ctx, "hi")`), never as methods on `ctx` (`effect-method-call`). See `buri-types`.
+- **Bare pattern identifiers bind variables.** `None` binds a variable; write `.None` or `Option.None` to match the variant.
+- **Must-use `Result`.** Discarding a `Result` (`let _ = f()` or a bare call) fails with `result-discarded`. Handle it with `?`, `match`, or `.withDefault(...)`, or drop it explicitly with `.ignore()` (`buri lint` flags `ignored-result`). Printing returns a `Result`: `let _ = io.println(ctx, "hi").ignore();`.
+- **No relative imports.** Paths start with `core/`, `ui/`, `std/`, or `//`.
+- **Methods belong to the defining module.** Put `impl` blocks in the module that declares the type.
+- **No `panic` or `unreachable`.** Handle every case. Division by zero and stack overflow abort uncatchably.
 
 ## A whole program
 
@@ -72,8 +35,6 @@ enum Shape {
     Empty,
 }
 
-// No context parameter, so this cannot allocate, read, write, or observe
-// anything. It is a mathematical function of its argument.
 impl Shape {
     fn area(self): Float {
         match (self) {
@@ -97,26 +58,9 @@ export fn main(host: NativeHost): Result<(), Str> {
 }
 ```
 
-`main` is an *entry*: it takes its platform's host and returns
-`Result<(), Str>`. The hosts are `NativeHost` from `"native"`, `NodeHost` from
-`"node"` (the default when a binary has no `outputs`), and `WebHost` from
-`"web"`. Only an entry may build a context, from the host's fields. A bare
-`fn main()` is `entry-missing-host`; a field the platform lacks is
-`unknown-field`. `.Ok(())` exits 0; `.Err(msg)` prints `msg` on stderr and
-exits 1.
-
-A program for two platforms gives each output its own entry,
-`{ platform: "node", entries: [{ name: "main", function: "mainForNode" }] }`,
-and both call one function taking `ctx`. A host the toolchain doesn't ship,
-like a Cloudflare Worker, is a repository platform:
-`{ platform: "//platform/cloudflare_worker" }` (`buri docs guides/custom-platforms`).
-
-**Import the effect names.** `context { Allocator: host.alloc }` without
-`from "platform/effect" import { Allocator };` fails with `unknown-effect`.
+`main` takes its platform host (`NativeHost`, `NodeHost`, or `WebHost`) and returns `Result<(), Str>`. `.Ok(())` exits `0`; `.Err(msg)` prints `msg` to stderr and exits `1`. Always import effect names used in `context { ... }` (`unknown-effect` otherwise). See `buri docs guides/custom-platforms` for repository platforms and multi-platform entries.
 
 ## Modules
-
-The path comes first, and imports end in `;`.
 
 ```buri repo=cli/tests/example
 from "core/list" import * as list;
@@ -125,25 +69,11 @@ from "core/list" import { map as listMap };
 from "//lib/money" import { Cents };
 ```
 
-- There's no `from "core/list" import *;`. The only wildcard is `* as <name>`.
-- Declarations are private unless prefixed with `export`. Struct fields carry
-  their own `export`, so a struct's name and representation are exported
-  separately. Enum variants take the enum's visibility.
-- Re-export mirrors import: `from "//lib/money/cents.buri" export { Cents, add };`.
-  There's no `export *`.
-- `impl` and `derive` are never exported.
-- Declaration order doesn't matter, and mutual recursion needs no forward
-  declarations. Modules may import each other.
-- Outside a package, you import its surface as a module: `"core/list"`,
-  `"//lib/money"`, `"//lib/money/testing"`; its own suite does the same. Inside
-  the package, you name a file: `"//lib/money/cents.buri"`,
-  `"//cmd/app/main.buri"`. Dropping the file name there is
-  `import-missing-extension`; naming a file in another package is
-  `internal-import`.
-- A `testing` directory segment makes a module test-only. Only a platform's
-  `platform.buri` may import `platform/host`.
-- Effects live in `platform/effect`, their test implementations in
-  `platform/effect/testing`.
+- Wildcard imports require a namespace (`* as <name>`).
+- Declarations and struct fields default to private; prefix with `export` to expose them. Enum variants inherit the enum's visibility.
+- Re-export explicitly: `from "//lib/money/cents.buri" export { Cents, add };` (no `export *`). Never export `impl` or `derive`.
+- Declaration order is unrestricted and mutual recursion needs no forward declarations.
+- Outside a package, import its surface (`"//lib/money"`, `"//lib/money/testing"`). Inside a package, import a file (`"//lib/money/cents.buri"`).
 
 ## Declarations
 
@@ -155,10 +85,9 @@ type UserId = Str; // transparent alias
 derive Equal, Ordered, Show for Meters;
 struct Meters(export F64); // tuple struct; `;`-terminated
 
-// record struct; no `;`
 struct User {
     export id: UserId,
-    secret: Secret<Str>, // shows as `***`
+    secret: Secret<Str>, // formats as `***`
 }
 
 enum Tree<T> {
@@ -173,21 +102,14 @@ impl Meters {
 }
 ```
 
-- Every top-level `fn` **must** declare its parameter and return types. Lambdas
-  and `let` bindings are inferred (Hindley–Milner).
-- No overloading, no default arguments, no variadics.
-- Every `impl` function takes `self` first, and no other function may. An
-  `impl` may appear only in its type's module.
-- Struct update: `User { ..u, secret: secret.of("new") }`. Field shorthand: `User { id }`.
-- `derive Flags` (`core/flags`) packs a struct of `Bool`s into one word, with
-  `flags.none<T>()`, `a.union(b)` and `a.count()`. `derive Index` on `struct
-  Slot(U32);` makes `IndexSet<Slot>` (`core/indexset`), a bit per member.
+- Top-level `fn` declarations require explicit parameter and return types. Lambdas and `let` bindings infer types.
+- Buri has no overloading, default arguments, or variadics.
+- Every `impl` method takes `self` first. Struct update uses `User { ..u, secret: secret.of("new") }`, and field shorthand uses `User { id }`.
+- `derive Flags` (`core/flags`) packs a `Bool` struct into one word. `derive Index` on `struct Slot(U32);` enables `IndexSet<Slot>` (`core/indexset`).
 
 ## Expressions
 
-`if`, `match` and blocks are all expressions. `let` is the only statement,
-except in a test source, where any `()`-typed expression — a call, `match`,
-`if`, or block — can be a statement ending in `;`.
+`if`, `match`, and blocks are expressions. `let` is the only statement, except in test sources where `()`-typed expressions can end with `;`.
 
 ```buri wrap=body use=skills
 let hypotenuse = {
@@ -215,30 +137,17 @@ let inc = fn(x) => x + 1;
 let sum = xs.fold(fn(acc, x) => acc + x, 0);
 ```
 
-- Parenthesise a `match` scrutinee. Arms need a comma, even after a brace body.
-  The first matching arm wins, guards don't count toward exhaustiveness, and a
-  non-exhaustive or unreachable arm is a compile error.
-- Comparison is **non-associative**: `a < b < c` is a parse error.
-- Bitwise binds tighter than comparison: `a & MASK == 0` is `(a & MASK) == 0`.
-- No `<<`/`>>`; use `bits.shiftLeft(x, n)` and `bits.shiftRight(x, n)`.
-- A lambda body extends as far right as possible, so `2 * fn(x) => x` is a
-  parse error — parenthesise it.
-- Shadowing is allowed, even twice in one block.
-
-### `?` and defaults
-
 ```buri use=skills
 fn loadPort<C: Allocator + FileSystemRead>(ctx: C, at: Path): Result<Int, IoError> {
-    let text = fs.readText(ctx, at)?; // Err(e) => return Err(e)
+    let text = fs.readText(ctx, at)?;
     .Ok(text.trim().toInt().withDefault(8080))
 }
 ```
 
-`?` on a `Result<T, E>` needs the enclosing function to return `Result<_, E>`.
-Errors aren't converted for you; use `result.mapErr`. There's no coalescing
-operator. `withDefault` works on `Option<T>` and `Result<T, E>`, and its
-fallback is an argument, so it's always evaluated. Write a `match` when the
-fallback must not run.
+- Parenthesise `match` scrutinees and terminate every arm with a comma. Guards do not count toward exhaustiveness.
+- Comparisons are non-associative (`a < b < c` fails). Bitwise operators bind tighter than comparisons. Use `bits.shiftLeft` and `bits.shiftRight` instead of `<<`/`>>`.
+- Parenthesise lambdas inside binary expressions (`2 * (fn(x) => x)`). Shadowing is allowed in the same block.
+- `?` requires a matching `Result<_, E>` return type; convert errors explicitly with `result.mapErr`. `withDefault` evaluates its fallback eagerly; use `match` for lazy fallbacks.
 
 ## Patterns
 
@@ -252,45 +161,20 @@ fallback must not run.
 | Tuple struct / tuple / array | `Meters(m)`, `(a, b)`, `[first, ..rest]` |
 | Or | `.Circle(_) \| .Empty` |
 
-Without `..`, a struct pattern must name every field. Array rest binds only at
-the end. Or-alternatives must bind the same names at the same types. `let`
-patterns must be irrefutable.
+Struct patterns without `..` must name every field. Array rest binds at the end only. Or-alternatives must bind identical names and types. `let` patterns must be irrefutable.
 
-## Evaluation
+## Evaluation, strings, and numbers
 
-Strict, in a fixed order: `let` bindings top to bottom, call arguments left to
-right, binary operands left to right except `&&` and `||`.
-
-Lambdas capture by value. The one exception is the effect capture rule in the
-`buri-types` skill.
-
-## Strings and numbers
-
-- `"a ${b} c"` is a `Template`, not a `Str`, and building one allocates
-  nothing, so `io.println(ctx, "hi ${name}")` needs only `Stdout`.
-  `str.format(ctx, "...")` turns one into a `Str`, which allocates.
-- `Str` widens to `Template` in argument position — the only implicit
-  conversion in the language.
-- Hole types are `Int`/`Float` (any width), `Bool`, `Char`, `Str`.
-- Integer literals default to `Int` (= `I64`) and floats to `Float` (= `F64`)
-  only when nothing else pins them. No literal suffixes; a literal that doesn't
-  fit its type is a compile error.
-- Integer `/` truncates toward zero and `%` takes the dividend's sign. Division
-  by zero and overflow both abort, so use
-  `checkedAdd`/`wrappingAdd`/`saturatingAdd` or `core/bits` when it matters.
-- Float `==` is an equivalence, so `NaN == NaN`; `<` and friends stay IEEE-754.
-  `compare` is a total order: `-0.0` equals `0.0`, and every `NaN` is last.
+- Evaluation is strict, top-to-bottom for `let` bindings and left-to-right for arguments and binary operands (except short-circuiting `&&` and `||`). Lambdas capture by value; see `buri-types` for effect capture rules.
+- `"a ${b} c"` produces a zero-allocation `Template`. Convert to `Str` with `str.format(ctx, "...")`. `Str` widens implicitly to `Template` in argument position.
+- Unconstrained integer literals default to `Int` (`I64`), and floats default to `Float` (`F64`).
+- Integer `/` truncates toward zero and `%` takes the dividend's sign. Division by zero and integer overflow abort; use `checkedAdd`, `wrappingAdd`, `saturatingAdd`, or `core/bits` when overflow is expected.
+- Float `==` treats `NaN == NaN` as true; `<` follows IEEE-754. `compare` defines a total order (`-0.0 == 0.0`, `NaN` last).
 
 ## Contracts and invariants
 
-Functions accept `requires (cond)`, `ensures (cond)` (using `return`), and paired `recurses (expr increases|decreases)` + `terminates (cond)`. Structs accept `invariant (cond)` inside `{ ... }` using `self`. Contracts are pure and allow `forall`. `list.at(i)` requires in-bounds indices and elides checks in `--release`. Run `buri verify //...` or `buri docs guides/verification`.
+Functions accept `requires (cond)`, `ensures (cond)` (using `return`), and paired `recurses (expr increases|decreases)` + `terminates (cond)`. Structs accept `invariant (cond)` inside `{ ... }` using `self`. Contracts are pure and support `forall`. `list.at(i)` requires in-bounds indices and elides checks in `--release`. Run `buri verify //...` or `buri docs guides/verification`.
 
-## Conventions
+## Conventions and diagnostics
 
-`UpperCamelCase` types and variants, `lowerCamelCase` functions and bindings, `SCREAMING_SNAKE_CASE` constants, `lowercase` modules. `buri format` uses four-space indent, sorted imports, one struct field or enum variant per line.
-
-**The third slash publishes.** `///` above a declaration and `//!` at the top of a file feed `buri docs` and hover (`module-doc-not-first` if `//!` isn't first).
-
-## When something does not compile
-
-Every diagnostic ends with `[code]`; run `buri docs error <code>` or `buri docs lint <code>`.
+Use `UpperCamelCase` for types and variants, `lowerCamelCase` for functions and bindings, `SCREAMING_SNAKE_CASE` for constants, and `lowercase` for modules. Prefix doc comments with `///` above declarations and `//!` at the top of a file. Every diagnostic ends with `[code]`; run `buri docs error <code>` or `buri docs lint <code>`.

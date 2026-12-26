@@ -7,9 +7,10 @@ error: `Box<Int>` does not implement `Equal` [missing-impl]
    = the `impl Equal` is for `Box<Str>`, and `Box<Int>` isn't one
    = fix: pass a `Box<Str>`, or widen the `impl` to cover `Box<Int>`
 
-     A context binding and a bound both ask for an impl. Having the right
-     methods isn't enough: a type conforms only once an impl says so. That's why
-     a test double is a struct plus an impl block.
+     Write an explicit impl block for the trait or effect. Matching method
+     signatures alone do not satisfy a bound.
+
+     Toolchain types follow the same rule:
 
 error: `Out<Int>` does not implement `Stdout` [missing-impl]
   --> cmd/impl_for_another_instance_once_a_literal_settles/main.buri:31:54

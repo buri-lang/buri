@@ -5,5 +5,4 @@ fix: split it with `let` bindings; the limit exists so that a pathological input
 reproduction: none
 ---
 
-A chain is `a + b + c`, `x.f().g()` or a run of `else if`. The limit is
-2,048 links, far more than anyone writes by hand.
+A chain is `a + b + c`, `x.f().g()`, or a run of `else if`. The limit is 2,048 links.

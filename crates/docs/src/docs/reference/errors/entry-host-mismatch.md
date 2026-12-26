@@ -8,9 +8,15 @@ message: '`{entry}` takes {taken}, and the {platform} platform hands its entry a
 error: `main` takes `NativeHost`, and the node platform hands its entry a `NodeHost` [entry-host-mismatch]
 ```
 
-## What to do
+```buri fail code=entry-host-mismatch platform=node
+from "native" import { NativeHost };
 
-Take the host of the platform the output names:
+export fn main(host: NativeHost): Result<(), Str> {
+    .Ok(())
+}
+```
+
+Take the host type for the target platform:
 
 ```buri
 from "node" import { NodeHost };
@@ -20,8 +26,7 @@ export fn main(host: NodeHost): Result<(), Str> {
 }
 ```
 
-A program built for two platforms gives each output an entry of its own, and
-both delegate to one function that takes `ctx`:
+For multiple platforms, give each output its own entry function:
 
 ```textproto schema=build
 binary {
@@ -32,20 +37,5 @@ binary {
             entries: [{ name: "main", function: "mainForNode" }]
         },
     ]
-}
-```
-
-## Why
-
-Each platform offers different effects, so each declares its own host type. One
-entry can't take two.
-
-## A program that provokes it
-
-```buri fail code=entry-host-mismatch platform=node
-from "native" import { NativeHost };
-
-export fn main(host: NativeHost): Result<(), Str> {
-    .Ok(())
 }
 ```

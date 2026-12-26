@@ -1,22 +1,8 @@
-//! core/json — JSON, as a value.
+//! JSON parsing, serialization, and typed `ToJson`/`FromJson` codecs.
 //!
-//! `Json` is a tree, and `parse` and `stringify` turn text into one and back.
-//! `ToJson` and `FromJson` map it to your own types. They are on `derive`'s
-//! fixed list (SPEC 6.7.5), so `derive ToJson for Point;` writes the encoder
-//! the way `derive Show` writes the renderer — a fold over the type's
-//! components, with no reflection and no macro anywhere. `encode` and `decode`
-//! are the two functions that use them.
-//!
-//! **An object is an ordered association list, not a map.** So parse then
-//! stringify gives the key order back, and a `Json` needs no `Hash` bound to be
-//! comparable and renderable. The cost is that `get` is O(n).
-//!
-//! `parse` reads `\uXXXX`, surrogate pairs included. A lone surrogate is an
-//! error rather than a replacement character.
-//!
-//! **A number keeps the text the document wrote**, so `12345678901234567890`
-//! survives the round trip and decodes into a `U64` exactly. `asNumber` reads
-//! the text as a `Float` and `asInt` as an `Int`.
+//! `Json.Object` stores key-value pairs in document order so round-tripping
+//! preserves keys (`get` is O(n)). `Json.Num` stores the original number text
+//! so 64-bit integers survive round-trips; use `asNumber` or `asInt` to convert.
 //!
 //! ```buri run
 //! from "core/io" import * as io;
@@ -55,45 +41,40 @@ derive Equal, Show for Json;
 export enum Json {
     Null,
     Bool(Bool),
-    /// The number as the document wrote it, such as `"7"` or `"2.5e3"`.
-    /// `stringify` writes the text unchanged, so it must be a JSON number.
+    /// Raw JSON number text (for example `"7"` or `"2.5e3"`), written verbatim
+    /// by `stringify`.
     Num(Str),
     Str(Str),
     Array([Json]),
-    /// Key and value, in the order the document wrote them.
+    /// Key-value pairs in document order.
     Object([(Str, Json)]),
 }
 
 derive Equal, Show for JsonError;
-/// What went wrong, and where. The position is an index into the characters of
-/// the input.
+/// Parse error with the character index where parsing failed.
 export enum JsonError {
-    /// A character that cannot begin, continue, or end the value being read.
+    /// Unexpected character at this index.
     Unexpected(Int),
-    /// The input ran out mid-value.
+    /// Input ended before the value finished.
     Unterminated,
-    /// A complete value, and then more text.
+    /// Extra non-whitespace text after a complete value.
     Trailing(Int),
-    /// A number the grammar admits but the runtime cannot represent.
+    /// Invalid or unrepresentable number.
     BadNumber(Int),
-    /// A `\` followed by something that is not an escape.
+    /// Invalid escape sequence or lone surrogate.
     BadEscape(Int),
-    /// Nesting past `MAX_DEPTH`.
+    /// Nesting exceeded `MAX_DEPTH`.
     TooDeep(Int),
 }
 
-/// How deeply arrays and objects may nest. `value` calls itself for each
-/// element and those calls are not tail calls, so a document deeper than this
-/// is an error rather than a crash.
+/// Maximum nesting depth for arrays and objects during `parse`.
 export let MAX_DEPTH: Int = 512;
 
 // -----------------------------------------------------------------------------
 // Reading
 // -----------------------------------------------------------------------------
 
-/// Parses one complete document.
-///
-/// Trailing text is an error rather than a stopping point.
+/// Parses a single JSON document. Rejects trailing non-whitespace text.
 export fn parse<C: Allocator>(ctx: C, text: Str): Result<Json, JsonError> {
     let cs = text.chars(ctx);
     let start = skipSpace(cs, 0);
@@ -102,7 +83,6 @@ export fn parse<C: Allocator>(ctx: C, text: Str): Result<Json, JsonError> {
     if (end < cs.length()) { .Err(.Trailing(end)) } else { .Ok(v) }
 }
 
-/// Whitespace, of which JSON admits exactly four characters.
 fn skipSpace(cs: [Char], i: Int): Int {
     match (cs.get(i)) {
         .Some(c) => {
@@ -116,7 +96,6 @@ fn skipSpace(cs: [Char], i: Int): Int {
     }
 }
 
-/// One value, and the index just past it.
 fn value<C: Allocator>(
     ctx: C,
     cs: [Char],
@@ -160,7 +139,6 @@ fn value<C: Allocator>(
     }
 }
 
-/// `null`, `true`, `false` — each is its own spelling and nothing else.
 fn keyword(cs: [Char], i: Int, word: Str, v: Json): Result<(Json, Int), JsonError> {
     let n = word.length();
     if (matches(cs, i, word, 0, n)) { .Ok((v, i + n)) } else { .Err(.Unexpected(i)) }
@@ -258,7 +236,6 @@ fn object<C: Allocator>(
 
 // --- Strings ------------------------------------------------------------------
 
-/// A quoted string, and the index just past its closing quote.
 fn string<C: Allocator>(ctx: C, cs: [Char], i: Int): Result<(Str, Int), JsonError> {
     stringBody(ctx, cs, i + 1, list.empty<Char>())
 }
@@ -294,11 +271,7 @@ fn stringBody<C: Allocator>(
     }
 }
 
-/// The character a `\uXXXX` escape at `i` denotes, and the index just past it.
-/// `i` points at the backslash.
-///
-/// Four hex digits are at most U+FFFF and a surrogate pair at most U+10FFFF, so
-/// once the surrogates are refused every code point here is a `Char`.
+// Parses a `\uXXXX` escape (including UTF-16 surrogate pairs) starting at `\`.
 fn unicodeEscape(cs: [Char], i: Int): Result<(Char, Int), JsonError> {
     let hi = hex4(cs, i + 2)?;
     if (hi < 55296 || hi > 56319) {
@@ -324,12 +297,9 @@ fn unicodeEscape(cs: [Char], i: Int): Result<(Char, Int), JsonError> {
     }
 }
 
-/// A code point as a `Char`, unchecked.
-///
-/// Private: `unicodeEscape` hands it only scalar values.
+// Unchecked scalar-value conversion; only called by `unicodeEscape`.
 fn charOf(code: U32): Char;
 
-/// Four hexadecimal digits, either case, as a number.
 fn hex4(cs: [Char], i: Int): Result<Int, JsonError> {
     match ((cs.get(i), cs.get(i + 1), cs.get(i + 2), cs.get(i + 3))) {
         (.Some(a), .Some(b), .Some(c), .Some(d)) => {
@@ -383,9 +353,7 @@ fn number<C: Allocator>(ctx: C, cs: [Char], i: Int): Result<(Json, Int), JsonErr
     }
 }
 
-/// RFC 8259's number: `-?`, then `0` or a digit that is not zero and any
-/// digits, then optionally `.` and digits, then optionally `e`, a sign, and
-/// digits. `toFloat` takes `01` and `1.` too, and JSON does not.
+// Validates RFC 8259 number syntax (rejects leading zeros and trailing dots).
 fn grammatical(cs: [Char], start: Int, end: Int): Bool {
     let afterSign = if (cs.get(start) == .Some('-')) { start + 1 } else { start };
     let afterInt = if (cs.get(afterSign) == .Some('0')) {
@@ -414,7 +382,6 @@ fn grammatical(cs: [Char], start: Int, end: Int): Bool {
     afterInt > afterSign && afterExponent == end
 }
 
-/// The index just past a run of digits beginning at `i`.
 fn digitsFrom(cs: [Char], i: Int, end: Int): Int {
     match (cs.get(i)) {
         .Some(c) => {
@@ -424,8 +391,6 @@ fn digitsFrom(cs: [Char], i: Int, end: Int): Int {
     }
 }
 
-/// The extent of a number token. It takes every character a number could
-/// contain, and `grammatical` and `toFloat` judge it.
 fn numberEnd(cs: [Char], start: Int, i: Int): Int {
     match (cs.get(i)) {
         .None => i,
@@ -445,8 +410,6 @@ fn numberEnd(cs: [Char], start: Int, i: Int): Int {
     }
 }
 
-/// Whether the character at `i` marks an exponent. Asked only of the one before
-/// a sign past the start, which is always there.
 fn isExponent(cs: [Char], i: Int): Bool {
     cs.get(i) == .Some('e') || cs.get(i) == .Some('E')
 }
@@ -455,24 +418,17 @@ fn isExponent(cs: [Char], i: Int): Bool {
 // Writing
 // -----------------------------------------------------------------------------
 
-/// The compact rendering: no spaces, no newlines, keys in the order the value
-/// holds them. `parse` of this is the value it came from.
+/// Serializes `value` as compact JSON, preserving object key order.
 export fn stringify<C: Allocator>(ctx: C, value: Json): Str {
     compact(ctx, "", .Next(value, .Done), fn(_c, entries) => entries)
 }
 
-/// What `compact` has still to write, the next value first.
-///
-/// A value rather than the stack, so a document of any depth is written in
-/// constant stack: each step is a tail call. Punctuation waits here as a
-/// `Num`, which is written as its text.
+// Explicit work stack for tail-recursive serialization; punctuation rides as `.Num`.
 enum Pending {
     Done,
     Next(Json, Pending),
 }
 
-/// `out` with everything `todo` holds written after it on one line, each
-/// object's members in the order `order` puts them.
 fn compact<C: Allocator>(
     ctx: C,
     out: Str,
@@ -508,7 +464,6 @@ fn compact<C: Allocator>(
     }
 }
 
-/// `rest` after the first `n` of `items` and the commas between them.
 fn elements(items: [Json], n: Int, rest: Pending): Pending {
     match (items.get(n - 1)) {
         .None => rest,
@@ -519,7 +474,6 @@ fn elements(items: [Json], n: Int, rest: Pending): Pending {
     }
 }
 
-/// [`elements`] for an object's members, each its key, a colon and its value.
 fn keyed(entries: [(Str, Json)], n: Int, rest: Pending): Pending {
     match (entries.get(n - 1)) {
         .None => rest,
@@ -531,11 +485,9 @@ fn keyed(entries: [(Str, Json)], n: Int, rest: Pending): Pending {
     }
 }
 
-/// The same value over several lines, `indent` spaces to a level.
+/// Serializes `value` across multiple lines using `indent` spaces per level.
 ///
-/// An empty array and an empty object stay `[]` and `{}` — there is nothing to
-/// put on a line of its own. A negative `indent` reads as zero, which still puts
-/// every element on its own line.
+/// Empty arrays and objects stay `[]` and `{}`. Negative `indent` is treated as `0`.
 ///
 /// ```buri run
 /// from "core/io" import * as io;
@@ -565,8 +517,6 @@ export fn stringifyPretty<C: Allocator>(ctx: C, value: Json, indent: Int): Str {
     laidOut(ctx, "", if (indent < 0) { 0 } else { indent }, .Value(value, 0, .Done))
 }
 
-/// What `laidOut` has still to write, the next part first: `Pending`, with
-/// how deep each array and object is nested.
 enum Laying {
     Done,
     Value(Json, Int, Laying),
@@ -574,8 +524,6 @@ enum Laying {
     Members([(Str, Json)], Int, Int, Laying),
 }
 
-/// `out` with everything `todo` holds written after it, `indent` spaces to a
-/// level.
 fn laidOut<C: Allocator>(ctx: C, out: Str, indent: Int, todo: Laying): Str {
     match (todo) {
         .Done => out,
@@ -645,24 +593,17 @@ fn laidOut<C: Allocator>(ctx: C, out: Str, indent: Int, todo: Laying): Str {
     }
 }
 
-/// What goes before element `at` of an array or object nested `depth` deep.
 fn opening<C: Allocator>(ctx: C, indent: Int, depth: Int, at: Int): Str {
     let comma = if (at == 0) { "" } else { "," };
     str.format(ctx, "${comma}\n${" ".repeat(ctx, indent * (depth + 1))}")
 }
 
-/// An array's or object's closing `bracket`, nested `depth` deep.
 fn closing<C: Allocator>(ctx: C, indent: Int, depth: Int, bracket: Str): Str {
     str.format(ctx, "\n${" ".repeat(ctx, indent * depth)}${bracket}")
 }
 
-/// The compact rendering with every object's keys in `Str` order, at every
-/// depth.
-///
-/// Two documents that differ only in key order render the same, which is what a
-/// golden file or a digest over a document needs. Array order is data and is
-/// left alone. Duplicate keys keep the order they arrived in, because the sort
-/// is stable.
+/// Serializes `value` as compact JSON with object keys sorted stably at every
+/// depth. Array order is unchanged.
 export fn stringifySorted<C: Allocator>(ctx: C, value: Json): Str {
     compact(ctx, "", .Next(value, .Done), fn(c, entries) => {
         entries.sortBy(c, fn(a, b) => {
@@ -673,14 +614,11 @@ export fn stringifySorted<C: Allocator>(ctx: C, value: Json): Str {
     })
 }
 
-/// A quoted, escaped string literal.
+/// Returns `text` as a quoted, escaped JSON string literal.
 export fn quote<C: Allocator>(ctx: C, text: Str): Str {
     quoted(ctx, text, 0, 0, ["\""]).push(ctx, "\"").join(ctx, "")
 }
 
-/// `pieces`, then `text` from `start` on with its escapes: each run of
-/// characters that need none as one slice of `text`, and each other character
-/// as its escape. `at` is the character being looked at.
 fn quoted<C: Allocator>(ctx: C, text: Str, start: Int, at: Int, pieces: [Str]): [Str] {
     match (text.charAt(at)) {
         .None => pieces.push(ctx, text.slice(start, at)),
@@ -695,7 +633,6 @@ fn quoted<C: Allocator>(ctx: C, text: Str, start: Int, at: Int, pieces: [Str]): 
     }
 }
 
-/// The escape of a character [`quoted`] does not write as itself.
 fn escape<C: Allocator>(ctx: C, c: Char): Str {
     if (c == '"') {
         "\\\""
@@ -725,8 +662,7 @@ let HEX2: Str = "0123456789abcdef";
 // -----------------------------------------------------------------------------
 
 impl Json {
-    /// The value at `key`, if this is an object that has one. O(n) in the number
-    /// of entries — see the module comment.
+    /// Returns the value for `key` if this is an object (O(n) lookup).
     export fn get(self, key: Str): Option<Json> {
         match (self) {
             .Object(entries) => {
@@ -759,8 +695,7 @@ impl Json {
         }
     }
 
-    /// The number as a `Float`, if this is a number: the double nearest the
-    /// text.
+    /// Returns the number as a `Float`, if this is a `Json.Num`.
     export fn asNumber(self): Option<Float> {
         match (self) {
             .Num(text) => text.toFloat(),
@@ -775,10 +710,7 @@ impl Json {
         }
     }
 
-    /// The number as an `Int`, if this is a number and the text names a whole
-    /// one an `Int` holds, exactly. `7`, `7.0` and `0.7e1` all answer
-    /// `.Some(7)`; `7.5` and `1e300` answer `.None`, and so does
-    /// `9223372036854775808`, one past `Int`'s largest.
+    /// Returns the number as an exact `Int`, or `.None` if fractional or out of range.
     export fn asInt(self): Option<Int> {
         match (self) {
             .Num(text) => wholeI64(text),
@@ -793,7 +725,7 @@ impl Json {
         }
     }
 
-    /// The entries in document order, if this is an object — `asArray`'s twin.
+    /// Returns the object entries in document order, if this is a `Json.Object`.
     export fn asObject(self): Option<[(Str, Json)]> {
         match (self) {
             .Object(entries) => .Some(entries),
@@ -801,8 +733,7 @@ impl Json {
         }
     }
 
-    /// The object's keys in the order the document wrote them. Anything that is
-    /// not an object has none, so this is empty rather than `.None`.
+    /// Returns the object's keys in document order, or `[]` if not an object.
     export fn keys<C: Allocator>(self, ctx: C): [Str] {
         match (self) {
             .Object(entries) => {
@@ -815,12 +746,7 @@ impl Json {
         }
     }
 
-    /// `get` down a chain of keys: `doc.path(["user", "name"])` says what
-    /// `doc.get("user").andThen(fn(v) => v.get("name"))` says. An empty chain
-    /// answers this value.
-    ///
-    /// Objects only — a number in the chain is `.None`, because an array index
-    /// is `at` and this takes keys.
+    /// Walks a sequence of object keys, returning `self` for an empty list.
     export fn path(self, keys: [Str]): Option<Json> {
         keys.fold(
             fn(found: Option<Json>, key) => found.andThen(fn(v) => v.get(key)),
@@ -877,39 +803,29 @@ impl Json {
 // as `{"Str": ["x"]}`, and a `Json` is already JSON. So a type with a `Json`
 // field does not derive these. Convert at the boundary instead.
 
-/// Encoding a value as JSON. Derived, never written by hand — see above.
-///
-/// Rendering allocates, so `toJson` names `Allocator` and nothing else.
+/// Converts a value to `Json`. Must be derived with `derive ToJson`.
 export trait ToJson {
     fn toJson<C: Allocator>(self, ctx: C): Json;
 }
 
-/// Decoding a value from JSON. Derived, never written by hand — see above.
-///
-/// Its method takes no `self`: there is no value yet. So you reach it through
-/// `decode` rather than through a receiver.
+/// Converts a `Json` value to `Self`. Must be derived with `derive FromJson`.
 export trait FromJson {
     fn fromJson(value: Json): Result<Self, DecodeError>;
 }
 
-/// The whole number a JSON number's text names, exactly, if an `I64` holds it.
-/// `json.decode` reads every integer type but `U64` through it.
+// Exact integer parsers for JSON number text.
 fn wholeI64(text: Str): Option<I64>;
 
-/// [`wholeI64`] for a `U64`.
 fn wholeU64(text: Str): Option<U64>;
 
 derive Equal, Show for DecodeError;
-/// Why a document could not be read as the type asked for, and *where*.
-///
-/// `path` writes `$` for the document itself, `.name` for a member and `[i]`
-/// for an element, so a failure names a place: `$.center.x`, `$.tags[2]`.
+/// Error returned by `decode`, with a JSONPath-like `path` (such as `$.tags[2]`).
 export enum DecodeError {
-    /// An object with no member of that name.
+    /// Required object key was absent.
     Missing { path: Str },
-    /// A value of the wrong shape: what the type wanted, and what was there.
+    /// Value had a different type than expected.
     WrongType { path: Str, wanted: Str, found: Str },
-    /// A tag naming no variant of the enum being read.
+    /// Enum tag did not match any variant.
     UnknownVariant { path: Str, tag: Str },
 }
 
@@ -958,12 +874,7 @@ export fn encode<T: ToJson, C: Allocator>(ctx: C, value: T): Json {
     value.toJson(ctx)
 }
 
-/// Reads a `Json` as a `T`, or says where it stopped.
-///
-/// **The type comes from the annotation.** A written type argument list has to
-/// name every argument, and a context type has no name to write (SPEC 11.3).
-/// Write the type on the binding instead: `let point: Result<Point,
-/// DecodeError> = json.decode(ctx, doc);`.
+/// Decodes a `Json` value into `T` (annotate the binding type to specify `T`).
 export fn decode<T: FromJson, C: Allocator>(
     ctx: C,
     value: Json,

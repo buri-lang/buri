@@ -1,13 +1,7 @@
-//! core/math — floating-point mathematics.
+//! Floating-point mathematics and constants.
 //!
-//! Free functions rather than methods, because `F64`'s methods live in
-//! `core/number` and a type's operations must be declared in its defining module.
-//!
-//! Every function gives the same bits on every target. The transcendentals
-//! (`sin`, `exp`, `ln`, `power` and the rest) are fdlibm's arithmetic rather than
-//! the platform's libm, within one unit in the last place of the true value.
-//! `power` follows JavaScript's `Math.pow` in its special cases, so
-//! `power(1.0, nan)` is NaN.
+//! Functions return identical bits across all targets.
+//! Transcendentals use fdlibm arithmetic within 1 ULP, and `power` matches JavaScript's `Math.pow` on special cases (such as `power(1.0, nan)` returning `NaN`).
 
 export fn squareRoot(x: Float): Float;
 
@@ -73,42 +67,30 @@ export let E: Float = 2.718281828459045;
 // `show` and a `${}` hole render. A constant that is a different value on two
 // backends is the failure this spelling exists to prevent.
 
-/// Positive infinity. Greater than every finite `Float`, and its own successor
-/// under addition and multiplication.
+/// Positive infinity.
 export let INFINITY: Float = 1.0 / 0.0;
 
-/// Negative infinity. Less than every finite `Float`.
+/// Negative infinity.
 export let NEG_INFINITY: Float = -1.0 / 0.0;
 
-/// The canonical quiet NaN. It is what arithmetic answers when it has no
-/// answer, as in `0.0 / 0.0` or `INFINITY - INFINITY`, and every other NaN is
-/// indistinguishable from it (SPEC 6.2: a payload is not part of a NaN's value).
+/// Canonical quiet NaN.
 ///
-/// **`NAN == NAN` is `true`.** Buri's `==` is an equivalence relation, so it is
-/// reflexive at every value, this one included. IEEE-754 says otherwise, and the
-/// *ordering* operators still obey IEEE, which is why `NAN < NAN`, `NAN > NAN`
-/// and `NAN <= NAN` are all `false`. `isNan(x)` asks what `x != x` asks in other
-/// languages.
+/// `NAN == NAN` is `true` because `==` is reflexive in Buri, while ordering comparisons (`<`, `>`, `<=`) remain `false`.
+/// Use `isNan(x)` to test for NaN.
 export let NAN: Float = 0.0 / 0.0;
 
 // --- Three more constants ---------------------------------------------------------
 
-/// The gap between `1.0` and the next `Float` above it, `2^-52`.
-///
-/// The usual scale for a relative tolerance: two doubles that agree to the last
-/// bit differ by at most this fraction of their size.
+/// Gap between `1.0` and the next representable `Float` (`2^-52`).
 export let EPSILON: Float = 2.220446049250313e-16;
 
-/// The smallest positive `Float` with full precision, `2^-1022`. Below it are
-/// the subnormals, which trade mantissa bits for range.
+/// Smallest positive normal `Float` (`2^-1022`).
 export let MIN_POSITIVE: Float = 2.2250738585072014e-308;
 
-/// A whole turn in radians, `2 * PI`. Angles are usually fractions of a turn,
-/// and `TAU / 4` says a right angle where `PI / 2` says half of half a circle.
+/// Full turn in radians (`2 * PI`).
 export let TAU: Float = 6.283185307179586;
 
-/// `ln(2)`, which the two inverse hyperbolic functions need where their
-/// argument is large enough that `x + squareRoot(x*x - 1)` is just `2x`.
+// ln(2), used for large inverse hyperbolic arguments.
 let LN2: Float = 0.6931471805599453;
 
 // --- Exact, on every backend ------------------------------------------------------
@@ -117,8 +99,9 @@ let LN2: Float = 0.6931471805599453;
 // the comparisons, all of which IEEE 754 fixes exactly. So each answers the
 // same bits on every backend, and each runs wherever Buri does.
 
-/// `squareRoot(x*x + y*y)`, the length of a right triangle's hypotenuse, computed so
-/// that a large `x` does not overflow on the way.
+/// Computes `squareRoot(x*x + y*y)` without intermediate overflow.
+///
+/// Returns `INFINITY` if either input is infinite, even when the other is `NaN`.
 ///
 /// ```buri
 /// from "core/math" import * as math;
@@ -127,12 +110,6 @@ let LN2: Float = 0.6931471805599453;
 ///     math.hypotenuse(dx, dy)
 /// }
 /// ```
-///
-/// An infinite side gives infinity even when the other is `NaN`, which is what
-/// IEEE 754 asks for: the answer is already known.
-///
-/// Accurate to about two units in the last place. The scaling costs a division
-/// and a multiply that the naive form does not.
 export fn hypotenuse(x: Float, y: Float): Float {
     let a = absoluteFloat(x);
     let b = absoluteFloat(y);
@@ -151,7 +128,9 @@ export fn hypotenuse(x: Float, y: Float): Float {
     }
 }
 
-/// `magnitude` wearing `sign`'s sign, negative zero included.
+/// Returns `magnitude` with the sign of `sign` (including `-0.0`).
+///
+/// Treats `NaN` as positive.
 ///
 /// ```buri
 /// from "core/math" import * as math;
@@ -160,23 +139,17 @@ export fn hypotenuse(x: Float, y: Float): Float {
 ///     math.copySign(size, direction)
 /// }
 /// ```
-///
-/// A `NaN` `sign` counts as positive: Buri's `NaN` carries no sign, because a
-/// payload is not part of its value.
 export fn copySign(magnitude: Float, sign: Float): Float {
     let size = absoluteFloat(magnitude);
     if (isBelowZero(sign)) { -size } else { size }
 }
 
-/// Whether a `Float` is on the negative side of zero, `-0.0` included.
-///
-/// `x < 0.0` is false at `-0.0`, so the sign is read off `1.0 / x`, which is
-/// negative infinity there and positive infinity at `0.0`.
+// Returns true if `x` is negative, including `-0.0`.
 fn isBelowZero(x: Float): Bool {
     if (x < 0.0) { true } else if (x > 0.0 || isNan(x)) { false } else { 1.0 / x < 0.0 }
 }
 
-/// Degrees as radians.
+/// Converts degrees to radians.
 ///
 /// ```buri
 /// from "core/math" import * as math;
@@ -189,7 +162,7 @@ export fn toRadians(degrees: Float): Float {
     degrees * PI / 180.0
 }
 
-/// Radians as degrees.
+/// Converts radians to degrees.
 ///
 /// ```buri
 /// from "core/math" import * as math;
@@ -202,7 +175,9 @@ export fn toDegrees(radians: Float): Float {
     radians * 180.0 / PI
 }
 
-/// `x` rounded to the nearest whole number, with a tie going to the even one.
+/// Rounds `x` to the nearest integer, sending half-way ties to the even integer (banker's rounding).
+///
+/// Preserves the sign of zero (`roundEven(-0.4)` is `-0.0`).
 ///
 /// ```buri
 /// from "core/math" import * as math;
@@ -211,14 +186,6 @@ export fn toDegrees(radians: Float): Float {
 ///     math.roundEven(x)
 /// }
 /// ```
-///
-/// **This is the rounding a sum of money wants**, and `round` is not: `round`
-/// sends every tie the same way, so a column of them drifts upward. This one
-/// sends half of them each way, which is what IEEE 754 does by default and what
-/// accountants call banker's rounding. `roundEven(0.5)` is `0` and
-/// `roundEven(1.5)` is `2`.
-///
-/// The sign survives: `roundEven(-0.4)` is `-0.0`.
 export fn roundEven(x: Float): Float {
     let whole = truncate(x);
     let part = absoluteFloat(x - whole);
@@ -235,7 +202,10 @@ export fn roundEven(x: Float): Float {
     }
 }
 
-/// `x` rounded to `decimals` places after the point, ties to even.
+/// Rounds `x` to `decimals` decimal places with ties to even.
+///
+/// Negative `decimals` rounds to powers of ten (`roundTo(1234.0, -2)` is `1200.0`).
+/// Operates on binary floats (use `core/decimal` for exact decimal rounding) and returns `x` unchanged if non-finite or if scaling overflows.
 ///
 /// ```buri
 /// from "core/math" import * as math;
@@ -244,17 +214,6 @@ export fn roundEven(x: Float): Float {
 ///     math.roundTo(amount, 2)
 /// }
 /// ```
-///
-/// A negative `decimals` rounds above the point, so `roundTo(1234.0, -2)` is
-/// `1200.0`.
-///
-/// **It rounds the double, not the decimal you typed**, and the scaling is a
-/// multiplication that rounds too. `1.005` is really `1.00499999999999989...`,
-/// so `roundTo(1.005, 2)` is `1.0` rather than `1.01`. Money that must round the
-/// way it reads wants `core/decimal`, whose value *is* the digits.
-///
-/// `x` non-finite, or a `decimals` so large that scaling would overflow,
-/// answers `x` unchanged — there is nothing left to round away.
 export fn roundTo(x: Float, decimals: Int): Float {
     let scale = tenTo(decimals);
     let scaled = x * scale;
@@ -262,8 +221,7 @@ export fn roundTo(x: Float, decimals: Int): Float {
     if (!isFinite(scaled) || scale == 0.0) { x } else { roundEven(scaled) / scale }
 }
 
-/// `10^n`, by repeated multiplication. `n` past a double's range gives `0.0` or
-/// infinity, which `roundTo` reads as "nothing to do".
+// Computes `10^n` by repeated multiplication.
 fn tenTo(n: Int): Float {
     if (n < 0) { 1.0 / tenUp(0 - n, 1.0) } else { tenUp(n, 1.0) }
 }
@@ -272,8 +230,7 @@ fn tenUp(n: Int, acc: Float): Float {
     if (n <= 0 || isInfinite(acc)) { acc } else { tenUp(n - 1, acc * 10.0) }
 }
 
-/// Whether two numbers are within `tolerance` of each other, measured as a
-/// plain difference.
+/// Returns `true` if `a` and `b` are equal or differ by at most `|tolerance|`.
 ///
 /// ```buri
 /// from "core/math" import * as math;
@@ -282,19 +239,11 @@ fn tenUp(n: Int, acc: Float): Float {
 ///     math.isCloseAbsolute(before, after, 1.0e-9)
 /// }
 /// ```
-///
-/// The tolerance's own sign is ignored. Equal values are close whatever the
-/// tolerance, so two infinities of the same sign are close, and so are two
-/// `NaN`s — Buri's `==` is reflexive everywhere, and this agrees with it.
-///
-/// A fixed tolerance stops meaning anything once the numbers are large. Use
-/// `isCloseRelative` there.
 export fn isCloseAbsolute(a: Float, b: Float, tolerance: Float): Bool {
     a == b || absoluteFloat(a - b) <= absoluteFloat(tolerance)
 }
 
-/// Whether two numbers are within `tolerance` of each other, measured as a
-/// fraction of the larger.
+/// Returns `true` if `a` and `b` are equal or within `|tolerance|` times the larger magnitude.
 ///
 /// ```buri
 /// from "core/math" import * as math;
@@ -303,13 +252,6 @@ export fn isCloseAbsolute(a: Float, b: Float, tolerance: Float): Bool {
 ///     math.isCloseRelative(a, b, 16.0 * math.EPSILON)
 /// }
 /// ```
-///
-/// `isCloseRelative(a, b, EPSILON)` asks whether the two are within a bit or so
-/// of each other at their own scale.
-///
-/// The equality shortcut is `isCloseAbsolute`'s, so a pair of zeros is close and
-/// so is a pair of infinities. A zero against anything else is not, whatever the
-/// tolerance — nothing is a fraction of nothing.
 export fn isCloseRelative(a: Float, b: Float, tolerance: Float): Bool {
     let scale = if (absoluteFloat(a) > absoluteFloat(b)) {
         absoluteFloat(a)
@@ -324,8 +266,7 @@ export fn isCloseRelative(a: Float, b: Float, tolerance: Float): Bool {
 // Everything below reaches one of the transcendentals. Nothing here adds a
 // second implementation for a target to disagree with.
 
-/// `exp(x) - 1`, without the digits that subtracting one from a number near
-/// `1.0` throws away.
+/// Computes `exp(x) - 1` accurately for small `x`.
 ///
 /// ```buri
 /// from "core/math" import * as math;
@@ -334,12 +275,6 @@ export fn isCloseRelative(a: Float, b: Float, tolerance: Float): Bool {
 ///     math.expMinusOne(rate)
 /// }
 /// ```
-///
-/// `expMinusOne(1.0e-16)` is `1.0e-16`, where `exp(1.0e-16) - 1.0` is `0.0`.
-///
-/// Kahan's identity: `(u - 1) * x / ln(u)` where `u` is `exp(x)`. The two
-/// roundings cancel, so it is good to about a unit in the last place across the
-/// whole range.
 export fn expMinusOne(x: Float): Float {
     let u = exp(x);
     if (isInfinite(u)) {
@@ -356,8 +291,9 @@ export fn expMinusOne(x: Float): Float {
     }
 }
 
-/// `ln(1 + x)`, without the digits that adding one to a small number throws
-/// away.
+/// Computes `ln(1 + x)` accurately for small `x`.
+///
+/// Returns `NaN` for `x < -1.0` and `NEG_INFINITY` at `-1.0`.
 ///
 /// ```buri
 /// from "core/math" import * as math;
@@ -366,16 +302,6 @@ export fn expMinusOne(x: Float): Float {
 ///     math.lnOnePlus(rate)
 /// }
 /// ```
-///
-/// `lnOnePlus(1.0e-16)` is `1.0e-16`, where `ln(1.0 + 1.0e-16)` is `0.0`.
-///
-/// `NaN` below `-1.0`, where `1 + x` is negative, and negative infinity at
-/// `-1.0` exactly.
-///
-/// Kahan's identity again, the other way round: `ln(u) * x / (u - 1)` where `u`
-/// is `1 + x`. Where `x` is large enough that `1 + x` is `x`, the correction is
-/// worth nothing and the identity would overflow, so `ln(x)` is answered
-/// directly.
 export fn lnOnePlus(x: Float): Float {
     let u = 1.0 + x;
     if (isInfinite(u)) {
@@ -394,7 +320,9 @@ export fn lnOnePlus(x: Float): Float {
     }
 }
 
-/// The logarithm of `x` in any base: `ln(x) / ln(base)`.
+/// Computes the logarithm of `x` in `base` (`ln(x) / ln(base)`).
+///
+/// Prefer `log2` or `log10` for those fixed bases.
 ///
 /// ```buri
 /// from "core/math" import * as math;
@@ -403,14 +331,11 @@ export fn lnOnePlus(x: Float): Float {
 ///     math.logBase(n, 10.0)
 /// }
 /// ```
-///
-/// `log2` and `log10` are computed directly and are more
-/// accurate than this at those bases. Reach for this one where the base is data.
 export fn logBase(x: Float, base: Float): Float {
     ln(x) / ln(base)
 }
 
-/// The hyperbolic sine, `(e^x - e^-x) / 2`.
+/// Computes the hyperbolic sine, `(e^x - e^-x) / 2`.
 ///
 /// ```buri
 /// from "core/math" import * as math;
@@ -419,9 +344,6 @@ export fn logBase(x: Float, base: Float): Float {
 ///     math.sinh(x)
 /// }
 /// ```
-///
-/// Odd, so the sign of `x` is the sign of the answer and `sinh(-0.0)` is
-/// `-0.0`. It overflows to infinity past about `710.5`.
 export fn sinh(x: Float): Float {
     let a = absoluteFloat(x);
     if (a < 1.0) {
@@ -440,7 +362,7 @@ export fn sinh(x: Float): Float {
     }
 }
 
-/// The hyperbolic cosine, `(e^x + e^-x) / 2`.
+/// Computes the hyperbolic cosine, `(e^x + e^-x) / 2`.
 ///
 /// ```buri
 /// from "core/math" import * as math;
@@ -449,9 +371,6 @@ export fn sinh(x: Float): Float {
 ///     math.cosh(x)
 /// }
 /// ```
-///
-/// Even, so `cosh(-x)` is `cosh(x)`, and never below `1.0`. It overflows to
-/// infinity past about `710.5`.
 export fn cosh(x: Float): Float {
     let a = absoluteFloat(x);
     if (a < 0.5) {
@@ -468,7 +387,7 @@ export fn cosh(x: Float): Float {
     }
 }
 
-/// The hyperbolic tangent, `sinh(x) / cosh(x)`.
+/// Computes the hyperbolic tangent, `sinh(x) / cosh(x)`.
 ///
 /// ```buri
 /// from "core/math" import * as math;
@@ -477,9 +396,6 @@ export fn cosh(x: Float): Float {
 ///     math.tanh(x)
 /// }
 /// ```
-///
-/// Odd, and always between `-1.0` and `1.0`. Past `22.0` the answer is `1.0` to
-/// the last bit, so it is answered directly rather than computed.
 export fn tanh(x: Float): Float {
     let a = absoluteFloat(x);
     if (a > 22.0) {
@@ -492,7 +408,7 @@ export fn tanh(x: Float): Float {
     }
 }
 
-/// The inverse hyperbolic sine, `ln(x + squareRoot(x*x + 1))`.
+/// Computes the inverse hyperbolic sine, `ln(x + squareRoot(x*x + 1))`.
 ///
 /// ```buri
 /// from "core/math" import * as math;
@@ -501,9 +417,6 @@ export fn tanh(x: Float): Float {
 ///     math.asinh(y)
 /// }
 /// ```
-///
-/// Defined for every `Float`, and odd. Written in three pieces so that neither
-/// `x*x` overflowing nor `x + squareRoot(...)` cancelling can reach the answer.
 export fn asinh(x: Float): Float {
     let a = absoluteFloat(x);
     let size = if (a >= 1.0e10) {
@@ -518,7 +431,9 @@ export fn asinh(x: Float): Float {
     copySign(size, x)
 }
 
-/// The inverse hyperbolic cosine, `ln(x + squareRoot(x*x - 1))`.
+/// Computes the inverse hyperbolic cosine, `ln(x + squareRoot(x*x - 1))`.
+///
+/// Returns `NaN` for `x < 1.0`.
 ///
 /// ```buri
 /// from "core/math" import * as math;
@@ -527,9 +442,6 @@ export fn asinh(x: Float): Float {
 ///     math.acosh(y)
 /// }
 /// ```
-///
-/// `NaN` below `1.0`, which is where the answer would be imaginary. `acosh(1.0)`
-/// is exactly `0.0`.
 export fn acosh(x: Float): Float {
     if (x < 1.0) {
         NAN
@@ -545,7 +457,9 @@ export fn acosh(x: Float): Float {
     }
 }
 
-/// The inverse hyperbolic tangent, `ln((1 + x) / (1 - x)) / 2`.
+/// Computes the inverse hyperbolic tangent, `ln((1 + x) / (1 - x)) / 2`.
+///
+/// Returns `NaN` outside `[-1.0, 1.0]` and signed infinity at `1.0` and `-1.0`.
 ///
 /// ```buri
 /// from "core/math" import * as math;
@@ -554,9 +468,6 @@ export fn acosh(x: Float): Float {
 ///     math.atanh(y)
 /// }
 /// ```
-///
-/// `NaN` outside `-1.0` to `1.0`, and an infinity of the matching sign at each
-/// end. Odd, so `atanh(-0.0)` is `-0.0`.
 export fn atanh(x: Float): Float {
     let a = absoluteFloat(x);
     if (a > 1.0) {

@@ -19,8 +19,4 @@ fn xOf(p: Point): Int {
 }
 ```
 
-Binding it with `let` usually reads better than parentheses.
-
-`if`, `match`, `context` and a bare block end with `}`. If `.`, `(` or `[` could
-follow that `}`, then `if (c) { a } else { b } { x: 1 }` would be ambiguous: a
-struct literal headed by the `if`, or an `if` followed by a block.
+This applies to `if`, `match`, `context`, and bare block expressions.

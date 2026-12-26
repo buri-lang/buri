@@ -24,7 +24,4 @@ fn describe(s: Shape): Int {
 }
 ```
 
-Add an arm for the named case, or a `_` arm for everything left.
-
-Exhaustiveness turns a new variant into a compile error everywhere that has to
-handle it. A `_` arm opts that `match` out.
+Add an arm for the missing case, or add a `_` arm to match all remaining cases.

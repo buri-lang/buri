@@ -1,28 +1,7 @@
-//! core/net/http — HTTP over the `Network` effect.
+//! `core/net/http` builds and sends HTTP requests and responses over the `Network` effect.
 //!
-//! `Request` and `Response` are declared in `platform/effect` and re-exported here.
-//! This module holds the things that build them *out of text*.
-//!
-//! * **free functions make a message** — `request`, `textRequest`, `status`,
-//!   `ok`, `text`, `json`, `html`. They read `http.text(ctx, "pong")` and
-//!   `http.status(404)` at the call site.
-//! * **`with*` methods change one** — `withHeader`, `withBody`, `withStatus`,
-//!   `withMethod`. Each answers a new value, so you build a message by chaining
-//!   and never by mutation.
-//!
-//! A struct literal always works too — both types export every field — and it is
-//! what to write when you know every field at once.
-//!
-//! `send` works on every platform, over `http://` and `https://`. A native
-//! binary speaks HTTP/1.1, doesn't follow redirects, and checks certificates
-//! against the system's PEM bundle (`/etc/ssl/cert.pem` on macOS, not the
-//! keychain) unless `SSL_CERT_FILE` names another. JavaScript's `fetch`
-//! follows redirects.
-//!
-//! Native TLS offers X25519MLKEM768 first, a hybrid post-quantum key exchange,
-//! and falls back to X25519 for a server without it. A CPU without AVX2 or
-//! the aarch64 crypto extensions, such as a Raspberry Pi 4, offers X25519
-//! only. On JavaScript, TLS belongs to the host.
+//! Free functions (`request`, `textRequest`, `status`, `ok`, `text`, `json`, `html`) construct messages. `with*` methods return modified copies.
+//! Native binaries speak HTTP/1.1, do not follow redirects, and verify TLS against the system PEM bundle (or `SSL_CERT_FILE`). JavaScript delegates to `fetch`, which follows redirects.
 //!
 //! ```buri
 //! from "core/io" import * as io;
@@ -66,12 +45,12 @@ from "core/time" import { Duration };
 
 // --- Building a request -------------------------------------------------------
 
-/// A request with no headers and an empty body.
+/// Builds a request with no headers and an empty body.
 export fn request(method: Method, url: Str): Request {
     Request { method: method, url: url, headers: [], body: [], timeoutMillis: 0 }
 }
 
-/// The same, with a text body encoded as UTF-8.
+/// Builds a request with a UTF-8 encoded text body.
 export fn textRequest<C: Allocator>(
     ctx: C,
     method: Method,
@@ -89,52 +68,41 @@ export fn textRequest<C: Allocator>(
 
 // --- Building a response ------------------------------------------------------
 
-/// A status and nothing else: no headers, empty body. `http.status(404)`.
+/// Builds a response with `code`, no headers, and an empty body.
 export fn status(code: Int): Response {
     Response { status: code, headers: [], body: [] }
 }
 
-/// `200` with a text body and **no** `content-type`, for a caller that will
-/// set its own.
+/// Builds a `200` response with a UTF-8 text body and no `content-type` header.
 export fn ok<C: Allocator>(ctx: C, body: Str): Response {
     Response { status: 200, headers: [], body: bytes.toUtf8(ctx, body) }
 }
 
-/// `200 text/plain; charset=utf-8`.
+/// Builds a `200` `text/plain; charset=utf-8` response.
 export fn text<C: Allocator>(ctx: C, body: Str): Response {
     ok(ctx, body).withHeader(ctx, "content-type", "text/plain; charset=utf-8")
 }
 
-/// `200 application/json`. It writes the body as given, without validating it:
-/// encoding is `core/json`'s job.
+/// Builds a `200` `application/json` response without validating `body`.
 export fn json<C: Allocator>(ctx: C, body: Str): Response {
     ok(ctx, body).withHeader(ctx, "content-type", "application/json")
 }
 
-/// `200 text/html; charset=utf-8`. `ui/web`'s `shell` writes the document it
-/// takes.
+/// Builds a `200` `text/html; charset=utf-8` response.
 export fn html<C: Allocator>(ctx: C, body: Str): Response {
     ok(ctx, body).withHeader(ctx, "content-type", "text/html; charset=utf-8")
 }
 
 // --- Bodies -------------------------------------------------------------------
 
-/// A message body decoded as UTF-8, strictly: `http.bodyText(ctx, reply.body)`.
-///
-/// It is `bytes.fromUtf8` under an HTTP name, so reading a response needs no
-/// second import. A body that is not text fails here rather than turning into
-/// U+FFFD.
+/// Decodes a message body strictly as UTF-8.
 export fn bodyText<C: Allocator>(ctx: C, body: [U8]): Result<Str, Utf8Error> {
     bytes.fromUtf8(ctx, body)
 }
 
 // --- Sending ------------------------------------------------------------------
 
-/// Sends the request as written. Needs only `Network`, since nothing here
-/// allocates.
-///
-/// A native binary answers a redirect with the `3xx` itself; JavaScript follows
-/// it.
+/// Sends `request` over `Network`. Native returns `3xx` responses directly; JavaScript follows redirects.
 export fn send<C: Network>(ctx: C, request: Request): Result<Response, NetError> {
     ctx.fetch(request)
 }
@@ -151,8 +119,7 @@ export fn post<C: Allocator + Network>(
     send(ctx, textRequest(ctx, .Post, url, body))
 }
 
-/// A sentence for a `NetError`. It is a free function because `NetError`
-/// belongs to `platform/effect`.
+/// Returns a human-readable message for a `NetError`.
 export fn errorText(error: NetError): Str {
     match (error) {
         .Timeout => "the request timed out",
@@ -165,7 +132,7 @@ export fn errorText(error: NetError): Str {
 
 // --- Cookies --------------------------------------------------------------------
 
-/// The `name=value` pairs of a request's `Cookie` field.
+/// Parses `name=value` pairs from a request's `Cookie` header without percent-decoding.
 ///
 /// ```buri
 /// from "core/net/http" import * as http;
@@ -176,9 +143,6 @@ export fn errorText(error: NetError): Str {
 ///     http.cookies(ctx, request).find(fn(kv) => kv.0 == "session").map(fn(kv) => kv.1)
 /// }
 /// ```
-///
-/// Values come back **as sent**: a client that percent-encoded one is a client
-/// whose encoding is yours to undo. No `Cookie` field is no cookies.
 export fn cookies<C: Allocator>(ctx: C, request: Request): [(Str, Str)] {
     match (request.header("cookie")) {
         .None => list.empty<(Str, Str)>(),
@@ -186,8 +150,7 @@ export fn cookies<C: Allocator>(ctx: C, request: Request): [(Str, Str)] {
     }
 }
 
-/// One `name=value` of a `Cookie` field. `.None` for a piece with no `=`, which
-/// is what a trailing `;` leaves.
+// Parses one `name=value` cookie pair.
 fn crumb(one: Str): Option<(Str, Str)> {
     match (one.trim().splitOnce("=")) {
         .None => .None,
@@ -196,7 +159,7 @@ fn crumb(one: Str): Option<(Str, Str)> {
 }
 
 derive Equal, Show for SameSite;
-/// What a cookie says about cross-site requests.
+/// Cross-site sending policy for a `Cookie`.
 export enum SameSite {
     Strict,
     Lax,
@@ -204,12 +167,7 @@ export enum SameSite {
 }
 
 derive Equal, Show for Cookie;
-/// A cookie a server sets. Everything optional is `.None`, which is what leaving
-/// the attribute off the field means.
-///
-/// There is no `domain` and no `expires`. A cookie with no `Domain` goes back to
-/// the host that set it, which is what a server wants nine times in ten, and
-/// `Max-Age` is `Expires` without a clock or a date format in the way.
+/// An HTTP response cookie. Optional fields default to `.None` (omitted from the header).
 export struct Cookie {
     export name: Str,
     export value: Str,
@@ -220,7 +178,7 @@ export struct Cookie {
     export sameSite: Option<SameSite>,
 }
 
-/// One more `set-cookie` field on a response.
+/// Adds a `set-cookie` header to `response`. Name and value are written as given without escaping.
 ///
 /// ```buri run
 /// from "core/io" import * as io;
@@ -253,10 +211,6 @@ export struct Cookie {
 /// ```stdout
 /// session=abc; Path=/; Max-Age=3600; HttpOnly; Secure; SameSite=Lax
 /// ```
-///
-/// The name and the value go out **as given**: a value holding a `;` or a space
-/// is not escaped here, because escaping it would change what the client sends
-/// back. `url.encodeComponent` is what to wrap it in.
 export fn withCookie<C: Allocator>(
     ctx: C,
     response: Response,
@@ -265,7 +219,7 @@ export fn withCookie<C: Allocator>(
     response.withHeader(ctx, "set-cookie", cookieText(ctx, cookie))
 }
 
-/// A `Cookie` as the field value it becomes.
+// Formats a Cookie as a set-cookie header value.
 fn cookieText<C: Allocator>(ctx: C, cookie: Cookie): Str {
     let seconds = match (cookie.maxAge) {
         .None => Option.None,
@@ -303,7 +257,7 @@ fn sameSiteText(rule: SameSite): Str {
 
 // --- Forms ----------------------------------------------------------------------
 
-/// A request whose body is `application/x-www-form-urlencoded`.
+/// Builds a request with a percent-encoded `application/x-www-form-urlencoded` body.
 ///
 /// ```buri
 /// from "core/net/http" import * as http;
@@ -314,9 +268,6 @@ fn sameSiteText(rule: SameSite): Str {
 ///     http.formRequest(ctx, .Post, "https://example.com/session", [("user", who)])
 /// }
 /// ```
-///
-/// Each half is percent-encoded by `core/net/url`, so a value holding a `&` or an
-/// `=` survives the trip.
 export fn formRequest<C: Allocator>(
     ctx: C,
     method: Method,
@@ -330,7 +281,7 @@ export fn formRequest<C: Allocator>(
     )
 }
 
-/// The fields of an `application/x-www-form-urlencoded` body.
+/// Parses an `application/x-www-form-urlencoded` body. Fails only if the body is invalid UTF-8.
 ///
 /// ```buri
 /// from "core/bytes" import { Utf8Error };
@@ -345,10 +296,6 @@ export fn formRequest<C: Allocator>(
 ///     http.formBody(ctx, request.body)
 /// }
 /// ```
-///
-/// `url.parseQuery`'s rules: a `+` is a space, an escape that is not one stays
-/// where it is, and an empty pair is dropped. The one way it fails is a body
-/// that is not UTF-8.
 export fn formBody<C: Allocator>(ctx: C, body: [U8]): Result<[(Str, Str)], Utf8Error> {
     match (bytes.fromUtf8(ctx, body)) {
         .Err(e) => .Err(e),
@@ -358,7 +305,7 @@ export fn formBody<C: Allocator>(ctx: C, body: [U8]): Result<[(Str, Str)], Utf8E
 
 // --- Reading a message ----------------------------------------------------------
 
-/// The `content-type` of a response, as its media type and its parameters.
+/// Parses a response's `content-type` header into a lowercased media type and parameter list. Unquotes quoted values.
 ///
 /// ```buri run
 /// from "core/io" import * as io;
@@ -385,10 +332,6 @@ export fn formBody<C: Allocator>(ctx: C, body: [U8]): Result<[(Str, Str)], Utf8E
 /// ```stdout
 /// text/html utf-8
 /// ```
-///
-/// The media type and every parameter name are lowercased, because both are
-/// case-insensitive. A parameter value keeps its case, and a quoted one loses
-/// its quotes. `.None` when there is no `content-type` at all.
 export fn contentType<C: Allocator>(
     ctx: C,
     response: Response,
@@ -413,7 +356,7 @@ export fn contentType<C: Allocator>(
     }
 }
 
-/// One `name=value` of a `content-type`, with the quotes taken off the value.
+// Parses one `name=value` content-type parameter and strips surrounding quotes.
 fn parameter<C: Allocator>(ctx: C, one: Str): Option<(Str, Str)> {
     match (one.splitOnce("=")) {
         .None => .None,
@@ -432,7 +375,7 @@ fn parameter<C: Allocator>(ctx: C, one: Str): Option<(Str, Str)> {
     }
 }
 
-/// The media type a file name suggests, for a handler serving a directory.
+/// Returns the media type for a file's lowercase extension, or `.None` if unknown.
 ///
 /// ```buri
 /// from "core/net/http" import * as http;
@@ -442,14 +385,6 @@ fn parameter<C: Allocator>(ctx: C, one: Str): Option<(Str, Str)> {
 ///     http.contentTypeFor(file).withDefault("application/octet-stream")
 /// }
 /// ```
-///
-/// Pure, so the extension is compared **as it is spelled**: `page.html` is
-/// `text/html` and `page.HTML` is `.None`. A served tree is lowercase, and
-/// lowercasing here would need a context this signature does not have.
-///
-/// `.None` for a name with no extension and for one this list does not know —
-/// `application/octet-stream` is the caller's decision rather than a fact about
-/// the file.
 export fn contentTypeFor(file: Path): Option<Str> {
     match (file.extension()) {
         .None => .None,
@@ -492,7 +427,7 @@ fn mediaType(extension: Str): Option<Str> {
     }
 }
 
-/// The reason phrase for a status code.
+/// Returns the RFC 9110 reason phrase for `code`, the status class for unregistered codes, or `"Unknown"` outside 100..599.
 ///
 /// ```buri
 /// from "core/net/http" import * as http;
@@ -501,10 +436,6 @@ fn mediaType(extension: Str): Option<Str> {
 ///     http.statusText(code)
 /// }
 /// ```
-///
-/// Every code RFC 9110 registers, and the class for anything else — so
-/// `statusText(499)` is `"Client Error"` rather than an empty string. A number
-/// outside 100 to 599 is `"Unknown"`.
 export fn statusText(code: Int): Str {
     match (code) {
         100 => "Continue",

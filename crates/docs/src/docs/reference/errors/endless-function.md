@@ -15,8 +15,4 @@ fn nest<T>(x: T, n: Int): Int {
 }
 ```
 
-Each instantiation of a generic function compiles on its own, so `nest<Int>`
-would need `nest<Option<Int>>`, then a bigger one, forever. Where a function
-calls itself, directly or through others, pass its own type parameters, like
-`count<T>` calling `count<T>`. Swapped is fine too: `swap<B, A>` inside
-`swap<A, B>`.
+Recursive generic calls must pass the same type parameters (or a permutation of them) instead of wrapping them in larger types.

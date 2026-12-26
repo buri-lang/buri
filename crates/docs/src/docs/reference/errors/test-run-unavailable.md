@@ -9,27 +9,9 @@ reproduction: none
 error: this toolchain cannot build a macos test binary [test-run-unavailable]
 ```
 
-## What to do
+Run the suite on JavaScript with `buri test --output=js`, set `test { backends: [JS] }`, or remove `NATIVE` from `test.backends`.
 
-Give this invocation a backend it can use, or say out loud that the suite runs
-on JavaScript.
+To enable native test builds instead:
 
-- `buri test --output=js` says it for one invocation and changes nothing in the
-  repository.
-- `test { backends: [JS] }` says it for the suite, which is right when the suite
-  belongs there for good.
-- A suite that asked for `NATIVE` in `test.backends` can drop it from the list.
-
-Or fix the toolchain. The two profiles need different things:
-
-- **debug** wants the `backend-stencil` feature (on by default), a stencil
-  library for this host's triple, the runtime archive `cargo build -p buri`
-  compiles, and a C compiler on `PATH` — `cc`, or whatever `CC` names.
-- **release** wants `backend-llvm`, which is off by default and needs LLVM 21
-  installed with `LLVM_SYS_211_PREFIX` set. A toolchain without it refuses
-  rather than quietly handing the release build to the development backend.
-
-## Why
-
-`buri test` runs a suite that names no backend on the host, natively. Nothing
-about your program is wrong: what's missing is a piece of this toolchain.
+- Debug builds need the `backend-stencil` feature, a host stencil library, the runtime archive from `cargo build -p buri`, and a C compiler (`cc` or `CC`).
+- Release builds need `backend-llvm` with LLVM 21 and `LLVM_SYS_211_PREFIX` set.

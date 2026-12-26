@@ -1,34 +1,7 @@
-//! core/hash — checksums and short hashes.
+//! Non-cryptographic checksums and hashes: FNV-1a, CRC-32C, and keyed SipHash-2-4.
 //!
-//! **This is not `core/crypto`.** Nothing here is a digest. A checksum answers
-//! *did these octets change on the way here*, and anybody can forge one: given a
-//! target value, producing a message that hashes to it is arithmetic rather than
-//! work. Reach for `core/crypto`'s `sha256` when the answer has to survive an
-//! adversary.
-//!
-//! These are for the cases `core/crypto` is the wrong size for: a flipped bit in
-//! a log record, a bucket index in a hash table, a fingerprint that lets you
-//! compare two runs of a simulator.
-//!
-//! Each is pinned to the vectors its publisher wrote down, so the answer is
-//! the same on every backend and is the same answer another implementation
-//! gives. All but `crc32c` are written in the language; that one is the
-//! processor's own instruction where there is one:
-//!
-//! | Function | Width | Pinned against |
-//! |---|---|---|
-//! | `fnv1a32`, `fnv1a64` | 32, 64 | Noll's reference vectors for FNV-1a |
-//! | `crc32c` | 32 | the CRC-32C check value, and RFC 3720 B.4 |
-//! | `siphash24` | 64 | the SipHash reference implementation's table |
-//!
-//! **Which one to reach for.** `fnv1a32` and `fnv1a64` are the cheapest, and a
-//! fingerprint or a bucket index is what they are for. `crc32c` is the one to
-//! write into a record: it is what a storage format's readers already expect,
-//! and it detects a burst of flipped bits rather than merely usually differing.
-//! `siphash24` is the only one here that takes a key, so it is the one to use
-//! when the *inputs* are chosen by somebody else — an unkeyed hash behind a hash
-//! map is a way to be handed a thousand keys that all land in one bucket. It is
-//! still not a digest.
+//! These are suitable for checksums, fingerprints, and hash tables, not security digests.
+//! Use `core/crypto`'s `sha256` for cryptographic hashing.
 //!
 //! ```buri run
 //! from "core/bytes" import * as bytes;
@@ -57,63 +30,44 @@
 from "core/bits" import * as bits;
 from "core/bytes" import * as bytes;
 
-// --- FNV-1a ---------------------------------------------------------------------
-//
-// Exclusive-or the octet in, then multiply by the prime. That order is what the
-// `1a` means.
+// FNV-1a.
 
-/// Where a 32-bit hash starts. `fnv1a32(b)` is `fnv1a32Step` folded over `b`
-/// from here, which is the shape a checksum carried across calls needs.
+/// Initial offset basis for 32-bit FNV-1a.
 export let FNV1A32_OFFSET: U32 = 0x811c9dc5;
 
-/// Where a 64-bit hash starts.
+/// Initial offset basis for 64-bit FNV-1a.
 export let FNV1A64_OFFSET: U64 = 0xcbf29ce484222325;
 
 let FNV32_PRIME: U32 = 0x01000193;
 
 let FNV64_PRIME: U64 = 0x00000100000001b3;
 
-/// FNV-1a at 32 bits. The empty input hashes to the offset basis.
+/// Computes the 32-bit FNV-1a hash of `b`.
 export fn fnv1a32(b: [U8]): U32 {
     b.fold(fn(h, octet) => fnv1a32Step(h, octet), FNV1A32_OFFSET)
 }
 
-/// One octet folded into a 32-bit hash, stepped as each octet arrives.
+/// Folds one byte into a running 32-bit FNV-1a hash.
 export fn fnv1a32Step(hash: U32, octet: U8): U32 {
     (hash ^ octet.toU32()).wrappingMultiply(FNV32_PRIME)
 }
 
-/// FNV-1a at 64 bits.
+/// Computes the 64-bit FNV-1a hash of `b`.
 export fn fnv1a64(b: [U8]): U64 {
     b.fold(fn(h, octet) => fnv1a64Step(h, octet), FNV1A64_OFFSET)
 }
 
-/// One octet folded into a 64-bit hash.
+/// Folds one byte into a running 64-bit FNV-1a hash.
 export fn fnv1a64Step(hash: U64, octet: U8): U64 {
     (hash ^ octet.toU64()).wrappingMultiply(FNV64_PRIME)
 }
 
-// --- CRC-32C --------------------------------------------------------------------
-//
-// Castagnoli's polynomial, reflected, initialised and finalised with all ones —
-// the parameters iSCSI, ext4, Btrfs and every `crc32c` instruction on a modern
-// processor agree on.
-//
-// The runtime computes it: ARMv8 and SSE 4.2 both have an instruction that
-// folds eight octets in, and a processor without one gets slicing-by-8
-// tables. Every route gives the answer the bit-at-a-time definition gives.
+// CRC-32C (Castagnoli).
 
-/// The CRC-32C of these octets.
-///
-/// Its check value — the CRC of the nine ASCII digits `123456789`, the number
-/// every catalogue of CRC parameters publishes — is `0xe3069283`.
+/// Computes the CRC-32C (Castagnoli) checksum of `b`.
 export fn crc32c(b: [U8]): U32;
 
-// --- SipHash-2-4 ----------------------------------------------------------------
-//
-// Two compression rounds per eight-octet word and four finalisation rounds,
-// which is what the `24` names. The key is two 64-bit halves because that is
-// what the algorithm consumes; `bytes.toU64LittleEndian` reads them out of octets.
+// SipHash-2-4.
 
 let SIP_V0: U64 = 0x736f6d6570736575;
 
@@ -123,7 +77,6 @@ let SIP_V2: U64 = 0x6c7967656e657261;
 
 let SIP_V3: U64 = 0x7465646279746573;
 
-/// The four words SipHash keeps between rounds.
 struct State {
     v0: U64,
     v1: U64,
@@ -131,12 +84,9 @@ struct State {
     v3: U64,
 }
 
-/// SipHash-2-4 of `b` under the key `(k0, k1)`.
+/// Computes keyed SipHash-2-4 of `b` with 128-bit key `(key0, key1)`.
 ///
-/// **The key is the point.** With a key an attacker cannot see, they cannot
-/// choose inputs that collide, which is what makes this the hash to put behind
-/// a map whose keys arrive from outside. With a fixed key written into the
-/// program it is a fast 64-bit hash and nothing more.
+/// Use with a secret per-process key to defend hash tables against collision attacks.
 ///
 /// ```buri run
 /// from "core/hash" import * as hash;
@@ -182,7 +132,6 @@ export fn siphash24(key0: U64, key1: U64, b: [U8]): U64 {
     finalised.v0 ^ finalised.v1 ^ finalised.v2 ^ finalised.v3
 }
 
-/// Every whole eight-octet word, little-endian, absorbed in order.
 fn sipWords(s: State, b: [U8], i: Int, end: Int): State {
     match ((i < end, bytes.toU64LittleEndian(b, i))) {
         (true, .Some(w)) => sipWords(sipAbsorb(s, w), b, i + 8, end),
@@ -190,8 +139,6 @@ fn sipWords(s: State, b: [U8], i: Int, end: Int): State {
     }
 }
 
-/// The octets from `base` to `i` after the last whole word, packed low end
-/// first: read from the last one back, each shifting the ones after it up.
 fn sipTail(b: [U8], base: Int, i: Int, acc: U64): U64 {
     match ((i >= base, b.get(i))) {
         (true, .Some(octet)) => {
@@ -201,7 +148,6 @@ fn sipTail(b: [U8], base: Int, i: Int, acc: U64): U64 {
     }
 }
 
-/// One word in: exclusive-or into `v3`, two rounds, exclusive-or out of `v0`.
 fn sipAbsorb(s: State, w: U64): State {
     let mixed = sipRounds(State { ..s, v3: s.v3 ^ w }, 2);
     State { ..mixed, v0: mixed.v0 ^ w }
@@ -211,7 +157,6 @@ fn sipRounds(s: State, left: Int): State {
     if (left == 0) { s } else { sipRounds(sipRound(s), left - 1) }
 }
 
-/// The round function, exactly as the paper writes it, one `let` per line.
 fn sipRound(s: State): State {
     let a0 = s.v0.wrappingAdd(s.v1);
     let a1 = bits.rotateLeftU64(s.v1, 13) ^ a0;

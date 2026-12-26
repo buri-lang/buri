@@ -15,5 +15,4 @@ fn unwrap(r: Result<Int, Str>): Int {
 }
 ```
 
-`?` returns the error early, so the function has to be able to return one.
 Return a `Result`, or handle the error in place with `match` or `withDefault`.

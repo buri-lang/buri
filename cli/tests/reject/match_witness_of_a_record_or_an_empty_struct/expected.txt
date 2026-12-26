@@ -7,10 +7,8 @@ error: this `match` does not cover `P { a: false, b: false }` [match-not-exhaust
    = every `match` must cover its scrutinee's type
    = fix: add an arm for `P { a: false, b: false }`, or a `_` arm for everything left
 
-     Add an arm for the named case, or a _ arm for everything left.
-
-     Exhaustiveness turns a new variant into a compile error everywhere that has
-     to handle it. A _ arm opts that match out.
+     Add an arm for the missing case, or add a _ arm to match all remaining
+     cases.
 
 error: this `match` does not cover `(E, false)` [match-not-exhaustive]
   --> cmd/match_witness_of_a_record_or_an_empty_struct/main.buri:19:3

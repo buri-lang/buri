@@ -10,7 +10,3 @@ let width: Int = height + 1;
 
 let height: Int = width + 1;
 ```
-
-A module-level `let` has no address. Each use is its initializer, written out
-again, so a chain that comes back to where it started has no end. The
-diagnostic prints the whole chain, since changing any name on it fixes it.

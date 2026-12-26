@@ -7,7 +7,6 @@ error: `Allocator` is bound twice [duplicate-context-binding]
   = a spread's binding is replaced by an explicit one, but two explicit bindings of one effect are a mistake
   = fix: delete one of the two bindings
 
-    Overriding a spread is how a test replaces a default: context { ..Fixture(),
-    FileSystemRead: fs().files([]) }. Two explicit bindings have no such
-    reading, so the later one doesn't silently win.
+    To override a default from a spread, write context { ..Fixture(),
+    FileSystemRead: fs().files([]) }.
 

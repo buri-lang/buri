@@ -1,7 +1,7 @@
 error: `buri add` needs a subcommand
 
-buri add — write what this toolchain ships into an existing repository
+buri add: add toolchain files to an existing repository
 
-  buri add skills [directory]  write the agent skills for this toolchain into .agents/skills
+  buri add skills [directory]  install agent skills into .agents/skills
 
-`buri docs cli add` documents it in full.
+Run `buri docs cli add` for full documentation.

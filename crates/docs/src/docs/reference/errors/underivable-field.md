@@ -22,10 +22,9 @@ struct Outer {
 }
 ```
 
-Make the component's type satisfy the trait first, with a `derive` in its own
-module or an `impl`, or drop the trait from this `derive`.
+Derive or implement the trait for the field's type first, or remove the trait from this `derive`.
 
-## A toolchain type
+Built-in types like `Secret<T>` intentionally omit traits such as `Hash`:
 
 ```buri fail code=underivable-field
 # from "core/secret" import { Secret };

@@ -1,23 +1,7 @@
-//! core/uuid — a 128-bit identifier, as a type.
+//! RFC 9562 128-bit UUIDs (v4 random and v7 time-ordered).
 //!
-//! Sixteen octets with two fields fixed by RFC 9562: a version nibble and two
-//! variant bits. Everything else is whatever made it.
-//!
-//! **A `Str` is not a `Uuid`.** `crypto.token` reveals hex, and hex proves
-//! nothing about length, version or shape. A `Uuid` is proof the octets are well
-//! formed, `parse` is the only way in from text, and `text` is the way back out.
-//!
-//! Two of them to reach for:
-//!
-//! - **`version4`** is sixteen random octets. Nothing about it is ordered, and
-//!   as a database key it scatters writes across the whole index.
-//! - **`version7`** puts forty-eight bits of Unix milliseconds at the front, so
-//!   two of them sort in the order they were made. That is what a primary key
-//!   wants, and it is why RFC 9562 added the version.
-//!
-//! **Neither is a secret.** A version 7 identifier says when it was minted, to
-//! the millisecond, and a version 4 one is only as unguessable as `Entropy` is.
-//! A bearer token is `crypto.token`.
+//! Use `version7` for time-sortable database keys and `version4` for unordered identifiers.
+//! For secret bearer tokens, use `crypto.token` instead.
 //!
 //! ```buri run
 //! from "core/io" import * as io;
@@ -53,29 +37,17 @@ from "core/time" import * as time;
 from "platform/effect" import { Allocator, Clock, Entropy };
 
 derive Equal, Ordered, Hash for Uuid;
-/// Sixteen octets, in the order they are written down.
-///
-/// The field is exported so a wire format can take the octets straight, and
-/// `fromBytes` is the way back — sixteen of them or nothing.
+/// A 16-byte UUID value.
 export struct Uuid(export [U8]);
 
-/// A version 4 identifier: sixteen octets from the platform's cryptographic
-/// generator, with the version and variant fields overwritten.
-///
-/// That leaves 122 random bits. Use it where nothing needs ordering.
+/// Generates a random UUIDv4 (122 random bits) using cryptographic `Entropy`.
 export fn version4<C: Allocator + Entropy>(ctx: C): Uuid {
     stamped(crypto.randomBytes(ctx, 16), 4)
 }
 
-/// A version 7 identifier: forty-eight bits of Unix milliseconds, then the
-/// version and variant fields, then randomness.
+/// Generates a time-ordered UUIDv7 prefixed with 48 bits of Unix milliseconds.
 ///
-/// Two made in different milliseconds sort in the order they were made, by
-/// their octets and by their text both — which is what makes this the one to
-/// use as a database key. Two made in the same millisecond sort at random.
-///
-/// The timestamp is readable by anyone holding the identifier. Do not use one
-/// where when it was made is a secret.
+/// The creation timestamp is readable from the UUID.
 export fn version7<C: Allocator + Clock + Entropy>(ctx: C): Uuid {
     let milliseconds = time.now(ctx).0;
     let raw = crypto.randomBytes(ctx, 16);
@@ -102,11 +74,7 @@ export fn version7<C: Allocator + Clock + Entropy>(ctx: C): Uuid {
     )
 }
 
-/// The two fields RFC 9562 fixes, written over whatever was there: the version
-/// in the high nibble of octet 6, and `10` in the top two bits of octet 8.
-///
-/// Pure: a sixteen-element array literal allocates nothing a context has to
-/// grant, which is why nothing here takes one.
+// Sets RFC 9562 version nibble (byte 6) and variant bits `10` (byte 8).
 fn stamped(raw: [U8], version: Int): Uuid {
     Uuid([
         octetOf(raw, 0),
@@ -132,27 +100,19 @@ fn octetOf(raw: [U8], i: Int): U8 {
     raw.get(i).withDefault(0)
 }
 
-/// The all-zero identifier, which RFC 9562 calls nil. It has no version and no
-/// variant, and no generator will ever make it.
+/// Returns the all-zero (nil) UUID.
 export fn zero(): Uuid {
     Uuid([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
 }
 
-/// Sixteen octets as an identifier, or `.None` for any other count. Nothing
-/// about the version or the variant is checked: a `Uuid` built this way is
-/// whatever the octets said.
+/// Wraps exactly 16 bytes as a `Uuid`, or returns `.None` for any other length.
 export fn fromBytes(bytes: [U8]): Option<Uuid> {
     if (bytes.length() != 16) { .None } else { .Some(Uuid(bytes)) }
 }
 
-/// Reads `550e8400-e29b-41d4-a716-446655440000`, in either case.
+/// Parses a 36-character hyphenated hex UUID in either case (for example `550e8400-e29b-41d4-a716-446655440000`).
 ///
-/// Strict about the shape: thirty-six characters, hyphens at 8, 13, 18 and 23,
-/// and a hex digit everywhere else. No braces, no `urn:uuid:` prefix, and no
-/// unhyphenated form — one spelling in, one spelling out.
-///
-/// The version and variant fields are read rather than checked, so the nil
-/// identifier and anything else already written down still parses.
+/// Does not validate version or variant bits.
 export fn parse(text: Str): Option<Uuid> {
     match (
         (
@@ -189,8 +149,6 @@ export fn parse(text: Str): Option<Uuid> {
     }
 }
 
-/// Where the `n`th hex digit sits in the thirty-six character spelling, with the
-/// four hyphens stepped over.
 fn hexPosition(n: Int): Int {
     if (n < 8) {
         n
@@ -213,8 +171,6 @@ fn hyphenAt(text: Str, at: Int): Bool {
     text.charAt(at) == .Some('-')
 }
 
-/// The hex digits from the `n`th up to the `end`th as a number after `acc`, or
-/// `.None` where one is missing or not a hex digit. Eight of them are 32 bits.
 fn word(text: Str, n: Int, end: Int, acc: Int): Option<Int> {
     if (n >= end) {
         .Some(acc)
@@ -227,8 +183,7 @@ fn word(text: Str, n: Int, end: Int, acc: Int): Option<Int> {
 }
 
 impl Uuid {
-    /// The canonical spelling: lowercase hex in five hyphenated groups, and
-    /// `parse` reads it back.
+    /// Formats `self` as lowercase hyphenated hex.
     export fn text<C: Allocator>(self, ctx: C): Str {
         let hex = bytes.toHex(ctx, self.0);
         let a = hex.slice(0, 8);
@@ -240,8 +195,6 @@ impl Uuid {
     }
 }
 
-/// The canonical spelling, so an identifier in an interpolation reads the way it
-/// does everywhere else. `derive Show` would print the sixteen octets.
 impl Show for Uuid {
     fn show<C: Allocator>(self, ctx: C): Str {
         self.text(ctx)

@@ -1,10 +1,6 @@
-//! core/result — the defining module of `Result<T, E>`.
+//! `Result<T, E>` represents success or failure.
 //!
-//! A value of type `Result<T, E>` may not be discarded (SPEC 5.7.1). You can
-//! throw a value away in exactly two ways: a `_` anywhere in a `let`'s pattern,
-//! and an expression statement. Buri refuses both for a `Result`, so the rule
-//! has no holes. The legal ways to consume one are `?`, `match`, `withDefault`
-//! and `ignore`.
+//! Buri forbids discarding a `Result` value. Handle it with `?`, `match`, `withDefault`, or `ignore`.
 
 derive Equal, Ordered, Show, Hash for Result;
 /// A value representing either success (`Ok`) or failure (`Err`).
@@ -42,8 +38,7 @@ impl<T, E> Result<T, E> {
         }
     }
 
-    /// `map` where the function needs an effect — building the new value with
-    /// `str.format`, say. It takes `ctx` because of the capture rule (SPEC 10.6).
+    /// Maps an `Ok` value using an effectful function.
     export fn mapCtx<U, C>(self, ctx: C, transform: fn(C, T) => U): Result<U, E> {
         match (self) {
             .Ok(v) => .Ok(transform(ctx, v)),
@@ -51,8 +46,7 @@ impl<T, E> Result<T, E> {
         }
     }
 
-    /// There is no automatic error conversion, so this is how an error crosses a
-    /// boundary between two error types.
+    /// Maps an `Err` value to another error type.
     export fn mapErr<F>(self, transform: fn(E) => F): Result<T, F> {
         match (self) {
             .Ok(v) => .Ok(v),
@@ -60,8 +54,7 @@ impl<T, E> Result<T, E> {
         }
     }
 
-    /// `mapErr` where building the new error allocates, like wrapping a message
-    /// in context.
+    /// Maps an `Err` value using an effectful function.
     export fn mapErrCtx<F, C>(self, ctx: C, f: fn(C, E) => F): Result<T, F> {
         match (self) {
             .Ok(v) => .Ok(v),
@@ -76,8 +69,7 @@ impl<T, E> Result<T, E> {
         }
     }
 
-    /// `andThen` where the continuation needs an effect. It takes `ctx` because
-    /// of the capture rule (SPEC 10.6).
+    /// Chains an effectful function on an `Ok` value.
     export fn andThenCtx<U, C>(
         self,
         ctx: C,
@@ -96,8 +88,7 @@ impl<T, E> Result<T, E> {
         }
     }
 
-    /// The error half, where `toOption` keeps the ok half. `.None` when the
-    /// result succeeded.
+    /// Returns `.Some(e)` for `Err(e)` and `.None` for `Ok`.
     export fn errToOption(self): Option<E> {
         match (self) {
             .Ok(_v) => .None,
@@ -105,8 +96,7 @@ impl<T, E> Result<T, E> {
         }
     }
 
-    /// A second attempt, given the first one's error. `andThen` chains the
-    /// successes; this chains the failures.
+    /// Calls `alternative` with the error if `self` is `Err`, otherwise returns `self`.
     ///
     /// ```buri run
     /// from "core/io" import * as io;
@@ -137,8 +127,7 @@ impl<T, E> Result<T, E> {
         }
     }
 
-    /// `orElse` where the second attempt needs an effect — reading a file after
-    /// a cache miss. It takes `ctx` because of the capture rule (SPEC 10.6).
+    /// Calls an effectful `alternative` on `Err`, otherwise returns `self`.
     export fn orElseCtx<C>(
         self,
         ctx: C,
@@ -150,8 +139,7 @@ impl<T, E> Result<T, E> {
         }
     }
 
-    /// `withDefault` where the fallback is built from the error, and only when
-    /// there is one — `withDefault`'s argument is evaluated either way.
+    /// Returns the `Ok` value, or computes a fallback lazily from the error.
     export fn withDefaultWith(self, fallback: fn(E) => T): T {
         match (self) {
             .Ok(v) => v,
@@ -159,8 +147,7 @@ impl<T, E> Result<T, E> {
         }
     }
 
-    /// Both halves onto one type. The `match` a caller writes to finish with a
-    /// `Result`, as a value.
+    /// Applies `onOk` to `Ok` or `onError` to `Err` and returns the result.
     export fn fold<B>(self, onOk: fn(T) => B, onError: fn(E) => B): B {
         match (self) {
             .Ok(v) => onOk(v),
@@ -168,8 +155,7 @@ impl<T, E> Result<T, E> {
         }
     }
 
-    /// `map` and `withDefault` in one step, so the answer need not be a
-    /// `Result` and the error is discarded on purpose.
+    /// Maps an `Ok` value with `transform`, or returns `fallback` on `Err`.
     export fn mapOr<U>(self, fallback: U, transform: fn(T) => U): U {
         match (self) {
             .Ok(v) => transform(v),
@@ -177,8 +163,7 @@ impl<T, E> Result<T, E> {
         }
     }
 
-    /// Whether the result succeeded *and* its value answers the predicate. An
-    /// error is `false` without the predicate running.
+    /// Returns `true` if `self` is `Ok` and `predicate` returns `true` for its value.
     export fn isOkAnd(self, predicate: fn(T) => Bool): Bool {
         match (self) {
             .Ok(v) => predicate(v),
@@ -186,8 +171,7 @@ impl<T, E> Result<T, E> {
         }
     }
 
-    /// "I considered this and do not care", written rather than omitted. A
-    /// reviewer can grep for it; `_` is unsearchable.
+    /// Explicitly ignores a `Result` value.
     export fn ignore(self): () {
         match (self) {
             .Ok(_v) => (),

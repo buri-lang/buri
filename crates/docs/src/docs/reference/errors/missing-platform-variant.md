@@ -17,7 +17,4 @@ binary {
 }
 ```
 
-A variant says how an output is built: for a native entry, the operating system
-and the architecture. A repository platform's entry with `variant_required:
-true` makes every output of that platform pick one. The bundled `native`
-platform requires none, and builds the host's when an output names none.
+Platforms with `variant_required: true` require an explicit variant, whereas the built-in `native` platform defaults to the host target.

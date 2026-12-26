@@ -11,9 +11,6 @@ reproduction: none
 error: `Char` cannot cross to JavaScript, as `HostKv.get`'s parameter `key` [type-not-crossable]
 ```
 
-An entry's `js` file and the methods it implements meet Buri at a boundary, and
-only these types cross it:
-
 | Buri                    | JavaScript                     |
 |---|---|
 | `Str`, `Bool`, `F64`    | `string`, `boolean`, `number`  |
@@ -25,5 +22,4 @@ only these types cross it:
 | a struct                | a plain object of its fields   |
 | `Request`, `Response`   | the Fetch standard's           |
 
-`Result` crosses only as a whole answer. `Option<Option<T>>` and `Option<()>`
-don't cross, because `Some(None)` and `Some(())` would be `undefined` too.
+`Result` crosses only as a return type, and `Option<Option<T>>` and `Option<()>` cannot cross.

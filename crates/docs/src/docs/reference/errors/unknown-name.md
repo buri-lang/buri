@@ -20,6 +20,4 @@ fn root(x: Float): Float {
 }
 ```
 
-A module sees only what it declares, what its own imports name, and the
-prelude, which is why the suggestion is trustworthy.
-`buri docs reference/standard-library` lists what the prelude holds.
+Check the spelling or import the name into this module. See `buri docs reference/standard-library` for names available in the prelude.

@@ -1,12 +1,8 @@
 # Tutorial: a small program, end to end
 
-You are going to build `convert`, a command line program that turns one length
-into another: two libraries, a binary that depends on them, and the tests that
-hold all three up. It takes about half an hour.
+Build `convert`, a command-line length converter with two libraries, a binary, and tests.
 
-Do [your first program](./first-program.md) first: this page assumes `buri` is
-installed and that you have run `buri test` and `buri run` once. Here is what
-you are building:
+Complete [Your first program](./first-program.md) first so you have `buri` installed and working.
 
 ```text
 $ buri run //apps/convert -- 26.2 mi km
@@ -15,15 +11,14 @@ $ buri run //apps/convert -- 26.2 mi km
 
 ## 1. The repository
 
-Make the directories, and move in:
+Create the directory layout:
 
 ```text
 $ mkdir -p convert/libs/units/test convert/libs/convert/test convert/apps/convert
 $ cd convert
 ```
 
-Write `REPO.buri`. It makes this directory the repository root, and `//`
-resolves against it in every label and every module path:
+Write `REPO.buri` to mark the repository root for `//` labels and imports:
 
 ```textproto schema=repo
 # The repository root. Its presence is what `//` resolves against.
@@ -35,9 +30,7 @@ lint {
 
 ## 2. The library that knows about lengths
 
-Write `libs/units/BUILD.buri`. A directory with a build file in it is a
-package. This one declares a library, listing its sources, its tests and who may
-depend on it, one path at a time:
+Write `libs/units/BUILD.buri` to declare the package, its sources, tests, and visibility:
 
 ```textproto schema=build
 library {
@@ -50,8 +43,7 @@ library {
 }
 ```
 
-Write `libs/units/units.buri`. This is the whole of what the program knows about
-lengths, and none of it can touch the world:
+Write `libs/units/units.buri` with the pure conversion logic and formatting:
 
 ```buri repo=cli/tests/tutorial package=//libs/units
 from "core/math" import * as math;
@@ -140,9 +132,7 @@ impl Quantity {
 }
 ```
 
-Write `libs/units/lib.buri`. It is not in `sources`, because the rule kind names
-it. It is the library's entire public surface: a name missing from it cannot be
-reached from another package, as a function or as a method:
+Write `libs/units/lib.buri` to define the library's public surface (names omitted here stay private to the package):
 
 ```buri repo=cli/tests/tutorial package=//libs/units
 //! The public surface of //libs/units. `metres` is exported by units.buri and
@@ -153,8 +143,7 @@ from "//libs/units/units.buri" export {
 };
 ```
 
-Write `libs/units/test/units.buri`. The suite imports the library by label, as a
-dependent does, so it can only assert on what dependents can call:
+Write `libs/units/test/units.buri` to test the library through its public label:
 
 ```buri repo=cli/tests/tutorial package=//libs/units role=test
 from "core/testing/assert" import * as assert;
@@ -183,7 +172,7 @@ test "a marathon is 42.16 kilometres, to two places" {
 }
 ```
 
-Run them (timings vary, here and below):
+Run the unit tests:
 
 ```text
 $ buri test //libs/units
@@ -192,9 +181,7 @@ $ buri test //libs/units
 
 ## 3. The second library: the command line
 
-`//libs/units` knows nothing about a command line, and it stays that way. Write
-`libs/convert/BUILD.buri`. The `dependencies` edge it declares is the only reason
-`//libs/units` is reachable from here:
+Write `libs/convert/BUILD.buri` and declare a dependency on `//libs/units`:
 
 ```textproto schema=build
 library {
@@ -208,9 +195,7 @@ library {
 }
 ```
 
-Write `libs/convert/convert.buri`. Everything above `run` is pure. `run` is the
-one function that reads the world and writes to it, and its bounds say which
-parts of the world it gets:
+Write `libs/convert/convert.buri`. Only `run` takes an effect context; the parsing helpers stay pure:
 
 ```buri repo=cli/tests/tutorial package=//libs/convert
 from "core/env" import * as env;
@@ -291,11 +276,7 @@ from "//libs/convert/convert.buri" export {
 
 ## 4. A test that hands `run` a world of our own
 
-`run` needs `Environment` to read the command line, and a test hands it one: a struct
-with the effect's two methods. There is no mocking framework and nothing global
-to stub.
-
-Write `libs/convert/test/convert.buri`:
+Test `run` without a mocking framework by implementing `Environment` on a local struct. Write `libs/convert/test/convert.buri`:
 
 ```buri repo=cli/tests/tutorial package=//libs/convert role=test
 from "core/testing/assert" import * as assert;
@@ -354,21 +335,18 @@ test "run reads its arguments and prints one line" {
 }
 ```
 
-That last test never opens a terminal: `FixedArgs` is the arguments, `stdout()`
-is a captured stream, and `captured()` reads back what the program wrote. Run
-every suite in the repository:
+Run the full test suite:
 
 ```text
 $ buri test
 6 passed, 0 failed, 0 skipped (0.2s, 3 cached)
 ```
 
-The three cached ones are `//libs/units`, unchanged since you ran it.
+The three cached tests come from `//libs/units`, which did not change.
 
 ## 5. The binary
 
-Write `apps/convert/BUILD.buri`. A binary declares no `visibility`, because
-nothing can depend on a binary:
+Write `apps/convert/BUILD.buri` (binaries have no `visibility` field because nothing can depend on them):
 
 ```textproto schema=build
 binary {
@@ -376,9 +354,7 @@ binary {
 }
 ```
 
-Write `apps/convert/main.buri`. `main` takes the host of the platform it runs
-on — `node`, since the binary names no output — and the `context` it builds
-from the host's fields is the program's entire effect budget:
+Write `apps/convert/main.buri` to wire the default `node` platform host into `run`:
 
 ```buri repo=cli/tests/tutorial package=//apps/convert role=entry
 from "node" import { NodeHost };
@@ -399,7 +375,7 @@ export fn main(host: NodeHost): Result<(), Str> {
 }
 ```
 
-Run it:
+Run the binary:
 
 ```text
 $ buri run //apps/convert -- 26.2 mi km
@@ -412,9 +388,7 @@ $ buri run //apps/convert -- 5 km ft
 
 ## 6. Format and lint the whole repository
 
-`buri format` is the one canonical layout: four-space indent, sorted imports, no
-options. It prints the files it rewrote. `buri lint` runs the checks beyond type
-checking:
+Format the repository with `buri format` and run static checks with `buri lint`:
 
 ```text
 $ buri format
@@ -422,18 +396,9 @@ $ buri lint
 no findings
 ```
 
-`buri format` printed nothing, because every file above was already laid out the
-way it lays a file out. That is the program, in eleven files: two libraries with
-a build file, a surface, a source file and a suite each; a binary with a build
-file and a `main`; and a repository root over them.
-
 ## Where to go next
 
-- [The build system](../guides/build-system.md) — packages, labels,
-  dependencies and visibility.
-- [Testing](../guides/testing.md) — fixtures, fault plans, and the rest of
-  `platform/effect/testing`.
-- [Restricting effects](../guides/effects.md) — how to hand a callee less of the
-  world than you hold.
-- [The standard library](../reference/standard-library.md) — what is in
-  `core/*`, and what each module costs.
+- [The build system](../guides/build-system.md): packages, labels, dependencies, and visibility.
+- [Testing](../guides/testing.md): fixtures, fault plans, and `platform/effect/testing`.
+- [Restricting effects](../guides/effects.md): handing a callee a narrower effect context.
+- [The standard library](../reference/standard-library.md): `core/*` modules and their purity tiers.

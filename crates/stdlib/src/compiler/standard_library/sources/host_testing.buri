@@ -1,43 +1,8 @@
-//! platform/effect/testing — the effects' test implementations, one double per
-//! effect.
+//! `platform/effect/testing` provides hermetic test doubles for platform effects.
 //!
-//! A program's entry receives the production implementations as its host's
-//! fields. A test source binds these instead, and the `testing` segment in the
-//! path is what keeps them out of everything else (SPEC 4.1.1).
+//! Each constructor (`alloc()`, `stdout()`, `fs()`, `net()`, `clock()`, `rand()`, `entropy()`, `env()`, `proc()`, `tcp()`, `tasks()`, `sockets()`) creates a fresh isolated double. Configure a double with its builder methods, which return a new handle.
 //!
-//! Every name here is a host field's name — `alloc`, `stdout`, `stderr`,
-//! `stdin`, `fs`, `net`, `clock`, `rand`, `entropy`, `env`, `proc`, `sockets` —
-//! but **called** rather than referred to. The host's `clock` is one clock
-//! because a process has one. `clock()` is a fresh one every call, so what one
-//! test does to it is invisible to the next.
-//!
-//! Configuration is a **method on the value that answers a new handle**:
-//! `clock().at(1000)`, `rand().seed(7)`,
-//! `env().variables([...]).withArguments([...])`.
-//! There is no free-function spelling of any of them.
-//!
-//! Most structs carry an `I64` handle rather than their state. A captured stdout
-//! accumulates what a test writes to it, and Buri has no mutation, so the state
-//! lives on the runner's side and the value here names it.
-//!
-//! `TestNetwork` is the exception. Its configuration is a **responder**, which is
-//! behaviour rather than state, and behaviour is what a runner written in Rust
-//! and JavaScript cannot hold for a program. So it carries the function itself
-//! and `fetch` is a Buri body. The handle beside the responder names its **log**,
-//! and a log is state like any other.
-//!
-//! `TestFileSystem` is the second value that is not a bare handle. A fault plan holds
-//! `IoError` *values* and `IoError.Other` carries a `Str`, which
-//! `cli/runtime/lib.rs` §2.1 cannot hand back across a row. So the plan travels
-//! in the program, and the sixteen methods of `FileSystemRead` and `FileSystemWrite` are Buri
-//! bodies over rows that take the handle. The runner holds the log, the files,
-//! and which entries of the plan have fired.
-//!
-//! **One `TestFileSystem` implements both effects, and a context that reads and writes
-//! has to bind that one value to both names.** Two `fs()` calls are two
-//! filesystems, so `FileSystemRead: fs(), FileSystemWrite: fs()` is a world where a write lands
-//! where the read cannot see it. A block that does both therefore names its
-//! double first:
+//! Bind the same `TestFileSystem` value to both `FileSystemRead` and `FileSystemWrite` when a test reads and writes the same fixture:
 //!
 //! ```buri role=test
 //! # from "core/fs" import { FileSystemRead, FileSystemWrite };
@@ -54,80 +19,7 @@
 //! # }
 //! ```
 //!
-//! A *named* `context` declaration cannot do that at all — its bindings are two
-//! separate expressions — so a declaration binds the half it needs, which is
-//! usually `FileSystemRead`.
-//!
-//! ## The call log
-//!
-//! `TestFileSystem`, `TestNetwork` and `TestStdin` each keep every call made through the
-//! handle, and `calls()` answers them **in the order they completed**. The log is
-//! for the assertions an outcome cannot make: that a cache was consulted once and
-//! not twice, that nothing was written at all, that a retry went to the same URL.
-//! One `Call` record per double, built by a constructor named after the method it
-//! records, compared by `Equal` and printed by `Show`.
-//!
-//! `TestProcess` has nothing to read back. `exitWith` absorbs the call so that a
-//! test which exits keeps running, and what a test asserts is what it does
-//! *after* the exit.
-//!
-//! ## The fault plan
-//!
-//! `fs().faults([...])` and `net().faults([...])` say what breaks. A fault is one
-//! of those same `Call` constructors and an error: `readFile(p).fails(e)` for
-//! every matching call, `readFile(p).failsOnCall(n, e)` for the `n`th. Matching
-//! is the `Equal` the `Call` records already derive, so a fault is spelled exactly
-//! as `calls()` reports the call it names. **Success comes from the
-//! environment and failure comes from the plan**: `files` and `respond` say what
-//! a call finds, and nothing else in the module says what a call answers.
-//!
-//! **A fault whose call never happens fails the test.** The runner checks it
-//! after every `test` body and reports the plans with entries nothing fired.
-//!
-//! ## A socket with no network behind it
-//!
-//! `sockets()` is the one double a program takes a **handle out of**: `open()`
-//! mints a `Socket` and `sent()` reads back `[(Socket, Message)]`. A socket is
-//! the one thing in `core/net/server` a test cannot write down for itself,
-//! because a `Socket` a program invents names nothing.
-//!
-//! It is only the writing half. Reading a socket belongs to `Listen`, and a fake
-//! acceptor is a value a test writes for itself. What this closes is the other
-//! half: a hand-written `Sockets` records nothing, because an effect method takes
-//! only `self` and `self` is immutable.
-//!
-//! ## The order the work happens in
-//!
-//! `tasks()` is the one double whose subject is not state but **scheduling**.
-//! `Tasks.parallel` promises its results in the items' order and promises nothing
-//! about the order the work runs in, so a program that depended on the second
-//! would pass every test and fail in production. This double makes the order a
-//! value a test writes down: program order by default, `anyOrder()` for one
-//! seeded order, and `everyOrder()` for all of them. `everyOrder()` re-runs the
-//! `test` body once per completion order, so the assertion at the end of it is an
-//! assertion about every order. A seed is the order's own number, so a failure
-//! names a line that replays it.
-//!
-//! **It covers `scope` and `spawn` too.** A scope collects what was spawned and
-//! runs a round of it through `Tasks.parallel`, so the order the double chooses
-//! for a `parallel` is the order the spawned tasks run in. Nothing here waits on
-//! real time either: a task that sleeps sleeps on `clock()`, which moves a
-//! counter.
-//!
-//! ## The graph
-//!
-//! `headless()`, `observer()` and `address(ctx, at)` are `Ui`, `Watch` and
-//! `Location` with no page behind them, and `render` puts a tree in a document
-//! the runtime supplies. For a page's requests, the double is `net()`, which
-//! refuses every request until `respond` says what to answer.
-//!
-//! ## `arguments`
-//!
-//! A type's methods are one map keyed by name, so the reader and the builder
-//! cannot both be `arguments`. The reader is the one that takes the name:
-//! `arguments(self): [Str]` on `platform/effect`'s `Environment`, the same name `core/env`
-//! spells. That leaves `TestEnvironment.withArguments([Str])` as the builder, which is
-//! how the rest of this module names a method that answers a **new** double.
+//! `TestFileSystem`, `TestNetwork`, `TestStdin`, `TestTcp`, `TestSpawn`, and `TestTasks` record calls in completion order via `calls()`. `fs().faults(...)`, `net().faults(...)`, and `tasks().faults(...)` inject planned failures; any unconsumed fault fails the test.
 
 from "platform/effect" import {
     Allocator, Clock, Entropy, Environment, IoError, Process, Random, Region, Stderr,
@@ -152,11 +44,7 @@ from "platform/effect/testing/world" export {
 
 // --- Allocator --------------------------------------------------------------------
 
-/// Real, from a per-test arena the runner reclaims.
-///
-/// The one double with no state at all. The charge comes from the *types*
-/// (`platform/effect`'s `Allocator`), so `allocate` answers the byte count it was asked
-/// for and the handle names nothing.
+/// Test `Allocator` backed by a per-test arena.
 export struct TestAllocator(I64);
 
 impl Allocator for TestAllocator {
@@ -167,31 +55,27 @@ export fn alloc(): TestAllocator;
 
 // --- Output -------------------------------------------------------------------
 
-/// Captured, and never printed. `captured` is the only way to read it back, so a
-/// test's output is something to assert on rather than something to watch scroll
-/// past.
+/// Captures standard output in memory instead of printing.
 export struct TestStdout(I64);
 
 impl Stdout for TestStdout {
-    /// Always `.Ok(())`: a captured stream is a buffer the runner owns, so there
-    /// is nothing here to fail.
+    /// Appends `text` to the captured buffer. Always returns `.Ok(())`.
     fn print(self, text: Template): Result<(), IoError>;
 
     fn println(self, text: Template): Result<(), IoError>;
 
-    /// Captured as the UTF-8 text the octets spell, so `captured` answers one
-    /// question rather than two.
+    /// Appends `bytes` decoded as UTF-8 to the captured buffer.
     fn writeBytes(self, bytes: [U8]): Result<(), IoError>;
 }
 
 export fn stdout(): TestStdout;
 
 impl TestStdout {
-    /// Everything written to this stream so far.
+    /// Returns everything written to this stream so far.
     export fn captured(self): Str;
 }
 
-/// The same, for standard error.
+/// Captures standard error in memory instead of printing.
 export struct TestStderr(I64);
 
 impl Stderr for TestStderr {
@@ -203,17 +87,13 @@ impl Stderr for TestStderr {
 export fn stderr(): TestStderr;
 
 impl TestStderr {
-    /// Everything written to this stream so far.
+    /// Returns everything written to this stream so far.
     export fn captured(self): Str;
 }
 
 // --- Input --------------------------------------------------------------------
 
-/// End of input, until a test says otherwise: `readLine` and `readBytes` both
-/// answer `.None`.
-///
-/// The host's `stdin` is the process's, which a test must never read: a suite
-/// that blocked on a pipe nobody was writing to would hang rather than fail.
+/// Test `Stdin` that returns `.None` (EOF) until configured with `lines` or `bytes`.
 export struct TestStdin(I64);
 
 impl Stdin for TestStdin {
@@ -225,32 +105,19 @@ impl Stdin for TestStdin {
 export fn stdin(): TestStdin;
 
 impl TestStdin {
-    /// A **new** stdin reading those lines, then end of input.
+    /// Returns a new `TestStdin` yielding `lines`, then EOF.
     export fn lines(self, lines: [Str]): TestStdin;
 
-    /// A **new** stdin reading those octets, then end of input.
-    ///
-    /// `lines` and `bytes` **replace** each other rather than composing. A stream
-    /// is either the lines a test wrote or the octets it wrote, so a stdin built
-    /// from octets answers `.None` to `readLine`, and the last builder in the
-    /// chain is the stream.
+    /// Returns a new `TestStdin` yielding `b`, then EOF. Replaces any previous `lines` or `bytes`.
     export fn bytes(self, b: [U8]): TestStdin;
 
-    /// Every read made through this handle, in the order they completed.
-    ///
-    /// A read that ran off the end of the stream is a call like any other: the
-    /// log records what the code under test asked for, not what it was given.
+    /// Returns every read made through this handle in completion order, including reads past EOF.
     export fn calls(self): [StdinCall];
 }
 
 // --- Clock --------------------------------------------------------------------
 
-/// Starts at zero and advances only when the test advances it. `sleepMilliseconds`
-/// advances it without sleeping, which is the whole point of a test clock.
-///
-/// **One reading, two clocks.** `monotonicNanoseconds` is `nowMilliseconds` in
-/// nanoseconds, so advancing the clock advances both together and a test can
-/// assert an elapsed measurement without waiting for one.
+/// Deterministic `Clock` starting at `0`. `sleepMilliseconds` advances both wall and monotonic time without waiting.
 export struct TestClock(I64);
 
 impl Clock for TestClock {
@@ -264,14 +131,13 @@ impl Clock for TestClock {
 export fn clock(): TestClock;
 
 impl TestClock {
-    /// A **new** clock, at that instant. The one it was called on is untouched,
-    /// so a test holding both holds two independent clocks.
+    /// Returns a new independent `TestClock` set to `milliseconds`.
     export fn at(self, milliseconds: Int): TestClock;
 }
 
 // --- Randomness ---------------------------------------------------------------
 
-/// Seeded — at zero unless a test says otherwise — so a failure reproduces.
+/// Seeded `Random` generator (defaults to seed `0`).
 export struct TestRandom(I64);
 
 impl Random for TestRandom {
@@ -283,23 +149,13 @@ impl Random for TestRandom {
 export fn rand(): TestRandom;
 
 impl TestRandom {
-    /// A **new** generator, at that seed and drawing from the start of its
-    /// sequence.
+    /// Returns a new generator initialized to seed `n`.
     export fn seed(self, n: Int): TestRandom;
 }
 
 // --- Entropy ------------------------------------------------------------------
 
-/// Seeded, like `rand()`, and that is the **only** thing in this language allowed
-/// to answer `Entropy` predictably.
-///
-/// `platform/effect`'s `Entropy` promises octets nobody can guess, and a test needs
-/// the opposite: the same octets every run. A test source is the only place
-/// `entropy()` can be named, and the host's `entropy` is the only thing a
-/// program can name.
-///
-/// The sequence is `rand()`'s, byte for byte and seed for seed, and it is the
-/// same sequence on both backends.
+/// Seeded `Entropy` double for reproducible tests (defaults to seed `0`).
 export struct TestEntropy(I64);
 
 impl Entropy for TestEntropy {
@@ -309,14 +165,13 @@ impl Entropy for TestEntropy {
 export fn entropy(): TestEntropy;
 
 impl TestEntropy {
-    /// A **new** generator, at that seed and drawing from the start of its
-    /// sequence.
+    /// Returns a new generator initialized to seed `n`.
     export fn seed(self, n: Int): TestEntropy;
 }
 
 // --- Environment --------------------------------------------------------------
 
-/// Empty: no variables and no arguments, whatever the host happens to have.
+/// Hermetic `Environment` starting with no variables or arguments.
 export struct TestEnvironment(I64);
 
 impl Environment for TestEnvironment {
@@ -324,38 +179,28 @@ impl Environment for TestEnvironment {
 
     fn arguments(self): [Str];
 
-    /// `/` — a double is not standing in any directory, and a hermetic test
-    /// that read the runner's own would answer differently on every machine.
+    /// Returns `"/"`.
     fn currentDirectory(self): Str;
 
     fn allVariables(self): [(Str, Str)];
 
-    /// `test` — a double is not an operating system, and answering `linux` on a
-    /// Mac would be a lie a program could branch on.
+    /// Returns `"test"`.
     fn operatingSystemName(self): Str;
 }
 
 export fn env(): TestEnvironment;
 
 impl TestEnvironment {
-    /// A **new** environment with these variables and this one's arguments, so
-    /// the two builders compose in either order. The last binding of a name wins.
+    /// Returns a new `TestEnvironment` with `vars` (last duplicate wins) and the same arguments.
     export fn variables(self, vars: [(Str, Str)]): TestEnvironment;
 
-    /// A **new** environment with these arguments and this one's variables.
+    /// Returns a new `TestEnvironment` with `arguments` and the same variables.
     export fn withArguments(self, arguments: [Str]): TestEnvironment;
 }
 
 // --- Process ------------------------------------------------------------------
 
-/// Absorbs the exit rather than taking it. A test that ended the process would
-/// take every block after it with it, and the runner would report a suite that
-/// stopped rather than a function that exited.
-///
-/// `proc()` has no readers. What a test asserts about a function that exits is
-/// that the *test* carried on, which the assertions after the call say. The exit
-/// code is not kept, so this double has no runner-side state and its handle names
-/// nothing.
+/// Test `Process` whose `exitWith` is a no-op so the test continues running.
 export struct TestProcess(I64);
 
 impl Process for TestProcess {
@@ -371,8 +216,7 @@ export fn proc(): TestProcess {
 
 // --- Tcp ----------------------------------------------------------------------
 
-/// A connection with nothing behind it: reads come off a script a test wrote,
-/// writes are recorded, and no socket is opened anywhere.
+/// Scripted in-memory `Tcp` double. Reads consume prefixes of configured bytes and return empty at EOF; unknown or closed handles return `.Err(.NotFound)`.
 ///
 /// ```buri role=testing
 /// from "core/net/tcp" import * as stream;
@@ -396,15 +240,6 @@ export fn proc(): TestProcess {
 ///     }
 /// }
 /// ```
-///
-/// **A read takes a prefix.** A stream has no messages in it, so what a test
-/// writes down is octets and `read(limit)` answers up to `limit` of them; once
-/// the script has run out, every read answers the empty list, which is what the
-/// real effect answers when the far side has gone.
-///
-/// **A handle this double did not mint, or one it has been told to close, is
-/// `.Err(.NotFound)`** — the same promise `platform/effect` makes about the real
-/// one.
 export struct TestTcp(I64);
 
 impl Tcp for TestTcp {
@@ -428,54 +263,40 @@ impl Tcp for TestTcp {
     }
 }
 
-/// A fresh connection: nothing scripted, nothing recorded.
+/// Creates an empty `TestTcp` double.
 export fn tcp(): TestTcp {
     TestTcp(newTcp())
 }
 
 impl TestTcp {
-    /// A **new** double whose reads draw from those octets.
-    ///
-    /// New rather than an edit, on `TestStdin.bytes`'s rule: a builder answers a
-    /// value, so a test that kept the receiver kept what it had.
+    /// Returns a new `TestTcp` whose reads draw from `b`.
     export fn bytes(self, b: [U8]): TestTcp {
         TestTcp(tcpStream(self.0, b))
     }
 
-    /// Every call made through this double, in the order they completed.
+    /// Returns every TCP call made through this double in completion order.
     export fn calls(self): [TcpCall] {
         tcpCalls(self.0)
     }
 }
 
-/// A fresh log, and the handle that names it.
+// TestTcp runtime intrinsics.
 fn newTcp(): I64;
 
-/// A fresh log whose reads answer from those octets.
 fn tcpStream(handle: I64, b: [U8]): I64;
 
-/// The dial, recorded, and the stream handle it answers.
 fn recordTcpConnect(handle: I64, host: Str, port: Int): Int;
 
-/// The read, recorded, and up to `limit` octets off the script — or `.None` for
-/// a stream this double does not hold open.
 fn recordTcpRead(handle: I64, stream: Int, limit: Int): Option<[U8]>;
 
-/// The write, recorded. False is a stream this double does not hold open.
 fn recordTcpWrite(handle: I64, stream: Int, body: [U8]): Bool;
 
-/// The close, recorded, whether or not the stream was open.
 fn recordTcpClose(handle: I64, stream: Int): ();
 
-/// Every call through a handle's log.
 fn tcpCalls(handle: I64): [TcpCall];
 
 derive Equal, Show for TcpCall;
-/// One call made through a `TestTcp`.
-///
-/// One record for four operations, so a log reads as one list rather than four:
-/// the fields an operation does not use are empty. The four constructors below
-/// are what a test writes, and each is named after the method it records.
+/// Recorded call made through a `TestTcp`. Construct with `tcpConnect`, `tcpRead`, `tcpWrite`, or `tcpClose`.
 export struct TcpCall {
     name: Str,
     host: Str,
@@ -485,8 +306,7 @@ export struct TcpCall {
     body: [U8],
 }
 
-/// A `tcpConnect(host, port)`, as a call. The stream is the one it answered:
-/// the first dial through a double is 1, the second 2, and so on.
+/// Constructs a `TcpCall` for `tcpConnect(host, port)` returning `stream` (1-based).
 export fn tcpConnect(host: Str, port: Int, stream: Int): TcpCall {
     TcpCall {
         name: "connect",
@@ -498,182 +318,86 @@ export fn tcpConnect(host: Str, port: Int, stream: Int): TcpCall {
     }
 }
 
-/// A `tcpRead(stream, limit)`, as a call. `limit` is what the code under test
-/// asked for, not what it was given.
+/// Constructs a `TcpCall` for `tcpRead(stream, limit)`.
 export fn tcpRead(stream: Int, limit: Int): TcpCall {
     TcpCall { name: "read", host: "", port: 0, stream: stream, limit: limit, body: [] }
 }
 
-/// A `tcpWrite(stream, body)`, as a call.
+/// Constructs a `TcpCall` for `tcpWrite(stream, body)`.
 export fn tcpWrite(stream: Int, body: [U8]): TcpCall {
     TcpCall { name: "write", host: "", port: 0, stream: stream, limit: 0, body: body }
 }
 
-/// A `tcpClose(stream)`, as a call.
+/// Constructs a `TcpCall` for `tcpClose(stream)`.
 export fn tcpClose(stream: Int): TcpCall {
     TcpCall { name: "close", host: "", port: 0, stream: stream, limit: 0, body: [] }
 }
 
 derive Equal, Show for StdinCall;
-/// One read made through a `TestStdin`.
-///
-/// `count` is the number of octets `readBytes` asked for, and zero for
-/// `readLine`, which asks for a line and names no number.
+/// Recorded read made through a `TestStdin`.
 export struct StdinCall {
     name: Str,
     count: Int,
 }
 
-/// A `readLine()`, as a call.
+/// Constructs a `StdinCall` for `readLine()`.
 export fn readLine(): StdinCall {
     StdinCall { name: "readLine", count: 0 }
 }
 
-/// A `readBytes(n)`, as a call.
+/// Constructs a `StdinCall` for `readBytes(count)`.
 export fn readBytes(count: Int): StdinCall {
     StdinCall { name: "readBytes", count: count }
 }
 
 // --- Tasks --------------------------------------------------------------------
 
-/// Runs every task, one at a time, in an order the test chooses — and by default
-/// in the order the items are written.
-///
-/// `Tasks.parallel` promises its *results* in the items' order and promises
-/// nothing about the order the work happens in. This double makes that order a
-/// value: `tasks()` runs the tasks in program order, `anyOrder()` runs them in one
-/// seeded order, and `everyOrder()` runs the whole `test` body once per completion
-/// order. Nothing here is concurrent, so a task runs to completion before the next
-/// one starts and `calls()` reports them in that order.
-///
-/// **A task `core/tasks`'s `spawn` queued is one of them.** A scope runs a round
-/// of what was spawned through `Tasks.parallel`, so this double decides which
-/// spawned task goes first.
-///
-/// ## The seed is the order's own number
-///
-/// There are `n!` orders of `n` tasks, and a seed is which of them, counted from
-/// zero in the order the orders themselves sort in: `seed(0)` is program order,
-/// `seed(1)` swaps the last two, and the last seed is the reverse. So a seed
-/// **replays**: `everyOrder`'s fourth run and `seed(3)` are the same order. A seed
-/// past the last one wraps, so any number is a legal seed at every length.
-///
-/// `anyOrder()` with no seed is the order **this suite's own content** names: the
-/// runner derives it from the suite's action key, the hash the result cache is
-/// already keyed on. So the order a suite schedules in changes exactly when the
-/// verdict that order produced stops being reusable, and never on a run that
-/// changed nothing. A block that means one particular order says `seed(n)`, and
-/// the failure report names the seed that replays the one it hit.
-///
-/// A task has no error to carry — `parallel` answers `[B]` — so a fault here is an
-/// *index*, a count and a sentence, all three of which cross the boundary. This
-/// double is a bare handle where `TestFileSystem` and `TestNetwork` carry a plan as well.
+/// Deterministic `Tasks` scheduler that runs tasks one at a time in program order, a seeded order (`anyOrder`/`seed`), or every permutation (`everyOrder`).
+/// Also governs tasks queued by `core/tasks`'s `spawn`.
 export struct TestTasks(I64);
 
 impl Tasks for TestTasks {
-    /// Every task once, in the order this double schedules them, and the results
-    /// in the items' order.
-    ///
-    /// The runtime drives the walk, through the same closure trampoline
-    /// `host.HostTasks.parallel` uses, so a test through this double crosses the
-    /// same boundary the real implementation crosses.
-    ///
-    /// `ctx` is the caller's whole context and is what every step is handed —
-    /// `Tasks`' own promise, and the same parameter the real implementation
-    /// takes.
+    /// Runs each task in the configured schedule order and returns results in input order.
     fn parallel<C, A, B>(self, ctx: C, items: [A], step: fn(C, Int, A) => B): [B];
 }
 
-/// Program order, no faults, and a fresh log.
+/// Creates a `TestTasks` scheduler in program order with no faults.
 export fn tasks(): TestTasks;
 
 impl TestTasks {
-    /// A **new** scheduler running its tasks in one seeded order.
-    ///
-    /// The default seed is the reverse of program order; `seed(n)` names another.
-    /// One order per run of the body, not one per `parallel`: two fan-outs of the
-    /// same length in one block are scheduled the same way.
+    /// Returns a new scheduler running tasks in a single deterministic order derived from the suite.
     export fn anyOrder(self): TestTasks;
 
-    /// A **new** scheduler that runs the whole `test` body once per completion
-    /// order — `n!` times for a `parallel` over `n` items.
-    ///
-    /// The body, not the fan-out: every run builds its own doubles from the same
-    /// lines, so the runs are independent and the assertion at the end of the body
-    /// is an assertion about *every* order.
-    ///
-    /// Six items are 720 runs of the body and seven are 5040, so this **refuses
-    /// above six** and says so. A fan-out that wide is `anyOrder`'s question.
-    ///
-    /// The first failing order ends the block, because a failed assertion is an
-    /// abort and there is nothing to catch (SPEC 6.9). The report names the order
-    /// that failed and the seed that replays it, and the orders after it do not
-    /// run.
+    /// Returns a new scheduler that re-runs the test body once per completion order (up to 6 items / 720 permutations). Stops at the first failure.
     export fn everyOrder(self): TestTasks;
 
-    /// A **new** scheduler at that seed — the order's own number, counted from
-    /// zero, wrapping past the last.
-    ///
-    /// `anyOrder` with the choice named, and what a failure report prints for a
-    /// reader to paste back: `seed(3)` is `everyOrder`'s fourth run, exactly.
+    /// Returns a new scheduler using permutation index `n` (0-based, wrapping modulo `n!`).
     export fn seed(self, n: Int): TestTasks;
 
-    /// A **new** scheduler failing the tasks this plan names — and a promise that
-    /// every one of them is reached.
-    ///
-    /// A task has no error channel to answer through, so a task the plan fails is
-    /// a task that ends the program. A fault is therefore a call and a **reason**,
-    /// and the block fails with that reason. The tasks scheduled before it have run
-    /// and had their effects; the ones after it have not started.
-    ///
-    /// The rules are `TestFileSystem::faults`' rules. `task(k).fails(why)` fails that task
-    /// every time it is reached, and `task(k).failsOnCall(n, why)` the `n`th time,
-    /// counted from one over the matching tasks — which counts `parallel` calls,
-    /// since one call reaches each index once. A fault whose task is never reached
-    /// fails the test. `faults` replaces rather than composing, and retires the
-    /// plan it replaced.
+    /// Returns a new scheduler that aborts the test when a planned task is reached. Replaces any previous plan; unconsumed faults fail the test.
     export fn faults(self, plan: [TaskFault]): TestTasks {
         let planned = self.replan();
         let _ = describeTaskPlan(planned, plan, 0);
         planned
     }
 
-    /// Every task this scheduler ran, in the order they completed.
-    ///
-    /// The order the *work* happened in, which is the only place that order is
-    /// observable: the result list is in the items' order whatever this says. A
-    /// task the plan failed is not here, because it never completed.
+    /// Returns completed tasks in execution order.
     export fn calls(self): [TaskCall];
 
-    /// Which run of the `test` body this is, counted from one.
-    ///
-    /// One for a block that is not being re-run. Under `everyOrder` it is the
-    /// number of the order this run is using, plus one — `seed(runs() - 1)` is this
-    /// run's order.
-    ///
-    /// The answer is the **block**'s rather than this handle's, so a block with two
-    /// schedulers in it is still one block being run again.
+    /// Returns the 1-based run number of the current test body.
     export fn runs(self): Int;
 
-    /// How many runs of the body there will be: `n!` under `everyOrder` once a
-    /// `parallel` has said what `n` is, and one otherwise.
-    ///
-    /// One before the first `parallel`, because until then nothing knows how many
-    /// tasks there are to order.
+    /// Returns the total number of scheduled runs (`n!` under `everyOrder`, otherwise `1`).
     export fn orders(self): Int;
 
-    /// A **new** scheduler with a fresh, empty plan and this one's ordering,
-    /// retiring the plan it was using.
+    // Creates a new scheduler handle with an empty fault plan.
     fn replan(self): TestTasks;
 
-    /// One entry of a plan: which task, on which call, and why — the three pieces
-    /// a failure message is assembled from, and the three the runner matches on.
+    // Registers one task fault with the runner.
     fn addFault(self, index: Int, nth: Int, reason: Str): ();
 }
 
-/// Hands the runner each entry of a plan as it is installed.
-///
-/// `describeFsPlan`'s walk, one row per entry.
+// Registers each entry of `plan` with the runner.
 fn describeTaskPlan(ctx: TestTasks, plan: [TaskFault], i: Int): () {
     match (plan.get(i)) {
         .None => (),
@@ -685,25 +409,17 @@ fn describeTaskPlan(ctx: TestTasks, plan: [TaskFault], i: Int): () {
 }
 
 derive Equal, Show for TaskCall;
-/// One task of one `parallel`, named by its index — as `calls()` reports it and
-/// as a plan names it.
-///
-/// The index and not the item: a task is identified by where it is in the fan-out,
-/// which is the only thing the effect's signature promises about it. An item would
-/// have to be `Show`n to be recorded and `Equal` to be matched, and `parallel` bounds
-/// neither.
+/// Identifies a task in a `parallel` fan-out by its 0-based `index`.
 export struct TaskCall {
     index: Int,
 }
 
-/// The task at that index, as a call.
+/// Constructs a `TaskCall` for task `index`.
 export fn task(index: Int): TaskCall {
     TaskCall { index: index }
 }
 
-/// One planned failure of a `TestTasks`. `FsFault`'s three fields, with a reason
-/// where the filesystem has an error: a task answers `B` and has no error channel,
-/// so what a fault carries is what the failure will say.
+/// Planned failure for a `TestTasks` scheduler.
 export struct TaskFault {
     call: TaskCall,
     reason: Str,
@@ -711,14 +427,12 @@ export struct TaskFault {
 }
 
 impl TaskCall {
-    /// This task fails with this reason, every time it is reached.
+    /// Fails this task with `reason` every time it is reached.
     export fn fails(self, reason: Str): TaskFault {
         TaskFault { call: self, reason: reason, nth: 0 }
     }
 
-    /// The `nth` time this task is reached it fails, counted from one over the
-    /// matching tasks — which is once per `parallel`, so `n` is the number of the
-    /// fan-out rather than of the task.
+    /// Fails this task with `reason` on the `nth` matching call (1-based).
     export fn failsOnCall(self, nth: Int, reason: Str): TaskFault {
         TaskFault { call: self, reason: reason, nth: nth }
     }
@@ -733,35 +447,22 @@ from "platform/effect/testing/ui" export {
     install, render, Rendered, snapshot, snapshotWide, stylesheet, variables,
 };
 
-/// An ordered log, for asserting on *when* something ran.
-///
-/// A reactive computation gets a `Scope`, so it cannot write a signal to say
-/// that it ran. This is how a test sees the order the runtime scheduled watchers
-/// in, and how many times a memo recomputed. The log lives on the runner's side
-/// and this value names it, the same shape as `platform/effect/testing`'s captured
-/// stdout.
-///
-/// Holds no authority, so a lambda may capture one.
+/// Ordered log of tags and integer values for asserting execution order in reactive tests.
 export struct Recorder(I64);
 
-/// A fresh, empty recorder.
+/// Creates a fresh empty `Recorder`.
 export fn recorder(): Recorder;
 
 impl Recorder {
     /// Appends `tag` to the tag log.
     export fn record(self, tag: Str): ();
 
-    /// Every tag recorded so far, oldest first.
+    /// Returns all recorded tags, oldest first.
     export fn recorded(self): [Str];
 
-    /// Appends `value` to the value log, and answers it.
-    ///
-    /// A second channel rather than `record("${value}")`, so that a test
-    /// asserting on numbers asserts on `[Int]` and not on rendered text. It
-    /// answers its argument, so you can wrap it around the expression being
-    /// watched.
+    /// Appends `value` to the value log and returns it.
     export fn note(self, value: Int): Int;
 
-    /// Every value noted so far, oldest first.
+    /// Returns all noted values, oldest first.
     export fn noted(self): [Int];
 }

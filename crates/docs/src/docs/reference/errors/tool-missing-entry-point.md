@@ -14,6 +14,4 @@ tool {
 }
 ```
 
-This tool has `check` and `format`, so a language may name it for either, and a
-`generators` entry may not name it at all. `json`, `proto` and `textproto` have all
-three.
+The built-in `json`, `proto`, and `textproto` tools provide `check`, `format`, and `generate`.

@@ -7,26 +7,11 @@ warning: `describe` takes 6 parameters [parameter-count]
   = `self` and `ctx` are not counted, so 5 is the limit on the data a caller has to assemble
   = fix: group the parameters that always travel together into a struct, and take that instead
 
-    Parameters that travel together across calls are a missing abstraction. To
-    find it:
-
-    - Look at the call sites and nearby functions for a type a group of these
-      parameters already belongs to. Values that keep appearing side by side are
-      usually one of the domain's nouns.
-    - If there's none, create it, and move the behaviour that uses those fields
-      onto it.
-    - If one value owns most of the parameters, the function may belong on it,
-      or should take it instead.
-    - Use the new type everywhere it fits, not just here. A call passing three
-      of its fields is the same concept under the threshold.
-
-    Try rewriting each call site with the signature that feels natural there,
-    and let that shape the function.
-
-    Avoid a { ...everything } bag that just renames the list. A FooProps named
-    after its function is the same bag, so the next function invents another and
-    the concept stays unnamed. You're done when the type has a domain name and
-    no call site passes its fields loose.
+    - Look for an existing type that already owns a group of these parameters.
+    - Create a new struct for values that travel together, and move related
+      methods onto it.
+    - Avoid generic bags like FooProps that just wrap every argument under a new
+      name.
 
 error: expected `Str`, found `I64` [type-mismatch]
  --> lib/money/cents.buri:5:73

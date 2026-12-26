@@ -1,385 +1,182 @@
-//! ui/style — how a container arranges and paints what is inside it.
+//! Layout and appearance styles for UI nodes.
 //!
-//! A `Style` is one property or a group of them, and it is inert data.
-//! Building one needs no context, no allocator and no authority (SPEC 10.5).
-//! That is what lets a pure component describe its appearance and hand the
-//! description to whoever renders it.
-//!
-//! **No property is named after a CSS declaration**: `AlignMain` and
-//! `AlignCross` name the axis rather than the writing direction, so a
-//! right-to-left page and a column stack mean the same thing by them. And
-//! **arrangement is style while meaning is the role**, so nothing here says what
-//! a region *is*. `ui/node` owns that.
-//!
-//! ## Two tiers, and where each one ends up
-//!
-//! **Static** is everything except `Computed`. The compiler evaluates it, turns
-//! each distinct property value into one atomic class, and writes the classes
-//! into a stylesheet that ships in the artifact. Two modules that ask for the
-//! same padding get the same class and one rule. `On` (a pseudo-class) and `At`
-//! (a breakpoint) live only in this tier, because neither can go in an
-//! element's own style attribute. `When` puts both of its branches in the
-//! stylesheet and leaves the runtime a precomputed class string to choose
-//! between. **Nothing is generated at run time, ever.**
-//!
-//! **Computed** is the other tier: a value a signal drives — a drag or a
-//! cursor-follow. It applies inline, per element, and gets
-//! re-serialised on every change. It never reaches the stylesheet. Reach for the
-//! static tier first.
-//!
-//! A style the compiler cannot evaluate — one built out of a function's
-//! parameters, say — is not an error. It degrades to the same inline
-//! application `Computed` gets. `On` and `At` are the exceptions: they have
-//! nowhere to degrade *to*, so the compiler rejects a program that writes one
-//! out of values it cannot know statically.
-//!
-//! ## Design tokens
-//!
-//! A colour may be a `Token` — a name whose value the app decides at mount.
-//! `token(namespace, name)` is the constructor a package builds its own closed
-//! token enum on, and the reference it holds is opaque. In the static tier a
-//! token lowers to a namespaced custom property, so a class does not depend on
-//! what a token turns out to be worth and switching a theme changes no class.
-//! `ui/theme` is the other half.
-//!
-//! ## Conflict resolution
-//!
-//! Per property, last wins. `[.Padding(.Px(8)), .Padding(.Px(4))]` is four
-//! pixels, whether the compiler resolved it or a runtime scan did — a runtime
-//! scan only ever *chooses between* classes the compiler already emitted.
-//!
-//! Between two *different* properties that touch the same CSS declaration —
-//! `Padding` and `PaddingX`, `BorderWidth` and `BorderStyle`, `Layout` and
-//! `Truncate` — the declaration order of the variants below decides, because
-//! the stylesheet gets written in that order and equal-specificity rules
-//! resolve by position. The narrower property always comes after the broader
-//! one. **The variant order is load-bearing for that reason and for one
-//! more:** the JavaScript runtime reads a `Style` by its tag.
+//! A `Style` value is inert data that needs no context or allocator.
+//! Static styles compile into atomic stylesheet classes at build time.
+//! Dynamic styles (`Computed` or runtime-built values) apply inline per element, except `On` and `At`, which must be statically known.
+//! When two styles set the same property, the last one wins.
 
 from "platform/effect" import { Scope };
 from "ui/prop" import { Prop };
 
-/// The pairs a static style was extracted into: a conflict slot, and the name
-/// of a class that is already in the stylesheet.
+/// Compiler-extracted `(conflictSlot, className)` pairs referencing stylesheet classes.
 ///
-/// Its field is private, so only this module — and the compiler, which writes
-/// one wherever a style folded — can mint one. That keeps `Style::Extracted`
-/// unwritable: the variant is reachable, its payload is not.
+/// Its field is private so only the compiler can construct one.
 export struct Classes([(Int, Str)]);
 
 impl Classes {
-    /// The pairs, in the order the compiler wrote them. Last slot wins.
-    ///
-    /// Reading them is not minting one: a program still cannot build a
-    /// `Classes`. `ui/node`'s `describe` needs this to put the classes in a
-    /// scene.
+    /// Returns the extracted `(conflictSlot, className)` pairs in order, where the last entry per slot wins.
     export fn pairs(self): [(Int, Str)] {
         self.0
     }
 }
 
-/// `Extracted` for `pairs`. The compiler hands this to `ui/style/classify`,
-/// which can't write a `Classes` itself.
+// Helper for `ui/style/classify` to construct `Style::Extracted`.
 fn extracted(pairs: [(Int, Str)]): Style {
     .Extracted(Classes(pairs))
 }
 
-/// One appearance property, or a group, a condition, or a computation over
-/// them.
+/// Appearance property, group, condition, or reactive style computation.
 export enum Style {
-    /// Several properties as one value. Composition, with no allocator: an array
-    /// literal is fixed-size construction.
+    /// Groups multiple styles into one value.
     Group([Style]),
-    /// Styles that apply only while the element is in a given state — hovered,
-    /// focused, pressed. A pseudo-class in the stylesheet, so it costs nothing
-    /// at run time and a mouse move writes no signal.
+    /// Applies styles while the element is in `state` (such as hover or focus).
     ///
-    /// Statically known or rejected: `:hover` has no inline form.
-    ///
-    /// One state at a time. An `On` inside an `On` keeps the innermost, because
-    /// this vocabulary has no way to name two pseudo-classes at once. An `On`
-    /// inside an `At` is both, and that is the useful nesting.
+    /// Must be statically known; nested `On` keeps only the innermost state.
     On(State, [Style]),
-    /// Styles that apply only from a given screen width upwards. Mobile-first: a
-    /// larger breakpoint overrides a smaller one, and the styles outside any `At`
-    /// belong to the smallest screen.
+    /// Applies styles at or above the `Screen` breakpoint (mobile-first).
     ///
-    /// Statically known or rejected: a media query has no inline form. `When`
-    /// inside `At` is fine; `Computed` inside it is not.
+    /// Must be statically known; `Computed` is not allowed inside `At`.
     At(Screen, [Style]),
-    /// One of two style lists, chosen by something that can change. Both lists
-    /// get extracted into the stylesheet, and the runtime swaps between two
-    /// precomputed class strings.
+    /// Switches between two static style lists based on a reactive `Prop<Bool>`.
     When(Prop<Bool>, [Style], [Style]),
-    /// Styles derived from whatever the closure reads. Applied inline and
-    /// re-serialised on every change, never in the stylesheet, so it is the last
-    /// resort rather than the first.
+    /// Computes inline styles reactively from signals.
     Computed(fn(Scope) => [Style]),
-    /// **Compiler-produced, and the one variant a program cannot write.** Holds
-    /// the pairs a static style was extracted into: a conflict slot, and the name
-    /// of a class that is already in the stylesheet. Last slot wins.
-    ///
-    /// Its payload is a `Classes`, whose field is private, so a class name
-    /// reaches an element only by having been emitted.
+    /// Compiler-produced extracted stylesheet classes.
     Extracted(Classes),
 
-    /// How this container arranges its children.
+    /// Sets how this container arranges its children.
     Layout(Layout),
-    /// Where the children sit along the axis the layout runs along.
+    /// Aligns children along the main axis.
     AlignMain(Align),
-    /// Where the children sit across that axis. The three distributions —
-    /// `SpaceBetween`, `SpaceAround`, `SpaceEvenly` — have no cross-axis
-    /// meaning and resolve to `Stretch`, the way a browser drops the invalid
-    /// declaration and falls back to it.
+    /// Aligns children along the cross axis (`Space*` variants resolve to `Stretch`).
     AlignCross(Align),
-    /// Where this child sits across its parent's main axis, overriding the
-    /// parent's `AlignCross` for it alone. A distribution resolves to
-    /// `Stretch`, as it does for `AlignCross`.
+    /// Overrides the parent's `AlignCross` for this child (`Space*` variants resolve to `Stretch`).
     AlignSelf(Align),
-    /// Whether children that do not fit start a new line.
+    /// Controls whether overflowing children wrap to a new line.
     Wrap(Bool),
-    /// Which way this container scrolls when its content is larger than it is.
-    /// It cuts what it holds the way `Clip` does.
+    /// Enables scrolling along `Axis`, clipping overflow.
     Scroll(Axis),
-    /// How much of the leftover space along the main axis this child takes,
-    /// relative to its siblings. `0` is "none of it".
+    /// Share of extra main-axis space this child takes (`0` disables growing).
     Grow(Int),
-    /// How much this child gives up when there is not enough room, relative to
-    /// its siblings. `0` is "none of it", which is how a sidebar keeps its width.
+    /// Share of overflow this child shrinks by (`0` prevents shrinking).
     Shrink(Int),
-    /// How many grid tracks this child covers. Zero or less covers one.
+    /// Number of grid tracks this child spans (values `<= 0` span one track).
     Span(Int),
-    /// Fixes one edge of a child at a distance, taking it out of the flow. Two
-    /// `Pin`s naming different edges compose. The distance is measured from the
-    /// nearest ancestor with a `Position`, or from the page.
-    ///
-    /// A pin is all an element needs to leave the flow, and a `Position` beside
-    /// it wins: `.Position(.PinViewport)` with four pins is an overlay held to
-    /// the viewport's edges.
+    /// Pins one edge at a distance from the nearest positioned ancestor or viewport, taking the child out of flow.
     Pin(Edge, Length),
-    /// How this element relates to the flow — and, declared after `Pin` so it
-    /// wins, what a pinned child gets measured against.
+    /// Sets positioning behavior and establishes a containing block for pinned children.
     Position(Position),
 
-    /// The space between children, both ways.
+    /// Space between children on both axes.
     Gap(Length),
-    /// The space between children along the text direction.
+    /// Horizontal space between children.
     GapX(Length),
-    /// The space between children down the page.
+    /// Vertical space between children.
     GapY(Length),
-    /// Space inside every edge.
+    /// Inner padding on all edges.
     Padding(Length),
-    /// Space inside the two edges the text direction runs along.
+    /// Inner padding on the start and end edges.
     PaddingX(Length),
-    /// Space inside the top and bottom edges.
+    /// Inner padding on the top and bottom edges.
     PaddingY(Length),
-    /// Space inside one edge. Two `PaddingEdge`s naming different edges
-    /// compose.
+    /// Inner padding on a single edge.
     PaddingEdge(Edge, Length),
 
-    /// How wide.
+    /// Element width.
     Width(Length),
-    /// How tall.
+    /// Element height.
     Height(Length),
-    /// No narrower than this.
+    /// Minimum width.
     MinWidth(Length),
-    /// No wider than this.
+    /// Maximum width.
     MaxWidth(Length),
-    /// No shorter than this.
+    /// Minimum height.
     MinHeight(Length),
-    /// No taller than this.
+    /// Maximum height.
     MaxHeight(Length),
-    /// Width divided by height, for an element that should keep its proportions
-    /// as it resizes. `1.0` is a square.
+    /// Width-to-height ratio (`1.0` is a square).
     AspectRatio(Float),
 
-    /// What is painted behind the content.
+    /// Background color.
     Background(Color),
-    /// What the text is painted in.
+    /// Text color.
     Foreground(Color),
-    /// How thick the border is. A width on its own draws a solid border,
-    /// because a border nobody can see is not what asking for one means.
-    /// `BorderStyle` is declared after it and overrides that. A percentage,
-    /// `Auto`, `Full` or a negative length isn't a width, so it draws no border.
+    /// Border thickness on all edges, drawing a solid border unless overridden by `BorderStyle`.
+    ///
+    /// Percentages, `Auto`, `Full`, and negative lengths draw no border.
     BorderWidth(Length),
-    /// How thick the border is on one edge. A row's rule, a submenu's guide
-    /// line, a divider under a header: one edge of a box rather than a box of
-    /// its own. Two `BorderEdge`s naming different edges compose, and each
-    /// draws a solid line the way `BorderWidth` does.
-    ///
-    /// `BorderColor` stays whole-box: a border painted two colours is a
-    /// picture, not a property.
+    /// Solid border thickness on a single edge.
     BorderEdge(Edge, Length),
-    /// What colour the border is. A border with no colour draws in the
-    /// foreground colour, which is what every other toolkit does.
+    /// Border color (defaults to `Foreground`).
     BorderColor(Color),
-    /// What the border is drawn like.
+    /// Border line style.
     BorderStyle(BorderStyle),
-    /// How rounded the corners are. A `Full` is a pill on any box, the way
-    /// Tailwind's `rounded-full` is. A `Percent` is a share of the width across
-    /// and of the height down, so a percentage on a box wider than it is tall
-    /// rounds to an ellipse rather than a circle.
+    /// Corner radius (`Full` makes a pill; `Percent` is relative to box width and height).
     Radius(Length),
-    /// How rounded one corner is. Two `RadiusCorner`s naming different corners
-    /// compose, which is how a caller that knows where a child sits — the
-    /// middle button of a joined group — squares the side that meets its
-    /// neighbour. A `Full` corner rounds the way a `Full` radius does.
+    /// Corner radius for a single corner.
     RadiusCorner(Corner, Length),
-    /// How opaque the whole element is, `0.0` to `1.0`, content included.
+    /// Element opacity from `0.0` to `1.0`.
     Opacity(Float),
-    /// A shadow cast by this element.
+    /// Single box shadow.
     Shadow(Shadow),
-    /// Several shadows at once, the first written painted over the ones after
-    /// it. Every elevation worth having is two layers — a wide soft one, and a
-    /// tight one that keeps the near edge crisp — and a focus ring is a third
-    /// beside them.
-    ///
-    /// It shares `Shadow`'s conflict slot, so the last of the two written is
-    /// the element's shadow and the other is gone. Reach for `Shadow` when
-    /// there is one layer.
+    /// Multiple box shadows painted first-on-top; replaces `Shadow`.
     Shadows([Shadow]),
 
-    /// Which family the text is set in.
+    /// Font family.
     FontFamily(FontFamily),
-    /// How large the text is.
+    /// Font size.
     FontSize(Length),
-    /// How heavy the text is.
+    /// Font weight.
     FontWeight(Weight),
-    /// Whether the text slants.
+    /// Italic text toggle.
     Italic(Bool),
-    /// The distance between baselines, as a multiple of the text size. `1.5` is
-    /// the usual body setting.
+    /// Line height as a multiple of font size.
     LineHeight(Float),
-    /// Extra space between letters. Negative tightens.
+    /// Extra spacing between characters (negative tightens).
     LetterSpacing(Length),
-    /// Where the text sits in its line box. The three `Space*` distributions and
-    /// `Stretch` all mean *justified*, which is the nearest thing text has to
-    /// distributing leftover room.
+    /// Horizontal text alignment (`Space*` and `Stretch` justify text).
     TextAlign(Align),
-    /// Whether the text is re-cased for display. The text itself does not
-    /// change, so what a reader copies out and what a screen reader announces
-    /// are what was written.
+    /// Visual text casing without changing copied or screen-reader text.
     TextCase(TextCase),
-    /// A line drawn through or under the text.
+    /// Text decoration line.
     TextLine(TextLine),
-    /// How the text breaks across lines.
+    /// Line-wrapping behavior.
     TextWrap(TextWrap),
-    /// Show at most this many lines and end the last one with an ellipsis. Zero
-    /// means no limit.
+    /// Clamps text to at most this many lines with an ellipsis (`0` disables clamping).
     Truncate(Int),
 
-    /// What the pointer looks like over this element.
+    /// Mouse cursor shown over this element.
     Cursor(Cursor),
 
-    /// What marks each item of a list region. Nothing marks one unless this
-    /// asks for it — the role is what a reader is told, and a browser's disc
-    /// is styling nobody asked for. A mark hangs outside the item, so give the
-    /// list `PaddingEdge(.Start, ...)` and the marks sit in it.
+    /// List item marker (hangs outside the item; add start padding to make room).
     ListMarker(ListMarker),
 
-    /// How far past one of its parent's edges a child reaches.
+    /// Extends a child outward past its parent's edge using a negative margin.
     ///
-    /// The container still owns the space between its children — this is the
-    /// way *out* of the box one put a child in, and the only one. A hairline
-    /// that runs from edge to edge of a padded menu asks for `.Bleed(.Start,
-    /// space)` and `.Bleed(.End, space)`; an avatar laid over the one before it
-    /// asks for `.Bleed(.Start, ...)` on every avatar but the first.
-    ///
-    /// The length is a distance outwards, so `.Bleed(.Start, .Px(8))` starts
-    /// eight pixels before its parent's content does and overlaps whatever is
-    /// there. Two `Bleed`s naming different edges compose. `.Auto` and a
-    /// negative length bleed nothing: inward is a margin, and a margin is what
-    /// this vocabulary leaves to the container.
-    ///
-    /// Declared down here because it is the only property that writes a margin,
-    /// so there is nothing for its position in the sheet to resolve against.
+    /// `Auto` and negative lengths have no effect.
     Bleed(Edge, Length),
 
-    /// Shifts this element after it has been laid out: along the text
-    /// direction first, then down the page. Nothing around it moves, which is
-    /// what a press wants — `On(.Active, [.Translate(.Px(0), .Px(1))])` is the
-    /// pixel every button in a design system sinks by, and a padding would
-    /// reflow the row instead. A percentage is of the element's own size.
-    ///
-    /// Down here for `Bleed`'s reason: it is the only property that writes a
-    /// transform, so its position in the sheet resolves nothing either.
+    /// Translates the element visually by `(x, y)` without affecting layout (`Percent` is relative to the element's size).
     Translate(Length, Length),
 
-    /// Whether content outside this element's box is painted.
+    /// Clips overflow to the element's box without making it scrollable.
     ///
-    /// `.Clip(true)` cuts a child to its parent's box, corners included, which
-    /// is how a card holds a full-bleed picture without the picture squaring
-    /// the card's radius off. Nothing here becomes scrollable: `Scroll` is the
-    /// property that says content can be reached by scrolling to it, and this
-    /// one says it is not painted at all.
-    ///
-    /// A pinned box inside is cut only when the box it's measured from is this
-    /// one or inside it, as in a browser.
-    ///
-    /// `.Clip(false)` declares nothing: it is the absence of a clip, so a
-    /// `Scroll` beside it still scrolls, and in a state or at a breakpoint it
-    /// doesn't undo a `.Clip(true)`. `.Clip(true)` is declared after `Scroll`,
-    /// which writes the same declaration, so an element carrying both is
-    /// clipped.
+    /// `.Clip(false)` emits no declaration and does not override `.Clip(true)` or `Scroll`.
     Clip(Bool),
 
-    /// Whether the pointer passes through this element to whatever is behind
-    /// it.
-    ///
-    /// It follows the platform's own inheritance: a subtree opts out and a
-    /// child opts back in. A toaster dock pinned across the viewport asks for
-    /// `.Passthrough(true)` so the page under it still answers a press, and
-    /// each toast in it asks for `.Passthrough(false)`. An icon inside a button
-    /// asks for `.Passthrough(true)` so the press lands on the button rather
-    /// than on the glyph.
-    ///
-    /// What the pointer *looks* like is `Cursor`, which is a different
-    /// question: an element can refuse the pointer and still name a cursor,
-    /// and the cursor is then whatever is behind it.
+    /// Lets pointer events pass through this element when `true`; children can opt back in with `false`.
     Passthrough(Bool),
 
-    /// How far the page behind this element is blurred, so a modal scrim
-    /// separates its panel from the page by softening it rather than by hiding
-    /// it under a heavy wash. A tenth of black over a blurred page is the
-    /// separation a dialog wants; a half of black over a sharp one is the
-    /// heavier thing a scrim reaches for without this.
-    ///
-    /// It is `backdrop-filter: blur()`: only what is already painted behind the
-    /// box is blurred, and the box's own background and content paint over the
-    /// blur untouched. Blur is the whole of it — a backdrop that also shifts
-    /// hue or drops saturation is a picture, not a property, so there is no
-    /// general filter here.
-    ///
-    /// The length is the blur radius, so `.Px(0)` blurs nothing. A length that
-    /// follows the reader — `.Rem` or `.Em` — makes a radius that grows with
-    /// the text; `.Percent`, `.Auto` and `.Full` name no radius a blur can use.
+    /// Blurs content painted behind this element by the given radius (`Percent`, `Auto`, and `Full` are ignored).
     BackdropBlur(Length),
 
-    /// What the text insertion caret is painted in.
-    ///
-    /// On its own the caret is whatever `Foreground` is, because the web's
-    /// `caret-color` defaults to the text colour — so a field whose text is
-    /// `.Transparent`, which is how a syntax-highlighted mirror is drawn under
-    /// an `<input>`, has a transparent, invisible caret. This names the caret
-    /// on its own, so the text can go transparent and the caret stay visible.
-    /// A `Token` like every other colour here.
+    /// Color of the text insertion caret (defaults to `Foreground`).
     CaretColor(Color),
 
-    /// Hidden from sight, kept in the tree. The element paints nothing and
-    /// takes no space, but stays where it was written, so its text still
-    /// counts towards the accessible name of what holds it. This is the
-    /// "sr-only" technique: a caption a structure editor pins outside its
-    /// scroll box can be silenced for a reader who sees the layout while it
-    /// still names the field for one who does not, without drawing a second
-    /// copy over the page (#188).
-    ///
-    /// The mirror image of `Passthrough`, which opts an element out of the
-    /// pointer while it stays in sight; this opts it out of sight while it
-    /// stays in the tree.
+    /// Hides the element visually while keeping it in the accessibility tree.
     VisuallyHidden,
 
-    /// How this element moves, forever. A loading placeholder pulses and a
-    /// busy indicator spins:
+    /// Runs a continuous CSS animation (paused when reduce-motion is enabled or in snapshots).
     ///
     /// ```buri
     /// from "ui/node" import * as ui;
@@ -392,22 +189,9 @@ export enum Style {
     ///     })
     /// }
     /// ```
-    ///
-    /// Meaning stays with the node: a spinner is an indeterminate `progress`,
-    /// and the animation is only how it is drawn.
-    ///
-    /// When the platform's reduce-motion setting is on, the element is drawn
-    /// still. A snapshot draws it still too. Each variant is a fixed class and
-    /// a fixed set of keyframes in the stylesheet, so nothing runs per frame in
-    /// the program, and `Computed` is the wrong tool for a loop that never ends.
-    ///
-    /// The set is closed. A variant is added when a component needs one.
     Animation(Animation),
 
-    /// Whether the element is taken out of the page. A removed element takes
-    /// no space, paints nothing, and isn't reached by Tab or by a screen
-    /// reader, and nor is anything inside it. `false` puts it back with the
-    /// display its `Layout` or its kind gives it.
+    /// Removes the element from layout, painting, tab order, and screen readers when `true`.
     ///
     /// ```buri
     /// from "ui/node" import * as ui;
@@ -432,14 +216,8 @@ export enum Style {
     ///     })
     /// }
     /// ```
-    ///
-    /// `VisuallyHidden` is the other way to hide something: it keeps the
-    /// element for a screen reader. A `Removed` the compiler can't evaluate is
-    /// written inline, so an `At` can't put back what it removes.
     Removed(Bool),
-    /// Whether every digit takes the same width. `.Tabular` lines numbers up
-    /// in a column and keeps a changing number still; `.Proportional` fits
-    /// each digit to its shape. Inherited, like the other text styles.
+    /// Controls whether digits use uniform width (`.Tabular`) or proportional width (`.Proportional`).
     ///
     /// ```buri
     /// from "ui/node" import * as ui;
@@ -456,9 +234,7 @@ export enum Style {
     /// }
     /// ```
     Figures(Figures),
-    /// Whether a `Scroll` box hands the rest of a scroll to the page once it
-    /// reaches its end. `.Contain` keeps it, so a side rail scrolls to its
-    /// bottom while the page behind it stays still.
+    /// Controls whether a `Scroll` container chains scroll overflow to ancestor containers.
     ///
     /// ```buri
     /// from "ui/node" import * as ui;
@@ -472,11 +248,7 @@ export enum Style {
     /// }
     /// ```
     Overscroll(Overscroll),
-    /// Where this child of a stack or a grid is placed among its siblings:
-    /// lowest first, and siblings of one order in the tree's order. `0` is
-    /// the default, and a negative order goes ahead of it. The tree's order
-    /// stays what a screen reader and the tab ring read; only the layout
-    /// and the paint move.
+    /// Sets visual flex/grid order among siblings (default `0`, lowest first) without changing DOM or tab order.
     ///
     /// ```buri
     /// from "ui/node" import * as ui;
@@ -497,8 +269,7 @@ export enum Style {
     /// }
     /// ```
     Order(Int),
-    /// Where a `PinAnchor` panel goes when it doesn't fit where its pins put
-    /// it: mirrored to the other side of its anchor, if it fits there.
+    /// Flips a `PinAnchor` panel to the opposite side of its anchor if it overflows the viewport.
     ///
     /// ```buri
     /// from "ui/node" import * as ui;
@@ -517,22 +288,12 @@ export enum Style {
     ///     })
     /// }
     /// ```
-    ///
-    /// The panel flips only on an axis pinned at one edge, and only when the
-    /// whole of it fits on the other side. A percentage size along such an
-    /// axis is of the room on that side of the anchor, not of the anchor, so a
-    /// panel as wide as its anchor pins both side edges.
     Fallback(Fallback),
-    /// No larger, along `axis`, than the room the viewport leaves on the side
-    /// of its anchor a `PinAnchor` panel hangs on. Add `Scroll` to reach what
-    /// it cuts. It takes the place of a `MaxHeight` or `MaxWidth` beside it.
+    /// Constrains a `PinAnchor` panel along `axis` to the remaining viewport space on its anchored side.
     ///
-    /// With a `Fallback`, the panel opens on whichever side has more room.
-    /// Percentages along an axis pinned at one edge measure the room, as they
-    /// do under a `Fallback`.
+    /// Replaces `MaxWidth` or `MaxHeight`; with `Fallback`, picks the side with more room.
     FitRoom(Axis),
-    /// Slides a `PinAnchor` panel along `axis`, just far enough to keep it on
-    /// the page, when its pins would put it past an edge.
+    /// Shifts a `PinAnchor` panel along `axis` to keep it inside the viewport.
     ///
     /// ```buri
     /// from "ui/node" import * as ui;
@@ -551,120 +312,91 @@ export enum Style {
     ///     })
     /// }
     /// ```
-    ///
-    /// A panel wider or taller than the page sits at its start edge. Shifting
-    /// along the axis the panel hangs on slides it over its anchor.
     Shift(Axis),
 }
 
-/// Where a `PinAnchor` panel tries next when it doesn't fit.
+/// Flip direction for a `PinAnchor` panel when it does not fit.
 export enum Fallback {
-    /// Above its anchor instead of below, or below instead of above.
+    /// Flip across the block (vertical) axis.
     FlipBlock,
-    /// Past the other side edge of its anchor: a panel held to the anchor's
-    /// start edge is held to its end edge instead.
+    /// Flip across the inline (horizontal) axis.
     FlipInline,
-    /// Flipped down the page, then across it, then both, whichever fits first.
+    /// Try flipping block, then inline, then both.
     FlipBoth,
 }
 
-/// How an element moves. Each one runs forever.
+/// Looping CSS animation preset.
 export enum Animation {
-    /// Fades out to half and back, every two seconds.
+    /// Fades to half opacity and back every two seconds.
     Pulse,
-    /// Turns a full circle, every second.
+    /// Rotates 360 degrees every second.
     Spin,
 }
 
-/// How a container arranges its children.
-///
-/// `Column` is the default, because a document is a column: a container with
-/// no `Layout` stacks its children downwards.
+/// Container layout mode (`Column` is the default).
 export enum Layout {
-    /// Children run down the page.
+    /// Stacks children vertically.
     Column,
-    /// Children run along it.
+    /// Places children horizontally.
     Row,
-    /// Children run down the page, painted last to first. The order stays the
-    /// caller's — it is what a screen reader and the tab ring read — and only
-    /// the paint reverses.
+    /// Stacks children vertically in reverse visual order (keeping DOM and tab order).
     ColumnReverse,
-    /// Children run along the page, painted last to first, on the same terms.
+    /// Places children horizontally in reverse visual order (keeping DOM and tab order).
     RowReverse,
-    /// Children fill named columns, left to right, wrapping into rows.
+    /// Places children in grid columns, wrapping into rows.
     Grid([Track]),
-    /// Children share one space, later ones over earlier ones. There is no
-    /// depth number to get wrong: they stack in the order you write them.
+    /// Overlays children in the same space, later children on top.
     Layers,
-    /// Children run along the page and onto the next line when one fills, the
-    /// way words do. A caller's `Layout` replaces the wrap along with the row.
+    /// Places children inline and wraps them across lines.
     Flow,
 }
 
-/// One column of a `Grid`.
+/// Column definition for `Layout::Grid`.
 export enum Track {
-    /// A share of the leftover room. Two `Fraction(1)`s split it evenly; a
-    /// `Fraction(2)` beside a `Fraction(1)` takes twice as much.
+    /// Proportional share of remaining space.
     Fraction(Int),
-    /// Exactly this wide.
+    /// Fixed column width.
     Fixed(Length),
-    /// As wide as its content needs.
+    /// Sized to content.
     Auto,
 }
 
-/// A distance. A property given one it can't take uses the nearest it can:
-/// a negative padding or size is zero, and `.Auto` in a padding, a translate
-/// or a shadow is none.
+/// Length value; unsupported variants fall back to `0` or none depending on the property.
 export enum Length {
     /// Device-independent pixels.
     Px(Int),
-    /// Multiples of the root text size, so it follows a reader who has made
-    /// text larger.
+    /// Multiples of the root font size.
     Rem(Float),
-    /// Multiples of *this element's* text size, so it follows whatever the
-    /// element is set at rather than the root. Tracking is the reason it
-    /// exists: tracking that does not scale with the text is the wrong
-    /// tracking at every other size.
+    /// Multiples of this element's font size.
     Em(Float),
-    /// A fraction of the containing space, as a percentage.
+    /// Percentage of the reference dimension.
     Percent(Float),
-    /// Whatever the content needs.
+    /// Content-driven size.
     Auto,
-    /// All of the containing space.
+    /// `100%` of the containing space.
     Full,
 }
 
-/// A colour.
+/// Color value.
 export enum Color {
-    /// Red, green and blue, each 0-255.
+    /// RGB channels (`0` to `255`).
     Rgb(Int, Int, Int),
-    /// Red, green and blue, and how opaque, 0.0 to 1.0.
+    /// RGBA channels (`0` to `255`, opacity `0.0` to `1.0`).
     Rgba(Int, Int, Int, Float),
-    /// One package's design token: a name whose value the app decides at mount.
-    ///
-    /// A token in the static tier is a custom property — `var(--cardlib-surface)`
-    /// — so an element carries the same class whatever the token turns out to
-    /// be worth, and switching a theme changes no class at all. A `Theme`
-    /// (`ui/theme`) says what each name resolves to.
+    /// Design token resolved at mount by `ui/theme` via a CSS custom property.
     Token(TokenReference),
-    /// Nothing is painted, and whatever is behind shows through.
+    /// Fully transparent.
     Transparent,
-    /// Whatever the containing element uses.
+    /// Inherits the parent's color.
     Inherit,
-    /// A design token at a fraction of its opacity, which is what `alpha`
-    /// answers for a token.
-    ///
-    /// Nothing knows what a token is worth until a theme is installed, so the
-    /// fade cannot be done here: it lowers to `color-mix(in srgb,
-    /// var(--pkg-name) 50%, transparent)` and the token stays a token. It is
-    /// **last** in this enum because the order is the tag the runtime reads,
-    /// and the five above it were already numbered.
+    /// Design token scaled to a fraction of its opacity (emitted via `color-mix`).
     Faded(TokenReference, Float),
 }
 
 impl Color {
-    /// The same colour, at `a` of its opacity — `0.0` is invisible and `1.0`
-    /// is unchanged.
+    /// Returns this color at opacity `a` (`0.0` to `1.0`).
+    ///
+    /// Keeps `Token` values theme-aware via `color-mix`, leaves `Transparent` and `Inherit` unchanged, and rejects out-of-range static values (`alpha-out-of-range`).
     ///
     /// ```buri
     /// from "ui/style" import * as style;
@@ -672,20 +404,6 @@ impl Color {
     ///
     /// export let halo: Style = .BorderColor(style.token("ui", "ring").alpha(0.5));
     /// ```
-    ///
-    /// A colour written out fades to a plain `Rgba`, because its channels are
-    /// known. A token cannot be blended until a theme says what it is worth,
-    /// so it stays a token inside a `color-mix` and follows the theme the way
-    /// every other `var()` does — which is what saves a design system from
-    /// minting `--ring-soft` beside `--ring` and hand-blending the pair in
-    /// every theme.
-    ///
-    /// `Transparent` and `Inherit` answer themselves. Neither names a colour
-    /// there is anything to fade.
-    ///
-    /// The fraction is `0.0` to `1.0`, and the extractor refuses anything else
-    /// (`alpha-out-of-range`). One only known at run time is clamped to that
-    /// range.
     export fn alpha(self, a: Float): Color {
         match (self) {
             .Rgb(r, g, b) => .Rgba(r, g, b, a),
@@ -698,312 +416,246 @@ impl Color {
     }
 }
 
-/// An opaque name for one package's design token: the package it belongs to,
-/// and the token's own name inside that package.
-///
-/// Its fields are private, so `token` below is the only way to make one and a
-/// `Theme` is the only way to say what one is worth. A library styles itself
-/// against its own closed enum, and only a reference crosses the boundary.
+/// Opaque design token identifier pairing a package `namespace` and token `name`.
 export struct TokenReference(Str, Str);
 
 impl TokenReference {
-    /// The package the token belongs to.
-    ///
-    /// With `name` below, this is the custom property `--namespace-name`.
+    /// Returns the package namespace used in `--namespace-name`.
     export fn namespace(self): Str {
         self.0
     }
 
-    /// The token's own name inside that package.
+    /// Returns the token name inside its namespace.
     export fn name(self): Str {
         self.1
     }
 }
 
-/// The colour a design token names.
-///
-/// This is the constructor a package builds its token vocabulary on. A package
-/// declares `enum Token { Surface, OnSurface }` and an `impl Token` whose
-/// `color` answers `style.token("cardlib", "surface")` for each variant.
-///
-/// `namespace` is the package the token belongs to and `name` is its own name.
-/// Together they become the custom property `--namespace-name`, so a library's
-/// tokens can never collide with an app's. Keep both to plain letters and
-/// digits: a name with anything else still works, but the class the compiler
-/// derives from it falls back to a digest.
+/// Creates a design-token `Color` lowering to `--namespace-name`.
 export fn token(namespace: Str, name: Str): Color {
     .Token(TokenReference(namespace, name))
 }
 
-/// Where something sits along an axis.
-///
-/// The three `Space*` values distribute the *leftover* room between children
-/// and mean nothing for a single one.
+/// Alignment along an axis.
 export enum Align {
-    /// Where the axis begins.
+    /// Aligns to the start of the axis.
     Start,
-    /// The middle.
+    /// Centers along the axis.
     Center,
-    /// Where the axis ends.
+    /// Aligns to the end of the axis.
     End,
-    /// Filling the axis.
+    /// Stretches to fill the axis.
     Stretch,
-    /// The leftover room divided between the children, none at either end.
+    /// Distributes extra space evenly between children.
     SpaceBetween,
-    /// The leftover room divided around the children, half of a share at each
-    /// end.
+    /// Distributes extra space around children with half-shares at the ends.
     SpaceAround,
-    /// The leftover room divided evenly, including at the ends.
+    /// Distributes extra space evenly between children and at the ends.
     SpaceEvenly,
 }
 
-/// One direction, or both.
+/// Horizontal, vertical, or both axes.
 export enum Axis {
-    /// The direction the text runs.
+    /// Inline (text) axis.
     X,
-    /// Down the page.
+    /// Block (vertical) axis.
     Y,
-    /// Both of them.
+    /// Both axes.
     Both,
 }
 
-/// One edge of a box, named by where it is in the reading order rather than by
-/// where it is on the screen, so a right-to-left page comes out right by
-/// construction.
+/// Logical box edge in reading order.
 export enum Edge {
-    /// The top.
+    /// Top edge.
     Top,
-    /// The bottom.
+    /// Bottom edge.
     Bottom,
-    /// Where the text begins: the left edge in English, the right in Arabic.
+    /// Inline start edge (left in LTR, right in RTL).
     Start,
-    /// Where the text ends.
+    /// Inline end edge (right in LTR, left in RTL).
     End,
 }
 
-/// One corner of a box, named by the two edges that meet at it, in the reading
-/// order rather than on the screen, so a right-to-left page comes out right by
-/// construction.
+/// Logical box corner in reading order.
 export enum Corner {
-    /// Where the top meets the start of the text.
+    /// Top and inline-start corner.
     TopStart,
-    /// Where the top meets the end.
+    /// Top and inline-end corner.
     TopEnd,
-    /// Where the bottom meets the start.
+    /// Bottom and inline-start corner.
     BottomStart,
-    /// Where the bottom meets the end.
+    /// Bottom and inline-end corner.
     BottomEnd,
 }
 
-/// A screen size, from this width upwards.
-///
-/// Closed names rather than numbers, so a library's breakpoints and an app's
-/// are the same four and compose. The widths are 40, 48, 64 and 80 rem, which
-/// follow the reader's text size rather than the device's pixels.
+/// Mobile-first screen width breakpoint (`40`, `48`, `64`, and `80rem`).
 export enum Screen {
-    /// From 40rem up — a large phone held sideways, and everything above it.
+    /// `40rem` and up.
     Small,
-    /// From 48rem up — a tablet.
+    /// `48rem` and up.
     Medium,
-    /// From 64rem up — a laptop.
+    /// `64rem` and up.
     Large,
-    /// From 80rem up — a desktop display.
+    /// `80rem` and up.
     ExtraLarge,
 }
 
-/// A state an element can be in, which the platform tracks so a program does
-/// not have to.
-///
-/// This is why hover is not an event. A pseudo-class costs nothing, survives
-/// into an email's `<style>` block, and maps to a native pressed or focused
-/// trait.
+/// Interactive or form pseudo-class state for `Style::On`.
 export enum State {
-    /// A pointer is over it.
+    /// Pointer hovers over the element.
     Hover,
-    /// It has the keyboard's attention, and the platform judged that showing so
-    /// is useful — `:focus-visible`, so a mouse press draws no focus ring.
+    /// Element has visible keyboard focus (`:focus-visible`).
     Focus,
-    /// Something inside it has the keyboard. What an input group is: the
-    /// wrapper owns the hairline and the ring, and the control inside it is
-    /// bare. A container is never itself focus-visible, so `Focus` is no
-    /// substitute.
+    /// A descendant has focus (`:focus-within`).
     FocusWithin,
-    /// It is being pressed right now.
+    /// Element is actively pressed.
     Active,
-    /// It refuses input.
+    /// Element is disabled.
     Disabled,
-    /// It is a toggle and it is on.
+    /// Toggle or checkbox is checked.
     Checked,
-    /// It is failing validation. A `field` and a `toggle` take an `invalid`
-    /// that puts them in it, and that is the only way in: the platform is told
-    /// as well as shown, so a reader hears "invalid" and sees the ring.
+    /// Form control is marked invalid.
     Invalid,
 }
 
-/// How an element relates to the flow of the page.
+/// Positioning mode for an element.
 export enum Position {
-    /// In the flow, and the origin anything pinned inside it is measured from.
+    /// Normal document flow and containing block for pinned descendants.
     Flow,
-    /// In the flow until it would scroll out of view, and then held at the edge.
+    /// Scrolls in flow until reaching its pinned edge, then sticks.
     Sticky,
-    /// Out of the flow and fixed to the viewport, so scrolling does not move it.
-    /// Inside a box with a `Translate` or a `BackdropBlur`, it is measured from
-    /// the nearest such box instead, as in a browser.
+    /// Fixed to the viewport (or nearest ancestor with `Translate` or `BackdropBlur`).
     PinViewport,
-    /// Placed against the nearest `Flow` ancestor the way a `Pin` is, but
-    /// over the whole page and out of every ancestor's clip. A menu, listbox
-    /// or popover pinned to its trigger hangs below it, over every box after
-    /// it, even inside a `Scroll` box or a dialog. `PinViewport` leaves the
-    /// clip too, but sticks to the viewport. In an axis with no `Pin`, the
-    /// panel sits centred on the anchor. With no `Flow` ancestor, it is
-    /// measured from the viewport.
+    /// Anchored to the nearest `Flow` ancestor (or viewport) above ancestor clips.
     PinAnchor,
 }
 
-/// How heavy text is.
-///
-/// Named rather than numeric, because a name is what a font family actually
-/// has.
+/// Font weight.
 export enum Weight {
-    /// Body text.
+    /// Normal body weight.
     Regular,
-    /// A little heavier than body text.
+    /// Medium weight.
     Medium,
-    /// Heavier again — the usual weight for a heading.
+    /// Semibold weight.
     Semibold,
-    /// The heaviest of the four.
+    /// Bold weight.
     Bold,
 }
 
-/// Which kind of letterform.
-///
-/// The three unnamed families resolve to whatever the platform's own interface
-/// font is, so an app that names none of them looks native everywhere.
+/// Font family.
 export enum FontFamily {
-    /// The platform's interface face.
+    /// Platform sans-serif font.
     Sans,
-    /// A face with serifs, for long reading.
+    /// Platform serif font.
     Serif,
-    /// A fixed-pitch face, for code and figures that must line up.
+    /// Platform monospace font.
     Mono,
-    /// A face by name, with the generic family it was given behind it for a
-    /// reader who doesn't have the face: `.Named("Source Serif 4", .Serif)`.
+    /// Named font face with a generic fallback.
     Named(Str, GenericFamily),
 }
 
-/// The generic family behind a named face, which a reader without that face
-/// sees instead.
+/// Generic fallback font family for `FontFamily::Named`.
 export enum GenericFamily {
-    /// The platform's interface face.
+    /// Sans-serif fallback.
     Sans,
-    /// A face with serifs.
+    /// Serif fallback.
     Serif,
-    /// A fixed-pitch face.
+    /// Monospace fallback.
     Mono,
 }
 
-/// What a border is drawn like.
+/// Border line style.
 export enum BorderStyle {
-    /// No border at all, whatever its width.
+    /// No border.
     None,
-    /// One unbroken line.
+    /// Solid line.
     Solid,
-    /// A broken line.
+    /// Dashed line.
     Dashed,
 }
 
-/// Whether text is re-cased for display.
+/// Visual text casing transform.
 export enum TextCase {
-    /// However it was written.
+    /// Original casing.
     AsWritten,
-    /// ALL CAPITALS.
+    /// All uppercase.
     Upper,
-    /// all lower case.
+    /// All lowercase.
     Lower,
-    /// The First Letter Of Each Word.
+    /// Capitalize each word.
     Capitalize,
 }
 
-/// How wide each digit is.
+/// Numeric glyph width style.
 export enum Figures {
-    /// Each digit as wide as its shape: a `1` is narrower than an `8`.
+    /// Proportional digit widths.
     Proportional,
-    /// Every digit as wide as every other, so numbers line up.
+    /// Uniform digit widths for aligned columns.
     Tabular,
 }
 
-/// What a scroll box does with a scroll that reaches its end.
+/// Scroll-chaining behavior at container boundaries.
 export enum Overscroll {
-    /// Hands it on to the box around it, and in the end to the page.
+    /// Passes remaining scroll to ancestor containers.
     Chain,
-    /// Keeps it, so nothing behind the box moves.
+    /// Stops scroll at this container's boundary.
     Contain,
 }
 
-/// A line drawn through or under text.
+/// Text decoration line.
 export enum TextLine {
-    /// None.
+    /// No line.
     None,
-    /// Underlined.
+    /// Underline.
     Underline,
-    /// Struck through.
+    /// Strikethrough.
     Strike,
 }
 
-/// How text breaks across lines.
+/// Line-wrapping mode.
 export enum TextWrap {
-    /// Wherever it has to.
+    /// Standard wrapping.
     Wrap,
-    /// Never — it overflows instead.
+    /// Disables wrapping.
     NoWrap,
-    /// Wherever it has to, with the line lengths evened out. For headings.
+    /// Balances line lengths across wrapped lines.
     Balance,
-    /// Wherever it has to, except that the last line is never one word alone.
-    /// For body text.
+    /// Avoids single-word orphan lines.
     Pretty,
 }
 
-/// What the pointer looks like.
+/// Pointer cursor style.
 export enum Cursor {
-    /// Whatever the platform would have chosen.
+    /// Platform default cursor.
     Default,
-    /// Something to press.
+    /// Interactive link/button pointer.
     Pointer,
-    /// Something to select.
+    /// Text selection I-beam.
     Text,
-    /// Something that would refuse.
+    /// Disabled / not-allowed cursor.
     NotAllowed,
 }
 
-/// What marks each item of a list.
-///
-/// A list region is a list because of its role, and a role paints nothing. The
-/// stylesheet clears the browser's own marker and indent from every list, so
-/// this is how a list that wants marks asks for them.
+/// List item marker style.
 export enum ListMarker {
-    /// Nothing at all. What a navigation rail, a menu and a tab strip want.
+    /// No marker.
     None,
-    /// A filled disc.
+    /// Filled disc bullet.
     Disc,
-    /// 1., 2., 3., counting the items in order.
+    /// Decimal numbering (`1.`, `2.`, `3.`).
     Decimal,
 }
 
-/// A shadow cast by an element.
-///
-/// It is painted outside the element's box, never under it, whatever its
-/// offset, blur and spread: a spread with no blur is a ring around the element
-/// rather than a slab behind it, and a blurred offset is a fringe below a
-/// transparent element rather than a wash across it.
+/// Outer box shadow.
 export struct Shadow {
-    /// How far along the text direction the shadow is offset.
+    /// Inline offset.
     export x: Length,
-    /// How far down the page.
+    /// Block offset.
     export y: Length,
-    /// How far the edge is softened.
+    /// Blur radius.
     export blur: Length,
-    /// How much larger than the element the shadow grows before the blur.
+    /// Spread radius before blur.
     export spread: Length,
-    /// What colour it is.
+    /// Shadow color.
     export color: Color,
 }

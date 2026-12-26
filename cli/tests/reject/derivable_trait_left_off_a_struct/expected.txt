@@ -6,7 +6,8 @@ error: `Point` does not implement `Equal` [missing-impl]
    |
    = fix: add `derive Equal for Point;` in that type's own module, or write `impl Equal for Point { ... }` there
 
-     A context binding and a bound both ask for an impl. Having the right
-     methods isn't enough: a type conforms only once an impl says so. That's why
-     a test double is a struct plus an impl block.
+     Write an explicit impl block for the trait or effect. Matching method
+     signatures alone do not satisfy a bound.
+
+     Toolchain types follow the same rule:
 

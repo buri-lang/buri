@@ -6,10 +6,3 @@ error: `if` requires an `else` branch [missing-else]
   |
   = `if` is an expression, so both branches must produce a value of the same type
   = fix: add `else { ... }`; an `if` is an expression, so it has a value either way
-
-    Without an else, the language would have to invent a value for the other
-    path.
-
-    This error means the else really is absent. A branch missing its }, or a
-    stray token between } and else, gets its own error instead.
-

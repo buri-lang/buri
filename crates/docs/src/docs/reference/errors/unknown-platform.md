@@ -17,6 +17,4 @@ binary {
 }
 ```
 
-`node` runs under bun or node, `web` is a page in a browser, and `native` is an
-executable for the `variant` it names. A `//platform/` label names a package
-under `platform/` holding a [`platform` rule](../build/platforms.md).
+See [`platform` rules](../build/platforms.md) for custom `//platform/` labels.

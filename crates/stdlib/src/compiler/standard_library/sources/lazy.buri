@@ -1,10 +1,6 @@
-//! core/lazy — code that ships in a file of its own and arrives when it is
-//! asked for.
+//! `core/lazy` splits functions into on-demand chunks on JavaScript targets.
 //!
-//! `load(f)` answers `f`. On the JavaScript backends it also moves `f`, and
-//! everything only `f` reaches, out of the artifact and into a chunk beside
-//! it — `<artifact>.0.mjs` — which the program fetches when it reaches the
-//! `load`. A native build ignores the whole thing and hands back `f`.
+//! `load(f)` returns `f`. On JavaScript targets, it moves `f` and its private dependencies into a separate `<artifact>.0.mjs` chunk fetched when `load` runs. On native targets, `load(f)` returns `f` directly.
 //!
 //! ```buri run
 //! from "core/io" import * as io;
@@ -34,8 +30,7 @@
 //! report over 12 rows
 //! ```
 //!
-//! The chunk arrives at the `load`, not at the first call of what it answers.
-//! So write the `load` on the path that needs the code:
+//! Call `load` on the branch that needs the function, since the chunk fetches when `load` executes:
 //!
 //! ```buri
 //! from "core/io" import * as io;
@@ -56,17 +51,7 @@
 //! }
 //! ```
 //!
-//! A `load` at the top of a body fetches the chunk every time that body runs.
-//!
-//! A chunk holds everything `f` reaches that nothing else in the artifact
-//! reaches. A helper two `load`s share is in both chunks; a helper the rest of
-//! the program calls stays in the artifact and the chunk reads it from there.
-//!
-//! `load` takes the **name of a function**. A lambda, a local holding one, or
-//! anything that is not a function at all is `load-not-function`.
+//! `load` requires a function name directly. Passing a lambda or local variable raises `load-not-function`.
 
-/// Answers `transform`, having fetched the chunk it was split into.
-///
-/// One file per `load`ed function, written beside the artifact and fetched
-/// when this call runs. Native backends have no chunks and answer `transform`.
+/// Fetches `transform`'s chunk on JavaScript targets and returns `transform`.
 export fn load<F>(transform: F): F;

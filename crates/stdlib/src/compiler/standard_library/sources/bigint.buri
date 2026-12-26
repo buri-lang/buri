@@ -1,9 +1,6 @@
-//! core/bigint — integers with no width.
+//! Arbitrary-precision integers.
 //!
-//! `Int` is sixty-four bits and overflow is undefined (SPEC 6.2). A `BigInt`
-//! has no maximum: it grows a limb at a time until memory runs out, so an exact
-//! factorial, a 128-bit identifier and a modular exponentiation all have
-//! somewhere to go.
+//! Supports up to roughly 32,768 24-bit limbs (about 236,000 decimal digits).
 //!
 //! ```buri run
 //! from "core/bigint" import * as bigint;
@@ -25,31 +22,6 @@
 //! ```stdout
 //! 1267650600228229401496703205376
 //! ```
-//!
-//! **Pure Buri, and every operation allocates**, so every one takes a context.
-//! A `BigInt` is a sign and a list of limbs — no runtime entry, no platform,
-//! and the same answer on every backend by construction.
-//!
-//! # What it costs
-//!
-//! A limb holds twenty-four bits, so `n` here is the number of decimal digits
-//! divided by about seven.
-//!
-//! | operation | cost |
-//! |---|---|
-//! | `add`, `subtract` | O(n) |
-//! | `multiply` | O(n·m) — schoolbook, one column at a time |
-//! | `quotientRemainder` | O(n·m·24) — schoolbook, with each quotient limb binary-searched |
-//! | `power` | O(log e) multiplications, so O((n·log e)²) at the top |
-//! | `modularPower` | O(bits(e) · m²) — square and multiply, reduced every round |
-//! | `parse`, `text` | O(d²) in the digits |
-//!
-//! Schoolbook rather than Karatsuba: Karatsuba wins past a few hundred limbs
-//! and loses below, and nothing here needs the crossover yet.
-//!
-//! **The limit is about 32768 limbs**, a little over 236,000 decimal digits.
-//! `multiply` sums a column of limb products in one `Int`, and past that many terms
-//! the column would overflow.
 
 from "core/list" import * as list;
 from "core/number" import * as number;
@@ -58,29 +30,21 @@ from "core/order" import { Equal, Hash, Order, Ordered, Show };
 from "core/str" import * as str;
 from "platform/effect" import { Allocator };
 
-/// A limb holds twenty-four bits. Two of them multiply to forty-eight, which
-/// leaves fifteen bits of headroom for summing a column of them.
+// 24-bit limbs leave 15 bits of headroom when summing 48-bit limb products.
 let BASE: Int = 16777216;
 
-/// The largest power of ten below `BASE`, so decimal conversion moves seven
-/// digits per division rather than one.
+// Largest power of 10 below `BASE` (7 decimal digits per division).
 let DECIMAL_CHUNK: Int = 10000000;
 
 let DECIMAL_CHUNK_DIGITS: Int = 7;
 
 derive Equal, Hash for BigInt;
-/// An integer of any size.
-///
-/// Sign and magnitude: `limbs` is base-`2^24`, least significant first, with no
-/// trailing zeros, and is empty for zero. Every function here keeps that shape,
-/// so `==` and `hash` are the numeric ones without a normalisation step.
+/// An arbitrary-precision signed integer.
 export struct BigInt {
     negative: Bool,
     limbs: [Int],
 }
 
-/// Numeric order, which a derived one would not be: `negative` sorts before
-/// `limbs` in the declaration and `-5` would come out above `3`.
 impl Ordered for BigInt {
     fn compare(self, other: BigInt): Order {
         if (self.negative && !other.negative) {
@@ -109,7 +73,7 @@ export fn zero(): BigInt {
     BigInt { negative: false, limbs: [] }
 }
 
-/// An `Int` as a `BigInt`. Exact for every `Int`, `minValue` included.
+/// Converts an `Int` to a `BigInt`, including `Int.minValue`.
 ///
 /// ```buri
 /// from "core/bigint" import * as bigint;
@@ -118,9 +82,6 @@ export fn zero(): BigInt {
 ///     bigint.of(n)
 /// }
 /// ```
-///
-/// Takes no context: an `Int` is three limbs at most, and an array literal of a
-/// known length is not an allocation the caller accounts for.
 export fn of(value: Int): BigInt {
     if (value == 0) {
         zero()
@@ -142,7 +103,9 @@ export fn of(value: Int): BigInt {
     }
 }
 
-/// The integer this decimal text spells, or `.None` when it does not spell one.
+/// Parses a decimal string with an optional leading `-` and at least one digit.
+///
+/// Returns `.None` for spaces, separators, or invalid characters. `"-0"` equals `zero()`.
 ///
 /// ```buri
 /// from "core/bigint" import * as bigint;
@@ -152,10 +115,6 @@ export fn of(value: Int): BigInt {
 ///     bigint.parse(ctx, text)
 /// }
 /// ```
-///
-/// Strict, and `str.toInt`'s strictness exactly: an optional leading `-`, then
-/// one digit or more, and nothing else — no spaces, no separators, no sign in
-/// the middle. `"-0"` parses and equals `zero()`.
 export fn parse<C: Allocator>(ctx: C, text: Str): Option<BigInt> {
     let negative = text.startsWith("-");
     let first = if (negative) { 1 } else { 0 };
@@ -166,7 +125,6 @@ export fn parse<C: Allocator>(ctx: C, text: Str): Option<BigInt> {
     }
 }
 
-/// The decimal digits from `at`, folded into limbs one at a time.
 fn digitsOf<C: Allocator>(ctx: C, text: Str, at: Int, limbs: [Int]): Option<[Int]> {
     match (text.charAt(at)) {
         .None => .Some(limbs),
@@ -235,7 +193,7 @@ impl BigInt {
         }
     }
 
-    /// The product.
+    /// Returns the product of `self` and `other`.
     ///
     /// ```buri
     /// from "core/bigint" import * as bigint;
@@ -249,10 +207,6 @@ impl BigInt {
     ///     a.multiply(ctx, b)
     /// }
     /// ```
-    ///
-    /// Schoolbook, one output column at a time: each column is the sum of the
-    /// limb products on a diagonal, and the carries are propagated once at the
-    /// end rather than after every product. O(n·m).
     export fn multiply<C: Allocator>(self, ctx: C, other: BigInt): BigInt {
         if (self.limbs.isEmpty() || other.limbs.isEmpty()) {
             zero()
@@ -266,7 +220,9 @@ impl BigInt {
         }
     }
 
-    /// The quotient and the remainder, or `.None` when `other` is zero.
+    /// Returns the quotient and remainder, truncated toward zero, or `.None` if `other` is zero.
+    ///
+    /// The remainder takes the sign of `self`.
     ///
     /// ```buri
     /// from "core/bigint" import * as bigint;
@@ -280,14 +236,6 @@ impl BigInt {
     ///     a.quotientRemainder(ctx, b)
     /// }
     /// ```
-    ///
-    /// **Truncated toward zero, exactly as `Int`'s `/` and `%` are.** The
-    /// quotient drops the fraction and the remainder wears the *dividend's*
-    /// sign, so `(-7) / 2` is `-3` and `(-7) % 2` is `-1`.
-    ///
-    /// Schoolbook long division, with each quotient limb found by binary search
-    /// over the twenty-four bits it could be. O(n·m·24), and no estimate to
-    /// correct.
     export fn quotientRemainder<C: Allocator>(
         self,
         ctx: C,
@@ -308,7 +256,9 @@ impl BigInt {
         }
     }
 
-    /// `self` raised to `exponent`.
+    /// Raises `self` to `exponent`.
+    ///
+    /// `power(ctx, 0)` returns `1` for every base. Negative exponents truncate to `0` unless `self` is `1` or `-1`.
     ///
     /// ```buri
     /// from "core/bigint" import * as bigint;
@@ -318,16 +268,6 @@ impl BigInt {
     ///     bigint.of(2).power(ctx, n)
     /// }
     /// ```
-    ///
-    /// `power(ctx, 0)` is one, at every base, including zero.
-    ///
-    /// **A negative exponent gives the whole part of the fraction**, which is
-    /// zero unless the base is `1` or `-1`. There is no `Option` in the
-    /// signature to say more.
-    ///
-    /// Exponentiation by squaring, so about `log2(exponent)` multiplications.
-    /// They are not cheap ones: the last squaring is over a number the size of
-    /// the answer.
     export fn power<C: Allocator>(self, ctx: C, exponent: Int): BigInt {
         if (exponent < 0) {
             reciprocal(self, exponent)
@@ -336,7 +276,9 @@ impl BigInt {
         }
     }
 
-    /// `self` raised to `exponent`, modulo `modulus`.
+    /// Computes `self` raised to `exponent` modulo `modulus`, returning a result in `0 .. |modulus| - 1`.
+    ///
+    /// Returns `0` when `modulus` is zero or `exponent` is negative.
     ///
     /// ```buri
     /// from "core/bigint" import * as bigint;
@@ -351,15 +293,6 @@ impl BigInt {
     ///     base.modularPower(ctx, e, m)
     /// }
     /// ```
-    ///
-    /// **The answer is never negative**: it is the representative in
-    /// `0` to `|modulus| - 1`, whatever the signs of the base and the modulus.
-    ///
-    /// A zero modulus or a negative exponent answers zero. Neither has a value
-    /// to give, and the signature has no `Option` to say so.
-    ///
-    /// Square and multiply, reducing after every step, so the working numbers
-    /// never grow past twice the modulus. O(bits(exponent) · m²).
     export fn modularPower<C: Allocator>(
         self,
         ctx: C,
@@ -374,7 +307,7 @@ impl BigInt {
         }
     }
 
-    /// The `Int` this is, or `.Err` when it is not one.
+    /// Converts `self` to an `Int`, or returns `.Err` if it falls outside `Int` range.
     ///
     /// ```buri
     /// from "core/bigint" import * as bigint;
@@ -383,11 +316,6 @@ impl BigInt {
     ///     a.toInt().toOption()
     /// }
     /// ```
-    ///
-    /// Exact at both ends: `minValue` converts, and one below it does not.
-    ///
-    /// The error names the target and not the value — rendering the value would
-    /// need a context, and this signature has none.
     export fn toInt(self): Result<Int, RangeError> {
         // Accumulated below zero, so `minValue` is reachable and `maxValue + 1`
         // is not mistaken for it.
@@ -406,7 +334,7 @@ impl BigInt {
         }
     }
 
-    /// The decimal digits, with a leading `-` when negative.
+    /// Formats `self` as a decimal string with a leading `-` when negative.
     ///
     /// ```buri
     /// from "core/bigint" import * as bigint;
@@ -416,9 +344,6 @@ impl BigInt {
     ///     a.text(ctx)
     /// }
     /// ```
-    ///
-    /// `parse` reads back exactly what this writes. Seven digits come out per
-    /// division, so it costs O(d²) in the digits.
     export fn text<C: Allocator>(self, ctx: C): Str {
         if (self.limbs.isEmpty()) {
             "0"
@@ -442,19 +367,12 @@ impl BigInt {
     }
 }
 
-// --- The magnitude, as limbs -------------------------------------------------------
-//
-// Everything below works on `[Int]` in base `2^24`, least significant first,
-// with no trailing zeros. `build` is what puts a sign back on and is the only
-// place a `BigInt` is made, so the shape holds everywhere.
+// Limb arithmetic in base 2^24, least significant first, with no trailing zeros.
 
-/// A sign and a magnitude, normalised: an empty magnitude is positive zero, so
-/// there is one zero rather than two.
 fn build(negative: Bool, limbs: [Int]): BigInt {
     if (limbs.isEmpty()) { zero() } else { BigInt { negative: negative, limbs: limbs } }
 }
 
-/// Two magnitudes compared: by length first, then from the top down.
 fn compareLimbs(a: [Int], b: [Int]): Order {
     if (a.length() != b.length()) {
         a.length().compare(b.length())
@@ -463,7 +381,6 @@ fn compareLimbs(a: [Int], b: [Int]): Order {
     }
 }
 
-/// The first limb the two disagree at, counting down.
 fn fromTop(a: [Int], b: [Int], at: Int): Order {
     match ((a.get(at), b.get(at))) {
         (.Some(x), .Some(y)) => {
@@ -473,7 +390,6 @@ fn fromTop(a: [Int], b: [Int], at: Int): Order {
     }
 }
 
-/// `a + b`, with the carry threaded through.
 fn addLimbs<C: Allocator>(
     ctx: C,
     a: [Int],
@@ -490,7 +406,7 @@ fn addLimbs<C: Allocator>(
     }
 }
 
-/// `a - b`, where `a` is at least `b`, with the borrow threaded through.
+// Computes `a - b` assuming `a >= b`.
 fn subLimbs<C: Allocator>(
     ctx: C,
     a: [Int],
@@ -512,11 +428,7 @@ fn subLimbs<C: Allocator>(
     }
 }
 
-/// The column of the product at position `k`: every `a[i] * b[k - i]` added
-/// together, before any carry.
-///
-/// Each product is under `2^48`, so a column stays inside an `Int` up to about
-/// 32768 terms — the module's stated limit.
+// Sum of `a[i] * b[k - i]` before carry propagation.
 fn column(a: [Int], b: [Int], k: Int): Int {
     diagonal(a, b, k, number.max(0, k - b.length() + 1), 0)
 }
@@ -528,7 +440,6 @@ fn diagonal(a: [Int], b: [Int], k: Int, i: Int, acc: Int): Int {
     }
 }
 
-/// Carries propagated through a list of unnormalised columns.
 fn carry<C: Allocator>(
     ctx: C,
     columns: [Int],
@@ -544,7 +455,6 @@ fn carry<C: Allocator>(
     }
 }
 
-/// `limbs * factor + addend`, where both fit in a limb. Used by `parse`.
 fn mulAddSmall<C: Allocator>(ctx: C, limbs: [Int], factor: Int, addend: Int): [Int] {
     smallStep(ctx, limbs, factor, 0, addend, [])
 }
@@ -565,8 +475,6 @@ fn smallStep<C: Allocator>(
     }
 }
 
-/// `limbs / divisor` and the remainder, where `divisor` fits in a limb. Used by
-/// `text`.
 fn divModSmall<C: Allocator>(ctx: C, limbs: [Int], divisor: Int): ([Int], Int) {
     let (digits, rest) = downFrom(ctx, limbs, divisor, limbs.length() - 1, 0, []);
     (trim(ctx, digits.reverse(ctx)), rest)
@@ -589,16 +497,12 @@ fn downFrom<C: Allocator>(
     }
 }
 
-/// `carried` and `limb` read as one number over `divisor`: the quotient limb
-/// and the remainder carried down. Not generic, so its divisions count once
-/// rather than once per allocator.
 fn divideLimb(carried: Int, limb: Int, divisor: Int): (Int, Int) {
     let here = carried * BASE + limb;
     (here / divisor, here % divisor)
 }
 
-/// Schoolbook long division: bring one limb down, find the quotient limb, take
-/// that many divisors away.
+// Schoolbook long division over limbs.
 fn divide<C: Allocator>(
     ctx: C,
     a: [Int],
@@ -625,10 +529,7 @@ fn divide<C: Allocator>(
     }
 }
 
-/// The largest `q` in `lo` to `hi` whose product with `b` is at most `r`.
-///
-/// A binary search rather than an estimate from the top limbs: twenty-four
-/// comparisons, and nothing to correct afterwards.
+// Binary search for the largest quotient limb `q` with `q * b <= r`.
 fn searchDigit<C: Allocator>(ctx: C, r: [Int], b: [Int], lo: Int, hi: Int): Int {
     if (lo >= hi) {
         lo
@@ -643,7 +544,6 @@ fn searchDigit<C: Allocator>(ctx: C, r: [Int], b: [Int], lo: Int, hi: Int): Int 
     }
 }
 
-/// Trailing zero limbs dropped, which is what keeps one value to one shape.
 fn trim<C: Allocator>(ctx: C, limbs: [Int]): [Int] {
     let top = topNonZero(limbs, limbs.length() - 1);
     if (top + 1 == limbs.length()) { limbs } else { limbs.take(ctx, top + 1) }
@@ -656,9 +556,8 @@ fn topNonZero(limbs: [Int], at: Int): Int {
     }
 }
 
-// --- The rest of the arithmetic ----------------------------------------------------
+// Exponentiation and conversion helpers.
 
-/// One round of squaring, over `BigInt` rather than `Int`.
 fn squaring<C: Allocator>(ctx: C, base: BigInt, exponent: Int, acc: BigInt): BigInt {
     if (exponent == 0) {
         acc
@@ -673,8 +572,6 @@ fn squaring<C: Allocator>(ctx: C, base: BigInt, exponent: Int, acc: BigInt): Big
     }
 }
 
-/// `base` to a negative power, truncated: zero, except where the base is `1` or
-/// `-1` and the fraction is one of those.
 fn reciprocal(base: BigInt, exponent: Int): BigInt {
     match ((base.limbs.length(), base.limbs.get(0))) {
         (1, .Some(1)) => {
@@ -684,10 +581,6 @@ fn reciprocal(base: BigInt, exponent: Int): BigInt {
     }
 }
 
-/// Square and multiply over the exponent's bits, lowest first.
-///
-/// The bits come out of a division by two rather than a shift, because a
-/// `BigInt` is limbs rather than a machine word.
 fn climb<C: Allocator>(
     ctx: C,
     base: BigInt,
@@ -718,10 +611,6 @@ fn climb<C: Allocator>(
     }
 }
 
-/// `value` reduced into `0` to `|modulus| - 1`.
-///
-/// `modularPower` has already refused a zero modulus, so this divides the limbs
-/// directly rather than asking `quotientRemainder` for an answer it always has.
 fn residueOf<C: Allocator>(ctx: C, value: BigInt, modulus: BigInt): BigInt {
     let (_, limbs) = divide(
         ctx,
@@ -735,7 +624,6 @@ fn residueOf<C: Allocator>(ctx: C, value: BigInt, modulus: BigInt): BigInt {
     if (r.negative) { r.add(ctx, build(false, modulus.limbs)) } else { r }
 }
 
-/// The limbs folded into an `Int` below zero, or `.None` when they do not fit.
 fn fold(limbs: [Int], at: Int, acc: Int): Option<Int> {
     match (limbs.get(at)) {
         .None => .Some(acc),
@@ -752,7 +640,6 @@ fn tooBig(): RangeError {
     RangeError { value: "a BigInt past Int's range", target: "Int" }
 }
 
-/// The decimal text, seven digits at a time from the bottom.
 fn groups<C: Allocator>(ctx: C, limbs: [Int], tail: [Str]): Str {
     let (rest, chunk) = divModSmall(ctx, limbs, DECIMAL_CHUNK);
     if (rest.isEmpty()) {
@@ -764,7 +651,6 @@ fn groups<C: Allocator>(ctx: C, limbs: [Int], tail: [Str]): Str {
     }
 }
 
-/// The decimal digits, as `text` writes them.
 impl Show for BigInt {
     fn show<C: Allocator>(self, ctx: C): Str {
         self.text(ctx)

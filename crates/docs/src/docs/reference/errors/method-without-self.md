@@ -14,6 +14,4 @@ fn go<T: Make>(t: T): Int {
 }
 ```
 
-`x.f()` hands `x` to `f` as `self`, so `f` needs a `self` parameter to take
-it. A trait function with no `self`, such as `Bounded`'s `maxValue`, is
-called without a receiver: `number.maxValue<U8>()`.
+Call a trait function without `self` through its module instead, such as `number.maxValue<U8>()`.

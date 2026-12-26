@@ -7,10 +7,7 @@ error: `fetch` takes `Request`, and the //platform/cloudflare_worker platform ha
    |
    = fix: take `CloudflareHost`, imported with `from "//platform/cloudflare_worker" import { CloudflareHost };`
 
-     What to do
-     ──────────
-
-     Take the host of the platform the output names:
+     Take the host type for the target platform:
 
        from "node" import { NodeHost };
 
@@ -18,8 +15,7 @@ error: `fetch` takes `Request`, and the //platform/cloudflare_worker platform ha
            .Ok(())
        }
 
-     A program built for two platforms gives each output an entry of its own,
-     and both delegate to one function that takes ctx:
+     For multiple platforms, give each output its own entry function:
 
        binary {
            outputs: [
@@ -30,10 +26,4 @@ error: `fetch` takes `Request`, and the //platform/cloudflare_worker platform ha
                },
            ]
        }
-
-     Why
-     ───
-
-     Each platform offers different effects, so each declares its own host type.
-     One entry can't take two.
 

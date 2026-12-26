@@ -14,15 +14,11 @@ fn retry<T, C: Clock>(
 ): Result<T, Str>;
 ```
 
-- Every top-level `fn` declares its parameter types and return type. Local
-  bindings and lambdas are inferred.
-- Trailing commas are allowed in parameter and argument lists.
+- Every top-level `fn` declares its parameter types and return type. The compiler infers local bindings and lambdas.
+- Parameter and argument lists allow trailing commas.
 - Functions are first-class values.
-- There is no overloading and no default arguments.
+- Buri has no function overloading and no default arguments.
 
-Type inference is Hindley–Milner without row polymorphism: effects are trait
-bounds, not rows. Because top-level signatures are mandatory, inference stays
-inside one function body and type errors are reported against the signature you
-wrote.
+Type inference is local Hindley-Milner without row polymorphism, because mandatory top-level signatures keep inference inside each function body.
 
 ---

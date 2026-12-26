@@ -6,9 +6,5 @@ error: there is no assignment; a binding is given its value once, where it is de
   |
   = fix: bind the new value to a new name with `let`, or return it from the expression that computes it
 
-    Build a value in steps with one let per step. Build it in a loop with
-    recursion or a fold, and use what that returns.
-
-    There's no assignment, no mut and no interior mutability, so a name means
-    one value everywhere it's in scope.
+    To update a value across iterations, use recursion or a fold.
 

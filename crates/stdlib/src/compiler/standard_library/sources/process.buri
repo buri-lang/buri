@@ -1,15 +1,7 @@
-//! core/process — ending this process, and running another one.
+//! Process exit (`Process` effect) and child process execution (`Spawn` effect).
 //!
-//! Two authorities, and they are separate on purpose. `Process` ends the program.
-//! `Spawn` starts a different one, which is the largest authority a context can
-//! carry: a program that can run `sh` can do anything the user can. A reader of
-//! a context sees which of the two it was given, and a program that never binds
-//! `Spawn` cannot run anything anywhere in its call graph.
-//!
-//! LINUX, MACOS and JS grant both. WEB does not: a page has no process to exit
-//! and nothing to start, and a worker answers a request rather than running one.
-//!
-//! ## Running something
+//! Supported on LINUX, MACOS, and JS (not WEB). Programs run directly without
+//! a shell, so arguments are passed verbatim.
 //!
 //! ```buri sig
 //! # from "core/process" import * as process;
@@ -20,10 +12,6 @@
 //!     process.run(ctx, process.command("git", ["--version"]))
 //! }
 //! ```
-//!
-//! [`run`] waits for the child and hands back everything it wrote.
-//!
-//! ## Starting something
 //!
 //! ```buri sig
 //! # from "core/process" import * as process;
@@ -37,17 +25,8 @@
 //! }
 //! ```
 //!
-//! [`start`] does not wait. It answers a [`Child`] to signal and wait on later.
-//! There is no streaming half: a started child writes to the files its
-//! `Command` names, or to this process's own streams.
-//!
-//! **The exit code is not an error.** A child that ran and failed is `.Ok` with
-//! a non-zero `code`; `.Err` is for a child that never ran — no such program,
-//! no permission, a working directory that is not there.
-//!
-//! **Nothing is a shell.** `program` is an executable and `arguments` reach it
-//! one by one, so a value with a space or a `;` in it is one argument and never
-//! a second command.
+//! Non-zero exit codes return `.Ok` with the exit status; `.Err` means the
+//! child failed to launch.
 
 from "core/env" import * as env;
 from "core/fs" import * as fs;
@@ -60,82 +39,52 @@ from "platform/effect" export { IoError };
 
 from "core/path" export { Path };
 
-/// Ends the process with `code`, immediately.
+/// Terminates the current process immediately with exit status `code`.
 ///
-/// It never returns — no signature can say that, so the type says `()` and the
-/// function never produces one. Nothing after the call runs.
-///
-/// **A `main` that ends normally should return rather than call this.**
-/// Returning `.Ok(())` exits 0, and `.Err(msg)` prints `msg` and exits 1. That
-/// covers the ordinary cases. Reach for `exit` when a program has to name a
-/// *particular* status — a tool whose exit code is part of its interface.
+/// Never returns. Prefer returning `Result` from `main` unless you need a
+/// specific exit code.
 export fn exit<C: Process>(ctx: C, code: Int): () {
     ctx.exitWith(code)
 }
 
 derive Equal, Show for Command;
-/// What to run, and what to run it with.
+/// Configuration for running a child process.
 ///
-/// [`command`] builds one with the five optional fields empty, and a program
-/// fills in what it needs with a spread: `Command { ..cmd, stdout: .Some(log) }`.
-/// `.None` means "whatever this process has": the working directory it was
-/// started in, the environment it was given, and no standard input at all.
+/// Build a default with [`command`] and override optional fields with struct
+/// spread. `.None` fields inherit this process's directory and environment.
 export struct Command {
     export program: Str,
     export arguments: [Str],
     export workingDirectory: Option<Path>,
-    /// The child's **whole** environment, replacing this process's rather than
-    /// adding to it. `.None` hands the child what this process has.
+    /// Full replacement environment for the child; inherits the parent's when `.None`.
     export environment: Option<[(Str, Str)]>,
-    /// Octets to write to the child's standard input, which is then closed.
-    /// `.None` and `.Some([])` both give the child an input that is empty and
-    /// already at its end.
+    /// Bytes written to the child's stdin before closing it.
     export stdin: Option<[U8]>,
-    /// A file the child's standard output goes to, created or emptied first. A
-    /// relative path is from this process's directory, not `workingDirectory`.
-    /// `.None` means [`run`] captures it and [`start`] hands the child this
-    /// process's own.
+    /// File to redirect stdout into (created or truncated). Relative paths
+    /// resolve from the parent's directory. Captured by [`run`] or inherited by
+    /// [`start`] when `.None`.
     export stdout: Option<Path>,
-    /// The same, for standard error. The same file as `stdout` gets both
-    /// streams, in the order they were written.
+    /// File to redirect stderr into. Sharing the same path as `stdout` combines
+    /// both streams.
     export stderr: Option<Path>,
 }
 
 derive Equal, Show for Output;
-/// What a finished process left behind.
+/// Exit code and captured output from a completed child process.
 ///
-/// `code` is the exit status, and a child killed by a signal reports `128 +
-/// signal`, which is the number a shell reports for it. A stream the `Command`
-/// sent to a file is empty here.
+/// A child killed by a signal reports `128 + signal`. Streams redirected to
+/// files are empty.
 export struct Output {
     export code: Int,
     export stdout: [U8],
     export stderr: [U8],
 }
 
-/// Running another program.
-///
-/// **The largest authority in the standard library**, which is why it is its
-/// own effect rather than a method on `Process`: ending this process and starting
-/// another are not the same permission, and a program that only needs the first
-/// should not be handed the second.
+/// Effect for launching and controlling child processes.
 export effect Spawn {
-    /// Runs a program, waits for it, and answers everything it wrote.
-    ///
-    /// **Four flat arguments rather than a `Command`**, and the shape is the
-    /// boundary's rather than the module's. An argument crosses to the runtime
-    /// flattened into its scalar leaves, five of that struct's seven fields are
-    /// an `Option` whose layout the runtime would have to know, and a runtime
-    /// call has a fixed number of registers to put leaves in
-    /// (`backend/stencil/abi.rs`). So the encoding is here, in one place, and
-    /// [`run`] and [`start`] are its only callers:
-    ///
-    /// * `plan` is the **program**, the **working directory**, the **standard
-    ///   output** file and the **standard error** file, each empty where the
-    ///   `Command` has none, then the arguments.
-    /// * `environment` is name and value alternating, and is used only when
-    ///   `replaceEnvironment` says so.
-    /// * `stdin` is written to the child and the pipe is then closed.
+    /// Runs a process to completion and returns its output.
+    /// `plan` is `[program, workingDir, stdoutPath, stderrPath, ...args]`, and
+    /// `environment` alternates keys and values when `replaceEnvironment` is `true`.
     fn spawnProcess(
         self,
         plan: [Str],
@@ -144,8 +93,8 @@ export effect Spawn {
         stdin: [U8],
     ): Result<Output, IoError>;
 
-    /// Starts a program and answers a handle to it without waiting. The
-    /// arguments are `spawnProcess`'s.
+    /// Starts a process without waiting and returns a handle. Uses the same
+    /// encoding as `spawnProcess`.
     fn startProcess(
         self,
         plan: [Str],
@@ -154,21 +103,20 @@ export effect Spawn {
         stdin: [U8],
     ): Result<Int, IoError>;
 
-    /// The operating system's process id for a handle.
+    /// Returns the OS process ID for `child`.
     fn processId(self, child: Int): Int;
 
-    /// Sends a signal, numbered as `signalCode` numbers it.
+    /// Sends a signal encoded by `signalCode` to `child`.
     fn signalProcess(self, child: Int, signal: Int): Result<(), IoError>;
 
-    /// Whether the child has exited, collecting its status if it has.
+    /// Returns `true` if `child` has exited.
     fn pollProcess(self, child: Int): Bool;
 
-    /// Waits for the child to exit, and answers its status as `statusOf` reads
-    /// it.
+    /// Blocks until `child` exits and returns its encoded status.
     fn waitProcess(self, child: Int): Result<Int, IoError>;
 }
 
-/// A command to run `program` with these arguments, and nothing else set.
+/// Creates a `Command` for `program` and `arguments` with all optional fields unset.
 ///
 /// ```buri sig
 /// # from "core/process" import * as process;
@@ -178,9 +126,6 @@ export effect Spawn {
 ///     process.command("git", ["describe", "--tags"])
 /// }
 /// ```
-///
-/// `arguments` are the ones after the program's own name, exactly as
-/// `env.arguments` reports them on the other side.
 export fn command(program: Str, arguments: [Str]): Command {
     Command {
         program: program,
@@ -193,21 +138,19 @@ export fn command(program: Str, arguments: [Str]): Command {
     }
 }
 
-/// Runs the command and waits for it.
+/// Runs `command` to completion and returns its exit code and captured output.
 ///
-/// `.Ok` means the child ran, whatever it made of it: read `code` to find out.
-/// `.Err` means it never ran: `.NotFound` for a program that is not there,
-/// `.PermissionDenied` for one that is not executable, or the error opening a
-/// `stdout` or `stderr` file.
-///
-/// Both streams are read to the end while the child runs, so a child that
-/// writes more than a pipe holds does not deadlock.
+/// Reads stdout and stderr concurrently to avoid pipe deadlocks. Non-zero exit
+/// codes still return `.Ok`.
 export fn run<C: Allocator + Spawn>(ctx: C, command: Command): Result<Output, IoError> {
     let (plan, variables, replace, input) = encoded(ctx, command);
     ctx.spawnProcess(plan, variables, replace, input)
 }
 
-/// Starts the command and answers without waiting for it.
+/// Starts `command` without waiting and returns a [`Child`] handle.
+///
+/// Started children outlive the parent unless signaled. Call `child.wait` to
+/// reap each child and avoid leaving zombie processes.
 ///
 /// ```buri sig
 /// # from "core/path" import * as path;
@@ -220,18 +163,6 @@ export fn run<C: Allocator + Spawn>(ctx: C, command: Command): Result<Output, Io
 ///     process.start(ctx, Command { ..server, stdout: .Some(path.of(ctx, "server.log")) })
 /// }
 /// ```
-///
-/// `.Err` is [`run`]'s: the child never started. The child reads
-/// `command.stdin` and then the end of its input, and writes to `stdout` and
-/// `stderr`, or to this process's own streams where those are `.None`.
-///
-/// **A child outlives the program that started it.** Nothing ends it but a
-/// signal or its own exit, as in Rust's `std`, so a program that wants it gone
-/// sends `.Kill` and waits.
-///
-/// **Wait for every child you start.** An exited child nobody waited on holds a
-/// slot in the process table until this program ends. The runtime keeps it
-/// there on purpose: it is what keeps the status for a `wait` that comes later.
 export fn start<C: Allocator + Spawn>(
     ctx: C,
     command: Command,
@@ -243,7 +174,7 @@ export fn start<C: Allocator + Spawn>(
     }
 }
 
-/// A `Command` as `Spawn.spawnProcess` takes it.
+// Encodes `Command` into the flat arguments expected by `Spawn`.
 fn encoded<C: Allocator>(ctx: C, command: Command): ([Str], [Str], Bool, [U8]) {
     let replace = match (command.environment) {
         .None => false,
@@ -266,8 +197,6 @@ fn encoded<C: Allocator>(ctx: C, command: Command): ([Str], [Str], Bool, [U8]) {
     (files.concat(ctx, command.arguments), variables, replace, input)
 }
 
-/// A path's text, or the empty string for none. `path.of` never makes an empty
-/// path, so the two cannot be confused.
 fn text(at: Option<Path>): Str {
     match (at) {
         .None => "",
@@ -276,63 +205,52 @@ fn text(at: Option<Path>): Str {
 }
 
 derive Equal, Show for Signal;
-/// A signal to send a [`Child`], or the one that ended it.
+/// OS signal sent to or received from a [`Child`].
 ///
-/// `Other` is the platform's own number, for a signal with no name here:
-/// `.Other(1)` is `SIGHUP`. The named five mean the same on every platform,
-/// even where their numbers differ.
+/// `Other(n)` passes a raw platform signal number (for example `.Other(1)` for `SIGHUP`).
 export enum Signal {
-    /// `SIGINT`, what Ctrl-C sends.
+    /// `SIGINT` (Ctrl-C).
     Interrupt,
-    /// `SIGTERM`, a request to stop that a program may handle or ignore.
+    /// `SIGTERM` (graceful stop request).
     Terminate,
-    /// `SIGKILL`, which nothing can handle or ignore.
+    /// `SIGKILL` (unstoppable termination).
     Kill,
-    /// `SIGSTOP`, which pauses the child until `.Continue`.
+    /// `SIGSTOP` (pauses the child until `.Continue`).
     Stop,
-    /// `SIGCONT`.
+    /// `SIGCONT` (resumes a stopped child).
     Continue,
     Other(Int),
 }
 
 derive Equal, Show for Status;
-/// How a child ended: the code it exited with, or the signal that ended it.
+/// Exit status of a finished child process.
 export enum Status {
     Exited(Int),
     Signaled(Signal),
 }
 
 derive Equal, Show for Child;
-/// A child [`start`] started.
+/// Handle to a child process started with [`start`].
 ///
-/// An inert handle: copying or dropping one does nothing to the process.
+/// Copying or dropping a `Child` does not terminate the process.
 export struct Child {
     handle: Int,
     pid: Int,
 }
 
 impl Child {
-    /// The operating system's process id, for a log.
-    ///
-    /// Once the child has been waited on, the id may name another process.
-    /// `signal` knows that and an id handed to `kill` does not.
+    /// Returns the OS process ID (may be reused after the child is waited on).
     export fn id(self): Int {
         self.pid
     }
 
-    /// Sends `signal` to the child.
-    ///
-    /// **A child that has exited is sent nothing**, and the answer is still
-    /// `.Ok`: once it has been waited on, its id may belong to another process.
+    /// Sends `signal` to the child. No-op returning `.Ok(())` if already exited.
     export fn signal<C: Spawn>(self, ctx: C, signal: Signal): Result<(), IoError> {
         ctx.signalProcess(self.handle, signalCode(signal))
     }
 
-    /// Waits for the child to exit and answers how it ended.
-    ///
-    /// A stopped child has not exited, so this waits until it is continued and
-    /// finishes, or is killed. **Waiting again answers the same status**, from
-    /// any task, and a task that waits does not hold up the others.
+    /// Blocks until the child exits and returns its [`Status`]. Calling `wait`
+    /// again returns the same status.
     export fn wait<C: Spawn>(self, ctx: C): Result<Status, IoError> {
         match (ctx.waitProcess(self.handle)) {
             .Err(e) => .Err(e),
@@ -340,8 +258,8 @@ impl Child {
         }
     }
 
-    /// How the child ended, or `.None` while it is still running. It never
-    /// waits.
+    /// Returns `.Ok(.Some(status))` if the child has exited, or `.Ok(.None)` if
+    /// still running, without blocking.
     export fn tryWait<C: Spawn>(self, ctx: C): Result<Option<Status>, IoError> {
         if (ctx.pollProcess(self.handle)) {
             match (self.wait(ctx)) {
@@ -354,8 +272,7 @@ impl Child {
     }
 }
 
-/// A `Signal` as the effect takes it: the named five are `-1` to `-5`, and
-/// `Other(n)` is `n`.
+// Maps `Signal` to the Spawn effect's integer encoding (-1..-5 for named signals).
 fn signalCode(signal: Signal): Int {
     match (signal) {
         .Interrupt => -1,
@@ -367,9 +284,7 @@ fn signalCode(signal: Signal): Int {
     }
 }
 
-/// A status as the effect answers it: an exit code as itself, and a signal as
-/// its number negated. `SIGINT`, `SIGKILL` and `SIGTERM` are 2, 9 and 15 on
-/// every platform, and `SIGSTOP` and `SIGCONT` never end a process.
+// Decodes a wait status (>= 0 is exit code, negative is -signal).
 fn statusOf(code: Int): Status {
     if (code >= 0) {
         .Exited(code)
@@ -384,8 +299,7 @@ fn statusOf(code: Int): Status {
     }
 }
 
-/// `[(name, value)]` as name and value alternating, which is what the effect
-/// takes.
+// Flattens `(name, value)` pairs into alternating elements for `Spawn`.
 fn flattened<C: Allocator>(
     ctx: C,
     pairs: [(Str, Str)],
@@ -401,17 +315,10 @@ fn flattened<C: Allocator>(
     }
 }
 
-/// Where `PATH` says `program` is, or `.None` where nothing there is called
-/// that.
+/// Searches `PATH` for `program` and returns the first existing path.
 ///
-/// A `program` with a `/` in it names a file directly and `PATH` is not
-/// consulted, which is what a shell does. An empty entry in `PATH` — and `PATH=`
-/// itself, which is one — means the directory the process is standing in, which
-/// is also what a shell does.
-///
-/// **It asks whether the name resolves, not whether it can be executed.** That
-/// is `fs.exists`, so a directory with the right name answers `.Some`. The
-/// honest test is to run it and read the `.Err`.
+/// If `program` contains `/`, checks that path directly without consulting
+/// `PATH`. Checks existence only, not execute permissions.
 export fn which<C: Allocator + Environment + FileSystemRead>(
     ctx: C,
     program: Str,

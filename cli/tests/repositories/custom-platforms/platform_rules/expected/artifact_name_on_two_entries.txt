@@ -7,13 +7,12 @@ error: two artifacts of //cmd/app write `.buri/out/platform/pair/cmd/app/app.mjs
   = `//platform/pair` has several entries, and `artifact_name` names each of them `app`
   = fix: remove `artifact_name`: each entry's artifact is named after the entry
 
-    One web output is enough:
+    Remove the duplicate output:
 
       binary {
           outputs: [{ platform: "web" }]
       }
 
-    A platform with several entries names each artifact after its entry, so an
-    output of it takes no artifact_name. Two outputs of one platform with no
-    entries of their own need different artifact_names.
+    Set distinct artifact_name values when a target declares multiple outputs
+    for the same single-entry platform.
 

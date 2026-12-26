@@ -7,7 +7,8 @@ error: `Delayed<Delayed<Plain>>` does not implement `Clock` [missing-impl]
    = `Delayed<C>` implements `Clock` only when `C` satisfies `Clock`, and here `C` is `Delayed<Plain>`
    = fix: make `Delayed<Plain>` satisfy `Clock`
 
-     A context binding and a bound both ask for an impl. Having the right
-     methods isn't enough: a type conforms only once an impl says so. That's why
-     a test double is a struct plus an impl block.
+     Write an explicit impl block for the trait or effect. Matching method
+     signatures alone do not satisfy a bound.
+
+     Toolchain types follow the same rule:
 

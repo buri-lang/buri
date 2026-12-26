@@ -1,31 +1,10 @@
-//! core/buri/ast — the Buri grammar as Buri data, with a printer that writes it
-//! back out as source and a parser that reads source in.
+//! core/buri/ast: Buri AST types, lexer (`tokenize`), parser (`parse`), and
+//! source printer (`print`).
 //!
-//! A generator builds a [`Module`] and calls [`print`]. What comes back is the
-//! source text and one [`Anchor`] per node that knows where it came from, so a
-//! diagnostic about a generated declaration can point at the input line that
-//! produced it. A generator cannot emit a parse error, because there is no
-//! variant here that spells one.
-//!
-//! [`parse`] is the door the other way, for a generator that has to look at
-//! source it did not write, and [`tokenize`] is the lexer under it for a tool
-//! that wants the tokens and no tree. Both are **written in Buri**: the
-//! compiler's own parser is Rust in the toolchain, and a generator is linked as
-//! JavaScript, so it could never be reached from one. What holds this
-//! implementation to that one is `language::round_trip`, which rewrites the
-//! whole conformance repository through `parse` and `print` and then runs it.
-//!
-//! **A child position is a one-element array.** A Buri type recurses through
-//! `[T]`, so `If`'s condition is `[Expr]` and not `Expr`. An empty array is
-//! where the child is optional: `FnDecl.body` is `[]` for a signature and
-//! `[block]` for a body, and `Arm.guard` is `[]` for an arm with no `if`.
-//!
-//! **`print` writes what `buri format` leaves alone**, with one limit worth
-//! stating: it does not know the page width. Every construct the formatter
-//! always breaks — a function body, a struct or enum body, a `match`, a
-//! `context`, a trait or an impl — comes out broken, and everything else comes
-//! out on one line. A generated line past 88 columns is therefore the one
-//! place `buri format` would still move the text.
+//! Recursive child positions use single-element arrays (`[T]`), with `[]`
+//! meaning absent (e.g. `FnDecl.body`, `Arm.guard`). [`print`] formats
+//! multi-line constructs and returns [`Anchor`] mappings back to each node's
+//! [`Origin`].
 //!
 //! ```buri run
 //! from "core/buri/ast" import * as ast;
@@ -124,13 +103,7 @@ export struct Item {
     export origin: Origin,
 }
 
-/// Every declaration the grammar has.
-///
-/// `Context` and `Test` are here for [`parse`] rather than for a generator: a
-/// generated module declares neither, and both are legal only in a test source
-/// (SPEC 11.2, 11.3). They are in the enum because reading a source back in has
-/// to be able to represent it, and a test source that could not round-trip
-/// would be a hole in the corpus rather than a rule about generators.
+/// Top-level declaration variants, including `Context` and `Test` for parsed test files.
 export enum ItemKind {
     Import(Import),
     ReExport(ReExport),
@@ -184,8 +157,7 @@ export struct Param {
     export ty: [Type],
 }
 
-/// A function. `body` is `[]` for a signature — a trait method, or a method of
-/// an effect.
+/// A function declaration. `body` is `[]` for a trait or effect signature.
 export struct FnDecl {
     export name: Name,
     export generics: [GenericParam],
@@ -295,9 +267,7 @@ export struct DeriveDecl {
     export selfTy: Type,
 }
 
-/// `context Fixture { Allocator: alloc() }` — the declaration form, which is
-/// constructed by calling it, so each use gets a fresh one. The bindings are
-/// the same ones a `context { ... }` expression carries.
+/// `context Fixture { Allocator: alloc() }` declaration.
 export struct ContextDecl {
     export name: Name,
     export spread: [Expr],
@@ -331,14 +301,8 @@ export struct Type {
 
 /// A written type.
 export enum TypeKind {
-    /// `Point`, or `Option<Str>` with its arguments.
-    ///
-    /// **The name carries the whole path, dots and all.** A generated module
-    /// names the types it imported, so a generator writes `Allocator`; but source
-    /// read back in may say `effects.Allocator`, and there is one `Name` here
-    /// rather than a list of segments — so `Name.text` is `"effects.Allocator"`,
-    /// spanning the whole path. `Self` arrives the same way, as the text
-    /// `"Self"`.
+    /// A named type (e.g. `Point`, `Option<Str>`, `effects.Allocator`, or `Self`).
+    /// `Name.text` holds the full dotted path.
     Named(Name, [Type]),
     /// `()`
     Unit,
@@ -361,15 +325,8 @@ export struct Expr {
 
 export enum ExprKind {
     Int(Int),
-    /// An integer literal the way it was *written*: `0xff`, `1_000`, or
-    /// `18446744073709551615`, which is a `U64` in the program that holds it
-    /// and does not fit an `Int` at all.
-    ///
-    /// [`parse`] answers `Int` where the digits are plain decimal and fit, and
-    /// this where they are not — which is what keeps a radix, a separator and a
-    /// hundred-and-twenty-eight-bit constant from coming back as something
-    /// else. A generator writing one has to spell it, because there is no Buri
-    /// number here wide enough to carry it.
+    /// An integer literal kept as source text (for non-decimal radices,
+    /// separators, or values outside signed 64-bit `Int`).
     WideInt(Str),
     Float(Float),
     Str(Str),
@@ -390,7 +347,7 @@ export enum ExprKind {
     /// else; [`print`] writes `else {}` for an empty else position.
     If([Expr], [Block], [Expr]),
     Match([Expr], [Arm]),
-    /// `context { ..base, Allocator: alloc() }` — the spread, then the bindings.
+    /// `context { ..base, Allocator: alloc() }`: optional spread and bindings.
     Context([Expr], [Binding]),
     /// Parameters, the written return type, and the body.
     Lambda([LambdaParam], [Type], [Expr]),
@@ -406,8 +363,7 @@ export enum ExprKind {
     Try([Expr]),
     /// `base<T>`
     Generic([Expr], [Type]),
-    /// The head — `[]` for the anonymous `{ ... }` — the spread, and the
-    /// fields.
+    /// Struct literal: optional head (`[]` for anonymous), optional spread, and field inits.
     StructLit([Expr], [Expr], [Init]),
 }
 
@@ -498,7 +454,7 @@ export enum PatternKind {
 export enum Payload {
     /// `Some(x)`
     Tuple([Pattern]),
-    /// `User { id, .. }` — the fields, and whether `..` closes them.
+    /// `User { id, .. }`: field patterns and whether `..` is present.
     Record([FieldPat], Bool),
 }
 
@@ -623,8 +579,7 @@ export fn print<C: Allocator>(ctx: C, m: Module): Printed {
     }
 }
 
-/// By `start`, and then by the widest first, which is what puts a declaration
-/// ahead of the name inside it.
+// By `start`, and then by the widest first, which is what puts a declaration ahead of the name insi...
 fn anchorOrder(a: Anchor, b: Anchor): Order {
     match (order.int(a.start, b.start)) {
         .Equal => order.int(b.end, a.end),
@@ -634,15 +589,7 @@ fn anchorOrder(a: Anchor, b: Anchor): Order {
 
 // --- the writer ----------------------------------------------------------------
 
-/// What has been written: the pieces of the text, the byte offset the next one
-/// starts at, the anchors collected so far, and the indent a new line takes.
-///
-/// `pending` is a line break whose indentation has not been written yet, so a
-/// line nothing follows carries no trailing spaces.
-///
-/// `owed` is where an `if`/`else if` chain keeps the links it has written and
-/// not yet anchored: every link of a chain ends where the chain does.
-/// [`elseChain`] owns it, empties it, and hands it back.
+// What has been written: the pieces of the text, the byte offset the next one starts at, the anchor...
 struct Out {
     pieces: [Str],
     at: Int,
@@ -656,8 +603,7 @@ fn raw<C: Allocator>(ctx: C, out: Out, text: Str): Out {
     Out { ..out, pieces: out.pieces.push(ctx, text), at: out.at + byteLen(ctx, text) }
 }
 
-/// The UTF-8 length of `text`. An anchor is a byte range and `Str.length` counts
-/// scalar values.
+// The UTF-8 length of `text`.
 fn byteLen<C: Allocator>(ctx: C, text: Str): Int {
     bytes.toUtf8(ctx, text).length()
 }
@@ -675,24 +621,22 @@ fn emit<C: Allocator>(ctx: C, out: Out, text: Str): Out {
     }
 }
 
-/// A line break. The indentation waits until something is written on the line.
+// A line break.
 fn nl<C: Allocator>(ctx: C, out: Out): Out {
     Out { ..raw(ctx, out, "\n"), pending: true }
 }
 
-/// A line break with an empty line above it.
+// A line break with an empty line above it.
 fn blankLine<C: Allocator>(ctx: C, out: Out): Out {
     nl(ctx, nl(ctx, out))
 }
 
-/// The offset the next piece will start at, with any waiting indentation
-/// written first — so an anchor on a node that opens a line starts at the
-/// node and not at the margin.
+// The offset the next piece will start at, with any waiting indentation written first: so an anchor...
 fn ready<C: Allocator>(ctx: C, out: Out): Out {
     emit(ctx, out, "")
 }
 
-/// One anchor, for a node that knows where it came from.
+// One anchor, for a node that knows where it came from.
 fn anchor<C: Allocator>(ctx: C, out: Out, start: Int, source: Origin): Out {
     if (source.file == "") {
         out
@@ -710,17 +654,17 @@ fn indented(out: Out, by: Int): Out {
     Out { ..out, indent: out.indent + by }
 }
 
-/// The separator a list writes before every item but the first.
+// The separator a list writes before every item but the first.
 fn comma<C: Allocator>(ctx: C, acc: (Out, Bool), separator: Str): Out {
     if (acc.1) { emit(ctx, acc.0, separator) } else { acc.0 }
 }
 
-/// The line break a block writes before every line but the first.
+// The line break a block writes before every line but the first.
 fn nextLine<C: Allocator>(ctx: C, acc: (Out, Bool)): Out {
     if (acc.1) { nl(ctx, acc.0) } else { acc.0 }
 }
 
-/// The blank line a declaration writes before every one but the first.
+// The blank line a declaration writes before every one but the first.
 fn nextBlank<C: Allocator>(ctx: C, acc: (Out, Bool)): Out {
     if (acc.1) { blankLine(ctx, acc.0) } else { acc.0 }
 }
@@ -749,9 +693,7 @@ fn printModule<C: Allocator>(ctx: C, out: Out, m: Module): Out {
     printDecls(ctx, started, rest)
 }
 
-/// The leading items that are imports, each beside the key it sorts by. The
-/// formatter sorts that run and leaves every later import where it was
-/// written, so this does the same.
+// The leading items that are imports, each beside the key it sorts by.
 fn leadingImports<C: Allocator>(
     ctx: C,
     items: [Item],
@@ -776,8 +718,7 @@ fn leadingImports<C: Allocator>(
     }
 }
 
-/// The run in the order the formatter puts it in: the standard library first,
-/// then by path, then by clause.
+// The run in the order the formatter puts it in: the standard library first, then by path, then by...
 fn sortImports<C: Allocator>(ctx: C, run: [((Int, Str, Str), Item)]): [Item] {
     run.sortBy(ctx, fn(a, b) => keyOrder(a.0, b.0)).map(ctx, fn(pair) => pair.1)
 }
@@ -809,8 +750,7 @@ fn clauseText<C: Allocator>(ctx: C, clause: ImportClause): Str {
     }
 }
 
-/// The names of a clause, sorted the way the formatter sorts them: by the
-/// lowercased spelling, with the exact one breaking the tie.
+// The names of a clause, sorted the way the formatter sorts them: by the lowercased spelling, with...
 fn specList<C: Allocator>(ctx: C, specs: [ImportSpec]): [Str] {
     specs
         .mapCtx(ctx, fn(c, s) => specText(c, s))
@@ -834,14 +774,7 @@ fn specText<C: Allocator>(ctx: C, spec: ImportSpec): Str {
         )
 }
 
-/// The declarations, one blank line apart, with every `derive` sitting on the
-/// declaration it is about — which is where the formatter moves it.
-///
-/// Both lookups are maps rather than searches: a `derive` finds its
-/// declaration by name, and a declaration finds its `derive`s by index. Each
-/// used to be a pass over every item, which made printing quadratic in how many
-/// declarations a module holds, and a module generated from a schema of a
-/// thousand messages holds several thousand.
+// The declarations, one blank line apart, with every `derive` sitting on the declaration it is abou...
 fn printDecls<C: Allocator>(ctx: C, out: Out, items: [Item]): Out {
     let numbered = items.indexed(ctx);
     // `map.of` keeps the last entry for a name, so back to front leaves each
@@ -887,8 +820,7 @@ fn unitType(): Type {
     Type { kind: .Unit, origin: nowhere() }
 }
 
-/// The index of the declaration a `derive` belongs above, or `-1` for anything
-/// that is not one, or a `derive` for a type this module does not declare.
+// The index of the declaration a `derive` belongs above, or `-1` for anything that is not one, or a...
 fn attachment(declared: map.Map<Str, Int>, it: Item): Int {
     match (derivedName(it)) {
         .None => -1,
@@ -896,7 +828,7 @@ fn attachment(declared: map.Map<Str, Int>, it: Item): Int {
     }
 }
 
-/// The type a `derive` is about, when that is a bare name.
+// The type a `derive` is about, when that is a bare name.
 fn derivedName(it: Item): Option<Str> {
     match (it.kind) {
         .Derive(d) => {
@@ -981,8 +913,7 @@ fn itemKind<C: Allocator>(ctx: C, out: Out, kind: ItemKind): Out {
     }
 }
 
-/// `context Fixture { ... }`, whose braces are the ones a `context` expression
-/// writes — the same production, with a name in front of it.
+// `context Fixture { ...
 fn contextDecl<C: Allocator>(ctx: C, out: Out, d: ContextDecl): Out {
     let lead = if (d.exported) { "export context " } else { "context " };
     let named = name(ctx, emit(ctx, out, lead), d.name);
@@ -1071,8 +1002,7 @@ fn generics<C: Allocator>(ctx: C, out: Out, gs: [GenericParam]): Out {
     }
 }
 
-/// ` { ... }` under a signature or a head, on lines of its own — or ` {}` for
-/// a body with nothing in it.
+// ` { ...
 fn braceBlock<C: Allocator>(ctx: C, out: Out, b: Block): Out {
     if (b.stmts.isEmpty() && b.tail.isEmpty()) {
         emit(ctx, out, " {}")
@@ -1210,7 +1140,7 @@ fn traitDecl<C: Allocator>(ctx: C, out: Out, d: TraitDecl): Out {
     }
 }
 
-/// A trait method is a signature: the grammar gives it no body.
+// A trait method is a signature: the grammar gives it no body.
 fn signatureOnly(m: FnDecl): FnDecl {
     FnDecl { ..m, body: [], exported: false, docs: [] }
 }
@@ -1498,10 +1428,7 @@ fn exprKind<C: Allocator>(ctx: C, out: Out, e: Expr): Out {
     }
 }
 
-/// A run of operators of one precedence that something inside has broken: the
-/// head where it starts, and each operator after it opening a line of its own,
-/// one level in. The formatter breaks the whole run together, so a chain of
-/// `&&` reads down as a list of conditions.
+// A run of operators of one precedence that something inside has broken: the head where it starts,...
 fn brokenRun<C: Allocator>(ctx: C, out: Out, e: Expr, p: Int): Out {
     let (head, links) = spine(ctx, e, p);
     let first = atPrec(ctx, out, head, leftBinding(p));
@@ -1516,10 +1443,7 @@ fn brokenRun<C: Allocator>(ctx: C, out: Out, e: Expr, p: Int): Out {
     Out { ..rest, indent: out.indent }
 }
 
-/// The operands of the run of `p`-precedence operators `e` heads: the first,
-/// and each of the rest beside the operator written before it. A comparison
-/// under a comparison is one operand, since the rung does not associate and
-/// one standing there was written in parentheses.
+// The operands of the run of `p`-precedence operators `e` heads: the first, and each of the rest be...
 fn spine<C: Allocator>(ctx: C, e: Expr, p: Int): ([Expr], [(BinOp, [Expr])]) {
     match (e.kind) {
         .Binary(op, lhs, rhs) if binPrec(op) == p => {
@@ -1534,9 +1458,7 @@ fn spine<C: Allocator>(ctx: C, e: Expr, p: Int): ([Expr], [(BinOp, [Expr])]) {
     }
 }
 
-/// `open`, the expressions and `close` on one line — or, when one of them
-/// breaks, on lines of their own one level in, the way the formatter writes a
-/// condition or a scrutinee.
+// `open`, the expressions and `close` on one line: or, when one of them breaks, on lines of their o...
 fn parenthesised<C: Allocator>(
     ctx: C,
     out: Out,
@@ -1552,7 +1474,7 @@ fn parenthesised<C: Allocator>(
     }
 }
 
-/// The head of a postfix chain, parenthesised where the grammar needs it.
+// The head of a postfix chain, parenthesised where the grammar needs it.
 fn headOf<C: Allocator>(ctx: C, out: Out, base: [Expr]): Out {
     base.foldCtx(ctx, fn(c, o, b) => operand(c, o, b), out)
 }
@@ -1565,7 +1487,7 @@ fn operand<C: Allocator>(ctx: C, out: Out, e: Expr): Out {
     }
 }
 
-/// Parentheses only where precedence needs them.
+// Parentheses only where precedence needs them.
 fn atPrec<C: Allocator>(ctx: C, out: Out, xs: [Expr], parent: Int): Out {
     xs.foldCtx(
         ctx,
@@ -1588,7 +1510,7 @@ fn exprList<C: Allocator>(ctx: C, out: Out, xs: [Expr]): Out {
     ).0
 }
 
-/// `[a, b]`, or one element to a line when something inside it must break.
+// `[a, b]`, or one element to a line when something inside it must break.
 fn bracketed<C: Allocator>(ctx: C, out: Out, open: Str, xs: [Expr], close: Str): Out {
     if (xs.isEmpty()) {
         emit(ctx, out, str.format(ctx, "${open}${close}"))
@@ -1605,8 +1527,7 @@ fn bracketed<C: Allocator>(ctx: C, out: Out, open: Str, xs: [Expr], close: Str):
     }
 }
 
-/// An argument list. The last argument **hugs** when it has a shape of its own
-/// to spill into and every argument before it stays on the head line.
+// An argument list.
 fn callExpr<C: Allocator>(ctx: C, out: Out, args: [Expr]): Out {
     let last = args.length() - 1;
     let earlier = args.take(ctx, number.max(last, 0));
@@ -1644,7 +1565,7 @@ fn template<C: Allocator>(ctx: C, out: Out, parts: [Part]): Out {
     emit(ctx, inner, "\"")
 }
 
-/// `{ x }`, or a block on lines of its own.
+// `{ x }`, or a block on lines of its own.
 fn blockExpr<C: Allocator>(ctx: C, out: Out, b: Block): Out {
     if (b.stmts.isEmpty() && b.tail.isEmpty()) {
         emit(ctx, nl(ctx, emit(ctx, out, "{")), "}")
@@ -1657,19 +1578,14 @@ fn blockExpr<C: Allocator>(ctx: C, out: Out, b: Block): Out {
     }
 }
 
-/// The braces of an `if` branch, which are the chain's rather than the block's.
+// The braces of an `if` branch, which are the chain's rather than the block's.
 fn branch<C: Allocator>(ctx: C, out: Out, blocks: [Block], broken: Bool): Out {
     // The brace that closes a branch belongs to the `else` that follows it, so
     // it is written here with its space attached.
     blocks.foldCtx(ctx, fn(c, o, b) => emit(c, branchBlock(c, o, b, broken), " "), out)
 }
 
-/// An `if`/`else if`/`else` chain, written link by link.
-///
-/// **A chain is as long as whatever wrote it made it, so printing one may not
-/// spend stack on its length.** A generated decoder can be one link per field of
-/// a message, and recursing into the `else` would cost two frames a link. The
-/// links are walked instead, so what a chain costs is its text.
+// An `if`/`else if`/`else` chain, written link by link.
 fn ifChain<C: Allocator>(
     ctx: C,
     out: Out,
@@ -1683,15 +1599,7 @@ fn ifChain<C: Allocator>(
     elseChain(ctx, emit(ctx, body, "else "), otherwise, broken)
 }
 
-/// The `else` tail of a chain, and the anchors its links were owed.
-///
-/// A link's anchor covers the whole of the rest of the chain — the `else if` a
-/// reader sees is a nested `if` in the tree — and nothing is written after a
-/// chain's last link, so every one of those ends at the same offset.
-///
-/// The pending links live on `Out`, because a chain inside a chain's branch has
-/// links of its own: this empties the seat before the walk and puts the outer
-/// chain's back afterwards.
+// The `else` tail of a chain, and the anchors its links were owed.
 fn elseChain<C: Allocator>(ctx: C, out: Out, otherwise: [Expr], broken: Bool): Out {
     let outer = out.owed;
     let walked = elseLinks(ctx, Out { ..out, owed: [] }, otherwise, broken);
@@ -1700,8 +1608,7 @@ fn elseChain<C: Allocator>(ctx: C, out: Out, otherwise: [Expr], broken: Bool): O
     links.foldCtx(ctx, fn(c, o, l) => anchor(c, o, l.0, l.1), restored)
 }
 
-/// One link written, then the next — a self tail call, which is a loop by the
-/// time it runs (SPEC 8.3).
+// One link written, then the next: a self tail call, which is a loop by the time it runs (SPEC 8.3).
 fn elseLinks<C: Allocator>(ctx: C, out: Out, otherwise: [Expr], broken: Bool): Out {
     match (otherwise.first()) {
         // Every `if` has an `else` (`missing-else`), so a tree without one is
@@ -1738,10 +1645,7 @@ fn elseLinks<C: Allocator>(ctx: C, out: Out, otherwise: [Expr], broken: Bool): O
     }
 }
 
-/// One link, remembered until the chain it belongs to ends.
-///
-/// The same test [`anchor`] makes, made before the offset is kept rather than
-/// after: a node nobody can point at is owed nothing.
+// One link, remembered until the chain it belongs to ends.
 fn owe<C: Allocator>(ctx: C, out: Out, start: Int, source: Origin): Out {
     if (source.file == "") {
         out
@@ -1750,7 +1654,7 @@ fn owe<C: Allocator>(ctx: C, out: Out, start: Int, source: Origin): Out {
     }
 }
 
-/// An empty branch closes up whether or not its chain breaks.
+// An empty branch closes up whether or not its chain breaks.
 fn branchBlock<C: Allocator>(ctx: C, out: Out, b: Block, broken: Bool): Out {
     if (b.stmts.isEmpty() && b.tail.isEmpty()) {
         emit(ctx, out, "{}")
@@ -1808,8 +1712,7 @@ fn contextExpr<C: Allocator>(
     contextBraces(ctx, emit(ctx, out, "context {"), spread, bindings)
 }
 
-/// The braces of a `context`, whichever of its two forms wrote the head. The
-/// head is already emitted, so the indent to come back to is the one it kept.
+// The braces of a `context`, whichever of its two forms wrote the head.
 fn contextBraces<C: Allocator>(
     ctx: C,
     head: Out,
@@ -1883,8 +1786,7 @@ fn lambda<C: Allocator>(
     )
 }
 
-/// A struct literal, on one line unless `broken`: a break anywhere in it,
-/// its head included, breaks all of it, as the formatter does.
+// A struct literal, on one line unless `broken`: a break anywhere in it, its head included, breaks...
 fn structLit<C: Allocator>(
     ctx: C,
     out: Out,
@@ -1933,8 +1835,7 @@ fn init<C: Allocator>(ctx: C, out: Out, f: Init): Out {
 
 // --- what breaks whatever the width --------------------------------------------
 
-/// Whether the formatter breaks this expression however wide the page is —
-/// which is what `print` follows, having no width of its own.
+// Whether the formatter breaks this expression however wide the page is: which is what `print` foll...
 fn forces(e: Expr): Bool {
     match (e.kind) {
         .Match(_s, _a) => true,
@@ -1979,8 +1880,7 @@ fn initForces(f: Init): Bool {
     f.value.any(fn(e) => forces(e))
 }
 
-/// A block of two or more lines has a break in it, and so does an empty one —
-/// its braces go on lines of their own.
+// A block of two or more lines has a break in it, and so does an empty one: its braces go on lines...
 fn blockForces(b: Block): Bool {
     b.stmts.length() + b.tail.length() != 1
         || b.stmts.any(fn(s) => stmtForces(s))
@@ -2001,16 +1901,14 @@ fn ifForces(cond: [Expr], then: [Block], otherwise: [Expr]): Bool {
         || elseForces(otherwise)
 }
 
-/// An `if` branch is laid out by the chain rather than as a block expression,
-/// so an empty one does not break the chain the way an empty block does.
+// An `if` branch is laid out by the chain rather than as a block expression, so an empty one does n...
 fn branchForces(b: Block): Bool {
     b.stmts.length() + b.tail.length() > 1
         || b.stmts.any(fn(s) => stmtForces(s))
         || b.tail.any(fn(e) => forces(e))
 }
 
-/// The `else` tail of a chain, walked rather than recursed into, for the reason
-/// [`elseChain`] gives.
+// The `else` tail of a chain, walked rather than recursed into, for the reason [`elseChain`] gives.
 fn elseForces(otherwise: [Expr]): Bool {
     match (otherwise.first()) {
         .None => false,
@@ -2033,7 +1931,7 @@ fn elseForces(otherwise: [Expr]): Bool {
     }
 }
 
-/// Whether a trailing argument has a shape a wide call can spill into.
+// Whether a trailing argument has a shape a wide call can spill into.
 fn huggable(e: Expr): Bool {
     match (e.kind) {
         .Lambda(_p, _r, _b) => true,
@@ -2060,8 +1958,7 @@ fn isTupleIndex(e: Expr): Bool {
     }
 }
 
-/// A block-like expression may not head a postfix chain, so it takes
-/// parentheses; so does anything binding looser than a postfix operator.
+// A block-like expression may not head a postfix chain, so it takes parentheses; so does anything b...
 fn needsParens(e: Expr): Bool {
     exprPrec(e) < 10 || isBlockLike(e)
 }
@@ -2075,7 +1972,7 @@ fn exprPrec(e: Expr): Int {
     }
 }
 
-/// The precedence ladder of SPEC 6.1, lowest to highest.
+// The precedence ladder of SPEC 6.1, lowest to highest.
 fn binPrec(op: BinOp): Int {
     match (op) {
         .Or => 1,
@@ -2097,10 +1994,7 @@ fn binPrec(op: BinOp): Int {
     }
 }
 
-/// What the left operand of a `p`-precedence operator must bind at least as
-/// tightly as. The ladder associates left, so a left operand may sit on its
-/// operator's own rung — except at the comparison rung, which does not
-/// associate at all.
+// What the left operand of a `p`-precedence operator must bind at least as tightly as.
 fn leftBinding(p: Int): Int {
     if (p == 3) { p + 1 } else { p }
 }
@@ -2136,9 +2030,7 @@ fn unOpText(op: UnOp): Str {
 
 // --- literals ------------------------------------------------------------------
 
-/// `str.fromFloat` already writes a point or an exponent, so what comes back
-/// reads as a float. Infinity and NaN have no literal, so they print as the
-/// division that makes them.
+// `str.fromFloat` already writes a point or an exponent, so what comes back reads as a float.
 fn floatText<C: Allocator>(ctx: C, x: Float): Str {
     if (math.isNan(x)) {
         "(0.0 / 0.0)"
@@ -2151,26 +2043,18 @@ fn floatText<C: Allocator>(ctx: C, x: Float): Str {
     }
 }
 
-/// A quoted string literal, escaped the way the formatter escapes one.
-///
-/// `${` is escaped on top of what `escapeChar` names: the pair reads back as
-/// the start of a hole, which would make this a template rather than the
-/// string it came from.
+// A quoted string literal, escaped the way the formatter escapes one.
 fn quote<C: Allocator>(ctx: C, text: Str): Str {
     let inner = escapeText(ctx, text, false).replace(ctx, "\${", "\\\${");
     str.format(ctx, "\"${inner}\"")
 }
 
-/// `text` as a literal's body: each character as `escapeChar` spells it, but
-/// as itself where an emoji sequence holds it, and each `$` escaped too when
-/// `dollar` says so.
+// `text` as a literal's body: each character as `escapeChar` spells it, but as itself where an emoj...
 fn escapeText<C: Allocator>(ctx: C, text: Str, dollar: Bool): Str {
     escapedFrom(ctx, text, text.chars(ctx), dollar, 0, 0, []).join(ctx, "")
 }
 
-/// `pieces`, then `text` from `start` on as [`escapeText`] writes it: each run
-/// of characters that stand for themselves as one slice of `text`, and each
-/// other character as its escape. `at` is the character being looked at.
+// `pieces`, then `text` from `start` on as [`escapeText`] writes it: each run of characters that st...
 fn escapedFrom<C: Allocator>(
     ctx: C,
     text: Str,
@@ -2204,18 +2088,12 @@ fn escapedFrom<C: Allocator>(
     }
 }
 
-/// Whether a literal writes the character as itself wherever it stands.
+// Whether a literal writes the character as itself wherever it stands.
 fn standsForItself(ch: Char): Bool {
     ch != '"' && ch != '\\' && ch.isPrintable()
 }
 
-/// The escape a character takes inside a literal: one [`standsForItself`]
-/// says no to, and no emoji sequence holds.
-///
-/// A literal writes every character `Char.isPrintable` says no to as an escape
-/// and every other scalar as itself, the rule `buri format` follows. `\n`,
-/// `\r`, `\t` and `\0` have names of their own; the rest go as `\u{...}`, so a
-/// byte-order mark or a bidirectional override is spelled where it can be seen.
+// The escape a character takes inside a literal: one [`standsForItself`] says no to, and no emoji s...
 fn escapeChar<C: Allocator>(ctx: C, ch: Char): Str {
     if (ch == '"') {
         "\\\""
@@ -2235,20 +2113,12 @@ fn escapeChar<C: Allocator>(ctx: C, ch: Char): Str {
     }
 }
 
-/// The characters no literal holds as themselves: everything in General
-/// Categories `C` and `Z` but the space.
+// The characters no literal holds as themselves: everything in General Categories `C` and `Z` but t...
 fn isUnprintable(ch: Char): Bool {
     !ch.isPrintable()
 }
 
-/// Whether the character at `index` is an unprintable one that an emoji
-/// sequence (UTS #51) holds, and so stays itself: a zero-width joiner between
-/// two emoji, or a tag character inside a flag's tag sequence. A joiner or a
-/// tag anywhere else is an escape like any other invisible character.
-///
-/// The variation selectors, the keycap mark and the skin tones are printable
-/// already. `buri format` keeps the same rule, read off the same
-/// `PICTOGRAPHIC` table, in `crates/syntax/src/formatting.rs`.
+// Whether the character at `index` is an unprintable one that an emoji sequence (UTS #51) holds, an...
 fn inEmojiSequence(cs: [Char], index: Int): Bool {
     let ch = charAtOr(cs, index);
     if (ch == '\u{200d}') {
@@ -2260,9 +2130,7 @@ fn inEmojiSequence(cs: [Char], index: Int): Bool {
     }
 }
 
-/// A joiner joins emoji when an Extended_Pictographic character follows it and
-/// one comes before it, maybe carrying a `U+FE0F` or a skin tone: a family, a
-/// rainbow flag, an astronaut with a skin tone.
+// A joiner joins emoji when an Extended_Pictographic character follows it and one comes before it,...
 fn joinsEmoji(cs: [Char], index: Int): Bool {
     let before = charAtOr(cs, index - 1);
     let code = before.toU32().toI64();
@@ -2276,8 +2144,7 @@ fn joinsEmoji(cs: [Char], index: Int): Bool {
         && isPictographic(charAtOr(cs, index + 1))
 }
 
-/// A flag's tag sequence: `U+1F3F4`, one or more of `U+E0020` to `U+E007E`,
-/// and the cancel tag `U+E007F`, which is how England's flag is spelled.
+// A flag's tag sequence: `U+1F3F4`, one or more of `U+E0020` to `U+E007E`, and the cancel tag `U+E0...
 fn inFlagTag(cs: [Char], index: Int): Bool {
     let end = if (charAtOr(cs, index) == '\u{e007f}') {
         index
@@ -2291,7 +2158,7 @@ fn inFlagTag(cs: [Char], index: Int): Bool {
         && charAtOr(cs, end) == '\u{e007f}'
 }
 
-/// The first index from `index` on that is not a tag spec character.
+// The first index from `index` on that is not a tag spec character.
 fn tagSpecEnd(cs: [Char], index: Int): Int {
     if (index < cs.length() && isTagSpec(charAtOr(cs, index))) {
         tagSpecEnd(cs, index + 1)
@@ -2300,7 +2167,7 @@ fn tagSpecEnd(cs: [Char], index: Int): Int {
     }
 }
 
-/// Where the run of tag spec characters that ends just before `index` starts.
+// Where the run of tag spec characters that ends just before `index` starts.
 fn tagSpecStart(cs: [Char], index: Int): Int {
     if (index >= 1 && isTagSpec(charAtOr(cs, index - 1))) {
         tagSpecStart(cs, index - 1)
@@ -2309,7 +2176,7 @@ fn tagSpecStart(cs: [Char], index: Int): Int {
     }
 }
 
-/// `U+E0020` to `U+E007E`, the tag characters that spell a flag's region.
+// `U+E0020` to `U+E007E`, the tag characters that spell a flag's region.
 fn isTagSpec(ch: Char): Bool {
     let code = ch.toU32().toI64();
     code >= 0xe0020 && code <= 0xe007e
@@ -2319,9 +2186,7 @@ fn isPictographic(ch: Char): Bool {
     inRanges(PICTOGRAPHIC, ch.toU32(), 0, PICTOGRAPHIC.length().wrapToU32() / 8)
 }
 
-/// Whether `cp` is inside one of `table`'s ranges, eight base-36 digits each.
-/// `core/character` carries the same three helpers for its own tables, and
-/// says why they count in `U32`.
+// Whether `cp` is inside one of `table`'s ranges, eight base-36 digits each.
 fn inRanges(table: Str, cp: U32, lo: U32, hi: U32): Bool {
     if (lo >= hi) {
         false
@@ -2337,7 +2202,7 @@ fn inRanges(table: Str, cp: U32, lo: U32, hi: U32): Bool {
     }
 }
 
-/// The four base-36 digits at `at`, as a number.
+// The four base-36 digits at `at`, as a number.
 fn codeAt(table: Str, at: U32): U32 {
     digitAt(table, at) * 46656
         + digitAt(table, at + 1) * 1296
@@ -2345,8 +2210,7 @@ fn codeAt(table: Str, at: U32): U32 {
         + digitAt(table, at + 3)
 }
 
-/// A table is written in `0` to `9` and then `a` to `z`, so a digit's value is
-/// how far its character is past the start of whichever run it is in.
+// A table is written in `0` to `9` and then `a` to `z`, so a digit's value is how far its character...
 fn digitAt(table: Str, at: U32): U32 {
     match (table.charAt(at.toI64())) {
         .Some(c) => {
@@ -2362,13 +2226,13 @@ fn digitAt(table: Str, at: U32): U32 {
 // Written by `crates/stdlib/src/compiler/standard_library/unicode_tables.py`, which
 // says what the fields are. Regenerate rather than edit.
 
-/// Extended_Pictographic, less what is unassigned: what an emoji ZWJ sequence joins.
+// Extended_Pictographic, less what is unassigned: what an emoji ZWJ sequence joins.
 let PICTOGRAPHIC: Str =
     "004p004p004u004u06d806d806dl06dl06jm06jm06k906k906ms06mx06nd06ne06xm06xn06y006y0072n072n073d073n073s073u079e079e07fu07fv07g607g607gg07gg07i307i607i807ic07im07im07ip07ip07is07it07iw07iw07j107j107j407j407j607j707ja07ja07je07je07ji07jj07js07ju07k007k007k207k207k807kj07kv07kw07kz07kz07l107l207l407l407ln07ln07lq07lr07ma07mf07mh07mh07mj07mk07mo07mp07mv07mv07my07mz07n407n507nh07ni07no07np07ns07ns07ny07nz07o107o107o307o407op07oq07ow07p107p307p607p907p907pe07pe07ph07ph07pk07pp07pr07pr07pu07pu07pw07pw07py07py07q507q507q907q907qg07qg07qr07qs07r807r807rb07rb07rg07rg07ri07ri07rn07rp07rr07rr07s307s407th07tj07tt07tt07u807u807un07un0850085108hx08hz08ij08ik08k008k008k508k509io09io09j109j109zr09zr09zt09zt2pz82pz82q4v2q4v2q9c2q9d2q9q2q9r2qa62qa62qa92qai2qdd2qde2qe22qe22qen2qen2qeq2qey2qfk2qfl2qkg2qld2qlg2qoj2qom2qon2qop2qor2qou2qr42qr72qr92qrb2qre2qrk2qyl2qyn2r0d2r0p2r0u2r0w2r1j2r1r2r1s2r1v2r222r2f2r2f2r2i2r2l2r2o2r2o2r2t2r2u2r382r392r3c2r3c2r3l2r3m2r3w2r3w2r422r442r4h2r4j2r4s2r4u2r4x2r4x2r4z2r4z2r542r542r5b2r5b2r5f2r5f2r5m2r7z2r9c2rb92rbf2rbm2rbp2rbs2rbw2rc52rc92rc92rcb2rcc2rcg2rcg2rcj2rcs2rj42rjf2rjk2rjk2rrg2rsq2rss2rt12rt32ry72s1c2s1o2s1s2s222s262s3q2s3s2s3s2s3x2s4c2s4f2s4q2s4v2s54";
 
 // --- End of the generated Unicode tables -------------------
 
-/// The text of a template, where `$` is an escape as well.
+// The text of a template, where `$` is an escape as well.
 fn escapeTemplate<C: Allocator>(ctx: C, text: Str): Str {
     escapeText(ctx, text, true)
 }
@@ -2399,13 +2263,8 @@ fn quoteChar<C: Allocator>(ctx: C, ch: Char): Str {
 // -----------------------------------------------------------------------------
 
 derive Equal, Show for TokenKind;
-/// What one token is. A `Keyword` and a `Punctuation` are told apart from each
-/// other by their [`Token.text`], which is short and exact — there are
-/// twenty-five of the first and thirty-two of the second, and a variant apiece
-/// would be a second copy of the lexical grammar to keep in step.
-///
-/// `Unknown` is a word the grammar reserves and no production names — `await`,
-/// `while` — or a character that is not punctuation at all.
+/// Token category. Inspect `Token.text` to distinguish keywords and punctuation.
+/// `Unknown` marks reserved words or unrecognized characters.
 export enum TokenKind {
     Identifier,
     Keyword,
@@ -2425,24 +2284,14 @@ export enum TokenKind {
 }
 
 derive Equal, Show for Token;
-/// One token: what it is, the source under it, and where that source was.
-///
-/// `text` is the *raw* slice — a string literal keeps its quotes and its
-/// backslashes, and a template head reads `"a${`. Nothing is unescaped, so
-/// `source.slice` over the span and `text` are the same characters.
+/// A source token with its kind, raw source slice `text`, and byte `span`.
 export struct Token {
     export kind: TokenKind,
     export text: Str,
     export span: Span,
 }
 
-/// The lexer's whole state. There is only ever one of these alive: a scanner
-/// reads ahead with a [`Cursor`] and hands the record and the cursor it stopped
-/// at to [`pushToken`] together, so nothing else holds `tokens` and each push
-/// writes into the list rather than copying it.
-///
-/// `errors` is what the compiler's lexer refuses, and `open` is where each
-/// string with no closing quote starts.
+// The lexer's whole state.
 struct Lex {
     source: Str,
     chars: [Char],
@@ -2454,22 +2303,21 @@ struct Lex {
     open: [Int],
 }
 
-/// A position a scanner has read up to: the scalar index into `chars`, and the
-/// byte offset beside it. It carries no tokens, so reading ahead with one leaves
-/// the [`Lex`] it started from the only holder of its list.
+// A position a scanner has read up to: the scalar index into `chars`, and the byte offset beside it.
 struct Cursor {
     chars: [Char],
     index: Int,
     at: Int,
 }
 
-/// A `{` is on the mode stack, so the `}` that matches it is punctuation.
+// A `{` is on the mode stack, so the `}` that matches it is punctuation.
 let BRACE: Int = 0;
 
-/// A `${` is on the mode stack, so the `}` that matches it resumes the template.
+// A `${` is on the mode stack, so the `}` that matches it resumes the template.
 let HOLE: Int = 1;
 
-/// Every token of `source`, in order, comments included.
+/// Splits `source` into tokens in order, keeping comments and dropping whitespace.
+/// Classifies without validating (malformed literals are reported by [`parse`]).
 ///
 /// ```buri run
 /// from "core/buri/ast" import * as ast;
@@ -2492,16 +2340,6 @@ let HOLE: Int = 1;
 /// ```stdout
 /// let x = 1 ;
 /// ```
-///
-/// **This classifies; it does not validate.** Nothing is refused: an
-/// unterminated string is a `Str` token running to the end of its line, a
-/// `0b12` is an `Int`, and a stray backtick is `Unknown`. What a mistake means
-/// is [`parse`]'s answer, and this is the one place a tool that only wants to
-/// see the text — a highlighter, a token count, a rename — needs no answer at
-/// all.
-///
-/// Whitespace is dropped and every comment is kept, so the tokens' spans cover
-/// the source apart from the gaps between them.
 export fn tokenize<C: Allocator>(ctx: C, source: Str): [Token] {
     lex(ctx, source).tokens
 }
@@ -2561,14 +2399,13 @@ fn charOf(cs: [Char], i: Int): Char {
     }
 }
 
-/// How many UTF-8 bytes a scalar takes. A span is a byte range and `Str` is
-/// indexed in scalars, so the two are carried side by side.
+// How many UTF-8 bytes a scalar takes.
 fn utf8Width(c: Char): Int {
     let u = c.toU32().toI64();
     if (u < 128) { 1 } else if (u < 2048) { 2 } else if (u < 65536) { 3 } else { 4 }
 }
 
-/// Where `lx` is, to read ahead from.
+// Where `lx` is, to read ahead from.
 fn cursor(lx: Lex): Cursor {
     Cursor { chars: lx.chars, index: lx.index, at: lx.at }
 }
@@ -2589,10 +2426,7 @@ fn atEnd(cur: Cursor): Bool {
     cur.index >= cur.chars.length()
 }
 
-/// The token from where `lx` is to `end`, pushed, with `lx` moved to `end`.
-///
-/// A scanner binds `end` before it calls this, so `lx` is not read again after
-/// it is passed here.
+// The token from where `lx` is to `end`, pushed, with `lx` moved to `end`.
 fn pushToken<C: Allocator>(ctx: C, lx: Lex, kind: TokenKind, end: Cursor): Lex {
     Lex {
         ..lx,
@@ -2608,13 +2442,13 @@ fn pushToken<C: Allocator>(ctx: C, lx: Lex, kind: TokenKind, end: Cursor): Lex {
     }
 }
 
-/// One character, as its own token.
+// One character, as its own token.
 fn oneChar<C: Allocator>(ctx: C, lx: Lex, kind: TokenKind): Lex {
     let end = nextChar(cursor(lx));
     pushToken(ctx, lx, kind, end)
 }
 
-/// `lx` with `message` refused from byte `start` to byte `end`.
+// `lx` with `message` refused from byte `start` to byte `end`.
 fn refuse<C: Allocator>(ctx: C, lx: Lex, message: Str, start: Int, end: Int): Lex {
     Lex {
         ..lx,
@@ -2627,8 +2461,7 @@ fn refuse<C: Allocator>(ctx: C, lx: Lex, message: Str, start: Int, end: Int): Le
     }
 }
 
-/// Whether `cur` is at a line break or the end of the source, where no
-/// literal reads on.
+// Whether `cur` is at a line break or the end of the source, where no literal reads on.
 fn atLineEnd(cur: Cursor): Bool {
     atEnd(cur) || charOf(cur.chars, cur.index) == '\n'
 }
@@ -2676,8 +2509,7 @@ fn scanSlash<C: Allocator>(ctx: C, lx: Lex): Lex {
     }
 }
 
-/// `//!` documents the module, `///` the declaration below it, and `////` is an
-/// ordinary comment — the longer run of slashes wins.
+// `//!` documents the module, `///` the declaration below it, and `////` is an ordinary comment: th...
 fn scanLineComment<C: Allocator>(ctx: C, lx: Lex): Lex {
     let third = charOf(lx.chars, lx.index + 2);
     let fourth = charOf(lx.chars, lx.index + 3);
@@ -2711,8 +2543,7 @@ fn scanBlockComment<C: Allocator>(ctx: C, lx: Lex): Lex {
     }
 }
 
-/// Block comments nest, so the scan carries a depth rather than stopping at the
-/// first `*/`. Says whether the comment closed.
+// Block comments nest, so the scan carries a depth rather than stopping at the first `*/`.
 fn scanNesting(cur: Cursor, depth: Int): (Cursor, Bool) {
     if (depth <= 0) {
         (cur, true)
@@ -2765,7 +2596,7 @@ fn scanWordEnd(cur: Cursor): Cursor {
     }
 }
 
-/// The twenty-five keywords of the lexical grammar.
+// The twenty-five keywords of the lexical grammar.
 fn isKeyword(spelling: Str): Bool {
     spelling == "as"
         || spelling == "const"
@@ -2794,8 +2625,7 @@ fn isKeyword(spelling: Str): Bool {
         || spelling == "type"
 }
 
-/// Reserved in v0.3 and claimed by no production, so a source that uses one is
-/// answered here rather than somewhere further on.
+// Reserved in v0.3 and claimed by no production, so a source that uses one is answered here rather...
 fn isReserved(spelling: Str): Bool {
     spelling == "async"
         || spelling == "await"
@@ -2861,7 +2691,7 @@ fn scanNumber<C: Allocator>(ctx: C, lx: Lex): Lex {
     }
 }
 
-/// The base a prefix's letter names, in either case, or 0 for none.
+// The base a prefix's letter names, in either case, or 0 for none.
 fn radixOf(c: Char): Int {
     if (c == 'x' || c == 'X') {
         16
@@ -2874,8 +2704,7 @@ fn radixOf(c: Char): Int {
     }
 }
 
-/// A prefixed literal runs on through every letter, as the compiler reads it,
-/// so `0xfg` is one literal with a digit its base lacks rather than two tokens.
+// A prefixed literal runs on through every letter, as the compiler reads it, so `0xfg` is one liter...
 fn scanRadixDigits(cur: Cursor): Cursor {
     let c = charOf(cur.chars, cur.index);
     if (atEnd(cur) == false && isWordPart(c)) {
@@ -2885,9 +2714,7 @@ fn scanRadixDigits(cur: Cursor): Cursor {
     }
 }
 
-/// Whether `cs[index..]` are all digits of `radix`, a power of two, and the
-/// whole literal fits in 128 bits. `bits` is how many the digits before
-/// `index` take, which leading zeros leave at 0.
+// Whether `cs[index..]` are all digits of `radix`, a power of two, and the whole literal fits in 12...
 fn radixFits(cs: [Char], index: Int, radix: Int, bits: Int): Bool {
     match (cs.get(index)) {
         .None => bits <= 128,
@@ -2911,13 +2738,13 @@ fn bitLength(n: Int): Int {
     if (n == 0) { 0 } else { 1 + bitLength(n / 2) }
 }
 
-/// The widest integer a literal may spell, 2^128 - 1.
+// The widest integer a literal may spell, 2^128 - 1.
 let U128_MAX: Str = "340282366920938463463374607431768211455";
 
-/// The largest finite `F64`. A float literal past it reads as infinity.
+// The largest finite `F64`.
 let F64_MAX: Float = 1.7976931348623157e308;
 
-/// Whether decimal `digits` fit in 128 bits.
+// Whether decimal `digits` fit in 128 bits.
 fn decimalFits(digits: Str): Bool {
     let significant = digits.slice(leadingZeros(digits, 0), digits.length());
     significant.length() < U128_MAX.length()
@@ -2941,8 +2768,7 @@ fn scanDecimalDigits(cur: Cursor): Cursor {
     }
 }
 
-/// A float must begin with a digit and carry a digit after the point, which is
-/// what makes `pair.0` a tuple index rather than a float.
+// A float must begin with a digit and carry a digit after the point, which is what makes `pair.0` a...
 fn scanDecimal<C: Allocator>(ctx: C, lx: Lex): Lex {
     let whole = scanDecimalDigits(cursor(lx));
     let afterPoint = if (
@@ -2998,9 +2824,7 @@ fn scanDecimal<C: Allocator>(ctx: C, lx: Lex): Lex {
 
 // --- text ----------------------------------------------------------------------
 
-/// A `"` opens a string, or a template when a `${` is reached before the closing
-/// quote. The mode stack is what tells the `}` that closes a block inside a hole
-/// from the `}` that resumes template text.
+// A `"` opens a string, or a template when a `${` is reached before the closing quote.
 fn scanText<C: Allocator>(ctx: C, lx: Lex): Lex {
     let (end, stop) = scanStrBody(nextChar(cursor(lx)));
     match (stop) {
@@ -3017,7 +2841,7 @@ fn scanText<C: Allocator>(ctx: C, lx: Lex): Lex {
     }
 }
 
-/// The `}` that resumes a template, or an ordinary closing brace.
+// The `}` that resumes a template, or an ordinary closing brace.
 fn scanCloser<C: Allocator>(ctx: C, lx: Lex): Lex {
     match (lx.modes.last()) {
         .Some(mode) => {
@@ -3041,13 +2865,12 @@ fn scanCloser<C: Allocator>(ctx: C, lx: Lex): Lex {
     }
 }
 
-/// `lx` with the innermost mode taken off the stack.
+// `lx` with the innermost mode taken off the stack.
 fn popMode<C: Allocator>(ctx: C, lx: Lex): Lex {
     Lex { ..lx, modes: lx.modes.take(ctx, lx.modes.length() - 1) }
 }
 
-/// `lx` with text that runs to the end of its line pushed and refused, the way
-/// the compiler refuses it: at the line break, or where the file ends.
+// `lx` with text that runs to the end of its line pushed and refused, the way the compiler refuses...
 fn openText<C: Allocator>(ctx: C, lx: Lex, kind: TokenKind, end: Cursor): Lex {
     let pushed = pushToken(
         ctx,
@@ -3059,15 +2882,14 @@ fn openText<C: Allocator>(ctx: C, lx: Lex, kind: TokenKind, end: Cursor): Lex {
     refuse(ctx, pushed, "unterminated string literal", end.at, end.at + width)
 }
 
-/// Where a run of string text stops.
+// Where a run of string text stops.
 enum TextStop {
     Quote,
     Hole,
     Open,
 }
 
-/// Scans to the `"` that ends a string, the `${` that opens a hole, or the end
-/// of the line, and says which it found. The opener is already consumed.
+// Scans to the `"` that ends a string, the `${` that opens a hole, or the end of the line, and says...
 fn scanStrBody(cur: Cursor): (Cursor, TextStop) {
     if (atLineEnd(cur)) {
         (cur, .Open)
@@ -3087,9 +2909,7 @@ fn scanStrBody(cur: Cursor): (Cursor, TextStop) {
     }
 }
 
-/// A character literal, refused the way the compiler refuses one: open when its
-/// line ends before a character, too long when the first character is not
-/// followed by `'`. A long one runs on to a `'` or the end of its line.
+// A character literal, refused the way the compiler refuses one: open when its line ends before a c...
 fn scanChar<C: Allocator>(ctx: C, lx: Lex): Lex {
     let start = lx.at;
     let quote = nextChar(cursor(lx));
@@ -3120,7 +2940,7 @@ fn scanChar<C: Allocator>(ctx: C, lx: Lex): Lex {
     }
 }
 
-/// The `'` or line end a too-long character literal stops at.
+// The `'` or line end a too-long character literal stops at.
 fn skipToQuote(cur: Cursor): Cursor {
     if (atLineEnd(cur) || charOf(cur.chars, cur.index) == '\'') {
         cur
@@ -3129,8 +2949,7 @@ fn skipToQuote(cur: Cursor): Cursor {
     }
 }
 
-/// The escape's own characters, as the compiler reads them: one for `\n`, and
-/// for `\u{...}` the brace, its hex digits, and a `}` only if one follows them.
+// The escape's own characters, as the compiler reads them: one for `\n`, and for `\u{...}` the brac...
 fn scanEscape(cur: Cursor): Cursor {
     if (
         charOf(cur.chars, cur.index) == 'u' && charOf(cur.chars, cur.index + 1) == '{'
@@ -3149,8 +2968,7 @@ fn scanEscape(cur: Cursor): Cursor {
 
 // --- punctuation ----------------------------------------------------------------
 
-/// Longest match. There is no `<<`, no `>>` and no `?.`, which is what keeps
-/// `Map<Str, [Int]>` and `x?.field` lexing the way they read.
+// Longest match.
 fn scanPunctuation<C: Allocator>(ctx: C, lx: Lex): Lex {
     let two = lx.source.slice(lx.index, lx.index + 2);
     let paired = two == "::"
@@ -3187,7 +3005,7 @@ fn scanPunctuation<C: Allocator>(ctx: C, lx: Lex): Lex {
     }
 }
 
-/// `{`, `}` and `_` never reach here: `lexStep` takes them first.
+// `{`, `}` and `_` never reach here: `lexStep` takes them first.
 fn isPunctuation(c: Char): Bool {
     c == '('
         || c == ')'
@@ -3219,30 +3037,13 @@ fn isPunctuation(c: Char): Bool {
 // -----------------------------------------------------------------------------
 
 derive Equal, Show for ParseError;
-/// Why a source did not parse, and where.
-///
-/// `message` is the compiler's own wording for the mistake —
-/// `expected an identifier, found `=`` — and `span` is the byte range it
-/// reports, so an editor can underline it. There is no `file`: it is
-/// the one [`parse`] was handed.
+/// A syntax error message and its byte `span` in the parsed source.
 export struct ParseError {
     export message: Str,
     export span: Span,
 }
 
-/// The parser's whole state: where it is, what it has said, and whether it is
-/// unwinding to the next place it can pick the walk back up.
-///
-/// It is the compiler's parser read as a value. `panicking` is the compiler's
-/// bail: while it is set every step is a no-op, until a recovery point clears
-/// it and skips to where reading can resume. `reported` is every span already
-/// spoken for, the lexer's included, so one mistake is said once. `open` is
-/// which tokens are strings with no closing quote. `trial` counts speculative
-/// readings, which say nothing. `early` is a token written one place too soon
-/// and held for the production that wants it, or `-1`. `armBody` is how many
-/// match-arm bodies the cursor is inside, `closed` how the last closer was
-/// found — `0` where it was, `1` further on, `2` nowhere — and `depth` how
-/// deep the reading nests.
+// The parser's whole state: where it is, what it has said, and whether it is unwinding to the next...
 struct P {
     file: Str,
     source: Str,
@@ -3260,9 +3061,7 @@ struct P {
     depth: Int,
 }
 
-/// The token stream with its trivia sorted: the significant tokens, the doc
-/// lines standing above each one, the module's own `//!` lines, what the lexer
-/// refused, and which tokens are open strings.
+// The token stream with its trivia sorted: the significant tokens, the doc lines standing above eac...
 struct Prep {
     tokens: [Token],
     docs: [[Str]],
@@ -3276,10 +3075,8 @@ struct Prep {
 // The door
 // -----------------------------------------------------------------------------
 
-/// Reads `source` as a module, or answers everything it could not read.
-///
-/// `file` is the name every [`Origin`] carries, so a node parsed here and a
-/// node a generator built are the same shape and [`print`] anchors both.
+/// Parses `source` into a [`Module`] tagged with `file`, or returns all syntax
+/// errors found after recovery. Checks grammar only, not semantic rules.
 ///
 /// ```buri run
 /// from "core/buri/ast" import * as ast;
@@ -3305,27 +3102,6 @@ struct Prep {
 /// ```stdout
 /// export type Id = Int;
 /// ```
-///
-/// **The errors are the compiler's.** Each syntax error comes back with the
-/// message and span `buri build` reports for it, and the walk recovers where
-/// the compiler's does: a missing `,`, `;` or closing bracket is reported and
-/// read past, a statement that fails costs that statement, and a declaration
-/// that fails costs that declaration. So a file with three mistakes in three
-/// functions answers three errors.
-///
-/// **The text that comes back is not the text that went in.** `print` has no
-/// page width, it drops `//` comments, it sorts the leading import run and it
-/// moves a `derive` onto the declaration it is about. What survives is the
-/// *program*: `language::round_trip` rewrites the whole conformance repository
-/// through this pair and runs it.
-///
-/// **It reads the grammar and nothing else.** Where a source is well-formed
-/// text and ill-formed *program* — `export fn` on a method that satisfies a
-/// trait, a function with no body, a `test` outside a test source, a `//!`
-/// after the first declaration — this answers a tree and the compiler is what
-/// says no. So a `.Ok` here is not a promise that the source compiles.
-///
-/// Reading costs one `[Char]` of the source, one `[Token]`, and a walk.
 export fn parse<C: Allocator>(
     ctx: C,
     file: Str,
@@ -3356,8 +3132,7 @@ export fn parse<C: Allocator>(
     }
 }
 
-/// A reserved word reads on as a name, and a character no token starts with
-/// is gone, as they are to the compiler once its lexer has refused them.
+// A reserved word reads on as a name, and a character no token starts with is gone, as they are to...
 fn prepare<C: Allocator>(ctx: C, lx: Lex): Prep {
     lx
         .tokens
@@ -3413,8 +3188,7 @@ fn prepare<C: Allocator>(ctx: C, lx: Lex): Prep {
         )
 }
 
-/// A doc line without its marker: one leading space taken off, the trailing
-/// whitespace trimmed. What `print` writes back.
+// A doc line without its marker: one leading space taken off, the trailing whitespace trimmed.
 fn docBody(text: Str): Str {
     let rest = text.slice(3, text.length());
     let body = if (rest.startsWith(" ")) { rest.slice(1, rest.length()) } else { rest };
@@ -3425,8 +3199,7 @@ fn docBody(text: Str): Str {
 // The cursor
 // -----------------------------------------------------------------------------
 
-/// How deep the reading may nest, and how far a lookahead may scan: the
-/// compiler's own bounds.
+// How deep the reading may nest, and how far a lookahead may scan: the compiler's own bounds.
 let MAX_DEPTH: Int = 256;
 
 let MAX_LOOKAHEAD: Int = 256;
@@ -3438,8 +3211,7 @@ fn tokenAt(p: P, offset: Int): Token {
     }
 }
 
-/// The zero-width token at the end of the source. Its empty text is what tells
-/// it from every real token, none of which is empty.
+// The zero-width token at the end of the source.
 fn endToken(p: P): Token {
     let at = p.source.length();
     Token { kind: TokenKind.Unknown, text: "", span: Span { start: at, end: at } }
@@ -3449,7 +3221,7 @@ fn isEnd(p: P): Bool {
     p.index >= p.tokens.length()
 }
 
-/// One token on. The cursor stays on the end of the file once it is there.
+// One token on.
 fn advance(p: P): P {
     if (isEnd(p)) { p } else { P { ..p, index: p.index + 1 } }
 }
@@ -3462,7 +3234,7 @@ fn here(p: P): Span {
     tokenAt(p, 0).span
 }
 
-/// The token just read, or the first one before anything has been.
+// The token just read, or the first one before anything has been.
 fn prevSpan(p: P): Span {
     tokenAt(p, -1).span
 }
@@ -3471,7 +3243,7 @@ fn point(at: Int): Span {
     Span { start: at, end: at }
 }
 
-/// The end of the token just consumed, which is where a node stops.
+// The end of the token just consumed, which is where a node stops.
 fn lastEnd(p: P): Int {
     prevSpan(p).end
 }
@@ -3538,8 +3310,7 @@ fn startsExpr(t: Token): Bool {
         ].contains(t.text)
 }
 
-/// [`startsExpr`] less the three tokens that continue the expression before
-/// them.
+// [`startsExpr`] less the three tokens that continue the expression before them.
 fn startsStatement(t: Token): Bool {
     startsExpr(t) && [".", "(", "["].contains(t.text) == false
 }
@@ -3563,12 +3334,12 @@ fn startsName(t: Token): Bool {
     isIdent(t)
 }
 
-/// A name, or the `..` that ends a struct or variant pattern's fields.
+// A name, or the `..` that ends a struct or variant pattern's fields.
 fn startsFieldPattern(t: Token): Bool {
     isIdent(t) || t.text == ".."
 }
 
-/// A pattern, or the `..` rest of an array pattern.
+// A pattern, or the `..` rest of an array pattern.
 fn startsElementPattern(t: Token): Bool {
     startsPattern(t) || t.text == ".."
 }
@@ -3585,8 +3356,7 @@ fn startsTupleField(t: Token): Bool {
     startsType(t) || t.text == "export"
 }
 
-/// The keywords no statement starts with, so a block that reaches one has
-/// lost its `}`.
+// The keywords no statement starts with, so a block that reaches one has lost its `}`.
 fn startsDeclaration(t: Token): Bool {
     [
         "from",
@@ -3607,8 +3377,7 @@ fn startsPostfix(t: Token): Bool {
     [".", "(", "[", "?", "<", "::", "{"].contains(t.text)
 }
 
-/// A token written in front of what a production wants rather than part of
-/// it: two operators of other constructs, and a misplaced modifier.
+// A token written in front of what a production wants rather than part of it: two operators of othe...
 fn strayToken(t: Token): Bool {
     ["@", "?", "export"].contains(t.text)
 }
@@ -3629,7 +3398,7 @@ fn bail(p: P): P {
     P { ..p, panicking: true }
 }
 
-/// A recovery point: the walk reads again from here.
+// A recovery point: the walk reads again from here.
 fn resume(p: P): P {
     P { ..p, panicking: false }
 }
@@ -3638,13 +3407,12 @@ fn onOpen(p: P): Bool {
     p.open.contains(p.index)
 }
 
-/// Whether the token just read was a string with no closing quote, which may
-/// be holding whatever comes next.
+// Whether the token just read was a string with no closing quote, which may be holding whatever com...
 fn afterOpen(p: P): Bool {
     p.open.contains(p.index - 1)
 }
 
-/// How a message names a token.
+// How a message names a token.
 fn describe<C: Allocator>(ctx: C, t: Token): Str {
     if (t.text == "") {
         "end of file"
@@ -3665,8 +3433,7 @@ fn describe<C: Allocator>(ctx: C, t: Token): Str {
     }
 }
 
-/// One error, said once: nothing while unwinding, nothing in a trial, and
-/// nothing at a span already spoken for.
+// One error, said once: nothing while unwinding, nothing in a trial, and nothing at a span already...
 fn report<C: Allocator>(ctx: C, p: P, span: Span, message: Str): P {
     if (p.panicking || p.trial > 0 || p.reported.contains(span)) {
         p
@@ -3679,8 +3446,7 @@ fn report<C: Allocator>(ctx: C, p: P, span: Span, message: Str): P {
     }
 }
 
-/// The compiler's `unexpected-token`. A string with no closing quote under the
-/// cursor is the mistake, and the lexer already said so.
+// The compiler's `unexpected-token`.
 fn expectedAs<C: Allocator>(ctx: C, p: P, span: Span, want: Str, found: Str): P {
     if (span == here(p) && onOpen(p)) {
         p
@@ -3705,15 +3471,12 @@ fn eatComma(p: P): P {
     if (at(p, ",")) { advance(p) } else { p }
 }
 
-/// Whether the list being read has ended, closer or no closer: a delimiter it
-/// did not open, a `;` or the end of the file belongs to something outside it.
+// Whether the list being read has ended, closer or no closer: a delimiter it did not open, a `;` or...
 fn listEnded(p: P, close: Str): Bool {
     p.panicking || [close, ";", "}", ")", "]", ""].contains(tokenAt(p, 0).text)
 }
 
-/// One element read: whether another follows. A missing `,` with the next
-/// element already under the cursor is reported where the comma belongs, and
-/// the list reads on.
+// One element read: whether another follows.
 fn moreElements<C: Allocator>(
     ctx: C,
     p: P,
@@ -3742,10 +3505,7 @@ fn separatorMissing<C: Allocator>(ctx: C, p: P, construct: Str): P {
     )
 }
 
-/// A construct's closing delimiter, or the error that names what never
-/// closed. The walk then reads on as though the closer were there — past it,
-/// when it is still ahead at this depth. A trial gives up instead: a
-/// speculative reading that repaired itself would always win.
+// A construct's closing delimiter, or the error that names what never closed.
 fn expectClose<C: Allocator>(ctx: C, p: P, close: Str, construct: Str): P {
     if (at(p, close)) {
         P { ..advance(p), closed: 0 }
@@ -3769,9 +3529,7 @@ fn expectClose<C: Allocator>(ctx: C, p: P, close: Str, construct: Str): P {
     }
 }
 
-/// How far ahead this construct's closer is, if it is there at all: a
-/// delimiter that closes something outside, a `;`, a declaration or the end of
-/// the file says it was never written.
+// How far ahead this construct's closer is, if it is there at all: a delimiter that closes somethin...
 fn findClose(p: P, close: Str, steps: Int, depth: Int): Option<Int> {
     let t = tokenAt(p, steps);
     if (steps >= MAX_LOOKAHEAD || t.text == "") {
@@ -3789,15 +3547,13 @@ fn findClose(p: P, close: Str, steps: Int, depth: Int): Option<Int> {
     }
 }
 
-/// Whether what is under the cursor could begin the next declaration, the
-/// next statement, or the end of the block.
+// Whether what is under the cursor could begin the next declaration, the next statement, or the end...
 fn startsSomething(p: P): Bool {
     let t = tokenAt(p, 0);
     ["}", "", "let"].contains(t.text) || startsDeclaration(t) || startsStatement(t)
 }
 
-/// The `;` that ends `construct`. Where what follows could not start anything
-/// the token is the mistake, not the terminator.
+// The `;` that ends `construct`.
 fn expectTerminator<C: Allocator>(ctx: C, p: P, construct: Str): P {
     if (at(p, ";")) {
         advance(p)
@@ -3815,7 +3571,7 @@ fn expectTerminator<C: Allocator>(ctx: C, p: P, construct: Str): P {
     }
 }
 
-/// The `=>` of a match arm. The body is read anyway where one follows.
+// The `=>` of a match arm.
 fn expectArrow<C: Allocator>(ctx: C, p: P): P {
     if (at(p, "=>")) {
         advance(p)
@@ -3843,8 +3599,7 @@ fn expectName<C: Allocator>(ctx: C, p: P): (P, Name) {
     }
 }
 
-/// A name held from earlier, or a stray token in front of the name stepped
-/// over, or an `export` where the name goes read as the name.
+// A name held from earlier, or a stray token in front of the name stepped over, or an `export` wher...
 fn nameMissing<C: Allocator>(ctx: C, p: P): (P, Name) {
     match (takeEarly(p, isIdent)) {
         .Some(taken) => (taken.0, nameOf(p, taken.1)),
@@ -3867,8 +3622,7 @@ fn noName(): Name {
     Name { text: "", origin: nowhere() }
 }
 
-/// The token held from earlier, when it is what this production wants. It is
-/// used once.
+// The token held from earlier, when it is what this production wants.
 fn takeEarly(p: P, wanted: fn(Token) => Bool): Option<(P, Token)> {
     match (p.tokens.get(p.early)) {
         .Some(t) => if (wanted(t)) { .Some((P { ..p, early: -1 }, t)) } else { .None },
@@ -3876,7 +3630,7 @@ fn takeEarly(p: P, wanted: fn(Token) => Bool): Option<(P, Token)> {
     }
 }
 
-/// A string literal, as an import's path or a test's name.
+// A string literal, as an import's path or a test's name.
 fn expectString<C: Allocator>(ctx: C, p: P): (P, Str) {
     let t = tokenAt(p, 0);
     if (onOpen(p)) {
@@ -3903,7 +3657,7 @@ fn expectString<C: Allocator>(ctx: C, p: P): (P, Str) {
     }
 }
 
-/// One level deeper, or `expression-too-deep`. The caller puts `depth` back.
+// One level deeper, or `expression-too-deep`.
 fn enter<C: Allocator>(ctx: C, p: P): P {
     if (p.depth >= MAX_DEPTH) {
         bail(report(ctx, p, here(p), "expression nests too deeply"))
@@ -3914,7 +3668,7 @@ fn enter<C: Allocator>(ctx: C, p: P): P {
 
 // --- recovery --------------------------------------------------------------------
 
-/// How many delimiters the tokens from `from` to the cursor left open.
+// How many delimiters the tokens from `from` to the cursor left open.
 fn openSince(p: P, mark: Int, bracesOnly: Bool): Int {
     countOpen(p, mark, 0, bracesOnly)
 }
@@ -3935,8 +3689,7 @@ fn countOpen(p: P, i: Int, depth: Int, bracesOnly: Bool): Int {
     }
 }
 
-/// On to the next token that can begin a declaration outside every brace,
-/// or past the `;` or `}` that ends this one.
+// On to the next token that can begin a declaration outside every brace, or past the `;` or `}` tha...
 fn syncItem(p: P, depth: Int): P {
     let t = tokenAt(p, 0).text;
     if (isEnd(p)) {
@@ -3970,8 +3723,7 @@ fn syncItem(p: P, depth: Int): P {
     }
 }
 
-/// To the end of the statement: past its `;`, answering `true`, or to the `}`
-/// or the end of the file, answering `false`.
+// To the end of the statement: past its `;`, answering `true`, or to the `}` or the end of the file...
 fn syncStmt(p: P, depth: Int): (P, Bool) {
     let t = tokenAt(p, 0);
     if (isEnd(p)) {
@@ -3989,8 +3741,7 @@ fn syncStmt(p: P, depth: Int): (P, Bool) {
     }
 }
 
-/// To the end of the arm: to the `,` after it, answering `true`, or to the `}`
-/// or the end of the file. Neither is consumed.
+// To the end of the arm: to the `,` after it, answering `true`, or to the `}` or the end of the file.
 fn syncMatchArm(p: P, depth: Int): (P, Bool) {
     let t = tokenAt(p, 0);
     if (isEnd(p)) {
@@ -4029,7 +3780,7 @@ fn parseItems<C: Allocator>(ctx: C, p: P, acc: [Item]): (P, [Item]) {
     }
 }
 
-/// Past a token no declaration starts with, and on to the next one.
+// Past a token no declaration starts with, and on to the next one.
 fn skipStray(p: P): P {
     let t = tokenAt(p, 0).text;
     if (t == "{") {
@@ -4041,7 +3792,7 @@ fn skipStray(p: P): P {
     }
 }
 
-/// One declaration, as a list of nought or one so that a failure adds nothing.
+// One declaration, as a list of nought or one so that a failure adds nothing.
 fn parseItem<C: Allocator>(ctx: C, p: P): (P, [Item]) {
     let start = here(p);
     let docs = docsHere(p);
@@ -4131,9 +3882,7 @@ fn emptyKind(): ItemKind {
     .Derive(DeriveDecl { traits: [], selfTy: unitType() })
 }
 
-/// `"core/list" from import * as list;`: a declaration's keyword written one
-/// token late. Reported once, and the token is held for the declaration to
-/// ask for.
+// `"core/list" from import * as list;`: a declaration's keyword written one token late.
 fn exchangedHead<C: Allocator>(ctx: C, p: P): P {
     let t = tokenAt(p, 0);
     let keyword = tokenAt(p, 1);
@@ -4153,7 +3902,7 @@ fn exchangedHead<C: Allocator>(ctx: C, p: P): P {
     }
 }
 
-/// What a declaration's keyword is followed by, where that is one token.
+// What a declaration's keyword is followed by, where that is one token.
 fn headTakes(keyword: Token, t: Token): Bool {
     if (["from", "test"].contains(keyword.text)) {
         isStr(t)
@@ -4174,8 +3923,7 @@ fn headTakes(keyword: Token, t: Token): Bool {
     }
 }
 
-/// `fn export one()`: the keyword and its `export`, exchanged. Reported at the
-/// `export`, which the name is then read past.
+// `fn export one()`: the keyword and its `export`, exchanged.
 fn exportAfterTheKeyword<C: Allocator>(ctx: C, p: P): (P, Bool) {
     let mark = tokenAt(p, 1);
     if (
@@ -4189,8 +3937,7 @@ fn exportAfterTheKeyword<C: Allocator>(ctx: C, p: P): (P, Bool) {
     }
 }
 
-/// `total let = 1;`: the binding keyword and its name, exchanged. The name is
-/// held for the binding to ask for.
+// `total let = 1;`: the binding keyword and its name, exchanged.
 fn exchangedBinding<C: Allocator>(ctx: C, p: P): (P, Bool) {
     let t = tokenAt(p, 0);
     if (
@@ -4298,7 +4045,7 @@ fn parseFn<C: Allocator>(ctx: C, p: P, docs: [Str], exported: Bool): (P, FnDecl)
     }
 }
 
-/// A trait's or an effect's method: no body, and a `;`.
+// A trait's or an effect's method: no body, and a `;`.
 fn parseMethodSig<C: Allocator>(ctx: C, p: P): (P, FnDecl) {
     let docs = docsHere(p);
     let (named, name) = expectName(ctx, expect(ctx, p, "fn"));
@@ -4362,9 +4109,7 @@ fn parseParams<C: Allocator>(ctx: C, p: P, acc: [Param]): (P, [Param]) {
     }
 }
 
-/// The old `self: Type`, read and reported. A trial reading decides first: in
-/// `fn area(self: Int;` the `: Int` is the return type of a list whose `)` is
-/// missing, and the old form is only where the list goes on or ends after it.
+// The old `self: Type`, read and reported.
 fn selfAnnotation<C: Allocator>(ctx: C, p: P): P {
     if (at(p, ":") == false) {
         p
@@ -4459,8 +4204,7 @@ fn parseStruct<C: Allocator>(ctx: C, p: P, docs: [Str], exported: Bool): (P, Ite
     }
 }
 
-/// A struct's fields carry their own `export`. A variant's payload fields take
-/// the enum's, so one written there is reported.
+// A struct's fields carry their own `export`.
 fn parseFieldDecls<C: Allocator>(
     ctx: C,
     p: P,
@@ -4559,7 +4303,7 @@ fn parseEnum<C: Allocator>(ctx: C, p: P, docs: [Str], exported: Bool): (P, ItemK
     )
 }
 
-/// The variants, each one that fails skipped to the next.
+// The variants, each one that fails skipped to the next.
 fn parseVariants<C: Allocator>(
     ctx: C,
     p: P,
@@ -4704,8 +4448,7 @@ fn parseImpl<C: Allocator>(ctx: C, p: P, docs: [Str]): (P, ItemKind) {
     )
 }
 
-/// The methods of a trait or an `impl`. One that fails is skipped to its `;`
-/// or to the body's `}`, and the rest are read.
+// The methods of a trait or an `impl`.
 fn parseMethods<C: Allocator>(
     ctx: C,
     p: P,
@@ -4755,8 +4498,7 @@ fn parseDerive<C: Allocator>(ctx: C, p: P): (P, ItemKind) {
     }
 }
 
-/// The traits after the first. `for` ends the list, so a name where it goes is
-/// another trait with its comma missing.
+// The traits after the first.
 fn parseDeriveList<C: Allocator>(ctx: C, p: P, acc: [Type]): (P, [Type]) {
     if (at(p, ",")) {
         let (afterOne, ty) = parseNamedType(ctx, advance(p));
@@ -4841,9 +4583,7 @@ fn parseTypeInner<C: Allocator>(ctx: C, p: P): (P, Type) {
     }
 }
 
-/// `()`, a grouped type, or a tuple. A grouped type keeps the inner node, so
-/// the parentheses a reader wrote leave no trace — the printer puts back the
-/// ones the grammar needs. The `(` is already read.
+// `()`, a grouped type, or a tuple.
 fn parseParenType<C: Allocator>(ctx: C, p: P, start: Span): (P, Type) {
     if (at(p, ")")) {
         let closed = advance(p);
@@ -4880,7 +4620,7 @@ fn tupleTypeRest<C: Allocator>(ctx: C, p: P, acc: [Type]): (P, [Type]) {
     }
 }
 
-/// Types up to `close`, which is left for the caller to ask for.
+// Types up to `close`, which is left for the caller to ask for.
 fn parseTypes<C: Allocator>(
     ctx: C,
     p: P,
@@ -4898,8 +4638,7 @@ fn parseTypes<C: Allocator>(
     }
 }
 
-/// A path and its arguments. `Self` is a name like any other, and a dotted path
-/// is one name spanning the whole of it.
+// A path and its arguments.
 fn parseNamedType<C: Allocator>(ctx: C, p: P): (P, Type) {
     let start = here(p);
     if (at(p, "Self")) {
@@ -4935,7 +4674,7 @@ fn parsePath<C: Allocator>(ctx: C, p: P, acc: [Str]): (P, [Str]) {
     }
 }
 
-/// `<...>`, or nothing when there is no `<`.
+// `<...>`, or nothing when there is no `<`.
 fn parseTypeArgs<C: Allocator>(ctx: C, p: P): (P, [Type]) {
     if (at(p, "<")) {
         let (afterArgs, args) = parseTypes(ctx, advance(p), [], ">", "a type argument");
@@ -4960,8 +4699,7 @@ fn parseBlock<C: Allocator>(ctx: C, p: P, construct: Str): (P, Block) {
     )
 }
 
-/// The statements up to the `}`. A declaration keyword means the block ended
-/// and its `}` is what is missing.
+// The statements up to the `}`.
 fn parseBlockBody<C: Allocator>(
     ctx: C,
     p: P,
@@ -4981,8 +4719,7 @@ fn parseBlockBody<C: Allocator>(
     }
 }
 
-/// One statement, or the recovery from one: what it adds, the block's value
-/// if this is it, and whether the block reads on.
+// One statement, or the recovery from one: what it adds, the block's value if this is it, and wheth...
 fn parseStatement<C: Allocator>(ctx: C, p: P): (P, [Stmt], [Expr], Bool) {
     let mark = p.index;
     let start = here(p);
@@ -5029,7 +4766,7 @@ fn parseStatement<C: Allocator>(ctx: C, p: P): (P, [Stmt], [Expr], Bool) {
     }
 }
 
-/// What to call a statement whose `;` is missing.
+// What to call a statement whose `;` is missing.
 fn statementKind(e: Expr): Str {
     match (e.kind) {
         .Match(_, _) => "a `match` used as a statement",
@@ -5040,7 +4777,7 @@ fn statementKind(e: Expr): Str {
     }
 }
 
-/// Whether the statement still ends with a `;` inside this block.
+// Whether the statement still ends with a `;` inside this block.
 fn statementEndsAhead(p: P, steps: Int, depth: Int): Bool {
     let t = tokenAt(p, steps);
     if (steps >= MAX_LOOKAHEAD || t.text == "") {
@@ -5056,8 +4793,7 @@ fn statementEndsAhead(p: P, steps: Int, depth: Int): Bool {
     }
 }
 
-/// The chain a block-like expression may not head, named where a reader would
-/// otherwise be told the block's `}` is missing.
+// The chain a block-like expression may not head, named where a reader would otherwise be told the...
 fn refusePostfix<C: Allocator>(ctx: C, p: P, opening: Token): P {
     let token = tokenAt(p, 0).text;
     let what = if (opening.text == "{") {
@@ -5122,9 +4858,7 @@ fn parseLetStmt<C: Allocator>(ctx: C, p: P): (P, StmtKind) {
     }
 }
 
-/// `= value;`. The pattern is behind us, so a mistake in the value costs the
-/// value and not the binding: the statement is kept and the walk reads on
-/// past its `;`.
+// `= value;`.
 fn parseLetValue<C: Allocator>(ctx: C, p: P): (P, Expr) {
     let mark = p.index;
     let equals = expect(ctx, p, "=");
@@ -5141,8 +4875,7 @@ fn parseLetValue<C: Allocator>(ctx: C, p: P): (P, Expr) {
 // Expressions
 // -----------------------------------------------------------------------------
 
-/// The precedence ladder of SPEC 6.1, lowest rung first. Written as a table
-/// rather than as nine functions that differ only in their operator.
+// The precedence ladder of SPEC 6.1, lowest rung first.
 fn levelOps(level: Int): [Str] {
     if (level == 0) {
         ["||"]
@@ -5165,7 +4898,7 @@ fn levelOps(level: Int): [Str] {
 
 let LEVELS: Int = 8;
 
-/// The comparison rung, which does not associate: one operator and no more.
+// The comparison rung, which does not associate: one operator and no more.
 let COMPARISON: Int = 2;
 
 fn parseExpr<C: Allocator>(ctx: C, p: P): (P, Expr) {
@@ -5216,7 +4949,7 @@ fn binaryRest<C: Allocator>(
     }
 }
 
-/// `a < b < c`: said once, and the rest of the chain read and dropped.
+// `a < b < c`: said once, and the rest of the chain read and dropped.
 fn refuseChain<C: Allocator>(ctx: C, p: P): P {
     if (p.panicking || levelOps(COMPARISON).contains(tokenAt(p, 0).text) == false) {
         p
@@ -5310,9 +5043,7 @@ fn unitExpr(): Expr {
     Expr { kind: .Unit, origin: nowhere() }
 }
 
-/// The brace-terminated expressions. They may be operands and may not head a
-/// postfix chain, which is what keeps `if (c) { a } else { b } { x: 1 }` from
-/// having two parses.
+// The brace-terminated expressions.
 fn parseBlockLike<C: Allocator>(ctx: C, p: P): (P, Expr) {
     let start = here(p);
     if (at(p, "if")) {
@@ -5360,9 +5091,7 @@ fn parseBlockLike<C: Allocator>(ctx: C, p: P): (P, Expr) {
     }
 }
 
-/// Whether the token after the one at `offset` opens a field list: a `..`, or a
-/// name and a `:`. Neither can begin a statement or an expression, so `{ }`,
-/// `{ name }` and `{ name, ... }` are all blocks.
+// Whether the token after the one at `offset` opens a field list: a `..`, or a name and a `:`.
 fn opensFields(p: P, offset: Int): Bool {
     tokenAt(p, offset + 1).text == ".."
         || isIdent(tokenAt(p, offset + 1)) && tokenAt(p, offset + 2).text == ":"
@@ -5421,7 +5150,7 @@ fn parseMatch<C: Allocator>(ctx: C, p: P): (P, Expr) {
     (done, Expr { kind: .Match([value], arms), origin: originFrom(done, start) })
 }
 
-/// The arms. One that fails is skipped to the `,` after it.
+// The arms.
 fn parseArms<C: Allocator>(ctx: C, p: P, acc: [Arm]): (P, [Arm]) {
     if (listEnded(p, "}")) {
         (p, acc)
@@ -5458,7 +5187,7 @@ fn parseArm<C: Allocator>(ctx: C, p: P): (P, Arm) {
     )
 }
 
-/// The body of a `context`, which both of its forms share, from its `{`.
+// The body of a `context`, which both of its forms share, from its `{`.
 fn parseContextBody<C: Allocator>(ctx: C, p: P): (P, [Expr], [Binding]) {
     let (afterSpread, spread) = parseSpread(ctx, expect(ctx, p, "{"));
     let (afterBindings, bindings) = parseBindings(ctx, afterSpread, []);
@@ -5645,7 +5374,7 @@ fn postfixRest<C: Allocator>(ctx: C, p: P, base: Expr, start: Span): (P, Expr) {
     }
 }
 
-/// After a `.`: a tuple index, or a field.
+// After a `.`: a tuple index, or a field.
 fn postfixDot<C: Allocator>(ctx: C, p: P, base: Expr, start: Span): (P, Expr) {
     let t = tokenAt(p, 0);
     if (t.kind == TokenKind.Int) {
@@ -5702,9 +5431,7 @@ fn postfixDot<C: Allocator>(ctx: C, p: P, base: Expr, start: Span): (P, Expr) {
     }
 }
 
-/// Inside a match arm's body, whether the `.` under the cursor opens the next
-/// arm's pattern, with the comma between them missing: a whole variant pattern
-/// and then its `=>`.
+// Inside a match arm's body, whether the `.` under the cursor opens the next arm's pattern, with th...
 fn armPatternFollows(p: P): Bool {
     if (isIdent(tokenAt(p, 1)) == false) {
         false
@@ -5727,7 +5454,7 @@ fn armPatternFollows(p: P): Bool {
     }
 }
 
-/// The offset just past the group opening at `i`, if it closes with `close`.
+// The offset just past the group opening at `i`, if it closes with `close`.
 fn pastGroup(p: P, i: Int, close: Str, steps: Int, depth: Int): Option<Int> {
     let t = tokenAt(p, i + steps);
     if (steps >= MAX_LOOKAHEAD || t.text == "") {
@@ -5743,7 +5470,7 @@ fn pastGroup(p: P, i: Int, close: Str, steps: Int, depth: Int): Option<Int> {
     }
 }
 
-/// Whether a `=>` comes before anything that would end the arm.
+// Whether a `=>` comes before anything that would end the arm.
 fn arrowBeforeTheArmEnds(p: P, i: Int, steps: Int, depth: Int): Bool {
     let t = tokenAt(p, i + steps);
     if (steps >= MAX_LOOKAHEAD || t.text == "") {
@@ -5761,9 +5488,7 @@ fn arrowBeforeTheArmEnds(p: P, i: Int, steps: Int, depth: Int): Bool {
     }
 }
 
-/// Whether the spaced `[` under the cursor opens a group with a `,` directly in
-/// it — an array, the next element of the list this expression is in, rather
-/// than an index.
+// Whether the spaced `[` under the cursor opens a group with a `,` directly in it: an array, the ne...
 fn opensAnArray(p: P, steps: Int, depth: Int): Bool {
     let t = tokenAt(p, steps);
     if (steps >= MAX_LOOKAHEAD) {
@@ -5790,7 +5515,7 @@ fn parseArgs<C: Allocator>(ctx: C, p: P, acc: [Expr]): (P, [Expr]) {
     }
 }
 
-/// `..base, a: 1, b }`, from inside the brace.
+// `..base, a: 1, b }`, from inside the brace.
 fn parseStructFields<C: Allocator>(ctx: C, p: P): (P, [Expr], [Init]) {
     let (afterSpread, spread) = parseSpread(ctx, p);
     let (afterFields, fields) = parseInits(ctx, afterSpread, []);
@@ -5822,13 +5547,7 @@ fn parseInits<C: Allocator>(ctx: C, p: P, acc: [Init]): (P, [Init]) {
 
 // --- type arguments in expression position -------------------------------------------
 
-/// The one place the grammar is not LR(1): a `<` opens type arguments or is a
-/// comparison, and which one cannot be known until the `>` is found.
-///
-/// Three steps, cheapest first: a bounded token scan for a `>` over the tokens
-/// a type may be built from, the real type-argument parser on trial, and then
-/// the token *after* the `>`, which is what settles the readings both parse.
-/// The trial says nothing, so a list that commits is read again for real.
+// The one place the grammar is not LR(1): a `<` opens type arguments or is a comparison, and which...
 fn tryTypeArgs<C: Allocator>(ctx: C, p: P): Option<(P, [Type])> {
     if (scanForTypeArgs(p, 0, 0) == false) {
         .None
@@ -5842,10 +5561,7 @@ fn tryTypeArgs<C: Allocator>(ctx: C, p: P): Option<(P, [Type])> {
     }
 }
 
-/// A `(` and a `{` are what type arguments are for. Anything that cannot begin
-/// an expression leaves the comparison reading with no right operand, so type
-/// arguments are the only reading that is a program at all. Anything else keeps
-/// the comparison.
+// A `(` and a `{` are what type arguments are for.
 fn commits(p: P): Bool {
     let t = tokenAt(p, 0);
     ["(", "{"].contains(t.text) || startsExpr(t) == false
@@ -5932,7 +5648,7 @@ fn parseArrayItems<C: Allocator>(ctx: C, p: P, acc: [Expr]): (P, [Expr]) {
     }
 }
 
-/// `()`, a grouped expression, or a tuple, from after the `(`.
+// `()`, a grouped expression, or a tuple, from after the `(`.
 fn parseParenExpr<C: Allocator>(ctx: C, p: P, start: Span): (P, Expr) {
     if (at(p, ")")) {
         let closed = advance(p);
@@ -5972,7 +5688,7 @@ fn tupleRest<C: Allocator>(ctx: C, p: P, acc: [Expr]): (P, [Expr]) {
     }
 }
 
-/// `"a${b}c"` — the head, then a hole and a span until the tail.
+// `"a${b}c"`: the head, then a hole and a span until the tail.
 fn parseTemplate<C: Allocator>(ctx: C, p: P): (P, Expr) {
     let start = here(p);
     let head = tokenAt(p, 0).text;
@@ -6140,9 +5856,7 @@ fn wildPattern(): Pattern {
     Pattern { kind: .Wild, origin: nowhere() }
 }
 
-/// A bare name binds. A dotted one, or one with a payload behind it, names a
-/// variant or a struct — which is what makes a pattern parseable with no name
-/// resolution behind it.
+// A bare name binds.
 fn parseIdentPattern<C: Allocator>(ctx: C, p: P, start: Span): (P, Pattern) {
     let name = nameOf(p, tokenAt(p, 0));
     let after = advance(p);
@@ -6180,8 +5894,7 @@ fn parseIdentPattern<C: Allocator>(ctx: C, p: P, start: Span): (P, Pattern) {
     }
 }
 
-/// `braced` names the construct a `{` opens, for the message when its `}` is
-/// missing.
+// `braced` names the construct a `{` opens, for the message when its `}` is missing.
 fn parsePayload<C: Allocator>(ctx: C, p: P, braced: Str): (P, [Payload]) {
     if (at(p, "(")) {
         let (after, items) = parsePatternList(ctx, advance(p), []);
@@ -6284,7 +5997,7 @@ fn arrayPatternBody<C: Allocator>(
     }
 }
 
-/// `()`, a grouped pattern, or a tuple, from after the `(`.
+// `()`, a grouped pattern, or a tuple, from after the `(`.
 fn parseParenPattern<C: Allocator>(ctx: C, p: P, start: Span): (P, Pattern) {
     if (at(p, ")")) {
         let closed = advance(p);
@@ -6318,24 +6031,18 @@ fn tuplePatternRest<C: Allocator>(ctx: C, p: P, acc: [Pattern]): (P, [Pattern]) 
 // What a literal says
 // -----------------------------------------------------------------------------
 
-/// An integer literal as a node: the number where the digits are plain decimal
-/// and fit an `Int`, and the spelling where they are not.
-///
-/// The test is exact rather than approximate — the number is rendered back and
-/// compared with what was written — so `0xff`, `1_000` and `18446744073709551615`
-/// all keep the text a reader wrote, and nothing silently becomes `255`.
+// An integer literal as a node: the number where the digits are plain decimal and fit an `Int`, and...
 fn intKind<C: Allocator>(ctx: C, text: Str): ExprKind {
     let value = intOf(ctx, text);
     if (str.fromInt(ctx, value) == text) { .Int(value) } else { .WideInt(text) }
 }
 
-/// The digits of an integer literal, whatever radix it was written in. Answers
-/// zero for one that does not fit, which is why [`intKind`] asks first.
+// The digits of an integer literal, whatever radix it was written in.
 fn intOf<C: Allocator>(ctx: C, text: Str): Int {
     intValue(ctx, text).withDefault(0)
 }
 
-/// The digits of an integer literal, or nothing for one that does not fit.
+// The digits of an integer literal, or nothing for one that does not fit.
 fn intValue<C: Allocator>(ctx: C, text: Str): Option<Int> {
     let bare = text.replace(ctx, "_", "");
     let radix = if (bare.startsWith("0x")) {
@@ -6358,7 +6065,7 @@ fn floatOf<C: Allocator>(ctx: C, text: Str): Float {
     }
 }
 
-/// The characters between a string literal's quotes, unescaped.
+// The characters between a string literal's quotes, unescaped.
 fn literalText<C: Allocator>(ctx: C, raw: Str): Str {
     unescape(ctx, raw.slice(1, raw.length() - 1))
 }
@@ -6419,8 +6126,7 @@ fn escapeOf(c: Char): Char {
     }
 }
 
-/// Where the run of hex digits from `index` stops, and the value they spell.
-/// Past `10FFFF` the value stops growing, so no run of digits overflows.
+// Where the run of hex digits from `index` stops, and the value they spell.
 fn hexRun(cs: [Char], index: Int, value: Int): (Int, Int) {
     match (charAtOr(cs, index).toDigit(16)) {
         .Some(d) => hexRun(cs, index + 1, number.min(value * 16 + d, 0x110000)),
@@ -6428,8 +6134,7 @@ fn hexRun(cs: [Char], index: Int, value: Int): (Int, Int) {
     }
 }
 
-/// The scalar a `\u{...}` escape's digits name, or `.None` where they name
-/// none: no digits, a surrogate, or a value past `10FFFF`.
+// The scalar a `\u{...}` escape's digits name, or `.None` where they name none: no digits, a surrog...
 fn escapeScalar(start: Int, close: Int, value: Int): Option<Char> {
     if (close == start) {
         .None
@@ -6441,10 +6146,7 @@ fn escapeScalar(start: Int, close: Int, value: Int): Option<Char> {
     }
 }
 
-/// `acc` and an error for every escape in a token's text that the compiler
-/// refuses, in its words and under the escape's own span. `at` is where
-/// `cs[index]` starts in the source. Only a literal's text has a backslash in
-/// it.
+// `acc` and an error for every escape in a token's text that the compiler refuses, in its words and...
 fn badEscapes<C: Allocator>(
     ctx: C,
     t: Token,
@@ -6473,8 +6175,7 @@ fn badEscapes<C: Allocator>(
     }
 }
 
-/// Where the escape whose backslash is at `index` ends, and what the compiler
-/// says is wrong with it, if anything.
+// Where the escape whose backslash is at `index` ends, and what the compiler says is wrong with it,...
 fn escapeProblem<C: Allocator>(
     ctx: C,
     text: Str,
@@ -6514,7 +6215,7 @@ fn escapeProblem<C: Allocator>(
     }
 }
 
-/// How many UTF-8 bytes `cs[start..stop]` takes, on top of `acc`.
+// How many UTF-8 bytes `cs[start..stop]` takes, on top of `acc`.
 fn widthOf(cs: [Char], start: Int, stop: Int, acc: Int): Int {
     if (start >= stop) {
         acc

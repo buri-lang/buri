@@ -1,16 +1,8 @@
 # Test targets and the testing host
 
-Tests live inside the target they test. You declare them in its build rule, and
-they reach only what a dependent could reach. There is no separate test target
-and no way to test a private function directly.
+Tests live inside the target they test and reach only its public surface.
 
-This page is the exact rules: the `test` block, what a test source may import,
-every member of `platform/effect/testing`, and what a run does with a suite. To learn
-to write one from scratch, read [testing your code](../../guides/testing.md).
-
-For the language side, read [`language/programs.md` §11.2 and
-§11.3](../../language/programs.md). It covers the `test` declaration,
-`core/testing/assert`, and the `context` form.
+This page specifies the `test` block, import rules, `platform/effect/testing` doubles, and test execution. For a walkthrough, read [testing your code](../../guides/testing.md). For the `test` declaration and `context` syntax, read [`language/programs.md` §11.2 and §11.3](../../language/programs.md).
 
 ## The `test` block
 
@@ -24,63 +16,39 @@ library {
 }
 ```
 
-A module listed in `test.sources` is a **test source**. Nothing else makes one.
-Only a test source may hold `test` declarations and import test-only modules,
-and the compiler puts it in a test binary rather than in the library.
+A file listed in `test.sources` is a test source. The compiler puts test sources in a test binary instead of the library.
 
-- A `test` declaration takes no parameters and returns nothing. It passes unless
-  an assertion in it fails, and a failing assertion ends that test and no other.
-- **Use a title once per file.** Two tests in one module that share one are a
-  compile error (`duplicate-test`). The title is how the runner reports a
-  failure and how `--filter` picks a test out. Two files of one suite may share
-  a title: each failure names its own file and its own line.
-- A test source and an entry's body are the only places in the language that
-  **create** a context rather than receive one. That is why only a test source
-  may import `platform/effect/testing`.
+- Only test sources may contain `test` declarations or import `platform/effect/testing`.
+- A `test` declaration takes no parameters and returns `()`. A failing assertion ends only that test.
+- Test titles must be unique within a file (`duplicate-test`). Separate files in the same suite may reuse a title because failures include the file and line.
+- [`buri lint`](../cli/lint.md#what-it-reads) checks and fixes test sources with the same rules as library sources.
 
-A test source is code, so [`buri lint`](../cli/lint.md#what-it-reads) holds it
-to every rule it holds a library source to, and `--fix` rewrites it the same
-way.
+Import `core/testing/assert` under any alias (conventionally `import * as assert`):
 
-`core/testing/assert` is an ordinary module. The name `assert` comes from
-`import * as assert`, and nothing stops a file calling it something else.
-
-| Function | Answers |
+| Function | Returns |
 |---|---|
-| `assert.equal`, `assert.notEqual`, `assert.isTrue`, `assert.isFalse`, `assert.contains`, `assert.isEmpty`, `assert.notEmpty`, `assert.length`, `assert.greaterThan`, `assert.greaterOrEqual`, `assert.lessThan`, `assert.lessOrEqual`, `assert.approximatelyEqual` | `()`, so the call stands alone as a statement |
+| `assert.equal`, `assert.notEqual`, `assert.isTrue`, `assert.isFalse`, `assert.contains`, `assert.isEmpty`, `assert.notEmpty`, `assert.length`, `assert.greaterThan`, `assert.greaterOrEqual`, `assert.lessThan`, `assert.lessOrEqual`, `assert.approximatelyEqual` | `()` |
 | `assert.ok`, `assert.err`, `assert.some` | The unwrapped value |
 
-The statement rule asks for the type, not the shape. Any expression of type `()`
-may stand alone: a `match` whose arms all assert, an `if`, a block. Each ends
-with `;`, the same as a call. Leave the `;` off a `match` and it reads as the
-test body's result.
-
-`Result` is must-use here as everywhere. No statement form drops one, so a test
-source cannot hold an assertion it forgot to check.
+Any expression of type `()` (such as a `match`, `if`, or block whose arms assert) can stand as a statement ending in `;`. `Result` remains must-use inside tests.
 
 ## What a test can reach
 
 A test source may import:
 
-| | |
+| Allowed import | Example |
 |---|---|
-| The target under test | `//lib/money` for a library: its surface, the same name a dependent uses. `//cmd/server/main.buri` for a binary, whose entry point is a file and not a surface |
-| The target's `dependencies` | The same libraries the target itself depends on |
-| The suite's `test.dependencies` | Fakes, fixtures, matchers |
-| `core/*` | Including the test platform: `core/testing/assert` and `platform/effect/testing` |
-| Any test-only path | `//lib/ledger/testing`, `//lib/testing/fakes`. You declare the package in `test.dependencies` like any other library |
+| The target under test | `//lib/money` for a library, or `//cmd/server/main.buri` for a binary |
+| The target's `dependencies` | Libraries the target already depends on |
+| The suite's `test.dependencies` | Fakes, fixtures, and matchers |
+| `core/*` | Including `core/testing/assert` and `platform/effect/testing` |
+| Test-only libraries | `//lib/ledger/testing` or `//lib/testing/fakes` declared in `test.dependencies` |
 
-and may not:
+A test source may not:
 
-- import a library-internal module. `from "//lib/money/cents.buri" import
-  { toCents };` is an error, and this rule is what confines a test to the public
-  surface;
-- import another test source. The compiler compiles test sources independently,
-  and nobody can name one as a module. Shared helpers belong in a library listed
-  in `test.dependencies`;
-- be imported by anything;
-- `export` anything. A test source holds its `test` declarations and its private
-  helpers, and nothing else.
+- Import a library-internal module (such as `//lib/money/cents.buri`). Re-export needed symbols from `lib.buri`.
+- Import another test source. Put shared helpers in a library listed in `test.dependencies`.
+- Be imported by any other module, or `export` any declaration.
 
 ```
 error: lib/money/test/cents.buri imports a library-internal module
@@ -94,144 +62,87 @@ error: lib/money/test/cents.buri imports a library-internal module
      is part of the surface you meant to test
 ```
 
-A test that needs an internal function has two cases. Either the function
-belongs on the surface, so say so in `lib.buri` and everyone gets it. Or the
-test asserts on an implementation detail, and it will break the next time that
-detail changes.
-
 ## Test-only libraries
 
-A helper more than one suite needs is not a test source. It is ordinary library
-code that happens to be test-only, and it lives behind a path with a `testing`
-segment. A `testing { sources: [...] }` block in the owning package's rule puts
-it in the build. A consuming suite then names `//lib/ledger/testing` in its own
-`test.dependencies`.
+Shared test helpers belong in a package whose path contains a `testing` segment, declared via a `testing { sources: [...] }` block. Consuming suites add that package (for example `//lib/ledger/testing`) to `test.dependencies`.
 
-- `testing/lib.buri` decides that surface exactly as `lib.buri` one level up
-  decides the library's. That includes `buri lint`, which reports an `export`
-  the file does not carry as `dead-code`.
-- Only a path with a `testing` segment may **export** a `context` declaration
-  ([`language/programs.md` §11.3](../../language/programs.md)).
-- [`libraries.md`](./libraries.md#the-testing-surface) says what those modules
-  may import.
+- `testing/lib.buri` defines the public surface of the test library, and `buri lint` reports unexported symbols as `dead-code`.
+- Only modules under a `testing` path segment may export a `context` declaration ([`language/programs.md` §11.3](../../language/programs.md)).
+- See [`libraries.md`](./libraries.md#the-testing-surface) for what test-only libraries may import.
 
 ## Testing a binary
 
-A binary's entry point is a **file**, not a surface, so its test sources import
-`//cmd/server/main.buri`. Only that package's own test sources may. Everything
-else matches testing a library. The suite sees what `main.buri` exports and
-nothing more, so pushing logic behind the entry point is what makes it testable.
+A binary's test sources import its entry file directly (`//cmd/server/main.buri`) and see everything `main.buri` exports. No other package may import `main.buri`.
 
-**`main` itself is not testable**, deliberately. It takes its platform's host,
-which only the CLI can build, so you have no fake to hand it
-([`language/programs.md` §11](../../language/programs.md)). To assert on a
-binary's failure modes, put them in a function taking an ordinary bounded `ctx`,
-and call that function from a test with doubles of its own.
+You cannot call `main` from a test because only the CLI constructs its platform host ([`language/programs.md` §11](../../language/programs.md)). Move testable logic into functions that take a bounded `ctx`, and call those functions with test doubles.
 
 ## The runner's context
 
-`platform/effect/testing` holds the effects' test implementations. It exports
-one double per effect rather than one pre-assembled world, each real where it
-can be and hermetic everywhere else, mostly named after the host's fields. You **call** them rather than refer to them, so
-`clock()` answers a fresh clock every call and a test never inherits another
-test's.
+`platform/effect/testing` exports one constructor function per effect. Calling a constructor returns a fresh, isolated double for that test.
 
-| Member | Effect | In a test |
+| Member | Effect | Behavior in a test |
 |---|---|---|
-| `alloc()` | `Allocator` | Real, with a per-test arena the runner reclaims. |
-| `stdout()`, `stderr()` | `Stdout`, `Stderr` | Captured, and never printed; `captured()` reads either one back. |
-| `stdin()` | `Stdin` | At end of input, so a suite never blocks on a pipe nobody is writing to. |
-| `fs()` | `FileSystemRead`, `FileSystemWrite` | In-memory and empty. Writes are visible to that test and discarded after it. |
-| `net()` | `Network` | **Refuses** every request with `.Refused`, until `respond` says what to answer. |
-| `clock()` | `Clock` | At zero. `sleepMilliseconds` advances it without sleeping. |
-| `rand()` | `Random` | Seeded at zero, so a failure reproduces. |
-| `entropy()` | `Entropy` | Seeded at zero, on `rand()`'s own generator. It is the one double that does the *opposite* of what its effect promises a program, so an assertion can hold a token minted in a test. |
-| `env()` | `Environment` | No variables and no arguments. |
-| `proc()` | `Process` | **Absorbs** the exit instead of taking it, so the test carries on. |
-| `tasks()` | `Tasks` | Runs the tasks one at a time, in **program order**, until a builder says otherwise. |
-| `sockets()` | `Sockets` | Sockets with **no network** behind them: `open()` mints one, and what is pushed on it is recorded. |
-| `spawn()` | `Spawn` | Runs nothing, and refuses every command until a test says what to answer. |
-| `tcp()` | `Tcp` | A connection with nothing scripted and nothing recorded. |
-| `headless()` | `Ui` | The real reactive graph with no document. `after` waits on a virtual clock that `elapse(millis)` moves. |
-| `observer()` | `Watch` | Reads that graph from outside any computation. |
-| `address(ctx, at)` | `Location` | A signal starting at `at`, with no history behind it. |
+| `alloc()` | `Allocator` | Real per-test arena reclaimed after the test |
+| `stdout()`, `stderr()` | `Stdout`, `Stderr` | Captured in memory; read back with `captured()` |
+| `stdin()` | `Stdin` | Starts at EOF |
+| `fs()` | `FileSystemRead`, `FileSystemWrite` | Empty in-memory filesystem discarded after the test |
+| `net()` | `Network` | Refuses every request with `.Refused` until configured with `respond` |
+| `clock()` | `Clock` | Starts at zero; `sleepMilliseconds` advances it without sleeping |
+| `rand()` | `Random` | Seeded random generator starting at seed `0` |
+| `entropy()` | `Entropy` | Deterministic generator starting at seed `0`, matching `rand()` |
+| `env()` | `Environment` | Empty variables and arguments |
+| `proc()` | `Process` | Absorbs `exitWith` and returns `()` so the test continues |
+| `tasks()` | `Tasks` | Runs tasks sequentially in program order by default |
+| `sockets()` | `Sockets` | In-memory sockets minted with `open()`; records pushed messages |
+| `spawn()` | `Spawn` | Refuses every command until configured |
+| `tcp()` | `Tcp` | Empty scripted TCP double |
+| `headless()` | `Ui` | Reactive graph with no DOM and a virtual clock advanced by `elapse(millis)` |
+| `observer()` | `Watch` | Reads the reactive graph outside a computation |
+| `address(ctx, at)` | `Location` | Signal starting at `at` with no history |
 
-You configure a double with a **method that answers a new handle**. A chain
-reads in the order you apply it, and it leaves the value you called it on
-unchanged:
+Builder methods return a new handle and leave the receiver unchanged:
 
-| Builder | Answers |
+| Builder | Returns |
 |---|---|
-| `clock().at(1000)` | A clock at that instant |
-| `rand().seed(7)` | A generator at that seed, from the start of its sequence |
-| `entropy().seed(7)` | The same, for `Entropy`. Literally the same sequence, so `crypto.randomBytes` and `random.bytes` at one seed answer alike |
-| `env().variables([(Str, Str)])` | An environment with those variables and this one's arguments |
-| `env().withArguments([Str])` | An environment with those arguments and this one's variables |
-| `stdin().lines([Str])` | A stream of those lines, then end of input |
-| `stdin().bytes([U8])` | A stream of those octets, then end of input |
-| `fs().files([(Str, Str)])` | A filesystem holding this one's files and these as well |
-| `fs().filesBytes([(Str, [U8])])` | The byte twin, for a fixture that is not text |
-| `fs().readOnly()` | The **same** files, through a handle whose every write fails with `.ReadOnly` |
-| `net().respond(fn(Request) => Result<Response, NetError>)` | A network answering every request through that function |
-| `tasks().anyOrder()`, `.everyOrder()`, `.seed(n)` | A scheduler running its tasks in one order, in every order, or in the one that seed names |
+| `clock().at(1000)` | Clock set to `1000` |
+| `rand().seed(7)` | Generator at seed `7` |
+| `entropy().seed(7)` | Deterministic entropy at seed `7` (same byte sequence as `rand().seed(7)`) |
+| `env().variables([(Str, Str)])` | Environment with those variables, preserving arguments |
+| `env().withArguments([Str])` | Environment with those arguments, preserving variables |
+| `stdin().lines([Str])` | Stream of lines followed by EOF |
+| `stdin().bytes([U8])` | Stream of bytes followed by EOF |
+| `fs().files([(Str, Str)])` | Filesystem with those text files added |
+| `fs().filesBytes([(Str, [U8])])` | Filesystem with those binary fixtures added |
+| `fs().readOnly()` | View over the same filesystem whose writes fail with `.ReadOnly` |
+| `net().respond(fn(Request) => Result<Response, NetError>)` | Network handled by that function |
+| `tasks().anyOrder()`, `.everyOrder()`, `.seed(n)` | Scheduler with the requested completion ordering |
 
-`fs()` is the one member answering **two** effects, because the filesystem is
-two. A context that reads and writes binds the one double under both names:
-`let disk = fs(); ... FileSystemRead: disk, FileSystemWrite: disk`. Two calls to `fs()` would be
-two filesystems with nothing in common, so a named `context` declaration binds
-only one half: its bindings are separate expressions with no `let` between them
-to share a value.
+Notes on specific doubles:
 
-`sockets()` has no builder. You mint a socket rather than declare one, and
-`sockets().open()` is the method that does it.
-
-The reader `Environment` gives a program is `args(self): [Str]`, not `arguments`,
-because a type's methods are one map keyed by name and this builder took that
-name.
-
-`lines` and `bytes` are the one pair that **replace** each other rather than
-compose. A stream holds either the lines a test wrote or the octets it wrote. A
-stdin built from octets answers `.None` to `readLine`, and the last builder in
-the chain wins. `files` and `filesBytes` do compose, in either order, because
-both write into the one map a file lives in.
-
-`readOnly()` folds the `ReadOnly<C>` attenuation wrapper into a method. It
-attenuates the *same* filesystem rather than a copy, so a read through the
-attenuated handle answers whatever the filesystem holds now. Writing the wrapper
-by hand still works, and it covers a case the method does not: the wrapper
-attenuates any `FileSystemWrite`, including one a test wrote.
+- `fs()` implements both `FileSystemRead` and `FileSystemWrite`. Bind one handle to both fields (`let disk = fs(); ... FileSystemRead: disk, FileSystemWrite: disk`) to share state. A named `context` declaration can bind only one half because its bindings cannot share a `let`.
+- `stdin().lines(...)` and `stdin().bytes(...)` replace each other; the last call wins. Reading lines from a byte stream returns `.None`.
+- `fs().files(...)` and `fs().filesBytes(...)` compose in any order.
+- `fs().readOnly()` wraps the same underlying store, so writes through the original handle remain visible. Use a hand-written `ReadOnly<C>` wrapper when attenuating a custom `FileSystemWrite`.
+- `Environment` reads arguments via `args(self): [Str]`.
+- `sockets()` has no builder; mint handles with `sockets().open()`.
+- Calling a named `context` constructs fresh doubles on every call.
 
 ### Reading the environment back
 
-A test's outcome is the return value **plus the environment read back**.
-`captured()` does that for a stream, and `TestFileSystem` has two of its own:
+Inspect captured output and filesystem state directly on the handle without needing an effect bound:
 
-| Read-back | Answers |
+| Read-back | Returns |
 |---|---|
-| `read(path)` | `Result<Str, IoError>`, what the filesystem holds there. The same answer `readFile` gives |
-| `snapshot()` | `[(Str, Str)]`, every file, as text, **sorted by path** |
-| `calls()` | `[FsCall]`, every call made through this handle, **in the order they completed** |
+| `stdout.captured()`, `stderr.captured()` | Captured stream output |
+| `fs.read(path)` | `Result<Str, IoError>` for `path` |
+| `fs.snapshot()` | `[(Str, Str)]` of all text files sorted by path (omits empty directories) |
+| `fs.calls()` | `[FsCall]` recorded in completion order |
 
-None of the three needs either half of the filesystem bound: asserting on what a
-function wrote reads an environment back rather than performing an effect.
-`snapshot()` sorts rather than reporting write order, so a function that
-reorders two writes that do not interact still passes. It lists files only: a
-directory `makeDir` created holds no octets, and `readDir` is the question it
-answers.
-
-`proc()` is the one double with nothing to read back. What a test asserts about
-a function that exits is that the *test* carried on, and the assertions after
-the call already say that. So `exitWith` absorbs the call and answers `()`.
-
-Each call to a named context builds a fresh one. What one test writes to its
-filesystem or prints to its captured stdout is invisible to the next.
+`proc()` has no read-back method because `exitWith` simply returns `()`.
 
 ### A network that answers
 
-`net()` refuses everything. A test that reaches the network by accident says so
-at its assertion rather than passing on an answer nobody wrote. `respond` hands
-it a function, and that function is the fake server: it sees every `Request` the
-code under test makes, and it either answers one or fails it.
+`net()` refuses all requests until you attach a handler with `respond`:
 
 ```buri role=test
 from "core/net/http" import * as http;
@@ -281,55 +192,23 @@ test "the responder decides on the method and on a header" {
 }
 ```
 
-Three things about that responder matter before you write one.
-
-**It cannot take a context.** A lambda may not capture an effect-carrying value
-([`language/effects.md` §10.6](../../language/effects.md)), so a responder
-cannot call `http.text(ctx, ...)` inside itself. Build such a response *before*
-the responder and capture it, the way `page` is captured above. A `Response` is
-plain data, and anything that needs no allocation you can build inside, such as
-`http.status(404)`.
-
-**It answers a `Result`, so a test can fail the transport rather than the
-server.** `.Err(.Timeout)`, `.Err(.Transport("socket closed"))` and the rest
-reach the caller exactly as written, payload and all.
-
-**`respond` replaces rather than composes.** It is one responder, not a routing
-table. A responder that answers two URLs differently matches on
-`request.path()`. Like every other builder here, it answers a **new** network
-and leaves the one you called it on refusing.
-
-Anything the runner does not provide is an ordinary struct with methods, since
-effects are ordinary interfaces ([`language/effects.md`
-§10.9](../../language/effects.md)). You bind it in a context exactly the way you
-bind the runner's own implementations, and the guide has [a worked
-one](../../guides/testing.md#writing-your-own).
-
-A fake written this way answers from its fields rather than from a counter,
-because it has no mutation to hold one in. `clock()`'s advancing clock and
-`stdout()`'s accumulating buffer do change between calls, and that is a
-privilege of the runner's own implementations: `platform/effect/testing` hands out no
-way to open a slot in the runtime's tables.
+- A responder lambda cannot capture an effect-carrying `ctx` ([`language/effects.md` §10.6](../../language/effects.md)). Build allocating responses like `http.text(ctx, ...)` before the lambda and capture them, or use non-allocating helpers like `http.status(404)`.
+- Return `.Err(.Timeout)` or `.Err(.Transport(...))` to simulate transport errors.
+- `respond` replaces any previous responder on a new handle. Match on `request.path()` to route multiple URLs.
+- To fake an effect the runner does not provide, implement it on a plain immutable struct ([`language/effects.md` §10.9](../../language/effects.md), [worked example](../../guides/testing.md#writing-your-own)).
 
 ### What the code under test asked for
 
-`snapshot()` says what the world *is*. `calls()` says what the code **asked**
-it. `TestFileSystem`, `TestNetwork` and `TestStdin` each keep every call made through the
-handle and answer them in the order they completed:
+`TestFileSystem`, `TestNetwork`, `TestStdin`, and `Sockets` record calls in completion order:
 
-| Log | Answers |
+| Log | Returns |
 |---|---|
-| `fs().calls()` | `[FsCall]`, one per call to any of the twelve methods of `FileSystemRead` and `FileSystemWrite` |
-| `net().calls()` | `[NetCall]`, one per request, whole: method, URL, headers and body |
-| `stdin().calls()` | `[StdinCall]`, one per `readLine` or `readBytes`, with what it asked for |
-| `sockets().sent()` | `[(Socket, Message)]`, one per message pushed, oldest first |
+| `fs().calls()` | `[FsCall]` for all twelve `FileSystemRead` and `FileSystemWrite` methods |
+| `net().calls()` | `[NetCall]` with method, URL, headers, and body |
+| `stdin().calls()` | `[StdinCall]` for `readLine` and `readBytes` |
+| `sockets().sent()` | `[(Socket, Message)]` oldest first |
 
-A test writes the call it expects with the constructor of the same name. These
-are ordinary functions of `platform/effect/testing`: `readFile(path)`,
-`writeFile(path, body)`, `renameFile(source, destination)`, `fetch(request)`,
-`readBytes(n)`. There is one per method, and each takes the call's own
-arguments. A path in one of them is the `Str` a `Path` spells. They derive `Equal`,
-which an assertion compares, and `Show`, which a failing one prints.
+Construct expected call values with functions from `platform/effect/testing` such as `readFile(path)`, `writeFile(path, body)`, `renameFile(source, destination)`, `fetch(request)`, and `readBytes(n)`. All call records derive `Equal` and `Show`, and paths are plain `Str` values.
 
 ```buri role=test
 # from "core/fs" import * as fs;
@@ -378,33 +257,14 @@ test "a hit never reaches the network at all" {
 }
 ```
 
-Four things about the log.
-
-**A call that failed is a call.** A read that found nothing and a write refused
-through `readOnly()` are both in the log. The log holds what the code asked, and
-the test already has the answer in the return value.
-
-**Reading the environment back is not a call.** `read`, `snapshot`, `captured`
-and `calls` itself ask the *fixture* a question, so none of them appears.
-
-**The log is per handle.** Every builder answers a new double with a log of its
-own, `readOnly()` and `respond` included.
-
-**The log records octets as the text they spell.**
-`writeFileBytes("b", [104, 105])` reads back as a call whose body is `"hi"`, and
-`writeFileBytes(path, body)` is the constructor that writes it down.
+- Failed calls appear in `calls()`.
+- Read-back methods (`read`, `snapshot`, `captured`, `calls`) do not appear in `calls()`.
+- Each builder returns a new handle with its own log.
+- `writeFileBytes("b", [104, 105])` records its body as text (`"hi"`).
 
 ### What breaks: the fault plan
 
-`files` and `respond` say what a call *finds*. `faults` says what a call **fails
-with**. Those are the only two sources, so a reader knows which half of a test
-to look in.
-
-A fault is one of the `Call` constructors above and an error. `fails(e)` fails
-every matching call. `failsOnCall(n, e)` fails the `n`th of them, counted from
-one over the *matching* calls, so a read between two writes does not move the
-number. Matching uses the `Equal` those records derive, so you spell a fault
-exactly as `calls()` reports the call it names.
+Attach fault plans with `faults([...])` using any call constructor plus `fails(err)` (fails every matching call) or `failsOnCall(n, err)` (fails the 1-indexed `n`th matching call).
 
 ```buri role=test
 # from "core/fs" import * as fs;
@@ -450,65 +310,30 @@ test "the third append fails and nothing after it is written" {
 }
 ```
 
-Three things follow from a fault being a value rather than a moment.
-
-**A call the plan fails never happens, and is still a call.** Nothing is written
-and nothing is removed, and `calls()` still has it.
-
-**The error is the value the test wrote.** `.Other("disk full")` arrives with
-its text, and so do `NetError`'s `.BadUrl` and `.Transport`.
-
-**A fault whose call never happens fails the test.** A plan claims something
-about what the code under test does, and nothing exercises an unused claim. The
-runner checks the plan at the end of every block, so an unused fault is a
-failure naming itself:
+- A faulted call does not mutate the double, returns the configured error value, and still appears in `calls()`.
+- `faults` returns a new handle sharing the same files and replaces any prior fault plan.
+- Any planned fault that never fires fails the test:
 
 ```text
 FAIL //lib/journal  test/journal.buri  "a fault whose call never happens fails the test"
   a fault was planned and never happened: readFile("log") fails .NotFound
 ```
 
-`faults` is a builder like every other one here. It answers a **new** double,
-with a log of its own, over the same files, and it **replaces** rather than
-composes, as `respond` does.
-
-### The step boundary, which the plan does not replace
-
-A fault fails a *call*. It says nothing about the state a program sits in
-between two of them. How you split the code decides whether a test can reach
-that boundary, and no part of the plan can express it ([the
-guide](../../guides/testing.md#what-breaks-fault-plans) has the shape). Keep an
-effectful step to a single call and a fault plan says exactly what it looks like
-it says.
-
-This is defence in depth. The primary mechanism is that a test whose call never
-passed a `Network`-bounded context cannot open a socket in anything it transitively
-calls ([`language/effects.md` §10](../../language/effects.md)). There is no
-third layer: the toolchain applies no operating-system confinement, because a
-suite has no name for a real capability to begin with
-([`hermeticity.md`](./hermeticity.md)).
+Fault plans fail individual calls. Keep each effectful step to a single call so tests can target every boundary ([see the guide](../../guides/testing.md#what-breaks-fault-plans)). The primary isolation guarantee comes from the effect bounds on `ctx` ([`language/effects.md` §10](../../language/effects.md)) and language-enforced hermeticity ([`hermeticity.md`](./hermeticity.md)).
 
 ### The order the work happens in
 
-`Tasks.parallel` promises its **results** in the items' order. It promises
-nothing about the order the work runs in. That second order is the one thing
-about a concurrent program a test cannot otherwise pin down, so `tasks()` makes
-it a value the test writes:
+`Tasks.parallel` returns results in input order, while execution order can vary. `tasks()` controls completion order for both `tasks.parallel` and `tasks.spawn`:
 
-| Builder | Answers |
+| Builder | Behavior |
 |---|---|
-| `tasks()` | A scheduler running its tasks in **program order**, the items' own |
-| `tasks().anyOrder()` | One seeded order per program: the one this suite's **content** names, unless a seed says otherwise |
-| `tasks().seed(n)` | The order numbered `n`, counted from zero, wrapping past the last |
-| `tasks().everyOrder()` | Every order: the whole `test` body runs once per completion order |
-| `tasks().faults([TaskFault])` | The tasks the plan names end the block, with the reason the test gave |
+| `tasks()` | Runs tasks sequentially in program order |
+| `tasks().anyOrder()` | Runs one deterministic order derived from the suite's action key |
+| `tasks().seed(n)` | Runs permutation `n` (0-indexed, wrapping modulo `n!`) |
+| `tasks().everyOrder()` | Re-runs the entire `test` body once per permutation (up to 6 tasks / 720 runs) |
+| `tasks().faults([TaskFault])` | Terminates the test when a named task runs |
 
-The same builders decide the order `tasks.spawn`'s work runs in, because a
-scope runs a round of what was spawned through `Tasks.parallel`. So a test of
-background work names an order too, and waits on no real time.
-
-Nothing here is concurrent. A task runs to completion before the next one
-starts, and `calls()` reports them in the order they finished:
+Each task runs to completion before the next starts, and `calls()` records completion order:
 
 ```buri repo=cli/tests/example role=test
 # from "core/tasks" import * as tasks;
@@ -536,52 +361,20 @@ test "the answer does not depend on the order the work finished in" {
 }
 ```
 
-**A seed is the order's own number.** `n` tasks have `n!` orders, and a seed
-says which of them, counted from zero in the order the orders themselves sort
-in. So `seed(0)` is program order and the last seed is the reverse. A seed
-*replays* rather than merely re-randomising: `everyOrder`'s fourth run and
-`seed(3)` are the same order.
-
-**`anyOrder()` with no seed is the order this suite's own content names**, and
-it is deliberately not random. The seed comes from the suite's action key, so
-the order a suite schedules in changes exactly when the verdict that order
-produced stops being reusable, and never on a run that changed nothing. A random
-seed would poison the cache: a suite passes under one order, gets remembered as
-passing, then re-runs under another. The report names the order it ran in and
-the seed that replays it.
-
-Use `anyOrder()` to *find* an order that breaks a program, and `seed(n)` to keep
-it.
-
-**`everyOrder()` re-runs the body, not the fan-out.** Re-running only the loop
-would re-run a task's effects against a filesystem the last order had already
-written to. So every run builds its own doubles from the same lines, and the
-assertion at the end of the body asserts about *every* order. `runs()` says
-which run this is, counted from one, and `orders()` says how many there will be.
-Six tasks make 720 runs of the block; above six it refuses and says so. The
-first failing order ends the block, so the orders after it never run.
-
-**A fault ends the block.** A task has no error channel. `parallel` answers
-`[B]` and every `B` comes from the closure, so a task the plan fails ends the
-program, exactly as a task that died for real would. The tasks scheduled before
-it have run and had their effects, and the ones after it never start.
-`task(k).fails(why)` fails that task every time something reaches it, and
-`task(k).failsOnCall(n, why)` fails the `n`th, counted over the fan-outs that
-reach it. As everywhere else here, **a fault whose task is never reached fails
-the test**.
+- `seed(0)` is program order and `seed(n! - 1)` is reverse order. `everyOrder()` run `k` matches `seed(k - 1)`.
+- Use `anyOrder()` to explore an order and `seed(n)` to pin a failing order in a regression test.
+- Under `everyOrder()`, each run constructs fresh doubles; `runs()` returns the 1-indexed run count, `orders()` returns the total permutations, and the first failure stops the loop.
+- `task(k).fails(why)` and `task(k).failsOnCall(n, why)` end the test when reached, leaving later tasks unstarted. An unreached task fault fails the test.
 
 ### A socket with no server
 
-A `Socket` is inert. It is one number a program may hold, put in a list and send
-to an actor, and its two methods need `Sockets` and nothing else. So a test can
-run the half of a WebSocket program that *pushes* on its own, against
-`sockets()`.
+Use `sockets()` to test WebSocket push logic without a listener:
 
-| Member | Answers |
+| Member | Returns |
 |---|---|
-| `sockets().open()` | A `Socket` of that double's, open, with nothing behind it |
-| `sockets().sent()` | `[(Socket, Message)]`, every push, oldest first, both framings in one list |
-| `sockets().isOpen(socket)` | Whether that socket is still one this double will take a message for |
+| `sockets().open()` | A new open `Socket` owned by this double |
+| `sockets().sent()` | `[(Socket, Message)]` oldest first |
+| `sockets().isOpen(socket)` | Whether `socket` is still open on this double |
 
 ```buri role=test
 # from "core/net/server" import { Message, Socket };
@@ -610,53 +403,19 @@ test "everybody in the room hears it" {
 }
 ```
 
-**A message to a socket that has gone is dropped.** That is the real platform's
-rule rather than the double's: `send` never waits, so this side could never
-answer "did this arrive". Three things drop alike: a socket this double closed,
-a handle a program invented, and a socket another `sockets()` minted. Two
-doubles are two worlds, the way two `fs()` calls are two filesystems. `isOpen`
-asks about *one* socket rather than counting the open ones, because the blocks
-of a suite share a runner. The double keeps neither the close's code nor its
-phrase, for `proc()`'s reason.
-
-**Reading a socket is not here, and deliberately.** That authority belongs to
-`Listen`, which means whoever holds the listener, and what a fake acceptor
-answers is the test's own decision. What a test *cannot* write for itself is a
-double that records: an effect method takes only `self`, `self` is immutable,
-and so a hand-written `Sockets` has nowhere to put what it was told.
+Messages sent to a closed socket, an invented handle, or a socket from another `sockets()` double are silently dropped. `sockets()` handles outbound pushes only; incoming reads belong to `Listen`.
 
 ## Test data and golden files
 
-You write a suite's filesystem in the suite, with `fs().files([...])`. You write
-a golden value in the suite's own source, where an editor rewrites it rather
-than the runner.
+Define file fixtures inline with `fs().files([...])` or `fs().filesBytes([...])`, and store expected golden values directly in test source.
 
 ## Running
 
-A suite runs as a native binary for the host unless something sends it to
-JavaScript: its own `test { backends }`, `--output=js`, or the fallback for a
-toolchain that cannot build one (`buri docs cli test`). The fallback prints one
-line on standard error per suite. It never changes what the suite means, because
-both backends owe the same answers ([`tags.md`](./tags.md#tags-and-tests)). A
-*program* the native backend has no body for is refused rather than rerouted.
+Suites compile and run as native host binaries by default. A suite runs on JavaScript when requested by `test { backends }`, `--output=js`, or when the toolchain lacks a native backend (`buri docs cli test`). Both backends must produce identical results ([`tags.md`](./tags.md#tags-and-tests)).
 
-The toolchain compiles the suites that run natively into one binary per
-tag-compatible batch, and links it once
-([`tags.md`](./tags.md#one-binary-for-several-suites) has the policy). It
-changes nothing you see: the runner still caches verdicts one suite at a time,
-reports one suite at a time, and runs a suite that cannot batch on its own.
+The toolchain links tag-compatible native suites into shared binaries ([`tags.md`](./tags.md#one-binary-for-several-suites)), runs suites in parallel up to `--jobs=<n>` (defaulting to one per core, capped at one build per 8 GB of RAM), and prints reports in label order. Suites writing snapshots into the same `test/__snapshots__/` directory never run concurrently.
 
-Suites build and run side by side. Each suite in a batch runs in a process of
-its own, and a long suite spreads over more when workers are free. A
-JavaScript suite runs in one process, so it loads the runtime once. Every binary
-is linked before any suite runs on a worker a build could use. `--jobs=<n>` caps
-how many builds and runs happen at once. The default is one per core, and builds
-stay at one per 8 GB of memory.
-The report doesn't change with it: suites print in label order, each one whole,
-whichever finished first. Two suites that take snapshots into one package's
-`test/__snapshots__/` never run at the same time.
-
-Output names the target, the file, and the test:
+Failures print the target, file, test title, and location, followed by the summary on stdout:
 
 ```
 FAIL //lib/money  test/cents.buri  "pads the cents place"
@@ -668,50 +427,21 @@ FAIL //lib/money  test/cents.buri  "pads the cents place"
 12 passed, 1 failed, 0 skipped (0.4s, 11 cached)
 ```
 
-That line also counts a suite that never *compiled*. It has no cases to pass or
-fail, so it gets a clause of its own, and the clause appears only when the count
-is not zero:
+Compile failures and runtime crashes add non-zero clauses to the summary (`failed to compile` before `failed to run`), after flushing diagnostics to stderr:
 
 ```
 0 passed, 0 failed, 0 skipped, 1 failed to compile (0.0s)
 ```
 
-A suite that built and then failed while running, by running past its
-`timeout_seconds`, failing the heap check, dying, or never starting, is counted
-under `failed to run` instead:
-
 ```
 0 passed, 0 failed, 0 skipped, 1 failed to run (0.0s)
 ```
 
-A run with both prints the compile count first. The diagnostic saying why goes to stderr and the summary to stdout. The runner
-flushes stderr before writing the summary, so a log with a broken suite in it
-never opens with a line that looks like a clean run.
+If a native binary dies from a signal, the runner blames the first unfinished test (or the suite if all tests finished or the binary failed to start) and reports the signal or loader error.
 
-A native binary that dies without reporting — killed by a signal rather than
-stopped by an assertion — is blamed on the test it was in, which is the first
-one that did not finish. The tests around it keep their verdicts, and a binary
-that finished every test and died anyway is reported against the suite, because
-no test in it failed. The report names the signal, such as `SIGKILL`. So is a
-binary that dies before its first test, such as one the operating system won't
-load: one failure, quoting what the loader said, from one launch.
+Tests are cached build actions:
 
-Tests are ordinary build actions. A suite whose sources, target, dependencies
-and toolchain are unchanged does not re-run, and reports as cached. "Unchanged"
-means what the compiler reads: editing a `//` comment, a `///` doc comment,
-indentation or blank lines, in a suite or anything it depends on, keeps every
-verdict. Editing a token or a line break between two tokens re-runs the suites
-that reach the file, and in each of them only the tests whose code the edit
-changed: a test that calls none of the edited functions, types or constants
-reports as cached. A failing test always runs again. A suite with a
-`timeout_seconds`, or one that takes snapshots, runs all its tests. A failing
-verdict is never cached, but its build is: until you edit what the compiler
-reads, a failing suite runs the binary or JavaScript bundle it already has, and
-one that didn't compile prints the same errors without being checked again.
-`--explain` shows this as `cached build`. A comment edit that moves lines still
-reports each failure and error at its new line, exactly as a fresh build would.
-Buri has no
-mutable global state, no ambient I/O and no observable ordering, so the runner
-is free to shard across processes and to run a suite's tests in any order. No
-part of a suite's result may depend on that freedom, so there is no flag to turn
-it off. A suite that needs one has a dependency it has not admitted to.
+- Comment, doc-comment, and whitespace edits keep cached verdicts while updating reported line numbers.
+- Token edits re-run only tests that reach the changed code. Suites with `timeout_seconds` or snapshots re-run all tests.
+- Failing tests always re-run, reusing their cached build (`cached build` in `--explain`) until source tokens change.
+- Because tests have no mutable global state or ambient I/O, the runner may shard and reorder tests freely.
