@@ -6292,4 +6292,29 @@ refinement NegativeCases<C: Allocator + Stdout, T: Checkable> {
             "expected diagnostics for negative refinement cases, got:\n{stderr}"
         );
     }
+
+    // Parser recovery on `refinement` at both nested depth (> 0) and top-level depth (== 0),
+    // plus left-additive monotonicity `a <= x && 0 <= y => a <= x + y` in `domain::prove_le_d`.
+    {
+        let s = Scratch::new("refinement-recovery-and-add-mono");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"export fn broken( { refinement }
+refinement R { project(x: Int): Int { x } }
+"#,
+        );
+        let out = s.buri(&["verify", "//lib/m"]);
+        assert!(!out.status.success(), "expected parse error");
+    }
+    assert_lib_verifies(
+        "refinement-domain-add-mono-left",
+        r#"export fn addMonoLeft(a: Int, x: Int, y: Int): Int
+    requires (a <= x && 0 <= y)
+    ensures (a <= x + y)
+{
+    0
+}
+"#,
+    );
 }
