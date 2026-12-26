@@ -81,6 +81,7 @@ pub fn suspends(key: &str) -> bool {
                 // that is literally an `await`; on the natives it is what makes
                 // the caller's frame outlive a scheduling decision.
                 | "host.HostTasks.parallel"
+                | "host_testing.ParallelTasks.parallel"
                 // The double waits for the same reason, and it is the one
                 // `host_testing` key that does. It runs each step to
                 // completion before starting the next, so a step that sleeps,

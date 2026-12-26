@@ -5111,6 +5111,10 @@ async function $host_HostTasks_parallel(self, ctx, xs, f) {
   return $own(out);
 }
 
+async function $host_testing_ParallelTasks_parallel(self, ctx, xs, f) {
+  return $host_HostTasks_parallel(self, ctx, xs, f);
+}
+
 // --- core/tasks: the scope a task is spawned into ----------------------------
 //
 // Six functions and one table, and they are the same table `cli/runtime/rt.rs`

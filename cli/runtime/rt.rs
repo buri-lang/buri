@@ -1858,6 +1858,24 @@ pub unsafe extern "C" fn buri_rt_host_tasks_parallel(
     unsafe { out.write(result) }
 }
 
+/// `ParallelTasks.parallel(self, ctx, items, f) -> [B]` — real parallel
+/// fan-out for tests, delegating to [`buri_rt_host_tasks_parallel`].
+///
+/// # Safety
+/// Same as [`buri_rt_host_tasks_parallel`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buri_rt_host_testing_parallel_tasks_parallel(
+    ptr: *const u8,
+    len: u64,
+    entry: StepEntry,
+    state: *mut u8,
+    in_stride: u64,
+    out_stride: u64,
+    out: *mut BuriList,
+) {
+    unsafe { buri_rt_host_tasks_parallel(ptr, len, entry, state, in_stride, out_stride, out) }
+}
+
 // ---------------------------------------------------------------------------
 // `core/actor`
 // ---------------------------------------------------------------------------

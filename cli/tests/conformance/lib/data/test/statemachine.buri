@@ -1,14 +1,16 @@
 // core/testing/statemachine — bounded breadth-first state-space exploration.
 
+from "core/alloc" import * as allocMod;
 from "core/list" import * as list;
+from "core/set" import * as set;
 from "core/testing/assert" import * as assert;
 from "core/testing/statemachine" import * as statemachine;
 from "core/testing/statemachine" import {
     ActionSpec, ActionStep, Fairness, Implementation, Liveness, LivenessSpec, Model,
-    PartialOrder, Spec, Symmetry, Trace, TraceAdapter,
+    ParallelSpec, PartialOrder, Spec, Symmetry, Trace, TraceAdapter,
 };
-from "platform/effect" import { Allocator };
-from "platform/effect/testing" import { alloc };
+from "platform/effect" import { Allocator, Tasks };
+from "platform/effect/testing" import { alloc, parallelTasks, tasks };
 
 // --- Passing state machines ---------------------------------------------------
 
@@ -3326,5 +3328,690 @@ test "reduction and exhaustive search cover limits, edge groups, asymmetric inde
             },
             statemachine.partialOrderOnly(intPorAsym),
         ),
+    );
+}
+
+// --- Parallel level-synchronous exploration -----------------------------------
+
+derive Equal, Hash, Show for GridPoint;
+struct GridPoint {
+    x: Int,
+    y: Int,
+}
+
+fn gridSteps<C: Allocator>(ctx: C, p: GridPoint, width: Int, height: Int): [GridPoint] {
+    let acc = list.empty<GridPoint>();
+    let withRight = if (p.x + 1 < width) {
+        acc.push(ctx, GridPoint { x: p.x + 1, y: p.y })
+    } else {
+        acc
+    };
+    let withDown = if (p.y + 1 < height) {
+        withRight.push(ctx, GridPoint { x: p.x, y: p.y + 1 })
+    } else {
+        withRight
+    };
+    let withLeft = if (p.x > 0) {
+        withDown.push(ctx, GridPoint { x: p.x - 1, y: p.y })
+    } else {
+        withDown
+    };
+    if (p.y > 0) {
+        withLeft.push(ctx, GridPoint { x: p.x, y: p.y - 1 })
+    } else {
+        withLeft
+    }
+}
+
+test "parallel grid exploration matches single-worker counts across worker counts" {
+    let width = 8;
+    let height = 8;
+    let seqCtx = context {
+        Allocator: alloc(),
+    };
+    let arena = allocMod.arena(seqCtx);
+    let _ = set
+        .empty<GridPoint>()
+        .insert(arena, GridPoint { x: 0, y: 0 })
+        .insert(arena, GridPoint { x: 0, y: 0 });
+    let baseline = statemachine.exploreSummary(seqCtx, Spec {
+        initialState: GridPoint { x: 0, y: 0 },
+        steps: fn(c, p) => gridSteps(c, p, width, height),
+        stateKey: fn(_c, p) => p,
+        maxStates: 200,
+        maxDepth: 50,
+        invariants: [
+            ("in bounds", fn(p) => p.x >= 0 && p.x < width && p.y >= 0 && p.y < height),
+        ],
+        stepInvariants: [
+            (
+                "manhattan step",
+                fn(a, b) => {
+                    let dx = if (a.x >= b.x) { a.x - b.x } else { b.x - a.x };
+                    let dy = if (a.y >= b.y) { a.y - b.y } else { b.y - a.y };
+                    dx + dy == 1
+                },
+            ),
+        ],
+    });
+    assert.equal(baseline.statesExplored, width * height);
+    assert.isFalse(baseline.hitStateLimit);
+    assert.isFalse(baseline.hitDepthLimit);
+
+    let parCtx = context {
+        Allocator: alloc(),
+        Tasks: parallelTasks(),
+    };
+    let w1 = statemachine.exploreParallelSummary(parCtx, ParallelSpec {
+        initialState: GridPoint { x: 0, y: 0 },
+        workers: 1,
+        steps: fn(c, p) => gridSteps(c, p, width, height),
+        stateKey: fn(_c, p) => p,
+        maxStates: 200,
+        maxDepth: 50,
+        invariants: [
+            ("in bounds", fn(p) => p.x >= 0 && p.x < width && p.y >= 0 && p.y < height),
+        ],
+        stepInvariants: [
+            (
+                "manhattan step",
+                fn(a, b) => {
+                    let dx = if (a.x >= b.x) { a.x - b.x } else { b.x - a.x };
+                    let dy = if (a.y >= b.y) { a.y - b.y } else { b.y - a.y };
+                    dx + dy == 1
+                },
+            ),
+        ],
+    });
+    let w2 = statemachine.exploreParallelSummary(parCtx, ParallelSpec {
+        initialState: GridPoint { x: 0, y: 0 },
+        workers: 2,
+        steps: fn(c, p) => gridSteps(c, p, width, height),
+        stateKey: fn(_c, p) => p,
+        maxStates: 200,
+        maxDepth: 50,
+        invariants: [
+            ("in bounds", fn(p) => p.x >= 0 && p.x < width && p.y >= 0 && p.y < height),
+        ],
+        stepInvariants: [
+            (
+                "manhattan step",
+                fn(a, b) => {
+                    let dx = if (a.x >= b.x) { a.x - b.x } else { b.x - a.x };
+                    let dy = if (a.y >= b.y) { a.y - b.y } else { b.y - a.y };
+                    dx + dy == 1
+                },
+            ),
+        ],
+    });
+    let w4 = statemachine.exploreParallelSummary(parCtx, ParallelSpec {
+        initialState: GridPoint { x: 0, y: 0 },
+        workers: 4,
+        steps: fn(c, p) => gridSteps(c, p, width, height),
+        stateKey: fn(_c, p) => p,
+        maxStates: 200,
+        maxDepth: 50,
+        invariants: [
+            ("in bounds", fn(p) => p.x >= 0 && p.x < width && p.y >= 0 && p.y < height),
+        ],
+        stepInvariants: [
+            (
+                "manhattan step",
+                fn(a, b) => {
+                    let dx = if (a.x >= b.x) { a.x - b.x } else { b.x - a.x };
+                    let dy = if (a.y >= b.y) { a.y - b.y } else { b.y - a.y };
+                    dx + dy == 1
+                },
+            ),
+        ],
+    });
+    assert.equal(w1, baseline);
+    assert.equal(w2, baseline);
+    assert.equal(w4, baseline);
+
+    // exploreParallel asserting form
+    statemachine.exploreParallel(parCtx, ParallelSpec {
+        initialState: GridPoint { x: 0, y: 0 },
+        workers: 4,
+        steps: fn(c, p) => gridSteps(c, p, 4, 4),
+        stateKey: fn(_c, p) => p,
+        maxStates: 32,
+        maxDepth: 16,
+        invariants: [("in bounds", fn(p) => p.x >= 0 && p.y >= 0)],
+        stepInvariants: [],
+    });
+}
+
+fn multiFailSteps(p: GridPoint): [GridPoint] {
+    let n = p.x;
+    if (n == 0) {
+        [
+            GridPoint { x: 1, y: 0 },
+            GridPoint { x: 2, y: 0 },
+            GridPoint { x: 3, y: 0 },
+            GridPoint { x: 4, y: 0 },
+        ]
+    } else if (n == 1) {
+        [GridPoint { x: 10, y: 0 }]
+    } else if (n == 2) {
+        [GridPoint { x: 20, y: 0 }, GridPoint { x: 99, y: 0 }]
+    } else if (n == 3) {
+        [GridPoint { x: 98, y: 0 }]
+    } else if (n == 4) {
+        [GridPoint { x: 97, y: 0 }]
+    } else {
+        []
+    }
+}
+
+test "parallel exploration resolves same-depth failures identically across worker counts and task orders" {
+    // At depth 2, multiple parents fail invariants:
+    // depth 0: 0 -> [1, 2, 3, 4]
+    // depth 1: 1 -> [10], 2 -> [20, 99], 3 -> [98], 4 -> [97]
+    // First failure in BFS + successor order is 2 -> 99 at depth 2.
+    let start = GridPoint { x: 0, y: 0 };
+    let seqCtx = context {
+        Allocator: alloc(),
+    };
+    let baseline = assert.err(
+        statemachine.run(seqCtx, Spec {
+            initialState: start,
+            steps: fn(_c, p) => multiFailSteps(p),
+            stateKey: fn(_c, p) => p,
+            maxStates: 50,
+            maxDepth: 10,
+            invariants: [("below 90", fn(p) => p.x < 90)],
+            stepInvariants: [],
+        }),
+    );
+    assert.equal(baseline.kind, .Invariant);
+    assert.equal(baseline.name, "below 90");
+    assert.equal(baseline.depth, 2);
+    assert.equal(baseline.trace, [
+        GridPoint { x: 0, y: 0 },
+        GridPoint { x: 2, y: 0 },
+        GridPoint { x: 99, y: 0 },
+    ]);
+
+    let parCtx = context {
+        Allocator: alloc(),
+        Tasks: parallelTasks(),
+    };
+    let v1 = assert.err(
+        statemachine.runParallel(parCtx, ParallelSpec {
+            initialState: start,
+            workers: 1,
+            steps: fn(_c, p) => multiFailSteps(p),
+            stateKey: fn(_c, p) => p,
+            maxStates: 50,
+            maxDepth: 10,
+            invariants: [("below 90", fn(p) => p.x < 90)],
+            stepInvariants: [],
+        }),
+    );
+    let v2 = assert.err(
+        statemachine.runParallel(parCtx, ParallelSpec {
+            initialState: start,
+            workers: 2,
+            steps: fn(_c, p) => multiFailSteps(p),
+            stateKey: fn(_c, p) => p,
+            maxStates: 50,
+            maxDepth: 10,
+            invariants: [("below 90", fn(p) => p.x < 90)],
+            stepInvariants: [],
+        }),
+    );
+    let v4 = assert.err(
+        statemachine.runParallel(parCtx, ParallelSpec {
+            initialState: start,
+            workers: 4,
+            steps: fn(_c, p) => multiFailSteps(p),
+            stateKey: fn(_c, p) => p,
+            maxStates: 50,
+            maxDepth: 10,
+            invariants: [("below 90", fn(p) => p.x < 90)],
+            stepInvariants: [],
+        }),
+    );
+    assert.equal(v1, baseline);
+    assert.equal(v2, baseline);
+    assert.equal(v4, baseline);
+
+    // Exhaustively check every worker completion permutation for 3 workers.
+    let orderCtx = context {
+        Allocator: alloc(),
+        Tasks: tasks().everyOrder(),
+    };
+    let vOrder = assert.err(
+        statemachine.runParallel(orderCtx, ParallelSpec {
+            initialState: start,
+            workers: 3,
+            steps: fn(_c, p) => multiFailSteps(p),
+            stateKey: fn(_c, p) => p,
+            maxStates: 50,
+            maxDepth: 10,
+            invariants: [("below 90", fn(p) => p.x < 90)],
+            stepInvariants: [],
+        }),
+    );
+    assert.equal(vOrder, baseline);
+}
+
+test "parallel exploration catches failing stepInvariant into visited and same-depth states" {
+    // 1) Failing edge into a state discovered by another worker at the SAME depth:
+    //    (0,0) -> [(1,0), (0,1)] at depth 1.
+    //    At depth 2, worker 0 expands (1,0) -> (1,1) (valid: moves down),
+    //    worker 1 expands (0,1) -> (1,1) (breaks rule "no right step into (1,1)").
+    //    Even though (1,1) is deduplicated across workers at depth 2, the edge
+    //    (0,1) -> (1,1) must still be checked and reported.
+    let seqCtx = context {
+        Allocator: alloc(),
+    };
+    let sameDepthBaseline = assert.err(
+        statemachine.run(seqCtx, Spec {
+            initialState: GridPoint { x: 0, y: 0 },
+            steps: fn(c, p) => gridSteps(c, p, 3, 3),
+            stateKey: fn(_c, p) => p,
+            maxStates: 20,
+            maxDepth: 10,
+            invariants: [],
+            stepInvariants: [
+                (
+                    "no right into (1,1)",
+                    fn(a, b) => !(a.x == 0 && a.y == 1 && b.x == 1 && b.y == 1),
+                ),
+            ],
+        }),
+    );
+    assert.equal(sameDepthBaseline.kind, .StepInvariant);
+    assert.equal(sameDepthBaseline.name, "no right into (1,1)");
+    assert.equal(sameDepthBaseline.depth, 2);
+
+    let parCtx = context {
+        Allocator: alloc(),
+        Tasks: parallelTasks(),
+    };
+    let s1 = assert.err(
+        statemachine.runParallel(parCtx, ParallelSpec {
+            initialState: GridPoint { x: 0, y: 0 },
+            workers: 1,
+            steps: fn(c, p) => gridSteps(c, p, 3, 3),
+            stateKey: fn(_c, p) => p,
+            maxStates: 20,
+            maxDepth: 10,
+            invariants: [],
+            stepInvariants: [
+                (
+                    "no right into (1,1)",
+                    fn(a, b) => !(a.x == 0 && a.y == 1 && b.x == 1 && b.y == 1),
+                ),
+            ],
+        }),
+    );
+    let s2 = assert.err(
+        statemachine.runParallel(parCtx, ParallelSpec {
+            initialState: GridPoint { x: 0, y: 0 },
+            workers: 2,
+            steps: fn(c, p) => gridSteps(c, p, 3, 3),
+            stateKey: fn(_c, p) => p,
+            maxStates: 20,
+            maxDepth: 10,
+            invariants: [],
+            stepInvariants: [
+                (
+                    "no right into (1,1)",
+                    fn(a, b) => !(a.x == 0 && a.y == 1 && b.x == 1 && b.y == 1),
+                ),
+            ],
+        }),
+    );
+    let s4 = assert.err(
+        statemachine.runParallel(parCtx, ParallelSpec {
+            initialState: GridPoint { x: 0, y: 0 },
+            workers: 4,
+            steps: fn(c, p) => gridSteps(c, p, 3, 3),
+            stateKey: fn(_c, p) => p,
+            maxStates: 20,
+            maxDepth: 10,
+            invariants: [],
+            stepInvariants: [
+                (
+                    "no right into (1,1)",
+                    fn(a, b) => !(a.x == 0 && a.y == 1 && b.x == 1 && b.y == 1),
+                ),
+            ],
+        }),
+    );
+    assert.equal(s1, sameDepthBaseline);
+    assert.equal(s2, sameDepthBaseline);
+    assert.equal(s4, sameDepthBaseline);
+
+    // 2) Failing back-edge into a state already visited at an EARLIER depth:
+    //    (0,0) -> (1,0) -> (0,0) breaks monotonicity on x + y.
+    let earlierBaseline = assert.err(
+        statemachine.run(seqCtx, Spec {
+            initialState: GridPoint { x: 0, y: 0 },
+            steps: fn(c, p) => gridSteps(c, p, 3, 3),
+            stateKey: fn(_c, p) => p,
+            maxStates: 20,
+            maxDepth: 10,
+            invariants: [],
+            stepInvariants: [
+                ("monotonic distance", fn(a, b) => b.x + b.y >= a.x + a.y),
+            ],
+        }),
+    );
+    assert.equal(earlierBaseline.kind, .StepInvariant);
+    assert.equal(earlierBaseline.depth, 2);
+
+    let e2 = assert.err(
+        statemachine.runParallel(parCtx, ParallelSpec {
+            initialState: GridPoint { x: 0, y: 0 },
+            workers: 2,
+            steps: fn(c, p) => gridSteps(c, p, 3, 3),
+            stateKey: fn(_c, p) => p,
+            maxStates: 20,
+            maxDepth: 10,
+            invariants: [],
+            stepInvariants: [
+                ("monotonic distance", fn(a, b) => b.x + b.y >= a.x + a.y),
+            ],
+        }),
+    );
+    let e4 = assert.err(
+        statemachine.runParallel(parCtx, ParallelSpec {
+            initialState: GridPoint { x: 0, y: 0 },
+            workers: 4,
+            steps: fn(c, p) => gridSteps(c, p, 3, 3),
+            stateKey: fn(_c, p) => p,
+            maxStates: 20,
+            maxDepth: 10,
+            invariants: [],
+            stepInvariants: [
+                ("monotonic distance", fn(a, b) => b.x + b.y >= a.x + a.y),
+            ],
+        }),
+    );
+    assert.equal(e2, earlierBaseline);
+    assert.equal(e4, earlierBaseline);
+}
+
+test "parallel exploration enforces maxStates and maxDepth budgets consistently" {
+    let seqCtx = context {
+        Allocator: alloc(),
+    };
+    let parCtx = context {
+        Allocator: alloc(),
+        Tasks: parallelTasks(),
+    };
+
+    // maxStates: 0
+    let zeroSeq = statemachine.exploreSummary(seqCtx, Spec {
+        initialState: GridPoint { x: 0, y: 0 },
+        steps: fn(c, p) => gridSteps(c, p, 6, 6),
+        stateKey: fn(_c, p) => p,
+        maxStates: 0,
+        maxDepth: 10,
+        invariants: [("never checked", fn(_p) => false)],
+        stepInvariants: [],
+    });
+    let zeroPar = statemachine.exploreParallelSummary(parCtx, ParallelSpec {
+        initialState: GridPoint { x: 0, y: 0 },
+        workers: 4,
+        steps: fn(c, p) => gridSteps(c, p, 6, 6),
+        stateKey: fn(_c, p) => p,
+        maxStates: 0,
+        maxDepth: 10,
+        invariants: [("never checked", fn(_p) => false)],
+        stepInvariants: [],
+    });
+    assert.equal(zeroPar, zeroSeq);
+
+    // maxStates budget hit mid-level
+    let stateSeq = statemachine.exploreSummary(seqCtx, Spec {
+        initialState: GridPoint { x: 0, y: 0 },
+        steps: fn(c, p) => gridSteps(c, p, 6, 6),
+        stateKey: fn(_c, p) => p,
+        maxStates: 12,
+        maxDepth: 20,
+        invariants: [],
+        stepInvariants: [],
+    });
+    let stateW0 = statemachine.exploreParallelSummary(parCtx, ParallelSpec {
+        initialState: GridPoint { x: 0, y: 0 },
+        workers: 0,
+        steps: fn(c, p) => gridSteps(c, p, 6, 6),
+        stateKey: fn(_c, p) => p,
+        maxStates: 12,
+        maxDepth: 20,
+        invariants: [],
+        stepInvariants: [],
+    });
+    let stateW2 = statemachine.exploreParallelSummary(parCtx, ParallelSpec {
+        initialState: GridPoint { x: 0, y: 0 },
+        workers: 2,
+        steps: fn(c, p) => gridSteps(c, p, 6, 6),
+        stateKey: fn(_c, p) => p,
+        maxStates: 12,
+        maxDepth: 20,
+        invariants: [],
+        stepInvariants: [],
+    });
+    let stateW4 = statemachine.exploreParallelSummary(parCtx, ParallelSpec {
+        initialState: GridPoint { x: 0, y: 0 },
+        workers: 4,
+        steps: fn(c, p) => gridSteps(c, p, 6, 6),
+        stateKey: fn(_c, p) => p,
+        maxStates: 12,
+        maxDepth: 20,
+        invariants: [],
+        stepInvariants: [],
+    });
+    assert.isTrue(stateSeq.hitStateLimit);
+    assert.equal(stateW0, stateSeq);
+    assert.equal(stateW2, stateSeq);
+    assert.equal(stateW4, stateSeq);
+
+    // maxDepth budget hit
+    let depthSeq = statemachine.exploreSummary(seqCtx, Spec {
+        initialState: GridPoint { x: 0, y: 0 },
+        steps: fn(c, p) => gridSteps(c, p, 6, 6),
+        stateKey: fn(_c, p) => p,
+        maxStates: 200,
+        maxDepth: 4,
+        invariants: [],
+        stepInvariants: [],
+    });
+    let depthW2 = statemachine.exploreParallelSummary(parCtx, ParallelSpec {
+        initialState: GridPoint { x: 0, y: 0 },
+        workers: 2,
+        steps: fn(c, p) => gridSteps(c, p, 6, 6),
+        stateKey: fn(_c, p) => p,
+        maxStates: 200,
+        maxDepth: 4,
+        invariants: [],
+        stepInvariants: [],
+    });
+    let depthW4 = statemachine.exploreParallelSummary(parCtx, ParallelSpec {
+        initialState: GridPoint { x: 0, y: 0 },
+        workers: 4,
+        steps: fn(c, p) => gridSteps(c, p, 6, 6),
+        stateKey: fn(_c, p) => p,
+        maxStates: 200,
+        maxDepth: 4,
+        invariants: [],
+        stepInvariants: [],
+    });
+    assert.isTrue(depthSeq.hitDepthLimit);
+    assert.equal(depthW2, depthSeq);
+    assert.equal(depthW4, depthSeq);
+
+    // Cover workers: 1 maxDepth, initial invariant failure, single-level early exit, and Summary/Violation inequality.
+    let depthW1 = statemachine.exploreParallelSummary(parCtx, ParallelSpec {
+        initialState: GridPoint { x: 0, y: 0 },
+        workers: 1,
+        steps: fn(c, p) => gridSteps(c, p, 6, 6),
+        stateKey: fn(_c, p) => p,
+        maxStates: 200,
+        maxDepth: 2,
+        invariants: [],
+        stepInvariants: [],
+    });
+    assert.isTrue(depthW1.hitDepthLimit);
+
+    let initSeqFail = assert.err(
+        statemachine.run(seqCtx, Spec {
+            initialState: GridPoint { x: 0, y: 0 },
+            steps: fn(c, p) => gridSteps(c, p, 3, 3),
+            stateKey: fn(_c, p) => p,
+            maxStates: 10,
+            maxDepth: 5,
+            invariants: [("x > 0", fn(p) => p.x > 0)],
+            stepInvariants: [],
+        }),
+    );
+    let initParFail = assert.err(
+        statemachine.runParallel(parCtx, ParallelSpec {
+            initialState: GridPoint { x: 0, y: 0 },
+            workers: 2,
+            steps: fn(c, p) => gridSteps(c, p, 3, 3),
+            stateKey: fn(_c, p) => p,
+            maxStates: 10,
+            maxDepth: 5,
+            invariants: [("x > 0", fn(p) => p.x > 0)],
+            stepInvariants: [],
+        }),
+    );
+    assert.equal(initParFail, initSeqFail);
+
+    // Level 0 has frontierSize 1 so workers: 2 takes expandLevelSingle and stops at depth 1.
+    let singleLevelDone = assert.err(
+        statemachine.runParallel(parCtx, ParallelSpec {
+            initialState: GridPoint { x: 0, y: 0 },
+            workers: 2,
+            steps: fn(c, p) => gridSteps(c, p, 3, 3),
+            stateKey: fn(_c, p) => p,
+            maxStates: 10,
+            maxDepth: 5,
+            invariants: [("stay at origin", fn(p) => p.x == 0 && p.y == 0)],
+            stepInvariants: [],
+        }),
+    );
+    assert.equal(singleLevelDone.depth, 1);
+
+    // Summary inequality across fields.
+    let baseSum = statemachine.Summary {
+        statesExplored: 1,
+        transitionsChecked: 1,
+        maxDepthReached: 1,
+        hitStateLimit: false,
+        hitDepthLimit: false,
+    };
+    assert.isFalse(
+        baseSum
+            == statemachine.Summary {
+                statesExplored: 2,
+                transitionsChecked: 1,
+                maxDepthReached: 1,
+                hitStateLimit: false,
+                hitDepthLimit: false,
+            },
+    );
+    assert.isFalse(
+        baseSum
+            == statemachine.Summary {
+                statesExplored: 1,
+                transitionsChecked: 2,
+                maxDepthReached: 1,
+                hitStateLimit: false,
+                hitDepthLimit: false,
+            },
+    );
+    assert.isFalse(
+        baseSum
+            == statemachine.Summary {
+                statesExplored: 1,
+                transitionsChecked: 1,
+                maxDepthReached: 2,
+                hitStateLimit: false,
+                hitDepthLimit: false,
+            },
+    );
+    assert.isFalse(
+        baseSum
+            == statemachine.Summary {
+                statesExplored: 1,
+                transitionsChecked: 1,
+                maxDepthReached: 1,
+                hitStateLimit: true,
+                hitDepthLimit: false,
+            },
+    );
+
+    // Violation<GridPoint> inequality across fields.
+    let p0 = GridPoint { x: 0, y: 0 };
+    let p1 = GridPoint { x: 1, y: 0 };
+    let baseV = statemachine.Violation {
+        kind: .Invariant,
+        name: "a",
+        depth: 0,
+        trace: [p0],
+        statesExplored: 1,
+        transitionsChecked: 0,
+    };
+    assert.isFalse(
+        baseV
+            == statemachine.Violation {
+                kind: .StepInvariant,
+                name: "a",
+                depth: 0,
+                trace: [p0],
+                statesExplored: 1,
+                transitionsChecked: 0,
+            },
+    );
+    assert.isFalse(
+        baseV
+            == statemachine.Violation {
+                kind: .Invariant,
+                name: "b",
+                depth: 0,
+                trace: [p0],
+                statesExplored: 1,
+                transitionsChecked: 0,
+            },
+    );
+    assert.isFalse(
+        baseV
+            == statemachine.Violation {
+                kind: .Invariant,
+                name: "a",
+                depth: 1,
+                trace: [p0],
+                statesExplored: 1,
+                transitionsChecked: 0,
+            },
+    );
+    assert.isFalse(
+        baseV
+            == statemachine.Violation {
+                kind: .Invariant,
+                name: "a",
+                depth: 0,
+                trace: [p1],
+                statesExplored: 1,
+                transitionsChecked: 0,
+            },
+    );
+    assert.isFalse(
+        baseV
+            == statemachine.Violation {
+                kind: .Invariant,
+                name: "a",
+                depth: 0,
+                trace: [p0],
+                statesExplored: 2,
+                transitionsChecked: 0,
+            },
     );
 }
