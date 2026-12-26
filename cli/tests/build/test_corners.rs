@@ -1250,3 +1250,32 @@ fn primitive_to_json_runs_in_js_tests() {
         .ok()
         .says("2 passed, 0 failed, 0 skipped");
 }
+
+/// `parallelTasks()` compiles and runs on the native backend (crossing task
+/// boundaries through `rc::crosses_tasks`).
+#[test]
+fn parallel_tasks_runs_in_native_tests() {
+    let scratch = Scratch::repo("corners-parallel-tasks-native");
+    library(
+        &scratch,
+        "par",
+        "        sources: [\"test/t.buri\"]\n        backends: [NATIVE]\n",
+        "from \"core/testing/assert\" import * as assert;\n\
+         from \"core/tasks\" import * as coreTasks;\n\
+         from \"platform/effect\" import { Allocator, Tasks };\n\
+         from \"platform/effect/testing\" import { alloc, parallelTasks };\n\n\
+         test \"parallel tasks fan-out\" {\n\
+             let ctx = context {\n\
+                 Allocator: alloc(),\n\
+                 Tasks: parallelTasks(),\n\
+             };\n\
+             let out = coreTasks.parallel(ctx, [1, 2, 3], fn(_c, _i, x) => x * 2);\n\
+             assert.equal(out, [2, 4, 6]);\n\
+         }\n",
+    );
+    let run = scratch.run(&["test", "//lib/par"]);
+    if run.stderr.contains("test-run-unavailable") {
+        return;
+    }
+    run.ok().says("1 passed, 0 failed, 0 skipped");
+}
