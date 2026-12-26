@@ -364,6 +364,23 @@ impl Tasks for TestTasks {
 /// Creates a `TestTasks` scheduler in program order with no faults.
 export fn tasks(): TestTasks;
 
+/// Real parallel task execution for compute-bound tests, such as parallel
+/// state-space exploration.
+///
+/// Unlike `TestTasks`, which runs tasks one at a time in a chosen order,
+/// `ParallelTasks` fans out onto worker threads natively (the same pool
+/// `HostTasks` uses) and runs concurrently on JavaScript.
+export struct ParallelTasks {}
+
+impl Tasks for ParallelTasks {
+    fn parallel<C, A, B>(self, ctx: C, items: [A], step: fn(C, Int, A) => B): [B];
+}
+
+/// Real parallel task execution for tests.
+export fn parallelTasks(): ParallelTasks {
+    ParallelTasks {}
+}
+
 impl TestTasks {
     /// Returns a new scheduler running tasks in a single deterministic order derived from the suite.
     export fn anyOrder(self): TestTasks;

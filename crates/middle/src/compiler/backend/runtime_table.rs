@@ -491,11 +491,20 @@ const TEST_PARALLEL: Entry = e(
     Ret::Out,
 );
 
+/// `host_testing.ParallelTasks.parallel`'s row: same empty receiver and ABI as
+/// `host.HostTasks.parallel`, fanning out onto worker threads in tests.
+const PARALLEL_TEST_PARALLEL: Entry = e(
+    "host_testing.ParallelTasks.parallel",
+    &[Dropped, Dropped, Elems, Step],
+    Ret::Out,
+);
+
 /// The row an `ir::Parallel` on `tasks` calls.
 pub fn parallel(tasks: Tasks) -> &'static Entry {
     match tasks {
         Tasks::Host => &HOST_PARALLEL,
         Tasks::Testing => &TEST_PARALLEL,
+        Tasks::ParallelTesting => &PARALLEL_TEST_PARALLEL,
     }
 }
 
@@ -1615,6 +1624,7 @@ pub const ENTRIES: &[Entry] = &[
     // schedules in. The other rows are the ordering builders, the log, and the
     // plan's two halves.
     TEST_PARALLEL,
+    PARALLEL_TEST_PARALLEL,
     e("host_testing.tasks", &[], Ret::Out),
     e("host_testing.TestTasks.anyOrder", &[Scalar], Ret::Out),
     e("host_testing.TestTasks.everyOrder", &[Scalar], Ret::Out),
@@ -2357,7 +2367,11 @@ pub const FIELDLESS_BYTES: u32 = 112;
 /// An omission here costs speed and not soundness: a fan-out the runtime
 /// reaches in a program that didn't make the [`VALUES_MAY_CROSS_TASKS`]
 /// statement runs its steps in order.
-pub const FANS_OUT: [&str; 2] = ["host.HostTasks.parallel", "tasks.scopeBeside"];
+pub const FANS_OUT: [&str; 3] = [
+    "host.HostTasks.parallel",
+    "host_testing.ParallelTasks.parallel",
+    "tasks.scopeBeside",
+];
 
 /// Whether `program` can run Buri code on two threads at once, so its counts
 /// must read [`SHARED_MASK`] and its entry point makes the
@@ -2373,7 +2387,12 @@ pub const FANS_OUT: [&str; 2] = ["host.HostTasks.parallel", "tasks.scopeBeside"]
 /// end emits an `Inst::CallIntrinsic` only for its own operations: derives,
 /// joins, test hooks, lazy chunks and coverage counts.
 pub fn shares_counts(program: &ir::Program) -> bool {
-    let host = |inst: &ir::Inst| matches!(inst, ir::Inst::Parallel(p) if p.tasks == Tasks::Host);
+    let host = |inst: &ir::Inst| {
+        matches!(
+            inst,
+            ir::Inst::Parallel(p) if matches!(p.tasks, Tasks::Host | Tasks::ParallelTesting)
+        )
+    };
     let parallel = || {
         program
             .funcs
@@ -2720,9 +2739,9 @@ mod tests {
                 .filter(|a| matches!(a, Compute | Walk | Press));
             assert_eq!(kept, shape, "{}", e.key);
         }
-        // Two steps, the graph's two deferred bodies and the renderer's
+        // Three steps, the graph's two deferred bodies and the renderer's
         // `reactive`, three walks, seven kept handlers and the two timers.
-        assert_eq!(checked, 17);
+        assert_eq!(checked, 18);
     }
 
     /// The modules a key's first segment names, for the keys whose operations
@@ -2948,7 +2967,7 @@ mod tests {
             checked > 140,
             "only {checked} rows were read against a declaration"
         );
-        assert_eq!(contexts, 58);
+        assert_eq!(contexts, 59);
     }
 
     /// Every row's C scalars agree with the declaration: a `Float` parameter

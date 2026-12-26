@@ -5250,6 +5250,8 @@ const FAILING_TESTING_FUNCTIONS: &[(&str, &str, &str)] = &[
     ("core/testing/statemachine", "", "exploreExhaustiveSummary"),
     ("core/testing/statemachine", "", "exploreLiveness"),
     ("core/testing/statemachine", "", "exploreLivenessSummary"),
+    ("core/testing/statemachine", "", "exploreParallel"),
+    ("core/testing/statemachine", "", "exploreParallelSummary"),
     ("core/testing/statemachine", "", "exploreReduced"),
     ("core/testing/statemachine", "", "exploreReducedSummary"),
     ("core/testing/statemachine", "", "exploreSummary"),

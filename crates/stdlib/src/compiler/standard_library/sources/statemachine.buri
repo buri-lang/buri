@@ -49,19 +49,27 @@
 //! opt-in symmetry reduction ([`Symmetry`]) and partial-order reduction
 //! ([`PartialOrder`]).
 //!
+//! Use [`exploreParallel`], [`exploreParallelSummary`], or [`runParallel`]
+//! with [`ParallelSpec`] and `Tasks` (such as `parallelTasks()`) to distribute
+//! each BFS frontier across `workers` tasks with identical deterministic
+//! results.
+//!
 //! **Trace conformance is not a proof.** [`checkTrace`], [`replayTrace`], and
 //! [`assertTraceConforms`] check only the observed execution in a given
 //! [`Trace`]. Passing a trace confirms that one run matches the abstract
 //! [`Model`]; it does not prove conformance for all possible executions.
 
+from "core/alloc" import * as alloc;
+from "core/alloc" import { Arena };
 from "core/list" import * as list;
 from "core/map" import * as map;
 from "core/map" import { Map };
 from "core/order" import { Order, Ordered };
 from "core/set" import * as set;
 from "core/set" import { Set };
+from "core/tasks" import * as tasks;
 from "core/testing/assert" import * as assert;
-from "platform/effect" import { Allocator };
+from "platform/effect" import { Allocator, Tasks };
 
 /// Specification for bounded breadth-first state-space exploration.
 ///
@@ -71,6 +79,23 @@ export struct Spec<State, Key, C> {
     export initialState: State,
     export steps: fn(C, State) => [State],
     export stateKey: fn(C, State) => Key,
+    export maxStates: Int,
+    export maxDepth: Int,
+    export invariants: [(Str, fn(State) => Bool)],
+    export stepInvariants: [(Str, fn(State, State) => Bool)],
+}
+
+/// A bounded breadth-first exploration problem whose frontier can be
+/// distributed across `workers` tasks.
+///
+/// `steps` and `stateKey` receive a worker-local [`Arena`] allocator and cannot
+/// capture effect-carrying test doubles, so concurrent workers cannot race on
+/// mutable fixtures. Setting `workers <= 1` runs on a single worker.
+export struct ParallelSpec<State, Key> {
+    export initialState: State,
+    export workers: Int,
+    export steps: fn(Arena, State) => [State],
+    export stateKey: fn(Arena, State) => Key,
     export maxStates: Int,
     export maxDepth: Int,
     export invariants: [(Str, fn(State) => Bool)],
@@ -4097,6 +4122,727 @@ fn liftConcreteTrace<State, C: Allocator>(
                 acc.push(ctx, concrete),
                 violating,
             )
+        },
+    }
+}
+
+// --- Deterministic parallel level-synchronous BFS ----------------------------
+
+struct ParallelSearch<State, Key> {
+    nodes: [Node<State>],
+    head: Int,
+    visited: Set<Key>,
+    statesExplored: Int,
+    transitionsChecked: Int,
+    maxDepthReached: Int,
+    hitDepthLimit: Bool,
+}
+
+enum ParallelStepOutcome<State, Key> {
+    Continue(ParallelSearch<State, Key>),
+    Done(Result<Summary, Violation<State>>),
+}
+
+/// Explores reachable states breadth-first across `spec.workers` tasks, failing
+/// the test via `core/testing/assert` on the first invariant or `stepInvariant`
+/// violation.
+///
+/// Results, counts, and shortest counterexamples match single-worker
+/// exploration for any worker count.
+export fn exploreParallel<State, Key: Equal + Hash, C: Allocator + Tasks>(
+    ctx: C,
+    spec: ParallelSpec<State, Key>,
+): () {
+    let _ = assert.ok(runParallel(ctx, spec));
+    ()
+}
+
+/// [`exploreParallel`], returning its [`Summary`] when every check passes.
+export fn exploreParallelSummary<State, Key: Equal + Hash, C: Allocator + Tasks>(
+    ctx: C,
+    spec: ParallelSpec<State, Key>,
+): Summary {
+    assert.ok(runParallel(ctx, spec))
+}
+
+/// Runs deterministic level-synchronous breadth-first exploration across
+/// `spec.workers` tasks and returns `.Ok(Summary)` or `.Err(Violation)`.
+///
+/// Each depth's frontier is partitioned across at most `spec.workers` tasks.
+/// Workers expand their assigned slice with a worker-local [`Arena`] allocator,
+/// check `stepInvariants` on every generated edge (including edges into already
+/// visited states), and return events merged in strict `(parentIndex,
+/// successorOrder)` order.
+export fn runParallel<State, Key: Equal + Hash, C: Allocator + Tasks>(
+    ctx: C,
+    spec: ParallelSpec<State, Key>,
+): Result<Summary, Violation<State>> {
+    if (spec.maxStates <= 0) {
+        .Ok(Summary {
+            statesExplored: 0,
+            transitionsChecked: 0,
+            maxDepthReached: 0,
+            hitStateLimit: true,
+            hitDepthLimit: false,
+        })
+    } else {
+        match (firstInvariantFailure(spec.invariants, spec.initialState, 0)) {
+            .Some(name) => {
+                .Err(Violation {
+                    kind: .Invariant,
+                    name: name,
+                    depth: 0,
+                    trace: [spec.initialState],
+                    statesExplored: 1,
+                    transitionsChecked: 0,
+                })
+            },
+            .None => {
+                let stateKey = spec.stateKey;
+                let initialKey = stateKey(alloc.arena(ctx), spec.initialState);
+                let nodes = [Node { state: spec.initialState, parent: -1, depth: 0 }];
+                let visited = set.empty<Key>().insert(ctx, initialKey);
+                let search = ParallelSearch {
+                    nodes: nodes,
+                    head: 0,
+                    visited: visited,
+                    statesExplored: 1,
+                    transitionsChecked: 0,
+                    maxDepthReached: 0,
+                    hitDepthLimit: false,
+                };
+                if (spec.workers <= 1) {
+                    bfsParallelSingle(alloc.arena(ctx), spec, search)
+                } else {
+                    parallelLevels(ctx, spec, search, 0, 1, 0)
+                }
+            },
+        }
+    }
+}
+
+struct FrontierWork<State, Key> {
+    spec: ParallelSpec<State, Key>,
+    nodes: [Node<State>],
+    visited: Set<Key>,
+    start: Int,
+    end: Int,
+}
+
+enum EdgeEvent<State, Key> {
+    StepFailed(Int, Int, State, Str),
+    NewState(Int, Int, State, Key, Option<Str>),
+}
+
+struct WorkerBatch<State, Key> {
+    events: [EdgeEvent<State, Key>],
+    trailingRevisited: Int,
+}
+
+enum SliceExpand<State, Key> {
+    Continue([EdgeEvent<State, Key>], Set<Key>, Int),
+    Stopped(WorkerBatch<State, Key>),
+}
+
+/// Single-worker path for `runParallel` when `workers <= 1`.
+fn bfsParallelSingle<State, Key: Equal + Hash>(
+    ctx: Arena,
+    spec: ParallelSpec<State, Key>,
+    search: ParallelSearch<State, Key>,
+): Result<Summary, Violation<State>> {
+    match (search.nodes.get(search.head)) {
+        .None => {
+            .Ok(Summary {
+                statesExplored: search.statesExplored,
+                transitionsChecked: search.transitionsChecked,
+                maxDepthReached: search.maxDepthReached,
+                hitStateLimit: false,
+                hitDepthLimit: search.hitDepthLimit,
+            })
+        },
+        .Some(current) => {
+            let nextHead = search.head + 1;
+            if (current.depth >= spec.maxDepth) {
+                let updated = ParallelSearch {
+                    nodes: search.nodes,
+                    head: nextHead,
+                    visited: search.visited,
+                    statesExplored: search.statesExplored,
+                    transitionsChecked: search.transitionsChecked,
+                    maxDepthReached: search.maxDepthReached,
+                    hitDepthLimit: true,
+                };
+                bfsParallelSingle(ctx, spec, updated)
+            } else {
+                let steps = spec.steps;
+                let successors = steps(ctx, current.state);
+                let updated = ParallelSearch {
+                    nodes: search.nodes,
+                    head: nextHead,
+                    visited: search.visited,
+                    statesExplored: search.statesExplored,
+                    transitionsChecked: search.transitionsChecked,
+                    maxDepthReached: search.maxDepthReached,
+                    hitDepthLimit: search.hitDepthLimit,
+                };
+                match (
+                    expandParallelSingle(
+                        ctx,
+                        spec,
+                        search.head,
+                        current,
+                        successors,
+                        0,
+                        updated,
+                    )
+                ) {
+                    .Continue(nextSearch) => bfsParallelSingle(ctx, spec, nextSearch),
+                    .Done(outcome) => outcome,
+                }
+            }
+        },
+    }
+}
+
+fn expandParallelSingle<State, Key: Equal + Hash>(
+    ctx: Arena,
+    spec: ParallelSpec<State, Key>,
+    parentIndex: Int,
+    current: Node<State>,
+    successors: [State],
+    at: Int,
+    search: ParallelSearch<State, Key>,
+): ParallelStepOutcome<State, Key> {
+    match (successors.get(at)) {
+        .None => .Continue(search),
+        .Some(after) => {
+            let checked = search.transitionsChecked + 1;
+            let nextDepth = current.depth + 1;
+            match (firstStepFailure(spec.stepInvariants, current.state, after, 0)) {
+                .Some(name) => {
+                    .Done(
+                        .Err(Violation {
+                            kind: .StepInvariant,
+                            name: name,
+                            depth: nextDepth,
+                            trace: traceTo(ctx, search.nodes, parentIndex, [after]),
+                            statesExplored: search.statesExplored,
+                            transitionsChecked: checked,
+                        }),
+                    )
+                },
+                .None => {
+                    let stateKey = spec.stateKey;
+                    let key = stateKey(ctx, after);
+                    if (search.visited.has(key)) {
+                        let nextSearch = ParallelSearch {
+                            nodes: search.nodes,
+                            head: search.head,
+                            visited: search.visited,
+                            statesExplored: search.statesExplored,
+                            transitionsChecked: checked,
+                            maxDepthReached: search.maxDepthReached,
+                            hitDepthLimit: search.hitDepthLimit,
+                        };
+                        expandParallelSingle(
+                            ctx,
+                            spec,
+                            parentIndex,
+                            current,
+                            successors,
+                            at + 1,
+                            nextSearch,
+                        )
+                    } else if (search.statesExplored >= spec.maxStates) {
+                        .Done(
+                            .Ok(Summary {
+                                statesExplored: search.statesExplored,
+                                transitionsChecked: checked,
+                                maxDepthReached: search.maxDepthReached,
+                                hitStateLimit: true,
+                                hitDepthLimit: search.hitDepthLimit,
+                            }),
+                        )
+                    } else {
+                        let explored = search.statesExplored + 1;
+                        let maxDepthReached = if (nextDepth > search.maxDepthReached) {
+                            nextDepth
+                        } else {
+                            search.maxDepthReached
+                        };
+                        match (firstInvariantFailure(spec.invariants, after, 0)) {
+                            .Some(name) => {
+                                .Done(
+                                    .Err(Violation {
+                                        kind: .Invariant,
+                                        name: name,
+                                        depth: nextDepth,
+                                        trace: traceTo(ctx, search.nodes, parentIndex, [
+                                            after,
+                                        ]),
+                                        statesExplored: explored,
+                                        transitionsChecked: checked,
+                                    }),
+                                )
+                            },
+                            .None => {
+                                let nodes = search
+                                    .nodes
+                                    .push(ctx, Node {
+                                        state: after,
+                                        parent: parentIndex,
+                                        depth: nextDepth,
+                                    });
+                                let visited = search.visited.insert(ctx, key);
+                                let nextSearch = ParallelSearch {
+                                    nodes: nodes,
+                                    head: search.head,
+                                    visited: visited,
+                                    statesExplored: explored,
+                                    transitionsChecked: checked,
+                                    maxDepthReached: maxDepthReached,
+                                    hitDepthLimit: search.hitDepthLimit,
+                                };
+                                expandParallelSingle(
+                                    ctx,
+                                    spec,
+                                    parentIndex,
+                                    current,
+                                    successors,
+                                    at + 1,
+                                    nextSearch,
+                                )
+                            },
+                        }
+                    }
+                },
+            }
+        },
+    }
+}
+
+/// Expands one BFS depth `[levelStart, levelEnd)` at a time, fanning out across
+/// `spec.workers` tasks whenever the frontier has more than one state.
+fn parallelLevels<State, Key: Equal + Hash, C: Allocator + Tasks>(
+    ctx: C,
+    spec: ParallelSpec<State, Key>,
+    search: ParallelSearch<State, Key>,
+    levelStart: Int,
+    levelEnd: Int,
+    depth: Int,
+): Result<Summary, Violation<State>> {
+    if (levelStart >= levelEnd) {
+        .Ok(Summary {
+            statesExplored: search.statesExplored,
+            transitionsChecked: search.transitionsChecked,
+            maxDepthReached: search.maxDepthReached,
+            hitStateLimit: false,
+            hitDepthLimit: search.hitDepthLimit,
+        })
+    } else if (depth >= spec.maxDepth) {
+        .Ok(Summary {
+            statesExplored: search.statesExplored,
+            transitionsChecked: search.transitionsChecked,
+            maxDepthReached: search.maxDepthReached,
+            hitStateLimit: false,
+            hitDepthLimit: true,
+        })
+    } else {
+        let frontierSize = levelEnd - levelStart;
+        let workerCount = if (spec.workers > frontierSize) {
+            frontierSize
+        } else {
+            spec.workers
+        };
+        if (workerCount <= 1) {
+            match (
+                expandLevelSingle(alloc.arena(ctx), spec, levelStart, levelEnd, search)
+            ) {
+                .Done(outcome) => outcome,
+                .Continue(nextSearch) => {
+                    parallelLevels(
+                        ctx,
+                        spec,
+                        nextSearch,
+                        levelEnd,
+                        nextSearch.nodes.length(),
+                        depth + 1,
+                    )
+                },
+            }
+        } else {
+            let (base, rem) = divMod(frontierSize, workerCount, 0);
+            let workItems = buildWork(
+                ctx,
+                spec,
+                search.nodes,
+                search.visited,
+                levelStart,
+                base,
+                rem,
+                workerCount,
+                0,
+                [],
+            );
+            let batches = tasks.parallel(
+                ctx,
+                workItems,
+                fn(taskCtx, _workerIndex, work) => {
+                    expandSlice(
+                        alloc.arena(taskCtx),
+                        work.spec,
+                        work.nodes,
+                        work.visited,
+                        work.start,
+                        work.end,
+                    )
+                },
+            );
+            match (mergeBatches(ctx, spec, depth + 1, batches, 0, search)) {
+                .Done(outcome) => outcome,
+                .Continue(nextSearch) => {
+                    parallelLevels(
+                        ctx,
+                        spec,
+                        nextSearch,
+                        levelEnd,
+                        nextSearch.nodes.length(),
+                        depth + 1,
+                    )
+                },
+            }
+        }
+    }
+}
+
+fn expandLevelSingle<State, Key: Equal + Hash>(
+    ctx: Arena,
+    spec: ParallelSpec<State, Key>,
+    at: Int,
+    levelEnd: Int,
+    search: ParallelSearch<State, Key>,
+): ParallelStepOutcome<State, Key> {
+    if (at >= levelEnd) {
+        .Continue(search)
+    } else {
+        let current = search.nodes.at(at);
+        let steps = spec.steps;
+        let successors = steps(ctx, current.state);
+        match (expandParallelSingle(ctx, spec, at, current, successors, 0, search)) {
+            .Done(outcome) => .Done(outcome),
+            .Continue(nextSearch) => {
+                expandLevelSingle(ctx, spec, at + 1, levelEnd, nextSearch)
+            },
+        }
+    }
+}
+
+fn divMod(n: Int, d: Int, q: Int): (Int, Int) {
+    if (n < d) { (q, n) } else { divMod(n - d, d, q + 1) }
+}
+
+fn buildWork<State, Key, C: Allocator>(
+    ctx: C,
+    spec: ParallelSpec<State, Key>,
+    nodes: [Node<State>],
+    visited: Set<Key>,
+    offset: Int,
+    base: Int,
+    rem: Int,
+    workerCount: Int,
+    workerIndex: Int,
+    acc: [FrontierWork<State, Key>],
+): [FrontierWork<State, Key>] {
+    if (workerIndex >= workerCount) {
+        acc
+    } else {
+        let len = if (workerIndex < rem) { base + 1 } else { base };
+        let nextAcc = acc.push(ctx, FrontierWork {
+            spec: spec,
+            nodes: nodes,
+            visited: visited,
+            start: offset,
+            end: offset + len,
+        });
+        buildWork(
+            ctx,
+            spec,
+            nodes,
+            visited,
+            offset + len,
+            base,
+            rem,
+            workerCount,
+            workerIndex + 1,
+            nextAcc,
+        )
+    }
+}
+
+/// Expands one worker's slice `[start, end)` of the current frontier.
+fn expandSlice<State, Key: Equal + Hash>(
+    ctx: Arena,
+    spec: ParallelSpec<State, Key>,
+    nodes: [Node<State>],
+    visited: Set<Key>,
+    start: Int,
+    end: Int,
+): WorkerBatch<State, Key> {
+    expandSliceParents(ctx, spec, nodes, visited, start, end, [], set.empty<Key>(), 0)
+}
+
+fn expandSliceParents<State, Key: Equal + Hash>(
+    ctx: Arena,
+    spec: ParallelSpec<State, Key>,
+    nodes: [Node<State>],
+    visited: Set<Key>,
+    parentIndex: Int,
+    end: Int,
+    events: [EdgeEvent<State, Key>],
+    localSeen: Set<Key>,
+    revisited: Int,
+): WorkerBatch<State, Key> {
+    if (parentIndex >= end) {
+        WorkerBatch { events: events, trailingRevisited: revisited }
+    } else {
+        let current = nodes.at(parentIndex);
+        let steps = spec.steps;
+        let successors = steps(ctx, current.state);
+        match (
+            expandSliceSuccessors(
+                ctx,
+                spec,
+                visited,
+                parentIndex,
+                current.state,
+                successors,
+                0,
+                events,
+                localSeen,
+                revisited,
+            )
+        ) {
+            .Stopped(batch) => batch,
+            .Continue(nextEvents, nextSeen, nextRevisited) => {
+                expandSliceParents(
+                    ctx,
+                    spec,
+                    nodes,
+                    visited,
+                    parentIndex + 1,
+                    end,
+                    nextEvents,
+                    nextSeen,
+                    nextRevisited,
+                )
+            },
+        }
+    }
+}
+
+fn expandSliceSuccessors<State, Key: Equal + Hash>(
+    ctx: Arena,
+    spec: ParallelSpec<State, Key>,
+    visited: Set<Key>,
+    parentIndex: Int,
+    before: State,
+    successors: [State],
+    at: Int,
+    events: [EdgeEvent<State, Key>],
+    localSeen: Set<Key>,
+    revisited: Int,
+): SliceExpand<State, Key> {
+    match (successors.get(at)) {
+        .None => .Continue(events, localSeen, revisited),
+        .Some(after) => {
+            match (firstStepFailure(spec.stepInvariants, before, after, 0)) {
+                .Some(name) => {
+                    let nextEvents = events.push(
+                        ctx,
+                        .StepFailed(revisited, parentIndex, after, name),
+                    );
+                    .Stopped(WorkerBatch { events: nextEvents, trailingRevisited: 0 })
+                },
+                .None => {
+                    let stateKey = spec.stateKey;
+                    let key = stateKey(ctx, after);
+                    if (visited.has(key) || localSeen.has(key)) {
+                        expandSliceSuccessors(
+                            ctx,
+                            spec,
+                            visited,
+                            parentIndex,
+                            before,
+                            successors,
+                            at + 1,
+                            events,
+                            localSeen,
+                            revisited + 1,
+                        )
+                    } else {
+                        let invFailure = firstInvariantFailure(
+                            spec.invariants,
+                            after,
+                            0,
+                        );
+                        let nextEvents = events.push(
+                            ctx,
+                            .NewState(revisited, parentIndex, after, key, invFailure),
+                        );
+                        let nextSeen = localSeen.insert(ctx, key);
+                        expandSliceSuccessors(
+                            ctx,
+                            spec,
+                            visited,
+                            parentIndex,
+                            before,
+                            successors,
+                            at + 1,
+                            nextEvents,
+                            nextSeen,
+                            0,
+                        )
+                    }
+                },
+            }
+        },
+    }
+}
+
+/// Merges worker batches in strict worker index order so deduplication,
+/// budgets, and counterexample selection match single-worker BFS exactly.
+fn mergeBatches<State, Key: Equal + Hash, C: Allocator>(
+    ctx: C,
+    spec: ParallelSpec<State, Key>,
+    nextDepth: Int,
+    batches: [WorkerBatch<State, Key>],
+    at: Int,
+    search: ParallelSearch<State, Key>,
+): ParallelStepOutcome<State, Key> {
+    match (batches.get(at)) {
+        .None => .Continue(search),
+        .Some(batch) => {
+            match (mergeEvents(ctx, spec, nextDepth, batch.events, 0, search)) {
+                .Done(outcome) => .Done(outcome),
+                .Continue(afterEvents) => {
+                    let nextSearch = ParallelSearch {
+                        nodes: afterEvents.nodes,
+                        head: afterEvents.head,
+                        visited: afterEvents.visited,
+                        statesExplored: afterEvents.statesExplored,
+                        transitionsChecked: afterEvents.transitionsChecked
+                            + batch.trailingRevisited,
+                        maxDepthReached: afterEvents.maxDepthReached,
+                        hitDepthLimit: afterEvents.hitDepthLimit,
+                    };
+                    mergeBatches(ctx, spec, nextDepth, batches, at + 1, nextSearch)
+                },
+            }
+        },
+    }
+}
+
+fn mergeEvents<State, Key: Equal + Hash, C: Allocator>(
+    ctx: C,
+    spec: ParallelSpec<State, Key>,
+    nextDepth: Int,
+    events: [EdgeEvent<State, Key>],
+    at: Int,
+    search: ParallelSearch<State, Key>,
+): ParallelStepOutcome<State, Key> {
+    match (events.get(at)) {
+        .None => .Continue(search),
+        .Some(event) => {
+            match (event) {
+                .StepFailed(revisitedBefore, parentIndex, after, name) => {
+                    let checked = search.transitionsChecked + revisitedBefore + 1;
+                    .Done(
+                        .Err(Violation {
+                            kind: .StepInvariant,
+                            name: name,
+                            depth: nextDepth,
+                            trace: traceTo(ctx, search.nodes, parentIndex, [after]),
+                            statesExplored: search.statesExplored,
+                            transitionsChecked: checked,
+                        }),
+                    )
+                },
+                .NewState(revisitedBefore, parentIndex, after, key, invFailure) => {
+                    let checked = search.transitionsChecked + revisitedBefore + 1;
+                    if (search.visited.has(key)) {
+                        let nextSearch = ParallelSearch {
+                            nodes: search.nodes,
+                            head: search.head,
+                            visited: search.visited,
+                            statesExplored: search.statesExplored,
+                            transitionsChecked: checked,
+                            maxDepthReached: search.maxDepthReached,
+                            hitDepthLimit: search.hitDepthLimit,
+                        };
+                        mergeEvents(ctx, spec, nextDepth, events, at + 1, nextSearch)
+                    } else if (search.statesExplored >= spec.maxStates) {
+                        .Done(
+                            .Ok(Summary {
+                                statesExplored: search.statesExplored,
+                                transitionsChecked: checked,
+                                maxDepthReached: search.maxDepthReached,
+                                hitStateLimit: true,
+                                hitDepthLimit: search.hitDepthLimit,
+                            }),
+                        )
+                    } else {
+                        let explored = search.statesExplored + 1;
+                        let maxDepthReached = if (nextDepth > search.maxDepthReached) {
+                            nextDepth
+                        } else {
+                            search.maxDepthReached
+                        };
+                        match (invFailure) {
+                            .Some(name) => {
+                                .Done(
+                                    .Err(Violation {
+                                        kind: .Invariant,
+                                        name: name,
+                                        depth: nextDepth,
+                                        trace: traceTo(ctx, search.nodes, parentIndex, [
+                                            after,
+                                        ]),
+                                        statesExplored: explored,
+                                        transitionsChecked: checked,
+                                    }),
+                                )
+                            },
+                            .None => {
+                                let nodes = search
+                                    .nodes
+                                    .push(ctx, Node {
+                                        state: after,
+                                        parent: parentIndex,
+                                        depth: nextDepth,
+                                    });
+                                let visited = search.visited.insert(ctx, key);
+                                let nextSearch = ParallelSearch {
+                                    nodes: nodes,
+                                    head: search.head,
+                                    visited: visited,
+                                    statesExplored: explored,
+                                    transitionsChecked: checked,
+                                    maxDepthReached: maxDepthReached,
+                                    hitDepthLimit: search.hitDepthLimit,
+                                };
+                                mergeEvents(
+                                    ctx,
+                                    spec,
+                                    nextDepth,
+                                    events,
+                                    at + 1,
+                                    nextSearch,
+                                )
+                            },
+                        }
+                    }
+                },
+            }
         },
     }
 }

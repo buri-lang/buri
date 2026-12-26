@@ -507,11 +507,14 @@ pub enum Tasks {
     /// program through is the mechanism the program ships on, with one
     /// decision, the order, changed.
     Testing,
+    /// `platform/effect/testing`'s real parallel scheduler for compute-bound
+    /// tests: same worker pool and ABI as `Host`.
+    ParallelTesting,
 }
 
 impl Tasks {
-    /// Both, for a reader that enumerates them.
-    pub const ALL: [Tasks; 2] = [Tasks::Host, Tasks::Testing];
+    /// All three, for a reader that enumerates them.
+    pub const ALL: [Tasks; 3] = [Tasks::Host, Tasks::Testing, Tasks::ParallelTesting];
 
     /// The scheduler `key` names, where it is one.
     pub fn of(key: &str) -> Option<Tasks> {
@@ -523,6 +526,7 @@ impl Tasks {
         match self {
             Tasks::Host => "host.HostTasks.parallel",
             Tasks::Testing => "host_testing.TestTasks.parallel",
+            Tasks::ParallelTesting => "host_testing.ParallelTasks.parallel",
         }
     }
 }

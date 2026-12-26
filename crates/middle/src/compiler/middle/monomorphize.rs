@@ -4337,6 +4337,7 @@ const GENERIC_INTRINSICS: &[&str] = &[
     "host_testing.Headless.signal",
     "host_testing.Headless.write",
     "host_testing.Observer.read",
+    "host_testing.ParallelTasks.parallel",
     "host_testing.TestTasks.parallel",
     "host_testing.mount",
     // The one operation whose subject is in neither a parameter nor the
@@ -5013,7 +5014,8 @@ mod tests {
         host.HostWatch.read \
         host_testing.Headless.memo host_testing.Headless.read \
         host_testing.Headless.signal host_testing.Headless.write \
-        host_testing.Observer.read host_testing.TestTasks.parallel \
+        host_testing.Observer.read host_testing.ParallelTasks.parallel \
+        host_testing.TestTasks.parallel \
         host_testing.mount \
         json.decode \
         lazy.load \

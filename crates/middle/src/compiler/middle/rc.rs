@@ -3111,6 +3111,7 @@ pub fn crosses_tasks(key: &str) -> bool {
     // build. The closure and everything it captured are what cross.
     key.starts_with("actor.")
         || key.starts_with("host.HostTasks.")
+        || key.starts_with("host_testing.ParallelTasks.")
         || key.starts_with("tasks.scope")
 }
 
