@@ -540,7 +540,18 @@ impl<'a, 'b> Infer<'a, 'b> {
                     .fix(fix);
             }
         }
-        self.payload_patterns(Fields::Struct(con), args, payload, span)
+        let fields = self.payload_patterns(Fields::Struct(con), args, payload, span);
+        if !self.in_contract && !self.in_ghost {
+            let decl_fields = self.c.tables.tycon(con).fields().clone();
+            for fp in &fields {
+                let f = decl_fields.get(fp.index);
+                if f.ghost && !matches!(fp.pattern.kind, typed::PatKind::Wild) {
+                    self.templated("ghost-in-executable", fp.pattern.span)
+                        .bind("field", f.name.clone());
+                }
+            }
+        }
+        fields
     }
 
     /// The declared fields a payload pattern is checked against.

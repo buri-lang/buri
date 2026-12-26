@@ -2114,6 +2114,7 @@ impl<'a> Checker<'a> {
                                         name: t.name(f.name).to_string(),
                                         ty: self.elaborate(id, &generics, f.ty),
                                         exported: f.exported,
+                                        ghost: f.ghost,
                                         span: f.span,
                                     })
                                     .collect(),
@@ -2128,6 +2129,7 @@ impl<'a> Checker<'a> {
                                         name: i.to_string(),
                                         ty: self.elaborate(id, &generics, f.ty),
                                         exported: f.exported,
+                                        ghost: false,
                                         span: f.span,
                                     })
                                     .collect(),
@@ -2166,6 +2168,7 @@ impl<'a> Checker<'a> {
                                                 name: i.to_string(),
                                                 ty: self.elaborate(id, &generics, *ty),
                                                 exported: d.exported,
+                                                ghost: false,
                                                 span: t.type_span(*ty),
                                             })
                                             .collect(),
@@ -2180,6 +2183,7 @@ impl<'a> Checker<'a> {
                                                 name: t.name(f.name).to_string(),
                                                 ty: self.elaborate(id, &generics, f.ty),
                                                 exported: d.exported,
+                                                ghost: false,
                                                 span: f.span,
                                             })
                                             .collect(),
@@ -4134,6 +4138,7 @@ impl<'a> Checker<'a> {
             let failing = match &self.tables.tycon(con).def {
                 TyDef::Struct { fields, .. } => fields
                     .iter()
+                    .filter(|f| !f.ghost)
                     .find(|f| fails(&f.ty))
                     .map(|f| (f.name.clone(), f.ty)),
                 TyDef::Enum { variants } => variants.iter().find_map(|v| {

@@ -385,6 +385,8 @@ pub enum ExprKind {
     },
     /// Quantified contract predicate: `forall (i: Int) (cond => body)`.
     Forall(Box<ForallExpr>),
+    /// Pre-state reference in an `ensures` clause: `old(expr)`.
+    Old(Box<Expr>),
 
     /// A loop, and the only expression here that cannot be written down in the
     /// source language: `middle::tail_calls` produces it and nothing else
@@ -736,6 +738,7 @@ pub fn children<'a>(e: &'a Expr, f: &mut impl FnMut(&'a Expr)) {
             q.cond.iter().for_each(&mut *f);
             f(&q.body);
         }
+        ExprKind::Old(inner) => f(inner),
         ExprKind::Template { parts } => {
             for p in parts {
                 if let TemplatePart::Hole(h) | TemplatePart::Shown { value: h, .. } = p {
@@ -835,6 +838,7 @@ pub fn children_mut<'a>(e: &'a mut Expr, f: &mut impl FnMut(&'a mut Expr)) {
             q.cond.iter_mut().for_each(&mut *f);
             f(&mut q.body);
         }
+        ExprKind::Old(inner) => f(inner),
         ExprKind::Template { parts } => {
             for p in parts {
                 if let TemplatePart::Hole(h) | TemplatePart::Shown { value: h, .. } = p {

@@ -76,12 +76,6 @@ enum OptionDef {
 #[derive(Clone, Debug)]
 enum SplitKind {
     EqNe(Term, Term),
-    UnionHas {
-        a: Term,
-        b: Term,
-        elem: Term,
-        elem_ty: Ty,
-    },
     OptionCases {
         res: Term,
         opt: Term,
@@ -723,15 +717,35 @@ impl<'a> FnVerifier<'a> {
     }
 
     fn resolve_set_def(&self, s: &Term, ps: &PathState) -> Option<SetDef> {
-        ps.set_defs.get(s).cloned()
+        if let Some(d) = ps.set_defs.get(s) {
+            return Some(d.clone());
+        }
+        for eq_t in ps.state.eq_class(s) {
+            if let Some(d) = ps.set_defs.get(&eq_t) {
+                return Some(d.clone());
+            }
+            // One level of field projection over equal bases (e.g. `return.1.issued == next.issued`).
+            if let Term::App(sym, args) = &eq_t {
+                if let [base] = args.as_slice() {
+                    for b_eq in ps.state.eq_class(base) {
+                        if b_eq == *base {
+                            continue;
+                        }
+                        let lifted = Term::App(*sym, vec![b_eq]);
+                        for eq2 in ps.state.eq_class(&lifted) {
+                            if let Some(d) = ps.set_defs.get(&eq2) {
+                                return Some(d.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        None
     }
 
     fn resolve_map_def(&self, m: &Term, ps: &PathState) -> Option<MapDef> {
         ps.map_defs.get(m).cloned()
-    }
-
-    fn resolve_option_def(&self, t: &Term, ps: &PathState) -> Option<OptionDef> {
-        ps.option_defs.get(t).cloned()
     }
 
     fn known_option_payload(&self, opt: &Term, ps: &PathState) -> Option<Option<Term>> {
@@ -765,21 +779,6 @@ impl<'a> FnVerifier<'a> {
         }
         let has_t = self.app(AppKey::SetHas, vec![s.clone(), x.clone()]);
 
-        // Resolve `Option.withDefault` if `s` came from one.
-        if let Some(OptionDef::WithDefault { opt, fallback }) = self.resolve_option_def(s, ps) {
-            match self.known_option_payload(&opt, ps) {
-                Some(None) => {
-                    self.assume_eq_with_propagation(s.clone(), fallback.clone(), ps);
-                    self.instantiate_set_axioms(&fallback, x, elem_ty, ps, next_d);
-                }
-                Some(Some(payload)) => {
-                    self.assume_eq_with_propagation(s.clone(), payload.clone(), ps);
-                    self.instantiate_set_axioms(&payload, x, elem_ty, ps, next_d);
-                }
-                None => {}
-            }
-        }
-
         // Apply structural set axioms.
         if let Some(def) = self.resolve_set_def(s, ps) {
             match def {
@@ -804,63 +803,7 @@ impl<'a> FnVerifier<'a> {
                         self.instantiate_set_axioms(&base, x, elem_ty, ps, next_d);
                     }
                 }
-                SetDef::Union { a, b } => {
-                    self.instantiate_set_axioms(&a, x, elem_ty, ps, next_d);
-                    self.instantiate_set_axioms(&b, x, elem_ty, ps, next_d);
-                    let ha = self.app(AppKey::SetHas, vec![a, x.clone()]);
-                    let hb = self.app(AppKey::SetHas, vec![b, x.clone()]);
-                    if ps.state.prove(&Fact::BoolTrue(ha.clone())).is_some()
-                        || ps.state.prove(&Fact::BoolTrue(hb.clone())).is_some()
-                    {
-                        self.assume_bool_val(has_t.clone(), true, ps);
-                    } else if ps.state.prove(&Fact::BoolFalse(ha.clone())).is_some()
-                        && ps.state.prove(&Fact::BoolFalse(hb.clone())).is_some()
-                    {
-                        self.assume_bool_val(has_t.clone(), false, ps);
-                    }
-                    if ps.state.prove(&Fact::BoolFalse(has_t.clone())).is_some() {
-                        self.assume_bool_val(ha, false, ps);
-                        self.assume_bool_val(hb, false, ps);
-                    }
-                }
-                SetDef::Intersect { a, b } => {
-                    self.instantiate_set_axioms(&a, x, elem_ty, ps, next_d);
-                    self.instantiate_set_axioms(&b, x, elem_ty, ps, next_d);
-                    let ha = self.app(AppKey::SetHas, vec![a, x.clone()]);
-                    let hb = self.app(AppKey::SetHas, vec![b, x.clone()]);
-                    if ps.state.prove(&Fact::BoolTrue(has_t.clone())).is_some() {
-                        self.assume_bool_val(ha.clone(), true, ps);
-                        self.assume_bool_val(hb.clone(), true, ps);
-                    }
-                    if ps.state.prove(&Fact::BoolTrue(ha.clone())).is_some()
-                        && ps.state.prove(&Fact::BoolTrue(hb.clone())).is_some()
-                    {
-                        self.assume_bool_val(has_t.clone(), true, ps);
-                    } else if ps.state.prove(&Fact::BoolFalse(ha)).is_some()
-                        || ps.state.prove(&Fact::BoolFalse(hb)).is_some()
-                    {
-                        self.assume_bool_val(has_t.clone(), false, ps);
-                    }
-                }
-                SetDef::Difference { a, b } => {
-                    self.instantiate_set_axioms(&a, x, elem_ty, ps, next_d);
-                    self.instantiate_set_axioms(&b, x, elem_ty, ps, next_d);
-                    let ha = self.app(AppKey::SetHas, vec![a, x.clone()]);
-                    let hb = self.app(AppKey::SetHas, vec![b, x.clone()]);
-                    if ps.state.prove(&Fact::BoolTrue(has_t.clone())).is_some() {
-                        self.assume_bool_val(ha.clone(), true, ps);
-                        self.assume_bool_val(hb.clone(), false, ps);
-                    }
-                    if ps.state.prove(&Fact::BoolTrue(ha.clone())).is_some()
-                        && ps.state.prove(&Fact::BoolFalse(hb.clone())).is_some()
-                    {
-                        self.assume_bool_val(has_t.clone(), true, ps);
-                    } else if ps.state.prove(&Fact::BoolFalse(ha)).is_some()
-                        || ps.state.prove(&Fact::BoolTrue(hb)).is_some()
-                    {
-                        self.assume_bool_val(has_t.clone(), false, ps);
-                    }
-                }
+                _ => {}
             }
         }
 
@@ -1049,34 +992,15 @@ impl<'a> FnVerifier<'a> {
                 }
             }
         }
-        // 2. Unresolved set update element comparison or union membership split.
-        for (s, x, xty) in &ps.set_queries {
-            if let Some(def) = self.resolve_set_def(s, ps) {
-                match def {
-                    SetDef::Insert { elem: e0, .. } | SetDef::Remove { elem: e0, .. } => {
-                        if ps.state.prove(&Fact::Eq(x.clone(), e0.clone())).is_none()
-                            && ps.state.prove(&Fact::Ne(x.clone(), e0.clone())).is_none()
-                        {
-                            return Some(SplitKind::EqNe(x.clone(), e0));
-                        }
-                    }
-                    SetDef::Union { a, b } => {
-                        let hs = self.app(AppKey::SetHas, vec![s.clone(), x.clone()]);
-                        let ha = self.app(AppKey::SetHas, vec![a.clone(), x.clone()]);
-                        let hb = self.app(AppKey::SetHas, vec![b.clone(), x.clone()]);
-                        if ps.state.prove(&Fact::BoolTrue(hs)).is_some()
-                            && ps.state.prove(&Fact::BoolTrue(ha)).is_none()
-                            && ps.state.prove(&Fact::BoolTrue(hb)).is_none()
-                        {
-                            return Some(SplitKind::UnionHas {
-                                a,
-                                b,
-                                elem: x.clone(),
-                                elem_ty: *xty,
-                            });
-                        }
-                    }
-                    _ => {}
+        // 2. Unresolved set update element comparison.
+        for (s, x, _) in &ps.set_queries {
+            if let Some(SetDef::Insert { elem: e0, .. } | SetDef::Remove { elem: e0, .. }) =
+                self.resolve_set_def(s, ps)
+            {
+                if ps.state.prove(&Fact::Eq(x.clone(), e0.clone())).is_none()
+                    && ps.state.prove(&Fact::Ne(x.clone(), e0.clone())).is_none()
+                {
+                    return Some(SplitKind::EqNe(x.clone(), e0));
                 }
             }
         }
@@ -1122,6 +1046,7 @@ impl<'a> FnVerifier<'a> {
             ExprKind::Block { stmts, tail } if stmts.is_empty() => tail
                 .as_deref()
                 .and_then(|t| self.expr_to_term(t, subst, ps)),
+            ExprKind::Old(inner) => self.expr_to_term(inner, subst, ps),
             ExprKind::StructLit { con, fields, .. } => {
                 let mut fterms = Vec::with_capacity(fields.len());
                 for f in fields {
@@ -1369,6 +1294,7 @@ impl<'a> FnVerifier<'a> {
                     true
                 }
             }
+            ExprKind::Old(inner) => self.assume_bool(inner, truth, subst, ps),
             ExprKind::Forall(q) if truth => {
                 ps.quants.push(QuantFact {
                     var: q.var,
@@ -1493,6 +1419,20 @@ impl<'a> FnVerifier<'a> {
                     } else {
                         ps.state.assume(Fact::Ne(lt, rt));
                     }
+                }
+                true
+            }
+            ExprKind::CallFn { func, args } if self.is_set_fn(func.id, "has") => {
+                if let Some((st, (kt, k_ty))) = args
+                    .first()
+                    .and_then(|s_e| self.expr_to_term(s_e, subst, ps))
+                    .zip(
+                        args.get(1)
+                            .and_then(|k_e| self.expr_to_term(k_e, subst, ps).map(|t| (t, k_e.ty))),
+                    )
+                {
+                    self.instantiate_set_axioms(&st, &kt, k_ty, ps, 8);
+                    self.assume_set_has(&st, &kt, truth, ps);
                 }
                 true
             }
@@ -1714,6 +1654,297 @@ impl<'a> FnVerifier<'a> {
         true
     }
 
+    /// Assume a set membership fact `s.has(k) == truth`, propagating set
+    /// constructor axioms (`empty`, `insert`, `remove`).
+    fn assume_set_has(&mut self, set_t: &Term, key_t: &Term, truth: bool, ps: &mut PathState) {
+        let has_t = self.app(AppKey::SetHas, vec![set_t.clone(), key_t.clone()]);
+        if truth {
+            ps.state.assume(Fact::BoolTrue(has_t.clone()));
+        } else {
+            ps.state.assume(Fact::BoolFalse(has_t.clone()));
+        }
+        match self.resolve_set_def(set_t, ps) {
+            Some(SetDef::Empty) => {
+                ps.state.assume(Fact::BoolFalse(has_t));
+            }
+            Some(SetDef::Insert { base, elem }) if !truth => {
+                ps.state.assume(Fact::Ne(key_t.clone(), elem));
+                self.assume_set_has(&base, key_t, false, ps);
+            }
+            Some(SetDef::Remove { base, elem }) if truth => {
+                ps.state.assume(Fact::Ne(key_t.clone(), elem));
+                self.assume_set_has(&base, key_t, true, ps);
+            }
+            Some(SetDef::Union { a, b }) if !truth => {
+                self.assume_set_has(&a, key_t, false, ps);
+                self.assume_set_has(&b, key_t, false, ps);
+            }
+            Some(SetDef::Intersect { a, b }) if truth => {
+                self.assume_set_has(&a, key_t, true, ps);
+                self.assume_set_has(&b, key_t, true, ps);
+            }
+            Some(SetDef::Difference { a, b }) if truth => {
+                self.assume_set_has(&a, key_t, true, ps);
+                self.assume_set_has(&b, key_t, false, ps);
+            }
+            _ => {}
+        }
+    }
+
+    /// Assume `assumed == truth` (case-splitting on `Or`, negated `And`, and
+    /// `SetInsert.has(k)`) and prove `goal` on every resulting branch.
+    fn prove_with_assumed_bool<F>(
+        &mut self,
+        assumed: &Expr,
+        truth: bool,
+        subst: &HashMap<LocalId, Term>,
+        ps: &PathState,
+        goal: &mut F,
+    ) -> bool
+    where
+        F: FnMut(&mut Self, &mut PathState) -> bool,
+    {
+        match &assumed.kind {
+            ExprKind::Old(inner) => self.prove_with_assumed_bool(inner, truth, subst, ps, goal),
+            ExprKind::Unary {
+                op: typed::UnaryOp::Not,
+                arg,
+                ..
+            } => self.prove_with_assumed_bool(arg, !truth, subst, ps, goal),
+            ExprKind::Or { lhs, rhs } if truth => {
+                self.prove_with_assumed_bool(lhs, true, subst, ps, goal)
+                    && self.prove_with_assumed_bool(rhs, true, subst, ps, goal)
+            }
+            ExprKind::And { lhs, rhs } if !truth => {
+                self.prove_with_assumed_bool(lhs, false, subst, ps, goal)
+                    && self.prove_with_assumed_bool(rhs, false, subst, ps, goal)
+            }
+            ExprKind::CallFn { func, args } if self.is_set_fn(func.id, "has") => {
+                let mut branch = ps.clone();
+                if let Some((st, kt)) = args
+                    .first()
+                    .and_then(|s_e| self.expr_to_term(s_e, subst, &mut branch))
+                    .zip(
+                        args.get(1)
+                            .and_then(|k_e| self.expr_to_term(k_e, subst, &mut branch)),
+                    )
+                {
+                    return self.prove_with_assumed_set_has(&st, &kt, truth, &branch, 4, goal);
+                }
+                self.assume_bool(assumed, truth, subst, &mut branch);
+                goal(self, &mut branch)
+            }
+            _ => {
+                let mut branch = ps.clone();
+                self.assume_bool(assumed, truth, subst, &mut branch);
+                goal(self, &mut branch)
+            }
+        }
+    }
+
+    fn prove_with_assumed_set_has<F>(
+        &mut self,
+        set_t: &Term,
+        key_t: &Term,
+        truth: bool,
+        ps: &PathState,
+        depth: usize,
+        goal: &mut F,
+    ) -> bool
+    where
+        F: FnMut(&mut Self, &mut PathState) -> bool,
+    {
+        let mut branch = ps.clone();
+        self.assume_set_has(set_t, key_t, truth, &mut branch);
+        if branch.state.is_unreachable() {
+            return true;
+        }
+        if depth > 0 {
+            match self.resolve_set_def(set_t, &branch) {
+                Some(SetDef::Insert { base, elem }) if truth => {
+                    let mut eq_branch = branch.clone();
+                    eq_branch.state.assume(Fact::Eq(key_t.clone(), elem));
+                    self.trigger_quants_for(key_t, &mut eq_branch);
+                    let ok_eq = goal(self, &mut eq_branch);
+                    if !ok_eq {
+                        return false;
+                    }
+                    return self.prove_with_assumed_set_has(
+                        &base,
+                        key_t,
+                        true,
+                        &branch,
+                        depth.saturating_sub(1),
+                        goal,
+                    );
+                }
+                Some(SetDef::Remove { base, elem }) if !truth => {
+                    let mut eq_branch = branch.clone();
+                    eq_branch.state.assume(Fact::Eq(key_t.clone(), elem));
+                    self.trigger_quants_for(key_t, &mut eq_branch);
+                    let ok_eq = goal(self, &mut eq_branch);
+                    if !ok_eq {
+                        return false;
+                    }
+                    return self.prove_with_assumed_set_has(
+                        &base,
+                        key_t,
+                        false,
+                        &branch,
+                        depth.saturating_sub(1),
+                        goal,
+                    );
+                }
+                Some(SetDef::Union { a, b }) if truth => {
+                    return self.prove_with_assumed_set_has(
+                        &a,
+                        key_t,
+                        true,
+                        &branch,
+                        depth.saturating_sub(1),
+                        goal,
+                    ) && self.prove_with_assumed_set_has(
+                        &b,
+                        key_t,
+                        true,
+                        &branch,
+                        depth.saturating_sub(1),
+                        goal,
+                    );
+                }
+                Some(SetDef::Intersect { a, b }) if !truth => {
+                    return self.prove_with_assumed_set_has(
+                        &a,
+                        key_t,
+                        false,
+                        &branch,
+                        depth.saturating_sub(1),
+                        goal,
+                    ) && self.prove_with_assumed_set_has(
+                        &b,
+                        key_t,
+                        false,
+                        &branch,
+                        depth.saturating_sub(1),
+                        goal,
+                    );
+                }
+                Some(SetDef::Difference { a, b }) if !truth => {
+                    return self.prove_with_assumed_set_has(
+                        &a,
+                        key_t,
+                        false,
+                        &branch,
+                        depth.saturating_sub(1),
+                        goal,
+                    ) && self.prove_with_assumed_set_has(
+                        &b,
+                        key_t,
+                        true,
+                        &branch,
+                        depth.saturating_sub(1),
+                        goal,
+                    );
+                }
+                _ => {}
+            }
+        }
+        self.trigger_quants_for(key_t, &mut branch);
+        goal(self, &mut branch)
+    }
+
+    fn prove_set_has_true(
+        &mut self,
+        set_t: &Term,
+        key_t: &Term,
+        ps: &mut PathState,
+        depth: usize,
+    ) -> bool {
+        let has_t = self.app(AppKey::SetHas, vec![set_t.clone(), key_t.clone()]);
+        if ps.state.prove(&Fact::BoolTrue(has_t)).is_some() {
+            return true;
+        }
+        let Some(next_d) = depth.checked_sub(1) else {
+            return false;
+        };
+        match self.resolve_set_def(set_t, ps) {
+            Some(SetDef::Insert { base, .. }) => self.prove_set_has_true(&base, key_t, ps, next_d),
+            Some(SetDef::Remove { base, elem }) => {
+                ps.state.prove(&Fact::Ne(key_t.clone(), elem)).is_some()
+                    && self.prove_set_has_true(&base, key_t, ps, next_d)
+            }
+            Some(SetDef::Union { a, b }) => {
+                self.prove_set_has_true(&a, key_t, ps, next_d)
+                    || self.prove_set_has_true(&b, key_t, ps, next_d)
+            }
+            Some(SetDef::Intersect { a, b }) => {
+                self.prove_set_has_true(&a, key_t, ps, next_d)
+                    && self.prove_set_has_true(&b, key_t, ps, next_d)
+            }
+            Some(SetDef::Difference { a, b }) => {
+                self.prove_set_has_true(&a, key_t, ps, next_d)
+                    && self.prove_set_has_false(&b, key_t, ps, next_d)
+            }
+            _ => false,
+        }
+    }
+
+    fn prove_set_has_false(
+        &mut self,
+        set_t: &Term,
+        key_t: &Term,
+        ps: &mut PathState,
+        depth: usize,
+    ) -> bool {
+        let has_t = self.app(AppKey::SetHas, vec![set_t.clone(), key_t.clone()]);
+        if ps.state.prove(&Fact::BoolFalse(has_t)).is_some() {
+            return true;
+        }
+        if let Some(next_d) = depth.checked_sub(1) {
+            match self.resolve_set_def(set_t, ps) {
+                Some(SetDef::Empty) => return true,
+                Some(SetDef::Insert { base, elem }) => {
+                    if ps.state.prove(&Fact::Ne(key_t.clone(), elem)).is_some()
+                        && self.prove_set_has_false(&base, key_t, ps, next_d)
+                    {
+                        return true;
+                    }
+                }
+                Some(SetDef::Remove { base, .. })
+                    if self.prove_set_has_false(&base, key_t, ps, next_d) =>
+                {
+                    return true;
+                }
+                Some(SetDef::Union { a, b })
+                    if self.prove_set_has_false(&a, key_t, ps, next_d)
+                        && self.prove_set_has_false(&b, key_t, ps, next_d) =>
+                {
+                    return true;
+                }
+                Some(SetDef::Intersect { a, b })
+                    if self.prove_set_has_false(&a, key_t, ps, next_d)
+                        || self.prove_set_has_false(&b, key_t, ps, next_d) =>
+                {
+                    return true;
+                }
+                Some(SetDef::Difference { a, b })
+                    if self.prove_set_has_false(&a, key_t, ps, next_d)
+                        || self.prove_set_has_true(&b, key_t, ps, next_d) =>
+                {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        // Proof by contradiction: if assuming `set_t.has(key_t)` derives a
+        // certified contradiction (e.g. via a struct invariant quantifier),
+        // then `!set_t.has(key_t)` holds.
+        let mut contra = ps.clone();
+        self.assume_set_has(set_t, key_t, true, &mut contra);
+        self.trigger_quants_for(key_t, &mut contra);
+        contra.state.is_unreachable()
+    }
+
     /// Re-check deferred conditional (`match`/`if`) facts after new branch or
     /// pattern facts enter `ps`, bounded to 4 rounds for cascading triggers.
     fn trigger_conds(&mut self, ps: &mut PathState) {
@@ -1926,29 +2157,6 @@ impl<'a> FnVerifier<'a> {
                 self.saturate_collections(&mut b_ne);
                 self.prove_bool_expr_d(expr, subst, &mut b_ne, next_depth)
             }
-            SplitKind::UnionHas {
-                a,
-                b,
-                elem,
-                elem_ty,
-            } => {
-                let ha = self.app(AppKey::SetHas, vec![a.clone(), elem.clone()]);
-                let hb = self.app(AppKey::SetHas, vec![b.clone(), elem.clone()]);
-                let mut ba = ps.clone();
-                ba.split_notes.push(format!("`{}`", self.display_term(&ha)));
-                self.assume_bool_val(ha, true, &mut ba);
-                self.instantiate_set_axioms(&a, &elem, elem_ty, &mut ba, 8);
-                self.saturate_collections(&mut ba);
-                if !self.prove_bool_expr_d(expr, subst, &mut ba, next_depth) {
-                    return false;
-                }
-                let mut bb = ps.clone();
-                bb.split_notes.push(format!("`{}`", self.display_term(&hb)));
-                self.assume_bool_val(hb, true, &mut bb);
-                self.instantiate_set_axioms(&b, &elem, elem_ty, &mut bb, 8);
-                self.saturate_collections(&mut bb);
-                self.prove_bool_expr_d(expr, subst, &mut bb, next_depth)
-            }
             SplitKind::OptionCases { res, opt, fallback } => {
                 let opt_name = self.display_term(&opt);
                 let mut b_none = ps.clone();
@@ -2069,6 +2277,21 @@ impl<'a> FnVerifier<'a> {
     ) -> bool {
         if let ExprKind::Prim { op, prim, args } = &expr.kind {
             let [lhs, rhs] = &**args;
+            if *prim == Prim::Bool && matches!(op, PrimOp::Eq | PrimOp::Ne) {
+                return if *op == PrimOp::Eq {
+                    self.prove_with_assumed_bool(lhs, true, subst, ps, &mut |v, p| {
+                        v.prove_bool_expr(rhs, subst, p)
+                    }) && self.prove_with_assumed_bool(rhs, true, subst, ps, &mut |v, p| {
+                        v.prove_bool_expr(lhs, subst, p)
+                    })
+                } else {
+                    self.prove_with_assumed_bool(lhs, true, subst, ps, &mut |v, p| {
+                        v.prove_negated_bool_expr(rhs, subst, p)
+                    }) && self.prove_with_assumed_bool(lhs, false, subst, ps, &mut |v, p| {
+                        v.prove_bool_expr(rhs, subst, p)
+                    })
+                };
+            }
             if let (Some(lt), Some(rt)) = (
                 self.expr_to_term(lhs, subst, ps),
                 self.expr_to_term(rhs, subst, ps),
@@ -2081,23 +2304,6 @@ impl<'a> FnVerifier<'a> {
             }
             if ps.state.is_unreachable() {
                 return true;
-            }
-            // For boolean equality `a == b`, also allow bi-implication splitting:
-            // `(a => b) && (!a => !b)` (sound for Bool, even when `a` or `b` contains `||`/`&&`).
-            if *prim == Prim::Bool && *op == PrimOp::Eq {
-                if let Some(next_split) = split_depth.checked_sub(1) {
-                    let mut b_t = ps.clone();
-                    self.assume_bool(lhs, true, subst, &mut b_t);
-                    let ok_t = self.prove_bool_expr_d(rhs, subst, &mut b_t, next_split);
-                    if ok_t {
-                        let mut b_f = ps.clone();
-                        self.assume_bool(lhs, false, subst, &mut b_f);
-                        let ok_f = self.prove_negated_bool_expr_d(rhs, subst, &mut b_f, next_split);
-                        if ok_f {
-                            return true;
-                        }
-                    }
-                }
             }
             return false;
         }
@@ -2128,6 +2334,7 @@ impl<'a> FnVerifier<'a> {
                 arg,
                 ..
             } => self.prove_negated_bool_expr_d(arg, subst, ps, split_depth),
+            ExprKind::Old(inner) => self.prove_bool_expr_d(inner, subst, ps, split_depth),
             ExprKind::CallTrait {
                 trait_id: TraitId::EQUAL,
                 args,
@@ -2154,10 +2361,14 @@ impl<'a> FnVerifier<'a> {
                 let mut branch = ps.clone();
                 self.assume_struct_invariants(&q.var_ty, &fresh, &mut branch);
                 if let Some(c) = &q.cond {
-                    self.assume_bool(c, true, &sub, &mut branch);
+                    self.prove_with_assumed_bool(c, true, &sub, &branch, &mut |v, p| {
+                        v.trigger_quants_for_typed(&fresh, q.var_ty, p);
+                        v.prove_bool_expr_d(&q.body, &sub, p, split_depth)
+                    })
+                } else {
+                    self.trigger_quants_for_typed(&fresh, q.var_ty, &mut branch);
+                    self.prove_bool_expr_d(&q.body, &sub, &mut branch, split_depth)
                 }
-                self.trigger_quants_for_typed(&fresh, q.var_ty, &mut branch);
-                self.prove_bool_expr_d(&q.body, &sub, &mut branch, split_depth)
             }
             ExprKind::If { cond, then, else_ } => {
                 let mut s_then = ps.clone();
@@ -2207,6 +2418,19 @@ impl<'a> FnVerifier<'a> {
                     }
                 }
                 true
+            }
+            ExprKind::CallFn { func, args } if self.is_set_fn(func.id, "has") => {
+                let Some((st, kt)) = args
+                    .first()
+                    .and_then(|s_e| self.expr_to_term(s_e, subst, ps))
+                    .zip(
+                        args.get(1)
+                            .and_then(|k_e| self.expr_to_term(k_e, subst, ps)),
+                    )
+                else {
+                    return false;
+                };
+                self.prove_set_has_true(&st, &kt, ps, 4)
             }
             ExprKind::CallFn { func, args } if self.is_empty_fn(func.id) => match args.as_slice() {
                 [a0] => self.expr_to_term(a0, subst, ps).is_some_and(|recv| {
@@ -2461,6 +2685,20 @@ impl<'a> FnVerifier<'a> {
                 arg,
                 ..
             } => self.prove_bool_expr_d(arg, subst, ps, split_depth),
+            ExprKind::Old(inner) => self.prove_negated_bool_expr_d(inner, subst, ps, split_depth),
+            ExprKind::CallFn { func, args } if self.is_set_fn(func.id, "has") => {
+                let Some((st, kt)) = args
+                    .first()
+                    .and_then(|s_e| self.expr_to_term(s_e, subst, ps))
+                    .zip(
+                        args.get(1)
+                            .and_then(|k_e| self.expr_to_term(k_e, subst, ps)),
+                    )
+                else {
+                    return false;
+                };
+                self.prove_set_has_false(&st, &kt, ps, 4)
+            }
             ExprKind::Prim { op, prim, args } => {
                 let [lhs, rhs] = &**args;
                 let (Some(lt), Some(rt)) = (

@@ -575,7 +575,7 @@ fn expr(h: &mut Hasher, s: &Names, v: &super::monomorphize::VerifiedSpans, e: &E
             expr(h, s, v, base);
             h.word(*kind as u64);
         }
-        ExprKind::Forall(_) => {}
+        ExprKind::Forall(_) | ExprKind::Old(_) => {}
         ExprKind::Continue { func, entry, args } => {
             match func {
                 Some(f) => {

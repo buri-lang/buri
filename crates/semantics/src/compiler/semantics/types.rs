@@ -550,6 +550,7 @@ pub struct FieldInfo {
     pub name: String,
     pub ty: Ty,
     pub exported: bool,
+    pub ghost: bool,
     pub span: Span,
 }
 
@@ -2240,7 +2241,13 @@ pub fn field_types(tables: &Tables, ty: &Ty) -> Vec<Ty> {
         TyKind::Con(id, args) => match &tables.tycon(*id).def {
             TyDef::Struct { fields, .. } => fields
                 .iter()
-                .map(|f| substitute(&f.ty, args, None))
+                .map(|f| {
+                    if f.ghost {
+                        Ty::UNIT
+                    } else {
+                        substitute(&f.ty, args, None)
+                    }
+                })
                 .collect(),
             TyDef::Prim(_) | TyDef::Enum { .. } => Vec::new(),
         },

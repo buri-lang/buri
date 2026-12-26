@@ -804,6 +804,9 @@ impl<'a> CheckCtx<'a> {
                 check_opt(q.cond.as_ref(), |cond| self.check_expr(cond))?;
                 self.check_expr(&q.body)?;
             }
+            ExprKind::Old(inner) => {
+                self.check_expr(inner)?;
+            }
             ExprKind::Loop { .. } | ExprKind::Continue { .. } | ExprKind::Closure { .. } => {
                 return Err("middle-end Loop/Continue/Closure in front-end Checked AST".into());
             }

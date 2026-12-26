@@ -3341,6 +3341,7 @@ impl<'a> Gen<'a> {
                 // chunk's, has its own arm above.
                 e
             }
+            ExprKind::Old(inner) => self.expr(inner, out),
             ExprKind::Error => Expr::Num(F64(0.0)),
         }
     }
@@ -3678,10 +3679,17 @@ impl<'a> Gen<'a> {
                 Expr::Num(F64(2.0)),
                 Expr::Str(name.clone()),
                 Expr::Bool(*record),
-                Expr::Array(fields.iter().map(|f| Expr::Str(f.name.clone())).collect()),
                 Expr::Array(
                     fields
                         .iter()
+                        .filter(|f| !f.ghost)
+                        .map(|f| Expr::Str(f.name.clone()))
+                        .collect(),
+                ),
+                Expr::Array(
+                    fields
+                        .iter()
+                        .filter(|f| !f.ghost)
                         .map(|f| Expr::ident(descriptor_name(f.ty)))
                         .collect(),
                 ),
@@ -3899,7 +3907,7 @@ impl<'a> Gen<'a> {
 
         match self.program.descriptors.get(i)? {
             Desc::Struct { fields: fs, .. } => {
-                let types: Vec<usize> = fs.iter().map(|f| f.ty).collect();
+                let types: Vec<usize> = fs.iter().filter(|f| !f.ghost).map(|f| f.ty).collect();
                 body.push(Stmt::Return(Some(fields(&types, 0))));
             }
             Desc::Tuple(types) => {

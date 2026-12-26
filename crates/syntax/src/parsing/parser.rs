@@ -3766,11 +3766,20 @@ impl<'a> Parser<'a> {
                 "a struct invariant"
             } else {
                 let exported = self.eat_keyword(Keyword::Export);
+                let ghost = if self.tree.text(self.here) == "ghost"
+                    && self.kind_at(self.pos.saturating_add(1)) == TokenKind::Ident
+                {
+                    self.bump();
+                    true
+                } else {
+                    false
+                };
                 let name = self.expect_ident()?;
                 self.expect(Punctuation::Colon)?;
                 let ty = self.ty()?;
                 self.tree.add(FieldDecl {
                     exported,
+                    ghost,
                     name,
                     ty,
                     span: start.to(self.prev_span()),
@@ -3825,6 +3834,7 @@ impl<'a> Parser<'a> {
             let ty = self.ty()?;
             self.tree.add(FieldDecl {
                 exported: false,
+                ghost: false,
                 name,
                 ty,
                 span: start.to(self.prev_span()),
@@ -6846,6 +6856,60 @@ export lemma preserved(n: Int)
             "formatted code failed to reparse:\n{formatted}\nerrors: {:?}",
             reparsed.errors
         );
+        let formatted2 = crate::formatting::source(&formatted).expect("idempotent");
+        assert_eq!(formatted, formatted2, "formatter is not idempotent");
+    }
+
+    #[test]
+    fn ghost_fields_and_old_parse_and_format() {
+        let src = "\
+export struct Dispenser {
+    export next: Int,
+    export ghost issued: Set<Int>,
+    ghost note: Int,
+    invariant (self.next >= 0),
+}
+
+struct Plain {
+    ghost: Int,
+}
+
+export fn issue(d: Dispenser): Int
+    ensures (!old(d.issued).has(return))
+{
+    d.next
+}
+";
+        let p = parse(src, FileId(0));
+        assert!(p.errors.is_empty(), "unexpected errors: {:?}", p.errors);
+        let Item::Struct(disp) = &p.module.items[0] else {
+            panic!("expected Dispenser struct");
+        };
+        let StructBody::Record(fields) = disp.body else {
+            panic!("expected record struct");
+        };
+        let fs = p.module.tree.list(fields);
+        assert_eq!(fs.len(), 3);
+        assert!(!fs[0].ghost);
+        assert!(fs[1].exported && fs[1].ghost);
+        assert!(!fs[2].exported && fs[2].ghost);
+
+        let Item::Struct(plain) = &p.module.items[1] else {
+            panic!("expected Plain struct");
+        };
+        let StructBody::Record(pfields) = plain.body else {
+            panic!("expected record struct");
+        };
+        let pfs = p.module.tree.list(pfields);
+        assert_eq!(pfs.len(), 1);
+        assert!(!pfs[0].ghost);
+        assert_eq!(p.module.tree.name(pfs[0].name), "ghost");
+
+        let formatted = crate::formatting::source(src).expect("formatted");
+        assert!(formatted.contains("export ghost issued: Set<Int>,"));
+        assert!(formatted.contains("ghost note: Int,"));
+        assert!(formatted.contains("ghost: Int,"));
+        assert!(formatted.contains("ensures (!old(d.issued).has(return))"));
         let formatted2 = crate::formatting::source(&formatted).expect("idempotent");
         assert_eq!(formatted, formatted2, "formatter is not idempotent");
     }

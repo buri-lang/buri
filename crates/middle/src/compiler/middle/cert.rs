@@ -631,6 +631,9 @@ impl<'a> MiddleChecker<'a> {
                 check_opt(q.cond.as_ref(), |cond| self.check_expr(cond, loop_entries))?;
                 self.check_expr(&q.body, loop_entries)?;
             }
+            ExprKind::Old(inner) => {
+                self.check_expr(inner, loop_entries)?;
+            }
             ExprKind::Prim { op, prim, args } => {
                 let [lhs, rhs] = args.as_ref();
                 self.check_expr(lhs, loop_entries)?;
