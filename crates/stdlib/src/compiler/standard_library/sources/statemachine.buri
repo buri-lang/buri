@@ -85,7 +85,6 @@ derive Equal, Show for SearchLimit;
 export enum SearchLimit {
     MaxStates,
     MaxDepth,
-    Both,
 }
 
 derive Equal, Show for Incomplete;
@@ -167,10 +166,8 @@ export fn run<State, Key: Equal + Hash, C: Allocator>(
                 statesExplored: incomplete.statesExplored,
                 transitionsChecked: incomplete.transitionsChecked,
                 maxDepthReached: incomplete.maxDepthReached,
-                hitStateLimit: incomplete.limit == .MaxStates
-                    || incomplete.limit == .Both,
-                hitDepthLimit: incomplete.limit == .MaxDepth
-                    || incomplete.limit == .Both,
+                hitStateLimit: incomplete.limit == .MaxStates,
+                hitDepthLimit: incomplete.limit == .MaxDepth,
             })
         },
     }
@@ -418,15 +415,10 @@ fn expand<State, Key: Equal + Hash, C: Allocator>(
                             nextSearch,
                         )
                     } else if (search.statesExplored >= spec.maxStates) {
-                        let limit = if (search.hitDepthLimit) {
-                            SearchLimit.Both
-                        } else {
-                            SearchLimit.MaxStates
-                        };
                         .Done(
                             .Err(
                                 .Incomplete(Incomplete {
-                                    limit: limit,
+                                    limit: .MaxStates,
                                     statesExplored: search.statesExplored,
                                     transitionsChecked: checked,
                                     maxDepthReached: search.maxDepthReached,
