@@ -152,5 +152,5 @@ buri test //... --coverage=mcdc      # add MC/DC coverage
 
 ## State-machine checking and test lints
 
-- Import `core/testing/statemachine` for bounded state-space exploration over immutable types (`statemachine.explore(ctx, spec)` or `statemachine.run(ctx, spec)`). Use `statemachine.exploreExhaustive(ctx, spec)` or `statemachine.runExhaustive(ctx, spec)` to fail when `maxStates` or `maxDepth` is hit before the reachable graph is exhausted.
-- Test-specific diagnostics: `empty-test-suite`, `test-title-newline`, `test-timeout`, `test-run-unavailable`, and `test-missing-assertion` (no reachable assertion, snapshot, fault plan, or `statemachine.explore` / `statemachine.exploreExhaustive`).
+- Import `core/testing/statemachine` for bounded state-space exploration (`explore`, `run`, `exploreExhaustive`, `runExhaustive`, and action-labelled `exploreActions`, `runActions`) and trace conformance (`assertTraceConforms`, `replayTrace`, `checkTrace` with `Trace`, `Implementation`, `Model`, and `TraceAdapter`).
+- Test-specific diagnostics: `empty-test-suite`, `test-title-newline`, `test-timeout`, `test-run-unavailable`, and `test-missing-assertion` (no reachable assertion, snapshot, fault plan, or `statemachine.explore` / `exploreExhaustive` / `exploreActions` / `assertTraceConforms` / `replayTrace`).

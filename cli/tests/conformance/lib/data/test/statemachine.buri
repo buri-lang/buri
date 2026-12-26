@@ -3,7 +3,9 @@
 from "core/list" import * as list;
 from "core/testing/assert" import * as assert;
 from "core/testing/statemachine" import * as statemachine;
-from "core/testing/statemachine" import { Spec };
+from "core/testing/statemachine" import {
+    ActionSpec, ActionStep, Implementation, Model, Spec, Trace, TraceAdapter,
+};
 from "platform/effect" import { Allocator };
 from "platform/effect/testing" import { alloc };
 
@@ -671,4 +673,754 @@ test "runExhaustive reports step invariant violation and works without Show" {
     assert.greaterThan(complete.statesExplored, 10);
     assert.isFalse(complete.hitStateLimit);
     assert.isFalse(complete.hitDepthLimit);
+}
+
+// --- Action-labelled exploration and stopwatch trace conformance --------------
+
+derive Equal, Hash, Show for StopwatchState;
+struct StopwatchState {
+    running: Bool,
+    elapsed: Int,
+}
+
+derive Equal, Show for StopwatchAction;
+enum StopwatchAction {
+    Start,
+    Pause,
+    Reset,
+    Tick(Int),
+    FlushDisplay,
+}
+
+fn applyGoodStopwatch(s: StopwatchState, action: StopwatchAction): StopwatchState {
+    match (action) {
+        .Start => StopwatchState { running: true, elapsed: s.elapsed },
+        .Pause => StopwatchState { running: false, elapsed: s.elapsed },
+        .Reset => StopwatchState { running: false, elapsed: 0 },
+        .Tick(dt) => {
+            if (s.running) {
+                StopwatchState { running: true, elapsed: s.elapsed + dt }
+            } else {
+                s
+            }
+        },
+        .FlushDisplay => s,
+    }
+}
+
+// Faulty reset stops the watch but leaves the old elapsed time visible.
+fn applyFaultyResetStopwatch(
+    s: StopwatchState,
+    action: StopwatchAction,
+): StopwatchState {
+    match (action) {
+        .Reset => StopwatchState { running: false, elapsed: s.elapsed },
+        _ => applyGoodStopwatch(s, action),
+    }
+}
+
+// Buggy internal step leaks an observable change.
+fn applyLeakyInternalStopwatch(
+    s: StopwatchState,
+    action: StopwatchAction,
+): StopwatchState {
+    match (action) {
+        .FlushDisplay => StopwatchState { running: s.running, elapsed: s.elapsed + 1 },
+        _ => applyGoodStopwatch(s, action),
+    }
+}
+
+fn stopwatchModel<C: Allocator>(): Model<StopwatchState, StopwatchAction, StopwatchState, StopwatchState, StopwatchState, C> {
+    Model {
+        initialStates: fn(_c, init) => [init],
+        step: fn(_c, s, action) => [applyGoodStopwatch(s, action)],
+        stateKey: fn(_c, s) => s,
+        observe: fn(_c, s) => s,
+        isInternal: fn(action) => action == .FlushDisplay,
+    }
+}
+
+fn stopwatchAdapter<C: Allocator>(
+    applyFn: fn(StopwatchState, StopwatchAction) => StopwatchState,
+): TraceAdapter<StopwatchState, StopwatchState, StopwatchAction, StopwatchState, StopwatchState, StopwatchState, C> {
+    TraceAdapter {
+        implementation: Implementation {
+            init: fn(_c, init) => init,
+            apply: fn(_c, s, action) => applyFn(s, action),
+            observe: fn(_c, s) => s,
+        },
+        model: stopwatchModel(),
+    }
+}
+
+test "action-labelled exploration records distinct actions that reach the same state" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let zero = StopwatchState { running: false, elapsed: 0 };
+
+    // Both Pause and Reset from `zero` land in `zero`, yet stepInvariants see the exact action.
+    let summary = statemachine.exploreActionsSummary(ctx, ActionSpec {
+        initialState: zero,
+        steps: fn(_c, s) => {
+            if (s.elapsed >= 4) {
+                [
+                    ActionStep {
+                        action: StopwatchAction.Pause,
+                        state: applyGoodStopwatch(s, .Pause),
+                    },
+                    ActionStep { action: .Reset, state: applyGoodStopwatch(s, .Reset) },
+                ]
+            } else {
+                [
+                    ActionStep { action: .Start, state: applyGoodStopwatch(s, .Start) },
+                    ActionStep {
+                        action: StopwatchAction.Pause,
+                        state: applyGoodStopwatch(s, .Pause),
+                    },
+                    ActionStep { action: .Reset, state: applyGoodStopwatch(s, .Reset) },
+                    ActionStep {
+                        action: .Tick(2),
+                        state: applyGoodStopwatch(s, .Tick(2)),
+                    },
+                ]
+            }
+        },
+        stateKey: fn(_c, s) => s,
+        maxStates: 50,
+        maxDepth: 10,
+        invariants: [("elapsed non-negative", fn(s) => s.elapsed >= 0)],
+        stepInvariants: [
+            (
+                "reset clears elapsed",
+                fn(_before, action, after) => {
+                    match (action) {
+                        .Reset => !after.running && after.elapsed == 0,
+                        _ => true,
+                    }
+                },
+            ),
+        ],
+    });
+    assert.greaterThan(summary.statesExplored, 3);
+    assert.isFalse(summary.hitStateLimit);
+    assert.isFalse(summary.hitDepthLimit);
+
+    // Faulty reset violates "reset clears elapsed" and returns a replayable action trace.
+    let v = assert.err(
+        statemachine.runActions(ctx, ActionSpec {
+            initialState: zero,
+            steps: fn(_c, s) => {
+                [
+                    ActionStep {
+                        action: StopwatchAction.Start,
+                        state: applyFaultyResetStopwatch(s, .Start),
+                    },
+                    ActionStep {
+                        action: .Tick(5),
+                        state: applyFaultyResetStopwatch(s, .Tick(5)),
+                    },
+                    ActionStep {
+                        action: .Pause,
+                        state: applyFaultyResetStopwatch(s, .Pause),
+                    },
+                    ActionStep {
+                        action: .Reset,
+                        state: applyFaultyResetStopwatch(s, .Reset),
+                    },
+                ]
+            },
+            stateKey: fn(_c, s) => s,
+            maxStates: 50,
+            maxDepth: 5,
+            invariants: [],
+            stepInvariants: [
+                (
+                    "reset clears elapsed",
+                    fn(_before, action, after) => {
+                        match (action) {
+                            .Reset => !after.running && after.elapsed == 0,
+                            _ => true,
+                        }
+                    },
+                ),
+            ],
+        }),
+    );
+    assert.equal(v.kind, .StepInvariant);
+    assert.equal(v.name, "reset clears elapsed");
+    assert.equal(v.depth, 3);
+    assert.equal(v.trace, Trace { initial: zero, actions: [.Start, .Tick(5), .Reset] });
+
+    // The recorded trace conforms on the good implementation and fails on the faulty reset.
+    let good = stopwatchAdapter(applyGoodStopwatch);
+    let faulty = stopwatchAdapter(applyFaultyResetStopwatch);
+    statemachine.assertTraceConforms(ctx, good, v.trace);
+    let mismatch = assert.err(statemachine.checkTrace(ctx, faulty, v.trace));
+    assert.equal(mismatch.step, 3);
+    match (mismatch.action) {
+        .Some(a) => assert.equal(a, .Reset),
+        .None => assert.isTrue(false),
+    };
+    assert.isFalse(mismatch.internalStep);
+    assert.equal(mismatch.observed, StopwatchState { running: false, elapsed: 5 });
+    assert.equal(mismatch.allowed, [StopwatchState { running: false, elapsed: 0 }]);
+}
+
+test "saved failing trace replays as a regression test without rerunning search" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let zero = StopwatchState { running: false, elapsed: 0 };
+
+    // Saved regression traces distinguishing Pause vs Reset after time advances.
+    let pauseTrace = Trace {
+        initial: zero,
+        actions: [StopwatchAction.Start, .Tick(5), .Pause, .Start, .Tick(3)],
+    };
+    let resetTrace = Trace {
+        initial: zero,
+        actions: [StopwatchAction.Start, .Tick(5), .Reset, .Start, .Tick(3)],
+    };
+
+    let good = stopwatchAdapter(applyGoodStopwatch);
+    let pauseSummary = statemachine.replayTrace(ctx, good, pauseTrace);
+    assert.equal(pauseSummary.stepsChecked, 5);
+    assert.equal(pauseSummary.internalSteps, 0);
+    assert.equal(pauseSummary.remainingCandidates, 1);
+
+    let resetSummary = statemachine.replayTrace(ctx, good, resetTrace);
+    assert.equal(resetSummary.stepsChecked, 5);
+
+    // Faulty reset passes pauseTrace (no reset) but fails resetTrace at step 3 (earliest mismatch).
+    let faulty = stopwatchAdapter(applyFaultyResetStopwatch);
+    statemachine.assertTraceConforms(ctx, faulty, pauseTrace);
+    let mismatch = assert.err(statemachine.checkTrace(ctx, faulty, resetTrace));
+    assert.equal(mismatch.step, 3);
+    match (mismatch.action) {
+        .Some(a) => assert.equal(a, .Reset),
+        .None => assert.isTrue(false),
+    };
+    assert.equal(mismatch.observed, StopwatchState { running: false, elapsed: 5 });
+    assert.equal(mismatch.allowed, [StopwatchState { running: false, elapsed: 0 }]);
+}
+
+test "explicit internal steps leave abstract state unchanged and reject observable leaks" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let zero = StopwatchState { running: false, elapsed: 0 };
+    let trace = Trace {
+        initial: zero,
+        actions: [
+            StopwatchAction.Start,
+            .FlushDisplay,
+            .Tick(4),
+            .FlushDisplay,
+            .Reset,
+        ],
+    };
+
+    let good = stopwatchAdapter(applyGoodStopwatch);
+    let summary = statemachine.replayTrace(ctx, good, trace);
+    assert.equal(summary.stepsChecked, 5);
+    assert.equal(summary.internalSteps, 2);
+    assert.equal(summary.remainingCandidates, 1);
+
+    let leaky = stopwatchAdapter(applyLeakyInternalStopwatch);
+    let mismatch = assert.err(statemachine.checkTrace(ctx, leaky, trace));
+    assert.equal(mismatch.step, 2);
+    match (mismatch.action) {
+        .Some(a) => assert.equal(a, .FlushDisplay),
+        .None => assert.isTrue(false),
+    };
+    assert.isTrue(mismatch.internalStep);
+    assert.equal(mismatch.observed, StopwatchState { running: true, elapsed: 1 });
+    assert.equal(mismatch.allowed, [StopwatchState { running: true, elapsed: 0 }]);
+}
+
+// --- Nondeterministic abstract model retaining matching successors ------------
+
+derive Equal, Hash, Show for RouteModel;
+enum RouteModel {
+    Idle,
+    PendingPrimary,
+    PendingFallback,
+    Finished(Int),
+}
+
+derive Equal, Show for RouteObs;
+enum RouteObs {
+    Idle,
+    Pending,
+    Finished(Int),
+}
+
+derive Equal, Show for RouteAction;
+enum RouteAction {
+    Submit(Int),
+    Complete,
+}
+
+fn routeObserve(s: RouteModel): RouteObs {
+    match (s) {
+        .Idle => .Idle,
+        .PendingPrimary => .Pending,
+        .PendingFallback => .Pending,
+        .Finished(code) => .Finished(code),
+    }
+}
+
+fn routeModel<C: Allocator>(): Model<(), RouteAction, RouteModel, RouteModel, RouteObs, C> {
+    Model {
+        initialStates: fn(_c, _init) => [.Idle],
+        step: fn(_c, s, action) => {
+            match (s) {
+                .Idle => {
+                    match (action) {
+                        // Both branches observe as .Pending until .Complete reveals which ran.
+                        .Submit(_) => [.PendingPrimary, .PendingFallback],
+                        .Complete => list.empty<RouteModel>(),
+                    }
+                },
+                .PendingPrimary => {
+                    match (action) {
+                        .Complete => [.Finished(200)],
+                        .Submit(_) => list.empty<RouteModel>(),
+                    }
+                },
+                .PendingFallback => {
+                    match (action) {
+                        .Complete => [.Finished(202)],
+                        .Submit(_) => list.empty<RouteModel>(),
+                    }
+                },
+                .Finished(_) => list.empty<RouteModel>(),
+            }
+        },
+        stateKey: fn(_c, s) => s,
+        observe: fn(_c, s) => routeObserve(s),
+        isInternal: fn(_action) => false,
+    }
+}
+
+fn routeAdapter<C: Allocator>(
+    completionCode: Int,
+): TraceAdapter<(), RouteObs, RouteAction, RouteModel, RouteModel, RouteObs, C> {
+    TraceAdapter {
+        implementation: Implementation {
+            init: fn(_c, _init) => .Idle,
+            apply: fn(_c, s, action) => {
+                match (action) {
+                    .Submit(_) => .Pending,
+                    .Complete => {
+                        match (s) {
+                            .Pending => .Finished(completionCode),
+                            _ => s,
+                        }
+                    },
+                }
+            },
+            observe: fn(_c, s) => s,
+        },
+        model: routeModel(),
+    }
+}
+
+test "nondeterministic model retains all matching successors until observations rule them out" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let trace = Trace { initial: (), actions: [RouteAction.Submit(42), .Complete] };
+
+    // Primary branch (200) is accepted after retaining both pending candidates.
+    let primarySummary = statemachine.replayTrace(ctx, routeAdapter(200), trace);
+    assert.equal(primarySummary.stepsChecked, 2);
+    assert.equal(primarySummary.maxCandidates, 2);
+    assert.equal(primarySummary.remainingCandidates, 1);
+
+    // Fallback branch (202) is also accepted because both candidates were kept.
+    let fallbackSummary = statemachine.replayTrace(ctx, routeAdapter(202), trace);
+    assert.equal(fallbackSummary.stepsChecked, 2);
+    assert.equal(fallbackSummary.maxCandidates, 2);
+    assert.equal(fallbackSummary.remainingCandidates, 1);
+
+    // An invalid completion code (500) fails and reports both allowed alternatives.
+    let mismatch = assert.err(statemachine.checkTrace(ctx, routeAdapter(500), trace));
+    assert.equal(mismatch.step, 2);
+    match (mismatch.action) {
+        .Some(a) => assert.equal(a, .Complete),
+        .None => assert.isTrue(false),
+    };
+    assert.equal(mismatch.observed, .Finished(500));
+    assert.equal(mismatch.allowed, [.Finished(200), .Finished(202)]);
+
+    // Disallowed action from Idle reports empty allowed alternatives.
+    let disallowed = assert.err(
+        statemachine.checkTrace(ctx, routeAdapter(200), Trace {
+            initial: (),
+            actions: [.Complete],
+        }),
+    );
+    assert.equal(disallowed.step, 1);
+    match (disallowed.action) {
+        .Some(a) => assert.equal(a, .Complete),
+        .None => assert.isTrue(false),
+    };
+    assert.equal(disallowed.allowed, list.empty<RouteObs>());
+}
+
+// --- External trace with initial conditions and nondeterministic choices ------
+
+derive Equal, Show for ChoiceInit;
+struct ChoiceInit {
+    startBalance: Int,
+}
+
+derive Equal, Show for ChoiceAction;
+struct ChoiceAction {
+    amount: Int,
+    retryChoice: Bool,
+}
+
+derive Equal, Hash, Show for WalletState;
+struct WalletState {
+    balance: Int,
+}
+
+test "reusable adapter accepts external traces with initial conditions and choices" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let adapter = TraceAdapter {
+        implementation: Implementation {
+            init: fn(_c, init: ChoiceInit) => {
+                WalletState { balance: init.startBalance }
+            },
+            apply: fn(_c, s: WalletState, a: ChoiceAction) => {
+                if (a.retryChoice && s.balance >= a.amount) {
+                    WalletState { balance: s.balance - a.amount }
+                } else {
+                    s
+                }
+            },
+            observe: fn(_c, s: WalletState) => s.balance,
+        },
+        model: Model {
+            initialStates: fn(_c, init: ChoiceInit) => {
+                [WalletState { balance: init.startBalance }]
+            },
+            step: fn(_c, s: WalletState, a: ChoiceAction) => {
+                if (a.retryChoice && s.balance >= a.amount) {
+                    [WalletState { balance: s.balance - a.amount }]
+                } else {
+                    [s]
+                }
+            },
+            stateKey: fn(_c, s: WalletState) => s,
+            observe: fn(_c, s: WalletState) => s.balance,
+            isInternal: fn(_a: ChoiceAction) => false,
+        },
+    };
+
+    // External trace constructed outside the explorer with initial balance and explicit choices.
+    let externalTrace = Trace {
+        initial: ChoiceInit { startBalance: 10 },
+        actions: [
+            ChoiceAction { amount: 4, retryChoice: true },
+            ChoiceAction { amount: 4, retryChoice: false },
+            ChoiceAction { amount: 6, retryChoice: true },
+        ],
+    };
+    let summary = statemachine.replayTrace(ctx, adapter, externalTrace);
+    assert.equal(summary.stepsChecked, 3);
+    assert.equal(summary.remainingCandidates, 1);
+
+    // Initial state mismatch is reported at step 0 with action .None.
+    let badInitAdapter = TraceAdapter {
+        implementation: Implementation {
+            init: fn(_c, init: ChoiceInit) => {
+                WalletState { balance: init.startBalance + 1 }
+            },
+            apply: fn(_c, s: WalletState, _a: ChoiceAction) => s,
+            observe: fn(_c, s: WalletState) => s.balance,
+        },
+        model: adapter.model,
+    };
+    let initMismatch = assert.err(
+        statemachine.checkTrace(ctx, badInitAdapter, externalTrace),
+    );
+    assert.equal(initMismatch.step, 0);
+    match (initMismatch.action) {
+        .None => (),
+        .Some(_) => assert.isTrue(false),
+    };
+    assert.equal(initMismatch.observed, 11);
+    assert.equal(initMismatch.allowed, [10]);
+}
+
+test "action-labelled exploration covers limits, invariant violations, and trace equality" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let zero = StopwatchState { running: false, elapsed: 0 };
+    let one = StopwatchState { running: true, elapsed: 1 };
+
+    // Trace equality differs on initial state.
+    let t0 = Trace { initial: zero, actions: [StopwatchAction.Start] };
+    let t1 = Trace { initial: one, actions: [StopwatchAction.Start] };
+    assert.isFalse(t0 == t1);
+
+    // maxStates <= 0 short-circuits immediately.
+    let zeroLimit = assert.ok(
+        statemachine.runActions(ctx, ActionSpec {
+            initialState: zero,
+            steps: fn(_c, s) => {
+                [ActionStep { action: StopwatchAction.Start, state: s }]
+            },
+            stateKey: fn(_c, s) => s,
+            maxStates: 0,
+            maxDepth: 5,
+            invariants: [],
+            stepInvariants: [],
+        }),
+    );
+    assert.isTrue(zeroLimit.hitStateLimit);
+    assert.equal(zeroLimit.statesExplored, 0);
+
+    // Initial state invariant failure.
+    let initFail = assert.err(
+        statemachine.runActions(ctx, ActionSpec {
+            initialState: zero,
+            steps: fn(_c, s) => {
+                [ActionStep { action: StopwatchAction.Start, state: s }]
+            },
+            stateKey: fn(_c, s) => s,
+            maxStates: 10,
+            maxDepth: 5,
+            invariants: [("must start running", fn(s) => s.running)],
+            stepInvariants: [],
+        }),
+    );
+    assert.equal(initFail.kind, .Invariant);
+    assert.equal(initFail.depth, 0);
+
+    // maxDepth limit hit.
+    let depthLimit = assert.ok(
+        statemachine.runActions(ctx, ActionSpec {
+            initialState: zero,
+            steps: fn(_c, s) => {
+                [
+                    ActionStep {
+                        action: StopwatchAction.Tick(1),
+                        state: StopwatchState { running: true, elapsed: s.elapsed + 1 },
+                    },
+                ]
+            },
+            stateKey: fn(_c, s) => s,
+            maxStates: 20,
+            maxDepth: 1,
+            invariants: [],
+            stepInvariants: [],
+        }),
+    );
+    assert.isTrue(depthLimit.hitDepthLimit);
+    assert.equal(depthLimit.maxDepthReached, 1);
+
+    // maxStates limit hit during expansion.
+    let stateLimit = assert.ok(
+        statemachine.runActions(ctx, ActionSpec {
+            initialState: zero,
+            steps: fn(_c, s) => {
+                [
+                    ActionStep {
+                        action: StopwatchAction.Tick(1),
+                        state: StopwatchState { running: true, elapsed: s.elapsed + 1 },
+                    },
+                ]
+            },
+            stateKey: fn(_c, s) => s,
+            maxStates: 2,
+            maxDepth: 10,
+            invariants: [],
+            stepInvariants: [],
+        }),
+    );
+    assert.isTrue(stateLimit.hitStateLimit);
+    assert.equal(stateLimit.statesExplored, 2);
+
+    // Invariant violation reached at depth 1.
+    let stepStateFail = assert.err(
+        statemachine.runActions(ctx, ActionSpec {
+            initialState: zero,
+            steps: fn(_c, s) => {
+                [
+                    ActionStep {
+                        action: StopwatchAction.Tick(1),
+                        state: StopwatchState { running: true, elapsed: s.elapsed + 1 },
+                    },
+                ]
+            },
+            stateKey: fn(_c, s) => s,
+            maxStates: 10,
+            maxDepth: 5,
+            invariants: [("elapsed == 0", fn(s) => s.elapsed == 0)],
+            stepInvariants: [],
+        }),
+    );
+    assert.equal(stepStateFail.kind, .Invariant);
+    assert.equal(stepStateFail.depth, 1);
+}
+
+test "trace replay deduplicates keys and observations and handles internal steps across models" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+
+    // Stopwatch model: initial mismatch, duplicate model keys, frontier growth, duplicate allowed obs.
+    let zero = StopwatchState { running: false, elapsed: 0 };
+    let altA = StopwatchState { running: true, elapsed: 1 };
+    let altB = StopwatchState { running: true, elapsed: 2 };
+    let swNondet = TraceAdapter {
+        implementation: Implementation {
+            init: fn(_c, init: StopwatchState) => init,
+            apply: fn(_c, s: StopwatchState, _a: StopwatchAction) => s,
+            observe: fn(_c, s: StopwatchState) => s,
+        },
+        model: Model {
+            initialStates: fn(_c, init: StopwatchState) => [init, init],
+            step: fn(_c, _s: StopwatchState, a: StopwatchAction) => {
+                match (a) {
+                    .Start => [altA, altA, altB],
+                    _ => [altA, altB],
+                }
+            },
+            stateKey: fn(_c, s: StopwatchState) => s,
+            observe: fn(_c, _s: StopwatchState) => zero,
+            isInternal: fn(_a: StopwatchAction) => false,
+        },
+    };
+    let swGrow = statemachine.replayTrace(ctx, swNondet, Trace {
+        initial: zero,
+        actions: [StopwatchAction.Start],
+    });
+    assert.equal(swGrow.maxCandidates, 2);
+
+    let swInitBad = TraceAdapter {
+        implementation: Implementation {
+            init: fn(_c, _init: StopwatchState) => {
+                StopwatchState { running: true, elapsed: 99 }
+            },
+            apply: fn(_c, s: StopwatchState, _a: StopwatchAction) => s,
+            observe: fn(_c, s: StopwatchState) => s,
+        },
+        model: Model {
+            initialStates: fn(_c, _init: StopwatchState) => [zero, altA, altB],
+            step: fn(_c, s: StopwatchState, _a: StopwatchAction) => [s],
+            stateKey: fn(_c, s: StopwatchState) => s,
+            observe: fn(_c, s: StopwatchState) => {
+                if (s == zero) { zero } else { altB }
+            },
+            isInternal: fn(_a: StopwatchAction) => false,
+        },
+    };
+    let swMismatch = assert.err(
+        statemachine.checkTrace(ctx, swInitBad, Trace {
+            initial: zero,
+            actions: list.empty<StopwatchAction>(),
+        }),
+    );
+    assert.equal(swMismatch.step, 0);
+    assert.equal(swMismatch.allowed, [zero, altB]);
+
+    // Route model: initial mismatch with duplicate keys & duplicate obs, plus internal step.
+    let routeInitBad = TraceAdapter {
+        implementation: Implementation {
+            init: fn(_c, _init: ()) => RouteObs.Idle,
+            apply: fn(_c, s: RouteObs, _a: RouteAction) => s,
+            observe: fn(_c, s: RouteObs) => s,
+        },
+        model: Model {
+            initialStates: fn(_c, _init: ()) => {
+                [RouteModel.PendingPrimary, .PendingPrimary, .PendingFallback]
+            },
+            step: fn(_c, s: RouteModel, _a: RouteAction) => [s],
+            stateKey: fn(_c, s: RouteModel) => s,
+            observe: fn(_c, s: RouteModel) => routeObserve(s),
+            isInternal: fn(_a: RouteAction) => false,
+        },
+    };
+    let routeInitErr = assert.err(
+        statemachine.checkTrace(ctx, routeInitBad, Trace {
+            initial: (),
+            actions: list.empty<RouteAction>(),
+        }),
+    );
+    assert.equal(routeInitErr.step, 0);
+    assert.equal(routeInitErr.allowed, [.Pending]);
+
+    let routeInternal = TraceAdapter {
+        implementation: Implementation {
+            init: fn(_c, _init: ()) => RouteObs.Idle,
+            apply: fn(_c, s: RouteObs, _a: RouteAction) => s,
+            observe: fn(_c, s: RouteObs) => s,
+        },
+        model: Model {
+            initialStates: fn(_c, _init: ()) => [RouteModel.Idle],
+            step: fn(_c, s: RouteModel, _a: RouteAction) => [s],
+            stateKey: fn(_c, s: RouteModel) => s,
+            observe: fn(_c, s: RouteModel) => routeObserve(s),
+            isInternal: fn(a: RouteAction) => a == .Complete,
+        },
+    };
+    let routeInternalSummary = statemachine.replayTrace(ctx, routeInternal, Trace {
+        initial: (),
+        actions: [.Complete],
+    });
+    assert.equal(routeInternalSummary.internalSteps, 1);
+
+    // Wallet model: internal step, frontier growth, duplicate keys, step mismatch with duplicate obs.
+    let walletNondet = TraceAdapter {
+        implementation: Implementation {
+            init: fn(_c, init: ChoiceInit) => {
+                WalletState { balance: init.startBalance }
+            },
+            apply: fn(_c, s: WalletState, a: ChoiceAction) => {
+                if (a.amount == 99) { WalletState { balance: 99 } } else { s }
+            },
+            observe: fn(_c, s: WalletState) => s.balance,
+        },
+        model: Model {
+            initialStates: fn(_c, init: ChoiceInit) => {
+                [
+                    WalletState { balance: init.startBalance },
+                    WalletState { balance: init.startBalance },
+                ]
+            },
+            step: fn(_c, s: WalletState, _a: ChoiceAction) => {
+                [s, WalletState { balance: s.balance + 1 }]
+            },
+            stateKey: fn(_c, s: WalletState) => s,
+            observe: fn(_c, _s: WalletState) => 10,
+            isInternal: fn(a: ChoiceAction) => !a.retryChoice,
+        },
+    };
+    let walletGrow = statemachine.replayTrace(ctx, walletNondet, Trace {
+        initial: ChoiceInit { startBalance: 10 },
+        actions: [
+            ChoiceAction { amount: 1, retryChoice: false },
+            ChoiceAction { amount: 1, retryChoice: true },
+        ],
+    });
+    assert.equal(walletGrow.internalSteps, 1);
+    assert.equal(walletGrow.maxCandidates, 2);
+
+    let walletMismatch = assert.err(
+        statemachine.checkTrace(ctx, walletNondet, Trace {
+            initial: ChoiceInit { startBalance: 10 },
+            actions: [ChoiceAction { amount: 99, retryChoice: true }],
+        }),
+    );
+    assert.equal(walletMismatch.step, 1);
+    assert.equal(walletMismatch.allowed, [10]);
 }

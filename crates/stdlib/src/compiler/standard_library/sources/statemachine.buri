@@ -1,4 +1,11 @@
-//! Bounded breadth-first state-space exploration for testing state machines.
+//! Bounded breadth-first state-space exploration and trace conformance for
+//! testing state machines.
+//!
+//! Use [`exploreActions`] / [`runActions`] when two actions can reach the same
+//! state and you need the exact action sequence to replay a failure. Use
+//! [`assertTraceConforms`] / [`checkTrace`] to replay a [`Trace`] against a
+//! fresh implementation and check every observed step against an independent
+//! abstract [`Model`].
 //!
 //! ```buri role=test
 //! from "core/testing/statemachine" import * as statemachine;
@@ -31,7 +38,13 @@
 //! [`exploreExhaustiveSummary`], or [`runExhaustive`] when a test must fail
 //! unless the reachable graph is exhausted. Completion is relative to the
 //! supplied `steps` and `stateKey`.
+//!
+//! **Trace conformance is not a proof.** [`checkTrace`], [`replayTrace`], and
+//! [`assertTraceConforms`] check only the observed execution in a given
+//! [`Trace`]. Passing a trace confirms that one run matches the abstract
+//! [`Model`]; it does not prove conformance for all possible executions.
 
+from "core/list" import * as list;
 from "core/set" import * as set;
 from "core/set" import { Set };
 from "core/testing/assert" import * as assert;
@@ -543,5 +556,765 @@ fn traceTo<State, C: Allocator>(
     match (nodes.get(index)) {
         .None => acc.reverse(ctx),
         .Some(node) => traceTo(ctx, nodes, node.parent, acc.push(ctx, node.state)),
+    }
+}
+
+// --- Action-labelled exploration ---------------------------------------------
+
+derive Equal, Show for ActionStep;
+/// One labelled transition: the action (with any arguments or nondeterministic
+/// choices) and the resulting state.
+export struct ActionStep<Action, State> {
+    export action: Action,
+    export state: State,
+}
+
+derive Equal, Show for Trace;
+/// A deterministic replayable execution: initial conditions and the sequence
+/// of actions (including arguments and any nondeterministic choices) applied
+/// in order.
+export struct Trace<Init, Action> {
+    export initial: Init,
+    export actions: [Action],
+}
+
+/// A bounded breadth-first exploration problem with action-labelled
+/// transitions.
+///
+/// `steps` returns every `(action, state)` transition reachable in one step.
+/// `stepInvariants` receive `(before, action, after)` and run before `stateKey`
+/// deduplication.
+export struct ActionSpec<State, Action, Key, C> {
+    export initialState: State,
+    export steps: fn(C, State) => [ActionStep<Action, State>],
+    export stateKey: fn(C, State) => Key,
+    export maxStates: Int,
+    export maxDepth: Int,
+    export invariants: [(Str, fn(State) => Bool)],
+    export stepInvariants: [(Str, fn(State, Action, State) => Bool)],
+}
+
+derive Equal, Show for ActionViolation;
+/// The first failing check from action-labelled exploration.
+///
+/// `trace` holds the initial state and shortest sequence of actions reaching
+/// the violation (ready to replay via [`checkTrace`] or save as a regression
+/// test). `states` holds the state sequence of length `depth + 1`.
+export struct ActionViolation<State, Action> {
+    export kind: ViolationKind,
+    export name: Str,
+    export depth: Int,
+    export trace: Trace<State, Action>,
+    export states: [State],
+    export statesExplored: Int,
+    export transitionsChecked: Int,
+}
+
+/// Explores action-labelled transitions breadth-first up to `maxStates` and
+/// `maxDepth`, failing the test via `core/testing/assert` on the first
+/// invariant or `stepInvariant` that returns `false`.
+export fn exploreActions<State, Action, Key: Equal + Hash, C: Allocator>(
+    ctx: C,
+    spec: ActionSpec<State, Action, Key, C>,
+): () {
+    let _ = assert.ok(runActions(ctx, spec));
+    ()
+}
+
+/// [`exploreActions`], returning its [`Summary`] when every check passes.
+export fn exploreActionsSummary<State, Action, Key: Equal + Hash, C: Allocator>(
+    ctx: C,
+    spec: ActionSpec<State, Action, Key, C>,
+): Summary {
+    assert.ok(runActions(ctx, spec))
+}
+
+/// Runs bounded breadth-first action-labelled exploration and returns
+/// `.Ok(Summary)` when every check holds or `.Err(ActionViolation)` on the
+/// first failure, without failing the test itself.
+export fn runActions<State, Action, Key: Equal + Hash, C: Allocator>(
+    ctx: C,
+    spec: ActionSpec<State, Action, Key, C>,
+): Result<Summary, ActionViolation<State, Action>> {
+    if (spec.maxStates <= 0) {
+        .Ok(Summary {
+            statesExplored: 0,
+            transitionsChecked: 0,
+            maxDepthReached: 0,
+            hitStateLimit: true,
+            hitDepthLimit: false,
+        })
+    } else {
+        match (firstInvariantFailure(spec.invariants, spec.initialState, 0)) {
+            .Some(name) => {
+                .Err(ActionViolation {
+                    kind: .Invariant,
+                    name: name,
+                    depth: 0,
+                    trace: Trace {
+                        initial: spec.initialState,
+                        actions: list.empty<Action>(),
+                    },
+                    states: [spec.initialState],
+                    statesExplored: 1,
+                    transitionsChecked: 0,
+                })
+            },
+            .None => {
+                let stateKey = spec.stateKey;
+                let initialKey = stateKey(ctx, spec.initialState);
+                let nodes = [
+                    ActionNode {
+                        state: spec.initialState,
+                        action: .None,
+                        parent: -1,
+                        depth: 0,
+                    },
+                ];
+                let visited = set.empty<Key>().insert(ctx, initialKey);
+                let search = ActionSearch {
+                    nodes: nodes,
+                    head: 0,
+                    visited: visited,
+                    statesExplored: 1,
+                    transitionsChecked: 0,
+                    maxDepthReached: 0,
+                    hitDepthLimit: false,
+                };
+                actionBfs(ctx, spec, search)
+            },
+        }
+    }
+}
+
+struct ActionNode<State, Action> {
+    state: State,
+    action: Option<Action>,
+    parent: Int,
+    depth: Int,
+}
+
+struct ActionSearch<State, Action, Key> {
+    nodes: [ActionNode<State, Action>],
+    head: Int,
+    visited: Set<Key>,
+    statesExplored: Int,
+    transitionsChecked: Int,
+    maxDepthReached: Int,
+    hitDepthLimit: Bool,
+}
+
+enum ActionStepOutcome<State, Action, Key> {
+    Continue(ActionSearch<State, Action, Key>),
+    Done(Result<Summary, ActionViolation<State, Action>>),
+}
+
+fn actionBfs<State, Action, Key: Equal + Hash, C: Allocator>(
+    ctx: C,
+    spec: ActionSpec<State, Action, Key, C>,
+    search: ActionSearch<State, Action, Key>,
+): Result<Summary, ActionViolation<State, Action>> {
+    match (search.nodes.get(search.head)) {
+        .None => {
+            .Ok(Summary {
+                statesExplored: search.statesExplored,
+                transitionsChecked: search.transitionsChecked,
+                maxDepthReached: search.maxDepthReached,
+                hitStateLimit: false,
+                hitDepthLimit: search.hitDepthLimit,
+            })
+        },
+        .Some(current) => {
+            let nextHead = search.head + 1;
+            if (current.depth >= spec.maxDepth) {
+                let updated = ActionSearch {
+                    nodes: search.nodes,
+                    head: nextHead,
+                    visited: search.visited,
+                    statesExplored: search.statesExplored,
+                    transitionsChecked: search.transitionsChecked,
+                    maxDepthReached: search.maxDepthReached,
+                    hitDepthLimit: true,
+                };
+                actionBfs(ctx, spec, updated)
+            } else {
+                let steps = spec.steps;
+                let successors = steps(ctx, current.state);
+                let updated = ActionSearch {
+                    nodes: search.nodes,
+                    head: nextHead,
+                    visited: search.visited,
+                    statesExplored: search.statesExplored,
+                    transitionsChecked: search.transitionsChecked,
+                    maxDepthReached: search.maxDepthReached,
+                    hitDepthLimit: search.hitDepthLimit,
+                };
+                match (
+                    expandActions(
+                        ctx,
+                        spec,
+                        search.head,
+                        current,
+                        successors,
+                        0,
+                        updated,
+                    )
+                ) {
+                    .Continue(nextSearch) => actionBfs(ctx, spec, nextSearch),
+                    .Done(outcome) => outcome,
+                }
+            }
+        },
+    }
+}
+
+fn expandActions<State, Action, Key: Equal + Hash, C: Allocator>(
+    ctx: C,
+    spec: ActionSpec<State, Action, Key, C>,
+    parentIndex: Int,
+    current: ActionNode<State, Action>,
+    successors: [ActionStep<Action, State>],
+    at: Int,
+    search: ActionSearch<State, Action, Key>,
+): ActionStepOutcome<State, Action, Key> {
+    match (successors.get(at)) {
+        .None => .Continue(search),
+        .Some(step) => {
+            let checked = search.transitionsChecked + 1;
+            let nextDepth = current.depth + 1;
+            match (
+                firstActionStepFailure(
+                    spec.stepInvariants,
+                    current.state,
+                    step.action,
+                    step.state,
+                    0,
+                )
+            ) {
+                .Some(name) => {
+                    .Done(
+                        .Err(ActionViolation {
+                            kind: .StepInvariant,
+                            name: name,
+                            depth: nextDepth,
+                            trace: Trace {
+                                initial: spec.initialState,
+                                actions: actionTraceTo(ctx, search.nodes, parentIndex, [
+                                    step.action,
+                                ]),
+                            },
+                            states: actionStatesTo(ctx, search.nodes, parentIndex, [
+                                step.state,
+                            ]),
+                            statesExplored: search.statesExplored,
+                            transitionsChecked: checked,
+                        }),
+                    )
+                },
+                .None => {
+                    let stateKey = spec.stateKey;
+                    let key = stateKey(ctx, step.state);
+                    if (search.visited.has(key)) {
+                        let nextSearch = ActionSearch {
+                            nodes: search.nodes,
+                            head: search.head,
+                            visited: search.visited,
+                            statesExplored: search.statesExplored,
+                            transitionsChecked: checked,
+                            maxDepthReached: search.maxDepthReached,
+                            hitDepthLimit: search.hitDepthLimit,
+                        };
+                        expandActions(
+                            ctx,
+                            spec,
+                            parentIndex,
+                            current,
+                            successors,
+                            at + 1,
+                            nextSearch,
+                        )
+                    } else if (search.statesExplored >= spec.maxStates) {
+                        .Done(
+                            .Ok(Summary {
+                                statesExplored: search.statesExplored,
+                                transitionsChecked: checked,
+                                maxDepthReached: search.maxDepthReached,
+                                hitStateLimit: true,
+                                hitDepthLimit: search.hitDepthLimit,
+                            }),
+                        )
+                    } else {
+                        let explored = search.statesExplored + 1;
+                        let maxDepthReached = if (nextDepth > search.maxDepthReached) {
+                            nextDepth
+                        } else {
+                            search.maxDepthReached
+                        };
+                        match (firstInvariantFailure(spec.invariants, step.state, 0)) {
+                            .Some(name) => {
+                                .Done(
+                                    .Err(ActionViolation {
+                                        kind: .Invariant,
+                                        name: name,
+                                        depth: nextDepth,
+                                        trace: Trace {
+                                            initial: spec.initialState,
+                                            actions: actionTraceTo(
+                                                ctx,
+                                                search.nodes,
+                                                parentIndex,
+                                                [step.action],
+                                            ),
+                                        },
+                                        states: actionStatesTo(
+                                            ctx,
+                                            search.nodes,
+                                            parentIndex,
+                                            [step.state],
+                                        ),
+                                        statesExplored: explored,
+                                        transitionsChecked: checked,
+                                    }),
+                                )
+                            },
+                            .None => {
+                                let nodes = search
+                                    .nodes
+                                    .push(ctx, ActionNode {
+                                        state: step.state,
+                                        action: .Some(step.action),
+                                        parent: parentIndex,
+                                        depth: nextDepth,
+                                    });
+                                let visited = search.visited.insert(ctx, key);
+                                let nextSearch = ActionSearch {
+                                    nodes: nodes,
+                                    head: search.head,
+                                    visited: visited,
+                                    statesExplored: explored,
+                                    transitionsChecked: checked,
+                                    maxDepthReached: maxDepthReached,
+                                    hitDepthLimit: search.hitDepthLimit,
+                                };
+                                expandActions(
+                                    ctx,
+                                    spec,
+                                    parentIndex,
+                                    current,
+                                    successors,
+                                    at + 1,
+                                    nextSearch,
+                                )
+                            },
+                        }
+                    }
+                },
+            }
+        },
+    }
+}
+
+fn firstActionStepFailure<State, Action>(
+    stepInvariants: [(Str, fn(State, Action, State) => Bool)],
+    before: State,
+    action: Action,
+    after: State,
+    at: Int,
+): Option<Str> {
+    match (stepInvariants.get(at)) {
+        .None => .None,
+        .Some(entry) => {
+            let (name, check) = entry;
+            if (check(before, action, after)) {
+                firstActionStepFailure(stepInvariants, before, action, after, at + 1)
+            } else {
+                .Some(name)
+            }
+        },
+    }
+}
+
+fn actionTraceTo<State, Action, C: Allocator>(
+    ctx: C,
+    nodes: [ActionNode<State, Action>],
+    index: Int,
+    acc: [Action],
+): [Action] {
+    match (nodes.get(index)) {
+        .None => acc.reverse(ctx),
+        .Some(node) => {
+            let nextAcc = match (node.action) {
+                .None => acc,
+                .Some(a) => acc.push(ctx, a),
+            };
+            actionTraceTo(ctx, nodes, node.parent, nextAcc)
+        },
+    }
+}
+
+fn actionStatesTo<State, Action, C: Allocator>(
+    ctx: C,
+    nodes: [ActionNode<State, Action>],
+    index: Int,
+    acc: [State],
+): [State] {
+    match (nodes.get(index)) {
+        .None => acc.reverse(ctx),
+        .Some(node) => {
+            actionStatesTo(ctx, nodes, node.parent, acc.push(ctx, node.state))
+        },
+    }
+}
+
+// --- Trace replay and model conformance --------------------------------------
+
+/// Connects an implementation to trace replay: builds a fresh instance from
+/// `Init`, applies each `Action`, and projects its observable state `Obs`.
+export struct Implementation<Init, Impl, Action, Obs, C> {
+    export init: fn(C, Init) => Impl,
+    export apply: fn(C, Impl, Action) => Impl,
+    export observe: fn(C, Impl) => Obs,
+}
+
+/// An independent abstract model for checking implementation traces.
+///
+/// `initialStates` and `step` return all allowed model states. When multiple
+/// successors match an observation, all matching states stay in the active
+/// frontier until later observations rule them out. `isInternal` marks
+/// explicitly declared internal steps that leave the abstract model state
+/// unchanged.
+export struct Model<Init, Action, State, Key, Obs, C> {
+    export initialStates: fn(C, Init) => [State],
+    export step: fn(C, State, Action) => [State],
+    export stateKey: fn(C, State) => Key,
+    export observe: fn(C, State) => Obs,
+    export isInternal: fn(Action) => Bool,
+}
+
+/// Reusable adapter pairing an [`Implementation`] with an independent abstract
+/// [`Model`]. Accepts any [`Trace`], whether recorded by [`runActions`] or
+/// constructed outside the explorer.
+export struct TraceAdapter<Init, Impl, Action, ModelState, ModelKey, Obs, C> {
+    export implementation: Implementation<Init, Impl, Action, Obs, C>,
+    export model: Model<Init, Action, ModelState, ModelKey, Obs, C>,
+}
+
+derive Equal, Show for ReplaySummary;
+/// Counts from a trace conformance check where every step matched the abstract
+/// model.
+///
+/// Trace conformance checks only the observed execution in `trace`; it is not
+/// a proof for all possible executions.
+export struct ReplaySummary {
+    export stepsChecked: Int,
+    export internalSteps: Int,
+    export remainingCandidates: Int,
+    export maxCandidates: Int,
+}
+
+derive Equal, Show for TraceMismatch;
+/// The earliest step where the implementation's observed state disagreed with
+/// every active state of the abstract model.
+///
+/// `step` is `0` with `action: .None` for an initial-state mismatch, and
+/// `1`-based with `action: .Some(action)` for the `step`-th action in the
+/// trace. `allowed` lists every distinct observable state the model permitted
+/// at that step.
+export struct TraceMismatch<Action, Obs> {
+    export step: Int,
+    export action: Option<Action>,
+    export internalStep: Bool,
+    export observed: Obs,
+    export allowed: [Obs],
+}
+
+/// Replays `trace` against a fresh implementation and checks every observed
+/// step against the abstract model, failing the test via `core/testing/assert`
+/// on the earliest mismatch.
+///
+/// Checks only the observed execution in `trace`, distinct from a static proof
+/// for all possible executions.
+export fn assertTraceConforms<Init, Impl, Action, ModelState, ModelKey: Equal + Hash, Obs: Equal, C: Allocator>(
+    ctx: C,
+    adapter: TraceAdapter<Init, Impl, Action, ModelState, ModelKey, Obs, C>,
+    trace: Trace<Init, Action>,
+): () {
+    let _ = assert.ok(checkTrace(ctx, adapter, trace));
+    ()
+}
+
+/// [`assertTraceConforms`], returning [`ReplaySummary`] when every step matches
+/// the abstract model.
+export fn replayTrace<Init, Impl, Action, ModelState, ModelKey: Equal + Hash, Obs: Equal, C: Allocator>(
+    ctx: C,
+    adapter: TraceAdapter<Init, Impl, Action, ModelState, ModelKey, Obs, C>,
+    trace: Trace<Init, Action>,
+): ReplaySummary {
+    assert.ok(checkTrace(ctx, adapter, trace))
+}
+
+/// Replays `trace` against a fresh implementation and checks each observed
+/// step against the independent abstract model, returning `.Ok(ReplaySummary)`
+/// when every step conforms or `.Err(TraceMismatch)` on the earliest mismatch.
+export fn checkTrace<Init, Impl, Action, ModelState, ModelKey: Equal + Hash, Obs: Equal, C: Allocator>(
+    ctx: C,
+    adapter: TraceAdapter<Init, Impl, Action, ModelState, ModelKey, Obs, C>,
+    trace: Trace<Init, Action>,
+): Result<ReplaySummary, TraceMismatch<Action, Obs>> {
+    let initImpl = adapter.implementation.init;
+    let observeImpl = adapter.implementation.observe;
+    let initialModels = adapter.model.initialStates;
+    let modelKey = adapter.model.stateKey;
+    let observeModel = adapter.model.observe;
+
+    let impl0 = initImpl(ctx, trace.initial);
+    let obs0 = observeImpl(ctx, impl0);
+    let initialCandidates = dedupModels(
+        ctx,
+        initialModels(ctx, trace.initial),
+        modelKey,
+        0,
+        set.empty<ModelKey>(),
+        list.empty<ModelState>(),
+    );
+    let matching0 = filterMatchingModels(
+        ctx,
+        initialCandidates,
+        observeModel,
+        obs0,
+        0,
+        list.empty<ModelState>(),
+    );
+    if (matching0.isEmpty()) {
+        .Err(TraceMismatch {
+            step: 0,
+            action: .None,
+            internalStep: false,
+            observed: obs0,
+            allowed: collectAllowedObs(
+                ctx,
+                initialCandidates,
+                observeModel,
+                0,
+                list.empty<Obs>(),
+            ),
+        })
+    } else {
+        let initialCount = matching0.length();
+        replaySteps(ctx, adapter, trace.actions, 0, impl0, matching0, 0, initialCount)
+    }
+}
+
+fn replaySteps<Init, Impl, Action, ModelState, ModelKey: Equal + Hash, Obs: Equal, C: Allocator>(
+    ctx: C,
+    adapter: TraceAdapter<Init, Impl, Action, ModelState, ModelKey, Obs, C>,
+    actions: [Action],
+    at: Int,
+    currentImpl: Impl,
+    frontier: [ModelState],
+    internalSteps: Int,
+    maxCandidates: Int,
+): Result<ReplaySummary, TraceMismatch<Action, Obs>> {
+    match (actions.get(at)) {
+        .None => {
+            .Ok(ReplaySummary {
+                stepsChecked: at,
+                internalSteps: internalSteps,
+                remainingCandidates: frontier.length(),
+                maxCandidates: maxCandidates,
+            })
+        },
+        .Some(action) => {
+            let applyImpl = adapter.implementation.apply;
+            let observeImpl = adapter.implementation.observe;
+            let stepModel = adapter.model.step;
+            let modelKey = adapter.model.stateKey;
+            let observeModel = adapter.model.observe;
+            let isInternal = adapter.model.isInternal;
+
+            let nextImpl = applyImpl(ctx, currentImpl, action);
+            let observed = observeImpl(ctx, nextImpl);
+            let internal = isInternal(action);
+            let candidates = if (internal) {
+                frontier
+            } else {
+                expandFrontier(
+                    ctx,
+                    frontier,
+                    action,
+                    stepModel,
+                    modelKey,
+                    0,
+                    set.empty<ModelKey>(),
+                    list.empty<ModelState>(),
+                )
+            };
+            let matching = filterMatchingModels(
+                ctx,
+                candidates,
+                observeModel,
+                observed,
+                0,
+                list.empty<ModelState>(),
+            );
+            if (matching.isEmpty()) {
+                .Err(TraceMismatch {
+                    step: at + 1,
+                    action: .Some(action),
+                    internalStep: internal,
+                    observed: observed,
+                    allowed: collectAllowedObs(
+                        ctx,
+                        candidates,
+                        observeModel,
+                        0,
+                        list.empty<Obs>(),
+                    ),
+                })
+            } else {
+                let nextInternal = if (internal) {
+                    internalSteps + 1
+                } else {
+                    internalSteps
+                };
+                let count = matching.length();
+                let nextMax = if (count > maxCandidates) {
+                    count
+                } else {
+                    maxCandidates
+                };
+                replaySteps(
+                    ctx,
+                    adapter,
+                    actions,
+                    at + 1,
+                    nextImpl,
+                    matching,
+                    nextInternal,
+                    nextMax,
+                )
+            }
+        },
+    }
+}
+
+fn expandFrontier<Action, ModelState, ModelKey: Equal + Hash, C: Allocator>(
+    ctx: C,
+    frontier: [ModelState],
+    action: Action,
+    stepModel: fn(C, ModelState, Action) => [ModelState],
+    modelKey: fn(C, ModelState) => ModelKey,
+    at: Int,
+    seen: Set<ModelKey>,
+    acc: [ModelState],
+): [ModelState] {
+    match (frontier.get(at)) {
+        .None => acc,
+        .Some(modelState) => {
+            let nextStates = stepModel(ctx, modelState, action);
+            let (nextSeen, nextAcc) = appendUniqueModels(
+                ctx,
+                nextStates,
+                modelKey,
+                0,
+                seen,
+                acc,
+            );
+            expandFrontier(
+                ctx,
+                frontier,
+                action,
+                stepModel,
+                modelKey,
+                at + 1,
+                nextSeen,
+                nextAcc,
+            )
+        },
+    }
+}
+
+fn dedupModels<ModelState, ModelKey: Equal + Hash, C: Allocator>(
+    ctx: C,
+    states: [ModelState],
+    modelKey: fn(C, ModelState) => ModelKey,
+    at: Int,
+    seen: Set<ModelKey>,
+    acc: [ModelState],
+): [ModelState] {
+    let (_, unique) = appendUniqueModels(ctx, states, modelKey, at, seen, acc);
+    unique
+}
+
+fn appendUniqueModels<ModelState, ModelKey: Equal + Hash, C: Allocator>(
+    ctx: C,
+    states: [ModelState],
+    modelKey: fn(C, ModelState) => ModelKey,
+    at: Int,
+    seen: Set<ModelKey>,
+    acc: [ModelState],
+): (Set<ModelKey>, [ModelState]) {
+    match (states.get(at)) {
+        .None => (seen, acc),
+        .Some(state) => {
+            let key = modelKey(ctx, state);
+            if (seen.has(key)) {
+                appendUniqueModels(ctx, states, modelKey, at + 1, seen, acc)
+            } else {
+                appendUniqueModels(
+                    ctx,
+                    states,
+                    modelKey,
+                    at + 1,
+                    seen.insert(ctx, key),
+                    acc.push(ctx, state),
+                )
+            }
+        },
+    }
+}
+
+fn filterMatchingModels<ModelState, Obs: Equal, C: Allocator>(
+    ctx: C,
+    candidates: [ModelState],
+    observeModel: fn(C, ModelState) => Obs,
+    observed: Obs,
+    at: Int,
+    acc: [ModelState],
+): [ModelState] {
+    match (candidates.get(at)) {
+        .None => acc,
+        .Some(state) => {
+            let nextAcc = if (observeModel(ctx, state) == observed) {
+                acc.push(ctx, state)
+            } else {
+                acc
+            };
+            filterMatchingModels(
+                ctx,
+                candidates,
+                observeModel,
+                observed,
+                at + 1,
+                nextAcc,
+            )
+        },
+    }
+}
+
+fn collectAllowedObs<ModelState, Obs: Equal, C: Allocator>(
+    ctx: C,
+    candidates: [ModelState],
+    observeModel: fn(C, ModelState) => Obs,
+    at: Int,
+    acc: [Obs],
+): [Obs] {
+    match (candidates.get(at)) {
+        .None => acc,
+        .Some(state) => {
+            let obs = observeModel(ctx, state);
+            let nextAcc = if (acc.contains(obs)) { acc } else { acc.push(ctx, obs) };
+            collectAllowedObs(ctx, candidates, observeModel, at + 1, nextAcc)
+        },
     }
 }

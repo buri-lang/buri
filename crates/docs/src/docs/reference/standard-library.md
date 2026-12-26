@@ -164,7 +164,7 @@ See [testing](./build/testing.md) and [platforms](./build/platforms.md) for host
 | [`web/timezone/testing`](../../../../stdlib/src/compiler/standard_library/sources/web_timezone_testing.buri) | Test sources only | `TestTimeZone` double with fixed offsets or custom rules. |
 | [`core/testing/assert`](../../../../stdlib/src/compiler/standard_library/sources/assert.buri) | Test sources only | Rich value, collection, ordering, float, and `Result`/`Option` assertions. |
 | [`core/testing/check`](../../../../stdlib/src/compiler/standard_library/sources/check.buri) | Test sources only | Fixed-seed property testing (`forAll`, `forAllCtx`) over `core/random`'s `Generator`. |
-| [`core/testing/statemachine`](../../../../stdlib/src/compiler/standard_library/sources/statemachine.buri) | Test sources only | Bounded BFS state-space exploration (`explore`, `exploreSummary`, `run`, `exploreExhaustive`, `exploreExhaustiveSummary`, `runExhaustive`) with state and transition invariants. |
+| [`core/testing/statemachine`](../../../../stdlib/src/compiler/standard_library/sources/statemachine.buri) | Test sources only | Bounded BFS state-space exploration (`explore`, `exploreExhaustive`, `exploreActions`, `run`) and trace conformance (`assertTraceConforms`, `replayTrace`, `checkTrace`). |
 | [`core/platforms/testing/state`](../../../../stdlib/src/compiler/standard_library/sources/platforms_testing_state.buri) | `platform/effect/.../testing` only | Atomic `State<T>` cell (`new`, `read`, `update`) for building custom effect test doubles. |
 
 ## What is deliberately not here
