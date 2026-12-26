@@ -4544,6 +4544,56 @@ export fn stdlibUnfoldSkip(s: Str): Str
 "#,
             "verification-failed",
         ),
+        (
+            "lemma-parser-recovery-depth",
+            r#"export fn broken( { lemma }
+lemma recovered(): () { () }
+"#,
+            "error",
+        ),
+        (
+            "domain-tdiv-nonpos-denom",
+            r#"export fn badDiv(a: Int, b: Int): Int
+    requires (a >= 0 && b >= 0)
+    ensures (a / b >= 0)
+{
+    0
+}
+"#,
+            "verification-failed",
+        ),
+        (
+            "split-depth-exhausted-bool-eq-and-neg",
+            r#"from "core/set" import { Set };
+from "platform/effect" import { Allocator };
+
+export fn deepBoolEq<C: Allocator>(
+    ctx: C,
+    s: Set<Int>,
+    t: Set<Int>,
+    k: Int,
+    a: Int,
+    b: Int,
+    c: Int,
+    d: Int,
+    e: Int,
+    f: Int,
+    g: Int,
+): Set<Int>
+    ensures (return.has(k) == t.has(k))
+    ensures (!return.has(k))
+{
+    let s1 = s.insert(ctx, a);
+    let s2 = s1.insert(ctx, b);
+    let s3 = s2.insert(ctx, c);
+    let s4 = s3.insert(ctx, d);
+    let s5 = s4.insert(ctx, e);
+    let s6 = s5.insert(ctx, f);
+    s6.insert(ctx, g)
+}
+"#,
+            "verification-failed",
+        ),
     ];
 
     for (label, src, expected) in neg_cases {

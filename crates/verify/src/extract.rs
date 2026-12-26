@@ -706,9 +706,7 @@ impl<'a> FnVerifier<'a> {
                     let t1 = self.app(AppKey::EnumVariant(*c1, *var1), args1.clone());
                     let t2 = self.app(AppKey::EnumVariant(*c2, *var2), args2.clone());
                     ps.state.assume(Fact::Ne(t1, t2));
-                    if ps.state.is_unreachable() {
-                        return;
-                    }
+                    return;
                 } else {
                     // Constructor injectivity: C(a1, ...) == C(b1, ...) => a1 == b1, ...
                     for (a, b) in args1.iter().zip(args2.iter()) {
