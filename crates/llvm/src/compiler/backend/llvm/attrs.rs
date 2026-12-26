@@ -171,6 +171,7 @@ use crate::compiler::middle::layout::Scalar;
 // The `memory(...)` encoding hazard
 // ---------------------------------------------------------------------------
 
+pub use buri_kernel::llvm_attrs::Observed;
 /// One location in LLVM's `MemoryEffects` bitmask.
 ///
 /// **The location list has changed twice in versions this project could
@@ -196,130 +197,16 @@ use crate::compiler::middle::layout::Scalar;
 /// *default* location is not. So [`MemoryEffects::everything`] is the one
 /// function that has to move on a version bump, and nothing anywhere else in
 /// this backend writes a literal.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Location {
-    ArgMem = 0,
-    InaccessibleMem = 1,
-    /// Present from LLVM 21. Named so that the count below is a list rather
-    /// than a number somebody has to re-derive.
-    ErrnoMem = 2,
-    Other = 3,
-}
+use buri_kernel::llvm_attrs::{
+    compute_func_attrs, compute_raw_memory_effects, narrow_memory_effects, Location, MemoryEffects,
+    ModRef, Purity as KernelPurity,
+};
 
-/// `NoModRef`, `Ref`, `Mod`, `ModRef` — LLVM's `ModRefInfo`, unchanged since
-/// the attribute was introduced.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum ModRef {
-    None = 0,
-    Ref = 1,
-    Mod = 2,
-    RefMod = 3,
-}
-
-/// A `memory(...)` bitmask under construction.
-#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
-struct MemoryEffects(u64);
-
-impl MemoryEffects {
-    /// Every location, at `ModRef` — the default a function with no `memory`
-    /// attribute already has, spelled explicitly for the one caller that wants
-    /// to say so.
-    fn everything() -> MemoryEffects {
-        MemoryEffects::default()
-            .with(Location::ArgMem, ModRef::RefMod)
-            .with(Location::InaccessibleMem, ModRef::RefMod)
-            .with(Location::ErrnoMem, ModRef::RefMod)
-            .with(Location::Other, ModRef::RefMod)
-    }
-
-    /// `memory(none)`: reads nothing, writes nothing. Zero in every LLVM
-    /// version, which is why it is the one form that can be trusted across a
-    /// bump.
-    fn none() -> MemoryEffects {
-        MemoryEffects(0)
-    }
-
-    /// `memory(argmem: read)` — reads the heap through its parameters and
-    /// nothing else. Every `[T]`, `Str` and struct pointer.
-    fn arg_read() -> MemoryEffects {
-        MemoryEffects::default().with(Location::ArgMem, ModRef::Ref)
-    }
-
-    /// `memory(argmem: readwrite)` — the same, plus the reference-count store
-    /// at `p - 16` for a `p` the parameter list supplied. See the module
-    /// header: the count is argument memory, and `read` has no carve-out for a
-    /// write nothing can observe.
-    fn arg_readwrite() -> MemoryEffects {
-        MemoryEffects::default().with(Location::ArgMem, ModRef::RefMod)
-    }
-
-    /// Adds `inaccessiblemem: write`: the function may write somewhere the
-    /// caller cannot observe except by not returning. That is what an abort
-    /// is.
-    fn and_may_abort(self) -> MemoryEffects {
-        self.with(Location::InaccessibleMem, ModRef::Mod)
-    }
-
-    /// The allocator's own effects, which are three locations and not one.
-    ///
-    /// `inaccessiblemem: readwrite` alone is not enough. Two things are
-    /// missing from that, and both are checkable against LLVM's own inference
-    /// — `opt -passes=function-attrs` on `%p = call noalias ptr @alloc(...)` /
-    /// `store ..., ptr %p` answers
-    /// `memory(write, argmem: none, inaccessiblemem: readwrite)`:
-    ///
-    ///  * **The default location, at `Mod`.** Every allocation this backend
-    ///    emits is followed by the stores that initialize the block —
-    ///    `make_array`'s elements, `make_closure`'s environment,
-    ///    `concat`'s two `memcpy`s. LangRef's `inaccessiblemem` covers memory
-    ///    "not accessible by the current module", and the parenthetical that
-    ///    excuses an allocator handing back newly accessible memory excuses the
-    ///    *allocator*, not its caller. Once `buri_rt_alloc` has returned, the
-    ///    block is ordinary program memory and it is not argument memory, so it
-    ///    is the default location. LLVM does not apply its function-local
-    ///    carve-out either, because the block escapes through the return.
-    ///  * **`errnomem`, at `ModRef`.** The allocator is `malloc` underneath and
-    ///    `malloc` sets `errno`.
-    fn and_allocates(self) -> MemoryEffects {
-        self.with(Location::InaccessibleMem, ModRef::RefMod)
-            .with(Location::ErrnoMem, ModRef::RefMod)
-            .with(Location::Other, ModRef::Mod)
-    }
-
-    /// Adds the default location at these bits: a reference count adjusted
-    /// through a pointer that is not based on a parameter, or an element read
-    /// out of a block this function allocated. See [`Observed::writes_far`].
-    fn and_far(self, read: bool, write: bool) -> MemoryEffects {
-        let mut out = self;
-        if read {
-            out = out.with(Location::Other, ModRef::Ref);
-        }
-        if write {
-            out = out.with(Location::Other, ModRef::Mod);
-        }
-        out
-    }
-
-    fn with(self, loc: Location, mr: ModRef) -> MemoryEffects {
-        let shift = (loc as u32).saturating_mul(2);
-        let mask = (mr as u64) << shift;
-        MemoryEffects(self.0 | mask)
-    }
-
-    /// Sets one location back to `NoModRef`, keeping the rest.
-    fn without(self, loc: Location) -> MemoryEffects {
-        let shift = (loc as u32).saturating_mul(2);
-        let mask = (ModRef::RefMod as u64) << shift;
-        let keep = (ModRef::None as u64) << shift;
-        MemoryEffects((self.0 & !mask) | keep)
-    }
-
-    pub fn bits(self) -> u64 {
-        self.0
-    }
-
-    fn is_everything(self) -> bool {
-        self == MemoryEffects::everything()
+fn kernel_purity(purity: ir::Purity) -> KernelPurity {
+    match purity {
+        ir::Purity::Pure => KernelPurity::Pure,
+        ir::Purity::Allocating => KernelPurity::Allocating,
+        ir::Purity::Effectful => KernelPurity::Effectful,
     }
 }
 
@@ -397,211 +284,34 @@ pub fn frames(module: &inkwell::module::Module<'_>, triple: &str) {
 // Emission
 // ---------------------------------------------------------------------------
 
-/// What this backend decided a function's effects are, which is the middle
-/// end's answer narrowed by what was actually emitted.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Observed {
-    /// The backend emitted a call into `cli/runtime` or an open-coded
-    /// allocation. `rc.rs` only raises `Allocating` for `Array` and `Template`
-    /// (`rc.rs:811-813`), so a struct literal that allocates would otherwise
-    /// keep `memory(none)`.
-    pub allocates: bool,
-    /// The backend emitted an abort, a division that can abort, or a call to
-    /// something that can. This is `Facts::can_abort` ORed with what emission
-    /// found, because `rc.rs:800` raises purity for an inline intrinsic and
-    /// never raises `aborts`.
-    pub aborts: bool,
-    /// The backend emitted a call whose callee's effects it does not know —
-    /// an indirect call, or a runtime entry with a capability behind it.
-    pub opaque: bool,
-    /// The backend emitted a store to memory **based on** a pointer parameter,
-    /// in LangRef's *Pointer Aliasing Rules* sense: an `incref`/`decref` of a
-    /// value that is one of this function's parameters — the count lives at a
-    /// `getelementptr` from it — or the in-place append into a
-    /// block a parameter points into.
-    ///
-    /// Takes `readonly` off every pointer parameter and raises `argmem` from
-    /// `Ref` to `ModRef`. See the module header for why the write being
-    /// unobservable to a Buri caller does not make the attribute true.
-    pub writes_args: bool,
-    /// The backend emitted a *read* of memory that is neither argument memory
-    /// nor the allocator's: the count of a value this function did not receive
-    /// as a parameter, or an element of a block it allocated itself.
-    pub reads_far: bool,
-    /// The same, for a store. A reference-count write through a pointer that
-    /// is *not* based on a parameter — a count reached through a load, which
-    /// LangRef's "based on" relation does not follow, or a block a callee
-    /// returned. Such a store is neither `argmem` nor `inaccessiblemem`, so
-    /// only the *default* location describes it.
-    pub writes_far: bool,
-    /// This backend has **not proven that the function returns**: the emitted
-    /// body has a cycle in its control-flow graph, or the call graph has one
-    /// this function can reach — itself included.
-    ///
-    /// The bit `willreturn`, `mustprogress` and `speculatable` are gated on.
-    /// See the module header: purity says a function performs no observable
-    /// effect and says nothing whatever about whether it comes back, and a
-    /// `willreturn` claimed of a recursion is a licence to speculate the
-    /// recursive call.
-    ///
-    /// `emit::observe` is where it comes from, and it is the one bit there
-    /// whose seeds cannot be a local scan: a least fixpoint that starts every
-    /// function optimistic converges on "proven" for a function whose only
-    /// unproven callee is itself. `emit::reaches_a_cycle` seeds it.
-    pub may_diverge: bool,
-    /// The function can reach a cycle in the **call graph** — it recurses, or
-    /// calls something that does. `may_diverge` without its loops.
-    ///
-    /// Every call to such a function is `notail`, which is what keeps a
-    /// recursion a recursion. LLVM's `tailcallelim` otherwise turns
-    /// `1 + deep(n + 1)` into a loop with an accumulator, and that loop is not
-    /// the program: the recursion runs out of stack and aborts (SPEC 8.3,
-    /// 6.9), while the loop runs forever, or, with an exit only wrapping
-    /// arithmetic reaches, is solved in closed form and answers `-1`. A tail
-    /// call that recurses never gets here, because `middle::tail_calls` has
-    /// already made it a loop of its own.
-    pub recurses: bool,
-}
-
-impl Observed {
-    pub fn clean() -> Observed {
-        Observed {
-            allocates: false,
-            aborts: false,
-            opaque: false,
-            writes_args: false,
-            reads_far: false,
-            writes_far: false,
-            may_diverge: false,
-            recurses: false,
-        }
-    }
-
-    /// Everything, which is what a callee this compilation cannot see is
-    /// assumed to do — the direction that costs performance and cannot be
-    /// wrong.
-    ///
-    /// `writes_args` is part of "everything" and is the reason it has to be:
-    /// `buri_rt_list_push` writes past the end of the block it is handed when
-    /// it observes a count of 1 (`cli/runtime/list.rs`'s `append_dest`), and
-    /// the block is routinely the caller's parameter.
-    pub fn opaque() -> Observed {
-        Observed {
-            allocates: true,
-            aborts: true,
-            opaque: true,
-            writes_args: true,
-            reads_far: true,
-            writes_far: true,
-            may_diverge: true,
-            // A runtime import is not defined in the module, so LLVM can
-            // neither inline it nor turn a call to it into a loop.
-            recurses: false,
-        }
-    }
-
-    /// Widens `self` by everything `other` found — the one direction this
-    /// lattice moves.
-    pub fn join(&mut self, other: Observed) {
-        self.allocates |= other.allocates;
-        self.aborts |= other.aborts;
-        self.opaque |= other.opaque;
-        self.writes_args |= other.writes_args;
-        self.reads_far |= other.reads_far;
-        self.writes_far |= other.writes_far;
-        self.may_diverge |= other.may_diverge;
-        self.recurses |= other.recurses;
-    }
-}
-
 /// The `memory(...)` bits for one function.
 ///
-/// The whole effect-to-attribute table, in one expression, with the
-/// module header's correction applied: `Purity::Pure` is only `memory(none)`
-/// when nothing can abort.
+/// Directly delegates to the Hax-verified `buri_kernel::llvm_attrs` kernel.
+#[cfg_attr(not(test), allow(dead_code))]
 fn memory_effects(facts: &ir::Facts, observed: Observed) -> MemoryEffects {
-    if observed.opaque {
-        return MemoryEffects::everything();
-    }
-    // `rc-counts`: every count also writes a runtime counter.
     #[cfg(feature = "rc-counts")]
-    if super::target::rc_counts() {
-        return MemoryEffects::everything();
-    }
-    let aborts = facts.can_abort || observed.aborts;
-    let allocates = observed.allocates || matches!(facts.purity, ir::Purity::Allocating);
-    let base = match facts.purity {
-        ir::Purity::Effectful => return MemoryEffects::everything(),
-        // "Reads no heap through a parameter" is not a fact the middle end
-        // computes, so the honest floor for a pure function that takes a
-        // pointer is `argmem: read`; a function with no pointer parameter at
-        // all is narrowed to `none` by `narrow_for_params`. A function that
-        // adjusts a count in a parameter's block writes that memory, so its
-        // floor is `argmem: readwrite`.
-        ir::Purity::Pure | ir::Purity::Allocating => {
-            if observed.writes_args {
-                MemoryEffects::arg_readwrite()
-            } else {
-                MemoryEffects::arg_read()
-            }
-        }
-    };
-    let base = if allocates {
-        base.and_allocates()
-    } else {
-        base
-    };
-    // The default location, for a count adjusted through a pointer that is not
-    // based on a parameter and for an element read out of a block this function
-    // allocated. Naming it at `ModRef` *is* `memory(readwrite)`, and
-    // [`memory`] declines to write the default out — so this is the one row
-    // that gives the attribute up entirely, which is what it costs to be true.
-    let base = base.and_far(observed.reads_far, observed.writes_far);
-    if aborts {
-        base.and_may_abort()
-    } else {
-        base
-    }
+    let rc_counts = super::target::rc_counts();
+    #[cfg(not(feature = "rc-counts"))]
+    let rc_counts = false;
+    compute_raw_memory_effects(
+        kernel_purity(facts.purity),
+        facts.can_abort,
+        observed,
+        rc_counts,
+    )
 }
 
 /// Narrows `argmem` away where there is no argument memory to read: a function
 /// whose parameters are all scalars cannot read the heap through one.
-///
-/// A [`SlotTy::Blob`] counts as argument memory even though it is an integer.
-/// It is a tagged enum's payload area (`repr.rs`), a `Result<Str, E>` keeps its
-/// `Str`'s three words inside one, and the `inttoptr` that gets them back out
-/// is *based on* the parameter by LangRef's Pointer Aliasing Rules — "a pointer
-/// value formed by an `inttoptr` is based on all pointer values that contribute
-/// to the computation of the pointer's value". So a blob parameter is a pointer
-/// parameter wearing an integer's type, and the only signature this narrows to
-/// `memory(none)` is one that is genuinely all-scalar.
+#[cfg_attr(not(test), allow(dead_code))]
 fn narrow_for_params(effects: MemoryEffects, params: &[Slot]) -> MemoryEffects {
     let reaches_memory = params
         .iter()
         .any(|s| s.ty.is_pointer() || matches!(s.ty, SlotTy::Blob(_)));
-    if effects.is_everything() || reaches_memory {
-        effects
-    } else {
-        // Clear the `ArgMem` field and keep the rest — through the same
-        // location table, so the encoding hazard has no second spelling here
-        // either.
-        effects.without(Location::ArgMem)
-    }
+    narrow_memory_effects(effects, reaches_memory, false)
 }
 
 /// Applies the whole discipline to one function.
-///
-/// `sig.params` is the flattened parameter list — one entry per LLVM parameter
-/// after the `sret` one, which is what makes `readonly`, `nonnull` and `align`
-/// per-*slot* facts rather than per-Buri-parameter ones.
-///
-/// **A value held in memory moves the far half of the table.** Its fields are
-/// *loaded* from the parameter, and LangRef's argument memory is what is
-/// reached through pointers *based on* one — a pointer loaded out of it is not.
-/// So a count or a string reached through such a parameter is the default
-/// location, which `observe` cannot see because it reads the IR and not the
-/// representation, and the widening is made here, where both are known. A
-/// result written through `sret` is a write to argument memory.
 pub fn decorate(
     ctx: &Context,
     f: FunctionValue<'_>,
@@ -610,51 +320,48 @@ pub fn decorate(
     sig: &Machine,
     heap_align: u32,
 ) {
-    let mut observed = observed;
-    if sig.indirect.iter().any(|i| *i) {
-        observed.reads_far = true;
-        observed.writes_far |= observed.writes_args;
+    let has_indirect = sig.indirect.iter().any(|i| *i);
+    let has_sret = sig.sret.is_some();
+    let reaches_arg_memory = sig
+        .params
+        .iter()
+        .any(|s| s.ty.is_pointer() || matches!(s.ty, SlotTy::Blob(_)));
+    #[cfg(feature = "rc-counts")]
+    let rc_counts = super::target::rc_counts();
+    #[cfg(not(feature = "rc-counts"))]
+    let rc_counts = false;
+
+    let mut adjusted = observed;
+    if has_indirect {
+        adjusted.reads_far = true;
+        adjusted.writes_far |= adjusted.writes_args;
     }
-    if sig.sret.is_some() {
-        observed.writes_args = true;
+    if has_sret {
+        adjusted.writes_args = true;
     }
 
-    // `nounwind` on every function, on every backend. The single most valuable
-    // attribute here and it costs no analysis: the language has no `throw`, no
-    // unwinding `panic` and no `catch` (SPEC 6.9). LLVM without it has to
-    // assume every call is a potential unwind edge.
+    let derived = compute_func_attrs(
+        kernel_purity(facts.purity),
+        facts.can_abort,
+        observed,
+        has_indirect,
+        reaches_arg_memory,
+        has_sret,
+        rc_counts,
+    );
+
+    // `nounwind` on every function, on every backend.
     enum_attr(ctx, f, known().nounwind, 0);
+    memory(ctx, f, derived.memory);
 
-    // The `sret` pointer is argument memory the function writes, so a
-    // signature with one is never narrowed to having none.
-    let effects = memory_effects(facts, observed);
-    let effects = if sig.sret.is_some() {
-        effects
-    } else {
-        narrow_for_params(effects, &sig.params)
-    };
-    memory(ctx, f, effects);
-
-    // `willreturn` and `mustprogress` follow one fact — that the function
-    // **returns** — and the module header is the argument for why purity is
-    // not that fact. Three of the four conjuncts answer a different way of not
-    // returning: an abort leaves through `_exit`, an opaque callee may do
-    // anything at all, and a cycle may run forever. `Purity::Pure` is the
-    // fourth and is on top of them because `speculatable` needs it and because
-    // an effectful function has nothing to gain from either attribute.
-    let terminates = matches!(facts.purity, ir::Purity::Pure)
-        && !facts.can_abort
-        && !observed.aborts
-        && !observed.opaque
-        && !observed.may_diverge;
-    if terminates {
+    if derived.willreturn {
         enum_attr(ctx, f, known().willreturn, 0);
+    }
+    if derived.mustprogress {
         enum_attr(ctx, f, known().mustprogress, 0);
-        if effects == MemoryEffects::none() {
-            // `memory(none)` + `willreturn` + `nounwind`: a call may be
-            // hoisted above a branch.
-            enum_attr(ctx, f, known().speculatable, 0);
-        }
+    }
+    if derived.speculatable {
+        enum_attr(ctx, f, known().speculatable, 0);
     }
 
     // `nofree` is deliberately *not* set: `decref` frees.
@@ -667,13 +374,10 @@ pub fn decorate(
     for (i, slot) in sig.params.iter().enumerate() {
         let loc = AttributeLoc::Param(first.saturating_add(i as u32));
         if sig.indirect.get(i).copied().unwrap_or(false) {
-            // The value's own bytes, which nothing writes: values are
-            // immutable. Not `align 16`: a field of a value in memory is
-            // passed as its address inside the value.
             enum_attr_at(ctx, f, loc, known().readonly, 0);
             continue;
         }
-        decorate_param(ctx, f, loc, *slot, heap_align, observed);
+        decorate_param(ctx, f, loc, *slot, heap_align, adjusted);
     }
     // A pointer return is a freshly allocated block on every path that
     // produces one — every allocating runtime entry returns a block nothing

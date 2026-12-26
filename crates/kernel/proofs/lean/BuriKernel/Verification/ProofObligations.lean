@@ -6,6 +6,12 @@ import BuriKernel.Verification.DecisionSpec
 import BuriKernel.Verification.DecisionProofs
 import BuriKernel.Verification.RcIrSpec
 import BuriKernel.Verification.RcIrProofs
+import BuriKernel.Verification.LayoutSpec
+import BuriKernel.Verification.LayoutProofs
+import BuriKernel.Verification.LlvmAttrsSpec
+import BuriKernel.Verification.LlvmAttrsProofs
+import BuriKernel.Verification.AsmArm64Spec
+import BuriKernel.Verification.AsmArm64Proofs
 
 /-!
 # Proof Obligations for `buri-kernel`
