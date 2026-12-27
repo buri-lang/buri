@@ -1283,9 +1283,12 @@ fn main_build_caches_make_room_before_they_are_saved() {
 #[test]
 fn main_caches_fit_in_githubs_ten_gigabytes() {
     // (key prefix, MB for all of that cache's keys together)
-    let budget: [(&str, u32); 6] = [
+    let budget: [(&str, u32); 7] = [
         // Linux-X64 2190, Linux-ARM64 1930, macOS-ARM64 600.
         ("buri-build-", 4750),
+        // Lean `.lake` build caches for `formal/` and `crates/kernel/proofs/lean/`
+        // (Linux-X64; update after the first main save measures it).
+        ("lean-lake-", 200),
         ("proto-conformance-runner-", 16),
         // The nightly's lld, on three targets.
         ("linker-", 131),
@@ -1406,6 +1409,56 @@ fn the_lean_job_takes_lean_from_the_flake() {
             "ci.yml's `lean` job mentions `{fetch}`; take Lean from the flake instead:\n{lean}"
         );
     }
+}
+
+/// **The `lean` job reuses `.lake` across runs, and main saves it.**
+///
+/// Rebuilding `formal/` and all Hax-extracted `BuriKernel` proofs from scratch
+/// re-checks every unchanged module on every run. `lean` restores `.lake` from
+/// main's cache before building, uploads it on a pull request miss so `cache`
+/// saves it when the tree lands on main, and saves directly only on main.
+#[test]
+fn the_lean_job_reuses_the_lake_cache() {
+    let jobs = jobs(&workflow());
+    let lean = &jobs["lean"];
+    let lean_code: String = lean
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let restore = lean_code.find("uses: actions/cache/restore@");
+    let build = lean_code.find("lake build");
+    assert!(
+        matches!((restore, build), (Some(r), Some(b)) if r < b),
+        "ci.yml's `lean` job does not restore `.lake` before `lake build`:\n{lean}"
+    );
+    for want in [
+        "formal/.lake",
+        "crates/kernel/proofs/lean/.lake",
+        "key: lean-lake-Linux-X64-",
+        "restore-keys: lean-lake-Linux-X64-",
+        "name: buri-lean-lake",
+    ] {
+        assert!(
+            lean.contains(want),
+            "ci.yml's `lean` job lacks `{want}`:\n{lean}"
+        );
+    }
+    let cache = &jobs["cache"];
+    let lean_stage = cache
+        .find("name: Stage Lean .lake")
+        .unwrap_or_else(|| panic!("ci.yml's `cache` job does not stage Lean `.lake`:\n{cache}"));
+    let lean_section = &cache[lean_stage..];
+    let delete = lean_section.find("gh cache delete");
+    let save = lean_section.find("actions/cache/save");
+    assert!(
+        matches!((delete, save), (Some(d), Some(s)) if d < s),
+        "ci.yml's `cache` job saves Lean `.lake` before deleting older ones:\n{lean_section}"
+    );
+    assert!(
+        cache.contains("buri-lean-lake") && lean_section.contains("key: lean-lake-Linux-X64-"),
+        "ci.yml's `cache` job does not download and save `buri-lean-lake`:\n{cache}"
+    );
 }
 
 /// **The nightly packages a build tree it can't write to.**
