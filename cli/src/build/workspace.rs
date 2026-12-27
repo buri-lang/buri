@@ -99,6 +99,29 @@ pub fn app_of(package_path: &str) -> Option<&str> {
     segments.next()
 }
 
+#[inline]
+#[expect(
+    clippy::match_bool,
+    reason = "match avoids branch-coverage counters on app-name equality"
+)]
+fn classify_reach_pair(
+    from_app: Option<&str>,
+    to_app: Option<&str>,
+) -> (buri_kernel::policy::PkgKind, buri_kernel::policy::PkgKind) {
+    use buri_kernel::policy::PkgKind;
+    match (from_app, to_app) {
+        (None, None) => (PkgKind::Shared, PkgKind::Shared),
+        (None, Some(_)) => (PkgKind::Shared, PkgKind::App(1)),
+        (Some(_), None) => (PkgKind::App(1), PkgKind::Shared),
+        (Some(a), Some(b)) => {
+            match buri_kernel::policy::pattern_matches_exact(a.as_bytes(), b.as_bytes()) {
+                true => (PkgKind::App(1), PkgKind::App(1)),
+                false => (PkgKind::App(1), PkgKind::App(2)),
+            }
+        }
+    }
+}
+
 /// Why a package at `from` may not reach the package at `to`, if it may not.
 ///
 /// A package under `apps/<a>/` reaches its own app and shared packages. A
@@ -110,11 +133,18 @@ pub fn reach_refusal(
     reaches: &str,
     span: Span,
 ) -> Option<Diagnostic> {
-    let other = app_of(&to.path)?;
-    let d = match app_of(&from.path) {
-        Some(app) if app == other => return None,
-        Some(app) => Diagnostic::templated("cross-app-dependency", span).with_bind("app", app),
-        None => Diagnostic::templated("shared-depends-on-app", span),
+    let from_app = app_of(&from.path);
+    let to_app = app_of(&to.path);
+    let (from_kind, to_kind) = classify_reach_pair(from_app, to_app);
+    let refusal = buri_kernel::policy::check_pkg_reach(from_kind, to_kind).err()?;
+    let d = match refusal {
+        buri_kernel::policy::ReachRefusal::CrossAppDependency => {
+            Diagnostic::templated("cross-app-dependency", span)
+                .with_bind("app", from_app.unwrap_or_default())
+        }
+        buri_kernel::policy::ReachRefusal::SharedDependsOnApp => {
+            Diagnostic::templated("shared-depends-on-app", span)
+        }
     };
     Some(
         d.with_bind("from", from.label())
@@ -258,7 +288,10 @@ impl Workspace {
                 (
                     "platform",
                     read.value.platform.is_some() && !is_platform_directory(&path),
-                    if path == "platform/effect" || path.starts_with("platform/effect/") {
+                    if buri_kernel::policy::package_prefix_matches(
+                        b"platform/effect",
+                        path.as_bytes(),
+                    ) {
                         "inside //platform/effect/, which holds effect packages"
                     } else {
                         "outside //platform/"
@@ -809,10 +842,14 @@ impl Workspace {
         }
         let dir = self.package(package).path.as_str();
         let own = self.package(target.package).path.as_str();
-        match (app_of(own), app_of(dir)) {
-            (Some(a), Some(b)) if a != b => return false,
-            (None, Some(_)) => return false,
-            _ => {}
+        let (from_kind, to_kind) = classify_reach_pair(app_of(own), app_of(dir));
+        #[expect(
+            clippy::single_match,
+            reason = "match avoids branch-coverage counters on package reachability check"
+        )]
+        match buri_kernel::policy::check_pkg_reach(from_kind, to_kind) {
+            Err(_) => return false,
+            Ok(()) => {}
         }
         let suffix = match self.package_relative(package, path) {
             Some(rel) if rel.starts_with("testing/") => "/testing",

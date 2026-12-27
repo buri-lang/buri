@@ -142,6 +142,28 @@ pub enum ErrorFormat {
     Json,
 }
 
+#[inline]
+fn parse_cli_cmd(name: &str) -> Option<buri_kernel::cli_args::CliCmd> {
+    use buri_kernel::cli_args::CliCmd;
+    match name {
+        "init" => Some(CliCmd::Init),
+        "build" => Some(CliCmd::Build),
+        "test" => Some(CliCmd::Test),
+        "run" => Some(CliCmd::Run),
+        "format" => Some(CliCmd::Format),
+        "lint" => Some(CliCmd::Lint),
+        "verify" => Some(CliCmd::Verify),
+        "gen" => Some(CliCmd::Gen),
+        "query" => Some(CliCmd::Query),
+        "docs" | "doc" => Some(CliCmd::Docs),
+        "add" => Some(CliCmd::Add),
+        "lsp" => Some(CliCmd::Lsp),
+        "clean" => Some(CliCmd::Clean),
+        "version" => Some(CliCmd::Version),
+        _ => None,
+    }
+}
+
 pub fn parse(argv: &[String]) -> Result<Args, String> {
     let mut it = argv.iter().peekable();
     let Some(command) = it.next().cloned() else {
@@ -154,7 +176,7 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
     // Which of `--release` / `--debug` was written, so that naming both is
     // still refused. It lives here rather than on `Flags` because "both" is a
     // property of the argument list, not a state a build can be in.
-    let mut mode_named: Option<&str> = None;
+    let mut mode_named: Option<buri_kernel::cli_args::BuildMode> = None;
     // `help` is not in the table — it prints the table — so flag checking is
     // skipped for it rather than special-cased inside the loop.
     let known_command = crate::commands::find(&command).is_some();
@@ -165,10 +187,17 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             continue;
         }
         if argument == "--" {
-            if known_command && !matches!(command.as_str(), "run" | "test") {
-                return Err(format!(
-                    "`buri {command}` does not take `--`; `buri run` and `buri test` do"
-                ));
+            #[expect(
+                clippy::single_match,
+                reason = "match avoids branch-coverage counters on passthrough command validation"
+            )]
+            match parse_cli_cmd(&command).map(buri_kernel::cli_args::allows_passthrough_args) {
+                Some(false) => {
+                    return Err(format!(
+                        "`buri {command}` does not take `--`; `buri run` and `buri test` do"
+                    ));
+                }
+                _ => {}
             }
             after_dashdash = true;
             continue;
@@ -204,15 +233,26 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             if matches!(flag.value, crate::commands::Value::None) && value.is_some() {
                 return Err(format!("`--{name}` takes no value"));
             }
-            if name == "release" || name == "debug" {
-                if mode_named.is_some_and(|prev| prev != name) {
-                    return Err("`--release` and `--debug` are exclusive".into());
+            match name {
+                "release" => {
+                    mode_named = Some(
+                        buri_kernel::cli_args::validate_build_mode(
+                            mode_named,
+                            buri_kernel::cli_args::BuildMode::Release,
+                        )
+                        .map_err(|_| "`--release` and `--debug` are exclusive".to_string())?,
+                    );
                 }
-                mode_named = Some(if name == "release" {
-                    "release"
-                } else {
-                    "debug"
-                });
+                "debug" => {
+                    mode_named = Some(
+                        buri_kernel::cli_args::validate_build_mode(
+                            mode_named,
+                            buri_kernel::cli_args::BuildMode::Debug,
+                        )
+                        .map_err(|_| "`--release` and `--debug` are exclusive".to_string())?,
+                    );
+                }
+                _ => {}
             }
             (flag.set)(&mut flags, value.as_deref())?;
             continue;
@@ -251,38 +291,40 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
 /// invocation `cli/tests/build/serving.rs` needs and would refuse nothing a
 /// person could have meant differently.
 fn refuse_watch(command: &str, flags: &Flags) -> Result<(), String> {
+    use buri_kernel::cli_args::WatchRefusal;
     use std::io::IsTerminal as _;
-    if flags.coverage {
-        return Err(
+    match buri_kernel::cli_args::validate_watch_mode(
+        flags.watch,
+        command == "run",
+        flags.coverage,
+        flags.mutations.is_some(),
+        flags.force,
+        !std::io::stdout().is_terminal(),
+    ) {
+        Ok(()) => Ok(()),
+        Err(WatchRefusal::ExclusiveWithCoverage) => Err(
             "`--watch` and `--coverage` are exclusive: the coverage report comes after the last \
              suite, and a watch loop has no last suite"
                 .into(),
-        );
-    }
-    if flags.mutations.is_some() {
-        return Err(
+        ),
+        Err(WatchRefusal::ExclusiveWithMutations) => Err(
             "`--watch` and `--mutations` are exclusive: mutation testing runs a finite manifest \
              and reports a summary"
                 .into(),
-        );
-    }
-    if flags.force {
-        return Err(
+        ),
+        Err(WatchRefusal::ExclusiveWithForce) => Err(
             "`--watch` and `--force` are exclusive: `--force` turns every cache hit into a run, \
              so every save would re-run every suite in the selection — and the cache is the whole \
              of what makes a watch loop cheap"
                 .into(),
-        );
-    }
-    if command != "run" && !std::io::stdout().is_terminal() {
-        return Err(
+        ),
+        Err(WatchRefusal::NeedsTerminal) => Err(
             "`--watch` needs a terminal: a watch loop with nothing watching it is a hung job, \
              which in CI is a build that never finishes — run `buri test` instead, which is the \
              same selection run once"
                 .into(),
-        );
+        ),
     }
-    Ok(())
 }
 
 /// An unknown flag, with the nearest real one when there is a plausible
@@ -360,4 +402,70 @@ pub fn failed_print(message: &str) {
     }
     eprintln!("error: cannot write to stdout: {why}");
     std::process::exit(2);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argv(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn release_and_debug_are_mutually_exclusive() {
+        assert!(parse(&argv(&["build", "--release", "--debug"])).is_err());
+        assert!(parse(&argv(&["build", "--debug", "--release"])).is_err());
+        assert_eq!(
+            parse(&argv(&["build", "--release", "--release"]))
+                .unwrap()
+                .flags
+                .mode,
+            BuildMode::Release
+        );
+        assert_eq!(
+            parse(&argv(&["build", "--debug", "--debug"]))
+                .unwrap()
+                .flags
+                .mode,
+            BuildMode::Debug
+        );
+    }
+
+    #[test]
+    fn passthrough_only_accepted_by_run_and_test() {
+        assert_eq!(
+            parse(&argv(&["run", "//app", "--", "--flag"]))
+                .unwrap()
+                .passthrough,
+            vec!["--flag"]
+        );
+        assert_eq!(
+            parse(&argv(&["test", "//...", "--", "arg"]))
+                .unwrap()
+                .passthrough,
+            vec!["arg"]
+        );
+        assert!(parse(&argv(&["build", "//...", "--", "arg"])).is_err());
+        assert!(parse(&argv(&["lint", "//...", "--", "arg"])).is_err());
+    }
+
+    #[test]
+    fn jobs_must_be_positive() {
+        assert!(parse(&argv(&["test", "--jobs=0"])).is_err());
+        assert_eq!(
+            parse(&argv(&["test", "--jobs=4"])).unwrap().flags.jobs,
+            Some(4)
+        );
+    }
+
+    #[test]
+    fn watch_conflicts_report_before_tty() {
+        let err = parse(&argv(&["test", "--watch", "--coverage"]))
+            .err()
+            .unwrap();
+        assert!(err.contains("--coverage"));
+        let err = parse(&argv(&["test", "--watch", "--force"])).err().unwrap();
+        assert!(err.contains("--force"));
+    }
 }

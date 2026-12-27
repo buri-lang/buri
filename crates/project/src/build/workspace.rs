@@ -292,17 +292,13 @@ impl Pattern {
     pub fn matches(&self, package_path: &str) -> bool {
         match self {
             Pattern::All => true,
-            Pattern::Package(p) => p == package_path,
-            // `p` empty means every package, which is how `///...` — the one
-            // spelling that parses to `Recursive("")` — selects the whole
-            // repository. `Visibility::allows` deliberately does *not* read an
-            // empty prefix that way, so the same string selects everything as a
-            // target pattern and nothing but the root package as a visibility.
-            // The asymmetry is load-bearing until somebody decides which of the
-            // two is wrong; merging the arms is not a behaviour-preserving edit.
-            Pattern::Recursive(p) => {
-                package_path == p || (p.is_empty() || package_path.starts_with(&format!("{p}/")))
+            Pattern::Package(p) => {
+                buri_kernel::policy::pattern_matches_exact(p.as_bytes(), package_path.as_bytes())
             }
+            Pattern::Recursive(p) => buri_kernel::policy::pattern_matches_recursive(
+                p.as_bytes(),
+                package_path.as_bytes(),
+            ),
         }
     }
 }
@@ -363,14 +359,13 @@ impl Visibility {
             Visibility::Public => true,
             Visibility::Private => false,
             Visibility::Everything => true,
-            Visibility::Package(p) => p == package_path,
-            // No `p.is_empty()` arm, unlike `Pattern::matches` above: a
-            // `Recursive("")` visibility grants the root package and nothing
-            // else, where the same shape as a target pattern selects every
-            // package. See the note there — the two are not merged on purpose.
-            Visibility::Recursive(p) => {
-                package_path == p || package_path.starts_with(&format!("{p}/"))
+            Visibility::Package(p) => {
+                buri_kernel::policy::pattern_matches_exact(p.as_bytes(), package_path.as_bytes())
             }
+            Visibility::Recursive(p) => buri_kernel::policy::pattern_matches_recursive(
+                p.as_bytes(),
+                package_path.as_bytes(),
+            ),
         }
     }
 }
@@ -481,4 +476,33 @@ pub fn is_test_only_path(path: &str) -> bool {
     path.trim_start_matches("//")
         .split('/')
         .any(|seg| seg == "testing")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recursive_empty_prefix_is_coherent_between_pattern_and_visibility() {
+        let pat = Pattern::Recursive(String::new());
+        let vis = Visibility::Recursive(String::new());
+        for pkg in ["", "lib", "lib/money", "apps/web", "apps/web/sub"] {
+            assert_eq!(pat.matches(pkg), vis.allows(pkg), "mismatch for `{pkg}`");
+            assert!(vis.allows(pkg), "Recursive(\"\") should allow `{pkg}`");
+        }
+    }
+
+    #[test]
+    fn recursive_prefix_enforces_slash_boundary() {
+        let pat = Pattern::Recursive("app".into());
+        let vis = Visibility::Recursive("app".into());
+        assert!(pat.matches("app"));
+        assert!(vis.allows("app"));
+        assert!(pat.matches("app/web"));
+        assert!(vis.allows("app/web"));
+        assert!(!pat.matches("app2"));
+        assert!(!vis.allows("app2"));
+        assert!(!pat.matches("app2/web"));
+        assert!(!vis.allows("app2/web"));
+    }
 }
