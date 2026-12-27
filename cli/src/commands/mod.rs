@@ -154,6 +154,17 @@ pub const FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "lean",
+        value: Value::None,
+        choices: &[],
+        blurb: "generate Lean 4 proofs, run lake build, and audit declared guarantees",
+        global: false,
+        set: |f, _| {
+            f.lean = true;
+            Ok(())
+        },
+    },
+    Flag {
         name: "json",
         value: Value::None,
         choices: &[],
@@ -523,7 +534,7 @@ pub const COMMANDS: &[Command] = &[
         args: "[targets]",
         blurb: "statically verify contracts, invariants, and termination",
         doc: crate::documentation::embedded::cli::VERIFY,
-        flags: &["force", "dense", "json"],
+        flags: &["force", "dense", "json", "lean"],
         run: |args| counted(args, verify::command_verify),
         subcommands: &[],
         hidden: false,

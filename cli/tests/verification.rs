@@ -7015,3 +7015,194 @@ test "cursor exploration checks invariants and transitions" {
         "expected diagnostic on stderr under --json"
     );
 }
+
+#[test]
+fn verify_lean_export_generates_modules_obligations_and_audit() {
+    let s = Scratch::new("verify-lean-export");
+    s.write(
+        "lib/m/BUILD.buri",
+        r#"library {
+    proofs {
+        sources: ["proofs/cursor.lean"]
+        guarantees: ["Generated.clamp_inBounds_obligation"]
+    }
+}
+"#,
+    );
+    s.write(
+        "lib/m/lib.buri",
+        r#"from "platform/effect" import { Allocator };
+
+export struct Cursor {
+    export committed: Int,
+    export applied: Int,
+    export note: Option<Int>,
+}
+
+export enum Step {
+    Commit,
+    Apply(Int),
+    Set { at: Int },
+}
+
+export fn zero(): Int
+    ensures (return == 0)
+{
+    0
+}
+
+export fn clamp(x: Int, lo: Int, hi: Int): Int
+    requires (lo <= hi)
+    ensures inBounds (lo <= return && return <= hi)
+{
+    if (x < lo) { lo } else if (x > hi) { hi } else { x }
+}
+
+export fn countdown(n: Int): Int
+    requires (n >= 0)
+    decreases (n)
+{
+    if (n == 0) {
+        0
+    } else {
+        countdown(n - 1)
+    }
+}
+
+export fn callHelpers(): Int {
+    let a = zero();
+    let b = clamp(a, -1, 1);
+    let _ = true;
+    let _ = false;
+    b
+}
+
+export fn bump<C: Allocator>(ctx: C, c: Cursor): Cursor
+    ensures (return.committed == c.committed + 1)
+{
+    Cursor { committed: c.committed + 1, applied: c.applied, note: c.note }
+}
+"#,
+    );
+    s.write(
+        "lib/m/lib_test.buri",
+        r#"from "core/testing/assert" import * as assert;
+from "//lib/m" import { zero };
+
+test "zero" {
+    assert.equal(zero(), 0);
+}
+"#,
+    );
+    s.write(
+        "lib/m/proofs/cursor.lean",
+        "import Generated\n-- External proof module\n",
+    );
+    s.write("lib/n/BUILD.buri", "library {}\n");
+    s.write(
+        "lib/n/lib.buri",
+        "export fn plain(x: Int): Int requires (x >= 0) ensures (return >= 0) { x }\n",
+    );
+
+    // 1. Run with no `lake` on PATH: emits Lean files cleanly without failing.
+    let out_no_lake = std::process::Command::new(env!("CARGO_BIN_EXE_buri"))
+        .args(["verify", "--lean", "//lib/m", "//lib/m", "//lib/n"])
+        .current_dir(&s.root)
+        .env("PATH", "")
+        .output()
+        .expect("run buri verify --lean without lake");
+    assert!(
+        out_no_lake.status.success(),
+        "expected verify --lean without lake to succeed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out_no_lake.stdout),
+        String::from_utf8_lossy(&out_no_lake.stderr),
+    );
+
+    let lean_dir = s.root.join(".buri/cache/lean/pkg_lib_m");
+    let generated = std::fs::read_to_string(lean_dir.join("Generated.lean"))
+        .expect("expected Generated.lean to be emitted");
+    let audit = std::fs::read_to_string(lean_dir.join("Audit.lean"))
+        .expect("expected Audit.lean to be emitted");
+    assert!(
+        generated.contains("structure Cursor where")
+            && generated.contains("inductive Step where")
+            && generated.contains("def clamp ")
+            && generated.contains("def clamp_inBounds_obligation : Prop :=")
+            && generated.contains("termination_by n")
+            && generated.contains("(ctx : BuriEffectState)"),
+        "expected Lean definitions and obligation, got:\n{generated}"
+    );
+    assert!(
+        audit.contains("#check @Generated.clamp_inBounds_obligation")
+            && audit.contains("#print axioms Generated.clamp_inBounds_obligation"),
+        "expected guarantee audit directives, got:\n{audit}"
+    );
+
+    // 2. Run with mock `lake` scripts covering clean pass (receipt), `sorryAx` rejection, and exit failure.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let bin_dir = s.root.join("mock_bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let lake_path = bin_dir.join("lake");
+
+        // 2a. Clean pass writes a proof receipt.
+        std::fs::write(&lake_path, "#!/bin/sh\necho \"'Generated.clamp_inBounds_obligation' depends on axioms: [propext]\"\nexit 0\n").unwrap();
+        std::fs::set_permissions(&lake_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out_ok = std::process::Command::new(env!("CARGO_BIN_EXE_buri"))
+            .args(["verify", "--lean", "//lib/m"])
+            .current_dir(&s.root)
+            .env("PATH", &bin_dir)
+            .output()
+            .expect("run buri verify --lean with passing mock lake");
+        assert!(
+            out_ok.status.success(),
+            "expected passing mock lake to succeed:\n{}",
+            String::from_utf8_lossy(&out_ok.stderr)
+        );
+        assert!(
+            s.root.join(".buri/cache/verify/receipts").exists(),
+            "expected proof receipt directory"
+        );
+
+        // 2b. `sorryAx` in output fails verification.
+        std::fs::write(&lake_path, "#!/bin/sh\necho \"'Generated.clamp_inBounds_obligation' depends on axioms: [sorryAx]\"\nexit 0\n").unwrap();
+        let out_sorry = std::process::Command::new(env!("CARGO_BIN_EXE_buri"))
+            .args(["verify", "--lean", "//lib/m"])
+            .current_dir(&s.root)
+            .env("PATH", &bin_dir)
+            .output()
+            .expect("run buri verify --lean with sorryAx mock lake");
+        assert!(
+            !out_sorry.status.success(),
+            "expected sorryAx to fail verify --lean"
+        );
+
+        // 2c. Non-zero exit from `lake build` fails verification.
+        std::fs::write(&lake_path, "#!/bin/sh\necho \"lean error\" >&2\nexit 1\n").unwrap();
+        let out_fail = std::process::Command::new(env!("CARGO_BIN_EXE_buri"))
+            .args(["verify", "--lean", "//lib/m"])
+            .current_dir(&s.root)
+            .env("PATH", &bin_dir)
+            .output()
+            .expect("run buri verify --lean with failing mock lake");
+        assert!(
+            !out_fail.status.success(),
+            "expected failing lake build to fail verify --lean"
+        );
+    }
+
+    // 3. Failing Tier 1a verification skips Lean export cleanly (single and multi-target).
+    let sb = Scratch::new("verify-lean-skips-on-error");
+    sb.write("lib/a/BUILD.buri", "library {}\n");
+    sb.write(
+        "lib/a/lib.buri",
+        "export fn bad(x: Int): Int ensures (return > x) { x }\n",
+    );
+    sb.write("lib/b/BUILD.buri", "library {}\n");
+    sb.write("lib/b/lib.buri", "export fn ok(): Int { 1 }\n");
+    let out_b1 = sb.buri(&["verify", "--lean", "//lib/a"]);
+    assert!(!out_b1.status.success());
+    let out_b2 = sb.buri(&["verify", "--lean", "//..."]);
+    assert!(!out_b2.status.success());
+}

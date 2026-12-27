@@ -10,6 +10,7 @@ pub mod cert;
 mod cycles;
 mod domain;
 mod extract;
+pub mod lean_export;
 mod refinement;
 pub mod report;
 mod smt;

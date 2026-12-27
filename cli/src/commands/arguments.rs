@@ -113,6 +113,8 @@ pub struct Flags {
     pub mutation_report: Option<String>,
     /// Emit a machine-readable JSON verification report. `buri verify` only.
     pub json: bool,
+    /// Export Tier 2 Lean 4 obligations, run `lake build`, and audit guarantees. `buri verify` only.
+    pub lean: bool,
 }
 
 /// How `buri docs` prints a page.
