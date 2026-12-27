@@ -28,6 +28,10 @@ pub mod macho_arm64;
 pub mod open_table;
 pub mod path_guard;
 pub mod policy;
+#[path = "../../../cli/runtime/pure_http.rs"]
+pub mod pure_http;
+#[path = "../../../cli/runtime/pure_inflate.rs"]
+pub mod pure_inflate;
 pub mod rc_ir;
 pub mod svg_allowlist;
 pub mod tail_calls;

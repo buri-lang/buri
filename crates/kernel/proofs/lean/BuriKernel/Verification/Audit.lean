@@ -227,3 +227,14 @@ to verify that every exported theorem depends only on Lean's standard axioms
 #print axioms BuriKernel.Verification.ExeIdentity.parse_gnu_build_id_span_with_in_bounds
 #print axioms BuriKernel.Verification.ExeIdentity.parse_gnu_build_id_span_in_bounds
 #print axioms BuriKernel.Verification.ExeIdentity.parse_macho_uuid_span_in_bounds
+
+-- Runtime HTTP framing, response-splitting, and chunk-CRLF kernel
+#print axioms BuriKernel.Verification.PureHttp.is_safe_header_bytes_sound
+#print axioms BuriKernel.Verification.PureHttp.is_forbidden_response_header_case_insensitive
+#print axioms BuriKernel.Verification.PureHttp.combine_http_content_length_sound
+#print axioms BuriKernel.Verification.PureHttp.validate_framing_exclusivity_sound
+#print axioms BuriKernel.Verification.PureHttp.verify_chunk_crlf_sound
+
+-- Runtime DEFLATE inflate cap and LZ77 back-reference kernel
+#print axioms BuriKernel.Verification.PureInflate.can_append_within_cap_sound
+#print axioms BuriKernel.Verification.PureInflate.validate_lz77_copy_sound
