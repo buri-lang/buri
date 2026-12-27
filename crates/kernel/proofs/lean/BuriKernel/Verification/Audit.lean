@@ -191,3 +191,15 @@ to verify that every exported theorem depends only on Lean's standard axioms
 -- LSP framing and protocol lifecycle kernel
 #print axioms BuriKernel.Verification.LspFraming.combine_content_length_sound
 #print axioms BuriKernel.Verification.LspFraming.lifecycle_exit_orderly_iff_shutdown
+
+-- Package visibility/pattern and workspace reachability policy kernel
+#print axioms BuriKernel.Verification.Policy.pattern_matches_exact_sound
+#print axioms BuriKernel.Verification.Policy.package_prefix_matches_sound
+#print axioms BuriKernel.Verification.Policy.pattern_matches_recursive_coherent
+#print axioms BuriKernel.Verification.Policy.check_pkg_reach_app_isolation
+
+-- CLI argument, build-mode, passthrough, watch, and jobs policy kernel
+#print axioms BuriKernel.Verification.CliArgs.validate_build_mode_mutually_exclusive
+#print axioms BuriKernel.Verification.CliArgs.allows_passthrough_only_run_or_test
+#print axioms BuriKernel.Verification.CliArgs.validate_watch_mode_sound
+#print axioms BuriKernel.Verification.CliArgs.validate_jobs_nonzero

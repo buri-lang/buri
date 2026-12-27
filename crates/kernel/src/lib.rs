@@ -4,6 +4,7 @@
 
 pub mod asm_arm64;
 pub mod cert;
+pub mod cli_args;
 pub mod codecs;
 pub mod consteval;
 pub mod crossing;
@@ -22,6 +23,7 @@ pub mod llvm_attrs;
 pub mod lsp_framing;
 pub mod open_table;
 pub mod path_guard;
+pub mod policy;
 pub mod rc_ir;
 pub mod svg_allowlist;
 pub mod tail_calls;

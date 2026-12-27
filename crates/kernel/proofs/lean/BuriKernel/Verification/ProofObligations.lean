@@ -44,6 +44,10 @@ import BuriKernel.Verification.HttpServeSpec
 import BuriKernel.Verification.HttpServeProofs
 import BuriKernel.Verification.LspFramingSpec
 import BuriKernel.Verification.LspFramingProofs
+import BuriKernel.Verification.PolicySpec
+import BuriKernel.Verification.PolicyProofs
+import BuriKernel.Verification.CliArgsSpec
+import BuriKernel.Verification.CliArgsProofs
 
 /-!
 # Proof Obligations for `buri-kernel`

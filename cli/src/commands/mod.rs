@@ -254,7 +254,7 @@ pub const FLAGS: &[Flag] = &[
         set: |f, v| {
             let text = v.unwrap_or_default();
             match text.parse::<usize>() {
-                Ok(n) if n > 0 => {
+                Ok(n) if buri_kernel::cli_args::validate_jobs(n) => {
                     f.jobs = Some(n);
                     Ok(())
                 }
