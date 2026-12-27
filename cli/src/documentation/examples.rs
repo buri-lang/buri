@@ -1814,10 +1814,8 @@ mod tests {
 
     #[test]
     fn write_and_build_rejects_traversal_and_unsafe_paths() {
-        let scratch = std::env::temp_dir().join(format!(
-            "buri-doc-path-guard-test-{}",
-            std::process::id()
-        ));
+        let scratch =
+            std::env::temp_dir().join(format!("buri-doc-path-guard-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&scratch);
         for bad in ["../escape.buri", "/etc/passwd", "a\\b.buri", "a\0b.buri"] {
             let file = RepoFile {

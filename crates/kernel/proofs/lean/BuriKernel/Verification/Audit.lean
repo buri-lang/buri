@@ -147,3 +147,7 @@ to verify that every exported theorem depends only on Lean's standard axioms
 #print axioms BuriKernel.Verification.PathGuard.has_forbidden_path_bytes_sound
 #print axioms BuriKernel.Verification.PathGuard.is_safe_relative_path_sound
 #print axioms BuriKernel.Verification.PathGuard.is_safe_relative_path_never_escapes_root
+#print axioms BuriKernel.Verification.PathGuard.is_backslash_or_nul_sound
+#print axioms BuriKernel.Verification.PathGuard.has_backslash_or_nul_sound
+#print axioms BuriKernel.Verification.PathGuard.is_safe_posix_relative_path_sound
+#print axioms BuriKernel.Verification.PathGuard.is_safe_posix_relative_path_never_escapes_root

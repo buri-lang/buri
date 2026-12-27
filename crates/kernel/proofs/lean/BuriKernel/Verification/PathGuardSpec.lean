@@ -24,6 +24,14 @@ def IsForbiddenPathByte (byteVal : Nat) : Prop :=
 def HasForbiddenPathByte (bytes : List Std.U8) : Prop :=
   ∃ b ∈ bytes, IsForbiddenPathByte b.val
 
+/-- Whether `byteVal` is a backslash (`\`, 92) or NUL (`\0`, 0). -/
+def IsBackslashOrNul (byteVal : Nat) : Prop :=
+  byteVal = 92 ∨ byteVal = 0
+
+/-- Whether a byte list contains a backslash (`\`) or NUL byte (`\0`). -/
+def HasBackslashOrNul (bytes : List Std.U8) : Prop :=
+  ∃ b ∈ bytes, IsBackslashOrNul b.val
+
 /-- Splits a byte list on ASCII `/` (47), accumulating the current segment in
     reverse. Always produces at least one segment (e.g. `[] ↦ [[]]`). -/
 def splitSlashAux (acc : List Std.U8) : List Std.U8 → List (List Std.U8)
@@ -61,6 +69,16 @@ def SafeRelativePathSpec (bytes : List Std.U8) : Prop :=
   bytes ≠ [] ∧
   (∀ (hNonEmpty : 0 < bytes.length), (bytes[0]'hNonEmpty).val ≠ 47) ∧
   (∀ b ∈ bytes, ¬ IsForbiddenPathByte b.val) ∧
+  (∀ seg ∈ splitSlash bytes, IsValidPathSegment seg)
+
+/-- Complete declarative specification of a safe POSIX-style repository-relative
+    path (allowing `:` as in RFC 3986 relative references): non-empty, no
+    leading `/`, no backslash (`\`) or NUL (`\0`) bytes, and every `/`-delimited
+    segment is non-empty and neither `.` nor `..`. -/
+def SafePosixRelativePathSpec (bytes : List Std.U8) : Prop :=
+  bytes ≠ [] ∧
+  (∀ (hNonEmpty : 0 < bytes.length), (bytes[0]'hNonEmpty).val ≠ 47) ∧
+  (∀ b ∈ bytes, ¬ IsBackslashOrNul b.val) ∧
   (∀ seg ∈ splitSlash bytes, IsValidPathSegment seg)
 
 end BuriKernel.Verification.PathGuard

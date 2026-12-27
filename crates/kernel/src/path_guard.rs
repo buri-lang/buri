@@ -14,6 +14,12 @@ pub fn is_forbidden_path_byte(byte: u8) -> bool {
     (byte == b'\\') | (byte == 0) | (byte == b':')
 }
 
+/// Whether `byte` is a backslash (`\`) or NUL (`\0`).
+#[inline]
+pub fn is_backslash_or_nul(byte: u8) -> bool {
+    (byte == b'\\') | (byte == 0)
+}
+
 /// Returns `true` if `bytes` contains any forbidden path byte (`\`, `\0`, `:`).
 #[inline]
 pub fn has_forbidden_path_bytes(bytes: &[u8]) -> bool {
@@ -21,6 +27,18 @@ pub fn has_forbidden_path_bytes(bytes: &[u8]) -> bool {
     let mut idx: usize = 0;
     while let Some(&byte) = bytes.get(idx) {
         found |= is_forbidden_path_byte(byte);
+        idx = idx.saturating_add(1);
+    }
+    found
+}
+
+/// Returns `true` if `bytes` contains a backslash (`\`) or NUL byte (`\0`).
+#[inline]
+pub fn has_backslash_or_nul(bytes: &[u8]) -> bool {
+    let mut found = false;
+    let mut idx: usize = 0;
+    while let Some(&byte) = bytes.get(idx) {
+        found |= is_backslash_or_nul(byte);
         idx = idx.saturating_add(1);
     }
     found
@@ -45,6 +63,42 @@ pub fn is_safe_relative_path(bytes: &[u8]) -> bool {
     let mut idx: usize = 0;
     while let Some(&byte) = bytes.get(idx) {
         if is_forbidden_path_byte(byte) {
+            ok = false;
+        }
+        if byte == b'/' {
+            if is_invalid_segment(seg_len, seg_all_dots) {
+                ok = false;
+            }
+            seg_len = 0;
+            seg_all_dots = true;
+        } else {
+            seg_len = seg_len.saturating_add(1);
+            if byte != b'.' {
+                seg_all_dots = false;
+            }
+        }
+        idx = idx.saturating_add(1);
+    }
+    if is_invalid_segment(seg_len, seg_all_dots) {
+        ok = false;
+    }
+    ok
+}
+
+/// Validates that `bytes` is a safe POSIX-style repository-relative path
+/// (allowing `:` as in RFC 3986 relative references such as `1a:x` or `a_b:c`):
+/// - non-empty
+/// - no leading `/`, trailing `/`, or empty `//` segments
+/// - no backslash (`\`) or NUL (`\0`) bytes
+/// - no `.` or `..` path segments
+#[inline]
+pub fn is_safe_posix_relative_path(bytes: &[u8]) -> bool {
+    let mut ok = true;
+    let mut seg_len: usize = 0;
+    let mut seg_all_dots = true;
+    let mut idx: usize = 0;
+    while let Some(&byte) = bytes.get(idx) {
+        if is_backslash_or_nul(byte) {
             ok = false;
         }
         if byte == b'/' {
@@ -127,5 +181,58 @@ mod tests {
         assert!(has_forbidden_path_bytes(b"a\0b"));
         assert!(has_forbidden_path_bytes(b"C:/foo"));
         assert!(!has_forbidden_path_bytes(b"../shared/schema.json"));
+    }
+
+    #[test]
+    fn posix_relative_path_allows_colon_and_rejects_traversal_backslash_nul() {
+        for path in [
+            "Cargo.toml",
+            "1a:x",
+            "a_b:c",
+            "dir/1a:x",
+            "foo:bar/baz.json",
+            ".hidden",
+            "..leading-dots",
+        ] {
+            assert!(
+                is_safe_posix_relative_path(path.as_bytes()),
+                "expected safe posix path: {path}"
+            );
+            assert!(
+                !has_backslash_or_nul(path.as_bytes()),
+                "expected no backslash or nul: {path}"
+            );
+        }
+
+        for path in [
+            "",
+            "/",
+            "/etc/passwd",
+            "a/",
+            "a//b",
+            ".",
+            "..",
+            "./a",
+            "../outside.json",
+            "a/./b",
+            "a/../b",
+            "a/.",
+            "a/..",
+            "a\\b",
+            "a\\..\\b",
+            "a\0b",
+            "\0",
+        ] {
+            assert!(
+                !is_safe_posix_relative_path(path.as_bytes()),
+                "expected unsafe posix path to be rejected: {path:?}"
+            );
+        }
+
+        assert!(has_backslash_or_nul(b"a\\b"));
+        assert!(has_backslash_or_nul(b"a\0b"));
+        assert!(!has_backslash_or_nul(b"1a:x"));
+        assert!(!has_backslash_or_nul(b"a_b:c"));
+        assert!(!has_backslash_or_nul(b"../shared/schema.json"));
     }
 }
