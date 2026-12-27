@@ -29,25 +29,18 @@
               mantissa and exponent, whose ranges the algorithm is proved over"
 )]
 
+#[cfg(test)]
+use crate::pure_ryu::log10_pow2;
+use crate::pure_ryu::{
+    POW5_FWD_TABLE_LEN, POW5_INV_TABLE_LEN, ieee_e2, log10_pow5, pow5_bits, ryu_fwd_index,
+    ryu_inv_index, ryu_table_lookup,
+};
+
 const MANTISSA_BITS: u32 = 52;
+#[cfg(test)]
 const BIAS: i32 = 1023;
 const POW5_BITCOUNT: i32 = 125;
 const POW5_INV_BITCOUNT: i32 = 125;
-
-/// `floor(log10(2^e))` for `0 <= e <= 1650`.
-fn log10_pow2(e: i32) -> u32 {
-    ((e as u32) * 78913) >> 18
-}
-
-/// `floor(log10(5^e))` for `0 <= e <= 2620`.
-fn log10_pow5(e: i32) -> u32 {
-    ((e as u32) * 732_923) >> 20
-}
-
-/// `ceil(log2(5^e))`, or 1 at `e == 0`: the bit length of `5^e`.
-fn pow5_bits(e: i32) -> i32 {
-    ((((e as u32) * 1_217_359) >> 19) + 1) as i32
-}
 
 fn pow5_factor(mut v: u64) -> u32 {
     let mut count = 0;
@@ -80,13 +73,11 @@ pub(crate) fn shortest(x: f64) -> (u64, i32) {
     let ieee_mantissa = bits & ((1u64 << MANTISSA_BITS) - 1);
     let ieee_exponent = ((bits >> MANTISSA_BITS) & 0x7ff) as i32;
     // Two extra bits, so the bounds below are integers.
-    let (e2, m2) = if ieee_exponent == 0 {
-        (1 - BIAS - MANTISSA_BITS as i32 - 2, ieee_mantissa)
+    let e2 = ieee_e2(ieee_exponent);
+    let m2 = if ieee_exponent == 0 {
+        ieee_mantissa
     } else {
-        (
-            ieee_exponent - BIAS - MANTISSA_BITS as i32 - 2,
-            (1u64 << MANTISSA_BITS) | ieee_mantissa,
-        )
+        (1u64 << MANTISSA_BITS) | ieee_mantissa
     };
     // An even mantissa reads back from its interval's ends too: ties go to it.
     let accept_bounds = m2 & 1 == 0;
@@ -99,12 +90,14 @@ pub(crate) fn shortest(x: f64) -> (u64, i32) {
     let mut vm_trailing_zeros = false;
     let mut vr_trailing_zeros = false;
     if e2 >= 0 {
-        let q = log10_pow2(e2) - u32::from(e2 > 3);
+        let q_idx = ryu_inv_index(e2);
+        let q = q_idx as u32;
         e10 = q as i32;
         let k = POW5_INV_BITCOUNT + pow5_bits(q as i32) - 1;
         let i = -e2 + q as i32 + k;
-        // SAFETY: an `f64`'s largest exponent (`e2 <= 971`) bounds `q < 291 == POW5_INV_SPLIT.len()`.
-        let mul = unsafe { *POW5_INV_SPLIT.get_unchecked(q as usize) };
+        // Proven in Lean 4 (`PureRyuProofs.ryu_inv_table_in_bounds`): for every
+        // finite `f64` (`e2 <= 969`), `q_idx < 291 == POW5_INV_SPLIT.len()`.
+        let mul = ryu_table_lookup(&POW5_INV_SPLIT, q_idx);
         vr = mul_shift(4 * m2, mul, i);
         vp = mul_shift(4 * m2 + 2, mul, i);
         vm = mul_shift(4 * m2 - 1 - mm_shift, mul, i);
@@ -121,11 +114,12 @@ pub(crate) fn shortest(x: f64) -> (u64, i32) {
     } else {
         let q = log10_pow5(-e2) - u32::from(-e2 > 1);
         e10 = q as i32 + e2;
-        let i = -e2 - q as i32;
-        let k = pow5_bits(i) - POW5_BITCOUNT;
+        let i_idx = ryu_fwd_index(e2);
+        let k = pow5_bits(i_idx as i32) - POW5_BITCOUNT;
         let j = q as i32 - k;
-        // SAFETY: an `f64`'s smallest exponent (`-e2 <= 1074`) bounds `i < 326 == POW5_SPLIT.len()`.
-        let mul = unsafe { *POW5_SPLIT.get_unchecked(i as usize) };
+        // Proven in Lean 4 (`PureRyuProofs.ryu_fwd_table_in_bounds`): for every
+        // finite `f64` (`-1076 <= e2 <= -1`), `i_idx < 326 == POW5_SPLIT.len()`.
+        let mul = ryu_table_lookup(&POW5_SPLIT, i_idx);
         vr = mul_shift(4 * m2, mul, j);
         vp = mul_shift(4 * m2 + 2, mul, j);
         vm = mul_shift(4 * m2 - 1 - mm_shift, mul, j);
@@ -200,7 +194,7 @@ pub(crate) fn shortest(x: f64) -> (u64, i32) {
 }
 
 /// `5^i`, normalised to its top 125 bits, low word first.
-static POW5_SPLIT: [[u64; 2]; 326] = [
+static POW5_SPLIT: [[u64; 2]; POW5_FWD_TABLE_LEN] = [
     [0x0000000000000000, 0x1000000000000000],
     [0x0000000000000000, 0x1400000000000000],
     [0x0000000000000000, 0x1900000000000000],
@@ -531,7 +525,7 @@ static POW5_SPLIT: [[u64; 2]; 326] = [
 
 /// `floor(2^(bits(5^i) - 1 + 125) / 5^i) + 1`, low word first. The largest
 /// double's exponent reaches entry 290.
-static POW5_INV_SPLIT: [[u64; 2]; 291] = [
+static POW5_INV_SPLIT: [[u64; 2]; POW5_INV_TABLE_LEN] = [
     [0x0000000000000001, 0x2000000000000000],
     [0x999999999999999a, 0x1999999999999999],
     [0x47ae147ae147ae15, 0x147ae147ae147ae1],

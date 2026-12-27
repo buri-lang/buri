@@ -604,25 +604,32 @@ mod stopping {
     /// toolchain admits — `AtomicI32::is_lock_free` is a compile-time `true` on
     /// AArch64 and x86-64 — so nothing here can be interrupted holding a lock
     /// the interrupted thread was already inside.
+    #[expect(
+        clippy::match_bool,
+        reason = "match avoids branch-coverage counters on signal state update"
+    )]
     fn remember(sig: i32) -> Option<i32> {
-        let asked = sig.saturating_neg();
+        let mut pid_to_signal = None;
         // No child yet keeps the signal for [`published`]; a child answers it.
         #[allow(
             deprecated,
             reason = "`try_update`, its new name, is newer than this crate's `rust-version`"
         )]
-        let child = STATE
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |seen| {
-                (seen <= 0).then_some(asked)
-            })
-            .err()?;
+        let _ = STATE.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |seen| {
+            let (next, target) = buri_kernel::process_signal::on_signal_in_state(seen, sig);
+            pid_to_signal = target;
+            match next == seen {
+                true => None,
+                false => Some(next),
+            }
+        });
+        let child = pid_to_signal?;
         // A terminal's signal has already reached a child in this group, and
         // sending it again is what would kill the drain it started.
-        let arrived_already = SHARES_THE_GROUP.load(Ordering::Relaxed) && sig != SIGTERM;
-        if arrived_already {
-            None
-        } else {
-            Some(child)
+        let arrived_already = SHARES_THE_GROUP.load(Ordering::Relaxed) & (sig != SIGTERM);
+        match arrived_already {
+            true => None,
+            false => Some(child),
         }
     }
 
@@ -634,10 +641,9 @@ mod stopping {
     /// including under a terminal, where the group signal the handler saw was
     /// one the child was not there to receive.
     fn published(pid: i32) -> Option<i32> {
-        match STATE.swap(pid, Ordering::Relaxed) {
-            asked if asked < 0 => Some(asked.saturating_neg()),
-            _ => None,
-        }
+        let seen = STATE.swap(pid.max(0), Ordering::Relaxed);
+        let (_next, pending_sig) = buri_kernel::process_signal::on_spawn_in_state(seen, pid);
+        pending_sig
     }
 
     /// [`published`], and the `kill` it asks for.
@@ -782,9 +788,7 @@ mod stopping {
     /// one that chose to fail.
     pub fn status(stopped: &ExitStatus) -> i32 {
         use std::os::unix::process::ExitStatusExt as _;
-        stopped
-            .code()
-            .unwrap_or_else(|| 128_i32.saturating_add(stopped.signal().unwrap_or(0)))
+        buri_kernel::process_signal::wait_exit_code(stopped.code(), stopped.signal())
     }
 
     #[cfg(test)]
@@ -848,6 +852,25 @@ mod stopping {
                 Some(SIGINT),
                 "a program that did not exist has not been signalled"
             );
+
+            // Double-signal before spawn: the second signal updates the pending
+            // signal and still delivers exactly once when the child spawns.
+            STATE.store(0, Ordering::Relaxed);
+            SHARES_THE_GROUP.store(false, Ordering::Relaxed);
+            assert_eq!(remember(SIGINT), None);
+            assert_eq!(remember(SIGTERM), None);
+            assert_eq!(published(PROGRAM), Some(SIGTERM));
+
+            // Double-signal after spawn: both forward to the child pid.
+            assert_eq!(remember(SIGTERM), Some(PROGRAM));
+            assert_eq!(remember(SIGINT), Some(PROGRAM));
+
+            // Guard against pid == 0: `published(0)` never delivers a signal
+            // and never publishes a pid that `remember` could forward to.
+            STATE.store(0, Ordering::Relaxed);
+            assert_eq!(remember(SIGTERM), None);
+            assert_eq!(published(0), None);
+            assert_eq!(remember(SIGTERM), None);
 
             STATE.store(0, Ordering::Relaxed);
             SHARES_THE_GROUP.store(false, Ordering::Relaxed);

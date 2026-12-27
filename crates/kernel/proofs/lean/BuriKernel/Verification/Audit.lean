@@ -238,3 +238,15 @@ to verify that every exported theorem depends only on Lean's standard axioms
 -- Runtime DEFLATE inflate cap and LZ77 back-reference kernel
 #print axioms BuriKernel.Verification.PureInflate.can_append_within_cap_sound
 #print axioms BuriKernel.Verification.PureInflate.validate_lz77_copy_sound
+
+-- Shared pure Ryū exponent & table-bounds kernel (cli/runtime/pure_ryu.rs)
+#print axioms BuriKernel.Verification.PureRyu.ryu_inv_table_in_bounds
+#print axioms BuriKernel.Verification.PureRyu.ryu_fwd_table_in_bounds
+#print axioms BuriKernel.Verification.PureRyu.ieee_f64_e2_in_table_bounds
+#print axioms BuriKernel.Verification.PureRyu.ryu_table_lookup_in_bounds
+
+-- Lock-free signal/PID handoff state machine kernel (cli/src/commands/run.rs::stopping)
+#print axioms BuriKernel.Verification.ProcessSignal.process_signal_never_signals_pid_zero
+#print axioms BuriKernel.Verification.ProcessSignal.process_signal_spawn_pid_zero_guard
+#print axioms BuriKernel.Verification.ProcessSignal.process_signal_exactly_once_delivery
+#print axioms BuriKernel.Verification.ProcessSignal.wait_exit_code_sound
