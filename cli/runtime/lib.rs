@@ -657,6 +657,7 @@ mod overflow;
 mod paint;
 #[cfg(test)]
 mod pure_http;
+mod pure_ryu;
 mod rng;
 /// The thread runtime — the tokio handle, the thread pool, the task table
 /// and the stack switch a park is made of. (The run baton this line used to

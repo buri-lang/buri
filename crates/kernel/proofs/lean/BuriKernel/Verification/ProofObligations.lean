@@ -60,6 +60,10 @@ import BuriKernel.Verification.PureHttpSpec
 import BuriKernel.Verification.PureHttpProofs
 import BuriKernel.Verification.PureInflateSpec
 import BuriKernel.Verification.PureInflateProofs
+import BuriKernel.Verification.PureRyuSpec
+import BuriKernel.Verification.PureRyuProofs
+import BuriKernel.Verification.ProcessSignalSpec
+import BuriKernel.Verification.ProcessSignalProofs
 
 /-!
 # Proof Obligations for `buri-kernel`
