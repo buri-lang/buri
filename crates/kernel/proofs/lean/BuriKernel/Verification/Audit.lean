@@ -151,3 +151,12 @@ to verify that every exported theorem depends only on Lean's standard axioms
 #print axioms BuriKernel.Verification.PathGuard.has_backslash_or_nul_sound
 #print axioms BuriKernel.Verification.PathGuard.is_safe_posix_relative_path_sound
 #print axioms BuriKernel.Verification.PathGuard.is_safe_posix_relative_path_never_escapes_root
+
+-- Open-addressing table capacity and bounded probing kernel
+#print axioms BuriKernel.Verification.OpenTable.table_capacity_has_spare_slot
+#print axioms BuriKernel.Verification.OpenTable.probe_slot_terminates_and_in_bounds
+
+-- JSON nesting-depth guard and SWAR escape-mask kernel
+#print axioms BuriKernel.Verification.Json.enter_container_bounded
+#print axioms BuriKernel.Verification.Json.quote_or_escape_swar_sound
+#print axioms BuriKernel.Verification.Json.quote_or_escape_mask_swar_sound

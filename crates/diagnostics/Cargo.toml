@@ -10,6 +10,7 @@ rust-version = "1.89"
 [dependencies]
 buri-docs = { path = "../docs", version = "0.3.19" }
 buri-hash = { path = "../hash", version = "0.3.19" }
+buri-kernel = { path = "../kernel", version = "0.3.19" }
 buri-stdlib = { path = "../stdlib", version = "0.3.19" }
 
 [lints]
