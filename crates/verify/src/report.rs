@@ -29,6 +29,7 @@ pub struct ObligationRecord {
     pub engine: &'static str,
     pub status: ObligationStatus,
     pub span: Span,
+    pub counterexample: Option<String>,
 }
 
 /// Aggregated verification report across all checked targets.
@@ -72,7 +73,12 @@ impl VerificationReport {
             json_str_into(&mut out, o.status.as_str());
             out.push_str(",\"file\":");
             json_str_into(&mut out, file);
-            let _ = write!(out, ",\"line\":{line},\"column\":{col}}}");
+            let _ = write!(out, ",\"line\":{line},\"column\":{col}");
+            if let Some(ce) = &o.counterexample {
+                out.push_str(",\"counterexample\":");
+                json_str_into(&mut out, ce);
+            }
+            out.push('}');
         }
         out.push_str("],\"assumptions\":[]}\n");
         out

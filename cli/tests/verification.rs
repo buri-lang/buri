@@ -586,51 +586,44 @@ export fn useConstEq(x: Int): Int
 }
 
 export fn useBoolSubstAndCong(x: Int, y: Int, z: Int, w: Int, b1: Bool, b2: Bool): Int
-    requires (x == y && z == w && isOk(x) && !isOk(z) && isPairOk(x, z) && b1 && b1 == b2)
-    ensures (isOk(y) && !isOk(w) && isPairOk(y, w) && b2)
+    requires (x == y && z == w && isOk(x) && !isOk(z) && isPairOk(z, x) && b1 && b1 == b2)
+    ensures (isOk(y) && !isOk(w) && isPairOk(w, y) && b2)
 {
     x
 }
 
 export fn useContradictions(x: Int, y: Int): Int
-    requires (x <= 5 && x >= 10)
     ensures (return == 42)
 {
-    x + y
+    if (x <= 5 && x >= 10) { x + y } else { 42 }
 }
 
 export fn useEqNeContradiction(x: Int, y: Int): Int
-    requires (x == y && x != y)
     ensures (return == 99)
 {
-    0
+    if (x == y && x != y) { 0 } else { 99 }
 }
 
 export fn useNeEqContradiction(x: Int, y: Int): Int
-    requires (x != y && x == y)
     ensures (return == 99)
 {
-    0
+    if (x != y && x == y) { 0 } else { 99 }
 }
 
 export fn useBoolContradiction(x: Int): Int
-    requires (isOk(x) && !isOk(x))
     ensures (return == 99)
 {
-    0
+    if (isOk(x) && !isOk(x)) { 0 } else { 99 }
 }
 
 export fn useBoolContradictionRev(x: Int): Int
-    requires (!isOk(x) && isOk(x))
     ensures (return == 99)
 {
-    0
+    if (!isOk(x) && isOk(x)) { 0 } else { 99 }
 }
 
-export fn useDeadBranchAndLtSelf(x: Int, xs: [Int]): Int
-    requires (x < x)
-{
-    xs.at(99)
+export fn useDeadBranchAndLtSelf(x: Int, xs: [Int]): Int {
+    if (x < x) { xs.at(99) } else { 0 }
 }
 
 export fn useDeadIfBranches(x: Int, xs: [Int]): Int
@@ -671,10 +664,9 @@ export fn useUnreachableReturnIfElse(x: Int): Int
 }
 
 export fn useNegUnreachable(x: Int): Int
-    requires (false)
-    ensures (!isOk(x))
+    ensures (return == 0 || !isOk(x))
 {
-    0
+    if (false) { 1 } else { 0 }
 }
 
 export fn useUnitEnsures(): ()
@@ -1097,11 +1089,10 @@ export fn recDiffLe(lo: Int, hi: Int): Int
 }
 
 export fn deadRec(n: Int): Int
-    requires (n < n)
     recurses (n decreases)
     terminates (n <= 0)
 {
-    deadRec(n - 1)
+    if (n < n) { deadRec(n - 1) } else { 0 }
 }
 "#,
     );
@@ -3229,10 +3220,9 @@ export fn boolContradictionBridge(
 ): Int
     requires (s.has(a))
     requires (!s.has(b))
-    requires (s.has(a) == s.has(b))
-    ensures (false)
+    ensures (return == 0)
 {
-    0
+    if (s.has(a) == s.has(b)) { 1 } else { 0 }
 }
 
 // Deep chain of 8 inserts to exercise axiom depth bound, plus custom enum alongside Option.
@@ -3296,7 +3286,6 @@ export fn moreContractEdgeCases<C: Allocator>(
     requires (if (a) { b } else { !b } || true)
     requires (if (a == b) { true } else { true })
     requires ((if (a) { o1 } else { o2 }) == .None)
-    requires ((if (a) { o1 } else { o2 }).isSome())
     requires (forall (i: Int) (0 <= i && i < xs.length() => (if (a) { xs.at(i) >= 0 } else { xs.at(i) >= 0 })))
     requires (forall (i: Int) (0 <= i && i < xs.length() => xs.at(i) >= 0))
     requires (xs.length() > 0)
@@ -3342,11 +3331,14 @@ export fn removeUnknownElem<C: Allocator>(
 }
 
 export fn unreachableBlockAndNegated(p: Bool, q: Bool): Int
-    requires (false)
-    ensures (!p && !(p && q))
+    ensures (return == 0 || (!p && !(p && q)))
 {
-    let z = 0;
-    z
+    if (false) {
+        let z = 1;
+        z
+    } else {
+        0
+    }
 }
 
 export fn negatedAndLeftTrue(a: Bool, b: Bool): Int
@@ -4300,10 +4292,9 @@ export fn unreachableMatchAndCascade(o: Option<Int>, b: Bool, c: Bool): Int
 }
 
 export fn falseAndMatch(o: Option<Int>): Int
-    requires (false && match (o) { .None => true, .Some(_) => true })
     ensures (return == 1)
 {
-    0
+    if (false && match (o) { .None => true, .Some(_) => true }) { 0 } else { 1 }
 }
 "#,
     );
@@ -6615,4 +6606,92 @@ export struct Cluster {{
             String::from_utf8_lossy(&out.stderr),
         );
     }
+}
+
+#[test]
+fn verify_native_smt_linear_arithmetic_vacuity_lengths_and_counterexamples() {
+    // 1. Multi-variable linear arithmetic (Farkas certificate) and cheap length facts.
+    assert_lib_verifies(
+        "native-smt-lia-and-lengths",
+        r#"from "platform/effect" import { Allocator };
+
+export fn weightedBound(x: Int, y: Int): Int
+    requires (x * 1 <= 4 && x <= 4 && y <= 4 && 0 * x <= 0 && x * y <= x * y)
+    ensures linearBound (2 * x + 3 * y <= 20)
+{
+    0
+}
+
+export fn eliminatedVar(x: Int, y: Int, z: Int): Int
+    requires (x + y <= 10 && 4 <= x && z < y)
+    ensures (z < 6)
+{
+    0
+}
+
+export fn preservesLengths<C: Allocator>(ctx: C, xs: [Int]): Int
+    requires (xs.length() > 0)
+    ensures (return == xs.at(0))
+{
+    let rev = xs.reverse(ctx);
+    let sorted = rev.sort(ctx);
+    let mapped = sorted.map(ctx, fn(v) => v + 1);
+    let _ = mapped.at(0);
+    xs.at(0)
+}
+"#,
+    );
+
+    // 2. Vacuous preconditions fail automatically (both single-var and multi-var linear).
+    let sv = Scratch::new("native-smt-vacuous-requires");
+    sv.write("lib/m/BUILD.buri", "library {}\n");
+    sv.write(
+        "lib/m/lib.buri",
+        r#"export fn impossible(x: Int): Int
+    requires (x > 5 && x < 3)
+    ensures (return == 999)
+{
+    0
+}
+
+export fn impossibleLinear(a: Int, b: Int): Int
+    requires (a + b >= 10 && a <= 3 && b <= 3)
+    ensures (return == 999)
+{
+    0
+}
+"#,
+    );
+    let out_v = sv.buri(&["verify", "//lib/m"]);
+    assert!(
+        !out_v.status.success(),
+        "expected vacuous precondition to fail"
+    );
+    let stderr_v = String::from_utf8_lossy(&out_v.stderr);
+    assert!(
+        stderr_v.contains("vacuous precondition"),
+        "expected vacuous precondition diagnostic, got:\n{stderr_v}"
+    );
+
+    // 3. Refuted obligation includes symbolic counterexample in JSON report.
+    let sc = Scratch::new("native-smt-counterexample");
+    sc.write("lib/m/BUILD.buri", "library {}\n");
+    sc.write(
+        "lib/m/lib.buri",
+        r#"export fn tooLow(x: Int, y: Int): Int
+    requires (0 <= x && x <= 10 && x + y <= 20)
+    ensures (return >= 5)
+{
+    x
+}
+"#,
+    );
+    let out_c = sc.buri(&["verify", "--json", "//lib/m"]);
+    assert!(!out_c.status.success(), "expected refuted obligation");
+    let stdout_c = String::from_utf8_lossy(&out_c.stdout);
+    assert!(
+        stdout_c.contains("\"status\":\"refuted\"")
+            && stdout_c.contains("\"counterexample\":\"symbolic:"),
+        "expected symbolic counterexample in JSON, got:\n{stdout_c}"
+    );
 }
