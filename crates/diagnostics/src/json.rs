@@ -764,7 +764,11 @@ mod tests {
         assert_eq!(walk_array(&mut r, MAX_DEPTH), Some(()));
         assert!(r.end());
 
-        let deep_arr = format!("{}1{}", "[".repeat(MAX_DEPTH + 1), "]".repeat(MAX_DEPTH + 1));
+        let deep_arr = format!(
+            "{}1{}",
+            "[".repeat(MAX_DEPTH + 1),
+            "]".repeat(MAX_DEPTH + 1)
+        );
         let mut r = Reader::new(&deep_arr);
         assert_eq!(walk_array(&mut r, MAX_DEPTH + 1), None);
 

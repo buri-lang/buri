@@ -116,7 +116,7 @@ private theorem table_capacity_loop_sound
     · have hCapLt : cap.val < min_slots.val := by simpa [UScalar.lt_equiv] using hLt
       have hDoubleLe : cap.val + cap.val ≤ Usize.max := by omega
       rcases usize_checked_add_double_some cap hDoubleLe with ⟨next, hAdd, hNextVal⟩
-      simp only [↓reduceIte, hLt, hAdd, bind_ok]
+      simp only [hLt, decide_true, Bool.true_and, ↓reduceIte, hAdd, bind_ok]
       have hNextPow : IsPowerOfTwo next.val := by
         rcases hPow with ⟨k, hk⟩
         refine ⟨k + 1, ?_⟩
@@ -128,7 +128,7 @@ private theorem table_capacity_loop_sound
     · have hCapGe : min_slots.val ≤ cap.val := by
         have hNotLt : ¬ (cap.val < min_slots.val) := by simpa [UScalar.lt_equiv] using hLt
         omega
-      simp only [↓reduceIte, hLt, bind_ok]
+      simp only [hLt, decide_false, Bool.true_and, Bool.false_eq_true, ↓reduceIte, bind_ok]
       exact ⟨cap, rfl, hPow, hCapGe⟩
 
 /-- For any `names` below the half-address-space overflow threshold
@@ -228,16 +228,12 @@ private theorem span_equals_loop_total
 private theorem span_equals_total
     (source : Slice Std.U8) (start end_ : Std.U32) (targetName : Slice Std.U8) :
     ∃ b : Bool, span_equals source start end_ targetName = ok b := by
-  unfold span_equals
-  simp only [lift, bind_ok]
+  unfold span_equals core.num.Usize.wrapping_sub rust_primitives.arithmetic.wrapping_sub_usize
+  simp only [lift, core.slice.Slice.len, rust_primitives.slice.slice_length, bind_ok]
   split
   · exact ⟨false, rfl⟩
-  · unfold core.num.Usize.wrapping_sub rust_primitives.arithmetic.wrapping_sub_usize
-    simp only [core.slice.Slice.len, rust_primitives.slice.slice_length, bind_ok]
-    split
-    · exact ⟨false, rfl⟩
-    · exact span_equals_loop_total source targetName (UScalar.cast .Usize start)
-        (targetName.val.length - (0#usize : Std.Usize).val) 0#usize true rfl
+  · exact span_equals_loop_total source targetName (UScalar.cast .Usize start)
+      (targetName.val.length - (0#usize : Std.Usize).val) 0#usize true rfl
 
 private theorem probe_slot_loop_unfold
     (source : Slice Std.U8) (slots : Slice SpanSlot) (targetName : Slice Std.U8)
@@ -295,7 +291,7 @@ private theorem probe_slot_loop_terminates_and_in_bounds
       have hLt : steps < cap := by
         simp only [UScalar.lt_equiv]
         omega
-      simp only [↓reduceIte, hLt]
+      simp only [hLt, decide_true, Bool.true_and, ↓reduceIte]
       rcases slice_get_cases slots at_ with ⟨hAtIn, hGet⟩ | ⟨_, hGet⟩
       · rw [hGet, bind_ok]
         set slot := slots.val[at_.val]'hAtIn
@@ -332,17 +328,13 @@ theorem probe_slot_terminates_and_in_bounds
     ∃ res : Option Std.Usize,
       probe_slot source slots targetName start_slot = ok res ∧
       ProbeResultInBounds slots.val.length res := by
-  unfold probe_slot
-  simp only [core.slice.Slice.len, rust_primitives.slice.slice_length, bind_ok]
-  by_cases hZero : Slice.len slots = 0#usize
-  · simp [hZero, ProbeResultInBounds]
-  · unfold core.num.Usize.saturating_sub rust_primitives.arithmetic.saturating_sub_usize
-    simp only [hZero, ↓reduceIte, lift, bind_ok]
-    exact probe_slot_loop_terminates_and_in_bounds
-      source slots targetName (Slice.len slots) (UScalar.saturating_sub (Slice.len slots) 1#usize)
-      (Slice.len_val slots)
-      ((Slice.len slots).val - (0#usize : Std.Usize).val)
-      (start_slot &&& UScalar.saturating_sub (Slice.len slots) 1#usize)
-      0#usize none true rfl trivial
+  unfold probe_slot core.num.Usize.saturating_sub rust_primitives.arithmetic.saturating_sub_usize
+  simp only [core.slice.Slice.len, rust_primitives.slice.slice_length, lift, bind_ok]
+  exact probe_slot_loop_terminates_and_in_bounds
+    source slots targetName (Slice.len slots) (UScalar.saturating_sub (Slice.len slots) 1#usize)
+    (Slice.len_val slots)
+    ((Slice.len slots).val - (0#usize : Std.Usize).val)
+    (start_slot &&& UScalar.saturating_sub (Slice.len slots) 1#usize)
+    0#usize none true rfl trivial
 
 end BuriKernel.Verification.OpenTable

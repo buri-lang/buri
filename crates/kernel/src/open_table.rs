@@ -30,7 +30,7 @@ pub fn table_capacity(names: usize) -> usize {
     let min_slots = names.saturating_add(1);
     let mut cap: usize = 1;
     let mut growing = true;
-    while growing && cap < min_slots {
+    while growing & (cap < min_slots) {
         match cap.checked_add(cap) {
             Some(next) => cap = next,
             None => growing = false,
@@ -62,10 +62,7 @@ fn byte_eq_at(source: &[u8], start_idx: usize, name: &[u8], i: usize) -> bool {
 fn span_equals(source: &[u8], start: u32, end: u32, name: &[u8]) -> bool {
     let start_idx = start as usize;
     let end_idx = end as usize;
-    if end_idx < start_idx {
-        return false;
-    }
-    if end_idx.wrapping_sub(start_idx) != name.len() {
+    if (end_idx < start_idx) | (end_idx.wrapping_sub(start_idx) != name.len()) {
         return false;
     }
     let mut i: usize = 0;
@@ -90,15 +87,12 @@ pub fn probe_slot(
     start_slot: usize,
 ) -> Option<usize> {
     let cap = slots.len();
-    if cap == 0 {
-        return None;
-    }
     let mask = cap.saturating_sub(1);
     let mut at = start_slot & mask;
     let mut steps: usize = 0;
     let mut found: Option<usize> = None;
     let mut active = true;
-    while active && steps < cap {
+    while active & (steps < cap) {
         match slots.get(at) {
             None => active = false,
             Some(slot) => {

@@ -2051,14 +2051,16 @@ impl<'s> Spellings<'s> {
             .source
             .get(at.start as usize..at.end as usize)
             .unwrap_or("");
-        if let Some(slot_idx) = self.slot(name) {
-            if let Some(slot) = self.slots.get_mut(slot_idx) {
+        #[expect(clippy::single_match)]
+        match self.slot(name).and_then(|idx| self.slots.get_mut(idx)) {
+            Some(slot) => {
                 if slot.end == 0 {
                     slot.start = at.start;
                     slot.end = at.end;
                 }
                 f(name, (&mut slot.used, &mut slot.seen));
             }
+            None => {}
         }
     }
 
