@@ -30,6 +30,8 @@ import BuriKernel.Verification.JsMangleSpec
 import BuriKernel.Verification.JsMangleProofs
 import BuriKernel.Verification.TailCallsSpec
 import BuriKernel.Verification.TailCallsProofs
+import BuriKernel.Verification.PathGuardSpec
+import BuriKernel.Verification.PathGuardProofs
 
 /-!
 # Proof Obligations for `buri-kernel`

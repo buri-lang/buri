@@ -16,5 +16,6 @@ pub mod inline;
 pub mod js_mangle;
 pub mod layout;
 pub mod llvm_attrs;
+pub mod path_guard;
 pub mod rc_ir;
 pub mod tail_calls;

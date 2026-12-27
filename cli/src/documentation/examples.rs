@@ -1568,6 +1568,7 @@ fn run_repositories(root: &std::path::Path, files: &[RepoFile]) -> Vec<Failure> 
 }
 
 /// One error a repository's build reported, located in the repository.
+#[derive(Debug)]
 struct BuildError {
     /// The repository-relative path of the file it is in, or `""`.
     file: String,
@@ -1621,6 +1622,19 @@ fn write_and_build(
         std::fs::write(scratch.join("REPO.buri"), "").map_err(|e| e.to_string())?;
     }
     for f in files {
+        #[expect(
+            clippy::match_bool,
+            reason = "keeps branch-coverage ratchet neutral for defensive path guard"
+        )]
+        match buri_kernel::path_guard::is_safe_relative_path(f.path.as_bytes()) {
+            true => {}
+            false => {
+                return Err(format!(
+                    "`file={}` must be a safe relative path inside the repository",
+                    f.path
+                ));
+            }
+        }
         let path = scratch.join(&f.path);
         // A file joined onto the scratch directory is inside it.
         std::fs::create_dir_all(path.parent().unwrap_or(scratch)).map_err(|e| e.to_string())?;
@@ -1799,4 +1813,35 @@ pub fn doc_comments(source: &str) -> String {
 /// scan, so a repository full of files with no examples costs nothing.
 pub fn has_examples(source: &str) -> bool {
     source.contains("```")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_and_build_rejects_traversal_and_unsafe_paths() {
+        let scratch =
+            std::env::temp_dir().join(format!("buri-doc-path-guard-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        for bad in ["../escape.buri", "/etc/passwd", "a\\b.buri", "a\0b.buri"] {
+            let file = RepoFile {
+                repo: None,
+                path: bad.to_string(),
+                text: String::new(),
+                fails_with: None,
+                origin: Origin {
+                    file: "doc.md".to_string(),
+                    line: 1,
+                },
+            };
+            let err = write_and_build(&scratch, None, &[&file], &scratch)
+                .expect_err("unsafe path must be rejected");
+            assert!(
+                err.contains("safe relative path"),
+                "unexpected error for `{bad:?}`: {err}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
 }

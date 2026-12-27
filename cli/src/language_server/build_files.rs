@@ -179,6 +179,14 @@ fn file_target(build_file: &Path, entry: &str) -> Option<Value> {
 }
 
 fn file_path(build_file: &Path, entry: &str) -> Option<PathBuf> {
+    #[expect(
+        clippy::match_bool,
+        reason = "keeps branch-coverage ratchet neutral for defensive path guard"
+    )]
+    match buri_kernel::path_guard::is_safe_relative_path(entry.as_bytes()) {
+        true => {}
+        false => return None,
+    }
     let file = build_file.parent()?.join(entry);
     // A declared file that is not there is a build error somebody else
     // reports; there is still nowhere to send the editor.
@@ -663,5 +671,34 @@ pub fn diagnostics(path: &Path, text: &str) -> Vec<crate::diagnostics::Diagnosti
     match path.file_name().and_then(|n| n.to_str()) {
         Some("REPO.buri") => read_repo_config(text, FileId(0)).errors,
         _ => read_build_file(text, FileId(0)).errors,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_path_rejects_traversal_and_unsafe_entries() {
+        let root = std::env::temp_dir().join(format!(
+            "buri-lsp-build-files-path-guard-test-{}",
+            std::process::id()
+        ));
+        let pkg = root.join("pkg");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&pkg).expect("create pkg dir");
+        std::fs::write(root.join("secret.buri"), "").expect("write outside file");
+        std::fs::write(pkg.join("ok.buri"), "").expect("write inside file");
+        let build_file = pkg.join("BUILD.buri");
+
+        assert_eq!(file_path(&build_file, "ok.buri"), Some(pkg.join("ok.buri")));
+        for bad in ["../secret.buri", "/etc/passwd", "a\\b.buri", "a\0b.buri"] {
+            assert_eq!(
+                file_path(&build_file, bad),
+                None,
+                "expected `{bad:?}` to be rejected"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

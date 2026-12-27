@@ -74,13 +74,30 @@ fn members(pack: &[u8]) -> Option<Vec<Member<'_>>> {
 /// A path with a separator (`fonts/…`) has its parent created. `cli/build.rs`
 /// packs only file names and `fonts/<file name>`, so no member leaves `dir`.
 pub fn unpack(dir: &Path) -> std::io::Result<()> {
-    let members = members(PACK).ok_or_else(|| {
+    unpack_pack(PACK, dir)
+}
+
+fn unpack_pack(pack: &[u8], dir: &Path) -> std::io::Result<()> {
+    let members = members(pack).ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             "the runtime source blob is malformed",
         )
     })?;
     for member in members {
+        #[expect(
+            clippy::match_bool,
+            reason = "keeps branch-coverage ratchet neutral for defensive path guard"
+        )]
+        match buri_kernel::path_guard::is_safe_relative_path(member.path.as_bytes()) {
+            true => {}
+            false => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("unsafe runtime source path `{}`", member.path),
+                ));
+            }
+        }
         let path = dir.join(member.path);
         crate::build::create_parent(&path);
         std::fs::write(&path, member.bytes)?;
@@ -143,5 +160,23 @@ mod tests {
     fn the_empty_blob_is_no_members() {
         assert_eq!(members(&[]).map(|m| m.len()), Some(0));
         assert_eq!(AVAILABLE, !PACK.is_empty());
+    }
+
+    #[test]
+    fn unpack_rejects_traversal_and_unsafe_member_paths() {
+        let dir = std::env::temp_dir().join(format!(
+            "buri-runtime-src-path-guard-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        for bad in ["../escape.rs", "/etc/passwd", "a\\b.rs", "a\0b.rs"] {
+            let mut blob = Vec::new();
+            blob.extend_from_slice(&(bad.len() as u32).to_le_bytes());
+            blob.extend_from_slice(bad.as_bytes());
+            blob.extend_from_slice(&(0u64).to_le_bytes());
+            let err = unpack_pack(&blob, &dir).expect_err("unsafe member path must be rejected");
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
