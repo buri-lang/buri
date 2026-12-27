@@ -2673,7 +2673,12 @@ impl<'t> Build<'t> {
                     let doc = match m {
                         Member::Field(f) => self.field_doc(f),
                         Member::Inv(inv) => {
-                            cat(vec![text("invariant ("), self.expr(inv.expr), text(")")])
+                            let kw = if inv.is_transition {
+                                "transition ("
+                            } else {
+                                "invariant ("
+                            };
+                            cat(vec![text(kw), self.expr(inv.expr), text(")")])
                         }
                     };
                     let c = self.gathered(above, mspan.start, mspan.end.saturating_sub(1));

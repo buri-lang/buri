@@ -3785,8 +3785,14 @@ impl<'a> Parser<'a> {
             let docs = self.docs();
             let start = self.span();
             let what = if self.peek() == TokenKind::KeywordInvariant {
-                self.parse_struct_invariant(start, &mut invs_at)?;
+                self.parse_struct_invariant(start, false, &mut invs_at)?;
                 "a struct invariant"
+            } else if self.peek() == TokenKind::Ident
+                && self.slice(self.span()) == "transition"
+                && self.kind_at(self.pos.saturating_add(1)) == TokenKind::LParen
+            {
+                self.parse_struct_invariant(start, true, &mut invs_at)?;
+                "a struct transition"
             } else {
                 let exported = self.eat_keyword(Keyword::Export);
                 let ghost = if self.tree.text(self.here) == "ghost"
@@ -3823,13 +3829,24 @@ impl<'a> Parser<'a> {
 
     #[cold]
     #[inline(never)]
-    fn parse_struct_invariant(&mut self, start: Span, invs_at: &mut Option<u32>) -> PResult<()> {
+    fn parse_struct_invariant(
+        &mut self,
+        start: Span,
+        is_transition: bool,
+        invs_at: &mut Option<u32>,
+    ) -> PResult<()> {
         self.bump();
         let _ = invs_at.get_or_insert_with(|| self.tree.len_of::<Invariant>());
         let lparen = self.expect(Punctuation::LParen)?;
         let expr = self.expr()?;
-        self.expect_close(Punctuation::RParen, "`invariant` clause", lparen)?;
+        let what = if is_transition {
+            "`transition` clause"
+        } else {
+            "`invariant` clause"
+        };
+        self.expect_close(Punctuation::RParen, what, lparen)?;
         self.tree.add(Invariant {
+            is_transition,
             expr,
             span: start.to(self.prev_span()),
         });

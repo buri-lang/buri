@@ -6444,3 +6444,175 @@ export fn badIndex(xs: [Int]): Int {
         "expected stray identifier after contract to fail"
     );
 }
+
+#[test]
+fn verify_struct_transition_passes_and_rejects_regressions_and_nested_replacements() {
+    let s = Scratch::new("struct-transition-ok");
+    s.write("lib/m/BUILD.buri", "library {}\n");
+    s.write(
+        "lib/m/lib.buri",
+        r#"from "core/map" import * as map;
+from "core/map" import { Map };
+from "platform/effect" import { Allocator };
+
+export struct Cursor {
+    export committed: Int,
+    export applied: Int,
+    invariant (0 <= self.applied && self.applied <= self.committed),
+    transition (self.committed >= old(self.committed)),
+    transition (self.applied >= old(self.applied)),
+}
+
+export struct Cluster {
+    export nodes: Map<Int, Cursor>,
+}
+
+// Fresh constructor checks `invariant` only (no prior Cursor).
+export fn newCursor(): Cursor {
+    Cursor { committed: 0, applied: 0 }
+}
+
+export fn applyThrough(cursor: Cursor, index: Int): Cursor {
+    if (cursor.applied <= index && index <= cursor.committed) {
+        Cursor { committed: cursor.committed, applied: index }
+    } else {
+        cursor
+    }
+}
+
+// Adding a genuinely new key is legal.
+export fn addNode<C: Allocator>(ctx: C, cluster: Cluster, id: Int): Cluster {
+    if (!cluster.nodes.has(id)) {
+        Cluster { nodes: cluster.nodes.insert(ctx, id, newCursor()) }
+    } else {
+        cluster
+    }
+}
+
+// Advancing an existing node monotonically is legal (including overwriting the same key twice).
+export fn advanceNode<C: Allocator>(ctx: C, cluster: Cluster, id: Int, index: Int): Cluster {
+    match (cluster.nodes.get(id)) {
+        .Some(prev) => {
+            let mid = cluster.nodes.insert(ctx, id, prev);
+            Cluster { nodes: mid.insert(ctx, id, applyThrough(prev, index)) }
+        },
+        .None => cluster,
+    }
+}
+
+// A non-exported field literally named `transition` still parses and formats cleanly,
+// and structs with plain Map fields (non-transition value types) verify without nested checks.
+export struct WithField {
+    transition: Int,
+}
+
+export struct PlainCluster {
+    res: Result<Int, Int>,
+    counts: Map<Int, Int>,
+    plain: Map<Int, WithField>,
+}
+
+export fn touchPlain(pc: PlainCluster): PlainCluster
+    requires (true)
+{
+    pc
+}
+
+export fn touchPlainUnannotated(pc: PlainCluster): PlainCluster {
+    pc
+}
+"#,
+    );
+
+    let fmt = s.buri(&["format", "lib/m/lib.buri"]);
+    assert!(fmt.status.success(), "expected format to succeed");
+    let formatted = std::fs::read_to_string(s.root.join("lib/m/lib.buri")).unwrap();
+    assert!(
+        formatted.contains("transition (self.committed >= old(self.committed))")
+            && formatted.contains("transition: Int"),
+        "expected formatted transition clause and field, got:\n{formatted}"
+    );
+
+    let out = s.buri(&["verify", "--json", "//lib/m"]);
+    assert!(
+        out.status.success(),
+        "expected valid transitions to verify:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("lib/m/lib.buri::applyThrough::transition::1")
+            && stdout.contains("\"status\":\"proved\""),
+        "expected proved transition in JSON, got:\n{stdout}"
+    );
+
+    // 1. Removing the lower-bound guard regresses `applied` and fails `transition`.
+    // 2. Ignoring `cursor` and returning a fresh literal fails `transition`.
+    // 3. Direct nested map replacement with a fresh Cursor fails `transition`.
+    // 4. Remove-then-insert nested map replacement fails `transition`.
+    for (name, bad_fn) in [
+        (
+            "regression-guard-removed",
+            r#"export fn badApply(cursor: Cursor, index: Int): Cursor {
+    if (0 <= index && index <= cursor.committed) {
+        Cursor { committed: cursor.committed, applied: index }
+    } else {
+        cursor
+    }
+}"#,
+        ),
+        (
+            "silent-reset",
+            r#"export fn resetCursor(cursor: Cursor): Cursor {
+    Cursor { committed: 0, applied: 0 }
+}"#,
+        ),
+        (
+            "nested-direct-replace",
+            r#"export fn resetNode<C: Allocator>(ctx: C, cluster: Cluster, id: Int): Cluster {
+    Cluster { nodes: cluster.nodes.insert(ctx, id, Cursor { committed: 0, applied: 0 }) }
+}"#,
+        ),
+        (
+            "nested-remove-then-insert",
+            r#"export fn resetNodeViaRemove<C: Allocator>(ctx: C, cluster: Cluster, id: Int): Cluster {
+    let removed = cluster.nodes.remove(ctx, id);
+    Cluster { nodes: removed.insert(ctx, id, Cursor { committed: 0, applied: 0 }) }
+}"#,
+        ),
+    ] {
+        let sb = Scratch::new(&format!("struct-transition-bad-{name}"));
+        sb.write("lib/m/BUILD.buri", "library {}\n");
+        sb.write(
+            "lib/m/lib.buri",
+            &format!(
+                r#"from "core/map" import * as map;
+from "core/map" import {{ Map }};
+from "platform/effect" import {{ Allocator }};
+
+export struct Cursor {{
+    export committed: Int,
+    export applied: Int,
+    invariant (0 <= self.applied && self.applied <= self.committed),
+    transition (self.committed >= old(self.committed)),
+    transition (self.applied >= old(self.applied)),
+}}
+
+export struct Cluster {{
+    export nodes: Map<Int, Cursor>,
+}}
+
+{bad_fn}
+"#
+            ),
+        );
+        let out = sb.buri(&["verify", "--json", "//lib/m"]);
+        assert!(
+            !out.status.success(),
+            "expected broken transition case `{name}` to fail:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+}

@@ -312,6 +312,7 @@ pub struct Contract {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Invariant {
+    pub is_transition: bool,
     pub expr: ExprId,
     pub span: Span,
 }

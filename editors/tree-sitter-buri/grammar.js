@@ -173,11 +173,13 @@ module.exports = grammar({
 
     struct_members: $ => seq($._struct_member, repeat(seq(',', $._struct_member)), optional(',')),
 
-    _struct_member: $ => choice($.field_declaration, $.invariant_clause),
+    _struct_member: $ => choice($.field_declaration, $.invariant_clause, $.transition_clause),
 
     field_declaration: $ => seq(optional('export'), field('name', $.identifier), ':', field('type', $._type)),
 
     invariant_clause: $ => seq('invariant', '(', field('expr', $._expression), ')'),
+
+    transition_clause: $ => seq('transition', '(', field('expr', $._expression), ')'),
 
     tuple_fields: $ => seq($.tuple_field, repeat(seq(',', $.tuple_field)), optional(',')),
 

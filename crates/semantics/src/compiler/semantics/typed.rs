@@ -107,12 +107,13 @@ pub struct FnContracts {
     pub terminates: Option<ContractClause>,
 }
 
-/// Checked invariant clauses attached to one record struct.
+/// Checked invariant and transition clauses attached to one record struct.
 #[derive(Clone, Debug)]
 pub struct StructInvariants {
     pub locals: Locals,
     pub self_local: LocalId,
     pub clauses: Vec<ContractClause>,
+    pub transitions: Vec<ContractClause>,
 }
 
 /// Checked `refinement` proof declaration (erased before lowering/codegen).
