@@ -1716,18 +1716,11 @@ pub fn json_str_into(out: &mut String, s: &str) {
 /// `\\` or a control character. Eight bytes at a time, since the runs between
 /// them are most of a whole source file.
 fn first_escaped(bytes: &[u8]) -> Option<usize> {
-    const ONES: u64 = u64::from_ne_bytes([1; 8]);
-    const HIGHS: u64 = u64::from_ne_bytes([0x80; 8]);
-    // A byte's flag is set where it is below `n`; the lowest flag set is
-    // always a true one, since a borrow only runs upward.
-    let below = |v: u64, n: u8| v.wrapping_sub(ONES.wrapping_mul(u64::from(n))) & !v & HIGHS;
     let (chunks, tail) = bytes.as_chunks::<8>();
     let mut at: usize = 0;
     for chunk in chunks {
         let v = u64::from_le_bytes(*chunk);
-        let found = below(v ^ ONES.wrapping_mul(u64::from(b'"')), 1)
-            | below(v ^ ONES.wrapping_mul(u64::from(b'\\')), 1)
-            | below(v, 0x20);
+        let found = buri_kernel::json::json_escape_mask(v);
         if found != 0 {
             return Some(at.wrapping_add((found.trailing_zeros() / 8) as usize));
         }

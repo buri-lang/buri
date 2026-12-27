@@ -89,6 +89,7 @@ version = "0.3.19"
 dependencies = [
  "buri-docs",
  "buri-hash",
+ "buri-kernel",
  "buri-stdlib",
 ]
 

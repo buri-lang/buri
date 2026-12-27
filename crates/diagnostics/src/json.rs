@@ -189,7 +189,7 @@ impl Value {
 /// segmentation fault, which is the one failure a diagnostic cannot be made
 /// out of. A language-server message is a handful of objects deep, so this is
 /// three orders of magnitude of headroom and still nowhere near a stack.
-const MAX_DEPTH: u32 = 128;
+const MAX_DEPTH: usize = buri_kernel::json::MAX_DEPTH;
 
 /// Parses one complete value. Trailing data is an error, not a stopping point.
 pub fn parse(text: &str) -> Result<Value, String> {
@@ -230,7 +230,7 @@ impl<'a> Reader<'a> {
     /// An object, handing `field` each key with the reader at its value.
     pub fn object(&mut self, mut field: impl FnMut(&str, &mut Self) -> Option<()>) -> Option<()> {
         self.byte(b'{')?;
-        self.0.depth = self.0.depth.saturating_add(1);
+        self.0.depth = buri_kernel::json::enter_container(self.0.depth, MAX_DEPTH)?;
         let mut more = !self.empty(b'}');
         while more {
             let key = self.text()?;
@@ -245,7 +245,7 @@ impl<'a> Reader<'a> {
     /// An array, calling `item` with the reader at each item.
     pub fn array(&mut self, mut item: impl FnMut(&mut Self) -> Option<()>) -> Option<()> {
         self.byte(b'[')?;
-        self.0.depth = self.0.depth.saturating_add(1);
+        self.0.depth = buri_kernel::json::enter_container(self.0.depth, MAX_DEPTH)?;
         let mut more = !self.empty(b']');
         while more {
             item(self)?;
@@ -358,17 +358,11 @@ impl<'a> Reader<'a> {
 /// Where the first `"` or `\\` in `bytes` is, eight bytes at a time: a
 /// string's runs between escapes are what a tool's answer is mostly made of.
 pub fn quote_or_escape(bytes: &[u8]) -> Option<usize> {
-    const ONES: u64 = u64::from_ne_bytes([1; 8]);
-    const HIGHS: u64 = u64::from_ne_bytes([0x80; 8]);
-    let zero_in = |v: u64| v.wrapping_sub(ONES) & !v & HIGHS;
     let (chunks, tail) = bytes.as_chunks::<8>();
     let mut at: usize = 0;
     for chunk in chunks {
         let v = u64::from_le_bytes(*chunk);
-        // A byte is zero in `v ^ fill` exactly where it equals the fill's
-        // byte; the lowest flag `zero_in` sets is always a true one.
-        let found = zero_in(v ^ ONES.wrapping_mul(u64::from(b'"')))
-            | zero_in(v ^ ONES.wrapping_mul(u64::from(b'\\')));
+        let found = buri_kernel::json::quote_or_escape_mask(v);
         if found != 0 {
             return Some(at.wrapping_add((found.trailing_zeros() / 8) as usize));
         }
@@ -383,7 +377,7 @@ struct Parser<'a> {
     b: &'a [u8],
     i: usize,
     /// Arrays and objects open so far. See [`MAX_DEPTH`].
-    depth: u32,
+    depth: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -444,13 +438,13 @@ impl<'a> Parser<'a> {
         &mut self,
         read: fn(&mut Parser<'a>) -> Result<Value, String>,
     ) -> Result<Value, String> {
-        self.depth = self.depth.saturating_add(1);
-        if self.depth > MAX_DEPTH {
+        let Some(next) = buri_kernel::json::enter_container(self.depth, MAX_DEPTH) else {
             return Err(format!(
                 "nested more than {MAX_DEPTH} deep, at byte {}",
                 self.i
             ));
-        }
+        };
+        self.depth = next;
         let v = read(self);
         self.depth = self.depth.saturating_sub(1);
         v
@@ -739,10 +733,56 @@ mod tests {
     /// it.
     #[test]
     fn nesting_up_to_the_limit_is_read() {
-        let n = MAX_DEPTH as usize;
+        let n = MAX_DEPTH;
         let ok = format!("{}1{}", "[".repeat(n), "]".repeat(n));
         assert!(parse(&ok).is_ok(), "{n} deep should read");
         let one_more = format!("{}1{}", "[".repeat(n + 1), "]".repeat(n + 1));
         assert!(parse(&one_more).is_err(), "{} deep should not", n + 1);
+    }
+
+    /// `Reader::object` and `Reader::array` enforce the same `MAX_DEPTH` limit
+    /// as `parse` rather than recursing unboundedly (P0-24).
+    #[test]
+    fn reader_rejects_nesting_past_the_limit() {
+        fn walk_array(r: &mut Reader<'_>, depth: usize) -> Option<()> {
+            if depth == 0 {
+                r.offset().map(drop)
+            } else {
+                r.array(|inner| walk_array(inner, depth - 1))
+            }
+        }
+        fn walk_object(r: &mut Reader<'_>, depth: usize) -> Option<()> {
+            if depth == 0 {
+                r.offset().map(drop)
+            } else {
+                r.object(|_, inner| walk_object(inner, depth - 1))
+            }
+        }
+
+        let ok_arr = format!("{}1{}", "[".repeat(MAX_DEPTH), "]".repeat(MAX_DEPTH));
+        let mut r = Reader::new(&ok_arr);
+        assert_eq!(walk_array(&mut r, MAX_DEPTH), Some(()));
+        assert!(r.end());
+
+        let deep_arr = format!(
+            "{}1{}",
+            "[".repeat(MAX_DEPTH + 1),
+            "]".repeat(MAX_DEPTH + 1)
+        );
+        let mut r = Reader::new(&deep_arr);
+        assert_eq!(walk_array(&mut r, MAX_DEPTH + 1), None);
+
+        let ok_obj = format!("{}1{}", "{\"a\":".repeat(MAX_DEPTH), "}".repeat(MAX_DEPTH));
+        let mut r = Reader::new(&ok_obj);
+        assert_eq!(walk_object(&mut r, MAX_DEPTH), Some(()));
+        assert!(r.end());
+
+        let deep_obj = format!(
+            "{}1{}",
+            "{\"a\":".repeat(MAX_DEPTH + 1),
+            "}".repeat(MAX_DEPTH + 1)
+        );
+        let mut r = Reader::new(&deep_obj);
+        assert_eq!(walk_object(&mut r, MAX_DEPTH + 1), None);
     }
 }

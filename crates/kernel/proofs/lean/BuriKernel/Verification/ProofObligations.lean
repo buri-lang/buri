@@ -32,6 +32,10 @@ import BuriKernel.Verification.TailCallsSpec
 import BuriKernel.Verification.TailCallsProofs
 import BuriKernel.Verification.PathGuardSpec
 import BuriKernel.Verification.PathGuardProofs
+import BuriKernel.Verification.OpenTableSpec
+import BuriKernel.Verification.OpenTableProofs
+import BuriKernel.Verification.JsonSpec
+import BuriKernel.Verification.JsonProofs
 
 /-!
 # Proof Obligations for `buri-kernel`

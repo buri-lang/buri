@@ -2012,17 +2012,18 @@ struct Spellings<'s> {
     source: &'s str,
     /// Where a name starts and ends in `source`, and its flags. An empty
     /// slot ends at 0, which no identifier does.
-    slots: Vec<(u32, u32, (bool, bool))>,
+    slots: Vec<buri_kernel::open_table::SpanSlot>,
 }
 
 impl<'s> Spellings<'s> {
     fn new(source: &'s str, names: usize) -> Spellings<'s> {
-        let slots = vec![(0, 0, (false, false)); names.next_power_of_two()];
+        let cap = buri_kernel::open_table::table_capacity(names);
+        let slots = vec![buri_kernel::open_table::SpanSlot::EMPTY; cap];
         Spellings { source, slots }
     }
 
     /// Where `name` is or goes.
-    fn slot(&self, name: &str) -> usize {
+    fn slot(&self, name: &str) -> Option<usize> {
         // Two loads of a name's ends, which overlap in a short name.
         let bytes = name.as_bytes();
         let ends = match (bytes.first_chunk::<8>(), bytes.last_chunk::<8>()) {
@@ -2038,15 +2039,8 @@ impl<'s> Spellings<'s> {
             },
         };
         let key = ends ^ bytes.len() as u64;
-        let mask = self.slots.len() - 1;
-        let mut at = (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32) as usize & mask;
-        while let Some(&(start, end, _)) = self.slots.get(at).filter(|s| s.1 != 0) {
-            if self.source.as_bytes().get(start as usize..end as usize) == Some(bytes) {
-                break;
-            }
-            at = (at + 1) & mask;
-        }
-        at
+        let start = buri_kernel::open_table::initial_slot(key, self.slots.len());
+        buri_kernel::open_table::probe_slot(self.source.as_bytes(), &self.slots, bytes, start)
     }
 
     /// Hands `f` the name the identifier at `at` spells and its flags:
@@ -2057,20 +2051,25 @@ impl<'s> Spellings<'s> {
             .source
             .get(at.start as usize..at.end as usize)
             .unwrap_or("");
-        let slot = self.slot(name);
-        (self.slots.get_mut(slot).into_iter()).for_each(|slot| {
-            if slot.1 == 0 {
-                *slot = (at.start, at.end, (false, false));
+        #[expect(clippy::single_match)]
+        match self.slot(name).and_then(|idx| self.slots.get_mut(idx)) {
+            Some(slot) => {
+                if slot.end == 0 {
+                    slot.start = at.start;
+                    slot.end = at.end;
+                }
+                f(name, (&mut slot.used, &mut slot.seen));
             }
-            let (used, seen) = &mut slot.2;
-            f(name, (used, seen));
-        });
+            None => {}
+        }
     }
 
     /// Whether `name` is written outside an import. An empty slot's flags
     /// are both false.
     fn used(&self, name: &str) -> bool {
-        self.slots.get(self.slot(name)).is_some_and(|s| s.2 .0)
+        self.slot(name)
+            .and_then(|idx| self.slots.get(idx))
+            .is_some_and(|s| s.used)
     }
 }
 
@@ -5373,6 +5372,35 @@ mod tests {
             });
         }
         assert!(!names.used("abcdefgz"), "a name never written");
+    }
+
+    /// Exact power-of-two distinct identifier counts previously filled every
+    /// slot in `Spellings`, causing `used` on an absent import name to loop
+    /// forever (P0-20).
+    #[test]
+    fn spellings_power_of_two_distinct_names_terminates_on_absent_lookup() {
+        for source in [
+            "alpha beta gamma delta",
+            "one two three four five six seven eight",
+        ] {
+            let spans: Vec<Span> = (source.split(' '))
+                .scan(0usize, |at, word| {
+                    let span = Span::new(FileId(0), *at, *at + word.len());
+                    *at += word.len() + 1;
+                    Some(span)
+                })
+                .collect();
+            assert!(spans.len().is_power_of_two());
+            let mut names = Spellings::new(source, spans.len());
+            for at in &spans {
+                names.entry(*at, |_, (used, _)| *used = true);
+            }
+            for at in &spans {
+                let name = source.get(at.start as usize..at.end as usize).unwrap_or("");
+                assert!(names.used(name), "{name} should be marked used");
+            }
+            assert!(!names.used("unused_import_name"));
+        }
     }
 
     /// A function as the library's testing modules and a program both name it:
