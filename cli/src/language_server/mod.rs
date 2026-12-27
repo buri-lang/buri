@@ -298,8 +298,19 @@ fn read_message(input: &mut impl Read) -> Result<Option<String>, String> {
         if line.is_empty() {
             break;
         }
-        if let Some(v) = line.strip_prefix("Content-Length:") {
-            length = v.trim().parse().ok();
+        if buri_kernel::lsp_framing::is_content_length_header(line.as_bytes()) {
+            let Some(next) = buri_kernel::lsp_framing::parse_content_length_header(line.as_bytes())
+            else {
+                return Err("invalid Content-Length header".into());
+            };
+            let Some(combined) = buri_kernel::lsp_framing::combine_content_length(
+                length,
+                next,
+                buri_kernel::lsp_framing::MAX_LSP_MESSAGE_BYTES,
+            ) else {
+                return Err(format!("invalid or conflicting Content-Length: {next}"));
+            };
+            length = Some(combined);
         }
     }
     let Some(length) = length else {
@@ -687,8 +698,12 @@ fn dispatch(state: &mut State, msg: &Value) -> Vec<Value> {
 
     match (method, id) {
         ("initialize", Some(id)) => {
-            if let Err(why) = state.lifecycle.initialize() {
-                return vec![error(&id, INVALID_REQUEST, why)];
+            if let Err(err) = state.lifecycle.initialize() {
+                return vec![error(
+                    &id,
+                    INVALID_REQUEST,
+                    state::lifecycle_error_message(err),
+                )];
             }
             // The array is what a client that can hold two repositories
             // sends; the single `rootUri` is the older form for one that cannot.
@@ -809,7 +824,11 @@ fn dispatch(state: &mut State, msg: &Value) -> Vec<Value> {
         }
         ("shutdown", Some(id)) => match state.lifecycle.shutdown() {
             Ok(()) => vec![response(&id, Value::Null)],
-            Err(why) => vec![error(&id, INVALID_REQUEST, why)],
+            Err(err) => vec![error(
+                &id,
+                INVALID_REQUEST,
+                state::lifecycle_error_message(err),
+            )],
         },
         ("exit", _) => {
             state.lifecycle.exit();
@@ -2784,6 +2803,54 @@ mod tests {
         assert!(read_message(&mut input).is_err());
     }
 
+    #[test]
+    fn framing_accepts_case_insensitive_and_rejects_conflicting_or_oversized_content_length() {
+        let body = r#"{"a":1}"#;
+        let lower = format!("content-length: {}\r\n\r\n{}", body.len(), body).into_bytes();
+        let mut input = std::io::Cursor::new(lower);
+        assert_eq!(read_message(&mut input).unwrap().as_deref(), Some(body));
+
+        // Identical duplicate Content-Length headers are accepted.
+        let dup_same = format!(
+            "Content-Length: {}\r\ncontent-length: {}\r\n\r\n{}",
+            body.len(),
+            body.len(),
+            body
+        )
+        .into_bytes();
+        let mut input = std::io::Cursor::new(dup_same);
+        assert_eq!(read_message(&mut input).unwrap().as_deref(), Some(body));
+
+        // Conflicting duplicate Content-Length headers are rejected.
+        let dup_conflict = format!(
+            "Content-Length: {}\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body.len() + 1,
+            body
+        )
+        .into_bytes();
+        let mut input = std::io::Cursor::new(dup_conflict);
+        assert!(read_message(&mut input).is_err());
+
+        // Oversized Content-Length is rejected before reading the body.
+        let oversized = format!(
+            "Content-Length: {}\r\n\r\n{{}}",
+            buri_kernel::lsp_framing::MAX_LSP_MESSAGE_BYTES + 1
+        )
+        .into_bytes();
+        let mut input = std::io::Cursor::new(oversized);
+        assert!(read_message(&mut input).is_err());
+
+        // Trailing whitespace after the digit sequence is accepted; non-numeric is rejected.
+        let trailing_ws = format!("Content-Length: {} \r\n\r\n{}", body.len(), body).into_bytes();
+        let mut input = std::io::Cursor::new(trailing_ws);
+        assert_eq!(read_message(&mut input).unwrap().as_deref(), Some(body));
+
+        let non_numeric = b"Content-Length: abc\r\n\r\n{}".to_vec();
+        let mut input = std::io::Cursor::new(non_numeric);
+        assert!(read_message(&mut input).is_err());
+    }
+
     fn initialized() -> State {
         let mut state = State::new();
         let init = json::parse(r#"{"id":0,"method":"initialize","params":{}}"#).unwrap();
@@ -2906,5 +2973,14 @@ mod tests {
         let exit = json::parse(r#"{"method":"exit"}"#).unwrap();
         assert!(handle(&mut state, &exit).is_empty());
         assert_eq!(state.lifecycle.exit_code(), Some(1));
+
+        // `Exited` is absorbing: a second `exit` after an orderly exit preserves exit code 0.
+        let mut state = initialized();
+        let shutdown = json::parse(r#"{"id":1,"method":"shutdown"}"#).unwrap();
+        assert_eq!(handle(&mut state, &shutdown).len(), 1);
+        assert!(handle(&mut state, &exit).is_empty());
+        assert_eq!(state.lifecycle.exit_code(), Some(0));
+        assert!(handle(&mut state, &exit).is_empty());
+        assert_eq!(state.lifecycle.exit_code(), Some(0));
     }
 }

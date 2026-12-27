@@ -183,3 +183,11 @@ to verify that every exported theorem depends only on Lean's standard axioms
 -- SVG icon tag & attribute allowlist kernel
 #print axioms BuriKernel.Verification.SvgAllowlist.is_allowed_svg_tag_sound
 #print axioms BuriKernel.Verification.SvgAllowlist.is_allowed_svg_attr_sound
+
+-- Local HTTP dev-server path sanitization kernel
+#print axioms BuriKernel.Verification.HttpServe.validate_decoded_path_sound
+#print axioms BuriKernel.Verification.HttpServe.sanitize_serve_path_no_traversal_or_nul
+
+-- LSP framing and protocol lifecycle kernel
+#print axioms BuriKernel.Verification.LspFraming.combine_content_length_sound
+#print axioms BuriKernel.Verification.LspFraming.lifecycle_exit_orderly_iff_shutdown

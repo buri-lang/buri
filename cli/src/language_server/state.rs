@@ -37,66 +37,17 @@ use std::rc::Rc;
 /// `initialize` was answered — against whatever directory the process happened
 /// to be started in, because no client had said yet where the repository is.
 ///
-/// Naming the four states makes every one of those an ordinary rejection.
-pub enum Lifecycle {
-    /// Nothing has been agreed yet. Only `initialize` is accepted.
-    New,
-    /// `initialize` has been answered and the roots the client named are in
-    /// [`State::roots`].
-    Running,
-    /// `shutdown` has been answered. Only `exit` is accepted now.
-    ShuttingDown,
-    /// `exit` has arrived and the loop is over. `orderly` is false when it
-    /// came without a `shutdown` before it, which the protocol says is a
-    /// non-zero exit.
-    Exited { orderly: bool },
-}
+/// Naming the four states makes every one of those an ordinary rejection, and
+/// the state machine itself lives in `buri_kernel::lsp_framing::Lifecycle` so
+/// its transition invariants are formally verified in Lean 4.
+pub use buri_kernel::lsp_framing::{Lifecycle, LifecycleError};
 
-impl Lifecycle {
-    /// `Err` with the reason when `initialize` arrives out of order.
-    pub fn initialize(&mut self) -> Result<(), &'static str> {
-        match self {
-            Lifecycle::New => {
-                *self = Lifecycle::Running;
-                Ok(())
-            }
-            _ => Err("the server is already initialized"),
-        }
-    }
-
-    /// `Err` with the reason when `shutdown` arrives out of order.
-    pub fn shutdown(&mut self) -> Result<(), &'static str> {
-        match self {
-            Lifecycle::New => Err("the server has not been initialized"),
-            Lifecycle::Running => {
-                *self = Lifecycle::ShuttingDown;
-                Ok(())
-            }
-            Lifecycle::ShuttingDown | Lifecycle::Exited { .. } => {
-                Err("the server is already shutting down")
-            }
-        }
-    }
-
-    /// `exit` is never refused — the client is going away either way. What it
-    /// records is whether a `shutdown` came first.
-    pub fn exit(&mut self) {
-        let orderly = matches!(self, Lifecycle::ShuttingDown);
-        *self = Lifecycle::Exited { orderly };
-    }
-
-    /// Whether the server may answer ordinary requests: after `initialize`,
-    /// and before `shutdown`.
-    pub fn is_running(&self) -> bool {
-        matches!(self, Lifecycle::Running)
-    }
-
-    /// The process exit code, once `exit` has arrived.
-    pub fn exit_code(&self) -> Option<i32> {
-        match self {
-            Lifecycle::Exited { orderly } => Some(if *orderly { 0 } else { 1 }),
-            _ => None,
-        }
+/// Human-readable protocol error message for an out-of-order lifecycle transition.
+pub fn lifecycle_error_message(err: LifecycleError) -> &'static str {
+    match err {
+        LifecycleError::AlreadyInitialized => "the server is already initialized",
+        LifecycleError::NotInitialized => "the server has not been initialized",
+        LifecycleError::AlreadyShuttingDown => "the server is already shutting down",
     }
 }
 
