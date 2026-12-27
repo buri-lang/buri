@@ -174,3 +174,12 @@ to verify that every exported theorem depends only on Lean's standard axioms
 #print axioms BuriKernel.Verification.Json.enter_container_bounded
 #print axioms BuriKernel.Verification.Json.quote_or_escape_swar_sound
 #print axioms BuriKernel.Verification.Json.quote_or_escape_mask_swar_sound
+
+-- JS identifier-byte & string-escaping kernel
+#print axioms BuriKernel.Verification.JsEscape.is_js_ident_byte_sound
+#print axioms BuriKernel.Verification.JsEscape.escape_js_string_into_safe
+#print axioms BuriKernel.Verification.JsEscape.escape_js_string_safe
+
+-- SVG icon tag & attribute allowlist kernel
+#print axioms BuriKernel.Verification.SvgAllowlist.is_allowed_svg_tag_sound
+#print axioms BuriKernel.Verification.SvgAllowlist.is_allowed_svg_attr_sound

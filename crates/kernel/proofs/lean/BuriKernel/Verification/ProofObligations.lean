@@ -26,8 +26,12 @@ import BuriKernel.Verification.InlineSpec
 import BuriKernel.Verification.InlineProofs
 import BuriKernel.Verification.CodecsSpec
 import BuriKernel.Verification.CodecsProofs
+import BuriKernel.Verification.JsEscapeSpec
+import BuriKernel.Verification.JsEscapeProofs
 import BuriKernel.Verification.JsMangleSpec
 import BuriKernel.Verification.JsMangleProofs
+import BuriKernel.Verification.SvgAllowlistSpec
+import BuriKernel.Verification.SvgAllowlistProofs
 import BuriKernel.Verification.TailCallsSpec
 import BuriKernel.Verification.TailCallsProofs
 import BuriKernel.Verification.PathGuardSpec

@@ -15,5 +15,8 @@ buri-kernel = { path = "../kernel", version = "0.3.19" }
 buri-middle = { path = "../middle", version = "0.3.19" }
 buri-semantics = { path = "../semantics", version = "0.3.19" }
 
+[build-dependencies]
+buri-kernel = { path = "../kernel", version = "0.3.19" }
+
 [lints]
 workspace = true

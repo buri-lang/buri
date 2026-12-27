@@ -5,11 +5,13 @@
 /// one, `1` for a digit, which can only continue it, and `0` for anything else.
 #[inline]
 pub fn ident_byte(b: u8) -> u8 {
-    match b {
-        b'0'..=b'9' => 1,
-        b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'$' => IDENT_START,
-        _ => 0,
-    }
+    buri_kernel::js_mangle::ident_byte(b)
 }
 
-pub const IDENT_START: u8 = 2;
+/// Whether `b` is any valid ASCII JavaScript identifier byte (`[A-Za-z0-9_$]`).
+#[inline]
+pub fn is_js_ident_byte(b: u8) -> bool {
+    buri_kernel::js_escape::is_js_ident_byte(b)
+}
+
+pub const IDENT_START: u8 = buri_kernel::js_mangle::IDENT_START;
