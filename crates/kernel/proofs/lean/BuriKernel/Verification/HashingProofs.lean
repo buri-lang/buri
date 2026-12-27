@@ -232,6 +232,215 @@ theorem sha256_maj_symmetric (wordA wordB wordC : Std.U32) :
   · exact uscalar_eq_of_bv_eq hSwap23
   · exact uscalar_eq_of_bv_eq hTwoAgree
 
+private theorem u32_ushr_u32 (word shift : Std.U32) (hHi : shift.val < 32) :
+    (word >>> shift) = ok (UScalar.mk (ty := .U32) (word.bv >>> shift.val)) := by
+  change UScalar.shiftRight_UScalar word shift = _
+  unfold UScalar.shiftRight_UScalar UScalar.shiftRight
+  simp only [UScalarTy.numBits, hHi, ↓reduceIte]
+  rfl
+
+private theorem u32_shl_u32 (word shift : Std.U32) (hHi : shift.val < 32) :
+    (word <<< shift) = ok (UScalar.mk (ty := .U32) (word.bv <<< shift.val)) := by
+  change UScalar.shiftLeft_UScalar word shift = _
+  unfold UScalar.shiftLeft_UScalar UScalar.shiftLeft
+  simp only [UScalarTy.numBits, hHi, ↓reduceIte]
+  rfl
+
+private theorem u32_ushr_i32 (word : Std.U32) (shift : Std.I32)
+    (hLo : 0 ≤ shift.val) (hHi : shift.val < 32) :
+    (word >>> shift) = ok (UScalar.mk (ty := .U32) (word.bv >>> shift.val.toNat)) := by
+  unfold HShiftRight.hShiftRight instHShiftRightUScalarIScalarRustM UScalar.shiftRight_IScalar
+  simp only [hLo, ↓reduceIte, UScalar.shiftRight, UScalarTy.numBits]
+  have hShiftLt : shift.val.toNat < 32 := by omega
+  simp only [hShiftLt, ↓reduceIte]
+  rfl
+
+private theorem u32_rem_32 (n : Std.U32) (hLt : n.val < 32) :
+    (n % 32#u32) = ok n := by
+  change UScalar.rem n 32#u32 = ok n
+  unfold UScalar.rem
+  have h32Val : (32#u32 : Std.U32).val = 32 := by decide
+  split
+  · apply congrArg ok
+    apply UScalar.eq_of_val_eq
+    change (n.bv % 32#32).toNat = n.val
+    rw [BitVec.toNat_umod]
+    change n.val % 32 = n.val
+    exact Nat.mod_eq_of_lt hLt
+  · rename_i hF
+    exact absurd (by decide) hF
+
+private theorem u32_sub_from_32 (n : Std.U32) (hLt : n.val < 32) :
+    (32#u32 - n) = ok (UScalar.mk (ty := .U32) (BitVec.ofNat 32 (32 - n.val))) := by
+  change UScalar.sub 32#u32 n = _
+  unfold UScalar.sub
+  have h32Val : (32#u32 : Std.U32).val = 32 := by decide
+  split
+  · omega
+  · apply congrArg ok
+    apply UScalar.eq_of_val_eq
+    rw [h32Val]
+    rfl
+
+private theorem u32_rotate_right_const (x n : Std.U32)
+    (hPos : 0 < n.val) (hLt : n.val < 32) :
+    core.num.U32.rotate_right x n =
+      ok (UScalar.mk (ty := .U32) ((x.bv >>> n.val) ^^^ (x.bv <<< (32 - n.val)))) := by
+  unfold core.num.U32.rotate_right
+  rw [u32_rem_32 n hLt, bind_ok]
+  have hNe0 : n ≠ 0#u32 := by
+    intro hEq
+    have hVal := congrArg UScalar.val hEq
+    have h0 : (0#u32 : Std.U32).val = 0 := by decide
+    omega
+  simp only [hNe0, ↓reduceIte]
+  rw [u32_ushr_u32 x n hLt, bind_ok, u32_sub_from_32 n hLt, bind_ok]
+  have hCompVal : (UScalar.mk (ty := .U32) (BitVec.ofNat 32 (32 - n.val))).val = 32 - n.val := by
+    change (BitVec.ofNat 32 (32 - n.val)).toNat = 32 - n.val
+    rw [BitVec.toNat_ofNat]
+    exact Nat.mod_eq_of_lt (by omega)
+  rw [u32_shl_u32 x _ (by omega), bind_ok, hCompVal]
+  rfl
+
+private theorem bv32_big_sigma0_eq (x : BitVec 32) :
+    (((x >>> 2) ^^^ (x <<< 30)) ^^^ ((x >>> 13) ^^^ (x <<< 19)) ^^^
+      ((x >>> 22) ^^^ (x <<< 10))) =
+      (x.rotateRight 2 ^^^ x.rotateRight 13 ^^^ x.rotateRight 22) := by
+  bv_decide
+
+private theorem bv32_big_sigma1_eq (x : BitVec 32) :
+    (((x >>> 6) ^^^ (x <<< 26)) ^^^ ((x >>> 11) ^^^ (x <<< 21)) ^^^
+      ((x >>> 25) ^^^ (x <<< 7))) =
+      (x.rotateRight 6 ^^^ x.rotateRight 11 ^^^ x.rotateRight 25) := by
+  bv_decide
+
+private theorem bv32_small_sigma0_eq (x : BitVec 32) :
+    (((x >>> 7) ^^^ (x <<< 25)) ^^^ ((x >>> 18) ^^^ (x <<< 14)) ^^^ (x >>> 3)) =
+      (x.rotateRight 7 ^^^ x.rotateRight 18 ^^^ (x >>> 3)) := by
+  bv_decide
+
+private theorem bv32_small_sigma1_eq (x : BitVec 32) :
+    (((x >>> 17) ^^^ (x <<< 15)) ^^^ ((x >>> 19) ^^^ (x <<< 13)) ^^^ (x >>> 10)) =
+      (x.rotateRight 17 ^^^ x.rotateRight 19 ^^^ (x >>> 10)) := by
+  bv_decide
+
+private theorem bv32_sigma_linear (x y : BitVec 32) :
+    ((x ^^^ y).rotateRight 2 ^^^ (x ^^^ y).rotateRight 13 ^^^ (x ^^^ y).rotateRight 22) =
+      ((x.rotateRight 2 ^^^ x.rotateRight 13 ^^^ x.rotateRight 22) ^^^
+       (y.rotateRight 2 ^^^ y.rotateRight 13 ^^^ y.rotateRight 22)) ∧
+    ((x ^^^ y).rotateRight 6 ^^^ (x ^^^ y).rotateRight 11 ^^^ (x ^^^ y).rotateRight 25) =
+      ((x.rotateRight 6 ^^^ x.rotateRight 11 ^^^ x.rotateRight 25) ^^^
+       (y.rotateRight 6 ^^^ y.rotateRight 11 ^^^ y.rotateRight 25)) ∧
+    ((x ^^^ y).rotateRight 7 ^^^ (x ^^^ y).rotateRight 18 ^^^ ((x ^^^ y) >>> 3)) =
+      ((x.rotateRight 7 ^^^ x.rotateRight 18 ^^^ (x >>> 3)) ^^^
+       (y.rotateRight 7 ^^^ y.rotateRight 18 ^^^ (y >>> 3))) ∧
+    ((x ^^^ y).rotateRight 17 ^^^ (x ^^^ y).rotateRight 19 ^^^ ((x ^^^ y) >>> 10)) =
+      ((x.rotateRight 17 ^^^ x.rotateRight 19 ^^^ (x >>> 10)) ^^^
+       (y.rotateRight 17 ^^^ y.rotateRight 19 ^^^ (y >>> 10))) := by
+  bv_decide
+
+/-- **FIPS 180-4 `Σ₀` Theorem**: Hax-extracted `hashing.sha256_big_sigma0`
+    computes the exact FIPS 180-4 bitvector identity
+    `ROTR^2(x) ⊕ ROTR^13(x) ⊕ ROTR^22(x)` for every 32-bit word `x`. -/
+theorem sha256_big_sigma0_sound (x : Std.U32) :
+    sha256_big_sigma0 x =
+      ok (UScalar.mk (ty := .U32)
+        (x.bv.rotateRight 2 ^^^ x.bv.rotateRight 13 ^^^ x.bv.rotateRight 22)) := by
+  unfold sha256_big_sigma0
+  have h2 : (2#u32 : Std.U32).val = 2 := by decide
+  have h13 : (13#u32 : Std.U32).val = 13 := by decide
+  have h22 : (22#u32 : Std.U32).val = 22 := by decide
+  rw [u32_rotate_right_const x 2#u32 (by omega) (by omega), bind_ok,
+      u32_rotate_right_const x 13#u32 (by omega) (by omega), bind_ok,
+      lift, bind_ok,
+      u32_rotate_right_const x 22#u32 (by omega) (by omega), bind_ok]
+  simp only [h2, h13, h22]
+  apply congrArg ok
+  apply uscalar_eq_of_bv_eq
+  exact bv32_big_sigma0_eq x.bv
+
+/-- **FIPS 180-4 `Σ₁` Theorem**: Hax-extracted `hashing.sha256_big_sigma1`
+    computes the exact FIPS 180-4 bitvector identity
+    `ROTR^6(x) ⊕ ROTR^11(x) ⊕ ROTR^25(x)` for every 32-bit word `x`. -/
+theorem sha256_big_sigma1_sound (x : Std.U32) :
+    sha256_big_sigma1 x =
+      ok (UScalar.mk (ty := .U32)
+        (x.bv.rotateRight 6 ^^^ x.bv.rotateRight 11 ^^^ x.bv.rotateRight 25)) := by
+  unfold sha256_big_sigma1
+  have h6 : (6#u32 : Std.U32).val = 6 := by decide
+  have h11 : (11#u32 : Std.U32).val = 11 := by decide
+  have h25 : (25#u32 : Std.U32).val = 25 := by decide
+  rw [u32_rotate_right_const x 6#u32 (by omega) (by omega), bind_ok,
+      u32_rotate_right_const x 11#u32 (by omega) (by omega), bind_ok,
+      lift, bind_ok,
+      u32_rotate_right_const x 25#u32 (by omega) (by omega), bind_ok]
+  simp only [h6, h11, h25]
+  apply congrArg ok
+  apply uscalar_eq_of_bv_eq
+  exact bv32_big_sigma1_eq x.bv
+
+/-- **FIPS 180-4 `σ₀` Theorem**: Hax-extracted `hashing.sha256_small_sigma0`
+    computes the exact FIPS 180-4 bitvector identity
+    `ROTR^7(x) ⊕ ROTR^18(x) ⊕ SHR^3(x)` for every 32-bit word `x`. -/
+theorem sha256_small_sigma0_sound (x : Std.U32) :
+    sha256_small_sigma0 x =
+      ok (UScalar.mk (ty := .U32)
+        (x.bv.rotateRight 7 ^^^ x.bv.rotateRight 18 ^^^ (x.bv >>> 3))) := by
+  unfold sha256_small_sigma0
+  have h7 : (7#u32 : Std.U32).val = 7 := by decide
+  have h18 : (18#u32 : Std.U32).val = 18 := by decide
+  have h3 : (3#i32 : Std.I32).val = 3 := by decide
+  rw [u32_rotate_right_const x 7#u32 (by omega) (by omega), bind_ok,
+      u32_rotate_right_const x 18#u32 (by omega) (by omega), bind_ok,
+      lift, bind_ok,
+      u32_ushr_i32 x 3#i32 (by omega) (by omega), bind_ok]
+  simp only [h7, h18, h3]
+  apply congrArg ok
+  apply uscalar_eq_of_bv_eq
+  exact bv32_small_sigma0_eq x.bv
+
+/-- **FIPS 180-4 `σ₁` Theorem**: Hax-extracted `hashing.sha256_small_sigma1`
+    computes the exact FIPS 180-4 bitvector identity
+    `ROTR^17(x) ⊕ ROTR^19(x) ⊕ SHR^10(x)` for every 32-bit word `x`. -/
+theorem sha256_small_sigma1_sound (x : Std.U32) :
+    sha256_small_sigma1 x =
+      ok (UScalar.mk (ty := .U32)
+        (x.bv.rotateRight 17 ^^^ x.bv.rotateRight 19 ^^^ (x.bv >>> 10))) := by
+  unfold sha256_small_sigma1
+  have h17 : (17#u32 : Std.U32).val = 17 := by decide
+  have h19 : (19#u32 : Std.U32).val = 19 := by decide
+  have h10 : (10#i32 : Std.I32).val = 10 := by decide
+  rw [u32_rotate_right_const x 17#u32 (by omega) (by omega), bind_ok,
+      u32_rotate_right_const x 19#u32 (by omega) (by omega), bind_ok,
+      lift, bind_ok,
+      u32_ushr_i32 x 10#i32 (by omega) (by omega), bind_ok]
+  simp only [h17, h19, h10]
+  apply congrArg ok
+  apply uscalar_eq_of_bv_eq
+  exact bv32_small_sigma1_eq x.bv
+
+/-- **FIPS 180-4 Sigma Linearity Theorem**: All four SHA-256 sigma diffusion
+    functions are GF(2)-linear (`σ(x ⊕ y) = σ(x) ⊕ σ(y)`). -/
+theorem sha256_sigmas_xor_linear (x y : Std.U32) :
+    (do let a ← sha256_big_sigma0 x; let b ← sha256_big_sigma0 y; ok (a ^^^ b)) =
+      sha256_big_sigma0 (x ^^^ y) ∧
+    (do let a ← sha256_big_sigma1 x; let b ← sha256_big_sigma1 y; ok (a ^^^ b)) =
+      sha256_big_sigma1 (x ^^^ y) ∧
+    (do let a ← sha256_small_sigma0 x; let b ← sha256_small_sigma0 y; ok (a ^^^ b)) =
+      sha256_small_sigma0 (x ^^^ y) ∧
+    (do let a ← sha256_small_sigma1 x; let b ← sha256_small_sigma1 y; ok (a ^^^ b)) =
+      sha256_small_sigma1 (x ^^^ y) := by
+  have ⟨hB0, hB1, hS0, hS1⟩ := bv32_sigma_linear x.bv y.bv
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · simp only [sha256_big_sigma0_sound, bind_ok]
+    exact congrArg ok (uscalar_eq_of_bv_eq hB0.symm)
+  · simp only [sha256_big_sigma1_sound, bind_ok]
+    exact congrArg ok (uscalar_eq_of_bv_eq hB1.symm)
+  · simp only [sha256_small_sigma0_sound, bind_ok]
+    exact congrArg ok (uscalar_eq_of_bv_eq hS0.symm)
+  · simp only [sha256_small_sigma1_sound, bind_ok]
+    exact congrArg ok (uscalar_eq_of_bv_eq hS1.symm)
+
 private theorem usize_and_63_val (word : Std.Usize) :
     (word &&& 63#usize).val = word.val % 64 := by
   have h63 : (63#usize : Std.Usize).val = 2 ^ 6 - 1 := by

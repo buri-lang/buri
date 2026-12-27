@@ -38,6 +38,10 @@ to verify that every exported theorem depends only on Lean's standard axioms
 #print axioms BuriKernel.Verification.Decision.validate_heads_sound
 #print axioms BuriKernel.Verification.Decision.check_collapse_column_sound
 #print axioms BuriKernel.Verification.Decision.valid_group_plan_preserves_first_match_wins
+#print axioms BuriKernel.Verification.Decision.find_group_sound
+#print axioms BuriKernel.Verification.Decision.all_groups_total_sound
+#print axioms BuriKernel.Verification.Decision.verify_group_plan_sound
+#print axioms BuriKernel.Verification.Decision.plan_groups_sound
 
 -- SSA IR ownership / RC verifier kernel
 #print axioms BuriKernel.Verification.RcIr.all_owned_released_sound
@@ -94,6 +98,9 @@ to verify that every exported theorem depends only on Lean's standard axioms
 #print axioms BuriKernel.Verification.Graph.dom_interval_partial_order
 #print axioms BuriKernel.Verification.Graph.chk_intersect_finds_common_ancestor
 #print axioms BuriKernel.Verification.Graph.mark_bool_slot_sound
+#print axioms BuriKernel.Verification.Graph.mark_edge_range_sound
+#print axioms BuriKernel.Verification.Graph.reach_step_sound
+#print axioms BuriKernel.Verification.Graph.reach_from_sound
 #print axioms BuriKernel.Verification.Graph.all_deps_inhabited_sound
 #print axioms BuriKernel.Verification.Graph.inhabitation_step_sound
 #print axioms BuriKernel.Verification.Graph.inhabitation_fixpoint_sound
@@ -103,6 +110,11 @@ to verify that every exported theorem depends only on Lean's standard axioms
 #print axioms BuriKernel.Verification.Hashing.is_valid_action_key_sound
 #print axioms BuriKernel.Verification.Hashing.sha256_ch_selects_bit
 #print axioms BuriKernel.Verification.Hashing.sha256_maj_symmetric
+#print axioms BuriKernel.Verification.Hashing.sha256_big_sigma0_sound
+#print axioms BuriKernel.Verification.Hashing.sha256_big_sigma1_sound
+#print axioms BuriKernel.Verification.Hashing.sha256_small_sigma0_sound
+#print axioms BuriKernel.Verification.Hashing.sha256_small_sigma1_sound
+#print axioms BuriKernel.Verification.Hashing.sha256_sigmas_xor_linear
 #print axioms BuriKernel.Verification.Hashing.sha256_pad_zero_count_sound
 #print axioms BuriKernel.Verification.Hashing.encode_decode_u64_le_roundtrip
 #print axioms BuriKernel.Verification.Hashing.framed_field_prefix_free_injective
@@ -128,6 +140,8 @@ to verify that every exported theorem depends only on Lean's standard axioms
 #print axioms BuriKernel.Verification.Codecs.decode_leb128_u64_single_byte_prefix_free
 #print axioms BuriKernel.Verification.Codecs.decode_leb128_u64_two_byte_prefix_free
 #print axioms BuriKernel.Verification.Codecs.decode_leb128_u64_rejects_overflow_10th_byte
+#print axioms BuriKernel.Verification.Codecs.encode_decode_leb128_u64_roundtrip
+#print axioms BuriKernel.Verification.Codecs.encode_decode_leb128_u64_direct
 
 -- JS identifier mangler and strict-mode reserved-word kernel
 #print axioms BuriKernel.Verification.JsMangle.ident_byte_sound

@@ -72,4 +72,23 @@ inductive InductivelyInhabited
             (clauseDeps[depPos]'(hDepsInBounds depPos hGe hLt)).val) :
       InductivelyInhabited clauseHeads clauseDepOffsets clauseDeps typeId
 
+/-- Direct directed edge `src -> dst` in a flat CSR adjacency list
+    `(adjOffsets, adjTargets)`. -/
+def HasCsrEdge
+    (adjOffsets adjTargets : List Std.Usize) (src dst : Nat) : Prop :=
+  ∃ (edgeIdx : Nat) (hEdgeIn : edgeIdx < adjTargets.length),
+    sliceGetUsizeOrPure adjOffsets src adjTargets.length ≤ edgeIdx ∧
+    edgeIdx < sliceGetUsizeOrPure adjOffsets (src + 1) adjTargets.length ∧
+    (adjTargets[edgeIdx]'hEdgeIn).val = dst
+
+/-- Reflexive-transitive CSR reachability from an initial set of nodes. -/
+inductive ReachableFromSet
+    (adjOffsets adjTargets : List Std.Usize) (initial : Nat → Prop) : Nat → Prop where
+  | base {node : Nat} (hInit : initial node) :
+      ReachableFromSet adjOffsets adjTargets initial node
+  | step {src dst : Nat}
+      (hSrc : ReachableFromSet adjOffsets adjTargets initial src)
+      (hEdge : HasCsrEdge adjOffsets adjTargets src dst) :
+      ReachableFromSet adjOffsets adjTargets initial dst
+
 end BuriKernel.Verification.Graph
