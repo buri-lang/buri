@@ -19,7 +19,7 @@ use crate::commands::arguments::{self, BuildMode, Format};
 use crate::json::{self, Value};
 use std::collections::HashSet;
 use std::io::Read as _;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -986,21 +986,15 @@ fn required_nonempty_str(obj: &Value, key: &str, ctx: &str) -> Result<String, St
 }
 
 fn validate_relative_path(path: &str, ctx: &str) -> Result<(), String> {
-    let p = Path::new(path);
-    if p.is_absolute() {
+    if path.starts_with('/') || Path::new(path).is_absolute() {
         return Err(format!(
             "{ctx}.file `{path}` must be relative to the repository root"
         ));
     }
-    for comp in p.components() {
-        if matches!(
-            comp,
-            Component::ParentDir | Component::RootDir | Component::Prefix(_)
-        ) {
-            return Err(format!(
-                "{ctx}.file `{path}` must stay inside the repository root"
-            ));
-        }
+    if !buri_kernel::path_guard::is_safe_relative_path(path.as_bytes()) {
+        return Err(format!(
+            "{ctx}.file `{path}` must stay inside the repository root"
+        ));
     }
     Ok(())
 }
@@ -1335,6 +1329,20 @@ mod tests {
             ]
         }"#;
         assert!(parse_manifest(bad_path, &[]).is_err());
+
+        for unsafe_path in [
+            "../outside.buri",
+            "/etc/passwd",
+            "a\\b.buri",
+            "a\0b.buri",
+            "C:/outside.buri",
+        ] {
+            assert!(
+                validate_relative_path(unsafe_path, "mutations[0]").is_err(),
+                "expected `{unsafe_path:?}` to be rejected"
+            );
+        }
+        assert!(validate_relative_path("lib/counter/lib.buri", "mutations[0]").is_ok());
     }
 
     #[test]

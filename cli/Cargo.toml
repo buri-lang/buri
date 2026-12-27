@@ -42,6 +42,7 @@ buri-diagnostics = { path = "../crates/diagnostics", version = "0.3.19" }
 buri-docs = { path = "../crates/docs", version = "0.3.19" }
 buri-hash = { path = "../crates/hash", version = "0.3.19" }
 buri-js = { path = "../crates/js", version = "0.3.19" }
+buri-kernel = { path = "../crates/kernel", version = "0.3.19" }
 buri-llvm = { path = "../crates/llvm", version = "0.3.19", optional = true }
 buri-middle = { path = "../crates/middle", version = "0.3.19" }
 buri-project = { path = "../crates/project", version = "0.3.19" }

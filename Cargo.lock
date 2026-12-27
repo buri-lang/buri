@@ -57,6 +57,7 @@ dependencies = [
  "buri-docs",
  "buri-hash",
  "buri-js",
+ "buri-kernel",
  "buri-llvm",
  "buri-middle",
  "buri-project",
@@ -149,6 +150,7 @@ version = "0.3.19"
 dependencies = [
  "buri-diagnostics",
  "buri-docs",
+ "buri-kernel",
  "buri-stdlib",
  "buri-syntax",
 ]

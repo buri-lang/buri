@@ -48,6 +48,9 @@ pub fn has_scheme(s: &str) -> bool {
 /// as a `//` path. `None` when it leaves the repository.
 pub fn local_path(from: &str, reference: &str) -> Option<String> {
     let reference = percent_decode(reference);
+    if buri_kernel::path_guard::has_forbidden_path_bytes(reference.as_bytes()) {
+        return None;
+    }
     let (mut parts, rest): (Vec<&str>, &str) = match reference.strip_prefix("//") {
         Some(rest) => (Vec::new(), rest),
         None => {
@@ -73,7 +76,8 @@ pub fn local_path(from: &str, reference: &str) -> Option<String> {
     if parts.is_empty() {
         return None;
     }
-    Some(parts.join("/"))
+    let joined = parts.join("/");
+    buri_kernel::path_guard::is_safe_relative_path(joined.as_bytes()).then_some(joined)
 }
 
 /// The relative `reference` resolved against the absolute URI `base`, as RFC
@@ -1867,5 +1871,37 @@ fn list(v: &Node) -> Vec<&Node> {
     match &v.value {
         Value::Array(items, _) => items.iter().collect(),
         _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_path_resolves_safe_and_rejects_traversal_and_forbidden_bytes() {
+        assert_eq!(
+            local_path("a/b/schema.json", "../shared/common.json").as_deref(),
+            Some("a/shared/common.json")
+        );
+        assert_eq!(
+            local_path("a/b/schema.json", "//schemas/root.json").as_deref(),
+            Some("schemas/root.json")
+        );
+        for bad in [
+            "../../outside.json",
+            "/etc/passwd",
+            "a\\b.json",
+            "a%5cb.json",
+            "a\0b.json",
+            "a%00b.json",
+            "C:/Windows/win.ini",
+        ] {
+            assert_eq!(
+                local_path("a/schema.json", bad),
+                None,
+                "expected `{bad:?}` to be rejected"
+            );
+        }
     }
 }
