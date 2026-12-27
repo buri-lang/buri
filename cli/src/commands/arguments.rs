@@ -111,6 +111,8 @@ pub struct Flags {
     pub mutations: Option<String>,
     /// Optional path to write the JSON mutation report. `buri test --mutations` only.
     pub mutation_report: Option<String>,
+    /// Emit a machine-readable JSON verification report. `buri verify` only.
+    pub json: bool,
 }
 
 /// How `buri docs` prints a page.

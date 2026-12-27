@@ -3507,17 +3507,32 @@ impl<'a> Parser<'a> {
             .edit(through_the_gap, "");
     }
 
+    /// True when the next token begins a function contract clause.
+    fn starts_fn_contract(&self) -> bool {
+        matches!(
+            self.peek(),
+            TokenKind::KeywordRequires
+                | TokenKind::KeywordEnsures
+                | TokenKind::KeywordRecurses
+                | TokenKind::KeywordTerminates
+        ) || (self.peek() == TokenKind::Ident && self.slice(self.span()) == "decreases")
+    }
+
     /// Parse zero or more function contract clauses (`requires`, `ensures`,
-    /// `recurses`, `terminates`) after the return type and before `{` or `;`.
+    /// `decreases`, `recurses`, `terminates`) after the return type and before `{` or `;`.
     #[cold]
     #[inline(never)]
     fn fn_contracts(&mut self) -> PResult<u32> {
         let at = self.tree.len_of::<Contract>();
         loop {
             let start = self.span();
+            let mut name = None;
             let kind = match self.peek() {
                 TokenKind::KeywordRequires => {
                     self.bump();
+                    if self.peek() == TokenKind::Ident {
+                        name = Some(self.expect_ident()?);
+                    }
                     let open = self.expect(Punctuation::LParen)?;
                     let expr = self.expr()?;
                     self.expect_close(Punctuation::RParen, "`requires` clause", open)?;
@@ -3525,10 +3540,23 @@ impl<'a> Parser<'a> {
                 }
                 TokenKind::KeywordEnsures => {
                     self.bump();
+                    if self.peek() == TokenKind::Ident {
+                        name = Some(self.expect_ident()?);
+                    }
                     let open = self.expect(Punctuation::LParen)?;
                     let expr = self.expr()?;
                     self.expect_close(Punctuation::RParen, "`ensures` clause", open)?;
                     ContractKind::Ensures(expr)
+                }
+                TokenKind::Ident if self.slice(self.span()) == "decreases" => {
+                    self.bump();
+                    if self.peek() == TokenKind::Ident {
+                        name = Some(self.expect_ident()?);
+                    }
+                    let open = self.expect(Punctuation::LParen)?;
+                    let expr = self.expr()?;
+                    self.expect_close(Punctuation::RParen, "`decreases` clause", open)?;
+                    ContractKind::Decreases(expr)
                 }
                 TokenKind::KeywordRecurses => {
                     self.bump();
@@ -3563,7 +3591,7 @@ impl<'a> Parser<'a> {
                 _ => break,
             };
             let span = start.to(self.prev_span());
-            self.tree.add(Contract { kind, span });
+            self.tree.add(Contract { kind, name, span });
         }
         let list = self.tree.since::<Contract>(at);
         Ok(self.tree.push_contract_list(list))
@@ -3582,13 +3610,7 @@ impl<'a> Parser<'a> {
         let ret = self.ty()?;
         let contracts = if self.is(Punctuation::LBrace) || self.is(Punctuation::Semi) {
             NONE
-        } else if matches!(
-            self.peek(),
-            TokenKind::KeywordRequires
-                | TokenKind::KeywordEnsures
-                | TokenKind::KeywordRecurses
-                | TokenKind::KeywordTerminates
-        ) {
+        } else if self.starts_fn_contract() {
             self.fn_contracts()?
         } else {
             NONE
@@ -3642,13 +3664,7 @@ impl<'a> Parser<'a> {
             .push_type(TypeKind::Unit, [0; 4], self.prev_span());
         let contracts = if self.is(Punctuation::LBrace) {
             NONE
-        } else if matches!(
-            self.peek(),
-            TokenKind::KeywordRequires
-                | TokenKind::KeywordEnsures
-                | TokenKind::KeywordRecurses
-                | TokenKind::KeywordTerminates
-        ) {
+        } else if self.starts_fn_contract() {
             self.fn_contracts()?
         } else {
             NONE

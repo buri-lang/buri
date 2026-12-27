@@ -2378,12 +2378,19 @@ impl<'t> Build<'t> {
         } else {
             let mut parts = Vec::new();
             for c in contracts {
+                let label = |kw: &str| match c.name {
+                    Some(n) => format!("{kw} {} (", t.name(n)),
+                    None => format!("{kw} ("),
+                };
                 let clause = match c.kind {
                     ContractKind::Requires(e) => {
-                        cat(vec![text("requires ("), self.expr(e), text(")")])
+                        cat(vec![text(label("requires")), self.expr(e), text(")")])
                     }
                     ContractKind::Ensures(e) => {
-                        cat(vec![text("ensures ("), self.expr(e), text(")")])
+                        cat(vec![text(label("ensures")), self.expr(e), text(")")])
+                    }
+                    ContractKind::Decreases(e) => {
+                        cat(vec![text(label("decreases")), self.expr(e), text(")")])
                     }
                     ContractKind::Recurses { expr, dir } => {
                         let word = match dir {

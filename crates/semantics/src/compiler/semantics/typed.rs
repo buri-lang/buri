@@ -82,12 +82,14 @@ pub struct ForallExpr {
 
 #[derive(Clone, Debug)]
 pub struct ContractClause {
+    pub name: Option<String>,
     pub expr: Expr,
     pub span: Span,
 }
 
 #[derive(Clone, Debug)]
 pub struct RecurseClause {
+    pub name: Option<String>,
     pub expr: Expr,
     pub dir: crate::parsing::tree::RecurseDir,
     pub span: Span,

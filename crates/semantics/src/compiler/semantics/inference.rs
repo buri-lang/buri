@@ -127,6 +127,7 @@ fn check_struct_invariants_one(
         let es = e.span;
         inf.unify_at(es, &e.ty, &bool_ty, "`invariant` expects");
         clauses.push(typed::ContractClause {
+            name: None,
             expr: e,
             span: inv.span,
         });
@@ -190,16 +191,19 @@ fn check_fn_contracts_one(c: &mut Checker, fid: FnId) {
     let mut requires = Vec::new();
     let mut ensures = Vec::new();
     let mut recurses: Option<typed::RecurseClause> = None;
+    let mut standalone_decreases = false;
     let mut terminates: Option<typed::ContractClause> = None;
     let mut ret_local: Option<LocalId> = None;
 
     for clause in raw {
+        let clause_name = clause.name.map(|n| inf.c.tree(module).name(n).to_string());
         match clause.kind {
             tree::ContractKind::Requires(e_id) => {
                 let e = inf.check_expr(e_id, Some(&bool_ty));
                 let es = e.span;
                 inf.unify_at(es, &e.ty, &bool_ty, "`requires` expects");
                 requires.push(typed::ContractClause {
+                    name: clause_name,
                     expr: e,
                     span: clause.span,
                 });
@@ -216,9 +220,28 @@ fn check_fn_contracts_one(c: &mut Checker, fid: FnId) {
                 let es = e.span;
                 inf.unify_at(es, &e.ty, &bool_ty, "`ensures` expects");
                 ensures.push(typed::ContractClause {
+                    name: clause_name,
                     expr: e,
                     span: clause.span,
                 });
+            }
+            tree::ContractKind::Decreases(e_id) => {
+                let e = inf.check_expr(e_id, None);
+                if recurses.is_some() {
+                    inf.c
+                        .templated("unpaired-termination-clause", clause.span)
+                        .bind("have", "decreases")
+                        .bind("missing", "terminates")
+                        .fix("keep a single termination clause on the function");
+                } else {
+                    standalone_decreases = true;
+                    recurses = Some(typed::RecurseClause {
+                        name: clause_name,
+                        expr: e,
+                        dir: tree::RecurseDir::Decreases,
+                        span: clause.span,
+                    });
+                }
             }
             tree::ContractKind::Recurses { expr: e_id, dir } => {
                 let e = inf.check_expr(e_id, None);
@@ -230,6 +253,7 @@ fn check_fn_contracts_one(c: &mut Checker, fid: FnId) {
                         .fix("keep a single `recurses`/`terminates` pair on the function");
                 } else {
                     recurses = Some(typed::RecurseClause {
+                        name: clause_name,
                         expr: e,
                         dir,
                         span: clause.span,
@@ -248,6 +272,7 @@ fn check_fn_contracts_one(c: &mut Checker, fid: FnId) {
                         .fix("keep a single `recurses`/`terminates` pair on the function");
                 } else {
                     terminates = Some(typed::ContractClause {
+                        name: clause_name,
                         expr: e,
                         span: clause.span,
                     });
@@ -257,7 +282,9 @@ fn check_fn_contracts_one(c: &mut Checker, fid: FnId) {
     }
 
     match (&recurses, &terminates) {
-        (Some(r), None) if !(is_lemma && r.dir == tree::RecurseDir::Decreases) => {
+        (Some(r), None)
+            if !(standalone_decreases || (is_lemma && r.dir == tree::RecurseDir::Decreases)) =>
+        {
             inf.c
                 .templated("unpaired-termination-clause", r.span)
                 .bind("have", "recurses")
@@ -1115,7 +1142,11 @@ fn check_refinement_one(c: &mut Checker, module: ModuleId, decl: &tree::Refineme
                     let e = inf.check_expr(req_id, Some(&bool_ty));
                     let es = e.span;
                     inf.unify_at(es, &e.ty, &bool_ty, "`requires` expects");
-                    checked_reqs.push(typed::ContractClause { expr: e, span: es });
+                    checked_reqs.push(typed::ContractClause {
+                        name: None,
+                        expr: e,
+                        span: es,
+                    });
                 }
 
                 let kind = match goal {
@@ -1261,7 +1292,11 @@ fn check_refinement_one(c: &mut Checker, module: ModuleId, decl: &tree::Refineme
                     let e = inf.check_expr(req_id, Some(&bool_ty));
                     let es = e.span;
                     inf.unify_at(es, &e.ty, &bool_ty, "`requires` expects");
-                    checked_reqs.push(typed::ContractClause { expr: e, span: es });
+                    checked_reqs.push(typed::ContractClause {
+                        name: None,
+                        expr: e,
+                        span: es,
+                    });
                 }
                 let mut c_expr = inf.check_expr(*concrete, concrete_ty.as_ref());
                 if let Some(cty) = concrete_ty {
@@ -1271,7 +1306,11 @@ fn check_refinement_one(c: &mut Checker, module: ModuleId, decl: &tree::Refineme
                 let mut checked_dec = decreases.map(|m_id| {
                     let e = inf.check_expr(m_id, None);
                     let es = e.span;
-                    typed::ContractClause { expr: e, span: es }
+                    typed::ContractClause {
+                        name: None,
+                        expr: e,
+                        span: es,
+                    }
                 });
                 let mut exprs: Vec<&mut typed::Expr> =
                     checked_reqs.iter_mut().map(|r| &mut r.expr).collect();

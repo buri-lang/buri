@@ -10,6 +10,7 @@ mod cycles;
 mod domain;
 mod extract;
 mod refinement;
+pub mod report;
 
 use std::collections::{HashMap, HashSet};
 
@@ -34,6 +35,7 @@ pub struct VerifiedFn {
 pub struct VerifiedProgram {
     pub fns: HashMap<FnId, VerifiedFn>,
     pub consts: HashMap<ConstId, VerifiedFn>,
+    pub report: report::VerificationReport,
 }
 
 impl VerifiedProgram {
@@ -129,9 +131,10 @@ fn verify_items(
         Some((fid, extract::verify_fn(checked, fid, body, &cycles)))
     });
     let mut program = VerifiedProgram::default();
-    for (fid, (vf, fn_diags)) in fn_results.into_iter().flatten() {
+    for (fid, (vf, fn_diags, fn_obligations)) in fn_results.into_iter().flatten() {
         diags.items.extend(fn_diags);
         program.fns.insert(fid, vf);
+        program.report.obligations.extend(fn_obligations);
     }
     let const_results = parallel::map(cids.len(), |i| {
         let &cid = cids.get(i)?;

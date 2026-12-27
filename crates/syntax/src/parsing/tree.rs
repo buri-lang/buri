@@ -298,6 +298,7 @@ pub enum RecurseDir {
 pub enum ContractKind {
     Requires(ExprId),
     Ensures(ExprId),
+    Decreases(ExprId),
     Recurses { expr: ExprId, dir: RecurseDir },
     Terminates(ExprId),
 }
@@ -305,6 +306,7 @@ pub enum ContractKind {
 #[derive(Clone, Copy, Debug)]
 pub struct Contract {
     pub kind: ContractKind,
+    pub name: Option<Name>,
     pub span: Span,
 }
 

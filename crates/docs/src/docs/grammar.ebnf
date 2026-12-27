@@ -213,11 +213,13 @@ FnContracts     ::= FnContract+
 (* @hidden *)
 FnContract      ::= RequiresClause
                   | EnsuresClause
+                  | DecreasesClause
                   | RecursesClause
                   | TerminatesClause
 
-RequiresClause  ::= "requires" "(" expr=Expr ")"
-EnsuresClause   ::= "ensures" "(" expr=Expr ")"
+RequiresClause  ::= "requires" name=IDENT? "(" expr=Expr ")"
+EnsuresClause   ::= "ensures" name=IDENT? "(" expr=Expr ")"
+DecreasesClause ::= "decreases" name=IDENT? "(" expr=Expr ")"
 RecursesClause  ::= "recurses" "(" expr=Expr direction=("increases" | "decreases") ")"
 TerminatesClause
                 ::= "terminates" "(" expr=Expr ")"

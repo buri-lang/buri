@@ -4330,7 +4330,11 @@ pub fn verify_fn(
     fid: FnId,
     body: &typed::Body,
     cycles: &LemmaCycles,
-) -> (VerifiedFn, Vec<Diagnostic>) {
+) -> (
+    VerifiedFn,
+    Vec<Diagnostic>,
+    Vec<crate::report::ObligationRecord>,
+) {
     let mut v = FnVerifier::new(checked, Some(cycles), Some(fid), &body.locals);
     let mut ps = PathState::new();
     let mut subst: HashMap<LocalId, Term> = HashMap::new();
@@ -4397,14 +4401,68 @@ pub fn verify_fn(
 
     // Walk and verify the function body (checking `ensures` branch-sensitively
     // across tail `if`/`match`/`block` expressions and early `?` returns).
-    if let Some(fc) = contracts.filter(|fc| !fc.ensures.is_empty()) {
-        v.active_ensures = Some((fid, std::sync::Arc::clone(&fc)));
-        v.verify_return_expr(fid, &body.expr, &mut subst, &mut ps, &fc);
+    if let Some(fc) = contracts.as_ref().filter(|fc| !fc.ensures.is_empty()) {
+        v.active_ensures = Some((fid, std::sync::Arc::clone(fc)));
+        v.verify_return_expr(fid, &body.expr, &mut subst, &mut ps, fc);
     } else {
         let _ = v.verify_expr(&body.expr, &mut subst, &mut ps);
     }
 
-    (v.out, v.diags)
+    let mut obligations = Vec::new();
+    let item = fn_info.name.clone();
+    if let Some(fc) = &contracts {
+        for (idx, ens) in fc.ensures.iter().enumerate() {
+            let label = ens
+                .name
+                .clone()
+                .unwrap_or_else(|| idx.saturating_add(1).to_string());
+            let failed = v.diags.iter().any(|d| d.span == ens.span);
+            obligations.push(crate::report::ObligationRecord {
+                item: item.clone(),
+                kind: "ensures",
+                label,
+                engine: "native",
+                status: if failed {
+                    crate::report::ObligationStatus::Refuted
+                } else {
+                    crate::report::ObligationStatus::Proved
+                },
+                span: ens.span,
+            });
+        }
+        if let Some(rec) = &fc.recurses {
+            let label = rec.name.clone().unwrap_or_else(|| "1".to_string());
+            let failed = v.diags.iter().any(|d| d.message.contains("measure"));
+            obligations.push(crate::report::ObligationRecord {
+                item: item.clone(),
+                kind: "decreases",
+                label,
+                engine: "native",
+                status: if failed {
+                    crate::report::ObligationStatus::Refuted
+                } else {
+                    crate::report::ObligationStatus::Proved
+                },
+                span: rec.span,
+            });
+        }
+    }
+    if obligations.is_empty() {
+        obligations.push(crate::report::ObligationRecord {
+            item,
+            kind: "body",
+            label: "1".to_string(),
+            engine: "native",
+            status: if v.diags.is_empty() {
+                crate::report::ObligationStatus::Proved
+            } else {
+                crate::report::ObligationStatus::Refuted
+            },
+            span: fn_info.span,
+        });
+    }
+
+    (v.out, v.diags, obligations)
 }
 
 /// Verify one module-level `let` constant initializer against its obligations.

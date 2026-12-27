@@ -95,11 +95,37 @@ module.exports = grammar({
 
     _function_contracts: $ => repeat1($._function_contract),
 
-    _function_contract: $ => choice($.requires_clause, $.ensures_clause, $.recurses_clause, $.terminates_clause),
+    _function_contract: $ => choice(
+      $.requires_clause,
+      $.ensures_clause,
+      $.decreases_clause,
+      $.recurses_clause,
+      $.terminates_clause
+    ),
 
-    requires_clause: $ => seq('requires', '(', field('expr', $._expression), ')'),
+    requires_clause: $ => seq(
+      'requires',
+      field('name', optional($.identifier)),
+      '(',
+      field('expr', $._expression),
+      ')'
+    ),
 
-    ensures_clause: $ => seq('ensures', '(', field('expr', $._expression), ')'),
+    ensures_clause: $ => seq(
+      'ensures',
+      field('name', optional($.identifier)),
+      '(',
+      field('expr', $._expression),
+      ')'
+    ),
+
+    decreases_clause: $ => seq(
+      'decreases',
+      field('name', optional($.identifier)),
+      '(',
+      field('expr', $._expression),
+      ')'
+    ),
 
     recurses_clause: $ => seq(
       'recurses',

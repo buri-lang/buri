@@ -6318,3 +6318,116 @@ refinement R { project(x: Int): Int { x } }
 "#,
     );
 }
+
+#[test]
+fn verify_named_contracts_decreases_formatting_and_json_report() {
+    let s = Scratch::new("named-contracts-decreases-json");
+    s.write("lib/m/BUILD.buri", "library {}\n");
+    let src = r#"export fn clamp(x: Int, lo: Int, hi: Int): Int
+    requires validRange (lo <= hi)
+    ensures inBounds (lo <= return && return <= hi)
+    ensures (return >= lo)
+{
+    if (x < lo) { lo } else if (x > hi) { hi } else { x }
+}
+
+export fn countDown(n: Int): Int
+    requires (n >= 0)
+    decreases steps (n)
+{
+    if (n == 0) { 0 } else { countDown(n - 1) }
+}
+
+export fn firstOrZero(xs: [Int]): Int {
+    if (xs.length() > 0) { xs.at(0) } else { 0 }
+}
+"#;
+    s.write("lib/m/lib.buri", src);
+
+    // Format round-trip preserves named `requires`, `ensures`, and `decreases`.
+    let fmt = s.buri(&["format", "lib/m/lib.buri"]);
+    assert!(fmt.status.success(), "expected buri format to succeed");
+    let formatted = std::fs::read_to_string(s.root.join("lib/m/lib.buri")).unwrap();
+    assert!(
+        formatted.contains("requires validRange (lo <= hi)")
+            && formatted.contains("ensures inBounds (lo <= return && return <= hi)")
+            && formatted.contains("decreases steps (n)"),
+        "expected formatted named contracts, got:\n{formatted}"
+    );
+
+    // JSON report emits deterministic obligation IDs with `"proved"` status.
+    let out = s.buri(&["verify", "--json", "//lib/m"]);
+    assert!(
+        out.status.success(),
+        "expected verify --json to succeed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("lib/m/lib.buri::clamp::ensures::inBounds")
+            && stdout.contains("lib/m/lib.buri::clamp::ensures::2")
+            && stdout.contains("lib/m/lib.buri::countDown::decreases::steps")
+            && stdout.contains("lib/m/lib.buri::firstOrZero::body::1")
+            && stdout.contains("\"status\":\"proved\"")
+            && stdout.contains("\"engine\":\"native\""),
+        "expected structured JSON obligation IDs, got:\n{stdout}"
+    );
+}
+
+#[test]
+fn verify_rejects_broken_decreases_and_reports_refuted_json() {
+    let s = Scratch::new("broken-decreases-refuted-json");
+    s.write("lib/m/BUILD.buri", "library {}\n");
+    s.write(
+        "lib/m/lib.buri",
+        r#"export fn badClamp(x: Int, lo: Int, hi: Int): Int
+    requires (lo <= hi)
+    ensures inBounds (lo <= return && return <= hi)
+{
+    x
+}
+
+export fn badCount(n: Int): Int
+    requires (n >= 0)
+    decreases (n)
+{
+    if (n == 0) { 0 } else { badCount(n) }
+}
+
+export fn badIndex(xs: [Int]): Int {
+    xs.at(0)
+}
+"#,
+    );
+
+    let out = s.buri(&["verify", "--json", "//lib/m"]);
+    assert!(!out.status.success(), "expected verify --json to fail");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("lib/m/lib.buri::badClamp::ensures::inBounds")
+            && stdout.contains("lib/m/lib.buri::badCount::decreases::1")
+            && stdout.contains("lib/m/lib.buri::badIndex::body::1")
+            && stdout.contains("\"status\":\"refuted\""),
+        "expected refuted obligations in JSON, got:\n{stdout}"
+    );
+
+    // Duplicate `decreases` clause is rejected cleanly.
+    let s2 = Scratch::new("duplicate-decreases");
+    s2.write("lib/m/BUILD.buri", "library {}\n");
+    s2.write(
+        "lib/m/lib.buri",
+        r#"export fn dup(n: Int): Int
+    decreases (n)
+    decreases (n)
+{
+    0
+}
+"#,
+    );
+    let out2 = s2.buri(&["verify", "//lib/m"]);
+    assert!(
+        !out2.status.success(),
+        "expected duplicate decreases to fail"
+    );
+}
