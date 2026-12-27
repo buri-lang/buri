@@ -34,7 +34,7 @@ tools/lines/
 
 ## `REPO.buri`
 
-A directory containing `REPO.buri` marks the repository root. It parses as `buri.build.v1.RepoConfig` with three fields: `tag`, `lint`, and `language`.
+A directory containing `REPO.buri` marks the repository root. It parses as `buri.build.v1.RepoConfig` with four fields: `tag`, `lint`, `language`, and `cache_directory`.
 
 ```textproto schema=repo
 tag {

@@ -34,13 +34,17 @@ pub fn command_clean(args: &arguments::Args) -> i32 {
     let out = root.join(".buri/out");
     if out.exists() {
         let _ = std::fs::remove_dir_all(&out);
-        removed.push(".buri/out");
+        removed.push(".buri/out".to_string());
     }
     if !args.flags.outputs_only {
-        let cache = root.join(".buri/cache");
+        let cache = crate::build::cache::dir_for(&root);
         if cache.exists() {
             let _ = std::fs::remove_dir_all(&cache);
-            removed.push(".buri/cache");
+            removed.push(if cache == root.join(".buri/cache") {
+                ".buri/cache".to_string()
+            } else {
+                cache.display().to_string()
+            });
         }
         // The link directories hold the objects a native link was run over,
         // copied out of the cache under stable filenames. They go with the
@@ -50,7 +54,7 @@ pub fn command_clean(args: &arguments::Args) -> i32 {
         let links = root.join(".buri/link");
         if links.exists() {
             let _ = std::fs::remove_dir_all(&links);
-            removed.push(".buri/link");
+            removed.push(".buri/link".to_string());
         }
         // What a toolchain change set aside and a killed process never got to
         // remove (`build::cache::reconcile_toolchain`). Not named: it was

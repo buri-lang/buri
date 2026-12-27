@@ -1,6 +1,6 @@
 # `REPO.buri`
 
-`REPO.buri` marks the repository root and configures tags, lint policy, and custom languages using `buri.build.v1.RepoConfig` ([`schema/repo.proto`](../schema/repo.proto)).
+`REPO.buri` marks the repository root and configures tags, lint policy, custom languages, and an optional cache directory using `buri.build.v1.RepoConfig` ([`schema/repo.proto`](../schema/repo.proto)).
 
 Every `//` label and module path resolves against the nearest ancestor `REPO.buri`. Nested subdirectories with their own `REPO.buri` form separate repositories that `//...`, `buri format`, and `buri lint` never enter.
 
@@ -130,6 +130,14 @@ language {
 - Missing tools or entry points fail with [`unknown-tool`](../errors/unknown-tool.md) or [`tool-missing-entry-point`](../errors/tool-missing-entry-point.md).
 - Duplicate extensions or languages fail with [`duplicate-extension`](../errors/duplicate-extension.md) or [`duplicate-language`](../errors/duplicate-language.md).
 - Built-in languages keep their built-in checks ([`guides/json.md`](../../guides/json.md)).
+
+## `cache_directory`
+
+```textproto schema=repo
+cache_directory: "~/.cache/buri/my-repo"
+```
+
+Overrides `.buri/cache` so multiple git worktrees can share one build cache. A leading `~/` expands to `HOME`, relative paths resolve from the repository root, and an empty or omitted value uses `.buri/cache`. `buri clean` removes the configured cache directory.
 
 ## What is not here
 

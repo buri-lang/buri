@@ -4,9 +4,9 @@
 // `BUILD.buri` it is data: no expression language, no glob, no macro, no
 // import. Its presence is what makes a directory a repository root.
 //
-// It is deliberately small. Three things belong here — the tag vocabulary every
-// build file draws from, how the lint catalogue is run, and which extension
-// is which language — and everything
+// It is deliberately small. Four things belong here — the tag vocabulary every
+// build file draws from, how the lint catalogue is run, which extension is
+// which language, and an optional shared cache directory — and everything
 // else that might want to live in a repository-wide config file is either a
 // flag on the command or a field on a rule. See REPO-CONFIG.md for what is
 // absent and why.
@@ -32,6 +32,10 @@ message RepoConfig {
   // More extensions for a built-in language, or a language of the
   // repository's own. See `buri docs build/repo-config`.
   repeated Language language = 4;
+
+  // Build cache directory. Relative paths resolve from the repository root,
+  // and a leading `~/` expands to `HOME`. Absent: `.buri/cache`.
+  string cache_directory = 5;
 }
 
 // What a file some rule's `inputs` lists is written in, decided by its
