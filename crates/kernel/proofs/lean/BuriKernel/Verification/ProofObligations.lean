@@ -40,6 +40,10 @@ import BuriKernel.Verification.OpenTableSpec
 import BuriKernel.Verification.OpenTableProofs
 import BuriKernel.Verification.JsonSpec
 import BuriKernel.Verification.JsonProofs
+import BuriKernel.Verification.HttpServeSpec
+import BuriKernel.Verification.HttpServeProofs
+import BuriKernel.Verification.LspFramingSpec
+import BuriKernel.Verification.LspFramingProofs
 
 /-!
 # Proof Obligations for `buri-kernel`

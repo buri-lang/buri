@@ -86,27 +86,22 @@ impl Page {
     /// The file a request path is answered with, or `None` for the one shape
     /// this server has nothing for: a path that names a file that is not there.
     fn answer(&self, path: &str) -> Option<PathBuf> {
+        let (decoded_bytes, last_has_dot) =
+            buri_kernel::http_serve::sanitize_serve_path(path.as_bytes())?;
+        let decoded = String::from_utf8_lossy(&decoded_bytes);
         let mut file = self.dir.clone();
-        let decoded = percent_decoded(path);
-        let mut last = "";
         for segment in decoded.split('/') {
             if segment.is_empty() || segment == "." {
                 continue;
             }
-            // Refused rather than normalised: no name the compiler writes is
-            // reached through one, so a request carrying one is not a reader.
-            if segment == ".." || segment.contains('\\') {
-                return None;
-            }
             file.push(segment);
-            last = segment;
         }
         if file.is_file() {
             return Some(file);
         }
         // A last segment with an extension asked for a file; anything else
         // asked for a route, and every route is the page.
-        if last.contains('.') {
+        if last_has_dot {
             return None;
         }
         Some(self.shell.clone())
@@ -221,15 +216,21 @@ fn respond(stream: &TcpStream, page: &Page) -> std::io::Result<()> {
 /// hold: the three the compiler writes, and the four a `data` directory brings
 /// with it. A type nothing here can name would be a guess.
 fn content_type(file: &Path) -> &'static str {
-    match file.extension().and_then(|e| e.to_str()) {
-        Some("html") => "text/html; charset=utf-8",
-        Some("css") => "text/css; charset=utf-8",
-        Some("mjs" | "js") => "text/javascript; charset=utf-8",
-        Some("json") => "application/json",
-        Some("png") => "image/png",
-        Some("svg") => "image/svg+xml",
-        Some("woff2") => "font/woff2",
-        _ => "application/octet-stream",
+    use buri_kernel::http_serve::ContentType;
+    let ext = file
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::as_bytes)
+        .unwrap_or(b"");
+    match buri_kernel::http_serve::classify_content_type(ext) {
+        ContentType::Html => "text/html; charset=utf-8",
+        ContentType::Css => "text/css; charset=utf-8",
+        ContentType::JavaScript => "text/javascript; charset=utf-8",
+        ContentType::Json => "application/json",
+        ContentType::Png => "image/png",
+        ContentType::Svg => "image/svg+xml",
+        ContentType::Woff2 => "font/woff2",
+        ContentType::OctetStream => "application/octet-stream",
     }
 }
 
@@ -254,22 +255,9 @@ fn send(
     stream.flush()
 }
 
+#[cfg(test)]
 fn percent_decoded(path: &str) -> String {
-    let bytes = path.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut at = 0usize;
-    while let Some(byte) = bytes.get(at).copied() {
-        if byte == b'%' {
-            let digits = path.get(at.saturating_add(1)..at.saturating_add(3));
-            if let Some(value) = digits.and_then(|d| u8::from_str_radix(d, 16).ok()) {
-                out.push(value);
-                at = at.saturating_add(3);
-                continue;
-            }
-        }
-        out.push(byte);
-        at = at.saturating_add(1);
-    }
+    let out = buri_kernel::http_serve::percent_decode_bytes(path.as_bytes(), false);
     String::from_utf8_lossy(&out).into_owned()
 }
 
@@ -323,6 +311,17 @@ mod tests {
         let page = Page::beside(&dir.join("main.mjs")).expect("a page");
         assert_eq!(page.answer("/../../etc/passwd"), None);
         assert_eq!(page.answer("/%2e%2e/etc/passwd"), None);
+        assert_eq!(page.answer("/%2E%2E/etc/passwd"), None);
+        assert_eq!(page.answer("/a\\b"), None);
+        assert_eq!(page.answer("/a%5cb"), None);
+        assert_eq!(page.answer("/a\0b"), None);
+        assert_eq!(page.answer("/a%00b"), None);
+        assert_eq!(page.answer("/C:/Windows"), None);
+        // SPA routes with query strings or fragments resolve to the shell.
+        assert_eq!(
+            page.answer("/components/button?page=2#top"),
+            Some(dir.join("index.html"))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
