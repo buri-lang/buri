@@ -48,6 +48,10 @@ import BuriKernel.Verification.PolicySpec
 import BuriKernel.Verification.PolicyProofs
 import BuriKernel.Verification.CliArgsSpec
 import BuriKernel.Verification.CliArgsProofs
+import BuriKernel.Verification.Elf64Spec
+import BuriKernel.Verification.Elf64Proofs
+import BuriKernel.Verification.MachoArm64Spec
+import BuriKernel.Verification.MachoArm64Proofs
 
 /-!
 # Proof Obligations for `buri-kernel`

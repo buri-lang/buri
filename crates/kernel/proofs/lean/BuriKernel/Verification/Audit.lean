@@ -203,3 +203,15 @@ to verify that every exported theorem depends only on Lean's standard axioms
 #print axioms BuriKernel.Verification.CliArgs.allows_passthrough_only_run_or_test
 #print axioms BuriKernel.Verification.CliArgs.validate_watch_mode_sound
 #print axioms BuriKernel.Verification.CliArgs.validate_jobs_nonzero
+
+-- ELF64 linker math and relocation bitfield kernel
+#print axioms BuriKernel.Verification.Elf64.fits_signed_sound
+#print axioms BuriKernel.Verification.Elf64.fits_unsigned_sound
+#print axioms BuriKernel.Verification.Elf64.align_up_sound
+#print axioms BuriKernel.Verification.Elf64.patch_adr_imm21_sound
+
+-- ARM64 Mach-O linker stub, pageoff12, and chained-fixup kernel
+#print axioms BuriKernel.Verification.MachoArm64.encode_adrp_ldr_br_stub_sound
+#print axioms BuriKernel.Verification.MachoArm64.encode_pageoff12_sound
+#print axioms BuriKernel.Verification.MachoArm64.encode_chained_bind_64_sound
+#print axioms BuriKernel.Verification.MachoArm64.encode_chained_rebase_64_sound

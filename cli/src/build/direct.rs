@@ -1089,7 +1089,7 @@ impl<'r> Link<'r> {
         }
         for import in &self.imports {
             if let (Some(stub), Some(slot)) = (import.stub, import.slot) {
-                for (k, w) in splice::stub_words(stub, slot).iter().enumerate() {
+                for (k, w) in splice::stub_words(stub, slot)?.iter().enumerate() {
                     splice::put(&mut bytes, stub as usize + 4 * k, &w.to_le_bytes())?;
                 }
             }
@@ -1156,10 +1156,9 @@ impl<'r> Link<'r> {
                     let offset = target.wrapping_sub(self.thread_start);
                     splice::put(bytes, at, &offset.to_le_bytes())?;
                 } else {
-                    (target < 1 << 36)
-                        .then_some(())
+                    let word = buri_kernel::macho_arm64::encode_chained_rebase_64(target)
                         .ok_or("an address past what a rebase holds")?;
-                    words.push((place, target));
+                    words.push((place, word));
                 }
             }
             (BRANCH26, _) => {
@@ -1186,12 +1185,8 @@ impl<'r> Link<'r> {
                     _ => self.target(to)?.wrapping_add_signed(addend),
                 };
                 let pages = ((target >> 12).wrapping_sub(place >> 12)).cast_signed();
-                (-(1i64 << 20)..(1i64 << 20))
-                    .contains(&pages)
-                    .then_some(())
+                let word = buri_kernel::elf64::patch_adr_imm21(insn()?, pages)
                     .ok_or("a page reference in the runtime is out of reach")?;
-                let p = pages.cast_unsigned() as u32;
-                let word = (insn()? & 0x9f00_001f) | ((p & 3) << 29) | (((p >> 2) & 0x7_ffff) << 5);
                 splice::put(bytes, at, &word.to_le_bytes())?;
             }
             (PAGEOFF12, To::Atom(..)) => {
@@ -1559,29 +1554,14 @@ impl<'r> Link<'r> {
 
 /// A rebase-or-bind word that binds import `ordinal`, plus `addend`.
 fn bind(ordinal: u32, addend: i64) -> Result<u64, String> {
-    let addend = u8::try_from(addend).map_err(|_| "a C library address's addend is too big")?;
-    (ordinal < 1 << 24)
-        .then_some(())
-        .ok_or("too many imports")?;
-    Ok((1 << 63) | (u64::from(addend) << 24) | u64::from(ordinal))
+    buri_kernel::macho_arm64::encode_chained_bind_64(ordinal, addend)
+        .ok_or_else(|| "a C library bind ordinal or addend is out of range".to_string())
 }
 
 /// An `add` or a load or store's twelve-bit offset, scaled by its access.
 fn page_offset(insn: u32, low: u32) -> Result<u32, String> {
-    let load = insn & 0x3b00_0000 == 0x3900_0000;
-    // A vector register's 128-bit access, or else the size field's.
-    let wide = insn & 0x0480_0000 == 0x0480_0000;
-    let scale = if !load {
-        0
-    } else if wide {
-        4
-    } else {
-        insn >> 30
-    };
-    low.is_multiple_of(1 << scale)
-        .then_some(())
-        .ok_or("a page offset isn't aligned to its access")?;
-    Ok((insn & !(0xfff << 10)) | ((low >> scale) << 10))
+    buri_kernel::macho_arm64::encode_pageoff12(insn, u64::from(low))
+        .ok_or_else(|| "a page offset isn't aligned to its access".to_string())
 }
 
 fn put32(b: &mut [u8], at: usize, v: u32) -> Result<(), String> {
