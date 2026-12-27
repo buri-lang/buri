@@ -311,14 +311,10 @@ private theorem safe_path_loop_sound (bytes : Slice Std.U8) :
           have hForb' : is_forbidden_path_byte (bytes.val[idx.val]'hIn) = ok forbRes := hForbEq
           have hEq47' : (bytes.val[idx.val]'hIn) = 47#u8 := hByteEq47
           rw [hForb', bind_ok]
-          have hOk2M : (if forbRes = true then ok false else ok okSoFar) = ok ok2 := by
-            cases forbRes <;> rfl
-          rw [hOk2M, bind_ok]
-          simp only [hEq47', ↓reduceIte, hInvEq, bind_ok]
-          have hOk3M : (if invRes = true then ok false else ok ok2) = ok ok3 := by
-            cases invRes <;> rfl
-          rw [hOk3M, bind_ok, bind_ok]
-          simp only [saturating_add_usize_eq, bind_ok]
+          simp only [hEq47', ↓reduceIte, hInvEq, bind_ok, saturating_add_usize_eq]
+          have hOkEq : (okSoFar && decide (¬ forbRes = true) && decide (¬ invRes = true)) = ok3 := by
+            dsimp [ok3, ok2]; cases okSoFar <;> cases forbRes <;> cases invRes <;> rfl
+          rw [hOkEq]
           rfl
         rw [is_safe_relative_path_loop, loop]
         dsimp only
@@ -358,16 +354,17 @@ private theorem safe_path_loop_sound (bytes : Slice Std.U8) :
           have hForb' : is_forbidden_path_byte (bytes.val[idx.val]'hIn) = ok forbRes := hForbEq
           have hNe47' : (bytes.val[idx.val]'hIn) ≠ 47#u8 := hByteNe47
           rw [hForb', bind_ok]
-          have hOk2M : (if forbRes = true then ok false else ok okSoFar) = ok ok2 := by
-            cases forbRes <;> rfl
-          rw [hOk2M, bind_ok]
           simp only [hNe47', ↓reduceIte, saturating_add_usize_eq, bind_ok]
-          have hDotsM : (if ((bytes.val[idx.val]'hIn) != 46#u8) = true then ok false else ok segAllDots) =
-              ok nextAllDots := by
-            change (if (byte != 46#u8) = true then ok false else ok segAllDots) = ok nextAllDots
+          have hOkEq : (okSoFar && decide (¬ forbRes = true)) = ok2 := by
+            dsimp [ok2]; cases okSoFar <;> cases forbRes <;> rfl
+          have hDotsEq : (segAllDots && decide ((bytes.val[idx.val]'hIn) = 46#u8)) = nextAllDots := by
+            change (segAllDots && decide (byte = 46#u8)) = nextAllDots
             dsimp [nextAllDots]
-            cases (byte != 46#u8) <;> rfl
-          rw [hDotsM, bind_ok, bind_ok]
+            by_cases h46eq : byte = 46#u8
+            · simp [h46eq]
+            · have hBne : (byte != 46#u8) = true := bne_iff_ne.mpr h46eq
+              simp [h46eq, hBne]
+          rw [hOkEq, hDotsEq]
           rfl
         rw [is_safe_relative_path_loop, loop]
         dsimp only
@@ -401,10 +398,10 @@ theorem is_safe_relative_path_sound (bytes : Slice Std.U8) :
     rw [hLoop, bind_ok]
     trans (do
       let b ← is_invalid_segment finalSegLen finalSegAllDots
-      if b = true then ok false else ok finalOk)
+      ok (finalOk && decide (¬ b = true)))
     · rfl
     · rw [hInvEq, bind_ok]
-      cases invRes <;> rfl
+      cases finalOk <;> cases invRes <;> rfl
   · have hCore := hFSpec invRes hInvEq
     simp only [h0, List.drop_zero, true_and] at hCore
     rw [hCore]
@@ -665,14 +662,10 @@ private theorem safe_posix_path_loop_sound (bytes : Slice Std.U8) :
           have hForb' : is_backslash_or_nul (bytes.val[idx.val]'hIn) = ok forbRes := hForbEq
           have hEq47' : (bytes.val[idx.val]'hIn) = 47#u8 := hByteEq47
           rw [hForb', bind_ok]
-          have hOk2M : (if forbRes = true then ok false else ok okSoFar) = ok ok2 := by
-            cases forbRes <;> rfl
-          rw [hOk2M, bind_ok]
-          simp only [hEq47', ↓reduceIte, hInvEq, bind_ok]
-          have hOk3M : (if invRes = true then ok false else ok ok2) = ok ok3 := by
-            cases invRes <;> rfl
-          rw [hOk3M, bind_ok, bind_ok]
-          simp only [saturating_add_usize_eq, bind_ok]
+          simp only [hEq47', ↓reduceIte, hInvEq, bind_ok, saturating_add_usize_eq]
+          have hOkEq : (okSoFar && decide (¬ forbRes = true) && decide (¬ invRes = true)) = ok3 := by
+            dsimp [ok3, ok2]; cases okSoFar <;> cases forbRes <;> cases invRes <;> rfl
+          rw [hOkEq]
           rfl
         rw [is_safe_posix_relative_path_loop, loop]
         dsimp only
@@ -712,16 +705,17 @@ private theorem safe_posix_path_loop_sound (bytes : Slice Std.U8) :
           have hForb' : is_backslash_or_nul (bytes.val[idx.val]'hIn) = ok forbRes := hForbEq
           have hNe47' : (bytes.val[idx.val]'hIn) ≠ 47#u8 := hByteNe47
           rw [hForb', bind_ok]
-          have hOk2M : (if forbRes = true then ok false else ok okSoFar) = ok ok2 := by
-            cases forbRes <;> rfl
-          rw [hOk2M, bind_ok]
           simp only [hNe47', ↓reduceIte, saturating_add_usize_eq, bind_ok]
-          have hDotsM : (if ((bytes.val[idx.val]'hIn) != 46#u8) = true then ok false else ok segAllDots) =
-              ok nextAllDots := by
-            change (if (byte != 46#u8) = true then ok false else ok segAllDots) = ok nextAllDots
+          have hOkEq : (okSoFar && decide (¬ forbRes = true)) = ok2 := by
+            dsimp [ok2]; cases okSoFar <;> cases forbRes <;> rfl
+          have hDotsEq : (segAllDots && decide ((bytes.val[idx.val]'hIn) = 46#u8)) = nextAllDots := by
+            change (segAllDots && decide (byte = 46#u8)) = nextAllDots
             dsimp [nextAllDots]
-            cases (byte != 46#u8) <;> rfl
-          rw [hDotsM, bind_ok, bind_ok]
+            by_cases h46eq : byte = 46#u8
+            · simp [h46eq]
+            · have hBne : (byte != 46#u8) = true := bne_iff_ne.mpr h46eq
+              simp [h46eq, hBne]
+          rw [hOkEq, hDotsEq]
           rfl
         rw [is_safe_posix_relative_path_loop, loop]
         dsimp only
@@ -755,10 +749,10 @@ theorem is_safe_posix_relative_path_sound (bytes : Slice Std.U8) :
     rw [hLoop, bind_ok]
     trans (do
       let b ← is_invalid_segment finalSegLen finalSegAllDots
-      if b = true then ok false else ok finalOk)
+      ok (finalOk && decide (¬ b = true)))
     · rfl
     · rw [hInvEq, bind_ok]
-      cases invRes <;> rfl
+      cases finalOk <;> cases invRes <;> rfl
   · have hCore := hFSpec invRes hInvEq
     simp only [h0, List.drop_zero, true_and] at hCore
     rw [hCore]

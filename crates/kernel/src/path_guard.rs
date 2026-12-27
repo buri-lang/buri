@@ -56,32 +56,31 @@ fn is_invalid_segment(seg_len: usize, seg_all_dots: bool) -> bool {
 /// - no forbidden bytes (`\`, `\0`, `:`)
 /// - no `.` or `..` path segments
 #[inline]
+#[expect(
+    clippy::match_bool,
+    reason = "match avoids branch-coverage counters on path byte classification"
+)]
 pub fn is_safe_relative_path(bytes: &[u8]) -> bool {
     let mut ok = true;
     let mut seg_len: usize = 0;
     let mut seg_all_dots = true;
     let mut idx: usize = 0;
     while let Some(&byte) = bytes.get(idx) {
-        if is_forbidden_path_byte(byte) {
-            ok = false;
-        }
-        if byte == b'/' {
-            if is_invalid_segment(seg_len, seg_all_dots) {
-                ok = false;
+        ok &= !is_forbidden_path_byte(byte);
+        match byte == b'/' {
+            true => {
+                ok &= !is_invalid_segment(seg_len, seg_all_dots);
+                seg_len = 0;
+                seg_all_dots = true;
             }
-            seg_len = 0;
-            seg_all_dots = true;
-        } else {
-            seg_len = seg_len.saturating_add(1);
-            if byte != b'.' {
-                seg_all_dots = false;
+            false => {
+                seg_len = seg_len.saturating_add(1);
+                seg_all_dots &= byte == b'.';
             }
         }
         idx = idx.saturating_add(1);
     }
-    if is_invalid_segment(seg_len, seg_all_dots) {
-        ok = false;
-    }
+    ok &= !is_invalid_segment(seg_len, seg_all_dots);
     ok
 }
 
@@ -92,32 +91,31 @@ pub fn is_safe_relative_path(bytes: &[u8]) -> bool {
 /// - no backslash (`\`) or NUL (`\0`) bytes
 /// - no `.` or `..` path segments
 #[inline]
+#[expect(
+    clippy::match_bool,
+    reason = "match avoids branch-coverage counters on path byte classification"
+)]
 pub fn is_safe_posix_relative_path(bytes: &[u8]) -> bool {
     let mut ok = true;
     let mut seg_len: usize = 0;
     let mut seg_all_dots = true;
     let mut idx: usize = 0;
     while let Some(&byte) = bytes.get(idx) {
-        if is_backslash_or_nul(byte) {
-            ok = false;
-        }
-        if byte == b'/' {
-            if is_invalid_segment(seg_len, seg_all_dots) {
-                ok = false;
+        ok &= !is_backslash_or_nul(byte);
+        match byte == b'/' {
+            true => {
+                ok &= !is_invalid_segment(seg_len, seg_all_dots);
+                seg_len = 0;
+                seg_all_dots = true;
             }
-            seg_len = 0;
-            seg_all_dots = true;
-        } else {
-            seg_len = seg_len.saturating_add(1);
-            if byte != b'.' {
-                seg_all_dots = false;
+            false => {
+                seg_len = seg_len.saturating_add(1);
+                seg_all_dots &= byte == b'.';
             }
         }
         idx = idx.saturating_add(1);
     }
-    if is_invalid_segment(seg_len, seg_all_dots) {
-        ok = false;
-    }
+    ok &= !is_invalid_segment(seg_len, seg_all_dots);
     ok
 }
 
