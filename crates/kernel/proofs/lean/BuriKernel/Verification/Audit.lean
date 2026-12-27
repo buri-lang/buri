@@ -215,3 +215,15 @@ to verify that every exported theorem depends only on Lean's standard axioms
 #print axioms BuriKernel.Verification.MachoArm64.encode_pageoff12_sound
 #print axioms BuriKernel.Verification.MachoArm64.encode_chained_bind_64_sound
 #print axioms BuriKernel.Verification.MachoArm64.encode_chained_rebase_64_sound
+
+-- IPC wire framing and resident-linker NUL-rejection kernel
+#print axioms BuriKernel.Verification.IpcWire.validate_resident_field_no_nul
+#print axioms BuriKernel.Verification.IpcWire.asked_header_roundtrip
+#print axioms BuriKernel.Verification.IpcWire.told_roundtrip
+#print axioms BuriKernel.Verification.IpcWire.asked_header_valid_fd_mask
+#print axioms BuriKernel.Verification.IpcWire.fd_mask_from_count_valid
+
+-- Executable-identity Mach-O UUID and ELF GNU build-id parser kernel
+#print axioms BuriKernel.Verification.ExeIdentity.parse_gnu_build_id_span_with_in_bounds
+#print axioms BuriKernel.Verification.ExeIdentity.parse_gnu_build_id_span_in_bounds
+#print axioms BuriKernel.Verification.ExeIdentity.parse_macho_uuid_span_in_bounds

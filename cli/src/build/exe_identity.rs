@@ -23,16 +23,17 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+use buri_kernel::exe_identity::{
+    parse_elf64_header, parse_gnu_build_id_span_with, parse_macho_header, parse_macho_uuid_span,
+    read_u32_at, read_u64_at, MAX_HEADER_BYTES, PT_NOTE,
+};
+
 use super::sha256::{hash_bytes, Sha256};
 
 /// The most of a header this reads in one piece. A Mach-O's load commands
 /// and an ELF's program headers and notes are a few kilobytes; a field that
 /// claims more than this is not a header worth believing.
-const MOST: u64 = 1 << 20;
-
-const LC_UUID: u32 = 0x1b;
-const PT_NOTE: u32 = 4;
-const NT_GNU_BUILD_ID: u32 = 3;
+const MOST: u64 = MAX_HEADER_BYTES;
 
 /// The identity of the executable at `path`: its linker-written id where it
 /// has one, the hash of its bytes otherwise. `None` only when the file cannot
@@ -53,28 +54,9 @@ pub fn linker_identity(path: &Path) -> Option<String> {
     elf_build_id(&mut file, &head).map(|id| format!("elf-build-id:{}", hex(&id)))
 }
 
-#[derive(Clone, Copy)]
-enum Endian {
-    Little,
-    Big,
-}
-
 /// `len` bytes of `bytes` from `at`, or `None` past the end.
 fn bytes_at(bytes: &[u8], at: usize, len: usize) -> Option<&[u8]> {
     bytes.get(at..at.checked_add(len)?)
-}
-
-fn uint_at(bytes: &[u8], at: usize, len: usize, endian: Endian) -> Option<u64> {
-    let raw = bytes_at(bytes, at, len)?;
-    let fold = |acc: u64, &b: &u8| acc.wrapping_shl(8) | u64::from(b);
-    Some(match endian {
-        Endian::Big => raw.iter().fold(0, fold),
-        Endian::Little => raw.iter().rev().fold(0, fold),
-    })
-}
-
-fn u32_at(bytes: &[u8], at: usize, endian: Endian) -> Option<u32> {
-    u32::try_from(uint_at(bytes, at, 4, endian)?).ok()
 }
 
 /// Fills `out` from `offset`, or `None` if the file is shorter.
@@ -96,83 +78,43 @@ fn read_vec(file: &mut File, offset: u64, len: u64) -> Option<Vec<u8>> {
 /// A thin Mach-O's `LC_UUID`. The header is followed directly by its load
 /// commands, each led by its kind and its size.
 fn macho_uuid(file: &mut File, head: &[u8]) -> Option<Vec<u8>> {
-    let (endian, header) = match u32_at(head, 0, Endian::Little)? {
-        0xfeed_facf => (Endian::Little, 32),
-        0xfeed_face => (Endian::Little, 28),
-        0xcffa_edfe => (Endian::Big, 32),
-        0xcefa_edfe => (Endian::Big, 28),
-        _ => return None,
-    };
-    let count = u32_at(head, 16, endian)?;
-    let size = u32_at(head, 20, endian)?;
-    let commands = read_vec(file, header, u64::from(size))?;
-    let mut at = 0usize;
-    for _ in 0..count {
-        let kind = u32_at(&commands, at, endian)?;
-        if kind == LC_UUID {
-            return bytes_at(&commands, at.checked_add(8)?, 16).map(<[u8]>::to_vec);
-        }
-        // A command of size zero would be read again until `count` runs out.
-        let step = usize::try_from(u32_at(&commands, at.checked_add(4)?, endian)?).ok()?;
-        at = at.checked_add(step)?;
-    }
-    None
+    let header = parse_macho_header(head)?;
+    let commands = read_vec(file, header.header_size, u64::from(header.sizeofcmds))?;
+    let (start, len) = parse_macho_uuid_span(&commands, header.endian, header.ncmds)?;
+    bytes_at(&commands, start, len).map(<[u8]>::to_vec)
 }
 
 /// A 64-bit ELF's `NT_GNU_BUILD_ID`, found through the program headers'
 /// `PT_NOTE` segments, which is where a stripped executable still has it.
 /// `buri` runs on 64-bit hosts only.
 fn elf_build_id(file: &mut File, head: &[u8]) -> Option<Vec<u8>> {
-    if bytes_at(head, 0, 5)? != b"\x7fELF\x02" {
-        return None;
-    }
-    let endian = match head.get(5)? {
-        1 => Endian::Little,
-        2 => Endian::Big,
-        _ => return None,
-    };
-    let (table, entry, count) = (
-        uint_at(head, 32, 8, endian)?,
-        uint_at(head, 54, 2, endian)?,
-        uint_at(head, 56, 2, endian)?,
-    );
-    let headers = read_vec(file, table, entry.checked_mul(count)?)?;
-    for segment in headers.chunks_exact(usize::try_from(entry).ok()?.max(1)) {
-        if u32_at(segment, 0, endian)? != PT_NOTE {
+    let elf = parse_elf64_header(head)?;
+    let table_len = u64::from(elf.phentsize).checked_mul(u64::from(elf.phnum))?;
+    let headers = read_vec(file, elf.phoff, table_len)?;
+    for segment in headers.chunks_exact(usize::from(elf.phentsize)) {
+        if read_u32_at(segment, 0, elf.endian)? != PT_NOTE {
             continue;
         }
         let (offset, size, align) = (
-            uint_at(segment, 8, 8, endian)?,
-            uint_at(segment, 32, 8, endian)?,
-            uint_at(segment, 48, 8, endian)?,
+            read_u64_at(segment, 8, elf.endian)?,
+            read_u64_at(segment, 32, elf.endian)?,
+            read_u64_at(segment, 48, elf.endian)?,
         );
         let Some(notes) = read_vec(file, offset, size) else {
             continue;
         };
-        if let Some(id) = gnu_build_id(&notes, endian, if align == 8 { 8 } else { 4 }) {
-            return Some(id.to_vec());
+        let note_align = match align {
+            8 => 8,
+            _ => 4,
+        };
+        #[expect(
+            clippy::single_match,
+            reason = "match avoids uncovered branch-coverage counter on note scan"
+        )]
+        match parse_gnu_build_id_span_with(&notes, elf.endian, note_align) {
+            Some((start, len)) => return bytes_at(&notes, start, len).map(<[u8]>::to_vec),
+            None => {}
         }
-    }
-    None
-}
-
-/// Walks one note segment: each note is three words — the name's length, the
-/// description's length, the kind — then the name and the description, each
-/// padded to the segment's alignment.
-fn gnu_build_id(notes: &[u8], endian: Endian, align: usize) -> Option<&[u8]> {
-    let mask = align.saturating_sub(1);
-    let pad = |n: usize| n.checked_add(mask).map(|n| n & !mask);
-    let mut at = 0usize;
-    while at < notes.len() {
-        let name_len = usize::try_from(u32_at(notes, at, endian)?).ok()?;
-        let desc_len = usize::try_from(u32_at(notes, at.checked_add(4)?, endian)?).ok()?;
-        let kind = u32_at(notes, at.checked_add(8)?, endian)?;
-        let name_at = at.checked_add(12)?;
-        let desc_at = name_at.checked_add(pad(name_len)?)?;
-        if kind == NT_GNU_BUILD_ID && bytes_at(notes, name_at, name_len)? == b"GNU\0" {
-            return bytes_at(notes, desc_at, desc_len);
-        }
-        at = desc_at.checked_add(pad(desc_len)?)?;
     }
     None
 }
@@ -235,6 +177,7 @@ fn hashed(path: &Path, cache: Option<&Path>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use buri_kernel::exe_identity::LC_UUID;
 
     fn scratch(name: &str) -> PathBuf {
         let dir =

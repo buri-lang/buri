@@ -36,16 +36,16 @@ pub const VARIABLE: &str = "BURI_LAUNCHER";
 
 /// A request's fixed part: a tag, a request id or a pid, the argument and
 /// environment counts, and the length of the fields that follow.
-const ASKED: usize = 1 + 8 + 4 + 4 + 4;
+const ASKED: usize = buri_kernel::ipc_wire::ASKED_LEN;
 
 /// A reply: a tag, a request id or a pid, a pid, an error number or a wait
 /// status, then instructions and CPU nanoseconds.
-const TOLD: usize = 1 + 8 + 4 + 4 + 8 + 8;
+const TOLD: usize = buri_kernel::ipc_wire::TOLD_LEN;
 
-const START: u8 = 1;
-const KILL: u8 = 2;
-const STARTED: u8 = 1;
-const EXITED: u8 = 2;
+const START: u8 = buri_kernel::ipc_wire::TAG_START;
+const KILL: u8 = buri_kernel::ipc_wire::TAG_KILL;
+const STARTED: u8 = buri_kernel::ipc_wire::TAG_STARTED;
+const EXITED: u8 = buri_kernel::ipc_wire::TAG_EXITED;
 
 /// A runner the launcher started.
 pub struct Runner {
@@ -382,12 +382,28 @@ mod server {
     /// The next request: `None` once the socket ends.
     fn next(socket: &mut std::fs::File) -> Option<Request> {
         let (head, fds) = wire::receive(socket)?;
-        let (tag, id, args, vars, len) = wire::asked(&head);
+        let header = wire::asked(&head);
+        let fd_mask = buri_kernel::ipc_wire::fd_mask_from_count(fds.len())?;
+        #[expect(
+            clippy::match_bool,
+            reason = "match avoids uncovered branch-coverage counter on invalid wire header"
+        )]
+        match buri_kernel::ipc_wire::validate_asked_header(header, fd_mask) {
+            true => {}
+            false => return None,
+        }
+        let len = usize::try_from(header.fields_len).unwrap_or(0);
         let mut fields = vec![0u8; len];
         socket.read_exact(&mut fields).ok()?;
-        Some(match tag {
-            KILL => Request::Kill(u32::try_from(id).unwrap_or(0)),
-            _ => Request::Start(Asked::new(id, &fields, args, vars, fds)?),
+        Some(match header.tag {
+            KILL => Request::Kill(u32::try_from(header.id).unwrap_or(0)),
+            _ => Request::Start(Asked::new(
+                header.id,
+                &fields,
+                header.args,
+                header.vars,
+                fds,
+            )?),
         })
     }
 
@@ -685,66 +701,56 @@ mod wire {
             fields.extend_from_slice(field.as_bytes());
             fields.push(0);
         }
-        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX).to_le_bytes();
+        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        let header =
+            buri_kernel::ipc_wire::encode_asked_header(buri_kernel::ipc_wire::AskedHeader {
+                tag: START,
+                id,
+                args: count(args.len()),
+                vars: count(vars.len()),
+                fields_len: count(fields.len()),
+            });
         let mut out = Vec::with_capacity(ASKED.saturating_add(fields.len()));
-        out.push(START);
-        out.extend_from_slice(&id.to_le_bytes());
-        out.extend_from_slice(&count(args.len()));
-        out.extend_from_slice(&count(vars.len()));
-        out.extend_from_slice(&count(fields.len()));
+        out.extend_from_slice(&header);
         out.extend_from_slice(&fields);
         out
     }
 
     pub fn kill(pid: u32) -> Vec<u8> {
-        let mut out = vec![KILL];
-        out.extend_from_slice(&u64::from(pid).to_le_bytes());
-        out.resize(ASKED, 0);
-        out
+        buri_kernel::ipc_wire::encode_asked_header(buri_kernel::ipc_wire::AskedHeader {
+            tag: KILL,
+            id: u64::from(pid),
+            args: 0,
+            vars: 0,
+            fields_len: 0,
+        })
+        .to_vec()
     }
 
-    fn u32_at(bytes: &[u8], at: usize) -> u32 {
-        let field = bytes.get(at..at.saturating_add(4)).unwrap_or_default();
-        u32::from_le_bytes(field.try_into().unwrap_or_default())
-    }
-
-    fn u64_at(bytes: &[u8], at: usize) -> u64 {
-        let field = bytes.get(at..at.saturating_add(8)).unwrap_or_default();
-        u64::from_le_bytes(field.try_into().unwrap_or_default())
-    }
-
-    /// A request's tag, id, argument and environment counts, and fields'
-    /// length.
-    pub fn asked(head: &[u8; ASKED]) -> (u8, u64, u32, u32, usize) {
-        let [tag, ..] = *head;
-        let len = usize::try_from(u32_at(head, 17)).unwrap_or(0);
-        (tag, u64_at(head, 1), u32_at(head, 9), u32_at(head, 13), len)
+    /// Decodes a request's 21-byte fixed header via `buri_kernel::ipc_wire`.
+    pub fn asked(head: &[u8; ASKED]) -> buri_kernel::ipc_wire::AskedHeader {
+        buri_kernel::ipc_wire::decode_asked_header(*head)
     }
 
     pub fn told(tag: u8, id: u64, pid: u32, code: i32, cost: Cost) -> [u8; TOLD] {
-        let mut out = [0u8; TOLD];
-        let fields = [tag]
-            .into_iter()
-            .chain(id.to_le_bytes())
-            .chain(pid.to_le_bytes())
-            .chain(code.to_le_bytes())
-            .chain(cost.instructions.to_le_bytes())
-            .chain(cost.cpu_ns.to_le_bytes());
-        for (byte, field) in out.iter_mut().zip(fields) {
-            *byte = field;
-        }
-        out
+        buri_kernel::ipc_wire::encode_told(buri_kernel::ipc_wire::ToldFrame {
+            tag,
+            id,
+            pid,
+            code,
+            instructions: cost.instructions,
+            cpu_ns: cost.cpu_ns,
+        })
     }
 
     /// A reply's tag, id, pid, error number or status, and cost.
     pub fn reply(reply: &[u8; TOLD]) -> (u8, u64, u32, i32, Cost) {
-        let [tag, ..] = *reply;
+        let frame = buri_kernel::ipc_wire::decode_told(*reply);
         let cost = Cost {
-            instructions: u64_at(reply, 17),
-            cpu_ns: u64_at(reply, 25),
+            instructions: frame.instructions,
+            cpu_ns: frame.cpu_ns,
         };
-        let code = i32::from_le_bytes(u32_at(reply, 13).to_le_bytes());
-        (tag, u64_at(reply, 1), u32_at(reply, 9), code, cost)
+        (frame.tag, frame.id, frame.pid, frame.code, cost)
     }
 
     #[repr(C)]
@@ -905,5 +911,47 @@ mod wire {
             })
             .collect();
         Some((head, fds))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wire_asked_and_told_roundtrip_and_fd_mask_validation() {
+        let mut cmd = Command::new("/bin/echo");
+        cmd.arg("hello").env("KEY", "VAL");
+        let req = wire::request(42, &cmd);
+        let head: [u8; ASKED] = req[..ASKED].try_into().unwrap();
+        let parsed = wire::asked(&head);
+        assert_eq!(parsed.tag, START);
+        assert_eq!(parsed.id, 42);
+        assert_eq!(parsed.args, 1);
+        assert_eq!(parsed.vars, 1);
+        assert_eq!(parsed.fields_len as usize, req.len() - ASKED);
+        assert!(buri_kernel::ipc_wire::validate_asked_header(parsed, 7));
+        assert!(!buri_kernel::ipc_wire::validate_asked_header(parsed, 8));
+        assert_eq!(buri_kernel::ipc_wire::fd_mask_from_count(4), None);
+
+        let kill_req = wire::kill(9001);
+        let kill_head: [u8; ASKED] = kill_req.try_into().unwrap();
+        let kill_parsed = wire::asked(&kill_head);
+        assert_eq!(kill_parsed.tag, KILL);
+        assert_eq!(kill_parsed.id, 9001);
+        assert!(buri_kernel::ipc_wire::validate_asked_header(kill_parsed, 0));
+
+        let cost = Cost {
+            instructions: 123_456,
+            cpu_ns: 789_012,
+        };
+        let raw = wire::told(EXITED, 77, 1337, -15, cost);
+        let (tag, id, pid, code, decoded_cost) = wire::reply(&raw);
+        assert_eq!(tag, EXITED);
+        assert_eq!(id, 77);
+        assert_eq!(pid, 1337);
+        assert_eq!(code, -15);
+        assert_eq!(decoded_cost.instructions, cost.instructions);
+        assert_eq!(decoded_cost.cpu_ns, cost.cpu_ns);
     }
 }

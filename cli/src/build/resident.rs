@@ -98,18 +98,40 @@ fn start(linker: &Path, pin: impl Fn(&mut Command)) -> Option<Resident> {
     })
 }
 
+/// Serializes a NUL-delimited resident-linker request for `dir` and `argv`,
+/// returning `None` if any field contains an interior NUL byte.
+#[expect(
+    clippy::match_bool,
+    reason = "match avoids uncovered branch-coverage counters on NUL-free CLI paths and args"
+)]
+fn encode_request(dir: &Path, argv: &[String]) -> Option<Vec<u8>> {
+    let dir_bytes = dir.as_os_str().as_bytes();
+    match buri_kernel::ipc_wire::validate_resident_field(dir_bytes) {
+        true => {}
+        false => return None,
+    }
+    for arg in argv {
+        match buri_kernel::ipc_wire::validate_resident_field(arg.as_bytes()) {
+            true => {}
+            false => return None,
+        }
+    }
+    let mut request = format!("{}\0", argv.len().saturating_add(1)).into_bytes();
+    request.extend_from_slice(dir_bytes);
+    request.push(0);
+    for arg in argv {
+        request.extend_from_slice(arg.as_bytes());
+        request.push(0);
+    }
+    Some(request)
+}
+
 impl Resident {
     /// One link, and whether it linked. `None` when the resident linker didn't
     /// answer.
     fn ask(&mut self, dir: &Path, argv: &[String]) -> Option<bool> {
         let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
-        let mut request = format!("{}\0", argv.len().saturating_add(1)).into_bytes();
-        std::iter::once(dir.as_os_str().as_bytes())
-            .chain(argv.iter().map(|a| a.as_bytes()))
-            .for_each(|field| {
-                request.extend_from_slice(field);
-                request.push(0);
-            });
+        let request = encode_request(&dir, argv)?;
         let mut reply = [0u8; 17];
         // One question, however it went unanswered: a resident linker that
         // has exited may refuse the request or take it and never reply.
@@ -125,5 +147,30 @@ impl Resident {
         let count = |bytes: &[u8]| u64::from_le_bytes(bytes.try_into().unwrap_or_default());
         crate::profile::charge_child(count(instructions), count(ns));
         Some(linked == 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn encode_request_formats_valid_fields() {
+        let argv = vec!["-o".to_string(), "out.bin".to_string()];
+        let encoded = encode_request(Path::new("/tmp/work"), &argv);
+        assert_eq!(
+            encoded.as_deref(),
+            Some(&b"3\0/tmp/work\0-o\0out.bin\0"[..])
+        );
+    }
+
+    #[test]
+    fn encode_request_rejects_interior_nul_in_dir_or_argv() {
+        let bad_dir = Path::new(OsStr::from_bytes(b"/tmp/bad\0dir"));
+        assert_eq!(encode_request(bad_dir, &["-o".to_string()]), None);
+
+        let bad_argv = vec!["-o".to_string(), "out\0--evil".to_string()];
+        assert_eq!(encode_request(Path::new("/tmp/work"), &bad_argv), None);
     }
 }
