@@ -19,7 +19,7 @@ use crate::compiler::semantics::types::Prim;
 use crate::diagnostics::Invariant as _;
 use crate::hash::{Map as HashMap, Set as HashSet};
 
-use super::ident::{ident_byte, IDENT_START};
+use super::ident::{ident_byte, is_js_ident_byte, IDENT_START};
 
 // ---------------------------------------------------------------------------
 // The tree
@@ -5141,7 +5141,7 @@ fn raw_ident_runs(src: &str) -> impl Iterator<Item = (usize, &str)> {
         let run = bytes.get(start..).unwrap_or_default();
         let len = run
             .iter()
-            .position(|b| ident_byte(*b) == 0)
+            .position(|b| !is_js_ident_byte(*b))
             .unwrap_or(run.len());
         at = start + len;
         src.get(start..at).map(|ident| (start, ident))
@@ -5442,7 +5442,7 @@ fn scan_js_range<'a>(
             _ if ident_byte(c) == IDENT_START => {
                 let tok_start = i;
                 i = i.saturating_add(1);
-                while b.get(i).is_some_and(|&ch| ident_byte(ch) != 0) {
+                while b.get(i).is_some_and(|&ch| is_js_ident_byte(ch)) {
                     i = i.saturating_add(1);
                 }
                 let ident = src.get(tok_start..i).unwrap_or_default();

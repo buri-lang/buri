@@ -1157,7 +1157,11 @@ fn quoted_key(name: &str) -> String {
 }
 
 fn js_string(s: &str) -> String {
-    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+    let mut out = Vec::with_capacity(s.len().saturating_add(2));
+    out.push(b'"');
+    buri_kernel::js_escape::escape_js_string_into(s.as_bytes(), &mut out);
+    out.push(b'"');
+    String::from_utf8(out).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -1336,5 +1340,13 @@ export const HostKv = {
             read.get("n").map(|e| e.shape.clone()),
             Some(Shape::Function(1))
         );
+    }
+
+    #[test]
+    fn js_string_escapes_quotes_backslashes_newlines_and_line_separators() {
+        assert_eq!(js_string("plain"), "\"plain\"");
+        assert_eq!(js_string("a\"b\\c"), "\"a\\\"b\\\\c\"");
+        assert_eq!(js_string("a\nb\rc"), "\"a\\nb\\rc\"");
+        assert_eq!(js_string("a\u{2028}b\u{2029}c"), "\"a\\u2028b\\u2029c\"");
     }
 }

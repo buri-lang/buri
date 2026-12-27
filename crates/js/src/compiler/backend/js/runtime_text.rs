@@ -24,7 +24,7 @@ use std::ops::Range;
     reason = "this file reads only `ident_byte`; the crate's tests load it beside the crate's own"
 )]
 mod ident;
-use ident::ident_byte;
+use ident::is_js_ident_byte;
 
 /// Splits the runtime into one byte range per top-level declaration, so dead
 /// code elimination can drop the ones a program does not reach. Brace depth is
@@ -185,7 +185,7 @@ pub fn strip(src: &str) -> String {
 }
 
 fn needs_space_between(prev: u8, next: u8) -> bool {
-    (ident_byte(prev) != 0 && ident_byte(next) != 0)
+    (is_js_ident_byte(prev) && is_js_ident_byte(next))
         || (prev == b'+' && next == b'+')
         || (prev == b'-' && next == b'-')
         || (prev == b'/' && next == b'/')
@@ -221,10 +221,10 @@ fn can_start_regex(out: &str) -> bool {
     ) {
         return true;
     }
-    if ident_byte(last) != 0 {
+    if is_js_ident_byte(last) {
         let bytes = trimmed.as_bytes();
         let mut start = bytes.len();
-        while start > 0 && bytes.get(start - 1).is_some_and(|&ch| ident_byte(ch) != 0) {
+        while start > 0 && bytes.get(start - 1).is_some_and(|&ch| is_js_ident_byte(ch)) {
             start -= 1;
         }
         let word = trimmed.get(start..).unwrap_or_default();

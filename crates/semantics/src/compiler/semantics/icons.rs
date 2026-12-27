@@ -29,46 +29,6 @@ use crate::compiler::semantics::typed::{self, ExprKind};
 use crate::compiler::semantics::types::{FieldId, Tables, TyConId};
 use crate::diagnostics::{Diagnostic, Span};
 
-/// The elements an icon may hold: a coordinate system, a group, and the shapes
-/// the painter's own SVG subset draws (`cli/runtime/image.rs`).
-const DRAWN: [&str; 9] = [
-    "svg", "g", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon",
-];
-
-/// The attributes an icon may carry: a frame, a paint, a transform, and each
-/// shape's own geometry. Every one of them draws.
-///
-/// `xmlns` is allowed and nothing is done with it — an artwork pasted out of an
-/// icon set carries one, and the element is in that namespace already.
-const DRAWING: [&str; 26] = [
-    "xmlns",
-    "viewBox",
-    "width",
-    "height",
-    "fill",
-    "stroke",
-    "stroke-width",
-    "stroke-linecap",
-    "stroke-linejoin",
-    "opacity",
-    "fill-opacity",
-    "stroke-opacity",
-    "transform",
-    "d",
-    "points",
-    "x",
-    "y",
-    "x1",
-    "y1",
-    "x2",
-    "y2",
-    "cx",
-    "cy",
-    "r",
-    "rx",
-    "ry",
-];
-
 /// `Image<C>`'s fields, in declaration order — which is the order a struct
 /// literal stores them in, whatever order the call site wrote them. The two
 /// this pass reads are the source it may have to validate and the `alt` that
@@ -171,7 +131,7 @@ fn problem(text: &str) -> Option<String> {
         ));
     }
     for tag in &tags {
-        if !DRAWN.contains(&tag.name.as_str()) {
+        if !buri_kernel::svg_allowlist::is_allowed_svg_tag(tag.name.as_bytes()) {
             return Some(format!(
                 "an icon may hold only an `<svg>` and the shapes inside it, and this one holds a `<{}>`",
                 tag.name
@@ -180,7 +140,7 @@ fn problem(text: &str) -> Option<String> {
         if let Some(attribute) = tag
             .attributes
             .iter()
-            .find(|a| !DRAWING.contains(&a.as_str()))
+            .find(|a| !buri_kernel::svg_allowlist::is_allowed_svg_attr(a.as_bytes()))
         {
             return Some(format!(
                 "an icon may carry only the attributes that draw a shape, and this `<{}>` carries `{attribute}`",
