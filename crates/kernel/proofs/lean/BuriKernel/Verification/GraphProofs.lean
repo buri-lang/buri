@@ -718,4 +718,587 @@ theorem inhabitation_fixpoint_sound
   rw [hFalse] at hTrue
   cases hTrue
 
+private theorem mark_edge_range_loop_sound
+    (adjTargets : Slice Std.Usize) (endIdx sentinel : Std.Usize) :
+    ∀ (rem : Nat) (nextSlice updated : Slice Bool) (accChanged outChanged : Bool) (edgeIdx : Std.Usize),
+      endIdx.val - edgeIdx.val = rem →
+      sentinel.val = nextSlice.val.length →
+      mark_edge_range_loop nextSlice adjTargets endIdx sentinel accChanged edgeIdx =
+        ok (outChanged, updated) →
+      updated.val.length = nextSlice.val.length ∧
+      (∀ pos (hPos : pos < nextSlice.val.length) (hPosUpd : pos < updated.val.length),
+        nextSlice.val[pos]'hPos = true → updated.val[pos]'hPosUpd = true) ∧
+      (∀ eIdx, edgeIdx.val ≤ eIdx → eIdx < endIdx.val →
+        ∀ (hE : eIdx < adjTargets.val.length)
+          (hT : (adjTargets.val[eIdx]'hE).val < updated.val.length),
+          updated.val[(adjTargets.val[eIdx]'hE).val]'hT = true) ∧
+      (∀ pos (hPos : pos < updated.val.length),
+        updated.val[pos]'hPos = true →
+        (∃ (hOld : pos < nextSlice.val.length), nextSlice.val[pos]'hOld = true) ∨
+        (∃ (eIdx : Nat) (hE : eIdx < adjTargets.val.length),
+          edgeIdx.val ≤ eIdx ∧ eIdx < endIdx.val ∧ (adjTargets.val[eIdx]'hE).val = pos)) := by
+  intro rem
+  induction rem with
+  | zero =>
+    intro nextSlice updated accChanged outChanged edgeIdx hRem hSent hLoop
+    unfold mark_edge_range_loop at hLoop
+    rw [loop] at hLoop
+    unfold mark_edge_range_loop.body at hLoop
+    dsimp only at hLoop
+    have hNotLt : ¬ (edgeIdx < endIdx) := by
+      rw [usize_lt_iff]; omega
+    simp only [hNotLt, ↓reduceIte, bind_ok] at hLoop
+    rcases Prod.mk.inj (ok_prod_inj hLoop) with ⟨_, hSliceEq⟩
+    subst hSliceEq
+    refine ⟨rfl, fun _ _ _ h => h, fun _ hGe hLt => by omega, ?_⟩
+    intro pos hPos hTrue
+    exact Or.inl ⟨hPos, hTrue⟩
+  | succ prevRem ih =>
+    intro nextSlice updated accChanged outChanged edgeIdx hRem hSent hLoop
+    have hLtEnd : edgeIdx < endIdx := (usize_lt_iff edgeIdx endIdx).mpr (by omega)
+    unfold mark_edge_range_loop at hLoop
+    rw [loop] at hLoop
+    unfold mark_edge_range_loop.body at hLoop
+    dsimp only at hLoop
+    simp only [hLtEnd, ↓reduceIte] at hLoop
+    obtain ⟨r, hBodyEq, hAfterBody⟩ := rustm_bind_eq_ok hLoop
+    obtain ⟨target, hTargetEq, hTargetVal⟩ :=
+      slice_get_usize_or_spec adjTargets edgeIdx sentinel
+    rw [hTargetEq, bind_ok] at hBodyEq
+    obtain ⟨⟨flipped, next1⟩, hMarkEq, hAfterMark⟩ := rustm_bind_eq_ok hBodyEq
+    have ⟨hLen1, hMono1, hSetTarget, hOther1, _⟩ :=
+      mark_bool_slot_sound nextSlice target flipped next1 hMarkEq
+    change (do
+      let edge_idx1 ← core.num.Usize.saturating_add edgeIdx 1#usize
+      ok (ControlFlow.cont (next1, accChanged || flipped, edge_idx1))) = ok r at hAfterMark
+    rw [saturating_add_usize_eq, bind_ok] at hAfterMark
+    have hREq : ControlFlow.cont (next1, accChanged || flipped, UScalar.saturating_add edgeIdx 1#usize) = r := by
+      have hOpt := congrArg Option.ofRustM hAfterMark
+      simpa [Option.ofRustM, RustM.match.ok] using hOpt
+    subst hREq
+    dsimp only at hAfterBody
+    have hEdgeLtMax : edgeIdx.val < Usize.max := by
+      have hEndLe := endIdx.hBounds
+      have hMax := usize_max_eq_pow
+      omega
+    have hNextIdxVal : (UScalar.saturating_add edgeIdx 1#usize).val = edgeIdx.val + 1 :=
+      saturating_add_one_val edgeIdx hEdgeLtMax
+    have ⟨hLenOut, hMonoOut, hMarkedOut, hSoundOut⟩ :=
+      ih next1 updated (accChanged || flipped) outChanged (UScalar.saturating_add edgeIdx 1#usize)
+        (by omega) (by omega) hAfterBody
+    refine ⟨hLenOut.trans hLen1, ?_, ?_, ?_⟩
+    · intro pos hPos hPosUpd hTrue
+      have hPos1 : pos < next1.val.length := by omega
+      exact hMonoOut pos hPos1 hPosUpd (hMono1 pos hPos hPos1 hTrue)
+    · intro eIdx hGe hLt hE hT
+      by_cases hEq : eIdx = edgeIdx.val
+      · subst hEq
+        have hTargetIsElem : target.val = (adjTargets.val[edgeIdx.val]'hE).val := by
+          simpa [sliceGetUsizeOrPure, hE] using hTargetVal
+        have hT1 : target.val < next1.val.length := by omega
+        have hMarkedHere : next1.val[target.val]'hT1 = true := hSetTarget hT1
+        have hMarkedUpd := hMonoOut target.val hT1 (by omega) hMarkedHere
+        simpa [hTargetIsElem] using hMarkedUpd
+      · exact hMarkedOut eIdx (by omega) hLt hE hT
+    · intro pos hPos hTrue
+      rcases hSoundOut pos hPos hTrue with ⟨hPos1, hTrue1⟩ | ⟨eIdx, hE, hGe, hLt, hEqPos⟩
+      · by_cases hEqT : pos = target.val
+        · by_cases hEIn : edgeIdx.val < adjTargets.val.length
+          · right
+            refine ⟨edgeIdx.val, hEIn, Nat.le_refl _, by omega, ?_⟩
+            have hTVal : target.val = (adjTargets.val[edgeIdx.val]'hEIn).val := by
+              simpa [sliceGetUsizeOrPure, hEIn] using hTargetVal
+            omega
+          · have hTVal : target.val = sentinel.val := by
+              simpa [sliceGetUsizeOrPure, hEIn] using hTargetVal
+            omega
+        · left
+          have hOldIn : pos < nextSlice.val.length := by omega
+          have hSame := hOther1 pos hOldIn hPos1 hEqT
+          exact ⟨hOldIn, by simpa [hSame] using hTrue1⟩
+      · right
+        exact ⟨eIdx, hE, by omega, hLt, hEqPos⟩
+
+/-- **CSR Edge-Range Marking Soundness & Monotonicity Theorem**: Hax-extracted
+    `graph.mark_edge_range` preserves slice length, is monotone, marks every
+    in-bounds target in `adjTargets[startIdx..endIdx]`, and never marks any
+    node that was neither previously marked nor a target in `[startIdx, endIdx)`. -/
+theorem mark_edge_range_sound
+    (nextSlice : Slice Bool) (adjTargets : Slice Std.Usize) (startIdx endIdx : Std.Usize)
+    (changed : Bool) (updated : Slice Bool)
+    (hMark : mark_edge_range nextSlice adjTargets startIdx endIdx = ok (changed, updated)) :
+    updated.val.length = nextSlice.val.length ∧
+    (∀ pos (hPos : pos < nextSlice.val.length) (hPosUpd : pos < updated.val.length),
+      nextSlice.val[pos]'hPos = true → updated.val[pos]'hPosUpd = true) ∧
+    (∀ eIdx, startIdx.val ≤ eIdx → eIdx < endIdx.val →
+      ∀ (hE : eIdx < adjTargets.val.length)
+        (hT : (adjTargets.val[eIdx]'hE).val < updated.val.length),
+        updated.val[(adjTargets.val[eIdx]'hE).val]'hT = true) ∧
+    (∀ pos (hPos : pos < updated.val.length),
+      updated.val[pos]'hPos = true →
+      (∃ (hOld : pos < nextSlice.val.length), nextSlice.val[pos]'hOld = true) ∨
+      (∃ (eIdx : Nat) (hE : eIdx < adjTargets.val.length),
+        startIdx.val ≤ eIdx ∧ eIdx < endIdx.val ∧ (adjTargets.val[eIdx]'hE).val = pos)) := by
+  unfold mark_edge_range core.slice.Slice.len rust_primitives.slice.slice_length at hMark
+  simp only [bind_ok] at hMark
+  exact mark_edge_range_loop_sound adjTargets endIdx nextSlice.len
+    (endIdx.val - startIdx.val) nextSlice updated false changed startIdx
+    rfl (by simp [Slice.len]) hMark
+
+private theorem reach_step_loop_sound
+    (reached : Slice Bool) (adjOffsets adjTargets : Slice Std.Usize) :
+    ∀ (rem : Nat) (node : Std.Usize) (accVec nextVec : alloc.vec.Vec Bool)
+      (accChanged outChanged : Bool),
+      reached.val.length - node.val = rem →
+      accVec.val.length = reached.val.length →
+      (∀ pos (hPos : pos < accVec.val.length),
+        accVec.val[pos]'hPos = true →
+        (∃ (hOld : pos < reached.val.length), reached.val[pos]'hOld = true) ∨
+        (∃ (src : Nat) (hSrc : src < reached.val.length),
+          reached.val[src]'hSrc = true ∧ HasCsrEdge adjOffsets.val adjTargets.val src pos)) →
+      reach_step_loop node reached adjOffsets adjTargets accVec adjTargets.len accChanged =
+        ok (nextVec, outChanged) →
+      nextVec.val.length = reached.val.length ∧
+      (∀ pos (hPosAcc : pos < accVec.val.length) (hPosNext : pos < nextVec.val.length),
+        accVec.val[pos]'hPosAcc = true → nextVec.val[pos]'hPosNext = true) ∧
+      (∀ pos (hPos : pos < nextVec.val.length),
+        nextVec.val[pos]'hPos = true →
+        (∃ (hOld : pos < reached.val.length), reached.val[pos]'hOld = true) ∨
+        (∃ (src : Nat) (hSrc : src < reached.val.length),
+          reached.val[src]'hSrc = true ∧ HasCsrEdge adjOffsets.val adjTargets.val src pos)) ∧
+      (∀ src (hSrc : src < reached.val.length),
+        node.val ≤ src →
+        reached.val[src]'hSrc = true →
+        ∀ dst (hDst : dst < nextVec.val.length),
+          HasCsrEdge adjOffsets.val adjTargets.val src dst →
+          nextVec.val[dst]'hDst = true) := by
+  intro rem
+  induction rem with
+  | zero =>
+    intro node accVec nextVec accChanged outChanged hRem hLen hSound hLoop
+    unfold reach_step_loop at hLoop
+    rw [loop] at hLoop
+    unfold reach_step_loop.body at hLoop
+    dsimp only at hLoop
+    rcases slice_get_cases reached node with ⟨hIn, _⟩ | ⟨hOut, hGet⟩
+    · omega
+    · rw [hGet, bind_ok] at hLoop
+      simp only [bind_ok] at hLoop
+      rcases Prod.mk.inj (ok_prod_inj hLoop) with ⟨hVecEq, _⟩
+      subst hVecEq
+      exact ⟨hLen, fun _ _ _ h => h, hSound, fun src hSrc hGe => by omega⟩
+  | succ prevRem ih =>
+    intro node accVec nextVec accChanged outChanged hRem hLen hSound hLoop
+    have hNodeIn : node.val < reached.val.length := by omega
+    have hNodeLtMax : node.val < Usize.max := by
+      have hRLen := reached.property; omega
+    have hNextNodeVal : (UScalar.saturating_add node 1#usize).val = node.val + 1 :=
+      saturating_add_one_val node hNodeLtMax
+    unfold reach_step_loop at hLoop
+    rw [loop] at hLoop
+    unfold reach_step_loop.body at hLoop
+    dsimp only at hLoop
+    rcases slice_get_cases reached node with ⟨hInN, hGetN⟩ | ⟨hOutN, _⟩
+    · obtain ⟨r, hBodyEq, hAfterBody⟩ := rustm_bind_eq_ok hLoop
+      rw [hGetN, bind_ok] at hBodyEq
+      dsimp only at hBodyEq
+      cases hReached : reached.val[node.val]'hInN
+      · simp only [hReached, Bool.false_eq_true, ↓reduceIte, bind_ok] at hBodyEq
+        change (do
+          let node1 ← core.num.Usize.saturating_add node 1#usize
+          ok (ControlFlow.cont (node1, accVec, accChanged))) = ok r at hBodyEq
+        rw [saturating_add_usize_eq, bind_ok] at hBodyEq
+        have hREq : ControlFlow.cont (UScalar.saturating_add node 1#usize, accVec, accChanged) = r := by
+          have hOpt := congrArg Option.ofRustM hBodyEq
+          simpa [Option.ofRustM, RustM.match.ok] using hOpt
+        subst hREq
+        dsimp only at hAfterBody
+        have ⟨hLenOut, hMonoOut, hSoundOut, hCompOut⟩ :=
+          ih (UScalar.saturating_add node 1#usize) accVec nextVec accChanged outChanged
+            (by omega) hLen hSound hAfterBody
+        refine ⟨hLenOut, hMonoOut, hSoundOut, ?_⟩
+        intro src hSrc hGe hSrcTrue dst hDst hEdge
+        by_cases hEq : src = node.val
+        · subst hEq; rw [hReached] at hSrcTrue; cases hSrcTrue
+        · exact hCompOut src hSrc (by omega) hSrcTrue dst hDst hEdge
+      · simp only [hReached, ↓reduceIte] at hBodyEq
+        obtain ⟨⟨next1, changed1⟩, hInnerEq, hAfterInner⟩ := rustm_bind_eq_ok hBodyEq
+        obtain ⟨startIdx, hStartEq, hStartVal⟩ :=
+          slice_get_usize_or_spec adjOffsets node adjTargets.len
+        rw [hStartEq, bind_ok, saturating_add_usize_eq, bind_ok] at hInnerEq
+        obtain ⟨endIdx, hEndEq, hEndVal⟩ :=
+          slice_get_usize_or_spec adjOffsets (UScalar.saturating_add node 1#usize) adjTargets.len
+        rw [hEndEq, bind_ok] at hInnerEq
+        obtain ⟨⟨derefSlice, derefBack⟩, hDerefEq, hAfterDeref⟩ := rustm_bind_eq_ok hInnerEq
+        have hDerefSpec : derefSlice = vecAsSlice accVec ∧
+            (∀ u : Slice Bool, derefBack u = u) := by
+          have hEq := hDerefEq.symm.trans (vec_deref_mut_eq accVec)
+          rcases Prod.mk.inj (ok_prod_inj hEq) with ⟨hS, hB⟩
+          exact ⟨hS, fun u => congrFun hB u⟩
+        rcases hDerefSpec with ⟨hDerefSliceEq, hBackId⟩
+        obtain ⟨⟨flipped, updatedSlice⟩, hMarkEq, hAfterMark⟩ := rustm_bind_eq_ok hAfterDeref
+        rw [hDerefSliceEq] at hMarkEq
+        have ⟨hUpdLen, hUpdMono, hUpdMarked, hUpdSound⟩ :=
+          mark_edge_range_sound (vecAsSlice accVec) adjTargets startIdx endIdx flipped updatedSlice hMarkEq
+        simp only [hBackId] at hAfterMark
+        rcases Prod.mk.inj (ok_prod_inj hAfterMark) with ⟨hNext1Eq, hCh1Eq⟩
+        subst hNext1Eq; subst hCh1Eq
+        change (do
+          let node1 ← core.num.Usize.saturating_add node 1#usize
+          ok (ControlFlow.cont (node1, updatedSlice, accChanged || flipped))) = ok r at hAfterInner
+        rw [saturating_add_usize_eq, bind_ok] at hAfterInner
+        have hREq : (ControlFlow.cont (UScalar.saturating_add node 1#usize,
+            updatedSlice, accChanged || flipped) :
+            ControlFlow (Std.Usize × alloc.vec.Vec Bool × Bool) (alloc.vec.Vec Bool × Bool)) = r := by
+          have hOpt := congrArg Option.ofRustM hAfterInner
+          simpa [Option.ofRustM, RustM.match.ok] using hOpt
+        subst hREq
+        dsimp only at hAfterBody
+        have hTargetsLen : adjTargets.len.val = adjTargets.val.length := by simp [Slice.len]
+        have hStartNat : startIdx.val = sliceGetUsizeOrPure adjOffsets.val node.val adjTargets.val.length := by
+          simpa [hTargetsLen] using hStartVal
+        have hEndNat : endIdx.val = sliceGetUsizeOrPure adjOffsets.val (node.val + 1) adjTargets.val.length := by
+          simpa [hTargetsLen, hNextNodeVal] using hEndVal
+        have hUpdLen' : updatedSlice.val.length = reached.val.length := by
+          simpa [vecAsSlice_val, hLen] using hUpdLen
+        have hNextSound : ∀ pos (hPos : pos < updatedSlice.val.length),
+            updatedSlice.val[pos]'hPos = true →
+            (∃ (hOld : pos < reached.val.length), reached.val[pos]'hOld = true) ∨
+            (∃ (src : Nat) (hSrc : src < reached.val.length),
+              reached.val[src]'hSrc = true ∧ HasCsrEdge adjOffsets.val adjTargets.val src pos) := by
+          intro pos hPos hTrue
+          rcases hUpdSound pos hPos hTrue with ⟨hOldAcc, hAccTrue⟩ | ⟨eIdx, hE, hGe, hLt, hEqPos⟩
+          · have hOldAcc' : pos < accVec.val.length := by simpa [vecAsSlice_val] using hOldAcc
+            exact hSound pos hOldAcc' (by simpa [vecAsSlice_val] using hAccTrue)
+          · right
+            refine ⟨node.val, hInN, hReached, eIdx, hE, by omega, by omega, hEqPos⟩
+        have ⟨hLenOut, hMonoFromUpd, hSoundOut, hCompOut⟩ :=
+          ih (UScalar.saturating_add node 1#usize) updatedSlice nextVec (accChanged || flipped)
+            outChanged (by omega) hUpdLen' hNextSound hAfterBody
+        refine ⟨hLenOut, ?_, hSoundOut, ?_⟩
+        · intro pos hPosAcc hPosNext hAccTrue
+          have hPosUpd : pos < updatedSlice.val.length := by omega
+          exact hMonoFromUpd pos hPosUpd hPosNext
+            (hUpdMono pos (by simpa [vecAsSlice_val] using hPosAcc) hPosUpd
+              (by simpa [vecAsSlice_val] using hAccTrue))
+        · intro src hSrc hGe hSrcTrue dst hDst hEdge
+          by_cases hEq : src = node.val
+          · subst hEq
+            rcases hEdge with ⟨eIdx, hE, hGeE, hLtE, hTargetEq⟩
+            have hDstUpd : (adjTargets.val[eIdx]'hE).val < updatedSlice.val.length := by omega
+            have hMarkedHere := hUpdMarked eIdx (by omega) (by omega) hE hDstUpd
+            have hMarkedDst : updatedSlice.val[dst]'(by omega) = true := by
+              simpa [hTargetEq] using hMarkedHere
+            exact hMonoFromUpd dst (by omega) hDst hMarkedDst
+          · exact hCompOut src hSrc (by omega) hSrcTrue dst hDst hEdge
+    · omega
+
+/-- **CSR Reachability Step Soundness, Monotonicity & One-Step Completeness Theorem**:
+    One pass of Hax-extracted `graph.reach_step` preserves length, is monotone
+    (every previously visited node remains visited), only marks nodes that were
+    previously visited or are direct CSR outgoing neighbors of a previously
+    visited node, and marks every in-bounds direct CSR neighbor of every
+    previously visited node. -/
+theorem reach_step_sound
+    (reached : Slice Bool) (adjOffsets adjTargets : Slice Std.Usize)
+    (nextVec : alloc.vec.Vec Bool) (changed : Bool)
+    (hStep : reach_step reached adjOffsets adjTargets = ok (nextVec, changed)) :
+    nextVec.val.length = reached.val.length ∧
+    (∀ pos (hPos : pos < reached.val.length) (hPosNext : pos < nextVec.val.length),
+      reached.val[pos]'hPos = true → nextVec.val[pos]'hPosNext = true) ∧
+    (∀ pos (hPos : pos < nextVec.val.length),
+      nextVec.val[pos]'hPos = true →
+      (∃ (hOld : pos < reached.val.length), reached.val[pos]'hOld = true) ∨
+      (∃ (src : Nat) (hSrc : src < reached.val.length),
+        reached.val[src]'hSrc = true ∧ HasCsrEdge adjOffsets.val adjTargets.val src pos)) ∧
+    (∀ src (hSrc : src < reached.val.length),
+      reached.val[src]'hSrc = true →
+      ∀ dst (hDst : dst < nextVec.val.length),
+        HasCsrEdge adjOffsets.val adjTargets.val src dst →
+        nextVec.val[dst]'hDst = true) := by
+  unfold reach_step at hStep
+  obtain ⟨initVec, hToVecEq, hInitVal⟩ := slice_to_vec_bool_val reached
+  rw [hToVecEq, bind_ok] at hStep
+  unfold core.slice.Slice.len rust_primitives.slice.slice_length at hStep
+  simp only [bind_ok] at hStep
+  have ⟨hLen, hMono, hSound, hComp⟩ :=
+    reach_step_loop_sound reached adjOffsets adjTargets reached.val.length 0#usize
+      initVec nextVec false changed (by simp) (by simp [hInitVal])
+      (fun pos hPos hTrue => Or.inl ⟨by simpa [hInitVal] using hPos, by simpa [hInitVal] using hTrue⟩)
+      hStep
+  refine ⟨hLen, ?_, hSound, fun src hSrc hTrue dst hDst hEdge => hComp src hSrc (Nat.zero_le _) hTrue dst hDst hEdge⟩
+  intro pos hPos hPosNext hTrue
+  exact hMono pos (by simpa [hInitVal] using hPos) hPosNext (by simpa [hInitVal] using hTrue)
+
+private theorem reach_from_loop0_sound (numNodes : Std.Usize) :
+    ∀ (rem : Nat) (accVec outVec : alloc.vec.Vec Bool) (fillIdx : Std.Usize),
+      fillIdx.val ≤ numNodes.val →
+      numNodes.val - fillIdx.val = rem →
+      accVec.val.length = fillIdx.val →
+      (∀ pos (hPos : pos < accVec.val.length), accVec.val[pos]'hPos = false) →
+      reach_from_loop0 numNodes accVec fillIdx = ok outVec →
+      outVec.val.length = numNodes.val ∧
+      (∀ pos (hPos : pos < outVec.val.length), outVec.val[pos]'hPos = false) := by
+  intro rem
+  induction rem with
+  | zero =>
+    intro accVec outVec fillIdx hLe hRem hLen hAllFalse hLoop
+    unfold reach_from_loop0 at hLoop
+    rw [loop] at hLoop
+    unfold reach_from_loop0.body at hLoop
+    dsimp only at hLoop
+    have hNotLt : ¬ (fillIdx < numNodes) := by
+      rw [usize_lt_iff]; omega
+    simp only [hNotLt, ↓reduceIte, bind_ok] at hLoop
+    have hEq := ok_vec_bool_inj hLoop
+    subst hEq
+    exact ⟨by omega, hAllFalse⟩
+  | succ prevRem ih =>
+    intro accVec outVec fillIdx hLe hRem hLen hAllFalse hLoop
+    have hLt : fillIdx < numNodes := (usize_lt_iff fillIdx numNodes).mpr (by omega)
+    unfold reach_from_loop0 at hLoop
+    rw [loop] at hLoop
+    unfold reach_from_loop0.body at hLoop
+    dsimp only at hLoop
+    simp only [hLt, ↓reduceIte] at hLoop
+    obtain ⟨r, hBodyEq, hAfterBody⟩ := rustm_bind_eq_ok hLoop
+    obtain ⟨pushedVec, hPushEq, hAfterPush⟩ := rustm_bind_eq_ok hBodyEq
+    have hPushVal : pushedVec.val = accVec.val ++ [false] :=
+      (vec_push_succeeds accVec false).ofOk pushedVec hPushEq
+    rw [saturating_add_usize_eq, bind_ok] at hAfterPush
+    have hREq : ControlFlow.cont (pushedVec, UScalar.saturating_add fillIdx 1#usize) = r := by
+      have hOpt := congrArg Option.ofRustM hAfterPush
+      simpa [Option.ofRustM, RustM.match.ok] using hOpt
+    subst hREq
+    dsimp only at hAfterBody
+    have hFillLtMax : fillIdx.val < Usize.max := by
+      have hNumLe := numNodes.hBounds
+      have hMax := usize_max_eq_pow
+      omega
+    have hNextVal : (UScalar.saturating_add fillIdx 1#usize).val = fillIdx.val + 1 :=
+      saturating_add_one_val fillIdx hFillLtMax
+    refine ih pushedVec outVec (UScalar.saturating_add fillIdx 1#usize)
+      (by omega) (by omega) (by simp [hPushVal, hLen, hNextVal]) ?_ hAfterBody
+    intro pos hPos
+    have hInApp : pos < (accVec.val ++ [false]).length := by simpa [hPushVal] using hPos
+    have hElemEq : pushedVec.val[pos]'hPos = (accVec.val ++ [false])[pos]'hInApp := by
+      simp [hPushVal]
+    rw [hElemEq]
+    by_cases hOld : pos < accVec.val.length
+    · rw [List.getElem_append_left hOld]
+      exact hAllFalse pos hOld
+    · have hEqLen : pos = accVec.val.length := by simp at hInApp; omega
+      subst hEqLen; simp
+
+private theorem reach_from_loop1_sound (roots : Slice Std.Usize) :
+    ∀ (rem : Nat) (rootIdx : Std.Usize) (accVec outVec : alloc.vec.Vec Bool),
+      roots.val.length - rootIdx.val = rem →
+      (∀ pos (hPos : pos < accVec.val.length),
+        accVec.val[pos]'hPos = true → ∃ r ∈ roots.val, r.val = pos) →
+      reach_from_loop1 rootIdx roots accVec = ok outVec →
+      outVec.val.length = accVec.val.length ∧
+      (∀ pos (hPosAcc : pos < accVec.val.length) (hPosOut : pos < outVec.val.length),
+        accVec.val[pos]'hPosAcc = true → outVec.val[pos]'hPosOut = true) ∧
+      (∀ idx (hIdx : idx < roots.val.length),
+        rootIdx.val ≤ idx →
+        ∀ (hIn : (roots.val[idx]'hIdx).val < outVec.val.length),
+          outVec.val[(roots.val[idx]'hIdx).val]'hIn = true) ∧
+      (∀ pos (hPos : pos < outVec.val.length),
+        outVec.val[pos]'hPos = true → ∃ r ∈ roots.val, r.val = pos) := by
+  intro rem
+  induction rem with
+  | zero =>
+    intro rootIdx accVec outVec hRem hOnlyRoots hLoop
+    unfold reach_from_loop1 at hLoop
+    rw [loop] at hLoop
+    unfold reach_from_loop1.body at hLoop
+    dsimp only at hLoop
+    rcases slice_get_cases roots rootIdx with ⟨hIn, _⟩ | ⟨hOut, hGet⟩
+    · omega
+    · rw [hGet, bind_ok] at hLoop
+      simp only [bind_ok] at hLoop
+      have hEq := ok_vec_bool_inj hLoop
+      subst hEq
+      exact ⟨rfl, fun _ _ _ h => h, fun idx hIdx hGe => by omega, hOnlyRoots⟩
+  | succ prevRem ih =>
+    intro rootIdx accVec outVec hRem hOnlyRoots hLoop
+    have hRootIn : rootIdx.val < roots.val.length := by omega
+    have hRootLtMax : rootIdx.val < Usize.max := by
+      have hRLen := roots.property; omega
+    have hNextRootVal : (UScalar.saturating_add rootIdx 1#usize).val = rootIdx.val + 1 :=
+      saturating_add_one_val rootIdx hRootLtMax
+    unfold reach_from_loop1 at hLoop
+    rw [loop] at hLoop
+    unfold reach_from_loop1.body at hLoop
+    dsimp only at hLoop
+    rcases slice_get_cases roots rootIdx with ⟨hInR, hGetR⟩ | ⟨hOutR, _⟩
+    · obtain ⟨r, hBodyEq, hAfterBody⟩ := rustm_bind_eq_ok hLoop
+      rw [hGetR, bind_ok] at hBodyEq
+      dsimp only at hBodyEq
+      set root := roots.val[rootIdx.val]'hInR
+      obtain ⟨⟨derefSlice, derefBack⟩, hDerefEq, hAfterDeref⟩ := rustm_bind_eq_ok hBodyEq
+      have hDerefSpec : derefSlice = vecAsSlice accVec ∧
+          (∀ u : Slice Bool, derefBack u = u) := by
+        have hEq := hDerefEq.symm.trans (vec_deref_mut_eq accVec)
+        rcases Prod.mk.inj (ok_prod_inj hEq) with ⟨hS, hB⟩
+        exact ⟨hS, fun u => congrFun hB u⟩
+      rcases hDerefSpec with ⟨hDerefSliceEq, hBackId⟩
+      obtain ⟨⟨flipped, updatedSlice⟩, hMarkEq, hAfterMark⟩ := rustm_bind_eq_ok hAfterDeref
+      rw [hDerefSliceEq] at hMarkEq
+      have ⟨hUpdLen, hUpdMono, hUpdSet, hUpdOther, _⟩ :=
+        mark_bool_slot_sound (vecAsSlice accVec) root flipped updatedSlice hMarkEq
+      change (do
+        let root_idx1 ← core.num.Usize.saturating_add rootIdx 1#usize
+        ok (ControlFlow.cont (root_idx1, derefBack updatedSlice))) = ok r at hAfterMark
+      rw [saturating_add_usize_eq, bind_ok] at hAfterMark
+      simp only [hBackId] at hAfterMark
+      have hREq : (ControlFlow.cont (UScalar.saturating_add rootIdx 1#usize,
+          updatedSlice) :
+          ControlFlow (Std.Usize × alloc.vec.Vec Bool) (alloc.vec.Vec Bool)) = r := by
+        have hOpt := congrArg Option.ofRustM hAfterMark
+        simpa [Option.ofRustM, RustM.match.ok] using hOpt
+      subst hREq
+      dsimp only at hAfterBody
+      have hUpdLen' : updatedSlice.val.length = accVec.val.length := by
+        simpa [vecAsSlice_val] using hUpdLen
+      have hUpdOnlyRoots : ∀ pos (hPos : pos < updatedSlice.val.length),
+          updatedSlice.val[pos]'hPos = true → ∃ r ∈ roots.val, r.val = pos := by
+        intro pos hPos hTrue
+        by_cases hEqRoot : pos = root.val
+        · exact ⟨root, List.getElem_mem hInR, hEqRoot.symm⟩
+        · have hPosAcc : pos < accVec.val.length := by omega
+          have hSame := hUpdOther pos (by simpa [vecAsSlice_val] using hPosAcc) hPos hEqRoot
+          exact hOnlyRoots pos hPosAcc (by simpa [vecAsSlice_val, hSame] using hTrue)
+      have ⟨hLenOut, hMonoOut, hMarkedOut, hRootsOut⟩ :=
+        ih (UScalar.saturating_add rootIdx 1#usize) updatedSlice outVec
+          (by omega) hUpdOnlyRoots hAfterBody
+      refine ⟨hLenOut.trans hUpdLen', ?_, ?_, hRootsOut⟩
+      · intro pos hPosAcc hPosOut hAccTrue
+        have hPosUpd : pos < updatedSlice.val.length := by omega
+        exact hMonoOut pos hPosUpd hPosOut
+          (hUpdMono pos (by simpa [vecAsSlice_val] using hPosAcc) hPosUpd
+            (by simpa [vecAsSlice_val] using hAccTrue))
+      · intro idx hIdx hGe hInOut
+        by_cases hEqIdx : idx = rootIdx.val
+        · subst hEqIdx
+          have hRootVal : root.val = (roots.val[rootIdx.val]'hIdx).val := rfl
+          have hInUpd : root.val < updatedSlice.val.length := by omega
+          exact hMonoOut root.val hInUpd hInOut (hUpdSet hInUpd)
+        · exact hMarkedOut idx hIdx (by omega) hInOut
+    · omega
+
+private theorem reach_fixpoint_loop_sound
+    (adjOffsets adjTargets : Slice Std.Usize) (initial : Nat → Prop) :
+    ∀ (remNat : Nat) (remaining : Std.Usize) (curVec outVec : alloc.vec.Vec Bool),
+      remaining.val = remNat →
+      (∀ node (hIn : node < curVec.val.length),
+        curVec.val[node]'hIn = true →
+        ReachableFromSet adjOffsets.val adjTargets.val initial node) →
+      reach_fixpoint_loop curVec adjOffsets adjTargets remaining = ok outVec →
+      outVec.val.length = curVec.val.length ∧
+      (∀ pos (hPosCur : pos < curVec.val.length) (hPosOut : pos < outVec.val.length),
+        curVec.val[pos]'hPosCur = true → outVec.val[pos]'hPosOut = true) ∧
+      (∀ node (hIn : node < outVec.val.length),
+        outVec.val[node]'hIn = true →
+        ReachableFromSet adjOffsets.val adjTargets.val initial node) := by
+  intro remNat
+  induction remNat with
+  | zero =>
+    intro remaining curVec outVec hRem hInv hLoop
+    have hZero : remaining = 0#usize := UScalar.eq_of_val_eq (by simpa using hRem)
+    unfold reach_fixpoint_loop at hLoop
+    simp only [hZero, ↓reduceIte] at hLoop
+    have hEq := ok_vec_bool_inj hLoop
+    subst hEq
+    exact ⟨rfl, fun _ _ _ h => h, hInv⟩
+  | succ prevRem ih =>
+    intro remaining curVec outVec hRem hInv hLoop
+    have hNeZero : remaining ≠ 0#usize := by
+      intro hZ; subst hZ; simp at hRem
+    unfold reach_fixpoint_loop at hLoop
+    simp only [hNeZero, ↓reduceIte] at hLoop
+    rw [vec_deref_eq, bind_ok] at hLoop
+    obtain ⟨⟨nextVec, changed⟩, hStepEq, hAfterStep⟩ := rustm_bind_eq_ok hLoop
+    have ⟨hNextLen, hNextMono, hNextSound, _⟩ :=
+      reach_step_sound (vecAsSlice curVec) adjOffsets adjTargets nextVec changed hStepEq
+    have hNextLen' : nextVec.val.length = curVec.val.length := by
+      simpa [vecAsSlice_val] using hNextLen
+    have hNextInv : ∀ node (hIn : node < nextVec.val.length),
+        nextVec.val[node]'hIn = true →
+        ReachableFromSet adjOffsets.val adjTargets.val initial node := by
+      intro node hIn hTrue
+      rcases hNextSound node hIn hTrue with ⟨hOld, hOldTrue⟩ | ⟨src, hSrc, hSrcTrue, hEdge⟩
+      · have hOld' : node < curVec.val.length := by simpa [vecAsSlice_val] using hOld
+        exact hInv node hOld' (by simpa [vecAsSlice_val] using hOldTrue)
+      · have hSrc' : src < curVec.val.length := by simpa [vecAsSlice_val] using hSrc
+        exact ReachableFromSet.step
+          (hInv src hSrc' (by simpa [vecAsSlice_val] using hSrcTrue))
+          hEdge
+    cases changed with
+    | false =>
+      change ok nextVec = ok outVec at hAfterStep
+      have hEq := ok_vec_bool_inj hAfterStep
+      subst hEq
+      refine ⟨hNextLen', ?_, hNextInv⟩
+      intro pos hPosCur hPosNext hCurTrue
+      exact hNextMono pos (by simpa [vecAsSlice_val] using hPosCur) hPosNext
+        (by simpa [vecAsSlice_val] using hCurTrue)
+    | true =>
+      change (do
+        let i ← core.num.Usize.saturating_sub remaining 1#usize
+        reach_fixpoint_loop nextVec adjOffsets adjTargets i) = ok outVec at hAfterStep
+      obtain ⟨nextRem, hSubEq, hNextRemVal⟩ := saturating_sub_one_val remaining hNeZero
+      rw [hSubEq, bind_ok] at hAfterStep
+      have ⟨hOutLen, hOutMono, hOutInv⟩ :=
+        ih nextRem nextVec outVec (by omega) hNextInv hAfterStep
+      refine ⟨hOutLen.trans hNextLen', ?_, hOutInv⟩
+      intro pos hPosCur hPosOut hCurTrue
+      have hPosNext : pos < nextVec.val.length := by omega
+      exact hOutMono pos hPosNext hPosOut
+        (hNextMono pos (by simpa [vecAsSlice_val] using hPosCur) hPosNext
+          (by simpa [vecAsSlice_val] using hCurTrue))
+
+/-- **Headline CSR Reachability Soundness & Monotonicity Theorem**:
+    Whenever Hax-extracted `graph.reach_from` produces `result`:
+    1. `result.val.length = numNodes.val`,
+    2. Every in-bounds root in `roots` remains marked `true` in `result`
+       (monotonicity from the initial visited set), and
+    3. Every node marked `true` in `result` is reachable via zero or more CSR
+       edges from some root in `roots` (`ReachableFromSet`). -/
+theorem reach_from_sound
+    (numNodes : Std.Usize) (adjOffsets adjTargets roots : Slice Std.Usize)
+    (result : alloc.vec.Vec Bool)
+    (hReach : reach_from numNodes adjOffsets adjTargets roots = ok result) :
+    result.val.length = numNodes.val ∧
+    (∀ root ∈ roots.val, ∀ (hIn : root.val < result.val.length),
+      result.val[root.val]'hIn = true) ∧
+    (∀ node (hIn : node < result.val.length),
+      result.val[node]'hIn = true →
+      ReachableFromSet adjOffsets.val adjTargets.val (fun r => ∃ u ∈ roots.val, u.val = r) node) := by
+  unfold reach_from at hReach
+  rw [vec_with_capacity_eq, bind_ok] at hReach
+  obtain ⟨initFalseVec, hFillEq, hAfterFill⟩ := rustm_bind_eq_ok hReach
+  have ⟨hFillLen, hFillFalse⟩ :=
+    reach_from_loop0_sound numNodes numNodes.val (emptyVec Bool) initFalseVec 0#usize
+      (Nat.zero_le _) (by simp) (by simp [emptyVec_val])
+      (fun pos hPos => by simp [emptyVec_val] at hPos) hFillEq
+  obtain ⟨initRootsVec, hRootsEq, hFixEq⟩ := rustm_bind_eq_ok hAfterFill
+  have ⟨hRootsLen, _, hRootsMarked, hOnlyRoots⟩ :=
+    reach_from_loop1_sound roots roots.val.length 0#usize initFalseVec initRootsVec
+      (by simp)
+      (fun pos hPos hTrue => by have := hFillFalse pos hPos; rw [this] at hTrue; cases hTrue)
+      hRootsEq
+  have ⟨hOutLen, hOutMono, hOutInv⟩ :=
+    reach_fixpoint_loop_sound adjOffsets adjTargets (fun r => ∃ u ∈ roots.val, u.val = r)
+      numNodes.val numNodes initRootsVec result rfl
+      (fun node hIn hTrue => ReachableFromSet.base (hOnlyRoots node hIn hTrue))
+      hFixEq
+  refine ⟨by omega, ?_, hOutInv⟩
+  intro root hMem hIn
+  obtain ⟨idx, hIdx, hAt⟩ := List.mem_iff_getElem.mp hMem
+  have hInInit : (roots.val[idx]'hIdx).val < initRootsVec.val.length := by rw [hAt]; omega
+  have hMarkedInit := hRootsMarked idx hIdx (Nat.zero_le _) hInInit
+  have hMarkedOut := hOutMono (roots.val[idx]'hIdx).val hInInit (by rw [hAt]; exact hIn) hMarkedInit
+  simpa [hAt] using hMarkedOut
+
 end BuriKernel.Verification.Graph
