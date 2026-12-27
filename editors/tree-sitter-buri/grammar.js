@@ -99,6 +99,7 @@ module.exports = grammar({
       $.requires_clause,
       $.ensures_clause,
       $.decreases_clause,
+      $.on_crash_clause,
       $.recurses_clause,
       $.terminates_clause
     ),
@@ -121,6 +122,14 @@ module.exports = grammar({
 
     decreases_clause: $ => seq(
       'decreases',
+      field('name', optional($.identifier)),
+      '(',
+      field('expr', $._expression),
+      ')'
+    ),
+
+    on_crash_clause: $ => seq(
+      'onCrash',
       field('name', optional($.identifier)),
       '(',
       field('expr', $._expression),

@@ -299,6 +299,7 @@ pub enum ContractKind {
     Requires(ExprId),
     Ensures(ExprId),
     Decreases(ExprId),
+    OnCrash(ExprId),
     Recurses { expr: ExprId, dir: RecurseDir },
     Terminates(ExprId),
 }

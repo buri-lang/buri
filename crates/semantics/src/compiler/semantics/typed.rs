@@ -103,6 +103,7 @@ pub struct FnContracts {
     pub ret_local: Option<LocalId>,
     pub requires: Vec<ContractClause>,
     pub ensures: Vec<ContractClause>,
+    pub on_crash: Vec<ContractClause>,
     pub recurses: Option<RecurseClause>,
     pub terminates: Option<ContractClause>,
 }

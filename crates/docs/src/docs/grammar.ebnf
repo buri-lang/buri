@@ -214,12 +214,14 @@ FnContracts     ::= FnContract+
 FnContract      ::= RequiresClause
                   | EnsuresClause
                   | DecreasesClause
+                  | OnCrashClause
                   | RecursesClause
                   | TerminatesClause
 
 RequiresClause  ::= "requires" name=IDENT? "(" expr=Expr ")"
 EnsuresClause   ::= "ensures" name=IDENT? "(" expr=Expr ")"
 DecreasesClause ::= "decreases" name=IDENT? "(" expr=Expr ")"
+OnCrashClause   ::= "onCrash" name=IDENT? "(" expr=Expr ")"
 RecursesClause  ::= "recurses" "(" expr=Expr direction=("increases" | "decreases") ")"
 TerminatesClause
                 ::= "terminates" "(" expr=Expr ")"

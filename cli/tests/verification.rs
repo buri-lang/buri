@@ -7206,3 +7206,99 @@ test "zero" {
     let out_b2 = sb.buri(&["verify", "--lean", "//..."]);
     assert!(!out_b2.status.success());
 }
+
+#[test]
+fn verify_on_crash_accepts_synced_writes_and_rejects_unsynced_writes() {
+    let s = Scratch::new("verify-on-crash-ok");
+    s.write("lib/m/BUILD.buri", "library {}\n");
+    s.write(
+        "lib/m/lib.buri",
+        r#"from "core/fs" import * as fs;
+from "core/fs" import { FileSystemWrite, Path };
+from "platform/effect" import { Allocator, IoError };
+
+export fn saveCheckpoint<C: Allocator + FileSystemWrite>(
+    ctx: C,
+    target: Path,
+    payload: Str,
+): Result<(), IoError>
+    onCrash durable (true)
+{
+    let _ = fs.writeText(ctx, target, payload).ignore();
+    fs.sync(ctx, target)
+}
+
+export fn pureOnCrash(): Int
+    onCrash (true)
+{
+    0
+}
+"#,
+    );
+
+    let fmt = s.buri(&["format", "lib/m/lib.buri"]);
+    assert!(fmt.status.success(), "expected format to succeed");
+    let formatted = std::fs::read_to_string(s.root.join("lib/m/lib.buri")).unwrap();
+    assert!(
+        formatted.contains("onCrash durable (true)"),
+        "expected formatted onCrash clause, got:\n{formatted}"
+    );
+
+    let out = s.buri(&["verify", "--json", "//lib/m"]);
+    assert!(
+        out.status.success(),
+        "expected synced onCrash function to pass:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("lib/m/lib.buri::saveCheckpoint::onCrash::durable")
+            && stdout.contains("\"status\":\"proved\""),
+        "expected proved onCrash obligation in JSON, got:\n{stdout}"
+    );
+
+    // Removing `syncFile` leaves an unsynced write and fails `onCrash`.
+    let sb = Scratch::new("verify-on-crash-bad");
+    sb.write("lib/m/BUILD.buri", "library {}\n");
+    sb.write(
+        "lib/m/lib.buri",
+        r#"from "core/fs" import * as fs;
+from "core/fs" import { FileSystemWrite, Path };
+from "platform/effect" import { Allocator, IoError };
+
+export fn badCheckpoint<C: Allocator + FileSystemWrite>(
+    ctx: C,
+    target: Path,
+    payload: Str,
+): Result<(), IoError>
+    onCrash durable (true)
+{
+    fs.writeText(ctx, target, payload)
+}
+"#,
+    );
+    let out_bad = sb.buri(&["verify", "//lib/m"]);
+    assert!(
+        !out_bad.status.success(),
+        "expected unsynced write to fail onCrash"
+    );
+    let stderr_bad = String::from_utf8_lossy(&out_bad.stderr);
+    assert!(
+        stderr_bad.contains("unsynced filesystem write"),
+        "expected unsynced write diagnostic, got:\n{stderr_bad}"
+    );
+
+    // An unprovable `onCrash` predicate also fails even with no unsynced writes.
+    let sp = Scratch::new("verify-on-crash-pred-bad");
+    sp.write("lib/m/BUILD.buri", "library {}\n");
+    sp.write(
+        "lib/m/lib.buri",
+        "export fn badPred(): Int onCrash (false) { 0 }\n",
+    );
+    let out_pred = sp.buri(&["verify", "//lib/m"]);
+    assert!(
+        !out_pred.status.success(),
+        "expected false onCrash predicate to fail"
+    );
+}
