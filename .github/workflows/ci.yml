@@ -139,7 +139,7 @@ jobs:
               continue
             fi
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100" \
-              --jq '.artifacts[] | select(.name | startswith("buri-build-")) | .name' \
+              --jq '.artifacts[] | select(.name | startswith("buri-build-") or . == "buri-lean-lake") | .name' \
               | while read -r name; do
                   gh run download "$run" -R "$GITHUB_REPOSITORY" -n "$name" -D "$RUNNER_TEMP/kept/$name"
                 done
@@ -200,6 +200,30 @@ jobs:
         with:
           path: *paths
           key: buri-build-macOS-ARM64-${{ github.sha }}
+      - name: Stage Lean .lake
+        id: lean
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          kept="$RUNNER_TEMP/kept/buri-lean-lake"
+          if [ ! -f "$kept/lake.tar" ] || [ ! -s "$kept/suffix" ]; then exit 0; fi
+          IFS= read -r suffix < "$kept/suffix"
+          rm -rf formal/.lake crates/kernel/proofs/lean/.lake
+          tar -xf "$kept/lake.tar"
+          echo "Lean .lake: $(du -sh formal/.lake crates/kernel/proofs/lean/.lake 2>/dev/null | tr '\n' '; ')" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "suffix=$suffix" >> "$GITHUB_OUTPUT"
+          gh cache list -R "$GITHUB_REPOSITORY" --ref refs/heads/main --key "lean-lake-Linux-X64-" --limit 100 --json id,key \
+            --jq ".[] | select(.key != \"lean-lake-Linux-X64-$suffix\") | .id" \
+            | while read -r id; do gh cache delete -R "$GITHUB_REPOSITORY" "$id"; done
+      - if: steps.lean.outputs.suffix
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            formal/.lake
+            crates/kernel/proofs/lean/.lake
+          key: lean-lake-Linux-X64-${{ steps.lean.outputs.suffix }}
 
   # **Main's tool caches, saved when main moves.** The bun and Nix
   # installers and the protobuf conformance runner each save a cache when a
@@ -897,6 +921,22 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+      # Compute the `.lake` cache key on the clean checkout before restore,
+      # `lake build`, or `cargo hax` write untracked files under `formal/` or
+      # `crates/kernel/proofs/lean/`.
+      - id: lake-key
+        shell: bash
+        env:
+          SUFFIX: hax0.5.1-${{ hashFiles('flake.nix', 'formal/**', 'crates/kernel/**') }}
+        run: echo "suffix=$SUFFIX" >> "$GITHUB_OUTPUT"
+      - id: lake-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            formal/.lake
+            crates/kernel/proofs/lean/.lake
+          key: lean-lake-Linux-X64-${{ steps.lake-key.outputs.suffix }}
+          restore-keys: lean-lake-Linux-X64-
       # Lean is the flake's `packages.lean`, which cache.nixos.org serves, so
       # nothing here downloads from github.com but the checkout. The old
       # toolchain download did whenever GitHub's 10 GB limit evicted its
@@ -948,6 +988,34 @@ jobs:
             echo "::error::sorry or admit appears in crates/kernel/proofs/lean/BuriKernel/Verification/ (listed above)"
             exit 1
           fi
+      # Save `.lake` on main only: a pull request uploads it as an artifact so
+      # the `cache` job saves it to main's cache when the tree lands.
+      - if: github.event_name == 'pull_request' && steps.lake-cache.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          LAKE_SUFFIX: ${{ steps.lake-key.outputs.suffix }}
+        run: |
+          set -euo pipefail
+          kept="$RUNNER_TEMP/lean-lake-kept"
+          mkdir -p "$kept"
+          printf '%s\n' "$LAKE_SUFFIX" > "$kept/suffix"
+          tar -cf "$kept/lake.tar" formal/.lake crates/kernel/proofs/lean/.lake
+          echo "kept Lean .lake: $(du -sh "$kept/lake.tar" | cut -f1)"
+      - if: github.event_name == 'pull_request' && steps.lake-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: buri-lean-lake
+          path: ${{ runner.temp }}/lean-lake-kept
+          retention-days: 1
+          if-no-files-found: error
+      - if: github.ref == 'refs/heads/main' && steps.lake-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            formal/.lake
+            crates/kernel/proofs/lean/.lake
+          key: lean-lake-Linux-X64-${{ steps.lake-key.outputs.suffix }}
 
   # Packaging: the flake evaluates and the from-source toolchain builds. The
   # derivation carries its own runtime-archive assertion in `postBuild`, because
