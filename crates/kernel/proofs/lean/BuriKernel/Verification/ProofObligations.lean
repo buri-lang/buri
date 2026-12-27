@@ -52,6 +52,10 @@ import BuriKernel.Verification.Elf64Spec
 import BuriKernel.Verification.Elf64Proofs
 import BuriKernel.Verification.MachoArm64Spec
 import BuriKernel.Verification.MachoArm64Proofs
+import BuriKernel.Verification.IpcWireSpec
+import BuriKernel.Verification.IpcWireProofs
+import BuriKernel.Verification.ExeIdentitySpec
+import BuriKernel.Verification.ExeIdentityProofs
 
 /-!
 # Proof Obligations for `buri-kernel`
