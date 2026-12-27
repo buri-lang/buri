@@ -4521,6 +4521,47 @@ fn int_prim_range(p: Prim) -> Option<(i128, i128)> {
     }
 }
 
+/// Classify whether a contract predicate can execute at runtime in bounded
+/// tests (`Executable`) or must be treated as proof-only (`ProofOnly`, e.g.
+/// unbounded `forall` or `ghost` field reads).
+pub(crate) fn classify_executability(
+    checked: &Checked,
+    expr: &Expr,
+) -> crate::report::Executability {
+    if is_proof_only_expr(checked, expr) {
+        crate::report::Executability::ProofOnly
+    } else {
+        crate::report::Executability::Executable
+    }
+}
+
+fn is_proof_only_expr(checked: &Checked, expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Forall(_) => true,
+        ExprKind::Field { base, index } => {
+            let is_ghost = matches!(base.ty.kind(), TyKind::Con(con, _) if matches!(
+                &checked.tables.tycon(*con).def,
+                TyDef::Struct { fields, .. } if fields.get(*index).ghost
+            ));
+            is_ghost || is_proof_only_expr(checked, base)
+        }
+        ExprKind::Unary { arg, .. }
+        | ExprKind::Old(arg)
+        | ExprKind::TupleIndex { base: arg, .. } => is_proof_only_expr(checked, arg),
+        ExprKind::Prim { args, .. } => args.iter().any(|a| is_proof_only_expr(checked, a)),
+        ExprKind::CallFn { args, .. } | ExprKind::CallTrait { args, .. } => {
+            args.iter().any(|a| is_proof_only_expr(checked, a))
+        }
+        ExprKind::If { cond, then, else_ } => [cond, then, else_]
+            .iter()
+            .any(|e| is_proof_only_expr(checked, e)),
+        ExprKind::Block { tail, .. } => tail
+            .as_deref()
+            .is_some_and(|t| is_proof_only_expr(checked, t)),
+        _ => false,
+    }
+}
+
 /// Verify one function body against its contracts and obligations.
 pub fn verify_fn(
     checked: &Checked,
@@ -4691,6 +4732,7 @@ pub fn verify_fn(
                 } else {
                     crate::report::ObligationStatus::Proved
                 },
+                executability: classify_executability(checked, &tr.expr),
                 span: tr.span,
                 counterexample: failed.then(|| ce_model.clone()).flatten(),
             });
@@ -4713,6 +4755,7 @@ pub fn verify_fn(
                 } else {
                     crate::report::ObligationStatus::Proved
                 },
+                executability: classify_executability(checked, &ens.expr),
                 span: ens.span,
                 counterexample: failed.then(|| ce_model.clone()).flatten(),
             });
@@ -4730,6 +4773,7 @@ pub fn verify_fn(
                 } else {
                     crate::report::ObligationStatus::Proved
                 },
+                executability: crate::report::Executability::Executable,
                 span: rec.span,
                 counterexample: failed.then(|| ce_model.clone()).flatten(),
             });
@@ -4747,6 +4791,7 @@ pub fn verify_fn(
             } else {
                 crate::report::ObligationStatus::Proved
             },
+            executability: crate::report::Executability::Executable,
             span: fn_info.span,
             counterexample: failed.then(|| ce_model.clone()).flatten(),
         });

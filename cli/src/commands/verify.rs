@@ -94,6 +94,9 @@ pub fn command_verify(args: &arguments::Args) -> i32 {
     }
 
     if args.flags.json {
+        if all_diags.has_errors() && report.obligations.is_empty() {
+            let _ = session.print(&all_diags);
+        }
         let json = report.to_json(|span| {
             let file = session.map.get(span.file);
             let (line, col) = file.line_col(span.start);

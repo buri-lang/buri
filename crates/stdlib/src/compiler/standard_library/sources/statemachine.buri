@@ -4846,3 +4846,57 @@ fn mergeEvents<State, Key: Equal + Hash, C: Allocator>(
         },
     }
 }
+
+/// Specification for exploring a production `step(ctx, state, action)` function
+/// against its invariants and transitions.
+export struct ImplementationSpec<State, Action, Key, C> {
+    export initial: State,
+    export step: fn(C, State, Action) => State,
+    export actions: fn(C, State) => [Action],
+    export stateKey: fn(C, State) => Key,
+    export maxStates: Int,
+    export maxDepth: Int,
+    export invariants: [(Str, fn(State) => Bool)],
+    export transitions: [(Str, fn(State, State) => Bool)],
+    export skippedProofOnly: [Str],
+}
+
+derive Equal, Show for ImplementationSummary;
+/// Summary returned by [`exploreImplementation`], pairing exploration counts
+/// with any proof-only clauses omitted from runtime checking.
+export struct ImplementationSummary {
+    export summary: Summary,
+    export skippedProofOnly: [Str],
+}
+
+/// Explores a production `step` function across all enabled actions, checking
+/// invariants on every state and transitions on every edge (including cycles).
+export fn exploreImplementation<State: Equal, Action, Key: Equal + Hash, C: Allocator>(
+    ctx: C,
+    spec: ImplementationSpec<State, Action, Key, C>,
+): ImplementationSummary {
+    let actionsFn = spec.actions;
+    let stepFn = spec.step;
+    let summary = exploreActionsSummary(ctx, ActionSpec {
+        initialState: spec.initial,
+        steps: fn(c, s) => actionsFn(c, s)
+            .mapCtx(c, fn(c2, a) => ActionStep {
+                action: a,
+                state: stepFn(c2, s, a),
+            }),
+        stateKey: spec.stateKey,
+        maxStates: spec.maxStates,
+        maxDepth: spec.maxDepth,
+        invariants: spec.invariants,
+        stepInvariants: spec
+            .transitions
+            .map(ctx, fn(t) => {
+                let check = t.1;
+                (t.0, fn(before, _a, after) => check(before, after))
+            }),
+    });
+    ImplementationSummary {
+        summary: summary,
+        skippedProofOnly: spec.skippedProofOnly,
+    }
+}

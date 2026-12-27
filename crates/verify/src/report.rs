@@ -20,6 +20,22 @@ impl ObligationStatus {
     }
 }
 
+/// Whether a contract predicate can execute at runtime in bounded tests.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Executability {
+    Executable,
+    ProofOnly,
+}
+
+impl Executability {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Executability::Executable => "executable",
+            Executability::ProofOnly => "proof_only",
+        }
+    }
+}
+
 /// One checked verification obligation with a stable identity.
 #[derive(Clone, Debug)]
 pub struct ObligationRecord {
@@ -28,6 +44,7 @@ pub struct ObligationRecord {
     pub label: String,
     pub engine: &'static str,
     pub status: ObligationStatus,
+    pub executability: Executability,
     pub span: Span,
     pub counterexample: Option<String>,
 }
@@ -71,6 +88,8 @@ impl VerificationReport {
             json_str_into(&mut out, o.engine);
             out.push_str(",\"status\":");
             json_str_into(&mut out, o.status.as_str());
+            out.push_str(",\"executability\":");
+            json_str_into(&mut out, o.executability.as_str());
             out.push_str(",\"file\":");
             json_str_into(&mut out, file);
             let _ = write!(out, ",\"line\":{line},\"column\":{col}");
