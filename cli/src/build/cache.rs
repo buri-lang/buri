@@ -286,10 +286,35 @@ pub struct Cache {
     dir: PathBuf,
 }
 
+/// Resolves the build cache directory for `root`: `cache_directory` in
+/// `REPO.buri` (expanding a leading `~/` via `HOME` and resolving relative
+/// paths from `root`), or `<root>/.buri/cache` when unset.
+pub fn dir_for(root: &Path) -> PathBuf {
+    let text = std::fs::read_to_string(root.join("REPO.buri")).unwrap_or_default();
+    let Some(configured) = buildfile::read_repo_config(&text, crate::diagnostics::FileId(0))
+        .value
+        .cache_directory
+    else {
+        return root.join(".buri/cache");
+    };
+    let path = match configured
+        .strip_prefix("~/")
+        .and_then(|rest| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(rest)))
+    {
+        Some(expanded) => expanded,
+        None => PathBuf::from(configured),
+    };
+    if path.is_absolute() {
+        path
+    } else {
+        root.join(path)
+    }
+}
+
 impl Cache {
     pub fn open(root: &Path) -> Cache {
-        let dir = root.join(".buri/cache");
-        reconcile_toolchain(&dir);
+        let dir = dir_for(root);
+        reconcile_toolchain(root, &dir);
         Cache { dir }
     }
 
@@ -1160,7 +1185,7 @@ const TOOLCHAIN_MARKER: &str = ".toolchain";
 /// marker that names another toolchain, so it wipes nothing. Neither does an
 /// open that could not take the lock: the process holding it is wiping
 /// already, or is too slow to race without removing what it is using.
-fn reconcile_toolchain(dir: &Path) {
+fn reconcile_toolchain(root: &Path, dir: &Path) {
     let set_aside = {
         let mut reconciled = OPENED
             .lock()
@@ -1170,7 +1195,7 @@ fn reconcile_toolchain(dir: &Path) {
         }
         reconciled.push(dir.to_path_buf());
         let _ = std::fs::create_dir_all(dir);
-        set_aside_another_toolchains(dir)
+        set_aside_another_toolchains(root, dir)
     };
     // Removed once nothing waits on it. What is in it was moved out from under
     // every name anything opens, so this process's other threads, and other
@@ -1199,7 +1224,7 @@ fn names_another_toolchain(marker: &Path) -> bool {
 /// holds. A deletion that outlasted [`PATIENCE`] used to be joined by a second
 /// one, which went on removing after the first had marked the cache and its
 /// process had started building in it.
-fn set_aside_another_toolchains(dir: &Path) -> Option<PathBuf> {
+fn set_aside_another_toolchains(root: &Path, dir: &Path) -> Option<PathBuf> {
     let marker = dir.join(TOOLCHAIN_MARKER);
     if !names_another_toolchain(&marker) {
         return None;
@@ -1213,7 +1238,7 @@ fn set_aside_another_toolchains(dir: &Path) -> Option<PathBuf> {
     if !names_another_toolchain(&marker) {
         return None;
     }
-    let buri = dir.parent()?;
+    let buri = root.join(".buri");
     let trash = buri.join("trash");
     let into = trash.join(temporary_extension());
     let _ = std::fs::create_dir_all(&into);

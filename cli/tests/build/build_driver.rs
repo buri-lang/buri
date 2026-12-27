@@ -2301,3 +2301,66 @@ fn a_shipped_lld_without_a_working_resident_links_each_program_itself() {
     // Each link starts a resident linker that doesn't answer, then lld.
     assert_eq!(build_three(&scratch, &quits, &alone).0, "6");
 }
+
+/// Two checkouts sharing `cache_directory` reuse each other's build cache,
+/// and `buri clean` removes the configured cache directory.
+#[test]
+fn cache_directory_shares_build_cache_across_checkouts() {
+    let shared = Scratch::empty("shared-cache");
+    let cache_dir = shared.path("global-cache");
+    let repo_buri = format!("cache_directory: \"{}\"\n", cache_dir.display());
+
+    let wt1 = repository("        { platform: \"node\" },\n", NODE_MAIN);
+    let wt2 = repository("        { platform: \"node\" },\n", NODE_MAIN);
+    wt1.write("REPO.buri", &repo_buri);
+    wt2.write("REPO.buri", &repo_buri);
+
+    wt1.run(&["build", "//cmd/app"]).ok();
+    assert!(
+        cache_dir.exists(),
+        "expected build cache at {}",
+        cache_dir.display()
+    );
+    assert!(
+        !wt1.path(".buri/cache").exists(),
+        "default .buri/cache should stay absent when cache_directory is set"
+    );
+
+    // Second checkout hits the shared cache without rebuilding.
+    wt2.run(&["build", "//cmd/app"]).ok().says(", cached)");
+    assert!(!wt2.path(".buri/cache").exists());
+
+    // `buri clean` removes the configured cache directory.
+    wt2.run(&["clean"])
+        .ok()
+        .says(&cache_dir.display().to_string());
+    assert!(!cache_dir.exists());
+}
+
+/// `cache_directory` expands a leading `~/` against `HOME`, resolves relative
+/// paths from the repository root, and falls back to `.buri/cache` when empty.
+#[test]
+fn cache_directory_expands_tilde_relative_and_empty_paths() {
+    let scratch = repository("        { platform: \"node\" },\n", NODE_MAIN);
+    let fake_home = scratch.path("fake-home");
+    std::fs::create_dir_all(&fake_home).unwrap();
+
+    // `~/` expands against `HOME`.
+    scratch.write("REPO.buri", "cache_directory: \"~/.cache/buri-test\"\n");
+    let home_str = fake_home.display().to_string();
+    scratch
+        .run_with_env(&["build", "//cmd/app"], &[("HOME", home_str.as_str())])
+        .ok();
+    assert!(fake_home.join(".cache/buri-test").exists());
+    assert!(!scratch.path(".buri/cache").exists());
+
+    // Relative paths resolve from the repository root.
+    scratch.write("REPO.buri", "cache_directory: \"custom-cache\"\n");
+    scratch.run(&["build", "//cmd/app"]).ok();
+    assert!(scratch.path("custom-cache").exists());
+
+    // Empty string falls back to `.buri/cache`.
+    scratch.write("REPO.buri", "cache_directory: \"\"\n");
+    scratch.run(&["build", "//cmd/app"]).ok();
+    assert!(scratch.path(".buri/cache").exists());
+}

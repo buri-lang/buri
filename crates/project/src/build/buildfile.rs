@@ -17,7 +17,7 @@ use crate::diagnostics::{Diagnostic, FileId, Span};
 /// union, while the reader must refuse a `tag` in a build file. The test at
 /// the bottom of this module holds the union to these two halves.
 const BUILD_FILE_RULES: &[&str] = &["library", "binary", "tool", "platform"];
-const REPO_FILE_RULES: &[&str] = &["tag", "lint", "language"];
+const REPO_FILE_RULES: &[&str] = &["tag", "lint", "language", "cache_directory"];
 
 #[derive(Clone, Debug)]
 pub struct Spanned<T> {
@@ -1252,6 +1252,8 @@ pub struct RepoConfig {
     pub lint: LintConfig,
     /// The built-in languages, with the extensions `language` blocks added.
     pub languages: crate::languages::Languages,
+    /// Optional build cache directory from `REPO.buri`.
+    pub cache_directory: Option<String>,
 }
 
 impl RepoConfig {
@@ -2426,12 +2428,16 @@ pub fn read_repo_config(text: &str, file: FileId) -> ReadResult<RepoConfig> {
     }
 
     let languages = reader.languages(&parsed.document);
+    let cache_directory = reader
+        .string(&message, "cache_directory")
+        .filter(|s| !s.is_empty());
 
     ReadResult {
         value: RepoConfig {
             tags,
             lint,
             languages,
+            cache_directory,
         },
         document: parsed.document,
         errors: reader.errors,
@@ -2935,7 +2941,7 @@ library {
         assert_eq!(d.message, "unknown field `toolchain` in REPO.buri");
         assert_eq!(
             d.fix.as_deref(),
-            Some("REPO.buri accepts: tag, lint, language")
+            Some("REPO.buri accepts: tag, lint, language, cache_directory")
         );
         assert!(
             nearest("toolchain", REPO_FILE_RULES).is_none(),

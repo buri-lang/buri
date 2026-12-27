@@ -586,7 +586,14 @@ pub fn schema_order(message: &str) -> &'static [&'static str] {
         // level is the one place `buildfile.rs` keeps its own lists, and a test
         // below holds the two halves to this union.
         "" => &[
-            "library", "binary", "tool", "platform", "tag", "lint", "language",
+            "library",
+            "binary",
+            "tool",
+            "platform",
+            "tag",
+            "lint",
+            "language",
+            "cache_directory",
         ],
         "library" => &[
             "sources",
