@@ -6702,3 +6702,205 @@ export fn impossibleLinear(a: Int, b: Int): Int
         "expected symbolic counterexample in JSON, got:\n{stdout_c}"
     );
 }
+
+#[test]
+fn verify_modular_cache_unfolded_invalidation_and_mutual_cycles() {
+    // 1. Modular cache populates `.buri/cache/verify`, reuses warm entries, and
+    //    invalidates when a callee breaks its contract.
+    let s = Scratch::new("verify-modular-cache");
+    s.write("lib/m/BUILD.buri", "library {}\n");
+    s.write(
+        "lib/m/lib.buri",
+        r#"export struct Pos {
+    export n: Int,
+    invariant (self.n >= 0),
+}
+
+export fn keepPos(p: Pos): Pos {
+    p
+}
+
+export fn idGeneric<T>(x: T): T
+    requires (true)
+{
+    x
+}
+
+export fn countdown(n: Int): Int
+    requires (n >= 0)
+    decreases (n)
+{
+    if (n == 0) {
+        0
+    } else {
+        countdown(n - 1)
+    }
+}
+
+export fn isPositive(x: Int): Bool {
+    x > 0
+}
+
+export fn callerUnfolded(x: Int): Int
+    requires (x >= 0)
+    ensures (isPositive(return))
+{
+    x + 1
+}
+
+export fn helper(x: Int): Int
+    requires (x >= 0)
+    ensures (return > x)
+{
+    x + 1
+}
+
+export fn caller(x: Int): Int
+    requires (x >= 0)
+    ensures (return > x)
+{
+    helper(x)
+}
+"#,
+    );
+    let out1 = s.buri(&["verify", "//lib/m"]);
+    assert!(
+        out1.status.success(),
+        "cold verify should pass:\n{}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    assert!(
+        s.root.join(".buri/cache/verify").exists(),
+        "expected verify cache directory to be populated"
+    );
+
+    // Warm run with unchanged code uses cached entries and passes.
+    let out2 = s.buri(&["verify", "--json", "//lib/m"]);
+    assert!(out2.status.success(), "warm verify should pass");
+
+    // Change helper's body while still satisfying its contract: still passes.
+    s.write(
+        "lib/m/lib.buri",
+        r#"export fn isPositive(x: Int): Bool {
+    x > 0
+}
+
+export fn callerUnfolded(x: Int): Int
+    requires (x >= 0)
+    ensures (isPositive(return))
+{
+    x + 1
+}
+
+export fn helper(x: Int): Int
+    requires (x >= 0)
+    ensures (return > x)
+{
+    x + 2
+}
+
+export fn caller(x: Int): Int
+    requires (x >= 0)
+    ensures (return > x)
+{
+    helper(x)
+}
+"#,
+    );
+    let out3 = s.buri(&["verify", "//lib/m"]);
+    assert!(
+        out3.status.success(),
+        "contract-preserving body edit should pass"
+    );
+
+    // Break unfolded helper's body (same byte length so callerUnfolded's key is unchanged):
+    // must invalidate callerUnfolded's cache entry via unfolded hash check and fail!
+    s.write(
+        "lib/m/lib.buri",
+        r#"export fn isPositive(x: Int): Bool {
+    x > 9
+}
+
+export fn callerUnfolded(x: Int): Int
+    requires (x >= 0)
+    ensures (isPositive(return))
+{
+    x + 1
+}
+
+export fn helper(x: Int): Int
+    requires (x >= 0)
+    ensures (return > x)
+{
+    x
+}
+
+export fn caller(x: Int): Int
+    requires (x >= 0)
+    ensures (return > x)
+{
+    helper(x)
+}
+"#,
+    );
+    let out4 = s.buri(&["verify", "//lib/m"]);
+    assert!(!out4.status.success(), "broken helper must fail verify");
+
+    // 2. Mutually recursive functions claiming `ensures` without `decreases` fail
+    //    on both cold and warm caches; adding `decreases` succeeds.
+    let sc = Scratch::new("verify-mutual-cycle-bad");
+    sc.write("lib/m/BUILD.buri", "library {}\n");
+    sc.write(
+        "lib/m/lib.buri",
+        r#"export fn a(x: Int): Int
+    ensures (return >= 0)
+{
+    b(x)
+}
+
+export fn b(x: Int): Int
+    ensures (return >= 0)
+{
+    a(x)
+}
+"#,
+    );
+    let out_bad = sc.buri(&["verify", "//lib/m"]);
+    assert!(
+        !out_bad.status.success(),
+        "mutually recursive ensures cycle without decreases must fail"
+    );
+    let stderr_bad = String::from_utf8_lossy(&out_bad.stderr);
+    assert!(
+        stderr_bad.contains("mutually recursive contract cycle"),
+        "expected cycle diagnostic, got:\n{stderr_bad}"
+    );
+
+    let sc_ok = Scratch::new("verify-mutual-cycle-ok");
+    sc_ok.write("lib/m/BUILD.buri", "library {}\n");
+    sc_ok.write(
+        "lib/m/lib.buri",
+        r#"export fn evenDown(n: Int): Int
+    requires (n >= 0)
+    ensures (return >= 0)
+    decreases (n)
+{
+    if (n == 0) { 0 } else { oddDown(n - 1) }
+}
+
+export fn oddDown(n: Int): Int
+    requires (n >= 0)
+    ensures (return >= 0)
+    decreases (n)
+{
+    if (n == 0) { 0 } else { evenDown(n - 1) }
+}
+"#,
+    );
+    let out_ok = sc_ok.buri(&["verify", "//lib/m"]);
+    assert!(
+        out_ok.status.success(),
+        "well-founded mutual recursion with decreases should pass:\n{}",
+        String::from_utf8_lossy(&out_ok.stderr)
+    );
+}

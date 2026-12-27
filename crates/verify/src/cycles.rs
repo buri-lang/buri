@@ -41,15 +41,22 @@ impl LemmaCycles {
         let sccs = tarjan_sccs(&nodes, &edges);
         let mut out = LemmaCycles::default();
         for scc in sccs {
-            let has_lemma = scc.iter().any(|&fid| checked.tables.fn_info(fid).is_lemma);
-            if !has_lemma {
-                continue;
-            }
             let cyclic = scc.len() > 1
                 || scc
                     .first()
                     .is_some_and(|fid| edges.get(fid).is_some_and(|es| es.contains(fid)));
             if !cyclic {
+                continue;
+            }
+            let has_lemma = scc.iter().any(|&fid| checked.tables.fn_info(fid).is_lemma);
+            let mutual_with_ensures = scc.len() > 1
+                && scc.iter().any(|&fid| {
+                    checked
+                        .fn_contracts
+                        .get(&fid)
+                        .is_some_and(|fc| !fc.ensures.is_empty())
+                });
+            if !has_lemma && !mutual_with_ensures {
                 continue;
             }
             let scc_idx = out.is_mutual.len();
@@ -99,11 +106,16 @@ impl LemmaCycles {
             return None;
         }
         let info = checked.tables.fn_info(fid);
+        let kind_word = if info.is_lemma {
+            "circular lemma dependency"
+        } else {
+            "mutually recursive contract cycle"
+        };
         let mut d = Diagnostic::templated("verification-failed", info.span);
         d.bind(
             "obligation",
             format!(
-                "circular lemma dependency involving `{}` requires a well-founded `recurses (... decreases)` measure",
+                "{kind_word} involving `{}` requires a well-founded `decreases` measure",
                 info.name
             ),
         );
@@ -111,7 +123,7 @@ impl LemmaCycles {
     }
 }
 
-fn collect_callees(expr: &Expr, out: &mut HashSet<FnId>) {
+pub(crate) fn collect_callees(expr: &Expr, out: &mut HashSet<FnId>) {
     match &expr.kind {
         ExprKind::CallFn { func, args } => {
             out.insert(func.id);

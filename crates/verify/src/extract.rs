@@ -223,6 +223,8 @@ struct FnVerifier<'a> {
     in_trigger: bool,
     /// Current pure-function unfolding nesting depth (capped at 2).
     unfold_depth: u8,
+    /// Functions whose bodies were unfolded during verification of this item.
+    unfolded_fns: HashSet<FnId>,
     /// Verified optimization spans validated by `cert::check`.
     out: VerifiedFn,
     /// Diagnostics emitted for this item.
@@ -256,6 +258,7 @@ impl<'a> FnVerifier<'a> {
             next_var: 1,
             in_trigger: false,
             unfold_depth: 0,
+            unfolded_fns: HashSet::new(),
             out: VerifiedFn::default(),
             diags: Vec::new(),
         }
@@ -392,6 +395,7 @@ impl<'a> FnVerifier<'a> {
         let Some(body) = self.unfoldable_pure_body(fid) else {
             return;
         };
+        self.unfolded_fns.insert(fid);
         let body_params = body.params.clone();
         let body_expr = body.expr.clone();
         let mut sub = HashMap::new();
@@ -1563,6 +1567,7 @@ impl<'a> FnVerifier<'a> {
                     // branch conditions are decided later.
                     if self.unfold_depth < 1 {
                         if let Some(body) = self.unfoldable_pure_body(func.id) {
+                            self.unfolded_fns.insert(func.id);
                             let body_params = body.params.clone();
                             let body_expr = body.expr.clone();
                             let mut bsub = HashMap::new();
@@ -2505,6 +2510,7 @@ impl<'a> FnVerifier<'a> {
                     // Try unfolding the predicate itself one step (e.g. `canvasValid`,
                     // `containsShape`).
                     if let Some(body) = self.unfoldable_pure_body(func.id) {
+                        self.unfolded_fns.insert(func.id);
                         let body_params = body.params.clone();
                         let body_expr = body.expr.clone();
                         let mut bsub = HashMap::new();
@@ -4525,6 +4531,7 @@ pub fn verify_fn(
     VerifiedFn,
     Vec<Diagnostic>,
     Vec<crate::report::ObligationRecord>,
+    HashSet<FnId>,
 ) {
     let mut v = FnVerifier::new(checked, Some(cycles), Some(fid), &body.locals);
     let mut ps = PathState::new();
@@ -4745,7 +4752,7 @@ pub fn verify_fn(
         });
     }
 
-    (v.out, v.diags, obligations)
+    (v.out, v.diags, obligations, v.unfolded_fns)
 }
 
 /// Verify one module-level `let` constant initializer against its obligations.

@@ -5,6 +5,7 @@
 //! is set in parallel. Every discharged obligation is double-checked by
 //! [`cert::check`], whose soundness is proved in `formal/Buri/Verify/Cert.lean`.
 
+pub mod cache;
 pub mod cert;
 mod cycles;
 mod domain;
@@ -83,13 +84,24 @@ pub fn verify_all(checked: &Checked, diags: &mut Diagnostics) -> VerifiedProgram
         .filter(|&cid| checked.tables.const_(cid).needs_verify)
         .collect();
     let rids: Vec<usize> = (0..checked.refinements.len()).collect();
-    verify_items(checked, &fids, &cids, &rids, diags)
+    verify_items(checked, &fids, &cids, &rids, None, diags)
 }
 
 /// Verify only functions and constants declared in `files`.
 pub fn verify_files(
     checked: &Checked,
     files: &[FileId],
+    diags: &mut Diagnostics,
+) -> VerifiedProgram {
+    verify_files_with_cache(checked, files, None, diags)
+}
+
+/// Verify only functions and constants declared in `files`, reusing modular
+/// per-function entries from `cache` when provided.
+pub fn verify_files_with_cache(
+    checked: &Checked,
+    files: &[FileId],
+    cache: Option<&cache::VerifyCache>,
     diags: &mut Diagnostics,
 ) -> VerifiedProgram {
     let file_set: HashSet<FileId> = files.iter().copied().collect();
@@ -116,7 +128,7 @@ pub fn verify_files(
         .filter(|(_, r)| file_set.contains(&r.span.file))
         .map(|(i, _)| i)
         .collect();
-    verify_items(checked, &fids, &cids, &rids, diags)
+    verify_items(checked, &fids, &cids, &rids, cache, diags)
 }
 
 fn verify_items(
@@ -124,12 +136,25 @@ fn verify_items(
     fids: &[(FnId, &buri_semantics::compiler::semantics::typed::Body)],
     cids: &[ConstId],
     rids: &[usize],
+    cache: Option<&cache::VerifyCache>,
     diags: &mut Diagnostics,
 ) -> VerifiedProgram {
     let cycles = cycles::LemmaCycles::analyze(checked);
     let fn_results = parallel::map(fids.len(), |i| {
         let &(fid, body) = fids.get(i)?;
-        Some((fid, extract::verify_fn(checked, fid, body, &cycles)))
+        if let Some(c) = cache {
+            if let Some(obligations) = c.lookup(checked, fid, body, &cycles) {
+                return Some((fid, (VerifiedFn::default(), Vec::new(), obligations)));
+            }
+        }
+        let (vf, fn_diags, fn_obligations, unfolded) =
+            extract::verify_fn(checked, fid, body, &cycles);
+        if fn_diags.is_empty() {
+            if let Some(c) = cache {
+                c.store(checked, fid, body, &cycles, &unfolded);
+            }
+        }
+        Some((fid, (vf, fn_diags, fn_obligations)))
     });
     let mut program = VerifiedProgram::default();
     for (fid, (vf, fn_diags, fn_obligations)) in fn_results.into_iter().flatten() {
