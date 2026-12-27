@@ -949,6 +949,9 @@ pub(super) fn inflate(zlib: &[u8]) -> Result<Vec<u8>, String> {
     inflate_capped(zlib, usize::MAX)
 }
 
+#[path = "pure_inflate.rs"]
+mod pure_inflate;
+
 /// The same, refusing anything that writes more than `cap` bytes.
 fn inflate_capped(zlib: &[u8], cap: usize) -> Result<Vec<u8>, String> {
     let bad = |what: &str| format!("the PNG's compressed data {what}");
@@ -974,7 +977,7 @@ fn inflate_capped(zlib: &[u8], cap: usize) -> Result<Vec<u8>, String> {
                 reader.align();
                 let len = reader.bits(16).ok_or_else(|| bad("ends mid-block"))? as usize;
                 reader.bits(16).ok_or_else(|| bad("ends mid-block"))?;
-                if out.len().saturating_add(len) > cap {
+                if !pure_inflate::can_append_within_cap(out.len(), len, cap) {
                     return Err(bad("writes more than the header says the image holds"));
                 }
                 for _ in 0..len {
@@ -1090,7 +1093,12 @@ fn block(
             .decode(reader)
             .ok_or_else(|| bad("holds a code no tree has"))?;
         match symbol {
-            0..=255 => out.push(symbol as u8),
+            0..=255 => {
+                if !pure_inflate::can_append_within_cap(out.len(), 1, cap) {
+                    return Err(bad("writes more than the header says the image holds"));
+                }
+                out.push(symbol as u8);
+            }
             256 => return Ok(()),
             257..=285 => {
                 let index = usize::from(symbol).saturating_sub(257);
@@ -1117,8 +1125,11 @@ fn block(
                     .ok_or_else(|| bad("ends mid-match"))?;
                 let distance = usize::from(first).saturating_add(more as usize);
 
-                if distance == 0 || distance > out.len() {
-                    return Err(bad("copies from before the start of the image"));
+                if !pure_inflate::validate_lz77_copy(out.len(), distance, length, cap) {
+                    if distance == 0 || distance > out.len() {
+                        return Err(bad("copies from before the start of the image"));
+                    }
+                    return Err(bad("writes more than the header says the image holds"));
                 }
                 // A copy may overlap what it writes — a distance of one is a
                 // run — so it goes in pieces that read only bytes already

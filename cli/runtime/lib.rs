@@ -655,6 +655,8 @@ mod overflow;
 /// `platform/effect/testing`'s `snapshot` a build-flag question for every user.
 #[cfg(all(test, feature = "paint"))]
 mod paint;
+#[cfg(test)]
+mod pure_http;
 mod rng;
 /// The thread runtime — the tokio handle, the thread pool, the task table
 /// and the stack switch a park is made of. (The run baton this line used to

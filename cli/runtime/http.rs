@@ -588,6 +588,7 @@ fn parse_response(raw: &[u8]) -> Result<HttpResponse, NetFail> {
         .ok_or_else(|| NetFail::Transport(format!("bad status line: {status_line}")))?;
 
     let mut length = None;
+    let mut has_transfer_encoding = false;
     let mut chunked = false;
     let mut fields: Vec<(String, String)> = Vec::new();
     for line in lines {
@@ -596,13 +597,29 @@ fn parse_response(raw: &[u8]) -> Result<HttpResponse, NetFail> {
         };
         let value = value.trim();
         if name.eq_ignore_ascii_case("content-length") {
-            length = value.parse::<usize>().ok();
-        } else if name.eq_ignore_ascii_case("transfer-encoding") {
-            chunked = value.to_ascii_lowercase().contains("chunked");
+            let parsed = value
+                .parse::<usize>()
+                .map_err(|_| NetFail::Transport(format!("bad content-length: {value}")))?;
+            length = Some(
+                crate::pure_http::combine_http_content_length(length, parsed).ok_or_else(|| {
+                    NetFail::Transport("conflicting content-length headers".to_string())
+                })?,
+            );
+        } else if name.eq_ignore_ascii_case("transfer-encoding") && !value.is_empty() {
+            has_transfer_encoding = true;
+            if value.to_ascii_lowercase().contains("chunked") {
+                chunked = true;
+            }
         }
         // Lowercased on the way in, which is what `Header` promises a program
         // reading one back. A server may send any casing it likes.
         fields.push((name.trim().to_ascii_lowercase(), value.to_string()));
+    }
+
+    if !crate::pure_http::validate_framing_exclusivity(length.is_some(), has_transfer_encoding) {
+        return Err(NetFail::Transport(
+            "conflicting content-length and transfer-encoding headers".to_string(),
+        ));
     }
 
     let bytes = if chunked {
@@ -637,6 +654,11 @@ fn dechunk(mut body: &[u8]) -> Result<Vec<u8>, NetFail> {
             .get(..size)
             .ok_or_else(|| NetFail::Transport("truncated chunk".to_string()))?;
         out.extend_from_slice(chunk);
+        if !crate::pure_http::verify_chunk_crlf(after, size) {
+            return Err(NetFail::Transport(
+                "missing CRLF after chunk data".to_string(),
+            ));
+        }
         body = after.get(size.saturating_add(2)..).unwrap_or(&[]);
     }
 }

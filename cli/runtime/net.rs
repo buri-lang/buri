@@ -1932,23 +1932,31 @@ fn read_request(
         target,
         headers,
     } = parse_head(buffer.get(..head).unwrap_or(&[]))?;
-    let declared = headers
-        .iter()
-        .find(|(n, _)| n == "content-length")
-        .map(|(_, v)| v.trim().parse::<usize>().map_err(|_| 400u16))
-        .transpose()?
-        .unwrap_or(0);
-    if declared > body_limit {
-        return Err(413);
+    let mut declared: Option<usize> = None;
+    for (name, value) in &headers {
+        if name == "content-length" {
+            let parsed = value.trim().parse::<usize>().map_err(|_| 400u16)?;
+            declared = Some(
+                crate::pure_http::combine_http_content_length(declared, parsed).ok_or(400u16)?,
+            );
+        }
     }
     // A `transfer-encoding` this acceptor does not frame is refused rather than
     // guessed at: a body read with the wrong framing is a body that belongs to
-    // the next request.
-    if headers
+    // the next request. Carrying both `content-length` and `transfer-encoding`
+    // is a request-smuggling primitive (RFC 9112 §6.3) and is refused with 400.
+    let has_transfer_encoding = headers
         .iter()
-        .any(|(n, v)| n == "transfer-encoding" && !v.trim().is_empty())
-    {
+        .any(|(n, v)| n == "transfer-encoding" && !v.trim().is_empty());
+    if !crate::pure_http::validate_framing_exclusivity(declared.is_some(), has_transfer_encoding) {
+        return Err(400);
+    }
+    if has_transfer_encoding {
         return Err(501);
+    }
+    let declared = declared.unwrap_or(0);
+    if declared > body_limit {
+        return Err(413);
     }
     let mut body = buffer.split_off(head.saturating_add(4));
     while body.len() < declared {
@@ -2059,27 +2067,36 @@ pub fn respond(
     // rather than a duplicate.
     let fields: Vec<(String, String)> = headers
         .iter()
-        .filter(|(name, _)| {
-            name != "content-length" && name != "connection" && name != "transfer-encoding"
-        })
+        .filter(|(name, _)| !crate::pure_http::is_forbidden_response_header(name.as_bytes()))
         .cloned()
         .collect();
-    let written = match pending.answer {
-        Some(Answer::Wire(mut wire)) => write_response(&mut wire, status, &fields, body),
-        #[cfg(feature = "net")]
-        Some(Answer::Stream(back)) => {
-            // The stream's own task is holding the other end; if it has gone —
-            // the client reset the stream, or the connection closed — the send
-            // fails and there is nothing to write it to, which is the `.Ok(())`
-            // an already-answered connection gets for the same reason.
-            let _ = back.send(Reply {
-                status,
-                headers: fields,
-                body: body.to_vec(),
-            });
-            Ok(())
+    let headers_safe = fields.iter().all(|(name, value)| {
+        crate::pure_http::is_safe_header_bytes(name.as_bytes())
+            && crate::pure_http::is_safe_header_bytes(value.as_bytes())
+    });
+    let written = if !headers_safe {
+        Err(ServeErr::new(
+            ServeFail::Transport,
+            "response header contains CR, LF, or NUL",
+        ))
+    } else {
+        match pending.answer {
+            Some(Answer::Wire(mut wire)) => write_response(&mut wire, status, &fields, body),
+            #[cfg(feature = "net")]
+            Some(Answer::Stream(back)) => {
+                // The stream's own task is holding the other end; if it has gone —
+                // the client reset the stream, or the connection closed — the send
+                // fails and there is nothing to write it to, which is the `.Ok(())`
+                // an already-answered connection gets for the same reason.
+                let _ = back.send(Reply {
+                    status,
+                    headers: fields,
+                    body: body.to_vec(),
+                });
+                Ok(())
+            }
+            None => Ok(()),
         }
-        None => Ok(()),
     };
     if let (true, Ok(listening)) = (pending.counted, listening(pending.listener)) {
         listening.land();
@@ -2096,6 +2113,14 @@ fn write_response(
 ) -> Result<(), ServeErr> {
     let mut head = format!("HTTP/1.1 {status} {}\r\n", reason(status));
     for (name, value) in headers {
+        if !crate::pure_http::is_safe_header_bytes(name.as_bytes())
+            || !crate::pure_http::is_safe_header_bytes(value.as_bytes())
+        {
+            return Err(ServeErr::new(
+                ServeFail::Transport,
+                "response header contains CR, LF, or NUL",
+            ));
+        }
         head.push_str(&format!("{name}: {value}\r\n"));
     }
     head.push_str(&format!(

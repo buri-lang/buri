@@ -17,6 +17,7 @@ use buri_rt_core::{BURI_OK, allocator, host, sync, value};
 
 mod http;
 mod net;
+mod pure_http;
 mod tcp;
 /// Rustls's client and server configurations.
 #[cfg(feature = "net")]
