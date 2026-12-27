@@ -292,8 +292,7 @@ pub(super) fn splice<B: std::ops::DerefMut<Target = [u8]>>(
     let mut words: Vec<(u64, u64)> = Vec::new();
     let rebase = |target: u64| -> Result<u64, String> {
         let target = target.wrapping_sub(host.text_vm);
-        (target < 1 << 36)
-            .then_some(target)
+        buri_kernel::macho_arm64::encode_chained_rebase_64(target)
             .ok_or_else(|| "an address past what a rebase holds".to_string())
     };
     for f in &laid.fixups {
@@ -703,13 +702,9 @@ pub(super) fn chain(
 
 /// `adrp x16, slot; ldr x16, [x16, slot]; br x16`: a stub at `stub` that
 /// jumps where the eight-byte slot at `slot` says.
-pub(super) fn stub_words(stub: u64, slot: u64) -> [u32; 3] {
-    let pages = ((slot >> 12).wrapping_sub(stub >> 12)) as u32;
-    [
-        0x9000_0010 | ((pages & 3) << 29) | (((pages >> 2) & 0x7_ffff) << 5),
-        0xf940_0210 | ((((slot & 0xfff) / 8) as u32) << 10),
-        0xd61f_0200,
-    ]
+pub(super) fn stub_words(stub: u64, slot: u64) -> Result<[u32; 3], String> {
+    buri_kernel::macho_arm64::encode_adrp_ldr_br_stub(stub, slot)
+        .ok_or_else(|| "a stub's target slot is out of ADRP reach or misaligned".to_string())
 }
 
 /// Whether a section of these flags has no bytes in the file.
@@ -824,4 +819,20 @@ pub(super) fn hash_pages(data: &[u8], out: &mut Vec<[u8; 32]>) {
     let pages = data.len().div_ceil(crate::build::sha256::PAGE);
     crate::build::counted::add_n(crate::build::counted::Count::PagesHashed, pages as u64);
     crate::build::sha256::pages(data, out);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stub_words_rejects_out_of_range_and_unaligned_slots() {
+        assert!(stub_words(0x1_0000_1000, 0x1_0000_2018).is_ok());
+        // +4 GiB (+2^20 pages) is out of signed 21-bit ADRP range
+        assert!(stub_words(0x1_0000_0000, 0x2_0000_0000).is_err());
+        // -(2^20 + 1) pages is out of signed 21-bit ADRP range
+        assert!(stub_words(0x3_0000_0000, 0x1_ffff_f000).is_err());
+        // Misaligned slot (not 8-byte aligned)
+        assert!(stub_words(0x1_0000_1000, 0x1_0000_2004).is_err());
+    }
 }

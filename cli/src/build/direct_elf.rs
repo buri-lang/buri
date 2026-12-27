@@ -740,8 +740,9 @@ struct Link<'a> {
     names_read: std::cell::Cell<u64>,
 }
 
-fn align_up(v: u64, a: u64) -> u64 {
-    v.next_multiple_of(a.max(1))
+fn align_up(v: u64, a: u64) -> Result<u64, String> {
+    buri_kernel::elf64::align_up(v, a.max(1))
+        .ok_or_else(|| "invalid alignment or address overflow".to_string())
 }
 
 impl<'a> Link<'a> {
@@ -1261,12 +1262,12 @@ impl<'a> Link<'a> {
                 let s = segments.get_mut(segment).ok_or_else(cut)?;
                 (s.2, s.3) = (off, addr);
                 segment += 1;
-                addr = align_up(addr, page) + off % page;
+                addr = align_up(addr, page)? + off % page;
                 let s = segments.get_mut(segment).ok_or_else(cut)?;
                 (s.0, s.1) = (off, addr);
             }
             let before = addr;
-            let pad = align_up(addr, align) - addr;
+            let pad = align_up(addr, align)? - addr;
             addr += pad;
             if out.in_file() {
                 off += pad;
@@ -1274,7 +1275,7 @@ impl<'a> Link<'a> {
             let (start, start_off) = (addr, off);
             for piece in pieces {
                 let (size, a) = self.piece_size(piece)?;
-                let pad = align_up(addr, a) - addr;
+                let pad = align_up(addr, a)? - addr;
                 addr += pad;
                 let slot = match piece {
                     (u32::MAX, c) => commons.get_mut(c as usize),
@@ -1307,7 +1308,7 @@ impl<'a> Link<'a> {
         let s = segments.get_mut(segment).ok_or_else(cut)?;
         (s.2, s.3) = (off, addr);
         for later in segment + 1..3 {
-            let addr = align_up(addr, page) + off % page;
+            let addr = align_up(addr, page)? + off % page;
             *segments.get_mut(later).ok_or_else(cut)? = (off, addr, off, addr);
         }
         self.tls = tls.unwrap_or((0, 0, 1));
@@ -1342,8 +1343,7 @@ struct Layout {
 
 /// Whether `v` fits in a signed field of `bits` bits.
 fn fits(v: i64, bits: u32) -> bool {
-    let top = v >> (bits - 1);
-    top == 0 || top == -1
+    buri_kernel::elf64::fits_signed(v, bits)
 }
 
 fn far(kind: u32) -> String {
@@ -1380,7 +1380,7 @@ fn put_i32(buf: &mut [u8], at: usize, v: i64, kind: u32) -> Result<(), String> {
 /// An instruction with `mask`'s bits replaced by `bits`.
 fn patch(buf: &mut [u8], at: usize, mask: u32, bits: u32) -> Result<(), String> {
     let insn = u32_at(buf, at)?;
-    put32(buf, at, (insn & !mask) | (bits & mask))
+    put32(buf, at, buri_kernel::elf64::patch_bits(insn, mask, bits))
 }
 
 impl<'a> Link<'a> {
@@ -1457,12 +1457,12 @@ impl<'a> Link<'a> {
     }
 
     /// The offset from the thread pointer of the thread-local at `v`.
-    fn tp_offset(&self, v: u64) -> i64 {
+    fn tp_offset(&self, v: u64) -> Result<i64, String> {
         let (start, size, align) = self.tls;
-        match self.machine {
-            EM_AARCH64 => (align_up(16, align) + v - start) as i64,
-            _ => v.wrapping_sub(start).wrapping_sub(align_up(size, align)) as i64,
-        }
+        Ok(match self.machine {
+            EM_AARCH64 => (align_up(16, align)? + v - start) as i64,
+            _ => v.wrapping_sub(start).wrapping_sub(align_up(size, align)?) as i64,
+        })
     }
 
     /// Copies every kept section into `buf` and applies its relocations;
@@ -1572,19 +1572,18 @@ impl<'a> Link<'a> {
                 })
         };
         let adr = |buf: &mut [u8], v: i64| -> Result<(), String> {
-            let imm = v as u32;
-            patch(
-                buf,
-                at,
-                0x6000_0000 | 0x00ff_ffe0,
-                ((imm & 3) << 29) | (((imm >> 2) & 0x7ffff) << 5),
-            )
+            let insn = u32_at(buf, at)?;
+            let patched = buri_kernel::elf64::patch_adr_imm21(insn, v).ok_or_else(|| far(kind))?;
+            put32(buf, at, patched)
         };
-        let lo12 = |buf: &mut [u8], v: u64, shift: u32| {
-            patch(buf, at, 0xfff << 10, (((v & 0xfff) >> shift) as u32) << 10)
+        let lo12 = |buf: &mut [u8], v: u64, shift: u32| -> Result<(), String> {
+            let insn = u32_at(buf, at)?;
+            let patched =
+                buri_kernel::elf64::patch_lo12_nc(insn, v, shift).ok_or_else(|| far(kind))?;
+            put32(buf, at, patched)
         };
         let tls = |v: u64| -> Result<u64, String> {
-            let off = self.tp_offset(v);
+            let off = self.tp_offset(v)?;
             (0..1 << 32)
                 .contains(&off)
                 .then_some(off as u64)
@@ -1667,7 +1666,9 @@ impl<'a> Link<'a> {
             }
             R_AARCH64_TLSLE_ADD_TPREL_HI12 => {
                 let v = tls(s_a)?;
-                (v < 1 << 24).then_some(()).ok_or_else(|| far(kind))?;
+                buri_kernel::elf64::fits_unsigned(v, 24)
+                    .then_some(())
+                    .ok_or_else(|| far(kind))?;
                 patch(buf, at, 0xfff << 10, ((v >> 12) as u32 & 0xfff) << 10)?;
             }
             R_AARCH64_TLSLE_ADD_TPREL_LO12_NC => {
@@ -1721,7 +1722,7 @@ impl<'a> Link<'a> {
                     lea,
                     &[0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0, 0x48, 0x8d, 0x80],
                 )?;
-                put_i32(buf, at + 8, self.tp_offset(s_a.wrapping_add(4)), kind)?;
+                put_i32(buf, at + 8, self.tp_offset(s_a.wrapping_add(4))?, kind)?;
                 return Ok(true);
             }
             R_X86_64_TLSLD => {
@@ -1736,8 +1737,8 @@ impl<'a> Link<'a> {
                 )?;
                 return Ok(true);
             }
-            R_X86_64_DTPOFF32 | R_X86_64_TPOFF32 => put_i32(buf, at, self.tp_offset(s_a), kind)?,
-            R_X86_64_DTPOFF64 => put64(buf, at, self.tp_offset(s_a) as u64)?,
+            R_X86_64_DTPOFF32 | R_X86_64_TPOFF32 => put_i32(buf, at, self.tp_offset(s_a)?, kind)?,
+            R_X86_64_DTPOFF64 => put64(buf, at, self.tp_offset(s_a)? as u64)?,
             R_X86_64_GOTTPOFF => {
                 let op = at.checked_sub(3).ok_or_else(cut)?;
                 let [rex, mov, modrm] = bytes_at::<3>(buf, op)?;
@@ -1747,7 +1748,7 @@ impl<'a> Link<'a> {
                 // REX.R, which named the register, becomes REX.B.
                 let rex = 0x48 | ((rex & 4) >> 2);
                 put(buf, op, &[rex, 0xc7, 0xc0 | ((modrm >> 3) & 7)])?;
-                put_i32(buf, at, self.tp_offset(s_a.wrapping_add(4)), kind)?;
+                put_i32(buf, at, self.tp_offset(s_a.wrapping_add(4))?, kind)?;
             }
             _ => {
                 return Err(format!(
@@ -2039,10 +2040,10 @@ pub fn link(
         shstrtab.add(b".strtab"),
         shstrtab.add(b".shstrtab"),
     ];
-    let symtab_off = align_up(layout.end, 8);
+    let symtab_off = align_up(layout.end, 8)?;
     let strtab_off = symtab_off + 24 * symbols.len() as u64;
     let shstrtab_off = strtab_off + strtab.bytes.len() as u64;
-    let shoff = align_up(shstrtab_off + shstrtab.bytes.len() as u64, 8);
+    let shoff = align_up(shstrtab_off + shstrtab.bytes.len() as u64, 8)?;
     let shnum = link.placed.len() + 4;
     let total = shoff + 64 * shnum as u64;
 
@@ -2385,5 +2386,30 @@ mod tests {
             let bss = wide.iter().find(|p| p.0 == Out::Bss).unwrap();
             assert_eq!(bss.1 % 4096, 0, "machine {machine}");
         }
+    }
+
+    #[test]
+    fn fits_guards_zero_and_wide_bitwidths() {
+        assert!(!fits(0, 0));
+        assert!(!fits(-1, 0));
+        assert!(fits(0, 1));
+        assert!(fits(-1, 1));
+        assert!(!fits(1, 1));
+        assert!(fits((1i64 << 20) - 1, 21));
+        assert!(fits(-(1i64 << 20), 21));
+        assert!(!fits(1i64 << 20, 21));
+        assert!(!fits(-(1i64 << 20) - 1, 21));
+        assert!(fits(i64::MIN, 64));
+        assert!(fits(i64::MAX, 64));
+        assert!(fits(i64::MIN, 65));
+        assert!(fits(i64::MAX, 128));
+    }
+
+    #[test]
+    fn align_up_rejects_non_power_of_two_and_overflow() {
+        assert_eq!(align_up(0, 0), Ok(0));
+        assert_eq!(align_up(1, 4096), Ok(4096));
+        assert!(align_up(1, 3).is_err());
+        assert!(align_up(u64::MAX, 8).is_err());
     }
 }
