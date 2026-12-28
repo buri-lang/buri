@@ -54,6 +54,11 @@ pub fn dev_step_cost(
     for k in [0, 1, 2, 100] {
         run(k);
     }
+    // Under Valgrind, instruction counters are never read and k=100 already
+    // exercises the loop under memcheck + heap_check.
+    if crate::valgrind::asked() {
+        return None;
+    }
     let (fewer, more) = steps;
     let n = run(fewer).zip(run(more)).map(|(a, b)| b.saturating_sub(a));
     n.map(|n| n as f64 / (more - fewer) as f64)

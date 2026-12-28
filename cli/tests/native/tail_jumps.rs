@@ -676,10 +676,17 @@ test "the leaf at the bottom, and a bool refused" {
 }
 
 /// Ten million frames, which no stack holds: each recursion below runs only
-/// because its tail calls are jumps.
-const FRAMES: &str = "10000000";
+/// because its tail calls are jumps. Under Valgrind, 100,000 frames still
+/// overflows an 8 MB stack if tail calls aren't jumps, at 100x the speed.
+fn frames() -> u64 {
+    if crate::valgrind::asked() {
+        100_000
+    } else {
+        10_000_000
+    }
+}
 
-/// A chain and a left spine of ten million links each, built by tail calls.
+/// A chain and a left spine of `FRAMES` links each, built by tail calls.
 const DEEP: &str = r#"
 enum Chain { End, Link(Int, Chain) }
 
@@ -702,13 +709,15 @@ fn total(c: Chain, acc: Int): Int {
 "#;
 
 /// `buri test` on every backend with `functions` after [`DEEP`] and one test
-/// asserting `call` answers `answer`, at [`FRAMES`] deep. One structure per
-/// run: on JavaScript each takes about 2 GB, and a run that built several kept
-/// them all, past the suite's 4 GB ceiling.
-fn deep(name: &str, functions: &str, call: &str, answer: &str) {
+/// asserting `call` answers `answer(frames())`, at `frames()` deep. One
+/// structure per run: on JavaScript each takes about 2 GB, and a run that
+/// built several kept them all, past the suite's 4 GB ceiling.
+fn deep(name: &str, functions: &str, call: &str, answer: impl FnOnce(u64) -> u64) {
+    let n = frames();
+    let want = answer(n);
     let test =
-        format!("{DEEP}{functions}\ntest \"{name}\" {{\n    assert.equal({call}, {answer});\n}}\n")
-            .replace("FRAMES", FRAMES);
+        format!("{DEEP}{functions}\ntest \"{name}\" {{\n    assert.equal({call}, {want});\n}}\n")
+            .replace("FRAMES", &n.to_string());
     passes(name, &test, 1);
 }
 
@@ -716,12 +725,9 @@ fn deep(name: &str, functions: &str, call: &str, answer: &str) {
 /// out, and calls itself with it.
 #[test]
 fn a_tail_call_with_a_child_moved_out_of_its_box_runs_ten_million_deep() {
-    deep(
-        "moved-deep",
-        "",
-        "total(chain(FRAMES, .End), 0)",
-        "50000005000000",
-    );
+    deep("moved-deep", "", "total(chain(FRAMES, .End), 0)", |n| {
+        n * (n + 1) / 2
+    });
 }
 
 /// The same between two functions.
@@ -746,7 +752,7 @@ fn odds(c: Chain, acc: Int): Int {
         "moved-mutual-deep",
         functions,
         "evens(chain(FRAMES, .End), 0)",
-        "25000000000000",
+        |n| (n / 2) * (n / 2),
     );
 }
 
@@ -765,7 +771,7 @@ fn leftmost(t: Tree, acc: Int): Int {
         "moved-dropped-deep",
         functions,
         "leftmost(spine(FRAMES, .Leaf), 0)",
-        "50000005000000",
+        |n| n * (n + 1) / 2,
     );
 }
 
@@ -785,7 +791,7 @@ fn bumped(c: Chain, acc: Chain): Chain {
         "reused-deep",
         functions,
         "total(bumped(chain(FRAMES, .End), .End), 0)",
-        "50000015000000",
+        |n| n * (n + 1) / 2 + n,
     );
 }
 
@@ -811,7 +817,7 @@ fn pong(c: Chain, acc: Chain): Chain {
         "reused-mutual-deep",
         functions,
         "total(ping(chain(FRAMES, .End), .End), 0)",
-        "75000005000000",
+        |n| n * (n + 1) / 2 + (n / 2) * (n / 2),
     );
 }
 
@@ -837,6 +843,6 @@ fn rightmost(t: Tree, acc: Int): Int {
         "reused-flipped-deep",
         functions,
         "rightmost(flipped(spine(FRAMES, .Leaf), .Leaf), 0)",
-        "50000005000000",
+        |n| n * (n + 1) / 2,
     );
 }

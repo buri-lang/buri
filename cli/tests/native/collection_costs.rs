@@ -102,6 +102,12 @@ pub(crate) fn steps_cost(
         );
         count
     };
+    // Under Valgrind, instruction counters are never read; a capped run still
+    // checks output, zero leaked blocks, and memory safety.
+    if crate::valgrind::asked() {
+        run(fewer.min(1_000));
+        return None;
+    }
     let (few, many) = (run(fewer), run(more));
     few.zip(many).map(|(a, b)| b.saturating_sub(a))
 }

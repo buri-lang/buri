@@ -72,6 +72,8 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: read
+      contents: read
+      pull-requests: read
     outputs:
       skip: ${{ steps.look.outputs.skip }}
     steps:
@@ -79,6 +81,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TREE: ${{ github.event.head_commit.tree_id }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           skip=false
           if [ "$GITHUB_EVENT_NAME" = push ] && [ -n "$TREE" ]; then
@@ -89,6 +92,19 @@ jobs:
             if [ -n "$run" ]; then
               skip=true
               echo "Tree $TREE already passed every job in $run, so this run skips them." | tee -a "$GITHUB_STEP_SUMMARY"
+            fi
+          elif [ "$GITHUB_EVENT_NAME" = pull_request ] && [ -n "$PR_NUMBER" ]; then
+            files_json=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" 2>/dev/null) || files_json=""
+            if [ -n "$files_json" ]; then
+              needs_memcheck=$(printf '%s' "$files_json" | jq -r '
+                any(.[];
+                  .filename | test("^(\\.github/workflows/memcheck\\.yml$|\\.github/actions/memcheck-tests/|flake\\.nix$|flake\\.lock$|Cargo\\.toml$|Cargo\\.lock$|rust-toolchain\\.toml$|crates/(stencil|llvm|middle|backend|kernel|stdlib|hash)/|cli/runtime/|cli/build\\.rs$|cli/Cargo\\.toml$|cli/src/(build|compiler)/|cli/examples/valgrind\\.rs$|cli/tests/(native|conformance|harness)/|runtime-tests/)")
+                )
+              ') || needs_memcheck=true
+              if [ "$needs_memcheck" = false ]; then
+                skip=true
+                echo "PR touches no native codegen, runtime, or memcheck files; skipping Memcheck." | tee -a "$GITHUB_STEP_SUMMARY"
+              fi
             fi
           fi
           echo "skip=$skip" >> "$GITHUB_OUTPUT"
