@@ -50,7 +50,8 @@ const RUSTFLAGS: &str = "-Cinstrument-coverage -Zcoverage-options=branch";
 /// Profiles merged online into this many files per binary, so disk use doesn't
 /// grow with the number of processes. Not continuous (`%c`): most counts are
 /// worked out from others, so a killed process would cover what it never reached.
-const POOL: &str = "%16m";
+/// 32 slots cut flock contention across concurrent test workers.
+const POOL: &str = "%32m";
 
 /// How many files `compiler.txt` lists as the least covered.
 const WORST: usize = 30;
@@ -64,7 +65,16 @@ fn main() {
         return;
     }
     if args.iter().any(|a| a == "--build") {
-        Gate::new(root, release).build();
+        let only_tests: Option<Vec<String>> = args
+            .iter()
+            .find_map(|a| a.strip_prefix("--tests="))
+            .map(|list| {
+                list.split(',')
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            });
+        Gate::new(root, release).build(only_tests.as_deref());
         return;
     }
     if let Some(measure) = args.iter().find(|a| a.starts_with("--measure")) {
@@ -81,10 +91,14 @@ fn main() {
         }
     }
     let passed = if let Some(dir) = args.iter().find_map(|a| a.strip_prefix("--merge=")) {
-        check(&root, &shards(Path::new(dir)), true)
+        if let Some(base_run) = args.iter().find_map(|a| a.strip_prefix("--base-run=")) {
+            ci::merge_with_base(&root, Path::new(dir), base_run)
+        } else {
+            check(&root, &shards(Path::new(dir)), true)
+        }
     } else {
         let gate = Gate::new(root.clone(), release);
-        gate.build();
+        gate.build(None);
         gate.measure(None);
         check(&root, &shards(&gate.target.join("shard")), false)
     };
@@ -313,8 +327,10 @@ impl Gate {
         self.target.join("build")
     }
 
-    /// Builds an instrumented `buri` and uninstrumented tests.
-    fn build(&self) {
+    /// Builds an instrumented `buri` and uninstrumented tests. When `only_tests`
+    /// is given, only those integration test targets are built (e.g. `native`,
+    /// `build`) so secondary platforms skip OS-independent suites.
+    fn build(&self, only_tests: Option<&[String]>) {
         let started = std::time::Instant::now();
         let built = self.built();
         let _ = std::fs::remove_dir_all(&built);
@@ -359,12 +375,17 @@ impl Gate {
         // Every integration test artifact whose profile says `test`: only
         // integration tests spawn `CARGO_BIN_EXE_buri`.
         let mut tests = self.cargo();
+        tests.args(["test", "-p", "buri"]);
+        if let Some(names) = only_tests {
+            assert!(!names.is_empty(), "--tests= needs at least one test target");
+            for name in names {
+                tests.args(["--test", name]);
+            }
+        } else {
+            tests.arg("--tests");
+        }
         tests
             .args([
-                "test",
-                "-p",
-                "buri",
-                "--tests",
                 "--features",
                 self.features(),
                 "--no-run",
@@ -402,10 +423,8 @@ impl Gate {
             .map(PathBuf::from)
             .collect();
 
-        let profiles = self.target.join("profiles");
-        let _ = std::fs::remove_dir_all(&profiles);
-        std::fs::create_dir_all(&profiles).unwrap();
-        let pool = profiles.join(format!("{POOL}.profraw"));
+        let profiles = ProfilesDir::new(&self.target);
+        let pool = profiles.path().join(format!("{POOL}.profraw"));
         let started = std::time::Instant::now();
         let units = part(&units, &self.root, which);
         let passed = overlapped(&units, &self.target.join("units"), &self.root, &|command| {
@@ -416,7 +435,7 @@ impl Gate {
             eprintln!("some end-to-end tests failed, so their coverage can't count");
             std::process::exit(1);
         }
-        self.merge(&profiles)
+        self.merge(profiles.path())
     }
 
     /// A `cargo` in the workspace without `cargo run`'s own state. It keeps
@@ -555,17 +574,80 @@ fn lexical(path: &str) -> String {
     parts.join("/")
 }
 
+/// Scratch directory for `.profraw` pools. Uses `/dev/shm` (tmpfs) on Linux
+/// when writable to keep thousands of exit-time profile merges off disk, and
+/// cleans up that tmpfs directory on drop.
+struct ProfilesDir {
+    path: PathBuf,
+    cleanup: bool,
+}
+
+impl ProfilesDir {
+    fn new(target: &Path) -> ProfilesDir {
+        let shm = Path::new("/dev/shm");
+        if shm.is_dir() {
+            let path = shm.join(format!("buri-coverage-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            if std::fs::create_dir_all(&path).is_ok() {
+                return ProfilesDir {
+                    path,
+                    cleanup: true,
+                };
+            }
+        }
+        let path = target.join("profiles");
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        ProfilesDir {
+            path,
+            cleanup: false,
+        }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for ProfilesDir {
+    fn drop(&mut self) {
+        if self.cleanup {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+/// Every directory under `dir` (or `dir` itself) that holds a `shard` file.
+fn shard_dirs(dir: &Path) -> Vec<PathBuf> {
+    if dir.join("shard").exists() {
+        return vec![dir.to_path_buf()];
+    }
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            if path.join("shard").exists() {
+                out.push(path);
+            } else {
+                stack.push(path);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
 /// The shards in `dir` (or `dir` itself, if it's one), each platform's
 /// merged. Every shard of a platform must be there.
 fn shards(dir: &Path) -> BTreeMap<String, Measured> {
-    let mut dirs = vec![dir.to_path_buf()];
-    if !dir.join("shard").exists() {
-        dirs = std::fs::read_dir(dir)
-            .unwrap()
-            .flatten()
-            .map(|e| e.path())
-            .collect();
-    }
+    let dirs = shard_dirs(dir);
     let mut found: BTreeMap<String, (u32, BTreeMap<u32, PathBuf>)> = BTreeMap::new();
     for shard in dirs {
         let Ok(which) = std::fs::read_to_string(shard.join("shard")) else {

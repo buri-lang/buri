@@ -69,7 +69,7 @@ pub(crate) fn against_ci(
         Some(dir) => shards(Path::new(dir)),
         None => {
             let gate = Gate::new(root.to_path_buf(), release);
-            gate.build();
+            gate.build(None);
             gate.measure(None);
             shards(&gate.target.join("shard"))
         }
@@ -164,6 +164,68 @@ pub(crate) fn against_ci(
         Verdict::Passed
     } else {
         Verdict::Failed
+    }
+}
+
+/// CI merge for PRs that skipped secondary platforms: remaps the secondary
+/// platforms' shards from `run_id` onto `HEAD`, combines them with this run's
+/// shards in `dir`, writes carried-over shards to `target/coverage/carried` so
+/// downstream PRs can reuse them, and runs the gate.
+pub(crate) fn merge_with_base(root: &Path, dir: &Path, run_id: &str) -> bool {
+    let (id, commit) = green_run(root, Some(run_id));
+    println!("merging secondary platforms from CI run {id}, of {commit}");
+    let downloaded = download(root, &id);
+    let present = git(root)
+        .args(["cat-file", "-e", &format!("{commit}^{{commit}}")])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !present {
+        run(git(root).args(["fetch", "--quiet", "--depth=1", "origin", &commit]));
+    }
+    let changes = Changes::parse(&output(git(root).args([
+        "diff",
+        "-U0",
+        "--no-renames",
+        &commit,
+        "--",
+        "cli",
+        "crates",
+    ])));
+    let here = shards(dir);
+    let green = shards(&downloaded);
+    let now = combine_with_base(&changes, &green, &here);
+    write_carried(&crate::target(root).join("carried"), &now, &here);
+    check(root, &now, true)
+}
+
+/// Remaps `green` onto `HEAD`, overlays `here`, and zeroes any side `here`
+/// stopped taking across all platforms.
+fn combine_with_base(
+    changes: &Changes,
+    green: &BTreeMap<String, Measured>,
+    here: &BTreeMap<String, Measured>,
+) -> BTreeMap<String, Measured> {
+    let starts = starts(here);
+    let then = changes.remap(green, &starts);
+    let mut now = then.clone();
+    now.extend(here.clone());
+    stop_everywhere(&then, &mut now, here);
+    now
+}
+
+/// Writes each carried-over secondary platform (present in `now` but not
+/// `here`) as a `1/1` shard under `out/<host>/`.
+fn write_carried(out: &Path, now: &BTreeMap<String, Measured>, here: &BTreeMap<String, Measured>) {
+    let _ = std::fs::remove_dir_all(out);
+    for (host, measured) in now {
+        if here.contains_key(host) {
+            continue;
+        }
+        let dir = out.join(host);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("coverage.txt"), measured.render()).unwrap();
+        std::fs::write(dir.join("shard"), format!("{host} 1/1\n")).unwrap();
     }
 }
 
@@ -974,5 +1036,28 @@ fn everywhere() {}
         );
         assert!(stale(1, 1).is_empty());
         assert!(stale(0, 0).is_empty());
+    }
+
+    #[test]
+    fn carried_secondary_shards_round_trip_through_nested_dir() {
+        let changes = Changes::parse(DIFF);
+        let green = platforms(&[
+            (LINUX, measured(&[(BUILD, 1, 0, 1), (BUILD, 9, 0, 1)])),
+            (MAC, measured(&[(BUILD, 1, 0, 1), (BUILD, 5, 0, 1)])),
+        ]);
+        let here = platforms(&[(LINUX, measured(&[(BUILD, 1, 0, 1), (BUILD, 7, 0, 1)]))]);
+        let now = combine_with_base(&changes, &green, &here);
+        assert!(now.contains_key(MAC));
+        // Line 5 shifted to line 7 after the 2-line insertion at line 3.
+        assert_eq!(now[MAC].files[BUILD].branches[&side(7, 0)], 1);
+
+        let dir = std::env::temp_dir().join(format!("buri-cov-carried-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let carried = dir.join("coverage-shard-carried");
+        write_carried(&carried, &now, &here);
+        let loaded = shards(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(loaded.keys().collect::<Vec<_>>(), vec![&MAC.to_string()]);
+        assert_eq!(loaded[MAC].files[BUILD].branches[&side(7, 0)], 1);
     }
 }

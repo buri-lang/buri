@@ -75,26 +75,65 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: read
+      contents: read
+      pull-requests: read
     outputs:
       skip: ${{ steps.look.outputs.skip }}
+      secondary: ${{ steps.look.outputs.secondary }}
+      base_run: ${{ steps.look.outputs.base_run }}
     steps:
       - id: look
         env:
           GH_TOKEN: ${{ github.token }}
           TREE: ${{ github.event.head_commit.tree_id }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           skip=false
+          secondary=true
+          base_run=""
+          file=${GITHUB_WORKFLOW_REF%@*}
+          file=${file##*/}
           if [ "$GITHUB_EVENT_NAME" = push ] && [ -n "$TREE" ]; then
-            file=${GITHUB_WORKFLOW_REF%@*}
-            file=${file##*/}
             run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$file/runs?event=pull_request&status=success&per_page=100" \
               --jq "[.workflow_runs[] | select(.head_commit.tree_id == \"$TREE\") | .html_url][0] // empty") || run=""
             if [ -n "$run" ]; then
               skip=true
               echo "Tree $TREE already passed every job in $run, so this run skips them." | tee -a "$GITHUB_STEP_SUMMARY"
             fi
+          elif [ "$GITHUB_EVENT_NAME" = pull_request ] && [ -n "$PR_NUMBER" ]; then
+            files_json=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" 2>/dev/null) || files_json=""
+            if [ -n "$files_json" ]; then
+              needs_secondary=$(printf '%s' "$files_json" | jq -r '
+                any(.[];
+                  (.filename | test("^(\\.github/workflows/ci\\.yml|coverage/|flake\\.nix$|flake\\.lock$|Cargo\\.toml$|Cargo\\.lock$|rust-toolchain\\.toml$|crates/stencil/|crates/llvm/|crates/backend/|crates/hash/|cli/src/build/|cli/src/commands/(build|run)\\.rs$|cli/src/main\\.rs$|crates/diagnostics/src/(profile|parallel|diagnostics|progress)\\.rs$|crates/project/src/build/buildfile\\.rs$|crates/middle/src/compiler/middle/(lower|monomorphize|mod|decision)\\.rs$|crates/middle/src/compiler/middle/ir/packed\\.rs$|crates/semantics/src/compiler/semantics/resolve\\.rs$)"))
+                  or ((.filename | test("^(cli/src|crates)/.*\\.rs$")) and ((.patch // "") | test("target_os|target_arch|target_env|target_vendor|debug_assertions|alloc-counter")))
+                )
+              ') || needs_secondary=true
+              if [ "$needs_secondary" = false ]; then
+                # Find the newest green PR run on main with live coverage shards.
+                main_shas=$(gh api "repos/$GITHUB_REPOSITORY/commits?sha=${BASE_SHA:-main}&per_page=10" --jq '.[].sha' 2>/dev/null) || main_shas=""
+                runs_json=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$file/runs?event=pull_request&status=success&per_page=50" 2>/dev/null) || runs_json=""
+                for sha in $main_shas; do
+                  cand=$(printf '%s' "$runs_json" | jq -r --arg sha "$sha" '[.workflow_runs[] | select(.head_sha == $sha) | .id][0] // empty') || cand=""
+                  if [ -z "$cand" ]; then continue; fi
+                  has_shards=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$cand/artifacts?per_page=100" \
+                    --jq '[.artifacts[] | select((.name | startswith("coverage-shard-")) and (.expired == false))] | length > 0' 2>/dev/null) || has_shards=false
+                  if [ "$has_shards" = true ]; then
+                    secondary=false
+                    base_run="$cand"
+                    echo "PR touches no platform-specific compiler files; reusing secondary coverage shards from run $cand." | tee -a "$GITHUB_STEP_SUMMARY"
+                    break
+                  fi
+                done
+              fi
+            fi
           fi
-          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+          {
+            echo "skip=$skip"
+            echo "secondary=$secondary"
+            echo "base_run=$base_run"
+          } >> "$GITHUB_OUTPUT"
 
   # **Main's build cache, saved when main moves to a tree that already
   # passed.** Every job above skips then, so none of them saves; and a pull
@@ -817,15 +856,14 @@ jobs:
 
   # The compiler's branches no end-to-end test takes, whose count must never
   # rise, in total or in any area (coverage/compiler/src/main.rs). Measured on
-  # three platforms and merged, since some branches only run on one: a branch
-  # counts when any platform's tests took it (.notes/COVERAGE.md). A release
-  # `buri` on x86_64 Linux is one more platform, so a branch on
-  # `cfg!(debug_assertions)` counts both ways. `coverage` merges every
-  # platform's measure and gates.
+  # four platforms and merged, since some branches only run on one: a branch
+  # counts when any platform's tests took it.
   #
-  # Each job builds its own tree, then runs its part of every test
-  # executable's tests at once, as `test` does. Linux takes two parts and
-  # macOS, on three cores, three. A shared build gained nothing (12-07).
+  # `coverage-platform` runs the full suite on x86_64 Linux in two parts.
+  # `coverage-secondary` runs only the platform-specific test targets on
+  # arm64 Linux, x86_64 Linux release, and arm64 macOS, and is skipped on PRs
+  # that touch no platform-specific compiler code (`coverage` then remaps the
+  # latest green run's secondary shards onto HEAD).
   coverage-platform:
     needs: tested
     if: needs.tested.outputs.skip != 'true'
@@ -834,18 +872,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { platform: x86_64-linux, os: ubuntu-24.04, part: 1/2 }
-          - { platform: x86_64-linux, os: ubuntu-24.04, part: 2/2 }
-          - { platform: arm64-linux, os: ubuntu-24.04-arm, cc: CC=/usr/bin/clang, part: 1/2 }
-          - { platform: arm64-linux, os: ubuntu-24.04-arm, cc: CC=/usr/bin/clang, part: 2/2 }
-          - { platform: x86_64-linux-release, os: ubuntu-24.04, release: --release, part: 1/2 }
-          - { platform: x86_64-linux-release, os: ubuntu-24.04, release: --release, part: 2/2 }
-          - { platform: arm64-macos, os: macos-26, part: 1/3 }
-          - { platform: arm64-macos, os: macos-26, part: 2/3 }
-          - { platform: arm64-macos, os: macos-26, part: 3/3 }
+          - { platform: x86_64-linux, os: ubuntu-24.04, part: 1/2, cc: "", release: "", tests: "" }
+          - { platform: x86_64-linux, os: ubuntu-24.04, part: 2/2, cc: "", release: "", tests: "" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
-    steps:
+    steps: &coverage-steps
       - uses: actions/checkout@v7
       - uses: DeterminateSystems/nix-installer-action@v23
         with:
@@ -863,7 +894,7 @@ jobs:
         uses: ./.github/actions/apt-install
         with:
           packages: clang lld mold llvm binutils musl-dev musl-tools
-      - run: nix develop .#coverage -c env ${{ matrix.cc }} cargo run -p buri-compiler-coverage -- --build ${{ matrix.release }}
+      - run: nix develop .#coverage -c env ${{ matrix.cc }} cargo run -p buri-compiler-coverage -- --build ${{ matrix.release }} ${{ matrix.tests }}
       # Debian's unversioned llvm tools, which the cross tests probe for.
       # After the build, which takes LLVM from the shell.
       - if: runner.os == 'Linux'
@@ -881,11 +912,30 @@ jobs:
         with:
           step: keep
 
+  coverage-secondary:
+    needs: tested
+    if: needs.tested.outputs.skip != 'true' && needs.tested.outputs.secondary == 'true'
+    name: coverage (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: arm64-linux, os: ubuntu-24.04-arm, part: "", cc: CC=/usr/bin/clang, release: "", tests: "--tests=native,build" }
+          - { platform: x86_64-linux-release, os: ubuntu-24.04, part: "", cc: "", release: --release, tests: --tests=build }
+          - { platform: arm64-macos, os: macos-26, part: "", cc: "", release: "", tests: "--tests=native,build" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps: *coverage-steps
+
   coverage:
     name: coverage
-    needs: coverage-platform
+    needs: [tested, coverage-platform, coverage-secondary]
+    if: always() && needs.tested.outputs.skip != 'true' && needs.coverage-platform.result == 'success' && (needs.coverage-secondary.result == 'success' || needs.coverage-secondary.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
     steps:
       - uses: actions/checkout@v7
       # Merging is plain Rust: no nightly, no LLVM tools.
@@ -894,7 +944,23 @@ jobs:
         with:
           pattern: coverage-shard-*
           path: target/shards
-      - run: cargo run -p buri-compiler-coverage -- --merge=target/shards
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          SECONDARY: ${{ needs.tested.outputs.secondary }}
+          BASE_RUN: ${{ needs.tested.outputs.base_run }}
+        run: |
+          if [ "$SECONDARY" = false ] && [ -n "$BASE_RUN" ]; then
+            cargo run -p buri-compiler-coverage -- --merge=target/shards --base-run="$BASE_RUN"
+          else
+            cargo run -p buri-compiler-coverage -- --merge=target/shards
+          fi
+      - if: needs.tested.outputs.secondary == 'false'
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-shard-carried
+          path: target/coverage/carried
+          retention-days: 7
+          if-no-files-found: ignore
       # What this run measured, and each platform's lcov, so the uncovered
       # branches can be read without running the suite. It's also the
       # ratchet: the next landing runs `--raise` on the `coverage-baseline`
