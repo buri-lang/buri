@@ -757,8 +757,16 @@ pub struct Library {
     /// `empty-test-suite` lint exists to tell them apart.
     pub test: Option<TestSuite>,
     pub testing: Option<TestingSurface>,
+    pub proofs: Option<ProofSuite>,
     /// The `library` keyword.
     pub keyword: Span,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ProofSuite {
+    pub sources: Vec<Spanned<String>>,
+    pub guarantees: Vec<Spanned<String>>,
+    pub span: Span,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1820,6 +1828,21 @@ impl Reader {
         })
     }
 
+    fn proof_suite(&mut self, parent: &Message) -> Option<ProofSuite> {
+        let (m, span) = self.sub_message(parent, "proofs")?;
+        self.check_known(
+            m,
+            textproto::schema_order("proofs"),
+            &[],
+            "a `proofs` block",
+        );
+        Some(ProofSuite {
+            sources: self.strings(m, "sources"),
+            guarantees: self.strings(m, "guarantees"),
+            span,
+        })
+    }
+
     fn testing_surface(&mut self, parent: &Message) -> Option<TestingSurface> {
         let (m, span) = self.sub_message(parent, "testing")?;
         self.check_known(
@@ -2242,6 +2265,7 @@ pub fn read_build_file(text: &str, file: FileId) -> ReadResult<BuildFile> {
                 visibility: reader.visibility(m),
                 test: reader.test_suite(m),
                 testing: reader.testing_surface(m),
+                proofs: reader.proof_suite(m),
                 keyword,
             }
         });

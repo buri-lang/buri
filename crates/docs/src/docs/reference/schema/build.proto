@@ -114,6 +114,17 @@ message Library {
   // because the path contains a `testing` segment. Never linked into a
   // production artifact.
   TestingSurface testing = 7;
+
+  // Opt-in Lean 4 proofs that verify named guarantees over this library.
+  ProofSuite proofs = 11;
+}
+
+message ProofSuite {
+  // Package-relative `.lean` proof files verified by `buri verify --lean`.
+  repeated string sources = 1;
+
+  // Named theorems required to exist with zero `sorry` or unapproved axioms.
+  repeated string guarantees = 2;
 }
 
 message TestingSurface {

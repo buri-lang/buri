@@ -605,6 +605,7 @@ pub fn schema_order(message: &str) -> &'static [&'static str] {
             "visibility",
             "test",
             "testing",
+            "proofs",
         ],
         "binary" => &[
             "sources",
@@ -630,6 +631,7 @@ pub fn schema_order(message: &str) -> &'static [&'static str] {
         "generators" => &["tool", "inputs"],
         "test" => &["sources", "dependencies", "timeout_seconds", "backends"],
         "testing" => &["sources", "dependencies"],
+        "proofs" => &["sources", "guarantees"],
         "outputs" => &["platform", "variant", "entries", "artifact_name"],
         "entries" => &["name", "function"],
         "platform" => &["sources", "dependencies", "entry", "assets"],
