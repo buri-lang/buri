@@ -21,7 +21,12 @@ Main results:
 5. `check_call_signature_sound` and `check_loop_continue_sound`: Hax-extracted
    concrete call and `tail_calls` loop-continue checkers guarantee exact parameter
    types, return type, and in-bounds loop entry indices.
-6. `core_progress`, `core_preservation`, and `checked_never_stuck`: first-principles
+6. `coreTyPool_push_preserves_wf`, `coreExprPool_push_preserves_wf`,
+   `all_concrete_tys_sound`, `any_may_carry_effect_sound`, `concrete_check_sound`,
+   `check_expr_list_sound`, `check_same_ty_list_sound`, and `check_core_expr_sound`:
+   Hax-extracted pool construction preserves acyclic well-formedness and
+   `check_core_expr` enforces `CoreExprWellTyped` across all 15 `CoreExprNode` variants.
+7. `core_progress`, `core_preservation`, and `checked_never_stuck`: first-principles
    type safety for the core language.
 -/
 
@@ -731,6 +736,1330 @@ theorem check_loop_continue_sound
   · simp only [hLt, decide_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
     apply succeedsWith_of_ok
     intro hFalse; cases hFalse
+
+/-! ## Section 3b: Pool Invariants, Type-List Checkers, and `check_core_expr` Soundness -/
+
+theorem coreExprPool_get_spec (exprPool : CoreExprPool) (exprId : CoreExprId) :
+    SucceedsWith (CoreExprPool.get exprPool exprId) fun maybeEntry =>
+      match maybeEntry with
+      | none => exprPool.entries.val[exprId.val]? = none
+      | some storedEntry => exprPool.entries.val[exprId.val]? = some storedEntry := by
+  unfold CoreExprPool.get
+  rw [vec_deref_eq, bind_ok]
+  apply succeedsWith_mono (slice_get_usize_spec (vecAsSlice exprPool.entries) exprId)
+  intro maybeEntry hGet
+  cases maybeEntry <;> simpa [vecAsSlice_val] using hGet
+
+/-- Pushing a type node whose child handles are strictly smaller than the current pool length
+    preserves `WellFormedTyPool` and allocates the new node at index `typePool.nodes.val.length`. -/
+theorem coreTyPool_push_preserves_wf
+    (typePool : CoreTyPool)
+    (poolWellFormed : WellFormedTyPool typePool)
+    (node : CoreTyNode)
+    (hChildren : TyNodeChildrenLt typePool.nodes.val.length node) :
+    SucceedsWith (CoreTyPool.push typePool node) fun res =>
+      res.1.val = typePool.nodes.val.length ∧
+      res.2.nodes.val = typePool.nodes.val ++ [node] ∧
+      WellFormedTyPool res.2 := by
+  unfold CoreTyPool.push
+  simp only [alloc.vec.Vec.len, rust_primitives.sequence.seq_len, bind_ok]
+  apply succeedsWith_bind (vec_push_succeeds typePool.nodes node)
+  intro pushed hPushedVal
+  apply succeedsWith_of_ok
+  refine ⟨by simp [Slice.len], hPushedVal, ?_⟩
+  refine ⟨fun parentIndex parentNode hLookup => ?_⟩
+  rw [hPushedVal] at hLookup
+  by_cases hLt : parentIndex < typePool.nodes.val.length
+  · rw [List.getElem?_append_left hLt] at hLookup
+    exact poolWellFormed.childrenSmaller parentIndex parentNode hLookup
+  · by_cases hEq : parentIndex = typePool.nodes.val.length
+    · subst hEq
+      rw [List.getElem?_append_right (Nat.le_refl _)] at hLookup
+      simp only [Nat.sub_self, List.getElem?_cons_zero, Option.some.injEq] at hLookup
+      subst hLookup
+      exact hChildren
+    · have hGe : typePool.nodes.val.length + 1 ≤ parentIndex := by omega
+      rw [List.getElem?_eq_none (by simp; omega)] at hLookup
+      cases hLookup
+
+/-- Pushing an expression node whose child handles are strictly smaller than the current pool length
+    preserves `WellFormedExprPool` and allocates the new entry at index `exprPool.entries.val.length`. -/
+theorem coreExprPool_push_preserves_wf
+    (exprPool : CoreExprPool)
+    (poolWellFormed : WellFormedExprPool exprPool)
+    (node : CoreExprNode)
+    (ty : CoreTyId)
+    (hChildren : ExprNodeChildrenLt exprPool.entries.val.length node) :
+    SucceedsWith (CoreExprPool.push exprPool node ty) fun res =>
+      res.1.val = exprPool.entries.val.length ∧
+      res.2.entries.val = exprPool.entries.val ++ [CoreExprEntry.mk node ty] ∧
+      WellFormedExprPool res.2 := by
+  unfold CoreExprPool.push
+  simp only [alloc.vec.Vec.len, rust_primitives.sequence.seq_len, bind_ok]
+  apply succeedsWith_bind (vec_push_succeeds exprPool.entries (CoreExprEntry.mk node ty))
+  intro pushed hPushedVal
+  apply succeedsWith_of_ok
+  refine ⟨by simp [Slice.len], hPushedVal, ?_⟩
+  refine ⟨fun parentIndex parentEntry hLookup => ?_⟩
+  rw [hPushedVal] at hLookup
+  by_cases hLt : parentIndex < exprPool.entries.val.length
+  · rw [List.getElem?_append_left hLt] at hLookup
+    exact poolWellFormed.childrenSmaller parentIndex parentEntry hLookup
+  · by_cases hEq : parentIndex = exprPool.entries.val.length
+    · subst hEq
+      rw [List.getElem?_append_right (Nat.le_refl _)] at hLookup
+      simp only [Nat.sub_self, List.getElem?_cons_zero, Option.some.injEq] at hLookup
+      subst hLookup
+      exact hChildren
+    · rw [List.getElem?_eq_none (by simp; omega)] at hLookup
+      cases hLookup
+
+/-- Soundness of Hax-extracted `all_concrete_tys`: when it returns `ok true`,
+    every type handle at index `≥ startIndex` satisfies `IsConcreteType`. -/
+theorem all_concrete_tys_sound
+    (typePool : CoreTyPool)
+    (poolWellFormed : WellFormedTyPool typePool)
+    (tys : Slice CoreTyId)
+    (startIndex : Std.Usize) :
+    SucceedsWith (all_concrete_tys typePool tys startIndex) fun allOk =>
+      allOk = true → AllConcreteTysSpec typePool tys.val startIndex.val := by
+  suffices ∀ (remaining : Nat) (curIdx : Std.Usize),
+      tys.val.length - curIdx.val = remaining →
+      SucceedsWith (all_concrete_tys typePool tys curIdx) fun allOk =>
+        allOk = true → AllConcreteTysSpec typePool tys.val curIdx.val by
+    exact this (tys.val.length - startIndex.val) startIndex rfl
+  intro remaining
+  induction remaining with
+  | zero =>
+      intro curIdx hRem
+      rw [all_concrete_tys]
+      apply succeedsWith_bind (slice_get_usize_spec tys curIdx)
+      intro maybeTy hGetTy
+      cases maybeTy with
+      | none =>
+          apply succeedsWith_of_ok
+          intro _ pos tyId hGe hAt
+          have hLt := list_index_lt_of_getElem?_some hAt
+          omega
+      | some _ =>
+          have hLt := list_index_lt_of_getElem?_some hGetTy
+          omega
+  | succ prevRem inductiveHyp =>
+      intro curIdx hRem
+      rw [all_concrete_tys]
+      apply succeedsWith_bind (slice_get_usize_spec tys curIdx)
+      intro maybeTy hGetTy
+      cases maybeTy with
+      | none =>
+          apply succeedsWith_of_ok
+          intro _ pos tyId hGe hAt
+          have hLt := list_index_lt_of_getElem?_some hAt
+          have hGeLen := List.getElem?_eq_none_iff.mp hGetTy
+          omega
+      | some headTy =>
+          have hIdxLt : curIdx.val < tys.val.length := list_index_lt_of_getElem?_some hGetTy
+          have hNotMax : curIdx.val < Usize.max := lt_of_lt_of_le hIdxLt tys.property
+          have hNextIdx : (UScalar.saturating_add curIdx 1#usize).val = curIdx.val + 1 :=
+            saturating_add_one_val curIdx hNotMax
+          apply succeedsWith_bind (is_concrete_ty_sound typePool poolWellFormed headTy)
+          intro headOk hHeadSpec
+          cases headOk with
+          | false =>
+              simp only [Bool.false_eq_true, ↓reduceIte]
+              apply succeedsWith_of_ok
+              intro hFalse; cases hFalse
+          | true =>
+              simp only [↓reduceIte, saturating_add_usize_eq, bind_ok]
+              apply succeedsWith_mono (inductiveHyp (UScalar.saturating_add curIdx 1#usize) (by omega))
+              intro restOk hRestSpec hTrue pos tyId hGe hAt
+              by_cases hEqPos : pos = curIdx.val
+              · subst hEqPos
+                rw [hGetTy] at hAt
+                cases hAt
+                exact hHeadSpec rfl
+              · exact hRestSpec hTrue pos tyId (by omega) hAt
+
+/-- Soundness of Hax-extracted `any_may_carry_effect`: when it returns `ok false`,
+    every type handle at index `≥ startIndex` satisfies `TypeEffectFree`. -/
+theorem any_may_carry_effect_sound
+    (typePool : CoreTyPool)
+    (poolWellFormed : WellFormedTyPool typePool)
+    (tys : Slice CoreTyId)
+    (startIndex : Std.Usize) :
+    SucceedsWith (any_may_carry_effect typePool tys startIndex) fun hasEffect =>
+      hasEffect = false → AnyMayCarryEffectSpec typePool tys.val startIndex.val := by
+  suffices ∀ (remaining : Nat) (curIdx : Std.Usize),
+      tys.val.length - curIdx.val = remaining →
+      SucceedsWith (any_may_carry_effect typePool tys curIdx) fun hasEffect =>
+        hasEffect = false → AnyMayCarryEffectSpec typePool tys.val curIdx.val by
+    exact this (tys.val.length - startIndex.val) startIndex rfl
+  intro remaining
+  induction remaining with
+  | zero =>
+      intro curIdx hRem
+      rw [any_may_carry_effect]
+      apply succeedsWith_bind (slice_get_usize_spec tys curIdx)
+      intro maybeTy hGetTy
+      cases maybeTy with
+      | none =>
+          apply succeedsWith_of_ok
+          intro _ pos tyId hGe hAt
+          have hLt := list_index_lt_of_getElem?_some hAt
+          omega
+      | some _ =>
+          have hLt := list_index_lt_of_getElem?_some hGetTy
+          omega
+  | succ prevRem inductiveHyp =>
+      intro curIdx hRem
+      rw [any_may_carry_effect]
+      apply succeedsWith_bind (slice_get_usize_spec tys curIdx)
+      intro maybeTy hGetTy
+      cases maybeTy with
+      | none =>
+          apply succeedsWith_of_ok
+          intro _ pos tyId hGe hAt
+          have hLt := list_index_lt_of_getElem?_some hAt
+          have hGeLen := List.getElem?_eq_none_iff.mp hGetTy
+          omega
+      | some headTy =>
+          have hIdxLt : curIdx.val < tys.val.length := list_index_lt_of_getElem?_some hGetTy
+          have hNotMax : curIdx.val < Usize.max := lt_of_lt_of_le hIdxLt tys.property
+          have hNextIdx : (UScalar.saturating_add curIdx 1#usize).val = curIdx.val + 1 :=
+            saturating_add_one_val curIdx hNotMax
+          apply succeedsWith_bind (ty_may_carry_effect_sound typePool poolWellFormed headTy)
+          intro headEffect hHeadSpec
+          cases headEffect with
+          | true =>
+              simp only [↓reduceIte]
+              apply succeedsWith_of_ok
+              intro hFalse; cases hFalse
+          | false =>
+              simp only [Bool.false_eq_true, ↓reduceIte, saturating_add_usize_eq, bind_ok]
+              apply succeedsWith_mono (inductiveHyp (UScalar.saturating_add curIdx 1#usize) (by omega))
+              intro restEffect hRestSpec hFalse pos tyId hGe hAt
+              by_cases hEqPos : pos = curIdx.val
+              · subst hEqPos
+                rw [hGetTy] at hAt
+                cases hAt
+                exact hHeadSpec rfl
+              · exact hRestSpec hFalse pos tyId (by omega) hAt
+
+/-- Soundness of Hax-extracted `concrete_check`: when `concreteOnly = true` and it returns
+    `ok true`, `typeId` satisfies `IsConcreteType`. -/
+theorem concrete_check_sound
+    (typePool : CoreTyPool)
+    (poolWellFormed : WellFormedTyPool typePool)
+    (typeId : CoreTyId)
+    (concreteOnly : Bool) :
+    SucceedsWith (concrete_check typePool typeId concreteOnly) fun okFlag =>
+      okFlag = true → (concreteOnly = true → IsConcreteType typePool typeId) := by
+  unfold concrete_check
+  cases concreteOnly with
+  | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      apply succeedsWith_of_ok
+      intro _ hFalse; cases hFalse
+  | true =>
+      simp only [↓reduceIte]
+      apply succeedsWith_mono (is_concrete_ty_sound typePool poolWellFormed typeId)
+      intro isConcrete hSpec hTrue _
+      exact hSpec hTrue
+
+private theorem intKind_eq_spec (leftKind rightKind : IntKind) :
+    SucceedsWith (IntKind.Insts.CoreCmpPartialEqIntKind.eq leftKind rightKind) fun eqFlag =>
+      eqFlag = true → leftKind = rightKind := by
+  cases leftKind <;> cases rightKind <;>
+    simp [IntKind.Insts.CoreCmpPartialEqIntKind.eq, IntKind.read_discriminant] <;>
+    apply succeedsWith_of_ok <;>
+    simp
+
+private theorem primType_eq_spec (leftPrim rightPrim : PrimType) :
+    SucceedsWith (PrimType.Insts.CoreCmpPartialEqPrimType.eq leftPrim rightPrim) fun eqFlag =>
+      eqFlag = true → leftPrim = rightPrim := by
+  cases leftPrim <;> cases rightPrim
+  all_goals
+    try (rename_i lKind rKind; cases lKind <;> cases rKind)
+  all_goals
+    simp [PrimType.Insts.CoreCmpPartialEqPrimType.eq, PrimType.read_discriminant,
+      IntKind.Insts.CoreCmpPartialEqIntKind.eq, IntKind.read_discriminant]
+  all_goals
+    apply succeedsWith_of_ok
+  all_goals
+    simp
+
+private theorem vec_extend_from_slice_coreTyId_succeeds
+    (destVec : alloc.vec.Vec CoreTyId) (sourceSlice : Slice CoreTyId) :
+    SucceedsWith
+      (alloc.vec.Vec.extend_from_slice CoreTyId.Insts.CoreCloneClone destVec sourceSlice)
+      fun extended => extended.val = destVec.val ++ sourceSlice.val := by
+  refine ⟨fun output eqExtend => ?_⟩
+  unfold alloc.vec.Vec.extend_from_slice at eqExtend
+  obtain ⟨extended, eqSeq, eqOut⟩ := rustm_std_bind_eq_ok eqExtend
+  have hEq : extended = output := ok_value_inj eqOut
+  subst hEq
+  have mapCloneEq :
+      ∀ (items : List CoreTyId),
+        items.mapM CoreTyId.Insts.CoreCloneClone.clone = ok items := by
+    intro items
+    induction items with
+    | nil => rfl
+    | cons headItem restItems inductiveHyp =>
+        simp [List.mapM_cons, CoreTyId.Insts.CoreCloneClone.clone,
+          bind_tc_ok, inductiveHyp, pure]
+  dsimp only [rust_primitives.sequence.seq_extend, CoreTyId.Insts.CoreCloneClone] at eqSeq
+  rw [mapCloneEq, RustM.match.ok] at eqSeq
+  dsimp only at eqSeq
+  split at eqSeq
+  · have hEq := ok_value_inj eqSeq
+    rw [← hEq]
+    exact slice_from_val _ _
+  · have hCheck := congrArg Option.ofRustM eqSeq
+    simp [Option.ofRustM, RustM.fail_eq_vis, RustM.match.vis, RustM.match.ok] at hCheck
+
+private theorem slice_get_range_zero_spec {Elem : Type _}
+    (sliceValue : Slice Elem) (endIdx : Std.Usize) :
+    SucceedsWith
+      (core.slice.Slice.get
+        (core.ops.range.RangeUsize.Insts.CoreSliceIndexSliceIndexSliceSlice Elem)
+        sliceValue { start := 0#usize, «end» := endIdx })
+      fun maybePrefix =>
+        match maybePrefix with
+        | none => sliceValue.val.length < endIdx.val
+        | some prefixSlice =>
+            endIdx.val ≤ sliceValue.val.length ∧
+            prefixSlice.val = sliceValue.val.take endIdx.val := by
+  refine ⟨fun output eqRange => ?_⟩
+  simp only [core.slice.Slice.get,
+    core.ops.range.RangeUsize.Insts.CoreSliceIndexSliceIndexSliceSlice.get,
+    rust_primitives.slice.slice_length, bind_ok] at eqRange
+  have hZeroLe : (0#usize) ≤ endIdx := by
+    change (0#usize).val ≤ endIdx.val
+    exact Nat.zero_le _
+  by_cases hLeLen : endIdx ≤ Slice.len sliceValue
+  · have hLeNat : endIdx.val ≤ sliceValue.val.length := by
+      simpa [Slice.len] using hLeLen
+    have hBounds : (0#usize).val ≤ endIdx.val ∧ endIdx.val ≤ sliceValue.val.length :=
+      ⟨Nat.zero_le _, hLeNat⟩
+    simp only [hZeroLe, hLeLen, ↓reduceIte,
+      rust_primitives.slice.slice_slice, Slice.subslice] at eqRange
+    split at eqRange
+    · simp only [bind_ok] at eqRange
+      have eqOut := ok_value_inj eqRange
+      rw [← eqOut]
+      refine ⟨hLeNat, ?_⟩
+      rw [slice_from_val]
+      have hZero : (0#usize).val = 0 := by decide
+      simp [List.slice, hZero]
+    · rename_i hNotBounds
+      exact False.elim (hNotBounds hBounds)
+  · have hGtNat : sliceValue.val.length < endIdx.val := by
+      have hNot : ¬ (endIdx.val ≤ sliceValue.val.length) := by
+        simpa [Slice.len] using hLeLen
+      omega
+    simp only [hZeroLe, hLeLen, ↓reduceIte] at eqRange
+    have eqOut : (none : Option (Slice Elem)) = output := ok_value_inj eqRange
+    rw [← eqOut]
+    exact hGtNat
+
+private theorem check_expr_list_step_sound
+    (typePool : CoreTyPool)
+    (exprPool : CoreExprPool)
+    (funcs : Slice CoreFuncSig)
+    (locals : Slice CoreTyId)
+    (loopCtx : core.option.Option LoopContext)
+    (exprs : Slice CoreExprId)
+    (expectedTys : Slice CoreTyId)
+    (startIndex : Std.Usize)
+    (concreteOnly : Bool)
+    (hElemSound : ∀ (exprId : CoreExprId), exprId ∈ exprs.val → ∀ (expectedTy : CoreTyId),
+      SucceedsWith
+        (check_core_expr typePool exprPool funcs locals loopCtx exprId expectedTy concreteOnly)
+        fun accepted =>
+          accepted = true →
+          CoreExprWellTyped typePool exprPool funcs.val locals.val loopCtx exprId expectedTy concreteOnly) :
+    SucceedsWith
+      (check_expr_list typePool exprPool funcs locals loopCtx exprs expectedTys startIndex concreteOnly)
+      fun accepted =>
+        accepted = true →
+        CheckExprListSpec typePool exprPool funcs.val locals.val loopCtx
+          exprs.val expectedTys.val startIndex.val concreteOnly := by
+  suffices ∀ (remaining : Nat) (curIdx : Std.Usize),
+      exprs.val.length - curIdx.val = remaining →
+      SucceedsWith
+        (check_expr_list typePool exprPool funcs locals loopCtx exprs expectedTys curIdx concreteOnly)
+        fun accepted =>
+          accepted = true →
+          CheckExprListSpec typePool exprPool funcs.val locals.val loopCtx
+            exprs.val expectedTys.val curIdx.val concreteOnly by
+    exact this (exprs.val.length - startIndex.val) startIndex rfl
+  intro remaining
+  induction remaining with
+  | zero =>
+      intro curIdx hRem
+      rw [check_expr_list]
+      apply succeedsWith_bind (slice_get_usize_spec exprs curIdx)
+      intro maybeExpr hGetExpr
+      cases maybeExpr with
+      | none =>
+          apply succeedsWith_of_ok
+          intro _ pos exprId hGe hAt
+          have hLt := list_index_lt_of_getElem?_some hAt
+          omega
+      | some _ =>
+          have hLt := list_index_lt_of_getElem?_some hGetExpr
+          omega
+  | succ prevRem inductiveHyp =>
+      intro curIdx hRem
+      rw [check_expr_list]
+      apply succeedsWith_bind (slice_get_usize_spec exprs curIdx)
+      intro maybeExpr hGetExpr
+      cases maybeExpr with
+      | none =>
+          apply succeedsWith_of_ok
+          intro _ pos exprId hGe hAt
+          have hLt := list_index_lt_of_getElem?_some hAt
+          have hGeLen := List.getElem?_eq_none_iff.mp hGetExpr
+          omega
+      | some headExpr =>
+          have hIdxLt : curIdx.val < exprs.val.length := list_index_lt_of_getElem?_some hGetExpr
+          have hNotMax : curIdx.val < Usize.max := lt_of_lt_of_le hIdxLt exprs.property
+          have hNextIdx : (UScalar.saturating_add curIdx 1#usize).val = curIdx.val + 1 :=
+            saturating_add_one_val curIdx hNotMax
+          apply succeedsWith_bind (slice_get_usize_spec expectedTys curIdx)
+          intro maybeTy hGetTy
+          cases maybeTy with
+          | none =>
+              apply succeedsWith_of_ok
+              intro hFalse; cases hFalse
+          | some headTy =>
+              have hHeadMem : headExpr ∈ exprs.val := List.mem_of_getElem? hGetExpr
+              apply succeedsWith_bind (hElemSound headExpr hHeadMem headTy)
+              intro headOk hHeadSpec
+              cases headOk with
+              | false =>
+                  simp only [Bool.false_eq_true, ↓reduceIte]
+                  apply succeedsWith_of_ok
+                  intro hFalse; cases hFalse
+              | true =>
+                  simp only [↓reduceIte, saturating_add_usize_eq, bind_ok]
+                  apply succeedsWith_mono (inductiveHyp (UScalar.saturating_add curIdx 1#usize) (by omega))
+                  intro restOk hRestSpec hTrue pos exprId hGe hAt
+                  by_cases hEqPos : pos = curIdx.val
+                  · subst hEqPos
+                    rw [hGetExpr] at hAt
+                    cases hAt
+                    exact ⟨headTy, hGetTy, hHeadSpec rfl⟩
+                  · exact hRestSpec hTrue pos exprId (by omega) hAt
+
+private theorem check_same_ty_list_step_sound
+    (typePool : CoreTyPool)
+    (exprPool : CoreExprPool)
+    (funcs : Slice CoreFuncSig)
+    (locals : Slice CoreTyId)
+    (loopCtx : core.option.Option LoopContext)
+    (exprs : Slice CoreExprId)
+    (expectedTy : CoreTyId)
+    (startIndex : Std.Usize)
+    (concreteOnly : Bool)
+    (hElemSound : ∀ (exprId : CoreExprId), exprId ∈ exprs.val →
+      SucceedsWith
+        (check_core_expr typePool exprPool funcs locals loopCtx exprId expectedTy concreteOnly)
+        fun accepted =>
+          accepted = true →
+          CoreExprWellTyped typePool exprPool funcs.val locals.val loopCtx exprId expectedTy concreteOnly) :
+    SucceedsWith
+      (check_same_ty_list typePool exprPool funcs locals loopCtx exprs expectedTy startIndex concreteOnly)
+      fun accepted =>
+        accepted = true →
+        CheckSameTyListSpec typePool exprPool funcs.val locals.val loopCtx
+          exprs.val expectedTy startIndex.val concreteOnly := by
+  suffices ∀ (remaining : Nat) (curIdx : Std.Usize),
+      exprs.val.length - curIdx.val = remaining →
+      SucceedsWith
+        (check_same_ty_list typePool exprPool funcs locals loopCtx exprs expectedTy curIdx concreteOnly)
+        fun accepted =>
+          accepted = true →
+          CheckSameTyListSpec typePool exprPool funcs.val locals.val loopCtx
+            exprs.val expectedTy curIdx.val concreteOnly by
+    exact this (exprs.val.length - startIndex.val) startIndex rfl
+  intro remaining
+  induction remaining with
+  | zero =>
+      intro curIdx hRem
+      rw [check_same_ty_list]
+      apply succeedsWith_bind (slice_get_usize_spec exprs curIdx)
+      intro maybeExpr hGetExpr
+      cases maybeExpr with
+      | none =>
+          apply succeedsWith_of_ok
+          intro _ pos exprId hGe hAt
+          have hLt := list_index_lt_of_getElem?_some hAt
+          omega
+      | some _ =>
+          have hLt := list_index_lt_of_getElem?_some hGetExpr
+          omega
+  | succ prevRem inductiveHyp =>
+      intro curIdx hRem
+      rw [check_same_ty_list]
+      apply succeedsWith_bind (slice_get_usize_spec exprs curIdx)
+      intro maybeExpr hGetExpr
+      cases maybeExpr with
+      | none =>
+          apply succeedsWith_of_ok
+          intro _ pos exprId hGe hAt
+          have hLt := list_index_lt_of_getElem?_some hAt
+          have hGeLen := List.getElem?_eq_none_iff.mp hGetExpr
+          omega
+      | some headExpr =>
+          have hIdxLt : curIdx.val < exprs.val.length := list_index_lt_of_getElem?_some hGetExpr
+          have hNotMax : curIdx.val < Usize.max := lt_of_lt_of_le hIdxLt exprs.property
+          have hNextIdx : (UScalar.saturating_add curIdx 1#usize).val = curIdx.val + 1 :=
+            saturating_add_one_val curIdx hNotMax
+          have hHeadMem : headExpr ∈ exprs.val := List.mem_of_getElem? hGetExpr
+          apply succeedsWith_bind (hElemSound headExpr hHeadMem)
+          intro headOk hHeadSpec
+          cases headOk with
+          | false =>
+              simp only [Bool.false_eq_true, ↓reduceIte]
+              apply succeedsWith_of_ok
+              intro hFalse; cases hFalse
+          | true =>
+              simp only [↓reduceIte, saturating_add_usize_eq, bind_ok]
+              apply succeedsWith_mono (inductiveHyp (UScalar.saturating_add curIdx 1#usize) (by omega))
+              intro restOk hRestSpec hTrue pos exprId hGe hAt
+              by_cases hEqPos : pos = curIdx.val
+              · subst hEqPos
+                rw [hGetExpr] at hAt
+                cases hAt
+                exact hHeadSpec rfl
+              · exact hRestSpec hTrue pos exprId (by omega) hAt
+
+/-- **Headline Core-Expression Type-Certificate Soundness Theorem** directly on the
+    Hax-extracted Rust `check_core_expr`: whenever it returns `ok true` on well-formed
+    type and expression pools, the expression satisfies `CoreExprWellTyped` across all
+    15 `CoreExprNode` variants (including concreteness, integer ranges, primitive ops,
+    effect-free lambda captures, direct/indirect calls, and `Loop`/`Continue`). -/
+theorem check_core_expr_sound
+    (typePool : CoreTyPool)
+    (tyPoolWF : WellFormedTyPool typePool)
+    (exprPool : CoreExprPool)
+    (exprPoolWF : WellFormedExprPool exprPool)
+    (funcs : Slice CoreFuncSig)
+    (locals : Slice CoreTyId)
+    (loopCtx : core.option.Option LoopContext)
+    (exprId : CoreExprId)
+    (expectedTy : CoreTyId)
+    (concreteOnly : Bool) :
+    SucceedsWith
+      (check_core_expr typePool exprPool funcs locals loopCtx exprId expectedTy concreteOnly)
+      fun accepted =>
+        accepted = true →
+        CoreExprWellTyped typePool exprPool funcs.val locals.val loopCtx exprId expectedTy concreteOnly := by
+  suffices ∀ (bound : Nat) (curLocals : Slice CoreTyId)
+      (curLoopCtx : core.option.Option LoopContext)
+      (curExprId : CoreExprId) (curExpectedTy : CoreTyId),
+      curExprId.val = bound →
+      SucceedsWith
+        (check_core_expr typePool exprPool funcs curLocals curLoopCtx curExprId curExpectedTy concreteOnly)
+        fun accepted =>
+          accepted = true →
+          CoreExprWellTyped typePool exprPool funcs.val curLocals.val curLoopCtx
+            curExprId curExpectedTy concreteOnly by
+    exact this exprId.val locals loopCtx exprId expectedTy rfl
+  intro bound
+  induction bound using Nat.strong_induction_on with
+  | h bound inductiveHyp =>
+      intro curLocals curLoopCtx curExprId curExpectedTy eqBound
+      rw [check_core_expr]
+      apply succeedsWith_bind (coreExprPool_get_spec exprPool curExprId)
+      intro maybeEntry hLookupExpr
+      cases maybeEntry with
+      | none =>
+          apply succeedsWith_of_ok
+          intro hFalse; cases hFalse
+      | some entry =>
+          dsimp only [CoreTyId.Insts.CoreCmpPartialEqCoreTyId.eq]
+          rw [bind_ok]
+          by_cases hTyEq : entry.ty = curExpectedTy
+          · simp only [hTyEq, decide_true, ↓reduceIte]
+            apply succeedsWith_bind (coreTyPool_get_spec typePool curExpectedTy)
+            intro maybeTyNode hLookupTyExp
+            cases maybeTyNode with
+            | none =>
+                apply succeedsWith_of_ok
+                intro hFalse; cases hFalse
+            | some tyNode =>
+                apply succeedsWith_bind (concrete_check_sound typePool tyPoolWF curExpectedTy concreteOnly)
+                intro concOk hConcSpec
+                cases concOk with
+                | false =>
+                    simp only [Bool.false_eq_true, ↓reduceIte]
+                    apply succeedsWith_of_ok
+                    intro hFalse; cases hFalse
+                | true =>
+                    simp only [↓reduceIte]
+                    have hConc : concreteOnly = true → IsConcreteType typePool curExpectedTy :=
+                      hConcSpec rfl
+                    have hChildren := exprPoolWF.childrenSmaller curExprId.val entry hLookupExpr
+                    cases hNode : entry.node with
+                    | Unit =>
+                        have hEntryEq : entry = { node := CoreExprNode.Unit, ty := curExpectedTy } := by
+                          cases entry; simp only [CoreExprEntry.mk.injEq]; exact ⟨hNode, hTyEq⟩
+                        rw [hEntryEq] at hLookupExpr
+                        cases tyNode with
+                        | Unit =>
+                            apply succeedsWith_of_ok
+                            intro _
+                            exact CoreExprWellTyped.unit hLookupExpr hLookupTyExp hConc
+                        | Prim _ | Array _ | Tuple _ | FnTy _ _ | Nominal _ | Ctx _ | Param _ =>
+                            apply succeedsWith_of_ok
+                            intro hFalse; cases hFalse
+                    | BoolLit flag =>
+                        have hEntryEq : entry = { node := CoreExprNode.BoolLit flag, ty := curExpectedTy } := by
+                          cases entry; simp only [CoreExprEntry.mk.injEq]; exact ⟨hNode, hTyEq⟩
+                        rw [hEntryEq] at hLookupExpr
+                        cases tyNode with
+                        | Prim pt =>
+                            cases pt with
+                            | Boolean =>
+                                apply succeedsWith_of_ok
+                                intro _
+                                exact CoreExprWellTyped.boolLit flag hLookupExpr hLookupTyExp hConc
+                            | Int _ | F32 | F64 | Char | Str | Template =>
+                                apply succeedsWith_of_ok
+                                intro hFalse; cases hFalse
+                        | Unit | Array _ | Tuple _ | FnTy _ _ | Nominal _ | Ctx _ | Param _ =>
+                            apply succeedsWith_of_ok
+                            intro hFalse; cases hFalse
+                    | IntLit lowWord highWord isNeg kind =>
+                        have hEntryEq : entry = { node := CoreExprNode.IntLit lowWord highWord isNeg kind, ty := curExpectedTy } := by
+                          cases entry; simp only [CoreExprEntry.mk.injEq]; exact ⟨hNode, hTyEq⟩
+                        rw [hEntryEq] at hLookupExpr
+                        cases tyNode with
+                        | Prim pt =>
+                            cases pt with
+                            | Int tyKind =>
+                                apply succeedsWith_bind (intKind_eq_spec tyKind kind)
+                                intro kindEq hKindEq
+                                cases kindEq with
+                                | false =>
+                                    simp only [Bool.false_eq_true, ↓reduceIte]
+                                    apply succeedsWith_of_ok
+                                    intro hFalse; cases hFalse
+                                | true =>
+                                    simp only [↓reduceIte]
+                                    have hEqK : tyKind = kind := hKindEq rfl
+                                    subst hEqK
+                                    apply succeedsWith_mono (int_fits_kind_iff_in_range lowWord highWord isNeg tyKind)
+                                    intro fits hFitsIff hTrue
+                                    exact CoreExprWellTyped.intLit lowWord highWord isNeg tyKind
+                                      hLookupExpr hLookupTyExp hConc (hFitsIff.mp hTrue)
+                            | Boolean | F32 | F64 | Char | Str | Template =>
+                                apply succeedsWith_of_ok
+                                intro hFalse; cases hFalse
+                        | Unit | Array _ | Tuple _ | FnTy _ _ | Nominal _ | Ctx _ | Param _ =>
+                            apply succeedsWith_of_ok
+                            intro hFalse; cases hFalse
+                    | Local localIdx =>
+                        have hEntryEq : entry = { node := CoreExprNode.Local localIdx, ty := curExpectedTy } := by
+                          cases entry; simp only [CoreExprEntry.mk.injEq]; exact ⟨hNode, hTyEq⟩
+                        rw [hEntryEq] at hLookupExpr
+                        apply succeedsWith_bind (slice_get_usize_spec curLocals localIdx)
+                        intro maybeLocalTy hGetLocal
+                        cases maybeLocalTy with
+                        | none =>
+                            apply succeedsWith_of_ok
+                            intro hFalse; cases hFalse
+                        | some localTy =>
+                            dsimp only [CoreTyId.Insts.CoreCmpPartialEqCoreTyId.eq]
+                            apply succeedsWith_of_ok
+                            intro hEqBool
+                            have hEqLocal : localTy = curExpectedTy := by
+                              simpa using hEqBool
+                            subst hEqLocal
+                            exact CoreExprWellTyped.localVar localIdx tyNode hLookupExpr hLookupTyExp hConc hGetLocal
+                    | Tuple elemExprs =>
+                        have hEntryEq : entry = { node := CoreExprNode.Tuple elemExprs, ty := curExpectedTy } := by
+                          cases entry; simp only [CoreExprEntry.mk.injEq]; exact ⟨hNode, hTyEq⟩
+                        rw [hEntryEq] at hLookupExpr
+                        rw [hNode] at hChildren
+                        cases tyNode with
+                        | Tuple elemTys =>
+                            simp only [alloc.vec.Vec.len, rust_primitives.sequence.seq_len, bind_ok]
+                            by_cases hLenEq : Slice.len elemExprs = Slice.len elemTys
+                            · have hListLenEq : elemExprs.val.length = elemTys.val.length := by
+                                have hVal := congrArg UScalar.val hLenEq
+                                simpa [Slice.len] using hVal
+                              simp only [hLenEq, ↓reduceIte, vec_deref_eq, bind_ok]
+                              apply succeedsWith_mono
+                                (check_expr_list_step_sound typePool exprPool funcs curLocals curLoopCtx
+                                  (vecAsSlice elemExprs) (vecAsSlice elemTys) 0#usize concreteOnly
+                                  (fun elemExpr hMem elemTy =>
+                                    inductiveHyp elemExpr.val (by rw [← eqBound]; exact hChildren elemExpr hMem)
+                                      curLocals curLoopCtx elemExpr elemTy rfl))
+                              intro listOk hListSpec hTrue
+                              refine CoreExprWellTyped.tuple elemExprs elemTys hLookupExpr hLookupTyExp
+                                hConc hListLenEq ?_
+                              intro pos elemExpr elemTy hAtExpr hAtTy
+                              obtain ⟨tyFound, hAtFound, hWT⟩ := hListSpec hTrue pos elemExpr (Nat.zero_le _) hAtExpr
+                              rw [vecAsSlice_val, hAtTy] at hAtFound
+                              cases hAtFound
+                              exact hWT
+                            · simp only [hLenEq, ↓reduceIte]
+                              apply succeedsWith_of_ok
+                              intro hFalse; cases hFalse
+                        | Unit | Prim _ | Array _ | FnTy _ _ | Nominal _ | Ctx _ | Param _ =>
+                            apply succeedsWith_of_ok
+                            intro hFalse; cases hFalse
+                    | TupleIndex baseExpr fieldIdx =>
+                        have hEntryEq : entry = { node := CoreExprNode.TupleIndex baseExpr fieldIdx, ty := curExpectedTy } := by
+                          cases entry; simp only [CoreExprEntry.mk.injEq]; exact ⟨hNode, hTyEq⟩
+                        rw [hEntryEq] at hLookupExpr
+                        rw [hNode] at hChildren
+                        apply succeedsWith_bind (coreExprPool_get_spec exprPool baseExpr)
+                        intro maybeBase hGetBase
+                        cases maybeBase with
+                        | none =>
+                            apply succeedsWith_of_ok
+                            intro hFalse; cases hFalse
+                        | some baseEntry =>
+                            apply succeedsWith_bind (coreTyPool_get_spec typePool baseEntry.ty)
+                            intro maybeBaseTy hGetBaseTy
+                            cases maybeBaseTy with
+                            | none =>
+                                apply succeedsWith_of_ok
+                                intro hFalse; cases hFalse
+                            | some baseTyNode =>
+                                cases baseTyNode with
+                                | Tuple elemTys =>
+                                    dsimp only
+                                    rw [vec_deref_eq, bind_ok]
+                                    apply succeedsWith_bind (slice_get_usize_spec (vecAsSlice elemTys) fieldIdx)
+                                    intro maybeFieldTy hGetField
+                                    cases maybeFieldTy with
+                                    | none =>
+                                        apply succeedsWith_of_ok
+                                        intro hFalse; cases hFalse
+                                    | some fieldTy =>
+                                        dsimp only [CoreTyId.Insts.CoreCmpPartialEqCoreTyId.eq]
+                                        rw [bind_ok]
+                                        by_cases hFieldEq : fieldTy = curExpectedTy
+                                        · subst hFieldEq
+                                          simp only [decide_true, ↓reduceIte]
+                                          have hBaseLt : baseExpr.val < bound := by rw [← eqBound]; exact hChildren
+                                          apply succeedsWith_mono
+                                            (inductiveHyp baseExpr.val hBaseLt curLocals curLoopCtx baseExpr baseEntry.ty rfl)
+                                          intro baseOk hBaseSpec hTrue
+                                          exact CoreExprWellTyped.tupleIndex baseExpr fieldIdx baseEntry elemTys tyNode
+                                            hLookupExpr hLookupTyExp hConc hGetBase hGetBaseTy
+                                            (by simpa [vecAsSlice_val] using hGetField) (hBaseSpec hTrue)
+                                        · simp only [hFieldEq, decide_false, Bool.false_eq_true, ↓reduceIte]
+                                          apply succeedsWith_of_ok
+                                          intro hFalse; cases hFalse
+                                | Unit | Prim _ | Array _ | FnTy _ _ | Nominal _ | Ctx _ | Param _ =>
+                                    apply succeedsWith_of_ok
+                                    intro hFalse; cases hFalse
+                    | If condExpr thenExpr elseExpr =>
+                        have hEntryEq : entry = { node := CoreExprNode.If condExpr thenExpr elseExpr, ty := curExpectedTy } := by
+                          cases entry; simp only [CoreExprEntry.mk.injEq]; exact ⟨hNode, hTyEq⟩
+                        rw [hEntryEq] at hLookupExpr
+                        rw [hNode] at hChildren
+                        apply succeedsWith_bind (coreExprPool_get_spec exprPool condExpr)
+                        intro maybeCond hGetCond
+                        cases maybeCond with
+                        | none =>
+                            apply succeedsWith_of_ok
+                            intro hFalse; cases hFalse
+                        | some condEntry =>
+                            apply succeedsWith_bind (coreTyPool_get_spec typePool condEntry.ty)
+                            intro maybeCondTy hGetCondTy
+                            cases maybeCondTy with
+                            | none =>
+                                apply succeedsWith_of_ok
+                                intro hFalse; cases hFalse
+                            | some condTyNode =>
+                                cases condTyNode with
+                                | Prim condPrim =>
+                                    cases condPrim with
+                                    | Boolean =>
+                                        have hCondLt : condExpr.val < bound := by rw [← eqBound]; exact hChildren.1
+                                        have hThenLt : thenExpr.val < bound := by rw [← eqBound]; exact hChildren.2.1
+                                        have hElseLt : elseExpr.val < bound := by rw [← eqBound]; exact hChildren.2.2
+                                        apply succeedsWith_bind
+                                          (inductiveHyp condExpr.val hCondLt curLocals curLoopCtx condExpr condEntry.ty rfl)
+                                        intro condOk hCondSpec
+                                        cases condOk with
+                                        | false =>
+                                            simp only [Bool.false_eq_true, ↓reduceIte]
+                                            apply succeedsWith_of_ok
+                                            intro hFalse; cases hFalse
+                                        | true =>
+                                            simp only [↓reduceIte]
+                                            apply succeedsWith_bind
+                                              (inductiveHyp thenExpr.val hThenLt curLocals curLoopCtx thenExpr curExpectedTy rfl)
+                                            intro thenOk hThenSpec
+                                            cases thenOk with
+                                            | false =>
+                                                simp only [Bool.false_eq_true, ↓reduceIte]
+                                                apply succeedsWith_of_ok
+                                                intro hFalse; cases hFalse
+                                            | true =>
+                                                simp only [↓reduceIte]
+                                                apply succeedsWith_mono
+                                                  (inductiveHyp elseExpr.val hElseLt curLocals curLoopCtx elseExpr curExpectedTy rfl)
+                                                intro elseOk hElseSpec hTrue
+                                                exact CoreExprWellTyped.ifExpr condExpr thenExpr elseExpr condEntry tyNode
+                                                  hLookupExpr hLookupTyExp hConc hGetCond hGetCondTy
+                                                  (hCondSpec rfl) (hThenSpec rfl) (hElseSpec hTrue)
+                                    | Int _ | F32 | F64 | Char | Str | Template =>
+                                        apply succeedsWith_of_ok
+                                        intro hFalse; cases hFalse
+                                | Unit | Array _ | Tuple _ | FnTy _ _ | Nominal _ | Ctx _ | Param _ =>
+                                    apply succeedsWith_of_ok
+                                    intro hFalse; cases hFalse
+                    | Let valueExpr bodyExpr =>
+                        have hEntryEq : entry = { node := CoreExprNode.Let valueExpr bodyExpr, ty := curExpectedTy } := by
+                          cases entry; simp only [CoreExprEntry.mk.injEq]; exact ⟨hNode, hTyEq⟩
+                        rw [hEntryEq] at hLookupExpr
+                        rw [hNode] at hChildren
+                        apply succeedsWith_bind (coreExprPool_get_spec exprPool valueExpr)
+                        intro maybeVal hGetVal
+                        cases maybeVal with
+                        | none =>
+                            apply succeedsWith_of_ok
+                            intro hFalse; cases hFalse
+                        | some valEntry =>
+                            have hValLt : valueExpr.val < bound := by rw [← eqBound]; exact hChildren.1
+                            have hBodyLt : bodyExpr.val < bound := by rw [← eqBound]; exact hChildren.2
+                            apply succeedsWith_bind
+                              (inductiveHyp valueExpr.val hValLt curLocals curLoopCtx valueExpr valEntry.ty rfl)
+                            intro valOk hValSpec
+                            cases valOk with
+                            | false =>
+                                simp only [Bool.false_eq_true, ↓reduceIte]
+                                apply succeedsWith_of_ok
+                                intro hFalse; cases hFalse
+                            | true =>
+                                simp only [↓reduceIte, core.slice.Slice.len, rust_primitives.slice.slice_length,
+                                  saturating_add_usize_eq, vec_with_capacity_eq, bind_ok]
+                                apply succeedsWith_bind
+                                  (vec_extend_from_slice_coreTyId_succeeds (emptyVec CoreTyId) curLocals)
+                                intro ext1 hExt1
+                                apply succeedsWith_bind (vec_push_succeeds ext1 valEntry.ty)
+                                intro ext2 hExt2
+                                rw [vec_deref_eq, bind_ok]
+                                apply succeedsWith_mono
+                                  (inductiveHyp bodyExpr.val hBodyLt (vecAsSlice ext2) curLoopCtx bodyExpr curExpectedTy rfl)
+                                intro bodyOk hBodySpec hTrue
+                                have hExtVal : (vecAsSlice ext2).val = curLocals.val ++ [valEntry.ty] := by
+                                  simp [vecAsSlice_val, hExt2, hExt1]
+                                have hBodyWT := hBodySpec hTrue
+                                rw [hExtVal] at hBodyWT
+                                exact CoreExprWellTyped.letExpr valueExpr bodyExpr valEntry tyNode
+                                  hLookupExpr hLookupTyExp hConc hGetVal (hValSpec rfl) hBodyWT
+                    | PrimBin op operandPrim lhsExpr rhsExpr =>
+                        have hEntryEq : entry = { node := CoreExprNode.PrimBin op operandPrim lhsExpr rhsExpr, ty := curExpectedTy } := by
+                          cases entry; simp only [CoreExprEntry.mk.injEq]; exact ⟨hNode, hTyEq⟩
+                        rw [hEntryEq] at hLookupExpr
+                        rw [hNode] at hChildren
+                        apply succeedsWith_bind (prim_binop_result_sound op operandPrim)
+                        intro maybeResPrim hBinValid
+                        cases maybeResPrim with
+                        | none =>
+                            apply succeedsWith_of_ok
+                            intro hFalse; cases hFalse
+                        | some resultPrim =>
+                            cases tyNode with
+                            | Prim expectedPrim =>
+                                apply succeedsWith_bind (primType_eq_spec expectedPrim resultPrim)
+                                intro primEq hPrimEq
+                                cases primEq with
+                                | false =>
+                                    simp only [Bool.false_eq_true, ↓reduceIte]
+                                    apply succeedsWith_of_ok
+                                    intro hFalse; cases hFalse
+                                | true =>
+                                    simp only [↓reduceIte]
+                                    have hEqP : expectedPrim = resultPrim := hPrimEq rfl
+                                    subst hEqP
+                                    apply succeedsWith_bind (coreExprPool_get_spec exprPool lhsExpr)
+                                    intro maybeLhs hGetLhs
+                                    cases maybeLhs with
+                                    | none =>
+                                        apply succeedsWith_of_ok
+                                        intro hFalse; cases hFalse
+                                    | some lhsEntry =>
+                                        apply succeedsWith_bind (coreTyPool_get_spec typePool lhsEntry.ty)
+                                        intro maybeLhsTy hGetLhsTy
+                                        cases maybeLhsTy with
+                                        | none =>
+                                            apply succeedsWith_of_ok
+                                            intro hFalse; cases hFalse
+                                        | some lhsTyNode =>
+                                            cases lhsTyNode with
+                                            | Prim lhsPrim =>
+                                                apply succeedsWith_bind (primType_eq_spec lhsPrim operandPrim)
+                                                intro lhsPrimEq hLhsPrimEq
+                                                cases lhsPrimEq with
+                                                | false =>
+                                                    simp only [Bool.false_eq_true, ↓reduceIte]
+                                                    apply succeedsWith_of_ok
+                                                    intro hFalse; cases hFalse
+                                                | true =>
+                                                    simp only [↓reduceIte]
+                                                    have hEqL : lhsPrim = operandPrim := hLhsPrimEq rfl
+                                                    subst hEqL
+                                                    have hLhsLt : lhsExpr.val < bound := by rw [← eqBound]; exact hChildren.1
+                                                    have hRhsLt : rhsExpr.val < bound := by rw [← eqBound]; exact hChildren.2
+                                                    apply succeedsWith_bind
+                                                      (inductiveHyp lhsExpr.val hLhsLt curLocals curLoopCtx lhsExpr lhsEntry.ty rfl)
+                                                    intro lhsOk hLhsSpec
+                                                    cases lhsOk with
+                                                    | false =>
+                                                        simp only [Bool.false_eq_true, ↓reduceIte]
+                                                        apply succeedsWith_of_ok
+                                                        intro hFalse; cases hFalse
+                                                    | true =>
+                                                        simp only [↓reduceIte]
+                                                        apply succeedsWith_mono
+                                                          (inductiveHyp rhsExpr.val hRhsLt curLocals curLoopCtx rhsExpr lhsEntry.ty rfl)
+                                                        intro rhsOk hRhsSpec hTrue
+                                                        exact CoreExprWellTyped.primBin op lhsPrim expectedPrim lhsExpr rhsExpr lhsEntry
+                                                          hLookupExpr hLookupTyExp hConc hBinValid hGetLhs hGetLhsTy
+                                                          (hLhsSpec rfl) (hRhsSpec hTrue)
+                                            | Unit | Array _ | Tuple _ | FnTy _ _ | Nominal _ | Ctx _ | Param _ =>
+                                                apply succeedsWith_of_ok
+                                                intro hFalse; cases hFalse
+                            | Unit | Array _ | Tuple _ | FnTy _ _ | Nominal _ | Ctx _ | Param _ =>
+                                apply succeedsWith_of_ok
+                                intro hFalse; cases hFalse
+                    | PrimUn op operandPrim argExpr =>
+                        have hEntryEq : entry = { node := CoreExprNode.PrimUn op operandPrim argExpr, ty := curExpectedTy } := by
+                          cases entry; simp only [CoreExprEntry.mk.injEq]; exact ⟨hNode, hTyEq⟩
+                        rw [hEntryEq] at hLookupExpr
+                        rw [hNode] at hChildren
+                        apply succeedsWith_bind (prim_unop_result_sound op operandPrim)
+                        intro maybeResPrim hUnValid
+                        cases maybeResPrim with
+                        | none =>
+                            apply succeedsWith_of_ok
+                            intro hFalse; cases hFalse
+                        | some resultPrim =>
+                            cases tyNode with
+                            | Prim expectedPrim =>
+                                apply succeedsWith_bind (primType_eq_spec expectedPrim resultPrim)
+                                intro primEq hPrimEq
+                                cases primEq with
+                                | false =>
+                                    simp only [Bool.false_eq_true, ↓reduceIte]
+                                    apply succeedsWith_of_ok
+                                    intro hFalse; cases hFalse
+                                | true =>
+                                    simp only [↓reduceIte]
+                                    have hEqP : expectedPrim = resultPrim := hPrimEq rfl
+                                    subst hEqP
+                                    apply succeedsWith_bind (coreExprPool_get_spec exprPool argExpr)
+                                    intro maybeArg hGetArg
+                                    cases maybeArg with
+                                    | none =>
+                                        apply succeedsWith_of_ok
+                                        intro hFalse; cases hFalse
+                                    | some argEntry =>
+                                        apply succeedsWith_bind (coreTyPool_get_spec typePool argEntry.ty)
+                                        intro maybeArgTy hGetArgTy
+                                        cases maybeArgTy with
+                                        | none =>
+                                            apply succeedsWith_of_ok
+                                            intro hFalse; cases hFalse
+                                        | some argTyNode =>
+                                            cases argTyNode with
+                                            | Prim argPrim =>
+                                                apply succeedsWith_bind (primType_eq_spec argPrim operandPrim)
+                                                intro argPrimEq hArgPrimEq
+                                                cases argPrimEq with
+                                                | false =>
+                                                    simp only [Bool.false_eq_true, ↓reduceIte]
+                                                    apply succeedsWith_of_ok
+                                                    intro hFalse; cases hFalse
+                                                | true =>
+                                                    simp only [↓reduceIte]
+                                                    have hEqA : argPrim = operandPrim := hArgPrimEq rfl
+                                                    subst hEqA
+                                                    have hArgLt : argExpr.val < bound := by rw [← eqBound]; exact hChildren
+                                                    apply succeedsWith_mono
+                                                      (inductiveHyp argExpr.val hArgLt curLocals curLoopCtx argExpr argEntry.ty rfl)
+                                                    intro argOk hArgSpec hTrue
+                                                    exact CoreExprWellTyped.primUn op argPrim expectedPrim argExpr argEntry
+                                                      hLookupExpr hLookupTyExp hConc hUnValid hGetArg hGetArgTy
+                                                      (hArgSpec hTrue)
+                                            | Unit | Array _ | Tuple _ | FnTy _ _ | Nominal _ | Ctx _ | Param _ =>
+                                                apply succeedsWith_of_ok
+                                                intro hFalse; cases hFalse
+                            | Unit | Array _ | Tuple _ | FnTy _ _ | Nominal _ | Ctx _ | Param _ =>
+                                apply succeedsWith_of_ok
+                                intro hFalse; cases hFalse
+                    | Lambda paramTy retTy captures bodyExpr =>
+                        have hEntryEq : entry = { node := CoreExprNode.Lambda paramTy retTy captures bodyExpr, ty := curExpectedTy } := by
+                          cases entry; simp only [CoreExprEntry.mk.injEq]; exact ⟨hNode, hTyEq⟩
+                        rw [hEntryEq] at hLookupExpr
+                        rw [hNode] at hChildren
+                        cases tyNode with
+                        | FnTy fnParams fnRet =>
+                            simp only [alloc.vec.Vec.len, rust_primitives.sequence.seq_len, bind_ok]
+                            by_cases hCond : Slice.len fnParams = 1#usize ∧ fnRet = retTy
+                            · rcases hCond with ⟨hLen1, hRetEq⟩
+                              subst hRetEq
+                              have hListLen1 : fnParams.val.length = 1 := by
+                                have hVal := congrArg UScalar.val hLen1
+                                have hOne : (1#usize).val = 1 := by decide
+                                simpa [Slice.len, hOne] using hVal
+                              simp only [hLen1, decide_true, Bool.and_self, ↓reduceIte, vec_deref_eq, bind_ok]
+                              apply succeedsWith_bind (slice_first_spec (vecAsSlice fnParams))
+                              intro maybeFirst hFirst
+                              cases maybeFirst with
+                              | none =>
+                                  apply succeedsWith_of_ok
+                                  intro hFalse; cases hFalse
+                              | some firstParam =>
+                                  by_cases hFirstEq : firstParam = paramTy
+                                  · subst hFirstEq
+                                    simp only [decide_true, ↓reduceIte]
+                                    obtain ⟨tailParams, hParamsEq⟩ := hFirst
+                                    rw [vecAsSlice_val] at hParamsEq
+                                    have hTailNil : tailParams = [] := by
+                                      rw [hParamsEq] at hListLen1
+                                      simpa using hListLen1
+                                    have hParamsSingleton : fnParams.val = [firstParam] := by
+                                      simpa [hTailNil] using hParamsEq
+                                    apply succeedsWith_bind
+                                      (check_lambda_captures_sound typePool tyPoolWF curLocals (vecAsSlice captures))
+                                    intro capOk hCapSpec
+                                    cases capOk with
+                                    | false =>
+                                        simp only [Bool.false_eq_true, ↓reduceIte]
+                                        apply succeedsWith_of_ok
+                                        intro hFalse; cases hFalse
+                                    | true =>
+                                        simp only [↓reduceIte, core.slice.Slice.len, rust_primitives.slice.slice_length,
+                                          saturating_add_usize_eq, vec_with_capacity_eq, bind_ok]
+                                        apply succeedsWith_bind
+                                          (vec_extend_from_slice_coreTyId_succeeds (emptyVec CoreTyId) curLocals)
+                                        intro ext1 hExt1
+                                        apply succeedsWith_bind (vec_push_succeeds ext1 firstParam)
+                                        intro ext2 hExt2
+                                        have hBodyLt : bodyExpr.val < bound := by rw [← eqBound]; exact hChildren
+                                        apply succeedsWith_mono
+                                          (inductiveHyp bodyExpr.val hBodyLt (vecAsSlice ext2)
+                                            core.option.Option.None bodyExpr fnRet rfl)
+                                        intro bodyOk hBodySpec hTrue
+                                        have hExtVal : (vecAsSlice ext2).val = curLocals.val ++ [firstParam] := by
+                                          simp [vecAsSlice_val, hExt2, hExt1]
+                                        have hBodyWT := hBodySpec hTrue
+                                        rw [hExtVal] at hBodyWT
+                                        exact CoreExprWellTyped.lambda firstParam fnRet captures bodyExpr fnParams
+                                          hLookupExpr hLookupTyExp hConc hParamsSingleton
+                                          (by simpa [vecAsSlice_val] using hCapSpec rfl) hBodyWT
+                                  · simp only [hFirstEq, decide_false, Bool.false_eq_true, ↓reduceIte]
+                                    apply succeedsWith_of_ok
+                                    intro hFalse; cases hFalse
+                            · have hCondFalse : ((decide (Slice.len fnParams = 1#usize)) && (decide (fnRet = retTy))) = false := by
+                                cases h1 : decide (Slice.len fnParams = 1#usize) <;>
+                                cases h2 : decide (fnRet = retTy) <;>
+                                simp_all
+                              simp only [hCondFalse, Bool.false_eq_true, ↓reduceIte]
+                              apply succeedsWith_of_ok
+                              intro hFalse; cases hFalse
+                        | Unit | Prim _ | Array _ | Tuple _ | Nominal _ | Ctx _ | Param _ =>
+                            apply succeedsWith_of_ok
+                            intro hFalse; cases hFalse
+                    | CallValue calleeExpr argExpr =>
+                        have hEntryEq : entry = { node := CoreExprNode.CallValue calleeExpr argExpr, ty := curExpectedTy } := by
+                          cases entry; simp only [CoreExprEntry.mk.injEq]; exact ⟨hNode, hTyEq⟩
+                        rw [hEntryEq] at hLookupExpr
+                        rw [hNode] at hChildren
+                        apply succeedsWith_bind (coreExprPool_get_spec exprPool calleeExpr)
+                        intro maybeCallee hGetCallee
+                        cases maybeCallee with
+                        | none =>
+                            apply succeedsWith_of_ok
+                            intro hFalse; cases hFalse
+                        | some calleeEntry =>
+                            apply succeedsWith_bind (coreTyPool_get_spec typePool calleeEntry.ty)
+                            intro maybeCalleeTy hGetCalleeTy
+                            cases maybeCalleeTy with
+                            | none =>
+                                apply succeedsWith_of_ok
+                                intro hFalse; cases hFalse
+                            | some calleeTyNode =>
+                                cases calleeTyNode with
+                                | FnTy fnParams fnRet =>
+                                    simp only [alloc.vec.Vec.len, rust_primitives.sequence.seq_len, bind_ok]
+                                    by_cases hCond : Slice.len fnParams = 1#usize ∧ fnRet = curExpectedTy
+                                    · rcases hCond with ⟨hLen1, hRetEq⟩
+                                      subst hRetEq
+                                      have hListLen1 : fnParams.val.length = 1 := by
+                                        have hVal := congrArg UScalar.val hLen1
+                                        have hOne : (1#usize).val = 1 := by decide
+                                        simpa [Slice.len, hOne] using hVal
+                                      simp only [hLen1, decide_true, Bool.and_self, ↓reduceIte, vec_deref_eq, bind_ok]
+                                      apply succeedsWith_bind (slice_first_spec (vecAsSlice fnParams))
+                                      intro maybeFirst hFirst
+                                      cases maybeFirst with
+                                      | none =>
+                                          apply succeedsWith_of_ok
+                                          intro hFalse; cases hFalse
+                                      | some paramTy =>
+                                          obtain ⟨tailParams, hParamsEq⟩ := hFirst
+                                          rw [vecAsSlice_val] at hParamsEq
+                                          have hTailNil : tailParams = [] := by
+                                            rw [hParamsEq] at hListLen1
+                                            simpa using hListLen1
+                                          have hParamsSingleton : fnParams.val = [paramTy] := by
+                                            simpa [hTailNil] using hParamsEq
+                                          have hCalleeLt : calleeExpr.val < bound := by rw [← eqBound]; exact hChildren.1
+                                          have hArgLt : argExpr.val < bound := by rw [← eqBound]; exact hChildren.2
+                                          apply succeedsWith_bind
+                                            (inductiveHyp calleeExpr.val hCalleeLt curLocals curLoopCtx calleeExpr calleeEntry.ty rfl)
+                                          intro calleeOk hCalleeSpec
+                                          cases calleeOk with
+                                          | false =>
+                                              simp only [Bool.false_eq_true, ↓reduceIte]
+                                              apply succeedsWith_of_ok
+                                              intro hFalse; cases hFalse
+                                          | true =>
+                                              simp only [↓reduceIte]
+                                              apply succeedsWith_mono
+                                                (inductiveHyp argExpr.val hArgLt curLocals curLoopCtx argExpr paramTy rfl)
+                                              intro argOk hArgSpec hTrue
+                                              exact CoreExprWellTyped.callValue calleeExpr argExpr calleeEntry fnParams paramTy tyNode
+                                                hLookupExpr hLookupTyExp hConc hGetCallee hGetCalleeTy
+                                                hParamsSingleton (hCalleeSpec rfl) (hArgSpec hTrue)
+                                    · have hCondFalse : ((decide (Slice.len fnParams = 1#usize)) && (decide (fnRet = curExpectedTy))) = false := by
+                                        cases h1 : decide (Slice.len fnParams = 1#usize) <;>
+                                        cases h2 : decide (fnRet = curExpectedTy) <;>
+                                        simp_all
+                                      simp only [hCondFalse, Bool.false_eq_true, ↓reduceIte]
+                                      apply succeedsWith_of_ok
+                                      intro hFalse; cases hFalse
+                                | Unit | Prim _ | Array _ | Tuple _ | Nominal _ | Ctx _ | Param _ =>
+                                    apply succeedsWith_of_ok
+                                    intro hFalse; cases hFalse
+                    | CallFunc funcIdx args =>
+                        have hEntryEq : entry = { node := CoreExprNode.CallFunc funcIdx args, ty := curExpectedTy } := by
+                          cases entry; simp only [CoreExprEntry.mk.injEq]; exact ⟨hNode, hTyEq⟩
+                        rw [hEntryEq] at hLookupExpr
+                        rw [hNode] at hChildren
+                        apply succeedsWith_bind (slice_get_usize_spec funcs funcIdx)
+                        intro maybeSig hGetSig
+                        cases maybeSig with
+                        | none =>
+                            apply succeedsWith_of_ok
+                            intro hFalse; cases hFalse
+                        | some sig =>
+                            simp only [alloc.vec.Vec.len, rust_primitives.sequence.seq_len, bind_ok]
+                            by_cases hCond : sig.ret = curExpectedTy ∧ Slice.len sig.params = Slice.len args
+                            · rcases hCond with ⟨hRetEq, hLenEq⟩
+                              have hListLenEq : sig.params.val.length = args.val.length := by
+                                have hVal := congrArg UScalar.val hLenEq
+                                simpa [Slice.len] using hVal
+                              simp only [hRetEq, hLenEq, decide_true, Bool.and_self, ↓reduceIte, vec_deref_eq, bind_ok]
+                              apply succeedsWith_mono
+                                (check_expr_list_step_sound typePool exprPool funcs curLocals curLoopCtx
+                                  (vecAsSlice args) (vecAsSlice sig.params) 0#usize concreteOnly
+                                  (fun argExpr hMem paramTy =>
+                                    inductiveHyp argExpr.val (by rw [← eqBound]; exact hChildren argExpr hMem)
+                                      curLocals curLoopCtx argExpr paramTy rfl))
+                              intro listOk hListSpec hTrue
+                              refine CoreExprWellTyped.callFunc funcIdx args sig tyNode
+                                hLookupExpr hLookupTyExp hConc hGetSig hRetEq hListLenEq ?_
+                              intro pos argExpr paramTy hAtArg hAtParam
+                              obtain ⟨tyFound, hAtFound, hWT⟩ := hListSpec hTrue pos argExpr (Nat.zero_le _) hAtArg
+                              rw [vecAsSlice_val, hAtParam] at hAtFound
+                              cases hAtFound
+                              exact hWT
+                            · have hCondFalse : ((decide (sig.ret = curExpectedTy)) && (decide (Slice.len sig.params = Slice.len args))) = false := by
+                                cases h1 : decide (sig.ret = curExpectedTy) <;>
+                                cases h2 : decide (Slice.len sig.params = Slice.len args) <;>
+                                simp_all
+                              simp only [hCondFalse, Bool.false_eq_true, ↓reduceIte]
+                              apply succeedsWith_of_ok
+                              intro hFalse; cases hFalse
+                    | Loop entries =>
+                        have hEntryEq : entry = { node := CoreExprNode.Loop entries, ty := curExpectedTy } := by
+                          cases entry; simp only [CoreExprEntry.mk.injEq]; exact ⟨hNode, hTyEq⟩
+                        rw [hEntryEq] at hLookupExpr
+                        rw [hNode] at hChildren
+                        simp only [alloc.vec.Vec.is_empty, alloc.vec.Vec.len,
+                          rust_primitives.sequence.seq_len, core.slice.Slice.len,
+                          rust_primitives.slice.slice_length, bind_ok]
+                        by_cases hEmpty : Slice.len entries = 0#usize
+                        · simp only [hEmpty, decide_true, ↓reduceIte]
+                          apply succeedsWith_of_ok
+                          intro hFalse; cases hFalse
+                        · have hNonEmpty : entries.val ≠ [] := by
+                            intro hNil
+                            apply hEmpty
+                            apply UScalar.eq_of_val_eq
+                            simp [Slice.len, hNil]
+                          simp only [hEmpty, decide_false, Bool.false_eq_true, ↓reduceIte,
+                            vec_deref_eq, bind_ok]
+                          let nextCtx : LoopContext :=
+                            { entry_count := Slice.len entries, param_count := Slice.len curLocals }
+                          apply succeedsWith_mono
+                            (check_same_ty_list_step_sound typePool exprPool funcs curLocals
+                              (core.option.Option.Some nextCtx) (vecAsSlice entries) curExpectedTy 0#usize concreteOnly
+                              (fun entryExpr hMem =>
+                                inductiveHyp entryExpr.val (by rw [← eqBound]; exact hChildren entryExpr hMem)
+                                  curLocals (core.option.Option.Some nextCtx) entryExpr curExpectedTy rfl))
+                          intro listOk hListSpec hTrue
+                          refine CoreExprWellTyped.loopExpr entries nextCtx tyNode
+                            hLookupExpr hLookupTyExp hConc hNonEmpty (by simp [nextCtx, Slice.len])
+                            (by simp [nextCtx, Slice.len]) ?_
+                          intro pos entryExpr hAtEntry
+                          exact hListSpec hTrue pos entryExpr (Nat.zero_le _) hAtEntry
+                    | Continue targetFunc targetEntry args =>
+                        have hEntryEq : entry = { node := CoreExprNode.Continue targetFunc targetEntry args, ty := curExpectedTy } := by
+                          cases entry; simp only [CoreExprEntry.mk.injEq]; exact ⟨hNode, hTyEq⟩
+                        rw [hEntryEq] at hLookupExpr
+                        rw [hNode] at hChildren
+                        cases targetFunc with
+                        | none =>
+                            cases curLoopCtx with
+                            | none =>
+                                apply succeedsWith_of_ok
+                                intro hFalse; cases hFalse
+                            | some ctx =>
+                                apply succeedsWith_bind (slice_get_range_zero_spec curLocals ctx.param_count)
+                                intro maybeParamSlice hRangeSpec
+                                cases maybeParamSlice with
+                                | none =>
+                                    apply succeedsWith_of_ok
+                                    intro hFalse; cases hFalse
+                                | some paramSlice =>
+                                    rcases hRangeSpec with ⟨hParamLe, hParamTake⟩
+                                    simp only [core.slice.Slice.len, rust_primitives.slice.slice_length,
+                                      alloc.vec.Vec.len, rust_primitives.sequence.seq_len, bind_ok]
+                                    by_cases hCond : targetEntry < ctx.entry_count ∧ Slice.len paramSlice = Slice.len args
+                                    · rcases hCond with ⟨hEntryLt, hLenEq⟩
+                                      have hEntryLtVal : targetEntry.val < ctx.entry_count.val := hEntryLt
+                                      have hListLenEq : (curLocals.val.take ctx.param_count.val).length = args.val.length := by
+                                        have hVal := congrArg UScalar.val hLenEq
+                                        rw [← hParamTake]
+                                        simpa [Slice.len] using hVal
+                                      simp only [hEntryLt, hLenEq, decide_true, Bool.and_self, ↓reduceIte,
+                                        vec_deref_eq, bind_ok]
+                                      apply succeedsWith_mono
+                                        (check_expr_list_step_sound typePool exprPool funcs curLocals
+                                          (core.option.Option.Some ctx) (vecAsSlice args) paramSlice 0#usize concreteOnly
+                                          (fun argExpr hMem paramTy =>
+                                            inductiveHyp argExpr.val (by rw [← eqBound]; exact hChildren argExpr hMem)
+                                              curLocals (core.option.Option.Some ctx) argExpr paramTy rfl))
+                                      intro listOk hListSpec hTrue
+                                      refine CoreExprWellTyped.continueLocal ctx targetEntry args tyNode
+                                        hLookupExpr hLookupTyExp hConc hParamLe hEntryLtVal hListLenEq ?_
+                                      intro pos argExpr paramTy hAtArg hAtParam
+                                      obtain ⟨tyFound, hAtFound, hWT⟩ := hListSpec hTrue pos argExpr (Nat.zero_le _) hAtArg
+                                      rw [hParamTake, hAtParam] at hAtFound
+                                      cases hAtFound
+                                      exact hWT
+                                    · have hCondFalse : ((decide (targetEntry < ctx.entry_count)) && (decide (Slice.len paramSlice = Slice.len args))) = false := by
+                                        cases h1 : decide (targetEntry < ctx.entry_count) <;>
+                                        cases h2 : decide (Slice.len paramSlice = Slice.len args) <;>
+                                        simp_all
+                                      simp only [hCondFalse, Bool.false_eq_true, ↓reduceIte]
+                                      apply succeedsWith_of_ok
+                                      intro hFalse; cases hFalse
+                        | some funcIdx =>
+                            apply succeedsWith_bind (slice_get_usize_spec funcs funcIdx)
+                            intro maybeSig hGetSig
+                            cases maybeSig with
+                            | none =>
+                                apply succeedsWith_of_ok
+                                intro hFalse; cases hFalse
+                            | some sig =>
+                                simp only [alloc.vec.Vec.len, rust_primitives.sequence.seq_len, bind_ok]
+                                by_cases hCond : sig.ret = curExpectedTy ∧ targetEntry < sig.loop_entries ∧ Slice.len sig.params = Slice.len args
+                                · rcases hCond with ⟨hRetEq, hEntryLt, hLenEq⟩
+                                  have hEntryLtVal : targetEntry.val < sig.loop_entries.val := hEntryLt
+                                  have hListLenEq : sig.params.val.length = args.val.length := by
+                                    have hVal := congrArg UScalar.val hLenEq
+                                    simpa [Slice.len] using hVal
+                                  simp only [hRetEq, hEntryLt, hLenEq, decide_true, Bool.and_self, ↓reduceIte,
+                                    vec_deref_eq, bind_ok]
+                                  apply succeedsWith_mono
+                                    (check_expr_list_step_sound typePool exprPool funcs curLocals curLoopCtx
+                                      (vecAsSlice args) (vecAsSlice sig.params) 0#usize concreteOnly
+                                      (fun argExpr hMem paramTy =>
+                                        inductiveHyp argExpr.val (by rw [← eqBound]; exact hChildren argExpr hMem)
+                                          curLocals curLoopCtx argExpr paramTy rfl))
+                                  intro listOk hListSpec hTrue
+                                  refine CoreExprWellTyped.continueFunc funcIdx targetEntry args sig tyNode
+                                    hLookupExpr hLookupTyExp hConc hGetSig hRetEq hEntryLtVal hListLenEq ?_
+                                  intro pos argExpr paramTy hAtArg hAtParam
+                                  obtain ⟨tyFound, hAtFound, hWT⟩ := hListSpec hTrue pos argExpr (Nat.zero_le _) hAtArg
+                                  rw [vecAsSlice_val, hAtParam] at hAtFound
+                                  cases hAtFound
+                                  exact hWT
+                                · have hCondFalse : (((decide (sig.ret = curExpectedTy)) && (decide (targetEntry < sig.loop_entries))) && (decide (Slice.len sig.params = Slice.len args))) = false := by
+                                    cases h1 : decide (sig.ret = curExpectedTy) <;>
+                                    cases h2 : decide (targetEntry < sig.loop_entries) <;>
+                                    cases h3 : decide (Slice.len sig.params = Slice.len args) <;>
+                                    simp_all
+                                  simp only [hCondFalse, Bool.false_eq_true, ↓reduceIte]
+                                  apply succeedsWith_of_ok
+                                  intro hFalse; cases hFalse
+          · simp only [hTyEq, decide_false, Bool.false_eq_true, ↓reduceIte]
+            apply succeedsWith_of_ok
+            intro hFalse; cases hFalse
+
+/-- Soundness of Hax-extracted `check_expr_list`: whenever it returns `ok true`,
+    every expression at index `≥ startIndex` has a matching expected type and
+    satisfies `CoreExprWellTyped`. -/
+theorem check_expr_list_sound
+    (typePool : CoreTyPool)
+    (tyPoolWF : WellFormedTyPool typePool)
+    (exprPool : CoreExprPool)
+    (exprPoolWF : WellFormedExprPool exprPool)
+    (funcs : Slice CoreFuncSig)
+    (locals : Slice CoreTyId)
+    (loopCtx : core.option.Option LoopContext)
+    (exprs : Slice CoreExprId)
+    (expectedTys : Slice CoreTyId)
+    (startIndex : Std.Usize)
+    (concreteOnly : Bool) :
+    SucceedsWith
+      (check_expr_list typePool exprPool funcs locals loopCtx exprs expectedTys startIndex concreteOnly)
+      fun accepted =>
+        accepted = true →
+        CheckExprListSpec typePool exprPool funcs.val locals.val loopCtx
+          exprs.val expectedTys.val startIndex.val concreteOnly :=
+  check_expr_list_step_sound typePool exprPool funcs locals loopCtx exprs expectedTys startIndex concreteOnly
+    (fun exprId _ expectedTy =>
+      check_core_expr_sound typePool tyPoolWF exprPool exprPoolWF funcs locals loopCtx exprId expectedTy concreteOnly)
+
+/-- Soundness of Hax-extracted `check_same_ty_list`: whenever it returns `ok true`,
+    every expression at index `≥ startIndex` satisfies `CoreExprWellTyped` at `expectedTy`. -/
+theorem check_same_ty_list_sound
+    (typePool : CoreTyPool)
+    (tyPoolWF : WellFormedTyPool typePool)
+    (exprPool : CoreExprPool)
+    (exprPoolWF : WellFormedExprPool exprPool)
+    (funcs : Slice CoreFuncSig)
+    (locals : Slice CoreTyId)
+    (loopCtx : core.option.Option LoopContext)
+    (exprs : Slice CoreExprId)
+    (expectedTy : CoreTyId)
+    (startIndex : Std.Usize)
+    (concreteOnly : Bool) :
+    SucceedsWith
+      (check_same_ty_list typePool exprPool funcs locals loopCtx exprs expectedTy startIndex concreteOnly)
+      fun accepted =>
+        accepted = true →
+        CheckSameTyListSpec typePool exprPool funcs.val locals.val loopCtx
+          exprs.val expectedTy startIndex.val concreteOnly :=
+  check_same_ty_list_step_sound typePool exprPool funcs locals loopCtx exprs expectedTy startIndex concreteOnly
+    (fun exprId _ =>
+      check_core_expr_sound typePool tyPoolWF exprPool exprPoolWF funcs locals loopCtx exprId expectedTy concreteOnly)
 
 /-! ## Section 4: First-Principles Core Type Safety (`core_progress`, `core_preservation`, `checked_never_stuck`) -/
 

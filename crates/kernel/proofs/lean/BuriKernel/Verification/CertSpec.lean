@@ -6,9 +6,13 @@ import BuriKernel.Extraction
 This file states the mathematical definitions for `buri_kernel::cert`:
 1. Exact mathematical integer bounds for every Buri integer width (`IntKindRange`).
 2. Declarative primitive binary and unary operator typing (`PrimBinOpValid`, `PrimUnOpValid`).
-3. Concrete-type and effect-freedom predicates over a `CoreTyPool` (`IsConcreteType`, `TypeEffectFree`,
-   `CapturesAreEffectFree`).
-4. First-principles core calculus (`CoreType`, `CoreTerm`), typing judgment (`CoreTermHasType`),
+3. Concrete-type and effect-freedom predicates over a `CoreTyPool` (`WellFormedTyPool`,
+   `IsConcreteType`, `TypeEffectFree`, `CapturesAreEffectFree`, `AllConcreteTysSpec`,
+   `AnyMayCarryEffectSpec`).
+4. Acyclic expression-pool invariant (`WellFormedExprPool`) and full declarative
+   well-typedness judgment (`CoreExprWellTyped`, `CheckExprListSpec`, `CheckSameTyListSpec`)
+   covering all 15 `CoreExprNode` variants.
+5. First-principles core calculus (`CoreType`, `CoreTerm`), typing judgment (`CoreTermHasType`),
    call-by-value small-step operational semantics (`CoreStep`, `CoreSteps`), and purity/effect
    isolation (`CoreTypeIsEffectFree`).
 
@@ -169,6 +173,297 @@ def CapturesAreEffectFree
     ∃ (localType : CoreTyId),
       locals[capturedLocal.val]? = some localType ∧
       TypeEffectFree typePool localType
+
+/-- Every child type handle stored inside `node` has index strictly less than `bound`. -/
+def TyNodeChildrenLt (bound : Nat) (node : CoreTyNode) : Prop :=
+  match node with
+  | .Array elemType => elemType.val < bound
+  | .Tuple elemTypes =>
+      ∀ (elemType : CoreTyId), elemType ∈ elemTypes.val → elemType.val < bound
+  | .FnTy paramTypes returnType =>
+      (∀ (paramType : CoreTyId), paramType ∈ paramTypes.val → paramType.val < bound) ∧
+      returnType.val < bound
+  | _ => True
+
+/-- Every type handle in `typeList` at index `≥ startIndex` satisfies `IsConcreteType`. -/
+def AllConcreteTysSpec
+    (typePool : CoreTyPool)
+    (typeList : List CoreTyId)
+    (startIndex : Nat) : Prop :=
+  ∀ (pos : Nat) (tyId : CoreTyId),
+    startIndex ≤ pos →
+    typeList[pos]? = some tyId →
+    IsConcreteType typePool tyId
+
+/-- Every type handle in `typeList` at index `≥ startIndex` satisfies `TypeEffectFree`. -/
+def AnyMayCarryEffectSpec
+    (typePool : CoreTyPool)
+    (typeList : List CoreTyId)
+    (startIndex : Nat) : Prop :=
+  ∀ (pos : Nat) (tyId : CoreTyId),
+    startIndex ≤ pos →
+    typeList[pos]? = some tyId →
+    TypeEffectFree typePool tyId
+
+/-! ## Section 3b: Core Expression Pool Invariants and Well-Typedness Judgment -/
+
+/-- Every child expression handle stored inside `node` has index strictly less than `bound`. -/
+def ExprNodeChildrenLt (bound : Nat) (node : CoreExprNode) : Prop :=
+  match node with
+  | .Unit | .BoolLit _ | .IntLit _ _ _ _ | .Local _ => True
+  | .Tuple elemExprs =>
+      ∀ (elemExpr : CoreExprId), elemExpr ∈ elemExprs.val → elemExpr.val < bound
+  | .TupleIndex base _ => base.val < bound
+  | .If cond thenBranch elseBranch =>
+      cond.val < bound ∧ thenBranch.val < bound ∧ elseBranch.val < bound
+  | .Let value body => value.val < bound ∧ body.val < bound
+  | .PrimBin _ _ lhs rhs => lhs.val < bound ∧ rhs.val < bound
+  | .PrimUn _ _ arg => arg.val < bound
+  | .Lambda _ _ _ body => body.val < bound
+  | .CallValue callee arg => callee.val < bound ∧ arg.val < bound
+  | .CallFunc _ args =>
+      ∀ (argExpr : CoreExprId), argExpr ∈ args.val → argExpr.val < bound
+  | .Loop entries =>
+      ∀ (entryExpr : CoreExprId), entryExpr ∈ entries.val → entryExpr.val < bound
+  | .Continue _ _ args =>
+      ∀ (argExpr : CoreExprId), argExpr ∈ args.val → argExpr.val < bound
+
+/-- A `CoreExprPool` is well-formed when every child expression handle stored inside
+    an entry has an index strictly smaller than the parent entry's index (bottom-up construction). -/
+structure WellFormedExprPool (exprPool : CoreExprPool) : Prop where
+  childrenSmaller :
+    ∀ (parentIndex : Nat) (parentEntry : CoreExprEntry),
+      exprPool.entries.val[parentIndex]? = some parentEntry →
+      ExprNodeChildrenLt parentIndex parentEntry.node
+
+/-- Declarative well-typedness judgment for an expression in a `CoreExprPool`.
+    Covers all 15 `CoreExprNode` variants, including integer range bounds,
+    primitive operator typing, concreteness when `concreteOnly = true`,
+    effect-free lambda captures, direct/indirect calls, and `Loop`/`Continue`. -/
+inductive CoreExprWellTyped
+    (typePool : CoreTyPool)
+    (exprPool : CoreExprPool)
+    (funcs : List CoreFuncSig) :
+    List CoreTyId → core.option.Option LoopContext → CoreExprId → CoreTyId → Bool → Prop where
+  | unit {locals loopCtx exprId expectedTy concreteOnly} :
+      exprPool.entries.val[exprId.val]? = some { node := CoreExprNode.Unit, ty := expectedTy } →
+      typePool.nodes.val[expectedTy.val]? = some CoreTyNode.Unit →
+      (concreteOnly = true → IsConcreteType typePool expectedTy) →
+      CoreExprWellTyped typePool exprPool funcs locals loopCtx exprId expectedTy concreteOnly
+  | boolLit {locals loopCtx exprId expectedTy concreteOnly} (flag : Bool) :
+      exprPool.entries.val[exprId.val]? = some { node := CoreExprNode.BoolLit flag, ty := expectedTy } →
+      typePool.nodes.val[expectedTy.val]? = some (CoreTyNode.Prim PrimType.Boolean) →
+      (concreteOnly = true → IsConcreteType typePool expectedTy) →
+      CoreExprWellTyped typePool exprPool funcs locals loopCtx exprId expectedTy concreteOnly
+  | intLit {locals loopCtx exprId expectedTy concreteOnly}
+      (lowWord highWord : Std.U64) (isNegative : Bool) (intKind : IntKind) :
+      exprPool.entries.val[exprId.val]? =
+        some { node := CoreExprNode.IntLit lowWord highWord isNegative intKind, ty := expectedTy } →
+      typePool.nodes.val[expectedTy.val]? = some (CoreTyNode.Prim (PrimType.Int intKind)) →
+      (concreteOnly = true → IsConcreteType typePool expectedTy) →
+      IntKindRange intKind (signedMagnitudeValue lowWord highWord isNegative) →
+      CoreExprWellTyped typePool exprPool funcs locals loopCtx exprId expectedTy concreteOnly
+  | localVar {locals loopCtx exprId expectedTy concreteOnly}
+      (localIdx : Std.Usize) (tyNode : CoreTyNode) :
+      exprPool.entries.val[exprId.val]? =
+        some { node := CoreExprNode.Local localIdx, ty := expectedTy } →
+      typePool.nodes.val[expectedTy.val]? = some tyNode →
+      (concreteOnly = true → IsConcreteType typePool expectedTy) →
+      locals[localIdx.val]? = some expectedTy →
+      CoreExprWellTyped typePool exprPool funcs locals loopCtx exprId expectedTy concreteOnly
+  | tuple {locals loopCtx exprId expectedTy concreteOnly}
+      (elemExprs : alloc.vec.Vec CoreExprId) (elemTys : alloc.vec.Vec CoreTyId) :
+      exprPool.entries.val[exprId.val]? =
+        some { node := CoreExprNode.Tuple elemExprs, ty := expectedTy } →
+      typePool.nodes.val[expectedTy.val]? = some (CoreTyNode.Tuple elemTys) →
+      (concreteOnly = true → IsConcreteType typePool expectedTy) →
+      elemExprs.val.length = elemTys.val.length →
+      (∀ (pos : Nat) (elemExpr : CoreExprId) (elemTy : CoreTyId),
+        elemExprs.val[pos]? = some elemExpr →
+        elemTys.val[pos]? = some elemTy →
+        CoreExprWellTyped typePool exprPool funcs locals loopCtx elemExpr elemTy concreteOnly) →
+      CoreExprWellTyped typePool exprPool funcs locals loopCtx exprId expectedTy concreteOnly
+  | tupleIndex {locals loopCtx exprId expectedTy concreteOnly}
+      (baseExpr : CoreExprId) (fieldIndex : Std.Usize)
+      (baseEntry : CoreExprEntry) (elemTys : alloc.vec.Vec CoreTyId) (tyNode : CoreTyNode) :
+      exprPool.entries.val[exprId.val]? =
+        some { node := CoreExprNode.TupleIndex baseExpr fieldIndex, ty := expectedTy } →
+      typePool.nodes.val[expectedTy.val]? = some tyNode →
+      (concreteOnly = true → IsConcreteType typePool expectedTy) →
+      exprPool.entries.val[baseExpr.val]? = some baseEntry →
+      typePool.nodes.val[baseEntry.ty.val]? = some (CoreTyNode.Tuple elemTys) →
+      elemTys.val[fieldIndex.val]? = some expectedTy →
+      CoreExprWellTyped typePool exprPool funcs locals loopCtx baseExpr baseEntry.ty concreteOnly →
+      CoreExprWellTyped typePool exprPool funcs locals loopCtx exprId expectedTy concreteOnly
+  | ifExpr {locals loopCtx exprId expectedTy concreteOnly}
+      (condExpr thenExpr elseExpr : CoreExprId)
+      (condEntry : CoreExprEntry) (tyNode : CoreTyNode) :
+      exprPool.entries.val[exprId.val]? =
+        some { node := CoreExprNode.If condExpr thenExpr elseExpr, ty := expectedTy } →
+      typePool.nodes.val[expectedTy.val]? = some tyNode →
+      (concreteOnly = true → IsConcreteType typePool expectedTy) →
+      exprPool.entries.val[condExpr.val]? = some condEntry →
+      typePool.nodes.val[condEntry.ty.val]? = some (CoreTyNode.Prim PrimType.Boolean) →
+      CoreExprWellTyped typePool exprPool funcs locals loopCtx condExpr condEntry.ty concreteOnly →
+      CoreExprWellTyped typePool exprPool funcs locals loopCtx thenExpr expectedTy concreteOnly →
+      CoreExprWellTyped typePool exprPool funcs locals loopCtx elseExpr expectedTy concreteOnly →
+      CoreExprWellTyped typePool exprPool funcs locals loopCtx exprId expectedTy concreteOnly
+  | letExpr {locals loopCtx exprId expectedTy concreteOnly}
+      (valueExpr bodyExpr : CoreExprId)
+      (valEntry : CoreExprEntry) (tyNode : CoreTyNode) :
+      exprPool.entries.val[exprId.val]? =
+        some { node := CoreExprNode.Let valueExpr bodyExpr, ty := expectedTy } →
+      typePool.nodes.val[expectedTy.val]? = some tyNode →
+      (concreteOnly = true → IsConcreteType typePool expectedTy) →
+      exprPool.entries.val[valueExpr.val]? = some valEntry →
+      CoreExprWellTyped typePool exprPool funcs locals loopCtx valueExpr valEntry.ty concreteOnly →
+      CoreExprWellTyped typePool exprPool funcs (locals ++ [valEntry.ty]) loopCtx bodyExpr expectedTy concreteOnly →
+      CoreExprWellTyped typePool exprPool funcs locals loopCtx exprId expectedTy concreteOnly
+  | primBin {locals loopCtx exprId expectedTy concreteOnly}
+      (op : PrimBinOp) (operandPrim resultPrim : PrimType)
+      (lhsExpr rhsExpr : CoreExprId) (lhsEntry : CoreExprEntry) :
+      exprPool.entries.val[exprId.val]? =
+        some { node := CoreExprNode.PrimBin op operandPrim lhsExpr rhsExpr, ty := expectedTy } →
+      typePool.nodes.val[expectedTy.val]? = some (CoreTyNode.Prim resultPrim) →
+      (concreteOnly = true → IsConcreteType typePool expectedTy) →
+      PrimBinOpValid op operandPrim resultPrim →
+      exprPool.entries.val[lhsExpr.val]? = some lhsEntry →
+      typePool.nodes.val[lhsEntry.ty.val]? = some (CoreTyNode.Prim operandPrim) →
+      CoreExprWellTyped typePool exprPool funcs locals loopCtx lhsExpr lhsEntry.ty concreteOnly →
+      CoreExprWellTyped typePool exprPool funcs locals loopCtx rhsExpr lhsEntry.ty concreteOnly →
+      CoreExprWellTyped typePool exprPool funcs locals loopCtx exprId expectedTy concreteOnly
+  | primUn {locals loopCtx exprId expectedTy concreteOnly}
+      (op : PrimUnOp) (operandPrim resultPrim : PrimType)
+      (argExpr : CoreExprId) (argEntry : CoreExprEntry) :
+      exprPool.entries.val[exprId.val]? =
+        some { node := CoreExprNode.PrimUn op operandPrim argExpr, ty := expectedTy } →
+      typePool.nodes.val[expectedTy.val]? = some (CoreTyNode.Prim resultPrim) →
+      (concreteOnly = true → IsConcreteType typePool expectedTy) →
+      PrimUnOpValid op operandPrim resultPrim →
+      exprPool.entries.val[argExpr.val]? = some argEntry →
+      typePool.nodes.val[argEntry.ty.val]? = some (CoreTyNode.Prim operandPrim) →
+      CoreExprWellTyped typePool exprPool funcs locals loopCtx argExpr argEntry.ty concreteOnly →
+      CoreExprWellTyped typePool exprPool funcs locals loopCtx exprId expectedTy concreteOnly
+  | lambda {locals loopCtx exprId expectedTy concreteOnly}
+      (paramTy retTy : CoreTyId) (captures : alloc.vec.Vec Std.Usize) (bodyExpr : CoreExprId)
+      (fnParams : alloc.vec.Vec CoreTyId) :
+      exprPool.entries.val[exprId.val]? =
+        some { node := CoreExprNode.Lambda paramTy retTy captures bodyExpr, ty := expectedTy } →
+      typePool.nodes.val[expectedTy.val]? = some (CoreTyNode.FnTy fnParams retTy) →
+      (concreteOnly = true → IsConcreteType typePool expectedTy) →
+      fnParams.val = [paramTy] →
+      CapturesAreEffectFree typePool locals captures.val →
+      CoreExprWellTyped typePool exprPool funcs (locals ++ [paramTy]) core.option.Option.None bodyExpr retTy concreteOnly →
+      CoreExprWellTyped typePool exprPool funcs locals loopCtx exprId expectedTy concreteOnly
+  | callValue {locals loopCtx exprId expectedTy concreteOnly}
+      (calleeExpr argExpr : CoreExprId)
+      (calleeEntry : CoreExprEntry) (fnParams : alloc.vec.Vec CoreTyId)
+      (paramTy : CoreTyId) (tyNode : CoreTyNode) :
+      exprPool.entries.val[exprId.val]? =
+        some { node := CoreExprNode.CallValue calleeExpr argExpr, ty := expectedTy } →
+      typePool.nodes.val[expectedTy.val]? = some tyNode →
+      (concreteOnly = true → IsConcreteType typePool expectedTy) →
+      exprPool.entries.val[calleeExpr.val]? = some calleeEntry →
+      typePool.nodes.val[calleeEntry.ty.val]? = some (CoreTyNode.FnTy fnParams expectedTy) →
+      fnParams.val = [paramTy] →
+      CoreExprWellTyped typePool exprPool funcs locals loopCtx calleeExpr calleeEntry.ty concreteOnly →
+      CoreExprWellTyped typePool exprPool funcs locals loopCtx argExpr paramTy concreteOnly →
+      CoreExprWellTyped typePool exprPool funcs locals loopCtx exprId expectedTy concreteOnly
+  | callFunc {locals loopCtx exprId expectedTy concreteOnly}
+      (funcIdx : Std.Usize) (args : alloc.vec.Vec CoreExprId)
+      (sig : CoreFuncSig) (tyNode : CoreTyNode) :
+      exprPool.entries.val[exprId.val]? =
+        some { node := CoreExprNode.CallFunc funcIdx args, ty := expectedTy } →
+      typePool.nodes.val[expectedTy.val]? = some tyNode →
+      (concreteOnly = true → IsConcreteType typePool expectedTy) →
+      funcs[funcIdx.val]? = some sig →
+      sig.ret = expectedTy →
+      sig.params.val.length = args.val.length →
+      (∀ (pos : Nat) (argExpr : CoreExprId) (paramTy : CoreTyId),
+        args.val[pos]? = some argExpr →
+        sig.params.val[pos]? = some paramTy →
+        CoreExprWellTyped typePool exprPool funcs locals loopCtx argExpr paramTy concreteOnly) →
+      CoreExprWellTyped typePool exprPool funcs locals loopCtx exprId expectedTy concreteOnly
+  | loopExpr {locals loopCtx exprId expectedTy concreteOnly}
+      (entries : alloc.vec.Vec CoreExprId) (nextCtx : LoopContext) (tyNode : CoreTyNode) :
+      exprPool.entries.val[exprId.val]? =
+        some { node := CoreExprNode.Loop entries, ty := expectedTy } →
+      typePool.nodes.val[expectedTy.val]? = some tyNode →
+      (concreteOnly = true → IsConcreteType typePool expectedTy) →
+      entries.val ≠ [] →
+      nextCtx.entry_count.val = entries.val.length →
+      nextCtx.param_count.val = locals.length →
+      (∀ (pos : Nat) (entryExpr : CoreExprId),
+        entries.val[pos]? = some entryExpr →
+        CoreExprWellTyped typePool exprPool funcs locals (core.option.Option.Some nextCtx) entryExpr expectedTy concreteOnly) →
+      CoreExprWellTyped typePool exprPool funcs locals loopCtx exprId expectedTy concreteOnly
+  | continueLocal {locals exprId expectedTy concreteOnly}
+      (ctx : LoopContext) (targetEntry : Std.Usize) (args : alloc.vec.Vec CoreExprId)
+      (tyNode : CoreTyNode) :
+      exprPool.entries.val[exprId.val]? =
+        some { node := CoreExprNode.Continue core.option.Option.None targetEntry args, ty := expectedTy } →
+      typePool.nodes.val[expectedTy.val]? = some tyNode →
+      (concreteOnly = true → IsConcreteType typePool expectedTy) →
+      ctx.param_count.val ≤ locals.length →
+      targetEntry.val < ctx.entry_count.val →
+      (locals.take ctx.param_count.val).length = args.val.length →
+      (∀ (pos : Nat) (argExpr : CoreExprId) (paramTy : CoreTyId),
+        args.val[pos]? = some argExpr →
+        (locals.take ctx.param_count.val)[pos]? = some paramTy →
+        CoreExprWellTyped typePool exprPool funcs locals (core.option.Option.Some ctx) argExpr paramTy concreteOnly) →
+      CoreExprWellTyped typePool exprPool funcs locals (core.option.Option.Some ctx) exprId expectedTy concreteOnly
+  | continueFunc {locals loopCtx exprId expectedTy concreteOnly}
+      (funcIdx targetEntry : Std.Usize) (args : alloc.vec.Vec CoreExprId)
+      (sig : CoreFuncSig) (tyNode : CoreTyNode) :
+      exprPool.entries.val[exprId.val]? =
+        some { node := CoreExprNode.Continue (core.option.Option.Some funcIdx) targetEntry args, ty := expectedTy } →
+      typePool.nodes.val[expectedTy.val]? = some tyNode →
+      (concreteOnly = true → IsConcreteType typePool expectedTy) →
+      funcs[funcIdx.val]? = some sig →
+      sig.ret = expectedTy →
+      targetEntry.val < sig.loop_entries.val →
+      sig.params.val.length = args.val.length →
+      (∀ (pos : Nat) (argExpr : CoreExprId) (paramTy : CoreTyId),
+        args.val[pos]? = some argExpr →
+        sig.params.val[pos]? = some paramTy →
+        CoreExprWellTyped typePool exprPool funcs locals loopCtx argExpr paramTy concreteOnly) →
+      CoreExprWellTyped typePool exprPool funcs locals loopCtx exprId expectedTy concreteOnly
+
+/-- Every expression at index `pos ≥ startIndex` in `exprList` has a matching expected type
+    at `pos` in `expectedTys` and satisfies `CoreExprWellTyped`. -/
+def CheckExprListSpec
+    (typePool : CoreTyPool)
+    (exprPool : CoreExprPool)
+    (funcs : List CoreFuncSig)
+    (locals : List CoreTyId)
+    (loopCtx : core.option.Option LoopContext)
+    (exprList : List CoreExprId)
+    (expectedTys : List CoreTyId)
+    (startIndex : Nat)
+    (concreteOnly : Bool) : Prop :=
+  ∀ (pos : Nat) (exprId : CoreExprId),
+    startIndex ≤ pos →
+    exprList[pos]? = some exprId →
+    ∃ (expectedTy : CoreTyId),
+      expectedTys[pos]? = some expectedTy ∧
+      CoreExprWellTyped typePool exprPool funcs locals loopCtx exprId expectedTy concreteOnly
+
+/-- Every expression at index `pos ≥ startIndex` in `exprList` satisfies
+    `CoreExprWellTyped` at the shared type `expectedTy`. -/
+def CheckSameTyListSpec
+    (typePool : CoreTyPool)
+    (exprPool : CoreExprPool)
+    (funcs : List CoreFuncSig)
+    (locals : List CoreTyId)
+    (loopCtx : core.option.Option LoopContext)
+    (exprList : List CoreExprId)
+    (expectedTy : CoreTyId)
+    (startIndex : Nat)
+    (concreteOnly : Bool) : Prop :=
+  ∀ (pos : Nat) (exprId : CoreExprId),
+    startIndex ≤ pos →
+    exprList[pos]? = some exprId →
+    CoreExprWellTyped typePool exprPool funcs locals loopCtx exprId expectedTy concreteOnly
 
 /-! ## Section 4: First-Principles Core Language, Typing, and Small-Step Semantics
 
