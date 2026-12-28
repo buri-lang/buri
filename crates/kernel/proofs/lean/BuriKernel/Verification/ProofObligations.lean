@@ -76,6 +76,8 @@ import BuriKernel.Verification.StencilObjectSpec
 import BuriKernel.Verification.StencilObjectProofs
 import BuriKernel.Verification.StencilCodecSpec
 import BuriKernel.Verification.StencilCodecProofs
+import BuriKernel.Verification.StencilExtractSpec
+import BuriKernel.Verification.StencilExtractProofs
 
 /-!
 # Proof Obligations for `buri-kernel`
