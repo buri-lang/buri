@@ -363,3 +363,9 @@ to verify that every exported theorem depends only on Lean's standard axioms
 #print axioms BuriKernel.Verification.LoopBounds.interval_add_i64_sound
 #print axioms BuriKernel.Verification.LoopBounds.interval_sub_i64_sound
 #print axioms BuriKernel.Verification.LoopBounds.interval_mul_i64_sound
+
+-- Middle-end narrowing (±1 overflow elision, U64 < ArrayLen) and checked range-length guard kernel (P0-37)
+#print axioms BuriKernel.Verification.NarrowGuard.elide_inc_overflow_sound
+#print axioms BuriKernel.Verification.NarrowGuard.elide_dec_overflow_sound
+#print axioms BuriKernel.Verification.NarrowGuard.u64_lt_i64_len_sound
+#print axioms BuriKernel.Verification.NarrowGuard.checked_range_len_sound
