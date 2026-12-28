@@ -39,6 +39,8 @@ pub mod documentation;
 #[cfg(feature = "test-hooks")]
 pub mod hold;
 pub mod language_server;
+#[path = "../runtime/pure_memory.rs"]
+pub mod pure_memory;
 
 // The lower crates, at the paths their modules had when they were part of this
 // one.

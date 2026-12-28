@@ -98,6 +98,10 @@ import BuriKernel.Verification.RcOptSpec
 import BuriKernel.Verification.RcOptProofs
 import BuriKernel.Verification.LlvmAliasSpec
 import BuriKernel.Verification.LlvmAliasProofs
+import BuriKernel.Verification.PureScalarsSpec
+import BuriKernel.Verification.PureScalarsProofs
+import BuriKernel.Verification.PureMemorySpec
+import BuriKernel.Verification.PureMemoryProofs
 
 /-!
 # Proof Obligations for `buri-kernel`

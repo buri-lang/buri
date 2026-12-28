@@ -393,3 +393,31 @@ to verify that every exported theorem depends only on Lean's standard axioms
 #print axioms BuriKernel.Verification.LlvmAlias.can_promote_following_list_sound
 #print axioms BuriKernel.Verification.LlvmAlias.is_useful_loop_param_sound
 #print axioms BuriKernel.Verification.LlvmAlias.is_list_param_eligible_and_held_taken_sound
+
+-- Runtime scalar-index kernel (P1-07, cli/runtime/pure_scalars.rs)
+#print axioms BuriKernel.Verification.PureScalars.is_utf8_scalar_start_iff
+#print axioms BuriKernel.Verification.PureScalars.marks_count_pos_and_bucket_in_bounds
+#print axioms BuriKernel.Verification.PureScalars.stride_bounds_sound
+#print axioms BuriKernel.Verification.PureScalars.next_slot_in_bounds
+#print axioms BuriKernel.Verification.PureScalars.index_covers_iff
+#print axioms BuriKernel.Verification.PureScalars.index_covers_refl
+#print axioms BuriKernel.Verification.PureScalars.index_covers_trans
+#print axioms BuriKernel.Verification.PureScalars.count_starts_sound
+#print axioms BuriKernel.Verification.PureScalars.walk_scalar_offset_in_bounds
+#print axioms BuriKernel.Verification.PureScalars.partition_bucket_sound
+
+-- Runtime allocator & memory layout kernel (P1-08, cli/runtime/pure_memory.rs)
+#print axioms BuriKernel.Verification.PureMemory.alloc_class_size_exact
+#print axioms BuriKernel.Verification.PureMemory.alloc_class_size_sound
+#print axioms BuriKernel.Verification.PureMemory.alloc_class_size_strictly_monotone
+#print axioms BuriKernel.Verification.PureMemory.alloc_class_for_step_sound
+#print axioms BuriKernel.Verification.PureMemory.alloc_small_step_index_sound
+#print axioms BuriKernel.Verification.PureMemory.page_align_down_sound
+#print axioms BuriKernel.Verification.PureMemory.page_align_up_delta_sound
+#print axioms BuriKernel.Verification.PureMemory.page_end_offset_bounds
+#print axioms BuriKernel.Verification.PureMemory.cap_word_roundtrip
+#print axioms BuriKernel.Verification.PureMemory.grown_capacity_sound
+#print axioms BuriKernel.Verification.PureMemory.checked_block_size_sound
+#print axioms BuriKernel.Verification.PureMemory.arena_block_bytes_sound
+#print axioms BuriKernel.Verification.PureMemory.arena_block_len_checked_sound
+#print axioms BuriKernel.Verification.PureMemory.arena_handle_roundtrip

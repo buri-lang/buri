@@ -659,7 +659,9 @@ mod paint;
 mod pure_http;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod pure_loader;
+mod pure_memory;
 mod pure_ryu;
+mod pure_scalars;
 mod rng;
 /// The thread runtime — the tokio handle, the thread pool, the task table
 /// and the stack switch a park is made of. (The run baton this line used to
