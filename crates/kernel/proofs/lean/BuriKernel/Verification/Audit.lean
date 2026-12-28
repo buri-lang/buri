@@ -297,3 +297,13 @@ to verify that every exported theorem depends only on Lean's standard axioms
 #print axioms BuriKernel.Verification.StencilExtract.is_rex_w_sound
 #print axioms BuriKernel.Verification.StencilExtract.is_rip_modrm_sound
 #print axioms BuriKernel.Verification.StencilExtract.rip_disp_span_in_bounds
+
+-- ARM64 build-image relocation and dead-strip hole kernel (P0-03)
+#print axioms BuriKernel.Verification.BuildImage.encode_arm64_branch26_sound
+#print axioms BuriKernel.Verification.BuildImage.encode_arm64_page21_sound
+#print axioms BuriKernel.Verification.BuildImage.verify_strip_holes_sound
+
+-- TAPI/libSystem YAML single-quote sanitizer, bracket depth, and ar-span kernel (P0-30)
+#print axioms BuriKernel.Verification.TapiScan.is_safe_tbd_single_quoted_symbol_sound
+#print axioms BuriKernel.Verification.TapiScan.step_bracket_depth_no_underflow
+#print axioms BuriKernel.Verification.TapiScan.checked_ar_member_span_in_bounds

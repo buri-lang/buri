@@ -33,15 +33,10 @@ fn usize_at(bytes: &[u8], at: usize) -> Option<usize> {
     usize::try_from(u32_at(bytes, at)?).ok()
 }
 
-/// How many more flow lists `line` opens than it closes.
-fn depth(line: &str) -> isize {
+/// Advances the open flow-list nesting `open` across every byte of `line`.
+fn advance_depth(open: usize, line: &str) -> usize {
     line.bytes()
-        .map(|b| match b {
-            b'[' => 1,
-            b']' => -1,
-            _ => 0,
-        })
-        .sum()
+        .fold(open, buri_kernel::tapi_scan::step_bracket_depth)
 }
 
 /// The items of a YAML flow list, `[ a, 'b' ]`, unquoted.
@@ -78,10 +73,10 @@ impl Exports {
             while let Some(line) = lines.next() {
                 // A flow list may go on over several lines.
                 let mut entry = line.to_string();
-                let mut open = depth(line);
+                let mut open = advance_depth(0, line);
                 while open > 0 {
                     let more = lines.next()?;
-                    open = open.saturating_add(depth(more));
+                    open = advance_depth(open, more);
                     entry.push_str(more);
                 }
                 let trimmed = entry.trim_start();
@@ -128,12 +123,22 @@ impl Exports {
     }
 
     /// A `.tbd` exporting `names`, which [`Exports::has`] all said yes to,
-    /// and the `$ld$` symbols.
+    /// and the `$ld$` symbols. Symbols that could break out of a YAML
+    /// single-quoted flow-list scalar are omitted.
     pub fn cut(&self, names: &[&[u8]]) -> String {
         let quoted: Vec<String> = names
             .iter()
+            .copied()
+            .filter(|name| buri_kernel::tapi_scan::is_safe_tbd_single_quoted_symbol(name))
             .map(|name| String::from_utf8_lossy(name).into_owned())
-            .chain(self.ld.iter().cloned())
+            .chain(
+                self.ld
+                    .iter()
+                    .filter(|name| {
+                        buri_kernel::tapi_scan::is_safe_tbd_single_quoted_symbol(name.as_bytes())
+                    })
+                    .cloned(),
+            )
             .map(|name| format!("'{name}'"))
             .collect();
         format!(
@@ -186,7 +191,8 @@ pub fn archive_undefined<'a>(archive: &'a [u8], mut f: impl FnMut(&'a [u8])) -> 
     for n in 0..be(4).filter(|_| fat).unwrap_or(0) {
         let entry = n.checked_mul(20)?.checked_add(8)?;
         let (offset, size) = (be(entry.checked_add(8)?)?, be(entry.checked_add(12)?)?);
-        members_undefined(archive.get(offset..offset.checked_add(size)?)?, &mut f)?;
+        let (end, _) = buri_kernel::tapi_scan::checked_ar_member_span(offset, size, archive.len())?;
+        members_undefined(archive.get(offset..end)?, &mut f)?;
     }
     // A universal archive isn't an `ar` one, so only a thin one reads here.
     members_undefined(archive, &mut f).or(fat.then_some(()))
@@ -203,7 +209,9 @@ fn members_undefined<'a>(archive: &'a [u8], f: &mut impl FnMut(&'a [u8])) -> Opt
         };
         let size = number(header.get(48..58)?)?;
         let start = at.checked_add(60)?;
-        let body = archive.get(start..start.checked_add(size)?)?;
+        let (end, next_at) =
+            buri_kernel::tapi_scan::checked_ar_member_span(start, size, archive.len())?;
+        let body = archive.get(start..end)?;
         // A BSD archive's long name comes first in the member's contents.
         let name = header
             .strip_prefix(b"#1/")
@@ -211,7 +219,7 @@ fn members_undefined<'a>(archive: &'a [u8], f: &mut impl FnMut(&'a [u8])) -> Opt
         let body = body.get(name.unwrap_or(0)..)?;
         // The symbol index isn't an object, and is passed over.
         let _ = undefined(body, &mut *f);
-        at = start.checked_add(size)?.checked_add(size & 1)?;
+        at = next_at;
     }
     Some(())
 }
@@ -320,5 +328,28 @@ exports:
     fn bytes_that_are_no_object_have_no_symbols() {
         assert!(undefined(b"hello", |_| {}).is_none());
         assert!(archive_undefined(b"hello", |_| {}).is_none());
+    }
+
+    #[test]
+    fn cut_rejects_yaml_single_quote_and_newline_injection() {
+        let exports = Exports::read(TBD, "arm64-macos").unwrap();
+        let cut = exports.cut(&[
+            b"_b",
+            b"",
+            b"_evil', _injected",
+            b"_evil\n  - targets: [ arm64-macos ]\n    symbols: [ _pwn",
+            b"_evil\r_cr",
+            b"_evil\0nul",
+        ]);
+        assert!(
+            cut.contains("symbols: [ '_b', '$ld$hide$os10.0$_old' ]"),
+            "{cut}"
+        );
+        assert!(!cut.contains("_evil"));
+        assert!(!cut.contains("_injected"));
+        assert!(!cut.contains("_pwn"));
+        let reparsed = Exports::read(&cut, "arm64-macos").unwrap();
+        assert!(reparsed.has(b"_b"));
+        assert!(!reparsed.has(b"_injected"));
     }
 }
