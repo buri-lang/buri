@@ -55,34 +55,22 @@ use std::ptr::{self, null_mut};
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicUsize};
 
-const STEP: usize = 16;
-/// 16-byte steps up to here, then four classes to each doubling.
-const LINEAR: usize = 128;
-const MAX_SMALL_SHIFT: u32 = 12;
-const MAX_SMALL: usize = 1 << MAX_SMALL_SHIFT;
+use crate::pure_memory::{
+    self, ALLOC_CLASSES as CLASSES, ALLOC_HEADER as HEADER, ALLOC_MAX_SMALL as MAX_SMALL,
+    ALLOC_PAGE as PAGE, ALLOC_STEP as STEP,
+};
 /// The largest block a size class holds, so the largest that comes from a page.
 pub const LARGEST_CLASS: usize = MAX_SMALL;
-const CLASSES: usize = LINEAR / STEP + 4 * (MAX_SMALL_SHIFT - LINEAR.trailing_zeros()) as usize;
 /// Each class's block size.
 const SIZES: [usize; CLASSES] = {
     let mut sizes = [0; CLASSES];
     let mut c = 0;
     while c < CLASSES {
-        sizes[c] = if c < LINEAR / STEP {
-            (c + 1) * STEP
-        } else {
-            let k = c - LINEAR / STEP;
-            let e = LINEAR.trailing_zeros() as usize + k / 4;
-            (1 << e) + ((k % 4 + 1) << (e - 2))
-        };
+        sizes[c] = pure_memory::alloc_class_size(c);
         c += 1;
     }
     sizes
 };
-
-const PAGE: usize = 32 << 10;
-/// The page header's share of each page: two cache lines.
-const HEADER: usize = 256;
 /// Address space, not memory: pages are committed as they're touched.
 /// Under Miri we back the range with a smaller aligned Rust allocation so the
 /// full slab/page/pool/decay implementation is checked without `mmap`.
@@ -453,12 +441,9 @@ fn lock(flag: &'static AtomicBool) -> Held {
 /// is a multiple of `STEP`, so a load finds it.
 const CLASS_OF: [u8; MAX_SMALL / STEP + 1] = {
     let mut of = [0; MAX_SMALL / STEP + 1];
-    let (mut k, mut c) = (1, 0);
+    let mut k = 0;
     while k < of.len() {
-        if SIZES[c] < k * STEP {
-            c += 1;
-        }
-        of[k] = c as u8;
+        of[k] = pure_memory::alloc_class_for_step(k) as u8;
         k += 1;
     }
     of
@@ -466,12 +451,8 @@ const CLASS_OF: [u8; MAX_SMALL / STEP + 1] = {
 
 #[inline]
 fn class(layout: Layout) -> Option<usize> {
-    if layout.size() > MAX_SMALL || layout.align() > STEP {
-        return None;
-    }
-    CLASS_OF
-        .get(layout.size().div_ceil(STEP))
-        .map(|&c| c as usize)
+    let step = pure_memory::alloc_small_step_index(layout.size(), layout.align())?;
+    CLASS_OF.get(step).map(|&c| c as usize)
 }
 
 #[inline]
@@ -484,8 +465,8 @@ fn class_layout(c: usize) -> Layout {
 /// The page holding `p`, if `p` is in the range.
 #[inline]
 fn page_of(p: *mut u8) -> Option<*mut Page> {
-    let offset = p.addr().wrapping_sub(BASE.load(Relaxed).addr());
-    (offset < RANGE).then(|| p.map_addr(|a| a & !(PAGE - 1)).cast::<Page>())
+    pure_memory::page_in_range(p.addr(), BASE.load(Relaxed).addr(), RANGE)
+        .then(|| p.map_addr(pure_memory::page_align_down).cast::<Page>())
 }
 
 #[cfg(all(any(target_os = "macos", target_os = "linux"), not(miri)))]
@@ -516,7 +497,7 @@ fn reserve() -> *mut u8 {
         ptr::without_provenance_mut(NO_RANGE)
     } else {
         os::reserved(p, RANGE + PAGE);
-        p.wrapping_add(p.addr().wrapping_neg() % PAGE)
+        p.wrapping_add(pure_memory::page_align_up_delta(p.addr()))
     };
     let unreserved = ptr::without_provenance_mut(UNRESERVED);
     match BASE.compare_exchange(unreserved, base, Relaxed, Relaxed) {
@@ -624,13 +605,13 @@ fn new_page(heap: *mut Heap, c: usize) -> *mut Page {
         page
     };
     let slot_size = SIZES.get(c).copied().unwrap_or(STEP);
-    let blocks = (PAGE - HEADER) / slot_size;
+    let end_offset = pure_memory::page_end_offset(slot_size);
     // SAFETY: the page is fresh and ours, and the header fits before its first block.
     unsafe {
         page.cast::<Page>().write(Page {
             free: null_mut(),
             bump: page.add(HEADER),
-            end: page.add(HEADER + blocks * slot_size),
+            end: page.add(end_offset),
             next: null_mut(),
             prev: null_mut(),
             owner: heap,

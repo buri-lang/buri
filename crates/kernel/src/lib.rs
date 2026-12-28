@@ -42,8 +42,12 @@ pub mod pure_http;
 pub mod pure_inflate;
 #[path = "../../../cli/runtime/pure_loader.rs"]
 pub mod pure_loader;
+#[path = "../../../cli/runtime/pure_memory.rs"]
+pub mod pure_memory;
 #[path = "../../../cli/runtime/pure_ryu.rs"]
 pub mod pure_ryu;
+#[path = "../../../cli/runtime/pure_scalars.rs"]
+pub mod pure_scalars;
 pub mod rc_ir;
 pub mod rc_opt;
 pub mod region_math;

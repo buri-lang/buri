@@ -161,12 +161,11 @@ unsafe fn realloc_mapped(p: *mut u8, layout: Layout, new_size: usize) -> *mut u8
 // Under memcheck and helgrind, which watch the system allocator, nothing is
 // mapped here ([`maps`]).
 
-/// The smallest block, header included, that is mapped.
-const MAPPED_MIN: usize = 128 << 10;
-
-/// What a mapping's length is rounded to: the page size on macOS arm64, a
-/// multiple of it everywhere else.
-const MAPPED_ALIGN: usize = 16 << 10;
+use crate::pure_memory::{self, MAPPED_ALIGN, MAPPED_MIN};
+pub use crate::pure_memory::{
+    BURI_RT_ALIGN, BURI_RT_CAP_ARENA, BURI_RT_CAP_FLAGS, BURI_RT_CAP_MASK, BURI_RT_CAP_SETTLED,
+    BURI_RT_CAP_SHARED, BURI_RT_GROWTH_FLOOR, BURI_RT_HEADER,
+};
 
 /// How many times the room a growing block asks for its mapping reserves.
 /// A list that outgrows the reserve moves once per four doublings.
@@ -520,7 +519,7 @@ pub(crate) unsafe fn grow_in_place(p: *mut u8, payload: u64, zeroed: bool) -> bo
     // SAFETY: the caller promises a live payload pointer.
     let (old, flags) = unsafe {
         let h = header(p);
-        (cap_of(h), (*h).cap & !BURI_RT_CAP_MASK)
+        (cap_of(h), pure_memory::unpack_cap_flags((*h).cap))
     };
     // An arena's block is in a scope's pages, not a mapping of its own.
     let raw = p.wrapping_sub(BURI_RT_HEADER);
@@ -559,14 +558,6 @@ pub(crate) unsafe fn grow_in_place(p: *mut u8, payload: u64, zeroed: bool) -> bo
 /// stays `IMMORTAL` without a branch on the increment side, where the traffic
 /// is.
 pub const BURI_RT_IMMORTAL: u64 = u64::MAX;
-
-/// Bytes of header in front of every payload. Sixteen, not eight: the payload
-/// stays 16-byte aligned for `core/simd`, and `cap` is what both the free path
-/// and the in-place reuse test read.
-pub const BURI_RT_HEADER: usize = 16;
-
-/// The alignment every payload is guaranteed.
-pub const BURI_RT_ALIGN: usize = 16;
 
 /// How many variants [`FIELDLESS`] holds a block for: tags `0` to `15`.
 pub const BURI_RT_FIELDLESS_TAGS: usize = 16;
@@ -617,68 +608,29 @@ const fn fieldless_blocks() -> [AtomicU64; BURI_RT_FIELDLESS_TAGS * FIELDLESS_ST
     words
 }
 
-/// Bit 63 of `cap`: the multi-threaded mark. **Set means "this block may be
-/// reached from more than one thread"** — the question `incref`/`decref`
-/// branch on to choose an atomic count, and the question
-/// [`buri_rt_unique_cap`] answers `None` to.
-///
-/// G1 reserved it and every reader masks; G2 grew the branch; **G3 sets it**,
-/// through [`buri_rt_values_may_cross_tasks`] and [`shared_mask`]. A program
-/// whose artifact never makes that call is bit-for-bit the program it was
-/// before track G, because [`shared_mask`] is zero for the whole of its run.
-///
-/// **Why `cap` and not `rc`.** A tag bit in the count breaks the two things the
-/// count does. [`BURI_RT_IMMORTAL`] is `u64::MAX` and `incref` is a saturating
-/// add exactly so the sentinel is a fixed point with no branch on the hot side;
-/// a tag bit makes that add wrong. And the licence for in-place reuse is the
-/// literal `rc == 1` of [`buri_rt_unique_cap`], which a tagged count fails for
-/// a block that is genuinely unique. `cap` has neither problem, and a capacity
-/// runs out of address space long before bit 63. It follows the `Str::len`
-/// ASCII flag, which spends the same bit position in the word next door;
-/// `middle::layout::CAP_SHARED_FLAG` is the compiler's copy of this number.
-pub const BURI_RT_CAP_SHARED: u64 = 1 << 63;
-
-/// Bit 62 of `cap`: the block lives in a **scoped arena** and is not the
-/// platform allocator's to give back.
-///
-/// Set by [`finish_with`] for every block served out of a `core/alloc::scoped`
-/// arena, and read by exactly two functions: [`buri_rt_free`], which does the
-/// accounting and then returns rather than calling `dealloc`, and
-/// [`buri_rt_realloc`], which grows such a block by allocating a new one rather
-/// than by handing the old one to `realloc`.
-///
-/// **Bit 62 rather than a second word or a side table**, for
-/// [`BURI_RT_CAP_SHARED`]'s reason and one more: the question "whose is this
-/// block" has to be answerable on the `free` path, which is the hottest cold
-/// path there is, and a header word that is already loaded answers it for
-/// nothing. A side table would put a lookup in front of every free in the
-/// process to serve the scopes.
-///
-/// A capacity that reached 2^62 bytes would collide with it, which is four
-/// exabytes in one Buri value.
-pub const BURI_RT_CAP_ARENA: u64 = 1 << 62;
-
-/// Bit 61 of `cap`: the block is **settled**. It is in no arena, and every
-/// block it points to is settled too, for as long as it lives.
-///
-/// [`buri_rt_copy_block`] sets it on a heap copy in a program with crossings
-/// (a marked one, or one that has crossed) and shares a settled
-/// source rather than copying it. So `core/alloc`'s `copyAcross` copies only
-/// what has not crossed already, and a step that hands back the state it was
-/// given costs a few blocks per crossing rather than a copy of the state
-/// (buri-lang/buri#223). §"Settled blocks" above that function is the
-/// soundness argument.
-pub const BURI_RT_CAP_SETTLED: u64 = 1 << 61;
-
-/// The usable payload bytes of a block, once the three flag bits are off.
-pub const BURI_RT_CAP_MASK: u64 = !(BURI_RT_CAP_SHARED | BURI_RT_CAP_ARENA | BURI_RT_CAP_SETTLED);
-
-/// The flag bits [`buri_rt_realloc`] carries across.
-///
-/// Not [`BURI_RT_CAP_SETTLED`]: a grown block is about to be written, and a
-/// settled one must not be. [`buri_rt_unique_cap`] refuses a settled block, so
-/// one never reaches the growth path in the first place.
-pub const BURI_RT_CAP_FLAGS: u64 = BURI_RT_CAP_SHARED | BURI_RT_CAP_ARENA;
+// Bit 63 of `cap`: the multi-threaded mark. **Set means "this block may be
+// reached from more than one thread"** — the question `incref`/`decref`
+// branch on to choose an atomic count, and the question
+// [`buri_rt_unique_cap`] answers `None` to.
+//
+// G1 reserved it and every reader masks; G2 grew the branch; **G3 sets it**,
+// through [`buri_rt_values_may_cross_tasks`] and [`shared_mask`]. A program
+// whose artifact never makes that call is bit-for-bit the program it was
+// before track G, because [`shared_mask`] is zero for the whole of its run.
+//
+// **Why `cap` and not `rc`.** A tag bit in the count breaks the two things the
+// count does. [`BURI_RT_IMMORTAL`] is `u64::MAX` and `incref` is a saturating
+// add exactly so the sentinel is a fixed point with no branch on the hot side;
+// a tag bit makes that add wrong. And the licence for in-place reuse is the
+// literal `rc == 1` of [`buri_rt_unique_cap`], which a tagged count fails for
+// a block that is genuinely unique. `cap` has neither problem, and a capacity
+// runs out of address space long before bit 63. It follows the `Str::len`
+// ASCII flag, which spends the same bit position in the word next door;
+// `middle::layout::CAP_SHARED_FLAG` is the compiler's copy of this number.
+//
+// `BURI_RT_CAP_SHARED`, `BURI_RT_CAP_ARENA`, `BURI_RT_CAP_SETTLED`,
+// `BURI_RT_CAP_MASK`, and `BURI_RT_CAP_FLAGS` are re-exported from
+// `crate::pure_memory`.
 
 // ---------------------------------------------------------------------------
 // === G3 begin: the marking latch ==========================================
@@ -892,7 +844,7 @@ struct Header {
 #[inline]
 unsafe fn cap_of(h: *const Header) -> u64 {
     // SAFETY: the caller promises a live header.
-    unsafe { (*h).cap & BURI_RT_CAP_MASK }
+    pure_memory::unpack_cap(unsafe { (*h).cap })
 }
 
 /// Whether `h`'s block was served out of a scoped arena
@@ -1341,8 +1293,9 @@ pub struct BuriHeapStats {
 
 #[inline]
 fn layout_for(payload: u64) -> Layout {
-    let bytes = (payload as usize).checked_add(BURI_RT_HEADER);
-    match bytes.and_then(|b| Layout::from_size_align(b, BURI_RT_ALIGN).ok()) {
+    match pure_memory::checked_block_size(payload)
+        .and_then(|b| Layout::from_size_align(b, BURI_RT_ALIGN).ok())
+    {
         Some(l) => l,
         // A request that cannot even be described is out of memory by any
         // useful definition, and there is no value to report it with:
@@ -1546,7 +1499,7 @@ fn finish_uncounted(raw: *mut u8, payload: u64, flags: u64) -> *mut u8 {
         // `malloc` indistinguishable.
         raw.cast::<Header>().write(Header {
             rc: 1,
-            cap: payload | shared_mask() | flags,
+            cap: pure_memory::pack_cap_word(payload, shared_mask() | flags),
         });
     }
     // SAFETY: the block is `BURI_RT_HEADER + payload` bytes, so the payload
@@ -5560,28 +5513,9 @@ extern "C" fn heap_audit() {
 /// and a floor smaller than a cache line buys nothing. Named here rather than
 /// spelled at each call site because a policy in three places is three
 /// policies.
-pub const BURI_RT_GROWTH_FLOOR: u64 = 64;
-
-/// The capacity to give a block that needs `needed` bytes and had `old_cap`.
-///
-/// **Doubling with a floor.** `needed` is the lower bound the caller cannot go
-/// under; `old_cap * 2` is what makes a sequence of appends amortized O(1) and
-/// therefore O(log n) allocations rather than O(n); the floor keeps the first
-/// few appends from reallocating at all.
-///
-/// Saturating rather than checked: a capacity that overflows a `u64` is a
-/// request `layout_for` will refuse, and refusing it there keeps the arithmetic
-/// here total.
-///
-/// `old_cap` is masked with [`BURI_RT_CAP_MASK`] first — a header word is a
-/// capacity plus [`BURI_RT_CAP_SHARED`], and doubling the flag would ask for
-/// the whole address space.
 #[must_use]
 pub fn buri_rt_grown_capacity(needed: u64, old_cap: u64) -> u64 {
-    let old_cap = old_cap & BURI_RT_CAP_MASK;
-    needed
-        .max(old_cap.saturating_mul(2))
-        .max(BURI_RT_GROWTH_FLOOR)
+    pure_memory::grown_capacity(needed, old_cap)
 }
 
 /// `Some(cap)` when `p` is a live block that **nothing else references**.
@@ -5905,7 +5839,7 @@ fn index(handle: i64) -> Option<usize> {
 /// A multiple of 16 KiB, so it is a whole number of pages on arm64 macOS as
 /// well as everywhere else, and big enough that an ordinary scope's charges
 /// cost one `mmap` between them.
-const BURI_RT_ARENA_BLOCK: usize = 64 * 1024;
+use crate::pure_memory::BURI_RT_ARENA_BLOCK;
 
 /// **Whether this process has ever opened a scope.**
 ///
@@ -6043,20 +5977,17 @@ fn arena_free<T>(f: impl FnOnce(&mut Vec<usize>) -> T) -> T {
 /// [`index`] answers an unknown counter: quietly, charging nothing. Neither
 /// reading can touch memory, because a `Region` is a byte count.
 fn arena_slot(handle: i64) -> (usize, u32) {
-    let bits = handle as u64;
-    ((bits & 0xffff_ffff) as usize, (bits >> 32) as u32)
+    pure_memory::unpack_arena_handle(handle)
 }
 
 /// The handle for a slot at a generation.
 fn arena_handle(slot: usize, generation: u32) -> i64 {
-    let bits = (u64::from(generation) << 32) | (slot as u64 & 0xffff_ffff);
-    bits as i64
+    pure_memory::pack_arena_handle(slot, generation)
 }
 
 /// `bytes` rounded up to a whole number of [`BURI_RT_ARENA_BLOCK`]s.
 fn arena_block_len(bytes: usize) -> usize {
-    let blocks = bytes.div_ceil(BURI_RT_ARENA_BLOCK).max(1);
-    match blocks.checked_mul(BURI_RT_ARENA_BLOCK) {
+    match pure_memory::arena_block_len_checked(bytes) {
         Some(l) => l,
         // A single request that cannot even be described in bytes is out of
         // memory by any useful definition, and `allocate` has no value to
@@ -6507,9 +6438,7 @@ fn set_window(at: *mut u8, end: *mut u8) {
 /// header, the payload, and the rounding that keeps the next block aligned.
 #[inline]
 fn block_bytes(payload: u64) -> usize {
-    (payload as usize)
-        .saturating_add(BURI_RT_HEADER)
-        .next_multiple_of(BURI_RT_ALIGN)
+    pure_memory::arena_block_bytes(payload)
 }
 
 // === G5 end ===============================================================

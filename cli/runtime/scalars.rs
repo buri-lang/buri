@@ -73,21 +73,10 @@
               its length"
 )]
 
+pub(crate) use crate::pure_scalars::KEPT_FROM;
+use crate::pure_scalars::{self, SLOTS, STRIDE, count_starts, is_utf8_scalar_start as starts};
 use crate::sync::{Mutex, MutexGuard};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-
-/// The shortest view worth indexing, in bytes. A shorter one is walked: the
-/// walk is short, and keeping it out means a burst of small strings cannot
-/// push out the long one a program keeps slicing. It is the same 256 the
-/// JavaScript runtime's `$startsKept` uses for the same job.
-pub(crate) const KEPT_FROM: usize = 256;
-
-/// Bytes per entry of an index. A lookup scans at most this many bytes; an
-/// index costs four bytes per this many.
-const STRIDE: usize = 64;
-
-/// How many indices are kept at once.
-const SLOTS: usize = 4;
 
 unsafe extern "C" {
     fn malloc(size: usize) -> *mut core::ffi::c_void;
@@ -202,19 +191,10 @@ fn kept() -> MutexGuard<'static, Kept> {
     }
 }
 
-/// Whether `b` is the first byte of a scalar, rather than a continuation byte.
-fn starts(b: u8) -> bool {
-    (b & 0xC0) != 0x80
-}
-
-fn count_starts(bytes: &[u8]) -> usize {
-    bytes.iter().filter(|b| starts(**b)).count()
-}
-
 impl Index {
     fn build(base: usize, bytes: &[u8]) -> Index {
         scanned(bytes.len());
-        let count = bytes.len() / STRIDE + 1;
+        let count = pure_scalars::marks_count(bytes.len());
         let alloc_bytes = count.saturating_mul(size_of::<u32>());
         // SAFETY: `alloc_bytes > 0` because `count >= 1`.
         let raw = unsafe { malloc(alloc_bytes) }.cast::<u32>();
@@ -247,8 +227,7 @@ impl Index {
     }
 
     fn covers(&self, base: usize, start: usize, len: usize) -> bool {
-        let ix_start = self.start.addr();
-        self.base == base && ix_start <= start && start + len <= ix_start + self.len
+        pure_scalars::index_covers(self.base, self.start.addr(), self.len, base, start, len)
     }
 
     /// The indexed bytes.
@@ -267,11 +246,11 @@ impl Index {
     /// # Safety
     /// As [`Index::bytes`].
     unsafe fn scalars_before(&self, at: usize) -> usize {
-        let k = at / STRIDE;
+        let k = pure_scalars::stride_bucket(at);
         let mark = self.marks.as_slice().get(k).copied().unwrap_or(0) as usize;
         // SAFETY: forwarded.
         let bytes = unsafe { self.bytes() };
-        mark + count_starts(bytes.get(k * STRIDE..at).unwrap_or(&[]))
+        mark + count_starts(bytes.get(pure_scalars::stride_start(k)..at).unwrap_or(&[]))
     }
 
     /// The byte offset scalar `g` starts at, or `len` when there are not that
@@ -283,14 +262,12 @@ impl Index {
         // The last run whose count before it is at most `g`: the run after it
         // has more than `g` scalars before it, so scalar `g` starts in this one.
         let marks = self.marks.as_slice();
-        let k = marks
-            .partition_point(|m| *m as usize <= g)
-            .saturating_sub(1);
+        let k = pure_scalars::partition_bucket(marks, g);
         let mut seen = marks.get(k).copied().unwrap_or(0) as usize;
         // SAFETY: forwarded.
         let bytes = unsafe { self.bytes() };
-        let from = k * STRIDE;
-        let to = (from + STRIDE).min(self.len);
+        let from = pure_scalars::stride_start(k);
+        let to = pure_scalars::stride_end(from, self.len);
         for (at, b) in bytes.get(from..to).unwrap_or(&[]).iter().enumerate() {
             if starts(*b) {
                 if seen == g {
@@ -330,7 +307,7 @@ fn with_index<T>(base: *mut u8, bytes: &[u8], answer: impl FnOnce(&Index, usize)
         Some(slot) => slot,
         None => {
             let slot = kept.next;
-            kept.next = (slot + 1) % SLOTS;
+            kept.next = pure_scalars::next_slot(slot);
             if let Some(s) = kept.slots.get_mut(slot) {
                 *s = Some(Index::build(key, bytes));
             }
@@ -415,18 +392,9 @@ pub(crate) unsafe fn scalars_before(base: *mut u8, bytes: &[u8], ascii: bool, at
 
 /// The walk: the byte offset of the `index`th scalar start, or the length.
 fn walk(bytes: &[u8], index: usize) -> usize {
-    let mut seen = 0usize;
-    for (at, b) in bytes.iter().enumerate() {
-        if starts(*b) {
-            if seen == index {
-                scanned(at);
-                return at;
-            }
-            seen = seen.saturating_add(1);
-        }
-    }
-    scanned(bytes.len());
-    bytes.len()
+    let at = pure_scalars::walk_scalar_offset(bytes, index);
+    scanned(at);
+    at
 }
 
 /// Indirect hook for [`forget_slow`], installed when a scalar index is built.
