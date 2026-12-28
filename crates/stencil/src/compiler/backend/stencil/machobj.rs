@@ -101,9 +101,18 @@ pub fn read(bytes: &[u8]) -> Result<Obj, String> {
     for _ in 0..ncmds {
         let cmd = u32le(bytes, off)?;
         let cmdsize = u32le(bytes, off + 4)? as usize;
+        let next_off =
+            buri_kernel::stencil_object::checked_macho_cmd_step(off, cmdsize, bytes.len())
+                .ok_or_else(|| truncated(off))?;
         if cmd == LC_SEGMENT_64 {
             let nsects = u32le(bytes, off + 64)? as usize;
-            let mut so = off + 72;
+            let (mut so, _) = buri_kernel::stencil_object::checked_table_span(
+                (off + 72) as u64,
+                nsects as u64,
+                80,
+                next_off,
+            )
+            .ok_or_else(|| truncated(off + 72))?;
             for i in 0..nsects {
                 let sectname = cstr16(bytes, so)?;
                 let segname = cstr16(bytes, so + 16)?;
@@ -113,12 +122,26 @@ pub fn read(bytes: &[u8]) -> Result<Obj, String> {
                 let nreloc = u32le(bytes, so + 60)? as usize;
                 if segname == "__TEXT" && sectname == "__text" {
                     text_sect_no = (i + 1) as u8;
+                    let (text_at, text_len) = buri_kernel::stencil_object::checked_table_span(
+                        fileoff as u64,
+                        size,
+                        1,
+                        bytes.len(),
+                    )
+                    .ok_or_else(|| truncated(fileoff))?;
                     text = bytes
-                        .get(fileoff..fileoff + size as usize)
-                        .ok_or_else(|| truncated(fileoff))?
+                        .get(text_at..text_at + text_len)
+                        .ok_or_else(|| truncated(text_at))?
                         .to_vec();
+                    let (rel_base, _) = buri_kernel::stencil_object::checked_table_span(
+                        reloff as u64,
+                        nreloc as u64,
+                        8,
+                        bytes.len(),
+                    )
+                    .ok_or_else(|| truncated(reloff))?;
                     for r in 0..nreloc {
-                        let ro = reloff + r * 8;
+                        let ro = rel_base + r * 8;
                         let addr = u32le(bytes, ro)?;
                         let info = u32le(bytes, ro + 4)?;
                         text_relocs.push(Reloc {
@@ -136,8 +159,15 @@ pub fn read(bytes: &[u8]) -> Result<Obj, String> {
             let symoff = u32le(bytes, off + 8)? as usize;
             let nsyms = u32le(bytes, off + 12)? as usize;
             let stroff = u32le(bytes, off + 16)? as usize;
+            let (sym_base, _) = buri_kernel::stencil_object::checked_table_span(
+                symoff as u64,
+                nsyms as u64,
+                16,
+                bytes.len(),
+            )
+            .ok_or_else(|| truncated(symoff))?;
             for i in 0..nsyms {
-                let o = symoff + i * 16;
+                let o = sym_base + i * 16;
                 let strx = u32le(bytes, o)? as usize;
                 let n_type = *bytes.get(o + 4).ok_or_else(|| truncated(o + 4))?;
                 let n_sect = *bytes.get(o + 5).ok_or_else(|| truncated(o + 5))?;
@@ -159,7 +189,7 @@ pub fn read(bytes: &[u8]) -> Result<Obj, String> {
                 });
             }
         }
-        off += cmdsize;
+        off = next_off;
     }
     // Drop symbols defined in a section other than __text: nothing should be.
     for s in &syms {

@@ -357,7 +357,7 @@ pub struct Fit {
 impl Fit {
     /// Whether `v` fits every `imm12` field of the hole.
     pub fn takes(&self, v: u64) -> bool {
-        v < self.unscaled || (v & self.align == 0 && v < self.below)
+        buri_kernel::stencil_codec::fit_takes(self.align, self.below, self.unscaled, v)
     }
 }
 
@@ -596,7 +596,8 @@ fn key_hash(key: &[u8]) -> usize {
 
 /// The little-endian `u32` at `at`, or `None` past the end.
 fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
-    let b = bytes.get(at..at.checked_add(4)?)?;
+    let (start, end) = buri_kernel::stencil_codec::cursor_take_span(at, 4, bytes.len())?;
+    let b = bytes.get(start..end)?;
     Some(u32::from_le_bytes(b.try_into().ok()?))
 }
 
@@ -616,7 +617,8 @@ impl Index {
     fn key(&self, i: usize) -> Option<&'static [u8]> {
         let at = self.row(i, 0)? as usize;
         let len = self.row(i, 1)? as usize;
-        self.bytes.get(at..at.checked_add(len)?)
+        let (start, end) = buri_kernel::stencil_codec::cursor_take_span(at, len, self.bytes.len())?;
+        self.bytes.get(start..end)
     }
 
     /// `key`'s row: open addressing with linear probing, and a slot holds a
@@ -632,7 +634,7 @@ impl Index {
             if self.key(i as usize)? == key.as_bytes() {
                 return Some(i);
             }
-            slot = slot.wrapping_add(1) & self.mask;
+            slot = buri_kernel::stencil_codec::probe_next(slot, self.mask);
         }
         None
     }
@@ -753,13 +755,12 @@ struct Cursor<'a> {
 
 impl<'a> Cursor<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
-        let end = self
-            .at
-            .checked_add(n)
-            .ok_or("stencil library: length overflow")?;
+        let (start, end) =
+            buri_kernel::stencil_codec::cursor_take_span(self.at, n, self.bytes.len())
+                .ok_or("stencil library: truncated")?;
         let out = self
             .bytes
-            .get(self.at..end)
+            .get(start..end)
             .ok_or("stencil library: truncated")?;
         self.at = end;
         Ok(out)

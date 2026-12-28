@@ -216,7 +216,7 @@ pub fn read(bytes: &[u8]) -> Result<Obj, String> {
             "ELF object is for machine {machine}, not aarch64 or x86-64"
         ));
     }
-    let shoff = u64le(bytes, 40)? as usize;
+    let shoff_u64 = u64le(bytes, 40)?;
     let shentsize = u16le(bytes, 58)? as usize;
     let shnum = u16le(bytes, 60)? as usize;
     let shstrndx = u16le(bytes, 62)? as usize;
@@ -225,6 +225,13 @@ pub fn read(bytes: &[u8]) -> Result<Obj, String> {
             "ELF section headers are {shentsize} bytes, not {SHDR_SIZE}"
         ));
     }
+    let (shoff, _) = buri_kernel::stencil_object::checked_table_span(
+        shoff_u64,
+        shnum as u64,
+        shentsize as u64,
+        bytes.len(),
+    )
+    .ok_or_else(|| truncated(shoff_u64 as usize))?;
 
     let mut shdrs = Vec::with_capacity(shnum);
     for i in 0..shnum {
@@ -247,10 +254,10 @@ pub fn read(bytes: &[u8]) -> Result<Obj, String> {
         let sh = shdrs
             .get(shstrndx)
             .ok_or("ELF object names a section-name table it lacks")?;
-        let at = sh.offset as usize;
-        bytes
-            .get(at..at + sh.size as usize)
-            .ok_or_else(|| truncated(at))?
+        let (at, size) =
+            buri_kernel::stencil_object::checked_table_span(sh.offset, sh.size, 1, bytes.len())
+                .ok_or_else(|| truncated(sh.offset as usize))?;
+        bytes.get(at..at + size).ok_or_else(|| truncated(at))?
     };
     let name_of = |sh: &Shdr| cstr(shstr, sh.name as usize);
 
@@ -262,9 +269,11 @@ pub fn read(bytes: &[u8]) -> Result<Obj, String> {
         let name = name_of(sh)?;
         if name == ".text" {
             text_index = i as u16;
-            let at = sh.offset as usize;
+            let (at, size) =
+                buri_kernel::stencil_object::checked_table_span(sh.offset, sh.size, 1, bytes.len())
+                    .ok_or_else(|| truncated(sh.offset as usize))?;
             text = bytes
-                .get(at..at + sh.size as usize)
+                .get(at..at + size)
                 .ok_or_else(|| truncated(at))?
                 .to_vec();
         } else if sh.flags & SHF_ALLOC != 0
@@ -276,12 +285,18 @@ pub fn read(bytes: &[u8]) -> Result<Obj, String> {
             // all, and a clang that emits it anyway is not a spill.
             && !name.starts_with(".eh_frame")
         {
-            let at = sh.offset as usize;
             let data = if sh.kind == SHT_NOBITS {
                 Vec::new()
             } else {
+                let (at, size) = buri_kernel::stencil_object::checked_table_span(
+                    sh.offset,
+                    sh.size,
+                    1,
+                    bytes.len(),
+                )
+                .ok_or_else(|| truncated(sh.offset as usize))?;
                 bytes
-                    .get(at..at + sh.size as usize)
+                    .get(at..at + size)
                     .ok_or_else(|| truncated(at))?
                     .to_vec()
             };
@@ -313,14 +328,21 @@ pub fn read(bytes: &[u8]) -> Result<Obj, String> {
                 .get(sh.link as usize)
                 .filter(|s| s.kind == SHT_STRTAB)
                 .ok_or("the ELF symbol table names no string table")?;
-            let at = s.offset as usize;
-            bytes
-                .get(at..at + s.size as usize)
-                .ok_or_else(|| truncated(at))?
+            let (at, size) =
+                buri_kernel::stencil_object::checked_table_span(s.offset, s.size, 1, bytes.len())
+                    .ok_or_else(|| truncated(s.offset as usize))?;
+            bytes.get(at..at + size).ok_or_else(|| truncated(at))?
         };
         let n = (sh.size / SYM_SIZE as u64) as usize;
+        let (sym_base, _) = buri_kernel::stencil_object::checked_table_span(
+            sh.offset,
+            n as u64,
+            SYM_SIZE as u64,
+            bytes.len(),
+        )
+        .ok_or_else(|| truncated(sh.offset as usize))?;
         for i in 0..n {
-            let o = sh.offset as usize + i * SYM_SIZE;
+            let o = sym_base + i * SYM_SIZE;
             let strx = u32le(bytes, o)? as usize;
             let shndx = u16le(bytes, o + 6)?;
             syms.push(Sym {
@@ -349,8 +371,15 @@ pub fn read(bytes: &[u8]) -> Result<Obj, String> {
             ));
         }
         let n = (sh.size / RELA_SIZE as u64) as usize;
+        let (rela_base, _) = buri_kernel::stencil_object::checked_table_span(
+            sh.offset,
+            n as u64,
+            RELA_SIZE as u64,
+            bytes.len(),
+        )
+        .ok_or_else(|| truncated(sh.offset as usize))?;
         for i in 0..n {
-            let o = sh.offset as usize + i * RELA_SIZE;
+            let o = rela_base + i * RELA_SIZE;
             let info = u64le(bytes, o + 8)?;
             text_relocs.push(Reloc {
                 addr: u64le(bytes, o)? as u32,

@@ -398,9 +398,10 @@ pub fn write(
             // took.
             let ty = r_type(target, r.kind, w)
                 .map_err(|e| format!("{}+{:#x}: {e}", sec.name, r.offset))?;
-            let sym = slot.get(r.symbol).copied().unwrap_or(0) as u64;
+            let sym = slot.get(r.symbol).copied().unwrap_or(0) as u32;
+            let info = buri_kernel::stencil_object::encode_elf64_rela_info(sym, ty);
             t.extend_from_slice(&r.offset.to_le_bytes());
-            t.extend_from_slice(&((sym << 32) | ty as u64).to_le_bytes());
+            t.extend_from_slice(&info.to_le_bytes());
             t.extend_from_slice(&r.addend.to_le_bytes());
         }
         relatabs.push(t);
