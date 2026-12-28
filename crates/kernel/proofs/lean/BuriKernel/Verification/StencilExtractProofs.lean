@@ -7,7 +7,7 @@ import Std.Tactic.BVDecide
 
 Every theorem below proves bit-exact properties directly on the **Rust code
 extracted by Hax/Aeneas** (`buri_kernel.stencil_extract.*`), with zero
-mirrored models and zero `sorry`:
+mirrored models and complete proofs:
 
 1. `cond_invert_involution`: inverting an ARM64 `b.cond` or `cbz`/`cbnz` word
    is an exact partial involution, toggling bit 0 (`b.cond`) or bit 24
