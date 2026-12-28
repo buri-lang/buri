@@ -4879,11 +4879,11 @@ export fn exploreImplementation<State: Equal, Action, Key: Equal + Hash, C: Allo
     let stepFn = spec.step;
     let summary = exploreActionsSummary(ctx, ActionSpec {
         initialState: spec.initial,
-        steps: fn(c, s) => actionsFn(c, s)
-            .mapCtx(c, fn(c2, a) => ActionStep {
-                action: a,
-                state: stepFn(c2, s, a),
-            }),
+        steps: fn(c, s) => {
+            actionsFn(c, s).mapCtx(c, fn(c2, a) => {
+                ActionStep { action: a, state: stepFn(c2, s, a) }
+            })
+        },
         stateKey: spec.stateKey,
         maxStates: spec.maxStates,
         maxDepth: spec.maxDepth,
@@ -4895,8 +4895,5 @@ export fn exploreImplementation<State: Equal, Action, Key: Equal + Hash, C: Allo
                 (t.0, fn(before, _a, after) => check(before, after))
             }),
     });
-    ImplementationSummary {
-        summary: summary,
-        skippedProofOnly: spec.skippedProofOnly,
-    }
+    ImplementationSummary { summary: summary, skippedProofOnly: spec.skippedProofOnly }
 }
