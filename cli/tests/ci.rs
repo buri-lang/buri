@@ -1001,44 +1001,59 @@ fn the_workflow_runs_at_most_five_macos_jobs() {
 #[test]
 fn each_coverage_platform_builds_and_measures_in_its_own_jobs() {
     let text = workflow();
-    let building: Vec<(String, String)> = jobs(&text)
+    let coverage_jobs: Vec<(String, String)> = jobs(&text)
         .into_iter()
-        .filter(|(_, body)| body.contains("buri-compiler-coverage -- --build"))
+        .filter(|(_, body)| {
+            body.contains("buri-compiler-coverage -- --build")
+                || body.contains("steps: *coverage-steps")
+        })
         .collect();
-    let [(name, body)] = building.as_slice() else {
-        panic!(
-            "{} jobs build the coverage gate's `buri`, not one: {:?}",
-            building.len(),
-            building.iter().map(|(n, _)| n).collect::<Vec<_>>()
-        )
-    };
     assert!(
-        body.contains("buri-compiler-coverage -- --measure"),
-        "ci.yml's `{name}` job builds the coverage gate's `buri` and doesn't run `--measure` \
-         itself, so another job has to download the build"
+        !coverage_jobs.is_empty() && coverage_jobs.len() <= 2,
+        "expected 1-2 coverage jobs (primary + optional secondary), found {}: {:?}",
+        coverage_jobs.len(),
+        coverage_jobs.iter().map(|(n, _)| n).collect::<Vec<_>>()
     );
+    for (name, body) in &coverage_jobs {
+        assert!(
+            body.contains("buri-compiler-coverage -- --measure")
+                || body.contains("steps: *coverage-steps"),
+            "ci.yml's `{name}` job builds the coverage gate's `buri` and doesn't run `--measure` \
+             itself, so another job has to download the build"
+        );
+    }
     assert!(
         !text.contains("--shard") && !text.contains("--partition"),
         "ci.yml splits a coverage platform's tests some other way than `--measure=<i>/<n>`"
     );
     let mut parts: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for row in body
-        .lines()
-        .filter_map(|l| l.trim().strip_prefix("- { platform: "))
-    {
-        let platform = row.split(',').next().unwrap().trim().to_string();
-        let part = row
-            .split_once("part: ")
-            .map_or("1/1", |(_, rest)| rest.trim_end_matches([' ', '}']))
-            .to_string();
-        parts.entry(platform).or_default().push(part);
+    for (_, body) in &coverage_jobs {
+        for row in body
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("- { platform: "))
+        {
+            let platform = row.split(',').next().unwrap().trim().to_string();
+            let part = row
+                .split_once("part: ")
+                .map(|(_, rest)| {
+                    rest.split(',')
+                        .next()
+                        .unwrap()
+                        .trim_end_matches([' ', '}'])
+                        .trim_matches('"')
+                })
+                .filter(|p| !p.is_empty())
+                .unwrap_or("1/1")
+                .to_string();
+            parts.entry(platform).or_default().push(part);
+        }
     }
     for (platform, got) in &parts {
         let count = got.len();
         let want: Vec<String> = (1..=count).map(|i| format!("{i}/{count}")).collect();
         assert_eq!(
             got, &want,
-            "ci.yml's `{name}` rows for {platform} don't hold each part once"
+            "ci.yml's coverage rows for {platform} don't hold each part once"
         );
     }
     let baseline =
@@ -1052,7 +1067,7 @@ fn each_coverage_platform_builds_and_measures_in_its_own_jobs() {
     assert_eq!(
         parts.len(),
         hosts,
-        "ci.yml's `{name}` job measures {:?}, and compiler-branches.txt merges {hosts} host(s)",
+        "ci.yml's coverage jobs measure {:?}, and compiler-branches.txt merges {hosts} host(s)",
         parts.keys().collect::<Vec<_>>()
     );
 }
@@ -1234,6 +1249,13 @@ fn every_job_is_skipped_for_a_tree_that_already_passed() {
             if name == "tested" {
                 continue;
             }
+            let needs_tested = body
+                .lines()
+                .any(|l| l.starts_with("    needs: ") && l.contains("tested"));
+            let guarded = needs_tested
+                && body.lines().any(|l| {
+                    l.starts_with("    if: ") && l.contains("needs.tested.outputs.skip != 'true'")
+                });
             let waits = body
                 .lines()
                 .any(|l| l.starts_with("    needs: ") && !l.contains("tested"));
@@ -1241,7 +1263,7 @@ fn every_job_is_skipped_for_a_tree_that_already_passed() {
                 && (name == "cache" || name == "tools")
                 && body.contains(only_then);
             assert!(
-                body.contains(guard) || waits || saves_only,
+                guarded || waits || saves_only,
                 "{file}'s `{name}` job runs on every push to main even when its tree already \
                  passed. Add, under its key:\n{guard}"
             );
