@@ -341,3 +341,17 @@ to verify that every exported theorem depends only on Lean's standard axioms
 #print axioms BuriKernel.Verification.VerifyCore.cycle_requires_measure
 #print axioms BuriKernel.Verification.VerifyCore.verify_scc_order_sound
 #print axioms BuriKernel.Verification.VerifyCore.verify_scc_cycle_same_scc
+
+-- LLVM counted-loop bounds-check and overflow elimination kernel (P0-35)
+#print axioms BuriKernel.Verification.LoopBounds.fits_i64_range_sound
+#print axioms BuriKernel.Verification.LoopBounds.is_safe_i64_divisor_sound
+#print axioms BuriKernel.Verification.LoopBounds.fits_mul_i64_bounds_exact
+#print axioms BuriKernel.Verification.LoopBounds.step_no_overflow_sound
+#print axioms BuriKernel.Verification.LoopBounds.bounds_guard_implies_in_range
+#print axioms BuriKernel.Verification.LoopBounds.linear_sum_no_overflow_sound
+#print axioms BuriKernel.Verification.LoopBounds.deferred_max_trips_for_sums_sound
+#print axioms BuriKernel.Verification.LoopBounds.deferred_product_bounds_sound
+#print axioms BuriKernel.Verification.LoopBounds.version_entry_guard_sound
+#print axioms BuriKernel.Verification.LoopBounds.interval_add_i64_sound
+#print axioms BuriKernel.Verification.LoopBounds.interval_sub_i64_sound
+#print axioms BuriKernel.Verification.LoopBounds.interval_mul_i64_sound

@@ -27,6 +27,7 @@ pub mod js_mangle;
 pub mod json;
 pub mod layout;
 pub mod llvm_attrs;
+pub mod loop_bounds;
 pub mod lsp_framing;
 pub mod macho_arm64;
 pub mod open_table;

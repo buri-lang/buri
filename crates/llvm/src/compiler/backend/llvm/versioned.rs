@@ -79,6 +79,7 @@ use crate::compiler::semantics::typed::Magnitude;
 use crate::compiler::semantics::types::{FieldId, FuncIdx, Prim};
 use crate::diagnostics::Invariant;
 use crate::hash::{Map, Set};
+use buri_kernel::loop_bounds;
 
 /// A function with a loop versioned.
 pub(super) struct Versioned {
@@ -90,7 +91,7 @@ pub(super) struct Versioned {
 }
 
 /// The highest start a countdown's copy takes: below it, `i * i` fits `Int`.
-const COUNT_LIMIT: u64 = 1 << 31;
+const COUNT_LIMIT: u64 = loop_bounds::VERSION_COUNT_LIMIT;
 
 /// `code` with its first loop that qualifies versioned, or `None` where none
 /// does. `replaced` answers the list a `replaceAt` reads, and `callee` what
@@ -438,7 +439,7 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
         // A constant an index counts up to.
         let limit = |v: &ir::ValueId| {
             self.constant(*v)
-                .filter(|k| (1..=i128::from(COUNT_LIMIT)).contains(k))
+                .filter(|k| loop_bounds::verify_version_entry_guard(0, *k))
         };
         // `lo < hi`, `0 < i` or `i < end`, on the edge to `past`.
         let (shape, past) = match op {
@@ -853,23 +854,20 @@ impl<'c, F: Fn(&ir::Inst) -> Option<ir::ValueId>> Loops<'c, F> {
                 };
                 let (to, ends) = match op {
                     ir::BinOp::AddChecked | ir::BinOp::Add => {
-                        (ir::BinOp::Add, [a.saturating_add(c), b.saturating_add(d)])
+                        (ir::BinOp::Add, loop_bounds::interval_add_i64(a, b, c, d))
                     }
                     ir::BinOp::SubChecked | ir::BinOp::Sub => {
-                        (ir::BinOp::Sub, [a.saturating_sub(d), b.saturating_sub(c)])
+                        (ir::BinOp::Sub, loop_bounds::interval_sub_i64(a, b, c, d))
                     }
                     ir::BinOp::MulChecked | ir::BinOp::Mul => {
-                        let p = [a, b].map(|x| [c, d].map(|y| x.saturating_mul(y)));
-                        let p = p.as_flattened();
-                        let (lo, hi) = (p.iter().min(), p.iter().max());
-                        (ir::BinOp::Mul, [*lo.or_ice("four"), *hi.or_ice("four")])
+                        (ir::BinOp::Mul, loop_bounds::interval_mul_i64(a, b, c, d))
                     }
                     _ => continue,
                 };
-                let fits = |v: i128| i64::try_from(v).is_ok();
-                if !ends.iter().all(|v| fits(*v)) {
+                let Some((lo, hi)) = ends else {
                     continue;
-                }
+                };
+                let ends = [lo, hi];
                 // Each end grows with `+`'s operands, and with `*`'s where
                 // neither is negative.
                 let hi = match (lh, rh) {
