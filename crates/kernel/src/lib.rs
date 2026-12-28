@@ -30,6 +30,7 @@ pub mod llvm_attrs;
 pub mod loop_bounds;
 pub mod lsp_framing;
 pub mod macho_arm64;
+pub mod narrow_guard;
 pub mod open_table;
 pub mod path_guard;
 pub mod policy;

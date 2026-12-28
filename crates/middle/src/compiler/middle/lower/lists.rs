@@ -193,7 +193,7 @@ const SORT_RUN: usize = 4;
 /// 2^47 elements. Its own block would take 2^50 bytes, which no allocator
 /// gives, and a list of 2^47 elements of up to 2^16 bytes each still has a
 /// size an `Int` holds.
-const LONGEST_RANGE: usize = 1 << 47;
+const LONGEST_RANGE: usize = buri_kernel::narrow_guard::LONGEST_RANGE as usize;
 
 /// A `sortBy`'s comparator, and the tag of the `Greater` it answers.
 struct Order<'a> {
