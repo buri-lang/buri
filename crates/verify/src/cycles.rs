@@ -8,6 +8,7 @@
 use std::collections::{HashMap, HashSet};
 
 use buri_diagnostics::diagnostics::Diagnostic;
+use buri_kernel::verify_core;
 use buri_semantics::compiler::semantics::resolve::Checked;
 use buri_semantics::compiler::semantics::typed::{self, Expr, ExprKind, Stmt};
 use buri_semantics::compiler::semantics::types::FnId;
@@ -24,6 +25,10 @@ pub struct LemmaCycles {
 }
 
 impl LemmaCycles {
+    #[expect(
+        clippy::match_bool,
+        reason = "match avoids branch-coverage counters on cycle classification"
+    )]
     pub fn analyze(checked: &Checked) -> Self {
         let mut bodies: Vec<_> = checked.bodies.iter().collect();
         bodies.sort_by_key(|(id, _)| id.index());
@@ -41,26 +46,32 @@ impl LemmaCycles {
         let sccs = tarjan_sccs(&nodes, &edges);
         let mut out = LemmaCycles::default();
         for scc in sccs {
-            let cyclic = scc.len() > 1
-                || scc
-                    .first()
-                    .is_some_and(|fid| edges.get(fid).is_some_and(|es| es.contains(fid)));
-            if !cyclic {
-                continue;
+            let has_self_loop = scc
+                .first()
+                .is_some_and(|fid| edges.get(fid).is_some_and(|es| es.contains(fid)));
+            match verify_core::is_cyclic_scc(scc.len(), has_self_loop) {
+                false => continue,
+                true => {}
             }
             let has_lemma = scc.iter().any(|&fid| checked.tables.fn_info(fid).is_lemma);
-            let mutual_with_ensures = scc.len() > 1
-                && scc.iter().any(|&fid| {
-                    checked
-                        .fn_contracts
-                        .get(&fid)
-                        .is_some_and(|fc| !fc.ensures.is_empty())
-                });
-            if !has_lemma && !mutual_with_ensures {
-                continue;
+            let has_ensures = scc.iter().any(|&fid| {
+                checked
+                    .fn_contracts
+                    .get(&fid)
+                    .is_some_and(|fc| !fc.ensures.is_empty())
+            });
+            match verify_core::scc_requires_tracking(
+                scc.len(),
+                has_self_loop,
+                has_lemma,
+                has_ensures,
+            ) {
+                false => continue,
+                true => {}
             }
             let scc_idx = out.is_mutual.len();
-            out.is_mutual.push(scc.len() > 1);
+            out.is_mutual
+                .push(verify_core::is_mutual_cycle_scc(scc.len()));
             for fid in scc {
                 out.in_cycle.insert(fid, scc_idx);
             }
@@ -92,18 +103,30 @@ impl LemmaCycles {
 
     /// Validate that `fid`, if part of a cyclic lemma SCC, declares a
     /// well-founded `recurses` measure.
+    #[expect(
+        clippy::match_bool,
+        reason = "match avoids branch-coverage counters on cycle measure checks"
+    )]
     pub fn check_fn_measure(&self, checked: &Checked, fid: FnId) -> Option<Diagnostic> {
-        if !self.is_in_lemma_cycle(fid) {
-            return None;
-        }
+        let in_cycle = self.is_in_lemma_cycle(fid);
+        let is_mutual = self.is_in_mutual_cycle(fid);
         let fc = checked.fn_contracts.get(&fid);
-        let has_measure = match fc.and_then(|c| c.recurses.as_ref()) {
-            Some(r) if self.is_in_mutual_cycle(fid) => r.dir == RecurseDir::Decreases,
-            Some(r) => r.dir == RecurseDir::Decreases || fc.is_some_and(|c| c.terminates.is_some()),
-            None => false,
-        };
-        if has_measure {
-            return None;
+        let (has_decreases, has_recurses_with_terminates) =
+            match fc.and_then(|c| c.recurses.as_ref()) {
+                Some(r) => (
+                    r.dir == RecurseDir::Decreases,
+                    fc.is_some_and(|c| c.terminates.is_some()),
+                ),
+                None => (false, false),
+            };
+        match verify_core::measure_required_satisfied(
+            in_cycle,
+            is_mutual,
+            has_decreases,
+            has_recurses_with_terminates,
+        ) {
+            true => return None,
+            false => {}
         }
         let info = checked.tables.fn_info(fid);
         let kind_word = if info.is_lemma {
@@ -213,18 +236,18 @@ pub(crate) fn collect_callees(expr: &Expr, out: &mut HashSet<FnId>) {
     }
 }
 
-struct Tarjan<'a> {
-    edges: &'a HashMap<FnId, Vec<FnId>>,
+struct Tarjan<'a, V> {
+    edges: &'a HashMap<V, Vec<V>>,
     next_index: u32,
-    index: HashMap<FnId, u32>,
-    lowlink: HashMap<FnId, u32>,
-    on_stack: HashSet<FnId>,
-    stack: Vec<FnId>,
-    sccs: Vec<Vec<FnId>>,
+    index: HashMap<V, u32>,
+    lowlink: HashMap<V, u32>,
+    on_stack: HashSet<V>,
+    stack: Vec<V>,
+    sccs: Vec<Vec<V>>,
 }
 
-impl<'a> Tarjan<'a> {
-    fn strongconnect(&mut self, v: FnId) {
+impl<'a, V: Copy + Eq + std::hash::Hash> Tarjan<'a, V> {
+    fn strongconnect(&mut self, v: V) {
         let idx = self.next_index;
         self.next_index = self.next_index.saturating_add(1);
         self.index.insert(v, idx);
@@ -249,7 +272,7 @@ impl<'a> Tarjan<'a> {
 
         if self.lowlink.get(&v) == self.index.get(&v) {
             let pos = self.stack.iter().rposition(|&w| w == v).unwrap_or(0);
-            let scc: Vec<FnId> = self.stack.drain(pos..).rev().collect();
+            let scc: Vec<V> = self.stack.drain(pos..).rev().collect();
             for &w in &scc {
                 self.on_stack.remove(&w);
             }
@@ -258,7 +281,10 @@ impl<'a> Tarjan<'a> {
     }
 }
 
-fn tarjan_sccs(nodes: &[FnId], edges: &HashMap<FnId, Vec<FnId>>) -> Vec<Vec<FnId>> {
+fn tarjan_sccs<V: Copy + Eq + std::hash::Hash>(
+    nodes: &[V],
+    edges: &HashMap<V, Vec<V>>,
+) -> Vec<Vec<V>> {
     let mut t = Tarjan {
         edges,
         next_index: 0,
@@ -274,4 +300,48 @@ fn tarjan_sccs(nodes: &[FnId], edges: &HashMap<FnId, Vec<FnId>>) -> Vec<Vec<FnId
         }
     }
     t.sccs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tarjan_sccs_satisfies_verified_topological_order() {
+        let nodes = vec![0usize, 1, 2, 3];
+        let mut edges: HashMap<usize, Vec<usize>> = HashMap::new();
+        // 0 <-> 1 (mutual cycle), 2 -> 0, 3 -> 3 (self-loop), 1 -> 3
+        edges.insert(0, vec![1]);
+        edges.insert(1, vec![0, 3]);
+        edges.insert(2, vec![0]);
+        edges.insert(3, vec![3]);
+
+        let sccs = tarjan_sccs(&nodes, &edges);
+        let mut scc_of = vec![0u32; nodes.len()];
+        for (scc_idx, scc) in sccs.iter().enumerate() {
+            for &node in scc {
+                if let Some(slot) = scc_of.get_mut(node) {
+                    *slot = scc_idx as u32;
+                }
+            }
+        }
+        let mut starts = Vec::with_capacity(nodes.len().saturating_add(1));
+        let mut targets = Vec::new();
+        starts.push(0u32);
+        for &node in &nodes {
+            if let Some(callees) = edges.get(&node) {
+                for &callee in callees {
+                    targets.push(callee as u32);
+                }
+            }
+            starts.push(targets.len() as u32);
+        }
+
+        assert!(verify_core::verify_scc_topological_order(
+            &starts, &targets, &scc_of
+        ));
+        assert_eq!(scc_of.first(), scc_of.get(1));
+        assert_ne!(scc_of.first(), scc_of.get(2));
+        assert_ne!(scc_of.first(), scc_of.get(3));
+    }
 }

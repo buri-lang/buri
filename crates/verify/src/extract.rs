@@ -4502,34 +4502,32 @@ fn mark_option_pair_coverage(pat: &typed::Pattern, covered: &mut [bool; 4]) {
     *c3 |= a1 & b1;
 }
 
-fn cmp_fact(op: PrimOp, prim: Prim, lt: Term, rt: Term, truth: bool) -> Option<Fact> {
-    let eff = match (op, truth) {
-        (PrimOp::Eq, true) | (PrimOp::Ne, false) => PrimOp::Eq,
-        (PrimOp::Ne, true) | (PrimOp::Eq, false) => PrimOp::Ne,
-        (PrimOp::Lt, true) | (PrimOp::Ge, false) => PrimOp::Lt,
-        (PrimOp::Le, true) | (PrimOp::Gt, false) => PrimOp::Le,
-        (PrimOp::Gt, true) | (PrimOp::Le, false) => PrimOp::Gt,
-        (PrimOp::Ge, true) | (PrimOp::Lt, false) => PrimOp::Ge,
+pub(crate) fn cmp_fact(op: PrimOp, prim: Prim, lt: Term, rt: Term, truth: bool) -> Option<Fact> {
+    use buri_kernel::verify_core::{
+        normalize_cmp_fact, VerifyCmpOp, VerifyFactShape, VerifyPrimClass,
+    };
+    let cmp_op = match op {
+        PrimOp::Eq => VerifyCmpOp::Eq,
+        PrimOp::Ne => VerifyCmpOp::Ne,
+        PrimOp::Lt => VerifyCmpOp::Lt,
+        PrimOp::Le => VerifyCmpOp::Le,
+        PrimOp::Gt => VerifyCmpOp::Gt,
+        PrimOp::Ge => VerifyCmpOp::Ge,
         _ => return None,
     };
-    if matches!(eff, PrimOp::Eq | PrimOp::Ne) {
-        if prim.is_float() {
-            return None;
-        }
-        return Some(if eff == PrimOp::Eq {
-            Fact::Eq(lt, rt)
-        } else {
-            Fact::Ne(lt, rt)
-        });
-    }
-    if !prim.is_integer() {
-        return None;
-    }
-    Some(match eff {
-        PrimOp::Lt => Fact::Lt(lt, rt),
-        PrimOp::Le => Fact::Le(lt, rt),
-        PrimOp::Gt => Fact::Lt(rt, lt),
-        _ => Fact::Le(rt, lt),
+    let prim_class = match (prim.is_integer(), prim.is_float()) {
+        (true, _) => VerifyPrimClass::Integer,
+        (false, true) => VerifyPrimClass::Float,
+        (false, false) => VerifyPrimClass::Other,
+    };
+    let shape = normalize_cmp_fact(cmp_op, prim_class, truth)?;
+    Some(match shape {
+        VerifyFactShape::Eq => Fact::Eq(lt, rt),
+        VerifyFactShape::Ne => Fact::Ne(lt, rt),
+        VerifyFactShape::Lt => Fact::Lt(lt, rt),
+        VerifyFactShape::Le => Fact::Le(lt, rt),
+        VerifyFactShape::GtSwapped => Fact::Lt(rt, lt),
+        VerifyFactShape::GeSwapped => Fact::Le(rt, lt),
     })
 }
 
@@ -4554,19 +4552,20 @@ fn int_lit_i128(mag: u128, neg: bool) -> Option<i128> {
 }
 
 fn int_prim_range(p: Prim) -> Option<(i128, i128)> {
-    match p {
-        Prim::I8 => Some((i8::MIN as i128, i8::MAX as i128)),
-        Prim::I16 => Some((i16::MIN as i128, i16::MAX as i128)),
-        Prim::I32 => Some((i32::MIN as i128, i32::MAX as i128)),
-        Prim::I64 => Some((i64::MIN as i128, i64::MAX as i128)),
-        Prim::I128 => Some((i128::MIN, i128::MAX)),
-        Prim::U8 => Some((0, u8::MAX as i128)),
-        Prim::U16 => Some((0, u16::MAX as i128)),
-        Prim::U32 => Some((0, u32::MAX as i128)),
-        Prim::U64 => Some((0, u64::MAX as i128)),
-        Prim::U128 => None,
-        _ => None,
-    }
+    use buri_kernel::verify_core::{self, VerifyIntKind};
+    let kind = match p {
+        Prim::I8 => VerifyIntKind::I8,
+        Prim::I16 => VerifyIntKind::I16,
+        Prim::I32 => VerifyIntKind::I32,
+        Prim::I64 => VerifyIntKind::I64,
+        Prim::I128 => VerifyIntKind::I128,
+        Prim::U8 => VerifyIntKind::U8,
+        Prim::U16 => VerifyIntKind::U16,
+        Prim::U32 => VerifyIntKind::U32,
+        Prim::U64 => VerifyIntKind::U64,
+        _ => return None,
+    };
+    Some(verify_core::int_prim_range(kind))
 }
 
 /// Classify whether a contract predicate can execute at runtime in bounded
