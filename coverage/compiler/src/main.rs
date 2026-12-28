@@ -92,7 +92,8 @@ fn main() {
     }
     let passed = if let Some(dir) = args.iter().find_map(|a| a.strip_prefix("--merge=")) {
         if let Some(base_run) = args.iter().find_map(|a| a.strip_prefix("--base-run=")) {
-            ci::merge_with_base(&root, Path::new(dir), base_run)
+            let base_commit = args.iter().find_map(|a| a.strip_prefix("--base-commit="));
+            ci::merge_with_base(&root, Path::new(dir), base_run, base_commit)
         } else {
             check(&root, &shards(Path::new(dir)), true)
         }

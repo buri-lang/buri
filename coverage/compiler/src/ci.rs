@@ -171,8 +171,14 @@ pub(crate) fn against_ci(
 /// platforms' shards from `run_id` onto `HEAD`, combines them with this run's
 /// shards in `dir`, writes carried-over shards to `target/coverage/carried` so
 /// downstream PRs can reuse them, and runs the gate.
-pub(crate) fn merge_with_base(root: &Path, dir: &Path, run_id: &str) -> bool {
-    let (id, commit) = green_run(root, Some(run_id));
+pub(crate) fn merge_with_base(
+    root: &Path,
+    dir: &Path,
+    run_id: &str,
+    base_commit: Option<&str>,
+) -> bool {
+    let (id, run_commit) = green_run(root, Some(run_id));
+    let commit = base_commit.unwrap_or(&run_commit);
     println!("merging secondary platforms from CI run {id}, of {commit}");
     let downloaded = download(root, &id);
     let present = git(root)
@@ -181,13 +187,13 @@ pub(crate) fn merge_with_base(root: &Path, dir: &Path, run_id: &str) -> bool {
         .status()
         .is_ok_and(|s| s.success());
     if !present {
-        run(git(root).args(["fetch", "--quiet", "--depth=1", "origin", &commit]));
+        run(git(root).args(["fetch", "--quiet", "--depth=1", "origin", commit]));
     }
     let changes = Changes::parse(&output(git(root).args([
         "diff",
         "-U0",
         "--no-renames",
-        &commit,
+        commit,
         "--",
         "cli",
         "crates",
