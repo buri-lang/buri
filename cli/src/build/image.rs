@@ -520,12 +520,12 @@ pub fn link(objects: &[&[u8]], host: &HostSymbols, host_key: &str) -> Result<Vec
             (usize::try_from(f.import).is_ok_and(|i| i < imports.len()))
                 .then_some(())
                 .ok_or("a call names no import")?;
-            let delta = (stubs + STUB_BYTES * u64::from(f.import)).wrapping_sub(f.at);
-            let words = (delta < 1 << 27)
-                .then_some((delta >> 2) as u32)
-                .ok_or("a call is out of its stub's reach")?;
+            let delta = (stubs + STUB_BYTES * u64::from(f.import))
+                .wrapping_sub(f.at)
+                .cast_signed();
             patch(&mut bytes, f.at, |insn| {
-                Ok((insn & 0xfc00_0000) | (words & 0x03ff_ffff))
+                buri_kernel::build_image::encode_arm64_branch26(insn, delta)
+                    .ok_or_else(|| "a call is out of its stub's reach".to_string())
             })?;
             continue;
         }
@@ -793,13 +793,11 @@ impl<'a> Program<'a> {
                         }
                         (ARM64_RELOC_BRANCH26, Resolved::Image(t)) => {
                             let delta = t.wrapping_add_signed(a).wrapping_sub(place).cast_signed();
-                            let reach = (-(1i64 << 27)..(1i64 << 27)).contains(&delta);
-                            let words = reach
-                                .then_some(delta >> 2)
-                                .ok_or("a branch inside the image is out of reach")?;
-                            let words = words.cast_unsigned();
                             patch(&mut bytes, in_file(place), |insn| {
-                                Ok((insn & 0xfc00_0000) | (words as u32 & 0x03ff_ffff))
+                                buri_kernel::build_image::encode_arm64_branch26(insn, delta)
+                                    .ok_or_else(|| {
+                                        "a branch inside the image is out of reach".to_string()
+                                    })
                             })?;
                         }
                         (ARM64_RELOC_BRANCH26, Resolved::Import(i)) => fixups.push(Fixup {
@@ -809,18 +807,13 @@ impl<'a> Program<'a> {
                             addend: a,
                         }),
                         (ARM64_RELOC_PAGE21, Resolved::Image(t)) => {
-                            let pages = (t.wrapping_add_signed(a) >> 12)
-                                .wrapping_sub(place >> 12)
-                                .cast_signed();
-                            let reach = (-(1i64 << 20)..(1i64 << 20)).contains(&pages);
-                            let pages = reach
-                                .then_some(pages)
-                                .ok_or("a page reference inside the image is out of reach")?;
-                            let p = pages.cast_unsigned() as u32;
+                            let target = t.wrapping_add_signed(a);
                             patch(&mut bytes, in_file(place), |insn| {
-                                Ok((insn & 0x9f00_001f)
-                                    | ((p & 3) << 29)
-                                    | (((p >> 2) & 0x7_ffff) << 5))
+                                buri_kernel::build_image::encode_arm64_page21(insn, place, target)
+                                    .ok_or_else(|| {
+                                        "a page reference inside the image is out of reach"
+                                            .to_string()
+                                    })
                             })?;
                         }
                         (ARM64_RELOC_PAGEOFF12, Resolved::Image(t)) => {
@@ -1176,15 +1169,12 @@ fn patch(
 /// by its access size. Stencil writes no other instruction here and offsets
 /// only to what its access size aligns.
 fn pageoff12(insn: u32, low: u32) -> Result<u32, String> {
-    let load = insn & 0x3b00_0000 == 0x3900_0000;
-    let scale = u32::from(load) * (insn >> 30);
-    (!load | (insn & 0x0400_0000 == 0))
+    let is_vector_load = (insn & 0x3b00_0000 == 0x3900_0000) & (insn & 0x0400_0000 != 0);
+    (!is_vector_load)
         .then_some(())
         .ok_or("a page offset loads a vector register")?;
-    low.is_multiple_of(1 << scale)
-        .then_some(())
-        .ok_or("a page offset isn't aligned to its access")?;
-    Ok((insn & !(0xfff << 10)) | ((low >> scale) << 10))
+    buri_kernel::macho_arm64::encode_pageoff12(insn, u64::from(low))
+        .ok_or_else(|| "a page offset isn't aligned to its access".to_string())
 }
 
 /// One relocation record.

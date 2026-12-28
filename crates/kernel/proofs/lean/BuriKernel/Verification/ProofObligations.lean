@@ -78,6 +78,10 @@ import BuriKernel.Verification.StencilCodecSpec
 import BuriKernel.Verification.StencilCodecProofs
 import BuriKernel.Verification.StencilExtractSpec
 import BuriKernel.Verification.StencilExtractProofs
+import BuriKernel.Verification.BuildImageSpec
+import BuriKernel.Verification.BuildImageProofs
+import BuriKernel.Verification.TapiScanSpec
+import BuriKernel.Verification.TapiScanProofs
 
 /-!
 # Proof Obligations for `buri-kernel`

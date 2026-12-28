@@ -4,6 +4,7 @@
 
 pub mod asm_arm64;
 pub mod asm_x86_64;
+pub mod build_image;
 pub mod cert;
 pub mod cli_args;
 pub mod codecs;
@@ -45,3 +46,4 @@ pub mod stencil_object;
 pub mod stencil_patch;
 pub mod svg_allowlist;
 pub mod tail_calls;
+pub mod tapi_scan;
