@@ -1504,12 +1504,25 @@ pub fn format_file(
 
 /// A `core/format` doc, from the tagged arrays `serve` writes.
 fn doc(value: &Value) -> Option<crate::layout::Doc> {
+    doc_at(value, 0)
+}
+
+fn doc_at(value: &Value, depth: usize) -> Option<crate::layout::Doc> {
     use crate::layout::Doc;
+    let next_depth = buri_kernel::build_guards::enter_doc_depth(
+        depth,
+        buri_kernel::build_guards::MAX_TOOL_DOC_DEPTH,
+    )?;
     let items = value.as_array()?;
     let (tag, rest) = items.split_first()?;
     let text = |i: usize| rest.get(i).and_then(Value::as_str).map(str::to_string);
-    let docs =
-        |i: usize| -> Option<Vec<Doc>> { rest.get(i)?.as_array()?.iter().map(doc).collect() };
+    let docs = |i: usize| -> Option<Vec<Doc>> {
+        rest.get(i)?
+            .as_array()?
+            .iter()
+            .map(|item| doc_at(item, next_depth))
+            .collect()
+    };
     Some(match tag.as_str()? {
         "text" => Doc::Text(text(0)?),
         "concat" => Doc::Concat(docs(0)?),
@@ -1518,7 +1531,10 @@ fn doc(value: &Value) -> Option<crate::layout::Doc> {
         "hardline" => Doc::HardLine,
         "group" => Doc::Group(docs(0)?),
         "indent" => Doc::Indent(docs(0)?),
-        "ifbreak" => Doc::IfBreak(Box::new(doc(rest.first()?)?), Box::new(doc(rest.get(1)?)?)),
+        "ifbreak" => Doc::IfBreak(
+            Box::new(doc_at(rest.first()?, next_depth)?),
+            Box::new(doc_at(rest.get(1)?, next_depth)?),
+        ),
         "linesuffix" => Doc::LineSuffix(text(0)?),
         "breakparent" => Doc::BreakParent,
         _ => return None,
@@ -1600,6 +1616,22 @@ mod tests {
         let read = doc(&value).expect("the doc reads");
         assert!(matches!(read, crate::layout::Doc::Group(ref all) if all.len() == 9));
         assert_eq!(doc(&crate::json::parse(r#"["nonsense"]"#).unwrap()), None);
+    }
+
+    #[test]
+    fn doc_rejects_nesting_beyond_max_depth() {
+        let wrap = |levels: usize| -> Value {
+            let mut v = Value::Array(vec![Value::str("line")]);
+            for _ in 1..levels {
+                v = Value::Array(vec![Value::str("group"), Value::Array(vec![v])]);
+            }
+            v
+        };
+        let at_limit = wrap(buri_kernel::build_guards::MAX_TOOL_DOC_DEPTH);
+        assert!(doc(&at_limit).is_some());
+
+        let over_limit = wrap(buri_kernel::build_guards::MAX_TOOL_DOC_DEPTH + 1);
+        assert_eq!(doc(&over_limit), None);
     }
 
     #[test]

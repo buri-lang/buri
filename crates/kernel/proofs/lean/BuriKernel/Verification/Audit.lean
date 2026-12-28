@@ -307,3 +307,12 @@ to verify that every exported theorem depends only on Lean's standard axioms
 #print axioms BuriKernel.Verification.TapiScan.is_safe_tbd_single_quoted_symbol_sound
 #print axioms BuriKernel.Verification.TapiScan.step_bracket_depth_no_underflow
 #print axioms BuriKernel.Verification.TapiScan.checked_ar_member_span_in_bounds
+
+-- BAM2 CSR archive-index bucketing, CSR offset validation, and checked section-span kernel (P0-31)
+#print axioms BuriKernel.Verification.ArchiveIndex.bucket_of_in_bounds
+#print axioms BuriKernel.Verification.ArchiveIndex.verify_csr_heads_sound
+#print axioms BuriKernel.Verification.ArchiveIndex.checked_bam2_span_in_bounds
+
+-- Build-tool JSON doc recursion-depth guard and plain generator-anchor scanner kernel (P0-22)
+#print axioms BuriKernel.Verification.BuildGuards.enter_doc_depth_bounded
+#print axioms BuriKernel.Verification.BuildGuards.plain_anchors_sound
