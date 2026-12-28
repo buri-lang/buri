@@ -37,6 +37,8 @@ pub mod process_signal;
 pub mod pure_http;
 #[path = "../../../cli/runtime/pure_inflate.rs"]
 pub mod pure_inflate;
+#[path = "../../../cli/runtime/pure_loader.rs"]
+pub mod pure_loader;
 #[path = "../../../cli/runtime/pure_ryu.rs"]
 pub mod pure_ryu;
 pub mod rc_ir;

@@ -657,6 +657,8 @@ mod overflow;
 mod paint;
 #[cfg(test)]
 mod pure_http;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod pure_loader;
 mod pure_ryu;
 mod rng;
 /// The thread runtime — the tokio handle, the thread pool, the task table

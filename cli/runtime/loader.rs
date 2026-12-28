@@ -137,11 +137,9 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
-        let end = self.at.checked_add(n).ok_or("the image is cut short")?;
-        let got = self
-            .bytes
-            .get(self.at..end)
+        let (start, end) = crate::pure_loader::reader_take_span(self.at, n, self.bytes.len())
             .ok_or("the image is cut short")?;
+        let got = self.bytes.get(start..end).ok_or("the image is cut short")?;
         self.at = end;
         Ok(got)
     }
@@ -228,22 +226,43 @@ fn load(file: &std::fs::File) -> Result<Main, String> {
         stubs: r.size()?,
     };
     let [imports, own, host_words, named_words] = [r.u32()?, r.u32()?, r.u32()?, r.u32()?];
-    let ordered = l.text <= l.const_at
-        && l.const_at
-            .checked_add(l.consts)
-            .is_some_and(|end| end <= l.data_at)
-        && l.data_at
-            .checked_add(l.data)
-            .is_some_and(|end| end <= l.total)
-        && [l.const_at, l.data_at, l.total]
-            .iter()
-            .all(|at| at % PAGE == 0)
-        && l.entry < l.text
-        && l.stubs
-            .checked_add(STUB_BYTES.saturating_mul(imports as usize))
-            .is_some_and(|end| end <= l.text);
-    if !ordered {
-        return Err("the image's regions overlap".into());
+    let ordered = match crate::pure_loader::compute_wx_layout(l.text, l.consts, l.data, PAGE) {
+        Some(min) => {
+            let const_end_ok = match l.const_at.checked_add(l.consts) {
+                Some(end) => end <= l.data_at,
+                None => false,
+            };
+            let data_end_ok = match l.data_at.checked_add(l.data) {
+                Some(end) => end <= l.total,
+                None => false,
+            };
+            let stubs_end_ok = match l
+                .stubs
+                .checked_add(STUB_BYTES.saturating_mul(imports as usize))
+            {
+                Some(end) => end <= l.text,
+                None => false,
+            };
+            (min.const_at <= l.const_at)
+                & (min.data_at <= l.data_at)
+                & (min.total <= l.total)
+                & const_end_ok
+                & data_end_ok
+                & l.const_at.is_multiple_of(PAGE)
+                & l.data_at.is_multiple_of(PAGE)
+                & l.total.is_multiple_of(PAGE)
+                & (l.entry < l.text)
+                & stubs_end_ok
+        }
+        None => false,
+    };
+    #[expect(
+        clippy::match_bool,
+        reason = "avoid short-circuit/if branch coverage gaps"
+    )]
+    match ordered {
+        true => {}
+        false => return Err("the image's regions overlap".into()),
     }
     let host = host_base();
     let mut targets = Vec::with_capacity(imports as usize);
@@ -268,8 +287,12 @@ fn load(file: &std::fs::File) -> Result<Main, String> {
     };
     // The body: the image as it is in memory, from the next page on, to the
     // page the data ends on.
-    let body = r.at.next_multiple_of(PAGE);
-    let in_file = (l.data_at + l.data).next_multiple_of(PAGE);
+    let body = crate::pure_loader::page_align_up(r.at, PAGE).ok_or("the image is cut short")?;
+    let in_file = l
+        .data_at
+        .checked_add(l.data)
+        .and_then(|end| crate::pure_loader::page_align_up(end, PAGE))
+        .ok_or("the image is cut short")?;
     if body.checked_add(in_file).is_none_or(|end| end > size) {
         return Err("the image is cut short".into());
     }
@@ -333,25 +356,19 @@ fn load(file: &std::fs::File) -> Result<Main, String> {
 /// `target`: one `b` where it reaches, and a load and `br` where it doesn't.
 fn stub(code: &mut [u8], at: usize, base: u64, target: u64) -> Result<(), String> {
     let place = base.wrapping_add(at as u64);
-    let words: [u64; 2] = if reaches(place, target) {
-        let words = (target.wrapping_sub(place).cast_signed() >> 2).cast_unsigned();
-        [0x1400_0000 | (words & 0x03ff_ffff), 0]
-    } else {
-        [STUB_CODE, target]
+    let words: [u64; 2] = match crate::pure_loader::encode_arm64_branch26_rel(place, target) {
+        Some(insn) => [u64::from(insn), 0],
+        None => [STUB_CODE, target],
     };
-    let stub = at
-        .checked_add(STUB_BYTES)
-        .and_then(|end| code.get_mut(at..end))
-        .ok_or("a stub is out of range")?;
+    let stub = match crate::pure_loader::reader_take_span(at, STUB_BYTES, code.len()) {
+        Some((start, end)) => code.get_mut(start..end),
+        None => None,
+    }
+    .ok_or("a stub is out of range")?;
     for (word, value) in stub.as_chunks_mut::<8>().0.iter_mut().zip(words) {
         word.copy_from_slice(&value.to_le_bytes());
     }
     Ok(())
-}
-
-/// Whether a `b`/`bl` at `place` reaches `target`: 26 bits of words.
-fn reaches(place: u64, target: u64) -> bool {
-    (-(1i64 << 27)..(1i64 << 27)).contains(&target.wrapping_sub(place).cast_signed())
 }
 
 /// A file mapped to be read.
@@ -658,7 +675,10 @@ impl Image {
     /// The constants become read-only. The data and the stack stay read-write;
     /// the image's entry puts the guard above the stack itself.
     fn seal_constants(&self, len: usize) -> Result<(), String> {
-        let len = len.next_multiple_of(PAGE).min(self.rest_len);
+        let len = match crate::pure_loader::page_align_up(len, PAGE) {
+            Some(aligned) => aligned.min(self.rest_len),
+            None => self.rest_len,
+        };
         // SAFETY: the start of the read-write mapping this value owns.
         if len > 0 && unsafe { mprotect(self.rest.cast(), len, PROT_READ) } != 0 {
             return Err(format!(
