@@ -5233,6 +5233,10 @@ function $tasks_timerStop(c, handle) {
   return 0;
 }
 
+function $tasks_checkpoint(c, label) {
+  return 0;
+}
+
 function $host_HostProcess_exitWith(self, code) {
   $exit(Number(code));
   return 0;
@@ -11733,6 +11737,46 @@ function $host_testing_TestTasks_everyOrder(self) {
 
 function $host_testing_TestTasks_seed(self, n) {
   return $tsched(self, $TASKS_SEEDED, n);
+}
+
+function $host_testing_TestTasks_interleaved(self) {
+  $abort("TestTasks.interleaved() is not supported on JavaScript targets; run on a native target");
+}
+
+function $host_testing_tasksReplay(handle, schedule) {
+  return handle;
+}
+
+function $host_testing_tasksChoose(handle, picker) {
+  return handle;
+}
+
+function $host_testing_tasksSchedule(handle) {
+  return "";
+}
+
+function $host_testing_scheduleParseError(text) {
+  return [0];
+}
+
+function $host_testing_pointKindTag(token) {
+  return 0n;
+}
+
+function $host_testing_pointKindText(token) {
+  return "";
+}
+
+function $host_testing_pointKindId(token) {
+  return 0n;
+}
+
+function $host_testing_pointCurrent(token) {
+  return 0n;
+}
+
+function $host_testing_pointChoices(token) {
+  return [];
 }
 
 // A new scheduler with a fresh, empty plan and this one's ordering, retiring the

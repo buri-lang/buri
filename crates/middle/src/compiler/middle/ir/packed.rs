@@ -359,10 +359,11 @@ const BIN_OPS: [BinOp; 19] = [
 ];
 const PURITIES: [Purity; 3] = [Purity::Pure, Purity::Allocating, Purity::Effectful];
 const C_SCALARS: [CScalar; 4] = [CScalar::U8, CScalar::U32, CScalar::U64, CScalar::F64];
-const COMPUTE_ROWS: [ComputeRow; 3] = [
+const COMPUTE_ROWS: [ComputeRow; 4] = [
     ComputeRow::HeadlessMemo,
     ComputeRow::HeadlessWatch,
     ComputeRow::Reactive,
+    ComputeRow::TasksChoose,
 ];
 const WALK_ROWS: [WalkRow; 3] = [WalkRow::Mount, WalkRow::RebuildRegion, WalkRow::Reconcile];
 const PRESS_ROWS: [PressRow; 9] = [

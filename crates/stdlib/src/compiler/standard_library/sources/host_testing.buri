@@ -391,6 +391,26 @@ impl TestTasks {
     /// Returns a new scheduler using permutation index `n` (0-based, wrapping modulo `n!`).
     export fn seed(self, n: Int): TestTasks;
 
+    /// Returns a new scheduler running tasks cooperatively on one thread with deterministic interleaving.
+    export fn interleaved(self): TestTasks;
+
+    /// Returns a new scheduler that strictly replays `schedule`, failing on any divergence.
+    export fn replay(self, schedule: Schedule): TestTasks {
+        TestTasks(tasksReplay(self.0, schedule.0))
+    }
+
+    /// Returns a new scheduler whose next runnable task is chosen by `picker` at each yield point.
+    export fn choose(self, picker: fn(SchedulingPoint) => Int): TestTasks {
+        TestTasks(
+            tasksChoose(self.0, fn(token: Int) => picker(buildSchedulingPoint(token))),
+        )
+    }
+
+    /// Returns the schedule recorded during this scheduler's interleaved run.
+    export fn schedule(self): Schedule {
+        Schedule(tasksSchedule(self.0))
+    }
+
     /// Returns a new scheduler that aborts the test when a planned task is reached. Replaces any previous plan; unconsumed faults fail the test.
     export fn faults(self, plan: [TaskFault]): TestTasks {
         let planned = self.replan();
@@ -454,6 +474,89 @@ impl TaskCall {
         TaskFault { call: self, reason: reason, nth: nth }
     }
 }
+
+derive Equal, Show for Schedule;
+/// Captured deterministic task schedule for strict replay.
+export struct Schedule(Str);
+
+/// Parses a serialized schedule string produced by `TestTasks.schedule()`.
+export fn parseSchedule(text: Str): Result<Schedule, Str> {
+    match (scheduleParseError(text)) {
+        .None => .Ok(Schedule(text)),
+        .Some(msg) => .Err(msg),
+    }
+}
+
+/// One scheduling point offered to a custom `TestTasks.choose` picker.
+export struct SchedulingPoint {
+    export kind: PointKind,
+    export current: Int,
+    export choices: [Choice],
+}
+
+derive Equal, Show for PointKind;
+/// Kind of cooperative yield point in an interleaved run.
+export enum PointKind {
+    TaskStart,
+    TaskExit,
+    Checkpoint(Str),
+    EffectBefore(Str),
+    EffectAfter(Str),
+    TimerFired(Int),
+    ActorStepEnter(Int),
+    ActorStepExit(Int),
+    ActorLockEnter(Int),
+    ActorMailboxEnter(Int),
+    ActorCloseEnter(Int),
+}
+
+derive Equal, Show for Choice;
+/// One runnable task choice at a scheduling point.
+export struct Choice {
+    export taskId: Int,
+    export waitingOn: Str,
+}
+
+// Reconstructs a `SchedulingPoint` from the active point token.
+fn buildSchedulingPoint(token: Int): SchedulingPoint {
+    let kind: PointKind = match (pointKindTag(token)) {
+        0 => .TaskStart,
+        1 => .TaskExit,
+        2 => .Checkpoint(pointKindText(token)),
+        3 => .EffectBefore(pointKindText(token)),
+        4 => .EffectAfter(pointKindText(token)),
+        5 => .TimerFired(pointKindId(token)),
+        6 => .ActorStepEnter(pointKindId(token)),
+        7 => .ActorStepExit(pointKindId(token)),
+        8 => .ActorLockEnter(pointKindId(token)),
+        9 => .ActorMailboxEnter(pointKindId(token)),
+        _ => .ActorCloseEnter(pointKindId(token)),
+    };
+    SchedulingPoint {
+        kind: kind,
+        current: pointCurrent(token),
+        choices: pointChoices(token),
+    }
+}
+
+// Deterministic scheduler runtime intrinsics.
+fn tasksReplay(handle: I64, schedule: Str): I64;
+
+fn tasksChoose(handle: I64, picker: fn(Int) => Int): I64;
+
+fn tasksSchedule(handle: I64): Str;
+
+fn scheduleParseError(text: Str): Option<Str>;
+
+fn pointKindTag(token: Int): Int;
+
+fn pointKindText(token: Int): Str;
+
+fn pointKindId(token: Int): Int;
+
+fn pointCurrent(token: Int): Int;
+
+fn pointChoices(token: Int): [Choice];
 
 // --- The headless renderer -------------------------------------------------------
 //

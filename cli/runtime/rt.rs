@@ -3066,6 +3066,10 @@ pub unsafe extern "C" fn buri_rt_tasks_scope_push(
     if let Some(beside) = &place.beside {
         beside.wake.notify_waiters();
     }
+    drop(table);
+    if det_is_active() {
+        det_wake_scope_claim(handle);
+    }
     // SAFETY: the caller promises a writable, aligned destination.
     unsafe { out.write(waiting) };
     crate::BURI_OK
@@ -3165,8 +3169,12 @@ pub extern "C" fn buri_rt_tasks_scope_enter(handle: i64) -> u8 {
 /// scope's tasks run after its body.
 #[unsafe(no_mangle)]
 pub extern "C" fn buri_rt_tasks_scope_beside(handle: i64) -> u8 {
-    if !(crate::frames_are_per_thread() && crate::memory::values_may_cross_tasks())
-        || crate::testing::a_double_schedules()
+    let interleaved = crate::testing::interleaved_double_active();
+    if !crate::frames_are_per_thread() {
+        return 0;
+    }
+    if !interleaved
+        && (!crate::memory::values_may_cross_tasks() || crate::testing::a_double_schedules())
     {
         return 0;
     }
@@ -3174,9 +3182,11 @@ pub extern "C" fn buri_rt_tasks_scope_beside(handle: i64) -> u8 {
     let Some(place) = scope_at(&mut table, handle) else {
         return 0;
     };
-    // The scope's tasks are about to run beside its body: see
-    // `buri_rt_host_tasks_parallel`'s gate.
-    crate::memory::begin_sharing();
+    if !interleaved {
+        // The scope's tasks are about to run beside its body: see
+        // `buri_rt_host_tasks_parallel`'s gate.
+        crate::memory::begin_sharing();
+    }
     place.beside = Some(Beside {
         busy: 1,
         free: 1,
@@ -3222,6 +3232,11 @@ pub extern "C" fn buri_rt_tasks_scope_claim(handle: i64) -> i64 {
         if beside.busy == 0 || beside.opener == who() {
             beside.free = beside.free.saturating_sub(1);
             return -1;
+        }
+        if det_is_active() {
+            drop(table);
+            det_park_on(WaitReason::ScopeClaim(handle));
+            continue;
         }
         let wake = Arc::clone(&beside.wake);
         // Made before the lock is let go, so a spawn or an ending that lands
@@ -3274,7 +3289,12 @@ pub extern "C" fn buri_rt_tasks_scope_ran(handle: i64, task: u8) -> u8 {
         beside.free += 1;
     }
     beside.wake.notify_waiters();
-    u8::from(beside.busy == 0)
+    let done = u8::from(beside.busy == 0);
+    drop(table);
+    if det_is_active() {
+        det_wake_scope_claim(handle);
+    }
+    done
 }
 
 // ---------------------------------------------------------------------------
@@ -3584,6 +3604,25 @@ pub unsafe extern "C" fn buri_rt_tasks_timer_start(
     frame_at: i64,
     body: crate::list::Release,
 ) -> i64 {
+    if det_is_active() {
+        let copy = if state.is_null() || bytes == 0 {
+            std::ptr::null_mut()
+        } else {
+            // SAFETY: the caller promises `bytes` readable bytes.
+            let record = unsafe { std::slice::from_raw_parts(state, bytes) }.to_vec();
+            Box::leak(record.into_boxed_slice()).as_mut_ptr()
+        };
+        return det_timer_start(
+            millis,
+            Pending {
+                entry,
+                state: copy,
+                bytes,
+                frame_at,
+                body,
+            },
+        );
+    }
     give_back_at_exit();
     let _ = SETTLE.set(wait_for_timers);
     let copy = if state.is_null() || bytes == 0 {
@@ -3620,6 +3659,10 @@ pub unsafe extern "C" fn buri_rt_tasks_timer_start(
 /// has fired, been stopped already, or never existed is a no-op.
 #[unsafe(no_mangle)]
 pub extern "C" fn buri_rt_tasks_timer_stop(handle: i64) {
+    if det_is_active() {
+        det_timer_stop(handle);
+        return;
+    }
     let taken = {
         let mut t = timers();
         let at = t.at.remove(&handle);
@@ -3628,6 +3671,644 @@ pub extern "C" fn buri_rt_tasks_timer_stop(handle: i64) {
     if let Some(pending) = taken {
         pending.give_back();
     }
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic single-threaded cooperative test scheduler (`TestTasks.interleaved`)
+// ---------------------------------------------------------------------------
+
+use crate::testing::{
+    ActivePoint, PickerClosure, PointKind, ScheduleEntry, format_schedule, tasks_check_fault,
+    tasks_finish_interleaved, tasks_interleaved_config, tasks_note_completed, with_active_point,
+};
+use std::sync::atomic::AtomicPtr;
+
+thread_local! {
+    /// Active deterministic scheduler on this thread, or null outside `TestTasks.interleaved()`.
+    static ACTIVE_DET_SCHED: AtomicPtr<DetScheduler> = const { AtomicPtr::new(std::ptr::null_mut()) };
+}
+
+#[inline(never)]
+fn active_det_ptr() -> *mut DetScheduler {
+    ACTIVE_DET_SCHED.with(|p| p.load(Ordering::Relaxed))
+}
+
+#[inline(never)]
+fn set_active_det_ptr(ptr: *mut DetScheduler) {
+    ACTIVE_DET_SCHED.with(|p| p.store(ptr, Ordering::Relaxed));
+}
+
+/// Whether a deterministic cooperative scheduler is active on this thread
+/// (and not currently inside a `TestTasks.choose` picker callback).
+#[inline(never)]
+pub(crate) fn det_is_active() -> bool {
+    let ptr = active_det_ptr();
+    if ptr.is_null() {
+        return false;
+    }
+    // SAFETY: `ptr` points to the live `DetScheduler` on the test thread's stack.
+    unsafe { !(*ptr).in_picker }
+}
+
+enum WaitReason {
+    ParallelLatch(usize),
+    ScopeClaim(i64),
+    Sleep { wake_at: i64 },
+}
+
+impl WaitReason {
+    fn describe(&self) -> String {
+        match self {
+            Self::ParallelLatch(idx) => format!("parallel latch #{idx}"),
+            Self::ScopeClaim(scope) => format!("scopeClaim({scope})"),
+            Self::Sleep { wake_at } => format!("sleep until {wake_at}ms"),
+        }
+    }
+}
+
+enum DetTaskStatus {
+    Runnable { waiting_on: String },
+    Parked(WaitReason),
+    Finished,
+}
+
+struct DetTask {
+    task: Arc<Task>,
+    status: DetTaskStatus,
+    parallel_parent: Option<usize>,
+}
+
+enum DetYield {
+    Yield { kind: PointKind, waiting_on: String },
+    Park { reason: WaitReason },
+    SpawnAndPark { latch_idx: usize },
+}
+
+struct DetScheduler {
+    handle: i64,
+    next_task_id: i64,
+    tasks: std::collections::BTreeMap<i64, DetTask>,
+    current_id: i64,
+    latches: Vec<usize>,
+    virtual_now: i64,
+    tracked_clocks: Vec<i64>,
+    next_timer_handle: i64,
+    timers: std::collections::BTreeMap<(i64, i64), Pending>,
+    timer_at: std::collections::BTreeMap<i64, i64>,
+    rng_state: u64,
+    replay: Option<Vec<ScheduleEntry>>,
+    replay_cursor: usize,
+    picker: Option<Arc<PickerClosure>>,
+    in_picker: bool,
+    recorded: Vec<ScheduleEntry>,
+    pending_yield: Option<DetYield>,
+}
+
+impl DetScheduler {
+    fn new(handle: i64, cfg: crate::testing::InterleavedRunConfig, root_count: usize) -> Self {
+        let mut rng_state = cfg.seed ^ 0x9E37_79B9_7F4A_7C15;
+        if rng_state == 0 {
+            rng_state = 1;
+        }
+        Self {
+            handle,
+            next_task_id: cfg.next_task_id,
+            tasks: std::collections::BTreeMap::new(),
+            current_id: -1,
+            latches: vec![root_count],
+            virtual_now: 0,
+            tracked_clocks: Vec::new(),
+            next_timer_handle: 1,
+            timers: std::collections::BTreeMap::new(),
+            timer_at: std::collections::BTreeMap::new(),
+            rng_state,
+            replay: cfg.replay,
+            replay_cursor: 0,
+            picker: cfg.picker,
+            in_picker: false,
+            recorded: cfg.recorded,
+            pending_yield: None,
+        }
+    }
+
+    fn next_rand(&mut self) -> u64 {
+        let mut x = self.rng_state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.rng_state = x;
+        x
+    }
+
+    fn spawn_batch(
+        &mut self,
+        steps: Steps,
+        n: usize,
+        latch_idx: usize,
+        lineage: Arc<[Who]>,
+    ) -> i64 {
+        let first_id = self.next_task_id;
+        let handle = self.handle;
+        for j in 0..n {
+            let id = self.next_task_id;
+            self.next_task_id += 1;
+            let task = new_task(
+                Box::new(move || {
+                    tasks_check_fault(handle, j as i64);
+                    // SAFETY: `j < n`, each index dispatched once.
+                    unsafe { steps.run(j) };
+                    tasks_note_completed(handle, j as i64);
+                }),
+                None,
+                Arc::clone(&lineage),
+                false,
+                false,
+            );
+            self.tasks.insert(
+                id,
+                DetTask {
+                    task,
+                    status: DetTaskStatus::Runnable {
+                        waiting_on: "start".to_string(),
+                    },
+                    parallel_parent: Some(latch_idx),
+                },
+            );
+        }
+        first_id
+    }
+
+    fn spawn_timer_task(&mut self, timer_handle: i64, pending: Pending) -> i64 {
+        let id = self.next_task_id;
+        self.next_task_id += 1;
+        let lineage: Arc<[Who]> = Arc::from([Who::Thread(this_thread())]);
+        let task = new_task(
+            Box::new(move || {
+                pending.fire(timer_handle);
+                pending.give_back();
+            }),
+            None,
+            lineage,
+            false,
+            false,
+        );
+        self.tasks.insert(
+            id,
+            DetTask {
+                task,
+                status: DetTaskStatus::Runnable {
+                    waiting_on: format!("timer({timer_handle})"),
+                },
+                parallel_parent: None,
+            },
+        );
+        id
+    }
+
+    fn pick_next(&mut self, kind: PointKind, current: i64, runnable: &[(i64, String)]) -> i64 {
+        let chosen = if let Some(expected_list) = &self.replay {
+            let cursor = self.replay_cursor;
+            let Some(expected) = expected_list.get(cursor) else {
+                let got = format!("{}#{current}", kind.format());
+                let msg = format!(
+                    "schedule replay diverged at step {cursor}: schedule ended early, \
+                     but execution reached {got}"
+                );
+                crate::abort::die(&[msg.as_bytes()]);
+            };
+            if expected.kind != kind || expected.current != current {
+                let exp = expected.format();
+                let got = format!("{}#{current}", kind.format());
+                let msg =
+                    format!("schedule replay diverged at step {cursor}: expected {exp}, got {got}");
+                crate::abort::die(&[msg.as_bytes()]);
+            }
+            if !runnable.iter().any(|(id, _)| *id == expected.chosen) {
+                let ids: Vec<String> = runnable.iter().map(|(id, _)| id.to_string()).collect();
+                let msg = format!(
+                    "schedule replay diverged at step {cursor}: chosen task {} is not runnable \
+                     at {}#{current} (runnable: [{}])",
+                    expected.chosen,
+                    kind.format(),
+                    ids.join(", ")
+                );
+                crate::abort::die(&[msg.as_bytes()]);
+            }
+            self.replay_cursor += 1;
+            expected.chosen
+        } else if let Some(picker) = self.picker.clone() {
+            let point = ActivePoint {
+                kind: kind.clone(),
+                current,
+                choices: runnable.to_vec(),
+            };
+            self.in_picker = true;
+            let picked_index = with_active_point(point, || picker.call(0));
+            self.in_picker = false;
+            match usize::try_from(picked_index)
+                .ok()
+                .and_then(|idx| runnable.get(idx))
+            {
+                Some((task_id, _)) => *task_id,
+                None => {
+                    let msg = format!(
+                        "TestTasks.choose picker returned out-of-range index {picked_index} \
+                         for {} choices at {}#{current}",
+                        runnable.len(),
+                        kind.format()
+                    );
+                    crate::abort::die(&[msg.as_bytes()]);
+                }
+            }
+        } else {
+            let idx = (self.next_rand() as usize) % runnable.len();
+            runnable.get(idx).map_or(0, |(id, _)| *id)
+        };
+        self.recorded.push(ScheduleEntry {
+            kind,
+            current,
+            chosen,
+        });
+        chosen
+    }
+
+    fn advance_virtual_time(&mut self) -> Option<PointKind> {
+        let mut earliest: Option<i64> = self.timers.keys().next().map(|(due, _)| *due);
+        for dt in self.tasks.values() {
+            if let DetTaskStatus::Parked(WaitReason::Sleep { wake_at }) = dt.status {
+                earliest = Some(match earliest {
+                    Some(cur) => cur.min(wake_at),
+                    None => wake_at,
+                });
+            }
+        }
+        let target = earliest?;
+        if target > self.virtual_now {
+            self.virtual_now = target;
+        }
+        for &clock_h in &self.tracked_clocks {
+            crate::testing::sync_test_clock(clock_h, self.virtual_now);
+        }
+        for dt in self.tasks.values_mut() {
+            if let DetTaskStatus::Parked(WaitReason::Sleep { wake_at }) = dt.status
+                && wake_at <= self.virtual_now
+            {
+                dt.status = DetTaskStatus::Runnable {
+                    waiting_on: "sleep-done".to_string(),
+                };
+            }
+        }
+        let due_keys: Vec<(i64, i64)> = self
+            .timers
+            .keys()
+            .take_while(|(due, _)| *due <= self.virtual_now)
+            .copied()
+            .collect();
+        let mut fired_kind: Option<PointKind> = None;
+        for key in due_keys {
+            self.timer_at.remove(&key.1);
+            if let Some(pending) = self.timers.remove(&key) {
+                self.spawn_timer_task(key.1, pending);
+                if fired_kind.is_none() {
+                    fired_kind = Some(PointKind::TimerFired(key.1));
+                }
+            }
+        }
+        Some(fired_kind.unwrap_or(PointKind::TaskStart))
+    }
+
+    fn wake_latch(&mut self, latch_idx: usize) {
+        for dt in self.tasks.values_mut() {
+            if let DetTaskStatus::Parked(WaitReason::ParallelLatch(idx)) = dt.status
+                && idx == latch_idx
+            {
+                dt.status = DetTaskStatus::Runnable {
+                    waiting_on: "parallel-done".to_string(),
+                };
+            }
+        }
+    }
+
+    fn wake_scope_claim(&mut self, scope_handle: i64) {
+        for dt in self.tasks.values_mut() {
+            if let DetTaskStatus::Parked(WaitReason::ScopeClaim(h)) = dt.status
+                && h == scope_handle
+            {
+                dt.status = DetTaskStatus::Runnable {
+                    waiting_on: format!("scopeClaim({scope_handle})"),
+                };
+            }
+        }
+    }
+
+    fn deadlock_abort(&self) -> ! {
+        let mut graph = String::new();
+        for (&id, dt) in &self.tasks {
+            if let DetTaskStatus::Parked(reason) = &dt.status {
+                graph.push_str(&format!("\n  task #{id}: waiting on {}", reason.describe()));
+            }
+        }
+        let sched_text = format_schedule(&self.recorded);
+        let msg = format!(
+            "deterministic scheduler deadlock: no runnable tasks and no pending timers remain\
+             {graph}\nschedule: {sched_text}"
+        );
+        crate::abort::die(&[msg.as_bytes()]);
+    }
+
+    fn drive_root(&mut self, first_task_id: i64) {
+        let mut next_point: Option<(PointKind, i64)> = Some((PointKind::TaskStart, first_task_id));
+        while self.latches.first().copied().unwrap_or(0) > 0 {
+            let runnable: Vec<(i64, String)> = self
+                .tasks
+                .iter()
+                .filter_map(|(&id, dt)| match &dt.status {
+                    DetTaskStatus::Runnable { waiting_on } => Some((id, waiting_on.clone())),
+                    _ => None,
+                })
+                .collect();
+            if runnable.is_empty() {
+                match self.advance_virtual_time() {
+                    Some(kind) => {
+                        next_point = Some((kind, -1));
+                        continue;
+                    }
+                    None => self.deadlock_abort(),
+                }
+            }
+            let chosen_id = match next_point.take() {
+                Some((kind, cur)) => self.pick_next(kind, cur, &runnable),
+                None if runnable.len() == 1 => runnable.first().map_or(0, |(id, _)| *id),
+                None => self.pick_next(PointKind::TaskStart, self.current_id, &runnable),
+            };
+            let Some(task) = self.tasks.get(&chosen_id).map(|dt| Arc::clone(&dt.task)) else {
+                crate::abort::die(&[b"interleaved scheduler selected unknown task id"]);
+            };
+            self.current_id = chosen_id;
+            let done = turn(&task);
+            self.current_id = -1;
+
+            if done {
+                // SAFETY: the task finished and switched off its stack.
+                unsafe { crate::memory::buri_rt_task_stack_release(*task.stack.get()) };
+                if !task.ok.load(Ordering::Acquire) {
+                    crate::abort::die(&[b"a buri task did not finish"]);
+                }
+                let parent_latch = if let Some(dt) = self.tasks.get_mut(&chosen_id) {
+                    dt.status = DetTaskStatus::Finished;
+                    dt.parallel_parent
+                } else {
+                    None
+                };
+                if let Some(latch_idx) = parent_latch
+                    && let Some(left) = self.latches.get_mut(latch_idx)
+                {
+                    *left = left.saturating_sub(1);
+                    if *left == 0 {
+                        self.wake_latch(latch_idx);
+                    }
+                }
+                next_point = Some((PointKind::TaskExit, chosen_id));
+            } else {
+                match self.pending_yield.take() {
+                    Some(DetYield::Yield { kind, waiting_on }) => {
+                        if let Some(dt) = self.tasks.get_mut(&chosen_id) {
+                            dt.status = DetTaskStatus::Runnable { waiting_on };
+                        }
+                        next_point = Some((kind, chosen_id));
+                    }
+                    Some(DetYield::Park { reason }) => {
+                        if let Some(dt) = self.tasks.get_mut(&chosen_id) {
+                            dt.status = DetTaskStatus::Parked(reason);
+                        }
+                        next_point = None;
+                    }
+                    Some(DetYield::SpawnAndPark { latch_idx }) => {
+                        if let Some(dt) = self.tasks.get_mut(&chosen_id) {
+                            dt.status = DetTaskStatus::Parked(WaitReason::ParallelLatch(latch_idx));
+                        }
+                        next_point = Some((PointKind::TaskStart, chosen_id));
+                    }
+                    None => {
+                        crate::abort::die(&[
+                            b"interleaved task yielded without a scheduling reason",
+                        ]);
+                    }
+                }
+            }
+        }
+        if let Some(expected) = &self.replay
+            && let Some(next_entry) = expected.get(self.replay_cursor)
+        {
+            let remaining = expected.len() - self.replay_cursor;
+            let next_expected = next_entry.format();
+            let msg = format!(
+                "schedule replay ended with {remaining} unconsumed entries \
+                 (next expected: {next_expected})"
+            );
+            crate::abort::die(&[msg.as_bytes()]);
+        }
+        self.cleanup();
+    }
+
+    fn cleanup(&mut self) {
+        self.timer_at.clear();
+        let pending = std::mem::take(&mut self.timers);
+        for (_, p) in pending {
+            p.give_back();
+        }
+        for dt in self.tasks.values() {
+            if !matches!(dt.status, DetTaskStatus::Finished) {
+                // SAFETY: the scheduler loop has ended; no task stack is running.
+                let stack = unsafe { *dt.task.stack.get() };
+                if !stack.is_null() {
+                    unsafe { crate::memory::buri_rt_task_stack_release(stack) };
+                }
+            }
+        }
+    }
+}
+
+/// Cooperative yield from a running `DetTask` back to the active `DetScheduler`.
+pub(crate) fn det_yield_point(kind: PointKind) {
+    let ptr = active_det_ptr();
+    if ptr.is_null() {
+        return;
+    }
+    let here = running();
+    if here.is_null() {
+        return;
+    }
+    // SAFETY: `ptr` is the live `DetScheduler` on the test thread, and `here` is the
+    // running `Task` currently executing on this thread.
+    unsafe {
+        if (*ptr).in_picker {
+            return;
+        }
+        let waiting_on = kind.format();
+        (*ptr).pending_yield = Some(DetYield::Yield { kind, waiting_on });
+        let task: &Task = &*here;
+        task.why.store(WHY_PARK, Ordering::Release);
+        leave(task);
+    }
+}
+
+fn det_park_on(reason: WaitReason) {
+    let ptr = active_det_ptr();
+    let here = running();
+    if ptr.is_null() || here.is_null() {
+        return;
+    }
+    // SAFETY: `ptr` is the live `DetScheduler` on the test thread, and `here` is the
+    // running `Task`.
+    unsafe {
+        (*ptr).pending_yield = Some(DetYield::Park { reason });
+        let task: &Task = &*here;
+        task.why.store(WHY_PARK, Ordering::Release);
+        leave(task);
+    }
+}
+
+fn det_wake_scope_claim(scope_handle: i64) {
+    let ptr = active_det_ptr();
+    if ptr.is_null() {
+        return;
+    }
+    // SAFETY: `ptr` is the live `DetScheduler` on the test thread.
+    unsafe { (*ptr).wake_scope_claim(scope_handle) };
+}
+
+fn det_timer_start(millis: i64, pending: Pending) -> i64 {
+    let ptr = active_det_ptr();
+    // SAFETY: caller checked `det_is_active()`.
+    let sched = unsafe { &mut *ptr };
+    let handle = sched.next_timer_handle;
+    sched.next_timer_handle = sched.next_timer_handle.saturating_add(1);
+    let due = sched.virtual_now.saturating_add(millis.max(0));
+    sched.timers.insert((due, handle), pending);
+    sched.timer_at.insert(handle, due);
+    handle
+}
+
+fn det_timer_stop(handle: i64) {
+    let ptr = active_det_ptr();
+    // SAFETY: caller checked `det_is_active()`.
+    let sched = unsafe { &mut *ptr };
+    if let Some(due) = sched.timer_at.remove(&handle)
+        && let Some(pending) = sched.timers.remove(&(due, handle))
+    {
+        pending.give_back();
+    }
+}
+
+pub(crate) fn det_clock_now(clock_handle: i64, current: i64) -> i64 {
+    let ptr = active_det_ptr();
+    if ptr.is_null() {
+        return current;
+    }
+    // SAFETY: `ptr` is the live `DetScheduler` on the test thread.
+    let sched = unsafe { &mut *ptr };
+    if !sched.tracked_clocks.contains(&clock_handle) {
+        sched.tracked_clocks.push(clock_handle);
+    }
+    if current > sched.virtual_now {
+        sched.virtual_now = current;
+    }
+    sched.virtual_now
+}
+
+pub(crate) fn det_sleep_milliseconds(clock_handle: i64, millis: i64) -> bool {
+    let ptr = active_det_ptr();
+    let here = running();
+    if ptr.is_null() || here.is_null() {
+        return false;
+    }
+    // SAFETY: `ptr` is the live `DetScheduler` on the test thread.
+    let sched = unsafe { &mut *ptr };
+    if sched.in_picker {
+        return false;
+    }
+    if !sched.tracked_clocks.contains(&clock_handle) {
+        sched.tracked_clocks.push(clock_handle);
+    }
+    if millis <= 0 {
+        return true;
+    }
+    let wake_at = sched.virtual_now.saturating_add(millis);
+    det_park_on(WaitReason::Sleep { wake_at });
+    true
+}
+
+/// Entry point for `TestTasks.interleaved()`'s `parallel` fan-out.
+///
+/// # Safety
+/// Same as [`buri_rt_host_tasks_parallel`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn run_interleaved_parallel(
+    handle: i64,
+    ptr: *const u8,
+    len: u64,
+    entry: StepEntry,
+    state: *mut u8,
+    in_stride: u64,
+    out_stride: u64,
+    out: *mut BuriList,
+) {
+    let (n, from, to) = (len as usize, in_stride as usize, out_stride as usize);
+    let result = block(n, to);
+    if n == 0 {
+        // SAFETY: the caller promises a writable, aligned destination.
+        unsafe { out.write(result) };
+        return;
+    }
+    let steps = Steps {
+        entry,
+        state,
+        src: ptr,
+        dst: result.ptr,
+        in_stride: from,
+        out_stride: to,
+    };
+
+    let active = active_det_ptr();
+    if !active.is_null() {
+        // Nested `parallel` inside an already-running `DetTask`: spawn children on the
+        // existing scheduler and park this task until its latch reaches zero.
+        let here = running();
+        let lineage = lineage_here();
+        // SAFETY: `active` is the live `DetScheduler` on the test thread.
+        unsafe {
+            let sched = &mut *active;
+            let latch_idx = sched.latches.len();
+            sched.latches.push(n);
+            sched.spawn_batch(steps, n, latch_idx, lineage);
+            sched.pending_yield = Some(DetYield::SpawnAndPark { latch_idx });
+            let task: &Task = &*here;
+            task.why.store(WHY_PARK, Ordering::Release);
+            leave(task);
+            out.write(result);
+        }
+        return;
+    }
+
+    let cfg = tasks_interleaved_config(handle);
+    let mut sched = DetScheduler::new(handle, cfg, n);
+    let lineage = lineage_here();
+    let first_id = sched.spawn_batch(steps, n, 0, lineage);
+
+    set_active_det_ptr(&raw mut sched);
+    struct ClearDet;
+    impl Drop for ClearDet {
+        fn drop(&mut self) {
+            set_active_det_ptr(std::ptr::null_mut());
+        }
+    }
+    let _clear = ClearDet;
+
+    sched.drive_root(first_id);
+    tasks_finish_interleaved(handle, sched.recorded, sched.next_task_id);
+    // SAFETY: the caller promises a writable, aligned destination.
+    unsafe { out.write(result) };
 }
 
 #[cfg(test)]

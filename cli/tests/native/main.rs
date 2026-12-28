@@ -922,3 +922,6 @@ mod sometimes_stored;
 // of every width, and what a call costs in a dev build.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod call_costs;
+// Deterministic cooperative task scheduler (`TestTasks.interleaved`).
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod deterministic_scheduler;

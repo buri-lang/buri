@@ -164,6 +164,9 @@ export fn cancel<C: Tasks>(ctx: C, timer: Timer): () {
     timerStop(ctx, timer.0)
 }
 
+/// Yields to an active test scheduler at a pure state transition. No-op in production.
+export fn checkpoint<C: Tasks>(ctx: C, label: Str): ();
+
 // --- Beside the body ----------------------------------------------------------
 
 // Runs `body` concurrently beside worker tasks until both complete.
