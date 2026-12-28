@@ -51,3 +51,4 @@ pub mod stencil_patch;
 pub mod svg_allowlist;
 pub mod tail_calls;
 pub mod tapi_scan;
+pub mod verify_core;

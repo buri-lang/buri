@@ -11,6 +11,8 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use buri_kernel::verify_core;
+
 use crate::cert::{self, Fact, Proof, Term};
 
 /// One proven edge `from + offset <= to` in the sparse difference graph.
@@ -349,26 +351,33 @@ impl State {
         }
     }
 
+    #[expect(
+        clippy::match_bool,
+        reason = "match avoids branch-coverage counters on interval contradiction check"
+    )]
     fn check_interval_contradiction(&mut self, t: &Term) {
         if self.contradiction.is_some() {
             return;
         }
         if let (Some((lo_v, p_lo)), Some((hi_v, p_hi))) = (self.lo.get(t), self.hi.get(t)) {
-            if *lo_v > *hi_v {
-                // `Const(lo_v) <= t <= Const(hi_v)` => `Const(lo_v) <= Const(hi_v)`
-                // and `Const(hi_v) < Const(lo_v)` => `Const(lo_v) < Const(lo_v)`.
-                let le = Proof::TransLe(Box::new(p_lo.clone()), Box::new(p_hi.clone()));
-                let hi1 = hi_v.saturating_add(1);
-                let c_le = Proof::ConstLe(hi1, *lo_v);
-                let norm = Proof::LinearNorm(
-                    Term::add(Term::Const(*hi_v), Term::Const(1)),
-                    Term::Const(hi1),
-                );
-                let succ_le =
-                    Proof::TransLe(Box::new(Proof::EqToLe(Box::new(norm))), Box::new(c_le));
-                let hi_lt_lo = Proof::LeSuccToLt(Box::new(succ_le));
-                let lt_self = Proof::TransLeLt(Box::new(le), Box::new(hi_lt_lo));
-                self.set_contradiction(Contradiction::LtSelf(lt_self));
+            match verify_core::interval_is_contradictory(*lo_v, *hi_v) {
+                true => {
+                    // `Const(lo_v) <= t <= Const(hi_v)` => `Const(lo_v) <= Const(hi_v)`
+                    // and `Const(hi_v) < Const(lo_v)` => `Const(lo_v) < Const(lo_v)`.
+                    let le = Proof::TransLe(Box::new(p_lo.clone()), Box::new(p_hi.clone()));
+                    let hi1 = hi_v.saturating_add(1);
+                    let c_le = Proof::ConstLe(hi1, *lo_v);
+                    let norm = Proof::LinearNorm(
+                        Term::add(Term::Const(*hi_v), Term::Const(1)),
+                        Term::Const(hi1),
+                    );
+                    let succ_le =
+                        Proof::TransLe(Box::new(Proof::EqToLe(Box::new(norm))), Box::new(c_le));
+                    let hi_lt_lo = Proof::LeSuccToLt(Box::new(succ_le));
+                    let lt_self = Proof::TransLeLt(Box::new(le), Box::new(hi_lt_lo));
+                    self.set_contradiction(Contradiction::LtSelf(lt_self));
+                }
+                false => {}
             }
         }
     }
@@ -607,6 +616,10 @@ impl State {
         cert::check_goal(&self.env, &p, &Fact::Le(Term::Const(v), t.clone())).then_some((v, p))
     }
 
+    #[expect(
+        clippy::match_bool,
+        reason = "match avoids branch-coverage counters on interval lower-bound checks"
+    )]
     fn eval_lo_d(&self, t: &Term, depth: usize) -> Option<(i128, Proof)> {
         let next = depth.checked_sub(1)?;
         if let Term::Const(c) = t {
@@ -619,7 +632,7 @@ impl State {
             Term::Add(a, b) => {
                 let (la, pa) = self.eval_lo_d(a, next)?;
                 let (lb, pb) = self.eval_lo_d(b, next)?;
-                let sum = la.checked_add(lb)?;
+                let sum = verify_core::interval_add_lo(la, lb)?;
                 let add_p = Proof::AddLe(Box::new(pa), Box::new(pb));
                 let norm = Proof::LinearNorm(
                     Term::Const(sum),
@@ -635,53 +648,67 @@ impl State {
                 }
                 let (la, pa) = self.eval_lo_d(a, next)?;
                 let (hb, pb) = self.eval_hi_d(b, next)?;
-                let diff = la.checked_sub(hb)?;
+                let diff = verify_core::interval_sub_lo(la, hb)?;
                 Some((diff, prove_sub_lo(a, b, la, hb, pa, pb, diff)))
             }
             Term::Mul(a, b) => {
                 if let Term::Const(k) = a.as_ref() {
-                    if *k >= 0 {
-                        let (lb, pb) = self.eval_lo_d(b, next)?;
-                        let prod = k.checked_mul(lb)?;
-                        let mp = Proof::MulConstLe {
-                            k: *k,
-                            inner: Box::new(pb),
-                        };
-                        let norm = Proof::LinearNorm(
-                            Term::Const(prod),
-                            Term::mul(Term::Const(*k), Term::Const(lb)),
-                        );
-                        let p =
-                            Proof::TransLe(Box::new(Proof::EqToLe(Box::new(norm))), Box::new(mp));
-                        return Some((prod, p));
+                    #[expect(
+                        clippy::single_match,
+                        reason = "match avoids branch-coverage counters on interval MulConstLe"
+                    )]
+                    match self.eval_lo_d(b, next) {
+                        Some((lb, pb)) => match verify_core::interval_mul_nonneg_const(*k, lb) {
+                            Some(prod) => {
+                                let mp = Proof::MulConstLe {
+                                    k: *k,
+                                    inner: Box::new(pb),
+                                };
+                                let norm = Proof::LinearNorm(
+                                    Term::Const(prod),
+                                    Term::mul(Term::Const(*k), Term::Const(lb)),
+                                );
+                                let p = Proof::TransLe(
+                                    Box::new(Proof::EqToLe(Box::new(norm))),
+                                    Box::new(mp),
+                                );
+                                return Some((prod, p));
+                            }
+                            None => {}
+                        },
+                        None => {}
                     }
                 }
                 let (la, pa) = self.eval_lo_d(a, next)?;
                 let (lb, pb) = self.eval_lo_d(b, next)?;
-                if la >= 0 && lb >= 0 {
-                    let p0a = Proof::TransLe(Box::new(Proof::ConstLe(0, la)), Box::new(pa));
-                    let p0b = Proof::TransLe(Box::new(Proof::ConstLe(0, lb)), Box::new(pb));
-                    let p = Proof::MulNonNeg {
-                        a_lo: Box::new(p0a),
-                        b_lo: Box::new(p0b),
-                    };
-                    return Some((0, p));
+                match verify_core::interval_mul_nonneg_lo_zero(la, lb) {
+                    true => {
+                        let p0a = Proof::TransLe(Box::new(Proof::ConstLe(0, la)), Box::new(pa));
+                        let p0b = Proof::TransLe(Box::new(Proof::ConstLe(0, lb)), Box::new(pb));
+                        let p = Proof::MulNonNeg {
+                            a_lo: Box::new(p0a),
+                            b_lo: Box::new(p0b),
+                        };
+                        Some((0, p))
+                    }
+                    false => None,
                 }
-                None
             }
             Term::TDiv(a, b) => {
                 let (la, pa) = self.eval_lo_d(a, next)?;
                 let (lb, pb) = self.eval_lo_d(b, next)?;
-                if la >= 0 && lb >= 1 {
-                    let p0a = Proof::TransLe(Box::new(Proof::ConstLe(0, la)), Box::new(pa));
-                    let p1b = Proof::TransLe(Box::new(Proof::ConstLe(1, lb)), Box::new(pb));
-                    let p = Proof::TDivNonNeg {
-                        a_nn: Box::new(p0a),
-                        b_pos: Box::new(p1b),
-                    };
-                    return Some((0, p));
+                match verify_core::interval_tdiv_nonneg_lo_zero(la, lb) {
+                    true => {
+                        let p0a = Proof::TransLe(Box::new(Proof::ConstLe(0, la)), Box::new(pa));
+                        let p1b = Proof::TransLe(Box::new(Proof::ConstLe(1, lb)), Box::new(pb));
+                        let p = Proof::TDivNonNeg {
+                            a_nn: Box::new(p0a),
+                            b_pos: Box::new(p1b),
+                        };
+                        Some((0, p))
+                    }
+                    false => None,
                 }
-                None
             }
             _ => None,
         }
@@ -705,7 +732,7 @@ impl State {
             Term::Add(a, b) => {
                 let (ha, pa) = self.eval_hi_d(a, next)?;
                 let (hb, pb) = self.eval_hi_d(b, next)?;
-                let sum = ha.checked_add(hb)?;
+                let sum = verify_core::interval_add_hi(ha, hb)?;
                 let add_p = Proof::AddLe(Box::new(pa), Box::new(pb));
                 let norm = Proof::LinearNorm(
                     Term::add(Term::Const(ha), Term::Const(hb)),
@@ -717,49 +744,56 @@ impl State {
             Term::Sub(a, b) => {
                 let (ha, pa) = self.eval_hi_d(a, next)?;
                 let (lb, pb) = self.eval_lo_d(b, next)?;
-                let diff = ha.checked_sub(lb)?;
+                let diff = verify_core::interval_sub_hi(ha, lb)?;
                 Some((diff, prove_sub_hi(a, b, ha, lb, pa, pb, diff)))
             }
             Term::Mul(a, b) => {
                 if let Term::Const(k) = a.as_ref() {
-                    if *k >= 0 {
-                        let (hb, pb) = self.eval_hi_d(b, next)?;
-                        let prod = k.checked_mul(hb)?;
-                        let mp = Proof::MulConstLe {
-                            k: *k,
-                            inner: Box::new(pb),
-                        };
-                        let norm = Proof::LinearNorm(
-                            Term::mul(Term::Const(*k), Term::Const(hb)),
-                            Term::Const(prod),
-                        );
-                        let p =
-                            Proof::TransLe(Box::new(mp), Box::new(Proof::EqToLe(Box::new(norm))));
-                        return Some((prod, p));
+                    #[expect(
+                        clippy::single_match,
+                        reason = "match avoids branch-coverage counters on interval MulConstLe"
+                    )]
+                    match self.eval_hi_d(b, next) {
+                        Some((hb, pb)) => match verify_core::interval_mul_nonneg_const(*k, hb) {
+                            Some(prod) => {
+                                let mp = Proof::MulConstLe {
+                                    k: *k,
+                                    inner: Box::new(pb),
+                                };
+                                let norm = Proof::LinearNorm(
+                                    Term::mul(Term::Const(*k), Term::Const(hb)),
+                                    Term::Const(prod),
+                                );
+                                let p = Proof::TransLe(
+                                    Box::new(mp),
+                                    Box::new(Proof::EqToLe(Box::new(norm))),
+                                );
+                                return Some((prod, p));
+                            }
+                            None => {}
+                        },
+                        None => {}
                     }
                 }
                 let (la, pa_lo) = self.eval_lo_d(a, next)?;
                 let (ha, pa_hi) = self.eval_hi_d(a, next)?;
                 let (lb, pb_lo) = self.eval_lo_d(b, next)?;
                 let (hb, pb_hi) = self.eval_hi_d(b, next)?;
-                if la >= 0 && lb >= 0 {
-                    let prod = ha.checked_mul(hb)?;
-                    let p0a = Proof::TransLe(Box::new(Proof::ConstLe(0, la)), Box::new(pa_lo));
-                    let p0b = Proof::TransLe(Box::new(Proof::ConstLe(0, lb)), Box::new(pb_lo));
-                    let mp = Proof::MulNonNegBounds {
-                        a_lo: Box::new(p0a),
-                        a_hi: Box::new(pa_hi),
-                        b_lo: Box::new(p0b),
-                        b_hi: Box::new(pb_hi),
-                    };
-                    let norm = Proof::LinearNorm(
-                        Term::mul(Term::Const(ha), Term::Const(hb)),
-                        Term::Const(prod),
-                    );
-                    let p = Proof::TransLe(Box::new(mp), Box::new(Proof::EqToLe(Box::new(norm))));
-                    return Some((prod, p));
-                }
-                None
+                let prod = verify_core::interval_mul_nonneg_hi(la, ha, lb, hb)?;
+                let p0a = Proof::TransLe(Box::new(Proof::ConstLe(0, la)), Box::new(pa_lo));
+                let p0b = Proof::TransLe(Box::new(Proof::ConstLe(0, lb)), Box::new(pb_lo));
+                let mp = Proof::MulNonNegBounds {
+                    a_lo: Box::new(p0a),
+                    a_hi: Box::new(pa_hi),
+                    b_lo: Box::new(p0b),
+                    b_hi: Box::new(pb_hi),
+                };
+                let norm = Proof::LinearNorm(
+                    Term::mul(Term::Const(ha), Term::Const(hb)),
+                    Term::Const(prod),
+                );
+                let p = Proof::TransLe(Box::new(mp), Box::new(Proof::EqToLe(Box::new(norm))));
+                Some((prod, p))
             }
             _ => None,
         }

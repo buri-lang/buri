@@ -21,6 +21,7 @@ use buri_semantics::compiler::semantics::types::{
 
 use crate::cert::{Fact, Term};
 use crate::domain::State;
+use crate::extract::cmp_fact;
 
 const MAX_PATHS: usize = 64;
 const MAX_INLINE_DEPTH: usize = 8;
@@ -1298,37 +1299,6 @@ fn subst_ty_params(ty: Ty, targs: &[Ty]) -> Ty {
         TyKind::Con(con, args) => Ty::con(*con, args.iter().map(|a| subst_ty_params(*a, targs))),
         _ => ty,
     }
-}
-
-fn cmp_fact(op: PrimOp, prim: Prim, lt: Term, rt: Term, truth: bool) -> Option<Fact> {
-    let eff = match (op, truth) {
-        (PrimOp::Eq, true) | (PrimOp::Ne, false) => PrimOp::Eq,
-        (PrimOp::Ne, true) | (PrimOp::Eq, false) => PrimOp::Ne,
-        (PrimOp::Lt, true) | (PrimOp::Ge, false) => PrimOp::Lt,
-        (PrimOp::Le, true) | (PrimOp::Gt, false) => PrimOp::Le,
-        (PrimOp::Gt, true) | (PrimOp::Le, false) => PrimOp::Gt,
-        (PrimOp::Ge, true) | (PrimOp::Lt, false) => PrimOp::Ge,
-        _ => return None,
-    };
-    if matches!(eff, PrimOp::Eq | PrimOp::Ne) {
-        if prim.is_float() {
-            return None;
-        }
-        return Some(if eff == PrimOp::Eq {
-            Fact::Eq(lt, rt)
-        } else {
-            Fact::Ne(lt, rt)
-        });
-    }
-    if !prim.is_integer() {
-        return None;
-    }
-    Some(match eff {
-        PrimOp::Lt => Fact::Lt(lt, rt),
-        PrimOp::Le => Fact::Le(lt, rt),
-        PrimOp::Gt => Fact::Lt(rt, lt),
-        _ => Fact::Le(rt, lt),
-    })
 }
 
 fn int_lit_i128(mag: u128, neg: bool) -> i128 {

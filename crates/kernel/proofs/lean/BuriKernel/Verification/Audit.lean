@@ -322,3 +322,22 @@ to verify that every exported theorem depends only on Lean's standard axioms
 #print axioms BuriKernel.Verification.PureLoader.compute_wx_layout_non_overlapping
 #print axioms BuriKernel.Verification.PureLoader.reader_take_span_in_bounds
 #print axioms BuriKernel.Verification.PureLoader.encode_arm64_branch26_rel_sound
+
+-- Verifier TCB core scalar, interval, comparison, and cycle-checking kernel (P0-33 & P0-34)
+#print axioms BuriKernel.Verification.VerifyCore.int_prim_range_exact
+#print axioms BuriKernel.Verification.VerifyCore.int_fits_prim_iff_in_range
+#print axioms BuriKernel.Verification.VerifyCore.interval_fits_prim_sound
+#print axioms BuriKernel.Verification.VerifyCore.normalize_cmp_fact_float_none
+#print axioms BuriKernel.Verification.VerifyCore.normalize_cmp_fact_int_sound
+#print axioms BuriKernel.Verification.VerifyCore.interval_add_lo_sound
+#print axioms BuriKernel.Verification.VerifyCore.interval_add_hi_sound
+#print axioms BuriKernel.Verification.VerifyCore.interval_sub_lo_sound
+#print axioms BuriKernel.Verification.VerifyCore.interval_sub_hi_sound
+#print axioms BuriKernel.Verification.VerifyCore.interval_mul_nonneg_const_lo_sound
+#print axioms BuriKernel.Verification.VerifyCore.interval_mul_nonneg_const_hi_sound
+#print axioms BuriKernel.Verification.VerifyCore.interval_mul_nonneg_hi_sound
+#print axioms BuriKernel.Verification.VerifyCore.interval_is_contradictory_sound
+#print axioms BuriKernel.Verification.VerifyCore.mutual_cycle_requires_decreases
+#print axioms BuriKernel.Verification.VerifyCore.cycle_requires_measure
+#print axioms BuriKernel.Verification.VerifyCore.verify_scc_order_sound
+#print axioms BuriKernel.Verification.VerifyCore.verify_scc_cycle_same_scc
