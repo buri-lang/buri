@@ -25,6 +25,13 @@ pub fn command_verify(args: &arguments::Args) -> i32 {
     let mut all_diags = Diagnostics::new();
     let mut verified_files: HashSet<FileId> = HashSet::new();
     let mut report = verify::report::VerificationReport::default();
+    let vcache = (!args.flags.force).then(|| {
+        let dir = crate::build::cache::dir_for(&session.workspace.root).join("verify");
+        let id = crate::build::cache::running_exe_identity()
+            .unwrap_or(arguments::VERSION)
+            .to_string();
+        verify::cache::VerifyCache::new(dir, id)
+    });
 
     if let Some(shared) = driver::shared(
         &session.workspace,
@@ -48,7 +55,12 @@ pub fn command_verify(args: &arguments::Args) -> i32 {
                 }
             }
         }
-        let vp = verify::verify_files(&shared.analysis.checked, &files, &mut all_diags);
+        let vp = verify::verify_files_with_cache(
+            &shared.analysis.checked,
+            &files,
+            vcache.as_ref(),
+            &mut all_diags,
+        );
         report.extend(vp.report);
     } else {
         for unit in &units {
@@ -71,7 +83,12 @@ pub fn command_verify(args: &arguments::Args) -> i32 {
                 })
                 .map(|m| m.file)
                 .collect();
-            let vp = verify::verify_files(&analysis.checked, &files, &mut all_diags);
+            let vp = verify::verify_files_with_cache(
+                &analysis.checked,
+                &files,
+                vcache.as_ref(),
+                &mut all_diags,
+            );
             report.extend(vp.report);
         }
     }
