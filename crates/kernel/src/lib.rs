@@ -37,6 +37,8 @@ pub mod pure_inflate;
 #[path = "../../../cli/runtime/pure_ryu.rs"]
 pub mod pure_ryu;
 pub mod rc_ir;
+pub mod region_math;
+pub mod stencil_abi;
 pub mod stencil_patch;
 pub mod svg_allowlist;
 pub mod tail_calls;

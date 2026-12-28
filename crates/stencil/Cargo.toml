@@ -20,6 +20,7 @@ buri-semantics = { path = "../semantics", version = "0.3.19" }
 # indexes it with its table hasher.
 [build-dependencies]
 buri-hash = { path = "../hash", version = "0.3.19" }
+buri-kernel = { path = "../kernel", version = "0.3.19" }
 
 [lints]
 workspace = true

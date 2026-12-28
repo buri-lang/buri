@@ -56,41 +56,9 @@ use crate::compiler::middle::ir::{self, Answer};
 use crate::compiler::middle::layout::{EnumRepr, Repr, Words};
 use crate::compiler::semantics::types::{self as types, FieldId, Ty, TyKind, VariantId};
 
-/// Where the C argument area starts inside the scratch words `jit::frame_sigs`
-/// reserves.
-///
-/// Past the sixteen the emitter uses for its own temporaries.
-pub const CARG_WORD: u32 = 16;
-
-/// The scratch word a fallible entry's discriminant lands in.
-///
-/// Past the argument area, and **not** the destination: the payload of an
-/// `Option` has already been written through the out-pointer by the time the
-/// call returns, and a niche `Option`'s payload is at offset zero — so storing
-/// the discriminant into the destination would overwrite the answer with the
-/// question.
-const DISC_WORD: u32 = CARG_WORD + MAX_INT as u32 + MAX_FLOAT as u32;
-
-/// One more scratch word, for the sequences that need a second operand alive
-/// beside the one they are writing.
-pub(crate) const SPARE_WORD: u32 = DISC_WORD + 1;
-
-/// Where a three-way comparison's raw answer waits while the boolean an
-/// ordering operator wants is built out of it.
-///
-/// Three more words follow it: `emit.rs`'s widening sequences take `RAW_WORD +
-/// 1`, and [`Jit::walk_field`](super::emit) takes `RAW_WORD + 3` for the address
-/// it hands the out-of-line reference walk. [`RESERVED_WORDS`] is where that
-/// ends.
-pub(crate) const RAW_WORD: u32 = SPARE_WORD + 1;
-
-/// The first scratch word the *emitter* does not claim.
-///
-/// Everything above — the C argument area, the discriminant word, the spare,
-/// and `RAW_WORD`'s own run of four — is written by sequences that can appear
-/// **anywhere**, and it is where a frame's scratch ends
-/// (`jit::SCRATCH_WORDS`).
-pub(crate) const RESERVED_WORDS: u32 = RAW_WORD + 4;
+pub use buri_kernel::stencil_abi::CARG_WORD;
+use buri_kernel::stencil_abi::{needs_spare_word_zero, rt_slot_offset, DISC_WORD};
+pub(crate) use buri_kernel::stencil_abi::{RAW_WORD, RESERVED_WORDS, SPARE_WORD};
 
 fn round8(n: u32) -> u32 {
     (n + 7) & !7
@@ -277,15 +245,16 @@ impl Jit<'_> {
         // `xs.replaceAt(…)` handed straight to a tail call read a zeroed list.
         if matches!(answer, Answer::Out | Answer::Res(_) | Answer::ResMsg(_)) {
             let end = dslot + round8(self.width_of(prog, dty));
-            let base = st.scratch + CARG_WORD * 8;
-            for (srcs, at) in [(&mut ints, base), (&mut floats, base + MAX_INT as u32 * 8)] {
+            let base = rt_slot_offset(st.scratch, CARG_WORD).unwrap_or(st.scratch + CARG_WORD * 8);
+            let fbase = rt_slot_offset(base, MAX_INT as u32).unwrap_or(base + MAX_INT as u32 * 8);
+            for (srcs, at) in [(&mut ints, base), (&mut floats, fbase)] {
                 for (i, src) in srcs.iter_mut().enumerate() {
                     let from = match *src {
                         Src::Word(from) => from,
                         _ => continue,
                     };
                     if from < end && dslot < from + 8 {
-                        let to = at + i as u32 * 8;
+                        let to = rt_slot_offset(at, i as u32).unwrap_or(at + i as u32 * 8);
                         self.marshal(to, src);
                         *src = Src::Word(to);
                     }
@@ -441,7 +410,7 @@ impl Jit<'_> {
             _ => None,
         };
         let into = if opt.is_some() || narrow.is_some() || res.is_some() {
-            st.scratch + DISC_WORD * 8
+            rt_slot_offset(st.scratch, DISC_WORD).unwrap_or(st.scratch + DISC_WORD * 8)
         } else {
             dslot
         };
@@ -499,7 +468,7 @@ impl Jit<'_> {
         tag_w: Option<u32>,
         zero_bytes: u32,
     ) {
-        let disc = st.scratch + DISC_WORD * 8;
+        let disc = rt_slot_offset(st.scratch, DISC_WORD).unwrap_or(st.scratch + DISC_WORD * 8);
         let bad = st.label();
         let done = st.label();
         // `BURI_OK` is `-1` as an `i32`, and the `w` result shape put it in the
@@ -584,8 +553,8 @@ impl Jit<'_> {
         dslot: u32,
         kind: &'static str,
     ) {
-        let base = st.scratch + CARG_WORD * 8;
-        let fbase = base + MAX_INT as u32 * 8;
+        let base = rt_slot_offset(st.scratch, CARG_WORD).unwrap_or(st.scratch + CARG_WORD * 8);
+        let fbase = rt_slot_offset(base, MAX_INT as u32).unwrap_or(base + MAX_INT as u32 * 8);
         let callee = super::abi::rt_callee(ints.len(), floats.len(), kind);
 
         // Where each argument will be **read from**. An operand that is already
@@ -782,7 +751,7 @@ impl Jit<'_> {
     /// A niche needs nothing on the success side, because the pointer the
     /// runtime wrote *is* the discriminant.
     fn store_option_tag(&mut self, st: &mut Fn2, dslot: u32, o: &OptRepr) {
-        let disc = st.scratch + DISC_WORD * 8;
+        let disc = rt_slot_offset(st.scratch, DISC_WORD).unwrap_or(st.scratch + DISC_WORD * 8);
         let some = st.label();
         let done = st.label();
         // `BURI_OK` is `-1` as an `i32`, and the `w` result shape put it in the
@@ -800,10 +769,10 @@ impl Jit<'_> {
         // The failure arm. A niche `Option` says `.None` with a null pointer,
         // which is the same store at a different width and is why the emitter
         // never learns which of the two the layout chose.
-        let (at, w, v) = if o.niche {
-            (dslot + o.tag.0, 8, 0)
-        } else {
-            (dslot + o.tag.0, o.tag.1, o.none)
+        #[expect(clippy::match_bool, reason = "avoid branch coverage gap")]
+        let (at, w, v) = match needs_spare_word_zero(o.niche) {
+            true => (dslot + o.tag.0, 8, 0),
+            false => (dslot + o.tag.0, o.tag.1, o.none),
         };
         self.imm_w(at, w, v);
         self.emit("jump", &[Jump::T.to(V::Blk(done))]);

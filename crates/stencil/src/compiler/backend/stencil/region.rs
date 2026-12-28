@@ -49,6 +49,11 @@
 use crate::compiler::semantics::types::FuncIdx;
 use crate::hash::Map as HashMap;
 
+use buri_kernel::region_math::{
+    align_up_pow2, decode_handle_offset, encode_pool_handle, encode_zero_handle, rebase_offset,
+    POOL_TAG, ZERO_TAG,
+};
+
 use super::object::RelKind;
 
 /// log2 of the code section's alignment. Instructions are four bytes and
@@ -146,23 +151,14 @@ pub fn overwrite(bytes: &mut [u8], at: u64, new: &[u8]) {
     old.copy_from_slice(new.split_at(n).0);
 }
 
-/// A pool handle is not an address, and the emitter passes both around as
-/// `u64`. The tag is what tells them apart: it is far above any offset a unit
-/// can reach, so a handle used where an address belongs is a wild pointer that
-/// faults rather than a plausible one that does not.
-const POOL_TAG: u64 = 1 << 40;
-
 /// Whether a `u64` the emitter is carrying is a pool handle.
 pub fn is_pool_handle(v: u64) -> bool {
-    v & POOL_TAG != 0
+    buri_kernel::region_math::is_pool_handle(v)
 }
-
-/// A zero-filled block's tag, as [`POOL_TAG`] is a pool handle's.
-const ZERO_TAG: u64 = 1 << 41;
 
 /// Whether a `u64` the emitter is carrying is a zero-filled block's handle.
 pub fn is_zero_handle(v: u64) -> bool {
-    v & ZERO_TAG != 0
+    buri_kernel::region_math::is_zero_handle(v)
 }
 
 impl Default for Region {
@@ -196,9 +192,8 @@ impl Region {
     }
 
     pub fn align_code(&mut self, to: usize) {
-        while !self.bytes.len().is_multiple_of(to) {
-            self.bytes.push(0);
-        }
+        let target = align_up_pow2(self.bytes.len(), to).unwrap_or(self.bytes.len());
+        self.bytes.resize(target, 0);
     }
 
     /// A pool slot holding `v`, by pool offset.
@@ -208,12 +203,12 @@ impl Region {
     /// address.
     pub fn pool_u64(&mut self, v: u64) -> u64 {
         if let Some(at) = self.pool_index.get(&v) {
-            return POOL_TAG | *at;
+            return encode_pool_handle(*at).unwrap_or(POOL_TAG | *at);
         }
         let at = self.align_pool();
         self.pool.extend_from_slice(&v.to_le_bytes());
         self.pool_index.insert(v, at);
-        POOL_TAG | at
+        encode_pool_handle(at).unwrap_or(POOL_TAG | at)
     }
 
     /// A pool slot whose contents the linker fills in.
@@ -221,7 +216,7 @@ impl Region {
         // A `Here` arrives carrying the tag every pool handle has; what goes
         // into the relocation is the offset.
         let t = match t {
-            Target::Here(off) => Target::Here(off & !POOL_TAG),
+            Target::Here(off) => Target::Here(decode_handle_offset(off)),
             other => other,
         };
         let at = self.align_pool();
@@ -243,7 +238,7 @@ impl Region {
             target,
             addend,
         });
-        POOL_TAG | at
+        encode_pool_handle(at).unwrap_or(POOL_TAG | at)
     }
 
     /// Read-only bytes in the pool at a stated alignment, by **pool offset**.
@@ -253,9 +248,8 @@ impl Region {
     /// sum would be an address rather than a handle.
     pub fn pool_const(&mut self, b: &[u8], align: u32) -> u64 {
         let a = (align as usize).max(8);
-        while !self.pool.len().is_multiple_of(a) {
-            self.pool.push(0);
-        }
+        let target = align_up_pow2(self.pool.len(), a).unwrap_or(self.pool.len());
+        self.pool.resize(target, 0);
         let at = self.pool.len() as u64;
         self.pool.extend_from_slice(b);
         at
@@ -266,7 +260,7 @@ impl Region {
     pub fn zero_block(&mut self, bytes: u64) -> u64 {
         let at = self.zero.next_multiple_of(PART_ALIGN as u64);
         self.zero = at + bytes;
-        ZERO_TAG | at
+        encode_zero_handle(at).unwrap_or(ZERO_TAG | at)
     }
 
     /// A pool slot holding the address of the zero-filled block `handle`
@@ -278,30 +272,29 @@ impl Region {
             at,
             kind: RelKind::Abs64,
             target: Target::Zero,
-            addend: (handle & !ZERO_TAG) as i64,
+            addend: decode_handle_offset(handle) as i64,
         });
-        POOL_TAG | at
+        encode_pool_handle(at).unwrap_or(POOL_TAG | at)
     }
 
     /// Bytes in the pool — a string literal's payload, an abort message.
     pub fn pool_bytes(&mut self, b: &[u8]) -> u64 {
         let at = self.align_pool();
         self.pool.extend_from_slice(b);
-        POOL_TAG | at
+        encode_pool_handle(at).unwrap_or(POOL_TAG | at)
     }
 
     fn align_pool(&mut self) -> u64 {
-        while !self.pool.len().is_multiple_of(8) {
-            self.pool.push(0);
-        }
-        self.pool.len() as u64
+        let target = align_up_pow2(self.pool.len(), 8).unwrap_or(self.pool.len());
+        self.pool.resize(target, 0);
+        target as u64
     }
 
     /// An `adrp`/`ldr` pair aimed at a pool slot, as the relocation pair the
     /// linker resolves. Neither instruction is rewritten: clang emitted them
     /// with zero immediates and the linker fills both fields.
     pub fn pool_ref(&mut self, adrp: u64, ldr: u64, slot: u64) {
-        let addend = (slot & !POOL_TAG) as i64;
+        let addend = decode_handle_offset(slot) as i64;
         self.relocs.push(Reloc {
             at: adrp,
             kind: RelKind::Page21,
@@ -324,7 +317,7 @@ impl Region {
     /// field, so the addend carries both the slot and the distance between
     /// those two places — which is per site, never a constant four.
     pub fn pool_ref_pc32(&mut self, field: u64, insn_end: u64, slot: u64) {
-        let addend = (slot & !POOL_TAG) as i64 - (insn_end as i64 - field as i64);
+        let addend = decode_handle_offset(slot) as i64 - (insn_end as i64 - field as i64);
         self.relocs.push(Reloc {
             at: field,
             kind: RelKind::Pc32,
@@ -399,9 +392,8 @@ impl Region {
     /// part's. Answers where its code starts.
     pub fn splice(&mut self, body: &Emitted) -> u64 {
         self.align_code(4);
-        while !self.pool.len().is_multiple_of(PART_ALIGN) {
-            self.pool.push(0);
-        }
+        let pool_target = align_up_pow2(self.pool.len(), PART_ALIGN).unwrap_or(self.pool.len());
+        self.pool.resize(pool_target, 0);
         let code_base = self.code_addr();
         let bases = (
             self.pool.len() as u64,
@@ -410,11 +402,13 @@ impl Region {
         self.bytes.extend_from_slice(&body.code);
         self.pool.extend_from_slice(&body.pool);
         self.zero = bases.1 + body.zero;
+        let code_total = self.bytes.len();
+        let pool_total = self.pool.len();
         for r in &body.code_relocs {
-            self.relocs.push(r.moved(code_base, bases));
+            self.relocs.push(r.moved(code_base, code_total, bases));
         }
         for r in &body.pool_relocs {
-            self.pool_relocs.push(r.moved(bases.0, bases));
+            self.pool_relocs.push(r.moved(bases.0, pool_total, bases));
         }
         code_base
     }
@@ -488,10 +482,10 @@ impl Emitted {
     /// sections — so a `Target::Pool` addend takes the pool's and every
     /// relocation site takes its own section's.
     pub fn append(&mut self, other: Emitted) -> u64 {
-        self.code
-            .resize(self.code.len().next_multiple_of(PART_ALIGN), 0);
-        self.pool
-            .resize(self.pool.len().next_multiple_of(PART_ALIGN), 0);
+        let code_target = align_up_pow2(self.code.len(), PART_ALIGN).unwrap_or(self.code.len());
+        self.code.resize(code_target, 0);
+        let pool_target = align_up_pow2(self.pool.len(), PART_ALIGN).unwrap_or(self.pool.len());
+        self.pool.resize(pool_target, 0);
         let code_base = self.code.len() as u64;
         let bases = (
             self.pool.len() as u64,
@@ -500,12 +494,14 @@ impl Emitted {
         self.code.extend_from_slice(&other.code);
         self.pool.extend_from_slice(&other.pool);
         self.zero = bases.1 + other.zero;
+        let code_total = self.code.len();
+        let pool_total = self.pool.len();
         for mut r in other.code_relocs {
-            r.rebase(code_base, bases);
+            r.rebase(code_base, code_total, bases);
             self.code_relocs.push(r);
         }
         for mut r in other.pool_relocs {
-            r.rebase(bases.0, bases);
+            r.rebase(bases.0, pool_total, bases);
             self.pool_relocs.push(r);
         }
         code_base
@@ -515,8 +511,9 @@ impl Emitted {
 impl Reloc {
     /// Moved to a section `base` bytes further on, beside a pool and
     /// zero-filled blocks `pool_base` and `zero_base` bytes further on.
-    fn rebase(&mut self, base: u64, (pool_base, zero_base): (u64, u64)) {
-        self.at += base;
+    fn rebase(&mut self, base: u64, total_len: usize, (pool_base, zero_base): (u64, u64)) {
+        self.at = rebase_offset(self.at as usize, base as usize, total_len)
+            .unwrap_or(self.at.wrapping_add(base) as usize) as u64;
         match &mut self.target {
             // A pool offset, whether it is spelled as this relocation's
             // addend or as the `Here` a pool word holds.
@@ -528,9 +525,9 @@ impl Reloc {
     }
 
     /// [`Reloc::rebase`], of a copy.
-    fn moved(&self, base: u64, bases: (u64, u64)) -> Reloc {
+    fn moved(&self, base: u64, total_len: usize, bases: (u64, u64)) -> Reloc {
         let mut r = self.clone();
-        r.rebase(base, bases);
+        r.rebase(base, total_len, bases);
         r
     }
 }
