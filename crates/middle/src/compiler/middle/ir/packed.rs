@@ -245,7 +245,15 @@ impl Store {
     )]
     pub fn get(&self, at: At) -> Restorable {
         let start = at.start as usize;
-        let bytes = &self.chunks[at.chunk as usize][start..start.wrapping_add(at.len as usize)];
+        let bytes = self
+            .chunks
+            .get(at.chunk as usize)
+            .and_then(|chunk| {
+                let (lo, hi) =
+                    buri_kernel::rc_opt::packed_take_span(start, at.len as usize, chunk.len())?;
+                chunk.get(lo..hi)
+            })
+            .unwrap_or(&[]);
         let mut r = Reader {
             buf: bytes,
             at: 0,
@@ -1013,10 +1021,21 @@ impl Reader<'_> {
         self.n() as usize
     }
 
+    fn take(&mut self, len: usize) -> &[u8] {
+        match buri_kernel::rc_opt::packed_take_span(self.at, len, self.buf.len()) {
+            Some((start, next)) => {
+                self.at = next;
+                self.buf.get(start..next).unwrap_or(&[])
+            }
+            None => {
+                self.at = self.buf.len();
+                &[]
+            }
+        }
+    }
+
     fn byte(&mut self) -> u8 {
-        let b = self.buf[self.at];
-        self.at = self.at.wrapping_add(1);
-        b
+        self.take(1).first().copied().unwrap_or(0)
     }
 
     fn flag(&mut self) -> bool {
@@ -1025,9 +1044,7 @@ impl Reader<'_> {
 
     fn str(&mut self) -> String {
         let n = self.len();
-        let s = String::from_utf8_lossy(&self.buf[self.at..self.at.wrapping_add(n)]).into_owned();
-        self.at = self.at.wrapping_add(n);
-        s
+        String::from_utf8_lossy(self.take(n)).into_owned()
     }
 
     fn strs(&mut self) -> Vec<Box<str>> {
@@ -1284,9 +1301,7 @@ impl Reader<'_> {
                 }
             }
             3 => {
-                let mut bits = [0; 8];
-                bits.copy_from_slice(&self.buf[self.at..self.at.wrapping_add(8)]);
-                self.at = self.at.wrapping_add(8);
+                let bits: [u8; 8] = self.take(8).try_into().unwrap_or([0; 8]);
                 Const::Float(f64::from_bits(u64::from_le_bytes(bits)))
             }
             4 => Const::Str(self.str().into_boxed_str()),
@@ -1471,5 +1486,31 @@ impl Reader<'_> {
                 message: self.str(),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reader_take_handles_valid_and_truncated_spans_without_panicking() {
+        let mut r = Reader {
+            buf: &[3, b'a', b'b', b'c'],
+            at: 0,
+            tys: &[],
+            heads: &[],
+            aggs: Vec::new(),
+            records: Vec::new(),
+            enums: Vec::new(),
+            lists: Vec::new(),
+            callees: Vec::new(),
+        };
+        assert_eq!(r.str(), "abc");
+        assert_eq!(r.at, 4);
+        // Truncated reads return empty / zero safely without panicking.
+        assert_eq!(r.byte(), 0);
+        assert_eq!(r.take(8), &[] as &[u8]);
+        assert_eq!(r.at, 4);
     }
 }

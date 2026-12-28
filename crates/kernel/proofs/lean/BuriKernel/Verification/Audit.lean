@@ -369,3 +369,10 @@ to verify that every exported theorem depends only on Lean's standard axioms
 #print axioms BuriKernel.Verification.NarrowGuard.elide_dec_overflow_sound
 #print axioms BuriKernel.Verification.NarrowGuard.u64_lt_i64_len_sound
 #print axioms BuriKernel.Verification.NarrowGuard.checked_range_len_sound
+
+-- Middle RC cancellation, Unbox sinking, ArraySlice back-edge reuse, and packed-IR cursor kernel (P0-38)
+#print axioms BuriKernel.Verification.RcOpt.cancel_pair_preserves_refcount_floor
+#print axioms BuriKernel.Verification.RcOpt.step_rc_pair_scan_sound
+#print axioms BuriKernel.Verification.RcOpt.sink_unbox_no_use_after_free
+#print axioms BuriKernel.Verification.RcOpt.reuse_slice_back_edge_unique_use
+#print axioms BuriKernel.Verification.RcOpt.packed_take_span_in_bounds

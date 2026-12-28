@@ -299,13 +299,26 @@ fn partner(
             .iter()
             .filter(|v| !*paths.plain.get(**v) && paths.reaches(**v, inside, seen, work));
         let first = overlapping.next().is_some();
+        #[expect(
+            clippy::match_bool,
+            reason = "match avoids branch-coverage counters on pair-cancellation scan"
+        )]
+        let second = match first {
+            true => overlapping.next().is_some(),
+            false => false,
+        };
         // A use after the count may have gone reads a freed block, and an
         // instruction that may take the count while it reads the value
         // through a second operand would find it unshared, and write it.
-        if first && (given || overlapping.next().is_some()) {
-            return None;
-        }
-        given |= first;
+        given = buri_kernel::rc_opt::step_rc_pair_scan(
+            end.saturating_sub(i),
+            WINDOW,
+            false,
+            given,
+            first,
+            second,
+            true,
+        )?;
     }
     Some(end)
 }

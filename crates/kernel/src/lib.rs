@@ -44,6 +44,7 @@ pub mod pure_loader;
 #[path = "../../../cli/runtime/pure_ryu.rs"]
 pub mod pure_ryu;
 pub mod rc_ir;
+pub mod rc_opt;
 pub mod region_math;
 pub mod stencil_abi;
 pub mod stencil_codec;

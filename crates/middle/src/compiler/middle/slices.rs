@@ -466,7 +466,8 @@ fn back_edge(code: &Code, v: ValueId, header: BlockId, idx: usize) -> bool {
             edge |= t.block == header && t.args.get(idx) == Some(&v);
         }
     }
-    edge && ops.iter().filter(|&&o| o == v).count() == 1
+    let use_count = ops.iter().filter(|&&o| o == v).count();
+    buri_kernel::rc_opt::can_reuse_slice_back_edge(edge, use_count)
 }
 
 /// Whether `block` reads `v` anywhere.
