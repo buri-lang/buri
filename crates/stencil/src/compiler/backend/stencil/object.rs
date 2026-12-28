@@ -121,7 +121,7 @@ const ARM64_RELOC_ADDEND: u32 = 10;
 /// `r_symbolnum` is 24 bits, and an `ARM64_RELOC_ADDEND` puts the addend there.
 /// Linkers read it signed, so the top bit is the sign: past this, an addend
 /// reads back as a negative one.
-pub(crate) const MAX_ADDEND: i64 = 0x007f_ffff;
+pub(crate) const MAX_ADDEND: i64 = buri_kernel::stencil_object::MAX_MACHO_ADDEND;
 
 /// One section of the object.
 pub struct Section {
@@ -581,15 +581,22 @@ fn group_relocs(
             .ok_or_else(|| format!("symbol {old} is past the table"))? = new as u32;
     }
     // `None` is an `ARM64_RELOC_ADDEND`'s record.
-    let word = |address: u64, symbolnum: u32, r_type: u32, kind: Option<RelKind>| {
+    let word = |address: u64,
+                symbolnum: u32,
+                r_type: u32,
+                kind: Option<RelKind>|
+     -> Result<[u8; 8], String> {
         let (pcrel, length, external) =
             kind.map_or((false, 2, false), |k| (k.pcrel(), k.length(), true));
-        let info = (symbolnum & 0x00ff_ffff)
-            | (u32::from(pcrel) << 24)
-            | ((length & 3) << 25)
-            | (u32::from(external) << 27)
-            | ((r_type & 0xf) << 28);
-        (u64::from(address as u32) | (u64::from(info) << 32)).to_le_bytes()
+        let info = buri_kernel::stencil_object::encode_macho_reloc_info(
+            symbolnum, pcrel, length, external, r_type,
+        )
+        .ok_or_else(|| {
+            format!(
+                "Mach-O relocation bitfield overflow (symbolnum={symbolnum}, length={length}, type={r_type})"
+            )
+        })?;
+        Ok((u64::from(address as u32) | (u64::from(info) << 32)).to_le_bytes())
     };
     let mut out = Vec::new();
     let mut counts = vec![0u64; sections.len()];
@@ -620,20 +627,30 @@ fn group_relocs(
         // Every instruction kind takes its addend in a separate record — a
         // low-12 kind is not pc-relative but has no more room in its immediate
         // than an `adrp` does — and only `Abs64` carries it in the bytes.
-        if r.kind != RelKind::Abs64 && r.addend != 0 {
-            if !(0..=MAX_ADDEND).contains(&r.addend) {
-                return Err(format!(
-                    "a relocation in {} has addend {}; ARM64_RELOC_ADDEND \
-                     carries 0 to {MAX_ADDEND} and nothing wider",
-                    section.name, r.addend
-                ));
+        #[expect(
+            clippy::match_bool,
+            reason = "match avoids uncovered branch-coverage counters"
+        )]
+        match (r.kind != RelKind::Abs64) & (r.addend != 0) {
+            true => {
+                match buri_kernel::stencil_object::fits_macho_addend(r.addend) {
+                    false => {
+                        return Err(format!(
+                            "a relocation in {} has addend {}; ARM64_RELOC_ADDEND \
+                             carries 0 to {MAX_ADDEND} and nothing wider",
+                            section.name, r.addend
+                        ));
+                    }
+                    true => {}
+                }
+                // The field holds a value, not a symbol index, so `r_extern`
+                // must be 0 or `ld` reads the addend as a symbol number.
+                out.extend_from_slice(&word(r.offset, r.addend as u32, ARM64_RELOC_ADDEND, None)?);
+                *count += 1;
             }
-            // The field holds a value, not a symbol index, so `r_extern`
-            // must be 0 or `ld` reads the addend as a symbol number.
-            out.extend_from_slice(&word(r.offset, r.addend as u32, ARM64_RELOC_ADDEND, None));
-            *count += 1;
+            false => {}
         }
-        out.extend_from_slice(&word(r.offset, symbolnum, r_type, Some(r.kind)));
+        out.extend_from_slice(&word(r.offset, symbolnum, r_type, Some(r.kind))?);
         *count += 1;
     }
     ascending

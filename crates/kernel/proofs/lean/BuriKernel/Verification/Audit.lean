@@ -275,3 +275,15 @@ to verify that every exported theorem depends only on Lean's standard axioms
 #print axioms BuriKernel.Verification.StencilAbi.hole_name_code_bijection
 #print axioms BuriKernel.Verification.StencilAbi.classify_arg_slot_sound
 #print axioms BuriKernel.Verification.StencilAbi.rt_slot_offset_sound
+
+-- Stencil object encoding, table-bounds, and Mach-O command-step kernel
+#print axioms BuriKernel.Verification.StencilObject.encode_macho_reloc_info_disjoint_fields
+#print axioms BuriKernel.Verification.StencilObject.fits_macho_addend_sound
+#print axioms BuriKernel.Verification.StencilObject.encode_elf64_rela_info_disjoint
+#print axioms BuriKernel.Verification.StencilObject.checked_table_span_in_bounds
+#print axioms BuriKernel.Verification.StencilObject.checked_macho_cmd_step_progress
+
+-- Stencil library cursor, imm12 fit-predicate, and linear-probe kernel
+#print axioms BuriKernel.Verification.StencilCodec.cursor_take_span_in_bounds
+#print axioms BuriKernel.Verification.StencilCodec.fit_takes_sound
+#print axioms BuriKernel.Verification.StencilCodec.probe_next_in_bounds

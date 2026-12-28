@@ -72,6 +72,10 @@ import BuriKernel.Verification.RegionMathSpec
 import BuriKernel.Verification.RegionMathProofs
 import BuriKernel.Verification.StencilAbiSpec
 import BuriKernel.Verification.StencilAbiProofs
+import BuriKernel.Verification.StencilObjectSpec
+import BuriKernel.Verification.StencilObjectProofs
+import BuriKernel.Verification.StencilCodecSpec
+import BuriKernel.Verification.StencilCodecProofs
 
 /-!
 # Proof Obligations for `buri-kernel`

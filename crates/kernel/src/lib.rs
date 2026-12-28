@@ -39,6 +39,8 @@ pub mod pure_ryu;
 pub mod rc_ir;
 pub mod region_math;
 pub mod stencil_abi;
+pub mod stencil_codec;
+pub mod stencil_object;
 pub mod stencil_patch;
 pub mod svg_allowlist;
 pub mod tail_calls;
