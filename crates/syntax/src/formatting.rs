@@ -2392,6 +2392,9 @@ impl<'t> Build<'t> {
                     ContractKind::Decreases(e) => {
                         cat(vec![text(label("decreases")), self.expr(e), text(")")])
                     }
+                    ContractKind::OnCrash(e) => {
+                        cat(vec![text(label("onCrash")), self.expr(e), text(")")])
+                    }
                     ContractKind::Recurses { expr, dir } => {
                         let word = match dir {
                             RecurseDir::Increases => " increases)",

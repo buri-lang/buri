@@ -208,6 +208,7 @@ fn check_fn_contracts_one(c: &mut Checker, fid: FnId) {
 
     let mut requires = Vec::new();
     let mut ensures = Vec::new();
+    let mut on_crash = Vec::new();
     let mut recurses: Option<typed::RecurseClause> = None;
     let mut standalone_decreases = false;
     let mut terminates: Option<typed::ContractClause> = None;
@@ -260,6 +261,18 @@ fn check_fn_contracts_one(c: &mut Checker, fid: FnId) {
                         span: clause.span,
                     });
                 }
+            }
+            tree::ContractKind::OnCrash(e_id) => {
+                inf.in_ensures = true;
+                let e = inf.check_expr(e_id, Some(&bool_ty));
+                inf.in_ensures = false;
+                let es = e.span;
+                inf.unify_at(es, &e.ty, &bool_ty, "`onCrash` expects");
+                on_crash.push(typed::ContractClause {
+                    name: clause_name,
+                    expr: e,
+                    span: clause.span,
+                });
             }
             tree::ContractKind::Recurses { expr: e_id, dir } => {
                 let e = inf.check_expr(e_id, None);
@@ -321,6 +334,7 @@ fn check_fn_contracts_one(c: &mut Checker, fid: FnId) {
         let mut exprs: Vec<&mut typed::Expr> = requires
             .iter_mut()
             .chain(ensures.iter_mut())
+            .chain(on_crash.iter_mut())
             .chain(terminates.iter_mut())
             .map(|c| &mut c.expr)
             .chain(recurses.iter_mut().map(|r| &mut r.expr))
@@ -358,6 +372,7 @@ fn check_fn_contracts_one(c: &mut Checker, fid: FnId) {
             ret_local,
             requires,
             ensures,
+            on_crash,
             recurses,
             terminates,
         }),

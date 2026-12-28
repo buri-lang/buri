@@ -156,6 +156,9 @@ struct PathState {
     /// structural equalities (e.g. `c.selected == .None`) so match elimination
     /// sees constructor disjointness and injectivity immediately.
     enum_tags: HashMap<Term, (TyConId, VariantId, Vec<Term>)>,
+    /// Unsynced filesystem paths under the POSIX crash profile (conservatively
+    /// unconstrained until `syncFile` completes).
+    unsynced_writes: HashSet<Term>,
 }
 
 impl PathState {
@@ -180,6 +183,7 @@ impl PathState {
             assumed_ensures: HashSet::new(),
             enum_payloads: HashMap::new(),
             enum_tags: HashMap::new(),
+            unsynced_writes: HashSet::new(),
         }
     }
 }
@@ -3485,6 +3489,15 @@ impl<'a> FnVerifier<'a> {
                     }
                 }
                 self.assume_call_transitions(callee, &arg_terms, &res, ps);
+                if self.is_fs_write_op(callee) {
+                    for path_t in arg_terms.iter().skip(1).take(1) {
+                        ps.unsynced_writes.insert(path_t.clone());
+                    }
+                } else if self.is_fs_sync_op(callee) {
+                    for path_t in arg_terms.iter().skip(1).take(1) {
+                        ps.unsynced_writes.remove(path_t);
+                    }
+                }
                 if let (true, [arr, _ctx, item]) =
                     (self.is_array_fn(callee, "push"), arg_terms.as_slice())
                 {
@@ -3963,6 +3976,27 @@ impl<'a> FnVerifier<'a> {
         }
     }
 
+    fn is_fs_write_op(&self, fid: FnId) -> bool {
+        let name = self.checked.tables.fn_info(fid).name.as_str();
+        matches!(
+            name,
+            "writeFile"
+                | "writeText"
+                | "writeFileBytes"
+                | "appendFile"
+                | "renameFile"
+                | "removeFile"
+                | "copyFile"
+        )
+    }
+
+    fn is_fs_sync_op(&self, fid: FnId) -> bool {
+        matches!(
+            self.checked.tables.fn_info(fid).name.as_str(),
+            "sync" | "syncFile"
+        )
+    }
+
     fn check_ensures(
         &mut self,
         fid: FnId,
@@ -3986,6 +4020,20 @@ impl<'a> FnVerifier<'a> {
                     &ps.state,
                     Some(result_term),
                 );
+            }
+        }
+        for oc in &fc.on_crash {
+            let durable_ok = ps.unsynced_writes.is_empty();
+            if !durable_ok || !self.prove_bool_expr(&oc.expr, &csub, ps) {
+                let fname = self.checked.tables.fn_info(fid).name.clone();
+                let msg = if !durable_ok {
+                    format!(
+                        "`onCrash` durability of `{fname}`: unsynced filesystem write may be lost or partial on crash"
+                    )
+                } else {
+                    format!("`onCrash` obligation of `{fname}`")
+                };
+                self.fail(oc.span, msg, &ps.state, Some(result_term));
             }
         }
         self.contract_locals = saved;
@@ -4698,7 +4746,9 @@ pub fn verify_fn(
 
     // Walk and verify the function body (checking `ensures` and struct
     // `transition` rules branch-sensitively across tail branches).
-    let needs_return_check = contracts.as_ref().is_some_and(|fc| !fc.ensures.is_empty())
+    let needs_return_check = contracts
+        .as_ref()
+        .is_some_and(|fc| !fc.ensures.is_empty() || !fc.on_crash.is_empty())
         || v.active_transition.is_some()
         || !v.nested_map_transitions.is_empty();
     if needs_return_check {
@@ -4757,6 +4807,27 @@ pub fn verify_fn(
                 },
                 executability: classify_executability(checked, &ens.expr),
                 span: ens.span,
+                counterexample: failed.then(|| ce_model.clone()).flatten(),
+            });
+        }
+        for (idx, oc) in fc.on_crash.iter().enumerate() {
+            let label = oc
+                .name
+                .clone()
+                .unwrap_or_else(|| idx.saturating_add(1).to_string());
+            let failed = v.diags.iter().any(|d| d.span == oc.span);
+            obligations.push(crate::report::ObligationRecord {
+                item: item.clone(),
+                kind: "onCrash",
+                label,
+                engine: "native",
+                status: if failed {
+                    crate::report::ObligationStatus::Refuted
+                } else {
+                    crate::report::ObligationStatus::Proved
+                },
+                executability: classify_executability(checked, &oc.expr),
+                span: oc.span,
                 counterexample: failed.then(|| ce_model.clone()).flatten(),
             });
         }

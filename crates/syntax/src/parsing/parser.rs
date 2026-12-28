@@ -3515,7 +3515,8 @@ impl<'a> Parser<'a> {
                 | TokenKind::KeywordEnsures
                 | TokenKind::KeywordRecurses
                 | TokenKind::KeywordTerminates
-        ) || (self.peek() == TokenKind::Ident && self.slice(self.span()) == "decreases")
+        ) || (self.peek() == TokenKind::Ident
+            && matches!(self.slice(self.span()), "decreases" | "onCrash"))
     }
 
     /// Parse zero or more function contract clauses (`requires`, `ensures`,
@@ -3557,6 +3558,16 @@ impl<'a> Parser<'a> {
                     let expr = self.expr()?;
                     self.expect_close(Punctuation::RParen, "`decreases` clause", open)?;
                     ContractKind::Decreases(expr)
+                }
+                TokenKind::Ident if self.slice(self.span()) == "onCrash" => {
+                    self.bump();
+                    if self.peek() == TokenKind::Ident {
+                        name = Some(self.expect_ident()?);
+                    }
+                    let open = self.expect(Punctuation::LParen)?;
+                    let expr = self.expr()?;
+                    self.expect_close(Punctuation::RParen, "`onCrash` clause", open)?;
+                    ContractKind::OnCrash(expr)
                 }
                 TokenKind::KeywordRecurses => {
                     self.bump();
