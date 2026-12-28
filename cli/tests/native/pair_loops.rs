@@ -337,10 +337,14 @@ fn pair_loops_answer_as_written_when_built_by_the_cli() {
 /// both starts are inside the list, skipped the checks.
 #[test]
 fn a_pair_costs_few_instructions() {
-    const ROUNDS: i64 = 20_000;
+    let rounds: i64 = if crate::valgrind::asked() {
+        500
+    } else {
+        20_000
+    };
     const LEN: i64 = 5;
     let mut bs = bodies(LEN);
-    for _ in 0..ROUNDS {
+    for _ in 0..rounds {
         let mut i = 0;
         let mut j = 1;
         while i != LEN {
@@ -359,12 +363,12 @@ fn a_pair_costs_few_instructions() {
     let mut failures = Vec::new();
     for (backend, build) in crate::e2e::probed_backends() {
         let binary = build("pair-loop-costs", PROGRAM);
-        let pairs = u64::try_from(ROUNDS * LEN * (LEN - 1) / 2).unwrap_or(0);
+        let pairs = u64::try_from(rounds * LEN * (LEN - 1) / 2).unwrap_or(0);
         let (per, _) = per_op(
             backend,
             &binary,
             "rounds",
-            &[&LEN.to_string(), &ROUNDS.to_string(), "0"],
+            &[&LEN.to_string(), &rounds.to_string(), "0"],
             pairs,
             &want,
         );
@@ -390,10 +394,14 @@ const BOUND: u64 = 47;
 /// list over.
 #[test]
 fn a_walk_costs_few_instructions() {
-    const ROUNDS: i64 = 20_000;
+    let rounds: i64 = if crate::valgrind::asked() {
+        500
+    } else {
+        20_000
+    };
     const LEN: i64 = 8;
     let mut bs = bodies(LEN);
-    for _ in 0..ROUNDS {
+    for _ in 0..rounds {
         for b in &mut bs {
             b.0 += b.1;
         }
@@ -402,12 +410,12 @@ fn a_walk_costs_few_instructions() {
     let mut failures = Vec::new();
     for (backend, build) in crate::e2e::probed_backends() {
         let binary = build("walk-costs", PROGRAM);
-        let steps = u64::try_from(ROUNDS * LEN).unwrap_or(0);
+        let steps = u64::try_from(rounds * LEN).unwrap_or(0);
         let (per, _) = per_op(
             backend,
             &binary,
             "walks",
-            &[&LEN.to_string(), &ROUNDS.to_string(), "0"],
+            &[&LEN.to_string(), &rounds.to_string(), "0"],
             steps,
             &want,
         );
