@@ -50,15 +50,14 @@ export fn firstOr(xs: [Int], fallback: Int): Int {
 
 Debug builds check bounds at runtime. `buri build --release` proves them statically and elides the check.
 
-## Termination (`recurses` and `terminates`)
+## Termination (`decreases`)
 
-Pair `recurses` with `terminates` to prove recursion halts:
+Attach `decreases (expr)` to prove a recursive function halts—each recursive call must keep the measure non-negative (`>= 0`) and strictly smaller than on entry:
 
 ```buri
 export fn binarySearchGo(xs: [Int], target: Int, lo: Int, hi: Int): Option<Int>
-    requires (0 <= lo && lo <= hi && hi <= xs.length())
-    recurses (hi - lo decreases)
-    terminates (lo == hi)
+    requires validSlice (0 <= lo && lo <= hi && hi <= xs.length())
+    decreases (hi - lo)
 {
     if (lo == hi) {
         .None
@@ -76,7 +75,7 @@ export fn binarySearchGo(xs: [Int], target: Int, lo: Int, hi: Int): Option<Int>
 }
 ```
 
-Use `decreases` when a measure shrinks toward the base case, or `increases` when an index grows toward a bound.
+Any `requires`, `ensures`, or `decreases` clause accepts an optional identifier name before `(` (like `validSlice` above) for stable obligation IDs in `buri verify --json`.
 
 ## Quantifiers (`forall`)
 

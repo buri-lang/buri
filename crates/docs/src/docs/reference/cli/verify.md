@@ -2,9 +2,10 @@
 
 ```
 buri verify //...
+buri verify --json //...
 ```
 
-Runs Buri's static verifier over all selected targets, checking `requires`, `ensures`, struct `invariant`, and `recurses`/`terminates` clauses.
+Runs Buri's static verifier over all selected targets, checking `requires`, `ensures`, struct `invariant`, and `decreases` clauses.
 
 Functions without contracts, constrained calls, or invariant-carrying structs skip verification in `O(1)`.
 

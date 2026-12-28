@@ -154,6 +154,17 @@ pub const FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "json",
+        value: Value::None,
+        choices: &[],
+        blurb: "emit a machine-readable JSON verification report",
+        global: false,
+        set: |f, _| {
+            f.json = true;
+            Ok(())
+        },
+    },
+    Flag {
         name: "force",
         value: Value::None,
         choices: &[],
@@ -512,7 +523,7 @@ pub const COMMANDS: &[Command] = &[
         args: "[targets]",
         blurb: "statically verify contracts, invariants, and termination",
         doc: crate::documentation::embedded::cli::VERIFY,
-        flags: &["force", "dense"],
+        flags: &["force", "dense", "json"],
         run: |args| counted(args, verify::command_verify),
         subcommands: &[],
         hidden: false,

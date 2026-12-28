@@ -24,6 +24,7 @@ pub fn command_verify(args: &arguments::Args) -> i32 {
         .collect();
     let mut all_diags = Diagnostics::new();
     let mut verified_files: HashSet<FileId> = HashSet::new();
+    let mut report = verify::report::VerificationReport::default();
 
     if let Some(shared) = driver::shared(
         &session.workspace,
@@ -47,7 +48,8 @@ pub fn command_verify(args: &arguments::Args) -> i32 {
                 }
             }
         }
-        let _ = verify::verify_files(&shared.analysis.checked, &files, &mut all_diags);
+        let vp = verify::verify_files(&shared.analysis.checked, &files, &mut all_diags);
+        report.extend(vp.report);
     } else {
         for unit in &units {
             let analysis = driver::analyze(
@@ -69,8 +71,19 @@ pub fn command_verify(args: &arguments::Args) -> i32 {
                 })
                 .map(|m| m.file)
                 .collect();
-            let _ = verify::verify_files(&analysis.checked, &files, &mut all_diags);
+            let vp = verify::verify_files(&analysis.checked, &files, &mut all_diags);
+            report.extend(vp.report);
         }
+    }
+
+    if args.flags.json {
+        let json = report.to_json(|span| {
+            let file = session.map.get(span.file);
+            let (line, col) = file.line_col(span.start);
+            (file.name.clone(), line, col)
+        });
+        let _ = std::io::Write::write_all(&mut std::io::stdout(), json.as_bytes());
+        return i32::from(all_diags.has_errors());
     }
 
     if session.print(&all_diags) {
