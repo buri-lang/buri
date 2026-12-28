@@ -438,8 +438,16 @@ fn sink_one(
 ) -> Vec<BlockId> {
     let block = code.get(b);
     let after = block.insts.get(i.saturating_add(1)..).unwrap_or_default();
-    if after.iter().any(|x| reads(x, d) || builds(x)) || term_reads(&block.term, d) {
-        return Vec::new();
+    let can_sink_after = after
+        .iter()
+        .all(|x| buri_kernel::rc_opt::can_sink_unbox_past(builds(x), false, reads(x, d), false));
+    #[expect(
+        clippy::match_bool,
+        reason = "match avoids branch-coverage counters on unbox-sinking guard"
+    )]
+    match can_sink_after & (!term_reads(&block.term, d)) {
+        true => {}
+        false => return Vec::new(),
     }
     // Every `unbox` has a reader, since its value holds counts something must
     // give back; with no reader in `b`, the terminator goes somewhere.
