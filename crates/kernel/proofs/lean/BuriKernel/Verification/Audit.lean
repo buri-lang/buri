@@ -316,3 +316,9 @@ to verify that every exported theorem depends only on Lean's standard axioms
 -- Build-tool JSON doc recursion-depth guard and plain generator-anchor scanner kernel (P0-22)
 #print axioms BuriKernel.Verification.BuildGuards.enter_doc_depth_bounded
 #print axioms BuriKernel.Verification.BuildGuards.plain_anchors_sound
+
+-- Runtime JIT loader W^X layout, Reader cursor, and ARM64 branch-stub kernel (P0-13, cli/runtime/pure_loader.rs)
+#print axioms BuriKernel.Verification.PureLoader.page_align_up_sound
+#print axioms BuriKernel.Verification.PureLoader.compute_wx_layout_non_overlapping
+#print axioms BuriKernel.Verification.PureLoader.reader_take_span_in_bounds
+#print axioms BuriKernel.Verification.PureLoader.encode_arm64_branch26_rel_sound

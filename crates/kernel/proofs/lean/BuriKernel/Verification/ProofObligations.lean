@@ -60,6 +60,8 @@ import BuriKernel.Verification.PureHttpSpec
 import BuriKernel.Verification.PureHttpProofs
 import BuriKernel.Verification.PureInflateSpec
 import BuriKernel.Verification.PureInflateProofs
+import BuriKernel.Verification.PureLoaderSpec
+import BuriKernel.Verification.PureLoaderProofs
 import BuriKernel.Verification.PureRyuSpec
 import BuriKernel.Verification.PureRyuProofs
 import BuriKernel.Verification.ProcessSignalSpec
