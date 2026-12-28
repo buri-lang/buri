@@ -3,6 +3,7 @@
 //! Pure, zero-dependency verification kernels extracted to Lean 4 via Hax.
 
 pub mod asm_arm64;
+pub mod asm_x86_64;
 pub mod cert;
 pub mod cli_args;
 pub mod codecs;
@@ -36,5 +37,6 @@ pub mod pure_inflate;
 #[path = "../../../cli/runtime/pure_ryu.rs"]
 pub mod pure_ryu;
 pub mod rc_ir;
+pub mod stencil_patch;
 pub mod svg_allowlist;
 pub mod tail_calls;

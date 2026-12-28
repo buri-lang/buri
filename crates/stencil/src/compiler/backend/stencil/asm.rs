@@ -347,7 +347,11 @@ impl Asm {
     /// `bl .+4*words`, with the displacement written here rather than left to a
     /// relocation: the target is inside this same block.
     pub fn bl_words(&mut self, words: u32) {
-        self.word(BL | (words & 0x03ff_ffff));
+        let delta_bytes = i64::from(words) * 4;
+        self.word(
+            buri_kernel::asm_x86_64::encode_arm64_bl(delta_bytes)
+                .unwrap_or(BL | (words & 0x03ff_ffff)),
+        );
     }
 
     /// `br xn` — an indirect tail call, which leaves the link register alone.
@@ -423,8 +427,12 @@ impl Asm {
 
     /// `cbnz xt, <earlier>`, back to `to`, an offset [`Asm::next`] answered.
     pub fn cbnz_x_back(&mut self, rt: u32, to: u64) {
-        let words = (to as i64 - self.at() as i64) / 4;
-        self.word(CBNZ_X | ((words as u32 & 0x7_ffff) << 5) | (rt & 31));
+        let delta_bytes = to as i64 - self.at() as i64;
+        let words = delta_bytes / 4;
+        self.word(
+            buri_kernel::asm_x86_64::encode_arm64_cbz_cbnz(true, (rt & 31) as u8, delta_bytes)
+                .unwrap_or(CBNZ_X | ((words as u32 & 0x7_ffff) << 5) | (rt & 31)),
+        );
     }
 
     /// Resolves a forward branch to the instruction that comes next.
@@ -560,7 +568,7 @@ pub struct X86 {
 /// One of the first eight integer registers, by its three-bit encoding.
 ///
 /// The only registers a shim names, so no instruction here needs `REX.R` or
-/// `REX.B`: the one prefix any of them takes is [`REX_W`].
+/// `REX.B`: the one prefix any of them takes is [`rex_w`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Gpr(u8);
 
@@ -574,12 +582,16 @@ pub const RSI: Gpr = Gpr(6);
 pub const RDI: Gpr = Gpr(7);
 
 /// The `REX` prefix with only `W`, the 64-bit operand size.
-const REX_W: u8 = 0x48;
+#[inline]
+fn rex_w() -> u8 {
+    buri_kernel::asm_x86_64::encode_rex(true, 0, 0, 0)
+}
 
 /// A register-direct `ModRM`: `mod = 11`. `reg` is a register or an opcode's
 /// `/digit`, which is below eight either way.
+#[inline]
 fn modrm_rr(reg: u8, rm: Gpr) -> u8 {
-    0xc0 | (reg << 3) | rm.0
+    buri_kernel::asm_x86_64::encode_modrm_rr(reg, rm.0)
 }
 
 impl Default for X86 {
@@ -634,12 +646,12 @@ impl X86 {
 
     /// `add rd, rs`.
     pub fn add_reg(&mut self, rd: Gpr, rs: Gpr) {
-        self.put(&[REX_W, 0x01, modrm_rr(rs.0, rd)]);
+        self.put(&[rex_w(), 0x01, modrm_rr(rs.0, rd)]);
     }
 
     /// `cmp rd, rs`: the flags of `rd - rs`.
     pub fn cmp_reg(&mut self, rd: Gpr, rs: Gpr) {
-        self.put(&[REX_W, 0x39, modrm_rr(rs.0, rd)]);
+        self.put(&[rex_w(), 0x39, modrm_rr(rs.0, rd)]);
     }
 
     /// `jae <later>` and `jb <later>`: the unsigned `>=` and `<` of the flags
@@ -663,19 +675,19 @@ impl X86 {
             self.put(&(value as u32).to_le_bytes());
             return;
         }
-        self.put(&[REX_W, 0xb8 + rd.0]);
+        self.put(&[rex_w(), 0xb8 + rd.0]);
         self.put(&value.to_le_bytes());
     }
 
     /// `mov rd, rs`.
     pub fn mov_reg(&mut self, rd: Gpr, rs: Gpr) {
-        self.put(&[REX_W, 0x89, modrm_rr(rs.0, rd)]);
+        self.put(&[rex_w(), 0x89, modrm_rr(rs.0, rd)]);
     }
 
     /// `and rd, rs`. The register form, because the one mask this file applies
     /// is 64 bits wide and no x86-64 ALU immediate is.
     pub fn and_reg(&mut self, rd: Gpr, rs: Gpr) {
-        self.put(&[REX_W, 0x21, modrm_rr(rs.0, rd)]);
+        self.put(&[rex_w(), 0x21, modrm_rr(rs.0, rd)]);
     }
 
     /// `add rd, #imm32` and `sub rd, #imm32`, both in the `81 /digit` form so
@@ -689,7 +701,7 @@ impl X86 {
     }
 
     fn alu_imm(&mut self, digit: u8, rd: Gpr, imm: u32) {
-        self.put(&[REX_W, 0x81, modrm_rr(digit, rd)]);
+        self.put(&[rex_w(), 0x81, modrm_rr(digit, rd)]);
         self.put(&imm.to_le_bytes());
     }
 
@@ -736,7 +748,7 @@ impl X86 {
     /// compute rather than read.
     fn mem(&mut self, op: &[u8], wide: bool, reg: Gpr, base: Gpr, off: u32) {
         if wide {
-            self.put(&[REX_W]);
+            self.put(&[rex_w()]);
         }
         self.put(op);
         self.put(&[0x80 | (reg.0 << 3) | base.0]);
@@ -770,7 +782,7 @@ impl X86 {
 
     fn test(&mut self, wide: bool, rt: Gpr) {
         if wide {
-            self.put(&[REX_W]);
+            self.put(&[rex_w()]);
         }
         self.put(&[0x85, modrm_rr(rt.0, rt)]);
     }
@@ -784,7 +796,10 @@ impl X86 {
     pub fn jnz_back(&mut self, to: u64) {
         self.put(&[0x0f, 0x85]);
         let end = self.at() as i64 + 4;
-        self.put(&((to as i64 - end) as i32).to_le_bytes());
+        let delta = to as i64 - end;
+        let bytes =
+            buri_kernel::asm_x86_64::encode_rel32(delta).unwrap_or((delta as i32).to_le_bytes());
+        self.put(&bytes);
     }
 
     /// A `jcc rel32`, whose field is filled in by [`X86::here`]. Always the
@@ -802,7 +817,9 @@ impl X86 {
         // Measured from the end of the instruction, which is the four bytes
         // of the field itself.
         let delta = self.at() as i64 - (p.at as i64 + 4);
-        overwrite(&mut self.bytes, p.at, &(delta as i32).to_le_bytes());
+        let bytes =
+            buri_kernel::asm_x86_64::encode_rel32(delta).unwrap_or((delta as i32).to_le_bytes());
+        overwrite(&mut self.bytes, p.at, &bytes);
     }
 
     /// `call name`, with the displacement left to the linker.
@@ -814,7 +831,7 @@ impl X86 {
     /// `lea rd, [rip + name]` — the address of a symbol in one instruction and
     /// one relocation, where A64 needs an `adrp`/`add` pair and two.
     pub fn lea_symbol(&mut self, rd: Gpr, name: &str) {
-        self.put(&[REX_W, 0x8d, (rd.0 << 3) | 0x05]);
+        self.put(&[rex_w(), 0x8d, (rd.0 << 3) | 0x05]);
         self.pcrel(RelKind::Pc32, name);
     }
 
@@ -833,7 +850,9 @@ impl X86 {
     /// relocation: the target is inside this same block.
     pub fn call_ahead(&mut self, bytes: i32) {
         self.put(&[0xe8]);
-        self.put(&bytes.to_le_bytes());
+        let disp =
+            buri_kernel::asm_x86_64::encode_rel32(i64::from(bytes)).unwrap_or(bytes.to_le_bytes());
+        self.put(&disp);
     }
 
     /// `jmp rn` — an indirect tail call, which pushes nothing. Only the
