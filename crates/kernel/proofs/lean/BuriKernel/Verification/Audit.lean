@@ -287,3 +287,13 @@ to verify that every exported theorem depends only on Lean's standard axioms
 #print axioms BuriKernel.Verification.StencilCodec.cursor_take_span_in_bounds
 #print axioms BuriKernel.Verification.StencilCodec.fit_takes_sound
 #print axioms BuriKernel.Verification.StencilCodec.probe_next_in_bounds
+
+-- ARM64/x86-64 stencil extractor instruction classifiers & rewriters (crates/stencil/.../{extract.rs,x86.rs})
+#print axioms BuriKernel.Verification.StencilExtract.cond_invert_involution
+#print axioms BuriKernel.Verification.StencilExtract.ls_scale_sound
+#print axioms BuriKernel.Verification.StencilExtract.to_unsigned_offset_sound
+#print axioms BuriKernel.Verification.StencilExtract.may_read_sound
+#print axioms BuriKernel.Verification.StencilExtract.to_add_sub_imm_sound
+#print axioms BuriKernel.Verification.StencilExtract.is_rex_w_sound
+#print axioms BuriKernel.Verification.StencilExtract.is_rip_modrm_sound
+#print axioms BuriKernel.Verification.StencilExtract.rip_disp_span_in_bounds

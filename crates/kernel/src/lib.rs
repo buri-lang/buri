@@ -40,6 +40,7 @@ pub mod rc_ir;
 pub mod region_math;
 pub mod stencil_abi;
 pub mod stencil_codec;
+pub mod stencil_extract;
 pub mod stencil_object;
 pub mod stencil_patch;
 pub mod svg_allowlist;

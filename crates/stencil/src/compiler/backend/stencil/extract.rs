@@ -41,6 +41,9 @@ use super::elfobj as elf;
 use super::library::{Hole, HoleKind, Site, SiteKind, Stencil};
 use super::machobj as macho;
 use super::names::{refuse_hole_name, refuse_stencil_name};
+use buri_kernel::stencil_extract::{
+    cond_invert, is_ls_reg_offset, ls_scale, may_read, to_add_sub_imm, to_unsigned_offset,
+};
 
 const NOP: u32 = 0xd503_201f;
 
@@ -523,28 +526,6 @@ fn branches_to_tail(mut s: Stencil) -> Stencil {
 // kind, "stack slot addressed by displacement" against "stack slot addressed by
 // a computed index" — and the sweep measures it as one.
 
-fn is_ls_reg_offset(w: u32) -> bool {
-    w & 0x3b20_0c00 == 0x3820_0800
-}
-/// The access size of a load or store, which is what its unsigned-offset field
-/// is scaled by.
-///
-/// For the scalar forms that is `size`, bits 31:30. For the SIMD forms — and
-/// clang reaches for `ldr q0` the moment a copy is sixteen bytes wide — the
-/// size is `size` *extended by the top bit of `opc`*, so a 128-bit access has
-/// `size == 00` and scale 16. Reading only `size` there gave scale 1 and a
-/// sixteen-fold wrong offset, which is the one miscompile this port produced.
-fn ls_scale(w: u32) -> u32 {
-    let mut log = (w >> 30) & 3;
-    if w & (1 << 26) != 0 {
-        log |= ((w >> 23) & 1) << 2;
-    }
-    1 << log
-}
-fn to_unsigned_offset(w: u32, imm12: u32) -> u32 {
-    (w & 0xffc0_0000) | (1 << 24) | (imm12 << 10) | (((w >> 5) & 0x1f) << 5) | (w & 0x1f)
-}
-
 /// Deletes instructions from a stencil body, re-displacing every PC-relative
 /// branch that survives and moving every hole site to its new offset.
 ///
@@ -1026,17 +1007,6 @@ fn strip_dead_movs(code: &mut Vec<u8>, sites: &mut [RawSite]) -> bool {
 // Two instructions, and when `_JIT_Y` is the stencil laid out next the paper's
 // fallthrough elision takes it to **one**. Every compare-and-branch, every
 // `match` arm and every loop back edge in the corpus pays this.
-fn cond_invert(w: u32) -> Option<u32> {
-    if w & 0xff00_0010 == 0x5400_0000 {
-        // b.cond: the condition is bits 3:0, and inverting it is bit 0.
-        Some(w ^ 1)
-    } else if w & 0x7e00_0000 == 0x3400_0000 {
-        // cbz / cbnz: bit 24 selects.
-        Some(w ^ (1 << 24))
-    } else {
-        None
-    }
-}
 
 fn cond_target(w: u32, at: usize) -> Option<usize> {
     if w & 0xff00_0010 == 0x5400_0000 || w & 0x7e00_0000 == 0x3400_0000 {
@@ -1300,37 +1270,6 @@ pub fn swap_arms(s: &Stencil) -> Option<Stencil> {
 // mechanism the addressing fold uses and the same one the paper's `Loc::Imm`
 // variants are.
 
-/// Whether an instruction can possibly read `r`. Conservative: an encoding this
-/// does not recognise answers `true`, so a fold is refused rather than guessed.
-/// Every A64 register operand lives in one of four fixed 5-bit fields, so
-/// checking those four is sound for an unknown encoding.
-fn may_read(w: u32, r: u32) -> bool {
-    // `b`: the whole low 26 bits are a displacement, and nothing is read.
-    if w & 0xfc00_0000 == 0x1400_0000 {
-        return false;
-    }
-    // `bl`: a call, so the argument registers are read by whatever it reaches.
-    if w & 0xfc00_0000 == 0x9400_0000 {
-        return r <= 7;
-    }
-    // b.cond: bits 23:5 displacement, 3:0 condition.
-    if w & 0xff00_0010 == 0x5400_0000 {
-        return false;
-    }
-    // nop and the rest of the hint space, and `brk`, whose sixteen bits are a
-    // comment.
-    if w & 0xffff_f01f == 0xd503_201f || w & 0xffe0_001f == 0xd420_0000 {
-        return false;
-    }
-    let f = [
-        w & 0x1f,
-        (w >> 5) & 0x1f,
-        (w >> 10) & 0x1f,
-        (w >> 16) & 0x1f,
-    ];
-    f.contains(&r)
-}
-
 /// The one register-offset load or store that indexes by `rd` on every path
 /// from word `from` on, while `rd` still holds the offset materialised just
 /// before it, when nothing else reads that offset.
@@ -1546,38 +1485,6 @@ fn kills(w: u32, r: u32) -> bool {
         return rn != r && (!regoff || rm != r);
     }
     false
-}
-
-/// The immediate form of an add/sub/cmp whose second source is `r`, with the
-/// field left at zero for the patcher. `None` when there is no such form.
-fn to_add_sub_imm(w: u32, r: u32) -> Option<u32> {
-    // Add/sub (shifted register), shift == 0 and amount == 0.
-    if w & 0x1f20_0000 != 0x0b00_0000 {
-        return None;
-    }
-    if w & 0x00c0_fc00 != 0 {
-        return None; // a real shift; the immediate form has none
-    }
-    let (rd, rn, rm) = (w & 0x1f, (w >> 5) & 0x1f, (w >> 16) & 0x1f);
-    let sf_op_s = w & 0xe000_0000; // sf, op (sub), S (flags)
-    let commutes = w & 0x4000_0000 == 0; // add/adds, not sub/subs
-    let rn = if rm == r {
-        rn
-    } else if rn == r && commutes {
-        rm
-    } else {
-        return None;
-    };
-    if rn == r {
-        return None; // both operands are the hole
-    }
-    // Register 31 is the zero register in the shifted-register form and the
-    // stack pointer in the immediate one, as a source and as the destination
-    // of a form that sets no flags: `neg w9, wK` is no `sub w9, wsp, #k`.
-    if rn == 31 || (rd == 31 && w & 0x2000_0000 == 0) {
-        return None;
-    }
-    Some(sf_op_s | 0x1100_0000 | (rn << 5) | rd)
 }
 
 /// Whether `r` is dead from `from` to the end of the body: no instruction reads

@@ -54,6 +54,7 @@ use super::abi::HoleName;
 use super::elfobj as elf;
 use super::library::{ConstRef, Hole, HoleKind, Site, SiteKind, Stencil};
 use super::names::{refuse_hole_name, refuse_stencil_name};
+use buri_kernel::stencil_extract::{is_rex_w, is_rip_modrm, rip_disp_span};
 
 /// `jmp rel32`.
 const JMP_REL32: u8 = 0xe9;
@@ -81,17 +82,6 @@ const LEA: u8 = 0x8d;
 /// `-8` is the widest: a `disp32` followed by an `imm32`.
 const PCREL_ADDEND: i64 = -4;
 const WIDEST_ADDEND: i64 = -8;
-
-/// Whether `b` is a `REX` prefix with `W` set — a 64-bit operand size.
-fn is_rex_w(b: u8) -> bool {
-    b & 0xf8 == 0x48
-}
-
-/// Whether a `ModRM` byte is the rip-relative form `mod = 00, r/m = 101`, which
-/// is the only addressing mode any of these relocations can name.
-fn is_rip_modrm(b: u8) -> bool {
-    b & 0xc7 == 0x05
-}
 
 /// One stencil this target cannot have, and the reason.
 ///
@@ -324,12 +314,19 @@ fn one(
         //    `REX` at all. The *relaxation* wants three and checks for itself;
         //  * a `lea`: three, and always three — the address of a hole is a
         //    pointer, so the `lea` is `REX.W` and there is nothing shorter.
-        let back = if r.kind == elf::R_X86_64_PC32 { 3 } else { 1 };
-        if (off as usize) + 4 > code.len() || off < back {
+        #[expect(
+            clippy::match_bool,
+            reason = "match avoids LLVM branch-coverage edge on short-circuit bool"
+        )]
+        let back = match r.kind == elf::R_X86_64_PC32 {
+            true => 3usize,
+            false => 1usize,
+        };
+        let Some(_) = rip_disp_span(off as usize, back, code.len()) else {
             return Err(Refusal::Fatal(format!(
                 "{sname}+{off:#x}: relocation field is outside the body"
             )));
-        }
+        };
         let at = off as usize;
         let byte = |i: usize| code.get(i).copied().unwrap_or(0);
 
