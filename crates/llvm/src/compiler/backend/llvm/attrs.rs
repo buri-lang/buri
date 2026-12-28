@@ -385,8 +385,12 @@ pub fn decorate(
     // keep a just-built aggregate's fields in registers across a call. A
     // function that lends its answer hands back part of its argument, which
     // the caller still reaches through the argument, so it gets neither.
-    if let ([one], false) = (sig.rets.as_slice(), facts.lends) {
-        if one.ty.is_pointer() {
+    if let Some(one) = sig.rets.first() {
+        if buri_kernel::llvm_alias::return_noalias_allowed(
+            sig.rets.len(),
+            one.ty.is_pointer(),
+            facts.lends,
+        ) {
             enum_attr_at(ctx, f, AttributeLoc::Return, known().noalias, 0);
             enum_attr_at(
                 ctx,
@@ -411,14 +415,13 @@ pub fn decorate(
         .filter(|(_, s)| s.ty.is_pointer())
         .map(|(i, _)| i)
         .collect();
-    if let ([only], None) = (pointers.as_slice(), sig.sret) {
-        enum_attr_at(
-            ctx,
-            f,
-            AttributeLoc::Param(*only as u32),
-            known().noalias,
-            0,
-        );
+    if let Some(&only) = pointers.first() {
+        if buri_kernel::llvm_alias::single_pointer_param_noalias_allowed(
+            pointers.len(),
+            sig.sret.is_some(),
+        ) {
+            enum_attr_at(ctx, f, AttributeLoc::Param(only as u32), known().noalias, 0);
+        }
     }
 }
 

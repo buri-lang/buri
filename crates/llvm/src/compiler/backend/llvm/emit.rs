@@ -97,7 +97,7 @@ use crate::compiler::middle::layout::{
 };
 use crate::compiler::middle::rc::{self, Counted as _};
 use crate::compiler::semantics::builtins::conversion_is_exact;
-use crate::compiler::semantics::layered::{Dense, DenseId, Mint};
+use crate::compiler::semantics::layered::Dense;
 use crate::compiler::semantics::types::{
     self as types, FieldId, FuncIdx, IntPrim, Prim, Tables, Ty, VariantId,
 };
@@ -12971,53 +12971,14 @@ fn key(o: Observed) -> (bool, bool, bool, bool, bool, bool, bool, bool) {
 /// successor this graph has no node for is dropped, and both callers say why
 /// that is their conservative direction.
 pub(super) fn reaches_a_cycle_in(successors: &[Vec<usize>]) -> Vec<bool> {
-    // The graph's own ids, so that every table below is read by one it minted.
-    let nodes: Dense<Node, &Vec<usize>> = successors.iter().collect();
-    let ids: Vec<Node> = nodes.ids().collect();
-    let succs: Dense<Node, Vec<Node>> = nodes.map(|succ| {
-        let mut mine: Vec<Node> = succ.iter().filter_map(|s| ids.get(*s).copied()).collect();
-        mine.sort_unstable();
-        mine.dedup();
-        mine
-    });
-    let mut preds: Dense<Node, Vec<Node>> = nodes.map(|_| Vec::new());
-    for (i, mine) in succs.entries() {
-        for s in mine {
-            preds.get_mut(*s).push(i);
-        }
+    let mut adj_offsets: Vec<usize> = Vec::with_capacity(successors.len().saturating_add(1));
+    let mut adj_targets: Vec<usize> = Vec::new();
+    adj_offsets.push(0);
+    for succs in successors {
+        adj_targets.extend_from_slice(succs);
+        adj_offsets.push(adj_targets.len());
     }
-    // How many of each node's successors are still unpeeled. A node is peeled
-    // once this is zero, and a node on or before a cycle never gets there.
-    let mut remaining: Dense<Node, usize> = succs.map(Vec::len);
-    let mut work: Vec<Node> = remaining
-        .entries()
-        .filter(|(_, left)| **left == 0)
-        .map(|(i, _)| i)
-        .collect();
-    while let Some(i) = work.pop() {
-        for &p in preds.get(i) {
-            let left = remaining.get_mut(p);
-            *left = left.saturating_sub(1);
-            if *left == 0 {
-                work.push(p);
-            }
-        }
-    }
-    remaining.iter().map(|left| *left > 0).collect()
-}
-
-/// A node of the graph [`reaches_a_cycle_in`] peels. Only its tables mint one.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Node(usize);
-
-impl DenseId for Node {
-    fn from_index(i: usize, _: Mint) -> Self {
-        Node(i)
-    }
-
-    fn to_index(self) -> usize {
-        self.0
-    }
+    buri_kernel::graph::reaches_a_cycle_csr(successors.len(), &adj_offsets, &adj_targets)
 }
 
 /// Which functions can reach a cycle in the **call graph** — the seed of
@@ -13090,14 +13051,18 @@ fn reaches_a_cycle(program: &ir::Program) -> Vec<bool> {
 /// `middle::layout` keeps behind a box reads the box (`Unit::get_field`), so
 /// what it yields is no more based on the parameter than an element is.
 fn argument_based(code: &ir::Code, boxes: &Boxes<'_>) -> ir::PerValue<bool> {
+    use buri_kernel::llvm_alias::{
+        arg_based_meet, arg_based_transfer, verify_argument_based_noalias, ArgProvenanceKind,
+    };
+
     let mut based = code.per_value(true);
     let set = |based: &mut ir::PerValue<bool>, v: ir::ValueId, to: bool, changed: &mut bool| {
         let slot = based.get_mut(v);
-        if *slot && !to {
-            *slot = false;
-            *changed = true;
-        }
+        let (next, flipped) = arg_based_meet(*slot, to);
+        *slot = next;
+        *changed |= flipped;
     };
+    let non_arg = arg_based_transfer(ArgProvenanceKind::FreshOrLoad, true);
     let mut operands: Vec<ir::ValueId> = Vec::new();
     let mut changed = true;
     while changed {
@@ -13112,29 +13077,29 @@ fn argument_based(code: &ir::Code, boxes: &Boxes<'_>) -> ir::PerValue<bool> {
                     | ir::Inst::MakeClosure { dest, .. }
                     | ir::Inst::ArrayAlloc { dest, .. }
                     | ir::Inst::ArrayPrefix { dest, .. } => {
-                        set(&mut based, *dest, false, &mut changed);
+                        set(&mut based, *dest, non_arg, &mut changed);
                     }
                     // A load: see the header.
                     ir::Inst::ArrayGet { dest, .. } => {
-                        set(&mut based, *dest, false, &mut changed);
+                        set(&mut based, *dest, non_arg, &mut changed);
                     }
                     ir::Inst::GetField { dest, .. } | ir::Inst::GetPayload { dest, .. }
                         if boxes.unboxes(inst) =>
                     {
-                        set(&mut based, *dest, false, &mut changed);
+                        set(&mut based, *dest, non_arg, &mut changed);
                     }
                     ir::Inst::MakeEnum { dest, .. } if boxes.boxes(inst) => {
-                        set(&mut based, *dest, false, &mut changed);
+                        set(&mut based, *dest, non_arg, &mut changed);
                     }
                     ir::Inst::ShowPrim { dest, .. }
                     | ir::Inst::Unbox { dest, .. }
                     | ir::Inst::Call { dest, .. }
                     | ir::Inst::CallIndirect { dest, .. }
                     | ir::Inst::CallIntrinsic { dest, .. } => {
-                        set(&mut based, *dest, false, &mut changed);
+                        set(&mut based, *dest, non_arg, &mut changed);
                     }
-                    ir::Inst::Parallel(p) => set(&mut based, p.dest, false, &mut changed),
-                    ir::Inst::Handover(h) => set(&mut based, h.dest, false, &mut changed),
+                    ir::Inst::Parallel(p) => set(&mut based, p.dest, non_arg, &mut changed),
+                    ir::Inst::Handover(h) => set(&mut based, h.dest, non_arg, &mut changed),
                     // Everything else either produces a scalar — which is
                     // never counted, so its verdict is read by nobody — or
                     // assembles registers out of values already classified
@@ -13148,10 +13113,14 @@ fn argument_based(code: &ir::Code, boxes: &Boxes<'_>) -> ir::PerValue<bool> {
                         operands.clear();
                         inst.operands(&mut operands);
                         let all = operands.iter().all(|u| *based.get(*u));
-                        if !all {
-                            for d in inst.results() {
-                                set(&mut based, *d, false, &mut changed);
-                            }
+                        let out_based = verify_argument_based_noalias(
+                            false,
+                            ArgProvenanceKind::PropagateAll,
+                            all,
+                            true,
+                        );
+                        for d in inst.results() {
+                            set(&mut based, *d, out_based, &mut changed);
                         }
                     }
                 }
@@ -13167,7 +13136,13 @@ fn argument_based(code: &ir::Code, boxes: &Boxes<'_>) -> ir::PerValue<bool> {
         }
         for (_, block) in code.iter().skip(1) {
             for p in &block.params {
-                set(&mut based, *p, *all.get(*p), &mut changed);
+                let incoming_based = verify_argument_based_noalias(
+                    false,
+                    ArgProvenanceKind::PropagateAll,
+                    true,
+                    *all.get(*p),
+                );
+                set(&mut based, *p, incoming_based, &mut changed);
             }
         }
     }
@@ -13419,8 +13394,10 @@ fn local(code: &ir::Code, boxes: &Boxes<'_>) -> Observed {
                 // Reading a boxed member loads out of the box, which is
                 // argument memory only when the box is a parameter's.
                 ir::Inst::GetField { agg, .. } | ir::Inst::GetPayload { agg, .. } => {
-                    if boxes.unboxes(inst) && !from_args(agg) {
-                        o.reads_far = true;
+                    if boxes.unboxes(inst) {
+                        let (_, reads_far, _) =
+                            buri_kernel::llvm_alias::arg_based_mem_access(from_args(agg), false);
+                        o.reads_far |= reads_far;
                     }
                 }
                 // The runtime, which may free the list or write into it.
@@ -13468,12 +13445,11 @@ fn local(code: &ir::Code, boxes: &Boxes<'_>) -> Observed {
                 // that for its free path, which goes back to the allocator
                 // through glue this scan cannot see.
                 ir::Inst::IncRef { value } => {
-                    if from_args(value) {
-                        o.writes_args = true;
-                    } else {
-                        o.reads_far = true;
-                        o.writes_far = true;
-                    }
+                    let (writes_args, reads_far, writes_far) =
+                        buri_kernel::llvm_alias::arg_based_mem_access(from_args(value), true);
+                    o.writes_args |= writes_args;
+                    o.reads_far |= reads_far;
+                    o.writes_far |= writes_far;
                 }
                 // A `decref` of the box, or its free.
                 ir::Inst::Unbox { .. } => {
@@ -13481,19 +13457,20 @@ fn local(code: &ir::Code, boxes: &Boxes<'_>) -> Observed {
                 }
                 ir::Inst::DecRef { value, .. } => {
                     o.opaque = true;
-                    if from_args(value) {
-                        o.writes_args = true;
-                    } else {
-                        o.reads_far = true;
-                        o.writes_far = true;
-                    }
+                    let (writes_args, reads_far, writes_far) =
+                        buri_kernel::llvm_alias::arg_based_mem_access(from_args(value), true);
+                    o.writes_args |= writes_args;
+                    o.reads_far |= reads_far;
+                    o.writes_far |= writes_far;
                 }
                 // An element load out of a block this function allocated, or
                 // out of one a callee returned, reads the default location.
                 // Out of a parameter's block it is `argmem`, which
                 // `memory(argmem: read)` already covers.
-                ir::Inst::ArrayGet { array, .. } if !from_args(array) => {
-                    o.reads_far = true;
+                ir::Inst::ArrayGet { array, .. } => {
+                    let (_, reads_far, _) =
+                        buri_kernel::llvm_alias::arg_based_mem_access(from_args(array), false);
+                    o.reads_far |= reads_far;
                 }
                 _ => {}
             }

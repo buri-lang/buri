@@ -91,4 +91,60 @@ inductive ReachableFromSet
       (hEdge : HasCsrEdge adjOffsets adjTargets src dst) :
       ReachableFromSet adjOffsets adjTargets initial dst
 
+/-- Every in-bounds outgoing edge target in `adjTargets[startIdx..endIdx)` is
+    already marked `true` (peeled) in `peeled`. Out-of-bounds targets are
+    ignored, matching `buri_kernel::graph::all_succs_peeled`. -/
+def AllSuccsPeeledSpec
+    (peeled : List Bool) (adjTargets : List Std.Usize)
+    (startIdx endIdx : Nat) : Prop :=
+  ∀ edgeIdx : Nat, startIdx ≤ edgeIdx → edgeIdx < endIdx →
+    ∀ (hEdgeIn : edgeIdx < adjTargets.length)
+      (hDstIn : (adjTargets[edgeIdx]'hEdgeIn).val < peeled.length),
+      peeled[(adjTargets[edgeIdx]'hEdgeIn).val]'hDstIn = true
+
+/-- Directed CSR edge `src -> dst` whose target lies within `0..numNodes`. -/
+def HasInBoundsCsrEdge
+    (numNodes : Nat) (adjOffsets adjTargets : List Std.Usize)
+    (src dst : Nat) : Prop :=
+  dst < numNodes ∧ HasCsrEdge adjOffsets adjTargets src dst
+
+/-- Reflexive-transitive reachability along in-bounds CSR edges. -/
+inductive InBoundsReachable
+    (numNodes : Nat) (adjOffsets adjTargets : List Std.Usize) : Nat → Nat → Prop where
+  | refl (node : Nat) : InBoundsReachable numNodes adjOffsets adjTargets node node
+  | step {src mid dst : Nat}
+      (hEdge : HasInBoundsCsrEdge numNodes adjOffsets adjTargets src mid)
+      (hRest : InBoundsReachable numNodes adjOffsets adjTargets mid dst) :
+      InBoundsReachable numNodes adjOffsets adjTargets src dst
+
+/-- Non-empty (≥ 1 edge) directed path along in-bounds CSR edges. -/
+inductive InBoundsNonEmptyPath
+    (numNodes : Nat) (adjOffsets adjTargets : List Std.Usize) : Nat → Nat → Prop where
+  | single {src dst : Nat}
+      (hEdge : HasInBoundsCsrEdge numNodes adjOffsets adjTargets src dst) :
+      InBoundsNonEmptyPath numNodes adjOffsets adjTargets src dst
+  | cons {src mid dst : Nat}
+      (hEdge : HasInBoundsCsrEdge numNodes adjOffsets adjTargets src mid)
+      (hRest : InBoundsNonEmptyPath numNodes adjOffsets adjTargets mid dst) :
+      InBoundsNonEmptyPath numNodes adjOffsets adjTargets src dst
+
+/-- `node` can reach a directed cycle in the CSR graph `(numNodes, adjOffsets, adjTargets)`:
+    there is an in-bounds cycle node `w` reachable from `node` that has a
+    non-empty directed path back to itself. -/
+def CanReachCycle
+    (numNodes : Nat) (adjOffsets adjTargets : List Std.Usize) (node : Nat) : Prop :=
+  ∃ w : Nat, w < numNodes ∧
+    InBoundsReachable numNodes adjOffsets adjTargets node w ∧
+    InBoundsNonEmptyPath numNodes adjOffsets adjTargets w w
+
+/-- Inductive well-foundedness (peelability): `node` is inductively acyclic
+    when every in-bounds CSR successor of `node` is inductively acyclic. -/
+inductive InductivelyAcyclic
+    (numNodes : Nat) (adjOffsets adjTargets : List Std.Usize) : Nat → Prop where
+  | intro (node : Nat)
+      (hSuccs : ∀ dst : Nat,
+        HasInBoundsCsrEdge numNodes adjOffsets adjTargets node dst →
+        InductivelyAcyclic numNodes adjOffsets adjTargets dst) :
+      InductivelyAcyclic numNodes adjOffsets adjTargets node
+
 end BuriKernel.Verification.Graph

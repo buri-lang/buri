@@ -112,6 +112,9 @@ to verify that every exported theorem depends only on Lean's standard axioms
 #print axioms BuriKernel.Verification.Graph.all_deps_inhabited_sound
 #print axioms BuriKernel.Verification.Graph.inhabitation_step_sound
 #print axioms BuriKernel.Verification.Graph.inhabitation_fixpoint_sound
+#print axioms BuriKernel.Verification.Graph.all_succs_peeled_sound
+#print axioms BuriKernel.Verification.Graph.peel_cycle_step_sound
+#print axioms BuriKernel.Verification.Graph.reaches_a_cycle_csr_iff
 
 -- SHA-256 bit-mixing, padding, framing, and action-key validation kernel
 #print axioms BuriKernel.Verification.Hashing.is_ascii_hex_byte_sound
@@ -376,3 +379,17 @@ to verify that every exported theorem depends only on Lean's standard axioms
 #print axioms BuriKernel.Verification.RcOpt.sink_unbox_no_use_after_free
 #print axioms BuriKernel.Verification.RcOpt.reuse_slice_back_edge_unique_use
 #print axioms BuriKernel.Verification.RcOpt.packed_take_span_in_bounds
+
+-- LLVM argument-based noalias & unique owned-list mutation guard kernel (P0-36)
+#print axioms BuriKernel.Verification.LlvmAlias.arg_based_transfer_sound
+#print axioms BuriKernel.Verification.LlvmAlias.arg_based_meet_monotone
+#print axioms BuriKernel.Verification.LlvmAlias.verify_argument_based_noalias_sound
+#print axioms BuriKernel.Verification.LlvmAlias.arg_based_mem_access_sound
+#print axioms BuriKernel.Verification.LlvmAlias.return_noalias_allowed_sound
+#print axioms BuriKernel.Verification.LlvmAlias.single_pointer_param_noalias_allowed_sound
+#print axioms BuriKernel.Verification.LlvmAlias.classify_list_result_sound
+#print axioms BuriKernel.Verification.LlvmAlias.verify_unique_list_use_sound
+#print axioms BuriKernel.Verification.LlvmAlias.unique_list_use_excludes_all_sharing
+#print axioms BuriKernel.Verification.LlvmAlias.can_promote_following_list_sound
+#print axioms BuriKernel.Verification.LlvmAlias.is_useful_loop_param_sound
+#print axioms BuriKernel.Verification.LlvmAlias.is_list_param_eligible_and_held_taken_sound

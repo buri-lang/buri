@@ -1301,4 +1301,1004 @@ theorem reach_from_sound
   have hMarkedOut := hOutMono (roots.val[idx]'hIdx).val hInInit (by rw [hAt]; exact hIn) hMarkedInit
   simpa [hAt] using hMarkedOut
 
+/-!
+## CSR Cycle-Detection Soundness & Completeness (`reaches_a_cycle_csr`)
+-/
+
+private theorem slice_get_bool_or_spec
+    (slice : Slice Bool) (idx : Std.Usize) (fallback : Bool) :
+    slice_get_bool_or slice idx fallback =
+      ok (if hIn : idx.val < slice.val.length then slice.val[idx.val]'hIn else fallback) := by
+  unfold slice_get_bool_or
+  rcases slice_get_cases slice idx with ⟨hIn, hSome⟩ | ⟨hGe, hNone⟩
+  · rw [hSome, bind_ok]
+    simp [hIn]
+  · rw [hNone, bind_ok]
+    have hNotIn : ¬ (idx.val < slice.val.length) := Nat.not_lt.mpr hGe
+    simp [hNotIn]
+
+private theorem all_succs_peeled_loop_sound
+    (peeled : Slice Bool) (adjTargets : Slice Std.Usize)
+    (endIdx sentinel : Std.Usize) (hSentinel : sentinel.val = peeled.val.length) :
+    ∀ (rem : Nat) (edgeIdx : Std.Usize) (okAcc res : Bool),
+      endIdx.val - edgeIdx.val = rem →
+      all_succs_peeled_loop peeled adjTargets endIdx sentinel edgeIdx okAcc = ok res →
+      (res = true ↔ okAcc = true ∧ AllSuccsPeeledSpec peeled.val adjTargets.val edgeIdx.val endIdx.val) := by
+  intro rem
+  induction rem with
+  | zero =>
+    intro edgeIdx okAcc res hRem hLoop
+    have hGe : endIdx.val ≤ edgeIdx.val := by omega
+    have hNotLt : ¬ (edgeIdx < endIdx) := by
+      rw [usize_lt_iff]; omega
+    unfold all_succs_peeled_loop at hLoop
+    rw [loop] at hLoop
+    obtain ⟨r, hBody, hAfter⟩ := rustm_bind_eq_ok hLoop
+    unfold all_succs_peeled_loop.body at hBody
+    dsimp only at hBody
+    simp [hNotLt] at hBody
+    subst hBody
+    have hResEq : okAcc = res := ok_bool_inj hAfter
+    subst hResEq
+    constructor
+    · intro hTrue
+      refine ⟨hTrue, fun e hGeE hLtE => by omega⟩
+    · intro h; exact h.1
+  | succ prevRem ih =>
+    intro edgeIdx okAcc res hRem hLoop
+    have hLtVal : edgeIdx.val < endIdx.val := by omega
+    have hLt : edgeIdx < endIdx := (usize_lt_iff edgeIdx endIdx).mpr hLtVal
+    unfold all_succs_peeled_loop at hLoop
+    rw [loop] at hLoop
+    obtain ⟨r, hBody, hAfter⟩ := rustm_bind_eq_ok hLoop
+    unfold all_succs_peeled_loop.body at hBody
+    dsimp only at hBody
+    cases okAcc with
+    | false =>
+      simp at hBody
+      subst hBody
+      have hResEq : false = res := ok_bool_inj hAfter
+      subst hResEq
+      simp
+    | true =>
+      simp only [hLt, decide_true, Bool.and_true, ↓reduceIte] at hBody
+      obtain ⟨target, hTargetEq, hTargetVal⟩ := slice_get_usize_or_spec adjTargets edgeIdx sentinel
+      rw [hTargetEq, bind_ok] at hBody
+      rw [slice_get_bool_or_spec, bind_ok] at hBody
+      rw [saturating_add_usize_eq, bind_ok] at hBody
+      set nextOk : Bool :=
+        if hIn : target.val < peeled.val.length then peeled.val[target.val]'hIn else true
+      have hREq : (ControlFlow.cont (UScalar.saturating_add edgeIdx 1#usize, nextOk) :
+          ControlFlow (Std.Usize × Bool) Bool) = r := by
+        have hOpt := congrArg Option.ofRustM hBody
+        simpa [Option.ofRustM, RustM.match.ok, nextOk] using hOpt
+      subst hREq
+      dsimp only at hAfter
+      have hNextEdgeVal : (UScalar.saturating_add edgeIdx 1#usize).val = edgeIdx.val + 1 := by
+        have hBound : edgeIdx.val < Usize.max := by
+          have := endIdx.hBounds
+          have hMax := usize_max_eq_pow
+          omega
+        exact saturating_add_one_val edgeIdx hBound
+      have hIh := ih (UScalar.saturating_add edgeIdx 1#usize) nextOk res (by omega) hAfter
+      rw [hIh]
+      constructor
+      · rintro ⟨hNextTrue, hRestSpec⟩
+        refine ⟨rfl, ?_⟩
+        intro e hGeE hLtE hEIn hDstIn
+        by_cases hEq : e = edgeIdx.val
+        · subst hEq
+          have hTargetAt : target.val = (adjTargets.val[edgeIdx.val]'hEIn).val := by
+            simpa [sliceGetUsizeOrPure, hEIn] using hTargetVal
+          have hTIn : target.val < peeled.val.length := by rw [hTargetAt]; exact hDstIn
+          have hNextEq : nextOk = peeled.val[target.val]'hTIn := by simp [nextOk, hTIn]
+          rw [hNextEq] at hNextTrue
+          simpa [hTargetAt] using hNextTrue
+        · exact hRestSpec e (by omega) hLtE hEIn hDstIn
+      · rintro ⟨_, hFullSpec⟩
+        refine ⟨?_, fun e hGeE hLtE => hFullSpec e (by omega) hLtE⟩
+        by_cases hTIn : target.val < peeled.val.length
+        · have hEdgeIn : edgeIdx.val < adjTargets.val.length := by
+            by_contra hNotIn
+            have hTVal : target.val = sentinel.val := by
+              simpa [sliceGetUsizeOrPure, hNotIn] using hTargetVal
+            omega
+          have hTargetAt : target.val = (adjTargets.val[edgeIdx.val]'hEdgeIn).val := by
+            simpa [sliceGetUsizeOrPure, hEdgeIn] using hTargetVal
+          have hDstIn : (adjTargets.val[edgeIdx.val]'hEdgeIn).val < peeled.val.length := by
+            rw [← hTargetAt]; exact hTIn
+          have hPeeled := hFullSpec edgeIdx.val (Nat.le_refl _) hLtVal hEdgeIn hDstIn
+          simp only [nextOk, hTIn, ↓reduceDIte]
+          simpa [hTargetAt] using hPeeled
+        · simp [nextOk, hTIn]
+
+/-- Exact specification of `graph.all_succs_peeled`: returns `ok true` iff
+    every in-bounds outgoing edge target in `adjTargets[startIdx..endIdx)` is
+    marked `true` in `peeled`. -/
+theorem all_succs_peeled_sound
+    (peeled : Slice Bool) (adjTargets : Slice Std.Usize)
+    (startIdx endIdx : Std.Usize) (res : Bool)
+    (hRes : all_succs_peeled peeled adjTargets startIdx endIdx = ok res) :
+    res = true ↔ AllSuccsPeeledSpec peeled.val adjTargets.val startIdx.val endIdx.val := by
+  unfold all_succs_peeled core.slice.Slice.len rust_primitives.slice.slice_length at hRes
+  simp only [bind_ok] at hRes
+  have hLoop := all_succs_peeled_loop_sound peeled adjTargets endIdx (Slice.len peeled)
+    (by simp [Slice.len]) (endIdx.val - startIdx.val) startIdx true res rfl hRes
+  simpa using hLoop
+
+private theorem peel_cycle_step_loop_sound
+    (peeled : Slice Bool) (adjOffsets adjTargets : Slice Std.Usize) :
+    ∀ (rem : Nat) (node : Std.Usize) (accVec nextVec : alloc.vec.Vec Bool)
+      (accChanged outChanged : Bool),
+      peeled.val.length - node.val = rem →
+      accVec.val.length = peeled.val.length →
+      (∀ pos (hPosP : pos < peeled.val.length) (hPosA : pos < accVec.val.length),
+        node.val ≤ pos → accVec.val[pos]'hPosA = peeled.val[pos]'hPosP) →
+      peel_cycle_step_loop node peeled adjOffsets adjTargets accVec (Slice.len adjTargets) accChanged =
+        ok (nextVec, outChanged) →
+      nextVec.val.length = peeled.val.length ∧
+      (∀ pos (hPosA : pos < accVec.val.length) (hPosN : pos < nextVec.val.length),
+        pos < node.val → nextVec.val[pos]'hPosN = accVec.val[pos]'hPosA) ∧
+      (∀ pos (hPosP : pos < peeled.val.length) (hPosN : pos < nextVec.val.length),
+        node.val ≤ pos →
+        (nextVec.val[pos]'hPosN = true ↔
+          peeled.val[pos]'hPosP = true ∨
+          AllSuccsPeeledSpec peeled.val adjTargets.val
+            (sliceGetUsizeOrPure adjOffsets.val pos adjTargets.val.length)
+            (sliceGetUsizeOrPure adjOffsets.val (pos + 1) adjTargets.val.length))) ∧
+      (outChanged = true ↔
+        accChanged = true ∨
+        ∃ (pos : Nat) (hPosP : pos < peeled.val.length) (hPosN : pos < nextVec.val.length),
+          node.val ≤ pos ∧ peeled.val[pos]'hPosP = false ∧ nextVec.val[pos]'hPosN = true) := by
+  intro rem
+  induction rem with
+  | zero =>
+    intro node accVec nextVec accChanged outChanged hRem hLenAcc hTailAcc hLoop
+    have hGe : peeled.val.length ≤ node.val := by omega
+    unfold peel_cycle_step_loop at hLoop
+    rw [loop] at hLoop
+    obtain ⟨r, hBody, hAfter⟩ := rustm_bind_eq_ok hLoop
+    unfold peel_cycle_step_loop.body at hBody
+    dsimp only at hBody
+    rcases slice_get_cases peeled node with ⟨hIn, _⟩ | ⟨_, hNone⟩
+    · omega
+    · rw [hNone, bind_ok] at hBody
+      have hREq : (ControlFlow.done (accVec, accChanged) :
+          ControlFlow (Std.Usize × alloc.vec.Vec Bool × Bool) (alloc.vec.Vec Bool × Bool)) = r := by
+        have hOpt := congrArg Option.ofRustM hBody
+        simpa [Option.ofRustM, RustM.match.ok] using hOpt
+      subst hREq
+      have hPair := ok_prod_inj hAfter
+      rcases Prod.mk.inj hPair with ⟨hVecEq, hChEq⟩
+      subst hVecEq; subst hChEq
+      refine ⟨hLenAcc, fun _ _ _ _ => rfl, fun pos hPosP _ hGeP => by omega, ?_⟩
+      constructor
+      · intro h; exact Or.inl h
+      · rintro (h | ⟨pos, hPosP, _, hGeP, _, _⟩)
+        · exact h
+        · omega
+  | succ prevRem ih =>
+    intro node accVec nextVec accChanged outChanged hRem hLenAcc hTailAcc hLoop
+    have hIn : node.val < peeled.val.length := by omega
+    unfold peel_cycle_step_loop at hLoop
+    rw [loop] at hLoop
+    obtain ⟨r, hBody, hAfter⟩ := rustm_bind_eq_ok hLoop
+    unfold peel_cycle_step_loop.body at hBody
+    dsimp only at hBody
+    rcases slice_get_cases peeled node with ⟨hIn', hSome⟩ | ⟨hGe, _⟩
+    · rw [hSome, bind_ok] at hBody
+      dsimp only at hBody
+      rw [saturating_add_usize_eq, bind_ok] at hBody
+      have hNextNodeVal : (UScalar.saturating_add node 1#usize).val = node.val + 1 := by
+        have hBound : node.val < Usize.max := by
+          have := peeled.property
+          omega
+        exact saturating_add_one_val node hBound
+      cases hNodePeeled : peeled.val[node.val]'hIn' with
+      | true =>
+        rw [hNodePeeled] at hBody
+        simp only [↓reduceIte] at hBody
+        have hREq : (ControlFlow.cont (UScalar.saturating_add node 1#usize, accVec, accChanged) :
+            ControlFlow (Std.Usize × alloc.vec.Vec Bool × Bool) (alloc.vec.Vec Bool × Bool)) = r := by
+          have hOpt := congrArg Option.ofRustM hBody
+          simpa [Option.ofRustM, RustM.match.ok] using hOpt
+        subst hREq
+        dsimp only at hAfter
+        have ⟨hLenOut, hPrefOut, hTailOut, hChOut⟩ :=
+          ih (UScalar.saturating_add node 1#usize) accVec nextVec accChanged outChanged
+            (by omega) hLenAcc
+            (fun pos hPosP hPosA hGeP => hTailAcc pos hPosP hPosA (by omega)) hAfter
+        refine ⟨hLenOut, fun pos hPosA hPosN hLtP => hPrefOut pos hPosA hPosN (by omega), ?_, ?_⟩
+        · intro pos hPosP hPosN hGeP
+          by_cases hEq : pos = node.val
+          · subst hEq
+            have hPosA : node.val < accVec.val.length := by omega
+            have hSame := hPrefOut node.val hPosA hPosN (by omega)
+            have hAccAt := hTailAcc node.val hPosP hPosA (Nat.le_refl _)
+            rw [hSame, hAccAt, hNodePeeled]
+            simp
+          · exact hTailOut pos hPosP hPosN (by omega)
+        · rw [hChOut]
+          constructor
+          · rintro (h | ⟨pos, hPosP, hPosN, hGeP, hFalse, hTrue⟩)
+            · exact Or.inl h
+            · exact Or.inr ⟨pos, hPosP, hPosN, by omega, hFalse, hTrue⟩
+          · rintro (h | ⟨pos, hPosP, hPosN, hGeP, hFalse, hTrue⟩)
+            · exact Or.inl h
+            · by_cases hEq : pos = node.val
+              · subst hEq; rw [hNodePeeled] at hFalse; cases hFalse
+              · exact Or.inr ⟨pos, hPosP, hPosN, by omega, hFalse, hTrue⟩
+      | false =>
+        rw [hNodePeeled] at hBody
+        simp only [Bool.false_eq_true, ↓reduceIte] at hBody
+        obtain ⟨startIdx, hStartEq, hStartVal⟩ :=
+          slice_get_usize_or_spec adjOffsets node (Slice.len adjTargets)
+        rw [hStartEq, bind_ok] at hBody
+        obtain ⟨endIdx, hEndEq, hEndVal⟩ :=
+          slice_get_usize_or_spec adjOffsets (UScalar.saturating_add node 1#usize) (Slice.len adjTargets)
+        rw [hEndEq, bind_ok] at hBody
+        obtain ⟨allOk, hAllEq, hAfterAll⟩ := rustm_bind_eq_ok hBody
+        have hAllSpec := all_succs_peeled_sound peeled adjTargets startIdx endIdx allOk hAllEq
+        have hStartSpecVal : startIdx.val =
+            sliceGetUsizeOrPure adjOffsets.val node.val adjTargets.val.length := by
+          simpa [Slice.len] using hStartVal
+        have hEndSpecVal : endIdx.val =
+            sliceGetUsizeOrPure adjOffsets.val (node.val + 1) adjTargets.val.length := by
+          simpa [Slice.len, hNextNodeVal] using hEndVal
+        cases allOk with
+        | false =>
+          have hNotAllSpec : ¬ AllSuccsPeeledSpec peeled.val adjTargets.val
+              (sliceGetUsizeOrPure adjOffsets.val node.val adjTargets.val.length)
+              (sliceGetUsizeOrPure adjOffsets.val (node.val + 1) adjTargets.val.length) := by
+            intro hSpec
+            have hT := hAllSpec.mpr (by simpa [hStartSpecVal, hEndSpecVal] using hSpec)
+            cases hT
+          simp only [Bool.false_eq_true, ↓reduceIte] at hAfterAll
+          have hREq : (ControlFlow.cont (UScalar.saturating_add node 1#usize, accVec, accChanged) :
+              ControlFlow (Std.Usize × alloc.vec.Vec Bool × Bool) (alloc.vec.Vec Bool × Bool)) = r := by
+            have hOpt := congrArg Option.ofRustM hAfterAll
+            simpa [Option.ofRustM, RustM.match.ok] using hOpt
+          subst hREq
+          dsimp only at hAfter
+          have ⟨hLenOut, hPrefOut, hTailOut, hChOut⟩ :=
+            ih (UScalar.saturating_add node 1#usize) accVec nextVec accChanged outChanged
+              (by omega) hLenAcc
+              (fun pos hPosP hPosA hGeP => hTailAcc pos hPosP hPosA (by omega)) hAfter
+          refine ⟨hLenOut, fun pos hPosA hPosN hLtP => hPrefOut pos hPosA hPosN (by omega), ?_, ?_⟩
+          · intro pos hPosP hPosN hGeP
+            by_cases hEq : pos = node.val
+            · subst hEq
+              have hPosA : node.val < accVec.val.length := by omega
+              have hSame := hPrefOut node.val hPosA hPosN (by omega)
+              have hAccAt := hTailAcc node.val hPosP hPosA (Nat.le_refl _)
+              rw [hSame, hAccAt, hNodePeeled]
+              simp [hNotAllSpec]
+            · exact hTailOut pos hPosP hPosN (by omega)
+          · rw [hChOut]
+            constructor
+            · rintro (h | ⟨pos, hPosP, hPosN, hGeP, hFalse, hTrue⟩)
+              · exact Or.inl h
+              · exact Or.inr ⟨pos, hPosP, hPosN, by omega, hFalse, hTrue⟩
+            · rintro (h | ⟨pos, hPosP, hPosN, hGeP, hFalse, hTrue⟩)
+              · exact Or.inl h
+              · by_cases hEq : pos = node.val
+                · subst hEq
+                  have hPosA : node.val < accVec.val.length := by omega
+                  have hSame := hPrefOut node.val hPosA hPosN (by omega)
+                  have hAccAt := hTailAcc node.val hPosP hPosA (Nat.le_refl _)
+                  rw [hSame, hAccAt, hNodePeeled] at hTrue
+                  cases hTrue
+                · exact Or.inr ⟨pos, hPosP, hPosN, by omega, hFalse, hTrue⟩
+        | true =>
+          have hYesAllSpec : AllSuccsPeeledSpec peeled.val adjTargets.val
+              (sliceGetUsizeOrPure adjOffsets.val node.val adjTargets.val.length)
+              (sliceGetUsizeOrPure adjOffsets.val (node.val + 1) adjTargets.val.length) := by
+            have hT := hAllSpec.mp rfl
+            simpa [hStartSpecVal, hEndSpecVal] using hT
+          simp only [↓reduceIte] at hAfterAll
+          obtain ⟨⟨derefSlice, derefBack⟩, hDerefEq, hAfterDeref⟩ := rustm_bind_eq_ok hAfterAll
+          have hDerefSpec : derefSlice = vecAsSlice accVec ∧
+              (∀ u : Slice Bool, derefBack u = u) := by
+            have hEq := hDerefEq.symm.trans (vec_deref_mut_eq accVec)
+            rcases Prod.mk.inj (ok_prod_inj hEq) with ⟨hS, hB⟩
+            exact ⟨hS, fun u => congrFun hB u⟩
+          rcases hDerefSpec with ⟨hDerefSliceEq, hBackId⟩
+          rw [hDerefSliceEq] at hAfterDeref
+          obtain ⟨⟨flipped, updatedSlice⟩, hMarkEq, hAfterMark⟩ := rustm_bind_eq_ok hAfterDeref
+          have ⟨hUpdLen, _, hUpdSet, hUpdOther, hFlippedIff⟩ :=
+            mark_bool_slot_sound (vecAsSlice accVec) node flipped updatedSlice hMarkEq
+          have hUpdLen' : updatedSlice.val.length = peeled.val.length := by
+            simpa [vecAsSlice_val, hLenAcc] using hUpdLen
+          have hNodeInAcc : node.val < (vecAsSlice accVec).val.length := by
+            simpa [vecAsSlice_val, hLenAcc] using hIn
+          have hAccNodeFalse : (vecAsSlice accVec).val[node.val]'hNodeInAcc = false := by
+            simpa [vecAsSlice_val, hNodePeeled] using
+              hTailAcc node.val hIn' (by omega) (Nat.le_refl _)
+          have hFlippedTrue : flipped = true := hFlippedIff.mpr ⟨hNodeInAcc, hAccNodeFalse⟩
+          simp only [hBackId, hFlippedTrue, Bool.or_true] at hAfterMark
+          have hREq : (ControlFlow.cont (UScalar.saturating_add node 1#usize, updatedSlice, true) :
+              ControlFlow (Std.Usize × alloc.vec.Vec Bool × Bool) (alloc.vec.Vec Bool × Bool)) = r := by
+            have hOpt := congrArg Option.ofRustM hAfterMark
+            simpa [Option.ofRustM, RustM.match.ok] using hOpt
+          subst hREq
+          dsimp only at hAfter
+          have hUpdTail : ∀ pos (hPosP : pos < peeled.val.length) (hPosU : pos < updatedSlice.val.length),
+              (UScalar.saturating_add node 1#usize).val ≤ pos →
+              updatedSlice.val[pos]'hPosU = peeled.val[pos]'hPosP := by
+            intro pos hPosP hPosU hGeP
+            have hNe : pos ≠ node.val := by omega
+            have hPosA : pos < accVec.val.length := by omega
+            have hSame := hUpdOther pos (by simpa [vecAsSlice_val] using hPosA) hPosU hNe
+            rw [hSame]
+            simpa [vecAsSlice_val] using hTailAcc pos hPosP hPosA (by omega)
+          have ⟨hLenOut, hPrefOut, hTailOut, hChOut⟩ :=
+            ih (UScalar.saturating_add node 1#usize) updatedSlice nextVec true outChanged
+              (by omega) hUpdLen' hUpdTail hAfter
+          have hOutChTrue : outChanged = true := hChOut.mpr (Or.inl rfl)
+          refine ⟨hLenOut, ?_, ?_, ?_⟩
+          · intro pos hPosA hPosN hLtP
+            have hPosU : pos < updatedSlice.val.length := by omega
+            have hNe : pos ≠ node.val := by omega
+            have hPref := hPrefOut pos hPosU hPosN (by omega)
+            have hSame := hUpdOther pos (by simpa [vecAsSlice_val] using hPosA) hPosU hNe
+            simpa [vecAsSlice_val, hSame] using hPref
+          · intro pos hPosP hPosN hGeP
+            by_cases hEq : pos = node.val
+            · subst hEq
+              have hPosU : node.val < updatedSlice.val.length := by omega
+              have hPref := hPrefOut node.val hPosU hPosN (by omega)
+              have hSet := hUpdSet hPosU
+              rw [hPref, hSet]
+              simp [hYesAllSpec]
+            · exact hTailOut pos hPosP hPosN (by omega)
+          · constructor
+            · intro _
+              right
+              have hPosU : node.val < updatedSlice.val.length := by omega
+              have hPosN : node.val < nextVec.val.length := by omega
+              have hPref := hPrefOut node.val hPosU hPosN (by omega)
+              have hSet := hUpdSet hPosU
+              exact ⟨node.val, hIn', hPosN, Nat.le_refl _, hNodePeeled, by rw [hPref, hSet]⟩
+            · intro _; exact hOutChTrue
+    · omega
+
+/-- **CSR Cycle-Peeling Step Soundness & Exact Characterization Theorem**:
+    One pass of Hax-extracted `graph.peel_cycle_step` preserves length, marks
+    node `pos` as `true` iff `pos` was already peeled or all its in-bounds CSR
+    successors were already peeled, and reports `changed = true` iff at least
+    one node flipped from `false` to `true`. -/
+theorem peel_cycle_step_sound
+    (peeled : Slice Bool) (adjOffsets adjTargets : Slice Std.Usize)
+    (nextVec : alloc.vec.Vec Bool) (changed : Bool)
+    (hStep : peel_cycle_step peeled adjOffsets adjTargets = ok (nextVec, changed)) :
+    nextVec.val.length = peeled.val.length ∧
+    (∀ pos (hPosP : pos < peeled.val.length) (hPosN : pos < nextVec.val.length),
+      nextVec.val[pos]'hPosN = true ↔
+        peeled.val[pos]'hPosP = true ∨
+        AllSuccsPeeledSpec peeled.val adjTargets.val
+          (sliceGetUsizeOrPure adjOffsets.val pos adjTargets.val.length)
+          (sliceGetUsizeOrPure adjOffsets.val (pos + 1) adjTargets.val.length)) ∧
+    (changed = true ↔
+      ∃ (pos : Nat) (hPosP : pos < peeled.val.length) (hPosN : pos < nextVec.val.length),
+        peeled.val[pos]'hPosP = false ∧ nextVec.val[pos]'hPosN = true) := by
+  unfold peel_cycle_step at hStep
+  obtain ⟨initVec, hToVecEq, hInitVal⟩ := slice_to_vec_bool_val peeled
+  rw [hToVecEq, bind_ok] at hStep
+  unfold core.slice.Slice.len rust_primitives.slice.slice_length at hStep
+  simp only [bind_ok] at hStep
+  have ⟨hLen, _, hPoint, hCh⟩ :=
+    peel_cycle_step_loop_sound peeled adjOffsets adjTargets peeled.val.length 0#usize
+      initVec nextVec false changed (by simp) (by simp [hInitVal])
+      (fun pos hPosP hPosA _ => by simp [hInitVal]) hStep
+  refine ⟨hLen, fun pos hPosP hPosN => hPoint pos hPosP hPosN (Nat.zero_le _), ?_⟩
+  rw [hCh]
+  simp
+
+private def countTrue : List Bool → Nat
+  | [] => 0
+  | true :: rest => countTrue rest + 1
+  | false :: rest => countTrue rest
+
+private theorem countTrue_le_length : ∀ l : List Bool, countTrue l ≤ l.length
+  | [] => Nat.le_refl 0
+  | true :: rest => Nat.succ_le_succ (countTrue_le_length rest)
+  | false :: rest => Nat.le_trans (countTrue_le_length rest) (Nat.le_succ _)
+
+private theorem countTrue_eq_length_all_true :
+    ∀ (l : List Bool), countTrue l = l.length →
+      ∀ pos (hPos : pos < l.length), l[pos]'hPos = true
+  | [], _, pos, hPos => by cases hPos
+  | true :: rest, hEq, 0, _ => rfl
+  | true :: rest, hEq, pos + 1, hPos => by
+    have hRest : countTrue rest = rest.length := by
+      simp [countTrue] at hEq; omega
+    exact countTrue_eq_length_all_true rest hRest pos (Nat.lt_of_succ_lt_succ hPos)
+  | false :: rest, hEq, _, _ => by
+    have hLe := countTrue_le_length rest
+    simp [countTrue] at hEq
+    omega
+
+private theorem countTrue_monotone_and_flip :
+    ∀ (l1 l2 : List Bool),
+      l1.length = l2.length →
+      (∀ pos (h1 : pos < l1.length) (h2 : pos < l2.length),
+        l1[pos]'h1 = true → l2[pos]'h2 = true) →
+      countTrue l1 ≤ countTrue l2 ∧
+      ((∃ (pos : Nat) (h1 : pos < l1.length) (h2 : pos < l2.length),
+        l1[pos]'h1 = false ∧ l2[pos]'h2 = true) →
+        countTrue l1 < countTrue l2)
+  | [], [], _, _ => by
+    refine ⟨Nat.le_refl 0, ?_⟩
+    rintro ⟨_, h1, _⟩; cases h1
+  | [], _ :: _, hLen, _ => by simp at hLen
+  | _ :: _, [], hLen, _ => by simp at hLen
+  | a :: r1, b :: r2, hLen, hMono => by
+    have hLenR : r1.length = r2.length := by simpa using hLen
+    have hMonoR : ∀ pos (h1 : pos < r1.length) (h2 : pos < r2.length),
+        r1[pos]'h1 = true → r2[pos]'h2 = true := by
+      intro pos h1 h2 hT
+      exact hMono (pos + 1) (Nat.succ_lt_succ h1) (Nat.succ_lt_succ h2) hT
+    have ⟨hLeR, hLtR⟩ := countTrue_monotone_and_flip r1 r2 hLenR hMonoR
+    cases a <;> cases b
+    · refine ⟨by simpa [countTrue] using hLeR, ?_⟩
+      rintro ⟨pos, h1, h2, hF, hT⟩
+      cases pos with
+      | zero => cases hT
+      | succ p =>
+        simpa [countTrue] using hLtR ⟨p, Nat.lt_of_succ_lt_succ h1, Nat.lt_of_succ_lt_succ h2, hF, hT⟩
+    · refine ⟨by simp [countTrue]; omega, ?_⟩
+      intro _
+      simp [countTrue]; omega
+    · have hContra := hMono 0 (Nat.zero_lt_succ _) (Nat.zero_lt_succ _) rfl
+      cases hContra
+    · refine ⟨by simp [countTrue]; omega, ?_⟩
+      rintro ⟨pos, h1, h2, hF, hT⟩
+      cases pos with
+      | zero => cases hF
+      | succ p =>
+        have hLt := hLtR ⟨p, Nat.lt_of_succ_lt_succ h1, Nat.lt_of_succ_lt_succ h2, hF, hT⟩
+        simp [countTrue]; omega
+
+private theorem reaches_a_cycle_csr_loop0_sound (numNodes : Std.Usize) :
+    ∀ (rem : Nat) (accVec outVec : alloc.vec.Vec Bool) (fillIdx : Std.Usize),
+      fillIdx.val ≤ numNodes.val →
+      numNodes.val - fillIdx.val = rem →
+      accVec.val.length = fillIdx.val →
+      (∀ pos (hPos : pos < accVec.val.length), accVec.val[pos]'hPos = false) →
+      reaches_a_cycle_csr_loop0 numNodes accVec fillIdx = ok outVec →
+      outVec.val.length = numNodes.val ∧
+      (∀ pos (hPos : pos < outVec.val.length), outVec.val[pos]'hPos = false) := by
+  intro rem
+  induction rem with
+  | zero =>
+    intro accVec outVec fillIdx hLe hRem hLen hAllFalse hLoop
+    have hEq : fillIdx.val = numNodes.val := by omega
+    have hNotLt : ¬ (fillIdx < numNodes) := by rw [usize_lt_iff]; omega
+    unfold reaches_a_cycle_csr_loop0 at hLoop
+    rw [loop] at hLoop
+    obtain ⟨r, hBody, hAfter⟩ := rustm_bind_eq_ok hLoop
+    unfold reaches_a_cycle_csr_loop0.body at hBody
+    dsimp only at hBody
+    simp only [hNotLt, ↓reduceIte] at hBody
+    have hREq : (ControlFlow.done accVec :
+        ControlFlow (alloc.vec.Vec Bool × Std.Usize) (alloc.vec.Vec Bool)) = r := by
+      have hOpt := congrArg Option.ofRustM hBody
+      simpa [Option.ofRustM, RustM.match.ok] using hOpt
+    subst hREq
+    have hOutEq := ok_vec_bool_inj hAfter
+    subst hOutEq
+    exact ⟨by omega, hAllFalse⟩
+  | succ prevRem ih =>
+    intro accVec outVec fillIdx hLe hRem hLen hAllFalse hLoop
+    have hLtVal : fillIdx.val < numNodes.val := by omega
+    have hLt : fillIdx < numNodes := (usize_lt_iff fillIdx numNodes).mpr hLtVal
+    unfold reaches_a_cycle_csr_loop0 at hLoop
+    rw [loop] at hLoop
+    obtain ⟨r, hBody, hAfter⟩ := rustm_bind_eq_ok hLoop
+    unfold reaches_a_cycle_csr_loop0.body at hBody
+    dsimp only at hBody
+    simp only [hLt, ↓reduceIte] at hBody
+    obtain ⟨pushedVec, hPushEq, hAfterPush⟩ := rustm_bind_eq_ok hBody
+    have hPushVal : pushedVec.val = accVec.val ++ [false] :=
+      (vec_push_succeeds accVec false).ofOk pushedVec hPushEq
+    rw [saturating_add_usize_eq, bind_ok] at hAfterPush
+    have hREq : (ControlFlow.cont (pushedVec, UScalar.saturating_add fillIdx 1#usize) :
+        ControlFlow (alloc.vec.Vec Bool × Std.Usize) (alloc.vec.Vec Bool)) = r := by
+      have hOpt := congrArg Option.ofRustM hAfterPush
+      simpa [Option.ofRustM, RustM.match.ok] using hOpt
+    subst hREq
+    dsimp only at hAfter
+    have hNextIdxVal : (UScalar.saturating_add fillIdx 1#usize).val = fillIdx.val + 1 := by
+      have hBound : fillIdx.val < Usize.max := by
+        have := numNodes.hBounds
+        have hMax := usize_max_eq_pow
+        omega
+      exact saturating_add_one_val fillIdx hBound
+    have hPushedLen : pushedVec.val.length = (UScalar.saturating_add fillIdx 1#usize).val := by
+      rw [hPushVal, List.length_append]; simp [hLen, hNextIdxVal]
+    have hPushedFalse : ∀ pos (hPos : pos < pushedVec.val.length), pushedVec.val[pos]'hPos = false := by
+      intro pos hPos
+      have hPos' : pos < (accVec.val ++ [false]).length := by simpa [hPushVal] using hPos
+      have hGet : pushedVec.val[pos]'hPos = (accVec.val ++ [false])[pos]'hPos' := by
+        simp [hPushVal]
+      rw [hGet]
+      by_cases hLtA : pos < accVec.val.length
+      · rw [List.getElem_append_left hLtA]; exact hAllFalse pos hLtA
+      · have hEqA : pos - accVec.val.length = 0 := by simp at hPos'; omega
+        rw [List.getElem_append_right (Nat.le_of_not_lt hLtA)]
+        simp [hEqA]
+    exact ih pushedVec outVec (UScalar.saturating_add fillIdx 1#usize)
+      (by omega) (by omega) hPushedLen hPushedFalse hAfter
+
+private def IsPeelFixpoint
+    (adjOffsets adjTargets : List Std.Usize) (peeled : List Bool) : Prop :=
+  ∀ pos (hPos : pos < peeled.length),
+    peeled[pos]'hPos = false →
+    ¬ AllSuccsPeeledSpec peeled adjTargets
+        (sliceGetUsizeOrPure adjOffsets pos adjTargets.length)
+        (sliceGetUsizeOrPure adjOffsets (pos + 1) adjTargets.length)
+
+private theorem reaches_a_cycle_csr_loop1_sound
+    (numNodes : Nat) (adjOffsets adjTargets : Slice Std.Usize) :
+    ∀ (remNat : Nat) (remaining : Std.Usize) (changed : Bool)
+      (curVec outVec : alloc.vec.Vec Bool),
+      remaining.val = remNat →
+      curVec.val.length = numNodes →
+      (∀ node (hIn : node < curVec.val.length),
+        curVec.val[node]'hIn = true →
+        InductivelyAcyclic numNodes adjOffsets.val adjTargets.val node) →
+      (changed = false → IsPeelFixpoint adjOffsets.val adjTargets.val curVec.val) →
+      (changed = true → numNodes ≤ countTrue curVec.val + remaining.val) →
+      reaches_a_cycle_csr_loop1 adjOffsets adjTargets curVec remaining changed = ok outVec →
+      outVec.val.length = numNodes ∧
+      (∀ node (hIn : node < outVec.val.length),
+        outVec.val[node]'hIn = true →
+        InductivelyAcyclic numNodes adjOffsets.val adjTargets.val node) ∧
+      IsPeelFixpoint adjOffsets.val adjTargets.val outVec.val := by
+  intro remNat
+  induction remNat with
+  | zero =>
+    intro remaining changed curVec outVec hRem hLen hAcyc hFix hCount hLoop
+    have hNotGt : ¬ (remaining > 0#usize) := by
+      change ¬ (0#usize < remaining)
+      rw [usize_lt_iff]; simp [hRem]
+    unfold reaches_a_cycle_csr_loop1 at hLoop
+    rw [loop] at hLoop
+    obtain ⟨r, hBody, hAfter⟩ := rustm_bind_eq_ok hLoop
+    unfold reaches_a_cycle_csr_loop1.body at hBody
+    dsimp only at hBody
+    simp [hNotGt] at hBody
+    subst hBody
+    have hOutEq := ok_vec_bool_inj hAfter
+    subst hOutEq
+    refine ⟨hLen, hAcyc, ?_⟩
+    cases changed with
+    | false => exact hFix rfl
+    | true =>
+      have hCntGe : numNodes ≤ countTrue curVec.val := by
+        have := hCount rfl; omega
+      have hCntLe : countTrue curVec.val ≤ curVec.val.length := countTrue_le_length curVec.val
+      have hCntEq : countTrue curVec.val = curVec.val.length := by omega
+      intro pos hPos hFalse
+      have hTrue := countTrue_eq_length_all_true curVec.val hCntEq pos hPos
+      rw [hTrue] at hFalse
+      cases hFalse
+  | succ prevRem ih =>
+    intro remaining changed curVec outVec hRem hLen hAcyc hFix hCount hLoop
+    unfold reaches_a_cycle_csr_loop1 at hLoop
+    rw [loop] at hLoop
+    obtain ⟨r, hBody, hAfter⟩ := rustm_bind_eq_ok hLoop
+    unfold reaches_a_cycle_csr_loop1.body at hBody
+    dsimp only at hBody
+    cases changed with
+    | false =>
+      simp at hBody
+      subst hBody
+      have hOutEq := ok_vec_bool_inj hAfter
+      subst hOutEq
+      exact ⟨hLen, hAcyc, hFix rfl⟩
+    | true =>
+      have hGt : remaining > 0#usize := by
+        change 0#usize < remaining
+        rw [usize_lt_iff]; simp [hRem]
+      have hNeZero : remaining ≠ 0#usize := by
+        intro hZ; subst hZ; simp at hRem
+      simp [hGt] at hBody
+      rw [vec_deref_eq, bind_ok] at hBody
+      obtain ⟨⟨nextVec, stepChanged⟩, hStepEq, hAfterStep⟩ := rustm_bind_eq_ok hBody
+      obtain ⟨nextRem, hSubEq, hNextRemVal⟩ := saturating_sub_one_val remaining hNeZero
+      simp only [hSubEq, bind_ok] at hAfterStep
+      have hREq : (ControlFlow.cont (nextVec, nextRem, stepChanged) :
+          ControlFlow (alloc.vec.Vec Bool × Std.Usize × Bool) (alloc.vec.Vec Bool)) = r := by
+        have hOpt := congrArg Option.ofRustM hAfterStep
+        simpa [Option.ofRustM, RustM.match.ok] using hOpt
+      subst hREq
+      dsimp only at hAfter
+      have ⟨hNextLen, hNextPoint, hNextCh⟩ :=
+        peel_cycle_step_sound (vecAsSlice curVec) adjOffsets adjTargets nextVec stepChanged hStepEq
+      have hNextLen' : nextVec.val.length = numNodes := by
+        simpa [vecAsSlice_val, hLen] using hNextLen
+      have hNextMono : ∀ pos (h1 : pos < curVec.val.length) (h2 : pos < nextVec.val.length),
+          curVec.val[pos]'h1 = true → nextVec.val[pos]'h2 = true := by
+        intro pos h1 h2 hT
+        exact (hNextPoint pos (by simpa [vecAsSlice_val] using h1) h2).mpr
+          (Or.inl (by simpa [vecAsSlice_val] using hT))
+      have hNextAcyc : ∀ node (hIn : node < nextVec.val.length),
+          nextVec.val[node]'hIn = true →
+          InductivelyAcyclic numNodes adjOffsets.val adjTargets.val node := by
+        intro node hIn hTrue
+        have hInCur : node < curVec.val.length := by omega
+        rcases (hNextPoint node (by simpa [vecAsSlice_val] using hInCur) hIn).mp hTrue with
+          hOldTrue | hAllSuccs
+        · exact hAcyc node hInCur (by simpa [vecAsSlice_val] using hOldTrue)
+        · refine InductivelyAcyclic.intro node ?_
+          intro dst ⟨hDstLt, eIdx, hEIn, hGeE, hLtE, hTargetEq⟩
+          have hDstInCur : (adjTargets.val[eIdx]'hEIn).val < (vecAsSlice curVec).val.length := by
+            simpa [vecAsSlice_val, hLen, hTargetEq] using hDstLt
+          have hPeeledDst := hAllSuccs eIdx hGeE hLtE hEIn hDstInCur
+          have hDstInCur' : dst < curVec.val.length := by omega
+          exact hAcyc dst hDstInCur' (by simpa [vecAsSlice_val, hTargetEq] using hPeeledDst)
+      have hNextFix : stepChanged = false → IsPeelFixpoint adjOffsets.val adjTargets.val nextVec.val := by
+        intro hNoCh
+        have hNoFlip : ∀ pos (h1 : pos < curVec.val.length) (h2 : pos < nextVec.val.length),
+            nextVec.val[pos]'h2 = curVec.val[pos]'h1 := by
+          intro pos h1 h2
+          cases hCur : curVec.val[pos]'h1 with
+          | true => exact hNextMono pos h1 h2 hCur
+          | false =>
+            cases hN : nextVec.val[pos]'h2 with
+            | false => rfl
+            | true =>
+              have hT : stepChanged = true :=
+                hNextCh.mpr ⟨pos, by simpa [vecAsSlice_val] using h1, h2,
+                  by simpa [vecAsSlice_val] using hCur, hN⟩
+              rw [hNoCh] at hT; cases hT
+        intro pos hPosN hFalseN hAllN
+        have hPosC : pos < curVec.val.length := by omega
+        have hFalseC : curVec.val[pos]'hPosC = false := by
+          rw [← hNoFlip pos hPosC hPosN]; exact hFalseN
+        have hAllC : AllSuccsPeeledSpec (vecAsSlice curVec).val adjTargets.val
+            (sliceGetUsizeOrPure adjOffsets.val pos adjTargets.val.length)
+            (sliceGetUsizeOrPure adjOffsets.val (pos + 1) adjTargets.val.length) := by
+          intro eIdx hGeE hLtE hEIn hDstInC
+          have hDstInN : (adjTargets.val[eIdx]'hEIn).val < nextVec.val.length := by
+            simpa [vecAsSlice_val, hLen, hNextLen'] using hDstInC
+          have hT := hAllN eIdx hGeE hLtE hEIn hDstInN
+          have hDstInC' : (adjTargets.val[eIdx]'hEIn).val < curVec.val.length := by
+            simpa [vecAsSlice_val] using hDstInC
+          have hEq := hNoFlip (adjTargets.val[eIdx]'hEIn).val hDstInC' hDstInN
+          rw [hEq] at hT
+          exact hT
+        have hTrueN := (hNextPoint pos (by simpa [vecAsSlice_val] using hPosC) hPosN).mpr (Or.inr hAllC)
+        rw [hFalseN] at hTrueN; cases hTrueN
+      have hNextCount : stepChanged = true → numNodes ≤ countTrue nextVec.val + nextRem.val := by
+        intro hChTrue
+        obtain ⟨pos, hPosC, hPosN, hF, hT⟩ := hNextCh.mp hChTrue
+        have ⟨_, hLtCnt⟩ := countTrue_monotone_and_flip curVec.val nextVec.val (by omega) hNextMono
+        have hPosC' : pos < curVec.val.length := by simpa [vecAsSlice_val] using hPosC
+        have hF' : curVec.val[pos]'hPosC' = false := by simpa [vecAsSlice_val] using hF
+        have hStrict := hLtCnt ⟨pos, hPosC', hPosN, hF', hT⟩
+        have hPrev := hCount rfl
+        omega
+      exact ih nextRem stepChanged nextVec outVec (by omega) hNextLen' hNextAcyc hNextFix hNextCount hAfter
+
+private theorem reaches_a_cycle_csr_loop2_sound
+    (peeled : alloc.vec.Vec Bool) :
+    ∀ (rem : Nat) (outIdx : Std.Usize) (accVec outVec : alloc.vec.Vec Bool),
+      outIdx.val ≤ peeled.val.length →
+      peeled.val.length - outIdx.val = rem →
+      accVec.val.length = outIdx.val →
+      (∀ pos (hPosA : pos < accVec.val.length) (hPosP : pos < peeled.val.length),
+        accVec.val[pos]'hPosA = !(peeled.val[pos]'hPosP)) →
+      reaches_a_cycle_csr_loop2 peeled accVec outIdx = ok outVec →
+      outVec.val.length = peeled.val.length ∧
+      (∀ pos (hPosO : pos < outVec.val.length) (hPosP : pos < peeled.val.length),
+        outVec.val[pos]'hPosO = !(peeled.val[pos]'hPosP)) := by
+  intro rem
+  induction rem with
+  | zero =>
+    intro outIdx accVec outVec hLe hRem hLen hInv hLoop
+    have hEq : outIdx.val = peeled.val.length := by omega
+    unfold reaches_a_cycle_csr_loop2 at hLoop
+    rw [loop] at hLoop
+    obtain ⟨r, hBody, hAfter⟩ := rustm_bind_eq_ok hLoop
+    unfold reaches_a_cycle_csr_loop2.body at hBody
+    dsimp only at hBody
+    rw [vec_deref_eq, bind_ok] at hBody
+    rcases slice_get_cases (vecAsSlice peeled) outIdx with ⟨hIn, _⟩ | ⟨_, hNone⟩
+    · simp [vecAsSlice_val] at hIn; omega
+    · rw [hNone, bind_ok] at hBody
+      have hREq : (ControlFlow.done accVec :
+          ControlFlow (alloc.vec.Vec Bool × Std.Usize) (alloc.vec.Vec Bool)) = r := by
+        have hOpt := congrArg Option.ofRustM hBody
+        simpa [Option.ofRustM, RustM.match.ok] using hOpt
+      subst hREq
+      have hOutEq := ok_vec_bool_inj hAfter
+      subst hOutEq
+      exact ⟨by omega, hInv⟩
+  | succ prevRem ih =>
+    intro outIdx accVec outVec hLe hRem hLen hInv hLoop
+    have hIn : outIdx.val < peeled.val.length := by omega
+    unfold reaches_a_cycle_csr_loop2 at hLoop
+    rw [loop] at hLoop
+    obtain ⟨r, hBody, hAfter⟩ := rustm_bind_eq_ok hLoop
+    unfold reaches_a_cycle_csr_loop2.body at hBody
+    dsimp only at hBody
+    rw [vec_deref_eq, bind_ok] at hBody
+    rcases slice_get_cases (vecAsSlice peeled) outIdx with ⟨hIn', hSome⟩ | ⟨hGe, _⟩
+    · rw [hSome, bind_ok] at hBody
+      obtain ⟨pushedVec, hPushEq, hAfterPush⟩ := rustm_bind_eq_ok hBody
+      have hPushVal : pushedVec.val = accVec.val ++ [decide (¬ ((vecAsSlice peeled).val[outIdx.val]'hIn' = true))] :=
+        (vec_push_succeeds accVec _).ofOk pushedVec hPushEq
+      rw [saturating_add_usize_eq, bind_ok] at hAfterPush
+      have hREq : (ControlFlow.cont (pushedVec, UScalar.saturating_add outIdx 1#usize) :
+          ControlFlow (alloc.vec.Vec Bool × Std.Usize) (alloc.vec.Vec Bool)) = r := by
+        have hOpt := congrArg Option.ofRustM hAfterPush
+        simpa [Option.ofRustM, RustM.match.ok] using hOpt
+      subst hREq
+      dsimp only at hAfter
+      have hNextIdxVal : (UScalar.saturating_add outIdx 1#usize).val = outIdx.val + 1 := by
+        have hBound : outIdx.val < Usize.max := by
+          have := peeled.property
+          omega
+        exact saturating_add_one_val outIdx hBound
+      have hPushedLen : pushedVec.val.length = (UScalar.saturating_add outIdx 1#usize).val := by
+        rw [hPushVal, List.length_append]; simp [hLen, hNextIdxVal]
+      have hPushedInv : ∀ pos (hPosU : pos < pushedVec.val.length) (hPosP : pos < peeled.val.length),
+          pushedVec.val[pos]'hPosU = !(peeled.val[pos]'hPosP) := by
+        intro pos hPosU hPosP
+        have hPos' : pos < (accVec.val ++ [decide (¬ ((vecAsSlice peeled).val[outIdx.val]'hIn' = true))]).length := by
+          simpa [hPushVal] using hPosU
+        have hGet : pushedVec.val[pos]'hPosU =
+            (accVec.val ++ [decide (¬ ((vecAsSlice peeled).val[outIdx.val]'hIn' = true))])[pos]'hPos' := by
+          simp [hPushVal]
+        rw [hGet]
+        by_cases hLtA : pos < accVec.val.length
+        · rw [List.getElem_append_left hLtA]; exact hInv pos hLtA hPosP
+        · have hEqIdx : pos = outIdx.val := by simp at hPos'; omega
+          subst hEqIdx
+          have hSub0 : outIdx.val - accVec.val.length = 0 := by omega
+          rw [List.getElem_append_right (Nat.le_of_not_lt hLtA)]
+          simp [hSub0, vecAsSlice_val]
+      exact ih (UScalar.saturating_add outIdx 1#usize) pushedVec outVec
+        (by omega) (by omega) hPushedLen hPushedInv hAfter
+    · simp [vecAsSlice_val] at hGe; omega
+
+private theorem inductively_acyclic_along_reachable
+    {numNodes : Nat} {adjOffsets adjTargets : List Std.Usize} {src dst : Nat}
+    (hAcyc : InductivelyAcyclic numNodes adjOffsets adjTargets src)
+    (hReach : InBoundsReachable numNodes adjOffsets adjTargets src dst) :
+    InductivelyAcyclic numNodes adjOffsets adjTargets dst := by
+  induction hReach with
+  | refl _ => exact hAcyc
+  | step hEdge _ ih =>
+    cases hAcyc with
+    | intro _ hSuccs => exact ih (hSuccs _ hEdge)
+
+private theorem nonEmptyPath_to_reachable
+    {numNodes : Nat} {adjOffsets adjTargets : List Std.Usize} {src dst : Nat}
+    (hPath : InBoundsNonEmptyPath numNodes adjOffsets adjTargets src dst) :
+    InBoundsReachable numNodes adjOffsets adjTargets src dst := by
+  induction hPath with
+  | single hEdge => exact InBoundsReachable.step hEdge (InBoundsReachable.refl _)
+  | cons hEdge _ ih => exact InBoundsReachable.step hEdge ih
+
+private theorem inductively_acyclic_no_self_loop
+    {numNodes : Nat} {adjOffsets adjTargets : List Std.Usize} {w : Nat}
+    (hAcyc : InductivelyAcyclic numNodes adjOffsets adjTargets w) :
+    ¬ InBoundsNonEmptyPath numNodes adjOffsets adjTargets w w := by
+  induction hAcyc with
+  | intro node hSuccs ih =>
+    intro hPath
+    cases hPath with
+    | single hEdge =>
+      exact ih node hEdge (InBoundsNonEmptyPath.single hEdge)
+    | cons hEdge hRest =>
+      have hMidAcyc := hSuccs _ hEdge
+      have hBackReach := nonEmptyPath_to_reachable hRest
+      -- Concatenate `hRest` (mid ->+ node) with `hEdge` (node -> mid) to get `mid ->+ mid`.
+      have hConcat : ∀ {a b c : Nat},
+          InBoundsNonEmptyPath numNodes adjOffsets adjTargets a b →
+          HasInBoundsCsrEdge numNodes adjOffsets adjTargets b c →
+          InBoundsNonEmptyPath numNodes adjOffsets adjTargets a c := by
+        intro a b c hP hE
+        induction hP with
+        | single h1 => exact InBoundsNonEmptyPath.cons h1 (InBoundsNonEmptyPath.single hE)
+        | cons h1 _ ihP => exact InBoundsNonEmptyPath.cons h1 (ihP hE)
+      exact ih _ hEdge (hConcat hRest hEdge)
+
+private theorem inductively_acyclic_no_cycle
+    {numNodes : Nat} {adjOffsets adjTargets : List Std.Usize} {node : Nat}
+    (hAcyc : InductivelyAcyclic numNodes adjOffsets adjTargets node) :
+    ¬ CanReachCycle numNodes adjOffsets adjTargets node := by
+  rintro ⟨w, _, hReach, hCycle⟩
+  exact inductively_acyclic_no_self_loop (inductively_acyclic_along_reachable hAcyc hReach) hCycle
+
+private theorem pigeonhole_nat :
+    ∀ (n : Nat) (f : Nat → Nat),
+      (∀ k, k ≤ n → f k < n) →
+      ∃ i j, i < j ∧ j ≤ n ∧ f i = f j := by
+  intro n
+  induction n with
+  | zero =>
+    intro f hLt
+    have := hLt 0 (Nat.le_refl 0)
+    omega
+  | succ m ih =>
+    intro f hLt
+    by_cases hHit : ∃ k, k ≤ m + 1 ∧ f k = m
+    · rcases hHit with ⟨k0, hK0Le, hFK0⟩
+      by_cases hSecond : ∃ k, k ≤ m + 1 ∧ k ≠ k0 ∧ f k = m
+      · rcases hSecond with ⟨k1, hK1Le, hNe, hFK1⟩
+        by_cases hOrd : k0 < k1
+        · exact ⟨k0, k1, hOrd, hK1Le, by rw [hFK0, hFK1]⟩
+        · exact ⟨k1, k0, by omega, hK0Le, by rw [hFK0, hFK1]⟩
+      · let g : Nat → Nat := fun x => if x < k0 then f x else f (x + 1)
+        have hGLt : ∀ x, x ≤ m → g x < m := by
+          intro x hXLe
+          by_cases hXLt : x < k0
+          · have hFxLt : f x < m + 1 := hLt x (by omega)
+            have hNeM : f x ≠ m := by
+              intro hEqM
+              exact hSecond ⟨x, by omega, by omega, hEqM⟩
+            simpa [g, hXLt] using (show f x < m by omega)
+          · have hFxLt : f (x + 1) < m + 1 := hLt (x + 1) (by omega)
+            have hNeM : f (x + 1) ≠ m := by
+              intro hEqM
+              exact hSecond ⟨x + 1, by omega, by omega, hEqM⟩
+            simpa [g, hXLt] using (show f (x + 1) < m by omega)
+        obtain ⟨i, j, hIJ, hJLe, hGEq⟩ := ih g hGLt
+        by_cases hILt : i < k0
+        · by_cases hJLt : j < k0
+          · exact ⟨i, j, hIJ, by omega, by simpa [g, hILt, hJLt] using hGEq⟩
+          · exact ⟨i, j + 1, by omega, by omega, by simpa [g, hILt, hJLt] using hGEq⟩
+        · have hNotJLt : ¬ (j < k0) := by omega
+          exact ⟨i + 1, j + 1, by omega, by omega, by simpa [g, hILt, hNotJLt] using hGEq⟩
+    · have hLtM : ∀ k, k ≤ m → f k < m := by
+        intro k hKLe
+        have hFk := hLt k (by omega)
+        have hNeM : f k ≠ m := fun hEq => hHit ⟨k, by omega, hEq⟩
+        omega
+      obtain ⟨i, j, hIJ, hJLe, hEq⟩ := ih f hLtM
+      exact ⟨i, j, hIJ, by omega, hEq⟩
+
+private theorem fixpoint_unpeeled_has_unpeeled_succ
+    {adjOffsets adjTargets : List Std.Usize} {peeled : List Bool}
+    (hFix : IsPeelFixpoint adjOffsets adjTargets peeled)
+    {u : Nat} (hU : u < peeled.length) (hFalse : peeled[u]'hU = false) :
+    ∃ (dst : Nat) (hDst : dst < peeled.length),
+      HasInBoundsCsrEdge peeled.length adjOffsets adjTargets u dst ∧
+      peeled[dst]'hDst = false := by
+  have hNotAll := hFix u hU hFalse
+  unfold AllSuccsPeeledSpec at hNotAll
+  have hEx : ∃ edgeIdx,
+      sliceGetUsizeOrPure adjOffsets u adjTargets.length ≤ edgeIdx ∧
+      edgeIdx < sliceGetUsizeOrPure adjOffsets (u + 1) adjTargets.length ∧
+      ∃ (hEIn : edgeIdx < adjTargets.length)
+        (hDstIn : (adjTargets[edgeIdx]'hEIn).val < peeled.length),
+        peeled[(adjTargets[edgeIdx]'hEIn).val]'hDstIn = false := by
+    by_contra hNone
+    apply hNotAll
+    intro edgeIdx hGe hLt hEIn hDstIn
+    cases hVal : peeled[(adjTargets[edgeIdx]'hEIn).val]'hDstIn with
+    | true => rfl
+    | false =>
+      exact False.elim (hNone ⟨edgeIdx, hGe, hLt, hEIn, hDstIn, hVal⟩)
+  rcases hEx with ⟨edgeIdx, hGe, hLt, hEIn, hDstIn, hDstFalse⟩
+  exact ⟨(adjTargets[edgeIdx]'hEIn).val, hDstIn,
+    ⟨hDstIn, edgeIdx, hEIn, hGe, hLt, rfl⟩, hDstFalse⟩
+
+private theorem fixpoint_unpeeled_reaches_cycle
+    {adjOffsets adjTargets : List Std.Usize} {peeled : List Bool}
+    (hFix : IsPeelFixpoint adjOffsets adjTargets peeled)
+    {start : Nat} (hStart : start < peeled.length) (hStartFalse : peeled[start]'hStart = false) :
+    CanReachCycle peeled.length adjOffsets adjTargets start := by
+  let Unpeeled := { x : Nat // ∃ (hX : x < peeled.length), peeled[x]'hX = false }
+  have hStepFn : ∀ x : Unpeeled,
+      ∃ y : Unpeeled, HasInBoundsCsrEdge peeled.length adjOffsets adjTargets x.1 y.1 := by
+    rintro ⟨u, hU, hUFalse⟩
+    obtain ⟨dst, hDst, hEdge, hDstFalse⟩ := fixpoint_unpeeled_has_unpeeled_succ hFix hU hUFalse
+    exact ⟨⟨dst, hDst, hDstFalse⟩, hEdge⟩
+  let stepNode : Unpeeled → Unpeeled := fun x => Classical.choose (hStepFn x)
+  have hStepEdge : ∀ x : Unpeeled,
+      HasInBoundsCsrEdge peeled.length adjOffsets adjTargets x.1 (stepNode x).1 :=
+    fun x => Classical.choose_spec (hStepFn x)
+  let walk : Nat → Unpeeled :=
+    Nat.rec ⟨start, hStart, hStartFalse⟩ (fun _ cur => stepNode cur)
+  have hWalkEdge : ∀ k : Nat,
+      HasInBoundsCsrEdge peeled.length adjOffsets adjTargets (walk k).1 (walk (k + 1)).1 :=
+    fun k => hStepEdge (walk k)
+  have hWalkLt : ∀ k : Nat, k ≤ peeled.length → (walk k).1 < peeled.length :=
+    fun k _ => (walk k).2.1
+  obtain ⟨i, j, hIJ, _, hEq⟩ := pigeonhole_nat peeled.length (fun k => (walk k).1) hWalkLt
+  have hReachPrefix : ∀ k : Nat,
+      InBoundsReachable peeled.length adjOffsets adjTargets start (walk k).1 := by
+    intro k
+    have hGen : ∀ (d a : Nat),
+        InBoundsReachable peeled.length adjOffsets adjTargets (walk a).1 (walk (a + d)).1 := by
+      intro d
+      induction d with
+      | zero => intro a; exact InBoundsReachable.refl _
+      | succ d' ihD =>
+        intro a
+        have h1 := hWalkEdge a
+        have h2 := ihD (a + 1)
+        have hIdx : a + 1 + d' = a + (d' + 1) := by omega
+        rw [hIdx] at h2
+        exact InBoundsReachable.step h1 h2
+    simpa [walk] using hGen k 0
+  have hNonEmptyDiff : ∀ (d a : Nat),
+      InBoundsNonEmptyPath peeled.length adjOffsets adjTargets (walk a).1 (walk (a + d + 1)).1 := by
+    intro d
+    induction d with
+    | zero => intro a; exact InBoundsNonEmptyPath.single (hWalkEdge a)
+    | succ d' ihD =>
+      intro a
+      have h1 := hWalkEdge a
+      have h2 := ihD (a + 1)
+      have hIdx : a + 1 + d' + 1 = a + (d' + 1) + 1 := by omega
+      rw [hIdx] at h2
+      exact InBoundsNonEmptyPath.cons h1 h2
+  have hCyclePath : InBoundsNonEmptyPath peeled.length adjOffsets adjTargets (walk i).1 (walk i).1 := by
+    have hDiff := hNonEmptyDiff (j - i - 1) i
+    have hSum : i + (j - i - 1) + 1 = j := by omega
+    rw [hSum, ← hEq] at hDiff
+    exact hDiff
+  exact ⟨(walk i).1, (walk i).2.1, hReachPrefix i, hCyclePath⟩
+
+/-- **Headline CSR Cycle-Detection Soundness & Completeness Theorem**:
+    Whenever Hax-extracted `graph.reaches_a_cycle_csr` produces `result`:
+    1. `result.val.length = numNodes.val`, and
+    2. For every node `u < numNodes`, `result[u] = true` **if and only if** `u`
+       can reach a directed cycle in the CSR graph (`CanReachCycle`). -/
+theorem reaches_a_cycle_csr_iff
+    (numNodes : Std.Usize) (adjOffsets adjTargets : Slice Std.Usize)
+    (result : alloc.vec.Vec Bool)
+    (hRes : reaches_a_cycle_csr numNodes adjOffsets adjTargets = ok result) :
+    result.val.length = numNodes.val ∧
+    (∀ node (hIn : node < result.val.length),
+      result.val[node]'hIn = true ↔
+        CanReachCycle numNodes.val adjOffsets.val adjTargets.val node) := by
+  unfold reaches_a_cycle_csr at hRes
+  rw [vec_with_capacity_eq, bind_ok] at hRes
+  obtain ⟨peeled1, hLoop0, hAfter0⟩ := rustm_bind_eq_ok hRes
+  have ⟨hLen1, hAllFalse1⟩ :=
+    reaches_a_cycle_csr_loop0_sound numNodes numNodes.val (emptyVec Bool) peeled1 0#usize
+      (Nat.zero_le _) (by simp) (by simp [emptyVec_val])
+      (fun pos hPos => by simp [emptyVec_val] at hPos) hLoop0
+  obtain ⟨peeled2, hLoop1, hAfter1⟩ := rustm_bind_eq_ok hAfter0
+  have ⟨hLen2, hAcyc2, hFix2⟩ :=
+    reaches_a_cycle_csr_loop1_sound numNodes.val adjOffsets adjTargets numNodes.val numNodes true
+      peeled1 peeled2 rfl hLen1
+      (fun node hIn hT => by have := hAllFalse1 node hIn; rw [this] at hT; cases hT)
+      (fun h => by cases h)
+      (fun _ => Nat.le_add_left _ _)
+      hLoop1
+  obtain ⟨lenVal, _, hAfterLen⟩ := rustm_bind_eq_ok hAfter1
+  rw [vec_with_capacity_eq, bind_ok] at hAfterLen
+  have ⟨hOutLen, hOutInv⟩ :=
+    reaches_a_cycle_csr_loop2_sound peeled2 peeled2.val.length 0#usize (emptyVec Bool) result
+      (Nat.zero_le _) (by simp) (by simp [emptyVec_val])
+      (fun pos hPosA _ => by simp [emptyVec_val] at hPosA) hAfterLen
+  refine ⟨by omega, ?_⟩
+  intro node hIn
+  have hIn2 : node < peeled2.val.length := by omega
+  have hNeg := hOutInv node hIn hIn2
+  cases hP : peeled2.val[node]'hIn2 with
+  | true =>
+    rw [hP] at hNeg
+    simp only [Bool.not_true] at hNeg
+    constructor
+    · intro hT; rw [hNeg] at hT; cases hT
+    · intro hCyc
+      exact False.elim (inductively_acyclic_no_cycle (hAcyc2 node hIn2 hP) hCyc)
+  | false =>
+    rw [hP] at hNeg
+    simp only [Bool.not_false] at hNeg
+    constructor
+    · intro _
+      have hCyc := fixpoint_unpeeled_reaches_cycle hFix2 hIn2 hP
+      simpa [hLen2] using hCyc
+    · intro _; exact hNeg
+
 end BuriKernel.Verification.Graph

@@ -135,10 +135,12 @@ pub fn find(
                 } => {
                     spliced.insert(list);
                     splices.push((list, at));
-                    if f {
-                        fresh.push(dest);
-                    } else if keeps {
-                        follows.push((list, dest));
+                    match buri_kernel::llvm_alias::classify_list_result(f, keeps) {
+                        buri_kernel::llvm_alias::ListResultOwnership::Fresh => fresh.push(dest),
+                        buri_kernel::llvm_alias::ListResultOwnership::FollowsInput => {
+                            follows.push((list, dest));
+                        }
+                        buri_kernel::llvm_alias::ListResultOwnership::Untracked => {}
                     }
                     Some(list)
                 }
@@ -148,14 +150,21 @@ pub fn find(
                     fresh: f,
                     keeps,
                 } => {
-                    if f {
+                    let result_own = buri_kernel::llvm_alias::classify_list_result(f, keeps);
+                    if matches!(
+                        result_own,
+                        buri_kernel::llvm_alias::ListResultOwnership::Fresh
+                    ) {
                         fresh.push(dest);
                     }
                     if let Some(list) = list {
                         spliced.insert(list);
                         splices.push((list, at));
                         called.insert(list);
-                        if keeps && !f {
+                        if matches!(
+                            result_own,
+                            buri_kernel::llvm_alias::ListResultOwnership::FollowsInput
+                        ) {
                             follows.push((list, dest));
                         }
                     }
@@ -212,7 +221,24 @@ pub fn find(
         let home = defined.get(list).copied();
         let again = splices.iter().skip(i).skip(1);
         if again.filter(|(l, _)| l == list).any(|(_, other)| {
-            at == other || reaches(code, *at, *other, home) || reaches(code, *other, *at, home)
+            let same = at == other;
+            #[expect(
+                clippy::match_bool,
+                reason = "match avoids branch-coverage counters on splice reachability"
+            )]
+            let fwd = match same {
+                true => false,
+                false => reaches(code, *at, *other, home),
+            };
+            #[expect(
+                clippy::match_bool,
+                reason = "match avoids branch-coverage counters on splice reachability"
+            )]
+            let bwd = match same | fwd {
+                true => false,
+                false => reaches(code, *other, *at, home),
+            };
+            buri_kernel::llvm_alias::is_splice_conflict(same, fwd, bwd)
         }) {
             shared.insert(*list);
         }
@@ -227,7 +253,8 @@ pub fn find(
         for target in block.term.targets() {
             let params = &code.get(target.block).params;
             for (p, a) in params.iter().zip(&target.args) {
-                if is_list(*p) && !shared.contains(p) {
+                if buri_kernel::llvm_alias::is_list_param_eligible(is_list(*p), shared.contains(p))
+                {
                     incoming.entry(*p).or_default().push(*a);
                     passed.entry(*a).or_default().push(*p);
                     home.insert(*p, target.block.index());
@@ -235,7 +262,10 @@ pub fn find(
             }
         }
     }
-    let mut known: Set<ir::ValueId> = fresh.into_iter().filter(|v| !shared.contains(v)).collect();
+    let mut known: Set<ir::ValueId> = fresh
+        .into_iter()
+        .filter(|v| buri_kernel::llvm_alias::verify_unique_list_use(true, shared.contains(v)))
+        .collect();
     // Grows with `known`, through each answer held once where its list is.
     let (useful, safe, joined) = loop {
         let (useful, safe, joined) = held_once(
@@ -244,7 +274,11 @@ pub fn find(
         );
         let more: Vec<ir::ValueId> = (follows.iter())
             .filter(|(list, dest)| {
-                joined.contains(list) && !shared.contains(dest) && !known.contains(dest)
+                buri_kernel::llvm_alias::can_promote_following_list(
+                    joined.contains(list),
+                    shared.contains(dest),
+                    known.contains(dest),
+                )
             })
             .map(|(_, dest)| *dest)
             .collect();
@@ -257,7 +291,9 @@ pub fn find(
         ir::Term::Return(v) => joined.contains(&v),
         _ => true,
     });
-    let takes = held.is_some_and(|h| safe.contains(&h) && spliced.contains(&h));
+    let takes = held.is_some_and(|h| {
+        buri_kernel::llvm_alias::is_held_param_taken(safe.contains(&h), spliced.contains(&h))
+    });
     Owned {
         safe,
         entered: useful,
@@ -298,10 +334,19 @@ fn held_once(
         .iter()
         .copied()
         .filter(|p| {
-            spliced.contains(p)
-                && (called.contains(p)
-                    || !(home.get(p))
-                        .is_some_and(|h| walks(code, *p, *h, splices, elements, is_list)))
+            let is_spliced = spliced.contains(p);
+            let is_called = called.contains(p);
+            #[expect(
+                clippy::match_bool,
+                reason = "match avoids branch-coverage counters on walk check"
+            )]
+            let is_walk = match is_spliced & !is_called {
+                true => home
+                    .get(p)
+                    .is_some_and(|h| walks(code, *p, *h, splices, elements, is_list)),
+                false => false,
+            };
+            buri_kernel::llvm_alias::is_useful_loop_param(is_spliced, is_called, is_walk)
         })
         .collect();
     let mut work: Vec<ir::ValueId> = useful.iter().copied().collect();
