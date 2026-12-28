@@ -121,19 +121,36 @@ fn check_struct_invariants_one(
     let _scope = inf.push_scope();
     let self_local = inf.bind_new(Name::new("self"), self_ty, Span::NONE);
     inf.note_capture_risk(self_local, &self_ty);
-    let mut clauses = Vec::with_capacity(invs.len());
+    let mut clauses = Vec::new();
+    let mut transitions = Vec::new();
     for inv in invs {
+        inf.in_ensures = inv.is_transition;
         let e = inf.check_expr(inv.expr, Some(&bool_ty));
+        inf.in_ensures = false;
         let es = e.span;
-        inf.unify_at(es, &e.ty, &bool_ty, "`invariant` expects");
-        clauses.push(typed::ContractClause {
+        let what = if inv.is_transition {
+            "`transition` expects"
+        } else {
+            "`invariant` expects"
+        };
+        inf.unify_at(es, &e.ty, &bool_ty, what);
+        let clause = typed::ContractClause {
             name: None,
             expr: e,
             span: inv.span,
-        });
+        };
+        if inv.is_transition {
+            transitions.push(clause);
+        } else {
+            clauses.push(clause);
+        }
     }
     {
-        let mut exprs: Vec<&mut typed::Expr> = clauses.iter_mut().map(|c| &mut c.expr).collect();
+        let mut exprs: Vec<&mut typed::Expr> = clauses
+            .iter_mut()
+            .chain(transitions.iter_mut())
+            .map(|c| &mut c.expr)
+            .collect();
         inf.finalize_contract_exprs(&mut exprs);
     }
     let locals = std::mem::take(&mut inf.locals);
@@ -145,6 +162,7 @@ fn check_struct_invariants_one(
             locals,
             self_local,
             clauses,
+            transitions,
         }),
     );
 }
@@ -689,12 +707,18 @@ fn check_fn_body(c: &mut Checker, fid: FnId) -> Option<std::sync::Arc<typed::Bod
     inf.needs_verify = has_contracts
         || is_lemma
         || (!inf.c.struct_invariants.is_empty()
-            && params.iter().any(|(_, ty, _, _)| {
+            && (params.iter().any(|(_, ty, _, _)| {
                 matches!(
                     ty.kind(),
                     TyKind::Con(con, _) if inf.c.tables.tycon(*con).has_invariant
                 )
-            }));
+            }) || matches!(
+                expected.kind(),
+                TyKind::Con(con, _) if inf.c.tables.tycon(*con).has_invariant
+                    || matches!(&inf.c.tables.tycon(*con).def, TyDef::Struct { fields, .. } if fields.iter().any(|f| {
+                        matches!(f.ty.kind(), TyKind::Con(mc, [_, vt]) if inf.c.tables.tycon(*mc).name == "Map" && matches!(vt.kind(), TyKind::Con(vc, _) if inf.c.tables.tycon(*vc).has_invariant))
+                    }))
+            )));
     let _body = inf.push_scope();
     inf.params.reserve_exact(params.len());
     for (name, ty, span, role) in params {

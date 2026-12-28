@@ -196,6 +196,18 @@ struct FnVerifier<'a> {
     param_terms: Vec<Term>,
     param_tys: Vec<Ty>,
     active_ensures: Option<(FnId, std::sync::Arc<typed::FnContracts>)>,
+    /// Pre-state substitution used when evaluating `old(...)` inside struct `transition` clauses.
+    old_subst: Option<HashMap<LocalId, Term>>,
+    /// Direct struct transition to enforce on every return path `(struct_con, pre_state_term, invs)`.
+    active_transition: Option<(TyConId, Term, std::sync::Arc<typed::StructInvariants>)>,
+    /// Nested `Map<K, V>` fields whose value struct carries `transition` clauses.
+    nested_map_transitions: Vec<(
+        TyConId,
+        FieldId,
+        TyConId,
+        std::sync::Arc<typed::StructInvariants>,
+        Term,
+    )>,
     /// Map from `AppKey` to dense `u32` symbol id for `Term::App`.
     app_ids: HashMap<AppKey, u32>,
     /// Human-readable names for terms (params, Skolem vars, literals) for diagnostics.
@@ -233,6 +245,9 @@ impl<'a> FnVerifier<'a> {
             param_terms: Vec::new(),
             param_tys: Vec::new(),
             active_ensures: None,
+            old_subst: None,
+            active_transition: None,
+            nested_map_transitions: Vec::new(),
             app_ids: HashMap::new(),
             term_names: HashMap::new(),
             last_failure: None,
@@ -1046,7 +1061,10 @@ impl<'a> FnVerifier<'a> {
             ExprKind::Block { stmts, tail } if stmts.is_empty() => tail
                 .as_deref()
                 .and_then(|t| self.expr_to_term(t, subst, ps)),
-            ExprKind::Old(inner) => self.expr_to_term(inner, subst, ps),
+            ExprKind::Old(inner) => {
+                let os = self.old_subst.clone();
+                self.expr_to_term(inner, os.as_ref().unwrap_or(subst), ps)
+            }
             ExprKind::StructLit { con, fields, .. } => {
                 let mut fterms = Vec::with_capacity(fields.len());
                 for f in fields {
@@ -1294,7 +1312,10 @@ impl<'a> FnVerifier<'a> {
                     true
                 }
             }
-            ExprKind::Old(inner) => self.assume_bool(inner, truth, subst, ps),
+            ExprKind::Old(inner) => {
+                let os = self.old_subst.clone();
+                self.assume_bool(inner, truth, os.as_ref().unwrap_or(subst), ps)
+            }
             ExprKind::Forall(q) if truth => {
                 ps.quants.push(QuantFact {
                     var: q.var,
@@ -1705,7 +1726,10 @@ impl<'a> FnVerifier<'a> {
         F: FnMut(&mut Self, &mut PathState) -> bool,
     {
         match &assumed.kind {
-            ExprKind::Old(inner) => self.prove_with_assumed_bool(inner, truth, subst, ps, goal),
+            ExprKind::Old(inner) => {
+                let os = self.old_subst.clone();
+                self.prove_with_assumed_bool(inner, truth, os.as_ref().unwrap_or(subst), ps, goal)
+            }
             ExprKind::Unary {
                 op: typed::UnaryOp::Not,
                 arg,
@@ -2334,7 +2358,10 @@ impl<'a> FnVerifier<'a> {
                 arg,
                 ..
             } => self.prove_negated_bool_expr_d(arg, subst, ps, split_depth),
-            ExprKind::Old(inner) => self.prove_bool_expr_d(inner, subst, ps, split_depth),
+            ExprKind::Old(inner) => {
+                let os = self.old_subst.clone();
+                self.prove_bool_expr_d(inner, os.as_ref().unwrap_or(subst), ps, split_depth)
+            }
             ExprKind::CallTrait {
                 trait_id: TraitId::EQUAL,
                 args,
@@ -2685,7 +2712,10 @@ impl<'a> FnVerifier<'a> {
                 arg,
                 ..
             } => self.prove_bool_expr_d(arg, subst, ps, split_depth),
-            ExprKind::Old(inner) => self.prove_negated_bool_expr_d(inner, subst, ps, split_depth),
+            ExprKind::Old(inner) => {
+                let os = self.old_subst.clone();
+                self.prove_negated_bool_expr_d(inner, os.as_ref().unwrap_or(subst), ps, split_depth)
+            }
             ExprKind::CallFn { func, args } if self.is_set_fn(func.id, "has") => {
                 let Some((st, kt)) = args
                     .first()
@@ -3443,6 +3473,7 @@ impl<'a> FnVerifier<'a> {
                         self.assume_bool(&ens.expr, true, &csub, ps);
                     }
                 }
+                self.assume_call_transitions(callee, &arg_terms, &res, ps);
                 if let (true, [arr, _ctx, item]) =
                     (self.is_array_fn(callee, "push"), arg_terms.as_slice())
                 {
@@ -3938,6 +3969,152 @@ impl<'a> FnVerifier<'a> {
             }
         }
         self.contract_locals = saved;
+
+        if let Some((con, prev, invs)) = self.active_transition.clone() {
+            let sname = self.checked.tables.tycon(con).name.clone();
+            self.check_struct_transitions(&invs, &prev, result_term, ps, &sname);
+        }
+        for (container_con, field_id, val_con, val_invs, prev_container) in
+            self.nested_map_transitions.clone()
+        {
+            self.check_nested_map_transitions(
+                container_con,
+                field_id,
+                val_con,
+                &val_invs,
+                &prev_container,
+                result_term,
+                ps,
+            );
+        }
+    }
+
+    fn check_struct_transitions(
+        &mut self,
+        invs: &typed::StructInvariants,
+        old_val: &Term,
+        new_val: &Term,
+        ps: &mut PathState,
+        context: &str,
+    ) {
+        let mut sub = HashMap::new();
+        sub.insert(invs.self_local, new_val.clone());
+        let mut old_sub = HashMap::new();
+        old_sub.insert(invs.self_local, old_val.clone());
+        let saved_locals = self.contract_locals.replace(invs.locals.clone());
+        let saved_old = self.old_subst.replace(old_sub);
+        for tr in &invs.transitions {
+            if !self.prove_bool_expr(&tr.expr, &sub, ps) {
+                self.fail(
+                    tr.span,
+                    format!("transition of `{context}`"),
+                    &ps.state,
+                    Some(new_val),
+                );
+            }
+        }
+        self.old_subst = saved_old;
+        self.contract_locals = saved_locals;
+    }
+
+    fn assume_call_transitions(
+        &mut self,
+        callee: FnId,
+        arg_terms: &[Term],
+        res: &Term,
+        ps: &mut PathState,
+    ) {
+        let info = self.checked.tables.fn_info(callee);
+        let TyKind::Con(ret_con, _) = info.ret.kind() else {
+            return;
+        };
+        let Some(invs) = self.checked.struct_invariants.get(ret_con).cloned() else {
+            return;
+        };
+        let matching: Vec<Term> = info
+            .params
+            .iter()
+            .zip(arg_terms.iter())
+            .filter(|(p, _)| matches!(p.ty.kind(), TyKind::Con(pc, _) if pc == ret_con))
+            .map(|(_, at)| at.clone())
+            .collect();
+        let [prev] = matching.as_slice() else {
+            return;
+        };
+        let mut sub = HashMap::new();
+        sub.insert(invs.self_local, res.clone());
+        let mut old_sub = HashMap::new();
+        old_sub.insert(invs.self_local, prev.clone());
+        let saved_old = self.old_subst.replace(old_sub);
+        for tr in &invs.transitions {
+            self.assume_bool(&tr.expr, true, &sub, ps);
+        }
+        self.old_subst = saved_old;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_nested_map_transitions(
+        &mut self,
+        container_con: TyConId,
+        field_id: FieldId,
+        val_con: TyConId,
+        val_invs: &typed::StructInvariants,
+        prev_container: &Term,
+        result_container: &Term,
+        ps: &mut PathState,
+    ) {
+        let old_map = self.app(
+            AppKey::Field(container_con, field_id),
+            vec![prev_container.clone()],
+        );
+        let new_map = self.app(
+            AppKey::Field(container_con, field_id),
+            vec![result_container.clone()],
+        );
+        let mut cur = new_map;
+        let mut inserts: Vec<(Term, Term)> = Vec::new();
+        let mut seen_keys: HashSet<Term> = HashSet::new();
+        for _ in 0..8 {
+            let def = ps.map_defs.get(&cur).cloned().or_else(|| {
+                ps.state
+                    .eq_class(&cur)
+                    .into_iter()
+                    .find_map(|eq| ps.map_defs.get(&eq).cloned())
+            });
+            match def {
+                Some(MapDef::Insert { base, key, value }) => {
+                    if seen_keys.insert(key.clone()) {
+                        inserts.push((key, value));
+                    }
+                    cur = base;
+                }
+                Some(MapDef::Remove { base, .. }) => {
+                    cur = base;
+                }
+                _ => break,
+            }
+        }
+        let val_name = self.checked.tables.tycon(val_con).name.clone();
+        for (key, new_val) in inserts {
+            let old_has = self.app(AppKey::MapHas, vec![old_map.clone(), key.clone()]);
+            if ps.state.prove(&Fact::BoolFalse(old_has)).is_some() {
+                continue;
+            }
+            let old_get = self.app(AppKey::MapGet, vec![old_map.clone(), key.clone()]);
+            let old_val = ps
+                .enum_tags
+                .get(&old_get)
+                .and_then(|(_, _, payloads)| payloads.first().cloned())
+                .or_else(|| {
+                    ps.state.eq_class(&old_get).into_iter().find_map(|eq| {
+                        ps.enum_tags
+                            .get(&eq)
+                            .and_then(|(_, _, payloads)| payloads.first().cloned())
+                    })
+                })
+                .unwrap_or_else(|| self.fresh_var());
+            self.check_struct_transitions(val_invs, &old_val, &new_val, ps, &val_name);
+        }
     }
 
     /// Opportunistically record proven non-overflowing integer operations so
@@ -4399,17 +4576,87 @@ pub fn verify_fn(
         }
     }
 
-    // Walk and verify the function body (checking `ensures` branch-sensitively
-    // across tail `if`/`match`/`block` expressions and early `?` returns).
-    if let Some(fc) = contracts.as_ref().filter(|fc| !fc.ensures.is_empty()) {
-        v.active_ensures = Some((fid, std::sync::Arc::clone(fc)));
-        v.verify_return_expr(fid, &body.expr, &mut subst, &mut ps, fc);
+    // Detect direct struct `transition` obligations and nested `Map<K, V>`
+    // container fields whose values carry `transition` clauses.
+    let ret_ty = fn_info.ret;
+    if let TyKind::Con(ret_con, _) = ret_ty.kind() {
+        let matching_params: Vec<Term> = v
+            .param_terms
+            .iter()
+            .zip(v.param_tys.iter())
+            .filter(|(_, pty)| matches!(pty.kind(), TyKind::Con(pc, _) if pc == ret_con))
+            .map(|(pt, _)| pt.clone())
+            .collect();
+        if let [prev_term] = matching_params.as_slice() {
+            if let Some(invs) = checked
+                .struct_invariants
+                .get(ret_con)
+                .filter(|invs| !invs.transitions.is_empty())
+            {
+                v.active_transition =
+                    Some((*ret_con, prev_term.clone(), std::sync::Arc::clone(invs)));
+            }
+            if let TyDef::Struct { fields, .. } = &checked.tables.tycon(*ret_con).def {
+                for (i, fdef) in fields.iter().enumerate() {
+                    let fid_idx = FieldId::declared(i);
+                    if let TyKind::Con(mc, [_, vt]) = fdef.ty.kind() {
+                        if checked.map_module == Some(checked.tables.tycon(*mc).module) {
+                            if let TyKind::Con(vc, _) = vt.kind() {
+                                if let Some(val_invs) = checked
+                                    .struct_invariants
+                                    .get(vc)
+                                    .filter(|invs| !invs.transitions.is_empty())
+                                {
+                                    v.nested_map_transitions.push((
+                                        *ret_con,
+                                        fid_idx,
+                                        *vc,
+                                        std::sync::Arc::clone(val_invs),
+                                        prev_term.clone(),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Walk and verify the function body (checking `ensures` and struct
+    // `transition` rules branch-sensitively across tail branches).
+    let needs_return_check = contracts.as_ref().is_some_and(|fc| !fc.ensures.is_empty())
+        || v.active_transition.is_some()
+        || !v.nested_map_transitions.is_empty();
+    if needs_return_check {
+        let fc = contracts
+            .clone()
+            .unwrap_or_else(|| std::sync::Arc::new(typed::FnContracts::default()));
+        v.active_ensures = Some((fid, std::sync::Arc::clone(&fc)));
+        v.verify_return_expr(fid, &body.expr, &mut subst, &mut ps, &fc);
     } else {
         let _ = v.verify_expr(&body.expr, &mut subst, &mut ps);
     }
 
     let mut obligations = Vec::new();
     let item = fn_info.name.clone();
+    if let Some((_, _, invs)) = &v.active_transition {
+        for (idx, tr) in invs.transitions.iter().enumerate() {
+            let failed = v.diags.iter().any(|d| d.span == tr.span);
+            obligations.push(crate::report::ObligationRecord {
+                item: item.clone(),
+                kind: "transition",
+                label: idx.saturating_add(1).to_string(),
+                engine: "native",
+                status: if failed {
+                    crate::report::ObligationStatus::Refuted
+                } else {
+                    crate::report::ObligationStatus::Proved
+                },
+                span: tr.span,
+            });
+        }
+    }
     if let Some(fc) = &contracts {
         for (idx, ens) in fc.ensures.iter().enumerate() {
             let label = ens

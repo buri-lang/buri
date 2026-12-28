@@ -38,6 +38,26 @@ export fn parsePageSize(raw: Int): Option<PageSize> {
 
 Constructing `PageSize` inside a guarded branch proves its invariant once. Downstream functions taking `PageSize` assume it automatically.
 
+Add `transition (...)` using `old(...)` to enforce monotonic state changes across every update:
+
+```buri
+export struct Cursor {
+    export committed: Int,
+    export applied: Int,
+    invariant (0 <= self.applied && self.applied <= self.committed),
+    transition (self.committed >= old(self.committed)),
+    transition (self.applied >= old(self.applied)),
+}
+
+export fn applyThrough(cursor: Cursor, index: Int): Cursor {
+    if (cursor.applied <= index && index <= cursor.committed) {
+        Cursor { committed: cursor.committed, applied: index }
+    } else {
+        cursor
+    }
+}
+```
+
 ## Bounds-checked indexing (`list.at`)
 
 `xs.at(i)` requires `0 <= i && i < xs.length()` and returns `T`:

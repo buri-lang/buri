@@ -267,9 +267,12 @@ StructMembers   ::= StructMember ("," StructMember)* ","?
 (* @hidden *)
 StructMember    ::= FieldDecl
                   | InvariantClause
+                  | TransitionClause
 
 FieldDecl       ::= "export"? name=IDENT ":" type=Type
 InvariantClause ::= "invariant" "(" expr=Expr ")"
+TransitionClause
+                ::= "transition" "(" expr=Expr ")"
 
 TupleFields     ::= TupleField ("," TupleField)* ","?
 TupleField      ::= "export"? Type
