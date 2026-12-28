@@ -306,6 +306,100 @@ fn inhabitation_fixpoint_loop(
     }
 }
 
+/// Helper reading a `bool` slice entry with a fallback value.
+fn slice_get_bool_or(slice: &[bool], idx: usize, fallback: bool) -> bool {
+    match slice.get(idx) {
+        Some(&val) => val,
+        None => fallback,
+    }
+}
+
+/// Checks whether every in-bounds outgoing edge target in `adj_targets[start..end]`
+/// is already marked `true` in `peeled`. Out-of-bounds targets (`target >= peeled.len()`)
+/// are ignored, matching `llvm::emit::reaches_a_cycle_in`.
+pub fn all_succs_peeled(peeled: &[bool], adj_targets: &[usize], start: usize, end: usize) -> bool {
+    let sentinel = peeled.len();
+    let mut edge_idx = start;
+    let mut ok = true;
+    while (edge_idx < end) & ok {
+        let target = slice_get_usize_or(adj_targets, edge_idx, sentinel);
+        ok &= slice_get_bool_or(peeled, target, true);
+        edge_idx = edge_idx.saturating_add(1);
+    }
+    ok
+}
+
+/// One monotone peeling pass of CSR cycle detection: marks every unpeeled node
+/// whose in-bounds outgoing successors are all already peeled, returning
+/// `(next_peeled, changed)`.
+#[expect(
+    clippy::match_bool,
+    reason = "match avoids branch-coverage counters in CSR cycle peeling"
+)]
+pub fn peel_cycle_step(
+    peeled: &[bool],
+    adj_offsets: &[usize],
+    adj_targets: &[usize],
+) -> (Vec<bool>, bool) {
+    let mut next: Vec<bool> = peeled.to_vec();
+    let targets_len = adj_targets.len();
+    let mut changed = false;
+    let mut node: usize = 0;
+    while let Some(&is_peeled) = peeled.get(node) {
+        let next_node = node.saturating_add(1);
+        match is_peeled {
+            true => {}
+            false => {
+                let start = slice_get_usize_or(adj_offsets, node, targets_len);
+                let end = slice_get_usize_or(adj_offsets, next_node, targets_len);
+                match all_succs_peeled(peeled, adj_targets, start, end) {
+                    true => {
+                        changed |= mark_bool_slot(&mut next, node);
+                    }
+                    false => {}
+                }
+            }
+        }
+        node = next_node;
+    }
+    (next, changed)
+}
+
+/// Computes which nodes in a finite directed graph encoded as CSR
+/// (`adj_offsets` of length `num_nodes + 1`, `adj_targets` holding outgoing
+/// edge targets) can reach a directed cycle.
+///
+/// Entry `u` is `true` iff `u` belongs to a cycle or has a directed path into
+/// one. Out-of-bounds edge targets (`target >= num_nodes`) are ignored.
+#[inline(never)]
+pub fn reaches_a_cycle_csr(
+    num_nodes: usize,
+    adj_offsets: &[usize],
+    adj_targets: &[usize],
+) -> Vec<bool> {
+    let mut peeled: Vec<bool> = Vec::with_capacity(num_nodes);
+    let mut fill_idx: usize = 0;
+    while fill_idx < num_nodes {
+        peeled.push(false);
+        fill_idx = fill_idx.saturating_add(1);
+    }
+    let mut remaining = num_nodes;
+    let mut changed = true;
+    while (remaining > 0) & changed {
+        let (next, step_changed) = peel_cycle_step(&peeled, adj_offsets, adj_targets);
+        peeled = next;
+        changed = step_changed;
+        remaining = remaining.saturating_sub(1);
+    }
+    let mut cyclic: Vec<bool> = Vec::with_capacity(peeled.len());
+    let mut out_idx: usize = 0;
+    while let Some(&is_peeled) = peeled.get(out_idx) {
+        cyclic.push(!is_peeled);
+        out_idx = out_idx.saturating_add(1);
+    }
+    cyclic
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -337,5 +431,31 @@ mod tests {
             inhabitation_fixpoint(3, &heads, &dep_offsets, &deps),
             vec![true, true, false]
         );
+    }
+
+    #[test]
+    fn reaches_a_cycle_csr_handles_dags_cycles_and_oob() {
+        // Empty graph
+        assert_eq!(reaches_a_cycle_csr(0, &[0], &[]), Vec::<bool>::new());
+
+        // Acyclic chain 0 -> 1 -> 2 with an out-of-bounds edge 2 -> 99
+        let offsets = [0, 1, 2, 3];
+        let targets = [1, 2, 99];
+        assert_eq!(
+            reaches_a_cycle_csr(3, &offsets, &targets),
+            vec![false, false, false]
+        );
+
+        // 0 <-> 1 cycle, 2 -> 1 enters cycle, 3 acyclic, plus duplicate edges
+        let offsets2 = [0, 1, 2, 4, 4];
+        let targets2 = [1, 0, 1, 1];
+        assert_eq!(
+            reaches_a_cycle_csr(4, &offsets2, &targets2),
+            vec![true, true, true, false]
+        );
+
+        // Out-of-bounds edge range end > adj_targets.len()
+        assert!(all_succs_peeled(&[true], &[0], 0, 5));
+        assert!(!all_succs_peeled(&[false], &[0], 0, 1));
     }
 }

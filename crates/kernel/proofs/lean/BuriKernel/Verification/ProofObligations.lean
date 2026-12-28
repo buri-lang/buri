@@ -96,6 +96,8 @@ import BuriKernel.Verification.NarrowGuardSpec
 import BuriKernel.Verification.NarrowGuardProofs
 import BuriKernel.Verification.RcOptSpec
 import BuriKernel.Verification.RcOptProofs
+import BuriKernel.Verification.LlvmAliasSpec
+import BuriKernel.Verification.LlvmAliasProofs
 
 /-!
 # Proof Obligations for `buri-kernel`
