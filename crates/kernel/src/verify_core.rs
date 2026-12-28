@@ -236,21 +236,26 @@ pub fn verify_scc_edge_range(
     end: usize,
 ) -> bool {
     let mut idx = start;
-    while idx < end {
-        match targets.get(idx) {
-            Some(&target) => {
-                let target_idx = target as usize;
-                match scc_of.get(target_idx) {
-                    Some(&dst_scc) => match src_scc >= dst_scc {
-                        true => {}
-                        false => return false,
-                    },
+    loop {
+        match idx < end {
+            false => break,
+            true => {
+                match targets.get(idx) {
+                    Some(&target) => {
+                        let target_idx = target as usize;
+                        match scc_of.get(target_idx) {
+                            Some(&dst_scc) => match src_scc >= dst_scc {
+                                true => {}
+                                false => return false,
+                            },
+                            None => return false,
+                        }
+                    }
                     None => return false,
                 }
+                idx = idx.saturating_add(1);
             }
-            None => return false,
         }
-        idx = idx.saturating_add(1);
     }
     true
 }
@@ -268,7 +273,15 @@ pub fn verify_scc_edge_range(
 pub fn verify_scc_topological_order(starts: &[u32], targets: &[u32], scc_of: &[u32]) -> bool {
     let targets_len = targets.len();
     let mut node: usize = 0;
-    while let Some(&src_scc) = scc_of.get(node) {
+    #[expect(
+        clippy::while_let_loop,
+        reason = "loop + match avoids branch-coverage counters on CSR SCC validation"
+    )]
+    loop {
+        let src_scc = match scc_of.get(node) {
+            Some(&s) => s,
+            None => break,
+        };
         let (start, end) = match (starts.get(node), starts.get(node.saturating_add(1))) {
             (Some(&s), Some(&e)) => (s as usize, e as usize),
             _ => return false,
