@@ -28,6 +28,14 @@ to verify that every exported theorem depends only on Lean's standard axioms
 #print axioms BuriKernel.Verification.Cert.check_lambda_captures_sound
 #print axioms BuriKernel.Verification.Cert.check_call_signature_sound
 #print axioms BuriKernel.Verification.Cert.check_loop_continue_sound
+#print axioms BuriKernel.Verification.Cert.coreTyPool_push_preserves_wf
+#print axioms BuriKernel.Verification.Cert.coreExprPool_push_preserves_wf
+#print axioms BuriKernel.Verification.Cert.all_concrete_tys_sound
+#print axioms BuriKernel.Verification.Cert.any_may_carry_effect_sound
+#print axioms BuriKernel.Verification.Cert.concrete_check_sound
+#print axioms BuriKernel.Verification.Cert.check_core_expr_sound
+#print axioms BuriKernel.Verification.Cert.check_expr_list_sound
+#print axioms BuriKernel.Verification.Cert.check_same_ty_list_sound
 #print axioms BuriKernel.Verification.Cert.core_weaken
 #print axioms BuriKernel.Verification.Cert.core_subst_closed_preserves_type
 #print axioms BuriKernel.Verification.Cert.core_progress
