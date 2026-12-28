@@ -68,6 +68,10 @@ import BuriKernel.Verification.AsmX8664Spec
 import BuriKernel.Verification.AsmX8664Proofs
 import BuriKernel.Verification.StencilPatchSpec
 import BuriKernel.Verification.StencilPatchProofs
+import BuriKernel.Verification.RegionMathSpec
+import BuriKernel.Verification.RegionMathProofs
+import BuriKernel.Verification.StencilAbiSpec
+import BuriKernel.Verification.StencilAbiProofs
 
 /-!
 # Proof Obligations for `buri-kernel`

@@ -264,3 +264,14 @@ to verify that every exported theorem depends only on Lean's standard axioms
 #print axioms BuriKernel.Verification.StencilPatch.patch_arm64_movk_hi16_preserves_opcode
 #print axioms BuriKernel.Verification.StencilPatch.patch_x86_rel32_at_sound
 #print axioms BuriKernel.Verification.StencilPatch.patch_x86_imm64_at_recovers_reg_and_imm32
+
+-- Stencil region tagged-handle, power-of-two alignment, and rebase kernel
+#print axioms BuriKernel.Verification.RegionMath.pool_zero_raw_handles_disjoint
+#print axioms BuriKernel.Verification.RegionMath.handle_encode_decode_roundtrip
+#print axioms BuriKernel.Verification.RegionMath.align_up_pow2_sound
+#print axioms BuriKernel.Verification.RegionMath.rebase_offset_in_bounds
+
+-- Stencil ABI hole-slot code bijection, register/stack classification, and scratch-slot offset kernel
+#print axioms BuriKernel.Verification.StencilAbi.hole_name_code_bijection
+#print axioms BuriKernel.Verification.StencilAbi.classify_arg_slot_sound
+#print axioms BuriKernel.Verification.StencilAbi.rt_slot_offset_sound

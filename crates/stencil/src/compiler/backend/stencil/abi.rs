@@ -155,21 +155,20 @@ impl StencilTarget {
     pub fn is_elf(self) -> bool {
         !matches!(self, StencilTarget::MacosArm64)
     }
+
+    /// Maximum integer CPS argument registers for this target ISA.
+    pub fn max_int_args(self) -> usize {
+        buri_kernel::stencil_abi::max_int_args(!self.is_arm64())
+    }
+
+    /// Classifies an integer argument index into a register or stack slot for
+    /// this target ISA.
+    pub fn classify_arg_slot(self, arg_idx: usize) -> buri_kernel::stencil_abi::ArgSlot {
+        buri_kernel::stencil_abi::classify_arg_slot(arg_idx, !self.is_arm64())
+    }
 }
 
-/// The widest CPS register file AAPCS64 allows: `x0` is the frame pointer and
-/// `x1`–`x7` are the argument registers, so seven integers, and `d0`–`d7` are
-/// eight doubles. Anything past that goes on the machine stack and the
-/// continuation call stops being a single `b`.
-///
-/// SysV x86-64 is narrower and is what actually binds a three-target
-/// toolchain: `rdi` is the frame pointer and `rsi`, `rdx`, `rcx`, `r8`, `r9`
-/// are the rest, so **five** integers against AAPCS64's seven, with eight
-/// doubles in `xmm0`–`xmm7` either way. [`CPS_REGISTER_COUNT`] is three, which
-/// is inside both and is why one width serves all three libraries — see its
-/// header for why three is where the library stops growing for nothing.
-const AAPCS64_REGISTER_CAPACITY: usize = 7;
-const SYSV_REGISTER_CAPACITY: usize = 5;
+use buri_kernel::stencil_abi::{AAPCS64_REGISTER_CAPACITY, SYSV_REGISTER_CAPACITY};
 
 /// [`CPS_REGISTER_COUNT`] must fit the narrowest convention any target uses, or
 /// the stencil prototype would spill on that target and a continuation call
@@ -178,38 +177,7 @@ const _: () = assert!(
     CPS_REGISTER_COUNT <= SYSV_REGISTER_CAPACITY && CPS_REGISTER_COUNT <= AAPCS64_REGISTER_CAPACITY
 );
 
-/// How many CPS registers this toolchain's stencil library is built for.
-///
-/// Three rather than seven, because the width was swept from two to seven and
-/// **the number of register assignments came out identical at every width**:
-/// demand saturates at two, since a stencil is only ever live-in on an
-/// expression temporary or a loop variable. Every kernel cell across the sweep
-/// sits within ±4 % of every other with no trend, while seven registers cost
-/// 5.5× the library, 11× the install-time clang run and 15× the load. Three is
-/// where the library stops growing for nothing.
-///
-/// A library built at one width is not interchangeable with an emitter at
-/// another — the width is spelled into every key — which is why this is one
-/// constant both sides compile rather than a knob set in two places.
-pub const CPS_REGISTER_COUNT: usize = 3;
-
-/// How wide a runtime call this backend can make.
-///
-/// Eight integers is AAPCS64's whole register half; the ninth and tenth go on
-/// the **machine** stack, which is the one place generated code touches it and
-/// is entirely clang's business — the stencil is the zero-register prototype,
-/// so nothing of this backend's is live across the call and the `musttail` to
-/// the continuation takes one argument whatever the callee took.
-///
-/// Ten because that is what the widest entry in `cli/runtime` needs:
-/// `buri_rt_str_replace(self, from, to, out)` is three `Str`s flattened
-/// (`lib.rs` §2 rule 1) and an out-pointer.
-///
-/// It is here rather than in `sources.rs` because both sides need it: the
-/// generator to expand the family, and `rtcall.rs` to refuse a wider shape with
-/// a sentence instead of asking for a stencil that does not exist.
-pub const MAX_INT_ARGS: usize = 10;
-pub const MAX_FLOAT_ARGS: usize = 2;
+pub use buri_kernel::stencil_abi::{CPS_REGISTER_COUNT, MAX_FLOAT_ARGS, MAX_INT_ARGS, NO_SLOT};
 
 /// [`rt_slot`] and [`rt_float_slot`] name holes the generated C declares one by
 /// one, so a wider limit than the prelude declares would generate C naming an
@@ -349,9 +317,6 @@ impl HoleName {
     }
 }
 
-/// The [`HoleName::code`] of a symbol: no [`Slot::code`] is this.
-pub const NO_SLOT: u64 = u64::MAX;
-
 impl Slot {
     /// The slot as one number, equal for two slots exactly when the slots are
     /// equal: the emitter finds a hole's bind by comparing these, one integer
@@ -361,33 +326,34 @@ impl Slot {
     /// distinct byte ([`RETURN_SHAPES`]) are the rest.
     #[inline]
     pub fn code(self) -> u64 {
-        let (class, n): (u64, u64) = match self {
-            Slot::Lit(Lit::A) => (1, 0),
-            Slot::Lit(Lit::B) => (1, 1),
-            Slot::Lit(Lit::C) => (1, 2),
-            Slot::Lit(Lit::D) => (1, 3),
-            Slot::Lit(Lit::E) => (1, 4),
-            Slot::Lit(Lit::N) => (1, 5),
-            Slot::Lit(Lit::P) => (1, 6),
-            Slot::Lit(Lit::Q) => (1, 7),
-            Slot::Lit(Lit::S(i)) => (2, i as u64),
-            Slot::Lit(Lit::G(i)) => (3, i as u64),
-            Slot::Word(Word::K) => (4, 0),
-            Slot::Word(Word::M) => (4, 1),
-            Slot::Word(Word::R) => (4, 2),
-            Slot::Jump(Jump::Cont) => (5, 0),
-            Slot::Jump(Jump::Cont0) => (5, 1),
-            Slot::Jump(Jump::T) => (5, 2),
-            Slot::Jump(Jump::F) => (5, 3),
-            Slot::Jump(Jump::Callee) => (5, 4),
-            Slot::Jump(Jump::Rt { ints, floats, ret }) => (
-                6,
-                (ints as u64).wrapping_shl(32)
-                    | (floats as u64).wrapping_shl(16)
-                    | u64::from(ret.as_bytes().first().copied().unwrap_or(0)),
-            ),
+        use buri_kernel::stencil_abi::{encode_slot_code, HoleSlot, ReturnShape};
+        let hole = match self {
+            Slot::Lit(Lit::A) => HoleSlot::LitA,
+            Slot::Lit(Lit::B) => HoleSlot::LitB,
+            Slot::Lit(Lit::C) => HoleSlot::LitC,
+            Slot::Lit(Lit::D) => HoleSlot::LitD,
+            Slot::Lit(Lit::E) => HoleSlot::LitE,
+            Slot::Lit(Lit::N) => HoleSlot::LitN,
+            Slot::Lit(Lit::P) => HoleSlot::LitP,
+            Slot::Lit(Lit::Q) => HoleSlot::LitQ,
+            Slot::Lit(Lit::S(i)) => HoleSlot::RtIntSlot(i as u16),
+            Slot::Lit(Lit::G(i)) => HoleSlot::RtFloatSlot(i as u16),
+            Slot::Word(Word::K) => HoleSlot::WordK,
+            Slot::Word(Word::M) => HoleSlot::WordM,
+            Slot::Word(Word::R) => HoleSlot::WordR,
+            Slot::Jump(Jump::Cont) => HoleSlot::JumpCont,
+            Slot::Jump(Jump::Cont0) => HoleSlot::JumpCont0,
+            Slot::Jump(Jump::T) => HoleSlot::JumpT,
+            Slot::Jump(Jump::F) => HoleSlot::JumpF,
+            Slot::Jump(Jump::Callee) => HoleSlot::JumpCallee,
+            Slot::Jump(Jump::Rt { ints, floats, ret }) => HoleSlot::JumpRt {
+                ints: ints as u16,
+                floats: floats as u16,
+                ret: ReturnShape::from_byte(ret.as_bytes().first().copied().unwrap_or(0))
+                    .unwrap_or(ReturnShape::Void),
+            },
         };
-        class.wrapping_shl(56) | n
+        encode_slot_code(hole)
     }
 
     /// The slot spelled `JIT_{name}`.
@@ -488,6 +454,65 @@ impl std::fmt::Display for HoleName {
         match self {
             HoleName::Slot(s) => s.fmt(f),
             HoleName::Symbol(s) => f.write_str(s),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use buri_kernel::stencil_abi::{decode_slot_code, ArgSlot};
+
+    #[test]
+    fn target_register_capacity_and_slot_classification() {
+        assert_eq!(StencilTarget::MacosArm64.max_int_args(), 7);
+        assert_eq!(StencilTarget::LinuxArm64.max_int_args(), 7);
+        assert_eq!(StencilTarget::LinuxX86_64.max_int_args(), 5);
+
+        assert_eq!(
+            StencilTarget::LinuxArm64.classify_arg_slot(6),
+            ArgSlot::Reg(6)
+        );
+        assert_eq!(
+            StencilTarget::LinuxArm64.classify_arg_slot(7),
+            ArgSlot::Stack(0)
+        );
+        assert_eq!(
+            StencilTarget::LinuxX86_64.classify_arg_slot(4),
+            ArgSlot::Reg(4)
+        );
+        assert_eq!(
+            StencilTarget::LinuxX86_64.classify_arg_slot(5),
+            ArgSlot::Stack(0)
+        );
+    }
+
+    #[test]
+    fn slot_codes_decode_and_never_equal_no_slot() {
+        for slot in [
+            Slot::Lit(Lit::A),
+            Slot::Lit(Lit::B),
+            Slot::Lit(Lit::C),
+            Slot::Lit(Lit::D),
+            Slot::Lit(Lit::E),
+            Slot::Lit(Lit::N),
+            Slot::Lit(Lit::P),
+            Slot::Lit(Lit::Q),
+            Slot::Lit(Lit::S(0)),
+            Slot::Lit(Lit::G(1)),
+            Slot::Word(Word::K),
+            Slot::Word(Word::M),
+            Slot::Word(Word::R),
+            Slot::Jump(Jump::Cont),
+            Slot::Jump(Jump::Cont0),
+            Slot::Jump(Jump::T),
+            Slot::Jump(Jump::F),
+            Slot::Jump(Jump::Callee),
+            Slot::Jump(rt_callee(3, 1, "w")),
+        ] {
+            let code = slot.code();
+            assert_ne!(code, NO_SLOT);
+            assert!(decode_slot_code(code).is_some());
         }
     }
 }
