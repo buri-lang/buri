@@ -13,7 +13,7 @@
 
 #[cfg(feature = "net")]
 use buri_rt_core::{memory, rt};
-use buri_rt_core::{BURI_OK, allocator, host, sync, value};
+use buri_rt_core::{BURI_OK, allocator, host, sync, testing, value};
 
 mod http;
 mod net;

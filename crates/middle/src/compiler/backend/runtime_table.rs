@@ -1779,6 +1779,11 @@ pub const ENTRIES: &[Entry] = &[
         Ret::Void,
     ),
     e(
+        "host_testing.TestSockets.socketPing",
+        &[Scalar, Scalar],
+        Ret::Void,
+    ),
+    e(
         "host_testing.TestSockets.socketClose",
         &[Scalar, Scalar, Scalar, Str],
         Ret::Void,
@@ -1798,12 +1803,62 @@ pub const ENTRIES: &[Entry] = &[
         Ret::Scalar(U64),
     ),
     e(
+        "host_testing.socketsDiallingWire",
+        &[Scalar, List],
+        Ret::Scalar(U64),
+    ),
+    e(
+        "host_testing.socketsWrittenBytes",
+        &[Scalar, Scalar],
+        Ret::Out,
+    ),
+    e(
+        "host_testing.clientMaskSeed",
+        &[Scalar, Scalar],
+        Ret::Scalar(U64),
+    ),
+    e(
         "host_testing.TestWebSocketClient.connectSocket",
         &[Scalar, Str],
         Ret::Res,
     ),
     e(
         "host_testing.TestWebSocketClient.connectReceive",
+        &[Scalar, Scalar],
+        Ret::Res,
+    ),
+    // `listen(sockets).acceptingWire(path, steps)` — in-memory `Listen` double
+    // driving `Role::Server` WebSocket frames through `tungstenite`.
+    e("host_testing.listenNew", &[Scalar], Ret::Scalar(U64)),
+    e(
+        "host_testing.listenAcceptingWire",
+        &[Scalar, Str, List],
+        Ret::Scalar(U64),
+    ),
+    e(
+        "host_testing.listenWireBind",
+        &[Scalar, Scalar, List],
+        Ret::Res,
+    ),
+    e("host_testing.listenWireAccept", &[Scalar, Scalar], Ret::Res),
+    e(
+        "host_testing.listenWireRequest",
+        &[Scalar, Scalar],
+        Ret::Res,
+    ),
+    e(
+        "host_testing.listenWireRespond",
+        &[Scalar, Scalar],
+        Ret::Res,
+    ),
+    e("host_testing.listenWireClose", &[Scalar, Scalar], Ret::Void),
+    e(
+        "host_testing.listenWireUpgrade",
+        &[Scalar, Scalar],
+        Ret::Res,
+    ),
+    e(
+        "host_testing.listenWireReceive",
         &[Scalar, Scalar],
         Ret::Res,
     ),

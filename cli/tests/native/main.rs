@@ -340,6 +340,9 @@ mod context_narrowing;
 // The test processes `buri test` starts, under the harness's Valgrind tool.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod test_processes;
+// In-memory WebSocket frame parser transport (`diallingWire`, `acceptingWire`).
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod websocket_wire;
 // `after` under `headless()`, fired by `elapse` on a virtual clock: the order,
 // ties, and timers scheduled from a timer, under the heap check, on every
 // backend built in and on JavaScript.

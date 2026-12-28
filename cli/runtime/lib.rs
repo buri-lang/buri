@@ -694,7 +694,7 @@ mod switch;
 pub mod sync;
 #[cfg(test)]
 mod tcp;
-mod testing;
+pub mod testing;
 mod text;
 /// TLS for `http`'s `https://` half. Behind the `net` feature because it *is*
 /// the feature's only linked user; a runtime without it refuses `https://` by

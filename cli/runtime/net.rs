@@ -1209,32 +1209,309 @@ enum Wire {
     /// is the alias `http.rs` already reaches `wrap` through.
     #[cfg(feature = "net")]
     ClientTls(Box<crate::tls::TlsStream>),
+    /// In-memory byte stream for hermetic RFC 6455 framing tests
+    /// (`TestSockets.diallingWire` and `TestListen.acceptingWire`).
+    #[cfg(feature = "net")]
+    Memory(MemoryWire),
+}
+
+#[cfg(feature = "net")]
+#[derive(Clone, Debug)]
+enum WireError {
+    ConnectionReset,
+    BrokenPipe,
+    TimedOut,
+    Other(String),
+}
+
+#[cfg(feature = "net")]
+impl WireError {
+    fn into_io_error(self) -> std::io::Error {
+        match self {
+            Self::ConnectionReset => std::io::Error::new(
+                std::io::ErrorKind::ConnectionReset,
+                "connection reset by wire double",
+            ),
+            Self::BrokenPipe => {
+                std::io::Error::new(std::io::ErrorKind::BrokenPipe, "broken pipe in wire double")
+            }
+            Self::TimedOut => {
+                std::io::Error::new(std::io::ErrorKind::TimedOut, "timed out in wire double")
+            }
+            Self::Other(msg) => std::io::Error::other(msg),
+        }
+    }
+}
+
+#[cfg(feature = "net")]
+#[derive(Clone, Debug)]
+enum WireStep {
+    Chunk(Vec<u8>),
+    Fail(WireError),
+    Eof,
+}
+
+/// Re-masks outbound RFC 6455 masked client frames with a deterministic
+/// SplitMix64 key stream so `writtenBytes` is byte-exact across runs when
+/// `.maskSeed(n)` is configured.
+#[cfg(feature = "net")]
+struct MaskRewriter {
+    rng: u64,
+    state: MaskState,
+}
+
+#[cfg(feature = "net")]
+enum MaskState {
+    Header0,
+    Header1,
+    ExtLen {
+        remaining: usize,
+        len: u64,
+        masked: bool,
+    },
+    MaskKey {
+        filled: usize,
+        old_key: [u8; 4],
+        payload_len: u64,
+    },
+    Payload {
+        remaining: u64,
+        offset: usize,
+        mask_xor: Option<[u8; 4]>,
+    },
+}
+
+#[cfg(feature = "net")]
+impl MaskRewriter {
+    fn new(seed: u64) -> Self {
+        Self {
+            rng: seed,
+            state: MaskState::Header0,
+        }
+    }
+
+    fn next_key(&mut self) -> [u8; 4] {
+        self.rng = self.rng.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.rng;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^= z >> 31;
+        (z as u32).to_be_bytes()
+    }
+
+    fn after_len(payload_len: u64, masked: bool) -> MaskState {
+        match (masked, payload_len) {
+            (true, _) => MaskState::MaskKey {
+                filled: 0,
+                old_key: [0; 4],
+                payload_len,
+            },
+            (false, 0) => MaskState::Header0,
+            (false, _) => MaskState::Payload {
+                remaining: payload_len,
+                offset: 0,
+                mask_xor: None,
+            },
+        }
+    }
+
+    fn push(&mut self, buf: &[u8], out: &mut Vec<u8>) {
+        out.reserve(buf.len());
+        for &b in buf {
+            match self.state {
+                MaskState::Header0 => {
+                    out.push(b);
+                    self.state = MaskState::Header1;
+                }
+                MaskState::Header1 => {
+                    out.push(b);
+                    let masked = (b & 0x80) != 0;
+                    let len7 = b & 0x7f;
+                    self.state = match len7 {
+                        126 => MaskState::ExtLen {
+                            remaining: 2,
+                            len: 0,
+                            masked,
+                        },
+                        127 => MaskState::ExtLen {
+                            remaining: 8,
+                            len: 0,
+                            masked,
+                        },
+                        _ => Self::after_len(u64::from(len7), masked),
+                    };
+                }
+                MaskState::ExtLen {
+                    remaining,
+                    len,
+                    masked,
+                } => {
+                    out.push(b);
+                    let next_len = (len << 8) | u64::from(b);
+                    let next_rem = remaining - 1;
+                    self.state = match next_rem {
+                        0 => Self::after_len(next_len, masked),
+                        _ => MaskState::ExtLen {
+                            remaining: next_rem,
+                            len: next_len,
+                            masked,
+                        },
+                    };
+                }
+                MaskState::MaskKey {
+                    filled,
+                    mut old_key,
+                    payload_len,
+                } => {
+                    old_key[filled] = b;
+                    let next_filled = filled + 1;
+                    if next_filled == 4 {
+                        let new_key = self.next_key();
+                        out.extend_from_slice(&new_key);
+                        let mask_xor = [
+                            old_key[0] ^ new_key[0],
+                            old_key[1] ^ new_key[1],
+                            old_key[2] ^ new_key[2],
+                            old_key[3] ^ new_key[3],
+                        ];
+                        self.state = match payload_len {
+                            0 => MaskState::Header0,
+                            _ => MaskState::Payload {
+                                remaining: payload_len,
+                                offset: 0,
+                                mask_xor: Some(mask_xor),
+                            },
+                        };
+                    } else {
+                        self.state = MaskState::MaskKey {
+                            filled: next_filled,
+                            old_key,
+                            payload_len,
+                        };
+                    }
+                }
+                MaskState::Payload {
+                    remaining,
+                    offset,
+                    mask_xor,
+                } => {
+                    let byte = match mask_xor {
+                        Some(x) => b ^ x[offset & 3],
+                        None => b,
+                    };
+                    out.push(byte);
+                    let next_rem = remaining - 1;
+                    self.state = match next_rem {
+                        0 => MaskState::Header0,
+                        _ => MaskState::Payload {
+                            remaining: next_rem,
+                            offset: (offset + 1) & 3,
+                            mask_xor,
+                        },
+                    };
+                }
+            }
+        }
+    }
+}
+
+/// In-memory `Read + Write` transport plugged directly into `tungstenite`.
+///
+/// Short reads retain the unread tail of the current `WireStep::Chunk` for the
+/// next `Read::read` call; writes accumulate into a shared buffer observable
+/// through `TestSockets.writtenBytes`.
+#[cfg(feature = "net")]
+struct MemoryWire {
+    steps: VecDeque<WireStep>,
+    pending: Vec<u8>,
+    pending_offset: usize,
+    written: Arc<Mutex<Vec<u8>>>,
+    mask_rewriter: Option<MaskRewriter>,
+}
+
+#[cfg(feature = "net")]
+impl MemoryWire {
+    fn new(steps: Vec<WireStep>, written: Arc<Mutex<Vec<u8>>>, mask_seed: Option<u64>) -> Self {
+        Self {
+            steps: VecDeque::from(steps),
+            pending: Vec::new(),
+            pending_offset: 0,
+            written,
+            mask_rewriter: mask_seed.map(MaskRewriter::new),
+        }
+    }
+}
+
+#[cfg(feature = "net")]
+impl Read for MemoryWire {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            if self.pending_offset < self.pending.len() {
+                let available = &self.pending[self.pending_offset..];
+                let n = buf.len().min(available.len());
+                buf[..n].copy_from_slice(&available[..n]);
+                self.pending_offset += n;
+                if self.pending_offset == self.pending.len() {
+                    self.pending.clear();
+                    self.pending_offset = 0;
+                }
+                return Ok(n);
+            }
+            match self.steps.pop_front() {
+                None | Some(WireStep::Eof) => return Ok(0),
+                Some(WireStep::Fail(err)) => return Err(err.into_io_error()),
+                Some(WireStep::Chunk(bytes)) => {
+                    if !bytes.is_empty() {
+                        self.pending = bytes;
+                        self.pending_offset = 0;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(feature = "net")]
+impl Write for MemoryWire {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let mut out = match self.written.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        match &mut self.mask_rewriter {
+            Some(rewriter) => rewriter.push(buf, &mut out),
+            None => out.extend_from_slice(buf),
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 impl Wire {
-    /// The socket underneath, whichever transport is on top of it.
-    ///
-    /// Two callers: a WebSocket waits on a *file descriptor* rather than on a
-    /// condition variable, because what it waits for is either bytes from the
-    /// far side or a message another task enqueued, and only one of those two
-    /// can be a lock; and a write reads the socket's deadline off it. The
-    /// framing above still never asks which kind of wire it has.
-    fn stream(&self) -> &TcpStream {
+    /// The socket underneath, whichever transport is on top of it, or `None`
+    /// for an in-memory wire.
+    fn stream(&self) -> Option<&TcpStream> {
         match self {
-            Wire::Plain(s) => s,
+            Wire::Plain(s) => Some(s),
             #[cfg(feature = "net")]
-            Wire::Tls(s) => &s.sock,
+            Wire::Tls(s) => Some(&s.sock),
             #[cfg(feature = "net")]
-            Wire::ClientTls(s) => &s.sock,
+            Wire::ClientTls(s) => Some(&s.sock),
+            #[cfg(feature = "net")]
+            Wire::Memory(_) => None,
         }
     }
 
     /// How long a write on this wire may wait: the socket's write deadline.
     fn patience(&self) -> Duration {
         self.stream()
-            .write_timeout()
-            .ok()
-            .flatten()
+            .and_then(|s| s.write_timeout().ok().flatten())
             .unwrap_or_default()
     }
 }
@@ -1247,6 +1524,8 @@ impl Read for Wire {
             Wire::Tls(s) => s.read(buf),
             #[cfg(feature = "net")]
             Wire::ClientTls(s) => s.read(buf),
+            #[cfg(feature = "net")]
+            Wire::Memory(m) => m.read(buf),
         }
     }
 }
@@ -1261,6 +1540,8 @@ impl Write for Wire {
             Wire::Tls(s) => s.write(buf),
             #[cfg(feature = "net")]
             Wire::ClientTls(s) => s.write(buf),
+            #[cfg(feature = "net")]
+            Wire::Memory(m) => m.write(buf),
         })
     }
 
@@ -1271,6 +1552,8 @@ impl Write for Wire {
             Wire::Tls(s) => s.flush(),
             #[cfg(feature = "net")]
             Wire::ClientTls(s) => s.flush(),
+            #[cfg(feature = "net")]
+            Wire::Memory(m) => m.flush(),
         })
     }
 }
@@ -3402,7 +3685,7 @@ mod sockets {
     /// number the kernel hands out again is never deregistered on somebody
     /// else's behalf.
     struct Open {
-        ready: ManuallyDrop<AsyncFd<RawFd>>,
+        ready: ManuallyDrop<Option<AsyncFd<RawFd>>>,
         framing: WebSocket<Wire>,
     }
 
@@ -3416,7 +3699,7 @@ mod sockets {
         /// (`cli/tests/native/valgrind.rs`) knows it, and the rest of this drop
         /// is still checked as ours.
         fn drop(&mut self) {
-            let release: unsafe fn(*mut AsyncFd<RawFd>) = std::ptr::drop_in_place;
+            let release: unsafe fn(*mut Option<AsyncFd<RawFd>>) = std::ptr::drop_in_place;
             // SAFETY: `ready` is dropped here once, and nothing uses it after.
             unsafe { std::hint::black_box(release)(&raw mut *self.ready) };
         }
@@ -3426,10 +3709,16 @@ mod sockets {
         /// A framing over a non-blocking socket, registered with the reactor
         /// so a wait on it parks the task rather than holding a thread.
         fn new(framing: WebSocket<Wire>) -> std::io::Result<Open> {
-            let fd = framing.get_ref().stream().as_raw_fd();
-            let _reactor = crate::rt::handle().enter();
+            let ready = match framing.get_ref().stream() {
+                Some(stream) => {
+                    let fd = stream.as_raw_fd();
+                    let _reactor = crate::rt::handle().enter();
+                    Some(AsyncFd::new(fd)?)
+                }
+                None => None,
+            };
             Ok(Open {
-                ready: ManuallyDrop::new(AsyncFd::new(fd)?),
+                ready: ManuallyDrop::new(ready),
                 framing,
             })
         }
@@ -3574,7 +3863,9 @@ mod sockets {
         // socket park its task rather than hold a thread: a framing that
         // answers `WouldBlock` is a framing that has told us everything it
         // has, and the reactor is what says when there is more.
-        if let Err(e) = wire.stream().set_nonblocking(true) {
+        if let Some(stream) = wire.stream()
+            && let Err(e) = stream.set_nonblocking(true)
+        {
             return refused(format!("making the socket non-blocking: {e}"));
         }
         // Field by field rather than a struct literal: `WebSocketConfig` is
@@ -3628,7 +3919,9 @@ mod sockets {
         // **Non-blocking from here on**, for [`upgrade`]'s reason one screen
         // up: a wait on the socket parks its task, and a framing that answers
         // `WouldBlock` is one that has told us everything it has.
-        if let Err(e) = wire.stream().set_nonblocking(true) {
+        if let Some(stream) = wire.stream()
+            && let Err(e) = stream.set_nonblocking(true)
+        {
             return refused(format!("making the socket non-blocking: {e}"));
         }
         // The same three knobs the accepted half sets, field by field for the
@@ -3651,6 +3944,62 @@ mod sockets {
         let state = Arc::new(Socketed::new(0, super::SOCKET_BUFFER, framed));
         table(|open| open.insert(socket, state));
         Ok(socket)
+    }
+
+    /// Adopts an in-memory [`super::MemoryWire`] into the production
+    /// `tungstenite` framing table without an OS socket or reactor fd.
+    pub(super) fn adopt_memory(
+        wire: super::MemoryWire,
+        role: Role,
+        limit: usize,
+        bound: usize,
+    ) -> i64 {
+        let mut config = WebSocketConfig::default();
+        config.read_buffer_size = READ_BUFFER;
+        config.write_buffer_size = 0;
+        config.max_message_size = (limit > 0).then_some(limit);
+        let framing = WebSocket::from_raw_socket(Wire::Memory(wire), role, Some(config));
+        let framed = Open {
+            ready: ManuallyDrop::new(None),
+            framing,
+        };
+        let socket = NEXT_SOCKET.fetch_add(1, Ordering::Relaxed);
+        let state = Arc::new(Socketed::new(0, bound, framed));
+        table(|open| open.insert(socket, state));
+        socket
+    }
+
+    /// Drives an in-memory wire socket synchronously through the exact
+    /// production [`turn`] loop without parking on the tokio reactor.
+    pub(super) fn receive_memory(socket: i64) -> Result<Received, ServeErr> {
+        let Some(state) = socketed(socket) else {
+            return Err(ServeErr::closed());
+        };
+        let Some(mut open) = state.framing().take() else {
+            return Err(ServeErr::closed());
+        };
+        let mut blocked = false;
+        loop {
+            if state.retired.load(Ordering::SeqCst) {
+                retire(socket, open, &state);
+                return Err(ServeErr::closed());
+            }
+            match turn(&state, &mut open.framing, &mut blocked) {
+                Turn::Arrived(received) => {
+                    *state.framing() = Some(open);
+                    return Ok(received);
+                }
+                Turn::Ended(received) => {
+                    retire(socket, open, &state);
+                    return Ok(received);
+                }
+                Turn::Waiting if !blocked && !state.out().queue.is_empty() => {}
+                Turn::Waiting => {
+                    retire(socket, open, &state);
+                    return Err(ServeErr::closed());
+                }
+            }
+        }
     }
 
     /// `Listen::listenReceive` — the next thing to arrive on a socket.
@@ -3703,7 +4052,13 @@ mod sockets {
                 // until the client's own read deadline (buri-lang/buri#244's
                 // row, about one run in ten under load).
                 Turn::Waiting if !blocked && !state.out().queue.is_empty() => {}
-                Turn::Waiting => waiting(&state, &open.ready, blocked).await,
+                Turn::Waiting => match &*open.ready {
+                    Some(ready) => waiting(&state, ready, blocked).await,
+                    None => {
+                        retire(socket, open, &state);
+                        return Err(ServeErr::closed());
+                    }
+                },
             }
         }
     }
@@ -3854,9 +4209,9 @@ mod sockets {
     /// client that has stopped reading costs that long and not a thread for
     /// ever. A failure is a client that has already gone.
     fn closing(framing: &mut WebSocket<Wire>, frame: Option<CloseFrame>) {
-        let stream = framing.get_ref().stream();
-        if stream.set_nonblocking(false).is_err()
-            || stream.set_write_timeout(Some(CLOSING_DEADLINE)).is_err()
+        if let Some(stream) = framing.get_ref().stream()
+            && (stream.set_nonblocking(false).is_err()
+                || stream.set_write_timeout(Some(CLOSING_DEADLINE)).is_err())
         {
             return;
         }
@@ -5305,6 +5660,745 @@ fn dialled_received(socket: i64) -> Result<Received, ServeErr> {
 #[cfg(not(feature = "net"))]
 fn dialled_received(_socket: i64) -> Result<Received, ServeErr> {
     Err(ServeErr::new(ServeFail::Unsupported, WEB_SOCKET_CLIENT_OFF))
+}
+
+// ---------------------------------------------------------------------------
+// In-memory WebSocket wire test doubles (`diallingWire`, `TestListen`)
+// ---------------------------------------------------------------------------
+
+#[cfg(feature = "net")]
+mod wire_testing {
+    use std::collections::{HashMap, VecDeque};
+    use std::mem::ManuallyDrop;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    use tungstenite::protocol::Role;
+
+    use super::{
+        BODY_LIMIT, BuriListener, BuriReceived, BuriRequest, BuriServeError, MemoryWire,
+        NO_CLOSE_FRAME, SOCKET_BUFFER, ServeErr, ServeFail, WireError, WireStep, plan_of, sockets,
+    };
+    use crate::sync::Mutex;
+    use crate::testing::{WireClientOps, WireFrame, WireSocketOps};
+    use crate::value::{BuriList, BuriStr, list_of_bytes, list_of_headers, str_of};
+
+    /// `Frame::Closed`'s variant index, matching `platform/effect`'s `Frame`.
+    const FRAME_CLOSED: i8 = 2;
+
+    /// `WireError` — `enum { ConnectionReset, BrokenPipe, TimedOut, Other(Str) }`.
+    #[repr(C)]
+    struct BuriWireError {
+        tag: i8,
+        pad: [u8; 7],
+        other: ManuallyDrop<BuriStr>,
+    }
+
+    /// `WireStep` — `enum { Chunk([U8]), Fail(WireError), Eof }`.
+    #[repr(C)]
+    struct BuriWireStep {
+        tag: i8,
+        payload: BuriWireStepPayload,
+    }
+
+    #[repr(C)]
+    union BuriWireStepPayload {
+        chunk: ManuallyDrop<BuriList>,
+        fail: ManuallyDrop<BuriWireError>,
+    }
+
+    /// Reads a Buri `[WireStep]` slice into owned Rust [`WireStep`] values.
+    ///
+    /// # Safety
+    /// `ptr` must address `len` live `WireStep` values, or be null with `len == 0`.
+    pub(super) unsafe fn wire_steps_of(ptr: *const u8, len: u64) -> Vec<WireStep> {
+        let mut out = Vec::new();
+        if ptr.is_null() || len == 0 {
+            return out;
+        }
+        for index in 0..len as usize {
+            // SAFETY: caller promises `len` live `BuriWireStep` elements.
+            let element = unsafe { &*ptr.cast::<BuriWireStep>().add(index) };
+            match element.tag {
+                0 => {
+                    // SAFETY: tag 0 is `Chunk([U8])`.
+                    let list = unsafe { &element.payload.chunk };
+                    let bytes = if list.ptr.is_null() || list.len == 0 {
+                        Vec::new()
+                    } else {
+                        // SAFETY: `[U8]` payload is `list.len` readable bytes.
+                        unsafe { std::slice::from_raw_parts(list.ptr, list.len as usize) }.to_vec()
+                    };
+                    out.push(WireStep::Chunk(bytes));
+                }
+                1 => {
+                    // SAFETY: tag 1 is `Fail(WireError)`.
+                    let err = unsafe { &element.payload.fail };
+                    let mapped = match err.tag {
+                        0 => WireError::ConnectionReset,
+                        1 => WireError::BrokenPipe,
+                        2 => WireError::TimedOut,
+                        _ => {
+                            // SAFETY: tag 3 is `Other(Str)`.
+                            let msg = unsafe { err.other.as_str() }.into_owned();
+                            WireError::Other(msg)
+                        }
+                    };
+                    out.push(WireStep::Fail(mapped));
+                }
+                2 => out.push(WireStep::Eof),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    struct MemorySocketHandle {
+        net_socket: i64,
+        written: Arc<Mutex<Vec<u8>>>,
+    }
+
+    impl WireSocketOps for MemorySocketHandle {
+        fn send_text(&self, text: &str) {
+            sockets::send_text(self.net_socket, text);
+        }
+
+        fn send_bytes(&self, data: &[u8]) {
+            sockets::send_bytes(self.net_socket, data);
+        }
+
+        fn ping(&self) {
+            sockets::ping(self.net_socket);
+        }
+
+        fn close(&self, code: i64, reason: &str) {
+            sockets::close(self.net_socket, code, reason);
+        }
+
+        fn written_bytes(&self) -> Vec<u8> {
+            match self.written.lock() {
+                Ok(g) => g.clone(),
+                Err(poisoned) => poisoned.into_inner().clone(),
+            }
+        }
+    }
+
+    struct MemoryClient {
+        owner: i64,
+        steps: Vec<WireStep>,
+        mask_seed: Option<u64>,
+        active: Mutex<Option<(i64, i64)>>,
+    }
+
+    impl WireClientOps for MemoryClient {
+        fn connect(&self, url: &str) -> Result<i64, (i8, String)> {
+            if !url.starts_with("ws://") && !url.starts_with("wss://") {
+                return Err((
+                    ServeFail::Unsupported.tag(),
+                    format!(
+                        "this is not a WebSocket URL: `{url}` names neither `ws://` nor `wss://`"
+                    ),
+                ));
+            }
+            let written = Arc::new(Mutex::new(Vec::new()));
+            let wire = MemoryWire::new(self.steps.clone(), Arc::clone(&written), self.mask_seed);
+            let net_socket = sockets::adopt_memory(wire, Role::Client, BODY_LIMIT, SOCKET_BUFFER);
+            let test_socket = crate::testing::mint_wire_socket(
+                self.owner,
+                Arc::new(MemorySocketHandle {
+                    net_socket,
+                    written,
+                }),
+            );
+            let mut active = match self.active.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            *active = Some((test_socket, net_socket));
+            Ok(test_socket)
+        }
+
+        fn receive(&self, socket: i64) -> Result<WireFrame, (i8, String)> {
+            let net_socket = {
+                let active = match self.active.lock() {
+                    Ok(g) => g,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                match *active {
+                    Some((ts, ns)) if ts == socket => ns,
+                    _ => {
+                        return Err((
+                            ServeFail::Closed.tag(),
+                            String::from("this socket has already closed"),
+                        ));
+                    }
+                }
+            };
+            match sockets::receive_memory(net_socket) {
+                Ok(ev) => {
+                    if ev.frame == FRAME_CLOSED {
+                        let mut active = match self.active.lock() {
+                            Ok(g) => g,
+                            Err(poisoned) => poisoned.into_inner(),
+                        };
+                        *active = None;
+                        crate::testing::close_wire_socket(socket, ev.code);
+                    }
+                    Ok(WireFrame {
+                        frame: ev.frame,
+                        text: ev.text,
+                        data: ev.data,
+                        code: ev.code,
+                    })
+                }
+                Err(e) => {
+                    let mut active = match self.active.lock() {
+                        Ok(g) => g,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    *active = None;
+                    crate::testing::close_wire_socket(socket, NO_CLOSE_FRAME);
+                    Err((e.cause.tag(), e.detail))
+                }
+            }
+        }
+
+        fn with_mask_seed(&self, seed: i64) -> Arc<dyn WireClientOps> {
+            Arc::new(MemoryClient {
+                owner: self.owner,
+                steps: self.steps.clone(),
+                mask_seed: Some(seed as u64),
+                active: Mutex::new(None),
+            })
+        }
+    }
+
+    pub(super) fn new_wire_client(owner: i64, steps: Vec<WireStep>) -> i64 {
+        crate::testing::install_wire_client(Arc::new(MemoryClient {
+            owner,
+            steps,
+            mask_seed: None,
+            active: Mutex::new(None),
+        }))
+    }
+
+    // --- TestListen --------------------------------------------------------
+
+    #[derive(Clone)]
+    struct TestListenConfig {
+        owner: i64,
+        queued: Vec<(String, Vec<WireStep>)>,
+    }
+
+    struct BoundTestListener {
+        owner: i64,
+        pending: VecDeque<(String, Vec<WireStep>)>,
+        closed: bool,
+        socket_buffer: usize,
+    }
+
+    struct PendingTestConn {
+        owner: i64,
+        path: String,
+        steps: Vec<WireStep>,
+        socket_buffer: usize,
+    }
+
+    struct TestListenState {
+        configs: Vec<TestListenConfig>,
+        bound: HashMap<i64, BoundTestListener>,
+        conns: HashMap<i64, PendingTestConn>,
+        sockets: HashMap<i64, i64>,
+    }
+
+    static TEST_LISTEN: Mutex<Option<TestListenState>> = Mutex::new(None);
+    static NEXT_TEST_ID: AtomicI64 = AtomicI64::new(1);
+
+    fn with_state<R>(f: impl FnOnce(&mut TestListenState) -> R) -> R {
+        let mut guard = match TEST_LISTEN.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let state = guard.get_or_insert_with(|| TestListenState {
+            configs: Vec::new(),
+            bound: HashMap::new(),
+            conns: HashMap::new(),
+            sockets: HashMap::new(),
+        });
+        f(state)
+    }
+
+    pub(super) fn listen_new(owner: i64) -> i64 {
+        with_state(|state| {
+            state.configs.push(TestListenConfig {
+                owner,
+                queued: Vec::new(),
+            });
+            (state.configs.len() as i64) - 1
+        })
+    }
+
+    pub(super) fn listen_accepting_wire(handle: i64, path: String, steps: Vec<WireStep>) -> i64 {
+        with_state(|state| {
+            let mut next = usize::try_from(handle)
+                .ok()
+                .and_then(|i| state.configs.get(i).cloned())
+                .unwrap_or(TestListenConfig {
+                    owner: -1,
+                    queued: Vec::new(),
+                });
+            next.queued.push((path, steps));
+            state.configs.push(next);
+            (state.configs.len() as i64) - 1
+        })
+    }
+
+    pub(super) unsafe fn listen_bind(
+        handle: i64,
+        port: i64,
+        pptr: *const u8,
+        plen: u64,
+        out: *mut BuriListener,
+        err: *mut BuriServeError,
+    ) -> i32 {
+        // SAFETY: forwarded from C ABI caller.
+        let plan = match unsafe { plan_of(pptr, plen) } {
+            Ok(plan) => plan,
+            Err(e) => {
+                // SAFETY: caller promises writable destination.
+                unsafe { err.write(BuriServeError::of(&e)) };
+                return 0;
+            }
+        };
+        let socket_buffer = plan.socket_buffer.unwrap_or(SOCKET_BUFFER);
+        let bound_id = with_state(|state| {
+            let cfg = usize::try_from(handle)
+                .ok()
+                .and_then(|i| state.configs.get(i).cloned())?;
+            let id = NEXT_TEST_ID.fetch_add(1, Ordering::Relaxed);
+            state.bound.insert(
+                id,
+                BoundTestListener {
+                    owner: cfg.owner,
+                    pending: VecDeque::from(cfg.queued),
+                    closed: false,
+                    socket_buffer,
+                },
+            );
+            Some(id)
+        });
+        match bound_id {
+            Some(id) => {
+                let listener = BuriListener {
+                    handle: id,
+                    port: if port > 0 { port } else { 1 },
+                    handlers: 1,
+                };
+                // SAFETY: caller promises writable destination.
+                unsafe { out.write(listener) };
+                crate::BURI_OK
+            }
+            None => {
+                // SAFETY: caller promises writable destination.
+                unsafe { err.write(BuriServeError::of(&ServeErr::closed())) };
+                0
+            }
+        }
+    }
+
+    pub(super) unsafe fn listen_accept(
+        listener: i64,
+        out: *mut i64,
+        err: *mut BuriServeError,
+    ) -> i32 {
+        let conn = with_state(|state| {
+            let bound = state.bound.get_mut(&listener)?;
+            if bound.closed {
+                return None;
+            }
+            let (path, steps) = bound.pending.pop_front()?;
+            let owner = bound.owner;
+            let socket_buffer = bound.socket_buffer;
+            let id = NEXT_TEST_ID.fetch_add(1, Ordering::Relaxed);
+            state.conns.insert(
+                id,
+                PendingTestConn {
+                    owner,
+                    path,
+                    steps,
+                    socket_buffer,
+                },
+            );
+            Some(id)
+        });
+        match conn {
+            Some(id) => {
+                // SAFETY: caller promises writable destination.
+                unsafe { out.write(id) };
+                crate::BURI_OK
+            }
+            None => {
+                // SAFETY: caller promises writable destination.
+                unsafe { err.write(BuriServeError::of(&ServeErr::closed())) };
+                0
+            }
+        }
+    }
+
+    pub(super) unsafe fn listen_request(
+        connection: i64,
+        out: *mut BuriRequest,
+        err: *mut BuriServeError,
+    ) -> i32 {
+        let path = with_state(|state| state.conns.get(&connection).map(|c| c.path.clone()));
+        match path {
+            Some(target) => {
+                let headers = [
+                    (String::from("upgrade"), String::from("websocket")),
+                    (String::from("connection"), String::from("Upgrade")),
+                ];
+                let value = BuriRequest {
+                    method: 0,
+                    pad: [0; 7],
+                    url: str_of(&target),
+                    headers: list_of_headers(&headers),
+                    body: list_of_bytes(&[]),
+                    timeout_millis: 0,
+                };
+                // SAFETY: caller promises writable destination.
+                unsafe { out.write(value) };
+                crate::BURI_OK
+            }
+            None => {
+                // SAFETY: caller promises writable destination.
+                unsafe { err.write(BuriServeError::of(&ServeErr::closed())) };
+                0
+            }
+        }
+    }
+
+    pub(super) fn listen_respond(connection: i64) -> i32 {
+        with_state(|state| {
+            state.conns.remove(&connection);
+        });
+        crate::BURI_OK
+    }
+
+    pub(super) fn listen_close(listener: i64) {
+        with_state(|state| {
+            if let Some(bound) = state.bound.get_mut(&listener) {
+                bound.closed = true;
+            }
+            state.bound.remove(&listener);
+        });
+    }
+
+    pub(super) unsafe fn listen_upgrade(
+        connection: i64,
+        out: *mut i64,
+        err: *mut BuriServeError,
+    ) -> i32 {
+        let pending = with_state(|state| state.conns.remove(&connection));
+        let Some(conn) = pending else {
+            // SAFETY: caller promises writable destination.
+            unsafe {
+                err.write(BuriServeError::of(&ServeErr::new(
+                    ServeFail::Unsupported,
+                    super::NOT_AN_UPGRADE,
+                )))
+            };
+            return 0;
+        };
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let wire = MemoryWire::new(conn.steps, Arc::clone(&written), None);
+        let net_socket = sockets::adopt_memory(wire, Role::Server, BODY_LIMIT, conn.socket_buffer);
+        let test_socket = crate::testing::mint_wire_socket(
+            conn.owner,
+            Arc::new(MemorySocketHandle {
+                net_socket,
+                written,
+            }),
+        );
+        with_state(|state| {
+            state.sockets.insert(test_socket, net_socket);
+        });
+        // SAFETY: caller promises writable destination.
+        unsafe { out.write(test_socket) };
+        crate::BURI_OK
+    }
+
+    pub(super) unsafe fn listen_receive(
+        socket: i64,
+        out: *mut BuriReceived,
+        err: *mut BuriServeError,
+    ) -> i32 {
+        let net_socket = with_state(|state| state.sockets.get(&socket).copied());
+        let Some(ns) = net_socket else {
+            // SAFETY: caller promises writable destination.
+            unsafe { err.write(BuriServeError::of(&ServeErr::closed())) };
+            return 0;
+        };
+        match sockets::receive_memory(ns) {
+            Ok(event) => {
+                if event.frame == FRAME_CLOSED {
+                    with_state(|state| {
+                        state.sockets.remove(&socket);
+                    });
+                    crate::testing::close_wire_socket(socket, event.code);
+                }
+                let value = BuriReceived {
+                    frame: event.frame,
+                    pad: [0; 7],
+                    text: str_of(&event.text),
+                    data: list_of_bytes(&event.data),
+                    code: event.code,
+                };
+                // SAFETY: caller promises writable destination.
+                unsafe { out.write(value) };
+                crate::BURI_OK
+            }
+            Err(e) => {
+                with_state(|state| {
+                    state.sockets.remove(&socket);
+                });
+                crate::testing::close_wire_socket(socket, NO_CLOSE_FRAME);
+                // SAFETY: caller promises writable destination.
+                unsafe { err.write(BuriServeError::of(&e)) };
+                0
+            }
+        }
+    }
+}
+
+/// `TestSockets::diallingWire(steps)`.
+///
+/// # Safety
+/// `ptr` must address `len` live `WireStep` values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buri_rt_host_testing_sockets_dialling_wire(
+    sockets: i64,
+    ptr: *const u8,
+    len: u64,
+) -> i64 {
+    #[cfg(feature = "net")]
+    {
+        // SAFETY: forwarded.
+        let steps = unsafe { wire_testing::wire_steps_of(ptr, len) };
+        wire_testing::new_wire_client(sockets, steps)
+    }
+    #[cfg(not(feature = "net"))]
+    {
+        let _ = (sockets, ptr, len);
+        -1
+    }
+}
+
+/// `listen(sockets)` — creates a `TestListen` handle paired with `sockets`.
+#[unsafe(no_mangle)]
+pub extern "C" fn buri_rt_host_testing_listen_new(sockets: i64) -> i64 {
+    #[cfg(feature = "net")]
+    {
+        wire_testing::listen_new(sockets)
+    }
+    #[cfg(not(feature = "net"))]
+    {
+        let _ = sockets;
+        -1
+    }
+}
+
+/// `TestListen::acceptingWire(path, steps)`.
+///
+/// # Safety
+/// `path` and `steps` must be live views.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buri_rt_host_testing_listen_accepting_wire(
+    handle: i64,
+    _pbase: *mut u8,
+    pptr: *const u8,
+    plen: u64,
+    sptr: *const u8,
+    slen: u64,
+) -> i64 {
+    #[cfg(feature = "net")]
+    {
+        // SAFETY: forwarded.
+        let path = unsafe { crate::host::text(pptr, plen) };
+        // SAFETY: forwarded.
+        let steps = unsafe { wire_testing::wire_steps_of(sptr, slen) };
+        wire_testing::listen_accepting_wire(handle, path, steps)
+    }
+    #[cfg(not(feature = "net"))]
+    {
+        let _ = (handle, pptr, plen, sptr, slen);
+        -1
+    }
+}
+
+/// `TestListen::listenBind`.
+///
+/// # Safety
+/// `plan` must be a live `[Serve]` list; out-pointers writable and aligned.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buri_rt_host_testing_listen_wire_bind(
+    handle: i64,
+    port: i64,
+    pptr: *const u8,
+    plen: u64,
+    out: *mut BuriListener,
+    err: *mut BuriServeError,
+) -> i32 {
+    #[cfg(feature = "net")]
+    {
+        // SAFETY: forwarded.
+        unsafe { wire_testing::listen_bind(handle, port, pptr, plen, out, err) }
+    }
+    #[cfg(not(feature = "net"))]
+    {
+        let _ = (handle, port, pptr, plen, out);
+        // SAFETY: caller promises writable destination.
+        unsafe {
+            err.write(BuriServeError::of(&ServeErr::new(
+                ServeFail::Unsupported,
+                WEB_SOCKET_CLIENT_OFF,
+            )))
+        };
+        0
+    }
+}
+
+/// `TestListen::listenAccept`.
+///
+/// # Safety
+/// Out-pointers must be writable and aligned.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buri_rt_host_testing_listen_wire_accept(
+    _handle: i64,
+    listener: i64,
+    out: *mut i64,
+    err: *mut BuriServeError,
+) -> i32 {
+    #[cfg(feature = "net")]
+    {
+        // SAFETY: forwarded.
+        unsafe { wire_testing::listen_accept(listener, out, err) }
+    }
+    #[cfg(not(feature = "net"))]
+    {
+        let _ = (listener, out);
+        // SAFETY: caller promises writable destination.
+        unsafe { err.write(BuriServeError::of(&ServeErr::closed())) };
+        0
+    }
+}
+
+/// `TestListen::listenRequest`.
+///
+/// # Safety
+/// Out-pointers must be writable and aligned.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buri_rt_host_testing_listen_wire_request(
+    _handle: i64,
+    connection: i64,
+    out: *mut BuriRequest,
+    err: *mut BuriServeError,
+) -> i32 {
+    #[cfg(feature = "net")]
+    {
+        // SAFETY: forwarded.
+        unsafe { wire_testing::listen_request(connection, out, err) }
+    }
+    #[cfg(not(feature = "net"))]
+    {
+        let _ = (connection, out);
+        // SAFETY: caller promises writable destination.
+        unsafe { err.write(BuriServeError::of(&ServeErr::closed())) };
+        0
+    }
+}
+
+/// `TestListen::listenRespond`.
+///
+/// # Safety
+/// Out-pointer must be writable and aligned.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buri_rt_host_testing_listen_wire_respond(
+    _handle: i64,
+    connection: i64,
+    _err: *mut BuriServeError,
+) -> i32 {
+    #[cfg(feature = "net")]
+    {
+        wire_testing::listen_respond(connection)
+    }
+    #[cfg(not(feature = "net"))]
+    {
+        let _ = connection;
+        crate::BURI_OK
+    }
+}
+
+/// `TestListen::listenClose`.
+#[unsafe(no_mangle)]
+pub extern "C" fn buri_rt_host_testing_listen_wire_close(_handle: i64, listener: i64) {
+    #[cfg(feature = "net")]
+    {
+        wire_testing::listen_close(listener);
+    }
+    #[cfg(not(feature = "net"))]
+    {
+        let _ = listener;
+    }
+}
+
+/// `TestListen::listenUpgrade`.
+///
+/// # Safety
+/// Out-pointers must be writable and aligned.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buri_rt_host_testing_listen_wire_upgrade(
+    _handle: i64,
+    connection: i64,
+    out: *mut i64,
+    err: *mut BuriServeError,
+) -> i32 {
+    #[cfg(feature = "net")]
+    {
+        // SAFETY: forwarded.
+        unsafe { wire_testing::listen_upgrade(connection, out, err) }
+    }
+    #[cfg(not(feature = "net"))]
+    {
+        let _ = (connection, out);
+        // SAFETY: caller promises writable destination.
+        unsafe { err.write(BuriServeError::of(&ServeErr::closed())) };
+        0
+    }
+}
+
+/// `TestListen::listenReceive`.
+///
+/// # Safety
+/// Out-pointers must be writable and aligned.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buri_rt_host_testing_listen_wire_receive(
+    _handle: i64,
+    socket: i64,
+    out: *mut BuriReceived,
+    err: *mut BuriServeError,
+) -> i32 {
+    #[cfg(feature = "net")]
+    {
+        // SAFETY: forwarded.
+        unsafe { wire_testing::listen_receive(socket, out, err) }
+    }
+    #[cfg(not(feature = "net"))]
+    {
+        let _ = (socket, out);
+        // SAFETY: caller promises writable destination.
+        unsafe { err.write(BuriServeError::of(&ServeErr::closed())) };
+        0
+    }
 }
 
 /// Run one blocking step inside the reactor's context where there is one, and
@@ -8476,5 +9570,83 @@ mod tests {
             tls_at_plaintext.detail
         );
         hanging_up.join().expect("the plaintext listener finished");
+    }
+
+    #[cfg(feature = "net")]
+    #[test]
+    fn memory_wire_retains_unread_tail_across_short_reads() {
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let mut wire = MemoryWire::new(
+            vec![
+                WireStep::Chunk(vec![1, 2, 3, 4, 5]),
+                WireStep::Chunk(vec![]),
+                WireStep::Chunk(vec![6, 7]),
+                WireStep::Fail(WireError::ConnectionReset),
+                WireStep::Eof,
+            ],
+            Arc::clone(&written),
+            None,
+        );
+        let mut buf = [0u8; 2];
+        assert_eq!(wire.read(&mut buf).expect("first short read"), 2);
+        assert_eq!(buf, [1, 2]);
+        assert_eq!(wire.read(&mut buf).expect("second short read"), 2);
+        assert_eq!(buf, [3, 4]);
+        assert_eq!(wire.read(&mut buf).expect("tail of first chunk"), 1);
+        assert_eq!(buf[0], 5);
+        assert_eq!(wire.read(&mut buf).expect("second non-empty chunk"), 2);
+        assert_eq!(buf, [6, 7]);
+        let err = wire.read(&mut buf).expect_err("injected reset");
+        assert_eq!(err.kind(), std::io::ErrorKind::ConnectionReset);
+        assert_eq!(wire.read(&mut buf).expect("eof step"), 0);
+        assert_eq!(wire.read(&mut buf).expect("drained queue"), 0);
+    }
+
+    #[cfg(feature = "net")]
+    #[test]
+    fn mask_rewriter_produces_identical_masked_frames_for_same_seed() {
+        // Two client frames carrying the same payload "hi" masked with two
+        // different random keys.
+        let frame_a = [
+            0x81u8,
+            0x82,
+            0x11,
+            0x22,
+            0x33,
+            0x44,
+            b'h' ^ 0x11,
+            b'i' ^ 0x22,
+        ];
+        let frame_b = [
+            0x81u8,
+            0x82,
+            0xaa,
+            0xbb,
+            0xcc,
+            0xdd,
+            b'h' ^ 0xaa,
+            b'i' ^ 0xbb,
+        ];
+
+        let mut out_a = Vec::new();
+        let mut rw_a = MaskRewriter::new(42);
+        // Feed byte-by-byte to exercise split writes across header, mask key, and payload.
+        for byte in &frame_a {
+            rw_a.push(std::slice::from_ref(byte), &mut out_a);
+        }
+
+        let mut out_b = Vec::new();
+        let mut rw_b = MaskRewriter::new(42);
+        rw_b.push(&frame_b, &mut out_b);
+
+        assert_eq!(out_a, out_b);
+        // Unmasking out_a with its rewritten key yields the original payload "hi".
+        let key = &out_a[2..6];
+        let payload: Vec<u8> = out_a[6..]
+            .iter()
+            .enumerate()
+            .map(|(i, b)| b ^ key[i & 3])
+            .collect();
+        assert_eq!(payload, b"hi");
     }
 }

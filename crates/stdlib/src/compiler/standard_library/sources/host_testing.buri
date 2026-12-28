@@ -35,11 +35,11 @@ from "platform/effect" import {
 
 from "platform/effect/testing/world" export {
     Address, address, appendFile, copyFile, elapse, fetch, fileExists, fs, FsCall,
-    FsFault, Headless, headless, makeDir, metadata, net, NetCall, NetFault, Observer,
-    observer, readDir, readFile, readFileBytes, readRange, realPath, removeDir,
-    removeFile, renameFile, sockets, spawn, SpawnCall, spawned, syncFile,
-    TestFileSystem, TestNetwork, TestSockets, TestSpawn, TestWebSocketClient, writeFile,
-    writeFileBytes,
+    FsFault, Headless, headless, listen, makeDir, metadata, net, NetCall, NetFault,
+    Observer, observer, readDir, readFile, readFileBytes, readRange, realPath,
+    removeDir, removeFile, renameFile, sockets, spawn, SpawnCall, spawned, syncFile,
+    TestFileSystem, TestListen, TestNetwork, TestSockets, TestSpawn,
+    TestWebSocketClient, WireError, WireStep, writeFile, writeFileBytes,
 };
 
 // --- Allocator --------------------------------------------------------------------
