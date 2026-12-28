@@ -6639,6 +6639,13 @@ export fn preservesLengths<C: Allocator>(ctx: C, xs: [Int]): Int
     let _ = mapped.at(0);
     xs.at(0)
 }
+
+export fn optIfIsSome(b: Bool, a: Option<Int>, c: Option<Int>): Int
+    requires ((if (b) { a } else { c }).isSome())
+    ensures (return == 0)
+{
+    0
+}
 "#,
     );
 
