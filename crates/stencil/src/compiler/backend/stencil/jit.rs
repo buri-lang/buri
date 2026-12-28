@@ -185,12 +185,9 @@ impl Bind {
 /// `Fit::fits` let `v` in, so a multiple of `scale` is below 4096 times it,
 /// and any other `v` is below 256 in a load or store, whose unscaled form
 /// (`ldur`/`stur`) has bit 24 clear, and bits 21 and 11:10 too.
+#[inline]
 fn lo12_word(w: u32, v: u32, scale: u32) -> u32 {
-    if v.is_multiple_of(scale) {
-        (w & !(0xfff << 10)) | ((v / scale) << 10)
-    } else {
-        (w & !(1 << 24 | 0xfff << 10)) | (v << 12)
-    }
+    buri_kernel::stencil_patch::lo12_word(w, v, scale)
 }
 
 /// [`Jit::emit_key`]'s compiler bug: no stencil `key` in `lib`.
@@ -2976,26 +2973,7 @@ impl<'a> Jit<'a> {
         // both the `lea` and the `mov` this rewrites.
         let rex = self.region.byte_at(start, 0);
         let modrm = self.region.byte_at(start, 2);
-        let rd = ((u32::from(rex) & 4) << 1) | ((u32::from(modrm) >> 3) & 7);
-        let mut out: Vec<u8> = Vec::with_capacity(7);
-        if v < 0x8000_0000 {
-            out.push(0x48 | ((rd >> 3) & 1) as u8);
-            out.push(0xc7);
-            out.push(0xc0 | (rd & 7) as u8);
-            out.extend_from_slice(&v.to_le_bytes());
-        } else {
-            if rd >= 8 {
-                out.push(0x41);
-            }
-            out.push(0xb8 + (rd & 7) as u8);
-            out.extend_from_slice(&v.to_le_bytes());
-            // `66 90` and `90` are the canonical two- and one-byte nops.
-            if out.len() == 5 {
-                out.push(0x66);
-            }
-            out.push(0x90);
-        }
-        debug_assert_eq!(out.len(), 7);
+        let out = buri_kernel::stencil_patch::patch_x86_imm64_at(rex, modrm, v);
         self.region.set_bytes(start, &out);
     }
 
@@ -3016,7 +2994,7 @@ impl<'a> Jit<'a> {
         );
         let old = self.region.word_at(at);
         self.region
-            .set_word(at, (old & 0xfc00_0000) | (w as u32 & 0x03ff_ffff));
+            .set_word(at, buri_kernel::asm_arm64::patch_uncond26(old, w));
     }
 
     /// The `imm19` of a `b.cc`/`cbz`/`cbnz` the cond fold made a hole: ±1 MiB.
@@ -3039,7 +3017,7 @@ impl<'a> Jit<'a> {
         }
         let old = self.region.word_at(at);
         self.region
-            .set_word(at, (old & 0xff00_001f) | (((w as u32) & 0x7ffff) << 5));
+            .set_word(at, buri_kernel::asm_arm64::patch_cond19(old, w));
     }
 
     /// A `rel32`, measured from the end of its instruction — which is the four
@@ -3050,11 +3028,9 @@ impl<'a> Jit<'a> {
     /// of it is not a section a linker would accept either.
     fn patch_rel32(&mut self, at: u64, target: u64) {
         let d = target as i64 - (at as i64 + 4);
-        assert!(
-            (i64::from(i32::MIN)..=i64::from(i32::MAX)).contains(&d),
-            "rel32 out of range: {d} bytes"
-        );
-        self.region.set_word(at, d as i32 as u32);
+        let word = buri_kernel::stencil_patch::patch_x86_rel32_at(at, target);
+        assert!(word.is_some(), "rel32 out of range: {d} bytes");
+        self.region.set_word(at, word.unwrap_or(d as i32 as u32));
     }
 
     /// `adrp Xd, sym@PAGE` + `add Xd, Xd, sym@PAGEOFF` → `movz Xd, #lo` +
@@ -3062,21 +3038,24 @@ impl<'a> Jit<'a> {
     fn patch_imm32(&mut self, adrp: u64, add: u64, v: u32) {
         let wa = self.region.word_at(adrp);
         let wb = self.region.word_at(add);
-        let rd = wa & 0x1f;
-        debug_assert_eq!(wb & 0x1f, rd);
-        self.region
-            .set_word(adrp, 0xd280_0000 | ((v & 0xffff) << 5) | rd);
-        self.region
-            .set_word(add, 0xf2a0_0000 | (((v >> 16) & 0xffff) << 5) | rd);
+        debug_assert_eq!(wb & 0x1f, wa & 0x1f);
+        self.region.set_word(
+            adrp,
+            buri_kernel::stencil_patch::patch_arm64_movz_imm16(wa, v),
+        );
+        self.region.set_word(
+            add,
+            buri_kernel::stencil_patch::patch_arm64_movk_hi16(wa, v >> 16),
+        );
     }
 
     /// The one `movz` a narrow twin keeps of a pair: `v` is under 1 << 16, as
     /// `Jit::emit` checked before copying the twin.
     fn patch_movz(&mut self, at: u64, v: u32) {
         debug_assert!(v >> 16 == 0);
-        let rd = self.region.word_at(at) & 0x1f;
+        let w = self.region.word_at(at);
         self.region
-            .set_word(at, 0xd280_0000 | ((v & 0xffff) << 5) | rd);
+            .set_word(at, buri_kernel::stencil_patch::patch_arm64_movz_imm16(w, v));
     }
 
     /// The `imm12` field of a load or store the library builder folded the hole
@@ -3087,7 +3066,10 @@ impl<'a> Jit<'a> {
     /// bits 21 and 11:10 too.
     fn patch_lo12(&mut self, at: u64, v: u32, scale: u32) {
         let w = self.region.word_at(at);
-        self.region.set_word(at, lo12_word(w, v, scale));
+        self.region.set_word(
+            at,
+            buri_kernel::stencil_patch::patch_arm64_ldr_str_lo12(w, v, scale),
+        );
     }
 
     /// A call to a function, as the relocation it is.

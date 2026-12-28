@@ -64,6 +64,10 @@ import BuriKernel.Verification.PureRyuSpec
 import BuriKernel.Verification.PureRyuProofs
 import BuriKernel.Verification.ProcessSignalSpec
 import BuriKernel.Verification.ProcessSignalProofs
+import BuriKernel.Verification.AsmX8664Spec
+import BuriKernel.Verification.AsmX8664Proofs
+import BuriKernel.Verification.StencilPatchSpec
+import BuriKernel.Verification.StencilPatchProofs
 
 /-!
 # Proof Obligations for `buri-kernel`

@@ -250,3 +250,17 @@ to verify that every exported theorem depends only on Lean's standard axioms
 #print axioms BuriKernel.Verification.ProcessSignal.process_signal_spawn_pid_zero_guard
 #print axioms BuriKernel.Verification.ProcessSignal.process_signal_exactly_once_delivery
 #print axioms BuriKernel.Verification.ProcessSignal.wait_exit_code_sound
+
+-- x86-64 REX/ModRM/rel32 and checked ARM64 branch encoder kernel (P0-05)
+#print axioms BuriKernel.Verification.AsmX8664.encode_rex_modrm_recovers_regs
+#print axioms BuriKernel.Verification.AsmX8664.encode_rel32_roundtrip
+#print axioms BuriKernel.Verification.AsmX8664.encode_arm64_bl_roundtrip
+#print axioms BuriKernel.Verification.AsmX8664.encode_arm64_cbz_cbnz_roundtrip
+
+-- Stencil ARM64 & x86-64 bitfield patcher kernel (P0-11)
+#print axioms BuriKernel.Verification.StencilPatch.lo12_word_preserves_opcode_and_recovers_offset
+#print axioms BuriKernel.Verification.StencilPatch.patch_arm64_add_lo12_preserves_opcode_and_recovers_offset
+#print axioms BuriKernel.Verification.StencilPatch.patch_arm64_movz_preserves_opcode
+#print axioms BuriKernel.Verification.StencilPatch.patch_arm64_movk_hi16_preserves_opcode
+#print axioms BuriKernel.Verification.StencilPatch.patch_x86_rel32_at_sound
+#print axioms BuriKernel.Verification.StencilPatch.patch_x86_imm64_at_recovers_reg_and_imm32
