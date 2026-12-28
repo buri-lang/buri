@@ -6904,3 +6904,114 @@ export fn oddDown(n: Int): Int
         String::from_utf8_lossy(&out_ok.stderr)
     );
 }
+
+#[test]
+fn verify_statemachine_explore_implementation_and_executability_classification() {
+    let s = Scratch::new("statemachine-explore-impl");
+    s.write(
+        "lib/m/BUILD.buri",
+        "library {\n    test {\n        sources: [\"test/cursor.buri\"]\n    }\n}\n",
+    );
+    s.write(
+        "lib/m/lib.buri",
+        r#"derive Equal for Cursor;
+export struct Cursor {
+    export committed: Int,
+    export applied: Int,
+    invariant (0 <= self.applied && self.applied <= self.committed),
+    transition (self.committed >= old(self.committed)),
+    transition (self.applied >= old(self.applied)),
+}
+
+export enum Action {
+    Commit,
+    Apply,
+}
+
+export fn step(c: Cursor, action: Action): Cursor {
+    match (action) {
+        .Commit => if (c.committed < 3) {
+            Cursor { committed: c.committed + 1, applied: c.applied }
+        } else {
+            c
+        },
+        .Apply => if (c.applied < c.committed) {
+            Cursor { committed: c.committed, applied: c.applied + 1 }
+        } else {
+            c
+        },
+    }
+}
+
+export fn allNonNeg(xs: [Int]): Int
+    requires (forall (i: Int) (0 <= i && i < xs.length() => xs.at(i) >= 0))
+    ensures proofOnlyQuant (forall (i: Int) (0 <= i && i < xs.length() => xs.at(i) >= 0))
+{
+    0
+}
+"#,
+    );
+    s.write(
+        "lib/m/test/cursor.buri",
+        r#"from "core/testing/assert" import * as assert;
+from "core/testing/statemachine" import * as statemachine;
+from "core/testing/statemachine" import { ImplementationSpec };
+from "platform/effect" import { Allocator };
+from "platform/effect/testing" import { alloc };
+from "//lib/m" import { Action, Cursor, step };
+
+test "cursor exploration checks invariants and transitions" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let res = statemachine.exploreImplementation(ctx, ImplementationSpec {
+        initial: Cursor { committed: 0, applied: 0 },
+        step: fn(_c, s, a) => step(s, a),
+        actions: fn(_c, _s) => [Action.Commit, Action.Apply],
+        stateKey: fn(_c, s) => (s.committed, s.applied),
+        maxStates: 50,
+        maxDepth: 10,
+        invariants: [("bounds", fn(s) => 0 <= s.applied && s.applied <= s.committed)],
+        transitions: [("monotonic", fn(oldS, newS) => newS.committed >= oldS.committed && newS.applied >= oldS.applied)],
+        skippedProofOnly: ["allNonNeg::ensures::proofOnlyQuant"],
+    });
+    assert.isTrue(res.summary.statesExplored > 0);
+    assert.isFalse(res.summary.hitStateLimit);
+    assert.equal(res.skippedProofOnly.length(), 1);
+}
+"#,
+    );
+
+    let out_v = s.buri(&["verify", "--json", "//lib/m"]);
+    assert!(
+        out_v.status.success(),
+        "expected verify --json to pass:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out_v.stdout),
+        String::from_utf8_lossy(&out_v.stderr),
+    );
+    let stdout_v = String::from_utf8_lossy(&out_v.stdout);
+    assert!(
+        stdout_v.contains("\"executability\":\"executable\"")
+            && stdout_v.contains("\"executability\":\"proof_only\""),
+        "expected executable and proof_only classifications in JSON, got:\n{stdout_v}"
+    );
+
+    let out_t = s.buri(&["test", "//lib/m"]);
+    assert!(
+        out_t.status.success(),
+        "expected statemachine exploreImplementation test to pass:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out_t.stdout),
+        String::from_utf8_lossy(&out_t.stderr),
+    );
+
+    // Compile error under `--json` still prints diagnostics to stderr.
+    let s_err = Scratch::new("verify-json-compile-error");
+    s_err.write("lib/m/BUILD.buri", "library {}\n");
+    s_err.write("lib/m/lib.buri", "export fn bad(): Int { \"oops\" }\n");
+    let out_err = s_err.buri(&["verify", "--json", "//lib/m"]);
+    assert!(!out_err.status.success(), "expected compile error to fail");
+    assert!(
+        !String::from_utf8_lossy(&out_err.stderr).is_empty(),
+        "expected diagnostic on stderr under --json"
+    );
+}

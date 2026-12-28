@@ -195,6 +195,7 @@ fn proved_obligations_for(checked: &Checked, fid: FnId) -> Vec<ObligationRecord>
                 label,
                 engine: "native",
                 status: ObligationStatus::Proved,
+                executability: crate::extract::classify_executability(checked, &ens.expr),
                 span: ens.span,
                 counterexample: None,
             });
@@ -207,6 +208,7 @@ fn proved_obligations_for(checked: &Checked, fid: FnId) -> Vec<ObligationRecord>
                 label,
                 engine: "native",
                 status: ObligationStatus::Proved,
+                executability: crate::report::Executability::Executable,
                 span: rec.span,
                 counterexample: None,
             });
@@ -219,6 +221,7 @@ fn proved_obligations_for(checked: &Checked, fid: FnId) -> Vec<ObligationRecord>
             label: "1".to_string(),
             engine: "native",
             status: ObligationStatus::Proved,
+            executability: crate::report::Executability::Executable,
             span: fn_info.span,
             counterexample: None,
         });
