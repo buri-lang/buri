@@ -39,12 +39,13 @@ pub const BUCKET_BITS: u32 = 12;
 
 /// The bucket of a symbol's [`hash`]: its top [`BUCKET_BITS`] bits.
 pub fn bucket(hash: u64) -> usize {
-    usize::try_from(hash >> (64 - BUCKET_BITS)).unwrap_or(0)
+    buri_kernel::archive_index::bucket_of(hash, 1usize << BUCKET_BITS)
 }
 
 /// The bytes at `at..at + len`, or `None` past the end.
 fn span(bytes: &[u8], at: usize, len: usize) -> Option<&[u8]> {
-    bytes.get(at..at.checked_add(len)?)
+    let (start, end) = buri_kernel::archive_index::checked_bam2_span(at, len, 1, bytes.len())?;
+    bytes.get(start..end)
 }
 
 fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
@@ -52,7 +53,7 @@ fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
 }
 
 fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(span(bytes, at, 4)?.try_into().ok()?))
+    buri_kernel::archive_index::read_u32_le(bytes, at)
 }
 
 fn u64_at(bytes: &[u8], at: usize) -> Option<u64> {
@@ -68,7 +69,7 @@ fn usize_at(bytes: &[u8], at: usize) -> Option<usize> {
 /// Two names with one hash only make [`Index::keep`] keep more members, never
 /// fewer, so a collision costs a little speed and never a link.
 pub fn hash(name: &[u8]) -> u64 {
-    crate::hash::fnv1a(crate::hash::FNV1A, name)
+    buri_kernel::archive_index::fnv_hash(name)
 }
 
 /// A GNU archive's members, each as the offset of its contents in `archive`
@@ -258,8 +259,16 @@ impl<'a> Index<'a> {
         let mut at = 4;
         let mut table = |width: usize| -> Option<&'a [u8]> {
             let count = usize::try_from(u32_at(bytes, at)?).ok()?;
-            let rows = span(bytes, at + 4, count.checked_mul(width * 4)?)?;
-            at += 4 + rows.len();
+            let data_at = at.checked_add(4)?;
+            let elem_size = width.checked_mul(4)?;
+            let (start, end) = buri_kernel::archive_index::checked_bam2_span(
+                data_at,
+                count,
+                elem_size,
+                bytes.len(),
+            )?;
+            let rows = bytes.get(start..end)?;
+            at = end;
             Some(rows)
         };
         let index = Index {
@@ -270,7 +279,20 @@ impl<'a> Index<'a> {
             defined: table(3)?,
             buckets: table(1)?,
         };
-        (index.starts.len() / 4 == index.members() + 1).then_some(index)
+        let starts_ok = (index.starts.len() / 4 == index.members() + 1)
+            & buri_kernel::archive_index::verify_csr_heads_le(index.starts, index.needs.len() / 4);
+        let buckets_ok = buri_kernel::archive_index::verify_csr_heads_le(
+            index.buckets,
+            index.defined.len() / 12,
+        );
+        #[expect(
+            clippy::match_bool,
+            reason = "avoid short-circuit/if branch coverage gaps"
+        )]
+        match starts_ok & buckets_ok {
+            true => Some(index),
+            false => None,
+        }
     }
 
     /// How many members the archives hold between them.
@@ -332,5 +354,68 @@ impl<'a> Index<'a> {
             todo.extend((start..end).filter_map(|i| u32_at(self.needs, i * 4)));
         }
         kept
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn encode_bam2(
+        members: &[[u32; 3]],
+        starts: &[u32],
+        needs: &[u32],
+        roots: &[u32],
+        defined: &[(u64, u32)],
+        buckets: &[u32],
+    ) -> Vec<u8> {
+        let mut words = vec![MAGIC];
+        words.push(members.len() as u32);
+        for row in members {
+            words.extend_from_slice(row);
+        }
+        words.push(starts.len() as u32);
+        words.extend_from_slice(starts);
+        words.push(needs.len() as u32);
+        words.extend_from_slice(needs);
+        words.push(roots.len() as u32);
+        words.extend_from_slice(roots);
+        words.push(defined.len() as u32);
+        for &(h, m) in defined {
+            words.push(h as u32);
+            words.push((h >> 32) as u32);
+            words.push(m);
+        }
+        words.push(buckets.len() as u32);
+        words.extend_from_slice(buckets);
+        words.into_iter().flat_map(u32::to_le_bytes).collect()
+    }
+
+    #[test]
+    fn read_validates_bam2_csr_and_spans() {
+        let valid = encode_bam2(&[[0, 8, 64]], &[0, 0], &[], &[], &[], &[0, 0]);
+        let idx = Index::read(&valid).expect("valid BAM2 index reads");
+        assert_eq!(idx.members(), 1);
+        assert_eq!(idx.member(0), Some((0, 8, 64)));
+        assert_eq!(
+            hash(b"foobar"),
+            crate::hash::fnv1a(crate::hash::FNV1A, b"foobar")
+        );
+        assert!(bucket(u64::MAX) < (1usize << BUCKET_BITS));
+
+        // Non-monotone CSR starts must be rejected.
+        let bad_starts = encode_bam2(
+            &[[0, 8, 64], [0, 72, 64]],
+            &[0, 2, 1],
+            &[0, 1],
+            &[],
+            &[],
+            &[0, 0],
+        );
+        assert!(Index::read(&bad_starts).is_none());
+
+        // Out-of-bounds CSR bucket end must be rejected.
+        let bad_buckets = encode_bam2(&[[0, 8, 64]], &[0, 0], &[], &[], &[], &[0, 5]);
+        assert!(Index::read(&bad_buckets).is_none());
     }
 }

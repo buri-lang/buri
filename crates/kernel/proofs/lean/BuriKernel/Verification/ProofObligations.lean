@@ -82,6 +82,10 @@ import BuriKernel.Verification.BuildImageSpec
 import BuriKernel.Verification.BuildImageProofs
 import BuriKernel.Verification.TapiScanSpec
 import BuriKernel.Verification.TapiScanProofs
+import BuriKernel.Verification.ArchiveIndexSpec
+import BuriKernel.Verification.ArchiveIndexProofs
+import BuriKernel.Verification.BuildGuardsSpec
+import BuriKernel.Verification.BuildGuardsProofs
 
 /-!
 # Proof Obligations for `buri-kernel`

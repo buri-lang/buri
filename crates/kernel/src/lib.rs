@@ -2,8 +2,10 @@
 
 //! Pure, zero-dependency verification kernels extracted to Lean 4 via Hax.
 
+pub mod archive_index;
 pub mod asm_arm64;
 pub mod asm_x86_64;
+pub mod build_guards;
 pub mod build_image;
 pub mod cert;
 pub mod cli_args;
