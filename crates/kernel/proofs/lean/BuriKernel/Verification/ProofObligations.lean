@@ -90,6 +90,8 @@ import BuriKernel.Verification.BuildGuardsSpec
 import BuriKernel.Verification.BuildGuardsProofs
 import BuriKernel.Verification.VerifyCoreSpec
 import BuriKernel.Verification.VerifyCoreProofs
+import BuriKernel.Verification.LoopBoundsSpec
+import BuriKernel.Verification.LoopBoundsProofs
 
 /-!
 # Proof Obligations for `buri-kernel`

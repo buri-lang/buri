@@ -75,6 +75,10 @@ use crate::compiler::semantics::typed::Magnitude;
 use crate::compiler::semantics::types::{FuncIdx, Prim, Scalar};
 use crate::diagnostics::Invariant;
 use crate::hash::{Map, Set};
+use buri_kernel::loop_bounds::{
+    self, DEFERRED_PRODUCT_LIMIT as PRODUCT, DEFERRED_START_LIMIT as START,
+    DEFERRED_TERM_LIMIT as TERM, I64_MAX as MAX, I64_MIN as MIN,
+};
 
 /// What a call in a loop is to the copy.
 pub(super) enum Callee<'p> {
@@ -255,17 +259,6 @@ fn wrapping(op: ir::BinOp) -> ir::BinOp {
         other => other,
     }
 }
-
-const MAX: i128 = i64::MAX as i128;
-const MIN: i128 = i64::MIN as i128;
-/// A sum's terms stay below this in size.
-const TERM: i128 = 1 << 32;
-/// A sum's start stays below this in size.
-const START: i128 = 1 << 62;
-/// Both sides of a product of two ranges stay below this in size.
-const PRODUCT: i128 = 1 << 31;
-/// Fewer than this many sums run, over every trip.
-const SUMS: i128 = 1 << 30;
 
 /// Where a value a step reads lies, as the copy's way out learns it.
 #[derive(Clone, Copy)]
@@ -481,8 +474,10 @@ impl<'c> Loops<'c> {
     /// when guarded by a direct IR bounds check so speculative wrapping can
     /// never read out of bounds.
     fn pure(&self, body: &Set<usize>, counter: ir::ValueId) -> bool {
-        let safe_divisor =
-            |v: &ir::ValueId| self.constant(*v).is_some_and(|c| !(-1..=0).contains(&c));
+        let safe_divisor = |v: &ir::ValueId| {
+            self.constant(*v)
+                .is_some_and(loop_bounds::is_safe_i64_divisor)
+        };
         let pure_in = |b: usize, inst: &ir::Inst| match inst {
             ir::Inst::Const { .. }
             | ir::Inst::GetField { .. }
@@ -1071,7 +1066,7 @@ impl<'c> Loops<'c> {
             let big = out.beyond(*p, START);
             test.flag(&mut out, big, None);
         }
-        if let Some(most) = SUMS.checked_div(plan.sums.len() as i128) {
+        if let Some(most) = loop_bounds::deferred_max_trips_for_sums(plan.sums.len() as u64) {
             let most = out.int(most);
             let long = out.binary(ir::BinOp::Ge, Prim::I64, state.trips, most);
             test.flag(&mut out, long, None);
@@ -1374,7 +1369,7 @@ impl Out<'_> {
             }
             // Outside the range whose products by the constant fit.
             _ => {
-                let (low, high) = fits(cv.unwrap_or(1));
+                let (low, high) = loop_bounds::fits_mul_i64_bounds(cv.unwrap_or(1));
                 let low = self.int(low);
                 let high = self.int(high);
                 let under = self.binary(ir::BinOp::Lt, Prim::I64, e, low);
@@ -1386,29 +1381,17 @@ impl Out<'_> {
     }
 }
 
-/// The values `x` for which `x * c` fits in `Int`.
-fn fits(c: i128) -> (i128, i128) {
-    let d = c.unsigned_abs().max(1) as i128;
-    let (top, bottom) = match c < 0 {
-        true => (-MIN, -MAX),
-        false => (MAX, MIN),
-    };
-    let high = top.div_euclid(d).min(MAX);
-    let low = bottom.wrapping_neg().div_euclid(d).wrapping_neg().max(MIN);
-    (low, high)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// **A product by a constant fits exactly inside the range `fits`
+    /// **A product by a constant fits exactly inside the range `fits_mul_i64_bounds`
     /// answers**, at both its ends, for constants of either sign. An end
     /// that is `Int`'s own has no `Int` past it to check.
     #[test]
     fn products_fit_exactly_inside_their_range() {
         for c in [-7i128, -3, -2, -1, 1, 2, 3, 7, 1 << 40] {
-            let (low, high) = fits(c);
+            let (low, high) = loop_bounds::fits_mul_i64_bounds(c);
             let ints = [
                 (low, true),
                 (high, true),
@@ -1420,6 +1403,6 @@ mod tests {
                 assert_eq!((MIN..=MAX).contains(&p), fit, "{x} * {c}");
             }
         }
-        assert_eq!(fits(0), (MIN, MAX));
+        assert_eq!(loop_bounds::fits_mul_i64_bounds(0), (MIN, MAX));
     }
 }
