@@ -6430,4 +6430,17 @@ export fn badIndex(xs: [Int]): Int {
         !out2.status.success(),
         "expected duplicate decreases to fail"
     );
+
+    // Stray identifier after a contract clause exits `fn_contracts` cleanly.
+    let s3 = Scratch::new("stray-ident-after-contract");
+    s3.write("lib/m/BUILD.buri", "library {}\n");
+    s3.write(
+        "lib/m/lib.buri",
+        "export fn bad(n: Int): Int\n    requires (n >= 0)\n    bogus\n{\n    0\n}\n",
+    );
+    let out3 = s3.buri(&["verify", "//lib/m"]);
+    assert!(
+        !out3.status.success(),
+        "expected stray identifier after contract to fail"
+    );
 }
