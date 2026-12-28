@@ -11,6 +11,7 @@ mod domain;
 mod extract;
 mod refinement;
 pub mod report;
+mod smt;
 
 use std::collections::{HashMap, HashSet};
 

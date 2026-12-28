@@ -1348,7 +1348,7 @@ impl<'a> FnVerifier<'a> {
                         if let Some(opt_payload) = self.known_option_payload(&scrut_t, ps) {
                             for arm in arms {
                                 if arm.guard.is_some() {
-                                    continue;
+                                    break;
                                 }
                                 match (&arm.pattern.kind, &opt_payload) {
                                     (PatKind::Variant { variant, .. }, None)
@@ -3209,6 +3209,11 @@ impl<'a> FnVerifier<'a> {
                         }
                         _ => self.fresh_var(),
                     }
+                } else if self.is_array_fn(callee, "map")
+                    || self.is_array_fn(callee, "sort")
+                    || self.is_array_fn(callee, "reverse")
+                {
+                    self.fresh_var()
                 } else if self.is_set_fn(callee, "empty") {
                     let s = self.app(AppKey::SetEmpty, vec![]);
                     ps.set_defs.entry(s.clone()).or_insert(SetDef::Empty);
@@ -3478,6 +3483,15 @@ impl<'a> FnVerifier<'a> {
                     (self.is_array_fn(callee, "push"), arg_terms.as_slice())
                 {
                     self.record_list_push(arr.clone(), item.clone(), res.clone(), ps);
+                } else if self.is_array_fn(callee, "map")
+                    || self.is_array_fn(callee, "sort")
+                    || self.is_array_fn(callee, "reverse")
+                {
+                    for arr in arg_terms.iter().take(1) {
+                        let arr_len = self.app(AppKey::ArrayLen, vec![arr.clone()]);
+                        let res_len = self.app(AppKey::ArrayLen, vec![res.clone()]);
+                        self.assume_eq_with_propagation(res_len, arr_len, ps);
+                    }
                 }
                 self.assume_struct_invariants(&expr.ty, &res, ps);
                 res
@@ -4573,6 +4587,17 @@ pub fn verify_fn(
             for req in &fc.requires {
                 v.assume_bool(&req.expr, true, &csub, &mut ps);
             }
+            if let Some(first_req) = fc.requires.first() {
+                if ps.state.is_contradictory() || crate::smt::is_linear_unsat(&ps.state.env) {
+                    let fname = checked.tables.fn_info(fid).name.clone();
+                    v.fail(
+                        first_req.span,
+                        format!("vacuous precondition (`requires` of `{fname}` are contradictory)"),
+                        &ps.state,
+                        None,
+                    );
+                }
+            }
         }
     }
 
@@ -4640,6 +4665,12 @@ pub fn verify_fn(
 
     let mut obligations = Vec::new();
     let item = fn_info.name.clone();
+    let ce_model = if v.diags.is_empty() {
+        None
+    } else {
+        crate::smt::find_counterexample(&ps.state.env, &v.term_names)
+            .map(|m| format!("symbolic: {m}"))
+    };
     if let Some((_, _, invs)) = &v.active_transition {
         for (idx, tr) in invs.transitions.iter().enumerate() {
             let failed = v.diags.iter().any(|d| d.span == tr.span);
@@ -4654,6 +4685,7 @@ pub fn verify_fn(
                     crate::report::ObligationStatus::Proved
                 },
                 span: tr.span,
+                counterexample: failed.then(|| ce_model.clone()).flatten(),
             });
         }
     }
@@ -4675,6 +4707,7 @@ pub fn verify_fn(
                     crate::report::ObligationStatus::Proved
                 },
                 span: ens.span,
+                counterexample: failed.then(|| ce_model.clone()).flatten(),
             });
         }
         if let Some(rec) = &fc.recurses {
@@ -4691,21 +4724,24 @@ pub fn verify_fn(
                     crate::report::ObligationStatus::Proved
                 },
                 span: rec.span,
+                counterexample: failed.then(|| ce_model.clone()).flatten(),
             });
         }
     }
     if obligations.is_empty() {
+        let failed = !v.diags.is_empty();
         obligations.push(crate::report::ObligationRecord {
             item,
             kind: "body",
             label: "1".to_string(),
             engine: "native",
-            status: if v.diags.is_empty() {
-                crate::report::ObligationStatus::Proved
-            } else {
+            status: if failed {
                 crate::report::ObligationStatus::Refuted
+            } else {
+                crate::report::ObligationStatus::Proved
             },
             span: fn_info.span,
+            counterexample: failed.then(|| ce_model.clone()).flatten(),
         });
     }
 

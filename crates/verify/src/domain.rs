@@ -868,8 +868,12 @@ impl State {
         match goal {
             Fact::Eq(a, b) => self.prove_eq(a, b),
             Fact::Ne(a, b) => self.prove_ne(a, b),
-            Fact::Le(a, b) => self.prove_le(a, b),
-            Fact::Lt(a, b) => self.prove_lt(a, b),
+            Fact::Le(a, b) => self
+                .prove_le(a, b)
+                .or_else(|| crate::smt::prove_linear(&self.env, goal)),
+            Fact::Lt(a, b) => self
+                .prove_lt(a, b)
+                .or_else(|| crate::smt::prove_linear(&self.env, goal)),
             Fact::BoolTrue(t) => self.prove_bool(t, true),
             Fact::BoolFalse(t) => self.prove_bool(t, false),
         }
