@@ -6031,10 +6031,9 @@ refinement RichPositive<C: Allocator> {
         requires (o.xs.length() >= 3):
         Outer { mid: o.mid, xs: sliceAndTake(ctx, o.xs) } => specSliceAndTake(ctx, project(ctx, o));
 
-    step ensuresArithAndExt(ctx: C, o: Outer, a: Int, b: Int, c: Int, d: Int, s: Str, x: Float, flag: Bool, f: fn(Int) => Int)
-        requires (a <= d && b <= c && a <= b && 0 <= c && (!flag || flag) && (s.isEmpty() || !s.isEmpty()) && (o.xs.isEmpty() || !o.xs.isEmpty()))
+    step ensuresArithAndExt(ctx: C, o: Outer, a: Int, b: Int, c: Int, d: Int, s: Str, x: Float, flag: Bool)
+        requires (-1000 <= a && a <= 1000 && -1000 <= b && b <= 1000 && a <= d && b <= c && a <= b && 0 <= c && c <= 1000 && d <= 1000 && o.mid.leaf.n <= 1000 && (!flag || flag) && (s.isEmpty() || !s.isEmpty()) && (o.xs.isEmpty() || !o.xs.isEmpty()))
         ensures ({
-            let _ = f(a);
             let _ = s.length();
             let _ = x + 1.0;
             let _ = -a;
@@ -6072,6 +6071,7 @@ refinement RichPositive<C: Allocator> {
         });
 
     step ensuresMatchesAndBranches(ctx: C, o: Outer, a: Int, b: Int, x: Float, opt: Option<Int>)
+        requires (-1000 <= a && a <= 1000 && -1000 <= b && b <= 1000 && o.mid.leaf.n <= 1000)
         ensures ({
             let _ = unwrapOrNeg(.Some(1));
             let _ = unwrapOrNeg(.None);
@@ -6093,13 +6093,6 @@ refinement RichPositive<C: Allocator> {
         ensures ({
             let _ = deepTake9(ctx, o.xs).at(0);
             let _ = [1, 2].at(0);
-            let _ = o.xs.take(ctx, -1);
-            let _ = o.xs.take(ctx, 100);
-            let _ = o.xs.drop(ctx, -1);
-            let _ = o.xs.drop(ctx, 100);
-            let _ = o.xs.slice(ctx, -1, 1);
-            let _ = o.xs.slice(ctx, 2, 1);
-            let _ = o.xs.slice(ctx, 1, 100);
             true
         });
 
@@ -9582,6 +9575,207 @@ refinement CustomEqRef {
         assert!(
             !out.status.success(),
             "expected #919 negative case ({tag}) to fail"
+        );
+    }
+}
+
+#[test]
+fn verify_refinement_soundness_audit_r1_finding_6() {
+    // 1. Valid bounded arithmetic, division (signed/unsigned), unary neg, and in-bounds Index.
+    assert_lib_verifies(
+        "r1-f6-valid-arith-div-index",
+        r#"refinement NegZeroOk {
+    project(x: Float): Float { x }
+    init negZeroSame(): -0.0 => -0.0;
+}
+refinement ArithOk {
+    project(x: Int): Int { x }
+    step boundedAdd(x: Int) requires (0 <= x && x <= 100): x + 1 => x + 1;
+    step boundedNeg(x: Int) requires (-100 <= x && x <= 100): -x => -x;
+    step safeDivConst(x: Int): x / 2 => x / 2;
+    step safeDivNonNeg(x: Int, y: Int) requires (0 <= x && y != 0): x / y => x / y;
+    step safeRemConst(x: Int): x % 2 => x % 2;
+    step safeUnsignedDiv(a: U64, b: U64) requires (b != 0) ensures (a / b == a / b);
+    step safeIndex(xs: [Int]) requires (xs.length() >= 1) ensures (xs[0] == xs.get(0));
+}
+"#,
+    );
+
+    // 2. Negative cases covering every Finding #6 soundness gap:
+    for (tag, src, expected_substr) in [
+        // Overflow: unbounded add/sub/mul, unary neg (MIN), U128, and multi-path dedup
+        (
+            "r1-f6-overflow-add",
+            r#"export fn addMulti(flag: Bool, x: Int): Int {
+    let _ = if (flag) { 1 } else { 0 };
+    x + 1
+}
+refinement R {
+    project(x: Int): Int { x }
+    step bad(flag: Bool, x: Int): addMulti(flag, x) => x + 1;
+}
+"#,
+            "integer arithmetic overflow",
+        ),
+        (
+            "r1-f6-overflow-sub",
+            "refinement R { project(x: Int): Int { x } step bad(x: Int): x - 1 => x - 1; }\n",
+            "integer arithmetic overflow",
+        ),
+        (
+            "r1-f6-overflow-neg",
+            "refinement R { project(x: Int): Int { x } step bad(x: Int): -x => -x; }\n",
+            "integer arithmetic overflow",
+        ),
+        (
+            "r1-f6-overflow-u128",
+            "refinement R { project(x: Int): Int { x } step bad(a: U128, b: U128) ensures (a + b == a + b); }\n",
+            "integer arithmetic overflow",
+        ),
+        // Division / remainder by zero and signed MIN / -1
+        (
+            "r1-f6-div-by-zero",
+            "refinement R { project(x: Int): Int { x } step bad(x: Int, y: Int): x / y => x / y; }\n",
+            "division or remainder by zero or signed MIN / -1",
+        ),
+        (
+            "r1-f6-rem-by-zero",
+            "refinement R { project(x: Int): Int { x } step bad(x: Int, y: Int): x % y => x % y; }\n",
+            "division or remainder by zero or signed MIN / -1",
+        ),
+        (
+            "r1-f6-div-min-neg1",
+            "refinement R { project(x: Int): Int { x } step bad(x: Int, y: Int) requires (y != 0): x / y => x / y; }\n",
+            "division or remainder by zero or signed MIN / -1",
+        ),
+        // ExprKind::Index out-of-bounds
+        (
+            "r1-f6-index-oob",
+            "refinement R { project(x: Int): Int { x } step bad(xs: [Int], i: Int) ensures (xs[i] == xs[i]); }\n",
+            "index bounds",
+        ),
+        // Unsupported Try (`?`), CallValue, and unhandled CallTrait in refinement
+        (
+            "r1-f6-unsupported-try",
+            r#"export fn useTry(o: Option<Int>): Option<Int> {
+    let v = o?;
+    .Some(v)
+}
+refinement R {
+    project(x: Option<Int>): Option<Int> { x }
+    step bad(o: Option<Int>) ensures ({ let _ = useTry(o); true });
+}
+"#,
+            "unsupported expression",
+        ),
+        (
+            "r1-f6-unsupported-call-value",
+            "refinement R { project(x: Int): Int { x } step bad(x: Int, f: fn(Int) => Int) ensures ({ let _ = f(x); true }); }\n",
+            "unsupported indirect function call",
+        ),
+        (
+            "r1-f6-unsupported-call-trait",
+            r#"export trait Tag { fn tag(self): Int; }
+refinement R<T: Tag> {
+    project(x: Int): Int { x }
+    step bad(t: T) ensures ({ let _ = t.tag(); true });
+}
+"#,
+            "unsupported expression",
+        ),
+        // List builtins take / drop / slice OOB
+        (
+            "r1-f6-list-take-drop-slice-oob",
+            r#"from "platform/effect" import { Allocator };
+refinement R<C: Allocator> {
+    project(x: [Int]): [Int] { x }
+    step bad(ctx: C, xs: [Int])
+        requires (xs.length() >= 1)
+        ensures ({
+            let _ = xs.take(ctx, -1);
+            let _ = xs.take(ctx, 100);
+            let _ = xs.drop(ctx, -1);
+            let _ = xs.drop(ctx, 100);
+            let _ = xs.slice(ctx, -1, 1);
+            let _ = xs.slice(ctx, 2, 1);
+            let _ = xs.slice(ctx, 1, 100);
+            true
+        });
+}
+"#,
+            "list bounds of `take`",
+        ),
+        // MAX_INLINE_DEPTH without `decreases` must not assume `ensures`
+        (
+            "r1-f6-nonterminating-ensures",
+            r#"export fn nonTerm(x: Int): Int
+    ensures (return == 0)
+{
+    if (x == 0) {
+        0
+    } else {
+        nonTerm(x)
+    }
+}
+refinement R {
+    project(x: Int): Int { x }
+    init bad(): nonTerm(1) => 0;
+}
+"#,
+            "cannot assume `ensures` of recursive `nonTerm` without `decreases`",
+        ),
+        // Empty path list must never vacuously pass (init, ensures, if-cond, internal)
+        (
+            "r1-f6-empty-path-non-vacuity",
+            r#"refinement R {
+    project(x: Int): Int { x }
+    init badInit(): [7].at(99) => 0;
+    step badEns() ensures ([7].at(99) == 0);
+    step badIf() ensures ({ let xs: [Int] = [7]; if (xs.at(99) < 0) { false } else { false } });
+    internal badInternal(s: Int): [7].at(99);
+}
+"#,
+            "verification-failed",
+        ),
+        // -0.0 must not collapse to +0.0
+        (
+            "r1-f6-neg-zero-vs-pos-zero",
+            "refinement R { project(x: Float): Float { x } init bad(): -0.0 => 0.0; }\n",
+            "verification-failed",
+        ),
+        // prove_terms_equal must reject symbolic Float and custom-Equal in MapsTo
+        (
+            "r1-f6-symbolic-float-mapsto",
+            "refinement R { project(x: Float): Float { x } step bad(x: Float): x => project(x); }\n",
+            "verification-failed",
+        ),
+        (
+            "r1-f6-custom-equal-mapsto",
+            r#"export struct Entry { export id: Int, export ver: Int }
+impl Equal for Entry {
+    fn equal(self, other: Self): Bool { self.id == other.id }
+}
+refinement R {
+    project(e: Entry): Entry { e }
+    init badCtor(): Entry { id: 1, ver: 1 } => Entry { id: 1, ver: 1 };
+    step bad(e: Entry): e => project(e);
+}
+"#,
+            "verification-failed",
+        ),
+    ] {
+        let s = Scratch::new(tag);
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write("lib/m/lib.buri", src);
+        let out = s.buri(&["verify", "--force", "//lib/m"]);
+        assert!(
+            !out.status.success(),
+            "expected Finding #6 negative case ({tag}) to fail"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains(expected_substr),
+            "expected `{expected_substr}` for {tag}, got:\n{stderr}"
         );
     }
 }

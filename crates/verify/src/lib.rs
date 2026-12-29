@@ -183,7 +183,10 @@ fn verify_items(
     let ref_results = parallel::map(rids.len(), |i| {
         let &rid = rids.get(i)?;
         let r = checked.refinements.get(rid)?;
-        Some((r.name.clone(), refinement::verify_refinement(checked, r)))
+        Some((
+            r.name.clone(),
+            refinement::verify_refinement(checked, r, &cycles),
+        ))
     });
     for (ref_name, ref_diags) in ref_results.into_iter().flatten() {
         for (idx, d) in ref_diags.iter().enumerate() {

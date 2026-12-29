@@ -317,6 +317,64 @@ pub(crate) fn is_list_or_str(checked: &Checked, ty: &Ty) -> bool {
         || matches!(ty.kind(), TyKind::Con(c, _) if matches!(checked.tables.tycon(*c).def, TyDef::Prim(Prim::Str)))
 }
 
+/// Map an arithmetic trait (`Add`, `Subtract`, `Multiply`, `Divide`, `Remainder`)
+/// to its corresponding [`PrimOp`].
+pub(crate) fn trait_arith_op(trait_id: TraitId) -> Option<PrimOp> {
+    match trait_id {
+        TraitId::ADD => Some(PrimOp::Add),
+        TraitId::SUBTRACT => Some(PrimOp::Sub),
+        TraitId::MULTIPLY => Some(PrimOp::Mul),
+        TraitId::DIVIDE => Some(PrimOp::Div),
+        TraitId::REMAINDER => Some(PrimOp::Rem),
+        _ => None,
+    }
+}
+
+/// Return the integer [`Prim`] when `ty` is a primitive integer type.
+pub(crate) fn int_prim_of(checked: &Checked, ty: &Ty) -> Option<Prim> {
+    match ty.kind() {
+        TyKind::Con(con, _) => match checked.tables.tycon(*con).def {
+            TyDef::Prim(p) if p.is_integer() => Some(p),
+            TyDef::Prim(_) | TyDef::Struct { .. } | TyDef::Enum { .. } => None,
+        },
+        TyKind::Var(_)
+        | TyKind::Param(_)
+        | TyKind::Array(_)
+        | TyKind::Tuple(_)
+        | TyKind::Fn(..)
+        | TyKind::Unit
+        | TyKind::Ctx(..)
+        | TyKind::SelfTy
+        | TyKind::Error => None,
+    }
+}
+
+/// Return the inclusive `(min, max)` representable `i128` range for an integer
+/// primitive type, or `None` for non-integer primitives and `U128` (whose
+/// upper bound exceeds `i128::MAX`).
+pub(crate) fn int_prim_range(p: Prim) -> Option<(i128, i128)> {
+    use buri_kernel::verify_core::{self, VerifyIntKind};
+    let kind = match p {
+        Prim::I8 => VerifyIntKind::I8,
+        Prim::I16 => VerifyIntKind::I16,
+        Prim::I32 => VerifyIntKind::I32,
+        Prim::I64 => VerifyIntKind::I64,
+        Prim::I128 => VerifyIntKind::I128,
+        Prim::U8 => VerifyIntKind::U8,
+        Prim::U16 => VerifyIntKind::U16,
+        Prim::U32 => VerifyIntKind::U32,
+        Prim::U64 => VerifyIntKind::U64,
+        Prim::Bool
+        | Prim::U128
+        | Prim::F32
+        | Prim::F64
+        | Prim::Char
+        | Prim::Str
+        | Prim::Template => return None,
+    };
+    Some(verify_core::int_prim_range(kind))
+}
+
 /// True when calling `fid` is observationally pure (no non-`Allocator`
 /// effect bounds and no concrete effect-carrying parameters), so two calls
 /// with identical pure arguments produce identical values.
