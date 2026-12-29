@@ -2405,7 +2405,10 @@ test "three identical robots: symmetry, POR, and combined match unreduced and re
 
     assert.lessThan(symSummary.statesExplored, base.statesExplored);
     assert.greaterThan(symSummary.symmetryHits, 0);
-    assert.lessThan(porSummary.statesExplored, base.statesExplored);
+    // Sound sleep-set POR visits every reachable state (so actions enabled
+    // later along independent paths cannot be missed) while pruning redundant
+    // commuting transitions.
+    assert.equal(porSummary.statesExplored, base.statesExplored);
     assert.lessThan(porSummary.transitionsChecked, base.transitionsChecked);
     assert.greaterThan(porSummary.porStepsReduced, 0);
     assert.lessOrEqual(combined.statesExplored, symSummary.statesExplored);
@@ -2460,10 +2463,12 @@ test "larger independent robot example explores far fewer states and transitions
 
     assert.equal(base.statesExplored, 256);
     assert.lessThan(symSummary.statesExplored, 100);
-    assert.lessThan(porSummary.statesExplored, 100);
-    assert.lessThan(porSummary.transitionsChecked, base.transitionsChecked);
-    assert.lessThan(combined.statesExplored, 40);
-    assert.lessThan(combined.transitionsChecked, 80);
+    assert.equal(porSummary.statesExplored, base.statesExplored);
+    assert.lessThan(porSummary.transitionsChecked, base.transitionsChecked / 2);
+    assert.greaterThan(porSummary.porStepsReduced, 0);
+    assert.lessThan(combined.statesExplored, 100);
+    assert.lessOrEqual(combined.statesExplored, symSummary.statesExplored);
+    assert.lessThan(combined.transitionsChecked, symSummary.transitionsChecked);
 }
 
 test "planted double-claim bug is caught by unreduced, symmetry, POR, and combined, with concrete replay" {
@@ -2846,6 +2851,103 @@ test "POR falls back to full expansion when stepInvariants are present" {
     );
     assert.equal(summary.porStepsReduced, 0);
     assert.greaterThan(summary.porFallbacks, 0);
+}
+
+fn deferredDependentEdges(s: Int): [ActionStep<Int, Int>] {
+    if (s == 0) {
+        [ActionStep { action: 1, state: 1 }, ActionStep { action: 2, state: 2 }]
+    } else if (s == 1) {
+        [ActionStep { action: 2, state: 3 }]
+    } else if (s == 2) {
+        [ActionStep { action: 1, state: 3 }, ActionStep { action: 4, state: 4 }]
+    } else {
+        []
+    }
+}
+
+test "POR does not miss invariant violation enabled later by an independent action (#909)" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let spec = Spec {
+        initialState: 0,
+        steps: fn(c, s) => deferredDependentEdges(s).map(c, fn(edge) => edge.state),
+        stateKey: fn(_c, s) => s,
+        maxDepth: 10,
+        maxStates: 10,
+        invariants: [("avoid 4", fn(s) => s != 4)],
+        stepInvariants: [],
+    };
+    let por = statemachine.partialOrderOnly(PartialOrder {
+        steps: fn(_c, s) => deferredDependentEdges(s),
+        independent: fn(a, b) => a == 1 && b == 2 || a == 2 && b == 1,
+        visible: fn(a) => a == 4,
+    });
+    let exErr = assert.err(statemachine.runExhaustive(ctx, spec));
+    match (exErr) {
+        .Violation(v) => assert.equal(v.name, "avoid 4"),
+        .Incomplete(_) => assert.isTrue(false),
+    };
+    let porErr = assert.err(statemachine.runReduced(ctx, spec, por));
+    assert.equal(porErr.name, "avoid 4");
+    assert.equal(porErr.trace, [0, 2, 4]);
+
+    // When state 4 is allowed, sleep-set POR still prunes the commuting 2 -> 3
+    // transition while visiting every reachable state.
+    let safeSpec = Spec {
+        initialState: 0,
+        steps: fn(c, s) => deferredDependentEdges(s).map(c, fn(edge) => edge.state),
+        stateKey: fn(_c, s) => s,
+        maxDepth: 10,
+        maxStates: 10,
+        invariants: [],
+        stepInvariants: [],
+    };
+    let baseSummary = statemachine.exploreSummary(ctx, safeSpec);
+    let porSummary = statemachine.exploreReducedSummary(ctx, safeSpec, por);
+    assert.equal(porSummary.statesExplored, baseSummary.statesExplored);
+    assert.lessThan(porSummary.transitionsChecked, baseSummary.transitionsChecked);
+    assert.greaterThan(porSummary.porStepsReduced, 0);
+}
+
+fn multiHopDependentEdges(s: Int): [ActionStep<Int, Int>] {
+    // 1, 2, 3 are pairwise independent; 2 -> 3 enables action 4 (dependent on 1).
+    if (s == 0) {
+        [ActionStep { action: 1, state: 1 }, ActionStep { action: 2, state: 2 }]
+    } else if (s == 1) {
+        [ActionStep { action: 2, state: 12 }]
+    } else if (s == 2) {
+        [ActionStep { action: 1, state: 12 }, ActionStep { action: 3, state: 23 }]
+    } else if (s == 12) {
+        [ActionStep { action: 3, state: 123 }]
+    } else if (s == 23) {
+        [ActionStep { action: 1, state: 123 }, ActionStep { action: 4, state: 99 }]
+    } else {
+        []
+    }
+}
+
+test "POR reaches dependent violation enabled multiple independent steps later" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let spec = Spec {
+        initialState: 0,
+        steps: fn(c, s) => multiHopDependentEdges(s).map(c, fn(edge) => edge.state),
+        stateKey: fn(_c, s) => s,
+        maxDepth: 10,
+        maxStates: 20,
+        invariants: [("avoid 99", fn(s) => s != 99)],
+        stepInvariants: [],
+    };
+    let por = statemachine.partialOrderOnly(PartialOrder {
+        steps: fn(_c, s) => multiHopDependentEdges(s),
+        independent: fn(a, b) => a != b && a != 4 && b != 4,
+        visible: fn(a) => a == 4,
+    });
+    let porErr = assert.err(statemachine.runReduced(ctx, spec, por));
+    assert.equal(porErr.name, "avoid 99");
+    assert.equal(porErr.trace, [0, 2, 23, 99]);
 }
 
 test "symmetry reduction preserves symmetric stepInvariants and lifts concrete trace" {

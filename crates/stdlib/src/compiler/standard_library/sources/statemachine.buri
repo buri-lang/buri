@@ -3155,6 +3155,11 @@ export struct Symmetry<State, C> {
 /// `independent(a, b)` returns `true` only when `a` and `b` commute and
 /// neither enables nor disables the other. `visible(a)` returns `true` when
 /// `a` can change any checked state invariant.
+///
+/// [`runReduced`] uses sound sleep-set reduction: every reachable state is
+/// still visited so actions enabled later along independent paths cannot be
+/// missed, while redundant commuting transitions to already-visited states are
+/// pruned when no `stepInvariants` are present.
 export struct PartialOrder<State, Action, C> {
     export steps: fn(C, State) => [ActionStep<Action, State>],
     export independent: fn(Action, Action) => Bool,
@@ -3284,6 +3289,7 @@ export fn runReduced<State, Key: Equal + Hash + Ordered, Action, C: Allocator>(
                         parent: -1,
                         depth: 0,
                         incomingPerm: canonInit.perm,
+                        sleep: list.empty<Action>(),
                     },
                 ];
                 let visited = set.empty<Key>().insert(ctx, canonInit.key);
@@ -3305,15 +3311,21 @@ export fn runReduced<State, Key: Equal + Hash + Ordered, Action, C: Allocator>(
     }
 }
 
-struct ReducedNode<State> {
+struct ReducedNode<State, Action> {
     state: State,
     parent: Int,
     depth: Int,
     incomingPerm: [Int],
+    sleep: [Action],
 }
 
-struct ReducedSearch<State, Key> {
-    nodes: [ReducedNode<State>],
+struct ReducedTransition<State, Action> {
+    state: State,
+    sleep: [Action],
+}
+
+struct ReducedSearch<State, Key, Action> {
+    nodes: [ReducedNode<State, Action>],
     head: Int,
     visited: Set<Key>,
     statesExplored: Int,
@@ -3325,8 +3337,8 @@ struct ReducedSearch<State, Key> {
     porFallbacks: Int,
 }
 
-enum ReducedStepOutcome<State, Key> {
-    Continue(ReducedSearch<State, Key>),
+enum ReducedStepOutcome<State, Key, Action> {
+    Continue(ReducedSearch<State, Key, Action>),
     Done(Result<ReducedSummary, Violation<State>>),
 }
 
@@ -3336,10 +3348,10 @@ struct Canonical<State, Key> {
     perm: [Int],
 }
 
-enum AmpleChoice<State> {
-    NoReduction([State]),
-    Reduced([State]),
-    Fallback([State]),
+enum SleepChoice<State, Action> {
+    NoReduction([ReducedTransition<State, Action>]),
+    Reduced([ReducedTransition<State, Action>]),
+    Fallback([ReducedTransition<State, Action>]),
 }
 
 fn bfsReduced<State, Key: Equal + Hash + Ordered, Action, C: Allocator>(
@@ -3347,7 +3359,7 @@ fn bfsReduced<State, Key: Equal + Hash + Ordered, Action, C: Allocator>(
     spec: Spec<State, Key, C>,
     reduction: Reduction<State, Action, C>,
     perms: [[Int]],
-    search: ReducedSearch<State, Key>,
+    search: ReducedSearch<State, Key, Action>,
 ): Result<ReducedSummary, Violation<State>> {
     match (search.nodes.get(search.head)) {
         .None => {
@@ -3384,8 +3396,14 @@ fn bfsReduced<State, Key: Equal + Hash + Ordered, Action, C: Allocator>(
                 ) {
                     .None => {
                         let steps = spec.steps;
+                        let rawStates = steps(ctx, current.state);
                         (
-                            steps(ctx, current.state),
+                            wrapUnreducedStates(
+                                ctx,
+                                rawStates,
+                                0,
+                                list.empty<ReducedTransition<State, Action>>(),
+                            ),
                             search.porStepsReduced,
                             search.porFallbacks,
                         )
@@ -3394,9 +3412,10 @@ fn bfsReduced<State, Key: Equal + Hash + Ordered, Action, C: Allocator>(
                         let porSteps = por.steps;
                         let enabled = porSteps(ctx, current.state);
                         match (
-                            selectAmple(
+                            selectSleepTransitions(
                                 ctx,
                                 enabled,
+                                current.sleep,
                                 por,
                                 !spec.stepInvariants.isEmpty(),
                                 search.visited,
@@ -3458,14 +3477,15 @@ fn expandReduced<State, Key: Equal + Hash + Ordered, Action, C: Allocator>(
     reduction: Reduction<State, Action, C>,
     perms: [[Int]],
     parentIndex: Int,
-    current: ReducedNode<State>,
-    successors: [State],
+    current: ReducedNode<State, Action>,
+    successors: [ReducedTransition<State, Action>],
     at: Int,
-    search: ReducedSearch<State, Key>,
-): ReducedStepOutcome<State, Key> {
+    search: ReducedSearch<State, Key, Action>,
+): ReducedStepOutcome<State, Key, Action> {
     match (successors.get(at)) {
         .None => .Continue(search),
-        .Some(after) => {
+        .Some(transition) => {
+            let after = transition.state;
             let checked = search.transitionsChecked + 1;
             let nextDepth = current.depth + 1;
             match (firstStepFailure(spec.stepInvariants, current.state, after, 0)) {
@@ -3563,6 +3583,11 @@ fn expandReduced<State, Key: Equal + Hash + Ordered, Action, C: Allocator>(
                                 )
                             },
                             .None => {
+                                let nodeSleep = if (isIdentityPerm(canon.perm, 0)) {
+                                    transition.sleep
+                                } else {
+                                    list.empty<Action>()
+                                };
                                 let nodes = search
                                     .nodes
                                     .push(ctx, ReducedNode {
@@ -3570,6 +3595,7 @@ fn expandReduced<State, Key: Equal + Hash + Ordered, Action, C: Allocator>(
                                         parent: parentIndex,
                                         depth: nextDepth,
                                         incomingPerm: canon.perm,
+                                        sleep: nodeSleep,
                                     });
                                 let visited = search.visited.insert(ctx, canon.key);
                                 let nextSearch = ReducedSearch {
@@ -3604,127 +3630,201 @@ fn expandReduced<State, Key: Equal + Hash + Ordered, Action, C: Allocator>(
     }
 }
 
-// --- Partial-order ample-set selection ----------------------------------------
+// --- Partial-order sleep-set selection ---------------------------------------
 
-/// Picks a sound singleton ample set when possible (invisible, mutually
-/// independent of all other enabled actions, and leading to an unvisited state),
-/// otherwise falls back to expanding all enabled actions.
-fn selectAmple<State, Key: Equal + Hash + Ordered, Action, C: Allocator>(
+/// Selects transitions using sound sleep-set reduction.
+///
+/// Every reachable state is still visited so actions enabled later along
+/// independent paths cannot be missed. When a node inherits a non-empty sleep
+/// set from commuting sibling transitions and no `stepInvariants` are present,
+/// transitions leading to already-visited states are pruned.
+fn selectSleepTransitions<State, Key: Equal + Hash + Ordered, Action, C: Allocator>(
     ctx: C,
     enabled: [ActionStep<Action, State>],
+    currentSleep: [Action],
     por: PartialOrder<State, Action, C>,
     hasStepInvariants: Bool,
     visited: Set<Key>,
     stateKey: fn(C, State) => Key,
     symmetry: Option<Symmetry<State, C>>,
     perms: [[Int]],
-): AmpleChoice<State> {
-    if (enabled.length() <= 1) {
-        .NoReduction(extractNextStates(ctx, enabled, 0, list.empty<State>()))
+): SleepChoice<State, Action> {
+    if (enabled.isEmpty()) {
+        .NoReduction(list.empty<ReducedTransition<State, Action>>())
     } else if (hasStepInvariants) {
-        .Fallback(extractNextStates(ctx, enabled, 0, list.empty<State>()))
+        let all = extractUnreducedTransitions(
+            ctx,
+            enabled,
+            0,
+            list.empty<ReducedTransition<State, Action>>(),
+        );
+        if (enabled.length() <= 1) { .NoReduction(all) } else { .Fallback(all) }
     } else {
-        match (
-            findAmpleCandidate(ctx, enabled, 0, por, visited, stateKey, symmetry, perms)
-        ) {
-            .Some(nextState) => .Reduced([nextState]),
-            .None => .Fallback(extractNextStates(ctx, enabled, 0, list.empty<State>())),
+        let (chosen, skipped) = collectSleepTransitions(
+            ctx,
+            enabled,
+            0,
+            !currentSleep.isEmpty(),
+            currentSleep,
+            por.independent,
+            visited,
+            stateKey,
+            symmetry,
+            perms,
+            list.empty<ReducedTransition<State, Action>>(),
+            0,
+        );
+        if (skipped > 0) {
+            .Reduced(chosen)
+        } else if (enabled.length() > 1) {
+            .Fallback(chosen)
+        } else {
+            .NoReduction(chosen)
         }
     }
 }
 
-fn findAmpleCandidate<State, Key: Equal + Hash + Ordered, Action, C: Allocator>(
+fn collectSleepTransitions<State, Key: Equal + Hash + Ordered, Action, C: Allocator>(
     ctx: C,
     enabled: [ActionStep<Action, State>],
     at: Int,
-    por: PartialOrder<State, Action, C>,
+    hasSleep: Bool,
+    sleepAcc: [Action],
+    independent: fn(Action, Action) => Bool,
     visited: Set<Key>,
     stateKey: fn(C, State) => Key,
     symmetry: Option<Symmetry<State, C>>,
     perms: [[Int]],
-): Option<State> {
+    chosen: [ReducedTransition<State, Action>],
+    skipped: Int,
+): ([ReducedTransition<State, Action>], Int) {
     match (enabled.get(at)) {
-        .None => .None,
+        .None => (chosen, skipped),
         .Some(step) => {
-            let visible = por.visible;
-            if (visible(step.action)) {
-                findAmpleCandidate(
-                    ctx,
-                    enabled,
-                    at + 1,
-                    por,
-                    visited,
-                    stateKey,
-                    symmetry,
-                    perms,
-                )
-            } else if (
-                isIndependentOfOthers(enabled, at, step.action, por.independent, 0)
-            ) {
+            let prune = if (hasSleep) {
                 let canon = canonicalize(ctx, step.state, stateKey, symmetry, perms);
-                if (!visited.has(canon.key)) {
-                    .Some(step.state)
-                } else {
-                    findAmpleCandidate(
-                        ctx,
-                        enabled,
-                        at + 1,
-                        por,
-                        visited,
-                        stateKey,
-                        symmetry,
-                        perms,
-                    )
-                }
+                visited.has(canon.key)
             } else {
-                findAmpleCandidate(
+                false
+            };
+            if (prune) {
+                collectSleepTransitions(
                     ctx,
                     enabled,
                     at + 1,
-                    por,
+                    hasSleep,
+                    sleepAcc,
+                    independent,
                     visited,
                     stateKey,
                     symmetry,
                     perms,
+                    chosen,
+                    skipped + 1,
+                )
+            } else {
+                let nextSleep = filterIndependent(
+                    ctx,
+                    sleepAcc,
+                    step.action,
+                    independent,
+                    0,
+                    list.empty<Action>(),
+                );
+                let nextChosen = chosen.push(ctx, ReducedTransition {
+                    state: step.state,
+                    sleep: nextSleep,
+                });
+                let nextSleepAcc = sleepAcc.push(ctx, step.action);
+                collectSleepTransitions(
+                    ctx,
+                    enabled,
+                    at + 1,
+                    hasSleep,
+                    nextSleepAcc,
+                    independent,
+                    visited,
+                    stateKey,
+                    symmetry,
+                    perms,
+                    nextChosen,
+                    skipped,
                 )
             }
         },
     }
 }
 
-fn isIndependentOfOthers<State, Action>(
-    enabled: [ActionStep<Action, State>],
-    skipIndex: Int,
+fn filterIndependent<Action, C: Allocator>(
+    ctx: C,
+    sleep: [Action],
     action: Action,
     independent: fn(Action, Action) => Bool,
     at: Int,
-): Bool {
-    match (enabled.get(at)) {
-        .None => true,
-        .Some(other) => {
-            if (at == skipIndex) {
-                isIndependentOfOthers(enabled, skipIndex, action, independent, at + 1)
-            } else if (
-                independent(action, other.action) && independent(other.action, action)
+    acc: [Action],
+): [Action] {
+    match (sleep.get(at)) {
+        .None => acc,
+        .Some(slept) => {
+            let nextAcc = if (
+                independent(slept, action) && independent(action, slept)
             ) {
-                isIndependentOfOthers(enabled, skipIndex, action, independent, at + 1)
+                acc.push(ctx, slept)
             } else {
-                false
-            }
+                acc
+            };
+            filterIndependent(ctx, sleep, action, independent, at + 1, nextAcc)
         },
     }
 }
 
-fn extractNextStates<State, Action, C: Allocator>(
+fn isIdentityPerm(perm: [Int], at: Int): Bool {
+    match (perm.get(at)) {
+        .None => true,
+        .Some(v) => if (v == at) { isIdentityPerm(perm, at + 1) } else { false },
+    }
+}
+
+fn extractUnreducedTransitions<State, Action, C: Allocator>(
     ctx: C,
     enabled: [ActionStep<Action, State>],
     at: Int,
-    acc: [State],
-): [State] {
+    acc: [ReducedTransition<State, Action>],
+): [ReducedTransition<State, Action>] {
     match (enabled.get(at)) {
         .None => acc,
         .Some(step) => {
-            extractNextStates(ctx, enabled, at + 1, acc.push(ctx, step.state))
+            extractUnreducedTransitions(
+                ctx,
+                enabled,
+                at + 1,
+                acc.push(ctx, ReducedTransition {
+                    state: step.state,
+                    sleep: list.empty<Action>(),
+                }),
+            )
+        },
+    }
+}
+
+fn wrapUnreducedStates<State, Action, C: Allocator>(
+    ctx: C,
+    states: [State],
+    at: Int,
+    acc: [ReducedTransition<State, Action>],
+): [ReducedTransition<State, Action>] {
+    match (states.get(at)) {
+        .None => acc,
+        .Some(state) => {
+            wrapUnreducedStates(
+                ctx,
+                states,
+                at + 1,
+                acc.push(ctx, ReducedTransition {
+                    state: state,
+                    sleep: list.empty<Action>(),
+                }),
+            )
         },
     }
 }
@@ -4025,9 +4125,9 @@ fn applyPermsReverse<State, C: Allocator>(
 
 /// Lifts the canonical path ending at `parentIndex` plus `violating` back to a
 /// concrete trace starting from `initialState`.
-fn reducedTraceTo<State, C: Allocator>(
+fn reducedTraceTo<State, Action, C: Allocator>(
     ctx: C,
-    nodes: [ReducedNode<State>],
+    nodes: [ReducedNode<State, Action>],
     parentIndex: Int,
     violating: State,
     symmetry: Option<Symmetry<State, C>>,
@@ -4036,7 +4136,7 @@ fn reducedTraceTo<State, C: Allocator>(
         ctx,
         nodes,
         parentIndex,
-        list.empty<ReducedNode<State>>(),
+        list.empty<ReducedNode<State, Action>>(),
     );
     match (symmetry) {
         .None => {
@@ -4057,12 +4157,12 @@ fn reducedTraceTo<State, C: Allocator>(
     }
 }
 
-fn collectReducedChain<State, C: Allocator>(
+fn collectReducedChain<State, Action, C: Allocator>(
     ctx: C,
-    nodes: [ReducedNode<State>],
+    nodes: [ReducedNode<State, Action>],
     index: Int,
-    acc: [ReducedNode<State>],
-): [ReducedNode<State>] {
+    acc: [ReducedNode<State, Action>],
+): [ReducedNode<State, Action>] {
     match (nodes.get(index)) {
         .None => acc.reverse(ctx),
         .Some(node) => {
@@ -4071,9 +4171,9 @@ fn collectReducedChain<State, C: Allocator>(
     }
 }
 
-fn extractNodeStates<State, C: Allocator>(
+fn extractNodeStates<State, Action, C: Allocator>(
     ctx: C,
-    chain: [ReducedNode<State>],
+    chain: [ReducedNode<State, Action>],
     at: Int,
     acc: [State],
 ): [State] {
@@ -4083,10 +4183,10 @@ fn extractNodeStates<State, C: Allocator>(
     }
 }
 
-fn liftConcreteTrace<State, C: Allocator>(
+fn liftConcreteTrace<State, Action, C: Allocator>(
     ctx: C,
     permute: fn(C, State, [Int]) => State,
-    chain: [ReducedNode<State>],
+    chain: [ReducedNode<State, Action>],
     at: Int,
     invPerms: [[Int]],
     acc: [State],
