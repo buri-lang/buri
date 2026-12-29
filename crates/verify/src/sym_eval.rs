@@ -258,7 +258,7 @@ pub(crate) fn has_structural_equality(checked: &Checked, ty: Ty) -> bool {
                     }
                     let all_fields_structural = fields
                         .iter()
-                        .all(|f| go(checked, subst_ty_params(f.ty, args), seen));
+                        .all(|f| !f.ghost && go(checked, subst_ty_params(f.ty, args), seen));
                     equal_allows_field_congruence(false, false, all_fields_structural)
                 }
                 TyDef::Enum { variants } => {

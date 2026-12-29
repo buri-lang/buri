@@ -340,6 +340,17 @@ struct ActiveTransition {
     invs: std::sync::Arc<typed::StructInvariants>,
 }
 
+/// One active nested `Map<K, V>` transition obligation enforced on every return path.
+#[derive(Clone)]
+struct NestedMapTransition {
+    container_con: TyConId,
+    extract: RetStructExtract,
+    field_id: FieldId,
+    val_con: TyConId,
+    val_invs: std::sync::Arc<typed::StructInvariants>,
+    prev_containers: Vec<Term>,
+}
+
 /// Abstract state along one path during interprocedural crash-effect summarization.
 #[derive(Clone, Default)]
 struct SummaryState {
@@ -351,12 +362,11 @@ struct SummaryState {
 impl SummaryState {
     fn mark_dirty(&mut self, target: SummaryTarget) {
         self.dirty.insert(target);
-        if let SummaryTarget::Param(p) = target {
-            self.must_synced.remove(&p);
-            // Temporal invalidation: any earlier sync result for `Param(p)` can
-            // no longer discharge this later write.
-            self.locals.retain(|_, v| *v != SummaryVal::SyncResult(p));
-        }
+        // Any write may alias any `Path` parameter, so it invalidates all prior
+        // syncs and saved sync results.
+        self.must_synced.clear();
+        self.locals
+            .retain(|_, v| !matches!(v, SummaryVal::SyncResult(_)));
     }
 
     fn mark_synced_param(&mut self, p: usize) {
@@ -460,13 +470,7 @@ struct FnVerifier<'a> {
     /// Direct or wrapped (`Result`/`Option`/tuple) struct transitions to enforce on every return path.
     active_transitions: Vec<ActiveTransition>,
     /// Nested `Map<K, V>` fields whose value struct carries `transition` clauses.
-    nested_map_transitions: Vec<(
-        TyConId,
-        FieldId,
-        TyConId,
-        std::sync::Arc<typed::StructInvariants>,
-        Term,
-    )>,
+    nested_map_transitions: Vec<NestedMapTransition>,
     /// Map from `AppKey` to dense `u32` symbol id for `Term::App`.
     app_ids: HashMap<AppKey, u32>,
     /// Human-readable names for terms (params, Skolem vars, literals) for diagnostics.
@@ -696,6 +700,34 @@ impl<'a> FnVerifier<'a> {
     /// Unfold one step of a pure function call `call_term == fid(args)` when
     /// the active branch of `fid`'s body is uniquely decided in `ps` and all
     /// callee `requires` clauses are established.
+    fn prove_callee_requires_terms(
+        &mut self,
+        fid: FnId,
+        args: &[Term],
+        ps: &mut PathState,
+    ) -> bool {
+        let Some(fc) = self.checked.fn_contracts.get(&fid).cloned() else {
+            return true;
+        };
+        if fc.requires.is_empty() {
+            return true;
+        }
+        let mut rsub = HashMap::new();
+        for (pl, at) in fc.params.iter().zip(args.iter()) {
+            rsub.insert(*pl, at.clone());
+        }
+        let saved_locals = self.contract_locals.replace(fc.locals.clone());
+        let saved_depth = self.unfold_depth;
+        self.unfold_depth = self.unfold_depth.saturating_add(1);
+        let reqs_ok = fc
+            .requires
+            .iter()
+            .all(|req| self.prove_bool_expr(&req.expr, &rsub, ps));
+        self.unfold_depth = saved_depth;
+        self.contract_locals = saved_locals;
+        reqs_ok
+    }
+
     fn unfold_pure_call(&mut self, call_term: &Term, ps: &mut PathState) {
         let Some((fid, args)) = self.pure_calls.get(call_term).cloned() else {
             return;
@@ -703,25 +735,8 @@ impl<'a> FnVerifier<'a> {
         let Some(body) = self.unfoldable_pure_body(fid) else {
             return;
         };
-        if let Some(fc) = self.checked.fn_contracts.get(&fid).cloned() {
-            if !fc.requires.is_empty() {
-                let mut rsub = HashMap::new();
-                for (pl, at) in fc.params.iter().zip(args.iter()) {
-                    rsub.insert(*pl, at.clone());
-                }
-                let saved_locals = self.contract_locals.replace(fc.locals.clone());
-                let saved_depth = self.unfold_depth;
-                self.unfold_depth = self.unfold_depth.saturating_add(1);
-                let reqs_ok = fc
-                    .requires
-                    .iter()
-                    .all(|req| self.prove_bool_expr(&req.expr, &rsub, ps));
-                self.unfold_depth = saved_depth;
-                self.contract_locals = saved_locals;
-                if !reqs_ok {
-                    return;
-                }
-            }
+        if !self.prove_callee_requires_terms(fid, &args, ps) {
+            return;
         }
         self.unfolded_fns.insert(fid);
         let body_params = body.params.clone();
@@ -755,7 +770,7 @@ impl<'a> FnVerifier<'a> {
                             let vt = self.expr_to_term(value, subst, ps)?;
                             self.assume_pattern(pattern, &vt, subst, ps);
                         }
-                        Stmt::Expr(_) => {}
+                        Stmt::Expr(_) => return None,
                     }
                 }
                 let t = tail.as_deref()?;
@@ -875,6 +890,18 @@ impl<'a> FnVerifier<'a> {
             || self.is_str_fn(fid, "isEmpty")
             || self.is_set_fn(fid, "isEmpty")
             || self.is_map_fn(fid, "isEmpty")
+    }
+
+    fn is_trap_free_builtin(&self, fid: FnId) -> bool {
+        self.is_len_fn(fid)
+            | self.is_empty_fn(fid)
+            | self.is_set_fn(fid, "has")
+            | self.is_map_fn(fid, "has")
+            | self.is_map_fn(fid, "get")
+            | self.is_option_fn(fid, "isSome")
+            | self.is_option_fn(fid, "isNone")
+            | self.is_result_fn(fid, "isOk")
+            | self.is_result_fn(fid, "isErr")
     }
 
     fn is_array_fn(&self, fid: FnId, name: &str) -> bool {
@@ -999,27 +1026,72 @@ impl<'a> FnVerifier<'a> {
                 .any(|p| tables.is_effect_carrying(&p.ty, &[]))
     }
 
-    fn args_may_hof_write(&self, args: &[Expr], generics: &[GenericInfo]) -> bool {
+    fn ty_may_hof_write(
+        &self,
+        ty: Ty,
+        generics: &[GenericInfo],
+        seen: &mut HashSet<TyConId>,
+    ) -> bool {
         let tables = &self.checked.tables;
-        args.iter().any(|a| match a.ty.kind() {
-            TyKind::Fn(params, _) => {
-                tables.is_effect_carrying(&a.ty, generics)
-                    | tables.may_carry_effect(&a.ty, generics)
+        match ty.kind() {
+            TyKind::Fn(params, ret) => {
+                tables.is_effect_carrying(&ty, generics)
+                    | tables.may_carry_effect(&ty, generics)
+                    | self.ty_may_hof_write(*ret, generics, seen)
                     | params.iter().any(|p| {
                         tables.is_effect_carrying(p, generics)
                             | tables.may_carry_effect(p, generics)
+                            | self.ty_may_hof_write(*p, generics, seen)
                     })
+            }
+            TyKind::Tuple(elems) => elems
+                .iter()
+                .any(|e| self.ty_may_hof_write(*e, generics, seen)),
+            TyKind::Array(elem) => self.ty_may_hof_write(*elem, generics, seen),
+            TyKind::Con(con, args) => {
+                if args
+                    .iter()
+                    .any(|a| self.ty_may_hof_write(*a, generics, seen))
+                {
+                    return true;
+                }
+                if !seen.insert(*con) {
+                    return false;
+                }
+                match &tables.tycon(*con).def {
+                    TyDef::Struct { fields, .. } => fields.iter().any(|f| {
+                        self.ty_may_hof_write(sym_eval::subst_ty_params(f.ty, args), generics, seen)
+                    }),
+                    TyDef::Enum { variants } => variants.as_slice().iter().any(|v| {
+                        v.fields.iter().any(|f| {
+                            self.ty_may_hof_write(
+                                sym_eval::subst_ty_params(f.ty, args),
+                                generics,
+                                seen,
+                            )
+                        })
+                    }),
+                    TyDef::Prim(_) => false,
+                }
             }
             TyKind::Var(_)
             | TyKind::Param(_)
-            | TyKind::Con(..)
-            | TyKind::Array(_)
-            | TyKind::Tuple(_)
             | TyKind::Unit
             | TyKind::Ctx(..)
             | TyKind::SelfTy
             | TyKind::Error => false,
-        })
+        }
+    }
+
+    fn args_may_hof_write(&self, args: &[Expr], generics: &[GenericInfo]) -> bool {
+        args.iter()
+            .any(|a| self.ty_may_hof_write(a.ty, generics, &mut HashSet::new()))
+    }
+
+    fn propagate_dirty_closure(ps: &mut PathState, container: &Term, parts: &[Term]) {
+        if parts.iter().any(|t| ps.crash.dirty_closures.contains(t)) {
+            ps.crash.dirty_closures.insert(container.clone());
+        }
     }
 
     fn ty_is_result(&self, ty: &Ty) -> bool {
@@ -3280,17 +3352,21 @@ impl<'a> FnVerifier<'a> {
                     // Try unfolding the predicate itself one step (e.g. `canvasValid`,
                     // `containsShape`).
                     if let Some(body) = self.unfoldable_pure_body(func.id) {
-                        self.unfolded_fns.insert(func.id);
-                        let body_params = body.params.clone();
-                        let body_expr = body.expr.clone();
-                        let mut bsub = HashMap::new();
-                        for (p, at) in body_params.iter().zip(arg_terms.iter()) {
-                            bsub.insert(*p, at.clone());
+                        if (arg_terms.len() == body.params.len())
+                            & self.prove_callee_requires_terms(func.id, &arg_terms, ps)
+                        {
+                            self.unfolded_fns.insert(func.id);
+                            let body_params = body.params.clone();
+                            let body_expr = body.expr.clone();
+                            let mut bsub = HashMap::new();
+                            for (p, at) in body_params.iter().zip(arg_terms.iter()) {
+                                bsub.insert(*p, at.clone());
+                            }
+                            self.unfold_depth = self.unfold_depth.saturating_add(1);
+                            let ok = self.prove_bool_expr_d(&body_expr, &bsub, ps, split_depth);
+                            self.unfold_depth = self.unfold_depth.saturating_sub(1);
+                            return ok;
                         }
-                        self.unfold_depth = self.unfold_depth.saturating_add(1);
-                        let ok = self.prove_bool_expr_d(&body_expr, &bsub, ps, split_depth);
-                        self.unfold_depth = self.unfold_depth.saturating_sub(1);
-                        return ok;
                     }
                 }
                 false
@@ -3510,6 +3586,9 @@ impl<'a> FnVerifier<'a> {
                     && self.prove_negated_bool_expr_d(rhs, subst, ps, split_depth)
             }
             ExprKind::And { lhs, rhs } => {
+                if !self.expr_is_trap_free(lhs, subst, ps) {
+                    return false;
+                }
                 self.prove_negated_bool_expr_d(lhs, subst, ps, split_depth)
                     || self.prove_negated_bool_expr_d(rhs, subst, ps, split_depth)
                     || split_depth.checked_sub(1).is_some_and(|next_split| {
@@ -3692,14 +3771,29 @@ impl<'a> FnVerifier<'a> {
                         .as_deref()
                         .is_none_or(|t| self.expr_is_trap_free(t, subst, ps))
             }
-            ExprKind::Unary { arg, .. }
-            | ExprKind::Field { base: arg, .. }
+            ExprKind::Unary { op, prim, arg } => {
+                let sub_ok = self.expr_is_trap_free(arg, subst, ps);
+                let is_neg = (*op == typed::UnaryOp::Neg) & prim.prim().is_integer();
+                if !(sub_ok & is_neg) {
+                    return sub_ok;
+                }
+                self.expr_to_term(expr, subst, ps)
+                    .is_some_and(|t| Self::term_in_int_range(prim.prim(), &t, &ps.state))
+            }
+            ExprKind::Field { base: arg, .. }
             | ExprKind::TupleIndex { base: arg, .. }
             | ExprKind::CtxGet { base: arg, .. } => self.expr_is_trap_free(arg, subst, ps),
             ExprKind::Prim { op, prim, args } => {
                 let [lhs, rhs] = &**args;
                 let sub_ok =
                     self.expr_is_trap_free(lhs, subst, ps) & self.expr_is_trap_free(rhs, subst, ps);
+                let is_arith =
+                    prim.is_integer() & matches!(op, PrimOp::Add | PrimOp::Sub | PrimOp::Mul);
+                if sub_ok & is_arith {
+                    return self
+                        .expr_to_term(expr, subst, ps)
+                        .is_some_and(|t| Self::term_in_int_range(*prim, &t, &ps.state));
+                }
                 let is_div = prim.is_integer() & matches!(op, PrimOp::Div | PrimOp::Rem);
                 if !(sub_ok & is_div) {
                     return sub_ok;
@@ -3750,11 +3844,14 @@ impl<'a> FnVerifier<'a> {
                 c_ok & t_ok & e_ok
             }
             ExprKind::CallFn { func, args } => {
-                let mut ok = args
+                let args_ok = args
                     .iter()
                     .fold(true, |acc, a| acc & self.expr_is_trap_free(a, subst, ps));
+                if !args_ok {
+                    return false;
+                }
                 if self.is_array_fn(func.id, "at") {
-                    let at_ok = match (
+                    return match (
                         args.first().and_then(|a| self.expr_to_term(a, subst, ps)),
                         args.get(1).and_then(|a| self.expr_to_term(a, subst, ps)),
                     ) {
@@ -3764,26 +3861,34 @@ impl<'a> FnVerifier<'a> {
                         }
                         _ => false,
                     };
-                    ok &= at_ok;
                 }
-                if let Some(fc) = self.checked.fn_contracts.get(&func.id).cloned() {
-                    let mut csub = HashMap::new();
-                    let mut all_bound = true;
-                    for (pl, a) in fc.params.iter().zip(args.iter()) {
-                        match self.expr_to_term(a, subst, ps) {
-                            Some(at) => {
-                                csub.insert(*pl, at);
-                            }
-                            None => all_bound = false,
-                        }
-                    }
-                    let saved_locals = self.contract_locals.replace(fc.locals.clone());
-                    let reqs_ok = fc.requires.iter().fold(true, |acc, req| {
-                        acc & all_bound & self.prove_bool_expr(&req.expr, &csub, ps)
-                    });
-                    self.contract_locals = saved_locals;
-                    ok &= reqs_ok;
+                if self.is_trap_free_builtin(func.id) {
+                    return true;
                 }
+                let Some(body) = (self.unfold_depth < 2)
+                    .then(|| self.unfoldable_pure_body(func.id))
+                    .flatten()
+                else {
+                    return false;
+                };
+                let body_params = body.params.clone();
+                let body_expr = body.expr.clone();
+                let arg_terms: Vec<Term> = args
+                    .iter()
+                    .filter_map(|a| self.expr_to_term(a, subst, ps))
+                    .collect();
+                if (arg_terms.len() != body_params.len())
+                    | !self.prove_callee_requires_terms(func.id, &arg_terms, ps)
+                {
+                    return false;
+                }
+                let mut bsub = HashMap::new();
+                for (p, at) in body_params.iter().zip(arg_terms.iter()) {
+                    bsub.insert(*p, at.clone());
+                }
+                self.unfold_depth = self.unfold_depth.saturating_add(1);
+                let ok = self.expr_is_trap_free(&body_expr, &bsub, ps);
+                self.unfold_depth = self.unfold_depth.saturating_sub(1);
                 ok
             }
             ExprKind::CallTrait { args, .. }
@@ -4351,13 +4456,16 @@ impl<'a> FnVerifier<'a> {
                     self.assume_eq_propagating(&proj, ft, ps);
                 }
                 self.check_struct_invariants(*con, &val, expr.span, ps);
+                Self::propagate_dirty_closure(ps, &val, &fterms);
                 val
             }
             ExprKind::StructUpdate { con, base, updates } => {
                 let base_t = self.verify_expr(base, subst, ps);
                 let mut updated: HashMap<FieldId, Term> = HashMap::new();
+                let mut parts = vec![base_t.clone()];
                 for (fid, val_e) in updates {
                     let vt = self.verify_expr(val_e, subst, ps);
+                    parts.push(vt.clone());
                     updated.insert(*fid, vt);
                 }
                 let val = self.fresh_var();
@@ -4372,6 +4480,7 @@ impl<'a> FnVerifier<'a> {
                     ps.state.assume(Fact::Eq(new_proj, rhs));
                 }
                 self.check_struct_invariants(*con, &val, expr.span, ps);
+                Self::propagate_dirty_closure(ps, &val, &parts);
                 val
             }
             ExprKind::Field { base, index } => {
@@ -4823,11 +4932,14 @@ impl<'a> FnVerifier<'a> {
                 let len = self.app(AppKey::ArrayLen, vec![arr.clone()]);
                 ps.state
                     .assume(Fact::Eq(len, Term::Const(elems.len() as i128)));
+                let mut eterms = Vec::with_capacity(elems.len());
                 for (i, e) in elems.iter().enumerate() {
                     let et = self.verify_expr(e, subst, ps);
                     let at_i = self.app(AppKey::ArrayAt, vec![arr.clone(), Term::Const(i as i128)]);
-                    ps.state.assume(Fact::Eq(at_i, et));
+                    ps.state.assume(Fact::Eq(at_i, et.clone()));
+                    eterms.push(et);
                 }
+                Self::propagate_dirty_closure(ps, &arr, &eterms);
                 arr
             }
             ExprKind::Tuple(elems) => {
@@ -4836,6 +4948,7 @@ impl<'a> FnVerifier<'a> {
                     targs.push(self.verify_expr(e, subst, ps));
                 }
                 let tup = self.app(AppKey::TupleCtor(targs.len() as u32), targs.clone());
+                Self::propagate_dirty_closure(ps, &tup, &targs);
                 for (i, et) in targs.into_iter().enumerate() {
                     let proj = self.app(AppKey::TupleIndex(i as u32), vec![tup.clone()]);
                     self.assume_eq_with_propagation(proj, et, ps);
@@ -4853,6 +4966,7 @@ impl<'a> FnVerifier<'a> {
                     AppKey::EnumVariant(*con, variant.index() as u32),
                     targs.clone(),
                 );
+                Self::propagate_dirty_closure(ps, &val, &targs);
                 self.register_enum_eq(val.clone(), *con, variant.index() as u32, targs.clone(), ps);
                 self.assume_enum_ctor(*con, *variant, &val, &targs, ps);
                 val
@@ -5960,17 +6074,27 @@ impl<'a> FnVerifier<'a> {
             | ExprKind::Tuple(fields)
             | ExprKind::Array { elems: fields, .. }
             | ExprKind::Intrinsic { args: fields, .. } => {
+                let mut has_dirty = false;
                 for f in fields {
-                    let _ = self.summarize_expr(f, cur_fn, st, dirty_on_err, visiting);
+                    has_dirty |= self.summarize_expr(f, cur_fn, st, dirty_on_err, visiting)
+                        == SummaryVal::DirtyClosure;
                 }
-                SummaryVal::Other
+                [SummaryVal::Other, SummaryVal::DirtyClosure]
+                    .get(usize::from(has_dirty))
+                    .copied()
+                    .unwrap_or(SummaryVal::Other)
             }
             ExprKind::StructUpdate { base, updates, .. } => {
-                let _ = self.summarize_expr(base, cur_fn, st, dirty_on_err, visiting);
+                let mut has_dirty = self.summarize_expr(base, cur_fn, st, dirty_on_err, visiting)
+                    == SummaryVal::DirtyClosure;
                 for (_, u) in updates {
-                    let _ = self.summarize_expr(u, cur_fn, st, dirty_on_err, visiting);
+                    has_dirty |= self.summarize_expr(u, cur_fn, st, dirty_on_err, visiting)
+                        == SummaryVal::DirtyClosure;
                 }
-                SummaryVal::Other
+                [SummaryVal::Other, SummaryVal::DirtyClosure]
+                    .get(usize::from(has_dirty))
+                    .copied()
+                    .unwrap_or(SummaryVal::Other)
             }
             ExprKind::Template { parts } => {
                 for p in parts {
@@ -6116,140 +6240,106 @@ impl<'a> FnVerifier<'a> {
 
         for tr_info in self.active_transitions.clone() {
             let sname = self.checked.tables.tycon(tr_info.con).name.clone();
-            match tr_info.extract {
-                RetStructExtract::Direct => {
-                    self.check_struct_transitions_any(
-                        &tr_info.invs,
-                        &tr_info.prev_terms,
-                        result_term,
-                        ps,
-                        &sname,
-                    );
-                }
-                RetStructExtract::ResultOk => {
-                    if !self.return_is_proved_err(result_term, ps) {
-                        let known_ok = ps
-                            .enum_tags
-                            .iter()
-                            .find(|(t, (con, var, _))| {
-                                (*con == TyConId::RESULT)
-                                    & (*var == VariantId::OK)
-                                    & ps.state
-                                        .prove(&Fact::Eq((*t).clone(), result_term.clone()))
-                                        .is_some()
-                            })
-                            .and_then(|(_, (_, _, payloads))| payloads.first().cloned());
-                        match known_ok {
-                            Some(ok_val) => {
-                                self.check_struct_transitions_any(
-                                    &tr_info.invs,
-                                    &tr_info.prev_terms,
-                                    &ok_val,
-                                    ps,
-                                    &sname,
-                                );
-                            }
-                            None => {
-                                let mut ok_ps = ps.clone();
-                                let ok_val = self.fresh_var();
-                                self.assume_enum_ctor(
-                                    TyConId::RESULT,
-                                    VariantId::OK,
-                                    result_term,
-                                    std::slice::from_ref(&ok_val),
-                                    &mut ok_ps,
-                                );
-                                for () in (!ok_ps.state.is_unreachable()).then_some(()).into_iter()
-                                {
-                                    self.check_struct_transitions_any(
-                                        &tr_info.invs,
-                                        &tr_info.prev_terms,
-                                        &ok_val,
-                                        &mut ok_ps,
-                                        &sname,
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
-                RetStructExtract::OptionSome => match self.known_option_payload(result_term, ps) {
-                    Some(None) => {}
-                    Some(Some(some_val)) => {
-                        self.check_struct_transitions_any(
-                            &tr_info.invs,
-                            &tr_info.prev_terms,
-                            &some_val,
-                            ps,
-                            &sname,
-                        );
-                    }
-                    None => {
-                        let mut some_ps = ps.clone();
-                        let some_val = self.fresh_var();
-                        self.assume_enum_ctor(
-                            TyConId::OPTION,
-                            VariantId::SOME,
-                            result_term,
-                            std::slice::from_ref(&some_val),
-                            &mut some_ps,
-                        );
-                        for () in (!some_ps.state.is_unreachable()).then_some(()).into_iter() {
-                            self.check_struct_transitions_any(
-                                &tr_info.invs,
-                                &tr_info.prev_terms,
-                                &some_val,
-                                &mut some_ps,
-                                &sname,
+            self.with_extracted_ret_struct(tr_info.extract, result_term, ps, |v, val, p| {
+                v.check_struct_transitions_any(&tr_info.invs, &tr_info.prev_terms, val, p, &sname);
+            });
+        }
+        for nmt in self.nested_map_transitions.clone() {
+            self.with_extracted_ret_struct(nmt.extract, result_term, ps, |v, val, p| {
+                v.check_nested_map_transitions(
+                    nmt.container_con,
+                    nmt.field_id,
+                    nmt.val_con,
+                    &nmt.val_invs,
+                    &nmt.prev_containers,
+                    val,
+                    p,
+                );
+            });
+        }
+    }
+
+    fn with_extracted_ret_struct(
+        &mut self,
+        extract: RetStructExtract,
+        result_term: &Term,
+        ps: &mut PathState,
+        mut check: impl FnMut(&mut Self, &Term, &mut PathState),
+    ) {
+        match extract {
+            RetStructExtract::Direct => check(self, result_term, ps),
+            RetStructExtract::ResultOk => {
+                if !self.return_is_proved_err(result_term, ps) {
+                    let known_ok = ps
+                        .enum_tags
+                        .iter()
+                        .find(|(t, (con, var, _))| {
+                            (*con == TyConId::RESULT)
+                                & (*var == VariantId::OK)
+                                & ps.state
+                                    .prove(&Fact::Eq((*t).clone(), result_term.clone()))
+                                    .is_some()
+                        })
+                        .and_then(|(_, (_, _, payloads))| payloads.first().cloned());
+                    match known_ok {
+                        Some(ok_val) => check(self, &ok_val, ps),
+                        None => {
+                            let mut ok_ps = ps.clone();
+                            let ok_val = self.fresh_var();
+                            self.assume_enum_ctor(
+                                TyConId::RESULT,
+                                VariantId::OK,
+                                result_term,
+                                std::slice::from_ref(&ok_val),
+                                &mut ok_ps,
                             );
+                            for () in (!ok_ps.state.is_unreachable()).then_some(()).into_iter() {
+                                check(self, &ok_val, &mut ok_ps);
+                            }
                         }
                     }
-                },
-                RetStructExtract::TupleElem(idx) => {
-                    let elem_val = match result_term {
-                        Term::App(cid, args) => {
-                            let is_ctor = *cid == self.app_id(AppKey::TupleCtor(args.len() as u32));
-                            is_ctor
-                                .then(|| args.get(idx).cloned())
-                                .flatten()
-                                .unwrap_or_else(|| {
-                                    self.app(
-                                        AppKey::TupleIndex(idx as u32),
-                                        vec![result_term.clone()],
-                                    )
-                                })
-                        }
-                        Term::Const(_)
-                        | Term::Var(_)
-                        | Term::Add(..)
-                        | Term::Sub(..)
-                        | Term::Mul(..)
-                        | Term::TDiv(..) => {
-                            self.app(AppKey::TupleIndex(idx as u32), vec![result_term.clone()])
-                        }
-                    };
-                    self.check_struct_transitions_any(
-                        &tr_info.invs,
-                        &tr_info.prev_terms,
-                        &elem_val,
-                        ps,
-                        &sname,
-                    );
                 }
             }
-        }
-        for (container_con, field_id, val_con, val_invs, prev_container) in
-            self.nested_map_transitions.clone()
-        {
-            self.check_nested_map_transitions(
-                container_con,
-                field_id,
-                val_con,
-                &val_invs,
-                &prev_container,
-                result_term,
-                ps,
-            );
+            RetStructExtract::OptionSome => match self.known_option_payload(result_term, ps) {
+                Some(None) => {}
+                Some(Some(some_val)) => check(self, &some_val, ps),
+                None => {
+                    let mut some_ps = ps.clone();
+                    let some_val = self.fresh_var();
+                    self.assume_enum_ctor(
+                        TyConId::OPTION,
+                        VariantId::SOME,
+                        result_term,
+                        std::slice::from_ref(&some_val),
+                        &mut some_ps,
+                    );
+                    for () in (!some_ps.state.is_unreachable()).then_some(()).into_iter() {
+                        check(self, &some_val, &mut some_ps);
+                    }
+                }
+            },
+            RetStructExtract::TupleElem(idx) => {
+                let elem_val = match result_term {
+                    Term::App(cid, args) => {
+                        let is_ctor = *cid == self.app_id(AppKey::TupleCtor(args.len() as u32));
+                        is_ctor
+                            .then(|| args.get(idx).cloned())
+                            .flatten()
+                            .unwrap_or_else(|| {
+                                self.app(AppKey::TupleIndex(idx as u32), vec![result_term.clone()])
+                            })
+                    }
+                    Term::Const(_)
+                    | Term::Var(_)
+                    | Term::Add(..)
+                    | Term::Sub(..)
+                    | Term::Mul(..)
+                    | Term::TDiv(..) => {
+                        self.app(AppKey::TupleIndex(idx as u32), vec![result_term.clone()])
+                    }
+                };
+                check(self, &elem_val, ps);
+            }
         }
     }
 
@@ -6360,14 +6450,14 @@ impl<'a> FnVerifier<'a> {
         field_id: FieldId,
         val_con: TyConId,
         val_invs: &typed::StructInvariants,
-        prev_container: &Term,
+        prev_containers: &[Term],
         result_container: &Term,
         ps: &mut PathState,
     ) {
-        let old_map = self.app(
-            AppKey::Field(container_con, field_id),
-            vec![prev_container.clone()],
-        );
+        let old_maps: Vec<Term> = prev_containers
+            .iter()
+            .map(|pc| self.app(AppKey::Field(container_con, field_id), vec![pc.clone()]))
+            .collect();
         let new_map = self.app(
             AppKey::Field(container_con, field_id),
             vec![result_container.clone()],
@@ -6375,13 +6465,15 @@ impl<'a> FnVerifier<'a> {
         let mut cur = new_map;
         let mut inserts: Vec<(Term, Term)> = Vec::new();
         let mut seen_keys: HashSet<Term> = HashSet::new();
+        let mut matched_old_map: Option<Term> = None;
         let mut base_verified = false;
         loop {
-            if ps
-                .state
-                .prove(&Fact::Eq(cur.clone(), old_map.clone()))
-                .is_some()
-            {
+            if let Some(om) = old_maps.iter().find(|om| {
+                ps.state
+                    .prove(&Fact::Eq(cur.clone(), (*om).clone()))
+                    .is_some()
+            }) {
+                matched_old_map = Some(om.clone());
                 base_verified = true;
                 break;
             }
@@ -6426,26 +6518,43 @@ impl<'a> FnVerifier<'a> {
                 );
             }
         }
+        let check_maps: &[Term] = match &matched_old_map {
+            Some(om) => std::slice::from_ref(om),
+            None => &old_maps,
+        };
         for (key, new_val) in inserts {
-            let old_has = self.app(AppKey::MapHas, vec![old_map.clone(), key.clone()]);
-            if ps.state.prove(&Fact::BoolFalse(old_has)).is_some() {
-                continue;
-            }
-            let old_get = self.app(AppKey::MapGet, vec![old_map.clone(), key.clone()]);
-            let old_val = ps
-                .enum_tags
-                .get(&old_get)
-                .and_then(|(_, _, payloads)| payloads.first().cloned())
-                .or_else(|| {
-                    ps.state.eq_class(&old_get).into_iter().find_map(|eq| {
-                        ps.enum_tags
-                            .get(&eq)
-                            .and_then(|(_, _, payloads)| payloads.first().cloned())
+            for old_map in check_maps {
+                let old_has = self.app(AppKey::MapHas, vec![old_map.clone(), key.clone()]);
+                if ps.state.prove(&Fact::BoolFalse(old_has)).is_some() {
+                    continue;
+                }
+                let old_get = self.app(AppKey::MapGet, vec![old_map.clone(), key.clone()]);
+                let old_val = ps
+                    .enum_tags
+                    .get(&old_get)
+                    .and_then(|(_, _, payloads)| payloads.first().cloned())
+                    .or_else(|| {
+                        ps.state.eq_class(&old_get).into_iter().find_map(|eq| {
+                            ps.enum_tags
+                                .get(&eq)
+                                .and_then(|(_, _, payloads)| payloads.first().cloned())
+                        })
                     })
-                })
-                .unwrap_or_else(|| self.fresh_var());
-            self.check_struct_transitions(val_invs, &old_val, &new_val, ps, &val_name);
+                    .unwrap_or_else(|| self.fresh_var());
+                self.check_struct_transitions(val_invs, &old_val, &new_val, ps, &val_name);
+            }
         }
+    }
+
+    fn term_in_int_range(prim: Prim, term: &Term, state: &State) -> bool {
+        sym_eval::int_prim_range(prim).is_some_and(|(min_v, max_v)| {
+            state
+                .prove(&Fact::Le(Term::Const(min_v), term.clone()))
+                .is_some()
+                & state
+                    .prove(&Fact::Le(term.clone(), Term::Const(max_v)))
+                    .is_some()
+        })
     }
 
     /// Opportunistically record proven non-overflowing integer operations so
@@ -6457,17 +6566,7 @@ impl<'a> FnVerifier<'a> {
         term: &Term,
         state: &State,
     ) {
-        let Some((min_v, max_v)) = sym_eval::int_prim_range(prim) else {
-            self.may_overflow.insert(span);
-            return;
-        };
-        let ok_lo = state
-            .prove(&Fact::Le(Term::Const(min_v), term.clone()))
-            .is_some();
-        let ok_hi = state
-            .prove(&Fact::Le(term.clone(), Term::Const(max_v)))
-            .is_some();
-        if ok_lo && ok_hi {
+        if Self::term_in_int_range(prim, term, state) {
             self.out.no_overflow.insert(span);
         } else {
             self.may_overflow.insert(span);
@@ -7068,28 +7167,25 @@ pub fn verify_fn(
                     invs: std::sync::Arc::clone(invs),
                 });
             }
-            if extract == RetStructExtract::Direct {
-                if let [prev_term] = matching_params.as_slice() {
-                    if let TyDef::Struct { fields, .. } = &checked.tables.tycon(ret_con).def {
-                        for (i, fdef) in fields.iter().enumerate() {
-                            let fid_idx = FieldId::declared(i);
-                            if let TyKind::Con(mc, [_, vt]) = fdef.ty.kind() {
-                                if checked.map_module == Some(checked.tables.tycon(*mc).module) {
-                                    if let TyKind::Con(vc, _) = vt.kind() {
-                                        if let Some(val_invs) = checked
-                                            .struct_invariants
-                                            .get(vc)
-                                            .filter(|invs| !invs.transitions.is_empty())
-                                        {
-                                            v.nested_map_transitions.push((
-                                                ret_con,
-                                                fid_idx,
-                                                *vc,
-                                                std::sync::Arc::clone(val_invs),
-                                                prev_term.clone(),
-                                            ));
-                                        }
-                                    }
+            if let TyDef::Struct { fields, .. } = &checked.tables.tycon(ret_con).def {
+                for (i, fdef) in fields.iter().enumerate() {
+                    let fid_idx = FieldId::declared(i);
+                    if let TyKind::Con(mc, [_, vt]) = fdef.ty.kind() {
+                        if checked.map_module == Some(checked.tables.tycon(*mc).module) {
+                            if let TyKind::Con(vc, _) = vt.kind() {
+                                if let Some(val_invs) = checked
+                                    .struct_invariants
+                                    .get(vc)
+                                    .filter(|invs| !invs.transitions.is_empty())
+                                {
+                                    v.nested_map_transitions.push(NestedMapTransition {
+                                        container_con: ret_con,
+                                        extract,
+                                        field_id: fid_idx,
+                                        val_con: *vc,
+                                        val_invs: std::sync::Arc::clone(val_invs),
+                                        prev_containers: matching_params.clone(),
+                                    });
                                 }
                             }
                         }
