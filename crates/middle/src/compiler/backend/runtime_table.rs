@@ -517,6 +517,11 @@ const HEADLESS_MEMO: Entry = e(
 );
 const HEADLESS_WATCH: Entry = e("host_testing.Headless.watch", &[Scalar, Compute], Ret::Void);
 const REACTIVE: Entry = e("ui_node.reactive", &[Compute], Ret::Void);
+const TASKS_CHOOSE: Entry = e(
+    "host_testing.tasksChoose",
+    &[Scalar, Compute],
+    Ret::Scalar(U64),
+);
 const MOUNT: Entry = e(
     "host_testing.mount",
     &[Dropped, Spilled, Walk],
@@ -560,6 +565,7 @@ pub fn handoff(row: Handoff) -> &'static Entry {
         Handoff::Compute(ComputeRow::HeadlessMemo) => &HEADLESS_MEMO,
         Handoff::Compute(ComputeRow::HeadlessWatch) => &HEADLESS_WATCH,
         Handoff::Compute(ComputeRow::Reactive) => &REACTIVE,
+        Handoff::Compute(ComputeRow::TasksChoose) => &TASKS_CHOOSE,
         Handoff::Walk(WalkRow::Mount) => &MOUNT,
         Handoff::Walk(WalkRow::RebuildRegion) => &REBUILD_REGION,
         Handoff::Walk(WalkRow::Reconcile) => &RECONCILE,
@@ -1424,6 +1430,7 @@ pub const ENTRIES: &[Entry] = &[
     // pending (`cli/runtime/rt.rs`'s timers).
     TIMER_START,
     e("tasks.timerStop", &[Dropped, Scalar], Ret::Void),
+    e("tasks.checkpoint", &[Dropped, Str], Ret::Void),
     // -- platform/effect/testing's stateful half -----------------------------------
     //
     // `platform/effect/testing`'s names, over one handle table.
@@ -1629,6 +1636,16 @@ pub const ENTRIES: &[Entry] = &[
     e("host_testing.TestTasks.anyOrder", &[Scalar], Ret::Out),
     e("host_testing.TestTasks.everyOrder", &[Scalar], Ret::Out),
     e("host_testing.TestTasks.seed", &[Scalar, Scalar], Ret::Out),
+    e("host_testing.TestTasks.interleaved", &[Scalar], Ret::Out),
+    e("host_testing.tasksReplay", &[Scalar, Str], Ret::Scalar(U64)),
+    TASKS_CHOOSE,
+    e("host_testing.tasksSchedule", &[Scalar], Ret::Out),
+    e("host_testing.scheduleParseError", &[Str], Ret::Sum),
+    e("host_testing.pointKindTag", &[Scalar], Ret::Scalar(U64)),
+    e("host_testing.pointKindText", &[Scalar], Ret::Out),
+    e("host_testing.pointKindId", &[Scalar], Ret::Scalar(U64)),
+    e("host_testing.pointCurrent", &[Scalar], Ret::Scalar(U64)),
+    e("host_testing.pointChoices", &[Scalar], Ret::Out),
     e("host_testing.TestTasks.calls", &[Scalar], Ret::Out),
     e("host_testing.TestTasks.runs", &[Scalar], Ret::Scalar(U64)),
     e("host_testing.TestTasks.orders", &[Scalar], Ret::Scalar(U64)),
@@ -2739,9 +2756,10 @@ mod tests {
                 .filter(|a| matches!(a, Compute | Walk | Press));
             assert_eq!(kept, shape, "{}", e.key);
         }
-        // Three steps, the graph's two deferred bodies and the renderer's
-        // `reactive`, three walks, seven kept handlers and the two timers.
-        assert_eq!(checked, 18);
+        // Three steps, the graph's two deferred bodies, the renderer's
+        // `reactive`, the deterministic scheduler's `tasksChoose`, three walks,
+        // seven kept handlers and the two timers.
+        assert_eq!(checked, 19);
     }
 
     /// The modules a key's first segment names, for the keys whose operations
@@ -2967,7 +2985,7 @@ mod tests {
             checked > 140,
             "only {checked} rows were read against a declaration"
         );
-        assert_eq!(contexts, 59);
+        assert_eq!(contexts, 60);
     }
 
     /// Every row's C scalars agree with the declaration: a `Float` parameter

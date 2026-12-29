@@ -70,6 +70,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
+use std::sync::Arc;
 
 use crate::BURI_OK;
 use crate::sync::Mutex;
@@ -199,6 +200,11 @@ enum Slot {
         plan: i64,
         log: Vec<i64>,
         faults: Vec<TaskFault>,
+        interleaved: bool,
+        replay: Option<Vec<ScheduleEntry>>,
+        picker: Option<Arc<PickerClosure>>,
+        recorded: Vec<ScheduleEntry>,
+        next_task_id: i64,
     },
     /// `platform/effect/testing`'s `TestSockets` — every message pushed through it,
     /// oldest first, and nothing else.
@@ -1806,15 +1812,45 @@ pub unsafe extern "C" fn buri_rt_host_testing_test_clock_at(
 /// `TestClock::nowMilliseconds`.
 #[unsafe(no_mangle)]
 pub extern "C" fn buri_rt_host_testing_test_clock_now_milliseconds(handle: i64) -> i64 {
-    with(handle, 0, |slot| match slot {
+    let _fx = EffectGuard::enter("nowMilliseconds");
+    clock_now_raw(handle)
+}
+
+fn clock_now_raw(handle: i64) -> i64 {
+    let current = with(handle, 0, |slot| match slot {
         Slot::Clock(now) => *now,
         _ => 0,
-    })
+    });
+    #[cfg(feature = "net")]
+    {
+        crate::rt::det_clock_now(handle, current)
+    }
+    #[cfg(not(feature = "net"))]
+    {
+        current
+    }
+}
+
+/// Updates a `TestClock` slot to at least `target` milliseconds.
+#[cfg(feature = "net")]
+pub(crate) fn sync_test_clock(handle: i64, target: i64) {
+    with(handle, (), |slot| {
+        if let Slot::Clock(now) = slot
+            && *now < target
+        {
+            *now = target;
+        }
+    });
 }
 
 /// `TestClock::sleepMilliseconds` — moves the clock without sleeping.
 #[unsafe(no_mangle)]
 pub extern "C" fn buri_rt_host_testing_test_clock_sleep_milliseconds(handle: i64, millis: i64) {
+    let _fx = EffectGuard::enter("sleepMilliseconds");
+    #[cfg(feature = "net")]
+    if crate::rt::det_sleep_milliseconds(handle, millis) {
+        return;
+    }
     advance(handle, millis);
 }
 
@@ -1825,7 +1861,8 @@ pub extern "C" fn buri_rt_host_testing_test_clock_sleep_milliseconds(handle: i64
 /// the double would be teaching something no real clock does.
 #[unsafe(no_mangle)]
 pub extern "C" fn buri_rt_host_testing_test_clock_monotonic_nanoseconds(handle: i64) -> i64 {
-    buri_rt_host_testing_test_clock_now_milliseconds(handle).saturating_mul(1_000_000)
+    let _fx = EffectGuard::enter("monotonicNanoseconds");
+    clock_now_raw(handle).saturating_mul(1_000_000)
 }
 
 /// `rand()` — seeded at zero, and a zero state is a fixed point of xorshift,
@@ -2211,6 +2248,7 @@ pub unsafe extern "C" fn buri_rt_host_testing_test_sockets_socket_send_text(
     ptr: *const u8,
     len: u64,
 ) {
+    let _fx = EffectGuard::enter("socketSendText");
     // SAFETY: the caller promises the range.
     let text = String::from_utf8_lossy(unsafe { view(ptr, len) }).into_owned();
     pushed(handle, socket, FRAME_TEXT, text, Vec::new());
@@ -2227,6 +2265,7 @@ pub unsafe extern "C" fn buri_rt_host_testing_test_sockets_socket_send_bytes(
     ptr: *const u8,
     len: u64,
 ) {
+    let _fx = EffectGuard::enter("socketSendBytes");
     // SAFETY: the caller promises the range.
     let data = unsafe { view(ptr, len) }.to_vec();
     pushed(handle, socket, FRAME_BINARY, String::new(), data);
@@ -2250,6 +2289,7 @@ pub extern "C" fn buri_rt_host_testing_test_sockets_socket_close(
     _ptr: *const u8,
     _len: u64,
 ) {
+    let _fx = EffectGuard::enter("socketClose");
     if !writable(handle, socket) {
         return;
     }
@@ -2474,6 +2514,7 @@ pub unsafe extern "C" fn buri_rt_host_testing_test_web_socket_client_connect_soc
     out: *mut BuriConnected,
     err: *mut BuriServeError,
 ) -> i32 {
+    let _fx = EffectGuard::enter("connectSocket");
     // SAFETY: the caller promises the range.
     let url = String::from_utf8_lossy(unsafe { view(ptr, len) }).into_owned();
     if !dialable(&url) {
@@ -2547,6 +2588,7 @@ pub unsafe extern "C" fn buri_rt_host_testing_test_web_socket_client_connect_rec
     out: *mut BuriReceived,
     err: *mut BuriServeError,
 ) -> i32 {
+    let _fx = EffectGuard::enter("connectReceive");
     // Whose socket this is, and whether the close has already been answered on
     // it. `-1` is "not this client's socket", which a made-up handle and
     // another client's both reach.
@@ -2774,11 +2816,18 @@ enum Call {
 impl Drop for Recording {
     fn drop(&mut self) {
         let Some(call) = self.call.take() else { return };
+        let fx_name = match &call {
+            Call::Fs(one) => Some(one.name),
+            Call::Stdin(_) => None,
+        };
         with(self.handle, (), |slot| match (slot, call) {
             (Slot::Fs { calls, .. }, Call::Fs(one)) => calls.push(one),
             (Slot::Stdin { calls, .. }, Call::Stdin(one)) => calls.push(one),
             _ => {}
         });
+        if let Some(name) = fx_name {
+            yield_effect_after(name);
+        }
     }
 }
 
@@ -2789,6 +2838,7 @@ impl Drop for Recording {
 /// calls a test reads back are the ones made through the value it put in the
 /// context.
 fn recording_fs(handle: i64, name: &'static str, path: &str, body: impl Into<String>) -> Recording {
+    yield_effect_before(name);
     Recording {
         handle,
         call: Some(Call::Fs(FsLog {
@@ -3287,6 +3337,7 @@ pub unsafe extern "C" fn buri_rt_host_testing_record_fetch(
     blen: u64,
     timeout_millis: i64,
 ) {
+    let _fx = EffectGuard::enter("fetch");
     // SAFETY: the caller promises the range.
     let url = String::from_utf8_lossy(unsafe { view(uptr, ulen) }).into_owned();
     // SAFETY: the caller promises `hlen` live `Header`s at `hptr`.
@@ -3364,6 +3415,7 @@ pub unsafe extern "C" fn buri_rt_host_testing_record_tcp_connect(
     len: u64,
     port: i64,
 ) -> i64 {
+    let _fx = EffectGuard::enter("tcpConnect");
     // SAFETY: forwarded.
     let host = String::from_utf8_lossy(unsafe { view(ptr, len) }).into_owned();
     with(handle, 0, |slot| {
@@ -3400,6 +3452,7 @@ pub unsafe extern "C" fn buri_rt_host_testing_record_tcp_read(
     limit: i64,
     out: *mut BuriList,
 ) -> i32 {
+    let _fx = EffectGuard::enter("tcpRead");
     let taken = with(handle, None, |slot| {
         let Slot::Tcp {
             stream: script,
@@ -3451,6 +3504,7 @@ pub unsafe extern "C" fn buri_rt_host_testing_record_tcp_write(
     ptr: *const u8,
     len: u64,
 ) -> u8 {
+    let _fx = EffectGuard::enter("tcpWrite");
     // SAFETY: forwarded.
     let body = unsafe { view(ptr, len) }.to_vec();
     with(handle, 0, |slot| {
@@ -3480,6 +3534,7 @@ pub unsafe extern "C" fn buri_rt_host_testing_record_tcp_write(
 /// program can do.
 #[unsafe(no_mangle)]
 pub extern "C" fn buri_rt_host_testing_record_tcp_close(handle: i64, stream: i64) {
+    let _fx = EffectGuard::enter("tcpClose");
     with(handle, (), |slot| {
         let Slot::Tcp { open, calls, .. } = slot else {
             return;
@@ -4093,9 +4148,37 @@ static IN_A_TEST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 #[cfg_attr(not(feature = "net"), allow(dead_code))]
 pub(crate) fn a_double_schedules() -> bool {
     let from = WATERMARK.load(std::sync::atomic::Ordering::Relaxed);
-    lock()
-        .get(from..)
-        .is_some_and(|slots| slots.iter().any(|slot| matches!(slot, Slot::Tasks { .. })))
+    lock().get(from..).is_some_and(|slots| {
+        slots.iter().any(|slot| {
+            matches!(
+                slot,
+                Slot::Tasks {
+                    interleaved: false,
+                    ..
+                }
+            )
+        })
+    })
+}
+
+/// Whether the current test block has created an interleaved `TestTasks` double.
+#[cfg(feature = "net")]
+pub(crate) fn interleaved_double_active() -> bool {
+    if crate::rt::det_is_active() {
+        return true;
+    }
+    let from = WATERMARK.load(std::sync::atomic::Ordering::Relaxed);
+    lock().get(from..).is_some_and(|slots| {
+        slots.iter().any(|slot| {
+            matches!(
+                slot,
+                Slot::Tasks {
+                    interleaved: true,
+                    ..
+                }
+            )
+        })
+    })
 }
 
 /// Whether to run the `test` block at `index`, and a note of which one it is.
@@ -4535,9 +4618,91 @@ pub unsafe extern "C" fn buri_rt_host_testing_tasks(out: *mut i64) {
         plan: -1,
         log: Vec::new(),
         faults: Vec::new(),
+        interleaved: false,
+        replay: None,
+        picker: None,
+        recorded: Vec::new(),
+        next_task_id: 0,
     });
     // SAFETY: the caller promises a writable, aligned destination.
     unsafe { out.write(handle) }
+}
+
+/// Configuration cloned by `TestTasks` builders.
+struct TasksConfig {
+    mode: i64,
+    seed: i64,
+    plan: i64,
+    faults: Vec<TaskFault>,
+    interleaved: bool,
+    replay: Option<Vec<ScheduleEntry>>,
+    picker: Option<Arc<PickerClosure>>,
+}
+
+fn tasks_config_of(handle: i64) -> TasksConfig {
+    with(
+        handle,
+        TasksConfig {
+            mode: ORDER_PROGRAM,
+            seed: -1,
+            plan: -1,
+            faults: Vec::new(),
+            interleaved: false,
+            replay: None,
+            picker: None,
+        },
+        |slot| match slot {
+            Slot::Tasks {
+                mode,
+                seed,
+                plan,
+                faults,
+                interleaved,
+                replay,
+                picker,
+                ..
+            } => TasksConfig {
+                mode: *mode,
+                seed: *seed,
+                plan: *plan,
+                faults: faults
+                    .iter()
+                    .map(|f| TaskFault {
+                        index: f.index,
+                        nth: f.nth,
+                        reason: f.reason.clone(),
+                    })
+                    .collect(),
+                interleaved: *interleaved,
+                replay: replay.clone(),
+                picker: picker.clone(),
+            },
+            _ => TasksConfig {
+                mode: ORDER_PROGRAM,
+                seed: -1,
+                plan: -1,
+                faults: Vec::new(),
+                interleaved: false,
+                replay: None,
+                picker: None,
+            },
+        },
+    )
+}
+
+fn install_tasks(cfg: TasksConfig) -> i64 {
+    install(Slot::Tasks {
+        mode: cfg.mode,
+        seed: cfg.seed,
+        plan: cfg.plan,
+        log: Vec::new(),
+        faults: cfg.faults,
+        interleaved: cfg.interleaved,
+        replay: cfg.replay,
+        picker: cfg.picker,
+        recorded: Vec::new(),
+        next_task_id: 0,
+    })
 }
 
 /// A **new** scheduler at that mode and seed, carrying this one's plan.
@@ -4547,27 +4712,10 @@ pub unsafe extern "C" fn buri_rt_host_testing_tasks(out: *mut i64) {
 /// plan travels, exactly as `TestFileSystem`' does through `files` — a builder is
 /// configuration and not a write.
 fn tasks_at(handle: i64, mode: i64, seed: i64) -> i64 {
-    let (plan, faults) = with(handle, (-1, Vec::new()), |slot| match slot {
-        Slot::Tasks { plan, faults, .. } => (
-            *plan,
-            faults
-                .iter()
-                .map(|f| TaskFault {
-                    index: f.index,
-                    nth: f.nth,
-                    reason: f.reason.clone(),
-                })
-                .collect(),
-        ),
-        _ => (-1, Vec::new()),
-    });
-    install(Slot::Tasks {
-        mode,
-        seed,
-        plan,
-        log: Vec::new(),
-        faults,
-    })
+    let mut cfg = tasks_config_of(handle);
+    cfg.mode = mode;
+    cfg.seed = seed;
+    install_tasks(cfg)
 }
 
 /// The mode and seed a scheduler handle names, or program order for a handle
@@ -4617,6 +4765,614 @@ pub unsafe extern "C" fn buri_rt_host_testing_test_tasks_seed(
     unsafe { out.write(next) }
 }
 
+// ---------------------------------------------------------------------------
+// Deterministic cooperative scheduler types & intrinsics
+// ---------------------------------------------------------------------------
+
+/// Kind of cooperative scheduling point in an interleaved test run.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum PointKind {
+    TaskStart,
+    TaskExit,
+    Checkpoint(String),
+    EffectBefore(String),
+    EffectAfter(String),
+    TimerFired(i64),
+    ActorStepEnter(i64),
+    ActorStepExit(i64),
+    ActorLockEnter(i64),
+    ActorMailboxEnter(i64),
+    ActorCloseEnter(i64),
+}
+
+impl PointKind {
+    pub(crate) fn tag(&self) -> i64 {
+        match self {
+            Self::TaskStart => 0,
+            Self::TaskExit => 1,
+            Self::Checkpoint(_) => 2,
+            Self::EffectBefore(_) => 3,
+            Self::EffectAfter(_) => 4,
+            Self::TimerFired(_) => 5,
+            Self::ActorStepEnter(_) => 6,
+            Self::ActorStepExit(_) => 7,
+            Self::ActorLockEnter(_) => 8,
+            Self::ActorMailboxEnter(_) => 9,
+            Self::ActorCloseEnter(_) => 10,
+        }
+    }
+
+    pub(crate) fn text(&self) -> &str {
+        match self {
+            Self::Checkpoint(s) | Self::EffectBefore(s) | Self::EffectAfter(s) => s.as_str(),
+            _ => "",
+        }
+    }
+
+    pub(crate) fn id(&self) -> i64 {
+        match self {
+            Self::TimerFired(n)
+            | Self::ActorStepEnter(n)
+            | Self::ActorStepExit(n)
+            | Self::ActorLockEnter(n)
+            | Self::ActorMailboxEnter(n)
+            | Self::ActorCloseEnter(n) => *n,
+            _ => 0,
+        }
+    }
+
+    pub(crate) fn format(&self) -> String {
+        match self {
+            Self::TaskStart => "TaskStart".to_string(),
+            Self::TaskExit => "TaskExit".to_string(),
+            Self::Checkpoint(s) => format!("Checkpoint({})", escape_schedule_text(s)),
+            Self::EffectBefore(s) => format!("EffectBefore({})", escape_schedule_text(s)),
+            Self::EffectAfter(s) => format!("EffectAfter({})", escape_schedule_text(s)),
+            Self::TimerFired(n) => format!("TimerFired({n})"),
+            Self::ActorStepEnter(n) => format!("ActorStepEnter({n})"),
+            Self::ActorStepExit(n) => format!("ActorStepExit({n})"),
+            Self::ActorLockEnter(n) => format!("ActorLockEnter({n})"),
+            Self::ActorMailboxEnter(n) => format!("ActorMailboxEnter({n})"),
+            Self::ActorCloseEnter(n) => format!("ActorCloseEnter({n})"),
+        }
+    }
+
+    pub(crate) fn parse(raw: &str) -> Result<Self, String> {
+        match raw {
+            "TaskStart" => return Ok(Self::TaskStart),
+            "TaskExit" => return Ok(Self::TaskExit),
+            _ => {}
+        }
+        let Some((name, rest)) = raw.split_once('(') else {
+            return Err(format!("unknown point kind `{raw}`"));
+        };
+        let Some(inner) = rest.strip_suffix(')') else {
+            return Err(format!("missing closing `)` in point kind `{raw}`"));
+        };
+        match name {
+            "Checkpoint" => Ok(Self::Checkpoint(unescape_schedule_text(inner)?)),
+            "EffectBefore" => Ok(Self::EffectBefore(unescape_schedule_text(inner)?)),
+            "EffectAfter" => Ok(Self::EffectAfter(unescape_schedule_text(inner)?)),
+            "TimerFired" => inner
+                .parse::<i64>()
+                .map(Self::TimerFired)
+                .map_err(|_| format!("invalid integer in `{raw}`")),
+            "ActorStepEnter" => inner
+                .parse::<i64>()
+                .map(Self::ActorStepEnter)
+                .map_err(|_| format!("invalid integer in `{raw}`")),
+            "ActorStepExit" => inner
+                .parse::<i64>()
+                .map(Self::ActorStepExit)
+                .map_err(|_| format!("invalid integer in `{raw}`")),
+            "ActorLockEnter" => inner
+                .parse::<i64>()
+                .map(Self::ActorLockEnter)
+                .map_err(|_| format!("invalid integer in `{raw}`")),
+            "ActorMailboxEnter" => inner
+                .parse::<i64>()
+                .map(Self::ActorMailboxEnter)
+                .map_err(|_| format!("invalid integer in `{raw}`")),
+            "ActorCloseEnter" => inner
+                .parse::<i64>()
+                .map(Self::ActorCloseEnter)
+                .map_err(|_| format!("invalid integer in `{raw}`")),
+            _ => Err(format!("unknown point kind `{name}`")),
+        }
+    }
+}
+
+fn escape_schedule_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '%' => out.push_str("%25"),
+            ';' => out.push_str("%3B"),
+            '#' => out.push_str("%23"),
+            '@' => out.push_str("%40"),
+            '(' => out.push_str("%28"),
+            ')' => out.push_str("%29"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn unescape_schedule_text(text: &str) -> Result<String, String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while let Some(&b) = bytes.get(i) {
+        if b == b'%' {
+            let Some(hex) = text.get(i + 1..i + 3) else {
+                return Err(format!("truncated percent-escape in `{text}`"));
+            };
+            let byte = u8::from_str_radix(hex, 16)
+                .map_err(|_| format!("invalid percent-escape `%{hex}` in `{text}`"))?;
+            out.push(byte);
+            i += 3;
+        } else {
+            out.push(b);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| format!("invalid UTF-8 in schedule text `{text}`"))
+}
+
+/// One recorded scheduling decision: `(kind, currentTaskId, chosenTaskId)`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct ScheduleEntry {
+    pub(crate) kind: PointKind,
+    pub(crate) current: i64,
+    pub(crate) chosen: i64,
+}
+
+impl ScheduleEntry {
+    pub(crate) fn format(&self) -> String {
+        format!("{}#{}@{}", self.kind.format(), self.current, self.chosen)
+    }
+
+    pub(crate) fn parse(raw: &str) -> Result<Self, String> {
+        let Some((lhs, chosen_str)) = raw.rsplit_once('@') else {
+            return Err(format!("schedule entry `{raw}` missing `@chosen`"));
+        };
+        let Some((kind_str, current_str)) = lhs.rsplit_once('#') else {
+            return Err(format!("schedule entry `{raw}` missing `#current`"));
+        };
+        let kind = PointKind::parse(kind_str)?;
+        let current = current_str
+            .parse::<i64>()
+            .map_err(|_| format!("invalid current task id `{current_str}` in `{raw}`"))?;
+        let chosen = chosen_str
+            .parse::<i64>()
+            .map_err(|_| format!("invalid chosen task id `{chosen_str}` in `{raw}`"))?;
+        Ok(Self {
+            kind,
+            current,
+            chosen,
+        })
+    }
+}
+
+pub(crate) fn format_schedule(entries: &[ScheduleEntry]) -> String {
+    let mut out = String::new();
+    for (i, entry) in entries.iter().enumerate() {
+        if i > 0 {
+            out.push(';');
+        }
+        out.push_str(&entry.format());
+    }
+    out
+}
+
+pub(crate) fn parse_schedule(text: &str) -> Result<Vec<ScheduleEntry>, String> {
+    if text.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for part in text.split(';') {
+        if part.is_empty() {
+            return Err("empty entry in schedule".to_string());
+        }
+        out.push(ScheduleEntry::parse(part)?);
+    }
+    Ok(out)
+}
+
+/// Kept closure for `TestTasks.choose(picker)`.
+pub(crate) struct PickerClosure {
+    entry: crate::list::StepEntry,
+    state: *mut u8,
+    bytes: usize,
+    frame_at: i64,
+    body: crate::list::Release,
+}
+
+// SAFETY: `state` is an owned leaked slice copy only invoked on the test thread.
+unsafe impl Send for PickerClosure {}
+// SAFETY: as above.
+unsafe impl Sync for PickerClosure {}
+
+impl PickerClosure {
+    #[cfg(feature = "net")]
+    pub(crate) fn call(&self, token: i64) -> i64 {
+        let frame = if self.frame_at >= 0 {
+            crate::memory::buri_rt_stack_acquire()
+        } else {
+            std::ptr::null_mut()
+        };
+        if let Ok(at) = usize::try_from(self.frame_at) {
+            // SAFETY: `frame_at` is a backend-verified offset inside `self.state`.
+            unsafe { self.state.add(at).cast::<*mut u8>().write(frame) };
+        }
+        let mut out: i64 = 0;
+        // SAFETY: `entry`/`state` are the backend-generated thunk and copied record;
+        // `token` and `out` are live 8-byte scalars.
+        unsafe {
+            (self.entry)(
+                self.state,
+                0,
+                std::ptr::addr_of!(token).cast(),
+                std::ptr::addr_of_mut!(out).cast(),
+            );
+        }
+        if !frame.is_null() {
+            // SAFETY: acquired above and thunk has returned.
+            unsafe { crate::memory::buri_rt_stack_release(frame) };
+        }
+        out
+    }
+}
+
+impl Drop for PickerClosure {
+    fn drop(&mut self) {
+        if let Some(release) = self.body
+            && !self.state.is_null()
+        {
+            // SAFETY: `state` holds the closure record `body` was generated for.
+            unsafe { release(self.state) };
+        }
+        if !self.state.is_null() {
+            // SAFETY: leaked boxed slice from `buri_rt_host_testing_tasks_choose`.
+            drop(unsafe {
+                Box::from_raw(std::ptr::slice_from_raw_parts_mut(self.state, self.bytes))
+            });
+            self.state = std::ptr::null_mut();
+        }
+    }
+}
+
+/// Active scheduling point exposed to `buildSchedulingPoint` during a `choose` callback.
+#[cfg_attr(not(feature = "net"), allow(dead_code))]
+pub(crate) struct ActivePoint {
+    pub(crate) kind: PointKind,
+    pub(crate) current: i64,
+    pub(crate) choices: Vec<(i64, String)>,
+}
+
+static ACTIVE_POINT: Mutex<Option<ActivePoint>> = Mutex::new(None);
+
+fn active_point() -> crate::sync::MutexGuard<'static, Option<ActivePoint>> {
+    match ACTIVE_POINT.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+/// Installs `point` as the active scheduling point while invoking `f`.
+#[cfg(feature = "net")]
+pub(crate) fn with_active_point<R>(point: ActivePoint, f: impl FnOnce() -> R) -> R {
+    *active_point() = Some(point);
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            *active_point() = None;
+        }
+    }
+    let _reset = Reset;
+    f()
+}
+
+/// `Choice` — `struct { taskId: Int, waitingOn: Str }`.
+#[repr(C)]
+struct BuriChoice {
+    task_id: i64,
+    waiting_on: BuriStr,
+}
+
+/// RAII guard emitting `.EffectBefore(name)` on entry and `.EffectAfter(name)` on drop.
+struct EffectGuard(&'static str);
+
+impl EffectGuard {
+    #[inline]
+    fn enter(name: &'static str) -> Self {
+        yield_effect_before(name);
+        Self(name)
+    }
+}
+
+impl Drop for EffectGuard {
+    #[inline]
+    fn drop(&mut self) {
+        yield_effect_after(self.0);
+    }
+}
+
+#[inline]
+fn yield_effect_before(name: &'static str) {
+    #[cfg(feature = "net")]
+    if crate::rt::det_is_active() {
+        crate::rt::det_yield_point(PointKind::EffectBefore(name.to_string()));
+    }
+    #[cfg(not(feature = "net"))]
+    let _ = name;
+}
+
+#[inline]
+fn yield_effect_after(name: &'static str) {
+    #[cfg(feature = "net")]
+    if crate::rt::det_is_active() {
+        crate::rt::det_yield_point(PointKind::EffectAfter(name.to_string()));
+    }
+    #[cfg(not(feature = "net"))]
+    let _ = name;
+}
+
+/// `tasks.checkpoint(ctx, label)` — yields `.Checkpoint(label)` under an active
+/// interleaved scheduler; a single null check no-op in production.
+///
+/// # Safety
+/// `ptr`/`len` must describe a live `Str` view.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buri_rt_tasks_checkpoint(_base: *mut u8, ptr: *const u8, len: u64) {
+    #[cfg(feature = "net")]
+    if crate::rt::det_is_active() {
+        // SAFETY: the caller promises a live view.
+        let label = String::from_utf8_lossy(unsafe { view(ptr, len) }).into_owned();
+        crate::rt::det_yield_point(PointKind::Checkpoint(label));
+    }
+    #[cfg(not(feature = "net"))]
+    let _ = (ptr, len);
+}
+
+/// `TestTasks::interleaved()` — returns a new scheduler with cooperative interleaving enabled.
+///
+/// # Safety
+/// `out` must be writable and aligned for an `i64`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buri_rt_host_testing_test_tasks_interleaved(handle: i64, out: *mut i64) {
+    let mut cfg = tasks_config_of(handle);
+    cfg.interleaved = true;
+    let next = install_tasks(cfg);
+    // SAFETY: the caller promises a writable, aligned destination.
+    unsafe { out.write(next) }
+}
+
+/// `tasksReplay(handle, schedule) -> I64` — returns a new scheduler replaying `schedule`.
+///
+/// # Safety
+/// `ptr`/`len` must describe a live `Str` view.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buri_rt_host_testing_tasks_replay(
+    handle: i64,
+    _base: *mut u8,
+    ptr: *const u8,
+    len: u64,
+) -> i64 {
+    // SAFETY: the caller promises a live view.
+    let text = String::from_utf8_lossy(unsafe { view(ptr, len) }).into_owned();
+    let entries = match parse_schedule(&text) {
+        Ok(entries) => entries,
+        Err(err) => {
+            crate::abort::die(&[
+                b"invalid schedule passed to TestTasks.replay: ",
+                err.as_bytes(),
+            ]);
+        }
+    };
+    let mut cfg = tasks_config_of(handle);
+    cfg.replay = Some(entries);
+    install_tasks(cfg)
+}
+
+/// `tasksChoose(handle, picker) -> I64` — returns a new scheduler driven by `picker`.
+///
+/// # Safety
+/// `entry`/`state`/`bytes`/`frame_at`/`body` follow `Arg::Compute`'s ABI.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buri_rt_host_testing_tasks_choose(
+    handle: i64,
+    entry: crate::list::StepEntry,
+    state: *const u8,
+    bytes: usize,
+    frame_at: i64,
+    _stride: usize,
+    _release: crate::list::Release,
+    body: crate::list::Release,
+) -> i64 {
+    give_back_at_exit();
+    let copy = if state.is_null() || bytes == 0 {
+        std::ptr::null_mut()
+    } else {
+        // SAFETY: the caller promises `bytes` readable bytes.
+        let record = unsafe { std::slice::from_raw_parts(state, bytes) }.to_vec();
+        Box::leak(record.into_boxed_slice()).as_mut_ptr()
+    };
+    let closure = Arc::new(PickerClosure {
+        entry,
+        state: copy,
+        bytes,
+        frame_at,
+        body,
+    });
+    let mut cfg = tasks_config_of(handle);
+    cfg.picker = Some(closure);
+    install_tasks(cfg)
+}
+
+/// `tasksSchedule(handle) -> Str` — returns the serialized schedule recorded on `handle`.
+///
+/// # Safety
+/// `out` must be writable and aligned for a [`BuriStr`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buri_rt_host_testing_tasks_schedule(handle: i64, out: *mut BuriStr) {
+    let text = with(handle, String::new(), |slot| match slot {
+        Slot::Tasks { recorded, .. } => format_schedule(recorded),
+        _ => String::new(),
+    });
+    // SAFETY: the caller promises a writable, aligned destination.
+    unsafe { out.write(str_of(&text)) }
+}
+
+/// `scheduleParseError(text) -> Option<Str>` — `.None` (`0`) when valid, `.Some(err)` (`BURI_OK`) when invalid.
+///
+/// # Safety
+/// `ptr`/`len` must describe a live `Str` view; `out` is writable and aligned for a [`BuriStr`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buri_rt_host_testing_schedule_parse_error(
+    _base: *mut u8,
+    ptr: *const u8,
+    len: u64,
+    out: *mut BuriStr,
+) -> i32 {
+    // SAFETY: the caller promises a live view.
+    let text = String::from_utf8_lossy(unsafe { view(ptr, len) }).into_owned();
+    match parse_schedule(&text) {
+        Ok(_) => 0,
+        Err(msg) => {
+            // SAFETY: the caller promises a writable, aligned destination.
+            unsafe { out.write(str_of(&msg)) };
+            BURI_OK
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn buri_rt_host_testing_point_kind_tag(_token: i64) -> i64 {
+    active_point().as_ref().map_or(0, |p| p.kind.tag())
+}
+
+/// # Safety
+/// `out` must be writable and aligned for a [`BuriStr`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buri_rt_host_testing_point_kind_text(_token: i64, out: *mut BuriStr) {
+    let text = active_point()
+        .as_ref()
+        .map_or_else(String::new, |p| p.kind.text().to_string());
+    // SAFETY: the caller promises a writable, aligned destination.
+    unsafe { out.write(str_of(&text)) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn buri_rt_host_testing_point_kind_id(_token: i64) -> i64 {
+    active_point().as_ref().map_or(0, |p| p.kind.id())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn buri_rt_host_testing_point_current(_token: i64) -> i64 {
+    active_point().as_ref().map_or(-1, |p| p.current)
+}
+
+/// # Safety
+/// `out` must be writable and aligned for a [`BuriList`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buri_rt_host_testing_point_choices(_token: i64, out: *mut BuriList) {
+    let choices: Vec<(i64, String)> = active_point()
+        .as_ref()
+        .map_or_else(Vec::new, |p| p.choices.clone());
+    let list = list_of(&choices, |(task_id, waiting_on)| BuriChoice {
+        task_id: *task_id,
+        waiting_on: str_of(waiting_on),
+    });
+    // SAFETY: the caller promises a writable, aligned destination.
+    unsafe { out.write(list) }
+}
+
+/// Configuration extracted by `rt.rs` when launching an interleaved scheduler run.
+#[cfg(feature = "net")]
+pub(crate) struct InterleavedRunConfig {
+    pub(crate) seed: u64,
+    pub(crate) replay: Option<Vec<ScheduleEntry>>,
+    pub(crate) picker: Option<Arc<PickerClosure>>,
+    pub(crate) recorded: Vec<ScheduleEntry>,
+    pub(crate) next_task_id: i64,
+}
+
+#[cfg(feature = "net")]
+pub(crate) fn tasks_interleaved_config(handle: i64) -> InterleavedRunConfig {
+    let default_seed = seed_at(seeds(), runner().at).unwrap_or(0) as u64;
+    with(
+        handle,
+        InterleavedRunConfig {
+            seed: 0,
+            replay: None,
+            picker: None,
+            recorded: Vec::new(),
+            next_task_id: 0,
+        },
+        |slot| match slot {
+            Slot::Tasks {
+                mode,
+                seed,
+                replay,
+                picker,
+                recorded,
+                next_task_id,
+                ..
+            } => {
+                let effective_seed = match (*mode, *seed) {
+                    (ORDER_SEEDED, s) if s >= 0 => s as u64,
+                    (ORDER_SEEDED, _) => default_seed,
+                    _ => 0,
+                };
+                InterleavedRunConfig {
+                    seed: effective_seed,
+                    replay: replay.clone(),
+                    picker: picker.clone(),
+                    recorded: recorded.clone(),
+                    next_task_id: *next_task_id,
+                }
+            }
+            _ => InterleavedRunConfig {
+                seed: 0,
+                replay: None,
+                picker: None,
+                recorded: Vec::new(),
+                next_task_id: 0,
+            },
+        },
+    )
+}
+
+#[cfg(feature = "net")]
+pub(crate) fn tasks_finish_interleaved(
+    handle: i64,
+    recorded: Vec<ScheduleEntry>,
+    next_task_id: i64,
+) {
+    with(handle, (), |slot| {
+        if let Slot::Tasks {
+            recorded: rec,
+            next_task_id: next,
+            ..
+        } = slot
+        {
+            *rec = recorded;
+            *next = next_task_id;
+        }
+    });
+}
+
+#[cfg(feature = "net")]
+pub(crate) fn tasks_check_fault(handle: i64, index: i64) {
+    let _ = fail_planned_task(handle, index);
+}
+
+#[cfg(feature = "net")]
+pub(crate) fn tasks_note_completed(handle: i64, index: i64) {
+    note_task(handle, index);
+}
+
 /// `TestTasks::replan` — a **new** scheduler with a fresh, empty plan and this
 /// one's ordering, retiring the plan it was using.
 ///
@@ -4628,19 +5384,15 @@ pub unsafe extern "C" fn buri_rt_host_testing_test_tasks_seed(
 /// `out` must be writable and aligned for an `i64`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn buri_rt_host_testing_test_tasks_replan(handle: i64, out: *mut i64) {
-    let (mode, seed) = tasks_ordering_of(handle);
+    let mut cfg = tasks_config_of(handle);
     retire(slot_plan(handle));
     let plan = install(Slot::Plan {
         entries: Vec::new(),
         retired: false,
     });
-    let next = install(Slot::Tasks {
-        mode,
-        seed,
-        plan,
-        log: Vec::new(),
-        faults: Vec::new(),
-    });
+    cfg.plan = plan;
+    cfg.faults = Vec::new();
+    let next = install_tasks(cfg);
     // SAFETY: the caller promises a writable, aligned destination.
     unsafe { out.write(next) }
 }
@@ -4747,6 +5499,28 @@ pub unsafe extern "C" fn buri_rt_host_testing_test_tasks_parallel(
     out_stride: u64,
     out: *mut BuriList,
 ) {
+    let is_interleaved = with(handle, false, |slot| match slot {
+        Slot::Tasks { interleaved, .. } => *interleaved,
+        _ => false,
+    });
+    if is_interleaved {
+        #[cfg(feature = "net")]
+        {
+            // SAFETY: forwarded to the caller's promise.
+            unsafe {
+                crate::rt::run_interleaved_parallel(
+                    handle, ptr, len, entry, state, in_stride, out_stride, out,
+                );
+            }
+            return;
+        }
+        #[cfg(not(feature = "net"))]
+        {
+            crate::abort::die(&[
+                b"TestTasks.interleaved() requires the native runtime with feature `net`",
+            ]);
+        }
+    }
     let (n, from, to) = (len as usize, in_stride as usize, out_stride as usize);
     let result = crate::list::block(n, to);
     for index in task_order(handle, n) {
@@ -5156,6 +5930,13 @@ unsafe extern "C" {
 /// Every value still kept, released. `try_lock` for `ui.rs`'s reason: an abort
 /// can exit while this lock is held, and then the audit is quiet anyway.
 extern "C" fn give_back() {
+    if let Ok(mut table) = TABLE.try_lock() {
+        for slot in table.iter_mut() {
+            if let Slot::Tasks { picker, .. } = slot {
+                *picker = None;
+            }
+        }
+    }
     let Ok(mut g) = STATES.try_lock() else { return };
     for k in &mut g.kept {
         if !k.out && !k.words.is_empty() {

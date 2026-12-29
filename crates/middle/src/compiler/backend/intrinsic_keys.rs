@@ -552,6 +552,7 @@ pub enum ComputeRow {
     HeadlessMemo,
     HeadlessWatch,
     Reactive,
+    TasksChoose,
 }
 
 /// The rows whose closure is a walk the runtime runs once, during the call.
@@ -578,10 +579,11 @@ pub enum PressRow {
 
 impl Handoff {
     /// Every row, for a reader that enumerates them.
-    pub const ALL: [Handoff; 15] = [
+    pub const ALL: [Handoff; 16] = [
         Handoff::Compute(ComputeRow::HeadlessMemo),
         Handoff::Compute(ComputeRow::HeadlessWatch),
         Handoff::Compute(ComputeRow::Reactive),
+        Handoff::Compute(ComputeRow::TasksChoose),
         Handoff::Walk(WalkRow::Mount),
         Handoff::Walk(WalkRow::RebuildRegion),
         Handoff::Walk(WalkRow::Reconcile),
@@ -607,6 +609,7 @@ impl Handoff {
             Handoff::Compute(ComputeRow::HeadlessMemo) => "host_testing.Headless.memo",
             Handoff::Compute(ComputeRow::HeadlessWatch) => "host_testing.Headless.watch",
             Handoff::Compute(ComputeRow::Reactive) => "ui_node.reactive",
+            Handoff::Compute(ComputeRow::TasksChoose) => "host_testing.tasksChoose",
             Handoff::Walk(WalkRow::Mount) => "host_testing.mount",
             Handoff::Walk(WalkRow::RebuildRegion) => "ui_node.rebuildRegion",
             Handoff::Walk(WalkRow::Reconcile) => "ui_node.reconcile",
