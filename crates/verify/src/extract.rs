@@ -2455,7 +2455,7 @@ impl<'a> FnVerifier<'a> {
         }
         let quants = ps.quants.clone();
         for (qi, q) in quants.into_iter().enumerate() {
-            if self.int_prim_of(&q.var_ty).is_none() {
+            if sym_eval::int_prim_of(self.checked, &q.var_ty).is_none() {
                 continue;
             }
             if !ps.instantiated.insert((qi, idx.clone())) {
@@ -4352,8 +4352,8 @@ impl<'a> FnVerifier<'a> {
                     targs.push(self.verify_expr(a, subst, ps));
                 }
                 let res = if let (Some(op), Some(prim), [lt, rt]) = (
-                    trait_arith_op(*trait_id),
-                    self.int_prim_of(&expr.ty),
+                    sym_eval::trait_arith_op(*trait_id),
+                    sym_eval::int_prim_of(self.checked, &expr.ty),
                     targs.as_slice(),
                 ) {
                     self.verify_int_binop(op, prim, lt.clone(), rt.clone(), expr.span, ps)
@@ -4483,24 +4483,6 @@ impl<'a> FnVerifier<'a> {
             | ExprKind::Closure { .. }
             | ExprKind::CtxCall { .. }
             | ExprKind::Error => self.fresh_var(),
-        }
-    }
-
-    fn int_prim_of(&self, ty: &Ty) -> Option<Prim> {
-        match ty.kind() {
-            TyKind::Con(con, _) => match self.checked.tables.tycon(*con).def {
-                TyDef::Prim(p) if p.is_integer() => Some(p),
-                TyDef::Prim(_) | TyDef::Struct { .. } | TyDef::Enum { .. } => None,
-            },
-            TyKind::Var(_)
-            | TyKind::Param(_)
-            | TyKind::Array(_)
-            | TyKind::Tuple(_)
-            | TyKind::Fn(..)
-            | TyKind::Unit
-            | TyKind::Ctx(..)
-            | TyKind::SelfTy
-            | TyKind::Error => None,
         }
     }
 
@@ -5508,7 +5490,7 @@ impl<'a> FnVerifier<'a> {
         term: &Term,
         state: &State,
     ) {
-        let Some((min_v, max_v)) = int_prim_range(prim) else {
+        let Some((min_v, max_v)) = sym_eval::int_prim_range(prim) else {
             return;
         };
         let ok_lo = state
@@ -5871,41 +5853,6 @@ fn mark_option_pair_coverage(pat: &typed::Pattern, covered: &mut [bool; 4]) {
     *c1 |= a0 & b1;
     *c2 |= a1 & b0;
     *c3 |= a1 & b1;
-}
-
-fn trait_arith_op(trait_id: buri_semantics::compiler::semantics::types::TraitId) -> Option<PrimOp> {
-    use buri_semantics::compiler::semantics::types::TraitId;
-    match trait_id {
-        TraitId::ADD => Some(PrimOp::Add),
-        TraitId::SUBTRACT => Some(PrimOp::Sub),
-        TraitId::MULTIPLY => Some(PrimOp::Mul),
-        TraitId::DIVIDE => Some(PrimOp::Div),
-        TraitId::REMAINDER => Some(PrimOp::Rem),
-        _ => None,
-    }
-}
-
-fn int_prim_range(p: Prim) -> Option<(i128, i128)> {
-    use buri_kernel::verify_core::{self, VerifyIntKind};
-    let kind = match p {
-        Prim::I8 => VerifyIntKind::I8,
-        Prim::I16 => VerifyIntKind::I16,
-        Prim::I32 => VerifyIntKind::I32,
-        Prim::I64 => VerifyIntKind::I64,
-        Prim::I128 => VerifyIntKind::I128,
-        Prim::U8 => VerifyIntKind::U8,
-        Prim::U16 => VerifyIntKind::U16,
-        Prim::U32 => VerifyIntKind::U32,
-        Prim::U64 => VerifyIntKind::U64,
-        Prim::Bool
-        | Prim::U128
-        | Prim::F32
-        | Prim::F64
-        | Prim::Char
-        | Prim::Str
-        | Prim::Template => return None,
-    };
-    Some(verify_core::int_prim_range(kind))
 }
 
 /// Classify whether a contract predicate can execute at runtime in bounded
