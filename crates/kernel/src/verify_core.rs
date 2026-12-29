@@ -299,6 +299,80 @@ pub fn verify_scc_topological_order(starts: &[u32], targets: &[u32], scc_of: &[u
     starts.len() == node.saturating_add(1)
 }
 
+/// Return-outcome classification for `onCrash` durability checking.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(hax), derive(Debug))]
+pub enum CrashReturnKind {
+    /// Function does not return `Result<_, _>`.
+    NonResult,
+    /// Return value is statically known to be `Result::Err(_)`.
+    ResultErr,
+    /// Return value is `Result::Ok(_)` or an unknown `Result<_, _>` that may be `.Ok(_)`.
+    ResultOkOrUnknown,
+}
+
+/// Whether a crash state has no remaining unsynced writes (neither tracked nor unknown).
+#[inline]
+pub fn crash_state_is_clean(known_dirty_count: usize, unknown_dirty: bool) -> bool {
+    (known_dirty_count == 0) & (!unknown_dirty)
+}
+
+/// Sound lattice join for the unknown-dirty flag across two reachable control-flow paths.
+#[inline]
+pub fn crash_join_unknown_dirty(a: bool, b: bool) -> bool {
+    a | b
+}
+
+/// Sound short-circuit join for `lhs && rhs` / `lhs || rhs`:
+/// preserves unknown dirty writes from whichever of the short-circuit (`lhs` only)
+/// and fallthrough (`lhs` then `rhs`) paths is reachable.
+#[inline]
+pub fn crash_short_circuit_unknown_dirty(
+    short_reachable: bool,
+    short_unknown: bool,
+    rhs_reachable: bool,
+    rhs_unknown: bool,
+) -> bool {
+    (short_reachable & short_unknown) | (rhs_reachable & rhs_unknown)
+}
+
+/// Whether a `fs.sync` call discharges a pending dirty write on a path:
+/// requires BOTH that the sync is established to have succeeded (`.Ok(_)`)
+/// AND that no subsequent write to the same path occurred after the sync.
+#[inline]
+pub fn crash_sync_discharges_path(sync_succeeded: bool, written_after_sync: bool) -> bool {
+    sync_succeeded & (!written_after_sync)
+}
+
+/// Whether an `onCrash` durability check passes at a return point:
+/// - A proved `Result::Err(_)` return reports failure rather than durable success.
+/// - Any non-`Result` return or potentially-`.Ok(_)` `Result` return requires zero
+///   remaining dirty paths (after discharging any sync tied to `.Ok(_)` return).
+#[inline]
+pub fn crash_return_durable_ok(
+    ret_kind: CrashReturnKind,
+    known_dirty_after_ret_ok: usize,
+    unknown_dirty: bool,
+) -> bool {
+    match ret_kind {
+        CrashReturnKind::ResultErr => true,
+        CrashReturnKind::NonResult | CrashReturnKind::ResultOkOrUnknown => {
+            crash_state_is_clean(known_dirty_after_ret_ok, unknown_dirty)
+        }
+    }
+}
+
+/// Sound interprocedural unknown-dirty propagation for a callee:
+/// either the callee's summary reports an unknown dirty path, or the callee is
+/// an opaque/recursive `FileSystemWrite`-capable function.
+#[inline]
+pub fn crash_summary_may_dirty_unknown(
+    callee_may_dirty_unknown: bool,
+    callee_is_opaque_fs_write: bool,
+) -> bool {
+    callee_may_dirty_unknown | callee_is_opaque_fs_write
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -511,5 +585,67 @@ mod tests {
 
         // Direct test of verify_scc_edge_range out-of-bounds target slice
         assert!(!verify_scc_edge_range(&[], &[0], 0, 0, 1));
+    }
+
+    #[test]
+    fn on_crash_lattice_and_discharge_soundness() {
+        // Cleanliness requires both 0 known dirty paths and no unknown dirty writes.
+        assert!(crash_state_is_clean(0, false));
+        assert!(!crash_state_is_clean(1, false));
+        assert!(!crash_state_is_clean(0, true));
+        assert!(!crash_state_is_clean(2, true));
+
+        // Join is monotone (OR on unknown_dirty).
+        assert!(!crash_join_unknown_dirty(false, false));
+        assert!(crash_join_unknown_dirty(true, false));
+        assert!(crash_join_unknown_dirty(false, true));
+        assert!(crash_join_unknown_dirty(true, true));
+
+        // Short-circuit preserves RHS unknown dirty write whenever RHS is reachable.
+        assert!(crash_short_circuit_unknown_dirty(true, false, true, true));
+        assert!(crash_short_circuit_unknown_dirty(true, true, true, false));
+        assert!(!crash_short_circuit_unknown_dirty(true, false, false, true));
+        assert!(!crash_short_circuit_unknown_dirty(false, true, true, false));
+        assert!(crash_short_circuit_unknown_dirty(false, false, true, true));
+
+        // Sync discharges only when sync succeeded AND no subsequent write occurred.
+        assert!(crash_sync_discharges_path(true, false));
+        assert!(!crash_sync_discharges_path(false, false));
+        assert!(!crash_sync_discharges_path(true, true));
+        assert!(!crash_sync_discharges_path(false, true));
+
+        // Return durability check: proved Err returns pass; Ok/unknown/non-Result require clean.
+        assert!(crash_return_durable_ok(CrashReturnKind::ResultErr, 3, true));
+        assert!(crash_return_durable_ok(
+            CrashReturnKind::ResultOkOrUnknown,
+            0,
+            false
+        ));
+        assert!(!crash_return_durable_ok(
+            CrashReturnKind::ResultOkOrUnknown,
+            1,
+            false
+        ));
+        assert!(!crash_return_durable_ok(
+            CrashReturnKind::ResultOkOrUnknown,
+            0,
+            true
+        ));
+        assert!(crash_return_durable_ok(
+            CrashReturnKind::NonResult,
+            0,
+            false
+        ));
+        assert!(!crash_return_durable_ok(
+            CrashReturnKind::NonResult,
+            1,
+            false
+        ));
+
+        // Interprocedural unknown dirty propagation.
+        assert!(!crash_summary_may_dirty_unknown(false, false));
+        assert!(crash_summary_may_dirty_unknown(true, false));
+        assert!(crash_summary_may_dirty_unknown(false, true));
+        assert!(crash_summary_may_dirty_unknown(true, true));
     }
 }

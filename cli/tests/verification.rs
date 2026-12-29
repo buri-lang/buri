@@ -7487,6 +7487,58 @@ from "core/fs" import { FileSystemWrite, IoError, Path };
 from "platform/effect" import { Allocator };
 
 export fn publish<C: Allocator + FileSystemWrite>(
+#[test]
+fn verify_on_crash_tracks_all_fs_write_ops_issue_882() {
+    // Issue #882: unsynced `fs.writeBytes` (and other core/fs write ops) must be rejected.
+    let bad_cases: &[(&str, &str)] = &[
+        ("writeBytes", "fs.writeBytes(ctx, file, data)"),
+        ("append", "fs.append(ctx, file, data)"),
+        ("remove", "fs.remove(ctx, file)"),
+        ("removeDir", "fs.removeDir(ctx, file)"),
+        ("makeDir", "fs.makeDir(ctx, file)"),
+        ("rename", "fs.rename(ctx, file, other)"),
+        ("copy", "fs.copy(ctx, file, other)"),
+        ("removeTree", "fs.removeTree(ctx, file)"),
+    ];
+    for (label, body) in bad_cases {
+        let s = Scratch::new(&format!("verify-oncrash-882-bad-{label}"));
+        s.write("check/BUILD.buri", "library { sources: [] }\n");
+        s.write(
+            "check/lib.buri",
+            &format!(
+                r#"from "core/fs" import * as fs;
+from "core/fs" import {{ FileSystemRead, FileSystemWrite, IoError, Path }};
+from "platform/effect" import {{ Allocator }};
+
+export fn publish<C: Allocator + FileSystemRead + FileSystemWrite>(
+    ctx: C, file: Path, other: Path, data: [U8],
+): Result<(), IoError>
+    onCrash durable (true)
+{{
+    {body}
+}}
+"#
+            ),
+        );
+        let out = s.buri(&["verify", "--force", "--json", "//check"]);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && stdout.contains("\"status\":\"refuted\""),
+            "expected unsynced `{label}` to be refuted:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+    }
+
+    // Positive controls: synced `writeBytes`, synced `copy`, and `writeAtomic`.
+    let good = Scratch::new("verify-oncrash-882-good");
+    good.write("check/BUILD.buri", "library { sources: [] }\n");
+    good.write(
+        "check/lib.buri",
+        r#"from "core/fs" import * as fs;
+from "core/fs" import { FileSystemRead, FileSystemWrite, IoError, Path };
+from "platform/effect" import { Allocator };
+
+export fn publishBytes<C: Allocator + FileSystemWrite>(
     ctx: C, file: Path, data: [U8],
 ): Result<(), IoError>
     onCrash durable (true)
@@ -8245,6 +8297,138 @@ export fn structsAndEnums(b: Box<Int>): Int {
     assert!(
         !out_bad_ax.status.success(),
         "expected disallowed axiom in lake output to fail verification"
+
+export fn publishCopy<C: Allocator + FileSystemRead + FileSystemWrite>(
+    ctx: C, src: Path, dst: Path,
+): Result<(), IoError>
+    onCrash durable (true)
+{
+    let _ = fs.copy(ctx, src, dst)?;
+    fs.sync(ctx, dst)
+}
+
+export fn publishAtomic<C: Allocator + FileSystemWrite>(
+    ctx: C, file: Path, data: [U8],
+): Result<(), IoError>
+    onCrash durable (true)
+{
+    fs.writeAtomic(ctx, file, data)
+}
+"#,
+    );
+    let out = good.buri(&["verify", "--force", "--json", "//check"]);
+    assert!(
+        out.status.success(),
+        "expected synced controls for #882 to pass:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+}
+
+#[test]
+fn verify_on_crash_propagates_writes_across_helpers_issue_894() {
+    // Issue #894: unsynced write inside helper `put` must fail caller's `onCrash`.
+    let bad = Scratch::new("verify-oncrash-894-bad");
+    bad.write("probe/BUILD.buri", "library { sources: [] }\n");
+    bad.write(
+        "probe/lib.buri",
+        r#"from "core/fs" import * as fs;
+from "core/fs" import { FileSystemWrite, IoError, Path };
+from "platform/effect" import { Allocator };
+
+export fn publish<C: Allocator + FileSystemWrite>(
+    ctx: C, file: Path,
+): Result<(), IoError>
+    onCrash durable (true)
+{
+    put(ctx, file)
+}
+fn put<C: Allocator + FileSystemWrite>(ctx: C, file: Path): Result<(), IoError> {
+    fs.writeText(ctx, file, "hi")
+}
+"#,
+    );
+    let out = bad.buri(&["verify", "--force", "--json", "//probe"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !out.status.success() && stdout.contains("\"status\":\"refuted\""),
+        "expected unsynced helper write (#894) to be refuted:\nstdout:\n{stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr),
+    );
+
+    // Helper that writes and syncs, but caller discards its Result -> must fail.
+    let bad_discard = Scratch::new("verify-oncrash-894-discard");
+    bad_discard.write("probe/BUILD.buri", "library { sources: [] }\n");
+    bad_discard.write(
+        "probe/lib.buri",
+        r#"from "core/fs" import * as fs;
+from "core/fs" import { FileSystemWrite, IoError, Path };
+from "platform/effect" import { Allocator };
+
+export fn publish<C: Allocator + FileSystemWrite>(
+    ctx: C, file: Path,
+): Result<(), IoError>
+    onCrash durable (true)
+{
+    let _ = putSynced(ctx, file).isOk();
+    .Ok(())
+}
+fn putSynced<C: Allocator + FileSystemWrite>(ctx: C, file: Path): Result<(), IoError> {
+    let _ = fs.writeText(ctx, file, "hi")?;
+    fs.sync(ctx, file)
+}
+"#,
+    );
+    let out_discard = bad_discard.buri(&["verify", "--force", "--json", "//probe"]);
+    let stdout_discard = String::from_utf8_lossy(&out_discard.stdout);
+    assert!(
+        !out_discard.status.success() && stdout_discard.contains("\"status\":\"refuted\""),
+        "expected discarded write+sync helper result to be refuted:\nstdout:\n{stdout_discard}\nstderr:\n{}",
+        String::from_utf8_lossy(&out_discard.stderr),
+    );
+
+    // Positive controls: helper write + caller sync, and helper write+sync returned directly.
+    let good = Scratch::new("verify-oncrash-894-good");
+    good.write("probe/BUILD.buri", "library { sources: [] }\n");
+    good.write(
+        "probe/lib.buri",
+        r#"from "core/fs" import * as fs;
+from "core/fs" import { FileSystemWrite, IoError, Path };
+from "platform/effect" import { Allocator };
+
+export fn publishSyncedCaller<C: Allocator + FileSystemWrite>(
+    ctx: C, file: Path,
+): Result<(), IoError>
+    onCrash durable (true)
+{
+    let _ = put(ctx, file)?;
+    fs.sync(ctx, file)
+}
+
+export fn publishSyncedHelper<C: Allocator + FileSystemWrite>(
+    ctx: C, file: Path,
+): Result<(), IoError>
+    onCrash durable (true)
+{
+    putSynced(ctx, file)
+}
+
+fn put<C: Allocator + FileSystemWrite>(ctx: C, file: Path): Result<(), IoError> {
+    fs.writeText(ctx, file, "hi")
+}
+
+fn putSynced<C: Allocator + FileSystemWrite>(ctx: C, file: Path): Result<(), IoError> {
+    let _ = fs.writeText(ctx, file, "hi")?;
+    fs.sync(ctx, file)
+}
+"#,
+    );
+    let out_good = good.buri(&["verify", "--force", "--json", "//probe"]);
+    assert!(
+        out_good.status.success(),
+        "expected synced helper controls (#894) to pass:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out_good.stdout),
+        String::from_utf8_lossy(&out_good.stderr),
     );
 }
 
@@ -8358,6 +8542,134 @@ export fn floatRem(a: F64, b: F64): F64 { a % b }
     proofs {
         sources: ["Proof.lean"]
         guarantees: ["Probe.g"]
+fn verify_on_crash_ignores_unrelated_local_sync_issue_895() {
+    // Issue #895: local function named `sync` performing no I/O must NOT clear dirty paths.
+    let bad = Scratch::new("verify-oncrash-895-bad");
+    bad.write("probe/BUILD.buri", "library { sources: [] }\n");
+    bad.write(
+        "probe/lib.buri",
+        r#"from "core/fs" import * as fs;
+from "core/fs" import { FileSystemWrite, IoError, Path };
+from "platform/effect" import { Allocator };
+
+export fn publish<C: Allocator + FileSystemWrite>(
+    ctx: C, file: Path,
+): Result<(), IoError>
+    onCrash durable (true)
+{
+    let _ = fs.writeText(ctx, file, "hi").isOk();
+    sync(ctx, file)
+}
+fn sync<C: Allocator + FileSystemWrite>(ctx: C, file: Path): Result<(), IoError> {
+    .Ok(())
+}
+"#,
+    );
+    let out = bad.buri(&["verify", "--force", "--json", "//probe"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !out.status.success() && stdout.contains("\"status\":\"refuted\""),
+        "expected unrelated local `sync` (#895) to be refuted:\nstdout:\n{stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr),
+    );
+}
+
+#[test]
+fn verify_on_crash_requires_sync_success_issue_896() {
+    // Issue #896: discarding `fs.sync(...).isOk()` and returning `.Ok(())` must fail.
+    let bad_cases: &[(&str, &str)] = &[
+        (
+            "discarded-isOk",
+            r#"let _ = fs.writeText(ctx, file, "hi").isOk();
+    let _ = fs.sync(ctx, file).isOk();
+    .Ok(())"#,
+        ),
+        (
+            "match-err-returns-ok",
+            r#"let _ = fs.writeText(ctx, file, "hi")?;
+    match (fs.sync(ctx, file)) {
+        .Ok(_) => .Ok(()),
+        .Err(_) => .Ok(()),
+    }"#,
+        ),
+        (
+            "write-after-sync",
+            r#"let _ = fs.writeText(ctx, file, "v1")?;
+    let _ = fs.sync(ctx, file)?;
+    let _ = fs.writeText(ctx, file, "v2")?;
+    .Ok(())"#,
+        ),
+    ];
+    for (label, body) in bad_cases {
+        let s = Scratch::new(&format!("verify-oncrash-896-bad-{label}"));
+        s.write("probe/BUILD.buri", "library { sources: [] }\n");
+        s.write(
+            "probe/lib.buri",
+            &format!(
+                r#"from "core/fs" import * as fs;
+from "core/fs" import {{ FileSystemWrite, IoError, Path }};
+from "platform/effect" import {{ Allocator }};
+
+export fn publish<C: Allocator + FileSystemWrite>(
+    ctx: C, file: Path,
+): Result<(), IoError>
+    onCrash durable (true)
+{{
+    {body}
+}}
+"#
+            ),
+        );
+        let out = s.buri(&["verify", "--force", "--json", "//probe"]);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            !out.status.success() && stdout.contains("\"status\":\"refuted\""),
+            "expected `{label}` (#896) to be refuted:\nstdout:\n{stdout}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+
+    // Positive controls: `fs.sync(...)?`, `match fs.sync(...)`, and `if (fs.sync(...).isOk())`.
+    let good = Scratch::new("verify-oncrash-896-good");
+    good.write("probe/BUILD.buri", "library { sources: [] }\n");
+    good.write(
+        "probe/lib.buri",
+        r#"from "core/fs" import * as fs;
+from "core/fs" import { FileSystemWrite, IoError, Path };
+from "platform/effect" import { Allocator };
+
+export fn viaTry<C: Allocator + FileSystemWrite>(
+    ctx: C, file: Path,
+): Result<(), IoError>
+    onCrash durable (true)
+{
+    let _ = fs.writeText(ctx, file, "hi")?;
+    let _ = fs.sync(ctx, file)?;
+    .Ok(())
+}
+
+export fn viaMatch<C: Allocator + FileSystemWrite>(
+    ctx: C, file: Path,
+): Result<(), IoError>
+    onCrash durable (true)
+{
+    let _ = fs.writeText(ctx, file, "hi")?;
+    match (fs.sync(ctx, file)) {
+        .Ok(_) => .Ok(()),
+        .Err(e) => .Err(e),
+    }
+}
+
+export fn viaIfIsOk<C: Allocator + FileSystemWrite>(
+    ctx: C, file: Path,
+): Result<(), IoError>
+    onCrash durable (true)
+{
+    let _ = fs.writeText(ctx, file, "hi")?;
+    if (fs.sync(ctx, file).isOk()) {
+        .Ok(())
+    } else {
+        .Err(.Other("sync failed"))
     }
 }
 "#,
@@ -8382,4 +8694,68 @@ export fn makeExtE(): Json { Json.Null }
         stderr.contains("not exported") || stderr.contains("unexported"),
         "expected unexported Lean export error, got:\n{stderr}"
     );
+}
+    let out_good = good.buri(&["verify", "--force", "--json", "//probe"]);
+    assert!(
+        out_good.status.success(),
+        "expected sync-checked controls (#896) to pass:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out_good.stdout),
+        String::from_utf8_lossy(&out_good.stderr),
+    );
+}
+
+#[test]
+fn verify_on_crash_preserves_short_circuit_writes_issue_902() {
+    // Issue #902: writes on RHS of `&&` and `||` (and non-split `if`) must be preserved.
+    let bad_cases: &[(&str, &str)] = &[
+        (
+            "and-rhs-write",
+            r#"let _ = yes && fs.writeText(ctx, file, "hi").isOk();
+    .Ok(())"#,
+        ),
+        (
+            "or-rhs-write",
+            r#"let _ = yes || fs.writeText(ctx, file, "hi").isOk();
+    .Ok(())"#,
+        ),
+        (
+            "and-rhs-sync-does-not-clear-short-circuit",
+            r#"let _ = fs.writeText(ctx, file, "hi")?;
+    let _ = yes && fs.sync(ctx, file).isOk();
+    .Ok(())"#,
+        ),
+        (
+            "nested-if-write",
+            r#"let _ = (if (yes) { fs.writeText(ctx, file, "hi") } else { .Ok(()) }).isOk();
+    .Ok(())"#,
+        ),
+    ];
+    for (label, body) in bad_cases {
+        let s = Scratch::new(&format!("verify-oncrash-902-bad-{label}"));
+        s.write("probe/BUILD.buri", "library { sources: [] }\n");
+        s.write(
+            "probe/lib.buri",
+            &format!(
+                r#"from "core/fs" import * as fs;
+from "core/fs" import {{ FileSystemWrite, IoError, Path }};
+from "platform/effect" import {{ Allocator }};
+
+export fn publish<C: Allocator + FileSystemWrite>(
+    ctx: C, file: Path, yes: Bool,
+): Result<(), IoError>
+    onCrash durable (true)
+{{
+    {body}
+}}
+"#
+            ),
+        );
+        let out = s.buri(&["verify", "--force", "--json", "//probe"]);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            !out.status.success() && stdout.contains("\"status\":\"refuted\""),
+            "expected `{label}` (#902) to be refuted:\nstdout:\n{stdout}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
 }

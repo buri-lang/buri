@@ -250,6 +250,12 @@ pub struct Checked {
     /// `core/option`'s module id, when loaded. Used by `buri-verify` to identify
     /// standard option operations (`withDefault`, `isSome`, `isNone`).
     pub option_module: Option<ModuleId>,
+    /// `core/result`'s module id, when loaded. Used by `buri-verify` to identify
+    /// standard result predicates (`isOk`, `isErr`).
+    pub result_module: Option<ModuleId>,
+    /// `core/fs`'s module id, when loaded. Used by `buri-verify` to identify
+    /// filesystem write/sync operations and `FileSystemWrite` by resolved module.
+    pub fs_module: Option<ModuleId>,
     /// Types by well-known name, `platform/effect`'s `Request` and `Response`
     /// among them.
     pub known_types: HashMap<String, TyConId>,
@@ -1216,6 +1222,8 @@ impl<'a> Checker<'a> {
         let set_module = self.loaded.find("core/set");
         let map_module = self.loaded.find("core/map");
         let option_module = self.loaded.find("core/option");
+        let result_module = self.loaded.find("core/result");
+        let fs_module = self.loaded.find("core/fs");
         self.tables.add_narrowed_contexts();
         #[cfg(debug_assertions)]
         if !self.diags.has_errors() {
@@ -1251,6 +1259,8 @@ impl<'a> Checker<'a> {
             set_module,
             map_module,
             option_module,
+            result_module,
+            fs_module,
             known_types: self.known_types,
             index_set: self.index_set,
             surfaces: self.surfaces,
