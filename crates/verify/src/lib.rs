@@ -16,6 +16,7 @@ pub mod lean_export;
 mod refinement;
 pub mod report;
 mod smt;
+mod sym_eval;
 
 use std::collections::{HashMap, HashSet};
 
