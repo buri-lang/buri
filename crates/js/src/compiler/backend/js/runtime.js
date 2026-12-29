@@ -10,7 +10,7 @@
 //   Bool            boolean
 //   I8..I32, U8..U32  number -- a double holds every integer of these widths
 //   I64, U64          bigint -- `Int` is `I64`, and a double stops being exact
-//   I128, U128        number    at 2^53, which is inside all four of these
+//   I128, U128        bigint    at 2^53, which is inside all four of these
 //   F32, F64        number
 //   Char            a one-scalar string
 //   Str             string
@@ -4119,11 +4119,13 @@ function $crossThrow(r) {
 }
 
 // And arriving from it: `.Ok` of what the method answered, or `.Err` of the
-// message of whatever it threw.
+// message of whatever it threw. A Buri abort (such as crossing range
+// validation failure) propagates rather than becoming `.Err`.
 async function $crossCatch(thunk) {
   try {
     return $ok(await thunk());
   } catch (e) {
+    if (e && e.$buri === true) throw e;
     return $err(String((e && e.message) || e));
   }
 }
@@ -4148,6 +4150,79 @@ function $crossSync(method, v) {
     throw new Error(`\`${method}\` answered a promise; write it \`async\` in the js file`);
   }
   return v;
+}
+
+// An integer arriving from a platform's `js` file: every Buri integer crosses
+// as a JavaScript `bigint`, and must fit its Buri width before reaching
+// verified code.
+function $crossNarrow(v, lo, hi, ty) {
+  if (typeof v !== "bigint" || v < lo || v > hi) {
+    $abort(`expected ${ty} bigint in [${lo}, ${hi}]`);
+  }
+  return Number(v);
+}
+
+function $crossBig(v, lo, hi, ty) {
+  if (typeof v !== "bigint" || v < lo || v > hi) {
+    $abort(`expected ${ty} bigint in [${lo}, ${hi}]`);
+  }
+  return v;
+}
+
+function $crossI8(v) {
+  return $crossNarrow(v, -128n, 127n, "I8");
+}
+
+function $crossI16(v) {
+  return $crossNarrow(v, -32768n, 32767n, "I16");
+}
+
+function $crossI32(v) {
+  return $crossNarrow(v, -2147483648n, 2147483647n, "I32");
+}
+
+function $crossI64(v) {
+  return $crossBig(v, -0x8000000000000000n, 0x7fffffffffffffffn, "I64");
+}
+
+function $crossI128(v) {
+  return $crossBig(v, -(1n << 127n), (1n << 127n) - 1n, "I128");
+}
+
+function $crossU8(v) {
+  return $crossNarrow(v, 0n, 255n, "U8");
+}
+
+function $crossU16(v) {
+  return $crossNarrow(v, 0n, 65535n, "U16");
+}
+
+function $crossU32(v) {
+  return $crossNarrow(v, 0n, 4294967295n, "U32");
+}
+
+function $crossU64(v) {
+  return $crossBig(v, 0n, 0xffffffffffffffffn, "U64");
+}
+
+function $crossU128(v) {
+  return $crossBig(v, 0n, (1n << 128n) - 1n, "U128");
+}
+
+// `[U8]` arriving from a platform's `js` file: every element must be an
+// integer in `0..=255`.
+function $crossBytes(v) {
+  if (v === null || v === undefined) {
+    $abort("expected U8 byte sequence");
+  }
+  const out = Array.from(v);
+  for (let i = 0; i < out.length; i++) {
+    const b = out[i];
+    if (typeof b !== "number" || !Number.isInteger(b) || b < 0 || b > 255) {
+      $abort("expected U8 byte in [0, 255]");
+    }
+  }
+  return out;
 }
 
 function $host_HostClock_nowMilliseconds(self) {

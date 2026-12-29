@@ -29,11 +29,16 @@ use crate::compiler::semantics::types::{substitute, Prim, Tables, Ty, TyConId, T
 /// How one value crosses.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Crossing {
-    /// The same value on both sides: `Str`, `Bool`, the floats, and the two
-    /// integers that are already a `bigint` (`I64`, `U64`).
+    /// The same value on both sides with no width validation needed: `Str`,
+    /// `Bool`, and the floats.
     Same,
-    /// An integer held as a `number`, which is a `bigint` on the other side.
-    Widened,
+    /// An integer already held as a `bigint` on both sides (`I64`, `U64`,
+    /// `I128`, `U128`): passes out unchanged and validates type + width on
+    /// entry from JavaScript.
+    BigInt(buri_kernel::cert::IntKind),
+    /// An integer held as a `number` in Buri and a `bigint` on the other side
+    /// (`I8`, `I16`, `I32`, `U8`, `U16`, `U32`).
+    Widened(buri_kernel::cert::IntKind),
     /// `[U8]`, an array of numbers here and a `Uint8Array` there.
     Bytes,
     List(Box<Crossing>),
@@ -149,10 +154,20 @@ fn classify_in(
                     Prim::Str => buri_kernel::cert::PrimType::Str,
                     Prim::Template => buri_kernel::cert::PrimType::Template,
                 };
-                return match buri_kernel::crossing::classify_prim(kernel_prim) {
-                    Some(buri_kernel::crossing::PrimCrossing::Same) => Ok(Crossing::Same),
-                    Some(buri_kernel::crossing::PrimCrossing::Widened) => Ok(Crossing::Widened),
-                    None => Err(*ty),
+                return match (
+                    buri_kernel::crossing::classify_prim(kernel_prim),
+                    kernel_prim,
+                ) {
+                    (
+                        Some(buri_kernel::crossing::PrimCrossing::Same),
+                        buri_kernel::cert::PrimType::Int(k),
+                    ) => Ok(Crossing::BigInt(k)),
+                    (Some(buri_kernel::crossing::PrimCrossing::Same), _) => Ok(Crossing::Same),
+                    (
+                        Some(buri_kernel::crossing::PrimCrossing::Widened),
+                        buri_kernel::cert::PrimType::Int(k),
+                    ) => Ok(Crossing::Widened(k)),
+                    _ => Err(*ty),
                 };
             }
             if let Some(payload) = tables.option_payload(ty) {
@@ -192,6 +207,13 @@ fn classify_in(
                     open.push(con);
                     let mut out = Vec::new();
                     for f in fields {
+                        if f.ghost {
+                            // Ghost fields are erased to `()` at runtime and
+                            // omitted on the JavaScript side; keep the slot as
+                            // `Unit` so runtime field indices match.
+                            out.push((f.name.clone(), Crossing::Unit));
+                            continue;
+                        }
                         let field_ty = substitute(&f.ty, args, None);
                         match classify_in(tables, known, &field_ty, false, open) {
                             Ok(c) => out.push((f.name.clone(), c)),

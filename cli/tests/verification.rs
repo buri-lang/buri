@@ -16724,3 +16724,537 @@ export fn useTraits<T: A + B>(x: T): Int
         String::from_utf8_lossy(&out5.stderr),
     );
 }
+
+#[test]
+fn verify_audit_r3_d1_js_implemented_return_invariant_guarded() {
+    // R3-D1: Values returned from `js_implemented` platform methods must be
+    // checked against struct invariants in `--release`, and proof-only
+    // invariants on their return types must be rejected at build time.
+    let s = Scratch::new("audit-r3-d1-js-impl-return-guard");
+    s.write(
+        "lib/types/BUILD.buri",
+        "library {\n    visibility: [\"//visibility:public\"]\n}\n",
+    );
+    s.write(
+        "lib/types/lib.buri",
+        r#"export struct SafeIdx {
+    export idx: Int,
+    invariant (0 <= self.idx && self.idx < 4),
+}
+"#,
+    );
+    s.write(
+        "platform/api/BUILD.buri",
+        r#"platform {
+    dependencies: ["//lib/types"]
+
+    entry {
+        name: "api"
+        backend: JS
+        js: "api.mjs"
+        handlers: ["useAsync", "useSync", "useRes"]
+    }
+}
+"#,
+    );
+    s.write(
+        "platform/api/platform.buri",
+        r#"from "//lib/types" import { SafeIdx };
+
+export struct HostIdx {}
+
+impl HostIdx {
+    export fn getIdx(self, bad: Bool): SafeIdx;
+    export fn getIdxSync(self, bad: Bool): SafeIdx;
+    export fn getIdxRes(self, bad: Bool): Result<SafeIdx, Str>;
+    export fn ping(self): Int;
+}
+
+export struct ApiHost {
+    export src: HostIdx,
+}
+
+export fn useAsync(host: ApiHost, bad: Bool): Int;
+export fn useSync(host: ApiHost, bad: Bool): Int;
+export fn useRes(host: ApiHost, bad: Bool): Int;
+"#,
+    );
+    s.write(
+        "platform/api/api.mjs",
+        r#"import { useAsync, useSync, useRes } from "buri:program";
+
+export const HostIdx = {
+    getIdx: async (_self, bad) => ({ idx: bad ? 99n : 2n }),
+    getIdxSync: (_self, bad) => ({ idx: bad ? 99n : 1n }),
+    getIdxRes: async (_self, bad) => ({ idx: bad ? -1n : 3n }),
+    ping: (_self) => 0n,
+};
+
+export default { useAsync, useSync, useRes };
+"#,
+    );
+    s.write(
+        "cmd/app/BUILD.buri",
+        r#"binary {
+    dependencies: ["//lib/types", "//platform/api"]
+    outputs: [
+        { platform: "//platform/api" },
+    ]
+}
+"#,
+    );
+    s.write(
+        "cmd/app/main.buri",
+        r#"from "//lib/types" import { SafeIdx };
+from "//platform/api" import { ApiHost };
+
+fn readAt(s: SafeIdx): Int {
+    [10, 20, 30, 40].at(s.idx)
+}
+
+export fn useAsync(host: ApiHost, bad: Bool): Int {
+    readAt(host.src.getIdx(bad))
+}
+
+export fn useSync(host: ApiHost, bad: Bool): Int {
+    readAt(host.src.getIdxSync(bad)) + host.src.ping()
+}
+
+export fn useRes(host: ApiHost, bad: Bool): Int {
+    match (host.src.getIdxRes(bad)) {
+        .Ok(s) => readAt(s),
+        .Err(_) => 0,
+    }
+}
+"#,
+    );
+
+    let build = s.buri(&["build", "--release", "//cmd/app"]);
+    assert!(
+        build.status.success(),
+        "expected release JS build to succeed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr),
+    );
+
+    s.write(
+        "drive.mjs",
+        r#"import api from "./.buri/out/platform/api/cmd/app/api.mjs";
+
+async function expectInv(label, fn) {
+    let threw = false;
+    try {
+        await fn();
+    } catch (e) {
+        threw = true;
+        const msg = String(e && e.message ? e.message : e);
+        if (!msg.includes("struct invariant violated")) {
+            throw new Error(`${label}: expected 'struct invariant violated', got '${msg}'`);
+        }
+    }
+    if (!threw) {
+        throw new Error(`${label}: expected invariant throw, but succeeded`);
+    }
+}
+
+if (await api.useAsync(false) !== 30n) throw new Error("useAsync ok failed");
+if (await api.useSync(false) !== 20n) throw new Error("useSync ok failed");
+if (await api.useRes(false) !== 40n) throw new Error("useRes ok failed");
+
+await expectInv("useAsync bad", () => api.useAsync(true));
+await expectInv("useSync bad", () => api.useSync(true));
+await expectInv("useRes bad", () => api.useRes(true));
+
+console.log("ok");
+"#,
+    );
+
+    let run = Command::new("node")
+        .arg("drive.mjs")
+        .current_dir(&s.root)
+        .output()
+        .expect("run node drive.mjs");
+    assert!(
+        run.status.success(),
+        "js_implemented return guard driver failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "ok");
+
+    // Proof-only invariant on a `js_implemented` return type must be rejected.
+    let s2 = Scratch::new("audit-r3-d1-js-impl-proof-only");
+    s2.write(
+        "lib/types/BUILD.buri",
+        "library {\n    visibility: [\"//visibility:public\"]\n}\n",
+    );
+    s2.write(
+        "lib/types/lib.buri",
+        r#"export struct AllPos {
+    export xs: [Int],
+    invariant (forall (i: Int) (0 <= i && i < self.xs.length() => self.xs.at(i) > 0)),
+}
+"#,
+    );
+    s2.write(
+        "platform/api/BUILD.buri",
+        r#"platform {
+    dependencies: ["//lib/types"]
+
+    entry {
+        name: "api"
+        backend: JS
+        js: "api.mjs"
+        handlers: ["run"]
+    }
+}
+"#,
+    );
+    s2.write(
+        "platform/api/platform.buri",
+        r#"from "//lib/types" import { AllPos };
+
+export struct HostPos {}
+
+impl HostPos {
+    export fn getPos(self): AllPos;
+}
+
+export struct ApiHost {
+    export src: HostPos,
+}
+
+export fn run(host: ApiHost): Int;
+"#,
+    );
+    s2.write(
+        "platform/api/api.mjs",
+        r#"import { run } from "buri:program";
+export const HostPos = { getPos: async (_self) => ({ xs: [] }) };
+export default { run };
+"#,
+    );
+    s2.write(
+        "cmd/app/BUILD.buri",
+        r#"binary {
+    dependencies: ["//lib/types", "//platform/api"]
+    outputs: [
+        { platform: "//platform/api" },
+    ]
+}
+"#,
+    );
+    s2.write(
+        "cmd/app/main.buri",
+        r#"from "//platform/api" import { ApiHost };
+
+export fn run(host: ApiHost): Int {
+    let p = host.src.getPos();
+    p.xs.length()
+}
+"#,
+    );
+    let build2 = s2.buri(&["build", "--release", "//cmd/app"]);
+    let stderr2 = String::from_utf8_lossy(&build2.stderr);
+    assert!(
+        !build2.status.success()
+            && stderr2.contains("verification-failed")
+            && stderr2.contains("proof-only"),
+        "expected proof-only invariant on js_implemented return to be rejected:\nstdout:\n{}\nstderr:\n{stderr2}",
+        String::from_utf8_lossy(&build2.stdout),
+    );
+}
+
+#[test]
+fn verify_audit_r3_d2_js_crossing_int_width_and_bytes_validated() {
+    // R3-D2: JS crossing (`from_js`) must validate integer type + width for all
+    // 10 integer widths (including `I128`/`U128` as exact `bigint`, not `Number`)
+    // and byte range `0..=255` for `[U8]`.
+    let s = Scratch::new("audit-r3-d2-js-crossing-ints");
+    s.write(
+        "platform/api/BUILD.buri",
+        r#"platform {
+    entry {
+        name: "api"
+        backend: JS
+        js: "api.mjs"
+        handlers: [
+            "echoI8", "echoI16", "echoI32", "echoI64", "echoI128",
+            "echoU8", "echoU16", "echoU32", "echoU64", "echoU128",
+            "echoBytes"
+        ]
+    }
+}
+"#,
+    );
+    s.write(
+        "platform/api/platform.buri",
+        r#"export fn echoI8(x: I8): I8;
+export fn echoI16(x: I16): I16;
+export fn echoI32(x: I32): I32;
+export fn echoI64(x: I64): I64;
+export fn echoI128(x: I128): I128;
+export fn echoU8(x: U8): U8;
+export fn echoU16(x: U16): U16;
+export fn echoU32(x: U32): U32;
+export fn echoU64(x: U64): U64;
+export fn echoU128(x: U128): U128;
+export fn echoBytes(bs: [U8]): [U8];
+"#,
+    );
+    s.write(
+        "platform/api/api.mjs",
+        r#"import {
+    echoI8, echoI16, echoI32, echoI64, echoI128,
+    echoU8, echoU16, echoU32, echoU64, echoU128,
+    echoBytes,
+} from "buri:program";
+
+export default {
+    echoI8, echoI16, echoI32, echoI64, echoI128,
+    echoU8, echoU16, echoU32, echoU64, echoU128,
+    echoBytes,
+};
+"#,
+    );
+    s.write(
+        "cmd/app/BUILD.buri",
+        r#"binary {
+    dependencies: ["//platform/api"]
+    outputs: [
+        { platform: "//platform/api" },
+    ]
+}
+"#,
+    );
+    s.write(
+        "cmd/app/main.buri",
+        r#"export fn echoI8(x: I8): I8 { x }
+export fn echoI16(x: I16): I16 { x }
+export fn echoI32(x: I32): I32 { x }
+export fn echoI64(x: I64): I64 { x }
+export fn echoI128(x: I128): I128 { x }
+export fn echoU8(x: U8): U8 { x }
+export fn echoU16(x: U16): U16 { x }
+export fn echoU32(x: U32): U32 { x }
+export fn echoU64(x: U64): U64 { x }
+export fn echoU128(x: U128): U128 { x }
+export fn echoBytes(bs: [U8]): [U8] { bs }
+"#,
+    );
+
+    let build = s.buri(&["build", "--release", "//cmd/app"]);
+    assert!(
+        build.status.success(),
+        "expected release JS build to succeed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr),
+    );
+
+    s.write(
+        "drive.mjs",
+        r#"import api from "./.buri/out/platform/api/cmd/app/api.mjs";
+
+async function expectTrap(label, fn) {
+    let threw = false;
+    try {
+        await fn();
+    } catch (e) {
+        threw = true;
+        if (!e || e.$buri !== true) {
+            throw new Error(`${label}: expected Buri abort, got ${e}`);
+        }
+    }
+    if (!threw) {
+        throw new Error(`${label}: expected trap, but succeeded`);
+    }
+}
+
+// Valid boundary values for every integer width (including >2^53 I128/U128).
+if (await api.echoI8(-128n) !== -128n || await api.echoI8(127n) !== 127n) throw new Error("I8 ok failed");
+if (await api.echoI16(-32768n) !== -32768n || await api.echoI16(32767n) !== 32767n) throw new Error("I16 ok failed");
+if (await api.echoI32(-2147483648n) !== -2147483648n || await api.echoI32(2147483647n) !== 2147483647n) throw new Error("I32 ok failed");
+if (await api.echoI64(-0x8000000000000000n) !== -0x8000000000000000n || await api.echoI64(0x7fffffffffffffffn) !== 0x7fffffffffffffffn) throw new Error("I64 ok failed");
+const i128Min = -(1n << 127n);
+const i128Max = (1n << 127n) - 1n;
+if (await api.echoI128(i128Min) !== i128Min || await api.echoI128(i128Max) !== i128Max) throw new Error("I128 ok failed");
+if (await api.echoU8(0n) !== 0n || await api.echoU8(255n) !== 255n) throw new Error("U8 ok failed");
+if (await api.echoU16(0n) !== 0n || await api.echoU16(65535n) !== 65535n) throw new Error("U16 ok failed");
+if (await api.echoU32(0n) !== 0n || await api.echoU32(4294967295n) !== 4294967295n) throw new Error("U32 ok failed");
+if (await api.echoU64(0n) !== 0n || await api.echoU64(0xffffffffffffffffn) !== 0xffffffffffffffffn) throw new Error("U64 ok failed");
+const u128Max = (1n << 128n) - 1n;
+if (await api.echoU128(0n) !== 0n || await api.echoU128(u128Max) !== u128Max) throw new Error("U128 ok failed");
+
+const okBytes = await api.echoBytes(new Uint8Array([0, 42, 255]));
+if (!(okBytes instanceof Uint8Array) || okBytes.length !== 3 || okBytes[1] !== 42) {
+    throw new Error("Bytes ok failed");
+}
+
+// Out-of-range and wrong-type values must trap at the boundary.
+await expectTrap("I8 lo", () => api.echoI8(-129n));
+await expectTrap("I8 hi", () => api.echoI8(128n));
+await expectTrap("I16 lo", () => api.echoI16(-32769n));
+await expectTrap("I16 hi", () => api.echoI16(32768n));
+await expectTrap("I32 lo", () => api.echoI32(-2147483649n));
+await expectTrap("I32 hi", () => api.echoI32(2147483648n));
+await expectTrap("I64 lo", () => api.echoI64(-0x8000000000000001n));
+await expectTrap("I64 hi", () => api.echoI64(0x8000000000000000n));
+await expectTrap("I64 number", () => api.echoI64(1));
+await expectTrap("I128 lo", () => api.echoI128(i128Min - 1n));
+await expectTrap("I128 hi", () => api.echoI128(i128Max + 1n));
+await expectTrap("U8 neg", () => api.echoU8(-1n));
+await expectTrap("U8 hi", () => api.echoU8(300n));
+await expectTrap("U8 number", () => api.echoU8(5));
+await expectTrap("U16 neg", () => api.echoU16(-1n));
+await expectTrap("U16 hi", () => api.echoU16(65536n));
+await expectTrap("U32 neg", () => api.echoU32(-1n));
+await expectTrap("U32 hi", () => api.echoU32(4294967296n));
+await expectTrap("U64 neg", () => api.echoU64(-1n));
+await expectTrap("U64 hi", () => api.echoU64(1n << 64n));
+await expectTrap("U128 neg", () => api.echoU128(-1n));
+await expectTrap("U128 hi", () => api.echoU128(u128Max + 1n));
+await expectTrap("Bytes neg", () => api.echoBytes([-1, 999]));
+await expectTrap("Bytes float", () => api.echoBytes([1.5]));
+await expectTrap("Bytes null", () => api.echoBytes(null));
+
+console.log("ok");
+"#,
+    );
+
+    let run = Command::new("node")
+        .arg("drive.mjs")
+        .current_dir(&s.root)
+        .output()
+        .expect("run node drive.mjs");
+    assert!(
+        run.status.success(),
+        "js crossing int/bytes validation driver failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "ok");
+}
+
+#[test]
+fn verify_audit_r3_d3_parent_invariant_checks_children_first() {
+    // R3-D3: `invariant_guard_fn` must validate child struct fields BEFORE
+    // evaluating the parent struct's own invariant so any verified helper called
+    // by the parent invariant never runs with elided checks on an invalid child.
+    let s = Scratch::new("audit-r3-d3-bottom-up-invariant");
+    s.write(
+        "lib/types/BUILD.buri",
+        "library {\n    visibility: [\"//visibility:public\"]\n}\n",
+    );
+    s.write(
+        "lib/types/lib.buri",
+        r#"export struct Pos {
+    export value: Int,
+    invariant (self.value > 0),
+}
+
+export fn invDiv(p: Pos): Int {
+    100 / p.value
+}
+
+export struct Outer {
+    export p: Pos,
+    invariant (invDiv(self.p) > 0),
+}
+"#,
+    );
+    s.write(
+        "platform/api/BUILD.buri",
+        r#"platform {
+    dependencies: ["//lib/types"]
+
+    entry {
+        name: "api"
+        backend: JS
+        js: "api.mjs"
+        handlers: ["useOuter"]
+    }
+}
+"#,
+    );
+    s.write(
+        "platform/api/platform.buri",
+        r#"from "//lib/types" import { Outer };
+
+export fn useOuter(o: Outer): Int;
+"#,
+    );
+    s.write(
+        "platform/api/api.mjs",
+        r#"import { useOuter } from "buri:program";
+export default { useOuter };
+"#,
+    );
+    s.write(
+        "cmd/app/BUILD.buri",
+        r#"binary {
+    dependencies: ["//lib/types", "//platform/api"]
+    outputs: [
+        { platform: "//platform/api" },
+    ]
+}
+"#,
+    );
+    s.write(
+        "cmd/app/main.buri",
+        r#"from "//lib/types" import { Outer, invDiv };
+
+export fn useOuter(o: Outer): Int {
+    invDiv(o.p)
+}
+"#,
+    );
+
+    let build = s.buri(&["build", "--release", "//cmd/app"]);
+    assert!(
+        build.status.success(),
+        "expected release JS build to succeed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr),
+    );
+
+    s.write(
+        "drive.mjs",
+        r#"import api from "./.buri/out/platform/api/cmd/app/api.mjs";
+
+if (await api.useOuter({ p: { value: 5n } }) !== 20n) {
+    throw new Error("useOuter valid failed");
+}
+
+// Passing `p.value = 0n` MUST fail `Pos`'s invariant ("struct invariant violated")
+// rather than crashing inside `invDiv`'s elided division with `RangeError: Division by zero`.
+let threw = false;
+try {
+    await api.useOuter({ p: { value: 0n } });
+} catch (e) {
+    threw = true;
+    const msg = String(e && e.message ? e.message : e);
+    if (!msg.includes("struct invariant violated")) {
+        throw new Error(`expected 'struct invariant violated' from child guard, got '${msg}'`);
+    }
+}
+if (!threw) {
+    throw new Error("expected invariant throw for invalid child");
+}
+
+console.log("ok");
+"#,
+    );
+
+    let run = Command::new("node")
+        .arg("drive.mjs")
+        .current_dir(&s.root)
+        .output()
+        .expect("run node drive.mjs");
+    assert!(
+        run.status.success(),
+        "bottom-up invariant guard driver failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "ok");
+}

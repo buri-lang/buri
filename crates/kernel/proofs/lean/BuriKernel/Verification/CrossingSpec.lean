@@ -20,9 +20,10 @@ namespace BuriKernel.Verification.Crossing
 /-- Declarative JS-FFI crossing rule for every Buri primitive type. -/
 def PrimCrossingSpec (primType : PrimType) : Option PrimCrossing :=
   match primType with
-  | .Boolean | .Str | .F32 | .F64 | .Int .I64 | .Int .U64 => some .Same
-  | .Int .I8 | .Int .I16 | .Int .I32 | .Int .I128
-  | .Int .U8 | .Int .U16 | .Int .U32 | .Int .U128 => some .Widened
+  | .Boolean | .Str | .F32 | .F64
+  | .Int .I64 | .Int .U64 | .Int .I128 | .Int .U128 => some .Same
+  | .Int .I8 | .Int .I16 | .Int .I32
+  | .Int .U8 | .Int .U16 | .Int .U32 => some .Widened
   | .Char | .Template => none
 
 end BuriKernel.Verification.Crossing

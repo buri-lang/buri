@@ -8,10 +8,10 @@ use crate::cert::{IntKind, PrimType};
 #[cfg_attr(not(hax), derive(Debug))]
 pub enum PrimCrossing {
     /// Identical runtime representation on both sides (`Bool`, `Str`, `F32`,
-    /// `F64`, `I64`, `U64`).
+    /// `F64`, `I64`, `U64`, `I128`, `U128`).
     Same,
     /// Buri `number`-backed integer widened to JavaScript `bigint` on crossing
-    /// (`I8`, `I16`, `I32`, `I128`, `U8`, `U16`, `U32`, `U128`).
+    /// (`I8`, `I16`, `I32`, `U8`, `U16`, `U32`).
     Widened,
 }
 
@@ -24,15 +24,15 @@ pub fn classify_prim(prim: PrimType) -> Option<PrimCrossing> {
         | PrimType::F32
         | PrimType::F64
         | PrimType::Int(IntKind::I64)
-        | PrimType::Int(IntKind::U64) => Some(PrimCrossing::Same),
+        | PrimType::Int(IntKind::U64)
+        | PrimType::Int(IntKind::I128)
+        | PrimType::Int(IntKind::U128) => Some(PrimCrossing::Same),
         PrimType::Int(IntKind::I8)
         | PrimType::Int(IntKind::I16)
         | PrimType::Int(IntKind::I32)
-        | PrimType::Int(IntKind::I128)
         | PrimType::Int(IntKind::U8)
         | PrimType::Int(IntKind::U16)
-        | PrimType::Int(IntKind::U32)
-        | PrimType::Int(IntKind::U128) => Some(PrimCrossing::Widened),
+        | PrimType::Int(IntKind::U32) => Some(PrimCrossing::Widened),
         PrimType::Char | PrimType::Template => None,
     }
 }
@@ -63,7 +63,19 @@ mod tests {
             Some(PrimCrossing::Same)
         );
         assert_eq!(
+            classify_prim(PrimType::Int(IntKind::I128)),
+            Some(PrimCrossing::Same)
+        );
+        assert_eq!(
+            classify_prim(PrimType::Int(IntKind::U128)),
+            Some(PrimCrossing::Same)
+        );
+        assert_eq!(
             classify_prim(PrimType::Int(IntKind::I32)),
+            Some(PrimCrossing::Widened)
+        );
+        assert_eq!(
+            classify_prim(PrimType::Int(IntKind::U8)),
             Some(PrimCrossing::Widened)
         );
         assert_eq!(classify_prim(PrimType::Char), None);
