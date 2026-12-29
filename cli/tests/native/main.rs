@@ -925,3 +925,6 @@ mod call_costs;
 // Deterministic cooperative task scheduler (`TestTasks.interleaved`).
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod deterministic_scheduler;
+// Actor contention points under `TestTasks.interleaved()`.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod actor_contention;

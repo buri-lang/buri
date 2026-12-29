@@ -2002,6 +2002,8 @@ struct Mailbox {
     /// let go of a state nobody stopped.
     stride: u64,
     release: Release,
+    /// Whether a popped message's `step` is currently running under this mailbox.
+    stepping: bool,
 }
 
 /// Every actor this program has started. Tombstoned rather than reused, for
@@ -2099,6 +2101,7 @@ pub unsafe extern "C" fn buri_rt_actor_mailbox_open(
         holder: None,
         stride,
         release,
+        stepping: false,
     });
     (table.len() as i64) - 1
 }
@@ -2538,6 +2541,45 @@ unsafe fn push_within(
     out: *mut i64,
     deadline: Duration,
 ) -> i32 {
+    if det_is_active() {
+        det_yield_point(PointKind::ActorMailboxEnter(det_local_actor_id(handle)));
+        let acquired = {
+            let mut table = actors();
+            match at(&mut table, handle) {
+                Some(mailbox) if !mailbox.closed => match mailbox.room.try_acquire() {
+                    Ok(permit) => {
+                        permit.forget();
+                        Ok(true)
+                    }
+                    Err(tokio::sync::TryAcquireError::Closed) => Err(STOPPED),
+                    Err(tokio::sync::TryAcquireError::NoPermits) => Ok(false),
+                },
+                _ => Err(STOPPED),
+            }
+        };
+        match acquired {
+            Err(why) => return why,
+            Ok(true) => {}
+            Ok(false) => {
+                let deadline_ms = i64::try_from(deadline.as_millis()).unwrap_or(30_000);
+                if let Err(why) = det_wait_actor_room(handle, deadline_ms) {
+                    return why;
+                }
+            }
+        }
+        let mut table = actors();
+        let Some(mailbox) = at(&mut table, handle) else {
+            return STOPPED;
+        };
+        if mailbox.closed {
+            return STOPPED;
+        }
+        mailbox.queue.push_back(Held::keep(BuriList { ptr, len }));
+        let waiting = mailbox.queue.len() as i64;
+        // SAFETY: the caller promises a writable, aligned destination.
+        unsafe { out.write(waiting) };
+        return crate::BURI_OK;
+    }
     let room = {
         let mut table = actors();
         match at(&mut table, handle) {
@@ -2580,14 +2622,43 @@ unsafe fn push_within(
 /// `out` is writable and aligned for a [`BuriList`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn buri_rt_actor_mailbox_pop(handle: i64, out: *mut BuriList) -> i32 {
-    let mut table = actors();
-    let Some(mailbox) = at(&mut table, handle) else {
-        return 0;
+    let det = det_is_active();
+    if det {
+        let was_stepping = {
+            let mut table = actors();
+            match at(&mut table, handle) {
+                Some(mailbox) if mailbox.stepping => {
+                    mailbox.stepping = false;
+                    true
+                }
+                _ => false,
+            }
+        };
+        if was_stepping {
+            det_yield_point(PointKind::ActorStepExit(det_local_actor_id(handle)));
+        }
+    }
+    let held = {
+        let mut table = actors();
+        let Some(mailbox) = at(&mut table, handle) else {
+            return 0;
+        };
+        let Some(held) = mailbox.queue.pop_front() else {
+            return 0;
+        };
+        if det {
+            mailbox.stepping = true;
+            if !det_wake_oldest_room_waiter(handle) {
+                mailbox.room.add_permits(1);
+            }
+        } else {
+            mailbox.room.add_permits(1);
+        }
+        held
     };
-    let Some(held) = mailbox.queue.pop_front() else {
-        return 0;
-    };
-    mailbox.room.add_permits(1);
+    if det {
+        det_yield_point(PointKind::ActorStepEnter(det_local_actor_id(handle)));
+    }
     // SAFETY: the caller promises a writable, aligned destination.
     unsafe { out.write(held.give()) };
     crate::BURI_OK
@@ -2610,7 +2681,19 @@ pub unsafe extern "C" fn buri_rt_actor_mailbox_rest(handle: i64, out: *mut BuriL
             None => Vec::new(),
             Some(mailbox) => {
                 let rest: Vec<BuriList> = mailbox.queue.drain(..).map(Held::give).collect();
-                mailbox.room.add_permits(rest.len());
+                if det_is_active() {
+                    let mut remaining = 0usize;
+                    for _ in 0..rest.len() {
+                        if !det_wake_oldest_room_waiter(handle) {
+                            remaining += 1;
+                        }
+                    }
+                    if remaining > 0 {
+                        mailbox.room.add_permits(remaining);
+                    }
+                } else {
+                    mailbox.room.add_permits(rest.len());
+                }
                 rest
             }
         }
@@ -2647,6 +2730,48 @@ pub unsafe extern "C" fn buri_rt_actor_mailbox_close(handle: i64, out: *mut Buri
 /// # Safety
 /// As [`buri_rt_actor_mailbox_close`].
 unsafe fn close_within(handle: i64, out: *mut BuriList, deadline: Duration) -> i32 {
+    if det_is_active() {
+        det_yield_point(PointKind::ActorCloseEnter(det_local_actor_id(handle)));
+        let need_wait = {
+            let mut table = actors();
+            match at(&mut table, handle) {
+                Some(mailbox) if !mailbox.closed => {
+                    mailbox.closed = true;
+                    mailbox.room.close();
+                    det_close_room_waiters(handle);
+                    if matches!(mailbox.holder, Some(holder) if within(holder)) {
+                        mailbox.baton.close();
+                        det_close_baton_waiters(handle);
+                        return HELD;
+                    }
+                    match mailbox.baton.try_acquire() {
+                        Ok(permit) => {
+                            permit.forget();
+                            false
+                        }
+                        Err(_) => true,
+                    }
+                }
+                _ => return 0,
+            }
+        };
+        if need_wait {
+            let deadline_ms = i64::try_from(deadline.as_millis()).unwrap_or(30_000);
+            let _ = det_wait_actor_baton(handle, deadline_ms);
+        }
+        let mut table = actors();
+        let Some(mailbox) = at(&mut table, handle) else {
+            return 0;
+        };
+        mailbox.baton.close();
+        det_close_baton_waiters(handle);
+        let Some(held) = mailbox.state.take() else {
+            return 0;
+        };
+        // SAFETY: the caller promises a writable, aligned destination.
+        unsafe { out.write(held.give()) };
+        return crate::BURI_OK;
+    }
     let baton = {
         let mut table = actors();
         match at(&mut table, handle) {
@@ -2732,6 +2857,51 @@ pub unsafe extern "C" fn buri_rt_actor_state_take(handle: i64, out: *mut BuriLis
 /// # Safety
 /// As [`buri_rt_actor_state_take`].
 unsafe fn take_within(handle: i64, out: *mut BuriList, deadline: Duration) -> i32 {
+    if det_is_active() {
+        det_yield_point(PointKind::ActorLockEnter(det_local_actor_id(handle)));
+        let need_wait = {
+            let mut table = actors();
+            let Some(mailbox) = at(&mut table, handle) else {
+                return STOPPED;
+            };
+            if mailbox.closed {
+                return STOPPED;
+            }
+            let free = match mailbox.baton.try_acquire() {
+                Ok(permit) => {
+                    permit.forget();
+                    true
+                }
+                Err(_) => false,
+            };
+            if free {
+                // SAFETY: forwarded.
+                return unsafe { handed(mailbox, out) };
+            }
+            match mailbox.holder {
+                Some(holder) if within(holder) => return WOULD_DEADLOCK,
+                _ => true,
+            }
+        };
+        if need_wait {
+            let deadline_ms = i64::try_from(deadline.as_millis()).unwrap_or(30_000);
+            if let Err(why) = det_wait_actor_baton(handle, deadline_ms) {
+                return why;
+            }
+        }
+        let mut table = actors();
+        let Some(mailbox) = at(&mut table, handle) else {
+            return STOPPED;
+        };
+        if mailbox.closed {
+            if !det_wake_oldest_baton_waiter(handle) {
+                mailbox.baton.add_permits(1);
+            }
+            return STOPPED;
+        }
+        // SAFETY: forwarded.
+        return unsafe { handed(mailbox, out) };
+    }
     let baton = {
         let mut table = actors();
         let Some(mailbox) = at(&mut table, handle) else {
@@ -2812,6 +2982,22 @@ pub unsafe extern "C" fn buri_rt_actor_state_put(
     len: u64,
     out: *mut BuriList,
 ) -> i32 {
+    let det = det_is_active();
+    if det {
+        let was_stepping = {
+            let mut table = actors();
+            match at(&mut table, handle) {
+                Some(mailbox) if mailbox.stepping => {
+                    mailbox.stepping = false;
+                    true
+                }
+                _ => false,
+            }
+        };
+        if was_stepping {
+            det_yield_point(PointKind::ActorStepExit(det_local_actor_id(handle)));
+        }
+    }
     let state = BuriList { ptr, len };
     let orphaned = {
         let mut table = actors();
@@ -2821,7 +3007,13 @@ pub unsafe extern "C" fn buri_rt_actor_state_put(
         mailbox.holder = None;
         if !mailbox.baton.is_closed() {
             mailbox.state = Some(Held::keep(state));
-            mailbox.baton.add_permits(1);
+            if det {
+                if !det_wake_oldest_baton_waiter(handle) {
+                    mailbox.baton.add_permits(1);
+                }
+            } else {
+                mailbox.baton.add_permits(1);
+            }
             return 0;
         }
         Held::keep(state).give()
@@ -3714,6 +3906,8 @@ enum WaitReason {
     ParallelLatch(usize),
     ScopeClaim(i64),
     Sleep { wake_at: i64 },
+    ActorBaton { actor: i64, deadline: i64 },
+    ActorRoom { actor: i64, deadline: i64 },
 }
 
 impl WaitReason {
@@ -3722,6 +3916,12 @@ impl WaitReason {
             Self::ParallelLatch(idx) => format!("parallel latch #{idx}"),
             Self::ScopeClaim(scope) => format!("scopeClaim({scope})"),
             Self::Sleep { wake_at } => format!("sleep until {wake_at}ms"),
+            Self::ActorBaton { actor, deadline } => {
+                format!("actor({actor}) baton until {deadline}ms")
+            }
+            Self::ActorRoom { actor, deadline } => {
+                format!("actor({actor}) mailbox room until {deadline}ms")
+            }
         }
     }
 }
@@ -3736,6 +3936,7 @@ struct DetTask {
     task: Arc<Task>,
     status: DetTaskStatus,
     parallel_parent: Option<usize>,
+    actor_wait_result: Option<Result<(), i32>>,
 }
 
 enum DetYield {
@@ -3762,6 +3963,10 @@ struct DetScheduler {
     in_picker: bool,
     recorded: Vec<ScheduleEntry>,
     pending_yield: Option<DetYield>,
+    actor_baton_waiters: std::collections::BTreeMap<i64, VecDeque<i64>>,
+    actor_room_waiters: std::collections::BTreeMap<i64, VecDeque<i64>>,
+    actor_ids: std::collections::BTreeMap<i64, i64>,
+    next_actor_id: i64,
 }
 
 impl DetScheduler {
@@ -3788,6 +3993,10 @@ impl DetScheduler {
             in_picker: false,
             recorded: cfg.recorded,
             pending_yield: None,
+            actor_baton_waiters: std::collections::BTreeMap::new(),
+            actor_room_waiters: std::collections::BTreeMap::new(),
+            actor_ids: std::collections::BTreeMap::new(),
+            next_actor_id: 0,
         }
     }
 
@@ -3832,6 +4041,7 @@ impl DetScheduler {
                         waiting_on: "start".to_string(),
                     },
                     parallel_parent: Some(latch_idx),
+                    actor_wait_result: None,
                 },
             );
         }
@@ -3860,6 +4070,7 @@ impl DetScheduler {
                     waiting_on: format!("timer({timer_handle})"),
                 },
                 parallel_parent: None,
+                actor_wait_result: None,
             },
         );
         id
@@ -3935,10 +4146,16 @@ impl DetScheduler {
     fn advance_virtual_time(&mut self) -> Option<PointKind> {
         let mut earliest: Option<i64> = self.timers.keys().next().map(|(due, _)| *due);
         for dt in self.tasks.values() {
-            if let DetTaskStatus::Parked(WaitReason::Sleep { wake_at }) = dt.status {
+            let candidate = match dt.status {
+                DetTaskStatus::Parked(WaitReason::Sleep { wake_at }) => Some(wake_at),
+                DetTaskStatus::Parked(WaitReason::ActorBaton { deadline, .. })
+                | DetTaskStatus::Parked(WaitReason::ActorRoom { deadline, .. }) => Some(deadline),
+                _ => None,
+            };
+            if let Some(at) = candidate {
                 earliest = Some(match earliest {
-                    Some(cur) => cur.min(wake_at),
-                    None => wake_at,
+                    Some(cur) => cur.min(at),
+                    None => at,
                 });
             }
         }
@@ -3949,13 +4166,46 @@ impl DetScheduler {
         for &clock_h in &self.tracked_clocks {
             crate::testing::sync_test_clock(clock_h, self.virtual_now);
         }
-        for dt in self.tasks.values_mut() {
-            if let DetTaskStatus::Parked(WaitReason::Sleep { wake_at }) = dt.status
-                && wake_at <= self.virtual_now
-            {
-                dt.status = DetTaskStatus::Runnable {
-                    waiting_on: "sleep-done".to_string(),
-                };
+        let mut expired_baton: Vec<(i64, i64)> = Vec::new();
+        let mut expired_room: Vec<(i64, i64)> = Vec::new();
+        for (&id, dt) in &mut self.tasks {
+            match dt.status {
+                DetTaskStatus::Parked(WaitReason::Sleep { wake_at })
+                    if wake_at <= self.virtual_now =>
+                {
+                    dt.status = DetTaskStatus::Runnable {
+                        waiting_on: "sleep-done".to_string(),
+                    };
+                }
+                DetTaskStatus::Parked(WaitReason::ActorBaton { actor, deadline })
+                    if deadline <= self.virtual_now =>
+                {
+                    expired_baton.push((actor, id));
+                    dt.actor_wait_result = Some(Err(TIMED_OUT));
+                    dt.status = DetTaskStatus::Runnable {
+                        waiting_on: format!("actor({actor})-timeout"),
+                    };
+                }
+                DetTaskStatus::Parked(WaitReason::ActorRoom { actor, deadline })
+                    if deadline <= self.virtual_now =>
+                {
+                    expired_room.push((actor, id));
+                    dt.actor_wait_result = Some(Err(TIMED_OUT));
+                    dt.status = DetTaskStatus::Runnable {
+                        waiting_on: format!("actor({actor})-timeout"),
+                    };
+                }
+                _ => {}
+            }
+        }
+        for (actor, id) in expired_baton {
+            if let Some(q) = self.actor_baton_waiters.get_mut(&actor) {
+                q.retain(|w| *w != id);
+            }
+        }
+        for (actor, id) in expired_room {
+            if let Some(q) = self.actor_room_waiters.get_mut(&actor) {
+                q.retain(|w| *w != id);
             }
         }
         let due_keys: Vec<(i64, i64)> = self
@@ -4176,6 +4426,180 @@ fn det_wake_scope_claim(scope_handle: i64) {
     }
     // SAFETY: `ptr` is the live `DetScheduler` on the test thread.
     unsafe { (*ptr).wake_scope_claim(scope_handle) };
+}
+
+fn det_local_actor_id(handle: i64) -> i64 {
+    let ptr = active_det_ptr();
+    if ptr.is_null() {
+        return handle;
+    }
+    // SAFETY: `ptr` is the live `DetScheduler` on the test thread.
+    let sched = unsafe { &mut *ptr };
+    if let Some(&id) = sched.actor_ids.get(&handle) {
+        return id;
+    }
+    let id = sched.next_actor_id;
+    sched.next_actor_id += 1;
+    sched.actor_ids.insert(handle, id);
+    id
+}
+
+fn det_wait_actor_baton(actor: i64, timeout_ms: i64) -> Result<(), i32> {
+    let ptr = active_det_ptr();
+    if ptr.is_null() {
+        return Err(STOPPED);
+    }
+    // SAFETY: `ptr` is the live `DetScheduler` on the test thread.
+    let (id, deadline) = unsafe {
+        let sched = &mut *ptr;
+        let id = sched.current_id;
+        let deadline = sched.virtual_now.saturating_add(timeout_ms.max(0));
+        sched
+            .actor_baton_waiters
+            .entry(actor)
+            .or_default()
+            .push_back(id);
+        (id, deadline)
+    };
+    det_park_on(WaitReason::ActorBaton { actor, deadline });
+    // SAFETY: resumed on the test thread with the same live `DetScheduler`.
+    unsafe {
+        (*ptr)
+            .tasks
+            .get_mut(&id)
+            .and_then(|dt| dt.actor_wait_result.take())
+            .unwrap_or(Err(STOPPED))
+    }
+}
+
+fn det_wait_actor_room(actor: i64, timeout_ms: i64) -> Result<(), i32> {
+    let ptr = active_det_ptr();
+    if ptr.is_null() {
+        return Err(STOPPED);
+    }
+    // SAFETY: `ptr` is the live `DetScheduler` on the test thread.
+    let (id, deadline) = unsafe {
+        let sched = &mut *ptr;
+        let id = sched.current_id;
+        let deadline = sched.virtual_now.saturating_add(timeout_ms.max(0));
+        sched
+            .actor_room_waiters
+            .entry(actor)
+            .or_default()
+            .push_back(id);
+        (id, deadline)
+    };
+    det_park_on(WaitReason::ActorRoom { actor, deadline });
+    // SAFETY: resumed on the test thread with the same live `DetScheduler`.
+    unsafe {
+        (*ptr)
+            .tasks
+            .get_mut(&id)
+            .and_then(|dt| dt.actor_wait_result.take())
+            .unwrap_or(Err(STOPPED))
+    }
+}
+
+fn det_wake_oldest_baton_waiter(actor: i64) -> bool {
+    let ptr = active_det_ptr();
+    if ptr.is_null() {
+        return false;
+    }
+    // SAFETY: `ptr` is the live `DetScheduler` on the test thread.
+    let sched = unsafe { &mut *ptr };
+    let Some(queue) = sched.actor_baton_waiters.get_mut(&actor) else {
+        return false;
+    };
+    while let Some(id) = queue.pop_front() {
+        if let Some(dt) = sched.tasks.get_mut(&id)
+            && matches!(
+                dt.status,
+                DetTaskStatus::Parked(WaitReason::ActorBaton { .. })
+            )
+        {
+            dt.actor_wait_result = Some(Ok(()));
+            dt.status = DetTaskStatus::Runnable {
+                waiting_on: format!("actorBaton({actor})"),
+            };
+            return true;
+        }
+    }
+    false
+}
+
+fn det_wake_oldest_room_waiter(actor: i64) -> bool {
+    let ptr = active_det_ptr();
+    if ptr.is_null() {
+        return false;
+    }
+    // SAFETY: `ptr` is the live `DetScheduler` on the test thread.
+    let sched = unsafe { &mut *ptr };
+    let Some(queue) = sched.actor_room_waiters.get_mut(&actor) else {
+        return false;
+    };
+    while let Some(id) = queue.pop_front() {
+        if let Some(dt) = sched.tasks.get_mut(&id)
+            && matches!(
+                dt.status,
+                DetTaskStatus::Parked(WaitReason::ActorRoom { .. })
+            )
+        {
+            dt.actor_wait_result = Some(Ok(()));
+            dt.status = DetTaskStatus::Runnable {
+                waiting_on: format!("actorRoom({actor})"),
+            };
+            return true;
+        }
+    }
+    false
+}
+
+fn det_close_baton_waiters(actor: i64) {
+    let ptr = active_det_ptr();
+    if ptr.is_null() {
+        return;
+    }
+    // SAFETY: `ptr` is the live `DetScheduler` on the test thread.
+    let sched = unsafe { &mut *ptr };
+    if let Some(mut queue) = sched.actor_baton_waiters.remove(&actor) {
+        while let Some(id) = queue.pop_front() {
+            if let Some(dt) = sched.tasks.get_mut(&id)
+                && matches!(
+                    dt.status,
+                    DetTaskStatus::Parked(WaitReason::ActorBaton { .. })
+                )
+            {
+                dt.actor_wait_result = Some(Err(STOPPED));
+                dt.status = DetTaskStatus::Runnable {
+                    waiting_on: format!("actorBatonClosed({actor})"),
+                };
+            }
+        }
+    }
+}
+
+fn det_close_room_waiters(actor: i64) {
+    let ptr = active_det_ptr();
+    if ptr.is_null() {
+        return;
+    }
+    // SAFETY: `ptr` is the live `DetScheduler` on the test thread.
+    let sched = unsafe { &mut *ptr };
+    if let Some(mut queue) = sched.actor_room_waiters.remove(&actor) {
+        while let Some(id) = queue.pop_front() {
+            if let Some(dt) = sched.tasks.get_mut(&id)
+                && matches!(
+                    dt.status,
+                    DetTaskStatus::Parked(WaitReason::ActorRoom { .. })
+                )
+            {
+                dt.actor_wait_result = Some(Err(STOPPED));
+                dt.status = DetTaskStatus::Runnable {
+                    waiting_on: format!("actorRoomClosed({actor})"),
+                };
+            }
+        }
+    }
 }
 
 fn det_timer_start(millis: i64, pending: Pending) -> i64 {
