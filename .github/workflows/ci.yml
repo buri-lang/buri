@@ -451,14 +451,15 @@ jobs:
           cargo test -p buri-rt-tests -p buri -p buri-hash -p buri-kernel -p buri-stdlib -p buri-docs -p buri-diagnostics -p buri-syntax -p buri-project -p buri-semantics -p buri-verify -p buri-middle -p buri-backend -p buri-js -p buri-stencil -p buri-stdlib-coverage -p buri-compiler-coverage -p website --lib --bins --tests --no-run --message-format=json-render-diagnostics \
             | jq -r 'select(.profile.test == true) | .executable | select(. != null)' > target/units.txt
           test -s target/units.txt
-          slowest="$(grep -E '/language-[0-9a-f]+$' target/units.txt)"
+          slowest="$(grep -E '/build-[0-9a-f]+$' target/units.txt)"
+          cores="$(getconf _NPROCESSORS_ONLN)"
           status=0
-          "$slowest" --test-threads="$(getconf _NPROCESSORS_ONLN)" \
+          "$slowest" --test-threads="$cores" \
             > "target/units/$(basename "$slowest").log" 2>&1 &
           first=$!
           grep -vxF -- "$slowest" target/units.txt \
-            | xargs -P "$(( $(getconf _NPROCESSORS_ONLN) * 2 ))" -n 1 \
-              sh -c 'exec "$0" --test-threads=2 > "target/units/$(basename "$0").log" 2>&1' \
+            | CORES="$cores" xargs -P "$(( cores * 2 ))" -n 1 \
+              sh -c 'exec "$0" --test-threads="$CORES" > "target/units/$(basename "$0").log" 2>&1' \
             || status=$?
           wait "$first" || status=$?
           tail -n +1 -- target/units/*.log
