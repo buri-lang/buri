@@ -645,4 +645,69 @@ theorem verify_scc_cycle_same_scc
   obtain ⟨_, hLe2⟩ := verify_scc_path_monotone starts targets scc_of hVer hVU hV
   omega
 
+/-- **Theorem 18 (`crash_state_is_clean_iff`)**:
+    `crash_state_is_clean` succeeds if and only if zero tracked dirty paths remain
+    and no unknown dirty write is present. -/
+theorem crash_state_is_clean_iff
+    (known_dirty : Std.Usize) (unknown_dirty : Bool) :
+    crash_state_is_clean known_dirty unknown_dirty =
+      ok (decide (known_dirty.val = 0) && !unknown_dirty) := by
+  unfold crash_state_is_clean
+  have hEq : decide (known_dirty = 0#usize) = decide (known_dirty.val = 0) := by
+    apply Bool.eq_iff_iff.mpr
+    simp only [decide_eq_true_eq]
+    constructor
+    · intro h; subst h; rfl
+    · intro h; cases known_dirty; congr; exact BitVec.eq_of_toNat_eq h
+  cases unknown_dirty <;> simp [hEq]
+
+/-- **Theorem 19 (`crash_join_unknown_dirty_sound`)**:
+    Joining two reachable crash states preserves `unknown_dirty` from either branch. -/
+theorem crash_join_unknown_dirty_sound (a b : Bool) :
+    crash_join_unknown_dirty a b = ok (a || b) := by
+  cases a <;> cases b <;> rfl
+
+/-- **Theorem 20 (`crash_short_circuit_unknown_dirty_sound`)**:
+    Short-circuit `&&`/`||` join preserves any `unknown_dirty` write from either
+    a reachable short-circuit path or a reachable RHS fallthrough path. -/
+theorem crash_short_circuit_unknown_dirty_sound
+    (short_reachable short_unknown rhs_reachable rhs_unknown : Bool) :
+    crash_short_circuit_unknown_dirty short_reachable short_unknown rhs_reachable rhs_unknown =
+      ok ((short_reachable && short_unknown) || (rhs_reachable && rhs_unknown)) := by
+  cases short_reachable <;> cases short_unknown <;> cases rhs_reachable <;> cases rhs_unknown <;> rfl
+
+/-- **Theorem 21 (`crash_sync_discharges_path_sound`)**:
+    `fs.sync` discharges a pending dirty write if and only if sync succeeded (`.Ok`)
+    AND no subsequent write occurred after the sync. -/
+theorem crash_sync_discharges_path_sound
+    (sync_succeeded written_after_sync : Bool) :
+    crash_sync_discharges_path sync_succeeded written_after_sync =
+      ok (sync_succeeded && !written_after_sync) := by
+  cases sync_succeeded <;> cases written_after_sync <;> rfl
+
+/-- **Theorem 22 (`crash_return_durable_ok_sound`)**:
+    On any non-`Result` or potentially-`.Ok` return, `crash_return_durable_ok`
+    accepts if and only if the crash state is completely clean; proved `.Err` returns pass. -/
+theorem crash_return_durable_ok_sound
+    (ret_kind : CrashReturnKind) (known_dirty : Std.Usize) (unknown_dirty : Bool) :
+    crash_return_durable_ok ret_kind known_dirty unknown_dirty =
+      ok (match ret_kind with
+        | .ResultErr => true
+        | .NonResult | .ResultOkOrUnknown =>
+          decide (known_dirty.val = 0) && !unknown_dirty) := by
+  cases ret_kind
+  · unfold crash_return_durable_ok; exact crash_state_is_clean_iff known_dirty unknown_dirty
+  · rfl
+  · unfold crash_return_durable_ok; exact crash_state_is_clean_iff known_dirty unknown_dirty
+
+/-- **Theorem 23 (`crash_summary_may_dirty_unknown_sound`)**:
+    Interprocedural summary composition marks `unknown_dirty` whenever either the
+    callee summary reports an unknown dirty path or the callee is an opaque/recursive
+    `FileSystemWrite` function. -/
+theorem crash_summary_may_dirty_unknown_sound
+    (callee_may_dirty_unknown callee_is_opaque : Bool) :
+    crash_summary_may_dirty_unknown callee_may_dirty_unknown callee_is_opaque =
+      ok (callee_may_dirty_unknown || callee_is_opaque) := by
+  cases callee_may_dirty_unknown <;> cases callee_is_opaque <;> rfl
+
 end BuriKernel.Verification.VerifyCore

@@ -11,7 +11,8 @@ use buri_diagnostics::diagnostics::{Diagnostic, Span};
 use buri_semantics::compiler::semantics::resolve::Checked;
 use buri_semantics::compiler::semantics::typed::{self, Expr, ExprKind, PatKind, PrimOp, Stmt};
 use buri_semantics::compiler::semantics::types::{
-    FieldId, FnId, LocalId, ParamRole, Prim, Scalar, TraitId, Ty, TyConId, TyDef, TyKind, VariantId,
+    FieldId, FnId, LocalId, MethodId, ParamRole, Prim, Scalar, TraitId, Ty, TyConId, TyDef, TyKind,
+    VariantId,
 };
 use buri_syntax::parsing::tree::RecurseDir;
 
@@ -45,6 +46,8 @@ enum AppKey {
     MapHas,
     OptionIsSome,
     OptionIsNone,
+    ResultIsOk,
+    ResultIsErr,
 }
 
 /// Structural definition of a `core/set.Set` term for on-demand axiom instantiation.
@@ -129,6 +132,173 @@ enum CondFact {
     },
 }
 
+/// Abstract filesystem crash-durability state along a verification path.
+#[derive(Clone, Default)]
+struct CrashState {
+    /// Known filesystem path terms written and not yet proved synced.
+    dirty: HashSet<Term>,
+    /// True if an untracked/unknown/opaque filesystem write occurred (cannot be
+    /// cleared by syncing a specific known path).
+    unknown_dirty: bool,
+    /// Conditional syncs `(sync_result_term, path_term)`: `path_term` is discharged
+    /// from `dirty` ONLY along control-flow paths that establish `sync_result_term == .Ok(_)`.
+    /// Any subsequent write to `path_term` removes prior entries for `path_term`.
+    pending_syncs: HashSet<(Term, Term)>,
+}
+
+impl CrashState {
+    fn mark_dirty(&mut self, path: Term, state: &State) {
+        self.pending_syncs
+            .retain(|(_, p)| state.prove(&Fact::Eq(p.clone(), path.clone())).is_none());
+        self.dirty.insert(path);
+    }
+
+    fn mark_unknown_dirty(&mut self) {
+        self.unknown_dirty = true;
+    }
+
+    fn record_sync(&mut self, sync_result: Term, path: Term) {
+        self.pending_syncs.insert((sync_result, path));
+    }
+
+    fn discharge_sync_ok(&mut self, ok_result: &Term, state: &State) {
+        let mut discharged_paths = Vec::new();
+        self.pending_syncs.retain(|(r, p)| {
+            let matches = state
+                .prove(&Fact::Eq(r.clone(), ok_result.clone()))
+                .is_some();
+            if matches {
+                discharged_paths.push(p.clone());
+                false
+            } else {
+                true
+            }
+        });
+        for path in discharged_paths {
+            self.dirty.retain(|d| {
+                let same = state.prove(&Fact::Eq(d.clone(), path.clone())).is_some();
+                !buri_kernel::verify_core::crash_sync_discharges_path(same, false)
+            });
+        }
+    }
+
+    fn join(&self, other: &Self) -> Self {
+        let dirty = self.dirty.union(&other.dirty).cloned().collect();
+        let unknown_dirty = buri_kernel::verify_core::crash_join_unknown_dirty(
+            self.unknown_dirty,
+            other.unknown_dirty,
+        );
+        let pending_syncs = self
+            .pending_syncs
+            .intersection(&other.pending_syncs)
+            .cloned()
+            .collect();
+        CrashState {
+            dirty,
+            unknown_dirty,
+            pending_syncs,
+        }
+    }
+}
+
+/// Classification of a `core/fs` or `core/fs::FileSystemWrite` operation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FsOp {
+    /// Writes/mutates the `Path` at argument index `usize`.
+    WriteArg(usize),
+    /// Writes/mutates an untracked or multi-path target (e.g. `removeTree`,
+    /// `makeTemporaryDirectory`, or an unknown `FileSystemWrite` method).
+    WriteUnknown,
+    /// Syncs the `Path` at argument index `usize` on `.Ok(_)`.
+    SyncArg(usize),
+    /// Atomic durable operation (`core/fs.writeAtomic`).
+    AtomicDurable,
+}
+
+/// Abstract path target in an interprocedural crash-effect summary.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum SummaryTarget {
+    Param(usize),
+    Unknown,
+}
+
+/// Interprocedural crash-effect summary for a `FileSystemWrite`-capable helper.
+#[derive(Clone, Default)]
+struct CrashSummary {
+    /// Targets that may be left dirty if the callee returns `.Err(_)` or its
+    /// return value is discarded by the caller.
+    may_dirty_on_err_or_discard: HashSet<SummaryTarget>,
+    /// Targets that may still be dirty even when the callee returns `.Ok(_)`.
+    may_dirty_on_ok: HashSet<SummaryTarget>,
+    /// Parameter indices guaranteed to be synced (with no subsequent write)
+    /// whenever the callee returns `.Ok(_)`.
+    must_sync_on_ok: HashSet<usize>,
+}
+
+impl CrashSummary {
+    fn unknown_dirty() -> Self {
+        let mut s = HashSet::new();
+        s.insert(SummaryTarget::Unknown);
+        CrashSummary {
+            may_dirty_on_err_or_discard: s.clone(),
+            may_dirty_on_ok: s,
+            must_sync_on_ok: HashSet::new(),
+        }
+    }
+}
+
+/// Abstract value tracked during interprocedural crash-effect summarization.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SummaryVal {
+    Param(usize),
+    SyncResult(usize),
+    Other,
+}
+
+/// Abstract state along one path during interprocedural crash-effect summarization.
+#[derive(Clone, Default)]
+struct SummaryState {
+    dirty: HashSet<SummaryTarget>,
+    must_synced: HashSet<usize>,
+    locals: HashMap<LocalId, SummaryVal>,
+}
+
+impl SummaryState {
+    fn mark_dirty(&mut self, target: SummaryTarget) {
+        self.dirty.insert(target);
+        if let SummaryTarget::Param(p) = target {
+            self.must_synced.remove(&p);
+            // Temporal invalidation: any earlier sync result for `Param(p)` can
+            // no longer discharge this later write.
+            self.locals.retain(|_, v| *v != SummaryVal::SyncResult(p));
+        }
+    }
+
+    fn mark_synced_param(&mut self, p: usize) {
+        self.dirty.remove(&SummaryTarget::Param(p));
+        self.must_synced.insert(p);
+    }
+
+    fn join(&self, other: &Self) -> Self {
+        let dirty = self.dirty.union(&other.dirty).copied().collect();
+        let must_synced = self
+            .must_synced
+            .intersection(&other.must_synced)
+            .copied()
+            .collect();
+        let locals = self
+            .locals
+            .iter()
+            .filter_map(|(k, v)| (other.locals.get(k) == Some(v)).then_some((*k, *v)))
+            .collect();
+        SummaryState {
+            dirty,
+            must_synced,
+            locals,
+        }
+    }
+}
+
 /// Path-sensitive verification state (logical facts + active quantifiers +
 /// collection defs + deferred conditional facts). Cloned across branches so
 /// facts assumed in one branch never leak.
@@ -156,9 +326,9 @@ struct PathState {
     /// structural equalities (e.g. `c.selected == .None`) so match elimination
     /// sees constructor disjointness and injectivity immediately.
     enum_tags: HashMap<Term, (TyConId, VariantId, Vec<Term>)>,
-    /// Unsynced filesystem paths under the POSIX crash profile (conservatively
-    /// unconstrained until `syncFile` completes).
-    unsynced_writes: HashSet<Term>,
+    /// Crash-durability tracking state (dirty paths, unknown dirty writes,
+    /// and conditional syncs pending `.Ok(_)` proof).
+    crash: CrashState,
 }
 
 impl PathState {
@@ -183,7 +353,7 @@ impl PathState {
             assumed_ensures: HashSet::new(),
             enum_payloads: HashMap::new(),
             enum_tags: HashMap::new(),
-            unsynced_writes: HashSet::new(),
+            crash: CrashState::default(),
         }
     }
 }
@@ -229,6 +399,8 @@ struct FnVerifier<'a> {
     unfold_depth: u8,
     /// Functions whose bodies were unfolded during verification of this item.
     unfolded_fns: HashSet<FnId>,
+    /// Memoized interprocedural crash-effect summaries for `FileSystemWrite`-capable helpers.
+    crash_summaries: HashMap<FnId, CrashSummary>,
     /// Verified optimization spans validated by `cert::check`.
     out: VerifiedFn,
     /// Diagnostics emitted for this item.
@@ -263,6 +435,7 @@ impl<'a> FnVerifier<'a> {
             in_trigger: false,
             unfold_depth: 0,
             unfolded_fns: HashSet::new(),
+            crash_summaries: HashMap::new(),
             out: VerifiedFn::default(),
             diags: Vec::new(),
         }
@@ -540,6 +713,77 @@ impl<'a> FnVerifier<'a> {
     fn is_option_fn(&self, fid: FnId, name: &str) -> bool {
         let info = self.checked.tables.fn_info(fid);
         self.checked.option_module == Some(info.module) && info.name == name
+    }
+
+    fn is_result_fn(&self, fid: FnId, name: &str) -> bool {
+        let info = self.checked.tables.fn_info(fid);
+        self.checked.result_module == Some(info.module) && info.name == name
+    }
+
+    fn is_fs_write_trait(&self, trait_id: TraitId) -> bool {
+        let tinfo = self.checked.tables.trait_(trait_id);
+        self.checked.fs_module == Some(tinfo.module) && tinfo.name == "FileSystemWrite"
+    }
+
+    fn fs_write_trait_op(&self, trait_id: TraitId, method: MethodId) -> Option<FsOp> {
+        if !self.is_fs_write_trait(trait_id) {
+            return None;
+        }
+        let mname = self
+            .checked
+            .tables
+            .trait_(trait_id)
+            .methods
+            .get(method)
+            .name
+            .as_str();
+        Some(match mname {
+            "writeFile" | "writeFileBytes" | "appendFile" | "removeFile" | "removeDir"
+            | "makeDir" => FsOp::WriteArg(1),
+            "renameFile" | "copyFile" => FsOp::WriteArg(2),
+            "syncFile" => FsOp::SyncArg(1),
+            _ => FsOp::WriteUnknown,
+        })
+    }
+
+    fn fs_fn_op(&self, fid: FnId) -> Option<FsOp> {
+        let info = self.checked.tables.fn_info(fid);
+        info.impl_of
+            .and_then(|(trait_id, method)| self.fs_write_trait_op(trait_id, method))
+            .or_else(|| {
+                if self.checked.fs_module != Some(info.module) {
+                    return None;
+                }
+                match info.name.as_str() {
+                    "writeText" | "writeBytes" | "append" | "remove" | "removeDir" | "makeDir" => {
+                        Some(FsOp::WriteArg(1))
+                    }
+                    "rename" | "copy" => Some(FsOp::WriteArg(2)),
+                    "removeTree" | "makeTemporaryDirectory" => Some(FsOp::WriteUnknown),
+                    "sync" => Some(FsOp::SyncArg(1)),
+                    "writeAtomic" => Some(FsOp::AtomicDurable),
+                    _ => None,
+                }
+            })
+    }
+
+    fn fn_may_have_fs_write(&self, fid: FnId) -> bool {
+        if self.checked.fs_module.is_none() {
+            return false;
+        }
+        let info = self.checked.tables.fn_info(fid);
+        let tables = &self.checked.tables;
+        info.generics
+            .iter()
+            .any(|g| g.bounds.iter().any(|&t| self.is_fs_write_trait(t)))
+            || info
+                .params
+                .iter()
+                .any(|p| tables.is_effect_carrying(&p.ty, &[]))
+    }
+
+    fn ty_is_result(&self, ty: &Ty) -> bool {
+        matches!(ty.kind(), TyKind::Con(con, _) if *con == TyConId::RESULT)
     }
 
     fn local_name(&self, id: LocalId) -> Option<String> {
@@ -1517,6 +1761,42 @@ impl<'a> FnVerifier<'a> {
                             TyConId::OPTION,
                             VariantId::NONE.index() as u32,
                             vec![],
+                            ps,
+                        );
+                    }
+                }
+                true
+            }
+            ExprKind::CallFn { func, args }
+                if self.is_result_fn(func.id, "isOk") || self.is_result_fn(func.id, "isErr") =>
+            {
+                let is_ok = self.is_result_fn(func.id, "isOk");
+                let res_opt = args.first().and_then(|e| self.expr_to_term(e, subst, ps));
+                for res_t in [res_opt].into_iter().flatten() {
+                    let key = if is_ok {
+                        AppKey::ResultIsOk
+                    } else {
+                        AppKey::ResultIsErr
+                    };
+                    let t = self.app(key, vec![res_t.clone()]);
+                    self.assume_bool_val(t, truth, ps);
+                    if is_ok == truth {
+                        let v = self.fresh_var();
+                        self.assume_enum_ctor(
+                            TyConId::RESULT,
+                            VariantId::OK,
+                            &res_t,
+                            std::slice::from_ref(&v),
+                            ps,
+                        );
+                        ps.crash.discharge_sync_ok(&res_t, &ps.state);
+                    } else {
+                        let e = self.fresh_var();
+                        self.assume_enum_ctor(
+                            TyConId::RESULT,
+                            VariantId::ERR,
+                            &res_t,
+                            std::slice::from_ref(&e),
                             ps,
                         );
                     }
@@ -2875,6 +3155,11 @@ impl<'a> FnVerifier<'a> {
                         }
                     }
                 }
+                // Matching `Result::Ok(_)` establishes that any conditional sync
+                // tied to `val` succeeded on this branch.
+                if *con == TyConId::RESULT && *variant == VariantId::OK {
+                    ps.crash.discharge_sync_ok(val, &ps.state);
+                }
             }
             PatKind::Array { elems, rest, .. } => {
                 let len = self.app(AppKey::ArrayLen, vec![val.clone()]);
@@ -2964,27 +3249,32 @@ impl<'a> FnVerifier<'a> {
                 }
             }
             ExprKind::If { cond, then, else_ } => {
-                let _ = self.verify_expr(cond, subst, ps);
+                let cond_t = self.verify_expr(cond, subst, ps);
                 let res = self.fresh_var();
 
                 let mut s_then = ps.clone();
                 let mut sub_then = subst.clone();
                 self.assume_bool(cond, true, &sub_then, &mut s_then);
+                self.assume_cond_term(&cond_t, true, &mut s_then);
                 let t_then = self.verify_expr(then, &mut sub_then, &mut s_then);
 
                 let mut s_else = ps.clone();
                 let mut sub_else = subst.clone();
                 self.assume_bool(cond, false, &sub_else, &mut s_else);
+                self.assume_cond_term(&cond_t, false, &mut s_else);
                 let t_else = self.verify_expr(else_, &mut sub_else, &mut s_else);
 
                 // Join interval bounds of `t_then` and `t_else` onto `res` (keeps
-                // sequential `if` chains linear rather than 2^k).
+                // sequential `if` chains linear rather than 2^k), and soundly
+                // join filesystem crash state across reachable branches.
                 match (s_then.state.is_unreachable(), s_else.state.is_unreachable()) {
                     (true, false) => {
                         ps.state.assume(Fact::Eq(res.clone(), t_else));
+                        ps.crash = s_else.crash;
                     }
                     (false, true) => {
                         ps.state.assume(Fact::Eq(res.clone(), t_then));
+                        ps.crash = s_then.crash;
                     }
                     (false, false) => {
                         if let (Some((lo1, _)), Some((lo2, _))) =
@@ -3002,6 +3292,7 @@ impl<'a> FnVerifier<'a> {
                         if t_then == t_else {
                             ps.state.assume(Fact::Eq(res.clone(), t_then));
                         }
+                        ps.crash = s_then.crash.join(&s_else.crash);
                     }
                     (true, true) => {}
                 }
@@ -3018,19 +3309,25 @@ impl<'a> FnVerifier<'a> {
                 let res = self.fresh_var();
                 let mut joined_lo = BoundJoin::Empty;
                 let mut joined_hi = BoundJoin::Empty;
+                let mut joined_crash: Option<CrashState> = None;
 
                 for arm in arms {
                     let mut arm_ps = ps.clone();
                     let mut arm_sub = subst.clone();
                     self.assume_pattern(&arm.pattern, &scrut_t, &mut arm_sub, &mut arm_ps);
                     if let Some(g) = &arm.guard {
-                        let _ = self.verify_expr(g, &mut arm_sub, &mut arm_ps);
+                        let g_t = self.verify_expr(g, &mut arm_sub, &mut arm_ps);
                         self.assume_bool(g, true, &arm_sub, &mut arm_ps);
+                        self.assume_cond_term(&g_t, true, &mut arm_ps);
                     }
                     if arm_ps.state.is_unreachable() {
                         continue;
                     }
                     let t_arm = self.verify_expr(&arm.body, &mut arm_sub, &mut arm_ps);
+                    joined_crash = Some(match joined_crash {
+                        None => arm_ps.crash,
+                        Some(acc) => acc.join(&arm_ps.crash),
+                    });
                     joined_lo = match (joined_lo, arm_ps.state.eval_lo(&t_arm)) {
                         (BoundJoin::Empty, Some((v, _))) => BoundJoin::Bound(v),
                         (BoundJoin::Bound(prev), Some((v, _))) => BoundJoin::Bound(prev.min(v)),
@@ -3042,6 +3339,8 @@ impl<'a> FnVerifier<'a> {
                         _ => BoundJoin::Unbounded,
                     };
                 }
+                let prev = std::mem::take(&mut ps.crash);
+                ps.crash = joined_crash.unwrap_or(prev);
                 if let BoundJoin::Bound(lo) = joined_lo {
                     ps.state.assume(Fact::Le(Term::Const(lo), res.clone()));
                 }
@@ -3069,19 +3368,49 @@ impl<'a> FnVerifier<'a> {
                 }
             }
             ExprKind::And { lhs, rhs } => {
-                let _ = self.verify_expr(lhs, subst, ps);
+                let lhs_t = self.verify_expr(lhs, subst, ps);
+                let mut s_short = ps.clone();
+                self.assume_bool(lhs, false, subst, &mut s_short);
+                self.assume_cond_term(&lhs_t, false, &mut s_short);
+                let short_reachable = !s_short.state.is_unreachable();
+
                 let mut s_rhs = ps.clone();
                 let mut sub_rhs = subst.clone();
                 self.assume_bool(lhs, true, &sub_rhs, &mut s_rhs);
-                let _ = self.verify_expr(rhs, &mut sub_rhs, &mut s_rhs);
+                self.assume_cond_term(&lhs_t, true, &mut s_rhs);
+                let rhs_reachable = !s_rhs.state.is_unreachable();
+                if rhs_reachable {
+                    let _ = self.verify_expr(rhs, &mut sub_rhs, &mut s_rhs);
+                }
+                ps.crash = match (short_reachable, rhs_reachable) {
+                    (true, true) => s_short.crash.join(&s_rhs.crash),
+                    (false, true) => s_rhs.crash,
+                    (true, false) => s_short.crash,
+                    (false, false) => ps.crash.clone(),
+                };
                 self.fresh_var()
             }
             ExprKind::Or { lhs, rhs } => {
-                let _ = self.verify_expr(lhs, subst, ps);
+                let lhs_t = self.verify_expr(lhs, subst, ps);
+                let mut s_short = ps.clone();
+                self.assume_bool(lhs, true, subst, &mut s_short);
+                self.assume_cond_term(&lhs_t, true, &mut s_short);
+                let short_reachable = !s_short.state.is_unreachable();
+
                 let mut s_rhs = ps.clone();
                 let mut sub_rhs = subst.clone();
                 self.assume_bool(lhs, false, &sub_rhs, &mut s_rhs);
-                let _ = self.verify_expr(rhs, &mut sub_rhs, &mut s_rhs);
+                self.assume_cond_term(&lhs_t, false, &mut s_rhs);
+                let rhs_reachable = !s_rhs.state.is_unreachable();
+                if rhs_reachable {
+                    let _ = self.verify_expr(rhs, &mut sub_rhs, &mut s_rhs);
+                }
+                ps.crash = match (short_reachable, rhs_reachable) {
+                    (true, true) => s_short.crash.join(&s_rhs.crash),
+                    (false, true) => s_rhs.crash,
+                    (true, false) => s_short.crash,
+                    (false, false) => ps.crash.clone(),
+                };
                 self.fresh_var()
             }
             ExprKind::StructLit { con, fields, .. } => {
@@ -3460,6 +3789,16 @@ impl<'a> FnVerifier<'a> {
                         [opt_t] => self.app(AppKey::OptionIsNone, vec![opt_t.clone()]),
                         _ => self.fresh_var(),
                     }
+                } else if self.is_result_fn(callee, "isOk") {
+                    match arg_terms.as_slice() {
+                        [res_t] => self.app(AppKey::ResultIsOk, vec![res_t.clone()]),
+                        _ => self.fresh_var(),
+                    }
+                } else if self.is_result_fn(callee, "isErr") {
+                    match arg_terms.as_slice() {
+                        [res_t] => self.app(AppKey::ResultIsErr, vec![res_t.clone()]),
+                        _ => self.fresh_var(),
+                    }
                 } else if self.is_pure_or_alloc_only(callee) {
                     let info = self.checked.tables.fn_info(callee);
                     let pure_args: Vec<Term> = arg_terms
@@ -3489,15 +3828,7 @@ impl<'a> FnVerifier<'a> {
                     }
                 }
                 self.assume_call_transitions(callee, &arg_terms, &res, ps);
-                if self.is_fs_write_op(callee) {
-                    for path_t in arg_terms.iter().skip(1).take(1) {
-                        ps.unsynced_writes.insert(path_t.clone());
-                    }
-                } else if self.is_fs_sync_op(callee) {
-                    for path_t in arg_terms.iter().skip(1).take(1) {
-                        ps.unsynced_writes.remove(path_t);
-                    }
-                }
+                self.record_call_crash_effect(callee, &arg_terms, &res, ps);
                 if let (true, [arr, _ctx, item]) =
                     (self.is_array_fn(callee, "push"), arg_terms.as_slice())
                 {
@@ -3579,17 +3910,32 @@ impl<'a> FnVerifier<'a> {
             }
             ExprKind::CallValue { callee, args } => {
                 let _ = self.verify_expr(callee, subst, ps);
+                let mut may_write = false;
+                let generics = self
+                    .fid
+                    .map(|f| self.checked.tables.fn_info(f).generics.as_ref())
+                    .unwrap_or(&[]);
+                let has_fs = self.checked.fs_module.is_some();
                 for a in args {
                     let _ = self.verify_expr(a, subst, ps);
+                    may_write |= has_fs & self.checked.tables.is_effect_carrying(&a.ty, generics);
+                }
+                if may_write {
+                    ps.crash.mark_unknown_dirty();
                 }
                 self.fresh_var()
             }
-            ExprKind::CallTrait { trait_id, args, .. } => {
+            ExprKind::CallTrait {
+                trait_id,
+                method,
+                args,
+                ..
+            } => {
                 let mut targs = Vec::with_capacity(args.len());
                 for a in args {
                     targs.push(self.verify_expr(a, subst, ps));
                 }
-                if let (Some(op), Some(prim), [lt, rt]) = (
+                let res = if let (Some(op), Some(prim), [lt, rt]) = (
                     trait_arith_op(*trait_id),
                     self.int_prim_of(&expr.ty),
                     targs.as_slice(),
@@ -3597,7 +3943,11 @@ impl<'a> FnVerifier<'a> {
                     self.verify_int_binop(op, prim, lt.clone(), rt.clone(), expr.span, ps)
                 } else {
                     self.fresh_var()
+                };
+                if let Some(fs_op) = self.fs_write_trait_op(*trait_id, *method) {
+                    self.apply_fs_op(fs_op, &targs, &res, ps);
                 }
+                res
             }
             ExprKind::Intrinsic { args, .. } => {
                 for a in args {
@@ -3608,24 +3958,57 @@ impl<'a> FnVerifier<'a> {
             ExprKind::Try { base, kind } => {
                 let base_t = self.verify_expr(base, subst, ps);
                 if let Some((fid, fc)) = self.active_ensures.clone() {
+                    let mut early_ps = ps.clone();
                     let early_ret = match kind {
-                        typed::OptionOrResult::Option => self.app(
-                            AppKey::EnumVariant(TyConId::OPTION, VariantId::NONE.index() as u32),
-                            vec![],
-                        ),
+                        typed::OptionOrResult::Option => {
+                            let none = self.app(
+                                AppKey::EnumVariant(
+                                    TyConId::OPTION,
+                                    VariantId::NONE.index() as u32,
+                                ),
+                                vec![],
+                            );
+                            self.assume_enum_ctor(
+                                TyConId::OPTION,
+                                VariantId::NONE,
+                                &none,
+                                &[],
+                                &mut early_ps,
+                            );
+                            none
+                        }
                         typed::OptionOrResult::Result => {
                             let err_v = self.fresh_var();
-                            self.app(
+                            let err = self.app(
                                 AppKey::EnumVariant(TyConId::RESULT, VariantId::ERR.index() as u32),
-                                vec![err_v],
-                            )
+                                vec![err_v.clone()],
+                            );
+                            self.assume_enum_ctor(
+                                TyConId::RESULT,
+                                VariantId::ERR,
+                                &err,
+                                std::slice::from_ref(&err_v),
+                                &mut early_ps,
+                            );
+                            err
                         }
                     };
-                    let mut early_ps = ps.clone();
-                    early_ps.state.assume(Fact::Eq(base_t, early_ret.clone()));
+                    early_ps
+                        .state
+                        .assume(Fact::Eq(base_t.clone(), early_ret.clone()));
                     self.check_ensures(fid, &early_ret, &mut early_ps, &fc);
                 }
                 let res = self.fresh_var();
+                if *kind == typed::OptionOrResult::Result {
+                    self.assume_enum_ctor(
+                        TyConId::RESULT,
+                        VariantId::OK,
+                        &base_t,
+                        std::slice::from_ref(&res),
+                        ps,
+                    );
+                    ps.crash.discharge_sync_ok(&base_t, &ps.state);
+                }
                 self.assume_struct_invariants(&expr.ty, &res, ps);
                 res
             }
@@ -3829,16 +4212,18 @@ impl<'a> FnVerifier<'a> {
                 self.verify_return_block(fid, stmts, tail.as_deref(), subst, ps, fc, 3);
             }
             ExprKind::If { cond, then, else_ } => {
-                let _ = self.verify_expr(cond, subst, ps);
+                let cond_t = self.verify_expr(cond, subst, ps);
                 let mut s_then = ps.clone();
                 let mut sub_then = subst.clone();
                 self.assume_bool(cond, true, &sub_then, &mut s_then);
+                self.assume_cond_term(&cond_t, true, &mut s_then);
                 if !s_then.state.is_unreachable() {
                     self.verify_return_expr(fid, then, &mut sub_then, &mut s_then, fc);
                 }
                 let mut s_else = ps.clone();
                 let mut sub_else = subst.clone();
                 self.assume_bool(cond, false, &sub_else, &mut s_else);
+                self.assume_cond_term(&cond_t, false, &mut s_else);
                 if !s_else.state.is_unreachable() {
                     self.verify_return_expr(fid, else_, &mut sub_else, &mut s_else, fc);
                 }
@@ -3928,10 +4313,11 @@ impl<'a> FnVerifier<'a> {
                             },
                         ..
                     } => {
-                        let _ = self.verify_expr(cond, subst, ps);
+                        let cond_t = self.verify_expr(cond, subst, ps);
                         let mut s_then = ps.clone();
                         let mut sub_then = subst.clone();
                         self.assume_bool(cond, true, &sub_then, &mut s_then);
+                        self.assume_cond_term(&cond_t, true, &mut s_then);
                         if !s_then.state.is_unreachable() {
                             let t_then = self.verify_expr(then, &mut sub_then, &mut s_then);
                             self.assume_pattern(pattern, &t_then, &mut sub_then, &mut s_then);
@@ -3948,6 +4334,7 @@ impl<'a> FnVerifier<'a> {
                         let mut s_else = ps.clone();
                         let mut sub_else = subst.clone();
                         self.assume_bool(cond, false, &sub_else, &mut s_else);
+                        self.assume_cond_term(&cond_t, false, &mut s_else);
                         if !s_else.state.is_unreachable() {
                             let t_else = self.verify_expr(else_, &mut sub_else, &mut s_else);
                             self.assume_pattern(pattern, &t_else, &mut sub_else, &mut s_else);
@@ -3976,25 +4363,398 @@ impl<'a> FnVerifier<'a> {
         }
     }
 
-    fn is_fs_write_op(&self, fid: FnId) -> bool {
-        let name = self.checked.tables.fn_info(fid).name.as_str();
-        matches!(
-            name,
-            "writeFile"
-                | "writeText"
-                | "writeFileBytes"
-                | "appendFile"
-                | "renameFile"
-                | "removeFile"
-                | "copyFile"
-        )
+    fn assume_cond_term(&mut self, cond_t: &Term, truth: bool, ps: &mut PathState) {
+        if let Term::App(id, args) = cond_t {
+            if let [res_t] = args.as_slice() {
+                let ok_id = self.app_id(AppKey::ResultIsOk);
+                let err_id = self.app_id(AppKey::ResultIsErr);
+                let is_ok = if *id == ok_id {
+                    Some(truth)
+                } else if *id == err_id {
+                    Some(!truth)
+                } else {
+                    None
+                };
+                match is_ok {
+                    Some(true) => {
+                        let v = self.fresh_var();
+                        self.assume_enum_ctor(
+                            TyConId::RESULT,
+                            VariantId::OK,
+                            res_t,
+                            std::slice::from_ref(&v),
+                            ps,
+                        );
+                        ps.crash.discharge_sync_ok(res_t, &ps.state);
+                    }
+                    Some(false) => {
+                        let e = self.fresh_var();
+                        self.assume_enum_ctor(
+                            TyConId::RESULT,
+                            VariantId::ERR,
+                            res_t,
+                            std::slice::from_ref(&e),
+                            ps,
+                        );
+                    }
+                    None => {}
+                }
+            }
+        }
     }
 
-    fn is_fs_sync_op(&self, fid: FnId) -> bool {
-        matches!(
-            self.checked.tables.fn_info(fid).name.as_str(),
-            "sync" | "syncFile"
-        )
+    fn apply_fs_op(&self, op: FsOp, arg_terms: &[Term], res: &Term, ps: &mut PathState) {
+        match op {
+            FsOp::WriteArg(idx) => {
+                for path_t in arg_terms.iter().skip(idx).take(1) {
+                    ps.crash.mark_dirty(path_t.clone(), &ps.state);
+                }
+            }
+            FsOp::WriteUnknown => {
+                ps.crash.mark_unknown_dirty();
+            }
+            FsOp::SyncArg(idx) => {
+                for path_t in arg_terms.iter().skip(idx).take(1) {
+                    ps.crash.record_sync(res.clone(), path_t.clone());
+                }
+            }
+            FsOp::AtomicDurable => {}
+        }
+    }
+
+    fn record_call_crash_effect(
+        &mut self,
+        callee: FnId,
+        arg_terms: &[Term],
+        res: &Term,
+        ps: &mut PathState,
+    ) {
+        if let Some(op) = self.fs_fn_op(callee) {
+            self.apply_fs_op(op, arg_terms, res, ps);
+            return;
+        }
+        if !self.fn_may_have_fs_write(callee) {
+            return;
+        }
+        let mut visiting = HashSet::new();
+        let summary = self.summarize_crash_effect(callee, &mut visiting);
+
+        for target in &summary.may_dirty_on_err_or_discard {
+            match target {
+                SummaryTarget::Param(idx) => {
+                    for path_t in arg_terms.iter().skip(*idx).take(1) {
+                        ps.crash.mark_dirty(path_t.clone(), &ps.state);
+                    }
+                }
+                SummaryTarget::Unknown => ps.crash.mark_unknown_dirty(),
+            }
+        }
+        if buri_kernel::verify_core::crash_summary_may_dirty_unknown(
+            summary.may_dirty_on_ok.contains(&SummaryTarget::Unknown),
+            false,
+        ) {
+            ps.crash.mark_unknown_dirty();
+        }
+        for &idx in &summary.must_sync_on_ok {
+            for path_t in arg_terms.iter().skip(idx).take(1) {
+                ps.crash.record_sync(res.clone(), path_t.clone());
+            }
+        }
+    }
+
+    fn summarize_crash_effect(&mut self, fid: FnId, visiting: &mut HashSet<FnId>) -> CrashSummary {
+        if let Some(cached) = self.crash_summaries.get(&fid) {
+            return cached.clone();
+        }
+        if !visiting.insert(fid) {
+            // Recursive or mutually-recursive FileSystemWrite callee: conservative top.
+            return CrashSummary::unknown_dirty();
+        }
+        let summary = self.checked.bodies.get(&fid).cloned().map_or_else(
+            CrashSummary::unknown_dirty,
+            |body| {
+                let mut st = SummaryState::default();
+                for (i, &local) in body.params.iter().enumerate() {
+                    st.locals.insert(local, SummaryVal::Param(i));
+                }
+                let mut dirty_on_err = HashSet::new();
+                let ret_val =
+                    self.summarize_expr(&body.expr, fid, &mut st, &mut dirty_on_err, visiting);
+
+                let mut summary = CrashSummary::default();
+                summary.may_dirty_on_err_or_discard.extend(dirty_on_err);
+                summary
+                    .may_dirty_on_err_or_discard
+                    .extend(st.dirty.iter().copied());
+                summary.may_dirty_on_ok.extend(st.dirty.iter().copied());
+                summary
+                    .must_sync_on_ok
+                    .extend(st.must_synced.iter().copied());
+                if let SummaryVal::SyncResult(p) = ret_val {
+                    summary.may_dirty_on_ok.remove(&SummaryTarget::Param(p));
+                    summary.must_sync_on_ok.insert(p);
+                }
+                for target in &summary.may_dirty_on_ok {
+                    if let SummaryTarget::Param(p) = target {
+                        summary.must_sync_on_ok.remove(p);
+                    }
+                }
+                summary
+            },
+        );
+        visiting.remove(&fid);
+        self.crash_summaries.insert(fid, summary.clone());
+        summary
+    }
+
+    fn summarize_fs_op(
+        op: FsOp,
+        arg_vals: &[SummaryVal],
+        st: &mut SummaryState,
+        dirty_on_err: &mut HashSet<SummaryTarget>,
+    ) -> SummaryVal {
+        match op {
+            FsOp::WriteArg(idx) => {
+                let target = match arg_vals.get(idx) {
+                    Some(SummaryVal::Param(p)) => SummaryTarget::Param(*p),
+                    _ => SummaryTarget::Unknown,
+                };
+                st.mark_dirty(target);
+                dirty_on_err.insert(target);
+                SummaryVal::Other
+            }
+            FsOp::WriteUnknown => {
+                st.mark_dirty(SummaryTarget::Unknown);
+                dirty_on_err.insert(SummaryTarget::Unknown);
+                SummaryVal::Other
+            }
+            FsOp::SyncArg(idx) => match arg_vals.get(idx) {
+                Some(SummaryVal::Param(p)) => SummaryVal::SyncResult(*p),
+                _ => SummaryVal::Other,
+            },
+            FsOp::AtomicDurable => SummaryVal::Other,
+        }
+    }
+
+    fn summarize_expr(
+        &mut self,
+        expr: &Expr,
+        cur_fn: FnId,
+        st: &mut SummaryState,
+        dirty_on_err: &mut HashSet<SummaryTarget>,
+        visiting: &mut HashSet<FnId>,
+    ) -> SummaryVal {
+        match &expr.kind {
+            ExprKind::Local(l) => st.locals.get(l).copied().unwrap_or(SummaryVal::Other),
+            ExprKind::Block { stmts, tail } => {
+                for s in stmts {
+                    match s {
+                        Stmt::Let { pattern, value, .. } => {
+                            let v = self.summarize_expr(value, cur_fn, st, dirty_on_err, visiting);
+                            if let PatKind::Bind { local, sub: None } = &pattern.kind {
+                                st.locals.insert(*local, v);
+                            }
+                        }
+                        Stmt::Expr(e) => {
+                            let _ = self.summarize_expr(e, cur_fn, st, dirty_on_err, visiting);
+                        }
+                    }
+                }
+                match tail {
+                    Some(t) => self.summarize_expr(t, cur_fn, st, dirty_on_err, visiting),
+                    None => SummaryVal::Other,
+                }
+            }
+            ExprKind::If { cond, then, else_ } => {
+                let _ = self.summarize_expr(cond, cur_fn, st, dirty_on_err, visiting);
+                let mut s_then = st.clone();
+                let v_then = self.summarize_expr(then, cur_fn, &mut s_then, dirty_on_err, visiting);
+                let mut s_else = st.clone();
+                let v_else =
+                    self.summarize_expr(else_, cur_fn, &mut s_else, dirty_on_err, visiting);
+                *st = s_then.join(&s_else);
+                if v_then == v_else {
+                    v_then
+                } else {
+                    SummaryVal::Other
+                }
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                let scrut_v = self.summarize_expr(scrutinee, cur_fn, st, dirty_on_err, visiting);
+                let mut joined_st: Option<SummaryState> = None;
+                let mut joined_val: Option<SummaryVal> = None;
+                for arm in arms {
+                    let mut arm_st = st.clone();
+                    if let (SummaryVal::SyncResult(p), PatKind::Variant { con, variant, .. }) =
+                        (scrut_v, &arm.pattern.kind)
+                    {
+                        if (*con == TyConId::RESULT) & (*variant == VariantId::OK) {
+                            arm_st.mark_synced_param(p);
+                        }
+                    }
+                    if let Some(g) = &arm.guard {
+                        let _ = self.summarize_expr(g, cur_fn, &mut arm_st, dirty_on_err, visiting);
+                    }
+                    let arm_v =
+                        self.summarize_expr(&arm.body, cur_fn, &mut arm_st, dirty_on_err, visiting);
+                    joined_st = Some(match joined_st {
+                        None => arm_st,
+                        Some(acc) => acc.join(&arm_st),
+                    });
+                    joined_val = Some(match joined_val {
+                        None => arm_v,
+                        Some(prev) if prev == arm_v => prev,
+                        Some(_) => SummaryVal::Other,
+                    });
+                }
+                let prev = std::mem::take(st);
+                *st = joined_st.unwrap_or(prev);
+                joined_val.unwrap_or(SummaryVal::Other)
+            }
+            ExprKind::And { lhs, rhs } | ExprKind::Or { lhs, rhs } => {
+                let _ = self.summarize_expr(lhs, cur_fn, st, dirty_on_err, visiting);
+                let mut s_rhs = st.clone();
+                let _ = self.summarize_expr(rhs, cur_fn, &mut s_rhs, dirty_on_err, visiting);
+                *st = st.join(&s_rhs);
+                SummaryVal::Other
+            }
+            ExprKind::Try { base, kind } => {
+                let v = self.summarize_expr(base, cur_fn, st, dirty_on_err, visiting);
+                dirty_on_err.extend(st.dirty.iter().copied());
+                if let (typed::OptionOrResult::Result, SummaryVal::SyncResult(p)) = (kind, v) {
+                    st.mark_synced_param(p);
+                }
+                SummaryVal::Other
+            }
+            ExprKind::CallFn { func, args } => {
+                let mut arg_vals = Vec::with_capacity(args.len());
+                for a in args {
+                    arg_vals.push(self.summarize_expr(a, cur_fn, st, dirty_on_err, visiting));
+                }
+                if let Some(op) = self.fs_fn_op(func.id) {
+                    return Self::summarize_fs_op(op, &arg_vals, st, dirty_on_err);
+                }
+                if !self.fn_may_have_fs_write(func.id) {
+                    return SummaryVal::Other;
+                }
+                let sub = self.summarize_crash_effect(func.id, visiting);
+                for target in &sub.may_dirty_on_err_or_discard {
+                    let mapped = match target {
+                        SummaryTarget::Param(idx) => match arg_vals.get(*idx) {
+                            Some(SummaryVal::Param(p)) => SummaryTarget::Param(*p),
+                            _ => SummaryTarget::Unknown,
+                        },
+                        SummaryTarget::Unknown => SummaryTarget::Unknown,
+                    };
+                    st.mark_dirty(mapped);
+                    dirty_on_err.insert(mapped);
+                }
+                if sub.may_dirty_on_ok.contains(&SummaryTarget::Unknown) {
+                    st.mark_dirty(SummaryTarget::Unknown);
+                    dirty_on_err.insert(SummaryTarget::Unknown);
+                }
+                let mut synced_param = None;
+                for &idx in &sub.must_sync_on_ok {
+                    if let Some(SummaryVal::Param(p)) = arg_vals.get(idx) {
+                        synced_param.get_or_insert(*p);
+                    }
+                }
+                match synced_param {
+                    Some(p) => SummaryVal::SyncResult(p),
+                    None => SummaryVal::Other,
+                }
+            }
+            ExprKind::CallTrait {
+                trait_id,
+                method,
+                args,
+                ..
+            } => {
+                let mut arg_vals = Vec::with_capacity(args.len());
+                for a in args {
+                    arg_vals.push(self.summarize_expr(a, cur_fn, st, dirty_on_err, visiting));
+                }
+                if let Some(op) = self.fs_write_trait_op(*trait_id, *method) {
+                    return Self::summarize_fs_op(op, &arg_vals, st, dirty_on_err);
+                }
+                SummaryVal::Other
+            }
+            ExprKind::CallValue { callee, args } => {
+                let _ = self.summarize_expr(callee, cur_fn, st, dirty_on_err, visiting);
+                let generics = self.checked.tables.fn_info(cur_fn).generics.clone();
+                let mut may_write = false;
+                for a in args {
+                    let _ = self.summarize_expr(a, cur_fn, st, dirty_on_err, visiting);
+                    may_write |= self.checked.tables.is_effect_carrying(&a.ty, &generics);
+                }
+                if may_write {
+                    st.mark_dirty(SummaryTarget::Unknown);
+                    dirty_on_err.insert(SummaryTarget::Unknown);
+                }
+                SummaryVal::Other
+            }
+            ExprKind::Prim { args, .. } => {
+                for a in args.iter() {
+                    let _ = self.summarize_expr(a, cur_fn, st, dirty_on_err, visiting);
+                }
+                SummaryVal::Other
+            }
+            ExprKind::Unary { arg, .. }
+            | ExprKind::Field { base: arg, .. }
+            | ExprKind::TupleIndex { base: arg, .. } => {
+                let _ = self.summarize_expr(arg, cur_fn, st, dirty_on_err, visiting);
+                SummaryVal::Other
+            }
+            ExprKind::Index { base, index, .. } => {
+                let _ = self.summarize_expr(base, cur_fn, st, dirty_on_err, visiting);
+                let _ = self.summarize_expr(index, cur_fn, st, dirty_on_err, visiting);
+                SummaryVal::Other
+            }
+            ExprKind::StructLit { fields, .. }
+            | ExprKind::EnumLit { args: fields, .. }
+            | ExprKind::Tuple(fields)
+            | ExprKind::Array { elems: fields, .. }
+            | ExprKind::Intrinsic { args: fields, .. } => {
+                for f in fields {
+                    let _ = self.summarize_expr(f, cur_fn, st, dirty_on_err, visiting);
+                }
+                SummaryVal::Other
+            }
+            ExprKind::StructUpdate { base, updates, .. } => {
+                let _ = self.summarize_expr(base, cur_fn, st, dirty_on_err, visiting);
+                for (_, u) in updates {
+                    let _ = self.summarize_expr(u, cur_fn, st, dirty_on_err, visiting);
+                }
+                SummaryVal::Other
+            }
+            ExprKind::Template { parts } => {
+                for p in parts {
+                    if let typed::TemplatePart::Hole(h)
+                    | typed::TemplatePart::Shown { value: h, .. } = p
+                    {
+                        let _ = self.summarize_expr(h, cur_fn, st, dirty_on_err, visiting);
+                    }
+                }
+                SummaryVal::Other
+            }
+            ExprKind::CtxLit { bindings, .. } => {
+                for (_, e) in bindings {
+                    let _ = self.summarize_expr(e, cur_fn, st, dirty_on_err, visiting);
+                }
+                SummaryVal::Other
+            }
+            _ => SummaryVal::Other,
+        }
+    }
+
+    fn return_is_proved_err(&self, result_term: &Term, ps: &PathState) -> bool {
+        ps.enum_tags.iter().any(|(t, (con, variant, _))| {
+            ((*con == TyConId::RESULT) & (*variant == VariantId::ERR))
+                && ps
+                    .state
+                    .prove(&Fact::Eq(t.clone(), result_term.clone()))
+                    .is_some()
+        })
     }
 
     fn check_ensures(
@@ -4023,7 +4783,23 @@ impl<'a> FnVerifier<'a> {
             }
         }
         for oc in &fc.on_crash {
-            let durable_ok = ps.unsynced_writes.is_empty();
+            let ret_is_result = self.ty_is_result(&self.checked.tables.fn_info(fid).ret);
+            let ret_kind = if !ret_is_result {
+                buri_kernel::verify_core::CrashReturnKind::NonResult
+            } else if self.return_is_proved_err(result_term, ps) {
+                buri_kernel::verify_core::CrashReturnKind::ResultErr
+            } else {
+                buri_kernel::verify_core::CrashReturnKind::ResultOkOrUnknown
+            };
+            let mut crash_for_ok = ps.crash.clone();
+            if ret_kind == buri_kernel::verify_core::CrashReturnKind::ResultOkOrUnknown {
+                crash_for_ok.discharge_sync_ok(result_term, &ps.state);
+            }
+            let durable_ok = buri_kernel::verify_core::crash_return_durable_ok(
+                ret_kind,
+                crash_for_ok.dirty.len(),
+                crash_for_ok.unknown_dirty,
+            );
             if !durable_ok || !self.prove_bool_expr(&oc.expr, &csub, ps) {
                 let fname = self.checked.tables.fn_info(fid).name.clone();
                 let msg = if !durable_ok {

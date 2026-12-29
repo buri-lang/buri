@@ -421,3 +421,11 @@ to verify that every exported theorem depends only on Lean's standard axioms
 #print axioms BuriKernel.Verification.PureMemory.arena_block_bytes_sound
 #print axioms BuriKernel.Verification.PureMemory.arena_block_len_checked_sound
 #print axioms BuriKernel.Verification.PureMemory.arena_handle_roundtrip
+
+-- Verifier onCrash durability lattice & discharge kernel
+#print axioms BuriKernel.Verification.VerifyCore.crash_state_is_clean_iff
+#print axioms BuriKernel.Verification.VerifyCore.crash_join_unknown_dirty_sound
+#print axioms BuriKernel.Verification.VerifyCore.crash_short_circuit_unknown_dirty_sound
+#print axioms BuriKernel.Verification.VerifyCore.crash_sync_discharges_path_sound
+#print axioms BuriKernel.Verification.VerifyCore.crash_return_durable_ok_sound
+#print axioms BuriKernel.Verification.VerifyCore.crash_summary_may_dirty_unknown_sound
