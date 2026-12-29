@@ -50,7 +50,7 @@ impl VerifyCache {
         let path = self.entry_path(&key);
         let text = std::fs::read_to_string(path).ok()?;
         let mut lines = text.lines();
-        if lines.next() != Some("ok-v3") {
+        if lines.next() != Some("ok-v4") {
             return None;
         }
         let mut deps = Vec::new();
@@ -99,7 +99,7 @@ impl VerifyCache {
                 )
             }));
         }
-        let mut content = String::from("ok-v3\n");
+        let mut content = String::from("ok-v4\n");
         for (qual_key, h) in deps {
             content.push_str("unfolded:");
             content.push_str(&qual_key);
@@ -127,7 +127,7 @@ impl VerifyCache {
         cycles: &LemmaCycles,
     ) -> String {
         let mut h = Sha256::new();
-        h.update(b"buri-verify-cache-v3\0");
+        h.update(b"buri-verify-cache-v4\0");
         h.update(self.toolchain_id.as_bytes());
         h.update(b"\0");
 
@@ -137,6 +137,8 @@ impl VerifyCache {
         h.update(format!("{:?}", info.span).as_bytes());
         h.update(b"\0");
         h.update(hash_body(body).as_bytes());
+        h.update(b"\0");
+        hash_fn_generics(checked, fid, &mut h);
         h.update(b"\0");
 
         if let Some(fc) = checked.fn_contracts.get(&fid) {
@@ -166,6 +168,7 @@ impl VerifyCache {
             for p in &cinfo.params {
                 h.update(format!("{:?}", p.ty).as_bytes());
             }
+            hash_fn_generics(checked, cid, &mut h);
             if let Some(cfc) = checked.fn_contracts.get(&cid) {
                 h.update(format!("{cfc:?}").as_bytes());
             }
@@ -265,35 +268,9 @@ fn collect_transitive_deps(
 
     expand_worklist(checked, Some((fid, cycles)), &mut wl);
 
-    let mut fns: Vec<FnId> = wl.visited_fns.into_iter().collect();
-    fns.sort_by(|a, b| {
-        let fa = checked.tables.fn_info(*a);
-        let fb = checked.tables.fn_info(*b);
-        fa.name
-            .cmp(&fb.name)
-            .then_with(|| fa.module.index().cmp(&fb.module.index()))
-            .then_with(|| a.index().cmp(&b.index()))
-    });
-
-    let mut consts: Vec<ConstId> = wl.visited_consts.into_iter().collect();
-    consts.sort_by(|a, b| {
-        let ca = checked.tables.const_(*a);
-        let cb = checked.tables.const_(*b);
-        ca.name
-            .cmp(&cb.name)
-            .then_with(|| ca.module.index().cmp(&cb.module.index()))
-            .then_with(|| a.index().cmp(&b.index()))
-    });
-
-    let mut tycons: Vec<TyConId> = wl.visited_tycons.into_iter().collect();
-    tycons.sort_by(|a, b| {
-        let ta = checked.tables.tycon(*a);
-        let tb = checked.tables.tycon(*b);
-        ta.name
-            .cmp(&tb.name)
-            .then_with(|| ta.module.index().cmp(&tb.module.index()))
-            .then_with(|| a.index().cmp(&b.index()))
-    });
+    let fns = sort_fns(checked, wl.visited_fns);
+    let consts = sort_consts(checked, wl.visited_consts);
+    let tycons = sort_tycons(checked, wl.visited_tycons);
 
     TransitiveDeps {
         fns,
@@ -756,13 +733,87 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
+fn sort_fns(checked: &Checked, set: HashSet<FnId>) -> Vec<FnId> {
+    let mut fns: Vec<FnId> = set.into_iter().collect();
+    fns.sort_by(|a, b| {
+        let fa = checked.tables.fn_info(*a);
+        let fb = checked.tables.fn_info(*b);
+        fa.name
+            .cmp(&fb.name)
+            .then_with(|| fa.module.index().cmp(&fb.module.index()))
+            .then_with(|| a.index().cmp(&b.index()))
+    });
+    fns
+}
+
+fn sort_consts(checked: &Checked, set: HashSet<ConstId>) -> Vec<ConstId> {
+    let mut consts: Vec<ConstId> = set.into_iter().collect();
+    consts.sort_by(|a, b| {
+        let ca = checked.tables.const_(*a);
+        let cb = checked.tables.const_(*b);
+        ca.name
+            .cmp(&cb.name)
+            .then_with(|| ca.module.index().cmp(&cb.module.index()))
+            .then_with(|| a.index().cmp(&b.index()))
+    });
+    consts
+}
+
+fn sort_tycons(checked: &Checked, set: HashSet<TyConId>) -> Vec<TyConId> {
+    let mut tycons: Vec<TyConId> = set.into_iter().collect();
+    tycons.sort_by(|a, b| {
+        let ta = checked.tables.tycon(*a);
+        let tb = checked.tables.tycon(*b);
+        ta.name
+            .cmp(&tb.name)
+            .then_with(|| ta.module.index().cmp(&tb.module.index()))
+            .then_with(|| a.index().cmp(&b.index()))
+    });
+    tycons
+}
+
+fn hash_fn_generics(checked: &Checked, fid: FnId, h: &mut Sha256) {
+    let info = checked.tables.fn_info(fid);
+    h.update(b":generics:");
+    for g in info.generics.iter() {
+        h.update(g.name.as_bytes());
+        h.update(b":");
+        for &tid in &g.bounds {
+            let tr = checked.tables.trait_(tid);
+            h.update(
+                format!(
+                    "t{}:{}:{},",
+                    tr.module.index(),
+                    tr.name,
+                    u8::from(tr.is_effect)
+                )
+                .as_bytes(),
+            );
+        }
+        h.update(b";");
+    }
+}
+
 fn fn_qual_key(checked: &Checked, fid: FnId) -> String {
     let info = checked.tables.fn_info(fid);
     let self_tag = info
         .self_ty
         .map(|c| checked.tables.tycon(c).name.as_str())
         .unwrap_or("");
-    format!("m{}:{}:{}", info.module.index(), self_tag, info.name)
+    let trait_tag = info
+        .impl_of
+        .map(|(tid, _)| {
+            let tr = checked.tables.trait_(tid);
+            format!("t{}:{}", tr.module.index(), tr.name)
+        })
+        .unwrap_or_default();
+    format!(
+        "m{}:{}:{}:{}",
+        info.module.index(),
+        self_tag,
+        trait_tag,
+        info.name
+    )
 }
 
 fn hash_body(body: &typed::Body) -> String {
@@ -774,44 +825,43 @@ fn hash_body(body: &typed::Body) -> String {
 fn hash_unfolded_fn(checked: &Checked, fid: FnId, body: &typed::Body) -> String {
     let mut h = Sha256::new();
     h.update(hash_body(body).as_bytes());
+    hash_fn_generics(checked, fid, &mut h);
     if let Some(fc) = checked.fn_contracts.get(&fid) {
         h.update(b":contracts:");
         h.update(format!("{fc:?}").as_bytes());
     }
     let mut wl = DepWorklist::default();
+    let info = checked.tables.fn_info(fid);
+    collect_ty_deps(info.ret, &mut wl);
+    for p in &info.params {
+        collect_ty_deps(p.ty, &mut wl);
+    }
     collect_expr_deps(&body.expr, &mut wl);
     expand_worklist(checked, None, &mut wl);
 
-    let mut consts: Vec<ConstId> = wl.visited_consts.into_iter().collect();
-    consts.sort_by(|a, b| {
-        let ca = checked.tables.const_(*a);
-        let cb = checked.tables.const_(*b);
-        ca.name
-            .cmp(&cb.name)
-            .then_with(|| ca.module.index().cmp(&cb.module.index()))
-            .then_with(|| a.index().cmp(&b.index()))
-    });
-    for const_id in consts {
+    for const_id in sort_consts(checked, wl.visited_consts) {
         for init in checked.consts.get(&const_id).iter() {
             h.update(b":const:");
             h.update(format!("{init:?}").as_bytes());
         }
     }
 
-    let mut callees: Vec<FnId> = wl.visited_fns.into_iter().collect();
-    callees.sort_by(|a, b| {
-        let fa = checked.tables.fn_info(*a);
-        let fb = checked.tables.fn_info(*b);
-        fa.name
-            .cmp(&fb.name)
-            .then_with(|| fa.module.index().cmp(&fb.module.index()))
-            .then_with(|| a.index().cmp(&b.index()))
-    });
-    for cid in callees {
+    for cid in sort_fns(checked, wl.visited_fns) {
+        hash_fn_generics(checked, cid, &mut h);
         if let Some(cfc) = checked.fn_contracts.get(&cid) {
             h.update(b":callee_contract:");
             h.update(fn_qual_key(checked, cid).as_bytes());
             h.update(format!("{cfc:?}").as_bytes());
+        }
+    }
+
+    for con in sort_tycons(checked, wl.visited_tycons) {
+        if let Some(invs) = checked.struct_invariants.get(&con) {
+            let tycon = checked.tables.tycon(con);
+            h.update(b":struct:");
+            h.update(format!("m{}:{}", tycon.module.index(), tycon.name).as_bytes());
+            h.update(b":");
+            h.update(format!("{invs:?}").as_bytes());
         }
     }
     h.finish()

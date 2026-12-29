@@ -7940,7 +7940,7 @@ fn verify_lean_904_return_binding_does_not_capture_param_named_ret() {
         "probe/Proof.lean",
         r#"import Generated
 namespace Probe
-theorem generated : Generated.ident_keep_obligation := by intro x; rfl
+theorem generated : Generated.ident_keep_obligation := by intro x _; rfl
 end Probe
 "#,
     );
@@ -10053,17 +10053,18 @@ fn verify_cache_corrupted_entries_fall_back_safely() {
         .expect("expected at least one .vcache file");
 
     let malformed_entries = [
-        // Stale v1/v2 format headers
+        // Stale v1/v2/v3 format headers
         "ok-v1\n",
         "ok-v2\n",
+        "ok-v3\n",
         // Blank line and zero obligations
-        "ok-v3\n\n",
+        "ok-v4\n\n",
         // Unexpected non-empty line
-        "ok-v3\nbogus-line\n",
+        "ok-v4\nbogus-line\n",
         // Extra tab-separated field in obligation record
-        "ok-v3\nobligation:ensures\tnative\tproved\texecutable\t0\t0\t0\t6964\t31\textra\n",
+        "ok-v4\nobligation:ensures\tnative\tproved\texecutable\t0\t0\t0\t6964\t31\textra\n",
         // Odd-length hex payload in obligation record
-        "ok-v3\nobligation:ensures\tnative\tproved\texecutable\t0\t0\t0\t6\t31\n",
+        "ok-v4\nobligation:ensures\tnative\tproved\texecutable\t0\t0\t0\t6\t31\n",
     ];
     for corrupt in malformed_entries {
         std::fs::write(&vcache_path, corrupt).expect("write corrupt vcache");
@@ -10075,8 +10076,8 @@ fn verify_cache_corrupted_entries_fall_back_safely() {
         );
         let repaired = std::fs::read_to_string(&vcache_path).expect("read repaired vcache");
         assert!(
-            repaired.starts_with("ok-v3\n") && repaired.contains("obligation:ensures\t"),
-            "expected repaired ok-v3 cache entry after {corrupt:?}, got:\n{repaired}"
+            repaired.starts_with("ok-v4\n") && repaired.contains("obligation:ensures\t"),
+            "expected repaired ok-v4 cache entry after {corrupt:?}, got:\n{repaired}"
         );
     }
 }
@@ -10413,7 +10414,7 @@ theorem agreement :
   refine ⟨by decide, by decide, by decide, by decide, by decide, by decide, by decide, by decide,
     by decide, by decide, by decide, by decide, by decide, by decide, by decide, by decide,
     by decide, by decide, ?_, by decide, by decide, rfl⟩
-  intro ret
+  intro ret _
   simp [Generated.shiftRet_shift_ok_obligation, Generated.shiftRet]
 
 end Diff
@@ -12159,7 +12160,7 @@ export fn zeroPos(): Pos {
 }
 
 export fn bumpPos(p: Pos, d: Int): Pos
-    requires (d >= 0)
+    requires (d >= 0 && p.n <= 1000000 && d <= 1000000)
     ensures nonneg (return.n >= p.n)
 {
     Pos { n: p.n + d }
@@ -12176,12 +12177,12 @@ theorem allObligations :
     Generated.bumpPos_return_invariant_obligation := by
   refine ⟨?_, ?_, ?_⟩
   · simp [Generated.zeroPos_return_invariant_obligation, Generated.zeroPos, Generated.Pos_invariant]
-  · intro p d hp hd
-    simp only [Generated.bumpPos, BuriInt] at *
-    omega
-  · intro p d hp hd
-    simp only [Generated.bumpPos, Generated.Pos_invariant, Generated.bumpPos_requires, BuriInt] at *
-    omega
+  · intro p d hd_bound hp hd
+    simp only [Generated.bumpPos, Generated.Pos_invariant, buriI64Add, buriInI64, BuriInt] at *
+    split <;> omega
+  · intro p d hd_bound hp hd
+    simp only [Generated.bumpPos, Generated.Pos_invariant, Generated.bumpPos_requires, buriI64Add, buriInI64, BuriInt] at *
+    split <;> omega
 end Probe
 "#,
     );
@@ -13316,4 +13317,412 @@ export fn hugeOffsetChain(a: I128, b: I128, c: I128): I128
 }
 "#,
     );
+}
+
+#[test]
+fn verify_cache_r2_h6_unfolded_fn_hashes_struct_invariants() {
+    let s = Scratch::new("verify-cache-r2-h6-unfolded-inv");
+    s.write("lib/m/BUILD.buri", "library {}\n");
+    s.write(
+        "lib/m/lib.buri",
+        r#"export struct Limit {
+    export v: Int,
+    invariant (self.v >= 10),
+}
+
+export fn checkLimit(x: Int): Bool
+    requires (x >= 10)
+{
+    Limit { v: x }.v >= 10
+}
+
+export fn caller(x: Int): Int
+    requires (x >= 10)
+    ensures (checkLimit(return))
+{
+    x
+}
+"#,
+    );
+
+    let out1 = s.buri(&["verify", "//lib/m"]);
+    assert!(
+        out1.status.success(),
+        "initial verification should pass:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out1.stdout),
+        String::from_utf8_lossy(&out1.stderr),
+    );
+
+    // Read the unfolded hash recorded for `checkLimit` in `caller`'s `.vcache`.
+    let read_unfolded_hash = |root: &std::path::Path| -> String {
+        let cache_dir = root.join(".buri/cache/verify");
+        std::fs::read_dir(&cache_dir)
+            .expect("verify cache dir")
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().extension().is_some_and(|ext| ext == "vcache"))
+            .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+            .flat_map(|text| {
+                text.lines()
+                    .filter(|l| l.starts_with("unfolded:") && l.contains(":checkLimit="))
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .next()
+            .expect("expected unfolded checkLimit entry in .vcache")
+    };
+    let unfolded_before = read_unfolded_hash(&s.root);
+
+    // Strengthen `Limit`'s invariant (same byte length: `>= 10` -> `>= 05`)
+    // without touching `caller` or `checkLimit` so `caller`'s own `fn_key`
+    // is unchanged; `hash_unfolded_fn(checkLimit)` MUST change!
+    s.write(
+        "lib/m/lib.buri",
+        r#"export struct Limit {
+    export v: Int,
+    invariant (self.v >= 05),
+}
+
+export fn checkLimit(x: Int): Bool
+    requires (x >= 10)
+{
+    Limit { v: x }.v >= 10
+}
+
+export fn caller(x: Int): Int
+    requires (x >= 10)
+    ensures (checkLimit(return))
+{
+    x
+}
+"#,
+    );
+
+    let out2 = s.buri(&["verify", "//lib/m"]);
+    assert!(
+        out2.status.success(),
+        "re-verification with updated invariant should succeed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out2.stdout),
+        String::from_utf8_lossy(&out2.stderr),
+    );
+    let unfolded_after = read_unfolded_hash(&s.root);
+    assert_ne!(
+        unfolded_before, unfolded_after,
+        "editing `Limit`'s struct invariant must change `hash_unfolded_fn(checkLimit)` and invalidate `caller`'s cache"
+    );
+}
+
+#[test]
+fn verify_cache_r2_m4_fn_qual_key_distinguishes_trait_impls() {
+    let s = Scratch::new("verify-cache-r2-m4-trait-impl-qual-key");
+    s.write("lib/m/BUILD.buri", "library {}\n");
+    s.write(
+        "lib/m/lib.buri",
+        r#"export trait TraitA {
+    fn isOk(self): Bool;
+}
+
+export struct S {
+    export x: Int,
+}
+
+impl TraitA for S {
+    fn isOk(self): Bool { self.x >= 0 }
+}
+
+export fn useA(s: S): S
+    requires (s.x >= 0)
+    ensures (return.isOk())
+{
+    s
+}
+"#,
+    );
+
+    let out1 = s.buri(&["verify", "//lib/m"]);
+    assert!(
+        out1.status.success(),
+        "initial trait-impl verification should pass:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out1.stdout),
+        String::from_utf8_lossy(&out1.stderr),
+    );
+
+    // Check that the `.vcache` entry records the trait-qualified key (`t<mod>:TraitA:isOk`).
+    let cache_dir = s.root.join(".buri/cache/verify");
+    let vcache_contents: String = std::fs::read_dir(&cache_dir)
+        .expect("verify cache dir")
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().extension().is_some_and(|ext| ext == "vcache"))
+        .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        vcache_contents.contains(":TraitA:isOk="),
+        "expected unfolded trait impl key to include trait name `:TraitA:isOk=`, got:\n{vcache_contents}"
+    );
+
+    // Mutate `TraitA::isOk` (same byte length: `>= 0` -> `>= 9`) and verify cache invalidates.
+    s.write(
+        "lib/m/lib.buri",
+        r#"export trait TraitA {
+    fn isOk(self): Bool;
+}
+
+export struct S {
+    export x: Int,
+}
+
+impl TraitA for S {
+    fn isOk(self): Bool { self.x >= 9 }
+}
+
+export fn useA(s: S): S
+    requires (s.x >= 0)
+    ensures (return.isOk())
+{
+    s
+}
+"#,
+    );
+
+    let out2 = s.buri(&["verify", "//lib/m"]);
+    assert!(
+        !out2.status.success(),
+        "editing TraitA::isOk must invalidate cache and fail verification"
+    );
+}
+
+#[test]
+fn verify_cache_r2_m5_trait_to_effect_invalidates_cache() {
+    let s = Scratch::new("verify-cache-r2-m5-trait-effect-flag");
+    s.write("platform/effect/mycap/BUILD.buri", "library {}\n");
+    s.write(
+        "platform/effect/mycap/lib.buri",
+        r#"export trait MyCap {
+    fn ping(self): Int;
+}
+"#,
+    );
+    s.write(
+        "lib/m/BUILD.buri",
+        r#"library {
+    dependencies: ["//platform/effect/mycap"]
+}
+"#,
+    );
+    s.write(
+        "lib/m/lib.buri",
+        r#"from "//platform/effect/mycap" import { MyCap };
+
+export fn probe<C: MyCap>(ctx: C): Int {
+    ctx.ping()
+}
+
+export fn same<C: MyCap>(ctx: C): Int
+    ensures (return == 0)
+{
+    let a = probe(ctx);
+    let b = probe(ctx);
+    if (a == b) { 0 } else { 1 }
+}
+"#,
+    );
+
+    let out1 = s.buri(&["verify", "//lib/m"]);
+    assert!(
+        out1.status.success(),
+        "initial verification with pure trait MyCap should pass:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out1.stdout),
+        String::from_utf8_lossy(&out1.stderr),
+    );
+
+    // Flip `trait MyCap` -> `effect MyCap`. Now `probe` is effectful so
+    // congruence `probe(ctx) == probe(ctx)` no longer holds.
+    s.write(
+        "platform/effect/mycap/lib.buri",
+        r#"export effect MyCap {
+    fn ping(self): Int;
+}
+"#,
+    );
+
+    let out2 = s.buri(&["verify", "//lib/m"]);
+    assert!(
+        !out2.status.success(),
+        "changing `trait MyCap` to `effect MyCap` must invalidate cache and reject congruence"
+    );
+}
+
+#[test]
+fn verify_lean_r2_h7_64bit_bounds_and_checked_arithmetic() {
+    // 1. Valid in-bounds I64/U64/F64 arithmetic, bounded parameter obligations,
+    //    and bounded `forall` over I64, U64, and Bool prove cleanly.
+    let s = Scratch::new("verify-lean-r2-h7-sound");
+    s.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.ok"]
+    }
+}
+"#,
+    );
+    s.write(
+        "probe/lib.buri",
+        r#"export fn iAdd(a: Int, b: Int): Int { a + b }
+export fn iSub(a: Int, b: Int): Int { a - b }
+export fn iMul(a: Int, b: Int): Int { a * b }
+export fn iNeg(a: Int): Int { -a }
+export fn uAdd(a: U64, b: U64): U64 { a + b }
+export fn uMul(a: U64, b: U64): U64 { a * b }
+export fn fArith(x: F64, y: F64): F64 { (x - y) * (-x) }
+
+export fn boundedParam(x: Int, u: U64): Int
+    ensures inRange (x <= 9223372036854775807 && u <= 18446744073709551615)
+    ensures forallU64 (forall (k: U64) (k == k))
+    ensures forallBool (forall (b: Bool) (b == b))
+{
+    0
+}
+
+export fn overflowAdd(): Int {
+    let x: Int = 9223372036854775807;
+    (x + 1) & 1
+}
+export fn overflowSub(): Int {
+    let x: Int = -9223372036854775808;
+    (x - 1) & 1
+}
+export fn overflowMul(): Int {
+    let x: Int = 9223372036854775807;
+    (x * 2) & 1
+}
+export fn overflowNeg(x: Int): Int { -x }
+export fn overflowUAdd(): U64 {
+    let x: U64 = 18446744073709551615;
+    x + 1
+}
+export fn overflowUMul(): U64 {
+    let x: U64 = 18446744073709551615;
+    x * 2
+}
+"#,
+    );
+    s.write(
+        "probe/Proof.lean",
+        r#"import Generated
+namespace Probe
+theorem ok :
+    Generated.boundedParam_inRange_obligation ∧
+    Generated.boundedParam_forallU64_obligation ∧
+    Generated.boundedParam_forallBool_obligation ∧
+    Generated.iAdd 2 3 = 5 ∧
+    Generated.iSub 5 2 = 3 ∧
+    Generated.iMul 3 4 = 12 ∧
+    Generated.iNeg 5 = -5 ∧
+    Generated.uAdd 2 3 = 5 ∧
+    Generated.uMul 3 4 = 12 := by
+  refine ⟨?_, ?_, ?_, by decide, by decide, by decide, by decide, by decide, by decide⟩
+  · intro x u hx hu
+    exact ⟨hx.2, hu⟩
+  · intro x u _ _ _ k _
+    rfl
+  · intro x u _ _ _ b
+    rfl
+end Probe
+"#,
+    );
+    run_verify_lean_expect_ok(&s, &["verify", "--force", "--lean", "//probe"]);
+
+    let gen = std::fs::read_to_string(s.root.join(".buri/cache/lean/pkg_probe/Generated.lean"))
+        .expect("Generated.lean");
+    assert!(
+        gen.contains("buriI64Add")
+            && gen.contains("buriI64Sub")
+            && gen.contains("buriI64Mul")
+            && gen.contains("buriI64Neg")
+            && gen.contains("buriU64Add")
+            && gen.contains("buriU64Mul")
+            && gen.contains("buriInI64")
+            && gen.contains("buriInU64"),
+        "expected checked 64-bit arithmetic and domain bounds in Generated.lean, got:\n{gen}"
+    );
+
+    if lake_is_on_path() {
+        // 2. Overflowing 64-bit arithmetic must trap (opaque `buriTrap`) and
+        //    must NOT be provable to equal a wrapped or unbounded value.
+        let unsound_overflow_theorems = [
+            "theorem bad : Generated.overflowAdd = 0 := by decide",
+            "theorem bad : Generated.overflowSub = 0 := by decide",
+            "theorem bad : Generated.overflowMul = 0 := by decide",
+            "theorem bad : Generated.overflowNeg (-9223372036854775808) = 9223372036854775808 := by decide",
+            "theorem bad : Generated.overflowUAdd = 18446744073709551616 := by decide",
+            "theorem bad : Generated.overflowUMul = 36893488147419103230 := by decide",
+        ];
+        for thm in unsound_overflow_theorems {
+            s.write(
+                "probe/BUILD.buri",
+                r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.bad"]
+    }
+}
+"#,
+            );
+            s.write(
+                "probe/Proof.lean",
+                &format!("import Generated\nnamespace Probe\n{thm}\nend Probe\n"),
+            );
+            let out = s.buri(&["verify", "--force", "--lean", "//probe"]);
+            assert!(
+                !out.status.success(),
+                "overflowing 64-bit operation must NOT be provable in Lean: `{thm}`"
+            );
+        }
+
+        // 3. Vacuity exploit: `requires (forall (k: Int) (k <= i64::MAX))` is
+        //    TRUE over 64-bit `Int`, so `vacuous_requires → False` must NOT be
+        //    provable in Lean!
+        let s_vac = Scratch::new("verify-lean-r2-h7-vacuity");
+        s_vac.write(
+            "probe/BUILD.buri",
+            r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.exploit"]
+    }
+}
+"#,
+        );
+        s_vac.write(
+            "probe/lib.buri",
+            r#"export fn vacuous(): Int
+    requires (forall (k: Int) (k <= 9223372036854775807))
+    ensures ok (return == 1)
+{
+    1
+}
+"#,
+        );
+        s_vac.write(
+            "probe/Proof.lean",
+            r#"import Generated
+namespace Probe
+theorem exploit : Generated.vacuous_requires → False := by
+  intro h
+  have := h 9223372036854775808
+  omega
+end Probe
+"#,
+        );
+        let out_vac = s_vac.buri(&["verify", "--force", "--lean", "//probe"]);
+        assert!(
+            !out_vac.status.success(),
+            "forall vacuity exploit over Int must NOT be provable in Lean"
+        );
+    }
 }
