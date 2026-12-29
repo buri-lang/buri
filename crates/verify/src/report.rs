@@ -1,5 +1,6 @@
 //! Structured verification obligations and machine-readable JSON reporting.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use buri_diagnostics::diagnostics::{json_str_into, Span};
@@ -47,6 +48,7 @@ pub struct ObligationRecord {
     pub executability: Executability,
     pub span: Span,
     pub counterexample: Option<String>,
+    pub assumptions: Vec<String>,
 }
 
 /// Aggregated verification report across all checked targets.
@@ -112,9 +114,31 @@ impl VerificationReport {
                 out.push_str(",\"counterexample\":");
                 json_str_into(&mut out, ce);
             }
+            if !o.assumptions.is_empty() {
+                out.push_str(",\"assumptions\":[");
+                for (j, a) in o.assumptions.iter().enumerate() {
+                    if j > 0 {
+                        out.push(',');
+                    }
+                    json_str_into(&mut out, a);
+                }
+                out.push(']');
+            }
             out.push('}');
         }
-        out.push_str("],\"assumptions\":[]}\n");
+        let all_assumptions: BTreeSet<&str> = self
+            .obligations
+            .iter()
+            .flat_map(|o| o.assumptions.iter().map(String::as_str))
+            .collect();
+        out.push_str("],\"assumptions\":[");
+        for (i, a) in all_assumptions.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            json_str_into(&mut out, a);
+        }
+        out.push_str("]}\n");
         out
     }
 }
@@ -144,6 +168,7 @@ mod tests {
             executability: Executability::Executable,
             span,
             counterexample: None,
+            assumptions: Vec::new(),
         });
         assert!(report.all_diagnostics_represented(std::slice::from_ref(&diag)));
         assert!(!report.all_diagnostics_represented(&[diag.clone(), measure_diag.clone()]));
@@ -157,7 +182,10 @@ mod tests {
             executability: Executability::Executable,
             span,
             counterexample: None,
+            assumptions: vec!["requires:f".to_string()],
         });
         assert!(report.all_diagnostics_represented(&[diag, measure_diag]));
+        let json = report.to_json(|_| ("a.buri".to_string(), 1, 1));
+        assert!(json.contains("\"assumptions\":[\"requires:f\"]"));
     }
 }

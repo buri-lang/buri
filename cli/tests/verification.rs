@@ -2641,12 +2641,21 @@ export fn callTraitInEnsures<T: Flag>(s: T): T
 }
 "#,
         ),
+        (
+            "generic-eq-not-structural",
+            r#"export fn genericEq<T: Equal>(x: T): T
+    ensures (return == x)
+{
+    x
+}
+"#,
+        ),
     ];
 
     // Also exercise negative affine offsets (`y == x + 1`, `z == y - 1 => z == x`)
-    // and generic `Equal` trait reflexivity (`TyKind::Param`).
+    // and concrete derived structural equality (`Option<Int>`).
     assert_lib_verifies(
-        "list-push-affine-cancel-and-generic-eq",
+        "list-push-affine-cancel-and-structural-eq",
         r#"export fn roundTrip(x: Int): Int
     ensures (return == x)
 {
@@ -2655,7 +2664,7 @@ export fn callTraitInEnsures<T: Flag>(s: T): T
     z
 }
 
-export fn genericEq<T: Equal>(x: T): T
+export fn optIntEq(x: Option<Int>): Option<Int>
     ensures (return == x)
 {
     x
@@ -8456,7 +8465,10 @@ export fn publishAtomic<C: Allocator + FileSystemWrite>(
 ): Result<(), IoError>
     onCrash durable (true)
 {
-    fs.writeAtomic(ctx, file, data)
+    match (file.parent()) {
+        .Some(_) => fs.writeAtomic(ctx, file, data),
+        .None => .Err(.Other("bare filename has no parent directory")),
+    }
 }
 "#,
     );
@@ -12643,4 +12655,621 @@ fn verify_lean_r1_cleans_stale_proof_files_and_reports_io_errors() {
         "failing create_dir_all on receipt_dir must exit nonzero"
     );
     std::fs::remove_file(&receipt_dir).unwrap();
+}
+
+#[test]
+fn verify_audit_r1_finding_2_path_split_span_intersection() {
+    // Finding #2: across `let x = if ...`, a span proved safe on ONE branch
+    // and unproved on ANOTHER branch must NOT be elided in `safe_divs`,
+    // `no_overflow`, or `unchecked_at`. Verify directly via `buri_verify::verify_all`
+    // AND E2E via `buri build --release` runtime trap check.
+    let s = Scratch::new("audit-r1-f2-span-poison");
+    write_node_app(
+        &s,
+        r#"from "node" import { NodeHost };
+
+export fn splitDiv(flag: Bool, b: Int): Int
+    ensures (true)
+{
+    let d = if (flag) { 2 } else { b };
+    10 / d
+}
+
+export fn splitOverflow(flag: Bool, n: Int): Int
+    ensures (true)
+{
+    let v = if (flag) { 1 } else { n };
+    v + 1
+}
+
+export fn main(_host: NodeHost): Result<(), Str> {
+    let _ = splitDiv(false, 0);
+    .Ok(())
+}
+"#,
+    );
+    let build = s.buri(&["build", "--release", "//cmd/app"]);
+    assert!(
+        build.status.success(),
+        "expected release build to succeed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr),
+    );
+    let run = s.buri(&["run", "--release", "//cmd/app"]);
+    assert!(
+        !run.status.success(),
+        "expected splitDiv(false, 0) to trap cleanly at runtime (not UB/elided)"
+    );
+
+    // Also verify `splitAt` (in-bounds on `then`, OOB on `else`) is refuted and
+    // exercises the `unsafe_at` poison set.
+    let s_at = Scratch::new("audit-r1-f2-split-at");
+    s_at.write("lib/m/BUILD.buri", "library {}\n");
+    s_at.write(
+        "lib/m/lib.buri",
+        r#"export fn splitAt(flag: Bool, xs: [Int], i: Int): Int
+    requires (xs.length() > 0)
+    ensures (true)
+{
+    let idx = if (flag) { 0 } else { i };
+    xs.at(idx)
+}
+"#,
+    );
+    let out_at = s_at.buri(&["verify", "--force", "//lib/m"]);
+    assert!(
+        !out_at.status.success(),
+        "expected splitAt with unguarded else-branch index to be refuted"
+    );
+}
+
+#[test]
+fn verify_audit_r1_finding_4_option_match_refutable_payload() {
+    // Finding #4: `assume_bool` Option fast-path must NOT inject `false` when
+    // `.Some(0)` is refutable.
+    let s = Scratch::new("audit-r1-f4-opt-refutable");
+    s.write("lib/m/BUILD.buri", "library {}\n");
+    s.write(
+        "lib/m/lib.buri",
+        r#"export fn refutableSome(opt: Option<Int>): Int
+    requires (opt.isSome())
+    requires (match (opt) { .Some(0) => false, .Some(x) => x > 0, .None => true })
+    ensures (return == 42)
+{
+    0
+}
+"#,
+    );
+    let out = s.buri(&["verify", "--force", "//lib/m"]);
+    assert!(
+        !out.status.success(),
+        "expected refutable `.Some(0)` match assumption not to prove `0 == 42`:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+}
+
+#[test]
+fn verify_audit_r1_finding_5_float_and_custom_equal_soundness() {
+    // Finding #5: `has_structural_equality` must distinguish generic instantiations
+    // (`Box<Int>` vs `Box<Float>`), reject structs containing floats and custom `Equal`
+    // in `CallTrait(Equal)`, and disable EUF `Set`/`Map` axioms for non-structural keys.
+    let bad_cases: &[(&str, &str)] = &[
+        (
+            "generic-box-int-and-float",
+            r#"export struct Box<T> { export v: T }
+derive Equal for Box;
+export struct Pair { export a: Box<Int>, export b: Box<Float> }
+derive Equal for Pair;
+export fn pairRefl(p: Pair): Bool
+    ensures (return)
+{
+    p == p
+}
+"#,
+        ),
+        (
+            "struct-containing-float-refl",
+            r#"export struct WrapF { export x: Float }
+derive Equal for WrapF;
+export fn wrapRefl(w: WrapF): Bool
+    ensures (return)
+{
+    w == w
+}
+"#,
+        ),
+        (
+            "custom-equal-non-refl",
+            r#"export struct NonRefl { export id: Int }
+impl Equal for NonRefl {
+    fn equal(self, other: Self): Bool { false }
+}
+export fn badRefl(x: NonRefl): Bool
+    ensures (return)
+{
+    x == x
+}
+"#,
+        ),
+        (
+            "set-float-insert-has",
+            r#"from "core/set" import * as set;
+from "platform/effect" import { Allocator };
+export fn floatSetHas<C: Allocator>(ctx: C, x: Float): Bool
+    ensures (return)
+{
+    let s = set.empty<Float>().insert(ctx, x);
+    s.has(x)
+}
+"#,
+        ),
+        (
+            "map-float-insert-get",
+            r#"from "core/map" import * as map;
+from "platform/effect" import { Allocator };
+export fn floatMapHas<C: Allocator>(ctx: C, x: Float): Bool
+    ensures (return)
+{
+    let m = map.empty<Float, Int>().insert(ctx, x, 1);
+    m.has(x)
+}
+"#,
+        ),
+        (
+            "set-float-remove-has",
+            r#"from "core/set" import * as set;
+from "platform/effect" import { Allocator };
+export fn floatSetRemove<C: Allocator>(ctx: C, s: set.Set<Float>, x: Float): Bool
+    ensures (!return)
+{
+    let s2 = s.remove(ctx, x);
+    s2.has(x)
+}
+"#,
+        ),
+        (
+            "map-float-remove-has",
+            r#"from "core/map" import * as map;
+from "platform/effect" import { Allocator };
+export fn floatMapRemove<C: Allocator>(ctx: C, m: map.Map<Float, Int>, x: Float): Bool
+    ensures (!return)
+{
+    let m2 = m.remove(ctx, x);
+    m2.has(x)
+}
+"#,
+        ),
+        (
+            "set-custom-equal-insert-ne",
+            r#"from "core/set" import * as set;
+from "platform/effect" import { Allocator };
+export struct Key { export id: Int, export tag: Int }
+impl Equal for Key {
+    fn equal(self, other: Self): Bool { self.id == other.id }
+}
+impl Hash for Key {
+    fn hash(self): U64 { self.id.hash() }
+}
+export fn customKeyDisjoint<C: Allocator>(ctx: C): Bool
+    ensures (!return)
+{
+    let k1 = Key { id: 1, tag: 1 };
+    let k2 = Key { id: 1, tag: 2 };
+    let s = set.empty<Key>().insert(ctx, k1);
+    s.has(k2)
+}
+"#,
+        ),
+    ];
+    for (label, src) in bad_cases {
+        let s = Scratch::new(&format!("audit-r1-f5-{label}"));
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write("lib/m/lib.buri", src);
+        let out = s.buri(&["verify", "--force", "//lib/m"]);
+        assert!(
+            !out.status.success(),
+            "expected `{label}` to be refuted:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+}
+
+#[test]
+fn verify_audit_r1_finding_7_on_crash_bypasses_and_posix_durability() {
+    // Finding #7: side-effecting match guards, non-FS trait calls carrying FS write,
+    // `rename(src, dst)` syncing only `dst`, bare `writeAtomic`, and torn `.Err` exits
+    // must all be refuted.
+    let bad_cases: &[(&str, &str)] = &[
+        (
+            "side-effecting-match-guard",
+            r#"export fn badGuard<C: Allocator + FileSystemWrite>(
+    ctx: C, file: Path, n: Int,
+): Result<(), IoError>
+    onCrash durable (true)
+{
+    match (n) {
+        _ if { let _ = fs.writeText(ctx, file, "dirty").ignore(); false } => .Ok(()),
+        _ => .Ok(()),
+    }
+}
+"#,
+        ),
+        (
+            "non-fs-trait-with-fs-write",
+            r#"export trait Sink {
+    fn dump<C: Allocator + FileSystemWrite>(self, ctx: C, p: Path): Result<(), IoError>;
+}
+export fn badTrait<S: Sink, C: Allocator + FileSystemWrite>(
+    ctx: C, s: S, file: Path,
+): Result<(), IoError>
+    onCrash durable (true)
+{
+    s.dump(ctx, file)
+}
+"#,
+        ),
+        (
+            "rename-only-syncs-dst",
+            r#"export fn badRename<C: Allocator + FileSystemWrite>(
+    ctx: C, src: Path, dst: Path,
+): Result<(), IoError>
+    onCrash durable (true)
+{
+    let _ = fs.rename(ctx, src, dst)?;
+    fs.sync(ctx, dst)
+}
+"#,
+        ),
+        (
+            "bare-write-atomic-no-parent-check",
+            r#"export fn badAtomic<C: Allocator + FileSystemWrite>(
+    ctx: C, file: Path, data: [U8],
+): Result<(), IoError>
+    onCrash durable (true)
+{
+    fs.writeAtomic(ctx, file, data)
+}
+"#,
+        ),
+        (
+            "torn-err-after-write",
+            r#"export fn badTornErr<C: Allocator + FileSystemWrite>(
+    ctx: C, file: Path,
+): Result<(), IoError>
+    onCrash durable (true)
+{
+    let _ = fs.writeText(ctx, file, "partial")?;
+    .Err(.Other("aborted after write"))
+}
+"#,
+        ),
+        (
+            "torn-multi-write-try",
+            r#"export fn badMultiWrite<C: Allocator + FileSystemWrite>(
+    ctx: C, a: Path, b: Path,
+): Result<(), IoError>
+    onCrash durable (true)
+{
+    let _ = fs.writeText(ctx, a, "v1")?;
+    let _ = fs.writeText(ctx, b, "v2")?;
+    let _ = fs.sync(ctx, a)?;
+    fs.sync(ctx, b)
+}
+"#,
+        ),
+    ];
+    for (label, body) in bad_cases {
+        let s = Scratch::new(&format!("audit-r1-f7-{label}"));
+        s.write("probe/BUILD.buri", "library { sources: [] }\n");
+        s.write(
+            "probe/lib.buri",
+            &format!(
+                r#"from "core/fs" import * as fs;
+from "core/fs" import {{ FileSystemWrite, IoError, Path }};
+from "platform/effect" import {{ Allocator }};
+
+{body}
+"#
+            ),
+        );
+        let out = s.buri(&["verify", "--force", "--json", "//probe"]);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            !out.status.success() && stdout.contains("\"status\":\"refuted\""),
+            "expected `{label}` to be refuted:\nstdout:\n{stdout}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+
+    // Positive control: `rename(src, dst)` syncing BOTH `src` and `dst`.
+    let good = Scratch::new("audit-r1-f7-rename-good");
+    good.write("probe/BUILD.buri", "library { sources: [] }\n");
+    good.write(
+        "probe/lib.buri",
+        r#"from "core/fs" import * as fs;
+from "core/fs" import { FileSystemWrite, IoError, Path };
+from "platform/effect" import { Allocator };
+
+export fn goodRename<C: Allocator + FileSystemWrite>(
+    ctx: C, src: Path, dst: Path,
+): Result<(), IoError>
+    onCrash durable (true)
+{
+    let _ = fs.rename(ctx, src, dst)?;
+    let r1 = fs.sync(ctx, src);
+    let r2 = fs.sync(ctx, dst);
+    let _ = r1?;
+    r2
+}
+"#,
+    );
+    let out_good = good.buri(&["verify", "--force", "--json", "//probe"]);
+    assert!(
+        out_good.status.success(),
+        "expected synced rename (both src and dst) to pass:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out_good.stdout),
+        String::from_utf8_lossy(&out_good.stderr),
+    );
+}
+
+#[test]
+fn verify_audit_r1_finding_10_wrapped_transitions_and_old_soundness() {
+    // Finding #10: struct `transition` must be checked for `Result<S, E>`,
+    // `Option<S>`, `(S, Int)`, and multiple params of type `S`, and `old(return)`
+    // must never silently alias post-state.
+    let bad_cases: &[(&str, &str)] = &[
+        (
+            "result-wrapped-transition",
+            r#"export struct Counter {
+    export n: Int,
+    transition (self.n >= old(self.n)),
+}
+export fn badRes(c: Counter): Result<Counter, Str> {
+    .Ok(Counter { n: c.n - 1 })
+}
+"#,
+        ),
+        (
+            "option-wrapped-transition",
+            r#"export struct Counter {
+    export n: Int,
+    transition (self.n >= old(self.n)),
+}
+export fn badOpt(c: Counter): Option<Counter> {
+    .Some(Counter { n: c.n - 1 })
+}
+"#,
+        ),
+        (
+            "tuple-wrapped-transition",
+            r#"export struct Counter {
+    export n: Int,
+    transition (self.n >= old(self.n)),
+}
+export fn badTup(c: Counter): (Counter, Int) {
+    (Counter { n: c.n - 1 }, 0)
+}
+"#,
+        ),
+        (
+            "two-param-transition-bypass",
+            r#"export struct Counter {
+    export n: Int,
+    transition (self.n >= old(self.n)),
+}
+export fn badTwo(a: Counter, b: Counter): Counter {
+    Counter { n: a.n - 1 }
+}
+"#,
+        ),
+        (
+            "old-return-aliases-post-state",
+            r#"export fn badOldReturn(x: Int): Int
+    ensures (return == old(return))
+{
+    x + 1
+}
+"#,
+        ),
+    ];
+    for (label, src) in bad_cases {
+        let s = Scratch::new(&format!("audit-r1-f10-{label}"));
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write("lib/m/lib.buri", src);
+        let out = s.buri(&["verify", "--force", "//lib/m"]);
+        assert!(
+            !out.status.success(),
+            "expected `{label}` to be refuted:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+
+    // Positive controls for wrapped and multi-param transitions.
+    assert_lib_verifies(
+        "audit-r1-f10-good",
+        r#"export struct Counter {
+    export n: Int,
+    transition (self.n >= old(self.n)),
+}
+export fn goodRes(c: Counter, fail: Bool): Result<Counter, Str> {
+    if (fail) { .Err("no") } else { .Ok(Counter { n: c.n + 1 }) }
+}
+export fn goodOpt(c: Counter, fail: Bool): Option<Counter> {
+    if (fail) { .None } else { .Some(Counter { n: c.n + 1 }) }
+}
+export fn goodTup(c: Counter): (Counter, Int) {
+    (Counter { n: c.n + 1 }, 1)
+}
+export fn goodTwo(a: Counter, b: Counter): Counter {
+    Counter { n: a.n + 1 }
+}
+"#,
+    );
+}
+
+#[test]
+fn verify_audit_r1_finding_11_forall_fixed_width_int_instantiation() {
+    // Finding #11: `forall (b: U8)` must NOT instantiate with an `Int` term
+    // outside `[0, 255]`.
+    let s = Scratch::new("audit-r1-f11-u8-forall");
+    s.write("lib/m/BUILD.buri", "library {}\n");
+    s.write(
+        "lib/m/lib.buri",
+        r#"export fn badU8Forall(xs: [Int], i: Int): Int
+    requires (forall (b: U8) (b >= 0))
+    requires (i < 0)
+    ensures (return == 999)
+{
+    let _ = xs.get(i);
+    0
+}
+"#,
+    );
+    let out = s.buri(&["verify", "--force", "//lib/m"]);
+    assert!(
+        !out.status.success(),
+        "expected `forall (b: U8)` not to instantiate with negative `i: Int`:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+}
+
+#[test]
+fn verify_audit_r1_finding_12_short_circuit_unfold_and_closure_purity() {
+    // Finding #12:
+    // 1. `lhs || rhs` must verify `lhs` cannot trap before accepting `rhs`.
+    // 2. `unfold_pure_call` must establish callee `requires` before unfolding.
+    // 3. `is_pure_or_alloc_only` must reject functions taking `fn(...) => ...` closures.
+    let bad_cases: &[(&str, &str)] = &[
+        (
+            "or-lhs-div-by-zero-trap",
+            r#"export fn trapOrDiv(x: Int): Int
+    ensures ((1 / x == 0) || true)
+{
+    0
+}
+"#,
+        ),
+        (
+            "or-lhs-oob-at-trap",
+            r#"export fn trapOrAt(xs: [Int], i: Int): Int
+    ensures ((xs.at(i) == 0) || true)
+{
+    0
+}
+"#,
+        ),
+        (
+            "unfold-skips-callee-requires",
+            r#"fn posOnly(x: Int): Int
+    requires (x > 0)
+{
+    x + 1
+}
+fn isGt1(n: Int): Bool {
+    n > 1
+}
+export fn badUnfold(x: Int): Int
+    ensures (isGt1(posOnly(x)))
+{
+    0
+}
+"#,
+        ),
+        (
+            "closure-taking-lemma-not-pure",
+            r#"export lemma badClosureLemma(f: fn(Int) => Int, x: Int)
+    ensures (f(x) == f(x))
+{
+    ()
+}
+"#,
+        ),
+    ];
+    for (label, src) in bad_cases {
+        let s = Scratch::new(&format!("audit-r1-f12-{label}"));
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write("lib/m/lib.buri", src);
+        let out = s.buri(&["verify", "--force", "//lib/m"]);
+        assert!(
+            !out.status.success(),
+            "expected `{label}` to be refuted:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+
+    // Positive control: `unfold_pure_call` succeeds when callee `requires` IS established.
+    assert_lib_verifies(
+        "audit-r1-f12-good-unfold",
+        r#"fn posOnly(x: Int): Int
+    requires (x > 0)
+{
+    x + 1
+}
+fn isGt1(n: Int): Bool {
+    n > 1
+}
+export fn goodUnfold(x: Int): Int
+    requires (x > 0)
+    ensures (isGt1(posOnly(x)))
+{
+    0
+}
+"#,
+    );
+}
+
+#[test]
+fn verify_audit_r1_finding_14_report_assumptions_and_cache_roundtrip() {
+    // Finding #14: `VerificationReport` must record actual assumptions (`requires`,
+    // `struct_invariant`, `callee_ensures`) rather than hardcoding `"assumptions":[]`,
+    // and preserve them across cache hits.
+    let s = Scratch::new("audit-r1-f14-assumptions");
+    s.write("lib/m/BUILD.buri", "library {}\n");
+    s.write(
+        "lib/m/lib.buri",
+        r#"export struct Pos {
+    export val: Int,
+    invariant (self.val > 0),
+}
+
+export fn bump(x: Int): Int
+    requires (x >= 0)
+    ensures (return == x + 1)
+{
+    x + 1
+}
+
+export fn useAssumptions(p: Pos, x: Int): Int
+    requires (x >= 0)
+    ensures (return > 0)
+{
+    p.val + bump(x)
+}
+"#,
+    );
+    let out1 = s.buri(&["verify", "--force", "--json", "//lib/m"]);
+    assert!(
+        out1.status.success(),
+        "expected verify --json to succeed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out1.stdout),
+        String::from_utf8_lossy(&out1.stderr),
+    );
+    let json1 = String::from_utf8_lossy(&out1.stdout);
+    assert!(
+        json1.contains("\"requires:useAssumptions\"")
+            && json1.contains("\"struct_invariant:Pos\"")
+            && json1.contains("\"callee_ensures:bump\""),
+        "expected non-empty assumptions in JSON report, got:\n{json1}"
+    );
+
+    // Second run hits the cache and must reproduce the exact same assumptions.
+    let out2 = s.buri(&["verify", "--json", "//lib/m"]);
+    assert!(out2.status.success());
+    let json2 = String::from_utf8_lossy(&out2.stdout);
+    assert_eq!(json1, json2, "cache hit must preserve assumptions verbatim");
 }

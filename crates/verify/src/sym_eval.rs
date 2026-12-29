@@ -235,7 +235,7 @@ pub(crate) fn subst_ty_params(ty: Ty, targs: &[Ty]) -> Ty {
 /// `impl Equal`, floating-point types, or unresolved generic parameters return
 /// `false`.
 pub(crate) fn has_structural_equality(checked: &Checked, ty: Ty) -> bool {
-    fn go(checked: &Checked, ty: Ty, seen: &mut HashSet<TyConId>) -> bool {
+    fn go(checked: &Checked, ty: Ty, seen: &mut HashSet<Ty>) -> bool {
         match ty.kind() {
             TyKind::Unit => true,
             TyKind::Array(elem) => go(checked, *elem, seen),
@@ -253,7 +253,7 @@ pub(crate) fn has_structural_equality(checked: &Checked, ty: Ty) -> bool {
                     if !is_derived {
                         return equal_allows_field_congruence(false, true, false);
                     }
-                    if !seen.insert(*con) {
+                    if !seen.insert(ty) {
                         return true;
                     }
                     let all_fields_structural = fields
@@ -270,7 +270,7 @@ pub(crate) fn has_structural_equality(checked: &Checked, ty: Ty) -> bool {
                     if !is_derived {
                         return equal_allows_field_congruence(false, true, false);
                     }
-                    if !seen.insert(*con) {
+                    if !seen.insert(ty) {
                         return true;
                     }
                     let all_fields_structural = variants.as_slice().iter().all(|v| {
@@ -375,9 +375,24 @@ pub(crate) fn int_prim_range(p: Prim) -> Option<(i128, i128)> {
     Some(verify_core::int_prim_range(kind))
 }
 
+/// True when `ty` contains any first-class function / closure type `TyKind::Fn`.
+fn ty_contains_fn(ty: Ty) -> bool {
+    match ty.kind() {
+        TyKind::Fn(..) => true,
+        TyKind::Array(elem) => ty_contains_fn(*elem),
+        TyKind::Tuple(elems) => elems.iter().any(|e| ty_contains_fn(*e)),
+        TyKind::Con(_, args) => args.iter().any(|a| ty_contains_fn(*a)),
+        TyKind::Var(_)
+        | TyKind::Param(_)
+        | TyKind::Unit
+        | TyKind::Ctx(..)
+        | TyKind::SelfTy
+        | TyKind::Error => false,
+    }
+}
 /// True when calling `fid` is observationally pure (no non-`Allocator`
-/// effect bounds and no concrete effect-carrying parameters), so two calls
-/// with identical pure arguments produce identical values.
+/// effect bounds, no concrete effect-carrying parameters, and no closure
+/// parameters), so two calls with identical pure arguments produce identical values.
 pub(crate) fn is_pure_or_alloc_only(checked: &Checked, fid: FnId) -> bool {
     let info = checked.tables.fn_info(fid);
     let tables = &checked.tables;
@@ -388,5 +403,5 @@ pub(crate) fn is_pure_or_alloc_only(checked: &Checked, fid: FnId) -> bool {
     }) && !info
         .params
         .iter()
-        .any(|p| tables.is_effect_carrying(&p.ty, &[]))
+        .any(|p| tables.is_effect_carrying(&p.ty, &[]) | ty_contains_fn(p.ty))
 }

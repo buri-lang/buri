@@ -5,7 +5,7 @@
 //! through [`cert::check`], recording only certificate-validated spans in
 //! [`VerifiedFn`] for `--release` elision.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use buri_diagnostics::diagnostics::{Diagnostic, Span};
 use buri_semantics::compiler::semantics::resolve::Checked;
@@ -50,25 +50,52 @@ enum AppKey {
     ResultIsOk,
     ResultIsErr,
     TraitEqual,
+    PathParent,
 }
 
 /// Structural definition of a `core/set.Set` term for on-demand axiom instantiation.
 #[derive(Clone, Debug)]
 enum SetDef {
     Empty,
-    Insert { base: Term, elem: Term },
-    Remove { base: Term, elem: Term },
-    Union { a: Term, b: Term },
-    Intersect { a: Term, b: Term },
-    Difference { a: Term, b: Term },
+    Insert {
+        base: Term,
+        elem: Term,
+        structural_eq: bool,
+    },
+    Remove {
+        base: Term,
+        elem: Term,
+        structural_eq: bool,
+    },
+    Union {
+        a: Term,
+        b: Term,
+    },
+    Intersect {
+        a: Term,
+        b: Term,
+    },
+    Difference {
+        a: Term,
+        b: Term,
+    },
 }
 
 /// Structural definition of a `core/map.Map` term for on-demand axiom instantiation.
 #[derive(Clone, Debug)]
 enum MapDef {
     Empty,
-    Insert { base: Term, key: Term, value: Term },
-    Remove { base: Term, key: Term },
+    Insert {
+        base: Term,
+        key: Term,
+        value: Term,
+        structural_eq: bool,
+    },
+    Remove {
+        base: Term,
+        key: Term,
+        structural_eq: bool,
+    },
 }
 
 /// Structural definition of a `core/option.Option.withDefault` result.
@@ -146,6 +173,8 @@ struct CrashState {
     /// from `dirty` ONLY along control-flow paths that establish `sync_result_term == .Ok(_)`.
     /// Any subsequent write to `path_term` removes prior entries for `path_term`.
     pending_syncs: HashSet<(Term, Term)>,
+    /// Closure value terms whose bodies perform filesystem writes (even if called with 0 args).
+    dirty_closures: HashSet<Term>,
 }
 
 impl CrashState {
@@ -161,6 +190,25 @@ impl CrashState {
 
     fn record_sync(&mut self, sync_result: Term, path: Term) {
         self.pending_syncs.insert((sync_result, path));
+    }
+
+    fn has_any_dirty(&self) -> bool {
+        (!self.dirty.is_empty()) | self.unknown_dirty
+    }
+
+    /// Count dirty paths for which no sync has been attempted on this path.
+    /// Used on `.Err(_)` returns: a failed `fs.sync(p)` leaves `p` in `pending_syncs`
+    /// and is excused on `.Err`, whereas an unsynced prior write is NOT excused.
+    fn unattempted_dirty_count(&self, state: &State) -> usize {
+        self.dirty
+            .iter()
+            .filter(|d| {
+                !self
+                    .pending_syncs
+                    .iter()
+                    .any(|(_, p)| state.prove(&Fact::Eq((*d).clone(), p.clone())).is_some())
+            })
+            .count()
     }
 
     fn discharge_sync_ok(&mut self, ok_result: &Term, state: &State) {
@@ -195,10 +243,16 @@ impl CrashState {
             .intersection(&other.pending_syncs)
             .cloned()
             .collect();
+        let dirty_closures = self
+            .dirty_closures
+            .union(&other.dirty_closures)
+            .cloned()
+            .collect();
         CrashState {
             dirty,
             unknown_dirty,
             pending_syncs,
+            dirty_closures,
         }
     }
 }
@@ -208,13 +262,16 @@ impl CrashState {
 enum FsOp {
     /// Writes/mutates the `Path` at argument index `usize`.
     WriteArg(usize),
+    /// Renames `src` (first index) to `dst` (second index), dirtying BOTH paths.
+    RenameArgs(usize, usize),
     /// Writes/mutates an untracked or multi-path target (e.g. `removeTree`,
     /// `makeTemporaryDirectory`, or an unknown `FileSystemWrite` method).
     WriteUnknown,
     /// Syncs the `Path` at argument index `usize` on `.Ok(_)`.
     SyncArg(usize),
-    /// Atomic durable operation (`core/fs.writeAtomic`).
-    AtomicDurable,
+    /// `core/fs.writeAtomic(ctx, path, body)`: durable only when `path.parent()`
+    /// is proved `.Some(_)` (bare filenames skip parent dir sync in `fs.buri`).
+    WriteAtomic(usize),
 }
 
 /// Abstract path target in an interprocedural crash-effect summary.
@@ -227,9 +284,10 @@ enum SummaryTarget {
 /// Interprocedural crash-effect summary for a `FileSystemWrite`-capable helper.
 #[derive(Clone, Default)]
 struct CrashSummary {
-    /// Targets that may be left dirty if the callee returns `.Err(_)` or its
-    /// return value is discarded by the caller.
+    /// Targets that may be left dirty if the callee's return value is discarded.
     may_dirty_on_err_or_discard: HashSet<SummaryTarget>,
+    /// Targets already dirty BEFORE an `.Err(_)` return (torn writes on `?`).
+    may_dirty_on_err: HashSet<SummaryTarget>,
     /// Targets that may still be dirty even when the callee returns `.Ok(_)`.
     may_dirty_on_ok: HashSet<SummaryTarget>,
     /// Parameter indices guaranteed to be synced (with no subsequent write)
@@ -243,6 +301,7 @@ impl CrashSummary {
         s.insert(SummaryTarget::Unknown);
         CrashSummary {
             may_dirty_on_err_or_discard: s.clone(),
+            may_dirty_on_err: s.clone(),
             may_dirty_on_ok: s,
             must_sync_on_ok: HashSet::new(),
         }
@@ -254,7 +313,31 @@ impl CrashSummary {
 enum SummaryVal {
     Param(usize),
     SyncResult(usize),
+    DirtyClosure,
     Other,
+}
+
+/// How to extract a post-state struct value `S` from a function's return value
+/// when checking struct `transition` clauses.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RetStructExtract {
+    /// Return value itself has type `S`.
+    Direct,
+    /// Return value is `Result<S, E>`: check transition on `.Ok(s)`.
+    ResultOk,
+    /// Return value is `Option<S>`: check transition on `.Some(s)`.
+    OptionSome,
+    /// Return value is a tuple `(..., S, ...)`: check transition on element `idx`.
+    TupleElem(usize),
+}
+
+/// One active struct `transition` obligation enforced on every return path.
+#[derive(Clone)]
+struct ActiveTransition {
+    con: TyConId,
+    extract: RetStructExtract,
+    prev_terms: Vec<Term>,
+    invs: std::sync::Arc<typed::StructInvariants>,
 }
 
 /// Abstract state along one path during interprocedural crash-effect summarization.
@@ -374,8 +457,8 @@ struct FnVerifier<'a> {
     active_ensures: Option<(FnId, std::sync::Arc<typed::FnContracts>)>,
     /// Pre-state substitution used when evaluating `old(...)` inside struct `transition` clauses.
     old_subst: Option<HashMap<LocalId, Term>>,
-    /// Direct struct transition to enforce on every return path `(struct_con, pre_state_term, invs)`.
-    active_transition: Option<(TyConId, Term, std::sync::Arc<typed::StructInvariants>)>,
+    /// Direct or wrapped (`Result`/`Option`/tuple) struct transitions to enforce on every return path.
+    active_transitions: Vec<ActiveTransition>,
     /// Nested `Map<K, V>` fields whose value struct carries `transition` clauses.
     nested_map_transitions: Vec<(
         TyConId,
@@ -401,10 +484,17 @@ struct FnVerifier<'a> {
     unfold_depth: u8,
     /// Functions whose bodies were unfolded during verification of this item.
     unfolded_fns: HashSet<FnId>,
+    /// Modular assumptions relied upon during verification of this item.
+    assumptions: BTreeSet<String>,
     /// Memoized interprocedural crash-effect summaries for `FileSystemWrite`-capable helpers.
     crash_summaries: HashMap<FnId, CrashSummary>,
     /// Verified optimization spans validated by `cert::check`.
     out: VerifiedFn,
+    /// Poison sets: any span that failed proof on at least one reachable path
+    /// is removed from `out.{safe_divs, no_overflow, unchecked_at}` via `span_elision_safe`.
+    unsafe_divs: HashSet<Span>,
+    may_overflow: HashSet<Span>,
+    unsafe_at: HashSet<Span>,
     /// Diagnostics emitted for this item.
     diags: Vec<Diagnostic>,
     /// Validated symbolic counterexamples aligned 1-to-1 with `diags`.
@@ -428,7 +518,7 @@ impl<'a> FnVerifier<'a> {
             param_tys: Vec::new(),
             active_ensures: None,
             old_subst: None,
-            active_transition: None,
+            active_transitions: Vec::new(),
             nested_map_transitions: Vec::new(),
             app_ids: HashMap::new(),
             term_names: HashMap::new(),
@@ -439,11 +529,32 @@ impl<'a> FnVerifier<'a> {
             in_trigger: false,
             unfold_depth: 0,
             unfolded_fns: HashSet::new(),
+            assumptions: BTreeSet::new(),
             crash_summaries: HashMap::new(),
             out: VerifiedFn::default(),
+            unsafe_divs: HashSet::new(),
+            may_overflow: HashSet::new(),
+            unsafe_at: HashSet::new(),
             diags: Vec::new(),
             diag_counterexamples: Vec::new(),
         }
+    }
+
+    /// Intersect optimization spans across all reachable paths by subtracting
+    /// poison spans via the Lean-proved `span_elision_safe` kernel guard.
+    fn finalize_verified_spans(&mut self) {
+        let unsafe_divs = &self.unsafe_divs;
+        self.out.safe_divs.retain(|sp| {
+            buri_kernel::verify_core::span_elision_safe(true, unsafe_divs.contains(sp))
+        });
+        let may_overflow = &self.may_overflow;
+        self.out.no_overflow.retain(|sp| {
+            buri_kernel::verify_core::span_elision_safe(true, may_overflow.contains(sp))
+        });
+        let unsafe_at = &self.unsafe_at;
+        self.out
+            .unchecked_at
+            .retain(|sp| buri_kernel::verify_core::span_elision_safe(true, unsafe_at.contains(sp)));
     }
 
     fn is_pure_or_alloc_only(&self, fid: FnId) -> bool {
@@ -561,6 +672,8 @@ impl<'a> FnVerifier<'a> {
         if !fc.requires.is_empty() || fc.ensures.is_empty() {
             return;
         }
+        let cname = self.checked.tables.fn_info(callee).name.clone();
+        self.assumptions.insert(format!("callee_ensures:{cname}"));
         let mut csub = HashMap::new();
         for (pl, at) in fc.params.iter().zip(arg_terms.iter()) {
             csub.insert(*pl, at.clone());
@@ -572,7 +685,8 @@ impl<'a> FnVerifier<'a> {
     }
 
     /// Unfold one step of a pure function call `call_term == fid(args)` when
-    /// the active branch of `fid`'s body is uniquely decided in `ps`.
+    /// the active branch of `fid`'s body is uniquely decided in `ps` and all
+    /// callee `requires` clauses are established.
     fn unfold_pure_call(&mut self, call_term: &Term, ps: &mut PathState) {
         let Some((fid, args)) = self.pure_calls.get(call_term).cloned() else {
             return;
@@ -580,6 +694,26 @@ impl<'a> FnVerifier<'a> {
         let Some(body) = self.unfoldable_pure_body(fid) else {
             return;
         };
+        if let Some(fc) = self.checked.fn_contracts.get(&fid).cloned() {
+            if !fc.requires.is_empty() {
+                let mut rsub = HashMap::new();
+                for (pl, at) in fc.params.iter().zip(args.iter()) {
+                    rsub.insert(*pl, at.clone());
+                }
+                let saved_locals = self.contract_locals.replace(fc.locals.clone());
+                let saved_depth = self.unfold_depth;
+                self.unfold_depth = self.unfold_depth.saturating_add(1);
+                let reqs_ok = fc
+                    .requires
+                    .iter()
+                    .all(|req| self.prove_bool_expr(&req.expr, &rsub, ps));
+                self.unfold_depth = saved_depth;
+                self.contract_locals = saved_locals;
+                if !reqs_ok {
+                    return;
+                }
+            }
+        }
         self.unfolded_fns.insert(fid);
         let body_params = body.params.clone();
         let body_expr = body.expr.clone();
@@ -764,6 +898,23 @@ impl<'a> FnVerifier<'a> {
         self.checked.result_module == Some(info.module) && info.name == name
     }
 
+    fn is_path_parent_fn(&self, fid: FnId) -> bool {
+        let info = self.checked.tables.fn_info(fid);
+        let ret_is_opt = match info.ret.kind() {
+            TyKind::Con(c, _) => *c == TyConId::OPTION,
+            TyKind::Var(_)
+            | TyKind::Param(_)
+            | TyKind::Array(_)
+            | TyKind::Tuple(_)
+            | TyKind::Fn(..)
+            | TyKind::Unit
+            | TyKind::Ctx(..)
+            | TyKind::SelfTy
+            | TyKind::Error => false,
+        };
+        (info.name == "parent") & (info.params.len() == 1) & ret_is_opt
+    }
+
     fn is_fs_write_trait(&self, trait_id: TraitId) -> bool {
         let tinfo = self.checked.tables.trait_(trait_id);
         self.checked.fs_module == Some(tinfo.module) && tinfo.name == "FileSystemWrite"
@@ -784,7 +935,8 @@ impl<'a> FnVerifier<'a> {
         Some(match mname {
             "writeFile" | "writeFileBytes" | "appendFile" | "removeFile" | "removeDir"
             | "makeDir" => FsOp::WriteArg(1),
-            "renameFile" | "copyFile" => FsOp::WriteArg(2),
+            "renameFile" => FsOp::RenameArgs(1, 2),
+            "copyFile" => FsOp::WriteArg(2),
             "syncFile" => FsOp::SyncArg(1),
             _ => FsOp::WriteUnknown,
         })
@@ -802,10 +954,11 @@ impl<'a> FnVerifier<'a> {
                     "writeText" | "writeBytes" | "append" | "remove" | "removeDir" | "makeDir" => {
                         Some(FsOp::WriteArg(1))
                     }
-                    "rename" | "copy" => Some(FsOp::WriteArg(2)),
+                    "rename" => Some(FsOp::RenameArgs(1, 2)),
+                    "copy" => Some(FsOp::WriteArg(2)),
                     "removeTree" | "makeTemporaryDirectory" => Some(FsOp::WriteUnknown),
                     "sync" => Some(FsOp::SyncArg(1)),
-                    "writeAtomic" => Some(FsOp::AtomicDurable),
+                    "writeAtomic" => Some(FsOp::WriteAtomic(1)),
                     _ => None,
                 }
             })
@@ -1084,13 +1237,18 @@ impl<'a> FnVerifier<'a> {
         }
         let has_t = self.app(AppKey::SetHas, vec![s.clone(), x.clone()]);
 
-        // Apply structural set axioms.
+        // Apply structural set axioms (Insert/Remove only when element equality is structural).
+        let elem_structural = has_structural_equality(self.checked, elem_ty);
         if let Some(def) = self.resolve_set_def(s, ps) {
             match def {
                 SetDef::Empty => {
                     self.assume_bool_val(has_t.clone(), false, ps);
                 }
-                SetDef::Insert { base, elem } => {
+                SetDef::Insert {
+                    base,
+                    elem,
+                    structural_eq,
+                } if structural_eq & elem_structural => {
                     if ps.state.prove(&Fact::Eq(x.clone(), elem.clone())).is_some() {
                         self.assume_bool_val(has_t.clone(), true, ps);
                     } else if ps.state.prove(&Fact::Ne(x.clone(), elem)).is_some() {
@@ -1099,7 +1257,11 @@ impl<'a> FnVerifier<'a> {
                         self.instantiate_set_axioms(&base, x, elem_ty, ps, next_d);
                     }
                 }
-                SetDef::Remove { base, elem } => {
+                SetDef::Remove {
+                    base,
+                    elem,
+                    structural_eq,
+                } if structural_eq & elem_structural => {
                     if ps.state.prove(&Fact::Eq(x.clone(), elem.clone())).is_some() {
                         self.assume_bool_val(has_t.clone(), false, ps);
                     } else if ps.state.prove(&Fact::Ne(x.clone(), elem)).is_some() {
@@ -1108,7 +1270,11 @@ impl<'a> FnVerifier<'a> {
                         self.instantiate_set_axioms(&base, x, elem_ty, ps, next_d);
                     }
                 }
-                SetDef::Union { .. } | SetDef::Intersect { .. } | SetDef::Difference { .. } => {}
+                SetDef::Insert { .. }
+                | SetDef::Remove { .. }
+                | SetDef::Union { .. }
+                | SetDef::Intersect { .. }
+                | SetDef::Difference { .. } => {}
             }
         }
 
@@ -1174,7 +1340,8 @@ impl<'a> FnVerifier<'a> {
             }
         }
 
-        // Apply structural map axioms.
+        // Apply structural map axioms (Insert/Remove only when key equality is structural).
+        let key_structural = has_structural_equality(self.checked, key_ty);
         if let Some(def) = self.resolve_map_def(m, ps) {
             match def {
                 MapDef::Empty => {
@@ -1187,7 +1354,12 @@ impl<'a> FnVerifier<'a> {
                     );
                     self.assume_bool_val(has_t.clone(), false, ps);
                 }
-                MapDef::Insert { base, key, value } => {
+                MapDef::Insert {
+                    base,
+                    key,
+                    value,
+                    structural_eq,
+                } if structural_eq & key_structural => {
                     if ps.state.prove(&Fact::Eq(k.clone(), key.clone())).is_some() {
                         self.register_enum_eq(
                             get_t.clone(),
@@ -1205,7 +1377,11 @@ impl<'a> FnVerifier<'a> {
                         self.instantiate_map_axioms(&base, k, key_ty, ps, next_d);
                     }
                 }
-                MapDef::Remove { base, key } => {
+                MapDef::Remove {
+                    base,
+                    key,
+                    structural_eq,
+                } if structural_eq & key_structural => {
                     if ps.state.prove(&Fact::Eq(k.clone(), key.clone())).is_some() {
                         self.register_enum_eq(
                             get_t.clone(),
@@ -1223,6 +1399,7 @@ impl<'a> FnVerifier<'a> {
                         self.instantiate_map_axioms(&base, k, key_ty, ps, next_d);
                     }
                 }
+                MapDef::Insert { .. } | MapDef::Remove { .. } => {}
             }
         }
 
@@ -1285,10 +1462,23 @@ impl<'a> FnVerifier<'a> {
     }
 
     fn find_next_split(&mut self, ps: &PathState) -> Option<SplitKind> {
-        // 1. Unresolved map update key comparison.
-        for (m, k, _) in &ps.map_queries {
-            if let Some(MapDef::Insert { key: k0, .. } | MapDef::Remove { key: k0, .. }) =
-                self.resolve_map_def(m, ps)
+        // 1. Unresolved map update key comparison (only for structurally comparable keys).
+        for (m, k, key_ty) in &ps.map_queries {
+            if !has_structural_equality(self.checked, *key_ty) {
+                continue;
+            }
+            if let Some(
+                MapDef::Insert {
+                    key: k0,
+                    structural_eq: true,
+                    ..
+                }
+                | MapDef::Remove {
+                    key: k0,
+                    structural_eq: true,
+                    ..
+                },
+            ) = self.resolve_map_def(m, ps)
             {
                 if ps.state.prove(&Fact::Eq(k.clone(), k0.clone())).is_none()
                     && ps.state.prove(&Fact::Ne(k.clone(), k0.clone())).is_none()
@@ -1297,10 +1487,23 @@ impl<'a> FnVerifier<'a> {
                 }
             }
         }
-        // 2. Unresolved set update element comparison.
-        for (s, x, _) in &ps.set_queries {
-            if let Some(SetDef::Insert { elem: e0, .. } | SetDef::Remove { elem: e0, .. }) =
-                self.resolve_set_def(s, ps)
+        // 2. Unresolved set update element comparison (only for structurally comparable elements).
+        for (s, x, elem_ty) in &ps.set_queries {
+            if !has_structural_equality(self.checked, *elem_ty) {
+                continue;
+            }
+            if let Some(
+                SetDef::Insert {
+                    elem: e0,
+                    structural_eq: true,
+                    ..
+                }
+                | SetDef::Remove {
+                    elem: e0,
+                    structural_eq: true,
+                    ..
+                },
+            ) = self.resolve_set_def(s, ps)
             {
                 if ps.state.prove(&Fact::Eq(x.clone(), e0.clone())).is_none()
                     && ps.state.prove(&Fact::Ne(x.clone(), e0.clone())).is_none()
@@ -1345,8 +1548,8 @@ impl<'a> FnVerifier<'a> {
                 .as_deref()
                 .and_then(|t| self.expr_to_term(t, subst, ps)),
             ExprKind::Old(inner) => {
-                let os = self.old_subst.clone();
-                self.expr_to_term(inner, os.as_ref().unwrap_or(subst), ps)
+                let os = self.old_subst.clone()?;
+                self.expr_to_term(inner, &os, ps)
             }
             ExprKind::StructLit { con, fields, .. } => {
                 let mut fterms = Vec::with_capacity(fields.len());
@@ -1376,11 +1579,25 @@ impl<'a> FnVerifier<'a> {
             ExprKind::Field { base, index } => {
                 let con = self.struct_con_of(&base.ty)?;
                 let bt = self.expr_to_term(base, subst, ps)?;
-                Some(self.app(AppKey::Field(con, *index), vec![bt]))
+                let ft = self.app(AppKey::Field(con, *index), vec![bt]);
+                if let Some((min_v, max_v)) =
+                    sym_eval::int_prim_of(self.checked, &expr.ty).and_then(sym_eval::int_prim_range)
+                {
+                    ps.state.assume(Fact::Le(Term::Const(min_v), ft.clone()));
+                    ps.state.assume(Fact::Le(ft.clone(), Term::Const(max_v)));
+                }
+                Some(ft)
             }
             ExprKind::TupleIndex { base, index } => {
                 let bt = self.expr_to_term(base, subst, ps)?;
-                Some(self.app(AppKey::TupleIndex(index.index() as u32), vec![bt]))
+                let tt = self.app(AppKey::TupleIndex(index.index() as u32), vec![bt]);
+                if let Some((min_v, max_v)) =
+                    sym_eval::int_prim_of(self.checked, &expr.ty).and_then(sym_eval::int_prim_range)
+                {
+                    ps.state.assume(Fact::Le(Term::Const(min_v), tt.clone()));
+                    ps.state.assume(Fact::Le(tt.clone(), Term::Const(max_v)));
+                }
+                Some(tt)
             }
             ExprKind::Tuple(elems) => {
                 let mut targs = Vec::with_capacity(elems.len());
@@ -1608,10 +1825,10 @@ impl<'a> FnVerifier<'a> {
                     true
                 }
             }
-            ExprKind::Old(inner) => {
-                let os = self.old_subst.clone();
-                self.assume_bool(inner, truth, os.as_ref().unwrap_or(subst), ps)
-            }
+            ExprKind::Old(inner) => match self.old_subst.clone() {
+                Some(os) => self.assume_bool(inner, truth, &os, ps),
+                None => true,
+            },
             ExprKind::Forall(q) if truth => {
                 ps.quants.push(QuantFact {
                     var: q.var,
@@ -1639,40 +1856,53 @@ impl<'a> FnVerifier<'a> {
             ExprKind::Match { scrutinee, arms } => {
                 if truth {
                     if let Some(scrut_t) = self.expr_to_term(scrutinee, subst, ps) {
-                        // Fast path: if `scrut_t` provably matches one Option variant,
-                        // assume that arm's body.
+                        // Fast path: if `scrut_t` provably matches one Option variant
+                        // and the arm's payload pattern is irrefutable, assume that arm's body.
                         if let Some(opt_payload) = self.known_option_payload(&scrut_t, ps) {
                             for arm in arms {
                                 if arm.guard.is_some() {
                                     break;
                                 }
                                 match (&arm.pattern.kind, &opt_payload) {
-                                    (PatKind::Variant { variant, .. }, None)
-                                        if *variant == VariantId::NONE =>
-                                    {
-                                        return self.assume_bool(&arm.body, true, subst, ps);
+                                    (PatKind::Variant { variant, .. }, None) => {
+                                        if *variant == VariantId::NONE {
+                                            return self.assume_bool(&arm.body, true, subst, ps);
+                                        }
                                     }
                                     (
                                         PatKind::Variant {
                                             variant, fields, ..
                                         },
                                         Some(payload),
-                                    ) if *variant == VariantId::SOME => {
-                                        let mut arm_sub = subst.clone();
-                                        for f in fields {
-                                            self.assume_pattern(
-                                                &f.pattern,
-                                                payload,
-                                                &mut arm_sub,
-                                                ps,
-                                            );
+                                    ) => {
+                                        if *variant == VariantId::SOME {
+                                            if !fields
+                                                .iter()
+                                                .all(|f| is_irrefutable_pat(&f.pattern))
+                                            {
+                                                break;
+                                            }
+                                            let mut arm_sub = subst.clone();
+                                            for f in fields {
+                                                self.assume_pattern(
+                                                    &f.pattern,
+                                                    payload,
+                                                    &mut arm_sub,
+                                                    ps,
+                                                );
+                                            }
+                                            return self.assume_bool(&arm.body, true, &arm_sub, ps);
                                         }
-                                        return self.assume_bool(&arm.body, true, &arm_sub, ps);
                                     }
                                     (PatKind::Wild, _) => {
                                         return self.assume_bool(&arm.body, true, subst, ps);
                                     }
-                                    _ => {}
+                                    (PatKind::Bind { local, sub: None }, _) => {
+                                        let mut arm_sub = subst.clone();
+                                        arm_sub.insert(*local, scrut_t.clone());
+                                        return self.assume_bool(&arm.body, true, &arm_sub, ps);
+                                    }
+                                    _ => break,
                                 }
                             }
                         }
@@ -2042,11 +2272,19 @@ impl<'a> FnVerifier<'a> {
             Some(SetDef::Empty) => {
                 ps.state.assume(Fact::BoolFalse(has_t));
             }
-            Some(SetDef::Insert { base, elem }) if !truth => {
+            Some(SetDef::Insert {
+                base,
+                elem,
+                structural_eq: true,
+            }) if !truth => {
                 ps.state.assume(Fact::Ne(key_t.clone(), elem));
                 self.assume_set_has(&base, key_t, false, ps);
             }
-            Some(SetDef::Remove { base, elem }) if truth => {
+            Some(SetDef::Remove {
+                base,
+                elem,
+                structural_eq: true,
+            }) if truth => {
                 ps.state.assume(Fact::Ne(key_t.clone(), elem));
                 self.assume_set_has(&base, key_t, true, ps);
             }
@@ -2080,10 +2318,10 @@ impl<'a> FnVerifier<'a> {
         F: FnMut(&mut Self, &mut PathState) -> bool,
     {
         match &assumed.kind {
-            ExprKind::Old(inner) => {
-                let os = self.old_subst.clone();
-                self.prove_with_assumed_bool(inner, truth, os.as_ref().unwrap_or(subst), ps, goal)
-            }
+            ExprKind::Old(inner) => match self.old_subst.clone() {
+                Some(os) => self.prove_with_assumed_bool(inner, truth, &os, ps, goal),
+                None => goal(self, &mut ps.clone()),
+            },
             ExprKind::Unary {
                 op: typed::UnaryOp::Not,
                 arg,
@@ -2179,7 +2417,11 @@ impl<'a> FnVerifier<'a> {
         }
         if depth > 0 {
             match self.resolve_set_def(set_t, &branch) {
-                Some(SetDef::Insert { base, elem }) if truth => {
+                Some(SetDef::Insert {
+                    base,
+                    elem,
+                    structural_eq: true,
+                }) if truth => {
                     let mut eq_branch = branch.clone();
                     eq_branch.state.assume(Fact::Eq(key_t.clone(), elem));
                     self.trigger_quants_for(key_t, &mut eq_branch);
@@ -2196,7 +2438,11 @@ impl<'a> FnVerifier<'a> {
                         goal,
                     );
                 }
-                Some(SetDef::Remove { base, elem }) if !truth => {
+                Some(SetDef::Remove {
+                    base,
+                    elem,
+                    structural_eq: true,
+                }) if !truth => {
                     let mut eq_branch = branch.clone();
                     eq_branch.state.assume(Fact::Eq(key_t.clone(), elem));
                     self.trigger_quants_for(key_t, &mut eq_branch);
@@ -2286,8 +2532,16 @@ impl<'a> FnVerifier<'a> {
             return false;
         };
         match self.resolve_set_def(set_t, ps) {
-            Some(SetDef::Insert { base, .. }) => self.prove_set_has_true(&base, key_t, ps, next_d),
-            Some(SetDef::Remove { base, elem }) => {
+            Some(SetDef::Insert {
+                base,
+                structural_eq: true,
+                ..
+            }) => self.prove_set_has_true(&base, key_t, ps, next_d),
+            Some(SetDef::Remove {
+                base,
+                elem,
+                structural_eq: true,
+            }) => {
                 ps.state.prove(&Fact::Ne(key_t.clone(), elem)).is_some()
                     && self.prove_set_has_true(&base, key_t, ps, next_d)
             }
@@ -2321,16 +2575,22 @@ impl<'a> FnVerifier<'a> {
         if let Some(next_d) = depth.checked_sub(1) {
             match self.resolve_set_def(set_t, ps) {
                 Some(SetDef::Empty) => return true,
-                Some(SetDef::Insert { base, elem }) => {
+                Some(SetDef::Insert {
+                    base,
+                    elem,
+                    structural_eq: true,
+                }) => {
                     if ps.state.prove(&Fact::Ne(key_t.clone(), elem)).is_some()
                         && self.prove_set_has_false(&base, key_t, ps, next_d)
                     {
                         return true;
                     }
                 }
-                Some(SetDef::Remove { base, .. })
-                    if self.prove_set_has_false(&base, key_t, ps, next_d) =>
-                {
+                Some(SetDef::Remove {
+                    base,
+                    structural_eq: true,
+                    ..
+                }) if self.prove_set_has_false(&base, key_t, ps, next_d) => {
                     return true;
                 }
                 Some(SetDef::Union { a, b })
@@ -2455,7 +2715,21 @@ impl<'a> FnVerifier<'a> {
         }
         let quants = ps.quants.clone();
         for (qi, q) in quants.into_iter().enumerate() {
-            if sym_eval::int_prim_of(self.checked, &q.var_ty).is_none() {
+            let (min_v, max_v) = match sym_eval::int_prim_of(self.checked, &q.var_ty)
+                .and_then(sym_eval::int_prim_range)
+            {
+                Some(bounds) => bounds,
+                None => continue,
+            };
+            let lo_ok = ps
+                .state
+                .prove(&Fact::Le(Term::Const(min_v), idx.clone()))
+                .is_some();
+            let hi_ok = ps
+                .state
+                .prove(&Fact::Le(idx.clone(), Term::Const(max_v)))
+                .is_some();
+            if !(lo_ok & hi_ok) {
                 continue;
             }
             if !ps.instantiated.insert((qi, idx.clone())) {
@@ -2780,6 +3054,9 @@ impl<'a> FnVerifier<'a> {
                     && self.prove_bool_expr_d(rhs, subst, ps, split_depth)
             }
             ExprKind::Or { lhs, rhs } => {
+                if !self.expr_is_trap_free(lhs, subst, ps) {
+                    return false;
+                }
                 let saved = self.last_failure.clone();
                 if self.prove_bool_expr_d(lhs, subst, ps, split_depth)
                     || self.prove_bool_expr_d(rhs, subst, ps, split_depth)
@@ -2800,10 +3077,10 @@ impl<'a> FnVerifier<'a> {
                 arg,
                 ..
             } => self.prove_negated_bool_expr_d(arg, subst, ps, split_depth),
-            ExprKind::Old(inner) => {
-                let os = self.old_subst.clone();
-                self.prove_bool_expr_d(inner, os.as_ref().unwrap_or(subst), ps, split_depth)
-            }
+            ExprKind::Old(inner) => match self.old_subst.clone() {
+                Some(os) => self.prove_bool_expr_d(inner, &os, ps, split_depth),
+                None => false,
+            },
             ExprKind::CallTrait {
                 trait_id: TraitId::EQUAL,
                 args,
@@ -2813,18 +3090,14 @@ impl<'a> FnVerifier<'a> {
                     args.first().and_then(|e| self.expr_to_term(e, subst, ps)),
                     args.get(1).and_then(|e| self.expr_to_term(e, subst, ps)),
                 ) {
-                    if args.first().is_some_and(|e| !self.contains_float(&e.ty))
-                        && ps.state.prove(&Fact::Eq(lt.clone(), rt.clone())).is_some()
-                    {
-                        return true;
-                    }
-                    if !args
+                    if args
                         .first()
                         .is_some_and(|e| has_structural_equality(self.checked, e.ty))
                     {
-                        let eq_term = self.app(AppKey::TraitEqual, vec![lt, rt]);
-                        return Self::is_known_true(ps, &eq_term);
+                        return ps.state.prove(&Fact::Eq(lt, rt)).is_some();
                     }
+                    let eq_term = self.app(AppKey::TraitEqual, vec![lt, rt]);
+                    return Self::is_known_true(ps, &eq_term);
                 }
                 false
             }
@@ -3202,10 +3475,10 @@ impl<'a> FnVerifier<'a> {
                 arg,
                 ..
             } => self.prove_bool_expr_d(arg, subst, ps, split_depth),
-            ExprKind::Old(inner) => {
-                let os = self.old_subst.clone();
-                self.prove_negated_bool_expr_d(inner, os.as_ref().unwrap_or(subst), ps, split_depth)
-            }
+            ExprKind::Old(inner) => match self.old_subst.clone() {
+                Some(os) => self.prove_negated_bool_expr_d(inner, &os, ps, split_depth),
+                None => false,
+            },
             ExprKind::CallFn { func, args } if self.is_set_fn(func.id, "has") => {
                 let Some((st, kt)) = args
                     .first()
@@ -3322,11 +3595,190 @@ impl<'a> FnVerifier<'a> {
         let Some(invs) = self.checked.struct_invariants.get(&con) else {
             return;
         };
+        if !invs.clauses.is_empty() {
+            let sname = self.checked.tables.tycon(con).name.clone();
+            self.assumptions.insert(format!("struct_invariant:{sname}"));
+        }
         let mut sub = HashMap::new();
         sub.insert(invs.self_local, val.clone());
         let clauses: Vec<Expr> = invs.clauses.iter().map(|c| c.expr.clone()).collect();
         for c in &clauses {
             self.assume_bool(c, true, &sub, ps);
+        }
+    }
+
+    /// Soundly verify that evaluating `expr` under `ps` cannot trap (division/rem
+    /// by zero or `MIN / -1`, out-of-bounds `core/list.at`, or unproved callee
+    /// `requires`). Used before short-circuiting `lhs || rhs`.
+    fn expr_is_trap_free(
+        &mut self,
+        expr: &Expr,
+        subst: &HashMap<LocalId, Term>,
+        ps: &mut PathState,
+    ) -> bool {
+        match &expr.kind {
+            ExprKind::Int(..)
+            | ExprKind::Float(_)
+            | ExprKind::Str(_)
+            | ExprKind::Char(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Unit
+            | ExprKind::Local(_)
+            | ExprKind::Const(_)
+            | ExprKind::FnRef(_)
+            | ExprKind::FuncRef(_)
+            | ExprKind::Lambda { .. }
+            | ExprKind::Closure { .. }
+            | ExprKind::Forall(_)
+            | ExprKind::Error => true,
+            ExprKind::Old(inner) => match self.old_subst.clone() {
+                Some(os) => self.expr_is_trap_free(inner, &os, ps),
+                None => false,
+            },
+            ExprKind::Block { stmts, tail } => {
+                stmts.is_empty()
+                    & tail
+                        .as_deref()
+                        .is_none_or(|t| self.expr_is_trap_free(t, subst, ps))
+            }
+            ExprKind::Unary { arg, .. }
+            | ExprKind::Field { base: arg, .. }
+            | ExprKind::TupleIndex { base: arg, .. }
+            | ExprKind::CtxGet { base: arg, .. } => self.expr_is_trap_free(arg, subst, ps),
+            ExprKind::Prim { op, prim, args } => {
+                let [lhs, rhs] = &**args;
+                let sub_ok =
+                    self.expr_is_trap_free(lhs, subst, ps) & self.expr_is_trap_free(rhs, subst, ps);
+                let is_div = prim.is_integer() & matches!(op, PrimOp::Div | PrimOp::Rem);
+                if !(sub_ok & is_div) {
+                    return sub_ok;
+                }
+                match (
+                    self.expr_to_term(lhs, subst, ps),
+                    self.expr_to_term(rhs, subst, ps),
+                ) {
+                    (Some(lt), Some(rt)) => {
+                        let non_zero = ps
+                            .state
+                            .prove(&Fact::Ne(rt.clone(), Term::Const(0)))
+                            .is_some();
+                        let no_min_neg1 = (!prim.is_signed())
+                            | ps.state.prove(&Fact::Ne(rt, Term::Const(-1))).is_some()
+                            | ps.state.prove(&Fact::Le(Term::Const(0), lt)).is_some();
+                        non_zero & no_min_neg1
+                    }
+                    _ => false,
+                }
+            }
+            ExprKind::And { lhs, rhs } => {
+                let lhs_ok = self.expr_is_trap_free(lhs, subst, ps);
+                let mut rhs_ps = ps.clone();
+                self.assume_bool(lhs, true, subst, &mut rhs_ps);
+                let rhs_ok =
+                    rhs_ps.state.is_unreachable() | self.expr_is_trap_free(rhs, subst, &mut rhs_ps);
+                lhs_ok & rhs_ok
+            }
+            ExprKind::Or { lhs, rhs } => {
+                let lhs_ok = self.expr_is_trap_free(lhs, subst, ps);
+                let mut rhs_ps = ps.clone();
+                self.assume_bool(lhs, false, subst, &mut rhs_ps);
+                let rhs_ok =
+                    rhs_ps.state.is_unreachable() | self.expr_is_trap_free(rhs, subst, &mut rhs_ps);
+                lhs_ok & rhs_ok
+            }
+            ExprKind::If { cond, then, else_ } => {
+                let c_ok = self.expr_is_trap_free(cond, subst, ps);
+                let mut t_ps = ps.clone();
+                self.assume_bool(cond, true, subst, &mut t_ps);
+                let t_ok =
+                    t_ps.state.is_unreachable() | self.expr_is_trap_free(then, subst, &mut t_ps);
+                let mut e_ps = ps.clone();
+                self.assume_bool(cond, false, subst, &mut e_ps);
+                let e_ok =
+                    e_ps.state.is_unreachable() | self.expr_is_trap_free(else_, subst, &mut e_ps);
+                c_ok & t_ok & e_ok
+            }
+            ExprKind::CallFn { func, args } => {
+                let mut ok = args
+                    .iter()
+                    .fold(true, |acc, a| acc & self.expr_is_trap_free(a, subst, ps));
+                if self.is_array_fn(func.id, "at") {
+                    let at_ok = match (
+                        args.first().and_then(|a| self.expr_to_term(a, subst, ps)),
+                        args.get(1).and_then(|a| self.expr_to_term(a, subst, ps)),
+                    ) {
+                        (Some(arr), Some(idx)) => {
+                            let len = self.app(AppKey::ArrayLen, vec![arr]);
+                            sym_eval::prove_list_at_bounds(&mut ps.state, len, &idx)
+                        }
+                        _ => false,
+                    };
+                    ok &= at_ok;
+                }
+                if let Some(fc) = self.checked.fn_contracts.get(&func.id).cloned() {
+                    let mut csub = HashMap::new();
+                    let mut all_bound = true;
+                    for (pl, a) in fc.params.iter().zip(args.iter()) {
+                        match self.expr_to_term(a, subst, ps) {
+                            Some(at) => {
+                                csub.insert(*pl, at);
+                            }
+                            None => all_bound = false,
+                        }
+                    }
+                    let saved_locals = self.contract_locals.replace(fc.locals.clone());
+                    let reqs_ok = fc.requires.iter().fold(true, |acc, req| {
+                        acc & all_bound & self.prove_bool_expr(&req.expr, &csub, ps)
+                    });
+                    self.contract_locals = saved_locals;
+                    ok &= reqs_ok;
+                }
+                ok
+            }
+            ExprKind::CallTrait { args, .. }
+            | ExprKind::StructLit { fields: args, .. }
+            | ExprKind::EnumLit { args, .. }
+            | ExprKind::Tuple(args)
+            | ExprKind::Array { elems: args, .. }
+            | ExprKind::Intrinsic { args, .. } => args
+                .iter()
+                .fold(true, |acc, a| acc & self.expr_is_trap_free(a, subst, ps)),
+            ExprKind::StructUpdate { base, updates, .. } => {
+                let base_ok = self.expr_is_trap_free(base, subst, ps);
+                updates.iter().fold(base_ok, |acc, (_, e)| {
+                    acc & self.expr_is_trap_free(e, subst, ps)
+                })
+            }
+            ExprKind::Index { base, index, .. } => {
+                self.expr_is_trap_free(base, subst, ps) & self.expr_is_trap_free(index, subst, ps)
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                let s_ok = self.expr_is_trap_free(scrutinee, subst, ps);
+                arms.iter().fold(s_ok, |acc, arm| {
+                    let g_ok = arm
+                        .guard
+                        .as_ref()
+                        .is_none_or(|g| self.expr_is_trap_free(g, subst, ps));
+                    acc & g_ok & self.expr_is_trap_free(&arm.body, subst, ps)
+                })
+            }
+            ExprKind::Template { parts } => parts.iter().fold(true, |acc, p| {
+                acc & match p {
+                    typed::TemplatePart::Text(_) => true,
+                    typed::TemplatePart::Hole(h) | typed::TemplatePart::Shown { value: h, .. } => {
+                        self.expr_is_trap_free(h, subst, ps)
+                    }
+                }
+            }),
+            ExprKind::CtxLit { bindings, .. } => bindings.iter().fold(true, |acc, (_, e)| {
+                acc & self.expr_is_trap_free(e, subst, ps)
+            }),
+            ExprKind::CallValue { .. }
+            | ExprKind::CallFunc { .. }
+            | ExprKind::Try { .. }
+            | ExprKind::Loop { .. }
+            | ExprKind::Continue { .. }
+            | ExprKind::CtxCall { .. } => false,
         }
     }
 
@@ -3738,9 +4190,14 @@ impl<'a> FnVerifier<'a> {
                     let mut arm_sub = subst.clone();
                     self.assume_pattern(&arm.pattern, &scrut_t, &mut arm_sub, &mut arm_ps);
                     if let Some(g) = &arm.guard {
-                        let g_t = self.verify_expr(g, &mut arm_sub, &mut arm_ps);
-                        self.assume_bool(g, true, &arm_sub, &mut arm_ps);
-                        self.assume_cond_term(&g_t, true, &mut arm_ps);
+                        for () in (!arm_ps.state.is_unreachable()).then_some(()).into_iter() {
+                            let g_t = self.verify_expr(g, &mut arm_sub, &mut arm_ps);
+                            // Guard side effects happen before the guard result is tested,
+                            // so subsequent arms inherit any dirty writes performed in `g`.
+                            ps.crash = ps.crash.join(&arm_ps.crash);
+                            self.assume_bool(g, true, &arm_sub, &mut arm_ps);
+                            self.assume_cond_term(&g_t, true, &mut arm_ps);
+                        }
                     }
                     if arm_ps.state.is_unreachable() {
                         continue;
@@ -3910,6 +4367,8 @@ impl<'a> FnVerifier<'a> {
                         let len = self.app(AppKey::ArrayLen, vec![arr.clone()]);
                         if sym_eval::prove_list_at_bounds(&mut ps.state, len, idx) {
                             self.out.unchecked_at.insert(expr.span);
+                        } else {
+                            self.unsafe_at.insert(expr.span);
                         }
                         let res = self.app(AppKey::ArrayAt, vec![arr.clone(), idx.clone()]);
                         self.trigger_quants_for(idx, ps);
@@ -3988,6 +4447,9 @@ impl<'a> FnVerifier<'a> {
                 } else if self.is_set_fn(callee, "insert") {
                     match arg_terms.as_slice() {
                         [set_t, _ctx, item_t] => {
+                            let structural_eq = args
+                                .get(2)
+                                .is_some_and(|a| has_structural_equality(self.checked, a.ty));
                             let res = self.app(
                                 AppKey::Fn(callee, func.targs.clone()),
                                 vec![set_t.clone(), item_t.clone()],
@@ -3997,10 +4459,14 @@ impl<'a> FnVerifier<'a> {
                                 SetDef::Insert {
                                     base: set_t.clone(),
                                     elem: item_t.clone(),
+                                    structural_eq,
                                 },
                             );
-                            let has_t = self.app(AppKey::SetHas, vec![res.clone(), item_t.clone()]);
-                            self.assume_bool_val(has_t, true, ps);
+                            if structural_eq {
+                                let has_t =
+                                    self.app(AppKey::SetHas, vec![res.clone(), item_t.clone()]);
+                                self.assume_bool_val(has_t, true, ps);
+                            }
                             res
                         }
                         _ => self.fresh_var(),
@@ -4008,6 +4474,9 @@ impl<'a> FnVerifier<'a> {
                 } else if self.is_set_fn(callee, "remove") {
                     match arg_terms.as_slice() {
                         [set_t, _ctx, item_t] => {
+                            let structural_eq = args
+                                .get(2)
+                                .is_some_and(|a| has_structural_equality(self.checked, a.ty));
                             let res = self.app(
                                 AppKey::Fn(callee, func.targs.clone()),
                                 vec![set_t.clone(), item_t.clone()],
@@ -4017,10 +4486,14 @@ impl<'a> FnVerifier<'a> {
                                 SetDef::Remove {
                                     base: set_t.clone(),
                                     elem: item_t.clone(),
+                                    structural_eq,
                                 },
                             );
-                            let has_t = self.app(AppKey::SetHas, vec![res.clone(), item_t.clone()]);
-                            self.assume_bool_val(has_t, false, ps);
+                            if structural_eq {
+                                let has_t =
+                                    self.app(AppKey::SetHas, vec![res.clone(), item_t.clone()]);
+                                self.assume_bool_val(has_t, false, ps);
+                            }
                             res
                         }
                         _ => self.fresh_var(),
@@ -4112,6 +4585,9 @@ impl<'a> FnVerifier<'a> {
                 } else if self.is_map_fn(callee, "insert") {
                     match arg_terms.as_slice() {
                         [map_t, _ctx, key_t, val_t] => {
+                            let structural_eq = args
+                                .get(2)
+                                .is_some_and(|a| has_structural_equality(self.checked, a.ty));
                             let res = self.app(
                                 AppKey::Fn(callee, func.targs.clone()),
                                 vec![map_t.clone(), key_t.clone(), val_t.clone()],
@@ -4122,18 +4598,23 @@ impl<'a> FnVerifier<'a> {
                                     base: map_t.clone(),
                                     key: key_t.clone(),
                                     value: val_t.clone(),
+                                    structural_eq,
                                 },
                             );
-                            let get_t = self.app(AppKey::MapGet, vec![res.clone(), key_t.clone()]);
-                            self.register_enum_eq(
-                                get_t,
-                                TyConId::OPTION,
-                                VariantId::SOME.index() as u32,
-                                vec![val_t.clone()],
-                                ps,
-                            );
-                            let has_t = self.app(AppKey::MapHas, vec![res.clone(), key_t.clone()]);
-                            self.assume_bool_val(has_t, true, ps);
+                            if structural_eq {
+                                let get_t =
+                                    self.app(AppKey::MapGet, vec![res.clone(), key_t.clone()]);
+                                self.register_enum_eq(
+                                    get_t,
+                                    TyConId::OPTION,
+                                    VariantId::SOME.index() as u32,
+                                    vec![val_t.clone()],
+                                    ps,
+                                );
+                                let has_t =
+                                    self.app(AppKey::MapHas, vec![res.clone(), key_t.clone()]);
+                                self.assume_bool_val(has_t, true, ps);
+                            }
                             res
                         }
                         _ => self.fresh_var(),
@@ -4141,6 +4622,9 @@ impl<'a> FnVerifier<'a> {
                 } else if self.is_map_fn(callee, "remove") {
                     match arg_terms.as_slice() {
                         [map_t, _ctx, key_t] => {
+                            let structural_eq = args
+                                .get(2)
+                                .is_some_and(|a| has_structural_equality(self.checked, a.ty));
                             let res = self.app(
                                 AppKey::Fn(callee, func.targs.clone()),
                                 vec![map_t.clone(), key_t.clone()],
@@ -4150,18 +4634,23 @@ impl<'a> FnVerifier<'a> {
                                 MapDef::Remove {
                                     base: map_t.clone(),
                                     key: key_t.clone(),
+                                    structural_eq,
                                 },
                             );
-                            let get_t = self.app(AppKey::MapGet, vec![res.clone(), key_t.clone()]);
-                            self.register_enum_eq(
-                                get_t,
-                                TyConId::OPTION,
-                                VariantId::NONE.index() as u32,
-                                vec![],
-                                ps,
-                            );
-                            let has_t = self.app(AppKey::MapHas, vec![res.clone(), key_t.clone()]);
-                            self.assume_bool_val(has_t, false, ps);
+                            if structural_eq {
+                                let get_t =
+                                    self.app(AppKey::MapGet, vec![res.clone(), key_t.clone()]);
+                                self.register_enum_eq(
+                                    get_t,
+                                    TyConId::OPTION,
+                                    VariantId::NONE.index() as u32,
+                                    vec![],
+                                    ps,
+                                );
+                                let has_t =
+                                    self.app(AppKey::MapHas, vec![res.clone(), key_t.clone()]);
+                                self.assume_bool_val(has_t, false, ps);
+                            }
                             res
                         }
                         _ => self.fresh_var(),
@@ -4213,6 +4702,11 @@ impl<'a> FnVerifier<'a> {
                         [res_t] => self.app(AppKey::ResultIsErr, vec![res_t.clone()]),
                         _ => self.fresh_var(),
                     }
+                } else if self.is_path_parent_fn(callee) {
+                    match arg_terms.as_slice() {
+                        [path_t] => self.app(AppKey::PathParent, vec![path_t.clone()]),
+                        _ => self.fresh_var(),
+                    }
                 } else if self.is_pure_or_alloc_only(callee) {
                     let info = self.checked.tables.fn_info(callee);
                     let pure_args: Vec<Term> = arg_terms
@@ -4231,6 +4725,10 @@ impl<'a> FnVerifier<'a> {
 
                 if !self.callee_in_unmeasured_cycle(callee) {
                     if let Some(fc) = self.checked.fn_contracts.get(&callee).cloned() {
+                        if !fc.ensures.is_empty() {
+                            let cname = self.checked.tables.fn_info(callee).name.clone();
+                            self.assumptions.insert(format!("callee_ensures:{cname}"));
+                        }
                         let mut csub = HashMap::new();
                         for (pl, at) in fc.params.iter().zip(arg_terms.iter()) {
                             csub.insert(*pl, at.clone());
@@ -4322,19 +4820,28 @@ impl<'a> FnVerifier<'a> {
                 let saved_ensures = self.active_ensures.take();
                 let _ = self.verify_expr(body, &mut l_sub, &mut l_ps);
                 self.active_ensures = saved_ensures;
-                self.fresh_var()
+                let lam = self.fresh_var();
+                for () in l_ps.crash.has_any_dirty().then_some(()).into_iter() {
+                    ps.crash.dirty_closures.insert(lam.clone());
+                }
+                lam
             }
             ExprKind::CallValue { callee, args } => {
-                let _ = self.verify_expr(callee, subst, ps);
-                let mut may_write = false;
+                let callee_t = self.verify_expr(callee, subst, ps);
                 let generics = self
                     .fid
                     .map(|f| self.checked.tables.fn_info(f).generics.as_ref())
                     .unwrap_or(&[]);
                 let has_fs = self.checked.fs_module.is_some();
+                let mut may_write = ps.crash.dirty_closures.contains(&callee_t)
+                    | (has_fs
+                        & (self.checked.tables.is_effect_carrying(&callee.ty, generics)
+                            | self.checked.tables.may_carry_effect(&callee.ty, generics)));
                 for a in args {
                     let _ = self.verify_expr(a, subst, ps);
-                    may_write |= has_fs & self.checked.tables.is_effect_carrying(&a.ty, generics);
+                    may_write |= has_fs
+                        & (self.checked.tables.is_effect_carrying(&a.ty, generics)
+                            | self.checked.tables.may_carry_effect(&a.ty, generics));
                 }
                 if may_write {
                     ps.crash.mark_unknown_dirty();
@@ -4362,6 +4869,19 @@ impl<'a> FnVerifier<'a> {
                 };
                 if let Some(fs_op) = self.fs_write_trait_op(*trait_id, *method) {
                     self.apply_fs_op(fs_op, &targs, &res, ps);
+                } else if self.checked.fs_module.is_some() & (*trait_id != TraitId::ALLOCATOR) {
+                    let generics = self
+                        .fid
+                        .map(|f| self.checked.tables.fn_info(f).generics.as_ref())
+                        .unwrap_or(&[]);
+                    let trait_is_eff = self.checked.tables.trait_(*trait_id).is_effect;
+                    let arg_may_write = args.iter().any(|a| {
+                        self.checked.tables.is_effect_carrying(&a.ty, generics)
+                            | self.checked.tables.may_carry_effect(&a.ty, generics)
+                    });
+                    if trait_is_eff | arg_may_write {
+                        ps.crash.mark_unknown_dirty();
+                    }
                 }
                 res
             }
@@ -4372,9 +4892,75 @@ impl<'a> FnVerifier<'a> {
                 self.fresh_var()
             }
             ExprKind::Try { base, kind } => {
+                let pre_crash = ps.crash.clone();
+                let err_uses_pre_crash = match &base.kind {
+                    ExprKind::CallFn { func, .. } => match self.fs_fn_op(func.id) {
+                        Some(op) => matches!(
+                            op,
+                            FsOp::WriteArg(_) | FsOp::RenameArgs(_, _) | FsOp::WriteAtomic(_)
+                        ),
+                        None => {
+                            self.fn_may_have_fs_write(func.id).then(|| {
+                                let mut visiting = HashSet::new();
+                                self.summarize_crash_effect(func.id, &mut visiting)
+                                    .may_dirty_on_err
+                                    .is_empty()
+                            }) == Some(true)
+                        }
+                    },
+                    ExprKind::CallTrait {
+                        trait_id, method, ..
+                    } => matches!(
+                        self.fs_write_trait_op(*trait_id, *method),
+                        Some(FsOp::WriteArg(_) | FsOp::RenameArgs(_, _))
+                    ),
+                    ExprKind::Int(..)
+                    | ExprKind::Float(_)
+                    | ExprKind::Str(_)
+                    | ExprKind::Char(_)
+                    | ExprKind::Bool(_)
+                    | ExprKind::Unit
+                    | ExprKind::Local(_)
+                    | ExprKind::Const(_)
+                    | ExprKind::FnRef(_)
+                    | ExprKind::FuncRef(_)
+                    | ExprKind::CallValue { .. }
+                    | ExprKind::CallFunc { .. }
+                    | ExprKind::StructLit { .. }
+                    | ExprKind::StructUpdate { .. }
+                    | ExprKind::EnumLit { .. }
+                    | ExprKind::Tuple(_)
+                    | ExprKind::Array { .. }
+                    | ExprKind::Field { .. }
+                    | ExprKind::TupleIndex { .. }
+                    | ExprKind::Index { .. }
+                    | ExprKind::Block { .. }
+                    | ExprKind::If { .. }
+                    | ExprKind::Match { .. }
+                    | ExprKind::Lambda { .. }
+                    | ExprKind::And { .. }
+                    | ExprKind::Or { .. }
+                    | ExprKind::Try { .. }
+                    | ExprKind::Forall(_)
+                    | ExprKind::Old(_)
+                    | ExprKind::Loop { .. }
+                    | ExprKind::Continue { .. }
+                    | ExprKind::Closure { .. }
+                    | ExprKind::Prim { .. }
+                    | ExprKind::Unary { .. }
+                    | ExprKind::Template { .. }
+                    | ExprKind::CtxLit { .. }
+                    | ExprKind::CtxGet { .. }
+                    | ExprKind::CtxCall { .. }
+                    | ExprKind::Intrinsic { .. }
+                    | ExprKind::Error => false,
+                };
                 let base_t = self.verify_expr(base, subst, ps);
                 if let Some((fid, fc)) = self.active_ensures.clone() {
                     let mut early_ps = ps.clone();
+                    if err_uses_pre_crash {
+                        early_ps.crash = pre_crash;
+                    }
                     let early_ret = match kind {
                         typed::OptionOrResult::Option => {
                             let none = self.app(
@@ -4473,6 +5059,12 @@ impl<'a> FnVerifier<'a> {
                 let _ = self.verify_expr(base, subst, ps);
                 self.fresh_var()
             }
+            ExprKind::CtxCall { .. } => {
+                for _ in self.checked.fs_module.iter() {
+                    ps.crash.mark_unknown_dirty();
+                }
+                self.fresh_var()
+            }
             ExprKind::Float(_)
             | ExprKind::FuncRef(_)
             | ExprKind::CallFunc { .. }
@@ -4481,28 +5073,7 @@ impl<'a> FnVerifier<'a> {
             | ExprKind::Loop { .. }
             | ExprKind::Continue { .. }
             | ExprKind::Closure { .. }
-            | ExprKind::CtxCall { .. }
             | ExprKind::Error => self.fresh_var(),
-        }
-    }
-
-    fn contains_float(&self, ty: &Ty) -> bool {
-        match ty.kind() {
-            TyKind::Con(con, args) => {
-                matches!(
-                    self.checked.tables.tycon(*con).def,
-                    TyDef::Prim(p) if p.is_float()
-                ) || args.iter().any(|a| self.contains_float(a))
-            }
-            TyKind::Array(elem) => self.contains_float(elem),
-            TyKind::Tuple(elems) => elems.iter().any(|e| self.contains_float(e)),
-            TyKind::Var(_)
-            | TyKind::Param(_)
-            | TyKind::Fn(..)
-            | TyKind::Unit
-            | TyKind::Ctx(..)
-            | TyKind::SelfTy
-            | TyKind::Error => false,
         }
     }
 
@@ -4532,6 +5103,8 @@ impl<'a> FnVerifier<'a> {
                         .is_some();
                 if non_zero && no_min_neg1 {
                     self.out.safe_divs.insert(span);
+                } else {
+                    self.unsafe_divs.insert(span);
                 }
                 if op == PrimOp::Div {
                     let res = Term::tdiv(lt.clone(), rt.clone());
@@ -4670,8 +5243,11 @@ impl<'a> FnVerifier<'a> {
                     let mut arm_sub = subst.clone();
                     self.assume_pattern(&arm.pattern, &scrut_t, &mut arm_sub, &mut arm_ps);
                     if let Some(g) = &arm.guard {
-                        let _ = self.verify_expr(g, &mut arm_sub, &mut arm_ps);
-                        self.assume_bool(g, true, &arm_sub, &mut arm_ps);
+                        for () in (!arm_ps.state.is_unreachable()).then_some(()).into_iter() {
+                            let _ = self.verify_expr(g, &mut arm_sub, &mut arm_ps);
+                            ps.crash = ps.crash.join(&arm_ps.crash);
+                            self.assume_bool(g, true, &arm_sub, &mut arm_ps);
+                        }
                     }
                     if arm_ps.state.is_unreachable() {
                         continue;
@@ -4757,8 +5333,12 @@ impl<'a> FnVerifier<'a> {
                             let mut arm_sub = subst.clone();
                             self.assume_pattern(&arm.pattern, &scrut_t, &mut arm_sub, &mut arm_ps);
                             if let Some(g) = &arm.guard {
-                                let _ = self.verify_expr(g, &mut arm_sub, &mut arm_ps);
-                                self.assume_bool(g, true, &arm_sub, &mut arm_ps);
+                                for () in (!arm_ps.state.is_unreachable()).then_some(()).into_iter()
+                                {
+                                    let _ = self.verify_expr(g, &mut arm_sub, &mut arm_ps);
+                                    ps.crash = ps.crash.join(&arm_ps.crash);
+                                    self.assume_bool(g, true, &arm_sub, &mut arm_ps);
+                                }
                             }
                             if arm_ps.state.is_unreachable() {
                                 continue;
@@ -4876,10 +5456,18 @@ impl<'a> FnVerifier<'a> {
         }
     }
 
-    fn apply_fs_op(&self, op: FsOp, arg_terms: &[Term], res: &Term, ps: &mut PathState) {
+    fn apply_fs_op(&mut self, op: FsOp, arg_terms: &[Term], res: &Term, ps: &mut PathState) {
         match op {
             FsOp::WriteArg(idx) => {
                 for path_t in arg_terms.iter().skip(idx).take(1) {
+                    ps.crash.mark_dirty(path_t.clone(), &ps.state);
+                }
+            }
+            FsOp::RenameArgs(src_idx, dst_idx) => {
+                for path_t in arg_terms.iter().skip(src_idx).take(1) {
+                    ps.crash.mark_dirty(path_t.clone(), &ps.state);
+                }
+                for path_t in arg_terms.iter().skip(dst_idx).take(1) {
                     ps.crash.mark_dirty(path_t.clone(), &ps.state);
                 }
             }
@@ -4891,7 +5479,20 @@ impl<'a> FnVerifier<'a> {
                     ps.crash.record_sync(res.clone(), path_t.clone());
                 }
             }
-            FsOp::AtomicDurable => {}
+            FsOp::WriteAtomic(idx) => {
+                // `core/fs.writeAtomic` only syncs the parent directory when
+                // `path.parent()` is `.Some(dir)`; bare filenames return `.Ok(())`
+                // without syncing `.`, so require `path.parent()` to be proved `.Some(_)`
+                // (or an explicit subsequent sync on `path`).
+                for path_t in arg_terms.iter().skip(idx).take(1) {
+                    let parent_t = self.app(AppKey::PathParent, vec![path_t.clone()]);
+                    let parent_is_some =
+                        matches!(self.known_option_payload(&parent_t, ps), Some(Some(_)));
+                    if !parent_is_some {
+                        ps.crash.mark_dirty(path_t.clone(), &ps.state);
+                    }
+                }
+            }
         }
     }
 
@@ -4955,6 +5556,9 @@ impl<'a> FnVerifier<'a> {
                     self.summarize_expr(&body.expr, fid, &mut st, &mut dirty_on_err, visiting);
 
                 let mut summary = CrashSummary::default();
+                summary
+                    .may_dirty_on_err
+                    .extend(dirty_on_err.iter().copied());
                 summary.may_dirty_on_err_or_discard.extend(dirty_on_err);
                 summary
                     .may_dirty_on_err_or_discard
@@ -4987,13 +5591,25 @@ impl<'a> FnVerifier<'a> {
         dirty_on_err: &mut HashSet<SummaryTarget>,
     ) -> SummaryVal {
         match op {
-            FsOp::WriteArg(idx) => {
+            FsOp::WriteArg(idx) | FsOp::WriteAtomic(idx) => {
+                // Any ALREADY dirty path before this write may be left torn if this write fails.
+                dirty_on_err.extend(st.dirty.iter().copied());
                 let target = match arg_vals.get(idx) {
                     Some(SummaryVal::Param(p)) => SummaryTarget::Param(*p),
                     _ => SummaryTarget::Unknown,
                 };
                 st.mark_dirty(target);
-                dirty_on_err.insert(target);
+                SummaryVal::Other
+            }
+            FsOp::RenameArgs(src_idx, dst_idx) => {
+                dirty_on_err.extend(st.dirty.iter().copied());
+                for idx in [src_idx, dst_idx] {
+                    let target = match arg_vals.get(idx) {
+                        Some(SummaryVal::Param(p)) => SummaryTarget::Param(*p),
+                        _ => SummaryTarget::Unknown,
+                    };
+                    st.mark_dirty(target);
+                }
                 SummaryVal::Other
             }
             FsOp::WriteUnknown => {
@@ -5005,7 +5621,6 @@ impl<'a> FnVerifier<'a> {
                 Some(SummaryVal::Param(p)) => SummaryVal::SyncResult(*p),
                 _ => SummaryVal::Other,
             },
-            FsOp::AtomicDurable => SummaryVal::Other,
         }
     }
 
@@ -5067,6 +5682,7 @@ impl<'a> FnVerifier<'a> {
                     }
                     if let Some(g) = &arm.guard {
                         let _ = self.summarize_expr(g, cur_fn, &mut arm_st, dirty_on_err, visiting);
+                        *st = st.join(&arm_st);
                     }
                     let arm_v =
                         self.summarize_expr(&arm.body, cur_fn, &mut arm_st, dirty_on_err, visiting);
@@ -5150,15 +5766,36 @@ impl<'a> FnVerifier<'a> {
                 if let Some(op) = self.fs_write_trait_op(*trait_id, *method) {
                     return Self::summarize_fs_op(op, &arg_vals, st, dirty_on_err);
                 }
+                for () in (self.checked.fs_module.is_some() & (*trait_id != TraitId::ALLOCATOR))
+                    .then_some(())
+                    .into_iter()
+                {
+                    let generics = self.checked.tables.fn_info(cur_fn).generics.clone();
+                    let trait_is_eff = self.checked.tables.trait_(*trait_id).is_effect;
+                    let arg_may_write = args.iter().any(|a| {
+                        self.checked.tables.is_effect_carrying(&a.ty, &generics)
+                            | self.checked.tables.may_carry_effect(&a.ty, &generics)
+                    });
+                    for () in (trait_is_eff | arg_may_write).then_some(()).into_iter() {
+                        st.mark_dirty(SummaryTarget::Unknown);
+                        dirty_on_err.insert(SummaryTarget::Unknown);
+                    }
+                }
                 SummaryVal::Other
             }
             ExprKind::CallValue { callee, args } => {
-                let _ = self.summarize_expr(callee, cur_fn, st, dirty_on_err, visiting);
+                let callee_v = self.summarize_expr(callee, cur_fn, st, dirty_on_err, visiting);
                 let generics = self.checked.tables.fn_info(cur_fn).generics.clone();
-                let mut may_write = false;
+                let mut may_write = (callee_v == SummaryVal::DirtyClosure)
+                    | self
+                        .checked
+                        .tables
+                        .is_effect_carrying(&callee.ty, &generics)
+                    | self.checked.tables.may_carry_effect(&callee.ty, &generics);
                 for a in args {
                     let _ = self.summarize_expr(a, cur_fn, st, dirty_on_err, visiting);
-                    may_write |= self.checked.tables.is_effect_carrying(&a.ty, &generics);
+                    may_write |= self.checked.tables.is_effect_carrying(&a.ty, &generics)
+                        | self.checked.tables.may_carry_effect(&a.ty, &generics);
                 }
                 if may_write {
                     st.mark_dirty(SummaryTarget::Unknown);
@@ -5216,6 +5853,23 @@ impl<'a> FnVerifier<'a> {
                 }
                 SummaryVal::Other
             }
+            ExprKind::Lambda { body, .. } => {
+                let mut l_st = SummaryState::default();
+                let mut l_err = HashSet::new();
+                let _ = self.summarize_expr(body, cur_fn, &mut l_st, &mut l_err, visiting);
+                let has_dirty = (!l_st.dirty.is_empty()) | (!l_err.is_empty());
+                [SummaryVal::Other, SummaryVal::DirtyClosure]
+                    .get(usize::from(has_dirty))
+                    .copied()
+                    .unwrap_or(SummaryVal::Other)
+            }
+            ExprKind::CtxCall { .. } => {
+                for _ in self.checked.fs_module.iter() {
+                    st.mark_dirty(SummaryTarget::Unknown);
+                    dirty_on_err.insert(SummaryTarget::Unknown);
+                }
+                SummaryVal::Other
+            }
             ExprKind::Int(..)
             | ExprKind::Float(_)
             | ExprKind::Str(_)
@@ -5226,14 +5880,12 @@ impl<'a> FnVerifier<'a> {
             | ExprKind::FnRef(_)
             | ExprKind::FuncRef(_)
             | ExprKind::CallFunc { .. }
-            | ExprKind::Lambda { .. }
             | ExprKind::Forall(_)
             | ExprKind::Old(_)
             | ExprKind::Loop { .. }
             | ExprKind::Continue { .. }
             | ExprKind::Closure { .. }
             | ExprKind::CtxGet { .. }
-            | ExprKind::CtxCall { .. }
             | ExprKind::Error => SummaryVal::Other,
         }
     }
@@ -5257,11 +5909,14 @@ impl<'a> FnVerifier<'a> {
     ) {
         self.name_term(result_term, "return".to_string());
         let mut csub = HashMap::new();
+        let mut old_sub = HashMap::new();
         for (cl, pt) in fc.params.iter().zip(self.param_terms.iter()) {
             csub.insert(*cl, pt.clone());
+            old_sub.insert(*cl, pt.clone());
         }
         csub.extend(fc.ret_local.map(|rl| (rl, result_term.clone())));
         let saved = self.contract_locals.replace(fc.locals.clone());
+        let saved_old = self.old_subst.replace(old_sub);
         for ens in &fc.ensures {
             if !self.prove_bool_expr(&ens.expr, &csub, ps) {
                 let fname = self.checked.tables.fn_info(fid).name.clone();
@@ -5284,14 +5939,24 @@ impl<'a> FnVerifier<'a> {
             } else {
                 buri_kernel::verify_core::CrashReturnKind::ResultOkOrUnknown
             };
-            let mut crash_for_ok = ps.crash.clone();
-            if ret_kind == buri_kernel::verify_core::CrashReturnKind::ResultOkOrUnknown {
-                crash_for_ok.discharge_sync_ok(result_term, &ps.state);
-            }
+            let (dirty_count, unknown_dirty) = match ret_kind {
+                buri_kernel::verify_core::CrashReturnKind::ResultErr => (
+                    ps.crash.unattempted_dirty_count(&ps.state),
+                    ps.crash.unknown_dirty,
+                ),
+                buri_kernel::verify_core::CrashReturnKind::NonResult
+                | buri_kernel::verify_core::CrashReturnKind::ResultOkOrUnknown => {
+                    let mut crash_for_ok = ps.crash.clone();
+                    if ret_kind == buri_kernel::verify_core::CrashReturnKind::ResultOkOrUnknown {
+                        crash_for_ok.discharge_sync_ok(result_term, &ps.state);
+                    }
+                    (crash_for_ok.dirty.len(), crash_for_ok.unknown_dirty)
+                }
+            };
             let durable_ok = buri_kernel::verify_core::crash_return_durable_ok(
                 ret_kind,
-                crash_for_ok.dirty.len(),
-                crash_for_ok.unknown_dirty,
+                dirty_count,
+                unknown_dirty,
             );
             if !durable_ok || !self.prove_bool_expr(&oc.expr, &csub, ps) {
                 let fname = self.checked.tables.fn_info(fid).name.clone();
@@ -5305,11 +5970,132 @@ impl<'a> FnVerifier<'a> {
                 self.fail(oc.span, msg, &ps.state, Some(result_term));
             }
         }
+        self.old_subst = saved_old;
         self.contract_locals = saved;
 
-        if let Some((con, prev, invs)) = self.active_transition.clone() {
-            let sname = self.checked.tables.tycon(con).name.clone();
-            self.check_struct_transitions(&invs, &prev, result_term, ps, &sname);
+        for tr_info in self.active_transitions.clone() {
+            let sname = self.checked.tables.tycon(tr_info.con).name.clone();
+            match tr_info.extract {
+                RetStructExtract::Direct => {
+                    self.check_struct_transitions_any(
+                        &tr_info.invs,
+                        &tr_info.prev_terms,
+                        result_term,
+                        ps,
+                        &sname,
+                    );
+                }
+                RetStructExtract::ResultOk => {
+                    if !self.return_is_proved_err(result_term, ps) {
+                        let known_ok = ps
+                            .enum_tags
+                            .iter()
+                            .find(|(t, (con, var, _))| {
+                                (*con == TyConId::RESULT)
+                                    & (*var == VariantId::OK)
+                                    & ps.state
+                                        .prove(&Fact::Eq((*t).clone(), result_term.clone()))
+                                        .is_some()
+                            })
+                            .and_then(|(_, (_, _, payloads))| payloads.first().cloned());
+                        match known_ok {
+                            Some(ok_val) => {
+                                self.check_struct_transitions_any(
+                                    &tr_info.invs,
+                                    &tr_info.prev_terms,
+                                    &ok_val,
+                                    ps,
+                                    &sname,
+                                );
+                            }
+                            None => {
+                                let mut ok_ps = ps.clone();
+                                let ok_val = self.fresh_var();
+                                self.assume_enum_ctor(
+                                    TyConId::RESULT,
+                                    VariantId::OK,
+                                    result_term,
+                                    std::slice::from_ref(&ok_val),
+                                    &mut ok_ps,
+                                );
+                                for () in (!ok_ps.state.is_unreachable()).then_some(()).into_iter()
+                                {
+                                    self.check_struct_transitions_any(
+                                        &tr_info.invs,
+                                        &tr_info.prev_terms,
+                                        &ok_val,
+                                        &mut ok_ps,
+                                        &sname,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                RetStructExtract::OptionSome => match self.known_option_payload(result_term, ps) {
+                    Some(None) => {}
+                    Some(Some(some_val)) => {
+                        self.check_struct_transitions_any(
+                            &tr_info.invs,
+                            &tr_info.prev_terms,
+                            &some_val,
+                            ps,
+                            &sname,
+                        );
+                    }
+                    None => {
+                        let mut some_ps = ps.clone();
+                        let some_val = self.fresh_var();
+                        self.assume_enum_ctor(
+                            TyConId::OPTION,
+                            VariantId::SOME,
+                            result_term,
+                            std::slice::from_ref(&some_val),
+                            &mut some_ps,
+                        );
+                        for () in (!some_ps.state.is_unreachable()).then_some(()).into_iter() {
+                            self.check_struct_transitions_any(
+                                &tr_info.invs,
+                                &tr_info.prev_terms,
+                                &some_val,
+                                &mut some_ps,
+                                &sname,
+                            );
+                        }
+                    }
+                },
+                RetStructExtract::TupleElem(idx) => {
+                    let elem_val = match result_term {
+                        Term::App(cid, args) => {
+                            let is_ctor = *cid == self.app_id(AppKey::TupleCtor(args.len() as u32));
+                            is_ctor
+                                .then(|| args.get(idx).cloned())
+                                .flatten()
+                                .unwrap_or_else(|| {
+                                    self.app(
+                                        AppKey::TupleIndex(idx as u32),
+                                        vec![result_term.clone()],
+                                    )
+                                })
+                        }
+                        Term::Const(_)
+                        | Term::Var(_)
+                        | Term::Add(..)
+                        | Term::Sub(..)
+                        | Term::Mul(..)
+                        | Term::TDiv(..) => {
+                            self.app(AppKey::TupleIndex(idx as u32), vec![result_term.clone()])
+                        }
+                    };
+                    self.check_struct_transitions_any(
+                        &tr_info.invs,
+                        &tr_info.prev_terms,
+                        &elem_val,
+                        ps,
+                        &sname,
+                    );
+                }
+            }
         }
         for (container_con, field_id, val_con, val_invs, prev_container) in
             self.nested_map_transitions.clone()
@@ -5323,6 +6109,41 @@ impl<'a> FnVerifier<'a> {
                 result_term,
                 ps,
             );
+        }
+    }
+
+    fn check_struct_transitions_any(
+        &mut self,
+        invs: &typed::StructInvariants,
+        prev_terms: &[Term],
+        new_val: &Term,
+        ps: &mut PathState,
+        context: &str,
+    ) {
+        if let [single] = prev_terms {
+            self.check_struct_transitions(invs, single, new_val, ps, context);
+            return;
+        }
+        let mut sub = HashMap::new();
+        sub.insert(invs.self_local, new_val.clone());
+        let saved_locals = self.contract_locals.replace(invs.locals.clone());
+        let any_ok = prev_terms.iter().any(|old_val| {
+            let mut old_sub = HashMap::new();
+            old_sub.insert(invs.self_local, old_val.clone());
+            let saved_old = self.old_subst.replace(old_sub);
+            let mut probe_ps = ps.clone();
+            let ok = invs
+                .transitions
+                .iter()
+                .all(|tr| self.prove_bool_expr(&tr.expr, &sub, &mut probe_ps));
+            self.old_subst = saved_old;
+            ok
+        });
+        self.contract_locals = saved_locals;
+        if !any_ok {
+            for first_prev in prev_terms.first().into_iter() {
+                self.check_struct_transitions(invs, first_prev, new_val, ps, context);
+            }
         }
     }
 
@@ -5430,7 +6251,12 @@ impl<'a> FnVerifier<'a> {
                     .find_map(|eq| ps.map_defs.get(&eq).cloned())
             });
             match def {
-                Some(MapDef::Insert { base, key, value }) => {
+                Some(MapDef::Insert {
+                    base,
+                    key,
+                    value,
+                    structural_eq: _,
+                }) => {
                     if seen_keys.insert(key.clone()) {
                         inserts.push((key, value));
                     }
@@ -5491,6 +6317,7 @@ impl<'a> FnVerifier<'a> {
         state: &State,
     ) {
         let Some((min_v, max_v)) = sym_eval::int_prim_range(prim) else {
+            self.may_overflow.insert(span);
             return;
         };
         let ok_lo = state
@@ -5501,6 +6328,8 @@ impl<'a> FnVerifier<'a> {
             .is_some();
         if ok_lo && ok_hi {
             self.out.no_overflow.insert(span);
+        } else {
+            self.may_overflow.insert(span);
         }
     }
 
@@ -5962,7 +6791,8 @@ pub fn verify_fn(
         );
     }
 
-    // Bind function parameters and assume struct invariants & non-negative lengths.
+    // Bind function parameters and assume struct invariants, integer width bounds,
+    // & non-negative lengths.
     for &p in &body.params {
         let pt = v.fresh_var();
         let pinfo = body.locals.get(p);
@@ -5972,9 +6802,17 @@ pub fn verify_fn(
         v.param_tys.push(pty);
         subst.insert(p, pt.clone());
         v.assume_struct_invariants(&pty, &pt, &mut ps);
+        if let Some((min_v, max_v)) =
+            sym_eval::int_prim_of(checked, &pty).and_then(sym_eval::int_prim_range)
+        {
+            ps.state.assume(Fact::Le(Term::Const(min_v), pt.clone()));
+            ps.state.assume(Fact::Le(pt.clone(), Term::Const(max_v)));
+        }
         if sym_eval::is_list_or_str(checked, &pty) {
             let len = v.app(AppKey::ArrayLen, vec![pt]);
-            ps.state.assume(Fact::Le(Term::Const(0), len));
+            ps.state.assume(Fact::Le(Term::Const(0), len.clone()));
+            ps.state
+                .assume(Fact::Le(len, Term::Const(i64::MAX as i128)));
         }
     }
 
@@ -6000,6 +6838,9 @@ pub fn verify_fn(
             for req in &fc.requires {
                 v.assume_bool(&req.expr, true, &csub, &mut ps);
             }
+            if !fc.requires.is_empty() {
+                v.assumptions.insert(format!("requires:{}", fn_info.name));
+            }
             if let Some(first_req) = fc.requires.first() {
                 if ps.state.is_contradictory() || crate::smt::is_linear_unsat(&ps.state.env) {
                     let fname = checked.tables.fn_info(fid).name.clone();
@@ -6014,44 +6855,100 @@ pub fn verify_fn(
         }
     }
 
-    // Detect direct struct `transition` obligations and nested `Map<K, V>`
-    // container fields whose values carry `transition` clauses.
+    // Detect direct or wrapped (`Result<S, E>`, `Option<S>`, `(..., S, ...)`)
+    // struct `transition` obligations and nested `Map<K, V>` container fields
+    // whose values carry `transition` clauses.
     let ret_ty = fn_info.ret;
-    if let TyKind::Con(ret_con, _) = ret_ty.kind() {
+    let mut ret_structs: Vec<(TyConId, RetStructExtract)> = Vec::new();
+    match ret_ty.kind() {
+        TyKind::Con(ret_con, args) => {
+            if *ret_con == TyConId::RESULT {
+                for ok_ty in args.first().into_iter() {
+                    if let TyKind::Con(ok_con, _) = ok_ty.kind() {
+                        ret_structs.push((*ok_con, RetStructExtract::ResultOk));
+                    }
+                }
+            } else if *ret_con == TyConId::OPTION {
+                for some_ty in args.first().into_iter() {
+                    match some_ty.kind() {
+                        TyKind::Con(some_con, _) => {
+                            ret_structs.push((*some_con, RetStructExtract::OptionSome));
+                        }
+                        TyKind::Var(_)
+                        | TyKind::Param(_)
+                        | TyKind::Array(_)
+                        | TyKind::Tuple(_)
+                        | TyKind::Fn(..)
+                        | TyKind::Unit
+                        | TyKind::Ctx(..)
+                        | TyKind::SelfTy
+                        | TyKind::Error => {}
+                    }
+                }
+            } else {
+                ret_structs.push((*ret_con, RetStructExtract::Direct));
+            }
+        }
+        TyKind::Tuple(elems) => {
+            for (idx, elem_ty) in elems.iter().enumerate() {
+                if let TyKind::Con(elem_con, _) = elem_ty.kind() {
+                    ret_structs.push((*elem_con, RetStructExtract::TupleElem(idx)));
+                }
+            }
+        }
+        TyKind::Var(_)
+        | TyKind::Param(_)
+        | TyKind::Array(_)
+        | TyKind::Fn(..)
+        | TyKind::Unit
+        | TyKind::Ctx(..)
+        | TyKind::SelfTy
+        | TyKind::Error => {}
+    }
+
+    for (ret_con, extract) in ret_structs {
         let matching_params: Vec<Term> = v
             .param_terms
             .iter()
             .zip(v.param_tys.iter())
-            .filter(|(_, pty)| matches!(pty.kind(), TyKind::Con(pc, _) if pc == ret_con))
+            .filter(|(_, pty)| matches!(pty.kind(), TyKind::Con(pc, _) if *pc == ret_con))
             .map(|(pt, _)| pt.clone())
             .collect();
-        if let [prev_term] = matching_params.as_slice() {
+        if !matching_params.is_empty() {
             if let Some(invs) = checked
                 .struct_invariants
-                .get(ret_con)
+                .get(&ret_con)
                 .filter(|invs| !invs.transitions.is_empty())
             {
-                v.active_transition =
-                    Some((*ret_con, prev_term.clone(), std::sync::Arc::clone(invs)));
+                v.active_transitions.push(ActiveTransition {
+                    con: ret_con,
+                    extract,
+                    prev_terms: matching_params.clone(),
+                    invs: std::sync::Arc::clone(invs),
+                });
             }
-            if let TyDef::Struct { fields, .. } = &checked.tables.tycon(*ret_con).def {
-                for (i, fdef) in fields.iter().enumerate() {
-                    let fid_idx = FieldId::declared(i);
-                    if let TyKind::Con(mc, [_, vt]) = fdef.ty.kind() {
-                        if checked.map_module == Some(checked.tables.tycon(*mc).module) {
-                            if let TyKind::Con(vc, _) = vt.kind() {
-                                if let Some(val_invs) = checked
-                                    .struct_invariants
-                                    .get(vc)
-                                    .filter(|invs| !invs.transitions.is_empty())
-                                {
-                                    v.nested_map_transitions.push((
-                                        *ret_con,
-                                        fid_idx,
-                                        *vc,
-                                        std::sync::Arc::clone(val_invs),
-                                        prev_term.clone(),
-                                    ));
+            if extract == RetStructExtract::Direct {
+                if let [prev_term] = matching_params.as_slice() {
+                    if let TyDef::Struct { fields, .. } = &checked.tables.tycon(ret_con).def {
+                        for (i, fdef) in fields.iter().enumerate() {
+                            let fid_idx = FieldId::declared(i);
+                            if let TyKind::Con(mc, [_, vt]) = fdef.ty.kind() {
+                                if checked.map_module == Some(checked.tables.tycon(*mc).module) {
+                                    if let TyKind::Con(vc, _) = vt.kind() {
+                                        if let Some(val_invs) = checked
+                                            .struct_invariants
+                                            .get(vc)
+                                            .filter(|invs| !invs.transitions.is_empty())
+                                        {
+                                            v.nested_map_transitions.push((
+                                                ret_con,
+                                                fid_idx,
+                                                *vc,
+                                                std::sync::Arc::clone(val_invs),
+                                                prev_term.clone(),
+                                            ));
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -6066,7 +6963,7 @@ pub fn verify_fn(
     let needs_return_check = contracts
         .as_ref()
         .is_some_and(|fc| !fc.ensures.is_empty() || !fc.on_crash.is_empty())
-        || v.active_transition.is_some()
+        || !v.active_transitions.is_empty()
         || !v.nested_map_transitions.is_empty();
     if needs_return_check {
         let fc = contracts
@@ -6077,7 +6974,9 @@ pub fn verify_fn(
     } else {
         let _ = v.verify_expr(&body.expr, &mut subst, &mut ps);
     }
+    v.finalize_verified_spans();
 
+    let fn_assumptions: Vec<String> = v.assumptions.iter().cloned().collect();
     let mut obligations = Vec::new();
     let item = fn_info.name.clone();
     let mut consumed_diag = vec![false; v.diags.len()];
@@ -6100,8 +6999,8 @@ pub fn verify_fn(
         }
         (matched, ce)
     };
-    if let Some((_, _, invs)) = &v.active_transition {
-        for (idx, tr) in invs.transitions.iter().enumerate() {
+    for tr_info in &v.active_transitions {
+        for (idx, tr) in tr_info.invs.transitions.iter().enumerate() {
             let tr_span = tr.span;
             let (failed, ce) = consume_matching(&|d| d.span == tr_span);
             obligations.push(crate::report::ObligationRecord {
@@ -6117,6 +7016,7 @@ pub fn verify_fn(
                 executability: classify_executability(checked, &tr.expr),
                 span: tr.span,
                 counterexample: failed.then_some(ce).flatten(),
+                assumptions: fn_assumptions.clone(),
             });
         }
     }
@@ -6141,6 +7041,7 @@ pub fn verify_fn(
                 executability: classify_executability(checked, &ens.expr),
                 span: ens.span,
                 counterexample: failed.then_some(ce).flatten(),
+                assumptions: fn_assumptions.clone(),
             });
         }
         for (idx, oc) in fc.on_crash.iter().enumerate() {
@@ -6163,6 +7064,7 @@ pub fn verify_fn(
                 executability: classify_executability(checked, &oc.expr),
                 span: oc.span,
                 counterexample: failed.then_some(ce).flatten(),
+                assumptions: fn_assumptions.clone(),
             });
         }
         if let Some(rec) = &fc.recurses {
@@ -6181,6 +7083,7 @@ pub fn verify_fn(
                 executability: crate::report::Executability::Executable,
                 span: rec.span,
                 counterexample: failed.then_some(ce).flatten(),
+                assumptions: fn_assumptions.clone(),
             });
         }
     }
@@ -6203,6 +7106,7 @@ pub fn verify_fn(
             executability: crate::report::Executability::Executable,
             span: d.span,
             counterexample: v.diag_counterexamples.get(i).cloned().flatten(),
+            assumptions: fn_assumptions.clone(),
         });
     }
     if obligations.is_empty() {
@@ -6215,10 +7119,33 @@ pub fn verify_fn(
             executability: crate::report::Executability::Executable,
             span: fn_info.span,
             counterexample: None,
+            assumptions: fn_assumptions,
         });
     }
 
     (v.out, v.diags, obligations, v.unfolded_fns)
+}
+
+fn is_irrefutable_pat(pat: &typed::Pattern) -> bool {
+    match &pat.kind {
+        PatKind::Wild | PatKind::Unit => true,
+        PatKind::Bind { sub: None, .. } => true,
+        PatKind::Bind {
+            sub: Some(inner), ..
+        } => is_irrefutable_pat(inner),
+        PatKind::Tuple(elems) => elems.iter().all(is_irrefutable_pat),
+        PatKind::Struct { fields, .. } => fields.iter().all(|f| is_irrefutable_pat(&f.pattern)),
+        PatKind::Int(..)
+        | PatKind::Float(_)
+        | PatKind::Number { .. }
+        | PatKind::Str(_)
+        | PatKind::Char(_)
+        | PatKind::Bool(_)
+        | PatKind::Variant { .. }
+        | PatKind::Array { .. }
+        | PatKind::Or(_)
+        | PatKind::Error => false,
+    }
 }
 
 fn combine_dnf(lhs: &[Vec<Fact>], rhs: &[Vec<Fact>]) -> Vec<Vec<Fact>> {
@@ -6246,5 +7173,6 @@ pub fn verify_const(
     let mut ps = PathState::new();
     let mut subst: HashMap<LocalId, Term> = HashMap::new();
     let _ = v.verify_expr(expr, &mut subst, &mut ps);
+    v.finalize_verified_spans();
     (v.out, v.diags)
 }

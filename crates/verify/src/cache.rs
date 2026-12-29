@@ -650,6 +650,15 @@ fn format_obligation(ob: &ObligationRecord, out: &mut String) {
         hex_encode(&ob.item),
         hex_encode(&ob.label),
     );
+    if !ob.assumptions.is_empty() {
+        out.push('\t');
+        for (i, a) in ob.assumptions.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&hex_encode(a));
+        }
+    }
 }
 
 fn parse_obligation(line: &str) -> Option<ObligationRecord> {
@@ -671,10 +680,13 @@ fn parse_obligation(line: &str) -> Option<ObligationRecord> {
     let end: u32 = parts.next()?.parse().ok()?;
     let item = hex_decode(parts.next()?)?;
     let label = hex_decode(parts.next()?)?;
-    if parts.next().is_some() {
-        return None;
+    let mut assumptions = Vec::new();
+    if let Some(raw_assumptions) = parts.next() {
+        for part in raw_assumptions.split(',') {
+            assumptions.push(hex_decode(part)?);
+        }
     }
-    Some(ObligationRecord {
+    parts.next().is_none().then_some(ObligationRecord {
         item,
         kind,
         label,
@@ -687,6 +699,7 @@ fn parse_obligation(line: &str) -> Option<ObligationRecord> {
             end,
         },
         counterexample: None,
+        assumptions,
     })
 }
 
@@ -832,6 +845,10 @@ mod tests {
                 end: 99,
             },
             counterexample: None,
+            assumptions: vec![
+                "requires:step".to_string(),
+                "struct_invariant:S".to_string(),
+            ],
         };
         let mut encoded = String::new();
         format_obligation(&ob, &mut encoded);
@@ -844,6 +861,7 @@ mod tests {
         assert_eq!(decoded.executability, ob.executability);
         assert_eq!(decoded.span, ob.span);
         assert_eq!(decoded.counterexample, None);
+        assert_eq!(decoded.assumptions, ob.assumptions);
     }
 
     #[test]

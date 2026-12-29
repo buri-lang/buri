@@ -199,6 +199,7 @@ fn verify_items(
                 executability: report::Executability::ProofOnly,
                 span: d.span,
                 counterexample: None,
+                assumptions: Vec::new(),
             });
         }
         diags.items.extend(ref_diags);

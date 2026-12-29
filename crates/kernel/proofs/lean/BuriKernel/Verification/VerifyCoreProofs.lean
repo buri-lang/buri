@@ -686,19 +686,15 @@ theorem crash_sync_discharges_path_sound
   cases sync_succeeded <;> cases written_after_sync <;> rfl
 
 /-- **Theorem 22 (`crash_return_durable_ok_sound`)**:
-    On any non-`Result` or potentially-`.Ok` return, `crash_return_durable_ok`
-    accepts if and only if the crash state is completely clean; proved `.Err` returns pass. -/
+    On every return kind (including `.Err` after unattempted dirty writes),
+    `crash_return_durable_ok` accepts if and only if the crash state has zero
+    unexcused dirty paths and no unknown dirty writes. -/
 theorem crash_return_durable_ok_sound
     (ret_kind : CrashReturnKind) (known_dirty : Std.Usize) (unknown_dirty : Bool) :
     crash_return_durable_ok ret_kind known_dirty unknown_dirty =
-      ok (match ret_kind with
-        | .ResultErr => true
-        | .NonResult | .ResultOkOrUnknown =>
-          decide (known_dirty.val = 0) && !unknown_dirty) := by
-  cases ret_kind
-  · unfold crash_return_durable_ok; exact crash_state_is_clean_iff known_dirty unknown_dirty
-  · rfl
-  · unfold crash_return_durable_ok; exact crash_state_is_clean_iff known_dirty unknown_dirty
+      ok (decide (known_dirty.val = 0) && !unknown_dirty) := by
+  cases ret_kind <;>
+    (unfold crash_return_durable_ok; exact crash_state_is_clean_iff known_dirty unknown_dirty)
 
 /-- **Theorem 23 (`crash_summary_may_dirty_unknown_sound`)**:
     Interprocedural summary composition marks `unknown_dirty` whenever either the
@@ -787,5 +783,15 @@ theorem scc_requires_tracking_sound
     congr 1
     simp only [Bool.and_eq_true, Bool.or_eq_true, hGt, hEq, decide_eq_true_eq]
     exact hProp
+
+/-- **Theorem 30 (`span_elision_safe_sound`)**:
+    Span check elision (`safe_divs`, `no_overflow`, `unchecked_at`) is permitted
+    if and only if the check was proved on at least one reachable path and never
+    unproved on any reachable path. -/
+theorem span_elision_safe_sound
+    (proved_on_some_path unproved_on_some_path : Bool) :
+    span_elision_safe proved_on_some_path unproved_on_some_path =
+      ok (proved_on_some_path && !unproved_on_some_path) := by
+  cases proved_on_some_path <;> cases unproved_on_some_path <;> rfl
 
 end BuriKernel.Verification.VerifyCore
