@@ -16,12 +16,12 @@ use buri_diagnostics::diagnostics::{Diagnostic, Span};
 use buri_semantics::compiler::semantics::resolve::Checked;
 use buri_semantics::compiler::semantics::typed::{self, Expr, ExprKind, PatKind, PrimOp, Stmt};
 use buri_semantics::compiler::semantics::types::{
-    FieldId, FnId, LocalId, ParamRole, Prim, TraitId, Ty, TyConId, TyDef, TyKind,
+    FieldId, FnId, LocalId, ParamRole, TraitId, Ty, TyConId, TyDef, TyKind,
 };
 
 use crate::cert::{Fact, Term};
 use crate::domain::State;
-use crate::extract::{cmp_fact, has_structural_equality};
+use crate::sym_eval::{self, cmp_fact, has_structural_equality};
 
 const MAX_PATHS: usize = 64;
 const MAX_INLINE_DEPTH: usize = 8;
@@ -232,41 +232,15 @@ impl<'a> RefinementVerifier<'a> {
     }
 
     fn is_pure_or_alloc_only(&self, fid: FnId) -> bool {
-        let info = self.checked.tables.fn_info(fid);
-        let tables = &self.checked.tables;
-        !info.generics.iter().any(|g| {
-            g.bounds
-                .iter()
-                .any(|t| *t != TraitId::ALLOCATOR && tables.trait_(*t).is_effect)
-        }) && !info
-            .params
-            .iter()
-            .any(|p| tables.is_effect_carrying(&p.ty, &[]))
+        sym_eval::is_pure_or_alloc_only(self.checked, fid)
     }
 
     fn struct_con_of(&self, ty: &Ty) -> Option<TyConId> {
-        match ty.kind() {
-            TyKind::Con(con, _)
-                if matches!(self.checked.tables.tycon(*con).def, TyDef::Struct { .. }) =>
-            {
-                Some(*con)
-            }
-            TyKind::Var(_)
-            | TyKind::Param(_)
-            | TyKind::Con(..)
-            | TyKind::Array(_)
-            | TyKind::Tuple(_)
-            | TyKind::Fn(..)
-            | TyKind::Unit
-            | TyKind::Ctx(..)
-            | TyKind::SelfTy
-            | TyKind::Error => None,
-        }
+        sym_eval::struct_con_of(self.checked, ty)
     }
 
     fn is_list_or_str(&self, ty: &Ty) -> bool {
-        matches!(ty.kind(), TyKind::Array(_))
-            || matches!(ty.kind(), TyKind::Con(c, _) if matches!(self.checked.tables.tycon(*c).def, TyDef::Prim(Prim::Str)))
+        sym_eval::is_list_or_str(self.checked, ty)
     }
 
     fn assume_type_facts(
@@ -361,7 +335,8 @@ impl<'a> RefinementVerifier<'a> {
     ) -> Vec<(RefState, Term)> {
         match &expr.kind {
             ExprKind::Int(m, neg) => {
-                vec![(st, Term::Const(int_lit_i128(m.get(), *neg)))]
+                let t = sym_eval::int_lit_term(m.get(), *neg, || self.fresh_var());
+                vec![(st, t)]
             }
             ExprKind::Bool(b) => vec![(st, Term::Const(i128::from(*b)))],
             ExprKind::Str(s) => {
@@ -448,26 +423,10 @@ impl<'a> RefinementVerifier<'a> {
                 let mut out = Vec::new();
                 for (s1, lt) in self.eval_expr(lhs, subst, st, depth) {
                     for (s2, rt) in self.eval_expr(rhs, subst, s1, depth) {
-                        let t = if prim.is_integer() {
-                            match op {
-                                PrimOp::Add => Term::add(lt.clone(), rt),
-                                PrimOp::Sub => Term::sub(lt.clone(), rt),
-                                PrimOp::Mul => Term::mul(lt.clone(), rt),
-                                PrimOp::Div => Term::tdiv(lt.clone(), rt),
-                                PrimOp::Rem => self.app(SymKey::Mod, vec![lt.clone(), rt]),
-                                PrimOp::BitAnd
-                                | PrimOp::BitOr
-                                | PrimOp::BitXor
-                                | PrimOp::Eq
-                                | PrimOp::Ne
-                                | PrimOp::Lt
-                                | PrimOp::Le
-                                | PrimOp::Gt
-                                | PrimOp::Ge => self.fresh_var(),
-                            }
-                        } else {
-                            self.fresh_var()
-                        };
+                        let t = sym_eval::int_binop_term(*op, *prim, lt.clone(), rt, |l, r| {
+                            self.app(SymKey::Mod, vec![l, r])
+                        })
+                        .unwrap_or_else(|| self.fresh_var());
                         self.extend_capped(&mut out, std::iter::once((s2, t)));
                     }
                 }
@@ -476,11 +435,8 @@ impl<'a> RefinementVerifier<'a> {
             ExprKind::Unary { op, prim, arg } => {
                 let mut out = Vec::new();
                 for (s1, at) in self.eval_expr(arg, subst, st, depth) {
-                    let t = if *op == typed::UnaryOp::Neg && prim.prim().is_integer() {
-                        Term::sub(Term::Const(0), at)
-                    } else {
-                        self.fresh_var()
-                    };
+                    let t = sym_eval::int_unop_term(*op, prim.prim(), at)
+                        .unwrap_or_else(|| self.fresh_var());
                     out.push((s1, t));
                 }
                 out
@@ -756,12 +712,7 @@ impl<'a> RefinementVerifier<'a> {
             }
             (Some("at"), [arr, idx]) => {
                 let len = self.len_of(arr);
-                st.state.assume(Fact::Le(Term::Const(0), len.clone()));
-                let in_bounds = st
-                    .state
-                    .prove(&Fact::Le(Term::Const(0), idx.clone()))
-                    .is_some()
-                    && st.state.prove(&Fact::Lt(idx.clone(), len)).is_some();
+                let in_bounds = sym_eval::prove_list_at_bounds(&mut st.state, len, idx);
                 if !in_bounds && self.failed_requires.insert((call_span, callee)) {
                     self.precondition_diags.push(fail_diag(
                         call_span,
@@ -1160,9 +1111,7 @@ impl<'a> RefinementVerifier<'a> {
                 let mut out = Vec::new();
                 for (s1, lt) in self.eval_expr(lhs, subst, st, depth) {
                     for (mut s2, rt) in self.eval_expr(rhs, subst, s1, depth) {
-                        if let Some(fact) = cmp_fact(*op, *prim, lt.clone(), rt, truth) {
-                            s2.state.assume(fact);
-                        }
+                        sym_eval::assume_cmp_fact(&mut s2.state, *op, *prim, lt.clone(), rt, truth);
                         if !s2.is_unreachable() {
                             out.push(s2);
                         }
@@ -1176,13 +1125,7 @@ impl<'a> RefinementVerifier<'a> {
                     let mut out = Vec::new();
                     for (mut s1, recv) in self.eval_expr(a0, subst, st, depth) {
                         let len = self.len_of(&recv);
-                        s1.state.assume(Fact::Le(Term::Const(0), len.clone()));
-                        let fact = if truth {
-                            Fact::Eq(len, Term::Const(0))
-                        } else {
-                            Fact::Lt(Term::Const(0), len)
-                        };
-                        s1.state.assume(fact);
+                        sym_eval::assume_is_empty(&mut s1.state, len, truth);
                         if !s1.is_unreachable() {
                             out.push(s1);
                         }
@@ -1230,11 +1173,7 @@ impl<'a> RefinementVerifier<'a> {
             | ExprKind::Error => {
                 let mut out = Vec::new();
                 for (mut s1, t) in self.eval_expr(expr, subst, st, depth) {
-                    if truth {
-                        s1.state.assume(Fact::BoolTrue(t));
-                    } else {
-                        s1.state.assume(Fact::BoolFalse(t));
-                    }
+                    sym_eval::assume_bool_val(&mut s1.state, t, truth);
                     if !s1.is_unreachable() {
                         out.push(s1);
                     }
@@ -1273,8 +1212,7 @@ impl<'a> RefinementVerifier<'a> {
                 }
             }
             PatKind::Int(m, neg) => {
-                let v = int_lit_i128(m.get(), *neg);
-                st.state.assume(Fact::Eq(val.clone(), Term::Const(v)));
+                sym_eval::assume_int_lit_eq(&mut st.state, val, m.get(), *neg);
                 if st.is_unreachable() {
                     Vec::new()
                 } else {
@@ -1467,7 +1405,7 @@ impl<'a> RefinementVerifier<'a> {
                         .map(|v| {
                             v.fields
                                 .iter()
-                                .map(|f| subst_ty_params(f.ty, targs))
+                                .map(|f| sym_eval::subst_ty_params(f.ty, targs))
                                 .collect()
                         })
                         .unwrap_or_default();
@@ -1624,29 +1562,6 @@ impl<'a> RefinementVerifier<'a> {
                 .into_iter()
                 .all(|(s1, t)| s1.state.prove(&Fact::BoolTrue(t)).is_some()),
         }
-    }
-}
-
-fn subst_ty_params(ty: Ty, targs: &[Ty]) -> Ty {
-    match ty.kind() {
-        TyKind::Param(idx) => targs.get(*idx as usize).copied().unwrap_or(ty),
-        TyKind::Array(elem) => Ty::array(subst_ty_params(*elem, targs)),
-        TyKind::Tuple(elems) => Ty::tuple(elems.iter().map(|e| subst_ty_params(*e, targs))),
-        TyKind::Con(con, args) => Ty::con(*con, args.iter().map(|a| subst_ty_params(*a, targs))),
-        TyKind::Var(_)
-        | TyKind::Fn(..)
-        | TyKind::Unit
-        | TyKind::Ctx(..)
-        | TyKind::SelfTy
-        | TyKind::Error => ty,
-    }
-}
-
-fn int_lit_i128(mag: u128, neg: bool) -> i128 {
-    if neg {
-        0i128.wrapping_sub(mag as i128)
-    } else {
-        mag as i128
     }
 }
 

@@ -19,6 +19,7 @@ use buri_syntax::parsing::tree::RecurseDir;
 use crate::cert::{self, Fact, Term};
 use crate::cycles::LemmaCycles;
 use crate::domain::State;
+use crate::sym_eval::{self, cmp_fact, has_structural_equality};
 use crate::VerifiedFn;
 
 /// Synthetic pure function symbol tags for `Term::App(sym, args)`.
@@ -445,20 +446,8 @@ impl<'a> FnVerifier<'a> {
         }
     }
 
-    /// True when calling `fid` is observationally pure (no non-`Allocator`
-    /// effect bounds and no concrete effect-carrying parameters), so two calls
-    /// with identical pure arguments produce identical values.
     fn is_pure_or_alloc_only(&self, fid: FnId) -> bool {
-        let info = self.checked.tables.fn_info(fid);
-        let tables = &self.checked.tables;
-        !info.generics.iter().any(|g| {
-            g.bounds
-                .iter()
-                .any(|t| *t != TraitId::ALLOCATOR && tables.trait_(*t).is_effect)
-        }) && !info
-            .params
-            .iter()
-            .any(|p| tables.is_effect_carrying(&p.ty, &[]))
+        sym_eval::is_pure_or_alloc_only(self.checked, fid)
     }
 
     fn fresh_var(&mut self) -> Term {
@@ -944,13 +933,7 @@ impl<'a> FnVerifier<'a> {
     }
 
     fn assume_bool_val(&self, t: Term, truth: bool, ps: &mut PathState) {
-        if truth {
-            ps.state.assume(Fact::BoolTrue(t.clone()));
-            ps.state.assume(Fact::Eq(t, Term::Const(1)));
-        } else {
-            ps.state.assume(Fact::BoolFalse(t.clone()));
-            ps.state.assume(Fact::Eq(t, Term::Const(0)));
-        }
+        sym_eval::assume_bool_val(&mut ps.state, t, truth);
     }
 
     fn propagate_def<T: Clone>(map: &mut HashMap<Term, T>, a: &Term, b: &Term) {
@@ -1325,23 +1308,7 @@ impl<'a> FnVerifier<'a> {
     }
 
     fn struct_con_of(&self, ty: &Ty) -> Option<TyConId> {
-        match ty.kind() {
-            TyKind::Con(con, _)
-                if matches!(self.checked.tables.tycon(*con).def, TyDef::Struct { .. }) =>
-            {
-                Some(*con)
-            }
-            TyKind::Var(_)
-            | TyKind::Param(_)
-            | TyKind::Con(..)
-            | TyKind::Array(_)
-            | TyKind::Tuple(_)
-            | TyKind::Fn(..)
-            | TyKind::Unit
-            | TyKind::Ctx(..)
-            | TyKind::SelfTy
-            | TyKind::Error => None,
-        }
+        sym_eval::struct_con_of(self.checked, ty)
     }
 
     /// Translate a pure expression into a [`Term`] under `subst` (mapping
@@ -1353,7 +1320,7 @@ impl<'a> FnVerifier<'a> {
         ps: &mut PathState,
     ) -> Option<Term> {
         match &expr.kind {
-            ExprKind::Int(m, neg) => int_lit_i128(m.get(), *neg).map(Term::Const),
+            ExprKind::Int(m, neg) => sym_eval::int_lit_i128(m.get(), *neg).map(Term::Const),
             ExprKind::Bool(b) => Some(Term::Const(i128::from(*b))),
             ExprKind::Str(s) => Some(self.intern_str_lit(s.as_str(), ps)),
             ExprKind::Char(c) => Some(self.app(AppKey::CharLit(*c), vec![])),
@@ -1383,24 +1350,13 @@ impl<'a> FnVerifier<'a> {
                 let [lhs, rhs] = &**args;
                 let lt = self.expr_to_term(lhs, subst, ps)?;
                 let rt = self.expr_to_term(rhs, subst, ps)?;
-                match (prim.is_integer(), op) {
-                    (true, PrimOp::Add) => Some(Term::add(lt, rt)),
-                    (true, PrimOp::Sub) => Some(Term::sub(lt, rt)),
-                    (true, PrimOp::Mul) => Some(Term::mul(lt, rt)),
-                    (true, PrimOp::Div) => Some(Term::tdiv(lt, rt)),
-                    (true, PrimOp::Rem) => Some(self.app(AppKey::Mod, vec![lt, rt])),
-                    _ => None,
-                }
+                sym_eval::int_binop_term(*op, *prim, lt, rt, |l, r| {
+                    self.app(AppKey::Mod, vec![l, r])
+                })
             }
-            ExprKind::Unary {
-                op: typed::UnaryOp::Neg,
-                prim,
-                arg,
-            } => {
+            ExprKind::Unary { op, prim, arg } => {
                 let at = self.expr_to_term(arg, subst, ps)?;
-                prim.prim()
-                    .is_integer()
-                    .then(|| Term::sub(Term::Const(0), at))
+                sym_eval::int_unop_term(*op, prim.prim(), at)
             }
             ExprKind::Field { base, index } => {
                 let con = self.struct_con_of(&base.ty)?;
@@ -1583,7 +1539,6 @@ impl<'a> FnVerifier<'a> {
             | ExprKind::Loop { .. }
             | ExprKind::Continue { .. }
             | ExprKind::Closure { .. }
-            | ExprKind::Unary { .. }
             | ExprKind::Template { .. }
             | ExprKind::CtxLit { .. }
             | ExprKind::CtxGet { .. }
@@ -1728,39 +1683,11 @@ impl<'a> FnVerifier<'a> {
                 ) else {
                     return true;
                 };
-                if let Some(fact) = cmp_fact(*op, *prim, lt.clone(), rt.clone(), truth) {
-                    match &fact {
-                        Fact::Eq(a, b) => {
-                            self.assume_eq_with_propagation(a.clone(), b.clone(), ps);
-                            if *prim == Prim::Bool {
-                                if *b == Term::Const(1) {
-                                    self.assume_bool_val(a.clone(), true, ps);
-                                } else if *b == Term::Const(0) {
-                                    self.assume_bool_val(a.clone(), false, ps);
-                                } else if *a == Term::Const(1) {
-                                    self.assume_bool_val(b.clone(), true, ps);
-                                } else if *a == Term::Const(0) {
-                                    self.assume_bool_val(b.clone(), false, ps);
-                                }
-                            }
-                        }
-                        Fact::Ne(a, b) => {
-                            ps.state.assume(fact.clone());
-                            if *prim == Prim::Bool {
-                                if *b == Term::Const(0) {
-                                    self.assume_bool_val(a.clone(), true, ps);
-                                } else if *b == Term::Const(1) {
-                                    self.assume_bool_val(a.clone(), false, ps);
-                                } else if *a == Term::Const(0) {
-                                    self.assume_bool_val(b.clone(), true, ps);
-                                } else if *a == Term::Const(1) {
-                                    self.assume_bool_val(b.clone(), false, ps);
-                                }
-                            }
-                        }
-                        Fact::Le(..) | Fact::Lt(..) | Fact::BoolTrue(_) | Fact::BoolFalse(_) => {
-                            ps.state.assume(fact);
-                        }
+                if let Some(fact) =
+                    sym_eval::assume_cmp_fact(&mut ps.state, *op, *prim, lt, rt, truth)
+                {
+                    if let Fact::Eq(a, b) = fact {
+                        self.assume_eq_with_propagation(a, b, ps);
                     }
                     self.trigger_conds(ps);
                 }
@@ -1808,13 +1735,7 @@ impl<'a> FnVerifier<'a> {
             ExprKind::CallFn { func, args } if self.is_empty_fn(func.id) => {
                 if let Some(recv) = args.first().and_then(|a0| self.expr_to_term(a0, subst, ps)) {
                     let len = self.app(AppKey::ArrayLen, vec![recv.clone()]);
-                    ps.state.assume(Fact::Le(Term::Const(0), len.clone()));
-                    let fact = if truth {
-                        Fact::Eq(len, Term::Const(0))
-                    } else {
-                        Fact::Lt(Term::Const(0), len)
-                    };
-                    ps.state.assume(fact);
+                    sym_eval::assume_is_empty(&mut ps.state, len, truth);
                     if truth {
                         if self.is_set_fn(func.id, "isEmpty") {
                             ps.set_defs.entry(recv).or_insert(SetDef::Empty);
@@ -3441,9 +3362,7 @@ impl<'a> FnVerifier<'a> {
                 }
             }
             PatKind::Int(m, neg) => {
-                if let Some(v) = int_lit_i128(m.get(), *neg) {
-                    ps.state.assume(Fact::Eq(val.clone(), Term::Const(v)));
-                }
+                sym_eval::assume_int_lit_eq(&mut ps.state, val, m.get(), *neg);
             }
             PatKind::Bool(b) => {
                 ps.state
@@ -3716,9 +3635,7 @@ impl<'a> FnVerifier<'a> {
             return self.fresh_var();
         }
         match &expr.kind {
-            ExprKind::Int(m, neg) => int_lit_i128(m.get(), *neg)
-                .map(Term::Const)
-                .unwrap_or_else(|| self.fresh_var()),
+            ExprKind::Int(m, neg) => sym_eval::int_lit_term(m.get(), *neg, || self.fresh_var()),
             ExprKind::Bool(b) => Term::Const(i128::from(*b)),
             ExprKind::Str(s) => self.intern_str_lit(s.as_str(), ps),
             ExprKind::Char(c) => self.app(AppKey::CharLit(*c), vec![]),
@@ -3851,11 +3768,7 @@ impl<'a> FnVerifier<'a> {
             }
             ExprKind::Unary { op, prim, arg } => {
                 let at = self.verify_expr(arg, subst, ps);
-                if *op == typed::UnaryOp::Neg && prim.prim().is_integer() {
-                    Term::sub(Term::Const(0), at)
-                } else {
-                    self.fresh_var()
-                }
+                sym_eval::int_unop_term(*op, prim.prim(), at).unwrap_or_else(|| self.fresh_var())
             }
             ExprKind::And { lhs, rhs } => {
                 let lhs_t = self.verify_expr(lhs, subst, ps);
@@ -3980,13 +3893,7 @@ impl<'a> FnVerifier<'a> {
                 if let [arr, idx] = arg_terms.as_slice() {
                     if self.is_array_fn(callee, "at") {
                         let len = self.app(AppKey::ArrayLen, vec![arr.clone()]);
-                        ps.state.assume(Fact::Le(Term::Const(0), len.clone()));
-                        let ok_lo = ps
-                            .state
-                            .prove(&Fact::Le(Term::Const(0), idx.clone()))
-                            .is_some();
-                        let ok_hi = ps.state.prove(&Fact::Lt(idx.clone(), len)).is_some();
-                        if ok_lo && ok_hi {
+                        if sym_eval::prove_list_at_bounds(&mut ps.state, len, idx) {
                             self.out.unchecked_at.insert(expr.span);
                         }
                         let res = self.app(AppKey::ArrayAt, vec![arr.clone(), idx.clone()]);
@@ -5949,135 +5856,6 @@ fn mark_option_pair_coverage(pat: &typed::Pattern, covered: &mut [bool; 4]) {
     *c3 |= a1 & b1;
 }
 
-pub(crate) fn cmp_fact(op: PrimOp, prim: Prim, lt: Term, rt: Term, truth: bool) -> Option<Fact> {
-    use buri_kernel::verify_core::{
-        normalize_cmp_fact, VerifyCmpOp, VerifyFactShape, VerifyPrimClass,
-    };
-    let cmp_op = match op {
-        PrimOp::Eq => VerifyCmpOp::Eq,
-        PrimOp::Ne => VerifyCmpOp::Ne,
-        PrimOp::Lt => VerifyCmpOp::Lt,
-        PrimOp::Le => VerifyCmpOp::Le,
-        PrimOp::Gt => VerifyCmpOp::Gt,
-        PrimOp::Ge => VerifyCmpOp::Ge,
-        PrimOp::Add
-        | PrimOp::Sub
-        | PrimOp::Mul
-        | PrimOp::Div
-        | PrimOp::Rem
-        | PrimOp::BitAnd
-        | PrimOp::BitOr
-        | PrimOp::BitXor => return None,
-    };
-    let prim_class = match (prim.is_integer(), prim.is_float()) {
-        (true, _) => VerifyPrimClass::Integer,
-        (false, true) => VerifyPrimClass::Float,
-        (false, false) => VerifyPrimClass::Other,
-    };
-    let shape = normalize_cmp_fact(cmp_op, prim_class, truth)?;
-    Some(match shape {
-        VerifyFactShape::Eq => Fact::Eq(lt, rt),
-        VerifyFactShape::Ne => Fact::Ne(lt, rt),
-        VerifyFactShape::Lt => Fact::Lt(lt, rt),
-        VerifyFactShape::Le => Fact::Le(lt, rt),
-        VerifyFactShape::GtSwapped => Fact::Lt(rt, lt),
-        VerifyFactShape::GeSwapped => Fact::Le(rt, lt),
-    })
-}
-
-fn subst_ty_params_for_eq(ty: Ty, targs: &[Ty]) -> Ty {
-    match ty.kind() {
-        TyKind::Param(idx) => targs.get(*idx as usize).copied().unwrap_or(ty),
-        TyKind::Array(elem) => Ty::array(subst_ty_params_for_eq(*elem, targs)),
-        TyKind::Tuple(elems) => Ty::tuple(elems.iter().map(|e| subst_ty_params_for_eq(*e, targs))),
-        TyKind::Con(con, args) => {
-            Ty::con(*con, args.iter().map(|a| subst_ty_params_for_eq(*a, targs)))
-        }
-        TyKind::Var(_)
-        | TyKind::Fn(..)
-        | TyKind::Unit
-        | TyKind::Ctx(..)
-        | TyKind::SelfTy
-        | TyKind::Error => ty,
-    }
-}
-
-/// Returns `true` iff `==` on `ty` is guaranteed to coincide with structural
-/// identity (enabling EUF field congruence). Types with a custom (non-derived)
-/// `impl Equal`, floating-point types, or unresolved generic parameters return
-/// `false`.
-pub(crate) fn has_structural_equality(checked: &Checked, ty: Ty) -> bool {
-    fn go(checked: &Checked, ty: Ty, seen: &mut HashSet<TyConId>) -> bool {
-        match ty.kind() {
-            TyKind::Unit => true,
-            TyKind::Array(elem) => go(checked, *elem, seen),
-            TyKind::Tuple(elems) => elems.iter().all(|e| go(checked, *e, seen)),
-            TyKind::Con(con, args) => match &checked.tables.tycon(*con).def {
-                TyDef::Prim(p) => buri_kernel::verify_core::equal_allows_field_congruence(
-                    matches!(p, Prim::F32 | Prim::F64),
-                    false,
-                    true,
-                ),
-                TyDef::Struct { fields, .. } => {
-                    let is_derived = checked
-                        .tables
-                        .impls
-                        .get(&(TraitId::EQUAL, *con))
-                        .is_some_and(|i| i.is_derived());
-                    if !is_derived {
-                        return buri_kernel::verify_core::equal_allows_field_congruence(
-                            false, true, false,
-                        );
-                    }
-                    if !seen.insert(*con) {
-                        return true;
-                    }
-                    let all_fields_structural = fields
-                        .iter()
-                        .all(|f| go(checked, subst_ty_params_for_eq(f.ty, args), seen));
-                    buri_kernel::verify_core::equal_allows_field_congruence(
-                        false,
-                        false,
-                        all_fields_structural,
-                    )
-                }
-                TyDef::Enum { variants } => {
-                    let is_derived = checked
-                        .tables
-                        .impls
-                        .get(&(TraitId::EQUAL, *con))
-                        .is_some_and(|i| i.is_derived());
-                    if !is_derived {
-                        return buri_kernel::verify_core::equal_allows_field_congruence(
-                            false, true, false,
-                        );
-                    }
-                    if !seen.insert(*con) {
-                        return true;
-                    }
-                    let all_fields_structural = variants.as_slice().iter().all(|v| {
-                        v.fields
-                            .iter()
-                            .all(|f| go(checked, subst_ty_params_for_eq(f.ty, args), seen))
-                    });
-                    buri_kernel::verify_core::equal_allows_field_congruence(
-                        false,
-                        false,
-                        all_fields_structural,
-                    )
-                }
-            },
-            TyKind::Var(_)
-            | TyKind::Param(_)
-            | TyKind::Fn(..)
-            | TyKind::Ctx(..)
-            | TyKind::SelfTy
-            | TyKind::Error => false,
-        }
-    }
-    go(checked, ty, &mut HashSet::new())
-}
-
 fn trait_arith_op(trait_id: buri_semantics::compiler::semantics::types::TraitId) -> Option<PrimOp> {
     use buri_semantics::compiler::semantics::types::TraitId;
     match trait_id {
@@ -6087,14 +5865,6 @@ fn trait_arith_op(trait_id: buri_semantics::compiler::semantics::types::TraitId)
         TraitId::DIVIDE => Some(PrimOp::Div),
         TraitId::REMAINDER => Some(PrimOp::Rem),
         _ => None,
-    }
-}
-
-fn int_lit_i128(mag: u128, neg: bool) -> Option<i128> {
-    if neg {
-        (mag <= i128::MIN.unsigned_abs()).then_some(0i128.wrapping_sub(mag as i128))
-    } else {
-        i128::try_from(mag).ok()
     }
 }
 
@@ -6238,9 +6008,7 @@ pub fn verify_fn(
         v.param_tys.push(pty);
         subst.insert(p, pt.clone());
         v.assume_struct_invariants(&pty, &pt, &mut ps);
-        if matches!(pty.kind(), TyKind::Array(_))
-            || matches!(pty.kind(), TyKind::Con(c, _) if matches!(checked.tables.tycon(*c).def, TyDef::Prim(Prim::Str)))
-        {
+        if sym_eval::is_list_or_str(checked, &pty) {
             let len = v.app(AppKey::ArrayLen, vec![pt]);
             ps.state.assume(Fact::Le(Term::Const(0), len));
         }
