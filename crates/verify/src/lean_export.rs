@@ -654,6 +654,9 @@ pub fn export_package(
                         Ok(ty_s) => binders.push(format!("({pname} : {ty_s})")),
                         Err(e) => errors.push(e),
                     }
+                    if let Some(dom_hyp) = int_domain_pred(checked, p.ty, pname.as_str()) {
+                        param_inv_hyps.push(dom_hyp);
+                    }
                     if let Some(inv_fn) =
                         struct_invariant_name(checked, p.ty, &structs_with_invariants)
                     {
@@ -731,6 +734,9 @@ pub fn export_package(
                 for ty_s in ctx.lean_param_ty(p, &info.generics).iter() {
                     binders.push(format!("({pname} : {ty_s})"));
                 }
+                if let Some(dom_hyp) = int_domain_pred(checked, p.ty, pname.as_str()) {
+                    param_inv_hyps.push(dom_hyp);
+                }
                 if let Some(inv_fn) = struct_invariant_name(checked, p.ty, &structs_with_invariants)
                 {
                     param_inv_hyps.push(format!("({inv_fn} {pname})"));
@@ -781,6 +787,12 @@ abbrev BuriInt := Int
 
 opaque buriTrap (α : Type) [Inhabited α] : α := default
 
+abbrev buriInI64 (x : BuriInt) : Prop :=
+  -9223372036854775808 ≤ x ∧ x ≤ 9223372036854775807
+
+abbrev buriInU64 (x : Nat) : Prop :=
+  x ≤ 18446744073709551615
+
 structure BuriEffectState where
   log : List String := []
   deriving Repr, DecidableEq
@@ -791,6 +803,24 @@ inductive Result (α : Type) (ε : Type) where
   deriving Repr, DecidableEq
 
 abbrev BuriResult := Result
+
+def buriI64Add (a b : BuriInt) : BuriInt :=
+  if buriInI64 (a + b) then a + b else buriTrap BuriInt
+
+def buriI64Sub (a b : BuriInt) : BuriInt :=
+  if buriInI64 (a - b) then a - b else buriTrap BuriInt
+
+def buriI64Mul (a b : BuriInt) : BuriInt :=
+  if buriInI64 (a * b) then a * b else buriTrap BuriInt
+
+def buriI64Neg (a : BuriInt) : BuriInt :=
+  if buriInI64 (-a) then -a else buriTrap BuriInt
+
+def buriU64Add (a b : Nat) : Nat :=
+  if buriInU64 (a + b) then a + b else buriTrap Nat
+
+def buriU64Mul (a b : Nat) : Nat :=
+  if buriInU64 (a * b) then a * b else buriTrap Nat
 
 def buriUSub (a b : Nat) : Nat :=
   if a < b then buriTrap Nat else a - b
@@ -1333,6 +1363,34 @@ fn struct_invariant_name(
         .then(|| lean_ident(&format!("{}_invariant", checked.tables.tycon(*con).name)))
 }
 
+fn int_domain_pred(checked: &Checked, ty: Ty, name: &str) -> Option<String> {
+    let TyKind::Con(con, _) = ty.kind() else {
+        return None;
+    };
+    match checked.tables.tycon(*con).def {
+        TyDef::Prim(Prim::I64) => Some(format!("(buriInI64 {name})")),
+        TyDef::Prim(Prim::U64) => Some(format!("(buriInU64 {name})")),
+        TyDef::Prim(
+            Prim::Bool
+            | Prim::Str
+            | Prim::Char
+            | Prim::F32
+            | Prim::F64
+            | Prim::I8
+            | Prim::I16
+            | Prim::I32
+            | Prim::I128
+            | Prim::U8
+            | Prim::U16
+            | Prim::U32
+            | Prim::U128
+            | Prim::Template,
+        )
+        | TyDef::Struct { .. }
+        | TyDef::Enum { .. } => None,
+    }
+}
+
 impl<'a> ExportCtx<'a> {
     fn lean_param_ty(
         &self,
@@ -1512,7 +1570,11 @@ impl<'a> ExportCtx<'a> {
             ExprKind::Unary { op, prim, arg } => match op {
                 UnaryOp::Neg => {
                     let a = self.lean_expr(locals, local_names, arg, generics, ExprMode::Value)?;
-                    Ok(format!("(-{a})"))
+                    if matches!(prim, Scalar::I64) {
+                        Ok(format!("(buriI64Neg {a})"))
+                    } else {
+                        Ok(format!("(-{a})"))
+                    }
                 }
                 UnaryOp::Not => {
                     if in_prop {
@@ -1579,15 +1641,33 @@ impl<'a> ExportCtx<'a> {
                 let is_u64 = matches!(prim, Prim::U64);
                 let is_float = matches!(prim, Prim::F64);
                 match op {
-                    PrimOp::Add => Ok(format!("({l} + {r})")),
+                    PrimOp::Add => {
+                        if is_i64 {
+                            Ok(format!("(buriI64Add {l} {r})"))
+                        } else if is_u64 {
+                            Ok(format!("(buriU64Add {l} {r})"))
+                        } else {
+                            Ok(format!("({l} + {r})"))
+                        }
+                    }
                     PrimOp::Sub => {
-                        if is_u64 {
+                        if is_i64 {
+                            Ok(format!("(buriI64Sub {l} {r})"))
+                        } else if is_u64 {
                             Ok(format!("(buriUSub {l} {r})"))
                         } else {
                             Ok(format!("({l} - {r})"))
                         }
                     }
-                    PrimOp::Mul => Ok(format!("({l} * {r})")),
+                    PrimOp::Mul => {
+                        if is_i64 {
+                            Ok(format!("(buriI64Mul {l} {r})"))
+                        } else if is_u64 {
+                            Ok(format!("(buriU64Mul {l} {r})"))
+                        } else {
+                            Ok(format!("({l} * {r})"))
+                        }
+                    }
                     PrimOp::Div => {
                         if is_i64 {
                             Ok(format!("(buriSDiv {l} {r})"))
@@ -1966,12 +2046,22 @@ impl<'a> ExportCtx<'a> {
                 let vty = self.lean_ty(fa.var_ty, generics, expr.span)?;
                 let body_s =
                     self.lean_expr(locals, local_names, &fa.body, generics, ExprMode::Prop)?;
+                let mut hyps = Vec::new();
+                if let Some(bound) = int_domain_pred(self.checked, fa.var_ty, vname.as_str()) {
+                    hyps.push(bound);
+                }
                 if let Some(cond) = &fa.cond {
                     let cond_s =
                         self.lean_expr(locals, local_names, cond, generics, ExprMode::Prop)?;
-                    Ok(format!("(∀ ({vname} : {vty}), ({cond_s}) → ({body_s}))"))
-                } else {
+                    hyps.push(format!("({cond_s})"));
+                }
+                if hyps.is_empty() {
                     Ok(format!("(∀ ({vname} : {vty}), ({body_s}))"))
+                } else {
+                    Ok(format!(
+                        "(∀ ({vname} : {vty}), {} → ({body_s}))",
+                        hyps.join(" → ")
+                    ))
                 }
             }
             ExprKind::Try { .. } => Err(LeanExportError::new(
