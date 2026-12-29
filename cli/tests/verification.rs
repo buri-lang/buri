@@ -6103,7 +6103,7 @@ refinement RichPositive<C: Allocator> {
         });
 
     step ensuresPushAt(ctx: C, o: Outer, a: Int)
-        requires (o.xs.length() >= 1)
+        requires (o.xs.length() >= 1 && 0 <= a && a <= o.xs.length())
         ensures ({
             let _ = o.xs.push(ctx, 1).at(0);
             let _ = if (a != o.xs.length()) { o.xs.push(ctx, 1).at(a) } else { 0 };
@@ -6115,7 +6115,6 @@ refinement RichPositive<C: Allocator> {
         ensures ({
             let _ = o.xs.pushFront(ctx, 1).at(0);
             let _ = o.xs.pushFront(ctx, 1).at(1);
-            let _ = o.xs.pushFront(ctx, 1).at(-1);
             true
         });
 
@@ -9012,6 +9011,425 @@ from "platform/effect" import {{ Allocator }};
             !out_bad.status.success() && stdout_bad.contains("\"status\":\"refuted\""),
             "expected `{label}` to be refuted:\nstdout:\n{stdout_bad}\nstderr:\n{}",
             String::from_utf8_lossy(&out_bad.stderr),
+        );
+    }
+}
+
+#[test]
+fn verify_boolean_postcondition_on_returned_tuple_field_proves_both_forms() {
+    // Regression for #889: equivalent Boolean disjunction postconditions on a
+    // returned tuple field must both prove, while a violating transition fails.
+    assert_lib_verifies(
+        "issue-889-bool-or-tuple-field",
+        r#"export enum Event { Stay, Shutdown }
+export struct State { stopping: Bool }
+
+export fn manageDisj(state: State, e: Event): (State, Bool)
+    ensures shutdownIsFinal (state.stopping == false || return.0.stopping == true)
+{
+    match (e) {
+        .Stay => (state, true),
+        .Shutdown => (State { ..state, stopping: true }, false),
+    }
+}
+
+export fn manageEq(state: State, e: Event): (State, Bool)
+    ensures shutdownIsFinal (return.0.stopping == state.stopping || return.0.stopping == true)
+{
+    match (e) {
+        .Stay => (state, true),
+        .Shutdown => (State { ..state, stopping: true }, false),
+    }
+}
+"#,
+    );
+
+    let s = Scratch::new("issue-889-bool-or-violating");
+    s.write("lib/m/BUILD.buri", "library {}\n");
+    s.write(
+        "lib/m/lib.buri",
+        r#"export enum Event { Stay, Reset }
+export struct State { stopping: Bool }
+
+export fn manageBad(state: State, e: Event): (State, Bool)
+    ensures shutdownIsFinal (state.stopping == false || return.0.stopping == true)
+{
+    match (e) {
+        .Stay => (state, true),
+        .Reset => (State { ..state, stopping: false }, false),
+    }
+}
+"#,
+    );
+    let out = s.buri(&["verify", "--force", "//lib/m"]);
+    assert!(
+        !out.status.success(),
+        "expected violating boolean transition to fail"
+    );
+}
+
+#[test]
+fn verify_nested_map_transitions_rejects_ninth_edit_and_arbitrary_map_base() {
+    // Regression for #893: 9th map edit must not hide a transition violation,
+    // and replacing a map field with an arbitrary input map must be rejected.
+    let s9 = Scratch::new("issue-893-ninth-map-edit");
+    s9.write("lib/m/BUILD.buri", "library {}\n");
+    s9.write(
+        "lib/m/lib.buri",
+        r#"from "core/map" import { Map };
+from "platform/effect" import { Allocator };
+export struct Counter {
+    n: Int,
+    transition (self.n >= old(self.n)),
+}
+export struct Store { values: Map<Int, Counter> }
+export fn update<C: Allocator>(ctx: C, state: Store): Store {
+    Store { values: state.values.insert(ctx, 1, Counter { n: 0 })
+        .remove(ctx, 2)
+        .remove(ctx, 3)
+        .remove(ctx, 4)
+        .remove(ctx, 5)
+        .remove(ctx, 6)
+        .remove(ctx, 7)
+        .remove(ctx, 8)
+        .remove(ctx, 9) }
+}
+"#,
+    );
+    let out9 = s9.buri(&["verify", "--force", "//lib/m"]);
+    assert!(
+        !out9.status.success(),
+        "expected 9th map edit hiding a transition violation to fail"
+    );
+
+    let sarb = Scratch::new("issue-893-arbitrary-map-base");
+    sarb.write("lib/m/BUILD.buri", "library {}\n");
+    sarb.write(
+        "lib/m/lib.buri",
+        r#"from "core/map" import { Map };
+export struct Counter {
+    n: Int,
+    transition (self.n >= old(self.n)),
+}
+export struct Store { values: Map<Int, Counter> }
+export fn replace(state: Store, other: Map<Int, Counter>): Store {
+    Store { values: other }
+}
+"#,
+    );
+    let out_arb = sarb.buri(&["verify", "--force", "//lib/m"]);
+    assert!(
+        !out_arb.status.success(),
+        "expected replacing nested map with arbitrary input map to fail"
+    );
+
+    // Positive control: 9 chained removes on state.values preserves transitions.
+    assert_lib_verifies(
+        "issue-893-nine-removes-ok",
+        r#"from "core/map" import { Map };
+from "platform/effect" import { Allocator };
+export struct Counter {
+    n: Int,
+    transition (self.n >= old(self.n)),
+}
+export struct Store { values: Map<Int, Counter> }
+export fn prune<C: Allocator>(ctx: C, state: Store): Store {
+    Store { values: state.values
+        .remove(ctx, 1)
+        .remove(ctx, 2)
+        .remove(ctx, 3)
+        .remove(ctx, 4)
+        .remove(ctx, 5)
+        .remove(ctx, 6)
+        .remove(ctx, 7)
+        .remove(ctx, 8)
+        .remove(ctx, 9) }
+}
+"#,
+    );
+}
+
+#[test]
+fn verify_custom_equal_does_not_enable_field_congruence() {
+    // Regression for #908: custom `impl Equal` must not imply structural field
+    // equality, while derived `Equal` continues to support field congruence.
+    let sc = Scratch::new("issue-908-custom-equal");
+    sc.write("lib/m/BUILD.buri", "library {}\n");
+    sc.write(
+        "lib/m/lib.buri",
+        r#"export struct Entry { export id: Int, export version: Int }
+impl Equal for Entry {
+    fn equal(self, other: Self): Bool { self.id == other.id }
+}
+export fn read(a: Entry, b: Entry): Int
+    ensures same (return == b.version)
+{
+    if (a == b) { a.version } else { b.version }
+}
+"#,
+    );
+    let out_c = sc.buri(&["verify", "--force", "//lib/m"]);
+    assert!(
+        !out_c.status.success(),
+        "expected custom Equal field congruence postcondition to fail"
+    );
+
+    // Derived wrapper around a custom-Equal field must also reject congruence.
+    let sw = Scratch::new("issue-908-wrapped-custom-equal");
+    sw.write("lib/m/BUILD.buri", "library {}\n");
+    sw.write(
+        "lib/m/lib.buri",
+        r#"export struct Entry { export id: Int, export version: Int }
+impl Equal for Entry {
+    fn equal(self, other: Self): Bool { self.id == other.id }
+}
+derive Equal for Wrap;
+export struct Wrap { export entry: Entry }
+export fn readWrap(a: Wrap, b: Wrap): Int
+    ensures same (return == b.entry.version)
+{
+    if (a == b) { a.entry.version } else { b.entry.version }
+}
+"#,
+    );
+    let out_w = sw.buri(&["verify", "--force", "//lib/m"]);
+    assert!(
+        !out_w.status.success(),
+        "expected derived wrapper over custom Equal field to reject congruence"
+    );
+
+    // Positive control: derived `Equal` on structural fields proves congruence.
+    assert_lib_verifies(
+        "issue-908-derived-equal-ok",
+        r#"derive Equal for DerivedEntry;
+export struct DerivedEntry { export id: Int, export version: Int }
+export fn readDerived(a: DerivedEntry, b: DerivedEntry): Int
+    ensures same (return == b.version)
+{
+    if (a == b) { a.version } else { b.version }
+}
+"#,
+    );
+}
+
+#[test]
+fn verify_refinement_soundness_regressions_912_to_919() {
+    // #912: path budget truncation must fail explicitly, never silently prove.
+    {
+        let s = Scratch::new("issue-912-refinement-path-cap");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"export fn actual(b0: Bool, b1: Bool, b2: Bool, b3: Bool, b4: Bool, b5: Bool, b6: Bool): Int {
+    let _ = if (b0) { 1 } else { 0 };
+    let _ = if (b1) { 1 } else { 0 };
+    let _ = if (b2) { 1 } else { 0 };
+    let _ = if (b3) { 1 } else { 0 };
+    let _ = if (b4) { 1 } else { 0 };
+    let _ = if (b5) { 1 } else { 0 };
+    let _ = if (b6) { 1 } else { 0 };
+    if (b0) { 0 } else { 1 }
+}
+
+refinement Example {
+    project(x: Int): Int { x }
+    init check(b0: Bool, b1: Bool, b2: Bool, b3: Bool, b4: Bool, b5: Bool, b6: Bool): actual(b0, b1, b2, b3, b4, b5, b6) => 0;
+}
+"#,
+        );
+        let out = s.buri(&["verify", "--force", "//lib/m"]);
+        assert!(
+            !out.status.success(),
+            "expected #912 truncated refinement to fail"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("symbolic path budget"),
+            "expected path budget diagnostic for #912, got:\n{stderr}"
+        );
+    }
+
+    // #913: refinement init/step must establish callee `requires` preconditions.
+    {
+        let s = Scratch::new("issue-913-refinement-requires-bad");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"export fn positive(n: Int): Int
+    requires (n > 0)
+{
+    n
+}
+refinement Example {
+    project(x: Int): Int { x }
+    init check(): positive(0) => 0;
+}
+"#,
+        );
+        let out = s.buri(&["verify", "--force", "//lib/m"]);
+        assert!(
+            !out.status.success(),
+            "expected #913 refinement init violating callee requires to fail"
+        );
+    }
+    assert_lib_verifies(
+        "issue-913-refinement-requires-ok",
+        r#"export fn positive(n: Int): Int
+    requires (n > 0)
+{
+    n
+}
+refinement Example {
+    project(x: Int): Int { x }
+    init good(): positive(1) => 1;
+    step guarded(n: Int) requires (n > 0): positive(n) => n;
+}
+"#,
+    );
+
+    // #915: disjunctive struct invariant must retain all feasible alternatives.
+    for (tag, inv) in [
+        ("issue-915-disj-inv-0-or-1", "self.n == 0 || self.n == 1"),
+        ("issue-915-disj-inv-1-or-0", "self.n == 1 || self.n == 0"),
+    ] {
+        let s = Scratch::new(tag);
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            &format!(
+                r#"export struct Choice {{
+    export n: Int,
+    invariant ({inv}),
+}}
+refinement Test {{
+    project(x: Choice): Int {{ x.n }}
+    init check(x: Choice): x => 0;
+}}
+"#
+            ),
+        );
+        let out = s.buri(&["verify", "--force", "//lib/m"]);
+        assert!(
+            !out.status.success(),
+            "expected #915 disjunctive invariant ({inv}) to reject false mapping"
+        );
+    }
+
+    // #916: disjunctive postcondition at MAX_INLINE_DEPTH must retain all branches.
+    {
+        let s = Scratch::new("issue-916-disj-ensures-inline-limit");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"export fn leaf(flag: Bool): Int ensures binary (return == 0 || return == 1) { if (flag) { 0 } else { 1 } }
+export fn layer0(flag: Bool): Int { leaf(flag) }
+export fn layer1(flag: Bool): Int { layer0(flag) }
+export fn layer2(flag: Bool): Int { layer1(flag) }
+export fn layer3(flag: Bool): Int { layer2(flag) }
+export fn layer4(flag: Bool): Int { layer3(flag) }
+export fn layer5(flag: Bool): Int { layer4(flag) }
+export fn layer6(flag: Bool): Int { layer5(flag) }
+export fn layer7(flag: Bool): Int { layer6(flag) }
+refinement Example { project(x: Int): Int { x } init check(flag: Bool): layer7(flag) => 0; }
+"#,
+        );
+        let out = s.buri(&["verify", "--force", "//lib/m"]);
+        assert!(
+            !out.status.success(),
+            "expected #916 disjunctive postcondition at inline limit to fail"
+        );
+    }
+
+    // #917: struct literal violating invariant in refinement init must fail.
+    {
+        let s = Scratch::new("issue-917-struct-lit-invariant-bad");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"export struct Positive {
+    n: Int,
+    invariant (self.n > 0),
+}
+refinement Example {
+    project(x: Positive): Int { x.n }
+    init check(): Positive { n: -1 } => -1;
+}
+"#,
+        );
+        let out = s.buri(&["verify", "--force", "//lib/m"]);
+        assert!(
+            !out.status.success(),
+            "expected #917 invalid struct literal in refinement init to fail"
+        );
+    }
+    assert_lib_verifies(
+        "issue-917-struct-lit-invariant-ok",
+        r#"export struct Positive {
+    n: Int,
+    invariant (self.n > 0),
+}
+refinement Example {
+    project(x: Positive): Int { x.n }
+    init good(): Positive { n: 1 } => 1;
+}
+"#,
+    );
+
+    // #918: out-of-bounds list literal access must fail, never vacuously pass.
+    for (tag, idx) in [("issue-918-oob-high", "1"), ("issue-918-oob-neg", "-1")] {
+        let s = Scratch::new(tag);
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            &format!(
+                "refinement Example {{ project(x: Int): Int {{ x }} init check(): [7].at({idx}) => 123; }}\n"
+            ),
+        );
+        let out = s.buri(&["verify", "--force", "//lib/m"]);
+        assert!(
+            !out.status.success(),
+            "expected #918 out-of-bounds at({idx}) to fail"
+        );
+    }
+    assert_lib_verifies(
+        "issue-918-in-bounds-ok",
+        "refinement Example { project(x: Int): Int { x } init ok(): [7].at(0) => 7; }\n",
+    );
+
+    // #919: identical Str, Char, and Float literals verify; mismatched or
+    // symbolic float equality still rejects.
+    assert_lib_verifies(
+        "issue-919-literals-ok",
+        r#"refinement StrLit { project(x: Str): Str { x } init same(): "hello" => "hello"; }
+refinement CharLit { project(x: Char): Char { x } init same(): 'a' => 'a'; }
+refinement FloatLit { project(x: Float): Float { x } init same(): 1.0 => 1.0; }
+"#,
+    );
+    for (tag, src) in [
+        (
+            "issue-919-str-mismatch",
+            r#"refinement StrLit { project(x: Str): Str { x } init diff(): "hello" => "world"; }"#,
+        ),
+        (
+            "issue-919-char-mismatch",
+            "refinement CharLit { project(x: Char): Char { x } init diff(): 'a' => 'b'; }",
+        ),
+        (
+            "issue-919-float-mismatch",
+            "refinement FloatLit { project(x: Float): Float { x } init diff(): 1.0 => 2.0; }",
+        ),
+        (
+            "issue-919-float-symbolic-eq",
+            "refinement FloatSym { project(x: Float): Float { x } step bad(x: Float) ensures (x == x); }",
+        ),
+    ] {
+        let s = Scratch::new(tag);
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write("lib/m/lib.buri", src);
+        let out = s.buri(&["verify", "--force", "//lib/m"]);
+        assert!(
+            !out.status.success(),
+            "expected #919 negative case ({tag}) to fail"
         );
     }
 }

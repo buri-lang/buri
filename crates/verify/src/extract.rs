@@ -48,6 +48,7 @@ enum AppKey {
     OptionIsNone,
     ResultIsOk,
     ResultIsErr,
+    TraitEqual,
 }
 
 /// Structural definition of a `core/set.Set` term for on-demand axiom instantiation.
@@ -1670,6 +1671,20 @@ impl<'a> FnVerifier<'a> {
                                 }
                             }
                         }
+                        Fact::Ne(a, b) => {
+                            ps.state.assume(fact.clone());
+                            if *prim == Prim::Bool {
+                                if *b == Term::Const(0) {
+                                    self.assume_bool_val(a.clone(), true, ps);
+                                } else if *b == Term::Const(1) {
+                                    self.assume_bool_val(a.clone(), false, ps);
+                                } else if *a == Term::Const(0) {
+                                    self.assume_bool_val(b.clone(), true, ps);
+                                } else if *a == Term::Const(1) {
+                                    self.assume_bool_val(b.clone(), false, ps);
+                                }
+                            }
+                        }
                         _ => {
                             ps.state.assume(fact);
                         }
@@ -1687,10 +1702,18 @@ impl<'a> FnVerifier<'a> {
                     args.first().and_then(|e| self.expr_to_term(e, subst, ps)),
                     args.get(1).and_then(|e| self.expr_to_term(e, subst, ps)),
                 ) {
-                    if truth {
-                        self.assume_eq_with_propagation(lt, rt, ps);
+                    if args
+                        .first()
+                        .is_some_and(|e| has_structural_equality(self.checked, e.ty))
+                    {
+                        if truth {
+                            self.assume_eq_with_propagation(lt, rt, ps);
+                        } else {
+                            ps.state.assume(Fact::Ne(lt, rt));
+                        }
                     } else {
-                        ps.state.assume(Fact::Ne(lt, rt));
+                        let eq_term = self.app(AppKey::TraitEqual, vec![lt, rt]);
+                        self.assume_bool_val(eq_term, truth, ps);
                     }
                 }
                 true
@@ -2635,11 +2658,18 @@ impl<'a> FnVerifier<'a> {
             }
             ExprKind::Or { lhs, rhs } => {
                 let saved = self.last_failure.clone();
-                if self.prove_bool_expr_d(lhs, subst, ps, split_depth) {
+                if self.prove_bool_expr_d(lhs, subst, ps, split_depth)
+                    || self.prove_bool_expr_d(rhs, subst, ps, split_depth)
+                    || split_depth.checked_sub(1).is_some_and(|next_split| {
+                        self.prove_with_assumed_bool(lhs, false, subst, ps, &mut |v, p| {
+                            v.prove_bool_expr_d(rhs, subst, p, next_split)
+                        })
+                    })
+                {
                     self.last_failure = saved;
                     true
                 } else {
-                    self.prove_bool_expr_d(rhs, subst, ps, split_depth)
+                    false
                 }
             }
             ExprKind::Unary {
@@ -2656,12 +2686,21 @@ impl<'a> FnVerifier<'a> {
                 args,
                 ..
             } => {
-                if args.first().is_some_and(|e| !self.contains_float(&e.ty)) {
-                    if let (Some(lt), Some(rt)) = (
-                        args.first().and_then(|e| self.expr_to_term(e, subst, ps)),
-                        args.get(1).and_then(|e| self.expr_to_term(e, subst, ps)),
-                    ) {
-                        return ps.state.prove(&Fact::Eq(lt, rt)).is_some();
+                if let (Some(lt), Some(rt)) = (
+                    args.first().and_then(|e| self.expr_to_term(e, subst, ps)),
+                    args.get(1).and_then(|e| self.expr_to_term(e, subst, ps)),
+                ) {
+                    if args.first().is_some_and(|e| !self.contains_float(&e.ty))
+                        && ps.state.prove(&Fact::Eq(lt.clone(), rt.clone())).is_some()
+                    {
+                        return true;
+                    }
+                    if !args
+                        .first()
+                        .is_some_and(|e| has_structural_equality(self.checked, e.ty))
+                    {
+                        let eq_term = self.app(AppKey::TraitEqual, vec![lt, rt]);
+                        return Self::is_known_true(ps, &eq_term);
                     }
                 }
                 false
@@ -2993,6 +3032,11 @@ impl<'a> FnVerifier<'a> {
             ExprKind::And { lhs, rhs } => {
                 self.prove_negated_bool_expr_d(lhs, subst, ps, split_depth)
                     || self.prove_negated_bool_expr_d(rhs, subst, ps, split_depth)
+                    || split_depth.checked_sub(1).is_some_and(|next_split| {
+                        self.prove_with_assumed_bool(lhs, true, subst, ps, &mut |v, p| {
+                            v.prove_negated_bool_expr_d(rhs, subst, p, next_split)
+                        })
+                    })
             }
             ExprKind::Block { stmts, tail } if stmts.is_empty() => tail
                 .as_deref()
@@ -3021,6 +3065,23 @@ impl<'a> FnVerifier<'a> {
             }
             ExprKind::Prim { op, prim, args } => {
                 let [lhs, rhs] = &**args;
+                if *prim == Prim::Bool && matches!(op, PrimOp::Eq | PrimOp::Ne) {
+                    return if *op == PrimOp::Eq {
+                        // `!(lhs == rhs)` <=> `lhs != rhs`
+                        self.prove_with_assumed_bool(lhs, true, subst, ps, &mut |v, p| {
+                            v.prove_negated_bool_expr(rhs, subst, p)
+                        }) && self.prove_with_assumed_bool(lhs, false, subst, ps, &mut |v, p| {
+                            v.prove_bool_expr(rhs, subst, p)
+                        })
+                    } else {
+                        // `!(lhs != rhs)` <=> `lhs == rhs`
+                        self.prove_with_assumed_bool(lhs, true, subst, ps, &mut |v, p| {
+                            v.prove_bool_expr(rhs, subst, p)
+                        }) && self.prove_with_assumed_bool(rhs, true, subst, ps, &mut |v, p| {
+                            v.prove_bool_expr(lhs, subst, p)
+                        })
+                    };
+                }
                 let (Some(lt), Some(rt)) = (
                     self.expr_to_term(lhs, subst, ps),
                     self.expr_to_term(rhs, subst, ps),
@@ -3039,7 +3100,15 @@ impl<'a> FnVerifier<'a> {
                     args.first().and_then(|e| self.expr_to_term(e, subst, ps)),
                     args.get(1).and_then(|e| self.expr_to_term(e, subst, ps)),
                 ) {
-                    return ps.state.prove(&Fact::Ne(lt, rt)).is_some();
+                    if args
+                        .first()
+                        .is_some_and(|e| has_structural_equality(self.checked, e.ty))
+                    {
+                        return ps.state.prove(&Fact::Ne(lt, rt)).is_some();
+                    }
+                    let eq_term = self.app(AppKey::TraitEqual, vec![lt, rt]);
+                    return ps.state.prove(&Fact::BoolFalse(eq_term.clone())).is_some()
+                        || ps.state.prove(&Fact::Eq(eq_term, Term::Const(0))).is_some();
                 }
                 false
             }
@@ -4918,7 +4987,17 @@ impl<'a> FnVerifier<'a> {
         let mut cur = new_map;
         let mut inserts: Vec<(Term, Term)> = Vec::new();
         let mut seen_keys: HashSet<Term> = HashSet::new();
-        for _ in 0..8 {
+        let mut visited: HashSet<Term> = HashSet::new();
+        let mut base_verified = false;
+        while visited.insert(cur.clone()) {
+            if ps
+                .state
+                .prove(&Fact::Eq(cur.clone(), old_map.clone()))
+                .is_some()
+            {
+                base_verified = true;
+                break;
+            }
             let def = ps.map_defs.get(&cur).cloned().or_else(|| {
                 ps.state
                     .eq_class(&cur)
@@ -4935,10 +5014,26 @@ impl<'a> FnVerifier<'a> {
                 Some(MapDef::Remove { base, .. }) => {
                     cur = base;
                 }
-                _ => break,
+                Some(MapDef::Empty) => {
+                    base_verified = true;
+                    break;
+                }
+                None => break,
             }
         }
         let val_name = self.checked.tables.tycon(val_con).name.clone();
+        if !base_verified {
+            for tr in &val_invs.transitions {
+                self.fail(
+                    tr.span,
+                    format!(
+                        "transition of `{val_name}`: cannot verify nested map base preserves transitions for unmodified keys"
+                    ),
+                    &ps.state,
+                    Some(result_container),
+                );
+            }
+        }
         for (key, new_val) in inserts {
             let old_has = self.app(AppKey::MapHas, vec![old_map.clone(), key.clone()]);
             if ps.state.prove(&Fact::BoolFalse(old_has)).is_some() {
@@ -5305,6 +5400,71 @@ pub(crate) fn cmp_fact(op: PrimOp, prim: Prim, lt: Term, rt: Term, truth: bool) 
         VerifyFactShape::GtSwapped => Fact::Lt(rt, lt),
         VerifyFactShape::GeSwapped => Fact::Le(rt, lt),
     })
+}
+
+fn subst_ty_params_for_eq(ty: Ty, targs: &[Ty]) -> Ty {
+    match ty.kind() {
+        TyKind::Param(idx) => targs.get(*idx as usize).copied().unwrap_or(ty),
+        TyKind::Array(elem) => Ty::array(subst_ty_params_for_eq(*elem, targs)),
+        TyKind::Tuple(elems) => Ty::tuple(elems.iter().map(|e| subst_ty_params_for_eq(*e, targs))),
+        TyKind::Con(con, args) => {
+            Ty::con(*con, args.iter().map(|a| subst_ty_params_for_eq(*a, targs)))
+        }
+        _ => ty,
+    }
+}
+
+/// Returns `true` iff `==` on `ty` is guaranteed to coincide with structural
+/// identity (enabling EUF field congruence). Types with a custom (non-derived)
+/// `impl Equal`, floating-point types, or unresolved generic parameters return
+/// `false`.
+pub(crate) fn has_structural_equality(checked: &Checked, ty: Ty) -> bool {
+    fn go(checked: &Checked, ty: Ty, seen: &mut HashSet<TyConId>) -> bool {
+        match ty.kind() {
+            TyKind::Unit => true,
+            TyKind::Array(elem) => go(checked, *elem, seen),
+            TyKind::Tuple(elems) => elems.iter().all(|e| go(checked, *e, seen)),
+            TyKind::Con(con, args) => match &checked.tables.tycon(*con).def {
+                TyDef::Prim(p) => !matches!(p, Prim::F32 | Prim::F64),
+                TyDef::Struct { fields, .. } => {
+                    let is_derived = checked
+                        .tables
+                        .impls
+                        .get(&(TraitId::EQUAL, *con))
+                        .is_some_and(|i| i.is_derived());
+                    if !is_derived {
+                        return false;
+                    }
+                    if !seen.insert(*con) {
+                        return true;
+                    }
+                    fields
+                        .iter()
+                        .all(|f| go(checked, subst_ty_params_for_eq(f.ty, args), seen))
+                }
+                TyDef::Enum { variants } => {
+                    let is_derived = checked
+                        .tables
+                        .impls
+                        .get(&(TraitId::EQUAL, *con))
+                        .is_some_and(|i| i.is_derived());
+                    if !is_derived {
+                        return false;
+                    }
+                    if !seen.insert(*con) {
+                        return true;
+                    }
+                    variants.as_slice().iter().all(|v| {
+                        v.fields
+                            .iter()
+                            .all(|f| go(checked, subst_ty_params_for_eq(f.ty, args), seen))
+                    })
+                }
+            },
+            _ => false,
+        }
+    }
+    go(checked, ty, &mut HashSet::new())
 }
 
 fn trait_arith_op(trait_id: buri_semantics::compiler::semantics::types::TraitId) -> Option<PrimOp> {
