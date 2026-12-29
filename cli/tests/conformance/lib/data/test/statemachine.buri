@@ -2950,6 +2950,312 @@ test "POR reaches dependent violation enabled multiple independent steps later" 
     assert.equal(porErr.trace, [0, 2, 23, 99]);
 }
 
+fn porDiffNextSeed(seed: Int): Int {
+    (seed * 1664525 + 1013904223) % 2147483647
+}
+
+fn porDiffPairBit(a: Int, b: Int): Int {
+    let lo = if (a < b) { a } else { b };
+    let hi = if (a < b) { b } else { a };
+    if (lo == 0 && hi == 1) {
+        1
+    } else if (lo == 0 && hi == 2) {
+        2
+    } else if (lo == 0 && hi == 3) {
+        4
+    } else if (lo == 1 && hi == 2) {
+        8
+    } else if (lo == 1 && hi == 3) {
+        16
+    } else if (lo == 2 && hi == 3) {
+        32
+    } else {
+        0
+    }
+}
+
+fn porDiffSymmetricIndep(mask: Int, a: Int, b: Int): Bool {
+    let bit = porDiffPairBit(a, b);
+    bit > 0 && mask / bit % 2 == 1
+}
+
+fn porDiffActionVisible(visMask: Int, a: Int): Bool {
+    let bit = if (a == 0) {
+        1
+    } else if (a == 1) {
+        2
+    } else if (a == 2) {
+        4
+    } else {
+        8
+    };
+    visMask / bit % 2 == 1
+}
+
+fn porDiffEncodeEdge(src: Int, action: Int, dst: Int): Int {
+    src * 64 + action * 8 + dst
+}
+
+fn porDiffEdgesFrom<C: Allocator>(
+    ctx: C,
+    graph: [Int],
+    s: Int,
+    at: Int,
+    acc: [ActionStep<Int, Int>],
+): [ActionStep<Int, Int>] {
+    match (graph.get(at)) {
+        .None => acc,
+        .Some(encoded) => {
+            let nextAcc = if (encoded / 64 == s) {
+                acc.push(ctx, ActionStep {
+                    action: encoded / 8 % 8,
+                    state: encoded % 8,
+                })
+            } else {
+                acc
+            };
+            porDiffEdgesFrom(ctx, graph, s, at + 1, nextAcc)
+        },
+    }
+}
+
+fn porDiffBuildEdges<C: Allocator>(
+    ctx: C,
+    src: Int,
+    numStates: Int,
+    remaining: Int,
+    seed: Int,
+    acc: [Int],
+): ([Int], Int) {
+    if (remaining <= 0) {
+        (acc, seed)
+    } else {
+        let s1 = porDiffNextSeed(seed);
+        let action = s1 % 4;
+        let s2 = porDiffNextSeed(s1);
+        let target = s2 % numStates;
+        porDiffBuildEdges(
+            ctx,
+            src,
+            numStates,
+            remaining - 1,
+            s2,
+            acc.push(ctx, porDiffEncodeEdge(src, action, target)),
+        )
+    }
+}
+
+fn porDiffBuildRandomGraph<C: Allocator>(
+    ctx: C,
+    numStates: Int,
+    stateIdx: Int,
+    seed: Int,
+    acc: [Int],
+): ([Int], Int) {
+    if (stateIdx >= numStates) {
+        (acc, seed)
+    } else {
+        let s1 = porDiffNextSeed(seed);
+        let degree = 1 + s1 % 3;
+        let (nextAcc, s2) = porDiffBuildEdges(
+            ctx,
+            stateIdx,
+            numStates,
+            degree,
+            s1,
+            acc,
+        );
+        porDiffBuildRandomGraph(ctx, numStates, stateIdx + 1, s2, nextAcc)
+    }
+}
+
+fn porDiffBuildDiamondGraph<C: Allocator>(
+    ctx: C,
+    variant: Int,
+    seed: Int,
+): ([Int], Int, Int, Int) {
+    let s1 = porDiffNextSeed(seed);
+    let swapOrder = variant % 2 == 1;
+    let sixStates = variant / 2 % 2 == 1;
+    let numStates = if (sixStates) { 6 } else { 5 };
+    let g0 = if (swapOrder) {
+        [porDiffEncodeEdge(0, 1, 2), porDiffEncodeEdge(0, 0, 1)]
+    } else {
+        [porDiffEncodeEdge(0, 0, 1), porDiffEncodeEdge(0, 1, 2)]
+    };
+    let g1 = g0.push(ctx, porDiffEncodeEdge(1, 1, 3));
+    let g2 = if (variant / 4 % 2 == 1) {
+        g1.push(ctx, porDiffEncodeEdge(1, 3, 4))
+    } else {
+        g1
+    };
+    let g3 = g2.push(ctx, porDiffEncodeEdge(2, 0, 3));
+    let g4 = if (sixStates) {
+        g3.push(ctx, porDiffEncodeEdge(2, 2, 4))
+    } else {
+        g3.push(ctx, porDiffEncodeEdge(2, 3, 4))
+    };
+    let s2 = porDiffNextSeed(s1);
+    let g5 = if (s2 % 2 == 0) {
+        g4.push(ctx, porDiffEncodeEdge(3, 2, s2 % numStates))
+    } else {
+        g4
+    };
+    let graph = if (sixStates) {
+        g5.push(ctx, porDiffEncodeEdge(4, 0, 3)).push(ctx, porDiffEncodeEdge(4, 3, 5))
+    } else {
+        g5
+    };
+    let baseMask = if (sixStates) { 11 } else { 1 };
+    let indepMask = baseMask + s1 % 4 * 16;
+    let badState = (variant / 4 + s2) % (numStates + 1);
+    (graph, indepMask, badState, s2)
+}
+
+fn porDiffCheckGraph<C: Allocator>(
+    ctx: C,
+    graph: [Int],
+    indepMask: Int,
+    visMask: Int,
+    badState: Int,
+): (Int, Int, Int) {
+    let stepsFor = fn(c: C, s: Int) => {
+        porDiffEdgesFrom(c, graph, s, 0, list.empty<ActionStep<Int, Int>>())
+    };
+    let spec = Spec {
+        initialState: 0,
+        steps: fn(c, s) => stepsFor(c, s).map(c, fn(edge) => edge.state),
+        stateKey: fn(_c, s) => s,
+        maxDepth: 20,
+        maxStates: 20,
+        invariants: [("avoid bad", fn(s) => s != badState)],
+        stepInvariants: [],
+    };
+    let por = statemachine.partialOrderOnly(PartialOrder {
+        steps: fn(c, s) => stepsFor(c, s),
+        independent: fn(a, b) => porDiffSymmetricIndep(indepMask, a, b),
+        visible: fn(a) => porDiffActionVisible(visMask, a),
+    });
+    let reduced = statemachine.runReduced(ctx, spec, por);
+    let exhaustive = statemachine.runExhaustive(ctx, spec);
+    assert.equal(reduced.isOk(), exhaustive.isOk());
+    match (reduced) {
+        .Ok(summary) => (1, 0, if (summary.porStepsReduced > 0) { 1 } else { 0 }),
+        .Err(_) => (0, 1, 0),
+    }
+}
+
+fn porDiffRunDiamondFamily<C: Allocator>(
+    ctx: C,
+    index: Int,
+    limit: Int,
+    seed: Int,
+    okCount: Int,
+    errCount: Int,
+    prunedCount: Int,
+): (Int, Int, Int, Int) {
+    if (index >= limit) {
+        (okCount, errCount, prunedCount, seed)
+    } else {
+        let (graph, indepMask, badState, s1) = porDiffBuildDiamondGraph(
+            ctx,
+            index,
+            seed,
+        );
+        let visMask = s1 % 16;
+        let (ok, err, pruned) = porDiffCheckGraph(
+            ctx,
+            graph,
+            indepMask,
+            visMask,
+            badState,
+        );
+        porDiffRunDiamondFamily(
+            ctx,
+            index + 1,
+            limit,
+            porDiffNextSeed(s1),
+            okCount + ok,
+            errCount + err,
+            prunedCount + pruned,
+        )
+    }
+}
+
+fn porDiffRunRandomFamily<C: Allocator>(
+    ctx: C,
+    index: Int,
+    limit: Int,
+    seed: Int,
+    okCount: Int,
+    errCount: Int,
+    prunedCount: Int,
+): (Int, Int, Int) {
+    if (index >= limit) {
+        (okCount, errCount, prunedCount)
+    } else {
+        let s1 = porDiffNextSeed(seed);
+        let numStates = 4 + s1 % 3;
+        let (graph, s2) = porDiffBuildRandomGraph(
+            ctx,
+            numStates,
+            0,
+            s1,
+            list.empty<Int>(),
+        );
+        let s3 = porDiffNextSeed(s2);
+        let indepMask = s3 % 64;
+        let s4 = porDiffNextSeed(s3);
+        let visMask = s4 % 16;
+        let s5 = porDiffNextSeed(s4);
+        let badState = s5 % (numStates + 1);
+        let (ok, err, pruned) = porDiffCheckGraph(
+            ctx,
+            graph,
+            indepMask,
+            visMask,
+            badState,
+        );
+        porDiffRunRandomFamily(
+            ctx,
+            index + 1,
+            limit,
+            s5,
+            okCount + ok,
+            errCount + err,
+            prunedCount + pruned,
+        )
+    }
+}
+
+test "POR matches exhaustive exploration across 128 small labeled transition graphs" {
+    let ctx = context {
+        Allocator: alloc(),
+    };
+    let (dOk, dErr, dPruned, seedAfterDiamond) = porDiffRunDiamondFamily(
+        ctx,
+        0,
+        32,
+        1337,
+        0,
+        0,
+        0,
+    );
+    let (rOk, rErr, rPruned) = porDiffRunRandomFamily(
+        ctx,
+        0,
+        96,
+        seedAfterDiamond,
+        0,
+        0,
+        0,
+    );
+    assert.equal(dOk + dErr + rOk + rErr, 128);
+    assert.greaterThan(dOk + rOk, 0);
+    assert.greaterThan(dErr + rErr, 0);
+    assert.greaterThan(dPruned + rPruned, 0);
+}
+
 test "symmetry reduction preserves symmetric stepInvariants and lifts concrete trace" {
     let ctx = context {
         Allocator: alloc(),
