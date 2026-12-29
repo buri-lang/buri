@@ -236,7 +236,10 @@ pub fn length_limit(pool: &PatternPool, pattern: PatternId) -> usize {
         } => {
             let base = match *constructor {
                 Constructor::Array(len) | Constructor::ArrayRest(len) => len,
-                _ => 0,
+                Constructor::Variant { .. }
+                | Constructor::Single
+                | Constructor::Boolean(_)
+                | Constructor::Literal(_) => 0,
             };
             length_limit_slice(pool, subpatterns, 0, base)
         }
@@ -298,7 +301,11 @@ pub fn expand_lengths(pool: &mut PatternPool, pattern: PatternId, limit: usize) 
                     }
                     pool.push_or(alternatives)
                 }
-                other => pool.push_constructor(other, expanded_subs),
+                Constructor::Variant { .. }
+                | Constructor::Single
+                | Constructor::Boolean(_)
+                | Constructor::Array(_)
+                | Constructor::Literal(_) => pool.push_constructor(constructor, expanded_subs),
             }
         }
     }
@@ -323,7 +330,7 @@ fn expand_lengths_slice(
 pub fn expand_top_disjuncts(pool: &PatternPool, pattern: PatternId, out: &mut Vec<PatternId>) {
     match pool.node(pattern) {
         PatternNode::Or(alternatives) => expand_top_disjuncts_slice(pool, alternatives, 0, out),
-        _ => out.push(pattern),
+        PatternNode::Wildcard | PatternNode::Constructor { .. } => out.push(pattern),
     }
 }
 

@@ -1,5 +1,3 @@
-#![deny(clippy::wildcard_enum_match_arm)]
-
 //! Buri-to-Lean 4 exporter for Tier 2 unbounded verification (`buri verify --lean`).
 //!
 //! Emits deterministic Lean 4 definitions (`BuriStd.lean`, `Generated.lean`,

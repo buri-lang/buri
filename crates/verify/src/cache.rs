@@ -365,7 +365,16 @@ fn collect_pattern_tycons(
                 collect_pattern_tycons(a, visited, worklist);
             }
         }
-        _ => {}
+        typed::PatKind::Wild
+        | typed::PatKind::Bind { sub: None, .. }
+        | typed::PatKind::Int(..)
+        | typed::PatKind::Float(_)
+        | typed::PatKind::Number { .. }
+        | typed::PatKind::Str(_)
+        | typed::PatKind::Char(_)
+        | typed::PatKind::Bool(_)
+        | typed::PatKind::Unit
+        | typed::PatKind::Error => {}
     }
 }
 

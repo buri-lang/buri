@@ -251,7 +251,16 @@ impl<'a> RefinementVerifier<'a> {
             {
                 Some(*con)
             }
-            _ => None,
+            TyKind::Var(_)
+            | TyKind::Param(_)
+            | TyKind::Con(..)
+            | TyKind::Array(_)
+            | TyKind::Tuple(_)
+            | TyKind::Fn(..)
+            | TyKind::Unit
+            | TyKind::Ctx(..)
+            | TyKind::SelfTy
+            | TyKind::Error => None,
         }
     }
 
@@ -446,7 +455,15 @@ impl<'a> RefinementVerifier<'a> {
                                 PrimOp::Mul => Term::mul(lt.clone(), rt),
                                 PrimOp::Div => Term::tdiv(lt.clone(), rt),
                                 PrimOp::Rem => self.app(SymKey::Mod, vec![lt.clone(), rt]),
-                                _ => self.fresh_var(),
+                                PrimOp::BitAnd
+                                | PrimOp::BitOr
+                                | PrimOp::BitXor
+                                | PrimOp::Eq
+                                | PrimOp::Ne
+                                | PrimOp::Lt
+                                | PrimOp::Le
+                                | PrimOp::Gt
+                                | PrimOp::Ge => self.fresh_var(),
                             }
                         } else {
                             self.fresh_var()
@@ -602,7 +619,27 @@ impl<'a> RefinementVerifier<'a> {
                 }
                 out
             }
-            _ => vec![(st, self.fresh_var())],
+            ExprKind::Const(_)
+            | ExprKind::FnRef(_)
+            | ExprKind::FuncRef(_)
+            | ExprKind::CallFunc { .. }
+            | ExprKind::CallTrait { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Lambda { .. }
+            | ExprKind::And { .. }
+            | ExprKind::Or { .. }
+            | ExprKind::Try { .. }
+            | ExprKind::Forall(_)
+            | ExprKind::Old(_)
+            | ExprKind::Loop { .. }
+            | ExprKind::Continue { .. }
+            | ExprKind::Closure { .. }
+            | ExprKind::Template { .. }
+            | ExprKind::CtxLit { .. }
+            | ExprKind::CtxGet { .. }
+            | ExprKind::CtxCall { .. }
+            | ExprKind::Intrinsic { .. }
+            | ExprKind::Error => vec![(st, self.fresh_var())],
         }
     }
 
@@ -1153,7 +1190,44 @@ impl<'a> RefinementVerifier<'a> {
                     out
                 })
                 .unwrap_or_default(),
-            _ => {
+            ExprKind::Int(..)
+            | ExprKind::Float(_)
+            | ExprKind::Str(_)
+            | ExprKind::Char(_)
+            | ExprKind::Unit
+            | ExprKind::Local(_)
+            | ExprKind::Const(_)
+            | ExprKind::FnRef(_)
+            | ExprKind::FuncRef(_)
+            | ExprKind::CallValue { .. }
+            | ExprKind::CallFn { .. }
+            | ExprKind::CallFunc { .. }
+            | ExprKind::CallTrait { .. }
+            | ExprKind::StructLit { .. }
+            | ExprKind::StructUpdate { .. }
+            | ExprKind::EnumLit { .. }
+            | ExprKind::Tuple(_)
+            | ExprKind::Array { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::TupleIndex { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Block { .. }
+            | ExprKind::If { .. }
+            | ExprKind::Match { .. }
+            | ExprKind::Lambda { .. }
+            | ExprKind::Try { .. }
+            | ExprKind::Forall(_)
+            | ExprKind::Old(_)
+            | ExprKind::Loop { .. }
+            | ExprKind::Continue { .. }
+            | ExprKind::Closure { .. }
+            | ExprKind::Unary { .. }
+            | ExprKind::Template { .. }
+            | ExprKind::CtxLit { .. }
+            | ExprKind::CtxGet { .. }
+            | ExprKind::CtxCall { .. }
+            | ExprKind::Intrinsic { .. }
+            | ExprKind::Error => {
                 let mut out = Vec::new();
                 for (mut s1, t) in self.eval_expr(expr, subst, st, depth) {
                     if truth {
@@ -1298,7 +1372,14 @@ impl<'a> RefinementVerifier<'a> {
                 }
                 out
             }
-            _ => vec![(st, subst)],
+            PatKind::Float(_)
+            | PatKind::Number { .. }
+            | PatKind::Str(_)
+            | PatKind::Char(_)
+            | PatKind::Unit
+            | PatKind::Array { .. }
+            | PatKind::Or(_)
+            | PatKind::Error => vec![(st, subst)],
         }
     }
 
@@ -1400,7 +1481,13 @@ impl<'a> RefinementVerifier<'a> {
                 }
                 _ => false,
             },
-            _ => false,
+            TyKind::Var(_)
+            | TyKind::Param(_)
+            | TyKind::Fn(..)
+            | TyKind::Unit
+            | TyKind::Ctx(..)
+            | TyKind::SelfTy
+            | TyKind::Error => false,
         }
     }
 
@@ -1497,7 +1584,42 @@ impl<'a> RefinementVerifier<'a> {
                         })
                 })
             }
-            _ => self
+            ExprKind::Int(..)
+            | ExprKind::Float(_)
+            | ExprKind::Str(_)
+            | ExprKind::Char(_)
+            | ExprKind::Unit
+            | ExprKind::Local(_)
+            | ExprKind::Const(_)
+            | ExprKind::FnRef(_)
+            | ExprKind::FuncRef(_)
+            | ExprKind::CallValue { .. }
+            | ExprKind::CallFn { .. }
+            | ExprKind::CallFunc { .. }
+            | ExprKind::CallTrait { .. }
+            | ExprKind::StructLit { .. }
+            | ExprKind::StructUpdate { .. }
+            | ExprKind::EnumLit { .. }
+            | ExprKind::Tuple(_)
+            | ExprKind::Array { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::TupleIndex { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Match { .. }
+            | ExprKind::Lambda { .. }
+            | ExprKind::Try { .. }
+            | ExprKind::Forall(_)
+            | ExprKind::Old(_)
+            | ExprKind::Loop { .. }
+            | ExprKind::Continue { .. }
+            | ExprKind::Closure { .. }
+            | ExprKind::Unary { .. }
+            | ExprKind::Template { .. }
+            | ExprKind::CtxLit { .. }
+            | ExprKind::CtxGet { .. }
+            | ExprKind::CtxCall { .. }
+            | ExprKind::Intrinsic { .. }
+            | ExprKind::Error => self
                 .eval_expr(expr, subst, st, depth)
                 .into_iter()
                 .all(|(s1, t)| s1.state.prove(&Fact::BoolTrue(t)).is_some()),
@@ -1511,7 +1633,12 @@ fn subst_ty_params(ty: Ty, targs: &[Ty]) -> Ty {
         TyKind::Array(elem) => Ty::array(subst_ty_params(*elem, targs)),
         TyKind::Tuple(elems) => Ty::tuple(elems.iter().map(|e| subst_ty_params(*e, targs))),
         TyKind::Con(con, args) => Ty::con(*con, args.iter().map(|a| subst_ty_params(*a, targs))),
-        _ => ty,
+        TyKind::Var(_)
+        | TyKind::Fn(..)
+        | TyKind::Unit
+        | TyKind::Ctx(..)
+        | TyKind::SelfTy
+        | TyKind::Error => ty,
     }
 }
 
@@ -1587,7 +1714,16 @@ pub fn verify_refinement(checked: &Checked, refinement: &typed::Refinement) -> V
                     };
                 let is_pair = match concrete.ty.kind() {
                     TyKind::Tuple(elems) if elems.len() == 2 => elems.get(1).copied(),
-                    _ => None,
+                    TyKind::Var(_)
+                    | TyKind::Param(_)
+                    | TyKind::Con(..)
+                    | TyKind::Array(_)
+                    | TyKind::Tuple(_)
+                    | TyKind::Fn(..)
+                    | TyKind::Unit
+                    | TyKind::Ctx(..)
+                    | TyKind::SelfTy
+                    | TyKind::Error => None,
                 };
                 let mut ok = true;
                 'outer: for bs in base_states {

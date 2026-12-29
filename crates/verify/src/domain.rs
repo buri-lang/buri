@@ -98,7 +98,7 @@ impl State {
                             Proof::TransLtLe(Box::new(p_lt), Box::new(p_ba))
                         })
                 }
-                _ => None,
+                Fact::Le(..) | Fact::BoolTrue(_) | Fact::BoolFalse(_) => None,
             };
             if let Some(lt_self) = lt_self {
                 let p = Proof::ContradictionLt {
@@ -710,7 +710,7 @@ impl State {
                     false => None,
                 }
             }
-            _ => None,
+            Term::Const(_) | Term::Var(_) | Term::App(..) => None,
         }
     }
 
@@ -795,7 +795,7 @@ impl State {
                 let p = Proof::TransLe(Box::new(mp), Box::new(Proof::EqToLe(Box::new(norm))));
                 Some((prod, p))
             }
-            _ => None,
+            Term::Const(_) | Term::Var(_) | Term::TDiv(..) | Term::App(..) => None,
         }
     }
 
@@ -1174,7 +1174,7 @@ impl State {
                 let p_ge = prove_sub_le(&nx, &ny, x, y, 0, px_ge, py_le, &nt, t);
                 (nt, p_le, p_ge)
             }
-            _ => {
+            Term::Const(_) | Term::Mul(..) | Term::TDiv(..) => {
                 let p = Proof::EqToLe(Box::new(Proof::Refl(t.clone())));
                 (t.clone(), p.clone(), p)
             }
@@ -1414,7 +1414,7 @@ impl State {
                     v.clone(),
                     Proof::LtToLeSucc(Box::new(Proof::Given(idx))),
                 ),
-                _ => continue,
+                Fact::Eq(..) | Fact::Ne(..) | Fact::BoolTrue(_) | Fact::BoolFalse(_) => continue,
             };
             let (nu, _, pu_ge) = self.expand_le_pair(&u);
             let (nv, pv_le, _) = self.expand_le_pair(&v);
@@ -1520,9 +1520,14 @@ fn split_offset(t: &Term) -> Option<(Term, i128)> {
         },
         Term::Sub(a, b) => match b.as_ref() {
             Term::Const(k) => k.checked_neg().map(|nk| ((**a).clone(), nk)),
-            _ => None,
+            Term::Var(_)
+            | Term::Add(..)
+            | Term::Sub(..)
+            | Term::Mul(..)
+            | Term::TDiv(..)
+            | Term::App(..) => None,
         },
-        _ => None,
+        Term::Const(_) | Term::Var(_) | Term::Mul(..) | Term::TDiv(..) | Term::App(..) => None,
     }
 }
 

@@ -676,7 +676,43 @@ impl<'a> FnVerifier<'a> {
                 self.assume_enum_ctor(*con, *variant, call_term, &targs, ps);
                 Some(val)
             }
-            _ => self.expr_to_term(expr, subst, ps),
+            ExprKind::Int(..)
+            | ExprKind::Float(_)
+            | ExprKind::Str(_)
+            | ExprKind::Char(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Unit
+            | ExprKind::Local(_)
+            | ExprKind::Const(_)
+            | ExprKind::FnRef(_)
+            | ExprKind::FuncRef(_)
+            | ExprKind::CallValue { .. }
+            | ExprKind::CallFn { .. }
+            | ExprKind::CallFunc { .. }
+            | ExprKind::CallTrait { .. }
+            | ExprKind::StructUpdate { .. }
+            | ExprKind::Tuple(_)
+            | ExprKind::Array { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::TupleIndex { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Lambda { .. }
+            | ExprKind::And { .. }
+            | ExprKind::Or { .. }
+            | ExprKind::Try { .. }
+            | ExprKind::Forall(_)
+            | ExprKind::Old(_)
+            | ExprKind::Loop { .. }
+            | ExprKind::Continue { .. }
+            | ExprKind::Closure { .. }
+            | ExprKind::Prim { .. }
+            | ExprKind::Unary { .. }
+            | ExprKind::Template { .. }
+            | ExprKind::CtxLit { .. }
+            | ExprKind::CtxGet { .. }
+            | ExprKind::CtxCall { .. }
+            | ExprKind::Intrinsic { .. }
+            | ExprKind::Error => self.expr_to_term(expr, subst, ps),
         }
     }
 
@@ -1074,7 +1110,7 @@ impl<'a> FnVerifier<'a> {
                         self.instantiate_set_axioms(&base, x, elem_ty, ps, next_d);
                     }
                 }
-                _ => {}
+                SetDef::Union { .. } | SetDef::Intersect { .. } | SetDef::Difference { .. } => {}
             }
         }
 
@@ -1295,7 +1331,16 @@ impl<'a> FnVerifier<'a> {
             {
                 Some(*con)
             }
-            _ => None,
+            TyKind::Var(_)
+            | TyKind::Param(_)
+            | TyKind::Con(..)
+            | TyKind::Array(_)
+            | TyKind::Tuple(_)
+            | TyKind::Fn(..)
+            | TyKind::Unit
+            | TyKind::Ctx(..)
+            | TyKind::SelfTy
+            | TyKind::Error => None,
         }
     }
 
@@ -1519,7 +1564,32 @@ impl<'a> FnVerifier<'a> {
                 }
                 Some(arr)
             }
-            _ => None,
+            ExprKind::Float(_)
+            | ExprKind::Const(_)
+            | ExprKind::FnRef(_)
+            | ExprKind::FuncRef(_)
+            | ExprKind::CallValue { .. }
+            | ExprKind::CallFunc { .. }
+            | ExprKind::CallTrait { .. }
+            | ExprKind::StructUpdate { .. }
+            | ExprKind::Block { .. }
+            | ExprKind::If { .. }
+            | ExprKind::Match { .. }
+            | ExprKind::Lambda { .. }
+            | ExprKind::And { .. }
+            | ExprKind::Or { .. }
+            | ExprKind::Try { .. }
+            | ExprKind::Forall(_)
+            | ExprKind::Loop { .. }
+            | ExprKind::Continue { .. }
+            | ExprKind::Closure { .. }
+            | ExprKind::Unary { .. }
+            | ExprKind::Template { .. }
+            | ExprKind::CtxLit { .. }
+            | ExprKind::CtxGet { .. }
+            | ExprKind::CtxCall { .. }
+            | ExprKind::Intrinsic { .. }
+            | ExprKind::Error => None,
         }
     }
 
@@ -1688,7 +1758,7 @@ impl<'a> FnVerifier<'a> {
                                 }
                             }
                         }
-                        _ => {
+                        Fact::Le(..) | Fact::Lt(..) | Fact::BoolTrue(_) | Fact::BoolFalse(_) => {
                             ps.state.assume(fact);
                         }
                     }
@@ -1893,7 +1963,40 @@ impl<'a> FnVerifier<'a> {
                 }
                 true
             }
-            _ => {
+            ExprKind::Int(..)
+            | ExprKind::Float(_)
+            | ExprKind::Str(_)
+            | ExprKind::Char(_)
+            | ExprKind::Unit
+            | ExprKind::Local(_)
+            | ExprKind::Const(_)
+            | ExprKind::FnRef(_)
+            | ExprKind::FuncRef(_)
+            | ExprKind::CallValue { .. }
+            | ExprKind::CallFunc { .. }
+            | ExprKind::CallTrait { .. }
+            | ExprKind::StructLit { .. }
+            | ExprKind::StructUpdate { .. }
+            | ExprKind::EnumLit { .. }
+            | ExprKind::Tuple(_)
+            | ExprKind::Array { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::TupleIndex { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Block { .. }
+            | ExprKind::Lambda { .. }
+            | ExprKind::Try { .. }
+            | ExprKind::Forall(_)
+            | ExprKind::Loop { .. }
+            | ExprKind::Continue { .. }
+            | ExprKind::Closure { .. }
+            | ExprKind::Unary { .. }
+            | ExprKind::Template { .. }
+            | ExprKind::CtxLit { .. }
+            | ExprKind::CtxGet { .. }
+            | ExprKind::CtxCall { .. }
+            | ExprKind::Intrinsic { .. }
+            | ExprKind::Error => {
                 if let Some(t) = self.expr_to_term(expr, subst, ps) {
                     self.assume_bool_val(t, truth, ps);
                     self.trigger_conds(ps);
@@ -2073,7 +2176,47 @@ impl<'a> FnVerifier<'a> {
                 self.assume_bool(assumed, truth, subst, &mut branch);
                 goal(self, &mut branch)
             }
-            _ => {
+            ExprKind::Int(..)
+            | ExprKind::Float(_)
+            | ExprKind::Str(_)
+            | ExprKind::Char(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Unit
+            | ExprKind::Local(_)
+            | ExprKind::Const(_)
+            | ExprKind::FnRef(_)
+            | ExprKind::FuncRef(_)
+            | ExprKind::CallValue { .. }
+            | ExprKind::CallFn { .. }
+            | ExprKind::CallFunc { .. }
+            | ExprKind::CallTrait { .. }
+            | ExprKind::StructLit { .. }
+            | ExprKind::StructUpdate { .. }
+            | ExprKind::EnumLit { .. }
+            | ExprKind::Tuple(_)
+            | ExprKind::Array { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::TupleIndex { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Block { .. }
+            | ExprKind::If { .. }
+            | ExprKind::Match { .. }
+            | ExprKind::Lambda { .. }
+            | ExprKind::And { .. }
+            | ExprKind::Or { .. }
+            | ExprKind::Try { .. }
+            | ExprKind::Forall(_)
+            | ExprKind::Loop { .. }
+            | ExprKind::Continue { .. }
+            | ExprKind::Closure { .. }
+            | ExprKind::Prim { .. }
+            | ExprKind::Unary { .. }
+            | ExprKind::Template { .. }
+            | ExprKind::CtxLit { .. }
+            | ExprKind::CtxGet { .. }
+            | ExprKind::CtxCall { .. }
+            | ExprKind::Intrinsic { .. }
+            | ExprKind::Error => {
                 let mut branch = ps.clone();
                 self.assume_bool(assumed, truth, subst, &mut branch);
                 goal(self, &mut branch)
@@ -2603,7 +2746,48 @@ impl<'a> FnVerifier<'a> {
             ExprKind::Bool(false) if !ps.split_notes.is_empty() => {
                 self.record_failure("could not rule out mismatching branch".to_string(), ps);
             }
-            _ => {}
+            ExprKind::Int(..)
+            | ExprKind::Float(_)
+            | ExprKind::Str(_)
+            | ExprKind::Char(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Unit
+            | ExprKind::Local(_)
+            | ExprKind::Const(_)
+            | ExprKind::FnRef(_)
+            | ExprKind::FuncRef(_)
+            | ExprKind::CallValue { .. }
+            | ExprKind::CallFn { .. }
+            | ExprKind::CallFunc { .. }
+            | ExprKind::CallTrait { .. }
+            | ExprKind::StructLit { .. }
+            | ExprKind::StructUpdate { .. }
+            | ExprKind::EnumLit { .. }
+            | ExprKind::Tuple(_)
+            | ExprKind::Array { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::TupleIndex { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Block { .. }
+            | ExprKind::If { .. }
+            | ExprKind::Match { .. }
+            | ExprKind::Lambda { .. }
+            | ExprKind::And { .. }
+            | ExprKind::Or { .. }
+            | ExprKind::Try { .. }
+            | ExprKind::Forall(_)
+            | ExprKind::Old(_)
+            | ExprKind::Loop { .. }
+            | ExprKind::Continue { .. }
+            | ExprKind::Closure { .. }
+            | ExprKind::Prim { .. }
+            | ExprKind::Unary { .. }
+            | ExprKind::Template { .. }
+            | ExprKind::CtxLit { .. }
+            | ExprKind::CtxGet { .. }
+            | ExprKind::CtxCall { .. }
+            | ExprKind::Intrinsic { .. }
+            | ExprKind::Error => {}
         }
     }
 
@@ -2851,7 +3035,40 @@ impl<'a> FnVerifier<'a> {
                 }
                 false
             }
-            _ => {
+            ExprKind::Int(..)
+            | ExprKind::Float(_)
+            | ExprKind::Str(_)
+            | ExprKind::Char(_)
+            | ExprKind::Unit
+            | ExprKind::Local(_)
+            | ExprKind::Const(_)
+            | ExprKind::FnRef(_)
+            | ExprKind::FuncRef(_)
+            | ExprKind::CallValue { .. }
+            | ExprKind::CallFunc { .. }
+            | ExprKind::CallTrait { .. }
+            | ExprKind::StructLit { .. }
+            | ExprKind::StructUpdate { .. }
+            | ExprKind::EnumLit { .. }
+            | ExprKind::Tuple(_)
+            | ExprKind::Array { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::TupleIndex { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Block { .. }
+            | ExprKind::Lambda { .. }
+            | ExprKind::Try { .. }
+            | ExprKind::Loop { .. }
+            | ExprKind::Continue { .. }
+            | ExprKind::Closure { .. }
+            | ExprKind::Prim { .. }
+            | ExprKind::Unary { .. }
+            | ExprKind::Template { .. }
+            | ExprKind::CtxLit { .. }
+            | ExprKind::CtxGet { .. }
+            | ExprKind::CtxCall { .. }
+            | ExprKind::Intrinsic { .. }
+            | ExprKind::Error => {
                 let Some(t) = self.expr_to_term(expr, subst, ps) else {
                     return false;
                 };
@@ -3115,7 +3332,43 @@ impl<'a> FnVerifier<'a> {
                 }
                 false
             }
-            _ => {
+            ExprKind::Int(..)
+            | ExprKind::Float(_)
+            | ExprKind::Str(_)
+            | ExprKind::Char(_)
+            | ExprKind::Unit
+            | ExprKind::Local(_)
+            | ExprKind::Const(_)
+            | ExprKind::FnRef(_)
+            | ExprKind::FuncRef(_)
+            | ExprKind::CallValue { .. }
+            | ExprKind::CallFn { .. }
+            | ExprKind::CallFunc { .. }
+            | ExprKind::CallTrait { .. }
+            | ExprKind::StructLit { .. }
+            | ExprKind::StructUpdate { .. }
+            | ExprKind::EnumLit { .. }
+            | ExprKind::Tuple(_)
+            | ExprKind::Array { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::TupleIndex { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Block { .. }
+            | ExprKind::If { .. }
+            | ExprKind::Match { .. }
+            | ExprKind::Lambda { .. }
+            | ExprKind::Try { .. }
+            | ExprKind::Forall(_)
+            | ExprKind::Loop { .. }
+            | ExprKind::Continue { .. }
+            | ExprKind::Closure { .. }
+            | ExprKind::Unary { .. }
+            | ExprKind::Template { .. }
+            | ExprKind::CtxLit { .. }
+            | ExprKind::CtxGet { .. }
+            | ExprKind::CtxCall { .. }
+            | ExprKind::Intrinsic { .. }
+            | ExprKind::Error => {
                 let Some(t) = self.expr_to_term(expr, subst, ps) else {
                     return false;
                 };
@@ -3170,7 +3423,11 @@ impl<'a> FnVerifier<'a> {
                         subst.insert(*local, val.clone());
                         val.clone()
                     }
-                    _ => {
+                    Term::Add(..)
+                    | Term::Sub(..)
+                    | Term::Mul(..)
+                    | Term::TDiv(..)
+                    | Term::App(..) => {
                         let v = self.fresh_var();
                         subst.insert(*local, v.clone());
                         self.assume_eq_with_propagation(v.clone(), val.clone(), ps);
@@ -3253,7 +3510,13 @@ impl<'a> FnVerifier<'a> {
                     self.assume_pattern_inner(ep, &elem_t, subst, ps, false);
                 }
             }
-            _ => {}
+            PatKind::Float(_)
+            | PatKind::Number { .. }
+            | PatKind::Str(_)
+            | PatKind::Char(_)
+            | PatKind::Unit
+            | PatKind::Or(_)
+            | PatKind::Error => {}
         }
         if trigger {
             self.trigger_conds(ps);
@@ -3349,7 +3612,44 @@ impl<'a> FnVerifier<'a> {
                     .map(|f| vec![vec![f]])
                     .unwrap_or_default()
             }
-            _ => {
+            ExprKind::Int(..)
+            | ExprKind::Float(_)
+            | ExprKind::Str(_)
+            | ExprKind::Char(_)
+            | ExprKind::Unit
+            | ExprKind::Local(_)
+            | ExprKind::Const(_)
+            | ExprKind::FnRef(_)
+            | ExprKind::FuncRef(_)
+            | ExprKind::CallValue { .. }
+            | ExprKind::CallFn { .. }
+            | ExprKind::CallFunc { .. }
+            | ExprKind::CallTrait { .. }
+            | ExprKind::StructLit { .. }
+            | ExprKind::StructUpdate { .. }
+            | ExprKind::EnumLit { .. }
+            | ExprKind::Tuple(_)
+            | ExprKind::Array { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::TupleIndex { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Block { .. }
+            | ExprKind::If { .. }
+            | ExprKind::Match { .. }
+            | ExprKind::Lambda { .. }
+            | ExprKind::Try { .. }
+            | ExprKind::Forall(_)
+            | ExprKind::Old(_)
+            | ExprKind::Loop { .. }
+            | ExprKind::Continue { .. }
+            | ExprKind::Closure { .. }
+            | ExprKind::Unary { .. }
+            | ExprKind::Template { .. }
+            | ExprKind::CtxLit { .. }
+            | ExprKind::CtxGet { .. }
+            | ExprKind::CtxCall { .. }
+            | ExprKind::Intrinsic { .. }
+            | ExprKind::Error => {
                 let Some(t) = self.expr_to_term(expr, subst, ps) else {
                     return Vec::new();
                 };
@@ -4245,7 +4545,20 @@ impl<'a> FnVerifier<'a> {
                 }
                 self.fresh_var()
             }
-            _ => self.fresh_var(),
+            ExprKind::CtxGet { base, .. } => {
+                let _ = self.verify_expr(base, subst, ps);
+                self.fresh_var()
+            }
+            ExprKind::Float(_)
+            | ExprKind::FuncRef(_)
+            | ExprKind::CallFunc { .. }
+            | ExprKind::Forall(_)
+            | ExprKind::Old(_)
+            | ExprKind::Loop { .. }
+            | ExprKind::Continue { .. }
+            | ExprKind::Closure { .. }
+            | ExprKind::CtxCall { .. }
+            | ExprKind::Error => self.fresh_var(),
         }
     }
 
@@ -4253,9 +4566,17 @@ impl<'a> FnVerifier<'a> {
         match ty.kind() {
             TyKind::Con(con, _) => match self.checked.tables.tycon(*con).def {
                 TyDef::Prim(p) if p.is_integer() => Some(p),
-                _ => None,
+                TyDef::Prim(_) | TyDef::Struct { .. } | TyDef::Enum { .. } => None,
             },
-            _ => None,
+            TyKind::Var(_)
+            | TyKind::Param(_)
+            | TyKind::Array(_)
+            | TyKind::Tuple(_)
+            | TyKind::Fn(..)
+            | TyKind::Unit
+            | TyKind::Ctx(..)
+            | TyKind::SelfTy
+            | TyKind::Error => None,
         }
     }
 
@@ -4269,7 +4590,13 @@ impl<'a> FnVerifier<'a> {
             }
             TyKind::Array(elem) => self.contains_float(elem),
             TyKind::Tuple(elems) => elems.iter().any(|e| self.contains_float(e)),
-            _ => false,
+            TyKind::Var(_)
+            | TyKind::Param(_)
+            | TyKind::Fn(..)
+            | TyKind::Unit
+            | TyKind::Ctx(..)
+            | TyKind::SelfTy
+            | TyKind::Error => false,
         }
     }
 
@@ -4356,7 +4683,15 @@ impl<'a> FnVerifier<'a> {
                 self.record_opportunistic_no_overflow(span, prim, &res, &ps.state);
                 res
             }
-            _ => self.fresh_var(),
+            PrimOp::BitAnd
+            | PrimOp::BitOr
+            | PrimOp::BitXor
+            | PrimOp::Eq
+            | PrimOp::Ne
+            | PrimOp::Lt
+            | PrimOp::Le
+            | PrimOp::Gt
+            | PrimOp::Ge => self.fresh_var(),
         }
     }
 
@@ -4438,7 +4773,45 @@ impl<'a> FnVerifier<'a> {
                     self.verify_return_expr(fid, &arm.body, &mut arm_sub, &mut arm_ps, fc);
                 }
             }
-            _ => {
+            ExprKind::Int(..)
+            | ExprKind::Float(_)
+            | ExprKind::Str(_)
+            | ExprKind::Char(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Unit
+            | ExprKind::Local(_)
+            | ExprKind::Const(_)
+            | ExprKind::FnRef(_)
+            | ExprKind::FuncRef(_)
+            | ExprKind::CallValue { .. }
+            | ExprKind::CallFn { .. }
+            | ExprKind::CallFunc { .. }
+            | ExprKind::CallTrait { .. }
+            | ExprKind::StructLit { .. }
+            | ExprKind::StructUpdate { .. }
+            | ExprKind::EnumLit { .. }
+            | ExprKind::Tuple(_)
+            | ExprKind::Array { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::TupleIndex { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Lambda { .. }
+            | ExprKind::And { .. }
+            | ExprKind::Or { .. }
+            | ExprKind::Try { .. }
+            | ExprKind::Forall(_)
+            | ExprKind::Old(_)
+            | ExprKind::Loop { .. }
+            | ExprKind::Continue { .. }
+            | ExprKind::Closure { .. }
+            | ExprKind::Prim { .. }
+            | ExprKind::Unary { .. }
+            | ExprKind::Template { .. }
+            | ExprKind::CtxLit { .. }
+            | ExprKind::CtxGet { .. }
+            | ExprKind::CtxCall { .. }
+            | ExprKind::Intrinsic { .. }
+            | ExprKind::Error => {
                 let res = self.verify_expr(expr, subst, ps);
                 self.check_ensures(fid, &res, ps, fc);
             }
@@ -4544,7 +4917,7 @@ impl<'a> FnVerifier<'a> {
                         }
                         return;
                     }
-                    _ => {}
+                    Stmt::Let { .. } | Stmt::Expr(_) => {}
                 }
             }
             self.verify_stmt(s, subst, ps);
@@ -4937,7 +5310,25 @@ impl<'a> FnVerifier<'a> {
                 }
                 SummaryVal::Other
             }
-            _ => SummaryVal::Other,
+            ExprKind::Int(..)
+            | ExprKind::Float(_)
+            | ExprKind::Str(_)
+            | ExprKind::Char(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Unit
+            | ExprKind::Const(_)
+            | ExprKind::FnRef(_)
+            | ExprKind::FuncRef(_)
+            | ExprKind::CallFunc { .. }
+            | ExprKind::Lambda { .. }
+            | ExprKind::Forall(_)
+            | ExprKind::Old(_)
+            | ExprKind::Loop { .. }
+            | ExprKind::Continue { .. }
+            | ExprKind::Closure { .. }
+            | ExprKind::CtxGet { .. }
+            | ExprKind::CtxCall { .. }
+            | ExprKind::Error => SummaryVal::Other,
         }
     }
 
@@ -5385,7 +5776,48 @@ impl<'a> FnVerifier<'a> {
                     _ => false,
                 }
             }
-            _ => false,
+            ExprKind::Int(..)
+            | ExprKind::Float(_)
+            | ExprKind::Str(_)
+            | ExprKind::Char(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Unit
+            | ExprKind::Local(_)
+            | ExprKind::Const(_)
+            | ExprKind::FnRef(_)
+            | ExprKind::FuncRef(_)
+            | ExprKind::CallValue { .. }
+            | ExprKind::CallFn { .. }
+            | ExprKind::CallFunc { .. }
+            | ExprKind::CallTrait { .. }
+            | ExprKind::StructLit { .. }
+            | ExprKind::StructUpdate { .. }
+            | ExprKind::EnumLit { .. }
+            | ExprKind::Tuple(_)
+            | ExprKind::Array { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::TupleIndex { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Block { .. }
+            | ExprKind::If { .. }
+            | ExprKind::Match { .. }
+            | ExprKind::Lambda { .. }
+            | ExprKind::And { .. }
+            | ExprKind::Or { .. }
+            | ExprKind::Try { .. }
+            | ExprKind::Forall(_)
+            | ExprKind::Old(_)
+            | ExprKind::Loop { .. }
+            | ExprKind::Continue { .. }
+            | ExprKind::Closure { .. }
+            | ExprKind::Prim { .. }
+            | ExprKind::Unary { .. }
+            | ExprKind::Template { .. }
+            | ExprKind::CtxLit { .. }
+            | ExprKind::CtxGet { .. }
+            | ExprKind::CtxCall { .. }
+            | ExprKind::Intrinsic { .. }
+            | ExprKind::Error => false,
         };
         if !bound_ok {
             self.fail(
@@ -5489,7 +5921,19 @@ fn mark_option_pair_coverage(pat: &typed::Pattern, covered: &mut [bool; 4]) {
                         .then_some([false, true])
                 }
             }
-            _ => None,
+            PatKind::Bind { .. }
+            | PatKind::Int(..)
+            | PatKind::Float(_)
+            | PatKind::Number { .. }
+            | PatKind::Str(_)
+            | PatKind::Char(_)
+            | PatKind::Bool(_)
+            | PatKind::Unit
+            | PatKind::Tuple(_)
+            | PatKind::Struct { .. }
+            | PatKind::Array { .. }
+            | PatKind::Or(_)
+            | PatKind::Error => None,
         }
     };
     let (Some([a0, a1]), Some([b0, b1])) = (
@@ -5516,7 +5960,14 @@ pub(crate) fn cmp_fact(op: PrimOp, prim: Prim, lt: Term, rt: Term, truth: bool) 
         PrimOp::Le => VerifyCmpOp::Le,
         PrimOp::Gt => VerifyCmpOp::Gt,
         PrimOp::Ge => VerifyCmpOp::Ge,
-        _ => return None,
+        PrimOp::Add
+        | PrimOp::Sub
+        | PrimOp::Mul
+        | PrimOp::Div
+        | PrimOp::Rem
+        | PrimOp::BitAnd
+        | PrimOp::BitOr
+        | PrimOp::BitXor => return None,
     };
     let prim_class = match (prim.is_integer(), prim.is_float()) {
         (true, _) => VerifyPrimClass::Integer,
@@ -5542,7 +5993,12 @@ fn subst_ty_params_for_eq(ty: Ty, targs: &[Ty]) -> Ty {
         TyKind::Con(con, args) => {
             Ty::con(*con, args.iter().map(|a| subst_ty_params_for_eq(*a, targs)))
         }
-        _ => ty,
+        TyKind::Var(_)
+        | TyKind::Fn(..)
+        | TyKind::Unit
+        | TyKind::Ctx(..)
+        | TyKind::SelfTy
+        | TyKind::Error => ty,
     }
 }
 
@@ -5611,7 +6067,12 @@ pub(crate) fn has_structural_equality(checked: &Checked, ty: Ty) -> bool {
                     )
                 }
             },
-            _ => false,
+            TyKind::Var(_)
+            | TyKind::Param(_)
+            | TyKind::Fn(..)
+            | TyKind::Ctx(..)
+            | TyKind::SelfTy
+            | TyKind::Error => false,
         }
     }
     go(checked, ty, &mut HashSet::new())
@@ -5649,7 +6110,13 @@ fn int_prim_range(p: Prim) -> Option<(i128, i128)> {
         Prim::U16 => VerifyIntKind::U16,
         Prim::U32 => VerifyIntKind::U32,
         Prim::U64 => VerifyIntKind::U64,
-        _ => return None,
+        Prim::Bool
+        | Prim::U128
+        | Prim::F32
+        | Prim::F64
+        | Prim::Char
+        | Prim::Str
+        | Prim::Template => return None,
     };
     Some(verify_core::int_prim_range(kind))
 }
@@ -5685,13 +6152,45 @@ fn is_proof_only_expr(checked: &Checked, expr: &Expr) -> bool {
         ExprKind::CallFn { args, .. } | ExprKind::CallTrait { args, .. } => {
             args.iter().any(|a| is_proof_only_expr(checked, a))
         }
+        ExprKind::And { lhs, rhs } | ExprKind::Or { lhs, rhs } => {
+            [lhs, rhs].iter().any(|e| is_proof_only_expr(checked, e))
+        }
         ExprKind::If { cond, then, else_ } => [cond, then, else_]
             .iter()
             .any(|e| is_proof_only_expr(checked, e)),
         ExprKind::Block { tail, .. } => tail
             .as_deref()
             .is_some_and(|t| is_proof_only_expr(checked, t)),
-        _ => false,
+        ExprKind::Int(..)
+        | ExprKind::Float(_)
+        | ExprKind::Str(_)
+        | ExprKind::Char(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Unit
+        | ExprKind::Local(_)
+        | ExprKind::Const(_)
+        | ExprKind::FnRef(_)
+        | ExprKind::FuncRef(_)
+        | ExprKind::CallValue { .. }
+        | ExprKind::CallFunc { .. }
+        | ExprKind::StructLit { .. }
+        | ExprKind::StructUpdate { .. }
+        | ExprKind::EnumLit { .. }
+        | ExprKind::Tuple(_)
+        | ExprKind::Array { .. }
+        | ExprKind::Index { .. }
+        | ExprKind::Match { .. }
+        | ExprKind::Lambda { .. }
+        | ExprKind::Try { .. }
+        | ExprKind::Loop { .. }
+        | ExprKind::Continue { .. }
+        | ExprKind::Closure { .. }
+        | ExprKind::Template { .. }
+        | ExprKind::CtxLit { .. }
+        | ExprKind::CtxGet { .. }
+        | ExprKind::CtxCall { .. }
+        | ExprKind::Intrinsic { .. }
+        | ExprKind::Error => false,
     }
 }
 
