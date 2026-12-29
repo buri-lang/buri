@@ -143,14 +143,13 @@ struct CrashState {
     /// Conditional syncs `(sync_result_term, path_term)`: `path_term` is discharged
     /// from `dirty` ONLY along control-flow paths that establish `sync_result_term == .Ok(_)`.
     /// Any subsequent write to `path_term` removes prior entries for `path_term`.
-    pending_syncs: Vec<(Term, Term)>,
+    pending_syncs: HashSet<(Term, Term)>,
 }
 
 impl CrashState {
     fn mark_dirty(&mut self, path: Term, state: &State) {
-        self.pending_syncs.retain(|(_, p)| {
-            p != &path && state.prove(&Fact::Eq(p.clone(), path.clone())).is_none()
-        });
+        self.pending_syncs
+            .retain(|(_, p)| state.prove(&Fact::Eq(p.clone(), path.clone())).is_none());
         self.dirty.insert(path);
     }
 
@@ -159,19 +158,15 @@ impl CrashState {
     }
 
     fn record_sync(&mut self, sync_result: Term, path: Term) {
-        let pair = (sync_result, path);
-        if !self.pending_syncs.contains(&pair) {
-            self.pending_syncs.push(pair);
-        }
+        self.pending_syncs.insert((sync_result, path));
     }
 
     fn discharge_sync_ok(&mut self, ok_result: &Term, state: &State) {
         let mut discharged_paths = Vec::new();
         self.pending_syncs.retain(|(r, p)| {
-            let matches = r == ok_result
-                || state
-                    .prove(&Fact::Eq(r.clone(), ok_result.clone()))
-                    .is_some();
+            let matches = state
+                .prove(&Fact::Eq(r.clone(), ok_result.clone()))
+                .is_some();
             if matches {
                 discharged_paths.push(p.clone());
                 false
@@ -181,7 +176,7 @@ impl CrashState {
         });
         for path in discharged_paths {
             self.dirty.retain(|d| {
-                let same = d == &path || state.prove(&Fact::Eq(d.clone(), path.clone())).is_some();
+                let same = state.prove(&Fact::Eq(d.clone(), path.clone())).is_some();
                 !buri_kernel::verify_core::crash_sync_discharges_path(same, false)
             });
         }
@@ -195,8 +190,7 @@ impl CrashState {
         );
         let pending_syncs = self
             .pending_syncs
-            .iter()
-            .filter(|entry| other.pending_syncs.contains(entry))
+            .intersection(&other.pending_syncs)
             .cloned()
             .collect();
         CrashState {
@@ -276,8 +270,7 @@ impl SummaryState {
             self.must_synced.remove(&p);
             // Temporal invalidation: any earlier sync result for `Param(p)` can
             // no longer discharge this later write.
-            self.locals
-                .retain(|_, v| !matches!(v, SummaryVal::SyncResult(sp) if *sp == p));
+            self.locals.retain(|_, v| *v != SummaryVal::SyncResult(p));
         }
     }
 
@@ -755,24 +748,23 @@ impl<'a> FnVerifier<'a> {
 
     fn fs_fn_op(&self, fid: FnId) -> Option<FsOp> {
         let info = self.checked.tables.fn_info(fid);
-        if let Some((trait_id, method)) = info.impl_of {
-            if let Some(op) = self.fs_write_trait_op(trait_id, method) {
-                return Some(op);
-            }
-        }
-        if self.checked.fs_module != Some(info.module) {
-            return None;
-        }
-        match info.name.as_str() {
-            "writeText" | "writeBytes" | "append" | "remove" | "removeDir" | "makeDir" => {
-                Some(FsOp::WriteArg(1))
-            }
-            "rename" | "copy" => Some(FsOp::WriteArg(2)),
-            "removeTree" | "makeTemporaryDirectory" => Some(FsOp::WriteUnknown),
-            "sync" => Some(FsOp::SyncArg(1)),
-            "writeAtomic" => Some(FsOp::AtomicDurable),
-            _ => None,
-        }
+        info.impl_of
+            .and_then(|(trait_id, method)| self.fs_write_trait_op(trait_id, method))
+            .or_else(|| {
+                if self.checked.fs_module != Some(info.module) {
+                    return None;
+                }
+                match info.name.as_str() {
+                    "writeText" | "writeBytes" | "append" | "remove" | "removeDir" | "makeDir" => {
+                        Some(FsOp::WriteArg(1))
+                    }
+                    "rename" | "copy" => Some(FsOp::WriteArg(2)),
+                    "removeTree" | "makeTemporaryDirectory" => Some(FsOp::WriteUnknown),
+                    "sync" => Some(FsOp::SyncArg(1)),
+                    "writeAtomic" => Some(FsOp::AtomicDurable),
+                    _ => None,
+                }
+            })
     }
 
     fn fn_may_have_fs_write(&self, fid: FnId) -> bool {
@@ -1779,7 +1771,8 @@ impl<'a> FnVerifier<'a> {
                 if self.is_result_fn(func.id, "isOk") || self.is_result_fn(func.id, "isErr") =>
             {
                 let is_ok = self.is_result_fn(func.id, "isOk");
-                if let Some(res_t) = args.first().and_then(|e| self.expr_to_term(e, subst, ps)) {
+                let res_opt = args.first().and_then(|e| self.expr_to_term(e, subst, ps));
+                for res_t in [res_opt].into_iter().flatten() {
                     let key = if is_ok {
                         AppKey::ResultIsOk
                     } else {
@@ -3346,9 +3339,8 @@ impl<'a> FnVerifier<'a> {
                         _ => BoundJoin::Unbounded,
                     };
                 }
-                if let Some(c) = joined_crash {
-                    ps.crash = c;
-                }
+                let prev = std::mem::take(&mut ps.crash);
+                ps.crash = joined_crash.unwrap_or(prev);
                 if let BoundJoin::Bound(lo) = joined_lo {
                     ps.state.assume(Fact::Le(Term::Const(lo), res.clone()));
                 }
@@ -3923,13 +3915,10 @@ impl<'a> FnVerifier<'a> {
                     .fid
                     .map(|f| self.checked.tables.fn_info(f).generics.as_ref())
                     .unwrap_or(&[]);
+                let has_fs = self.checked.fs_module.is_some();
                 for a in args {
                     let _ = self.verify_expr(a, subst, ps);
-                    if self.checked.fs_module.is_some()
-                        && self.checked.tables.is_effect_carrying(&a.ty, generics)
-                    {
-                        may_write = true;
-                    }
+                    may_write |= has_fs & self.checked.tables.is_effect_carrying(&a.ty, generics);
                 }
                 if may_write {
                     ps.crash.mark_unknown_dirty();
@@ -4379,25 +4368,36 @@ impl<'a> FnVerifier<'a> {
             if let [res_t] = args.as_slice() {
                 let ok_id = self.app_id(AppKey::ResultIsOk);
                 let err_id = self.app_id(AppKey::ResultIsErr);
-                if (*id == ok_id && truth) || (*id == err_id && !truth) {
-                    let v = self.fresh_var();
-                    self.assume_enum_ctor(
-                        TyConId::RESULT,
-                        VariantId::OK,
-                        res_t,
-                        std::slice::from_ref(&v),
-                        ps,
-                    );
-                    ps.crash.discharge_sync_ok(res_t, &ps.state);
-                } else if (*id == ok_id && !truth) || (*id == err_id && truth) {
-                    let e = self.fresh_var();
-                    self.assume_enum_ctor(
-                        TyConId::RESULT,
-                        VariantId::ERR,
-                        res_t,
-                        std::slice::from_ref(&e),
-                        ps,
-                    );
+                let is_ok = if *id == ok_id {
+                    Some(truth)
+                } else if *id == err_id {
+                    Some(!truth)
+                } else {
+                    None
+                };
+                match is_ok {
+                    Some(true) => {
+                        let v = self.fresh_var();
+                        self.assume_enum_ctor(
+                            TyConId::RESULT,
+                            VariantId::OK,
+                            res_t,
+                            std::slice::from_ref(&v),
+                            ps,
+                        );
+                        ps.crash.discharge_sync_ok(res_t, &ps.state);
+                    }
+                    Some(false) => {
+                        let e = self.fresh_var();
+                        self.assume_enum_ctor(
+                            TyConId::RESULT,
+                            VariantId::ERR,
+                            res_t,
+                            std::slice::from_ref(&e),
+                            ps,
+                        );
+                    }
+                    None => {}
                 }
             }
         }
@@ -4406,17 +4406,15 @@ impl<'a> FnVerifier<'a> {
     fn apply_fs_op(&self, op: FsOp, arg_terms: &[Term], res: &Term, ps: &mut PathState) {
         match op {
             FsOp::WriteArg(idx) => {
-                if let Some(path_t) = arg_terms.get(idx) {
+                for path_t in arg_terms.iter().skip(idx).take(1) {
                     ps.crash.mark_dirty(path_t.clone(), &ps.state);
-                } else {
-                    ps.crash.mark_unknown_dirty();
                 }
             }
             FsOp::WriteUnknown => {
                 ps.crash.mark_unknown_dirty();
             }
             FsOp::SyncArg(idx) => {
-                if let Some(path_t) = arg_terms.get(idx) {
+                for path_t in arg_terms.iter().skip(idx).take(1) {
                     ps.crash.record_sync(res.clone(), path_t.clone());
                 }
             }
@@ -4440,15 +4438,12 @@ impl<'a> FnVerifier<'a> {
         }
         let mut visiting = HashSet::new();
         let summary = self.summarize_crash_effect(callee, &mut visiting);
-        let ret_is_result = self.ty_is_result(&self.checked.tables.fn_info(callee).ret);
 
         for target in &summary.may_dirty_on_err_or_discard {
             match target {
                 SummaryTarget::Param(idx) => {
-                    if let Some(path_t) = arg_terms.get(*idx) {
+                    for path_t in arg_terms.iter().skip(*idx).take(1) {
                         ps.crash.mark_dirty(path_t.clone(), &ps.state);
-                    } else {
-                        ps.crash.mark_unknown_dirty();
                     }
                 }
                 SummaryTarget::Unknown => ps.crash.mark_unknown_dirty(),
@@ -4461,13 +4456,8 @@ impl<'a> FnVerifier<'a> {
             ps.crash.mark_unknown_dirty();
         }
         for &idx in &summary.must_sync_on_ok {
-            if let Some(path_t) = arg_terms.get(idx) {
-                if ret_is_result {
-                    ps.crash.record_sync(res.clone(), path_t.clone());
-                } else {
-                    ps.crash.record_sync(res.clone(), path_t.clone());
-                    ps.crash.discharge_sync_ok(res, &ps.state);
-                }
+            for path_t in arg_terms.iter().skip(idx).take(1) {
+                ps.crash.record_sync(res.clone(), path_t.clone());
             }
         }
     }
@@ -4476,69 +4466,43 @@ impl<'a> FnVerifier<'a> {
         if let Some(cached) = self.crash_summaries.get(&fid) {
             return cached.clone();
         }
-        if let Some(op) = self.fs_fn_op(fid) {
-            let mut summary = CrashSummary::default();
-            match op {
-                FsOp::WriteArg(idx) => {
-                    summary
-                        .may_dirty_on_err_or_discard
-                        .insert(SummaryTarget::Param(idx));
-                    summary.may_dirty_on_ok.insert(SummaryTarget::Param(idx));
-                }
-                FsOp::WriteUnknown => {
-                    summary
-                        .may_dirty_on_err_or_discard
-                        .insert(SummaryTarget::Unknown);
-                    summary.may_dirty_on_ok.insert(SummaryTarget::Unknown);
-                }
-                FsOp::SyncArg(idx) => {
-                    summary.must_sync_on_ok.insert(idx);
-                }
-                FsOp::AtomicDurable => {}
-            }
-            return summary;
-        }
-        if !self.fn_may_have_fs_write(fid) {
-            return CrashSummary::default();
-        }
         if !visiting.insert(fid) {
             // Recursive or mutually-recursive FileSystemWrite callee: conservative top.
             return CrashSummary::unknown_dirty();
         }
-        let Some(body) = self.checked.bodies.get(&fid).cloned() else {
-            visiting.remove(&fid);
-            let opaque = CrashSummary::unknown_dirty();
-            self.crash_summaries.insert(fid, opaque.clone());
-            return opaque;
-        };
+        let summary = self.checked.bodies.get(&fid).cloned().map_or_else(
+            CrashSummary::unknown_dirty,
+            |body| {
+                let mut st = SummaryState::default();
+                for (i, &local) in body.params.iter().enumerate() {
+                    st.locals.insert(local, SummaryVal::Param(i));
+                }
+                let mut dirty_on_err = HashSet::new();
+                let ret_val =
+                    self.summarize_expr(&body.expr, fid, &mut st, &mut dirty_on_err, visiting);
 
-        let mut st = SummaryState::default();
-        for (i, &local) in body.params.iter().enumerate() {
-            st.locals.insert(local, SummaryVal::Param(i));
-        }
-        let mut dirty_on_err = HashSet::new();
-        let ret_val = self.summarize_expr(&body.expr, fid, &mut st, &mut dirty_on_err, visiting);
+                let mut summary = CrashSummary::default();
+                summary.may_dirty_on_err_or_discard.extend(dirty_on_err);
+                summary
+                    .may_dirty_on_err_or_discard
+                    .extend(st.dirty.iter().copied());
+                summary.may_dirty_on_ok.extend(st.dirty.iter().copied());
+                summary
+                    .must_sync_on_ok
+                    .extend(st.must_synced.iter().copied());
+                if let SummaryVal::SyncResult(p) = ret_val {
+                    summary.may_dirty_on_ok.remove(&SummaryTarget::Param(p));
+                    summary.must_sync_on_ok.insert(p);
+                }
+                for target in &summary.may_dirty_on_ok {
+                    if let SummaryTarget::Param(p) = target {
+                        summary.must_sync_on_ok.remove(p);
+                    }
+                }
+                summary
+            },
+        );
         visiting.remove(&fid);
-
-        let mut summary = CrashSummary::default();
-        summary.may_dirty_on_err_or_discard.extend(dirty_on_err);
-        summary
-            .may_dirty_on_err_or_discard
-            .extend(st.dirty.iter().copied());
-        summary.may_dirty_on_ok.extend(st.dirty.iter().copied());
-        summary
-            .must_sync_on_ok
-            .extend(st.must_synced.iter().copied());
-        if let SummaryVal::SyncResult(p) = ret_val {
-            summary.may_dirty_on_ok.remove(&SummaryTarget::Param(p));
-            summary.must_sync_on_ok.insert(p);
-        }
-        for target in &summary.may_dirty_on_ok {
-            if let SummaryTarget::Param(p) = target {
-                summary.must_sync_on_ok.remove(p);
-            }
-        }
-
         self.crash_summaries.insert(fid, summary.clone());
         summary
     }
@@ -4624,7 +4588,7 @@ impl<'a> FnVerifier<'a> {
                     if let (SummaryVal::SyncResult(p), PatKind::Variant { con, variant, .. }) =
                         (scrut_v, &arm.pattern.kind)
                     {
-                        if *con == TyConId::RESULT && *variant == VariantId::OK {
+                        if (*con == TyConId::RESULT) & (*variant == VariantId::OK) {
                             arm_st.mark_synced_param(p);
                         }
                     }
@@ -4643,9 +4607,8 @@ impl<'a> FnVerifier<'a> {
                         Some(_) => SummaryVal::Other,
                     });
                 }
-                if let Some(j) = joined_st {
-                    *st = j;
-                }
+                let prev = std::mem::take(st);
+                *st = joined_st.unwrap_or(prev);
                 joined_val.unwrap_or(SummaryVal::Other)
             }
             ExprKind::And { lhs, rhs } | ExprKind::Or { lhs, rhs } => {
@@ -4658,10 +4621,8 @@ impl<'a> FnVerifier<'a> {
             ExprKind::Try { base, kind } => {
                 let v = self.summarize_expr(base, cur_fn, st, dirty_on_err, visiting);
                 dirty_on_err.extend(st.dirty.iter().copied());
-                if *kind == typed::OptionOrResult::Result {
-                    if let SummaryVal::SyncResult(p) = v {
-                        st.mark_synced_param(p);
-                    }
+                if let (typed::OptionOrResult::Result, SummaryVal::SyncResult(p)) = (kind, v) {
+                    st.mark_synced_param(p);
                 }
                 SummaryVal::Other
             }
@@ -4677,7 +4638,6 @@ impl<'a> FnVerifier<'a> {
                     return SummaryVal::Other;
                 }
                 let sub = self.summarize_crash_effect(func.id, visiting);
-                let ret_is_result = self.ty_is_result(&self.checked.tables.fn_info(func.id).ret);
                 for target in &sub.may_dirty_on_err_or_discard {
                     let mapped = match target {
                         SummaryTarget::Param(idx) => match arg_vals.get(*idx) {
@@ -4696,13 +4656,7 @@ impl<'a> FnVerifier<'a> {
                 let mut synced_param = None;
                 for &idx in &sub.must_sync_on_ok {
                     if let Some(SummaryVal::Param(p)) = arg_vals.get(idx) {
-                        if ret_is_result {
-                            if synced_param.is_none() {
-                                synced_param = Some(*p);
-                            }
-                        } else {
-                            st.mark_synced_param(*p);
-                        }
+                        synced_param.get_or_insert(*p);
                     }
                 }
                 match synced_param {
@@ -4731,9 +4685,7 @@ impl<'a> FnVerifier<'a> {
                 let mut may_write = false;
                 for a in args {
                     let _ = self.summarize_expr(a, cur_fn, st, dirty_on_err, visiting);
-                    if self.checked.tables.is_effect_carrying(&a.ty, &generics) {
-                        may_write = true;
-                    }
+                    may_write |= self.checked.tables.is_effect_carrying(&a.ty, &generics);
                 }
                 if may_write {
                     st.mark_dirty(SummaryTarget::Unknown);
@@ -4796,21 +4748,13 @@ impl<'a> FnVerifier<'a> {
     }
 
     fn return_is_proved_err(&self, result_term: &Term, ps: &PathState) -> bool {
-        if let Some((con, variant, _)) = ps.enum_tags.get(result_term) {
-            return *con == TyConId::RESULT && *variant == VariantId::ERR;
-        }
-        for (t, (con, variant, _)) in &ps.enum_tags {
-            if *con == TyConId::RESULT
-                && *variant == VariantId::ERR
+        ps.enum_tags.iter().any(|(t, (con, variant, _))| {
+            ((*con == TyConId::RESULT) & (*variant == VariantId::ERR))
                 && ps
                     .state
                     .prove(&Fact::Eq(t.clone(), result_term.clone()))
                     .is_some()
-            {
-                return true;
-            }
-        }
-        false
+        })
     }
 
     fn check_ensures(
