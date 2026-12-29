@@ -34,3 +34,10 @@ path = "fuzz_targets/fuzz_structured.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fuzz_verify_differential"
+path = "fuzz_targets/fuzz_verify_differential.rs"
+test = false
+doc = false
+bench = false

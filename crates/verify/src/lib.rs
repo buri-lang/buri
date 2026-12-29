@@ -183,9 +183,21 @@ fn verify_items(
     let ref_results = parallel::map(rids.len(), |i| {
         let &rid = rids.get(i)?;
         let r = checked.refinements.get(rid)?;
-        Some(refinement::verify_refinement(checked, r))
+        Some((r.name.clone(), refinement::verify_refinement(checked, r)))
     });
-    for ref_diags in ref_results.into_iter().flatten() {
+    for (ref_name, ref_diags) in ref_results.into_iter().flatten() {
+        for (idx, d) in ref_diags.iter().enumerate() {
+            program.report.obligations.push(report::ObligationRecord {
+                item: ref_name.clone(),
+                kind: "refinement",
+                label: idx.saturating_add(1).to_string(),
+                engine: "native",
+                status: report::ObligationStatus::Refuted,
+                executability: report::Executability::ProofOnly,
+                span: d.span,
+                counterexample: None,
+            });
+        }
         diags.items.extend(ref_diags);
     }
     program

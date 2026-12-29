@@ -10535,3 +10535,591 @@ fn verify_executability_classifies_and_or_with_forall_as_proof_only() {
         "expected pure `||` to be executable, got:\n{stdout}"
     );
 }
+
+#[test]
+fn verify_differential_generated_programs_soundness_and_cache_parity() {
+    use buri::compiler::driver;
+    use buri::compiler::modules::Role;
+    use buri::compiler::verify;
+    use buri::compiler::verify::cache::VerifyCache;
+    use buri::compiler::verify::lean_export;
+    use buri::compiler::verify::report::ObligationStatus;
+    use buri::diagnostics::{Diagnostics, FileId, SourceMap};
+    use std::fmt::Write as _;
+
+    struct Rng(u64);
+    impl Rng {
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+        fn next_bool(&mut self) -> bool {
+            (self.next_u64() & 1) == 1
+        }
+        fn next_usize(&mut self, bound: usize) -> usize {
+            (self.next_u64() as usize) % bound
+        }
+        fn next_i64_range(&mut self, lo: i64, hi: i64) -> i64 {
+            let span = (hi - lo + 1) as u64;
+            lo + (self.next_u64() % span) as i64
+        }
+        fn next_nonzero(&mut self) -> i64 {
+            let v = self.next_i64_range(-7, 7);
+            if v == 0 {
+                3
+            } else {
+                v
+            }
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum RefMode {
+        None,
+        ValidInt,
+        ViolatedInt,
+        ValidLiterals,
+        ViolatedLiterals,
+    }
+
+    #[derive(Clone, Copy)]
+    enum EnsMode {
+        Tautology,
+        ConcreteExactValid,
+        ConcreteExactViolated,
+        ConcreteBoundViolated,
+        ShortCircuitViolated,
+    }
+
+    struct GeneratedCase {
+        source: String,
+        has_concrete_violation: bool,
+        witness_body: String,
+        x0: i64,
+        y0: i64,
+        ret0: i64,
+        expected_int: i64,
+        u0: u64,
+        v0: u64,
+        uret0: u64,
+        expected_u64: u64,
+    }
+
+    fn generate_case(seed: u64) -> GeneratedCase {
+        let mut rng = Rng(seed ^ 0x517c_c1b7_2722_0a95);
+        let include_spot_struct = rng.next_bool();
+        let violate_spot_invariant = include_spot_struct && rng.next_usize(4) == 0;
+        let include_modeq_struct = rng.next_bool();
+        let violate_modeq_congruence = include_modeq_struct && rng.next_usize(3) == 0;
+        let include_two_case_enum = rng.next_bool();
+        let include_three_case_enum = rng.next_bool();
+        let include_unsigned_fn = rng.next_bool();
+        let violate_unsigned_ensures = include_unsigned_fn && rng.next_usize(3) == 0;
+        let include_literals = rng.next_bool();
+        let ref_mode = match rng.next_usize(5) {
+            0 => RefMode::None,
+            1 => RefMode::ValidInt,
+            2 => RefMode::ViolatedInt,
+            3 => RefMode::ValidLiterals,
+            _ => RefMode::ViolatedLiterals,
+        };
+        let ens_mode = match rng.next_usize(5) {
+            0 => EnsMode::Tautology,
+            1 => EnsMode::ConcreteExactValid,
+            2 => EnsMode::ConcreteExactViolated,
+            3 => EnsMode::ConcreteBoundViolated,
+            _ => EnsMode::ShortCircuitViolated,
+        };
+
+        let x0 = rng.next_i64_range(-40, 40);
+        let y0_raw = rng.next_i64_range(-40, 40);
+        let y0 = if y0_raw == 0 { -3 } else { y0_raw };
+        let ret0 = rng.next_i64_range(-40, 40);
+        let u0 = rng.next_u64() % 60;
+        let v0 = (rng.next_u64() % 12) + 1;
+        let uret0 = rng.next_u64() % 30;
+        let expected_u64 = (u0 / v0) + (u0 % v0) + ((u0 & uret0) | (u0 ^ v0));
+
+        let op_count = 2 + rng.next_usize(5);
+        let mut op_tags = Vec::with_capacity(op_count);
+        for _ in 0..op_count {
+            op_tags.push(rng.next_usize(13));
+        }
+
+        let has_spot = include_spot_struct || op_tags.contains(&12);
+        let has_two = include_two_case_enum || op_tags.contains(&10);
+        let has_three = include_three_case_enum || op_tags.contains(&11);
+
+        let mut src = String::new();
+        let mut has_concrete_violation = false;
+
+        if has_spot {
+            src.push_str("export struct Spot {\n    export at: Int,\n    export tag: Int,\n");
+            if violate_spot_invariant {
+                src.push_str("    invariant (self.at >= 0),\n");
+            }
+            src.push_str("}\nderive Equal for Spot;\n\n");
+            src.push_str(
+                "export fn derivedSpotEq(a: Spot, b: Spot): Int\n    requires (a == b)\n    ensures (return == b.at)\n{\n    a.at\n}\n\n",
+            );
+            if violate_spot_invariant {
+                src.push_str("export fn badSpot(): Spot {\n    Spot { at: -1, tag: 0 }\n}\n\n");
+                has_concrete_violation = true;
+            }
+        }
+
+        if include_modeq_struct {
+            src.push_str(
+                "export struct ModEq {\n    export value: Int,\n    export meta: Int,\n}\nimpl Equal for ModEq {\n    fn equal(self, other: Self): Bool {\n        self.value == other.value\n    }\n}\n\n",
+            );
+            if violate_modeq_congruence {
+                src.push_str(
+                    "export fn customModEqUnsound(a: ModEq, b: ModEq): Int\n    requires (a == b)\n    ensures (return == b.meta)\n{\n    a.meta\n}\n\n",
+                );
+                has_concrete_violation = true;
+            }
+        }
+
+        if has_two {
+            src.push_str(
+                "export enum TwoCase {\n    Left(Int),\n    Right(Int),\n}\nderive Equal for TwoCase;\n\n",
+            );
+        }
+        if has_three {
+            src.push_str(
+                "export enum ThreeCase {\n    Zero,\n    One(Int),\n    Pair(Int, Int),\n}\nderive Equal for ThreeCase;\n\n",
+            );
+        }
+        if include_literals {
+            src.push_str(
+                "export fn litStr(): Str { \"buri\" }\nexport fn litChar(): Char { 'b' }\nexport fn litFloat(): Float { 3.5 }\n\n",
+            );
+        }
+        if include_unsigned_fn {
+            if violate_unsigned_ensures {
+                let _ = writeln!(
+                    src,
+                    "export fn unsignedCalc(u: U64, v: U64, ret: U64): U64\n    requires (u == {u0} && v == {v0} && ret == {uret0})\n    ensures (return == {})\n{{\n    (u / v) + (u % v) + ((u & ret) | (u ^ v))\n}}\n",
+                    expected_u64 + 1
+                );
+                has_concrete_violation = true;
+            } else {
+                src.push_str(
+                    "export fn unsignedCalc(u: U64, v: U64, ret: U64): U64\n    requires (v > 0)\n    ensures (return == return)\n{\n    (u / v) + (u % v) + ((u & ret) | (u ^ v))\n}\n\n",
+                );
+            }
+        }
+
+        let mut body = String::from("    let acc0: Int = x;\n");
+        let mut cur_var = String::from("acc0");
+        let mut cur_val = x0;
+
+        for (idx, tag) in op_tags.iter().copied().enumerate() {
+            let next_var = format!("acc{}", idx + 1);
+            match tag {
+                0 => {
+                    let k = rng.next_i64_range(-20, 20);
+                    let _ = writeln!(body, "    let {next_var}: Int = {cur_var} + ({k});");
+                    cur_val += k;
+                }
+                1 => {
+                    let k = rng.next_i64_range(-20, 20);
+                    let _ = writeln!(body, "    let {next_var}: Int = {cur_var} - ({k});");
+                    cur_val -= k;
+                }
+                2 => {
+                    let f = rng.next_i64_range(-3, 3);
+                    let _ = writeln!(body, "    let {next_var}: Int = ({cur_var} % 64) * ({f});");
+                    cur_val = (cur_val % 64) * f;
+                }
+                3 => {
+                    let d = rng.next_nonzero();
+                    let _ = writeln!(body, "    let {next_var}: Int = {cur_var} / ({d});");
+                    cur_val /= d;
+                }
+                4 => {
+                    let d = rng.next_nonzero();
+                    let _ = writeln!(body, "    let {next_var}: Int = {cur_var} % ({d});");
+                    cur_val %= d;
+                }
+                5 => {
+                    let m = rng.next_i64_range(-32, 32);
+                    let _ = writeln!(body, "    let {next_var}: Int = {cur_var} & ({m});");
+                    cur_val &= m;
+                }
+                6 => {
+                    let m = rng.next_i64_range(-32, 32);
+                    let _ = writeln!(body, "    let {next_var}: Int = {cur_var} | ({m});");
+                    cur_val |= m;
+                }
+                7 => {
+                    let m = rng.next_i64_range(-32, 32);
+                    let _ = writeln!(body, "    let {next_var}: Int = {cur_var} ^ ({m});");
+                    cur_val ^= m;
+                }
+                8 => {
+                    let t = rng.next_i64_range(-20, 20);
+                    let tk = rng.next_i64_range(-10, 10);
+                    let ek = rng.next_i64_range(-10, 10);
+                    let _ = writeln!(
+                        body,
+                        "    let {next_var}: Int = if ({cur_var} > ({t}) && (ret >= -100 || y != 0)) {{ {cur_var} + ({tk}) }} else {{ {cur_var} + ({ek}) }};"
+                    );
+                    if cur_val > t && (ret0 >= -100 || y0 != 0) {
+                        cur_val += tk;
+                    } else {
+                        cur_val += ek;
+                    }
+                }
+                9 => {
+                    let k = rng.next_i64_range(-15, 15);
+                    let _ = writeln!(
+                        body,
+                        "    let (ta{idx}, tb{idx}) = ({cur_var} + ({k}), ret - {cur_var});\n    let {next_var}: Int = ta{idx} + tb{idx};"
+                    );
+                    cur_val = (cur_val + k) + (ret0 - cur_val);
+                }
+                10 => {
+                    let ev = format!("tc{idx}");
+                    if rng.next_bool() {
+                        let _ = writeln!(body, "    let {ev}: TwoCase = .Left({cur_var});");
+                        cur_val += 1;
+                    } else {
+                        let _ = writeln!(body, "    let {ev}: TwoCase = .Right({cur_var});");
+                        cur_val -= 1;
+                    }
+                    let _ = writeln!(
+                        body,
+                        "    let {next_var}: Int = match ({ev}) {{\n        .Left(v) => v + 1,\n        .Right(v) => v - 1,\n    }};"
+                    );
+                }
+                11 => {
+                    let ev = format!("th{idx}");
+                    match rng.next_usize(3) {
+                        0 => {
+                            let _ = writeln!(body, "    let {ev}: ThreeCase = .Zero;");
+                            cur_val = 0;
+                        }
+                        1 => {
+                            let _ = writeln!(body, "    let {ev}: ThreeCase = .One({cur_var});");
+                            cur_val += 2;
+                        }
+                        _ => {
+                            let _ =
+                                writeln!(body, "    let {ev}: ThreeCase = .Pair({cur_var}, ret);");
+                            cur_val += ret0;
+                        }
+                    }
+                    let _ = writeln!(
+                        body,
+                        "    let {next_var}: Int = match ({ev}) {{\n        .Zero => 0,\n        .One(v) => v + 2,\n        .Pair(a, b) => a + b,\n    }};"
+                    );
+                }
+                _ => {
+                    let k = rng.next_i64_range(-10, 10);
+                    let sv = format!("sp{idx}");
+                    if violate_spot_invariant {
+                        let _ = writeln!(
+                            body,
+                            "    let {sv} = Spot {{ at: if ({cur_var} >= 0) {{ {cur_var} }} else {{ 0 - {cur_var} }}, tag: {k} }};"
+                        );
+                        cur_val = cur_val.abs();
+                    } else {
+                        let _ =
+                            writeln!(body, "    let {sv} = Spot {{ at: {cur_var}, tag: {k} }};");
+                    }
+                    let _ = writeln!(body, "    let {next_var}: Int = {sv}.at;");
+                }
+            }
+            cur_var = next_var;
+        }
+        let witness_body = format!("{body}    {cur_var}\n");
+
+        let (req_clause, ens_clause, violates_eval) = match ens_mode {
+            EnsMode::Tautology => (
+                "(-50 <= x && x <= 50 && y != 0 && -50 <= ret && ret <= 50)".to_string(),
+                "(return == return)".to_string(),
+                false,
+            ),
+            EnsMode::ConcreteExactValid => (
+                format!("(x == ({x0}) && y == ({y0}) && ret == ({ret0}))"),
+                format!("(return == ({cur_val}))"),
+                false,
+            ),
+            EnsMode::ConcreteExactViolated => (
+                format!("(x == ({x0}) && y == ({y0}) && ret == ({ret0}))"),
+                format!("(return == ({}))", cur_val + 1),
+                true,
+            ),
+            EnsMode::ConcreteBoundViolated => (
+                "(-50 <= x && x <= 50 && y != 0 && -50 <= ret && ret <= 50)".to_string(),
+                format!("(return < ({cur_val}))"),
+                true,
+            ),
+            EnsMode::ShortCircuitViolated => (
+                "(-50 <= x && x <= 50 && y != 0 && -50 <= ret && ret <= 50)".to_string(),
+                format!(
+                    "(!(x == ({x0}) && y == ({y0}) && ret == ({ret0})) || return == ({}))",
+                    cur_val - 1
+                ),
+                true,
+            ),
+        };
+        if violates_eval {
+            has_concrete_violation = true;
+        }
+
+        let _ = writeln!(
+            src,
+            "export fn evalTarget(x: Int, y: Int, ret: Int): Int\n    requires {req_clause}\n    ensures eval_ok {ens_clause}\n{{\n{witness_body}}}\n"
+        );
+
+        match ref_mode {
+            RefMode::None => {}
+            RefMode::ValidInt => {
+                src.push_str(
+                    "export struct RefBox { export val: Int }\nexport fn refInc(b: RefBox): RefBox { RefBox { val: b.val + 1 } }\nrefinement IntRef {\n    project(b: RefBox): Int { b.val }\n    init zero(): RefBox { val: 0 } => 0;\n    step inc(b: RefBox): refInc(b) => project(b) + 1;\n}\n",
+                );
+            }
+            RefMode::ViolatedInt => {
+                src.push_str(
+                    "export struct RefBox { export val: Int }\nexport fn refInc(b: RefBox): RefBox { RefBox { val: b.val + 1 } }\nrefinement BadIntRef {\n    project(b: RefBox): Int { b.val }\n    init badZero(): RefBox { val: 0 } => 1;\n}\n",
+                );
+                has_concrete_violation = true;
+            }
+            RefMode::ValidLiterals => {
+                src.push_str(
+                    "refinement LitRef {\n    project(s: Str): Str { s }\n    init sameStr(): \"ok\" => \"ok\";\n}\n",
+                );
+            }
+            RefMode::ViolatedLiterals => {
+                src.push_str(
+                    "refinement BadLitRef {\n    project(c: Char): Char { c }\n    init diffChar(): 'a' => 'b';\n}\n",
+                );
+                has_concrete_violation = true;
+            }
+        }
+
+        GeneratedCase {
+            source: src,
+            has_concrete_violation,
+            witness_body,
+            x0,
+            y0,
+            ret0,
+            expected_int: cur_val,
+            u0,
+            v0,
+            uret0,
+            expected_u64,
+        }
+    }
+
+    let seed_count: u64 = std::env::var("BURI_VERIFY_FUZZ_SEEDS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(48);
+
+    let cache_root = Scratch::new("verify-diff-fuzz-smoke");
+    let mut rt_lib = String::from(
+        "export struct Spot { export at: Int, export tag: Int }\nderive Equal for Spot;\nexport enum TwoCase { Left(Int), Right(Int) }\nderive Equal for TwoCase;\nexport enum ThreeCase { Zero, One(Int), Pair(Int, Int) }\nderive Equal for ThreeCase;\nexport fn unsignedWitness(u: U64, v: U64, ret: U64): U64 requires (v > 0) {\n    (u / v) + (u % v) + ((u & ret) | (u ^ v))\n}\n",
+    );
+    let mut rt_imports = String::from("    unsignedWitness,\n");
+    let mut rt_asserts = String::new();
+
+    for seed in 0..seed_count {
+        let case = generate_case(seed);
+
+        let mut map = SourceMap::new();
+        let analysis = driver::analyze_snippet(&mut map, "main", &case.source, Role::Entry);
+        assert!(
+            !analysis.diagnostics.has_errors(),
+            "seed {seed}: generator produced ill-typed Buri program:\n{}\nerrors: {:?}",
+            case.source,
+            analysis.diagnostics.items,
+        );
+
+        let files: Vec<FileId> = analysis
+            .loaded
+            .modules
+            .iter()
+            .filter(|m| !matches!(m.role, Role::Std | Role::Platform))
+            .map(|m| m.file)
+            .collect();
+
+        let cache = VerifyCache::new(
+            cache_root.root.join(format!("cache-{seed}")),
+            "verify-diff-smoke".to_string(),
+        );
+        let resolve_span = |span: buri::diagnostics::Span| {
+            let file = map.get(span.file);
+            let (line, col) = file.line_col(span.start);
+            (file.name.clone(), line, col)
+        };
+
+        let mut fresh_diags = Diagnostics::new();
+        let fresh_vp = verify::verify_files_with_cache(
+            &analysis.checked,
+            &files,
+            Some(&cache),
+            &mut fresh_diags,
+        );
+        let fresh_json = fresh_vp.report.to_json(resolve_span);
+
+        let mut cached_diags = Diagnostics::new();
+        let cached_vp = verify::verify_files_with_cache(
+            &analysis.checked,
+            &files,
+            Some(&cache),
+            &mut cached_diags,
+        );
+        let cached_json = cached_vp.report.to_json(resolve_span);
+
+        assert_eq!(
+            fresh_json, cached_json,
+            "seed {seed}: cached JSON diverged from fresh JSON:\n{}\nfresh:\n{fresh_json}\ncached:\n{cached_json}",
+            case.source
+        );
+        assert_eq!(
+            fresh_diags.has_errors(),
+            cached_diags.has_errors(),
+            "seed {seed}: cached error status diverged from fresh run:\n{}",
+            case.source
+        );
+        assert!(
+            fresh_vp
+                .report
+                .all_diagnostics_represented(&fresh_diags.items),
+            "seed {seed}: fresh report missing emitted diagnostics:\n{}\ndiags: {:?}\nreport:\n{fresh_json}",
+            case.source,
+            fresh_diags.items
+        );
+        assert!(
+            cached_vp
+                .report
+                .all_diagnostics_represented(&cached_diags.items),
+            "seed {seed}: cached report missing emitted diagnostics:\n{}\ndiags: {:?}\nreport:\n{cached_json}",
+            case.source,
+            cached_diags.items
+        );
+
+        if case.has_concrete_violation {
+            let all_proved = fresh_vp
+                .report
+                .obligations
+                .iter()
+                .all(|o| o.status == ObligationStatus::Proved);
+            assert!(
+                fresh_diags.has_errors() && !all_proved,
+                "seed {seed}: SOUNDNESS BUG: verifier accepted concrete violation:\n{}\nreport:\n{fresh_json}",
+                case.source
+            );
+        }
+
+        match lean_export::export_package(&analysis.checked, "fuzz_pkg", &files, &[], &[]) {
+            Ok(exported) => {
+                assert!(!exported.lakefile_toml.trim().is_empty());
+                assert!(!exported.buri_std_lean.trim().is_empty());
+                assert!(!exported.generated_lean.trim().is_empty());
+                assert!(!exported.audit_lean.trim().is_empty());
+                assert!(
+                    !exported.generated_lean.contains("def test#"),
+                    "seed {seed}: raw unescaped `def test#` in Generated.lean"
+                );
+                assert!(
+                    !exported.generated_lean.contains("∀,"),
+                    "seed {seed}: empty quantifier `∀,` in Generated.lean"
+                );
+            }
+            Err(errs) => {
+                assert!(
+                    !errs.is_empty(),
+                    "seed {seed}: export_package returned empty Err"
+                );
+                for err in &errs {
+                    assert!(
+                        !err.message.trim().is_empty(),
+                        "seed {seed}: empty LeanExportError message"
+                    );
+                }
+            }
+        }
+
+        // Collect 16 seeds into a batched `buri test` package to confirm runtime agreement.
+        if seed < 16 {
+            let fn_name = format!("evalWitness{seed}");
+            let _ = writeln!(
+                rt_lib,
+                "export fn {fn_name}(x: Int, y: Int, ret: Int): Int {{\n{}}}\n",
+                case.witness_body
+            );
+            let _ = writeln!(rt_imports, "    {fn_name},");
+            let _ = writeln!(
+                rt_asserts,
+                "    assert.equal({fn_name}({}, {}, {}), {});",
+                case.x0, case.y0, case.ret0, case.expected_int
+            );
+            let _ = writeln!(
+                rt_asserts,
+                "    assert.equal(unsignedWitness({}, {}, {}), {});",
+                case.u0, case.v0, case.uret0, case.expected_u64
+            );
+        }
+    }
+
+    // Run `buri test` on the batched runtime witness package.
+    cache_root.write(
+        "lib/rt/BUILD.buri",
+        "library {\n    sources: []\n    test {\n        sources: [\"rt_test.buri\"]\n    }\n}\n",
+    );
+    cache_root.write("lib/rt/lib.buri", &rt_lib);
+    cache_root.write(
+        "lib/rt/rt_test.buri",
+        &format!(
+            "from \"//lib/rt\" import {{\n{rt_imports}}};\nfrom \"core/testing/assert\" import * as assert;\n\ntest \"generated differential runtime witnesses\" {{\n{rt_asserts}}}\n"
+        ),
+    );
+    let rt_out = cache_root.buri(&["test", "//lib/rt"]);
+    assert!(
+        rt_out.status.success(),
+        "buri test runtime witness agreement failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&rt_out.stdout),
+        String::from_utf8_lossy(&rt_out.stderr),
+    );
+
+    // Subprocess `buri verify --json` regression for the two bugs caught by this fuzzer:
+    // 1. Failing `refinement` obligations are reported as `refuted` in JSON output.
+    // 2. Mutual additive equivalence cycles (`acc1 == acc0 - 6`, `acc2 == acc1 + 6`)
+    //    terminate quickly in `domain::State::prove_le_d` without exponential blowup.
+    cache_root.write("lib/reg/BUILD.buri", "library {}\n");
+    cache_root.write(
+        "lib/reg/lib.buri",
+        r#"export fn eqCycle(x: Int, y: Int, ret: Int): Int
+    requires (-50 <= x && x <= 50 && y != 0 && -50 <= ret && ret <= 50)
+    ensures eval_ok (return < 51)
+{
+    let acc0: Int = x;
+    let acc1: Int = if (acc0 > -6 && (ret >= -100 || y != 0)) { acc0 + -6 } else { acc0 + -4 };
+    let acc2: Int = if (acc1 > 7 && (ret >= -100 || y != 0)) { acc1 + 6 } else { acc1 + 2 };
+    acc2 ^ -23
+}
+
+export struct RefBox { export val: Int }
+refinement BadRef {
+    project(b: RefBox): Int { b.val }
+    init badZero(): RefBox { val: 0 } => 1;
+}
+"#,
+    );
+    let reg_out = cache_root.buri(&["verify", "--force", "--json", "//lib/reg"]);
+    assert!(!reg_out.status.success());
+    let reg_json = String::from_utf8_lossy(&reg_out.stdout);
+    assert!(
+        reg_json.contains("lib/reg/lib.buri::BadRef::refinement::1")
+            && reg_json.contains("\"status\":\"refuted\""),
+        "expected refuted refinement obligation in JSON output, got:\n{reg_json}"
+    );
+}
