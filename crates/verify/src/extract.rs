@@ -659,8 +659,15 @@ impl<'a> FnVerifier<'a> {
         }
     }
 
+    fn callee_in_same_cycle(&self, callee: FnId) -> bool {
+        match (self.fid, self.cycles) {
+            (Some(caller), Some(c)) => c.same_cycle(caller, callee),
+            _ => false,
+        }
+    }
+
     /// Assume unconditional `ensures` clauses of `callee` for a pure call term
-    /// `res`, avoiding self-recursion and duplicate assumptions.
+    /// `res`, avoiding self-recursion, same-cycle recursion, and duplicate assumptions.
     #[expect(
         clippy::match_bool,
         reason = "match avoids branch-coverage counters on unmeasured cycle guard"
@@ -672,11 +679,14 @@ impl<'a> FnVerifier<'a> {
         res: &Term,
         ps: &mut PathState,
     ) {
-        match self.callee_in_unmeasured_cycle(callee) {
+        match (Some(callee) == self.fid)
+            | self.callee_in_unmeasured_cycle(callee)
+            | self.callee_in_same_cycle(callee)
+        {
             true => return,
             false => {}
         }
-        if Some(callee) == self.fid || self.in_trigger || !ps.assumed_ensures.insert(res.clone()) {
+        if self.in_trigger || !ps.assumed_ensures.insert(res.clone()) {
             return;
         }
         let Some(fc) = self.checked.fn_contracts.get(&callee).cloned() else {
@@ -6825,6 +6835,13 @@ impl<'a> FnVerifier<'a> {
         let (Some((caller_fc, caller_rec)), Some((callee_fc, callee_rec))) =
             (dec_rec(caller), dec_rec(callee))
         else {
+            self.fail(
+                span,
+                "mutual recursion requires a `decreases` measure on both caller and callee"
+                    .to_string(),
+                &ps.state,
+                None,
+            );
             return;
         };
         let mut cur_sub = HashMap::new();

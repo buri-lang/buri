@@ -755,13 +755,15 @@ theorem equal_allows_field_congruence_sound
 
 /-- **Theorem 29 (`scc_requires_tracking_sound`)**:
     Any cyclic SCC (including a size-1 self-loop) containing at least one
-    `lemma` or at least one function with `ensures` is tracked by
-    `scc_requires_tracking`, preventing circular proofs of `ensures (false)`. -/
+    `lemma`, at least one function with `ensures`, or at least one function with
+    `recurses`/`decreases`/`terminates` is tracked by `scc_requires_tracking`,
+    preventing circular proofs of `ensures (false)` and ensuring declared
+    termination measures are enforced across mutual cycles. -/
 theorem scc_requires_tracking_sound
-    (scc_size : Std.Usize) (has_self_loop has_lemma has_ensures : Bool) :
-    scc_requires_tracking scc_size has_self_loop has_lemma has_ensures = ok true ↔
+    (scc_size : Std.Usize) (has_self_loop has_lemma has_ensures has_recurses : Bool) :
+    scc_requires_tracking scc_size has_self_loop has_lemma has_ensures has_recurses = ok true ↔
       (1 < scc_size.val ∨ (scc_size.val = 1 ∧ has_self_loop = true)) ∧
-      (has_lemma = true ∨ has_ensures = true) := by
+      ((has_lemma = true ∨ has_ensures = true) ∨ has_recurses = true) := by
   unfold scc_requires_tracking is_cyclic_scc
   simp only [bind_ok]
   have h1 : (1#usize : Std.Usize).val = 1 := by decide
