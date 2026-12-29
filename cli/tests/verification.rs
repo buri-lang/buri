@@ -14524,3 +14524,106 @@ export fn save<C: Allocator + FileSystemWrite>(ctx: C, file: Path): Result<(), I
         String::from_utf8_lossy(&out2.stderr),
     );
 }
+
+#[test]
+fn verify_audit_r2_call_trait_concrete_and_derived_unit_coverage() {
+    let s = Scratch::new("audit-r2-call-trait-cov");
+    // 1. Derived Equal on a struct with a Unit field and no hand-written Equal impls.
+    s.write(
+        "unit_derived/BUILD.buri",
+        r#"library {
+    sources: [],
+}
+"#,
+    );
+    s.write(
+        "unit_derived/lib.buri",
+        r#"struct UnitWrap {
+    u: (),
+}
+derive Equal for UnitWrap;
+
+export fn sameUnit(a: UnitWrap, b: UnitWrap): Bool {
+    a == b
+}
+"#,
+    );
+    let out_unit = s.buri(&["verify", "//unit_derived"]);
+    assert!(
+        out_unit.status.success(),
+        "derived Equal on UnitWrap should verify:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out_unit.stdout),
+        String::from_utf8_lossy(&out_unit.stderr),
+    );
+
+    // 2. Concrete CallTrait (`==` on structs with hand-written `impl Equal`):
+    //    - self-recursive `SelfEq == SelfEq` with `decreases (self.n)`
+    //    - mutually-recursive `MutA == MutA` <-> `MutB == MutB` with `decreases (self.n)` + `ensures`
+    s.write(
+        "concrete_eq/BUILD.buri",
+        r#"library {
+    sources: [],
+}
+"#,
+    );
+    s.write(
+        "concrete_eq/lib.buri",
+        r#"struct SelfEq {
+    n: Int,
+}
+
+impl Equal for SelfEq {
+    fn equal(self, other: SelfEq): Bool
+        decreases (self.n)
+    {
+        if (self.n <= 0) {
+            other.n == 0
+        } else {
+            SelfEq { n: self.n - 1 } == other
+        }
+    }
+}
+
+struct MutA {
+    n: Int,
+}
+
+struct MutB {
+    n: Int,
+}
+
+impl Equal for MutA {
+    fn equal(self, other: MutA): Bool
+        decreases (self.n)
+        ensures (return == true || return == false)
+    {
+        if (self.n <= 0) {
+            other.n == 0
+        } else {
+            MutB { n: self.n - 1 } == MutB { n: other.n }
+        }
+    }
+}
+
+impl Equal for MutB {
+    fn equal(self, other: MutB): Bool
+        decreases (self.n)
+        ensures (return == true || return == false)
+    {
+        if (self.n <= 0) {
+            other.n == 0
+        } else {
+            MutA { n: self.n - 1 } == MutA { n: other.n }
+        }
+    }
+}
+"#,
+    );
+    let out_eq = s.buri(&["verify", "//concrete_eq"]);
+    assert!(
+        out_eq.status.success(),
+        "concrete CallTrait self/mutual recursive Equal with valid decreases should verify:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out_eq.stdout),
+        String::from_utf8_lossy(&out_eq.stderr),
+    );
+}

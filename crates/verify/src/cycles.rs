@@ -868,10 +868,11 @@ fn collect_derived_trait_callees(
         | TyKind::Var(_)
         | TyKind::SelfTy
         | TyKind::Error => {
-            if let Some(fids) = trait_methods.get(&(trait_id, method.index())) {
-                for &fid in fids {
-                    out.insert_unverified(fid);
-                }
+            for &fid in trait_methods
+                .get(&(trait_id, method.index()))
+                .map_or(&[][..], Vec::as_slice)
+            {
+                out.insert_unverified(fid);
             }
         }
     }
