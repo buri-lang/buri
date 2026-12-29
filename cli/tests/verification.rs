@@ -14627,3 +14627,625 @@ impl Equal for MutB {
         String::from_utf8_lossy(&out_eq.stderr),
     );
 }
+
+#[test]
+fn verify_audit_r2_c1_derive_fromjson_invariant_and_ghost_rejected() {
+    // R2-C1: `derive FromJson` (and other constructing derives) must be rejected
+    // on structs with invariants, structs with ghost fields (which could smuggle
+    // invariant-bearing types), and wrappers/enums containing invariant structs.
+    let bad_cases: &[(&str, &str, &str)] = &[
+        (
+            "direct-invariant",
+            r#"from "core/json" import { FromJson };
+export struct Pos {
+    export x: Int,
+    invariant (self.x > 0),
+}
+derive FromJson for Pos;
+"#,
+            "trait-not-derivable",
+        ),
+        (
+            "ghost-field-invariant",
+            r#"from "core/json" import { FromJson };
+export struct Pos {
+    export x: Int,
+    invariant (self.x > 0),
+}
+export struct WrapGhost {
+    export y: Int,
+    ghost p: Pos,
+}
+derive FromJson for WrapGhost;
+"#,
+            "trait-not-derivable",
+        ),
+        (
+            "generic-ghost-field",
+            r#"from "core/json" import { FromJson };
+export struct GenGhost<T> {
+    export y: Int,
+    ghost p: T,
+}
+derive FromJson for GenGhost;
+"#,
+            "trait-not-derivable",
+        ),
+        (
+            "wrapper-struct-over-invariant",
+            r#"from "core/json" import { FromJson };
+export struct Pos {
+    export x: Int,
+    invariant (self.x > 0),
+}
+export struct WrapPos {
+    export p: Pos,
+}
+derive FromJson for WrapPos;
+"#,
+            "underivable-field",
+        ),
+        (
+            "wrapper-enum-over-invariant",
+            r#"from "core/json" import { FromJson };
+export struct Pos {
+    export x: Int,
+    invariant (self.x > 0),
+}
+export enum WrapEnum {
+    Empty,
+    SomePos(Pos),
+}
+derive FromJson for WrapEnum;
+"#,
+            "underivable-field",
+        ),
+    ];
+
+    for (label, src, expected_code) in bad_cases {
+        let s = Scratch::new(&format!("audit-r2-c1-{label}"));
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write("lib/m/lib.buri", src);
+        let out = s.buri(&["build", "//lib/m"]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && stderr.contains(expected_code),
+            "expected `{label}` to fail with `{expected_code}`:\nstdout:\n{}\nstderr:\n{stderr}",
+            String::from_utf8_lossy(&out.stdout),
+        );
+    }
+
+    // Positive control: read-only derives (`Equal`, `Show`, `ToJson`) remain allowed
+    // on structs with invariants or ghost fields.
+    assert_lib_verifies(
+        "audit-r2-c1-readonly-ok",
+        r#"from "core/json" import { ToJson };
+from "core/order" import { Equal, Hash, Show };
+
+export struct Pos {
+    export x: Int,
+    ghost tag: Int,
+    invariant (self.x > 0),
+}
+derive Equal, Show, Hash, ToJson for Pos;
+"#,
+    );
+}
+
+#[test]
+fn verify_audit_r2_h8_release_boundary_guards_containers_and_recursive() {
+    // R2-H8: External entrypoint parameter invariant guards must inspect structs
+    // inside `Option`, lists `[S]`, tuples `(A, S)`, `Map<K, S>`, nested generic
+    // containers, and recursive structs.
+    let s = Scratch::new("audit-r2-h8-container-guards");
+    s.write(
+        "lib/types/BUILD.buri",
+        "library {\n    visibility: [\"//visibility:public\"]\n}\n",
+    );
+    s.write(
+        "lib/types/lib.buri",
+        r#"export struct Pos {
+    export value: Int,
+    invariant (self.value > 0),
+}
+
+export struct TwoOpts {
+    export first: Option<Int>,
+    export second: Option<Pos>,
+}
+
+export struct Entry {
+    export key: Str,
+    export val: Pos,
+}
+
+export struct TableHolder {
+    export entries: [Entry],
+}
+"#,
+    );
+    s.write(
+        "platform/api/BUILD.buri",
+        r#"platform {
+    dependencies: ["//lib/types"]
+
+    entry {
+        name: "api"
+        backend: JS
+        js: "api.mjs"
+        handlers: ["fromOpt", "fromList", "fromTuple", "fromTable", "fromTwoOpts", "fromNested"]
+    }
+}
+"#,
+    );
+    s.write(
+        "platform/api/platform.buri",
+        r#"from "//lib/types" import { Pos, TableHolder, TwoOpts };
+
+export fn fromOpt(o: Option<Pos>): Int;
+export fn fromList(xs: [Pos]): Int;
+export fn fromTuple(u: (), t: (Int, Int, Pos)): Int;
+export fn fromTable(m: TableHolder): Int;
+export fn fromTwoOpts(w: TwoOpts): Int;
+export fn fromNested(o: Option<[(Int, Pos)]>): Int;
+"#,
+    );
+    s.write(
+        "platform/api/api.mjs",
+        r#"import { fromOpt, fromList, fromTuple, fromTable, fromTwoOpts, fromNested } from "buri:program";
+
+export default { fromOpt, fromList, fromTuple, fromTable, fromTwoOpts, fromNested };
+"#,
+    );
+    s.write(
+        "cmd/app/BUILD.buri",
+        r#"binary {
+    dependencies: ["//lib/types", "//platform/api"]
+    outputs: [
+        { platform: "//platform/api" },
+    ]
+}
+"#,
+    );
+    s.write(
+        "cmd/app/main.buri",
+        r#"from "//lib/types" import { Pos, TableHolder, TwoOpts };
+
+export fn fromOpt(o: Option<Pos>): Int {
+    match (o) {
+        .Some(p) => 100 / p.value,
+        .None => 0,
+    }
+}
+
+export fn fromList(xs: [Pos]): Int {
+    match (xs.get(0)) {
+        .Some(p) => 100 / p.value,
+        .None => 0,
+    }
+}
+
+export fn fromTuple(_u: (), t: (Int, Int, Pos)): Int {
+    t.0 + t.1 + 100 / t.2.value
+}
+
+export fn fromTable(m: TableHolder): Int {
+    match (m.entries.get(0)) {
+        .Some(e) => 100 / e.val.value,
+        .None => 0,
+    }
+}
+
+export fn fromTwoOpts(w: TwoOpts): Int {
+    match (w.second) {
+        .Some(p) => 100 / p.value,
+        .None => 0,
+    }
+}
+
+export fn fromNested(o: Option<[(Int, Pos)]>): Int {
+    match (o) {
+        .Some(xs) => match (xs.get(0)) {
+            .Some(pair) => pair.0 + 100 / pair.1.value,
+            .None => 0,
+        },
+        .None => 0,
+    }
+}
+"#,
+    );
+
+    let build = s.buri(&["build", "--release", "//cmd/app"]);
+    assert!(
+        build.status.success(),
+        "expected release JS build to succeed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr),
+    );
+
+    s.write(
+        "drive.mjs",
+        r#"import api from "./.buri/out/platform/api/cmd/app/api.mjs";
+
+async function expectInv(label, fn) {
+    let threw = false;
+    try {
+        await fn();
+    } catch (e) {
+        threw = true;
+        const msg = String(e && e.message ? e.message : e);
+        if (!msg.includes("struct invariant violated")) {
+            throw new Error(`${label}: expected 'struct invariant violated', got '${msg}'`);
+        }
+    }
+    if (!threw) {
+        throw new Error(`${label}: expected invariant throw, but succeeded`);
+    }
+}
+
+const okPos = { value: 5n };
+const badPos = { value: 0n };
+
+// Option<Pos>
+if (await api.fromOpt(null) !== 0n) throw new Error("fromOpt None failed");
+if (await api.fromOpt(okPos) !== 20n) throw new Error("fromOpt Some ok failed");
+await expectInv("fromOpt bad", () => api.fromOpt(badPos));
+
+// [Pos]
+if (await api.fromList([]) !== 0n) throw new Error("fromList empty failed");
+if (await api.fromList([okPos, { value: 2n }]) !== 20n) throw new Error("fromList ok failed");
+await expectInv("fromList bad second", () => api.fromList([okPos, badPos]));
+
+// (Int, Int, Pos)
+if (await api.fromTuple(undefined, [1n, 3n, okPos]) !== 24n) throw new Error("fromTuple ok failed");
+await expectInv("fromTuple bad", () => api.fromTuple(undefined, [1n, 3n, badPos]));
+
+// TableHolder { entries: [Entry { key, val: Pos }] }
+if (await api.fromTable({ entries: [{ key: "k", val: okPos }] }) !== 20n) throw new Error("fromTable valid failed");
+await expectInv("fromTable bad", () => api.fromTable({ entries: [{ key: "k", val: okPos }, { key: "b", val: badPos }] }));
+
+// TwoOpts: Option<Int> first must not mask Option<Pos> second
+if (await api.fromTwoOpts({ first: 1n, second: okPos }) !== 20n) throw new Error("fromTwoOpts ok failed");
+await expectInv("fromTwoOpts bad", () => api.fromTwoOpts({ first: 1n, second: badPos }));
+
+// Nested Option<[(Int, Pos)]>
+if (await api.fromNested(null) !== 0n) throw new Error("fromNested None failed");
+if (await api.fromNested([[3n, okPos]]) !== 23n) throw new Error("fromNested ok failed");
+await expectInv("fromNested bad", () => api.fromNested([[3n, okPos], [4n, badPos]]));
+
+console.log("ok");
+"#,
+    );
+
+    let run = Command::new("node")
+        .arg("drive.mjs")
+        .current_dir(&s.root)
+        .output()
+        .expect("run node drive.mjs");
+    assert!(
+        run.status.success(),
+        "container boundary guard driver failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "ok");
+}
+
+#[test]
+fn verify_audit_r2_h9_proof_only_boundary_contracts_rejected() {
+    // R2-H9: External entrypoints with proof-only `requires` or parameter
+    // `invariant` clauses (`forall`, `ghost` fields) must be rejected because
+    // they cannot be enforced at runtime across the untrusted boundary.
+    let cases: &[(&str, &str, &str, &str)] = &[
+        (
+            "forall-requires",
+            r#"export fn entry(xs: [Int]): Int;"#,
+            r#"export fn entry(xs: [Int]): Int
+    requires (forall (i: Int) (0 <= i && i < xs.length() => xs.at(i) > 0))
+{
+    0
+}
+"#,
+            "proof-only `requires`",
+        ),
+        (
+            "ghost-requires",
+            r#"from "//lib/types" import { GhostBox };
+export fn entry(b: GhostBox): Int;"#,
+            r#"from "//lib/types" import { GhostBox };
+export fn entry(b: GhostBox): Int
+    requires (b.secret > 0)
+{
+    b.x
+}
+"#,
+            "proof-only `requires`",
+        ),
+        (
+            "forall-param-invariant",
+            r#"from "//lib/types" import { AllPos };
+export fn entry(a: Option<AllPos>): Int;"#,
+            r#"from "//lib/types" import { AllPos };
+export fn entry(a: Option<AllPos>): Int {
+    match (a) {
+        .Some(v) => v.xs.length(),
+        .None => 0,
+    }
+}
+"#,
+            "proof-only `invariant`",
+        ),
+        (
+            "ghost-param-invariant",
+            r#"from "//lib/types" import { GhostInv };
+export fn entry(g: GhostInv): Int;"#,
+            r#"from "//lib/types" import { GhostInv };
+export fn entry(g: GhostInv): Int {
+    g.x
+}
+"#,
+            "proof-only `invariant`",
+        ),
+    ];
+
+    for (label, plat_sig, main_src, expected) in cases {
+        let s = Scratch::new(&format!("audit-r2-h9-{label}"));
+        s.write(
+            "lib/types/BUILD.buri",
+            "library {\n    visibility: [\"//visibility:public\"]\n}\n",
+        );
+        s.write(
+            "lib/types/lib.buri",
+            r#"export struct GhostBox {
+    export x: Int,
+    export ghost secret: Int,
+}
+
+export struct AllPos {
+    export xs: [Int],
+    invariant (forall (i: Int) (0 <= i && i < self.xs.length() => self.xs.at(i) > 0)),
+}
+
+export struct GhostInv {
+    export x: Int,
+    export ghost g: Int,
+    invariant (self.g > 0),
+}
+"#,
+        );
+        s.write(
+            "platform/api/BUILD.buri",
+            r#"platform {
+    dependencies: ["//lib/types"]
+
+    entry {
+        name: "api"
+        backend: JS
+        js: "api.mjs"
+        handlers: ["entry"]
+    }
+}
+"#,
+        );
+        s.write("platform/api/platform.buri", plat_sig);
+        s.write(
+            "platform/api/api.mjs",
+            "import { entry } from \"buri:program\";\nexport default { entry };\n",
+        );
+        s.write(
+            "cmd/app/BUILD.buri",
+            r#"binary {
+    dependencies: ["//lib/types", "//platform/api"]
+    outputs: [
+        { platform: "//platform/api" },
+    ]
+}
+"#,
+        );
+        s.write("cmd/app/main.buri", main_src);
+
+        let build = s.buri(&["build", "--release", "//cmd/app"]);
+        let stderr = String::from_utf8_lossy(&build.stderr);
+        assert!(
+            !build.status.success()
+                && stderr.contains("verification-failed")
+                && stderr.contains(expected),
+            "expected `{label}` to fail with `{expected}`:\nstdout:\n{}\nstderr:\n{stderr}",
+            String::from_utf8_lossy(&build.stdout),
+        );
+    }
+}
+
+#[test]
+fn verify_audit_r2_m6_js_release_cache_invalidates_on_guarantees_edit() {
+    // R2-M6: Editing `proofs.guarantees` in a transitive library's `BUILD.buri`
+    // must invalidate the JS release build cache key so Lean verification re-runs.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let s = Scratch::new("audit-r2-m6-js-guarantees-cache");
+        s.write(
+            "lib/dep/BUILD.buri",
+            r#"library {
+    visibility: ["//visibility:public"]
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Proof_Proof.ok"]
+    }
+}
+"#,
+        );
+        s.write(
+            "lib/dep/lib.buri",
+            r#"export fn inc(x: Int): Int {
+    x + 1
+}
+"#,
+        );
+        s.write(
+            "lib/dep/Proof.lean",
+            "import Generated\ntheorem ok : True := trivial\n",
+        );
+        s.write(
+            "platform/api/BUILD.buri",
+            r#"platform {
+    entry {
+        name: "api"
+        backend: JS
+        js: "api.mjs"
+        handlers: ["run"]
+    }
+}
+"#,
+        );
+        s.write(
+            "platform/api/platform.buri",
+            "export fn run(x: Int): Int;\n",
+        );
+        s.write(
+            "platform/api/api.mjs",
+            "import { run } from \"buri:program\";\nexport default { run };\n",
+        );
+        s.write(
+            "cmd/app/BUILD.buri",
+            r#"binary {
+    dependencies: ["//lib/dep", "//platform/api"]
+    outputs: [
+        { platform: "//platform/api" },
+    ]
+}
+"#,
+        );
+        s.write(
+            "cmd/app/main.buri",
+            r#"from "//lib/dep" import { inc };
+
+export fn run(x: Int): Int {
+    inc(x)
+}
+"#,
+        );
+
+        let bin_dir = s.root.join("mock_bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let lake_path = bin_dir.join("lake");
+        let orig_path = std::env::var("PATH").unwrap_or_default();
+        let mock_path = format!("{}:{orig_path}", bin_dir.display());
+        let write_lake = |script: &str| {
+            std::fs::write(&lake_path, script).unwrap();
+            let mut perms = std::fs::metadata(&lake_path).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&lake_path, perms).unwrap();
+        };
+
+        // 1. First release JS build succeeds with passing mock `lake`.
+        write_lake("#!/bin/sh\nexit 0\n");
+        let build1 = Command::new(env!("CARGO_BIN_EXE_buri"))
+            .args(["build", "--release", "//cmd/app"])
+            .current_dir(&s.root)
+            .env("PATH", &mock_path)
+            .output()
+            .expect("first js release build");
+        assert!(
+            build1.status.success(),
+            "expected first JS release build to succeed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&build1.stdout),
+            String::from_utf8_lossy(&build1.stderr),
+        );
+
+        // 2. Edit ONLY `proofs.guarantees` in `lib/dep/BUILD.buri` and make mock
+        //    `lake` fail (simulating a missing/unproved guarantee). The JS release
+        //    cache MUST miss and re-run Lean verification, failing the build.
+        s.write(
+            "lib/dep/BUILD.buri",
+            r#"library {
+    visibility: ["//visibility:public"]
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Proof_Proof.ok", "Proof_Proof.missing"]
+    }
+}
+"#,
+        );
+        write_lake("#!/bin/sh\necho \"missing guarantee\" >&2\nexit 1\n");
+        let build2 = Command::new(env!("CARGO_BIN_EXE_buri"))
+            .args(["build", "--release", "//cmd/app"])
+            .current_dir(&s.root)
+            .env("PATH", &mock_path)
+            .output()
+            .expect("second js release build");
+        assert!(
+            !build2.status.success(),
+            "expected JS release build to invalidate cache on guarantees edit and fail:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&build2.stdout),
+            String::from_utf8_lossy(&build2.stderr),
+        );
+        assert!(
+            String::from_utf8_lossy(&build2.stderr).contains("verification-failed"),
+            "expected verification-failed, got:\n{}",
+            String::from_utf8_lossy(&build2.stderr),
+        );
+    }
+}
+
+#[test]
+fn verify_audit_r2_m7_release_lib_build_verifies_generated_modules() {
+    // R2-M7: `buri build --release //lib/wire //lib/other` (shared-analysis path)
+    // must verify generated modules (`m.disk.is_none()`), not skip them.
+    let s = Scratch::new("audit-r2-m7-generated-release-verify");
+    s.write(
+        "lib/types/BUILD.buri",
+        "library {\n    visibility: [\"//visibility:public\"]\n}\n",
+    );
+    s.write(
+        "lib/types/lib.buri",
+        r#"export struct Pos {
+    export value: Int,
+    invariant (self.value > 0),
+}
+"#,
+    );
+    s.write("tools/gen/BUILD.buri", "tool {\n    generate {}\n}\n");
+    s.write(
+        "tools/gen/tool.buri",
+        r#"from "core/buri/ast" import * as ast;
+from "core/tool" import { Generated, GenerateRequest };
+from "platform/effect" import { Allocator };
+
+export fn generate<C: Allocator>(ctx: C, _request: GenerateRequest<Str>): Generated {
+    let source = "from \"//lib/types\" import { Pos };\nexport fn bad(): Pos { Pos { value: 0 } }\n";
+    let modules = match (ast.parse(ctx, "", source)) {
+        .Ok(parsed) => [("broken", parsed)],
+        .Err(_) => [],
+    };
+    Generated { modules: modules, diagnostics: [], needs: [] }
+}
+"#,
+    );
+    s.write(
+        "lib/wire/BUILD.buri",
+        r#"library {
+    dependencies: ["//lib/types"]
+    generators: [
+        { tool: "//tools/gen", inputs: ["spec.txt"] },
+    ]
+}
+"#,
+    );
+    s.write("lib/wire/spec.txt", "v1\n");
+    s.write(
+        "lib/wire/lib.buri",
+        "from \"//lib/wire/broken\" export { bad };\n",
+    );
+    s.write("lib/other/BUILD.buri", "library {}\n");
+    s.write("lib/other/lib.buri", "export fn id(x: Int): Int { x }\n");
+
+    let build = s.buri(&["build", "--release", "//lib/wire", "//lib/other"]);
+    let stderr = String::from_utf8_lossy(&build.stderr);
+    assert!(
+        !build.status.success() && stderr.contains("verification-failed"),
+        "expected release build of library with broken generated module to fail verification:\nstdout:\n{}\nstderr:\n{stderr}",
+        String::from_utf8_lossy(&build.stdout),
+    );
+}

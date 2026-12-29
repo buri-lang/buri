@@ -919,6 +919,10 @@ pub struct Monomorphizer<'a> {
     /// Guard flag preventing infinite recursion when rewriting a struct
     /// invariant that constructs the same struct type.
     in_contract_guard: bool,
+    /// Memoized helper functions checking runtime struct invariants for a given
+    /// parameter type at external entrypoints (handles structs, enums, tuples,
+    /// arrays, and recursive types).
+    inv_guards: HashMap<Ty, FuncIdx>,
 }
 
 /// What names a program's functions ([`Unfinished::finish`]).
@@ -1177,6 +1181,7 @@ fn run_unfinished_with_verified<'a>(
             entries
         },
         in_contract_guard: false,
+        inv_guards: HashMap::default(),
     };
 
     let mut exports = Vec::new();
@@ -2270,7 +2275,7 @@ impl Monomorphizer<'_> {
         let mut expr = self.rewrite_body(body, &targs);
         let is_external = self.external_entries.contains(&id);
         if !self.verified_active || is_external {
-            expr = self.wrap_requires_guards(id, body, &targs, expr);
+            expr = self.wrap_requires_guards(id, body, &targs, expr, is_external);
         }
         if is_external {
             expr = self.wrap_param_invariant_guards(body, expr);
@@ -2284,12 +2289,15 @@ impl Monomorphizer<'_> {
     }
 
     /// Prepends dev runtime traps for executable `requires` clauses on `id`.
+    /// On external entrypoints, proof-only `requires` clauses (`forall`,
+    /// `ghost` fields) cannot be enforced at runtime and are rejected.
     fn wrap_requires_guards(
         &mut self,
         id: FnId,
         body: &typed::Body,
         targs: &[Ty],
         inner: typed::Expr,
+        is_external: bool,
     ) -> typed::Expr {
         let Some(contracts) = self.checked.fn_contracts.get(&id) else {
             return inner;
@@ -2301,6 +2309,9 @@ impl Monomorphizer<'_> {
         let mut stmts = Vec::new();
         for req in &contracts.requires {
             if expr_is_proof_only(&self.checked.tables, &req.expr) {
+                if is_external {
+                    self.report_proof_only_boundary(req.span, "requires");
+                }
                 continue;
             }
             let cond = self.rewrite_contract_expr(&req.expr, &contracts.locals, &param_map, targs);
@@ -2323,6 +2334,20 @@ impl Monomorphizer<'_> {
             ty,
             span,
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn report_proof_only_boundary(&mut self, span: Span, kind: &str) {
+        let mut d = Diagnostic::templated("verification-failed", span);
+        d.bind(
+            "obligation",
+            format!(
+                "external entrypoint cannot enforce proof-only `{kind}` clause at runtime \
+                 (`forall` and `ghost` fields are erased)"
+            ),
+        );
+        self.diags.push(d);
     }
 
     /// Rewrites a contract expression whose locals live in `src_locals` into
@@ -2354,7 +2379,8 @@ impl Monomorphizer<'_> {
     }
 
     /// Prepends runtime traps for executable struct `invariant` clauses on
-    /// parameters (and nested struct fields) of an external entrypoint.
+    /// parameters (and nested structs, enums, tuples, arrays, and maps) of an
+    /// external entrypoint.
     fn wrap_param_invariant_guards(
         &mut self,
         body: &typed::Body,
@@ -2364,7 +2390,18 @@ impl Monomorphizer<'_> {
         for &param in &body.params {
             let local = self.locals.get(param);
             let (pty, span) = (local.ty, local.span);
-            self.push_param_invariant_guards(param, pty, span, &mut stmts);
+            if self.ty_has_invariant(pty) {
+                let guard_fn = self.invariant_guard_fn(pty, span);
+                let call = typed::Expr::new(
+                    ExprKind::CallFunc {
+                        func: guard_fn,
+                        args: vec![typed::Expr::new(ExprKind::Local(param), pty, span)],
+                    },
+                    Ty::UNIT,
+                    span,
+                );
+                stmts.push(typed::Stmt::Expr(call));
+            }
         }
         if stmts.is_empty() {
             return inner;
@@ -2381,89 +2418,437 @@ impl Monomorphizer<'_> {
         }
     }
 
-    /// Whether `ty` is a struct carrying an invariant or contains a non-ghost
-    /// field whose type does.
+    /// Whether `ty` carries a struct invariant directly or transitively through
+    /// struct fields, enum variant payloads, arrays, or tuples.
     fn ty_has_invariant(&self, ty: Ty) -> bool {
-        let TyKind::Con(con, args) = ty.kind() else {
-            return false;
-        };
-        if self.checked.struct_invariants.contains_key(con) {
-            return true;
-        }
-        self.checked
-            .tables
-            .tycon(*con)
-            .fields()
-            .iter()
-            .any(|f| !f.ghost && self.ty_has_invariant(self.sub(&f.ty, args)))
+        self.ty_has_invariant_seen(ty, &mut crate::hash::Set::default())
     }
 
-    /// Appends `contract.invariant` checks for `local` of type `ty` and any
-    /// nested struct fields carrying invariants.
-    fn push_param_invariant_guards(
-        &mut self,
-        local: LocalId,
-        ty: Ty,
-        span: Span,
-        stmts: &mut Vec<typed::Stmt>,
-    ) {
-        let TyKind::Con(con, args) = ty.kind() else {
-            return;
-        };
-        let con = *con;
-        let args = args.to_vec();
-        self.push_invariant_guards(con, local, &args, stmts);
-        let fields: Vec<(FieldId, Ty)> = self
-            .checked
-            .tables
-            .tycon(con)
-            .fields()
-            .entries()
-            .filter(|(_, f)| !f.ghost)
-            .map(|(fid, f)| (fid, self.sub(&f.ty, &args)))
-            .filter(|(_, fty)| self.ty_has_invariant(*fty))
-            .collect();
-        for (fid, fty) in fields {
-            let tmp = self.locals.push(typed::Local {
-                name: Name::new("$inv"),
-                ty: fty,
-                span,
-            });
-            let proj = typed::Expr {
-                kind: ExprKind::Field {
-                    base: Box::new(typed::Expr {
-                        kind: ExprKind::Local(local),
-                        ty,
-                        span,
+    fn ty_has_invariant_seen(&self, ty: Ty, seen: &mut crate::hash::Set<Ty>) -> bool {
+        match ty.kind() {
+            TyKind::Array(elem) => self.ty_has_invariant_seen(*elem, seen),
+            TyKind::Tuple(elems) => elems.iter().any(|e| self.ty_has_invariant_seen(*e, seen)),
+            TyKind::Con(con, args) => {
+                if self.checked.struct_invariants.contains_key(con) {
+                    return true;
+                }
+                if !seen.insert(ty) {
+                    return false;
+                }
+                match &self.checked.tables.tycon(*con).def {
+                    TyDef::Struct { fields, .. } => fields.iter().any(|f| {
+                        !f.ghost && self.ty_has_invariant_seen(self.sub(&f.ty, args), seen)
                     }),
-                    index: fid,
-                },
-                ty: fty,
-                span,
-            };
-            stmts.push(typed::Stmt::Let {
-                pattern: typed::Pattern {
-                    kind: PatKind::Bind {
-                        local: tmp,
-                        sub: None,
-                    },
-                    ty: fty,
-                    span,
-                },
-                value: proj,
-                span,
-            });
-            self.push_param_invariant_guards(tmp, fty, span, stmts);
+                    TyDef::Enum { variants } => variants.iter().any(|v| {
+                        v.fields
+                            .iter()
+                            .any(|f| self.ty_has_invariant_seen(self.sub(&f.ty, args), seen))
+                    }),
+                    TyDef::Prim(_) => false,
+                }
+            }
+            _ => false,
         }
+    }
+
+    /// Returns (creating if needed) a helper function `fn(v: ty): ()` that
+    /// checks all runtime `invariant` clauses reachable from `v` at an
+    /// external entrypoint. Memoized by `ty` so recursive types terminate.
+    fn invariant_guard_fn(&mut self, ty: Ty, span: Span) -> FuncIdx {
+        if let Some(&idx) = self.inv_guards.get(&ty) {
+            return idx;
+        }
+        let slot = self.funcs.len();
+        let symbol = format!("buri$inv_guard_{slot}");
+        let idx = self.funcs.push(Func {
+            symbol: symbol.clone(),
+            debug_name: symbol,
+            params: Vec::new(),
+            locals: typed::Locals::new(),
+            kind: FuncKind::Body(typed::Expr::new(ExprKind::Unit, Ty::UNIT, span)),
+            ret: Ty::UNIT,
+            desc: None,
+            env: false,
+            span,
+        });
+        self.inv_guards.insert(ty, idx);
+
+        let saved_locals = std::mem::take(&mut self.locals);
+        let param = self.locals.push(typed::Local {
+            name: Name::new("$v"),
+            ty,
+            span,
+        });
+        let body = match ty.kind() {
+            TyKind::Array(elem) => {
+                let elem = *elem;
+                let elem_guard = self.invariant_guard_fn(elem, span);
+                let loop_fn = self.array_invariant_loop_fn(ty, elem, elem_guard, span);
+                let int_ty = self.tables().prim(Prim::I64);
+                let zero =
+                    typed::Expr::new(ExprKind::Int(typed::Magnitude::new(0), false), int_ty, span);
+                typed::Expr::new(
+                    ExprKind::CallFunc {
+                        func: loop_fn,
+                        args: vec![typed::Expr::new(ExprKind::Local(param), ty, span), zero],
+                    },
+                    Ty::UNIT,
+                    span,
+                )
+            }
+            TyKind::Tuple(elems) => {
+                let elems = elems.to_vec();
+                let mut stmts = Vec::new();
+                for (i, ety) in elems.into_iter().enumerate() {
+                    if !self.ty_has_invariant(ety) {
+                        continue;
+                    }
+                    let guard_fn = self.invariant_guard_fn(ety, span);
+                    let proj = typed::Expr::new(
+                        ExprKind::TupleIndex {
+                            base: Box::new(typed::Expr::new(ExprKind::Local(param), ty, span)),
+                            index: FieldId::declared(i),
+                        },
+                        ety,
+                        span,
+                    );
+                    stmts.push(typed::Stmt::Expr(typed::Expr::new(
+                        ExprKind::CallFunc {
+                            func: guard_fn,
+                            args: vec![proj],
+                        },
+                        Ty::UNIT,
+                        span,
+                    )));
+                }
+                typed::Expr::new(
+                    ExprKind::Block {
+                        stmts,
+                        tail: Some(Box::new(typed::Expr::new(ExprKind::Unit, Ty::UNIT, span))),
+                    },
+                    Ty::UNIT,
+                    span,
+                )
+            }
+            TyKind::Con(con, args) => {
+                let con = *con;
+                let args = args.to_vec();
+                match &self.checked.tables.tycon(con).def {
+                    TyDef::Struct { fields, .. } => {
+                        let checked_fields: Vec<(FieldId, Ty)> = fields
+                            .entries()
+                            .filter(|(_, f)| !f.ghost)
+                            .map(|(fid, f)| (fid, self.sub(&f.ty, &args)))
+                            .filter(|(_, fty)| self.ty_has_invariant(*fty))
+                            .collect();
+                        let mut stmts = Vec::new();
+                        self.push_invariant_guards(con, param, &args, &mut stmts, true);
+                        for (fid, fty) in checked_fields {
+                            let guard_fn = self.invariant_guard_fn(fty, span);
+                            let proj = typed::Expr::new(
+                                ExprKind::Field {
+                                    base: Box::new(typed::Expr::new(
+                                        ExprKind::Local(param),
+                                        ty,
+                                        span,
+                                    )),
+                                    index: fid,
+                                },
+                                fty,
+                                span,
+                            );
+                            stmts.push(typed::Stmt::Expr(typed::Expr::new(
+                                ExprKind::CallFunc {
+                                    func: guard_fn,
+                                    args: vec![proj],
+                                },
+                                Ty::UNIT,
+                                span,
+                            )));
+                        }
+                        typed::Expr::new(
+                            ExprKind::Block {
+                                stmts,
+                                tail: Some(Box::new(typed::Expr::new(
+                                    ExprKind::Unit,
+                                    Ty::UNIT,
+                                    span,
+                                ))),
+                            },
+                            Ty::UNIT,
+                            span,
+                        )
+                    }
+                    TyDef::Enum { variants } => {
+                        let variant_fields: Vec<(VariantId, Vec<(FieldId, Ty)>)> = variants
+                            .entries()
+                            .map(|(vid, v)| {
+                                let fs = v
+                                    .fields
+                                    .entries()
+                                    .map(|(fid, f)| (fid, self.sub(&f.ty, &args)))
+                                    .filter(|(_, fty)| self.ty_has_invariant(*fty))
+                                    .collect();
+                                (vid, fs)
+                            })
+                            .collect();
+                        let mut arms = Vec::new();
+                        for (vid, fs) in variant_fields {
+                            if fs.is_empty() {
+                                continue;
+                            }
+                            let mut field_pats = Vec::new();
+                            let mut arm_stmts = Vec::new();
+                            for (fid, fty) in fs {
+                                let bound = self.locals.push(typed::Local {
+                                    name: Name::new("$inv"),
+                                    ty: fty,
+                                    span,
+                                });
+                                field_pats.push(typed::FieldPat {
+                                    index: fid,
+                                    pattern: typed::Pattern {
+                                        kind: PatKind::Bind {
+                                            local: bound,
+                                            sub: None,
+                                        },
+                                        ty: fty,
+                                        span,
+                                    },
+                                });
+                                let guard_fn = self.invariant_guard_fn(fty, span);
+                                arm_stmts.push(typed::Stmt::Expr(typed::Expr::new(
+                                    ExprKind::CallFunc {
+                                        func: guard_fn,
+                                        args: vec![typed::Expr::new(
+                                            ExprKind::Local(bound),
+                                            fty,
+                                            span,
+                                        )],
+                                    },
+                                    Ty::UNIT,
+                                    span,
+                                )));
+                            }
+                            arms.push(typed::Arm {
+                                pattern: typed::Pattern {
+                                    kind: PatKind::Variant {
+                                        con,
+                                        variant: vid,
+                                        fields: field_pats,
+                                    },
+                                    ty,
+                                    span,
+                                },
+                                guard: None,
+                                body: typed::Expr::new(
+                                    ExprKind::Block {
+                                        stmts: arm_stmts,
+                                        tail: Some(Box::new(typed::Expr::new(
+                                            ExprKind::Unit,
+                                            Ty::UNIT,
+                                            span,
+                                        ))),
+                                    },
+                                    Ty::UNIT,
+                                    span,
+                                ),
+                                span,
+                            });
+                        }
+                        arms.push(typed::Arm {
+                            pattern: typed::Pattern {
+                                kind: PatKind::Wild,
+                                ty,
+                                span,
+                            },
+                            guard: None,
+                            body: typed::Expr::new(ExprKind::Unit, Ty::UNIT, span),
+                            span,
+                        });
+                        typed::Expr::new(
+                            ExprKind::Match {
+                                scrutinee: Box::new(typed::Expr::new(
+                                    ExprKind::Local(param),
+                                    ty,
+                                    span,
+                                )),
+                                arms,
+                            },
+                            Ty::UNIT,
+                            span,
+                        )
+                    }
+                    TyDef::Prim(_) => {
+                        crate::diagnostics::ice("primitive types never carry invariants")
+                    }
+                }
+            }
+            _ => crate::diagnostics::ice("only containers and structs carry invariants"),
+        };
+
+        let locals = std::mem::replace(&mut self.locals, saved_locals);
+        let f = self.funcs.get_mut(idx);
+        f.params = vec![param];
+        f.locals = locals;
+        f.set_body(body);
+        idx
+    }
+
+    /// Builds a tail-recursive helper `fn(xs: [Elem], i: Int): ()` that walks
+    /// every element via `xs[i]` (`Option<Elem>`) and invokes `elem_guard`.
+    fn array_invariant_loop_fn(
+        &mut self,
+        arr_ty: Ty,
+        elem_ty: Ty,
+        elem_guard: FuncIdx,
+        span: Span,
+    ) -> FuncIdx {
+        let int_ty = self.tables().prim(Prim::I64);
+        let option_con = self
+            .checked
+            .known_types
+            .get("Option")
+            .copied()
+            .or_ice("Option is in the prelude");
+        let some_vid = VariantId::FIRST;
+        let opt_ty = Ty::con(option_con, [elem_ty]);
+
+        let slot = self.funcs.len();
+        let symbol = format!("buri$inv_guard_arr_{slot}");
+        let loop_idx = self.funcs.push(Func {
+            symbol: symbol.clone(),
+            debug_name: symbol,
+            params: Vec::new(),
+            locals: typed::Locals::new(),
+            kind: FuncKind::Body(typed::Expr::new(ExprKind::Unit, Ty::UNIT, span)),
+            ret: Ty::UNIT,
+            desc: None,
+            env: false,
+            span,
+        });
+
+        let mut locals = typed::Locals::new();
+        let xs = locals.push(typed::Local {
+            name: Name::new("$xs"),
+            ty: arr_ty,
+            span,
+        });
+        let i = locals.push(typed::Local {
+            name: Name::new("$i"),
+            ty: int_ty,
+            span,
+        });
+        let elem = locals.push(typed::Local {
+            name: Name::new("$elem"),
+            ty: elem_ty,
+            span,
+        });
+
+        let idx_expr = typed::Expr::new(
+            ExprKind::Index {
+                base: Box::new(typed::Expr::new(ExprKind::Local(xs), arr_ty, span)),
+                index: Box::new(typed::Expr::new(ExprKind::Local(i), int_ty, span)),
+                elem: elem_ty,
+            },
+            opt_ty,
+            span,
+        );
+        let check_elem = typed::Expr::new(
+            ExprKind::CallFunc {
+                func: elem_guard,
+                args: vec![typed::Expr::new(ExprKind::Local(elem), elem_ty, span)],
+            },
+            Ty::UNIT,
+            span,
+        );
+        let next_i = typed::Expr::new(
+            ExprKind::Prim {
+                op: typed::PrimOp::Add,
+                prim: Prim::I64,
+                args: Box::new([
+                    typed::Expr::new(ExprKind::Local(i), int_ty, span),
+                    typed::Expr::new(ExprKind::Int(typed::Magnitude::new(1), false), int_ty, span),
+                ]),
+            },
+            int_ty,
+            span,
+        );
+        let recurse = typed::Expr::new(
+            ExprKind::CallFunc {
+                func: loop_idx,
+                args: vec![typed::Expr::new(ExprKind::Local(xs), arr_ty, span), next_i],
+            },
+            Ty::UNIT,
+            span,
+        );
+        let some_arm = typed::Arm {
+            pattern: typed::Pattern {
+                kind: PatKind::Variant {
+                    con: option_con,
+                    variant: some_vid,
+                    fields: vec![typed::FieldPat {
+                        index: FieldId::FIRST,
+                        pattern: typed::Pattern {
+                            kind: PatKind::Bind {
+                                local: elem,
+                                sub: None,
+                            },
+                            ty: elem_ty,
+                            span,
+                        },
+                    }],
+                },
+                ty: opt_ty,
+                span,
+            },
+            guard: None,
+            body: typed::Expr::new(
+                ExprKind::Block {
+                    stmts: vec![typed::Stmt::Expr(check_elem)],
+                    tail: Some(Box::new(recurse)),
+                },
+                Ty::UNIT,
+                span,
+            ),
+            span,
+        };
+        let none_arm = typed::Arm {
+            pattern: typed::Pattern {
+                kind: PatKind::Wild,
+                ty: opt_ty,
+                span,
+            },
+            guard: None,
+            body: typed::Expr::new(ExprKind::Unit, Ty::UNIT, span),
+            span,
+        };
+        let body = typed::Expr::new(
+            ExprKind::Match {
+                scrutinee: Box::new(idx_expr),
+                arms: vec![some_arm, none_arm],
+            },
+            Ty::UNIT,
+            span,
+        );
+
+        let f = self.funcs.get_mut(loop_idx);
+        f.params = vec![xs, i];
+        f.locals = locals;
+        f.set_body(body);
+        loop_idx
     }
 
     /// Appends `contract.invariant` guard statements for `local` of struct `con`.
+    /// When `is_external` is true, proof-only invariant clauses cannot be
+    /// enforced at the untrusted boundary and are rejected.
     fn push_invariant_guards(
         &mut self,
         con: TyConId,
         local: LocalId,
         struct_targs: &[Ty],
         stmts: &mut Vec<typed::Stmt>,
+        is_external: bool,
     ) {
         let Some(invs) = self.checked.struct_invariants.get(&con) else {
             return;
@@ -2472,6 +2857,9 @@ impl Monomorphizer<'_> {
         base_map.insert(invs.self_local, local);
         for clause in &invs.clauses {
             if expr_is_proof_only(&self.checked.tables, &clause.expr) {
+                if is_external {
+                    self.report_proof_only_boundary(clause.span, "invariant");
+                }
                 continue;
             }
             let cond =
@@ -2524,7 +2912,7 @@ impl Monomorphizer<'_> {
             value: built,
             span,
         });
-        self.push_invariant_guards(con, tmp, struct_targs, &mut stmts);
+        self.push_invariant_guards(con, tmp, struct_targs, &mut stmts, false);
         typed::Expr {
             kind: ExprKind::Block {
                 stmts,

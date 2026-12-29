@@ -4133,7 +4133,9 @@ impl<'a> Checker<'a> {
     fn check_derive(&mut self, tr: TraitId, con: TyConId, span: Span) {
         {
             let tname = self.tables.trait_(tr).name.as_str();
-            if self.tables.tycon(con).has_invariant && !INVARIANT_SAFE_DERIVES.contains(&tname) {
+            let tycon = self.tables.tycon(con);
+            let has_ghost = tycon.fields().iter().any(|f| f.ghost);
+            if (tycon.has_invariant || has_ghost) && !INVARIANT_SAFE_DERIVES.contains(&tname) {
                 self.report_invariant_derive(tr, con, span);
                 return;
             }
@@ -4235,11 +4237,18 @@ impl<'a> Checker<'a> {
         self.underivable.insert((tr, con));
         let t = self.tables.trait_(tr).name.clone();
         let c = self.tables.tycon(con).name.clone();
-        self.templated("trait-not-derivable", span)
-            .bind("trait", t.clone())
-            .fix(format!(
+        let fix = if t == "FromJson" {
+            format!(
+                "decode into a plain struct without an `invariant` or `ghost` fields and construct `{c}` from it so `{c}`'s `invariant` is checked"
+            )
+        } else {
+            format!(
                 "write `impl {t} for {c}` by hand so `{c}`'s `invariant` is checked on construction"
-            ));
+            )
+        };
+        self.templated("trait-not-derivable", span)
+            .bind("trait", t)
+            .fix(fix);
     }
 
     /// A `Flags` type is a word with one bit per field, so it is a struct
