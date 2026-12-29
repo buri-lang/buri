@@ -14,7 +14,9 @@ use buri_diagnostics::diagnostics::Diagnostic;
 use buri_kernel::verify_core;
 use buri_semantics::compiler::semantics::resolve::Checked;
 use buri_semantics::compiler::semantics::typed::{self, Expr, ExprKind, PatKind, Pattern, Stmt};
-use buri_semantics::compiler::semantics::types::{FnId, ImplBody, LocalId, TraitId, TyKind};
+use buri_semantics::compiler::semantics::types::{
+    FnId, ImplBody, LocalId, MethodId, TraitId, Ty, TyDef, TyKind,
+};
 use buri_syntax::parsing::tree::RecurseDir;
 
 type TraitMethodMap = HashMap<(TraitId, usize), Vec<FnId>>;
@@ -28,10 +30,38 @@ pub struct LemmaCycles {
     is_mutual: Vec<bool>,
     /// Functions in a tracked cyclic SCC that do not declare a valid termination measure.
     unmeasured_cycle: HashSet<FnId>,
+    /// Functions in a tracked cyclic SCC containing an intra-SCC `FnRef` edge.
+    fnref_cycle: HashSet<FnId>,
     /// Functions that are in an unmeasured cycle or transitively call one.
     may_not_terminate: HashSet<FnId>,
     /// Sorted direct callees (including indirect/trait targets) for each function body.
     edges: HashMap<FnId, Vec<FnId>>,
+    /// Written trait method implementations indexed by `(TraitId, method_slot)`.
+    trait_methods: TraitMethodMap,
+}
+
+#[derive(Default)]
+struct CalleeSet {
+    all: HashSet<FnId>,
+    unverified: HashSet<FnId>,
+    fnref: HashSet<FnId>,
+}
+
+impl CalleeSet {
+    fn insert_direct(&mut self, fid: FnId) {
+        self.all.insert(fid);
+    }
+
+    fn insert_unverified(&mut self, fid: FnId) {
+        self.all.insert(fid);
+        self.unverified.insert(fid);
+    }
+
+    fn insert_fnref(&mut self, fid: FnId) {
+        self.all.insert(fid);
+        self.unverified.insert(fid);
+        self.fnref.insert(fid);
+    }
 }
 
 #[expect(
@@ -500,11 +530,13 @@ impl LemmaCycles {
         let trait_methods = build_trait_method_map(checked);
 
         let mut edges: HashMap<FnId, Vec<FnId>> = HashMap::new();
+        let mut unverified_edges: HashMap<FnId, HashSet<FnId>> = HashMap::new();
+        let mut fnref_edges: HashMap<FnId, HashSet<FnId>> = HashMap::new();
         for &(fid, body) in &bodies {
-            let mut callees = HashSet::new();
+            let mut callees = CalleeSet::default();
             collect_callees_with(checked, &trait_methods, &body.expr, &mut callees);
             if let Some(fc) = checked.fn_contracts.get(&fid) {
-                let mut contract_callees = HashSet::new();
+                let mut contract_callees = CalleeSet::default();
                 for clause in fc.requires.iter().chain(fc.ensures.iter()) {
                     collect_callees_with(
                         checked,
@@ -513,24 +545,43 @@ impl LemmaCycles {
                         &mut contract_callees,
                     );
                 }
-                for cid in contract_callees {
+                for cid in contract_callees.all {
                     match cid == fid {
                         true => {}
                         false => {
-                            callees.insert(cid);
+                            callees.all.insert(cid);
+                        }
+                    }
+                }
+                for cid in contract_callees.unverified {
+                    match cid == fid {
+                        true => {}
+                        false => {
+                            callees.unverified.insert(cid);
+                        }
+                    }
+                }
+                for cid in contract_callees.fnref {
+                    match cid == fid {
+                        true => {}
+                        false => {
+                            callees.fnref.insert(cid);
                         }
                     }
                 }
             }
-            let mut list: Vec<FnId> = callees.into_iter().collect();
+            let mut list: Vec<FnId> = callees.all.into_iter().collect();
             list.sort_by_key(|id| id.index());
             edges.insert(fid, list);
+            unverified_edges.insert(fid, callees.unverified);
+            fnref_edges.insert(fid, callees.fnref);
         }
 
         // Tarjan emits SCCs in reverse topological order (callees before callers).
         let sccs = tarjan_sccs(&nodes, &edges);
         let mut out = LemmaCycles {
             edges,
+            trait_methods,
             ..LemmaCycles::default()
         };
         for scc in sccs {
@@ -540,11 +591,32 @@ impl LemmaCycles {
             let is_cyclic = verify_core::is_cyclic_scc(scc.len(), has_self_loop);
             let is_mutual = verify_core::is_mutual_cycle_scc(scc.len());
 
+            let scc_set: HashSet<FnId> = scc.iter().copied().collect();
+            let has_unverified_intra = match is_cyclic {
+                false => false,
+                true => scc.iter().any(|fid| {
+                    unverified_edges
+                        .get(fid)
+                        .is_some_and(|es| es.iter().any(|c| scc_set.contains(c)))
+                }),
+            };
+            let has_fnref_intra = match is_cyclic {
+                false => false,
+                true => scc.iter().any(|fid| {
+                    fnref_edges
+                        .get(fid)
+                        .is_some_and(|es| es.iter().any(|c| scc_set.contains(c)))
+                }),
+            };
+
             let scc_unmeasured = match is_cyclic {
                 false => false,
-                true => scc
-                    .iter()
-                    .any(|&fid| !fn_satisfies_cycle_measure(checked, fid, is_mutual)),
+                true => {
+                    has_unverified_intra
+                        | scc
+                            .iter()
+                            .any(|&fid| !fn_satisfies_cycle_measure(checked, fid, is_mutual))
+                }
             };
             let calls_unmeasured = scc.iter().any(|fid| {
                 out.edges
@@ -584,11 +656,17 @@ impl LemmaCycles {
             out.is_mutual.push(is_mutual);
             for fid in scc {
                 out.in_cycle.insert(fid, scc_idx);
-                match fn_satisfies_cycle_measure(checked, fid, is_mutual) {
-                    true => {}
-                    false => {
+                match has_fnref_intra {
+                    true => {
+                        out.fnref_cycle.insert(fid);
+                    }
+                    false => {}
+                }
+                match has_unverified_intra | !fn_satisfies_cycle_measure(checked, fid, is_mutual) {
+                    true => {
                         out.unmeasured_cycle.insert(fid);
                     }
+                    false => {}
                 }
             }
         }
@@ -612,6 +690,29 @@ impl LemmaCycles {
     /// True when `fid` belongs to a tracked cyclic SCC lacking a valid termination measure.
     pub fn is_unmeasured_cycle(&self, fid: FnId) -> bool {
         self.unmeasured_cycle.contains(&fid)
+    }
+
+    /// True when `fid` is in an unmeasured cycle or transitively calls one.
+    pub fn may_not_terminate(&self, fid: FnId) -> bool {
+        self.may_not_terminate.contains(&fid)
+    }
+
+    /// True when `fid` belongs to a tracked cyclic SCC with an intra-SCC `FnRef` edge.
+    pub fn has_fnref_cycle(&self, fid: FnId) -> bool {
+        self.fnref_cycle.contains(&fid)
+    }
+
+    /// True when any written implementation of `(trait_id, method)` belongs to
+    /// the same tracked cyclic SCC as `caller`.
+    pub fn trait_method_in_same_cycle(
+        &self,
+        caller: FnId,
+        trait_id: TraitId,
+        method: MethodId,
+    ) -> bool {
+        self.trait_methods
+            .get(&(trait_id, method.index()))
+            .is_some_and(|fids| fids.iter().any(|&f| self.same_cycle(caller, f)))
     }
 
     /// True when `caller` and `callee` belong to the same tracked cyclic SCC.
@@ -681,21 +782,117 @@ impl LemmaCycles {
     }
 }
 
+fn collect_derived_trait_callees(
+    checked: &Checked,
+    trait_methods: &TraitMethodMap,
+    trait_id: TraitId,
+    method: MethodId,
+    ty: Ty,
+    seen: &mut HashSet<Ty>,
+    out: &mut CalleeSet,
+) {
+    match ty.kind() {
+        TyKind::Con(con, targs) => {
+            if let Some(fid) = checked
+                .tables
+                .impls
+                .get(&(trait_id, *con))
+                .and_then(|imp| imp.method(method))
+            {
+                out.insert_unverified(fid);
+                return;
+            }
+            if !seen.insert(ty) {
+                return;
+            }
+            match &checked.tables.tycon(*con).def {
+                TyDef::Prim(_) => {}
+                TyDef::Struct { fields, .. } => {
+                    for f in fields {
+                        collect_derived_trait_callees(
+                            checked,
+                            trait_methods,
+                            trait_id,
+                            method,
+                            crate::sym_eval::subst_ty_params(f.ty, targs),
+                            seen,
+                            out,
+                        );
+                    }
+                }
+                TyDef::Enum { variants } => {
+                    for v in variants.as_slice() {
+                        for f in &v.fields {
+                            collect_derived_trait_callees(
+                                checked,
+                                trait_methods,
+                                trait_id,
+                                method,
+                                crate::sym_eval::subst_ty_params(f.ty, targs),
+                                seen,
+                                out,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        TyKind::Array(elem) => {
+            collect_derived_trait_callees(
+                checked,
+                trait_methods,
+                trait_id,
+                method,
+                *elem,
+                seen,
+                out,
+            );
+        }
+        TyKind::Tuple(elems) => {
+            for e in *elems {
+                collect_derived_trait_callees(
+                    checked,
+                    trait_methods,
+                    trait_id,
+                    method,
+                    *e,
+                    seen,
+                    out,
+                );
+            }
+        }
+        TyKind::Unit
+        | TyKind::Fn(..)
+        | TyKind::Ctx(..)
+        | TyKind::Param(_)
+        | TyKind::Var(_)
+        | TyKind::SelfTy
+        | TyKind::Error => {
+            for &fid in trait_methods
+                .get(&(trait_id, method.index()))
+                .map_or(&[][..], Vec::as_slice)
+            {
+                out.insert_unverified(fid);
+            }
+        }
+    }
+}
+
 fn collect_callees_with(
     checked: &Checked,
     trait_methods: &TraitMethodMap,
     expr: &Expr,
-    out: &mut HashSet<FnId>,
+    out: &mut CalleeSet,
 ) {
     match &expr.kind {
         ExprKind::CallFn { func, args } => {
-            out.insert(func.id);
+            out.insert_direct(func.id);
             for a in args {
                 collect_callees_with(checked, trait_methods, a, out);
             }
         }
         ExprKind::FnRef(callee) => {
-            out.insert(callee.id);
+            out.insert_fnref(callee.id);
         }
         ExprKind::CallTrait {
             trait_id,
@@ -715,7 +912,17 @@ fn collect_callees_with(
                         .get(&(*trait_id, *con))
                         .and_then(|imp| imp.method(*method))
                     {
-                        out.insert(fid);
+                        out.insert_direct(fid);
+                    } else {
+                        collect_derived_trait_callees(
+                            checked,
+                            trait_methods,
+                            *trait_id,
+                            *method,
+                            *recv,
+                            &mut HashSet::new(),
+                            out,
+                        );
                     }
                 }
                 TyKind::Unit
@@ -728,7 +935,9 @@ fn collect_callees_with(
                 | TyKind::SelfTy
                 | TyKind::Error => {
                     if let Some(fids) = trait_methods.get(&(*trait_id, method.index())) {
-                        out.extend(fids.iter().copied());
+                        for &fid in fids {
+                            out.insert_unverified(fid);
+                        }
                     }
                 }
             }
@@ -819,7 +1028,7 @@ fn collect_callees_with(
             }
         }
         ExprKind::CtxCall { ctor, .. } => {
-            out.insert(*ctor);
+            out.insert_direct(*ctor);
         }
         ExprKind::Forall(q) => {
             if let Some(c) = &q.cond {

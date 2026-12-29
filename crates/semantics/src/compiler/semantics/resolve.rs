@@ -256,6 +256,9 @@ pub struct Checked {
     /// `core/fs`'s module id, when loaded. Used by `buri-verify` to identify
     /// filesystem write/sync operations and `FileSystemWrite` by resolved module.
     pub fs_module: Option<ModuleId>,
+    /// `core/path`'s module id, when loaded. Used by `buri-verify` to identify
+    /// `Path::parent` unambiguously by resolved module.
+    pub path_module: Option<ModuleId>,
     /// Types by well-known name, `platform/effect`'s `Request` and `Response`
     /// among them.
     pub known_types: HashMap<String, TyConId>,
@@ -1224,6 +1227,7 @@ impl<'a> Checker<'a> {
         let option_module = self.loaded.find("core/option");
         let result_module = self.loaded.find("core/result");
         let fs_module = self.loaded.find("core/fs");
+        let path_module = self.loaded.find("core/path");
         self.tables.add_narrowed_contexts();
         #[cfg(debug_assertions)]
         if !self.diags.has_errors() {
@@ -1261,6 +1265,7 @@ impl<'a> Checker<'a> {
             option_module,
             result_module,
             fs_module,
+            path_module,
             known_types: self.known_types,
             index_set: self.index_set,
             surfaces: self.surfaces,

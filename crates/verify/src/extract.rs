@@ -11,8 +11,8 @@ use buri_diagnostics::diagnostics::{Diagnostic, Span};
 use buri_semantics::compiler::semantics::resolve::Checked;
 use buri_semantics::compiler::semantics::typed::{self, Expr, ExprKind, PatKind, PrimOp, Stmt};
 use buri_semantics::compiler::semantics::types::{
-    FieldId, FnId, LocalId, MethodId, ParamRole, Prim, Scalar, TraitId, Ty, TyConId, TyDef, TyKind,
-    VariantId,
+    FieldId, FnId, GenericInfo, LocalId, MethodId, ParamRole, Prim, Scalar, TraitId, Ty, TyConId,
+    TyDef, TyKind, VariantId,
 };
 use buri_syntax::parsing::tree::RecurseDir;
 
@@ -488,6 +488,9 @@ struct FnVerifier<'a> {
     assumptions: BTreeSet<String>,
     /// Memoized interprocedural crash-effect summaries for `FileSystemWrite`-capable helpers.
     crash_summaries: HashMap<FnId, CrashSummary>,
+    /// Crash state snapshotted after evaluating arguments of the most recent
+    /// `CallFn`/`CallTrait`, before applying the callee's own crash effect.
+    last_call_pre_crash: Option<CrashState>,
     /// Verified optimization spans validated by `cert::check`.
     out: VerifiedFn,
     /// Poison sets: any span that failed proof on at least one reachable path
@@ -531,6 +534,7 @@ impl<'a> FnVerifier<'a> {
             unfolded_fns: HashSet::new(),
             assumptions: BTreeSet::new(),
             crash_summaries: HashMap::new(),
+            last_call_pre_crash: None,
             out: VerifiedFn::default(),
             unsafe_divs: HashSet::new(),
             may_overflow: HashSet::new(),
@@ -633,7 +637,12 @@ impl<'a> FnVerifier<'a> {
             self.checked.option_module,
             self.checked.str_module,
         ];
-        if stdlib_mods.contains(&Some(info.module)) || !self.is_pure_or_alloc_only(fid) {
+        if stdlib_mods.contains(&Some(info.module))
+            || !self.is_pure_or_alloc_only(fid)
+            || self
+                .cycles
+                .is_some_and(|c| c.may_not_terminate(fid) | c.is_unmeasured_cycle(fid))
+        {
             return None;
         }
         self.checked.bodies.get(&fid).map(|v| &**v)
@@ -900,6 +909,13 @@ impl<'a> FnVerifier<'a> {
 
     fn is_path_parent_fn(&self, fid: FnId) -> bool {
         let info = self.checked.tables.fn_info(fid);
+        let param_is_path = match info.params.first().map(|p| p.ty.kind()) {
+            Some(TyKind::Con(c, _)) => {
+                let tc = self.checked.tables.tycon(*c);
+                (self.checked.path_module == Some(tc.module)) & (tc.name == "Path")
+            }
+            _ => false,
+        };
         let ret_is_opt = match info.ret.kind() {
             TyKind::Con(c, _) => *c == TyConId::OPTION,
             TyKind::Var(_)
@@ -912,7 +928,11 @@ impl<'a> FnVerifier<'a> {
             | TyKind::SelfTy
             | TyKind::Error => false,
         };
-        (info.name == "parent") & (info.params.len() == 1) & ret_is_opt
+        (self.checked.path_module == Some(info.module))
+            & (info.name == "parent")
+            & (info.params.len() == 1)
+            & param_is_path
+            & ret_is_opt
     }
 
     fn is_fs_write_trait(&self, trait_id: TraitId) -> bool {
@@ -977,6 +997,29 @@ impl<'a> FnVerifier<'a> {
                 .params
                 .iter()
                 .any(|p| tables.is_effect_carrying(&p.ty, &[]))
+    }
+
+    fn args_may_hof_write(&self, args: &[Expr], generics: &[GenericInfo]) -> bool {
+        let tables = &self.checked.tables;
+        args.iter().any(|a| match a.ty.kind() {
+            TyKind::Fn(params, _) => {
+                tables.is_effect_carrying(&a.ty, generics)
+                    | tables.may_carry_effect(&a.ty, generics)
+                    | params.iter().any(|p| {
+                        tables.is_effect_carrying(p, generics)
+                            | tables.may_carry_effect(p, generics)
+                    })
+            }
+            TyKind::Var(_)
+            | TyKind::Param(_)
+            | TyKind::Con(..)
+            | TyKind::Array(_)
+            | TyKind::Tuple(_)
+            | TyKind::Unit
+            | TyKind::Ctx(..)
+            | TyKind::SelfTy
+            | TyKind::Error => false,
+        })
     }
 
     fn ty_is_result(&self, ty: &Ty) -> bool {
@@ -2084,11 +2127,19 @@ impl<'a> FnVerifier<'a> {
                 true
             }
             ExprKind::CallFn { func, args } if self.is_map_fn(func.id, "equals") && truth => {
-                if let (Some(m1), Some(m2)) = (
-                    args.first().and_then(|e| self.expr_to_term(e, subst, ps)),
-                    args.get(2).and_then(|e| self.expr_to_term(e, subst, ps)),
-                ) {
-                    ps.map_eq_facts.push((m1, m2));
+                let val_structural = match args.first().map(|e| e.ty.kind()) {
+                    Some(TyKind::Con(_, targs)) => targs
+                        .get(1)
+                        .is_some_and(|v| has_structural_equality(self.checked, *v)),
+                    _ => false,
+                };
+                if val_structural {
+                    if let (Some(m1), Some(m2)) = (
+                        args.first().and_then(|e| self.expr_to_term(e, subst, ps)),
+                        args.get(2).and_then(|e| self.expr_to_term(e, subst, ps)),
+                    ) {
+                        ps.map_eq_facts.push((m1, m2));
+                    }
                 }
                 true
             }
@@ -4742,7 +4793,8 @@ impl<'a> FnVerifier<'a> {
                     }
                 }
                 self.assume_call_transitions(callee, &arg_terms, &res, ps);
-                self.record_call_crash_effect(callee, &arg_terms, &res, ps);
+                self.last_call_pre_crash = Some(ps.crash.clone());
+                self.record_call_crash_effect(callee, args, &arg_terms, &res, ps);
                 if let (true, [arr, _ctx, item]) =
                     (self.is_array_fn(callee, "push"), arg_terms.as_slice())
                 {
@@ -4843,6 +4895,17 @@ impl<'a> FnVerifier<'a> {
                         & (self.checked.tables.is_effect_carrying(&a.ty, generics)
                             | self.checked.tables.may_carry_effect(&a.ty, generics));
                 }
+                if self
+                    .fid
+                    .is_some_and(|caller| self.cycles.is_some_and(|c| c.has_fnref_cycle(caller)))
+                {
+                    self.fail(
+                        expr.span,
+                        "unverified recursive call measure via function value".to_string(),
+                        &ps.state,
+                        None,
+                    );
+                }
                 if may_write {
                     ps.crash.mark_unknown_dirty();
                 }
@@ -4851,12 +4914,50 @@ impl<'a> FnVerifier<'a> {
             ExprKind::CallTrait {
                 trait_id,
                 method,
+                recv,
                 args,
                 ..
             } => {
                 let mut targs = Vec::with_capacity(args.len());
                 for a in args {
                     targs.push(self.verify_expr(a, subst, ps));
+                }
+                let resolved_callee = match recv.kind() {
+                    TyKind::Con(con, _) => self
+                        .checked
+                        .tables
+                        .impls
+                        .get(&(*trait_id, *con))
+                        .and_then(|imp| imp.method(*method)),
+                    TyKind::Var(_)
+                    | TyKind::Param(_)
+                    | TyKind::Array(_)
+                    | TyKind::Tuple(_)
+                    | TyKind::Fn(..)
+                    | TyKind::Unit
+                    | TyKind::Ctx(..)
+                    | TyKind::SelfTy
+                    | TyKind::Error => None,
+                };
+                if let Some(callee) = resolved_callee {
+                    if Some(callee) == self.fid {
+                        self.check_recursive_call(callee, &targs, expr.span, ps);
+                    } else if let Some(caller) = self
+                        .fid
+                        .filter(|&caller| self.cycles.is_some_and(|c| c.same_cycle(caller, callee)))
+                    {
+                        self.check_mutual_recursive_call(caller, callee, &targs, expr.span, ps);
+                    }
+                } else if self.fid.is_some_and(|caller| {
+                    self.cycles
+                        .is_some_and(|c| c.trait_method_in_same_cycle(caller, *trait_id, *method))
+                }) {
+                    self.fail(
+                        expr.span,
+                        "unverified recursive call measure via trait dispatch".to_string(),
+                        &ps.state,
+                        None,
+                    );
                 }
                 let res = if let (Some(op), Some(prim), [lt, rt]) = (
                     sym_eval::trait_arith_op(*trait_id),
@@ -4867,6 +4968,7 @@ impl<'a> FnVerifier<'a> {
                 } else {
                     self.fresh_var()
                 };
+                self.last_call_pre_crash = Some(ps.crash.clone());
                 if let Some(fs_op) = self.fs_write_trait_op(*trait_id, *method) {
                     self.apply_fs_op(fs_op, &targs, &res, ps);
                 } else if self.checked.fs_module.is_some() & (*trait_id != TraitId::ALLOCATOR) {
@@ -4892,7 +4994,6 @@ impl<'a> FnVerifier<'a> {
                 self.fresh_var()
             }
             ExprKind::Try { base, kind } => {
-                let pre_crash = ps.crash.clone();
                 let err_uses_pre_crash = match &base.kind {
                     ExprKind::CallFn { func, .. } => match self.fs_fn_op(func.id) {
                         Some(op) => matches!(
@@ -4955,11 +5056,13 @@ impl<'a> FnVerifier<'a> {
                     | ExprKind::Intrinsic { .. }
                     | ExprKind::Error => false,
                 };
+                self.last_call_pre_crash = None;
                 let base_t = self.verify_expr(base, subst, ps);
+                let post_arg_crash = self.last_call_pre_crash.take();
                 if let Some((fid, fc)) = self.active_ensures.clone() {
                     let mut early_ps = ps.clone();
-                    if err_uses_pre_crash {
-                        early_ps.crash = pre_crash;
+                    if let (true, Some(pre)) = (err_uses_pre_crash, post_arg_crash) {
+                        early_ps.crash = pre;
                     }
                     let early_ret = match kind {
                         typed::OptionOrResult::Option => {
@@ -5047,7 +5150,11 @@ impl<'a> FnVerifier<'a> {
                         None,
                     );
                 }
-                self.fresh_var()
+                let v = self.fresh_var();
+                if self.fs_fn_op(callee.id).is_some() | self.fn_may_have_fs_write(callee.id) {
+                    ps.crash.dirty_closures.insert(v.clone());
+                }
+                v
             }
             ExprKind::CtxLit { bindings, .. } => {
                 for (_, e) in bindings {
@@ -5481,15 +5588,17 @@ impl<'a> FnVerifier<'a> {
             }
             FsOp::WriteAtomic(idx) => {
                 // `core/fs.writeAtomic` only syncs the parent directory when
-                // `path.parent()` is `.Some(dir)`; bare filenames return `.Ok(())`
-                // without syncing `.`, so require `path.parent()` to be proved `.Some(_)`
-                // (or an explicit subsequent sync on `path`).
+                // `path.parent()` is `.Some(dir)`, and that sync can still fail
+                // after `renameFile` and return `.Err`. Always mark `path` dirty,
+                // and only record a pending sync tied to the returned `Result`
+                // when `path.parent()` is proved `.Some(_)`.
                 for path_t in arg_terms.iter().skip(idx).take(1) {
+                    ps.crash.mark_dirty(path_t.clone(), &ps.state);
                     let parent_t = self.app(AppKey::PathParent, vec![path_t.clone()]);
                     let parent_is_some =
                         matches!(self.known_option_payload(&parent_t, ps), Some(Some(_)));
-                    if !parent_is_some {
-                        ps.crash.mark_dirty(path_t.clone(), &ps.state);
+                    if parent_is_some {
+                        ps.crash.record_sync(res.clone(), path_t.clone());
                     }
                 }
             }
@@ -5499,12 +5608,28 @@ impl<'a> FnVerifier<'a> {
     fn record_call_crash_effect(
         &mut self,
         callee: FnId,
+        args: &[Expr],
         arg_terms: &[Term],
         res: &Term,
         ps: &mut PathState,
     ) {
         if let Some(op) = self.fs_fn_op(callee) {
             self.apply_fs_op(op, arg_terms, res, ps);
+            return;
+        }
+        if self.checked.fs_module.is_none() {
+            return;
+        }
+        let generics = self
+            .fid
+            .map(|f| self.checked.tables.fn_info(f).generics.as_ref())
+            .unwrap_or(&[]);
+        if arg_terms
+            .iter()
+            .any(|t| ps.crash.dirty_closures.contains(t))
+            || (!self.fn_may_have_fs_write(callee) && self.args_may_hof_write(args, generics))
+        {
+            ps.crash.mark_unknown_dirty();
             return;
         }
         if !self.fn_may_have_fs_write(callee) {
@@ -5537,6 +5662,7 @@ impl<'a> FnVerifier<'a> {
     }
 
     fn summarize_crash_effect(&mut self, fid: FnId, visiting: &mut HashSet<FnId>) -> CrashSummary {
+        self.unfolded_fns.insert(fid);
         if let Some(cached) = self.crash_summaries.get(&fid) {
             return cached.clone();
         }
@@ -5723,6 +5849,15 @@ impl<'a> FnVerifier<'a> {
                 if let Some(op) = self.fs_fn_op(func.id) {
                     return Self::summarize_fs_op(op, &arg_vals, st, dirty_on_err);
                 }
+                let generics = self.checked.tables.fn_info(cur_fn).generics.clone();
+                if arg_vals.contains(&SummaryVal::DirtyClosure)
+                    || (!self.fn_may_have_fs_write(func.id)
+                        && self.args_may_hof_write(args, &generics))
+                {
+                    st.mark_dirty(SummaryTarget::Unknown);
+                    dirty_on_err.insert(SummaryTarget::Unknown);
+                    return SummaryVal::Other;
+                }
                 if !self.fn_may_have_fs_write(func.id) {
                     return SummaryVal::Other;
                 }
@@ -5870,6 +6005,13 @@ impl<'a> FnVerifier<'a> {
                 }
                 SummaryVal::Other
             }
+            ExprKind::FnRef(callee) => {
+                if self.fs_fn_op(callee.id).is_some() | self.fn_may_have_fs_write(callee.id) {
+                    SummaryVal::DirtyClosure
+                } else {
+                    SummaryVal::Other
+                }
+            }
             ExprKind::Int(..)
             | ExprKind::Float(_)
             | ExprKind::Str(_)
@@ -5877,7 +6019,6 @@ impl<'a> FnVerifier<'a> {
             | ExprKind::Bool(_)
             | ExprKind::Unit
             | ExprKind::Const(_)
-            | ExprKind::FnRef(_)
             | ExprKind::FuncRef(_)
             | ExprKind::CallFunc { .. }
             | ExprKind::Forall(_)
