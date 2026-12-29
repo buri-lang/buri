@@ -450,9 +450,9 @@ fn fact_touches_model(f: &Fact, model: &HashMap<Term, i128>) -> bool {
     atoms.iter().any(|a| model.contains_key(a))
 }
 
-/// Validate that `model` is a genuine counterexample:
-/// 1. `negated_goal` is non-empty and EVERY fact in `negated_goal` evaluates
-///    to `Some(true)` (i.e. the rejected obligation is definitely violated).
+/// Validate that `model` is a genuine counterexample for a non-empty `negated_goal`:
+/// 1. EVERY fact in `negated_goal` evaluates to `Some(true)` (i.e. the rejected
+///    obligation is definitely violated).
 /// 2. NO fact in `env` evaluates to `Some(false)`, and every fact in `env`
 ///    that mentions any atom in `model` evaluates to `Some(true)`.
 pub fn validate_counterexample(
@@ -460,9 +460,6 @@ pub fn validate_counterexample(
     negated_goal: &[Fact],
     model: &HashMap<Term, i128>,
 ) -> bool {
-    if negated_goal.is_empty() {
-        return false;
-    }
     for g in negated_goal {
         if eval_fact(g, model) != Some(true) {
             return false;
@@ -519,18 +516,13 @@ pub fn find_counterexample(
 }
 
 fn search_branch_model(env: &[Fact], neg_goal: &[Fact]) -> Option<HashMap<Term, i128>> {
-    if neg_goal.is_empty() {
-        return None;
-    }
-
     // Collect all atoms mentioned in `neg_goal` and transitively coupled in `env`.
     let mut active_atoms: Vec<Term> = Vec::new();
     for g in neg_goal {
         collect_fact_atoms(g, &mut active_atoms);
     }
     if active_atoms.is_empty() {
-        let empty = HashMap::new();
-        return validate_counterexample(env, neg_goal, &empty).then_some(empty);
+        return None;
     }
 
     let mut changed = true;
@@ -579,21 +571,27 @@ fn search_branch_model(env: &[Fact], neg_goal: &[Fact]) -> Option<HashMap<Term, 
                 *e = (*e).min(b);
                 hints.entry(t.clone()).or_default().push(b);
             }
-            Fact::Eq(t, Term::Const(c)) | Fact::Eq(Term::Const(c), t)
-                if active_atoms.contains(t) =>
-            {
-                let le = lo.entry(t.clone()).or_insert(i128::MIN);
-                *le = (*le).max(*c);
-                let he = hi.entry(t.clone()).or_insert(i128::MAX);
-                *he = (*he).min(*c);
-                hints.entry(t.clone()).or_default().push(*c);
-            }
-            Fact::Ne(t, Term::Const(c)) | Fact::Ne(Term::Const(c), t)
-                if active_atoms.contains(t) =>
-            {
-                let list = hints.entry(t.clone()).or_default();
-                list.push(c.saturating_add(1));
-                list.push(c.saturating_sub(1));
+            Fact::Eq(a, b) => match (a, b) {
+                (t, Term::Const(c)) | (Term::Const(c), t) => {
+                    if active_atoms.contains(t) {
+                        let le = lo.entry(t.clone()).or_insert(i128::MIN);
+                        *le = (*le).max(*c);
+                        let he = hi.entry(t.clone()).or_insert(i128::MAX);
+                        *he = (*he).min(*c);
+                        hints.entry(t.clone()).or_default().push(*c);
+                    }
+                }
+                _ => {
+                    eq_defs.push((a.clone(), b.clone()));
+                    eq_defs.push((b.clone(), a.clone()));
+                }
+            },
+            Fact::Ne(t, Term::Const(c)) | Fact::Ne(Term::Const(c), t) => {
+                if active_atoms.contains(t) {
+                    let list = hints.entry(t.clone()).or_default();
+                    list.push(c.saturating_add(1));
+                    list.push(c.saturating_sub(1));
+                }
             }
             Fact::BoolTrue(t) if active_atoms.contains(t) => {
                 hints.entry(t.clone()).or_default().push(1);
@@ -604,10 +602,6 @@ fn search_branch_model(env: &[Fact], neg_goal: &[Fact]) -> Option<HashMap<Term, 
                 let he = hi.entry(t.clone()).or_insert(i128::MAX);
                 *he = (*he).min(0);
                 hints.entry(t.clone()).or_default().push(0);
-            }
-            Fact::Eq(a, b) => {
-                eq_defs.push((a.clone(), b.clone()));
-                eq_defs.push((b.clone(), a.clone()));
             }
             _ => {}
         }
@@ -621,7 +615,7 @@ fn search_branch_model(env: &[Fact], neg_goal: &[Fact]) -> Option<HashMap<Term, 
         if active_atoms.contains(lhs) && !derived_set.contains(lhs) {
             let mut rhs_atoms = Vec::new();
             collect_term_atoms(rhs, &mut rhs_atoms);
-            if !rhs_atoms.contains(lhs) && !rhs_atoms.is_empty() {
+            if !rhs_atoms.contains(lhs) {
                 derived_set.push(lhs.clone());
                 derived.push((lhs.clone(), rhs.clone()));
             }
@@ -637,10 +631,10 @@ fn search_branch_model(env: &[Fact], neg_goal: &[Fact]) -> Option<HashMap<Term, 
         return None;
     }
 
-    let mut candidates: Vec<Vec<i128>> = Vec::with_capacity(free_atoms.len());
-    for atom in &free_atoms {
-        let l = lo.get(atom).copied();
-        let h = hi.get(atom).copied();
+    let mut free: Vec<(Term, Vec<i128>)> = Vec::with_capacity(free_atoms.len());
+    for atom in free_atoms {
+        let l = lo.get(&atom).copied();
+        let h = hi.get(&atom).copied();
         if let (Some(a), Some(b)) = (l, h) {
             if a > b {
                 return None;
@@ -663,7 +657,7 @@ fn search_branch_model(env: &[Fact], neg_goal: &[Fact]) -> Option<HashMap<Term, 
             push_val(b);
             push_val(b.saturating_sub(1));
         }
-        if let Some(hs) = hints.get(atom) {
+        if let Some(hs) = hints.get(&atom) {
             for &v in hs {
                 push_val(v);
             }
@@ -672,35 +666,20 @@ fn search_branch_model(env: &[Fact], neg_goal: &[Fact]) -> Option<HashMap<Term, 
         push_val(1);
         push_val(-1);
         push_val(2);
-        if vals.is_empty() {
-            return None;
-        }
-        candidates.push(vals);
+        free.push((atom, vals));
     }
 
     let mut model: HashMap<Term, i128> = HashMap::new();
     let mut budget: usize = 512;
-    if backtrack_model(
-        0,
-        &free_atoms,
-        &candidates,
-        &derived,
-        env,
-        neg_goal,
-        &mut model,
-        &mut budget,
-    ) {
+    if backtrack_model(&free, &derived, env, neg_goal, &mut model, &mut budget) {
         Some(model)
     } else {
         None
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn backtrack_model(
-    idx: usize,
-    free_atoms: &[Term],
-    candidates: &[Vec<i128>],
+    free: &[(Term, Vec<i128>)],
     derived: &[(Term, Term)],
     env: &[Fact],
     neg_goal: &[Fact],
@@ -710,7 +689,7 @@ fn backtrack_model(
     if *budget == 0 {
         return false;
     }
-    if idx == free_atoms.len() {
+    let Some(((atom, atom_candidates), rest)) = free.split_first() else {
         *budget = budget.saturating_sub(1);
         let mut full = model.clone();
         for _ in 0..derived.len() {
@@ -732,16 +711,10 @@ fn backtrack_model(
             return true;
         }
         return false;
-    }
-    let (Some(atom), Some(atom_candidates)) = (free_atoms.get(idx), candidates.get(idx)) else {
-        return false;
     };
-    let next_idx = idx.saturating_add(1);
     for &val in atom_candidates {
         model.insert(atom.clone(), val);
-        if backtrack_model(
-            next_idx, free_atoms, candidates, derived, env, neg_goal, model, budget,
-        ) {
+        if backtrack_model(rest, derived, env, neg_goal, model, budget) {
             return true;
         }
         model.remove(atom);

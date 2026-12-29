@@ -9811,3 +9811,209 @@ export fn sample(): Int
         "expected refuted struct invariant obligation on line 8 in JSON, got:\n{stdout}"
     );
 }
+
+#[test]
+fn verify_cache_corrupted_entries_fall_back_safely() {
+    let s = Scratch::new("verify-cache-corrupt-fallback");
+    s.write("lib/m/BUILD.buri", "library {}\n");
+    s.write(
+        "lib/m/lib.buri",
+        r#"export fn id(n: Int): Int
+    ensures (return == n)
+{
+    n
+}
+"#,
+    );
+    let out = s.buri(&["verify", "--json", "//lib/m"]);
+    assert!(
+        out.status.success(),
+        "initial verify should pass:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let cache_dir = s.root.join(".buri/cache/verify");
+    let vcache_path = std::fs::read_dir(&cache_dir)
+        .expect("read verify cache dir")
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|e| e == "vcache"))
+        .expect("expected at least one .vcache file");
+
+    let malformed_entries = [
+        // Stale v1 format header
+        "ok-v1\n",
+        // Blank line and zero obligations
+        "ok-v2\n\n",
+        // Unexpected non-empty line
+        "ok-v2\nbogus-line\n",
+        // Extra tab-separated field in obligation record
+        "ok-v2\nobligation:ensures\tnative\tproved\texecutable\t0\t0\t0\t6964\t31\textra\n",
+        // Odd-length hex payload in obligation record
+        "ok-v2\nobligation:ensures\tnative\tproved\texecutable\t0\t0\t0\t6\t31\n",
+    ];
+    for corrupt in malformed_entries {
+        std::fs::write(&vcache_path, corrupt).expect("write corrupt vcache");
+        let rerun = s.buri(&["verify", "--json", "//lib/m"]);
+        assert!(
+            rerun.status.success(),
+            "verify should fall back cleanly on malformed cache entry {corrupt:?}:\n{}",
+            String::from_utf8_lossy(&rerun.stderr)
+        );
+        let repaired = std::fs::read_to_string(&vcache_path).expect("read repaired vcache");
+        assert!(
+            repaired.starts_with("ok-v2\n") && repaired.contains("obligation:ensures\t"),
+            "expected repaired ok-v2 cache entry after {corrupt:?}, got:\n{repaired}"
+        );
+    }
+}
+
+#[test]
+fn verify_counterexample_edge_cases_and_dnf_bounds() {
+    let s = Scratch::new("verify-ce-edge-cases-dnf-bounds");
+    s.write("lib/m/BUILD.buri", "library {}\n");
+    s.write(
+        "lib/m/lib.buri",
+        r#"export fn deepNot(x: Int): Int
+    ensures (!(!(!(!(!(!(!(!(x == 0)))))))))
+{
+    x
+}
+
+export fn constFalse(x: Int): Int
+    ensures (false)
+{
+    x
+}
+
+export fn constTrueAnd(x: Int): Int
+    ensures (true && x == 0)
+{
+    x
+}
+
+export fn negAnd(x: Int, y: Int): Int
+    ensures (!(x > 0 && y > 0))
+{
+    x
+}
+
+export fn wideOr(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int): Int
+    ensures ((a == 0 && b == 0 && c == 0) || (d == 0 && e == 0 && f == 0))
+{
+    a
+}
+
+export fn unrelatedConstEqNe(x: Int, y: Int, z: Int): Int
+    requires (y == 5 && z != 5 && 0 != x)
+    ensures (0 == x)
+{
+    x
+}
+
+export fn selfRefEq(x: Int): Int
+    requires (x == x)
+    ensures (x > 0)
+{
+    x
+}
+
+export fn manyHints(x: Int): Int
+    requires (x != 10 && x != 20 && x != 30 && x != 40 && x != 50)
+    ensures (x == 0)
+{
+    x
+}
+
+export fn derivedChain(x: Int): Int
+    ensures (return == 0)
+{
+    let y = x + 1;
+    let z = y + 1;
+    z
+}
+
+export fn sevenFree(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int): Int
+    ensures (a + b + c + d + e + f + g == 0)
+{
+    a
+}
+
+export fn budgetExhaust(a: Int, b: Int, c: Int, d: Int, e: Int): Int
+    requires (a + b + c + d + e == 100)
+    ensures (a == 0)
+{
+    a
+}
+
+export fn divByZeroEnv(x: Int, y: Int): Int
+    requires (x / y == 1)
+    ensures (x > 0)
+{
+    x
+}
+
+export fn longCoupledChain(
+    x0: Int,
+    x1: Int,
+    x2: Int,
+    x3: Int,
+    x4: Int,
+    x5: Int,
+    x6: Int,
+    x7: Int,
+    x8: Int,
+    x9: Int,
+    x10: Int,
+    x11: Int,
+    x12: Int,
+    x13: Int,
+): Int
+    requires (
+        x12 <= x13
+            && x11 == x12
+            && x10 == x11
+            && x9 == x10
+            && x8 == x9
+            && x7 == x8
+            && x6 == x7
+            && x5 == x6
+            && x4 == x5
+            && x3 == x4
+            && x2 == x3
+            && x1 == x2
+            && x0 == x1
+    )
+    ensures (x0 > 0)
+{
+    x0
+}
+"#,
+    );
+    let out = s.buri(&["verify", "--force", "--json", "//lib/m"]);
+    assert!(
+        !out.status.success(),
+        "expected failing edge-case contracts to be rejected"
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    for name in [
+        "deepNot",
+        "constFalse",
+        "constTrueAnd",
+        "negAnd",
+        "wideOr",
+        "unrelatedConstEqNe",
+        "selfRefEq",
+        "manyHints",
+        "derivedChain",
+        "sevenFree",
+        "budgetExhaust",
+        "divByZeroEnv",
+        "longCoupledChain",
+    ] {
+        assert!(
+            stdout.contains(&format!("lib/m/lib.buri::{name}::ensures::1")),
+            "expected obligation for {name} in JSON, got:\n{stdout}"
+        );
+    }
+}

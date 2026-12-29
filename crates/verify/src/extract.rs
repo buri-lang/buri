@@ -5835,14 +5835,17 @@ pub fn verify_fn(
     let mut consume_matching = |pred: &dyn Fn(&Diagnostic) -> bool| -> (bool, Option<String>) {
         let mut matched = false;
         let mut ce = None;
-        for (i, d) in v.diags.iter().enumerate() {
+        for ((d, consumed), diag_ce) in v
+            .diags
+            .iter()
+            .zip(&mut consumed_diag)
+            .zip(&v.diag_counterexamples)
+        {
             if pred(d) {
                 matched = true;
-                if let Some(slot) = consumed_diag.get_mut(i) {
-                    *slot = true;
-                }
+                *consumed = true;
                 if ce.is_none() {
-                    ce = v.diag_counterexamples.get(i).cloned().flatten();
+                    ce = diag_ce.clone();
                 }
             }
         }
