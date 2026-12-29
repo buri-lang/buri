@@ -4987,9 +4987,8 @@ impl<'a> FnVerifier<'a> {
         let mut cur = new_map;
         let mut inserts: Vec<(Term, Term)> = Vec::new();
         let mut seen_keys: HashSet<Term> = HashSet::new();
-        let mut visited: HashSet<Term> = HashSet::new();
         let mut base_verified = false;
-        while visited.insert(cur.clone()) {
+        loop {
             if ps
                 .state
                 .prove(&Fact::Eq(cur.clone(), old_map.clone()))

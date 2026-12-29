@@ -291,9 +291,6 @@ impl<'a> RefinementVerifier<'a> {
         st: &RefState,
         depth: usize,
     ) {
-        if st.is_unreachable() {
-            return;
-        }
         let Some(invs) = self.checked.struct_invariants.get(&con).cloned() else {
             return;
         };
@@ -338,16 +335,12 @@ impl<'a> RefinementVerifier<'a> {
             }
             ExprKind::Char(c) => vec![(st, self.app(SymKey::CharLit(*c), vec![]))],
             ExprKind::Float(f) => {
-                if f.is_nan() {
-                    vec![(st, self.fresh_var())]
+                let bits = if *f == 0.0 {
+                    0.0f64.to_bits()
                 } else {
-                    let bits = if *f == 0.0 {
-                        0.0f64.to_bits()
-                    } else {
-                        f.to_bits()
-                    };
-                    vec![(st, self.app(SymKey::FloatLit(bits), vec![]))]
-                }
+                    f.to_bits()
+                };
+                vec![(st, self.app(SymKey::FloatLit(bits), vec![]))]
             }
             ExprKind::Unit => vec![(st, self.app(SymKey::UnitLit, vec![]))],
             ExprKind::Local(l) => {
@@ -697,21 +690,19 @@ impl<'a> RefinementVerifier<'a> {
             (Some("at"), [arr, idx]) => {
                 let len = self.len_of(arr);
                 st.state.assume(Fact::Le(Term::Const(0), len.clone()));
-                if !st.is_unreachable() {
-                    let in_bounds = st
-                        .state
-                        .prove(&Fact::Le(Term::Const(0), idx.clone()))
-                        .is_some()
-                        && st.state.prove(&Fact::Lt(idx.clone(), len)).is_some();
-                    if !in_bounds && self.failed_requires.insert((call_span, callee)) {
-                        self.precondition_diags.push(fail_diag(
-                            call_span,
-                            format!(
-                                "refinement `{}`: list index bounds of `at`",
-                                self.refinement_name
-                            ),
-                        ));
-                    }
+                let in_bounds = st
+                    .state
+                    .prove(&Fact::Le(Term::Const(0), idx.clone()))
+                    .is_some()
+                    && st.state.prove(&Fact::Lt(idx.clone(), len)).is_some();
+                if !in_bounds && self.failed_requires.insert((call_span, callee)) {
+                    self.precondition_diags.push(fail_diag(
+                        call_span,
+                        format!(
+                            "refinement `{}`: list index bounds of `at`",
+                            self.refinement_name
+                        ),
+                    ));
                 }
                 return self.resolve_at(arr, idx, st, MAX_SEQ_DEPTH);
             }
@@ -838,30 +829,24 @@ impl<'a> RefinementVerifier<'a> {
 
         // 2. Establish callee `requires` preconditions under the current path
         //    state before inlining the body or assuming `ensures`.
-        if !st.is_unreachable() {
-            if let Some(fc) = self.checked.fn_contracts.get(&callee).cloned() {
-                if !fc.requires.is_empty() {
-                    let mut csub = HashMap::new();
-                    for (pl, at) in fc.params.iter().zip(arg_terms.iter()) {
-                        csub.insert(*pl, at.clone());
-                    }
-                    for req in &fc.requires {
-                        if !self.prove_bool_expr(
-                            &req.expr,
-                            &csub,
-                            st.clone(),
-                            depth.saturating_add(1),
-                        ) && self.failed_requires.insert((call_span, callee))
-                        {
-                            let cname = &self.checked.tables.fn_info(callee).name;
-                            self.precondition_diags.push(fail_diag(
-                                call_span,
-                                format!(
-                                    "refinement `{}`: precondition of `{cname}`",
-                                    self.refinement_name
-                                ),
-                            ));
-                        }
+        if let Some(fc) = self.checked.fn_contracts.get(&callee).cloned() {
+            if !fc.requires.is_empty() {
+                let mut csub = HashMap::new();
+                for (pl, at) in fc.params.iter().zip(arg_terms.iter()) {
+                    csub.insert(*pl, at.clone());
+                }
+                for req in &fc.requires {
+                    if !self.prove_bool_expr(&req.expr, &csub, st.clone(), depth.saturating_add(1))
+                        && self.failed_requires.insert((call_span, callee))
+                    {
+                        let cname = &self.checked.tables.fn_info(callee).name;
+                        self.precondition_diags.push(fail_diag(
+                            call_span,
+                            format!(
+                                "refinement `{}`: precondition of `{cname}`",
+                                self.refinement_name
+                            ),
+                        ));
                     }
                 }
             }
@@ -1279,19 +1264,11 @@ impl<'a> RefinementVerifier<'a> {
                     cur_st
                         .enum_defs
                         .insert(val.clone(), (*con, vidx, payload_terms.clone()));
-                    if !cur_st.is_unreachable() {
-                        out.push((cur_st, cur_sub));
-                    }
+                    out.push((cur_st, cur_sub));
                 }
                 out
             }
-            _ => {
-                if st.is_unreachable() {
-                    Vec::new()
-                } else {
-                    vec![(st, subst)]
-                }
-            }
+            _ => vec![(st, subst)],
         }
     }
 
