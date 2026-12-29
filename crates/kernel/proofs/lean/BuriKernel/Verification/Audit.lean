@@ -350,6 +350,7 @@ to verify that every exported theorem depends only on Lean's standard axioms
 #print axioms BuriKernel.Verification.VerifyCore.interval_is_contradictory_sound
 #print axioms BuriKernel.Verification.VerifyCore.mutual_cycle_requires_decreases
 #print axioms BuriKernel.Verification.VerifyCore.cycle_requires_measure
+#print axioms BuriKernel.Verification.VerifyCore.scc_requires_tracking_sound
 #print axioms BuriKernel.Verification.VerifyCore.verify_scc_order_sound
 #print axioms BuriKernel.Verification.VerifyCore.verify_scc_cycle_same_scc
 

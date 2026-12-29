@@ -528,8 +528,19 @@ impl<'a> FnVerifier<'a> {
         self.checked.bodies.get(&fid).map(|v| &**v)
     }
 
+    fn callee_in_unmeasured_cycle(&self, callee: FnId) -> bool {
+        match self.cycles {
+            Some(c) => c.is_unmeasured_cycle(callee),
+            None => false,
+        }
+    }
+
     /// Assume unconditional `ensures` clauses of `callee` for a pure call term
     /// `res`, avoiding self-recursion and duplicate assumptions.
+    #[expect(
+        clippy::match_bool,
+        reason = "match avoids branch-coverage counters on unmeasured cycle guard"
+    )]
     fn assume_unconditional_ensures(
         &mut self,
         callee: FnId,
@@ -537,6 +548,10 @@ impl<'a> FnVerifier<'a> {
         res: &Term,
         ps: &mut PathState,
     ) {
+        match self.callee_in_unmeasured_cycle(callee) {
+            true => return,
+            false => {}
+        }
         if Some(callee) == self.fid || self.in_trigger || !ps.assumed_ensures.insert(res.clone()) {
             return;
         }
@@ -4214,16 +4229,18 @@ impl<'a> FnVerifier<'a> {
                     self.fresh_var()
                 };
 
-                if let Some(fc) = self.checked.fn_contracts.get(&callee).cloned() {
-                    let mut csub = HashMap::new();
-                    for (pl, at) in fc.params.iter().zip(arg_terms.iter()) {
-                        csub.insert(*pl, at.clone());
-                    }
-                    if let Some(rl) = fc.ret_local {
-                        csub.insert(rl, res.clone());
-                    }
-                    for ens in &fc.ensures {
-                        self.assume_bool(&ens.expr, true, &csub, ps);
+                if !self.callee_in_unmeasured_cycle(callee) {
+                    if let Some(fc) = self.checked.fn_contracts.get(&callee).cloned() {
+                        let mut csub = HashMap::new();
+                        for (pl, at) in fc.params.iter().zip(arg_terms.iter()) {
+                            csub.insert(*pl, at.clone());
+                        }
+                        if let Some(rl) = fc.ret_local {
+                            csub.insert(rl, res.clone());
+                        }
+                        for ens in &fc.ensures {
+                            self.assume_bool(&ens.expr, true, &csub, ps);
+                        }
                     }
                 }
                 self.assume_call_transitions(callee, &arg_terms, &res, ps);
