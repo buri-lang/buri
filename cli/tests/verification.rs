@@ -10053,18 +10053,19 @@ fn verify_cache_corrupted_entries_fall_back_safely() {
         .expect("expected at least one .vcache file");
 
     let malformed_entries = [
-        // Stale v1/v2/v3 format headers
+        // Stale v1/v2/v3/v4 format headers
         "ok-v1\n",
         "ok-v2\n",
         "ok-v3\n",
+        "ok-v4\n",
         // Blank line and zero obligations
-        "ok-v4\n\n",
+        "ok-v5\n\n",
         // Unexpected non-empty line
-        "ok-v4\nbogus-line\n",
+        "ok-v5\nbogus-line\n",
         // Extra tab-separated field in obligation record
-        "ok-v4\nobligation:ensures\tnative\tproved\texecutable\t0\t0\t0\t6964\t31\textra\n",
+        "ok-v5\nobligation:ensures\tnative\tproved\texecutable\t0\t0\t0\t6964\t31\textra\n",
         // Odd-length hex payload in obligation record
-        "ok-v4\nobligation:ensures\tnative\tproved\texecutable\t0\t0\t0\t6\t31\n",
+        "ok-v5\nobligation:ensures\tnative\tproved\texecutable\t0\t0\t0\t6\t31\n",
     ];
     for corrupt in malformed_entries {
         std::fs::write(&vcache_path, corrupt).expect("write corrupt vcache");
@@ -10076,8 +10077,8 @@ fn verify_cache_corrupted_entries_fall_back_safely() {
         );
         let repaired = std::fs::read_to_string(&vcache_path).expect("read repaired vcache");
         assert!(
-            repaired.starts_with("ok-v4\n") && repaired.contains("obligation:ensures\t"),
-            "expected repaired ok-v4 cache entry after {corrupt:?}, got:\n{repaired}"
+            repaired.starts_with("ok-v5\n") && repaired.contains("obligation:ensures\t"),
+            "expected repaired ok-v5 cache entry after {corrupt:?}, got:\n{repaired}"
         );
     }
 }
@@ -16205,4 +16206,521 @@ refinement R {
             String::from_utf8_lossy(&out.stdout),
         );
     }
+}
+
+#[test]
+fn verify_lean_r3_c1_rejects_unsupported_local_primitives() {
+    // R3-C1: Functions with supported signatures (`() -> Bool`) that use
+    // unsupported local primitive types (`I32`, `F32`, etc.) must fail Lean 4
+    // export explicitly instead of silently emitting wrong Lean semantics
+    // (e.g. `Int.ediv` for `I32` division).
+    let cases = [
+        (
+            "i32-div",
+            r#"export fn badI32Div(): Bool {
+    let a: I32 = -7;
+    let b: I32 = 2;
+    a / b == -4
+}
+"#,
+            "primitive type `I32` is not supported in Lean 4 export",
+        ),
+        (
+            "i32-neg",
+            r#"export fn badI32Neg(): Bool {
+    let a: I32 = 5;
+    let b: I32 = -a;
+    b == -5
+}
+"#,
+            "primitive type `I32` is not supported in Lean 4 export",
+        ),
+        (
+            "f32-lit",
+            r#"export fn badF32(): Bool {
+    let x: F32 = 1.5;
+    let y: F32 = -x;
+    y < x
+}
+"#,
+            "primitive type `F32` is not supported in Lean 4 export",
+        ),
+    ];
+
+    for (label, src, expected_err) in cases {
+        let s = Scratch::new(&format!("verify-lean-r3-c1-{label}"));
+        s.write(
+            "probe/BUILD.buri",
+            r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.ok"]
+    }
+}
+"#,
+        );
+        s.write("probe/lib.buri", src);
+        s.write(
+            "probe/Proof.lean",
+            "import Generated\nnamespace Probe\ntheorem ok : True := trivial\nend Probe\n",
+        );
+        let out = s.buri(&["verify", "--force", "--lean", "//probe"]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && stderr.contains(expected_err),
+            "expected `{label}` to fail Lean export with `{expected_err}`, got:\nstdout:\n{}\nstderr:\n{stderr}",
+            String::from_utf8_lossy(&out.stdout),
+        );
+    }
+}
+
+#[test]
+fn verify_lean_r3_c2_forall_and_param_nested_domain_bounds() {
+    // R3-C2: `forall` and obligation parameters must enforce struct invariants
+    // and nested 64-bit integer domain bounds across tuples, structs, Option,
+    // Result, List/Array, and non-recursive enums, and explicitly reject
+    // recursive types whose domain bounds cannot be finitely expressed.
+    let s = Scratch::new("verify-lean-r3-c2-positive");
+    s.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.ok"]
+    }
+}
+"#,
+    );
+    s.write(
+        "probe/lib.buri",
+        r#"export struct Pos {
+    export x: Int,
+    invariant (self.x > 0),
+}
+
+export struct Flag {
+    export b: Bool,
+}
+
+export struct Pair<T> {
+    export a: T,
+    export b: T,
+}
+
+export enum Color {
+    Red,
+    Green,
+}
+
+export enum Val {
+    Empty,
+    Num(Int),
+    Bit(Bool),
+    Both(Int, Bool),
+}
+
+export fn boundedAll(
+    p: Pos,
+    f: Flag,
+    pi: Pair<Int>,
+    pb: Pair<Bool>,
+    t2: (Int, Int),
+    t1: (Int, Bool),
+    t0: (Bool, Bool),
+    oi: Option<Int>,
+    ob: Option<Bool>,
+    rib: Result<Int, Bool>,
+    rbi: Result<Bool, Int>,
+    rbb: Result<Bool, Bool>,
+    li: [Int],
+    lb: [Bool],
+    c: Color,
+    v: Val,
+    u: (),
+): Bool
+    ensures posOk (forall (q: Pos) (q.x > 0))
+    ensures tupOk (forall (t: (Int, Int)) (t.0 <= 9223372036854775807))
+    ensures optOk (forall (o: Option<Int>) (true))
+    ensures resOk (forall (r: Result<Int, Bool>) (true))
+    ensures listOk (forall (xs: [Int]) (true))
+    ensures enumOk (forall (ev: Val) (true))
+{
+    true
+}
+"#,
+    );
+    s.write(
+        "probe/Proof.lean",
+        r#"import Generated
+namespace Probe
+theorem ok :
+    Generated.boundedAll_posOk_obligation ∧
+    Generated.boundedAll_tupOk_obligation ∧
+    Generated.boundedAll_optOk_obligation ∧
+    Generated.boundedAll_resOk_obligation ∧
+    Generated.boundedAll_listOk_obligation ∧
+    Generated.boundedAll_enumOk_obligation := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro p f pi pb t2 t1 t0 oi ob rib rbi rbb li lb c v u _ _ _ _ _ _ _ _ _ _ q hq
+    exact hq.1
+  · intro p f pi pb t2 t1 t0 oi ob rib rbi rbb li lb c v u _ _ _ _ _ _ _ _ _ _ t ht
+    exact ht.1.2
+  · intro p f pi pb t2 t1 t0 oi ob rib rbi rbb li lb c v u _ _ _ _ _ _ _ _ _ _ o _
+    trivial
+  · intro p f pi pb t2 t1 t0 oi ob rib rbi rbb li lb c v u _ _ _ _ _ _ _ _ _ _ r _
+    trivial
+  · intro p f pi pb t2 t1 t0 oi ob rib rbi rbb li lb c v u _ _ _ _ _ _ _ _ _ _ xs _
+    trivial
+  · intro p f pi pb t2 t1 t0 oi ob rib rbi rbb li lb c v u _ _ _ _ _ _ _ _ _ _ ev _
+    trivial
+end Probe
+"#,
+    );
+    run_verify_lean_expect_ok(&s, &["verify", "--force", "--lean", "//probe"]);
+
+    let gen = std::fs::read_to_string(s.root.join(".buri/cache/lean/pkg_probe/Generated.lean"))
+        .expect("Generated.lean");
+    assert!(
+        gen.contains("Pos_invariant q")
+            && gen.contains("buriInI64 (q).x")
+            && gen.contains("buriInI64 (t).1")
+            && gen.contains("Option.some __v0 => (buriInI64 __v0)")
+            && gen.contains("Result.Ok __ok0 => (buriInI64 __ok0)")
+            && gen.contains("∀ __e0 ∈ xs, (buriInI64 __e0)")
+            && gen.contains("Val.Num __f0_0 => (buriInI64 __f0_0)"),
+        "expected nested domain predicates in Generated.lean, got:\n{gen}"
+    );
+
+    // Real `lake` soundness regression: `forall (p: Pos) (p.x > 0)` and
+    // `forall (t: (Int, Int)) (t.0 <= i64::MAX)` are TRUE in Buri, so neither
+    // may be used in `requires` to derive `False` in Lean!
+    if lake_is_on_path() {
+        let s_sound = Scratch::new("verify-lean-r3-c2-soundness");
+        s_sound.write(
+            "probe/BUILD.buri",
+            r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.exploit"]
+    }
+}
+"#,
+        );
+        s_sound.write(
+            "probe/lib.buri",
+            r#"export struct Pos {
+    export x: Int,
+    invariant (self.x > 0),
+}
+
+export fn posVacuous(): Bool
+    requires (forall (p: Pos) (p.x > 0))
+    ensures bad (false)
+{
+    false
+}
+
+export fn tupleVacuous(): Bool
+    requires (forall (t: (Int, Int)) (t.0 <= 9223372036854775807))
+    ensures bad (false)
+{
+    false
+}
+"#,
+        );
+        let unsound_proofs = [
+            r#"import Generated
+namespace Probe
+theorem exploit : Generated.posVacuous_bad_obligation := by
+  intro h
+  have h0 := h (Generated.Pos.mk 0)
+  omega
+end Probe
+"#,
+            r#"import Generated
+namespace Probe
+theorem exploit : Generated.tupleVacuous_bad_obligation := by
+  intro h
+  have h0 := h (9223372036854775808, 0)
+  omega
+end Probe
+"#,
+        ];
+        for proof in unsound_proofs {
+            s_sound.write("probe/Proof.lean", proof);
+            let out = s_sound.buri(&["verify", "--force", "--lean", "//probe"]);
+            assert!(
+                !out.status.success(),
+                "unsound vacuity proof must fail in Lean:\n{proof}\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr),
+            );
+        }
+    }
+
+    // Recursive enum with integer payload in `forall` and obligation param must
+    // fail explicitly instead of silently dropping domain bounds.
+    let s_rec = Scratch::new("verify-lean-r3-c2-recursive");
+    s_rec.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.ok"]
+    }
+}
+"#,
+    );
+    s_rec.write(
+        "probe/lib.buri",
+        r#"export enum IntList {
+    Nil,
+    Cons(Int, IntList),
+}
+
+export fn badRec(xs: IntList): Bool
+    ensures (forall (ys: IntList) (true))
+{
+    true
+}
+"#,
+    );
+    s_rec.write(
+        "probe/Proof.lean",
+        "import Generated\nnamespace Probe\ntheorem ok : True := trivial\nend Probe\n",
+    );
+    let out_rec = s_rec.buri(&["verify", "--force", "--lean", "//probe"]);
+    let stderr_rec = String::from_utf8_lossy(&out_rec.stderr);
+    assert!(
+        !out_rec.status.success()
+            && stderr_rec.contains("recursive type `IntList` with domain bounds"),
+        "expected recursive enum domain bound rejection, got:\nstdout:\n{}\nstderr:\n{stderr_rec}",
+        String::from_utf8_lossy(&out_rec.stdout),
+    );
+}
+
+#[test]
+fn verify_cache_r3_c3_invalidates_on_helper_non_termination() {
+    // R3-C3: Editing a helper's body to become non-terminating (keeping its
+    // signature and `ensures` identical) must invalidate a calling `lemma`'s
+    // cache entry instead of returning a stale false-green cache hit.
+    let s = Scratch::new("verify-cache-r3-c3-termination");
+    s.write("lib/m/BUILD.buri", "library {}\n");
+    s.write(
+        "lib/m/lib.buri",
+        r#"export fn helper(x: Int): Int
+    ensures (return >= 0)
+{
+    if (x >= 0) { x } else { 0 }
+}
+
+lemma check(x: Int)
+    ensures (helper(x) >= 0)
+{}
+"#,
+    );
+    let out1 = s.buri(&["verify", "--json", "//lib/m"]);
+    assert!(
+        out1.status.success(),
+        "initial verification should succeed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out1.stdout),
+        String::from_utf8_lossy(&out1.stderr),
+    );
+
+    // Make `helper` non-terminating while preserving its exact signature and ensures.
+    s.write(
+        "lib/m/lib.buri",
+        r#"export fn helper(x: Int): Int
+    ensures (return >= 0)
+{
+    helper(x)
+}
+
+lemma check(x: Int)
+    ensures (helper(x) >= 0)
+{}
+"#,
+    );
+    let out2 = s.buri(&["verify", "--json", "//lib/m"]);
+    assert!(
+        !out2.status.success(),
+        "editing helper to be non-terminating must invalidate lemma cache and fail:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out2.stdout),
+        String::from_utf8_lossy(&out2.stderr),
+    );
+}
+
+#[test]
+fn verify_cache_r3_c4_invalidates_on_effect_impl_and_trait_effect_change() {
+    // R3-C4: Adding an `effect` impl for a struct (`con_carries_effect`) or
+    // changing a `CallTrait` trait to an `effect` (`trait_.is_effect`) must
+    // invalidate cached `onCrash` proofs instead of returning a stale green hit.
+
+    // 1. Adding `impl Stdout for Handle` makes `Handle` carry an effect.
+    let s1 = Scratch::new("verify-cache-r3-c4-con-effect");
+    s1.write("lib/m/BUILD.buri", "library {}\n");
+    s1.write(
+        "lib/m/lib.buri",
+        r#"from "core/fs" import { Path };
+from "platform/effect" import { Stdout };
+
+export struct Handle {
+    export id: Int,
+}
+
+export fn run(ctx: Handle, f: fn(Handle) => (), _p: Path): ()
+    onCrash durable (true)
+{
+    f(ctx)
+}
+"#,
+    );
+    let out1 = s1.buri(&["verify", "--json", "//lib/m"]);
+    assert!(
+        out1.status.success(),
+        "initial pure Handle onCrash should succeed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out1.stdout),
+        String::from_utf8_lossy(&out1.stderr),
+    );
+
+    s1.write(
+        "lib/m/lib.buri",
+        r#"from "core/fs" import { IoError, Path };
+from "platform/effect" import { Stdout };
+
+export struct Handle {
+    export id: Int,
+}
+
+impl Stdout for Handle {
+    fn print(self, _text: Template): Result<(), IoError> { .Ok(()) }
+    fn println(self, _text: Template): Result<(), IoError> { .Ok(()) }
+    fn writeBytes(self, _bytes: [U8]): Result<(), IoError> { .Ok(()) }
+}
+
+export fn run(ctx: Handle, f: fn(Handle) => (), _p: Path): ()
+    onCrash durable (true)
+{
+    f(ctx)
+}
+"#,
+    );
+    let out2 = s1.buri(&["verify", "--json", "//lib/m"]);
+    let stdout2 = String::from_utf8_lossy(&out2.stdout);
+    assert!(
+        !out2.status.success() && stdout2.contains("\"status\":\"refuted\""),
+        "adding effect impl for Handle must invalidate onCrash cache and refute:\nstdout:\n{stdout2}\nstderr:\n{}",
+        String::from_utf8_lossy(&out2.stderr),
+    );
+
+    // 2. Changing `trait Sink` to `effect Sink` on a `CallTrait` call.
+    let s2 = Scratch::new("verify-cache-r3-c4-trait-effect");
+    s2.write(
+        "platform/effect/sink/BUILD.buri",
+        "library {\n    visibility: [\"//visibility:public\"]\n    testing {}\n}\n",
+    );
+    s2.write(
+        "platform/effect/sink/testing/lib.buri",
+        r#"from "//platform/effect/sink" import { Sink };
+
+export struct TestSink {}
+
+impl Sink for TestSink {
+    fn ping(self): () {}
+}
+"#,
+    );
+    s2.write(
+        "platform/effect/sink/lib.buri",
+        r#"from "core/fs" import { Path };
+
+export trait Sink {
+    fn ping(self): ();
+}
+
+export fn run<C: Sink>(ctx: C, _p: Path): ()
+    onCrash durable (true)
+{
+    ctx.ping()
+}
+"#,
+    );
+    let out3 = s2.buri(&["verify", "--json", "//platform/effect/sink"]);
+    assert!(
+        out3.status.success(),
+        "initial pure trait CallTrait onCrash should succeed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out3.stdout),
+        String::from_utf8_lossy(&out3.stderr),
+    );
+
+    s2.write(
+        "platform/effect/sink/lib.buri",
+        r#"from "core/fs" import { Path };
+
+export effect Sink {
+    fn ping(self): ();
+}
+
+export fn run<C: Sink>(ctx: C, _p: Path): ()
+    onCrash durable (true)
+{
+    ctx.ping()
+}
+"#,
+    );
+    let out4 = s2.buri(&["verify", "--json", "//platform/effect/sink"]);
+    let stdout4 = String::from_utf8_lossy(&out4.stdout);
+    assert!(
+        !out4.status.success() && stdout4.contains("\"status\":\"refuted\""),
+        "changing trait Sink to effect Sink must invalidate onCrash cache and refute:\nstdout:\n{stdout4}\nstderr:\n{}",
+        String::from_utf8_lossy(&out4.stderr),
+    );
+
+    // 3. Exercise unfolded helper with multiple traits in cache.
+    let s3 = Scratch::new("verify-cache-r3-c4-ctx-traits");
+    s3.write("lib/m/BUILD.buri", "library {}\n");
+    s3.write(
+        "lib/m/lib.buri",
+        r#"export trait A {
+    fn fa(self): Int;
+}
+
+export trait B {
+    fn fb(self): Int;
+}
+
+export struct S {
+    export v: Int,
+}
+
+impl A for S {
+    fn fa(self): Int { self.v }
+}
+
+impl B for S {
+    fn fb(self): Int { self.v }
+}
+
+fn helper<T: A + B>(x: T): Int {
+    x.fa() + x.fb()
+}
+
+export fn useTraits<T: A + B>(x: T): Int
+    ensures (return >= 0 || return < 0)
+{
+    helper(x)
+}
+"#,
+    );
+    let out5 = s3.buri(&["verify", "--json", "//lib/m"]);
+    assert!(
+        out5.status.success(),
+        "ctx + multiple traits cache test should succeed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out5.stdout),
+        String::from_utf8_lossy(&out5.stderr),
+    );
 }
