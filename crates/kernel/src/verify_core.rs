@@ -348,9 +348,12 @@ pub fn crash_sync_discharges_path(sync_succeeded: bool, written_after_sync: bool
 }
 
 /// Whether an `onCrash` durability check passes at a return point:
-/// - A proved `Result::Err(_)` return reports failure rather than durable success.
-/// - Any non-`Result` return or potentially-`.Ok(_)` `Result` return requires zero
-///   remaining dirty paths (after discharging any sync tied to `.Ok(_)` return).
+/// - Any return (including `Result::Err(_)` after an unattempted dirty write)
+///   requires zero remaining unexcused dirty paths and no unknown dirty writes.
+///   For `Result::Ok(_)` / non-`Result`, `known_dirty_after_ret_ok` is the
+///   count of dirty paths remaining after discharging any sync tied to `.Ok(_)`.
+///   For `Result::Err(_)`, `known_dirty_after_ret_ok` is the count of dirty
+///   paths for which no sync was attempted.
 #[inline]
 pub fn crash_return_durable_ok(
     ret_kind: CrashReturnKind,
@@ -358,8 +361,9 @@ pub fn crash_return_durable_ok(
     unknown_dirty: bool,
 ) -> bool {
     match ret_kind {
-        CrashReturnKind::ResultErr => true,
-        CrashReturnKind::NonResult | CrashReturnKind::ResultOkOrUnknown => {
+        CrashReturnKind::ResultErr
+        | CrashReturnKind::NonResult
+        | CrashReturnKind::ResultOkOrUnknown => {
             crash_state_is_clean(known_dirty_after_ret_ok, unknown_dirty)
         }
     }
@@ -417,6 +421,14 @@ pub fn equal_allows_field_congruence(
     all_fields_structural: bool,
 ) -> bool {
     (!is_float) & (!is_custom_impl) & all_fields_structural
+}
+
+/// Whether a span optimization elision (`safe_divs`, `no_overflow`, `unchecked_at`)
+/// is sound across path splits: proved on at least one reachable path AND never
+/// unproved on any reachable path.
+#[inline]
+pub fn span_elision_safe(proved_on_some_path: bool, unproved_on_some_path: bool) -> bool {
+    proved_on_some_path & (!unproved_on_some_path)
 }
 
 #[cfg(test)]
@@ -661,8 +673,23 @@ mod tests {
         assert!(!crash_sync_discharges_path(true, true));
         assert!(!crash_sync_discharges_path(false, true));
 
-        // Return durability check: proved Err returns pass; Ok/unknown/non-Result require clean.
-        assert!(crash_return_durable_ok(CrashReturnKind::ResultErr, 3, true));
+        // Return durability check: all return kinds (including Err after torn writes)
+        // require 0 unexcused dirty paths and no unknown dirty writes.
+        assert!(crash_return_durable_ok(
+            CrashReturnKind::ResultErr,
+            0,
+            false
+        ));
+        assert!(!crash_return_durable_ok(
+            CrashReturnKind::ResultErr,
+            1,
+            false
+        ));
+        assert!(!crash_return_durable_ok(
+            CrashReturnKind::ResultErr,
+            0,
+            true
+        ));
         assert!(crash_return_durable_ok(
             CrashReturnKind::ResultOkOrUnknown,
             0,
@@ -735,6 +762,13 @@ mod tests {
                         !is_float && !is_custom && all_struct
                     );
                 }
+            }
+        }
+
+        // Span elision requires proved on some path AND never unproved on any path.
+        for &proved in &[false, true] {
+            for &unproved in &[false, true] {
+                assert_eq!(span_elision_safe(proved, unproved), proved && !unproved);
             }
         }
     }
