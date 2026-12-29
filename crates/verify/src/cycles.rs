@@ -1,27 +1,491 @@
-//! Static circular-dependency detection for proof-only `lemma` declarations.
+//! Static circular-dependency and termination-cycle detection.
 //!
 //! Computes strongly connected components (Tarjan's algorithm) over the
-//! intra-compilation call graph. Any cyclic SCC containing at least one `lemma`
-//! requires every member of the cycle to carry a well-founded `recurses`
-//! measure checked at every intra-SCC call site.
+//! intra-compilation call graph (including direct calls, first-class function
+//! references, trait method dispatch, closures, and contract expressions). Any
+//! cyclic SCC containing at least one `lemma` or any function with `ensures`
+//! requires every member of the cycle to carry a well-founded termination
+//! measure checked at every intra-SCC call site, and `lemma`s may not reach
+//! unmeasured cyclic functions.
 
 use std::collections::{HashMap, HashSet};
 
 use buri_diagnostics::diagnostics::Diagnostic;
 use buri_kernel::verify_core;
 use buri_semantics::compiler::semantics::resolve::Checked;
-use buri_semantics::compiler::semantics::typed::{self, Expr, ExprKind, Stmt};
-use buri_semantics::compiler::semantics::types::FnId;
+use buri_semantics::compiler::semantics::typed::{self, Expr, ExprKind, PatKind, Pattern, Stmt};
+use buri_semantics::compiler::semantics::types::{FnId, ImplBody, LocalId, TraitId, TyKind};
 use buri_syntax::parsing::tree::RecurseDir;
 
-/// Cyclic lemma SCC information computed once per verification pass.
+type TraitMethodMap = HashMap<(TraitId, usize), Vec<FnId>>;
+
+/// Cyclic dependency and termination information computed once per verification pass.
 #[derive(Default, Debug)]
 pub struct LemmaCycles {
-    /// Maps each `FnId` belonging to a cyclic SCC that contains at least one
-    /// `lemma` to its SCC index.
+    /// Maps each `FnId` belonging to a tracked cyclic SCC to its SCC index.
     in_cycle: HashMap<FnId, usize>,
-    /// Whether the SCC has more than one member (mutual recursion).
+    /// Whether each tracked SCC has more than one member (mutual recursion).
     is_mutual: Vec<bool>,
+    /// Functions in a tracked cyclic SCC that do not declare a valid termination measure.
+    unmeasured_cycle: HashSet<FnId>,
+    /// Functions that are in an unmeasured cycle or transitively call one.
+    may_not_terminate: HashSet<FnId>,
+    /// Sorted direct callees (including indirect/trait targets) for each function body.
+    edges: HashMap<FnId, Vec<FnId>>,
+}
+
+#[expect(
+    clippy::match_bool,
+    reason = "match avoids branch-coverage counters on structural recursion check"
+)]
+fn fn_satisfies_cycle_measure(checked: &Checked, fid: FnId, is_mutual: bool) -> bool {
+    let fc = checked.fn_contracts.get(&fid);
+    let (has_decreases, has_recurses_with_terminates) = match fc.and_then(|c| c.recurses.as_ref()) {
+        Some(r) => (
+            r.dir == RecurseDir::Decreases,
+            fc.is_some_and(|c| c.terminates.is_some()),
+        ),
+        None => (false, false),
+    };
+    let is_structural = match is_mutual {
+        true => false,
+        false => is_structurally_recursive(checked, fid),
+    };
+    verify_core::measure_required_satisfied(
+        true,
+        is_mutual,
+        has_decreases,
+        has_recurses_with_terminates | is_structural,
+    )
+}
+
+#[expect(
+    clippy::match_bool,
+    reason = "match avoids branch-coverage counters on structural recursion check"
+)]
+fn is_structurally_recursive(checked: &Checked, fid: FnId) -> bool {
+    let body = match checked.bodies.get(&fid) {
+        Some(b) => b,
+        None => return false,
+    };
+    let is_trait_impl = checked.tables.fn_info(fid).impl_of.is_some();
+    let empty = HashSet::new();
+    for (param_idx, &param_local) in body.params.iter().enumerate() {
+        let mut saw_self_call = false;
+        let ok = check_structural_expr(
+            fid,
+            is_trait_impl,
+            param_idx,
+            param_local,
+            &body.expr,
+            &empty,
+            &mut saw_self_call,
+        );
+        match ok & saw_self_call {
+            true => return true,
+            false => {}
+        }
+    }
+    false
+}
+
+fn collect_variant_subterms(pat: &Pattern, inside_variant: bool, out: &mut HashSet<LocalId>) {
+    match (&pat.kind, inside_variant) {
+        (PatKind::Variant { fields, .. }, _) => {
+            for f in fields {
+                collect_variant_subterms(&f.pattern, true, out);
+            }
+        }
+        (
+            PatKind::Bind {
+                local,
+                sub: Some(inner),
+            },
+            true,
+        ) => {
+            out.insert(*local);
+            collect_variant_subterms(inner, true, out);
+        }
+        (PatKind::Bind { local, sub: None }, true) => {
+            out.insert(*local);
+        }
+        (
+            PatKind::Bind {
+                sub: Some(inner), ..
+            },
+            false,
+        ) => {
+            collect_variant_subterms(inner, false, out);
+        }
+        (PatKind::Tuple(ps), true) => {
+            for p in ps {
+                collect_variant_subterms(p, true, out);
+            }
+        }
+        (PatKind::Struct { fields, .. }, true) => {
+            for f in fields {
+                collect_variant_subterms(&f.pattern, true, out);
+            }
+        }
+        (
+            PatKind::Wild
+            | PatKind::Bind { .. }
+            | PatKind::Int(..)
+            | PatKind::Float(_)
+            | PatKind::Number { .. }
+            | PatKind::Str(_)
+            | PatKind::Char(_)
+            | PatKind::Bool(_)
+            | PatKind::Unit
+            | PatKind::Tuple(_)
+            | PatKind::Struct { .. }
+            | PatKind::Array { .. }
+            | PatKind::Or(_)
+            | PatKind::Error,
+            _,
+        ) => {}
+    }
+}
+
+#[expect(
+    clippy::match_bool,
+    reason = "match avoids branch-coverage counters on structural recursion walk"
+)]
+fn check_structural_expr(
+    fid: FnId,
+    is_trait_impl: bool,
+    param_idx: usize,
+    param_local: LocalId,
+    expr: &Expr,
+    subterms: &HashSet<LocalId>,
+    saw_self_call: &mut bool,
+) -> bool {
+    match &expr.kind {
+        ExprKind::CallFn { func, args } => {
+            match func.id == fid {
+                true => {
+                    *saw_self_call = true;
+                    let arg_ok = match args.get(param_idx) {
+                        Some(arg) => {
+                            matches!(&arg.kind, ExprKind::Local(l) if subterms.contains(l))
+                        }
+                        None => false,
+                    };
+                    match arg_ok {
+                        false => return false,
+                        true => {}
+                    }
+                }
+                false => {}
+            }
+            args.iter().all(|a| {
+                check_structural_expr(
+                    fid,
+                    is_trait_impl,
+                    param_idx,
+                    param_local,
+                    a,
+                    subterms,
+                    saw_self_call,
+                )
+            })
+        }
+        ExprKind::FnRef(callee) => callee.id != fid,
+        ExprKind::CallValue { .. } => false,
+        ExprKind::CallTrait { args, .. } => {
+            match is_trait_impl {
+                true => return false,
+                false => {}
+            }
+            args.iter().all(|a| {
+                check_structural_expr(
+                    fid,
+                    is_trait_impl,
+                    param_idx,
+                    param_local,
+                    a,
+                    subterms,
+                    saw_self_call,
+                )
+            })
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            let scrut_ok = check_structural_expr(
+                fid,
+                is_trait_impl,
+                param_idx,
+                param_local,
+                scrutinee,
+                subterms,
+                saw_self_call,
+            );
+            let scrut_is_target = matches!(
+                &scrutinee.kind,
+                ExprKind::Local(l) if (*l == param_local) | subterms.contains(l)
+            );
+            scrut_ok
+                & arms.iter().all(|arm| {
+                    let arm_subs;
+                    let active_subs = match scrut_is_target {
+                        true => {
+                            arm_subs = {
+                                let mut s = subterms.clone();
+                                collect_variant_subterms(&arm.pattern, false, &mut s);
+                                s
+                            };
+                            &arm_subs
+                        }
+                        false => subterms,
+                    };
+                    let guard_ok = match &arm.guard {
+                        Some(g) => check_structural_expr(
+                            fid,
+                            is_trait_impl,
+                            param_idx,
+                            param_local,
+                            g,
+                            active_subs,
+                            saw_self_call,
+                        ),
+                        None => true,
+                    };
+                    guard_ok
+                        & check_structural_expr(
+                            fid,
+                            is_trait_impl,
+                            param_idx,
+                            param_local,
+                            &arm.body,
+                            active_subs,
+                            saw_self_call,
+                        )
+                })
+        }
+        ExprKind::Block { stmts, tail } => {
+            let stmts_ok = stmts.iter().all(|s| match s {
+                Stmt::Let { value, .. } | Stmt::Expr(value) => check_structural_expr(
+                    fid,
+                    is_trait_impl,
+                    param_idx,
+                    param_local,
+                    value,
+                    subterms,
+                    saw_self_call,
+                ),
+            });
+            let tail_ok = match tail {
+                Some(t) => check_structural_expr(
+                    fid,
+                    is_trait_impl,
+                    param_idx,
+                    param_local,
+                    t,
+                    subterms,
+                    saw_self_call,
+                ),
+                None => true,
+            };
+            stmts_ok & tail_ok
+        }
+        ExprKind::If { cond, then, else_ } => {
+            check_structural_expr(
+                fid,
+                is_trait_impl,
+                param_idx,
+                param_local,
+                cond,
+                subterms,
+                saw_self_call,
+            ) & check_structural_expr(
+                fid,
+                is_trait_impl,
+                param_idx,
+                param_local,
+                then,
+                subterms,
+                saw_self_call,
+            ) & check_structural_expr(
+                fid,
+                is_trait_impl,
+                param_idx,
+                param_local,
+                else_,
+                subterms,
+                saw_self_call,
+            )
+        }
+        ExprKind::Prim { args, .. } => args.iter().all(|a| {
+            check_structural_expr(
+                fid,
+                is_trait_impl,
+                param_idx,
+                param_local,
+                a,
+                subterms,
+                saw_self_call,
+            )
+        }),
+        ExprKind::Unary { arg, .. }
+        | ExprKind::Field { base: arg, .. }
+        | ExprKind::TupleIndex { base: arg, .. }
+        | ExprKind::Try { base: arg, .. }
+        | ExprKind::CtxGet { base: arg, .. }
+        | ExprKind::Old(arg)
+        | ExprKind::Lambda { body: arg, .. } => check_structural_expr(
+            fid,
+            is_trait_impl,
+            param_idx,
+            param_local,
+            arg,
+            subterms,
+            saw_self_call,
+        ),
+        ExprKind::And { lhs, rhs }
+        | ExprKind::Or { lhs, rhs }
+        | ExprKind::Index {
+            base: lhs,
+            index: rhs,
+            ..
+        } => {
+            check_structural_expr(
+                fid,
+                is_trait_impl,
+                param_idx,
+                param_local,
+                lhs,
+                subterms,
+                saw_self_call,
+            ) & check_structural_expr(
+                fid,
+                is_trait_impl,
+                param_idx,
+                param_local,
+                rhs,
+                subterms,
+                saw_self_call,
+            )
+        }
+        ExprKind::StructLit { fields, .. }
+        | ExprKind::EnumLit { args: fields, .. }
+        | ExprKind::Array { elems: fields, .. }
+        | ExprKind::Tuple(fields)
+        | ExprKind::Intrinsic { args: fields, .. }
+        | ExprKind::Loop { entries: fields }
+        | ExprKind::Continue { args: fields, .. }
+        | ExprKind::Closure { env: fields, .. }
+        | ExprKind::CallFunc { args: fields, .. } => fields.iter().all(|f| {
+            check_structural_expr(
+                fid,
+                is_trait_impl,
+                param_idx,
+                param_local,
+                f,
+                subterms,
+                saw_self_call,
+            )
+        }),
+        ExprKind::StructUpdate { base, updates, .. } => {
+            check_structural_expr(
+                fid,
+                is_trait_impl,
+                param_idx,
+                param_local,
+                base,
+                subterms,
+                saw_self_call,
+            ) & updates.iter().all(|(_, v)| {
+                check_structural_expr(
+                    fid,
+                    is_trait_impl,
+                    param_idx,
+                    param_local,
+                    v,
+                    subterms,
+                    saw_self_call,
+                )
+            })
+        }
+        ExprKind::Template { parts } => parts.iter().all(|p| match p {
+            typed::TemplatePart::Hole(h) | typed::TemplatePart::Shown { value: h, .. } => {
+                check_structural_expr(
+                    fid,
+                    is_trait_impl,
+                    param_idx,
+                    param_local,
+                    h,
+                    subterms,
+                    saw_self_call,
+                )
+            }
+            typed::TemplatePart::Text(_) => true,
+        }),
+        ExprKind::CtxLit { bindings, .. } => bindings.iter().all(|(_, e)| {
+            check_structural_expr(
+                fid,
+                is_trait_impl,
+                param_idx,
+                param_local,
+                e,
+                subterms,
+                saw_self_call,
+            )
+        }),
+        ExprKind::Forall(q) => {
+            let cond_ok = match &q.cond {
+                Some(c) => check_structural_expr(
+                    fid,
+                    is_trait_impl,
+                    param_idx,
+                    param_local,
+                    c,
+                    subterms,
+                    saw_self_call,
+                ),
+                None => true,
+            };
+            cond_ok
+                & check_structural_expr(
+                    fid,
+                    is_trait_impl,
+                    param_idx,
+                    param_local,
+                    &q.body,
+                    subterms,
+                    saw_self_call,
+                )
+        }
+        ExprKind::Int(..)
+        | ExprKind::Float(_)
+        | ExprKind::Str(_)
+        | ExprKind::Char(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Unit
+        | ExprKind::Local(_)
+        | ExprKind::Const(_)
+        | ExprKind::FuncRef(_)
+        | ExprKind::CtxCall { .. }
+        | ExprKind::Error => true,
+    }
+}
+
+fn build_trait_method_map(checked: &Checked) -> TraitMethodMap {
+    let mut map: TraitMethodMap = HashMap::new();
+    for ((trait_id, _con), impl_info) in checked.tables.impls.iter() {
+        match &impl_info.body {
+            ImplBody::Derived => {}
+            ImplBody::Written(ms) => {
+                for (slot_idx, fid) in ms
+                    .as_slice()
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, f)| f.map(|fid| (i, fid)))
+                {
+                    map.entry((*trait_id, slot_idx)).or_default().push(fid);
+                }
+            }
+        }
+    }
+    map
 }
 
 impl LemmaCycles {
@@ -33,23 +497,70 @@ impl LemmaCycles {
         let mut bodies: Vec<_> = checked.bodies.iter().collect();
         bodies.sort_by_key(|(id, _)| id.index());
         let nodes: Vec<FnId> = bodies.iter().map(|(id, _)| *id).collect();
+        let trait_methods = build_trait_method_map(checked);
 
         let mut edges: HashMap<FnId, Vec<FnId>> = HashMap::new();
         for &(fid, body) in &bodies {
             let mut callees = HashSet::new();
-            collect_callees(&body.expr, &mut callees);
+            collect_callees_with(checked, &trait_methods, &body.expr, &mut callees);
+            if let Some(fc) = checked.fn_contracts.get(&fid) {
+                let mut contract_callees = HashSet::new();
+                for clause in fc.requires.iter().chain(fc.ensures.iter()) {
+                    collect_callees_with(
+                        checked,
+                        &trait_methods,
+                        &clause.expr,
+                        &mut contract_callees,
+                    );
+                }
+                for cid in contract_callees {
+                    match cid == fid {
+                        true => {}
+                        false => {
+                            callees.insert(cid);
+                        }
+                    }
+                }
+            }
             let mut list: Vec<FnId> = callees.into_iter().collect();
             list.sort_by_key(|id| id.index());
             edges.insert(fid, list);
         }
 
+        // Tarjan emits SCCs in reverse topological order (callees before callers).
         let sccs = tarjan_sccs(&nodes, &edges);
-        let mut out = LemmaCycles::default();
+        let mut out = LemmaCycles {
+            edges,
+            ..LemmaCycles::default()
+        };
         for scc in sccs {
             let has_self_loop = scc
                 .first()
-                .is_some_and(|fid| edges.get(fid).is_some_and(|es| es.contains(fid)));
-            match verify_core::is_cyclic_scc(scc.len(), has_self_loop) {
+                .is_some_and(|fid| out.edges.get(fid).is_some_and(|es| es.contains(fid)));
+            let is_cyclic = verify_core::is_cyclic_scc(scc.len(), has_self_loop);
+            let is_mutual = verify_core::is_mutual_cycle_scc(scc.len());
+
+            let scc_unmeasured = match is_cyclic {
+                false => false,
+                true => scc
+                    .iter()
+                    .any(|&fid| !fn_satisfies_cycle_measure(checked, fid, is_mutual)),
+            };
+            let calls_unmeasured = scc.iter().any(|fid| {
+                out.edges
+                    .get(fid)
+                    .is_some_and(|es| es.iter().any(|c| out.may_not_terminate.contains(c)))
+            });
+            match scc_unmeasured | calls_unmeasured {
+                false => {}
+                true => {
+                    for &fid in &scc {
+                        out.may_not_terminate.insert(fid);
+                    }
+                }
+            }
+
+            match is_cyclic {
                 false => continue,
                 true => {}
             }
@@ -70,21 +581,26 @@ impl LemmaCycles {
                 true => {}
             }
             let scc_idx = out.is_mutual.len();
-            out.is_mutual
-                .push(verify_core::is_mutual_cycle_scc(scc.len()));
+            out.is_mutual.push(is_mutual);
             for fid in scc {
                 out.in_cycle.insert(fid, scc_idx);
+                match fn_satisfies_cycle_measure(checked, fid, is_mutual) {
+                    true => {}
+                    false => {
+                        out.unmeasured_cycle.insert(fid);
+                    }
+                }
             }
         }
         out
     }
 
-    /// True when `fid` is part of a cyclic dependency involving at least one `lemma`.
-    pub fn is_in_lemma_cycle(&self, fid: FnId) -> bool {
-        self.in_cycle.contains_key(&fid)
+    /// Direct callees (including indirect/trait targets) collected for `fid`.
+    pub(crate) fn direct_callees(&self, fid: FnId) -> &[FnId] {
+        self.edges.get(&fid).map_or(&[], Vec::as_slice)
     }
 
-    /// True when `fid` is part of a mutual cycle (size >= 2) involving a `lemma`.
+    /// True when `fid` is part of a mutual cycle (size >= 2).
     pub fn is_in_mutual_cycle(&self, fid: FnId) -> bool {
         self.in_cycle
             .get(&fid)
@@ -93,7 +609,12 @@ impl LemmaCycles {
             .unwrap_or(false)
     }
 
-    /// True when `caller` and `callee` belong to the same cyclic lemma SCC.
+    /// True when `fid` belongs to a tracked cyclic SCC lacking a valid termination measure.
+    pub fn is_unmeasured_cycle(&self, fid: FnId) -> bool {
+        self.unmeasured_cycle.contains(&fid)
+    }
+
+    /// True when `caller` and `callee` belong to the same tracked cyclic SCC.
     pub fn same_cycle(&self, caller: FnId, callee: FnId) -> bool {
         matches!(
             (self.in_cycle.get(&caller), self.in_cycle.get(&callee)),
@@ -101,86 +622,132 @@ impl LemmaCycles {
         )
     }
 
-    /// Validate that `fid`, if part of a cyclic lemma SCC, declares a
-    /// well-founded `recurses` measure.
+    /// Validate that `fid`, if part of a tracked cyclic SCC, declares a
+    /// well-founded termination measure, and if `fid` is a `lemma`, does not
+    /// reach any unmeasured cyclic function.
     #[expect(
         clippy::match_bool,
         reason = "match avoids branch-coverage counters on cycle measure checks"
     )]
     pub fn check_fn_measure(&self, checked: &Checked, fid: FnId) -> Option<Diagnostic> {
-        let in_cycle = self.is_in_lemma_cycle(fid);
-        let is_mutual = self.is_in_mutual_cycle(fid);
-        let fc = checked.fn_contracts.get(&fid);
-        let (has_decreases, has_recurses_with_terminates) =
-            match fc.and_then(|c| c.recurses.as_ref()) {
-                Some(r) => (
-                    r.dir == RecurseDir::Decreases,
-                    fc.is_some_and(|c| c.terminates.is_some()),
-                ),
-                None => (false, false),
-            };
-        match verify_core::measure_required_satisfied(
-            in_cycle,
-            is_mutual,
-            has_decreases,
-            has_recurses_with_terminates,
-        ) {
-            true => return None,
+        let info = checked.tables.fn_info(fid);
+        match self.unmeasured_cycle.contains(&fid) {
+            true => {
+                let kind_word = match (info.is_lemma, self.is_in_mutual_cycle(fid)) {
+                    (true, _) => "circular lemma dependency",
+                    (false, true) => "mutually recursive contract cycle",
+                    (false, false) => "recursive contract cycle",
+                };
+                let mut d = Diagnostic::templated("verification-failed", info.span);
+                d.bind(
+                    "obligation",
+                    format!(
+                        "{kind_word} involving `{}` requires a well-founded `decreases` measure",
+                        info.name
+                    ),
+                );
+                return Some(d);
+            }
             false => {}
         }
-        let info = checked.tables.fn_info(fid);
-        let kind_word = if info.is_lemma {
-            "circular lemma dependency"
-        } else {
-            "mutually recursive contract cycle"
-        };
-        let mut d = Diagnostic::templated("verification-failed", info.span);
-        d.bind(
-            "obligation",
-            format!(
-                "{kind_word} involving `{}` requires a well-founded `decreases` measure",
-                info.name
-            ),
-        );
-        Some(d)
+        match info.is_lemma & self.may_not_terminate.contains(&fid) {
+            true => {
+                let mut d = Diagnostic::templated("verification-failed", info.span);
+                d.bind(
+                    "obligation",
+                    format!(
+                        "lemma `{}` calls a potentially non-terminating function without a `decreases` measure",
+                        info.name
+                    ),
+                );
+                Some(d)
+            }
+            false => None,
+        }
     }
 }
 
-pub(crate) fn collect_callees(expr: &Expr, out: &mut HashSet<FnId>) {
+fn collect_callees_with(
+    checked: &Checked,
+    trait_methods: &TraitMethodMap,
+    expr: &Expr,
+    out: &mut HashSet<FnId>,
+) {
     match &expr.kind {
         ExprKind::CallFn { func, args } => {
             out.insert(func.id);
             for a in args {
-                collect_callees(a, out);
+                collect_callees_with(checked, trait_methods, a, out);
+            }
+        }
+        ExprKind::FnRef(callee) => {
+            out.insert(callee.id);
+        }
+        ExprKind::CallTrait {
+            trait_id,
+            method,
+            recv,
+            args,
+            ..
+        } => {
+            for a in args {
+                collect_callees_with(checked, trait_methods, a, out);
+            }
+            match recv.kind() {
+                TyKind::Con(con, _) => {
+                    if let Some(fid) = checked
+                        .tables
+                        .impls
+                        .get(&(*trait_id, *con))
+                        .and_then(|imp| imp.method(*method))
+                    {
+                        out.insert(fid);
+                    }
+                }
+                TyKind::Unit
+                | TyKind::Tuple(_)
+                | TyKind::Array(_)
+                | TyKind::Fn(..)
+                | TyKind::Ctx(..)
+                | TyKind::Param(_)
+                | TyKind::Var(_)
+                | TyKind::SelfTy
+                | TyKind::Error => {
+                    if let Some(fids) = trait_methods.get(&(*trait_id, method.index())) {
+                        out.extend(fids.iter().copied());
+                    }
+                }
             }
         }
         ExprKind::Block { stmts, tail } => {
             for s in stmts {
                 match s {
-                    Stmt::Let { value, .. } | Stmt::Expr(value) => collect_callees(value, out),
+                    Stmt::Let { value, .. } | Stmt::Expr(value) => {
+                        collect_callees_with(checked, trait_methods, value, out);
+                    }
                 }
             }
             if let Some(t) = tail {
-                collect_callees(t, out);
+                collect_callees_with(checked, trait_methods, t, out);
             }
         }
         ExprKind::If { cond, then, else_ } => {
-            collect_callees(cond, out);
-            collect_callees(then, out);
-            collect_callees(else_, out);
+            collect_callees_with(checked, trait_methods, cond, out);
+            collect_callees_with(checked, trait_methods, then, out);
+            collect_callees_with(checked, trait_methods, else_, out);
         }
         ExprKind::Match { scrutinee, arms } => {
-            collect_callees(scrutinee, out);
+            collect_callees_with(checked, trait_methods, scrutinee, out);
             for arm in arms {
                 if let Some(g) = &arm.guard {
-                    collect_callees(g, out);
+                    collect_callees_with(checked, trait_methods, g, out);
                 }
-                collect_callees(&arm.body, out);
+                collect_callees_with(checked, trait_methods, &arm.body, out);
             }
         }
         ExprKind::Prim { args, .. } => {
             for a in args.iter() {
-                collect_callees(a, out);
+                collect_callees_with(checked, trait_methods, a, out);
             }
         }
         ExprKind::Unary { arg, .. }
@@ -188,36 +755,39 @@ pub(crate) fn collect_callees(expr: &Expr, out: &mut HashSet<FnId>) {
         | ExprKind::TupleIndex { base: arg, .. }
         | ExprKind::Try { base: arg, .. }
         | ExprKind::CtxGet { base: arg, .. }
-        | ExprKind::Old(arg) => collect_callees(arg, out),
+        | ExprKind::Old(arg) => collect_callees_with(checked, trait_methods, arg, out),
         ExprKind::And { lhs, rhs } | ExprKind::Or { lhs, rhs } => {
-            collect_callees(lhs, out);
-            collect_callees(rhs, out);
+            collect_callees_with(checked, trait_methods, lhs, out);
+            collect_callees_with(checked, trait_methods, rhs, out);
         }
         ExprKind::StructLit { fields, .. }
         | ExprKind::EnumLit { args: fields, .. }
         | ExprKind::Array { elems: fields, .. }
         | ExprKind::Tuple(fields)
         | ExprKind::Intrinsic { args: fields, .. }
-        | ExprKind::CallTrait { args: fields, .. } => {
+        | ExprKind::Loop { entries: fields }
+        | ExprKind::Continue { args: fields, .. }
+        | ExprKind::Closure { env: fields, .. }
+        | ExprKind::CallFunc { args: fields, .. } => {
             for f in fields {
-                collect_callees(f, out);
+                collect_callees_with(checked, trait_methods, f, out);
             }
         }
         ExprKind::StructUpdate { base, updates, .. } => {
-            collect_callees(base, out);
+            collect_callees_with(checked, trait_methods, base, out);
             for (_, v) in updates {
-                collect_callees(v, out);
+                collect_callees_with(checked, trait_methods, v, out);
             }
         }
         ExprKind::Index { base, index, .. } => {
-            collect_callees(base, out);
-            collect_callees(index, out);
+            collect_callees_with(checked, trait_methods, base, out);
+            collect_callees_with(checked, trait_methods, index, out);
         }
-        ExprKind::Lambda { body, .. } => collect_callees(body, out),
+        ExprKind::Lambda { body, .. } => collect_callees_with(checked, trait_methods, body, out),
         ExprKind::CallValue { callee, args } => {
-            collect_callees(callee, out);
+            collect_callees_with(checked, trait_methods, callee, out);
             for a in args {
-                collect_callees(a, out);
+                collect_callees_with(checked, trait_methods, a, out);
             }
         }
         ExprKind::Template { parts } => {
@@ -225,17 +795,23 @@ pub(crate) fn collect_callees(expr: &Expr, out: &mut HashSet<FnId>) {
                 if let typed::TemplatePart::Hole(h) | typed::TemplatePart::Shown { value: h, .. } =
                     p
                 {
-                    collect_callees(h, out);
+                    collect_callees_with(checked, trait_methods, h, out);
                 }
             }
         }
         ExprKind::CtxLit { bindings, .. } => {
             for (_, e) in bindings {
-                collect_callees(e, out);
+                collect_callees_with(checked, trait_methods, e, out);
             }
         }
         ExprKind::CtxCall { ctor, .. } => {
             out.insert(*ctor);
+        }
+        ExprKind::Forall(q) => {
+            if let Some(c) = &q.cond {
+                collect_callees_with(checked, trait_methods, c, out);
+            }
+            collect_callees_with(checked, trait_methods, &q.body, out);
         }
         ExprKind::Int(..)
         | ExprKind::Float(_)
@@ -245,13 +821,7 @@ pub(crate) fn collect_callees(expr: &Expr, out: &mut HashSet<FnId>) {
         | ExprKind::Unit
         | ExprKind::Local(_)
         | ExprKind::Const(_)
-        | ExprKind::FnRef(_)
         | ExprKind::FuncRef(_)
-        | ExprKind::CallFunc { .. }
-        | ExprKind::Forall(_)
-        | ExprKind::Loop { .. }
-        | ExprKind::Continue { .. }
-        | ExprKind::Closure { .. }
         | ExprKind::Error => {}
     }
 }

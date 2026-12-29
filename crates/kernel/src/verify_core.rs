@@ -193,7 +193,11 @@ pub fn is_mutual_cycle_scc(scc_size: usize) -> bool {
     scc_size > 1
 }
 
-/// Whether an SCC must be tracked for lemma / mutual-contract cycle checking.
+/// Whether an SCC must be tracked for lemma / contract cycle termination checking.
+///
+/// Any cyclic SCC (self-recursive or mutually recursive) containing at least one
+/// `lemma` or at least one function with `ensures` requires termination tracking
+/// so circular reasoning cannot prove `ensures (false)`.
 #[inline]
 pub fn scc_requires_tracking(
     scc_size: usize,
@@ -201,8 +205,7 @@ pub fn scc_requires_tracking(
     has_lemma: bool,
     has_ensures: bool,
 ) -> bool {
-    is_cyclic_scc(scc_size, has_self_loop)
-        & (has_lemma | (is_mutual_cycle_scc(scc_size) & has_ensures))
+    is_cyclic_scc(scc_size, has_self_loop) & (has_lemma | has_ensures)
 }
 
 /// Whether a function satisfies the cycle termination-measure obligation.
@@ -579,7 +582,8 @@ mod tests {
 
         assert!(!scc_requires_tracking(1, false, true, true));
         assert!(scc_requires_tracking(1, true, true, false));
-        assert!(!scc_requires_tracking(1, true, false, true));
+        assert!(scc_requires_tracking(1, true, false, true));
+        assert!(!scc_requires_tracking(1, true, false, false));
         assert!(scc_requires_tracking(2, false, false, true));
         assert!(scc_requires_tracking(2, false, true, false));
         assert!(!scc_requires_tracking(2, false, false, false));

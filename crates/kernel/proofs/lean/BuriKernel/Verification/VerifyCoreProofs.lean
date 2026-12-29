@@ -757,4 +757,35 @@ theorem equal_allows_field_congruence_sound
       ok (!is_float && !is_custom_impl && all_fields_structural) := by
   cases is_float <;> cases is_custom_impl <;> cases all_fields_structural <;> rfl
 
+/-- **Theorem 29 (`scc_requires_tracking_sound`)**:
+    Any cyclic SCC (including a size-1 self-loop) containing at least one
+    `lemma` or at least one function with `ensures` is tracked by
+    `scc_requires_tracking`, preventing circular proofs of `ensures (false)`. -/
+theorem scc_requires_tracking_sound
+    (scc_size : Std.Usize) (has_self_loop has_lemma has_ensures : Bool) :
+    scc_requires_tracking scc_size has_self_loop has_lemma has_ensures = ok true ↔
+      (1 < scc_size.val ∨ (scc_size.val = 1 ∧ has_self_loop = true)) ∧
+      (has_lemma = true ∨ has_ensures = true) := by
+  unfold scc_requires_tracking is_cyclic_scc
+  simp only [bind_ok]
+  have h1 : (1#usize : Std.Usize).val = 1 := by decide
+  have hGt : decide (scc_size > 1#usize) = decide (1 < scc_size.val) := by
+    apply Bool.eq_iff_iff.mpr
+    simp only [decide_eq_true_eq, gt_iff_lt, UScalar.lt_equiv, h1]
+  have hEq : decide (scc_size = 1#usize) = decide (scc_size.val = 1) := by
+    apply Bool.eq_iff_iff.mpr
+    simp only [decide_eq_true_eq]
+    constructor
+    · intro h; subst h; exact h1
+    · intro h; cases scc_size; congr; exact BitVec.eq_of_toNat_eq (h.trans h1.symm)
+  constructor
+  · intro hOk
+    have hBool := ok_val_inj hOk
+    simp only [Bool.and_eq_true, Bool.or_eq_true, hGt, hEq, decide_eq_true_eq] at hBool
+    exact hBool
+  · intro hProp
+    congr 1
+    simp only [Bool.and_eq_true, Bool.or_eq_true, hGt, hEq, decide_eq_true_eq]
+    exact hProp
+
 end BuriKernel.Verification.VerifyCore

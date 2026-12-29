@@ -5924,6 +5924,7 @@ export fn isPositive(x: Int): Bool {
 }
 
 export fn deepRec(x: Int): Int
+    decreases (x)
     ensures (return >= 0)
 {
     if (x <= 0) {
@@ -11490,5 +11491,196 @@ export fn main(host: NodeHost): Result<(), Str> {
             "expected release build to invalidate cache and fail after Proof.lean changed"
         );
         assert!(String::from_utf8_lossy(&stale_check.stderr).contains("verification-failed"));
+    }
+}
+
+#[test]
+fn verify_rejects_self_recursive_ensures_false_lemma_nontermination_and_indirect_cycles() {
+    // 1. Self-recursive regular `fn` claiming `ensures (false)` without `decreases`
+    //    MUST be rejected, and callers MUST NOT assume its unproven `ensures (false)`.
+    {
+        let s = Scratch::new("self-rec-diverge-ensures-false");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"export fn diverge(): Int
+    ensures (false)
+{
+    diverge()
+}
+
+export fn exploit(): Int
+    ensures (false)
+{
+    diverge()
+}
+"#,
+        );
+        let out = s.buri(&["verify", "//lib/m"]);
+        assert!(
+            !out.status.success(),
+            "self-recursive `ensures (false)` without `decreases` must fail verification"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("recursive contract cycle")
+                && stderr.contains("diverge")
+                && stderr.contains("exploit"),
+            "expected cycle diagnostic on `diverge` and refuted `ensures` on `exploit`, got:\n{stderr}"
+        );
+    }
+
+    // 2. Proof-only `lemma` calling a self-recursive non-terminating function
+    //    (even one with NO `ensures`!) MUST be rejected.
+    {
+        let s = Scratch::new("lemma-calls-nonterminating-fn");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"fn spin(n: Int): Int {
+    spin(n)
+}
+
+export lemma badLemma(n: Int) {
+    let _ = spin(n);
+    ()
+}
+"#,
+        );
+        let out = s.buri(&["verify", "//lib/m"]);
+        assert!(
+            !out.status.success(),
+            "lemma calling non-terminating function must fail verification"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("potentially non-terminating"),
+            "expected non-termination diagnostic on `badLemma`, got:\n{stderr}"
+        );
+    }
+
+    // 3. Indirect recursion through closure (`Lambda`), first-class function value
+    //    (`FnRef` / `CallValue`), and `forall` contract clause MUST be rejected.
+    {
+        let s = Scratch::new("indirect-closure-fnref-forall-cycles");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"fn apply(f: fn(Int) => Int, x: Int): Int {
+    f(x)
+}
+
+export fn divergeClosure(x: Int): Int
+    ensures (false)
+{
+    apply(fn(y: Int) => divergeClosure(y), x)
+}
+
+export fn divergeFnRef(x: Int): Int
+    ensures (false)
+{
+    apply(divergeFnRef, x)
+}
+
+fn indirectSpin(n: Int): Int {
+    apply(indirectSpin, n)
+}
+
+export lemma badForallLemma(n: Int)
+    ensures (forall (i: Int) (0 <= i => indirectSpin(i) == indirectSpin(i)))
+{
+    ()
+}
+"#,
+        );
+        let out = s.buri(&["verify", "//lib/m"]);
+        assert!(
+            !out.status.success(),
+            "indirect closure / FnRef / forall cycles must fail verification"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("divergeClosure")
+                && stderr.contains("divergeFnRef")
+                && stderr.contains("badForallLemma")
+                && stderr.contains("potentially non-terminating"),
+            "expected diagnostics for closure, FnRef, and forall cycles, got:\n{stderr}"
+        );
+    }
+
+    // 4. Cross-module indirect recursion through `CallTrait` MUST be rejected.
+    {
+        let s = Scratch::new("cross-module-calltrait-cycle");
+        s.write("lib/a/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/a/lib.buri",
+            r#"export trait Step {
+    fn step(self, n: Int): Int;
+}
+
+export fn bounce<T: Step>(x: T, n: Int): Int
+    ensures (false)
+{
+    x.step(n)
+}
+"#,
+        );
+        s.write(
+            "lib/b/BUILD.buri",
+            "library {\n    dependencies: [\"//lib/a\"]\n}\n",
+        );
+        s.write(
+            "lib/b/lib.buri",
+            r#"from "//lib/a" import { Step, bounce };
+
+export struct Looper {}
+
+impl Step for Looper {
+    fn step(self, n: Int): Int
+        ensures (false)
+    {
+        bounce(self, n)
+    }
+}
+"#,
+        );
+        let out = s.buri(&["verify", "//lib/b"]);
+        assert!(
+            !out.status.success(),
+            "cross-module CallTrait recursion without decreases must fail verification"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("mutually recursive contract cycle") && stderr.contains("step"),
+            "expected mutual cycle diagnostic through CallTrait, got:\n{stderr}"
+        );
+    }
+
+    // 5. Positive control: well-founded self-recursive `fn` WITH `decreases` verifies cleanly.
+    {
+        let s = Scratch::new("self-rec-with-decreases-ok");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"export fn countDown(n: Int): Int
+    requires (n >= 0)
+    decreases (n)
+    ensures (return == 0)
+{
+    if (n == 0) {
+        0
+    } else {
+        countDown(n - 1)
+    }
+}
+"#,
+        );
+        let out = s.buri(&["verify", "//lib/m"]);
+        assert!(
+            out.status.success(),
+            "well-founded self-recursive fn with decreases should pass:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
     }
 }

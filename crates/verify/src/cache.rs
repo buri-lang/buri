@@ -24,7 +24,7 @@ use buri_semantics::compiler::semantics::typed::{
 };
 use buri_semantics::compiler::semantics::types::{FnId, Ty, TyConId, TyDef, TyKind};
 
-use crate::cycles::{collect_callees, LemmaCycles};
+use crate::cycles::LemmaCycles;
 use crate::report::{Executability, ObligationRecord, ObligationStatus};
 
 /// On-disk per-function verification cache rooted under `<cache_dir>/verify`.
@@ -145,9 +145,7 @@ impl VerifyCache {
         h.update(b"\0");
 
         // Hash direct callees' signatures and contracts ONLY (modular caching).
-        let mut callees = HashSet::new();
-        collect_callees(&body.expr, &mut callees);
-        let mut sorted_callees: Vec<FnId> = callees.into_iter().collect();
+        let mut sorted_callees: Vec<FnId> = cycles.direct_callees(fid).to_vec();
         sorted_callees.sort_by(|a, b| {
             checked
                 .tables
