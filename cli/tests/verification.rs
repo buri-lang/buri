@@ -10017,3 +10017,473 @@ export fn longCoupledChain(
         );
     }
 }
+
+#[test]
+fn verify_differential_runtime_verifier_and_lean() {
+    // Differential agreement across runtime (`buri test`), native verifier
+    // (`buri verify --force`), and Lean 4 (`buri verify --force --lean`) over
+    // signed/unsigned `/` and `%` across all 4 sign combinations, bitwise
+    // `&`/`|`/`^`, enum `match`, tuple destructuring, keyword field `at`,
+    // parameter named `ret`, derived vs custom `Equal`, and Str/Char/Float
+    // literals.
+    let s = Scratch::new("verify-diff-rt-ver-lean");
+    s.write(
+        "diff/BUILD.buri",
+        r#"library {
+    sources: []
+    test {
+        sources: ["diff_test.buri"]
+    }
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Diff.agreement"]
+    }
+}
+"#,
+    );
+    s.write(
+        "diff/lib.buri",
+        r#"export enum Kind {
+    Small(Int),
+    Large(Int),
+}
+
+export struct Spot {
+    export at: Int,
+    export tag: Int,
+}
+derive Equal for Spot;
+
+export struct ModEq {
+    export value: Int,
+    export meta: Int,
+}
+
+impl Equal for ModEq {
+    fn equal(self, other: Self): Bool {
+        self.value == other.value
+    }
+}
+
+export fn sdiv(a: Int, b: Int): Int
+    requires (b != 0)
+{
+    a / b
+}
+
+export fn srem(a: Int, b: Int): Int
+    requires (b != 0)
+{
+    a % b
+}
+
+export fn udiv(a: U64, b: U64): U64
+    requires (b != 0)
+{
+    a / b
+}
+
+export fn urem(a: U64, b: U64): U64
+    requires (b != 0)
+{
+    a % b
+}
+
+export fn bitAnd(a: Int, b: Int): Int { a & b }
+export fn bitOr(a: Int, b: Int): Int { a | b }
+export fn bitXor(a: Int, b: Int): Int { a ^ b }
+
+export fn unwrapKind(k: Kind): Int {
+    match (k) {
+        .Small(x) => x,
+        .Large(x) => x + 10,
+    }
+}
+
+export fn sumPair(p: (Int, Int)): Int {
+    let (a, b) = p;
+    a + b
+}
+
+export fn readAt(s: Spot): Int { s.at }
+
+export fn shiftRet(ret: Int): Int
+    ensures shift_ok (return == ret + 1)
+{
+    ret + 1
+}
+
+export fn greeting(): Str { "buri" }
+export fn initial(): Char { 'b' }
+export fn ratio(): Float { 3.5 }
+"#,
+    );
+    s.write(
+        "diff/diff_test.buri",
+        r#"from "//diff" import {
+    ModEq,
+    Spot,
+    bitAnd,
+    bitOr,
+    bitXor,
+    greeting,
+    initial,
+    ratio,
+    readAt,
+    sdiv,
+    shiftRet,
+    srem,
+    sumPair,
+    udiv,
+    unwrapKind,
+    urem,
+};
+from "core/testing/assert" import * as assert;
+
+test "runtime differential semantics" {
+    assert.equal(sdiv(7, 3), 2);
+    assert.equal(sdiv(-7, 3), -2);
+    assert.equal(sdiv(7, -3), -2);
+    assert.equal(sdiv(-7, -3), 2);
+    assert.equal(srem(7, 3), 1);
+    assert.equal(srem(-7, 3), -1);
+    assert.equal(srem(7, -3), 1);
+    assert.equal(srem(-7, -3), -1);
+    assert.equal(udiv(7, 3), 2);
+    assert.equal(urem(7, 3), 1);
+    assert.equal(bitAnd(6, 3), 2);
+    assert.equal(bitOr(6, 1), 7);
+    assert.equal(bitXor(6, 3), 5);
+    assert.equal(unwrapKind(.Small(4)), 4);
+    assert.equal(unwrapKind(.Large(4)), 14);
+    assert.equal(sumPair((3, 9)), 12);
+    assert.equal(readAt(Spot { at: 42, tag: 1 }), 42);
+    assert.equal(shiftRet(10), 11);
+    assert.equal(Spot { at: 1, tag: 2 } == Spot { at: 1, tag: 2 }, true);
+    assert.equal(Spot { at: 1, tag: 2 } == Spot { at: 1, tag: 3 }, false);
+    assert.equal(ModEq { value: 5, meta: 1 } == ModEq { value: 5, meta: 99 }, true);
+    assert.equal(greeting(), "buri");
+    assert.equal(initial(), 'b');
+    assert.equal(ratio(), 3.5);
+}
+"#,
+    );
+    s.write(
+        "diff/Proof.lean",
+        r#"import Generated
+
+namespace Diff
+
+theorem agreement :
+    Generated.sdiv 7 3 = 2 ∧
+    Generated.sdiv (-7) 3 = -2 ∧
+    Generated.sdiv 7 (-3) = -2 ∧
+    Generated.sdiv (-7) (-3) = 2 ∧
+    Generated.srem 7 3 = 1 ∧
+    Generated.srem (-7) 3 = -1 ∧
+    Generated.srem 7 (-3) = 1 ∧
+    Generated.srem (-7) (-3) = -1 ∧
+    Generated.udiv 7 3 = 2 ∧
+    Generated.urem 7 3 = 1 ∧
+    Generated.bitAnd 6 3 = 2 ∧
+    Generated.bitOr 6 1 = 7 ∧
+    Generated.bitXor 6 3 = 5 ∧
+    Generated.unwrapKind (Generated.Kind.Small 4) = 4 ∧
+    Generated.unwrapKind (Generated.Kind.Large 4) = 14 ∧
+    Generated.sumPair (3, 9) = 12 ∧
+    Generated.readAt { «at» := 42, tag := 1 } = 42 ∧
+    Generated.shiftRet 10 = 11 ∧
+    Generated.shiftRet_shift_ok_obligation ∧
+    Generated.greeting = "buri" ∧
+    Generated.initial = 'b' ∧
+    Generated.ratio = 3.5 := by
+  refine ⟨by decide, by decide, by decide, by decide, by decide, by decide, by decide, by decide,
+    by decide, by decide, by decide, by decide, by decide, by decide, by decide, by decide,
+    by decide, by decide, ?_, by decide, by decide, rfl⟩
+  intro ret
+  simp [Generated.shiftRet_shift_ok_obligation, Generated.shiftRet]
+
+end Diff
+"#,
+    );
+
+    // 1. Runtime (`buri test`) agrees.
+    let rt = s.buri(&["test", "//diff"]);
+    assert!(
+        rt.status.success(),
+        "buri test failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&rt.stdout),
+        String::from_utf8_lossy(&rt.stderr),
+    );
+
+    // 2. Native verifier (`buri verify --force`) agrees.
+    let ver = s.buri(&["verify", "--force", "//diff"]);
+    assert!(
+        ver.status.success(),
+        "buri verify --force failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&ver.stdout),
+        String::from_utf8_lossy(&ver.stderr),
+    );
+
+    // 3. Lean 4 (`buri verify --force --lean`) agrees.
+    run_verify_lean_expect_ok(&s, &["verify", "--force", "--lean", "//diff"]);
+
+    // 4. Derived vs custom Equal differential check in the native verifier:
+    // derived `Spot` allows field congruence (`a == b => a.at == b.at`), while
+    // custom `ModEq` rejects unsound field congruence (`a == b => a.meta == b.meta`).
+    let eq_s = Scratch::new("verify-diff-equal-congruence");
+    eq_s.write("lib/eq/BUILD.buri", "library {}\n");
+    eq_s.write(
+        "lib/eq/lib.buri",
+        r#"export struct Spot {
+    export at: Int,
+    export tag: Int,
+}
+derive Equal for Spot;
+
+export struct ModEq {
+    export value: Int,
+    export meta: Int,
+}
+
+impl Equal for ModEq {
+    fn equal(self, other: Self): Bool {
+        self.value == other.value
+    }
+}
+
+export fn derivedOk(a: Spot, b: Spot): Int
+    requires (a == b)
+    ensures (return == b.at)
+{
+    a.at
+}
+
+export fn customUnsound(a: ModEq, b: ModEq): Int
+    requires (a == b)
+    ensures (return == b.meta)
+{
+    a.meta
+}
+"#,
+    );
+    let eq_out = eq_s.buri(&["verify", "--force", "--json", "//lib/eq"]);
+    assert!(
+        !eq_out.status.success(),
+        "custom Equal must NOT allow unsound field congruence"
+    );
+    let eq_json = String::from_utf8_lossy(&eq_out.stdout);
+    assert!(
+        eq_json.contains("lib/eq/lib.buri::derivedOk::ensures::1\",\"engine\":\"native\",\"status\":\"proved\"")
+            && eq_json.contains("lib/eq/lib.buri::customUnsound::ensures::1\",\"engine\":\"native\",\"status\":\"refuted\""),
+        "expected derivedOk proved and customUnsound refuted, got:\n{eq_json}"
+    );
+}
+
+#[test]
+fn verify_differential_cache_equivalence_and_mutation_sensitivity() {
+    // Part 1: `buri verify --force --json` == cached `buri verify --json`
+    // byte-for-byte across `ensures`, `transition`, `decreases`, and `onCrash`.
+    let s = Scratch::new("verify-diff-cache-equiv");
+    s.write("lib/m/BUILD.buri", "library {}\n");
+    s.write(
+        "lib/m/lib.buri",
+        r#"from "core/fs" import * as fs;
+from "core/fs" import { FileSystemWrite, Path };
+from "platform/effect" import { Allocator, IoError };
+
+export struct Limit {
+    export n: Int,
+    invariant (self.n >= 0),
+    transition (self.n >= old(self.n)),
+}
+
+export fn inc(x: Int): Int
+    ensures (return == x + 1)
+{
+    x + 1
+}
+
+export fn step(m: Limit): Limit {
+    Limit { n: m.n + 1 }
+}
+
+export fn countdown(n: Int): Int
+    requires (n >= 0)
+    decreases (n)
+    ensures (return == 0)
+{
+    if (n == 0) { 0 } else { countdown(n - 1) }
+}
+
+export fn saveCheckpoint<C: Allocator + FileSystemWrite>(
+    ctx: C,
+    target: Path,
+    payload: Str,
+): Result<(), IoError>
+    onCrash durable (true)
+{
+    let _ = fs.writeText(ctx, target, payload).ignore();
+    fs.sync(ctx, target)
+}
+"#,
+    );
+
+    let fresh = s.buri(&["verify", "--force", "--json", "//lib/m"]);
+    assert!(
+        fresh.status.success(),
+        "fresh verification failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&fresh.stdout),
+        String::from_utf8_lossy(&fresh.stderr),
+    );
+    let fresh_json = String::from_utf8_lossy(&fresh.stdout).into_owned();
+    for needle in [
+        "lib/m/lib.buri::inc::ensures::1",
+        "lib/m/lib.buri::step::transition::1",
+        "lib/m/lib.buri::countdown::decreases::1",
+        "lib/m/lib.buri::saveCheckpoint::onCrash::durable",
+    ] {
+        assert!(
+            fresh_json.contains(needle),
+            "expected {needle} in JSON output, got:\n{fresh_json}"
+        );
+    }
+
+    let cached = s.buri(&["verify", "--json", "//lib/m"]);
+    assert!(
+        cached.status.success(),
+        "cached verification failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&cached.stdout),
+        String::from_utf8_lossy(&cached.stderr),
+    );
+    let cached_json = String::from_utf8_lossy(&cached.stdout).into_owned();
+    assert_eq!(
+        fresh_json, cached_json,
+        "cached JSON output must equal --force JSON output byte-for-byte"
+    );
+
+    // Part 2: Mutating a local struct invariant invalidates the cache.
+    s.write(
+        "lib/m/lib.buri",
+        r#"export struct Limit {
+    export n: Int,
+    invariant (self.n >= 0),
+}
+export fn sample(): Int {
+    let v = Limit { n: 1 };
+    v.n
+}
+"#,
+    );
+    assert!(s.buri(&["verify", "--json", "//lib/m"]).status.success());
+    s.write(
+        "lib/m/lib.buri",
+        r#"export struct Limit {
+    export n: Int,
+    invariant (self.n <= 0),
+}
+export fn sample(): Int {
+    let v = Limit { n: 1 };
+    v.n
+}
+"#,
+    );
+    let inv_mut = s.buri(&["verify", "--json", "//lib/m"]);
+    assert!(
+        !inv_mut.status.success()
+            && String::from_utf8_lossy(&inv_mut.stdout).contains("\"status\":\"refuted\""),
+        "mutating local struct invariant must invalidate cache and refute"
+    );
+
+    // Part 3: Mutating a nested Map value transition invalidates the cache.
+    let ms = Scratch::new("verify-diff-cache-map-mut");
+    ms.write("lib/m/BUILD.buri", "library {}\n");
+    ms.write(
+        "lib/m/lib.buri",
+        r#"from "core/map" import { Map };
+from "platform/effect" import { Allocator };
+
+export struct Counter {
+    export n: Int,
+    transition (self.n >= old(self.n)),
+}
+export struct Store {
+    export values: Map<Int, Counter>,
+}
+export fn bump<C: Allocator>(ctx: C, state: Store): Store {
+    match (state.values.get(1)) {
+        .Some(c) => Store { values: state.values.insert(ctx, 1, Counter { n: c.n + 1 }) },
+        .None => state,
+    }
+}
+"#,
+    );
+    assert!(ms.buri(&["verify", "--json", "//lib/m"]).status.success());
+    ms.write(
+        "lib/m/lib.buri",
+        r#"from "core/map" import { Map };
+from "platform/effect" import { Allocator };
+
+export struct Counter {
+    export n: Int,
+    transition (self.n <= old(self.n)),
+}
+export struct Store {
+    export values: Map<Int, Counter>,
+}
+export fn bump<C: Allocator>(ctx: C, state: Store): Store {
+    match (state.values.get(1)) {
+        .Some(c) => Store { values: state.values.insert(ctx, 1, Counter { n: c.n + 1 }) },
+        .None => state,
+    }
+}
+"#,
+    );
+    let map_mut = ms.buri(&["verify", "--json", "//lib/m"]);
+    assert!(
+        !map_mut.status.success()
+            && String::from_utf8_lossy(&map_mut.stdout).contains("\"status\":\"refuted\""),
+        "mutating nested Map value transition must invalidate cache and refute"
+    );
+
+    // Part 4: Mutating a Lean theorem proposition produces a distinct receipt.
+    let ls = Scratch::new("verify-diff-lean-receipt-mut");
+    ls.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.prop"]
+    }
+}
+"#,
+    );
+    ls.write("probe/lib.buri", "export fn id(n: Int): Int { n }\n");
+    ls.write(
+        "probe/Proof.lean",
+        "import Generated\nnamespace Probe\ntheorem prop : Generated.id 1 = 1 := rfl\nend Probe\n",
+    );
+    run_verify_lean_expect_ok(&ls, &["verify", "--force", "--lean", "//probe"]);
+    let receipt_dir = ls.root.join(".buri/cache/verify/receipts");
+    let before: Vec<String> = std::fs::read_dir(&receipt_dir)
+        .expect("receipts dir")
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(before.len(), 1, "expected 1 receipt before mutation");
+
+    ls.write(
+        "probe/Proof.lean",
+        "import Generated\nnamespace Probe\ntheorem prop : Generated.id 2 = 2 := rfl\nend Probe\n",
+    );
+    run_verify_lean_expect_ok(&ls, &["verify", "--force", "--lean", "//probe"]);
+    let after: Vec<String> = std::fs::read_dir(&receipt_dir)
+        .expect("receipts dir")
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        after.len(),
+        2,
+        "mutating Lean theorem proposition must produce a distinct receipt, got: {after:?}"
+    );
+}

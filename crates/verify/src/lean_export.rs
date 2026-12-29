@@ -1,3 +1,5 @@
+#![deny(clippy::wildcard_enum_match_arm)]
+
 //! Buri-to-Lean 4 exporter for Tier 2 unbounded verification (`buri verify --lean`).
 //!
 //! Emits deterministic Lean 4 definitions (`BuriStd.lean`, `Generated.lean`,
@@ -81,24 +83,49 @@ pub fn output_has_disallowed_axioms(output: &str) -> bool {
     false
 }
 
+/// An escaped Lean 4 identifier token (either a plain non-keyword identifier
+/// or a guillemet-quoted `«...»` token).
+///
+/// Wrapping escaped identifiers in a newtype ensures raw unescaped strings
+/// cannot be interpolated directly where a Lean identifier is required.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct LeanIdent(String);
+
+impl LeanIdent {
+    /// Escape a raw identifier into a valid Lean 4 identifier token.
+    pub fn new(raw: &str) -> Self {
+        if is_plain_lean_ident(raw) && !is_lean_keyword(raw) {
+            Self(raw.to_string())
+        } else {
+            let sanitized: String = raw
+                .chars()
+                .map(|c| match c {
+                    '«' | '»' | '\n' | '\r' => '_',
+                    other => other,
+                })
+                .collect();
+            Self(format!("«{sanitized}»"))
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for LeanIdent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// Escape an identifier so it is always a valid Lean 4 identifier token.
 ///
 /// In Lean 4, French guillemets (`«...»`) denote the exact same `Name` as the
 /// unescaped spelling while preventing collisions with Lean keywords or
 /// non-identifier characters.
-pub fn lean_ident(raw: &str) -> String {
-    if is_plain_lean_ident(raw) && !is_lean_keyword(raw) {
-        raw.to_string()
-    } else {
-        let sanitized: String = raw
-            .chars()
-            .map(|c| match c {
-                '«' | '»' | '\n' | '\r' => '_',
-                other => other,
-            })
-            .collect();
-        format!("«{sanitized}»")
-    }
+pub fn lean_ident(raw: &str) -> LeanIdent {
+    LeanIdent::new(raw)
 }
 
 fn is_plain_lean_ident(s: &str) -> bool {
@@ -165,6 +192,7 @@ fn is_lean_keyword(s: &str) -> bool {
             | "macro"
             | "macro_rules"
             | "match"
+            | "meta"
             | "mut"
             | "mutual"
             | "namespace"
@@ -214,12 +242,15 @@ fn is_lean_keyword(s: &str) -> bool {
 }
 
 fn lean_qual_name(raw: &str) -> String {
-    raw.split('.').map(lean_ident).collect::<Vec<_>>().join(".")
+    raw.split('.')
+        .map(|seg| lean_ident(seg).0)
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
 struct LocalNames {
-    names: HashMap<LocalId, String>,
-    used: HashSet<String>,
+    names: HashMap<LocalId, LeanIdent>,
+    used: HashSet<LeanIdent>,
 }
 
 impl LocalNames {
@@ -230,7 +261,7 @@ impl LocalNames {
         }
     }
 
-    fn bind(&mut self, id: LocalId, raw: &str) -> String {
+    fn bind(&mut self, id: LocalId, raw: &str) -> LeanIdent {
         if let Some(existing) = self.names.get(&id) {
             return existing.clone();
         }
@@ -239,7 +270,7 @@ impl LocalNames {
         candidate
     }
 
-    fn fresh_name(&mut self, prefix: &str) -> String {
+    fn fresh_name(&mut self, prefix: &str) -> LeanIdent {
         let mut candidate = lean_ident(prefix);
         if self.used.contains(&candidate) {
             let mut n = 1usize;
@@ -257,7 +288,7 @@ impl LocalNames {
     }
 
     fn get(&self, id: LocalId) -> Option<&str> {
-        self.names.get(&id).map(String::as_str)
+        self.names.get(&id).map(LeanIdent::as_str)
     }
 }
 
@@ -284,7 +315,7 @@ pub fn export_package(
     // 1. Collect all record/tuple structs and enums declared in `files`.
     let mut tycon_ids: Vec<TyConId> = Vec::new();
     let mut exported_tycons: HashSet<TyConId> = HashSet::new();
-    let mut seen_ty_names: HashMap<String, Span> = HashMap::new();
+    let mut seen_ty_names: HashMap<LeanIdent, Span> = HashMap::new();
     for (id, info) in checked.tables.tycons.entries() {
         if !file_set.contains(&info.span.file) {
             continue;
@@ -320,7 +351,7 @@ pub fn export_package(
     // 2. Collect exported functions (excluding lemmas and synthetic test#N bodies).
     let mut fn_entries: Vec<(FnId, &typed::Body)> = Vec::new();
     let mut exported_fns: HashSet<FnId> = HashSet::new();
-    let mut seen_fn_names: HashMap<String, Span> = HashMap::new();
+    let mut seen_fn_names: HashMap<LeanIdent, Span> = HashMap::new();
     for (fid, body) in checked.bodies.iter() {
         let info = checked.tables.fn_info(fid);
         if !file_set.contains(&info.span.file) || info.is_lemma {
@@ -398,7 +429,7 @@ pub fn export_package(
                     let _ = write!(gen, "  | {}", lean_ident(&v.name));
                     for (fi, f) in v.fields.iter().enumerate() {
                         let fname = if f.name.starts_with(|c: char| c.is_ascii_digit()) {
-                            format!("f{fi}")
+                            lean_ident(&format!("f{fi}"))
                         } else {
                             lean_ident(&f.name)
                         };
@@ -541,9 +572,10 @@ pub fn export_package(
                     .extend(fc.ret_local.map(|rl| (rl, ret_name.clone())));
 
                 let call_str = if call_args.is_empty() {
-                    fn_name.clone()
+                    fn_name.to_string()
                 } else {
-                    format!("({fn_name} {})", call_args.join(" "))
+                    let arg_strs: Vec<&str> = call_args.iter().map(LeanIdent::as_str).collect();
+                    format!("({fn_name} {})", arg_strs.join(" "))
                 };
                 match ctx.lean_expr(&fc.locals, &mut c_locals, &ens.expr, &info.generics, true) {
                     Ok(ens_s) => {
@@ -1085,7 +1117,7 @@ impl<'a> ExportCtx<'a> {
                         format!("unknown generic type parameter #{idx} in Lean 4 export"),
                     )
                 })?;
-                Ok(lean_ident(&g.name))
+                Ok(lean_ident(&g.name).0)
             }
             TyKind::Fn(params, ret) => {
                 let ret_s = self.lean_ty(*ret, generics, span)?;
@@ -1142,7 +1174,7 @@ impl<'a> ExportCtx<'a> {
                         }
                         let name = lean_ident(&info.name);
                         if args.is_empty() {
-                            Ok(name)
+                            Ok(name.0)
                         } else {
                             let arg_s: Result<Vec<_>, _> = args
                                 .iter()
@@ -1230,7 +1262,15 @@ impl<'a> ExportCtx<'a> {
                         Scalar::I8 | Scalar::I16 | Scalar::I32 | Scalar::I64 | Scalar::I128 => {
                             Ok(format!("(buriBitNot {a})"))
                         }
-                        _ => Err(LeanExportError::new(
+                        Scalar::Bool
+                        | Scalar::U8
+                        | Scalar::U16
+                        | Scalar::U32
+                        | Scalar::U64
+                        | Scalar::U128
+                        | Scalar::F32
+                        | Scalar::F64
+                        | Scalar::Char => Err(LeanExportError::new(
                             expr.span,
                             format!(
                                 "bitwise NOT on `{}` is not supported in Lean 4 export",
@@ -1407,7 +1447,7 @@ impl<'a> ExportCtx<'a> {
                 }
                 let name = lean_ident(&finfo.name);
                 let call_s = if args.is_empty() {
-                    name
+                    name.0
                 } else {
                     let a: Result<Vec<_>, _> = args
                         .iter()
@@ -1441,12 +1481,12 @@ impl<'a> ExportCtx<'a> {
                         ),
                     ));
                 }
-                Ok(lean_ident(&finfo.name))
+                Ok(lean_ident(&finfo.name).0)
             }
             ExprKind::Lambda { params, body, .. } => {
                 let pnames: Vec<String> = params
                     .iter()
-                    .map(|&p| local_names.bind(p, &locals.get(p).name))
+                    .map(|&p| local_names.bind(p, &locals.get(p).name).0)
                     .collect();
                 let b = self.lean_expr(locals, local_names, body, generics, false)?;
                 if pnames.is_empty() {
@@ -1460,14 +1500,22 @@ impl<'a> ExportCtx<'a> {
                 let fname = match base.ty.kind() {
                     TyKind::Con(con, _) => match &self.checked.tables.tycon(*con).def {
                         TyDef::Struct { fields, .. } => lean_ident(&fields.get(*index).name),
-                        _ => {
+                        TyDef::Enum { .. } | TyDef::Prim(_) => {
                             return Err(LeanExportError::new(
                                 expr.span,
                                 "field access on non-struct type is not supported in Lean 4 export",
                             ));
                         }
                     },
-                    _ => {
+                    TyKind::Unit
+                    | TyKind::Array(_)
+                    | TyKind::Tuple(_)
+                    | TyKind::Param(_)
+                    | TyKind::Fn(_, _)
+                    | TyKind::Var(_)
+                    | TyKind::Ctx(_, _)
+                    | TyKind::SelfTy
+                    | TyKind::Error => {
                         return Err(LeanExportError::new(
                             expr.span,
                             "field access on non-nominal type is not supported in Lean 4 export",
@@ -1480,7 +1528,15 @@ impl<'a> ExportCtx<'a> {
                 let b = self.lean_expr(locals, local_names, base, generics, false)?;
                 let arity = match base.ty.kind() {
                     TyKind::Tuple(es) => es.len(),
-                    _ => {
+                    TyKind::Unit
+                    | TyKind::Array(_)
+                    | TyKind::Con(_, _)
+                    | TyKind::Param(_)
+                    | TyKind::Fn(_, _)
+                    | TyKind::Var(_)
+                    | TyKind::Ctx(_, _)
+                    | TyKind::SelfTy
+                    | TyKind::Error => {
                         return Err(LeanExportError::new(
                             expr.span,
                             "tuple projection on non-tuple type in Lean 4 export",
@@ -1518,7 +1574,7 @@ impl<'a> ExportCtx<'a> {
                     }
                 };
                 let ty_s = if targs.is_empty() {
-                    lean_ident(&info.name)
+                    lean_ident(&info.name).0
                 } else {
                     let ts: Result<Vec<_>, _> = targs
                         .iter()
@@ -1612,7 +1668,21 @@ impl<'a> ExportCtx<'a> {
                 expr.span,
                 "nested `?` expression is not supported in Lean 4 export; bind it in a `let` statement",
             )),
-            other => Err(LeanExportError::new(
+            other @ (ExprKind::Const(_)
+            | ExprKind::FuncRef(_)
+            | ExprKind::CallFunc { .. }
+            | ExprKind::CallTrait { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Old(_)
+            | ExprKind::Loop { .. }
+            | ExprKind::Continue { .. }
+            | ExprKind::Closure { .. }
+            | ExprKind::Template { .. }
+            | ExprKind::CtxLit { .. }
+            | ExprKind::CtxGet { .. }
+            | ExprKind::CtxCall { .. }
+            | ExprKind::Intrinsic { .. }
+            | ExprKind::Error) => Err(LeanExportError::new(
                 expr.span,
                 format!(
                     "unsupported expression `{}` in Lean 4 export",
@@ -1661,7 +1731,7 @@ impl<'a> ExportCtx<'a> {
                             kind: *kind,
                             pat: pat_s,
                             base: base_s,
-                            err_name,
+                            err_name: err_name.0,
                         });
                     } else {
                         let val_s = self.lean_expr(locals, local_names, value, generics, false)?;
@@ -1721,7 +1791,7 @@ impl<'a> ExportCtx<'a> {
                     let sub_s = self.lean_pattern(locals, local_names, sub_pat)?;
                     Ok(format!("({name}@{sub_s})"))
                 } else {
-                    Ok(name)
+                    Ok(name.0)
                 }
             }
             PatKind::Int(m, neg) => {
@@ -1888,6 +1958,32 @@ fn expr_kind_label(kind: &ExprKind) -> &'static str {
         | ExprKind::Continue { .. }
         | ExprKind::Closure { .. } => "lowered IR expression",
         ExprKind::Error => "error expression",
-        _ => "expression",
+        ExprKind::Int(_, _)
+        | ExprKind::Float(_)
+        | ExprKind::Str(_)
+        | ExprKind::Char(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Unit
+        | ExprKind::Local(_)
+        | ExprKind::FnRef(_)
+        | ExprKind::CallValue { .. }
+        | ExprKind::CallFn { .. }
+        | ExprKind::StructLit { .. }
+        | ExprKind::StructUpdate { .. }
+        | ExprKind::EnumLit { .. }
+        | ExprKind::Tuple(_)
+        | ExprKind::Array { .. }
+        | ExprKind::Field { .. }
+        | ExprKind::TupleIndex { .. }
+        | ExprKind::Block { .. }
+        | ExprKind::If { .. }
+        | ExprKind::Match { .. }
+        | ExprKind::Lambda { .. }
+        | ExprKind::And { .. }
+        | ExprKind::Or { .. }
+        | ExprKind::Try { .. }
+        | ExprKind::Forall(_)
+        | ExprKind::Prim { .. }
+        | ExprKind::Unary { .. } => "expression",
     }
 }

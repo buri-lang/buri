@@ -460,23 +460,20 @@ pub fn validate_counterexample(
     negated_goal: &[Fact],
     model: &HashMap<Term, i128>,
 ) -> bool {
-    for g in negated_goal {
-        if eval_fact(g, model) != Some(true) {
-            return false;
-        }
-    }
-    for f in env {
-        match eval_fact(f, model) {
-            Some(true) => {}
-            Some(false) => return false,
-            None => {
-                if fact_touches_model(f, model) {
-                    return false;
-                }
-            }
-        }
-    }
-    true
+    let negated_goal_nonempty = !negated_goal.is_empty();
+    let all_negated_goal_true = negated_goal
+        .iter()
+        .all(|g| eval_fact(g, model) == Some(true));
+    let any_env_violated = env.iter().any(|f| match eval_fact(f, model) {
+        Some(true) => false,
+        Some(false) => true,
+        None => fact_touches_model(f, model),
+    });
+    buri_kernel::verify_core::counterexample_is_valid(
+        negated_goal_nonempty,
+        all_negated_goal_true,
+        any_env_violated,
+    )
 }
 
 /// Extract a small, validated concrete counterexample assignment for integer

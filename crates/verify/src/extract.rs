@@ -5557,7 +5557,11 @@ pub(crate) fn has_structural_equality(checked: &Checked, ty: Ty) -> bool {
             TyKind::Array(elem) => go(checked, *elem, seen),
             TyKind::Tuple(elems) => elems.iter().all(|e| go(checked, *e, seen)),
             TyKind::Con(con, args) => match &checked.tables.tycon(*con).def {
-                TyDef::Prim(p) => !matches!(p, Prim::F32 | Prim::F64),
+                TyDef::Prim(p) => buri_kernel::verify_core::equal_allows_field_congruence(
+                    matches!(p, Prim::F32 | Prim::F64),
+                    false,
+                    true,
+                ),
                 TyDef::Struct { fields, .. } => {
                     let is_derived = checked
                         .tables
@@ -5565,14 +5569,21 @@ pub(crate) fn has_structural_equality(checked: &Checked, ty: Ty) -> bool {
                         .get(&(TraitId::EQUAL, *con))
                         .is_some_and(|i| i.is_derived());
                     if !is_derived {
-                        return false;
+                        return buri_kernel::verify_core::equal_allows_field_congruence(
+                            false, true, false,
+                        );
                     }
                     if !seen.insert(*con) {
                         return true;
                     }
-                    fields
+                    let all_fields_structural = fields
                         .iter()
-                        .all(|f| go(checked, subst_ty_params_for_eq(f.ty, args), seen))
+                        .all(|f| go(checked, subst_ty_params_for_eq(f.ty, args), seen));
+                    buri_kernel::verify_core::equal_allows_field_congruence(
+                        false,
+                        false,
+                        all_fields_structural,
+                    )
                 }
                 TyDef::Enum { variants } => {
                     let is_derived = checked
@@ -5581,16 +5592,23 @@ pub(crate) fn has_structural_equality(checked: &Checked, ty: Ty) -> bool {
                         .get(&(TraitId::EQUAL, *con))
                         .is_some_and(|i| i.is_derived());
                     if !is_derived {
-                        return false;
+                        return buri_kernel::verify_core::equal_allows_field_congruence(
+                            false, true, false,
+                        );
                     }
                     if !seen.insert(*con) {
                         return true;
                     }
-                    variants.as_slice().iter().all(|v| {
+                    let all_fields_structural = variants.as_slice().iter().all(|v| {
                         v.fields
                             .iter()
                             .all(|f| go(checked, subst_ty_params_for_eq(f.ty, args), seen))
-                    })
+                    });
+                    buri_kernel::verify_core::equal_allows_field_congruence(
+                        false,
+                        false,
+                        all_fields_structural,
+                    )
                 }
             },
             _ => false,

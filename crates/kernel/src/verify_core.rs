@@ -373,6 +373,49 @@ pub fn crash_summary_may_dirty_unknown(
     callee_may_dirty_unknown | callee_is_opaque_fs_write
 }
 
+/// Whether pushing an element onto a bounded symbolic-path buffer of length `len`
+/// and capacity `cap` overflows the budget and must mark the exploration truncated.
+#[inline]
+pub fn bounded_paths_push_truncates(len: usize, cap: usize) -> bool {
+    len >= cap
+}
+
+/// Sound monotone join for symbolic-path truncation flags across merged branches.
+#[inline]
+pub fn bounded_paths_merge_truncated(a: bool, b: bool) -> bool {
+    a | b
+}
+
+/// Whether symbolic-path exploration is complete (not truncated).
+#[inline]
+pub fn bounded_paths_is_complete(truncated: bool) -> bool {
+    !truncated
+}
+
+/// Whether a concrete counterexample model is valid:
+/// the negated goal is non-empty, every negated-goal fact holds under the model,
+/// and no environment assumption is violated.
+#[inline]
+pub fn counterexample_is_valid(
+    negated_goal_nonempty: bool,
+    all_negated_goal_true: bool,
+    any_env_violated: bool,
+) -> bool {
+    negated_goal_nonempty & all_negated_goal_true & (!any_env_violated)
+}
+
+/// Whether `==` on a type coincides with structural identity (permitting EUF
+/// field congruence): the type is not floating-point, does not have a custom
+/// (non-derived) `Equal` impl, and all of its fields have structural equality.
+#[inline]
+pub fn equal_allows_field_congruence(
+    is_float: bool,
+    is_custom_impl: bool,
+    all_fields_structural: bool,
+) -> bool {
+    (!is_float) & (!is_custom_impl) & all_fields_structural
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -647,5 +690,48 @@ mod tests {
         assert!(crash_summary_may_dirty_unknown(true, false));
         assert!(crash_summary_may_dirty_unknown(false, true));
         assert!(crash_summary_may_dirty_unknown(true, true));
+    }
+
+    #[test]
+    fn bounded_paths_counterexample_and_equal_congruence_soundness() {
+        // Bounded path budget truncation, monotone merge, and completeness.
+        assert!(!bounded_paths_push_truncates(0, 64));
+        assert!(!bounded_paths_push_truncates(63, 64));
+        assert!(bounded_paths_push_truncates(64, 64));
+        assert!(bounded_paths_push_truncates(65, 64));
+
+        assert!(!bounded_paths_merge_truncated(false, false));
+        assert!(bounded_paths_merge_truncated(true, false));
+        assert!(bounded_paths_merge_truncated(false, true));
+        assert!(bounded_paths_merge_truncated(true, true));
+
+        assert!(bounded_paths_is_complete(false));
+        assert!(!bounded_paths_is_complete(true));
+
+        // Counterexample validity requires non-empty negated goal, all negated facts true,
+        // and no environment fact violated.
+        for &nonempty in &[false, true] {
+            for &all_true in &[false, true] {
+                for &env_violated in &[false, true] {
+                    assert_eq!(
+                        counterexample_is_valid(nonempty, all_true, env_violated),
+                        nonempty && all_true && !env_violated
+                    );
+                }
+            }
+        }
+
+        // Field congruence on `==` requires non-float, derived (non-custom) Equal,
+        // and all fields structurally comparable.
+        for &is_float in &[false, true] {
+            for &is_custom in &[false, true] {
+                for &all_struct in &[false, true] {
+                    assert_eq!(
+                        equal_allows_field_congruence(is_float, is_custom, all_struct),
+                        !is_float && !is_custom && all_struct
+                    );
+                }
+            }
+        }
     }
 }

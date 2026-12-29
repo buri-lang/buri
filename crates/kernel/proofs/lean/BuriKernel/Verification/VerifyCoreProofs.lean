@@ -710,4 +710,51 @@ theorem crash_summary_may_dirty_unknown_sound
       ok (callee_may_dirty_unknown || callee_is_opaque) := by
   cases callee_may_dirty_unknown <;> cases callee_is_opaque <;> rfl
 
+/-- **Theorem 24 (`bounded_paths_push_truncates_iff`)**:
+    Pushing onto a bounded symbolic-path buffer truncates if and only if
+    `cap.val ≤ len.val`. -/
+theorem bounded_paths_push_truncates_iff (len cap : Std.Usize) :
+    bounded_paths_push_truncates len cap = ok true ↔ cap.val ≤ len.val := by
+  unfold bounded_paths_push_truncates
+  constructor
+  · intro hOk
+    have hGe : len >= cap := of_decide_eq_true (ok_val_inj hOk)
+    have hLe : cap ≤ len := hGe
+    rw [UScalar.le_equiv] at hLe
+    exact hLe
+  · intro hLe
+    have hGe : cap ≤ len := (UScalar.le_equiv cap len).mpr hLe
+    simp [ge_iff_le, hGe]
+
+/-- **Theorem 25 (`bounded_paths_merge_truncated_sound`)**:
+    Merging two symbolic-path truncation flags is monotone (`a || b`). -/
+theorem bounded_paths_merge_truncated_sound (a b : Bool) :
+    bounded_paths_merge_truncated a b = ok (a || b) := by
+  cases a <;> cases b <;> rfl
+
+/-- **Theorem 26 (`bounded_paths_is_complete_iff`)**:
+    Symbolic-path exploration is complete if and only if `truncated = false`. -/
+theorem bounded_paths_is_complete_iff (truncated : Bool) :
+    bounded_paths_is_complete truncated = ok true ↔ truncated = false := by
+  cases truncated <;> simp [bounded_paths_is_complete]
+
+/-- **Theorem 27 (`counterexample_is_valid_sound`)**:
+    A counterexample model is accepted if and only if the negated goal is non-empty,
+    every negated-goal fact holds, and no environment assumption is violated. -/
+theorem counterexample_is_valid_sound
+    (negated_goal_nonempty all_negated_goal_true any_env_violated : Bool) :
+    counterexample_is_valid negated_goal_nonempty all_negated_goal_true any_env_violated =
+      ok (negated_goal_nonempty && all_negated_goal_true && !any_env_violated) := by
+  cases negated_goal_nonempty <;> cases all_negated_goal_true <;> cases any_env_violated <;> rfl
+
+/-- **Theorem 28 (`equal_allows_field_congruence_sound`)**:
+    EUF field congruence on `==` is permitted if and only if the type is not
+    floating-point, does not have a custom `Equal` impl, and all fields have
+    structural equality. -/
+theorem equal_allows_field_congruence_sound
+    (is_float is_custom_impl all_fields_structural : Bool) :
+    equal_allows_field_congruence is_float is_custom_impl all_fields_structural =
+      ok (!is_float && !is_custom_impl && all_fields_structural) := by
+  cases is_float <;> cases is_custom_impl <;> cases all_fields_structural <;> rfl
+
 end BuriKernel.Verification.VerifyCore
