@@ -567,6 +567,15 @@ fn monomorphized(
             .collect();
         let mut vdiags = Diagnostics::new();
         let vp = crate::compiler::verify::verify_files(&analysis.checked, &files, &mut vdiags);
+        if !vdiags.has_errors() {
+            crate::commands::verify::verify_lean_for_targets(
+                &session.workspace,
+                &[target],
+                analysis,
+                !flags.force,
+                &mut vdiags,
+            );
+        }
         if vdiags.has_errors() {
             diagnostics.extend(vdiags.items);
             return Err(std::mem::take(diagnostics));
@@ -2047,6 +2056,9 @@ pub fn rule_files(workspace: &crate::build::workspace::Workspace, member: Target
             if let Some(testing) = &lib.testing {
                 files.push("testing/lib.buri".into());
                 files.extend(testing.sources.iter().map(|x| x.value.clone()));
+            }
+            if let Some(proofs) = &lib.proofs {
+                files.extend(proofs.sources.iter().map(|x| x.value.clone()));
             }
         }
         Rule::Binary(bin) => {
