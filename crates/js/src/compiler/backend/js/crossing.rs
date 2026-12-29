@@ -12,6 +12,7 @@ use crate::compiler::backend::js::javascript::{BinOp, Expr, Stmt, UnOp, VarKind,
 use crate::compiler::middle::monomorphize::{Func, Program};
 use crate::compiler::semantics::crossing::{classify, Crossing, Known};
 use crate::compiler::semantics::types::{Tables, Ty};
+use buri_kernel::cert::IntKind;
 
 /// Whether a call to `f`, the method a platform's `js` file implements under
 /// `key`, answers at once: the file writes it without `async`, and its answer
@@ -73,14 +74,30 @@ fn applied(e: Expr, depth: usize, waits: bool, body: impl FnOnce(Expr) -> Expr) 
     }
 }
 
+/// The runtime validation helper for an integer arriving from JavaScript.
+fn from_js_int_helper(kind: IntKind) -> &'static str {
+    match kind {
+        IntKind::I8 => "$crossI8",
+        IntKind::I16 => "$crossI16",
+        IntKind::I32 => "$crossI32",
+        IntKind::I64 => "$crossI64",
+        IntKind::I128 => "$crossI128",
+        IntKind::U8 => "$crossU8",
+        IntKind::U16 => "$crossU16",
+        IntKind::U32 => "$crossU32",
+        IntKind::U64 => "$crossU64",
+        IntKind::U128 => "$crossU128",
+    }
+}
+
 /// A Buri value, as the `js` file receives it.
 pub fn to_js(c: &Crossing, e: Expr, depth: usize) -> Expr {
     if c.is_same() {
         return e;
     }
     match c {
-        Crossing::Same => e,
-        Crossing::Widened => Expr::call(Expr::ident("BigInt"), vec![e]),
+        Crossing::Same | Crossing::BigInt(_) => e,
+        Crossing::Widened(_) => Expr::call(Expr::ident("BigInt"), vec![e]),
         Crossing::Bytes => Expr::call(Expr::member(Expr::ident("Uint8Array"), "from"), vec![e]),
         Crossing::List(inner) => {
             let p = bound(depth);
@@ -149,8 +166,10 @@ pub fn from_js(c: &Crossing, e: Expr, depth: usize) -> Expr {
     let next = depth.saturating_add(1);
     match c {
         Crossing::Same => e,
-        Crossing::Widened => Expr::call(Expr::ident("Number"), vec![e]),
-        Crossing::Bytes => Expr::call(Expr::member(Expr::ident("Array"), "from"), vec![e]),
+        Crossing::BigInt(kind) | Crossing::Widened(kind) => {
+            Expr::call(Expr::ident(from_js_int_helper(*kind)), vec![e])
+        }
+        Crossing::Bytes => Expr::call(Expr::ident("$crossBytes"), vec![e]),
         Crossing::List(inner) => {
             let p = bound(depth);
             let waits = inner.waits();

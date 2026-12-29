@@ -2217,10 +2217,95 @@ impl Monomorphizer<'_> {
             // implement: the parser refuses one anywhere else outside the
             // standard library.
             let module = self.module_paths.get(info.module.index());
-            if module.is_some_and(|m| {
+            let is_js_impl = module.is_some_and(|m| {
                 m.starts_with("//") || crate::compiler::standard_library::is_bundled_platform(m)
-            }) {
+            });
+            if is_js_impl {
                 self.js_implemented.insert(key.clone());
+            }
+            if is_js_impl && self.ty_has_invariant(ret) {
+                // Keep the raw JS crossing intrinsic under an internal slot and
+                // wrap the public slot with a runtime invariant guard (which
+                // also rejects proof-only invariants at the untrusted boundary).
+                let span = f.span;
+                let raw_params: Vec<LocalId> = locals.ids().collect();
+                let raw_slot = self.funcs.len();
+                let raw_symbol = format!("{}$raw_{raw_slot}", f.symbol);
+                let raw_idx = self.funcs.push(Func {
+                    symbol: raw_symbol.clone(),
+                    debug_name: raw_symbol,
+                    params: raw_params.clone(),
+                    locals: locals.clone(),
+                    kind: FuncKind::Intrinsic(key),
+                    ret,
+                    desc: None,
+                    env: false,
+                    span,
+                });
+                let guard_fn = self.invariant_guard_fn(ret, span);
+                let call_args: Vec<typed::Expr> = raw_params
+                    .iter()
+                    .map(|&pid| {
+                        let pty = locals.get(pid).ty;
+                        typed::Expr::new(ExprKind::Local(pid), pty, span)
+                    })
+                    .collect();
+                let raw_call = typed::Expr::new(
+                    ExprKind::CallFunc {
+                        func: raw_idx,
+                        args: call_args,
+                    },
+                    ret,
+                    span,
+                );
+                let mut wrapper_locals = locals;
+                let res_local = wrapper_locals.push(typed::Local {
+                    name: Name::new("$res"),
+                    ty: ret,
+                    span,
+                });
+                let body_expr = typed::Expr::new(
+                    ExprKind::Block {
+                        stmts: vec![
+                            typed::Stmt::Let {
+                                pattern: typed::Pattern {
+                                    kind: PatKind::Bind {
+                                        local: res_local,
+                                        sub: None,
+                                    },
+                                    ty: ret,
+                                    span,
+                                },
+                                value: raw_call,
+                                span,
+                            },
+                            typed::Stmt::Expr(typed::Expr::new(
+                                ExprKind::CallFunc {
+                                    func: guard_fn,
+                                    args: vec![typed::Expr::new(
+                                        ExprKind::Local(res_local),
+                                        ret,
+                                        span,
+                                    )],
+                                },
+                                Ty::UNIT,
+                                span,
+                            )),
+                        ],
+                        tail: Some(Box::new(typed::Expr::new(
+                            ExprKind::Local(res_local),
+                            ret,
+                            span,
+                        ))),
+                    },
+                    ret,
+                    span,
+                );
+                f.params = raw_params;
+                f.locals = wrapper_locals;
+                f.ret = ret;
+                f.set_body(body_expr);
+                return;
             }
             f.kind = FuncKind::Intrinsic(key.clone());
             f.params = locals.ids().collect();
@@ -2542,7 +2627,9 @@ impl Monomorphizer<'_> {
                             .filter(|(_, fty)| self.ty_has_invariant(*fty))
                             .collect();
                         let mut stmts = Vec::new();
-                        self.push_invariant_guards(con, param, &args, &mut stmts, true);
+                        // Validate child fields bottom-up before checking this
+                        // struct's own invariant, so any verified helper called
+                        // by the parent invariant sees valid child structs.
                         for (fid, fty) in checked_fields {
                             let guard_fn = self.invariant_guard_fn(fty, span);
                             let proj = typed::Expr::new(
@@ -2566,6 +2653,7 @@ impl Monomorphizer<'_> {
                                 span,
                             )));
                         }
+                        self.push_invariant_guards(con, param, &args, &mut stmts, true);
                         typed::Expr::new(
                             ExprKind::Block {
                                 stmts,

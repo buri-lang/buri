@@ -9,7 +9,8 @@ Hax/Aeneas** (`buri_kernel.crossing.*`), which is called directly by
 
 1. `classify_prim_sound`: `crossing.classify_prim` agrees exactly with the
    crossing table (`Char` and `Template` are rejected; `Bool`/`Str`/`F32`/`F64`/
-   `I64`/`U64` cross as `Same`; all other integer widths cross as `Widened`).
+   `I64`/`U64`/`I128`/`U128` cross as `Same`; narrower integer widths cross as
+   `Widened`).
 2. `option_payload_allowed_sound`: `Option<Option<T>>` and `Option<()>` are
    strictly rejected so JavaScript `undefined` is never ambiguous.
 3. `result_crossing_allowed_sound`: `Result<T, E>` crosses if and only if it is
