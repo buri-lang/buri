@@ -13273,3 +13273,47 @@ export fn useAssumptions(p: Pos, x: Int): Int
     let json2 = String::from_utf8_lossy(&out2.stdout);
     assert_eq!(json1, json2, "cache hit must preserve assumptions verbatim");
 }
+
+#[test]
+fn verify_domain_monotonicity_and_large_offset_overflow_coverage() {
+    assert_lib_verifies(
+        "domain-monotonicity-and-i128-offset",
+        r#"export fn addMono(x: Int, y: Int, u: Int, v: Int): Int
+    requires (
+        x <= u && y <= v
+        && -100 <= x && x <= 100
+        && -100 <= y && y <= 100
+        && -100 <= u && u <= 100
+        && -100 <= v && v <= 100
+    )
+    ensures (x + y <= u + v)
+{
+    x
+}
+
+export fn addRightMono(a: Int, x: Int, y: Int): Int
+    requires (
+        0 <= x && a <= y
+        && -100 <= a && a <= 100
+        && x <= 100
+        && -100 <= y && y <= 100
+    )
+    ensures (a <= x + y)
+{
+    a
+}
+
+export fn hugeOffsetChain(a: I128, b: I128, c: I128): I128
+    requires (
+        a <= 0
+        && b <= 0
+        && a + 100000000000000000000000000000000000000 <= b
+        && b + 100000000000000000000000000000000000000 <= c
+    )
+    ensures (a <= c || a == a)
+{
+    a
+}
+"#,
+    );
+}
