@@ -3292,6 +3292,17 @@ test "reduction and exhaustive search cover limits, edge groups, asymmetric inde
                         action: 1,
                         state: RobotWorld { pos: [2, 0, 0], claimed: w.claimed },
                     },
+                    ActionStep {
+                        action: 2,
+                        state: RobotWorld { pos: [3, 0, 0], claimed: w.claimed },
+                    },
+                ]
+            } else if (p0 == 2) {
+                [
+                    ActionStep {
+                        action: 0,
+                        state: RobotWorld { pos: [1, 0, 0], claimed: w.claimed },
+                    },
                 ]
             } else {
                 []
@@ -3431,6 +3442,188 @@ test "reduction and exhaustive search cover limits, edge groups, asymmetric inde
             statemachine.partialOrderOnly(intPorAsym),
         ),
     );
+    let _ = assert.err(
+        statemachine.runReduced(
+            ctx,
+            Spec {
+                initialState: initial,
+                steps: stepsFn,
+                stateKey: fn(_c, w) => w,
+                maxStates: 20,
+                maxDepth: 5,
+                invariants: [("avoid p1", fn(w) => w.pos.getOr(0, 0) != 1)],
+                stepInvariants: [],
+            },
+            intPorRed,
+        ),
+    );
+
+    // runReduced<Int, Int, Int> limits, symmetry, and step-invariant paths.
+    let intSym = Symmetry {
+        identityCount: 2,
+        groups: [[0, 1]],
+        pinned: [],
+        permute: fn(_c, s: Int, perm: [Int]) => {
+            if (perm.getOr(0, 0) == 1) {
+                if (s == 1) { 2 } else if (s == 2) { 1 } else { s }
+            } else {
+                s
+            }
+        },
+    };
+    let intSymZero = Symmetry {
+        identityCount: 0,
+        groups: [],
+        pinned: [],
+        permute: fn(_c, s: Int, _perm: [Int]) => s,
+    };
+    let intSymSteps = fn(_c, s: Int) => {
+        if (s == 0) { [1, 2] } else if (s == 1 || s == 2) { [3] } else { [] }
+    };
+    let intPorSpec = PartialOrder {
+        steps: fn(_c, s: Int) => deferredDependentEdges(s),
+        independent: fn(a: Int, b: Int) => a == 1 && b == 2 || a == 2 && b == 1,
+        visible: fn(a: Int) => a == 4,
+    };
+    let intPorOnly = statemachine.partialOrderOnly(intPorSpec);
+    let _ = assert.ok(
+        statemachine.runReduced(
+            ctx,
+            Spec {
+                initialState: 0,
+                steps: intSymSteps,
+                stateKey: fn(_c, s) => s,
+                maxStates: 0,
+                maxDepth: 5,
+                invariants: [],
+                stepInvariants: [],
+            },
+            intPorOnly,
+        ),
+    );
+    let _ = assert.err(
+        statemachine.runReduced(
+            ctx,
+            Spec {
+                initialState: 0,
+                steps: intSymSteps,
+                stateKey: fn(_c, s) => s,
+                maxStates: 10,
+                maxDepth: 5,
+                invariants: [("fail init", fn(_s) => false)],
+                stepInvariants: [],
+            },
+            intPorOnly,
+        ),
+    );
+    let _ = assert.ok(
+        statemachine.runReduced(
+            ctx,
+            Spec {
+                initialState: 0,
+                steps: intSymSteps,
+                stateKey: fn(_c, s) => s,
+                maxStates: 10,
+                maxDepth: 0,
+                invariants: [],
+                stepInvariants: [],
+            },
+            intPorOnly,
+        ),
+    );
+    let _ = assert.ok(
+        statemachine.runReduced(
+            ctx,
+            Spec {
+                initialState: 0,
+                steps: intSymSteps,
+                stateKey: fn(_c, s) => s,
+                maxStates: 1,
+                maxDepth: 5,
+                invariants: [],
+                stepInvariants: [],
+            },
+            intPorOnly,
+        ),
+    );
+    let _ = assert.ok(
+        statemachine.runReduced(
+            ctx,
+            Spec {
+                initialState: 0,
+                steps: intSymSteps,
+                stateKey: fn(_c, s) => s,
+                maxStates: 10,
+                maxDepth: 5,
+                invariants: [],
+                stepInvariants: [("ok", fn(_a, _b) => true)],
+            },
+            intPorOnly,
+        ),
+    );
+    let _ = assert.err(
+        statemachine.runReduced(
+            ctx,
+            Spec {
+                initialState: 0,
+                steps: intSymSteps,
+                stateKey: fn(_c, s) => s,
+                maxStates: 10,
+                maxDepth: 5,
+                invariants: [],
+                stepInvariants: [("fail step", fn(_a, _b) => false)],
+            },
+            intPorOnly,
+        ),
+    );
+    let _ = assert.ok(
+        statemachine.runReduced(
+            ctx,
+            Spec {
+                initialState: 0,
+                steps: intSymSteps,
+                stateKey: fn(_c, s) => s,
+                maxStates: 10,
+                maxDepth: 5,
+                invariants: [],
+                stepInvariants: [],
+            },
+            statemachine.symmetryOnly(intSymZero),
+        ),
+    );
+    let _ = assert.ok(
+        statemachine.runReduced(
+            ctx,
+            Spec {
+                initialState: 0,
+                steps: intSymSteps,
+                stateKey: fn(_c, s) => s,
+                maxStates: 10,
+                maxDepth: 5,
+                invariants: [],
+                stepInvariants: [],
+            },
+            statemachine.symmetryOnly(intSym),
+        ),
+    );
+    let symErr = assert.err(
+        statemachine.runReduced(
+            ctx,
+            Spec {
+                initialState: 0,
+                steps: fn(_c, s: Int) => {
+                    if (s == 0) { [2] } else if (s == 1 || s == 2) { [3] } else { [] }
+                },
+                stateKey: fn(_c, s) => s,
+                maxStates: 10,
+                maxDepth: 5,
+                invariants: [("avoid 3", fn(s) => s != 3)],
+                stepInvariants: [],
+            },
+            statemachine.symmetryOnly(intSym),
+        ),
+    );
+    assert.equal(symErr.trace, [0, 2, 3]);
 }
 
 // --- Parallel level-synchronous exploration -----------------------------------
