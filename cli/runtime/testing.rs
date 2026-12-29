@@ -249,6 +249,8 @@ enum Slot {
         owner: i64,
         open: bool,
         closed: Option<i64>,
+        /// Present only for wire-backed sockets (`diallingWire` / `acceptingWire`).
+        wire: Option<std::sync::Arc<dyn WireSocketOps>>,
     },
     /// `platform/effect/testing`'s `TestWebSocketClient` — the `sockets()` double its
     /// socket belongs to, the messages it will deliver, and how far through them
@@ -276,6 +278,66 @@ enum Slot {
         next: usize,
         gone: bool,
     },
+    /// `TestWebSocketClient` backed by an in-memory `tungstenite` wire
+    /// (`sockets().diallingWire(...)`).
+    WireClient(std::sync::Arc<dyn WireClientOps>),
+}
+
+/// Operations a wire-backed socket (`diallingWire` / `acceptingWire`) exposes
+/// to `TestSockets` without pulling `net.rs` or `tungstenite` into
+/// `buri-rt-core`.
+pub trait WireSocketOps: Send + Sync {
+    fn send_text(&self, text: &str);
+    fn send_bytes(&self, data: &[u8]);
+    fn ping(&self);
+    fn close(&self, code: i64, reason: &str);
+    fn written_bytes(&self) -> Vec<u8>;
+}
+
+/// One frame returned by a wire-backed `TestWebSocketClient::connectReceive`.
+pub struct WireFrame {
+    pub frame: i8,
+    pub text: String,
+    pub data: Vec<u8>,
+    pub code: i64,
+}
+
+/// Operations a wire-backed `TestWebSocketClient` exposes to `connectSocket`,
+/// `connectReceive`, and `maskSeed` without pulling `net.rs` into
+/// `buri-rt-core`.
+pub trait WireClientOps: Send + Sync {
+    fn connect(&self, url: &str) -> Result<i64, (i8, String)>;
+    fn receive(&self, socket: i64) -> Result<WireFrame, (i8, String)>;
+    fn with_mask_seed(&self, seed: i64) -> std::sync::Arc<dyn WireClientOps>;
+}
+
+/// Mints a new open wire-backed `Socket` owned by `owner`.
+pub fn mint_wire_socket(owner: i64, wire: std::sync::Arc<dyn WireSocketOps>) -> i64 {
+    install(Slot::Socket {
+        owner,
+        open: true,
+        closed: None,
+        wire: Some(wire),
+    })
+}
+
+/// Marks a wire-backed `Socket` closed on its `TestSockets` double without
+/// re-entering `WireSocketOps::close`.
+pub fn close_wire_socket(socket: i64, code: i64) {
+    let told = code.clamp(CLOSED_NORMALLY, 4999);
+    with(socket, (), |slot| {
+        if let Slot::Socket { open, closed, .. } = slot {
+            *open = false;
+            if closed.is_none() {
+                *closed = Some(told);
+            }
+        }
+    });
+}
+
+/// Installs a wire-backed `TestWebSocketClient` and returns its handle.
+pub fn install_wire_client(ops: std::sync::Arc<dyn WireClientOps>) -> i64 {
+    install(Slot::WireClient(ops))
 }
 
 /// One message a `websocketClient` will deliver, in the flat shape
@@ -2183,6 +2245,28 @@ pub extern "C" fn buri_rt_host_testing_sockets_open(handle: i64) -> i64 {
         owner: handle,
         open: true,
         closed: None,
+        wire: None,
+    })
+}
+
+/// Returns the wire operations for an open wire-backed socket owned by `handle`.
+fn wire_of(handle: i64, socket: i64) -> Option<std::sync::Arc<dyn WireSocketOps>> {
+    with(socket, None, |slot| match slot {
+        Slot::Socket {
+            owner, open, wire, ..
+        } if *owner == handle && *open => wire.as_ref().map(std::sync::Arc::clone),
+        _ => None,
+    })
+}
+
+/// Returns the wire operations for a wire-backed socket owned by `handle`,
+/// whether open or closed, so `writtenBytes` remains readable after close.
+fn wire_buffer_of(handle: i64, socket: i64) -> Option<std::sync::Arc<dyn WireSocketOps>> {
+    with(socket, None, |slot| match slot {
+        Slot::Socket { owner, wire, .. } if *owner == handle => {
+            wire.as_ref().map(std::sync::Arc::clone)
+        }
+        _ => None,
     })
 }
 
@@ -2251,7 +2335,11 @@ pub unsafe extern "C" fn buri_rt_host_testing_test_sockets_socket_send_text(
     let _fx = EffectGuard::enter("socketSendText");
     // SAFETY: the caller promises the range.
     let text = String::from_utf8_lossy(unsafe { view(ptr, len) }).into_owned();
-    pushed(handle, socket, FRAME_TEXT, text, Vec::new());
+    let wire = wire_of(handle, socket);
+    pushed(handle, socket, FRAME_TEXT, text.clone(), Vec::new());
+    if let Some(wire) = wire {
+        wire.send_text(&text);
+    }
 }
 
 /// `TestSockets::socketSendBytes`.
@@ -2268,31 +2356,46 @@ pub unsafe extern "C" fn buri_rt_host_testing_test_sockets_socket_send_bytes(
     let _fx = EffectGuard::enter("socketSendBytes");
     // SAFETY: the caller promises the range.
     let data = unsafe { view(ptr, len) }.to_vec();
-    pushed(handle, socket, FRAME_BINARY, String::new(), data);
+    let wire = wire_of(handle, socket);
+    pushed(handle, socket, FRAME_BINARY, String::new(), data.clone());
+    if let Some(wire) = wire {
+        wire.send_bytes(&data);
+    }
+}
+
+/// `TestSockets::socketPing` — forwards to a wire-backed socket; no-op otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn buri_rt_host_testing_test_sockets_socket_ping(handle: i64, socket: i64) {
+    if let Some(wire) = wire_of(handle, socket) {
+        wire.ping();
+    }
 }
 
 /// `TestSockets::socketClose` — the socket closes, and the code is kept so the
 /// socket's own reader can be told the reason the program chose.
 ///
-/// The phrase is not kept: it is what the *far side* would be told, there is no
-/// far side, and a string held where nothing can read it is state kept for its
-/// own sake. The code is different — `connectReceive` reads it back, exactly as
-/// `net.rs`'s `close` keeps `told` so `socket.close(c, .GoingAway)` reaches
-/// `onClose` as `.GoingAway`. It is clamped to the wire's range for that
-/// runtime's reason, with `.Normal` for anything outside it.
+/// # Safety
+/// `ptr` must be readable for `len` bytes, or null with `len == 0`.
 #[unsafe(no_mangle)]
-pub extern "C" fn buri_rt_host_testing_test_sockets_socket_close(
+pub unsafe extern "C" fn buri_rt_host_testing_test_sockets_socket_close(
     handle: i64,
     socket: i64,
     code: i64,
     _base: *mut u8,
-    _ptr: *const u8,
-    _len: u64,
+    ptr: *const u8,
+    len: u64,
 ) {
     let _fx = EffectGuard::enter("socketClose");
     if !writable(handle, socket) {
         return;
     }
+    let wire = wire_of(handle, socket);
+    let reason = if wire.is_some() {
+        // SAFETY: the caller promises the range.
+        String::from_utf8_lossy(unsafe { view(ptr, len) }).into_owned()
+    } else {
+        String::new()
+    };
     let told = code.clamp(CLOSED_NORMALLY, 4999);
     with(socket, (), |slot| {
         if let Slot::Socket { open, closed, .. } = slot {
@@ -2300,6 +2403,62 @@ pub extern "C" fn buri_rt_host_testing_test_sockets_socket_close(
             *closed = Some(told);
         }
     });
+    if let Some(wire) = wire {
+        wire.close(told, &reason);
+    }
+}
+
+/// `socketsWrittenBytes(handle, socket)` — raw framed bytes written on a
+/// wire-backed socket owned by `handle`.
+///
+/// # Safety
+/// `out` must be writable and aligned for a [`BuriList`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn buri_rt_host_testing_sockets_written_bytes(
+    handle: i64,
+    socket: i64,
+    out: *mut BuriList,
+) {
+    let bytes = wire_buffer_of(handle, socket).map_or_else(Vec::new, |w| w.written_bytes());
+    // SAFETY: the caller promises a writable, aligned destination.
+    unsafe { out.write(list_of_bytes(&bytes)) }
+}
+
+/// `clientMaskSeed(handle, seed)` — returns a new `TestWebSocketClient` handle
+/// seeded for deterministic client frame masking.
+#[unsafe(no_mangle)]
+pub extern "C" fn buri_rt_host_testing_client_mask_seed(handle: i64, seed: i64) -> i64 {
+    let wire_client = with(handle, None, |slot| match slot {
+        Slot::WireClient(ops) => Some(std::sync::Arc::clone(ops)),
+        _ => None,
+    });
+    if let Some(ops) = wire_client {
+        return install(Slot::WireClient(ops.with_mask_seed(seed)));
+    }
+    let plain = with(handle, None, |slot| match slot {
+        Slot::Client { owner, script, .. } => {
+            let cloned = script
+                .iter()
+                .map(|m| Scripted {
+                    frame: m.frame,
+                    text: m.text.clone(),
+                    data: m.data.clone(),
+                })
+                .collect();
+            Some((*owner, cloned))
+        }
+        _ => None,
+    });
+    match plain {
+        Some((owner, script)) => install(Slot::Client {
+            owner,
+            socket: None,
+            script,
+            next: 0,
+            gone: false,
+        }),
+        None => handle,
+    }
 }
 
 /// `socketsSent(handle)` — every push through this double, oldest first.
@@ -2517,6 +2676,36 @@ pub unsafe extern "C" fn buri_rt_host_testing_test_web_socket_client_connect_soc
     let _fx = EffectGuard::enter("connectSocket");
     // SAFETY: the caller promises the range.
     let url = String::from_utf8_lossy(unsafe { view(ptr, len) }).into_owned();
+    let wire_client = with(handle, None, |slot| match slot {
+        Slot::WireClient(ops) => Some(std::sync::Arc::clone(ops)),
+        _ => None,
+    });
+    if let Some(ops) = wire_client {
+        return match ops.connect(&url) {
+            Ok(socket) => {
+                let value = BuriConnected {
+                    socket,
+                    status: 101,
+                    headers: list_of_headers(&[]),
+                    body: list_of_bytes(&[]),
+                };
+                // SAFETY: the caller promises a writable destination.
+                unsafe { out.write(value) };
+                BURI_OK
+            }
+            Err((cause, detail)) => {
+                // SAFETY: the caller promises a writable destination.
+                unsafe {
+                    err.write(BuriServeError {
+                        cause,
+                        pad: [0; 7],
+                        detail: str_of(&detail),
+                    })
+                };
+                0
+            }
+        };
+    }
     if !dialable(&url) {
         let detail =
             format!("this is not a WebSocket URL: `{url}` names neither `ws://` nor `wss://`");
@@ -2589,6 +2778,37 @@ pub unsafe extern "C" fn buri_rt_host_testing_test_web_socket_client_connect_rec
     err: *mut BuriServeError,
 ) -> i32 {
     let _fx = EffectGuard::enter("connectReceive");
+    let wire_client = with(handle, None, |slot| match slot {
+        Slot::WireClient(ops) => Some(std::sync::Arc::clone(ops)),
+        _ => None,
+    });
+    if let Some(ops) = wire_client {
+        return match ops.receive(socket) {
+            Ok(wf) => {
+                let value = BuriReceived {
+                    frame: wf.frame,
+                    pad: [0; 7],
+                    text: str_of(&wf.text),
+                    data: list_of_bytes(&wf.data),
+                    code: wf.code,
+                };
+                // SAFETY: the caller promises a writable destination.
+                unsafe { out.write(value) };
+                BURI_OK
+            }
+            Err((cause, detail)) => {
+                // SAFETY: the caller promises a writable destination.
+                unsafe {
+                    err.write(BuriServeError {
+                        cause,
+                        pad: [0; 7],
+                        detail: str_of(&detail),
+                    })
+                };
+                0
+            }
+        };
+    }
     // Whose socket this is, and whether the close has already been answered on
     // it. `-1` is "not this client's socket", which a made-up handle and
     // another client's both reach.
@@ -2652,14 +2872,17 @@ pub unsafe extern "C" fn buri_rt_host_testing_test_web_socket_client_connect_rec
                 *gone = true;
             }
         });
-        buri_rt_host_testing_test_sockets_socket_close(
-            owner,
-            socket,
-            CLOSED_NORMALLY,
-            std::ptr::null_mut(),
-            std::ptr::null(),
-            0,
-        );
+        // SAFETY: null pointer with zero length is a valid empty view.
+        unsafe {
+            buri_rt_host_testing_test_sockets_socket_close(
+                owner,
+                socket,
+                CLOSED_NORMALLY,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                0,
+            );
+        }
         let value = BuriReceived {
             frame: FRAME_CLOSED,
             pad: [0; 7],
@@ -6614,14 +6837,17 @@ mod tests {
     /// One close, likewise. The phrase is handed over and dropped, which is
     /// what the double promises.
     fn close_socket(handle: i64, socket: i64, code: i64, phrase: &str) {
-        buri_rt_host_testing_test_sockets_socket_close(
-            handle,
-            socket,
-            code,
-            std::ptr::null_mut(),
-            phrase.as_ptr(),
-            phrase.len() as u64,
-        );
+        // SAFETY: the range is a live `&str`'s.
+        unsafe {
+            buri_rt_host_testing_test_sockets_socket_close(
+                handle,
+                socket,
+                code,
+                std::ptr::null_mut(),
+                phrase.as_ptr(),
+                phrase.len() as u64,
+            );
+        }
     }
 
     /// The log as `(socket, frame, text)`, read off the slot.

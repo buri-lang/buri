@@ -12025,6 +12025,10 @@ function $host_testing_TestSockets_socketSendBytes(self, socket, body) {
   return $tsockpush(self, socket, $FRAME_BINARY, "", body.slice());
 }
 
+function $host_testing_TestSockets_socketPing(self, socket) {
+  return 0;
+}
+
 function $host_testing_TestSockets_socketClose(self, socket, code, reason) {
   if (!$tsockwritable(self[0], socket)) return 0;
   // The code the program chose is kept, so a socket it closed reads that
@@ -12066,6 +12070,62 @@ function $host_testing_socketsDialling(handle, messages) {
     socket: -1,
     gone: false,
   });
+}
+
+function $host_testing_socketsDiallingWire(handle, steps) {
+  $abort("TestSockets.diallingWire is only supported on native targets");
+}
+
+function $host_testing_socketsWrittenBytes(handle, socket) {
+  return [];
+}
+
+function $host_testing_clientMaskSeed(handle, seed) {
+  const s = $tslot(handle);
+  if (!s) return handle;
+  return $tmint({
+    owner: s.owner,
+    script: s.script ? s.script.slice() : [],
+    at: 0,
+    socket: -1,
+    gone: false,
+  });
+}
+
+function $host_testing_listenNew(sockets) {
+  $abort("TestListen is only supported on native targets");
+}
+
+function $host_testing_listenAcceptingWire(handle, path, steps) {
+  $abort("TestListen is only supported on native targets");
+}
+
+function $host_testing_listenWireBind(handle, port, plan) {
+  $abort("TestListen is only supported on native targets");
+}
+
+function $host_testing_listenWireAccept(handle, listener) {
+  $abort("TestListen is only supported on native targets");
+}
+
+function $host_testing_listenWireRequest(handle, connection) {
+  $abort("TestListen is only supported on native targets");
+}
+
+function $host_testing_listenWireRespond(handle, connection) {
+  $abort("TestListen is only supported on native targets");
+}
+
+function $host_testing_listenWireClose(handle, listener) {
+  return 0;
+}
+
+function $host_testing_listenWireUpgrade(handle, connection) {
+  $abort("TestListen is only supported on native targets");
+}
+
+function $host_testing_listenWireReceive(handle, socket) {
+  $abort("TestListen is only supported on native targets");
 }
 
 function $host_testing_TestWebSocketClient_connectSocket(self, url) {

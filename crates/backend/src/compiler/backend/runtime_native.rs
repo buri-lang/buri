@@ -134,6 +134,10 @@ pub fn net_intrinsic(key: &str) -> bool {
         "host.HostTasks.",
         "host.HostWebSocketClient.",
         "host_testing.ParallelTasks.",
+        "host_testing.socketsDiallingWire",
+        "host_testing.listenNew",
+        "host_testing.listenAcceptingWire",
+        "host_testing.listenWire",
     ]
     .iter()
     .any(|effect| key.starts_with(effect))

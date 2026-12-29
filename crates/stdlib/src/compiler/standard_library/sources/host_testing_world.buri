@@ -17,8 +17,9 @@ from "core/path" import { Path };
 // module's own `Output`.
 from "core/process" import { Output, Signal, Spawn };
 from "platform/effect" import {
-    Allocator, Connected, Frame, Header, IoError, Location, Method, NetError, Network,
-    Received, Request, Response, Scope, ServeError, Sockets, Ui, Watch, WebSocketClient,
+    Allocator, Connected, Frame, Header, IoError, Listen, Listener, Location, Method,
+    NetError, Network, Received, Request, Response, Scope, Serve, ServeError, Sockets,
+    Ui, Watch, WebSocketClient,
 };
 from "platform/effect/testing" import { alloc };
 
@@ -688,10 +689,8 @@ impl Sockets for TestSockets {
     /// Records a `.Binary` message if `socket` is open on this double; drops otherwise.
     fn socketSendBytes(self, socket: Int, body: [U8]): ();
 
-    /// No-op; pings are not recorded in `sent()`.
-    fn socketPing(self, socket: Int): () {
-        ()
-    }
+    /// Enqueues a ping frame on wire-backed sockets; no-op otherwise.
+    fn socketPing(self, socket: Int): ();
 
     /// Marks `socket` closed and records `code` for any attached `TestWebSocketClient`.
     fn socketClose(self, socket: Int, code: Int, reason: Str): ();
@@ -720,6 +719,35 @@ impl TestSockets {
     export fn dialling(self, messages: [Message]): TestWebSocketClient {
         TestWebSocketClient(socketsDialling(self.0, messages))
     }
+
+    /// Creates a `TestWebSocketClient` backed by the production `Role::Client` frame parser.
+    export fn diallingWire(self, steps: [WireStep]): TestWebSocketClient {
+        TestWebSocketClient(socketsDiallingWire(self.0, steps))
+    }
+
+    /// Returns raw framed bytes written by the parser and application (masked frames, pongs, closes).
+    export fn writtenBytes(self, socket: Socket): [U8] {
+        socketsWrittenBytes(self.0, socket.0)
+    }
+}
+
+derive Equal, Show for WireError;
+/// Transport error injected by `WireStep.Fail`.
+export enum WireError {
+    ConnectionReset,
+    BrokenPipe,
+    TimedOut,
+    Other(Str),
+}
+
+/// Scripted step for an in-memory WebSocket wire double.
+export enum WireStep {
+    /// Deliver these bytes from `Read::read` (retaining any tail not consumed by a short read).
+    Chunk([U8]),
+    /// Return a transport error from `Read::read`.
+    Fail(WireError),
+    /// Return 0 bytes (clean EOF) without a close frame.
+    Eof,
 }
 
 // Flat transport record for one sent frame returned from the runner.
@@ -786,6 +814,107 @@ impl WebSocketClient for TestWebSocketClient {
 
 // Creates a scripted WebSocket client attached to a TestSockets handle.
 fn socketsDialling(handle: I64, messages: [Message]): I64;
+
+// Creates a wire-backed WebSocket client attached to a TestSockets handle.
+fn socketsDiallingWire(handle: I64, steps: [WireStep]): I64;
+
+// Returns raw framed bytes written on a wire-backed socket.
+fn socketsWrittenBytes(handle: I64, socket: Int): [U8];
+
+// Returns a new TestWebSocketClient handle with a deterministic client mask seed.
+fn clientMaskSeed(handle: I64, seed: Int): I64;
+
+impl TestWebSocketClient {
+    /// Seeds client frame masking keys for byte-exact `writtenBytes` replay.
+    export fn maskSeed(self, seed: Int): TestWebSocketClient {
+        TestWebSocketClient(clientMaskSeed(self.0, seed))
+    }
+}
+
+// --- Listen -------------------------------------------------------------------
+
+/// In-memory `Listen` double paired with a `TestSockets` for server WebSocket framing tests.
+export struct TestListen(I64);
+
+impl Listen for TestListen {
+    fn listenBind(
+        self,
+        address: Str,
+        port: Int,
+        plan: [Serve],
+        requestLimit: Int,
+        idleTimeoutMilliseconds: Int,
+    ): Result<Listener, ServeError> {
+        let _address = address;
+        let _limit = requestLimit;
+        let _idle = idleTimeoutMilliseconds;
+        listenWireBind(self.0, port, plan)
+    }
+
+    fn listenAccept(self, handle: Int): Result<Int, ServeError> {
+        listenWireAccept(self.0, handle)
+    }
+
+    fn listenRequest(self, connection: Int): Result<Request, ServeError> {
+        listenWireRequest(self.0, connection)
+    }
+
+    fn listenRespond(
+        self,
+        connection: Int,
+        status: Int,
+        headers: [Header],
+        body: [U8],
+    ): Result<(), ServeError> {
+        let _status = status;
+        let _headers = headers;
+        let _body = body;
+        listenWireRespond(self.0, connection)
+    }
+
+    fn listenClose(self, handle: Int): () {
+        listenWireClose(self.0, handle)
+    }
+
+    fn listenUpgrade(self, connection: Int): Result<Int, ServeError> {
+        listenWireUpgrade(self.0, connection)
+    }
+
+    fn listenReceive(self, socket: Int): Result<Received, ServeError> {
+        listenWireReceive(self.0, socket)
+    }
+}
+
+/// Creates a `TestListen` double paired with `ctx` (`TestSockets`) for in-memory server WebSocket tests.
+export fn listen(ctx: TestSockets): TestListen {
+    TestListen(listenNew(ctx.0))
+}
+
+impl TestListen {
+    /// Queues one upgraded `Role::Server` WebSocket connection at `path` backed by `steps`.
+    export fn acceptingWire(self, path: Str, steps: [WireStep]): TestListen {
+        TestListen(listenAcceptingWire(self.0, path, steps))
+    }
+}
+
+// TestListen runtime intrinsics.
+fn listenNew(sockets: I64): I64;
+
+fn listenAcceptingWire(handle: I64, path: Str, steps: [WireStep]): I64;
+
+fn listenWireBind(handle: I64, port: Int, plan: [Serve]): Result<Listener, ServeError>;
+
+fn listenWireAccept(handle: I64, listener: Int): Result<Int, ServeError>;
+
+fn listenWireRequest(handle: I64, connection: Int): Result<Request, ServeError>;
+
+fn listenWireRespond(handle: I64, connection: Int): Result<(), ServeError>;
+
+fn listenWireClose(handle: I64, listener: Int): ();
+
+fn listenWireUpgrade(handle: I64, connection: Int): Result<Int, ServeError>;
+
+fn listenWireReceive(handle: I64, socket: Int): Result<Received, ServeError>;
 
 derive Equal, Show for FsCall;
 // --- The call log -------------------------------------------------------------
