@@ -3869,8 +3869,9 @@ pub extern "C" fn buri_rt_tasks_timer_stop(handle: i64) {
 // Deterministic single-threaded cooperative test scheduler (`TestTasks.interleaved`)
 // ---------------------------------------------------------------------------
 
+pub use crate::testing::PointKind;
 use crate::testing::{
-    ActivePoint, PickerClosure, PointKind, ScheduleEntry, format_schedule, tasks_check_fault,
+    ActivePoint, PickerClosure, ScheduleEntry, format_schedule, tasks_check_fault,
     tasks_finish_interleaved, tasks_interleaved_config, tasks_note_completed, with_active_point,
 };
 use std::sync::atomic::AtomicPtr;
@@ -3893,7 +3894,7 @@ fn set_active_det_ptr(ptr: *mut DetScheduler) {
 /// Whether a deterministic cooperative scheduler is active on this thread
 /// (and not currently inside a `TestTasks.choose` picker callback).
 #[inline(never)]
-pub(crate) fn det_is_active() -> bool {
+pub fn det_is_active() -> bool {
     let ptr = active_det_ptr();
     if ptr.is_null() {
         return false;
@@ -4380,7 +4381,7 @@ impl DetScheduler {
 }
 
 /// Cooperative yield from a running `DetTask` back to the active `DetScheduler`.
-pub(crate) fn det_yield_point(kind: PointKind) {
+pub fn det_yield_point(kind: PointKind) {
     let ptr = active_det_ptr();
     if ptr.is_null() {
         return;

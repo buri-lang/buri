@@ -2366,6 +2366,7 @@ pub unsafe extern "C" fn buri_rt_host_testing_test_sockets_socket_send_bytes(
 /// `TestSockets::socketPing` — forwards to a wire-backed socket; no-op otherwise.
 #[unsafe(no_mangle)]
 pub extern "C" fn buri_rt_host_testing_test_sockets_socket_ping(handle: i64, socket: i64) {
+    let _fx = EffectGuard::enter("socketPing");
     if let Some(wire) = wire_of(handle, socket) {
         wire.ping();
     }
@@ -4994,7 +4995,7 @@ pub unsafe extern "C" fn buri_rt_host_testing_test_tasks_seed(
 
 /// Kind of cooperative scheduling point in an interleaved test run.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub(crate) enum PointKind {
+pub enum PointKind {
     TaskStart,
     TaskExit,
     Checkpoint(String),

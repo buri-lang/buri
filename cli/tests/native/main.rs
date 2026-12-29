@@ -931,3 +931,6 @@ mod deterministic_scheduler;
 // Actor contention points under `TestTasks.interleaved()`.
 #[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
 mod actor_contention;
+// Combined `#4` + `#5` + `#6` integration and nested scheduler edge cases.
+#[cfg(any(feature = "backend-llvm", feature = "backend-stencil"))]
+mod deterministic_integration;
