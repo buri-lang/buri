@@ -152,7 +152,7 @@ fn verify_items(
             extract::verify_fn(checked, fid, body, &cycles);
         if fn_diags.is_empty() {
             if let Some(c) = cache {
-                c.store(checked, fid, body, &cycles, &unfolded);
+                c.store(checked, fid, body, &cycles, &unfolded, &fn_obligations);
             }
         }
         Some((fid, (vf, fn_diags, fn_obligations)))
