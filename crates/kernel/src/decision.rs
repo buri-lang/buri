@@ -85,7 +85,11 @@ fn has_any_before(heads: &[DecisionHead], index: usize, limit: usize) -> bool {
             None => false,
             Some(&head) => match head {
                 DecisionHead::Any => true,
-                _ => has_any_before(heads, index.saturating_add(1), limit),
+                DecisionHead::Tag(_)
+                | DecisionHead::Int(..)
+                | DecisionHead::Char(_)
+                | DecisionHead::Boolean(_)
+                | DecisionHead::Opaque(_) => has_any_before(heads, index.saturating_add(1), limit),
             },
         },
     }

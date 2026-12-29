@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![deny(clippy::wildcard_enum_match_arm)]
 
 //! Pure, zero-dependency verification kernels extracted to Lean 4 via Hax.
 

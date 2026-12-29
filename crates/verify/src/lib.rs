@@ -1,3 +1,5 @@
+#![deny(clippy::wildcard_enum_match_arm)]
+
 //! Static contract verifier and certificate checker for Buri.
 //!
 //! Runs polymorphically over [`Checked`](buri_semantics::compiler::semantics::resolve::Checked)

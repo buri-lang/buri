@@ -134,7 +134,12 @@ pub fn prim_binop_result(op: PrimBinOp, operand: PrimType) -> Option<PrimType> {
         PrimBinOp::Eq | PrimBinOp::Ne => Some(PrimType::Boolean),
         PrimBinOp::Lt | PrimBinOp::Le | PrimBinOp::Gt | PrimBinOp::Ge => match operand {
             PrimType::Template => None,
-            _ => Some(PrimType::Boolean),
+            PrimType::Boolean
+            | PrimType::Int(_)
+            | PrimType::F32
+            | PrimType::F64
+            | PrimType::Char
+            | PrimType::Str => Some(PrimType::Boolean),
         },
     }
 }
@@ -152,7 +157,12 @@ pub fn prim_unop_result(op: PrimUnOp, operand: PrimType) -> Option<PrimType> {
         },
         PrimUnOp::Not => match operand {
             PrimType::Boolean => Some(PrimType::Boolean),
-            _ => None,
+            PrimType::Int(_)
+            | PrimType::F32
+            | PrimType::F64
+            | PrimType::Char
+            | PrimType::Str
+            | PrimType::Template => None,
         },
     }
 }
@@ -504,7 +514,14 @@ pub fn check_core_expr(
                                 false => false,
                                 true => int_fits_kind(*low, *high, *negative, *kind),
                             },
-                            _ => false,
+                            CoreTyNode::Unit
+                            | CoreTyNode::Prim(_)
+                            | CoreTyNode::Array(_)
+                            | CoreTyNode::Tuple(_)
+                            | CoreTyNode::FnTy { .. }
+                            | CoreTyNode::Nominal(_)
+                            | CoreTyNode::Ctx(_)
+                            | CoreTyNode::Param(_) => false,
                         },
                         CoreExprNode::Local(local_idx) => match locals.get(*local_idx) {
                             Some(&local_ty) => local_ty == expected_ty,
@@ -527,7 +544,13 @@ pub fn check_core_expr(
                                     ),
                                 }
                             }
-                            _ => false,
+                            CoreTyNode::Unit
+                            | CoreTyNode::Prim(_)
+                            | CoreTyNode::Array(_)
+                            | CoreTyNode::FnTy { .. }
+                            | CoreTyNode::Nominal(_)
+                            | CoreTyNode::Ctx(_)
+                            | CoreTyNode::Param(_) => false,
                         },
                         CoreExprNode::TupleIndex { base, index } => match expr_pool.get(*base) {
                             None => false,
@@ -672,7 +695,13 @@ pub fn check_core_expr(
                                             },
                                         }
                                     }
-                                    _ => false,
+                                    CoreTyNode::Unit
+                                    | CoreTyNode::Array(_)
+                                    | CoreTyNode::Tuple(_)
+                                    | CoreTyNode::FnTy { .. }
+                                    | CoreTyNode::Nominal(_)
+                                    | CoreTyNode::Ctx(_)
+                                    | CoreTyNode::Param(_) => false,
                                 },
                             }
                         }
@@ -708,7 +737,13 @@ pub fn check_core_expr(
                                             },
                                         }
                                     }
-                                    _ => false,
+                                    CoreTyNode::Unit
+                                    | CoreTyNode::Array(_)
+                                    | CoreTyNode::Tuple(_)
+                                    | CoreTyNode::FnTy { .. }
+                                    | CoreTyNode::Nominal(_)
+                                    | CoreTyNode::Ctx(_)
+                                    | CoreTyNode::Param(_) => false,
                                 },
                             }
                         }
@@ -752,7 +787,13 @@ pub fn check_core_expr(
                                     },
                                 }
                             }
-                            _ => false,
+                            CoreTyNode::Unit
+                            | CoreTyNode::Prim(_)
+                            | CoreTyNode::Array(_)
+                            | CoreTyNode::Tuple(_)
+                            | CoreTyNode::Nominal(_)
+                            | CoreTyNode::Ctx(_)
+                            | CoreTyNode::Param(_) => false,
                         },
                         CoreExprNode::CallValue { callee, arg } => match expr_pool.get(*callee) {
                             None => false,

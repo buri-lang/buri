@@ -10487,3 +10487,51 @@ export fn bump<C: Allocator>(ctx: C, state: Store): Store {
         "mutating Lean theorem proposition must produce a distinct receipt, got: {after:?}"
     );
 }
+
+#[test]
+fn verify_executability_classifies_and_or_with_forall_as_proof_only() {
+    let s = Scratch::new("verify-exec-and-or-forall");
+    s.write("lib/m/BUILD.buri", "library {}\n");
+    s.write(
+        "lib/m/lib.buri",
+        r#"export fn andForall(xs: [Int]): Int
+    requires (forall (i: Int) (0 <= i && i < xs.length() => xs.at(i) >= 0))
+    ensures and_proof_only (xs.length() >= 0 && forall (i: Int) (0 <= i && i < xs.length() => xs.at(i) >= 0))
+    ensures and_exec (xs.length() >= 0 && xs.length() + 1 >= 1)
+    ensures or_proof_only (xs.length() < 0 || forall (i: Int) (0 <= i && i < xs.length() => xs.at(i) >= 0))
+    ensures or_exec (xs.length() < 0 || xs.length() >= 0)
+{
+    0
+}
+"#,
+    );
+    let out = s.buri(&["verify", "--json", "//lib/m"]);
+    assert!(
+        out.status.success(),
+        "expected verify --json to succeed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let has = |label: &str, exec: &str| {
+        stdout
+            .split('{')
+            .any(|obj| obj.contains(&format!("::{label}\"")) && obj.contains(exec))
+    };
+    assert!(
+        has("and_proof_only", "\"executability\":\"proof_only\""),
+        "expected `&&` containing `forall` to be proof_only, got:\n{stdout}"
+    );
+    assert!(
+        has("and_exec", "\"executability\":\"executable\""),
+        "expected pure `&&` to be executable, got:\n{stdout}"
+    );
+    assert!(
+        has("or_proof_only", "\"executability\":\"proof_only\""),
+        "expected `||` containing `forall` to be proof_only, got:\n{stdout}"
+    );
+    assert!(
+        has("or_exec", "\"executability\":\"executable\""),
+        "expected pure `||` to be executable, got:\n{stdout}"
+    );
+}

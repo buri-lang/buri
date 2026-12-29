@@ -280,7 +280,9 @@ fn check_d(env: &[Fact], proof: &Proof, depth: usize) -> Option<Fact> {
         Proof::Refl(t) => Some(Fact::Eq(t.clone(), t.clone())),
         Proof::Sym(p) => match check_d(env, p, next)? {
             Fact::Eq(a, b) => Some(Fact::Eq(b, a)),
-            _ => None,
+            Fact::Ne(..) | Fact::Le(..) | Fact::Lt(..) | Fact::BoolTrue(_) | Fact::BoolFalse(_) => {
+                None
+            }
         },
         Proof::TransEq(p1, p2) => match (check_d(env, p1, next)?, check_d(env, p2, next)?) {
             (Fact::Eq(a, b1), Fact::Eq(b2, c)) => (b1 == b2).then_some(Fact::Eq(a, c)),
@@ -295,36 +297,55 @@ fn check_d(env: &[Fact], proof: &Proof, depth: usize) -> Option<Fact> {
                         lhs.push(a);
                         rhs.push(b);
                     }
-                    _ => return None,
+                    Fact::Ne(..)
+                    | Fact::Le(..)
+                    | Fact::Lt(..)
+                    | Fact::BoolTrue(_)
+                    | Fact::BoolFalse(_) => return None,
                 }
             }
             Some(Fact::Eq(Term::App(*fn_id, lhs), Term::App(*fn_id, rhs)))
         }
         Proof::Subst { eq, target } => match check_d(env, eq, next)? {
             Fact::Eq(lhs, rhs) => check_d(env, target, next)?.subst_d(&lhs, &rhs, next),
-            _ => None,
+            Fact::Ne(..) | Fact::Le(..) | Fact::Lt(..) | Fact::BoolTrue(_) | Fact::BoolFalse(_) => {
+                None
+            }
         },
         Proof::ConstLe(a, b) => (*a <= *b).then_some(Fact::Le(Term::Const(*a), Term::Const(*b))),
         Proof::ConstNe(a, b) => (*a != *b).then_some(Fact::Ne(Term::Const(*a), Term::Const(*b))),
         Proof::EqToLe(p) => match check_d(env, p, next)? {
             Fact::Eq(a, b) => Some(Fact::Le(a, b)),
-            _ => None,
+            Fact::Ne(..) | Fact::Le(..) | Fact::Lt(..) | Fact::BoolTrue(_) | Fact::BoolFalse(_) => {
+                None
+            }
         },
         Proof::LtToLeSucc(p) => match check_d(env, p, next)? {
             Fact::Lt(a, b) => Some(Fact::Le(Term::add(a, Term::Const(1)), b)),
-            _ => None,
+            Fact::Eq(..) | Fact::Ne(..) | Fact::Le(..) | Fact::BoolTrue(_) | Fact::BoolFalse(_) => {
+                None
+            }
         },
         Proof::LeSuccToLt(p) => match check_d(env, p, next)? {
             Fact::Le(Term::Add(a, one), b) => (*one == Term::Const(1)).then_some(Fact::Lt(*a, b)),
-            _ => None,
+            Fact::Eq(..)
+            | Fact::Ne(..)
+            | Fact::Le(..)
+            | Fact::Lt(..)
+            | Fact::BoolTrue(_)
+            | Fact::BoolFalse(_) => None,
         },
         Proof::LtToLe(p) => match check_d(env, p, next)? {
             Fact::Lt(a, b) => Some(Fact::Le(a, b)),
-            _ => None,
+            Fact::Eq(..) | Fact::Ne(..) | Fact::Le(..) | Fact::BoolTrue(_) | Fact::BoolFalse(_) => {
+                None
+            }
         },
         Proof::LtToNe(p) => match check_d(env, p, next)? {
             Fact::Lt(a, b) => Some(Fact::Ne(a, b)),
-            _ => None,
+            Fact::Eq(..) | Fact::Ne(..) | Fact::Le(..) | Fact::BoolTrue(_) | Fact::BoolFalse(_) => {
+                None
+            }
         },
         Proof::LeNeToLt(p_le, p_ne) => {
             match (check_d(env, p_le, next)?, check_d(env, p_ne, next)?) {
@@ -336,7 +357,9 @@ fn check_d(env: &[Fact], proof: &Proof, depth: usize) -> Option<Fact> {
         }
         Proof::NeSym(p) => match check_d(env, p, next)? {
             Fact::Ne(a, b) => Some(Fact::Ne(b, a)),
-            _ => None,
+            Fact::Eq(..) | Fact::Le(..) | Fact::Lt(..) | Fact::BoolTrue(_) | Fact::BoolFalse(_) => {
+                None
+            }
         },
         Proof::TransLe(p1, p2) => match (check_d(env, p1, next)?, check_d(env, p2, next)?) {
             (Fact::Le(a, b1), Fact::Le(b2, c)) => (b1 == b2).then_some(Fact::Le(a, c)),
@@ -360,7 +383,11 @@ fn check_d(env: &[Fact], proof: &Proof, depth: usize) -> Option<Fact> {
                     Term::mul(Term::Const(*k), a),
                     Term::mul(Term::Const(*k), b),
                 )),
-                _ => None,
+                Fact::Eq(..)
+                | Fact::Ne(..)
+                | Fact::Lt(..)
+                | Fact::BoolTrue(_)
+                | Fact::BoolFalse(_) => None,
             })
             .flatten(),
         Proof::MulNonNegBounds {
@@ -410,7 +437,9 @@ fn check_d(env: &[Fact], proof: &Proof, depth: usize) -> Option<Fact> {
         }
         Proof::ContradictionLt { p, goal } => match check_d(env, p, next)? {
             Fact::Lt(a, b) => (a == b).then(|| goal.clone()),
-            _ => None,
+            Fact::Eq(..) | Fact::Ne(..) | Fact::Le(..) | Fact::BoolTrue(_) | Fact::BoolFalse(_) => {
+                None
+            }
         },
         Proof::ContradictionEqNe { p_eq, p_ne, goal } => {
             match (check_d(env, p_eq, next)?, check_d(env, p_ne, next)?) {

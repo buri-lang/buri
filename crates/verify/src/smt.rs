@@ -60,7 +60,7 @@ fn term_to_affine(t: &Term) -> Option<(BTreeMap<Term, i128>, i128)> {
                 Some((m, 0))
             }
         }
-        _ => {
+        Term::Var(_) | Term::TDiv(..) | Term::App(..) => {
             let mut m = BTreeMap::new();
             m.insert(t.clone(), 1);
             Some((m, 0))
@@ -100,7 +100,7 @@ fn fact_to_rows(fact: &Fact, proof: Proof, out: &mut Vec<LinRow>) {
                 Proof::EqToLe(Box::new(Proof::Sym(Box::new(proof)))),
             ));
         }
-        _ => {}
+        Fact::Ne(..) | Fact::BoolTrue(_) | Fact::BoolFalse(_) => {}
     }
 }
 
@@ -218,7 +218,7 @@ pub fn prove_linear(env: &[Fact], goal: &Fact) -> Option<Proof> {
             let p_lt = Proof::LeSuccToLt(Box::new(p_le));
             cert::check_goal(env, &p_lt, goal).then_some(p_lt)
         }
-        _ => None,
+        Fact::Ne(..) | Fact::BoolTrue(_) | Fact::BoolFalse(_) => None,
     }
 }
 
@@ -600,7 +600,8 @@ fn search_branch_model(env: &[Fact], neg_goal: &[Fact]) -> Option<HashMap<Term, 
                 *he = (*he).min(0);
                 hints.entry(t.clone()).or_default().push(0);
             }
-            _ => {}
+            Fact::Ne(..) | Fact::Le(..) | Fact::Lt(..) | Fact::BoolTrue(_) | Fact::BoolFalse(_) => {
+            }
         }
     }
 

@@ -186,7 +186,9 @@ pub(crate) fn collect_callees(expr: &Expr, out: &mut HashSet<FnId>) {
         ExprKind::Unary { arg, .. }
         | ExprKind::Field { base: arg, .. }
         | ExprKind::TupleIndex { base: arg, .. }
-        | ExprKind::Try { base: arg, .. } => collect_callees(arg, out),
+        | ExprKind::Try { base: arg, .. }
+        | ExprKind::CtxGet { base: arg, .. }
+        | ExprKind::Old(arg) => collect_callees(arg, out),
         ExprKind::And { lhs, rhs } | ExprKind::Or { lhs, rhs } => {
             collect_callees(lhs, out);
             collect_callees(rhs, out);
@@ -232,7 +234,25 @@ pub(crate) fn collect_callees(expr: &Expr, out: &mut HashSet<FnId>) {
                 collect_callees(e, out);
             }
         }
-        _ => {}
+        ExprKind::CtxCall { ctor, .. } => {
+            out.insert(*ctor);
+        }
+        ExprKind::Int(..)
+        | ExprKind::Float(_)
+        | ExprKind::Str(_)
+        | ExprKind::Char(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Unit
+        | ExprKind::Local(_)
+        | ExprKind::Const(_)
+        | ExprKind::FnRef(_)
+        | ExprKind::FuncRef(_)
+        | ExprKind::CallFunc { .. }
+        | ExprKind::Forall(_)
+        | ExprKind::Loop { .. }
+        | ExprKind::Continue { .. }
+        | ExprKind::Closure { .. }
+        | ExprKind::Error => {}
     }
 }
 
