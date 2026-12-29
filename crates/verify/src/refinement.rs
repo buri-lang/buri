@@ -10,7 +10,7 @@
 //!
 //! Every discharged atomic obligation is validated by [`cert::check_goal`] via [`State::prove`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use buri_diagnostics::diagnostics::{Diagnostic, Span};
 use buri_semantics::compiler::semantics::resolve::Checked;
@@ -21,7 +21,7 @@ use buri_semantics::compiler::semantics::types::{
 
 use crate::cert::{Fact, Term};
 use crate::domain::State;
-use crate::extract::cmp_fact;
+use crate::extract::{cmp_fact, has_structural_equality};
 
 const MAX_PATHS: usize = 64;
 const MAX_INLINE_DEPTH: usize = 8;
@@ -38,6 +38,10 @@ enum SymKey {
     EnumVariant(TyConId, u32),
     StructCtor(TyConId),
     Mod,
+    StrLit(String),
+    CharLit(char),
+    FloatLit(u64),
+    UnitLit,
 }
 
 #[derive(Clone, Debug)]
@@ -59,10 +63,6 @@ struct RefState {
     tuple_defs: HashMap<Term, Vec<Term>>,
     struct_defs: HashMap<Term, (TyConId, Vec<Term>)>,
     enum_defs: HashMap<Term, (TyConId, u32, Vec<Term>)>,
-}
-
-fn extend_capped<T>(dst: &mut Vec<T>, src: impl IntoIterator<Item = T>) {
-    dst.extend(src.into_iter().take(MAX_PATHS.saturating_sub(dst.len())));
 }
 
 impl RefState {
@@ -110,26 +110,47 @@ impl RefState {
 
 struct RefinementVerifier<'a> {
     checked: &'a Checked,
+    refinement_name: &'a str,
     project: &'a typed::RefinementProject,
     project_local: Option<LocalId>,
     app_ids: HashMap<SymKey, u32>,
     next_app: u32,
     next_var: u32,
+    truncated: bool,
+    precondition_diags: Vec<Diagnostic>,
+    failed_requires: HashSet<(Span, FnId)>,
+    failed_invariants: HashSet<(Span, TyConId)>,
 }
 
 impl<'a> RefinementVerifier<'a> {
     fn new(
         checked: &'a Checked,
+        refinement_name: &'a str,
         project: &'a typed::RefinementProject,
         project_local: Option<LocalId>,
     ) -> Self {
         Self {
             checked,
+            refinement_name,
             project,
             project_local,
             app_ids: HashMap::new(),
             next_app: 1,
             next_var: 1,
+            truncated: false,
+            precondition_diags: Vec::new(),
+            failed_requires: HashSet::new(),
+            failed_invariants: HashSet::new(),
+        }
+    }
+
+    fn extend_capped<T>(&mut self, dst: &mut Vec<T>, src: impl IntoIterator<Item = T>) {
+        for item in src {
+            if dst.len() >= MAX_PATHS {
+                self.truncated = true;
+                break;
+            }
+            dst.push(item);
         }
     }
 
@@ -209,26 +230,34 @@ impl<'a> RefinementVerifier<'a> {
             || matches!(ty.kind(), TyKind::Con(c, _) if matches!(self.checked.tables.tycon(*c).def, TyDef::Prim(Prim::Str)))
     }
 
-    fn assume_type_facts(&mut self, ty: &Ty, val: &Term, st: &mut RefState, depth: usize) {
+    fn assume_type_facts(
+        &mut self,
+        ty: &Ty,
+        val: &Term,
+        mut st: RefState,
+        depth: usize,
+    ) -> Vec<RefState> {
         if depth == 0 {
-            return;
+            return vec![st];
         }
         if self.is_list_or_str(ty) {
             let len = self.len_of(val);
             st.state.assume(Fact::Le(Term::Const(0), len));
-            return;
+            return vec![st];
         }
         if let Some(con) = self.struct_con_of(ty) {
-            // Assume struct invariants.
+            let mut states = vec![st];
+            // Assume struct invariants across all feasible disjunctive branches.
             if let Some(invs) = self.checked.struct_invariants.get(&con).cloned() {
                 let mut sub = HashMap::new();
                 sub.insert(invs.self_local, val.clone());
                 for c in &invs.clauses {
-                    *st = self
-                        .assume_bool(&c.expr, true, &sub, st.clone(), 0)
-                        .into_iter()
-                        .next()
-                        .unwrap_or_else(|| st.clone());
+                    let mut next = Vec::new();
+                    for s in states {
+                        let assumed = self.assume_bool(&c.expr, true, &sub, s, 0);
+                        self.extend_capped(&mut next, assumed);
+                    }
+                    states = next;
                 }
             }
             // Assume type facts (e.g. non-negative list lengths) for struct fields.
@@ -242,7 +271,43 @@ impl<'a> RefinementVerifier<'a> {
                 .collect();
             for (i, fty) in field_tys.into_iter().enumerate() {
                 let ft = self.app(SymKey::Field(con, FieldId::declared(i)), vec![val.clone()]);
-                self.assume_type_facts(&fty, &ft, st, depth.saturating_sub(1));
+                let mut next = Vec::new();
+                for s in states {
+                    let f_states = self.assume_type_facts(&fty, &ft, s, depth.saturating_sub(1));
+                    self.extend_capped(&mut next, f_states);
+                }
+                states = next;
+            }
+            return states;
+        }
+        vec![st]
+    }
+
+    fn check_struct_invariants(
+        &mut self,
+        con: TyConId,
+        val: &Term,
+        span: Span,
+        st: &RefState,
+        depth: usize,
+    ) {
+        let Some(invs) = self.checked.struct_invariants.get(&con).cloned() else {
+            return;
+        };
+        let mut sub = HashMap::new();
+        sub.insert(invs.self_local, val.clone());
+        for clause in &invs.clauses {
+            if !self.prove_bool_expr(&clause.expr, &sub, st.clone(), depth.saturating_add(1))
+                && self.failed_invariants.insert((span, con))
+            {
+                let sname = &self.checked.tables.tycon(con).name;
+                self.precondition_diags.push(fail_diag(
+                    span,
+                    format!(
+                        "refinement `{}`: invariant of `{sname}`",
+                        self.refinement_name
+                    ),
+                ));
             }
         }
     }
@@ -260,6 +325,24 @@ impl<'a> RefinementVerifier<'a> {
                 vec![(st, Term::Const(int_lit_i128(m.get(), *neg)))]
             }
             ExprKind::Bool(b) => vec![(st, Term::Const(i128::from(*b)))],
+            ExprKind::Str(s) => {
+                let t = self.app(SymKey::StrLit(s.as_str().to_string()), vec![]);
+                let len = self.len_of(&t);
+                let mut s1 = st;
+                s1.state
+                    .assume(Fact::Eq(len, Term::Const(s.as_str().len() as i128)));
+                vec![(s1, t)]
+            }
+            ExprKind::Char(c) => vec![(st, self.app(SymKey::CharLit(*c), vec![]))],
+            ExprKind::Float(f) => {
+                let bits = if *f == 0.0 {
+                    0.0f64.to_bits()
+                } else {
+                    f.to_bits()
+                };
+                vec![(st, self.app(SymKey::FloatLit(bits), vec![]))]
+            }
+            ExprKind::Unit => vec![(st, self.app(SymKey::UnitLit, vec![]))],
             ExprKind::Local(l) => {
                 let t = subst.get(l).cloned().unwrap_or_else(|| self.fresh_var());
                 vec![(st, t)]
@@ -269,7 +352,8 @@ impl<'a> RefinementVerifier<'a> {
                 for s in stmts {
                     let mut next = Vec::new();
                     for (cur_st, cur_sub) in states {
-                        extend_capped(&mut next, self.eval_stmt(s, cur_sub, cur_st, depth));
+                        let res = self.eval_stmt(s, cur_sub, cur_st, depth);
+                        self.extend_capped(&mut next, res);
                     }
                     states = next;
                 }
@@ -277,11 +361,12 @@ impl<'a> RefinementVerifier<'a> {
                 for (cur_st, cur_sub) in states {
                     match tail {
                         Some(t) => {
-                            extend_capped(&mut out, self.eval_expr(t, &cur_sub, cur_st, depth))
+                            let res = self.eval_expr(t, &cur_sub, cur_st, depth);
+                            self.extend_capped(&mut out, res);
                         }
                         None => {
                             let v = self.fresh_var();
-                            extend_capped(&mut out, std::iter::once((cur_st, v)));
+                            self.extend_capped(&mut out, std::iter::once((cur_st, v)));
                         }
                     }
                 }
@@ -290,10 +375,12 @@ impl<'a> RefinementVerifier<'a> {
             ExprKind::If { cond, then, else_ } => {
                 let mut out = Vec::new();
                 for s_then in self.assume_bool(cond, true, subst, st.clone(), depth) {
-                    extend_capped(&mut out, self.eval_expr(then, subst, s_then, depth));
+                    let res = self.eval_expr(then, subst, s_then, depth);
+                    self.extend_capped(&mut out, res);
                 }
                 for s_else in self.assume_bool(cond, false, subst, st, depth) {
-                    extend_capped(&mut out, self.eval_expr(else_, subst, s_else, depth));
+                    let res = self.eval_expr(else_, subst, s_else, depth);
+                    self.extend_capped(&mut out, res);
                 }
                 out
             }
@@ -301,17 +388,17 @@ impl<'a> RefinementVerifier<'a> {
                 let mut out = Vec::new();
                 for (s0, scrut_t) in self.eval_expr(scrutinee, subst, st, depth) {
                     for arm in arms {
-                        let mut arm_st = s0.clone();
-                        let mut arm_sub = subst.clone();
-                        if !self.assume_pattern(&arm.pattern, &scrut_t, &mut arm_sub, &mut arm_st) {
-                            continue;
-                        }
-                        let guarded = match &arm.guard {
-                            Some(g) => self.assume_bool(g, true, &arm_sub, arm_st, depth),
-                            None => vec![arm_st],
-                        };
-                        for gs in guarded {
-                            extend_capped(&mut out, self.eval_expr(&arm.body, &arm_sub, gs, depth));
+                        for (arm_st, arm_sub) in
+                            self.assume_pattern(&arm.pattern, &scrut_t, subst.clone(), s0.clone())
+                        {
+                            let guarded = match &arm.guard {
+                                Some(g) => self.assume_bool(g, true, &arm_sub, arm_st, depth),
+                                None => vec![arm_st],
+                            };
+                            for gs in guarded {
+                                let res = self.eval_expr(&arm.body, &arm_sub, gs, depth);
+                                self.extend_capped(&mut out, res);
+                            }
                         }
                     }
                 }
@@ -334,7 +421,7 @@ impl<'a> RefinementVerifier<'a> {
                         } else {
                             self.fresh_var()
                         };
-                        extend_capped(&mut out, std::iter::once((s2, t)));
+                        self.extend_capped(&mut out, std::iter::once((s2, t)));
                     }
                 }
                 out
@@ -362,6 +449,7 @@ impl<'a> RefinementVerifier<'a> {
                         s1.state.assume(Fact::Eq(proj, ft.clone()));
                     }
                     s1.struct_defs.insert(val.clone(), (*con, fterms));
+                    self.check_struct_invariants(*con, &val, expr.span, &s1, depth);
                     out.push((s1, val));
                 }
                 out
@@ -392,6 +480,7 @@ impl<'a> RefinementVerifier<'a> {
                             s1.state.assume(Fact::Eq(proj, ft.clone()));
                         }
                         s1.struct_defs.insert(val.clone(), (*con, fterms));
+                        self.check_struct_invariants(*con, &val, expr.span, &s1, depth);
                         out.push((s1, val));
                     }
                 }
@@ -466,7 +555,8 @@ impl<'a> RefinementVerifier<'a> {
                 if matches!(&callee.kind, ExprKind::Local(l) if Some(*l) == self.project_local) {
                     let mut out = Vec::new();
                     for (s1, arg_terms) in self.eval_expr_list(args, subst, st, depth) {
-                        extend_capped(&mut out, self.eval_project_with_args(&arg_terms, s1, depth));
+                        let res = self.eval_project_with_args(&arg_terms, s1, depth);
+                        self.extend_capped(&mut out, res);
                     }
                     return out;
                 }
@@ -476,10 +566,9 @@ impl<'a> RefinementVerifier<'a> {
                 let callee = func.id;
                 let mut out = Vec::new();
                 for (s1, arg_terms) in self.eval_expr_list(args, subst, st, depth) {
-                    extend_capped(
-                        &mut out,
-                        self.eval_call_fn(callee, &func.targs, &arg_terms, s1, depth),
-                    );
+                    let res =
+                        self.eval_call_fn(callee, &func.targs, &arg_terms, expr.span, s1, depth);
+                    self.extend_capped(&mut out, res);
                 }
                 out
             }
@@ -498,15 +587,16 @@ impl<'a> RefinementVerifier<'a> {
         for e in exprs {
             let mut next = Vec::new();
             for (cur_st, cur_vals) in acc {
-                let paths = self
+                let paths: Vec<_> = self
                     .eval_expr(e, subst, cur_st, depth)
                     .into_iter()
                     .map(|(s1, v)| {
                         let mut vs = cur_vals.clone();
                         vs.push(v);
                         (s1, vs)
-                    });
-                extend_capped(&mut next, paths);
+                    })
+                    .collect();
+                self.extend_capped(&mut next, paths);
             }
             acc = next;
         }
@@ -523,10 +613,9 @@ impl<'a> RefinementVerifier<'a> {
         match stmt {
             Stmt::Let { pattern, value, .. } => {
                 let mut out = Vec::new();
-                for (mut s1, val_t) in self.eval_expr(value, &subst, st, depth) {
-                    let mut sub1 = subst.clone();
-                    self.assume_pattern(pattern, &val_t, &mut sub1, &mut s1);
-                    out.push((s1, sub1));
+                for (s1, val_t) in self.eval_expr(value, &subst, st, depth) {
+                    let pat_paths = self.assume_pattern(pattern, &val_t, subst.clone(), s1);
+                    self.extend_capped(&mut out, pat_paths);
                 }
                 out
             }
@@ -579,6 +668,7 @@ impl<'a> RefinementVerifier<'a> {
         callee: FnId,
         targs: &[Ty],
         arg_terms: &[Term],
+        call_span: Span,
         mut st: RefState,
         depth: usize,
     ) -> Vec<(RefState, Term)> {
@@ -599,7 +689,21 @@ impl<'a> RefinementVerifier<'a> {
             }
             (Some("at"), [arr, idx]) => {
                 let len = self.len_of(arr);
-                st.state.assume(Fact::Le(Term::Const(0), len));
+                st.state.assume(Fact::Le(Term::Const(0), len.clone()));
+                let in_bounds = st
+                    .state
+                    .prove(&Fact::Le(Term::Const(0), idx.clone()))
+                    .is_some()
+                    && st.state.prove(&Fact::Lt(idx.clone(), len)).is_some();
+                if !in_bounds && self.failed_requires.insert((call_span, callee)) {
+                    self.precondition_diags.push(fail_diag(
+                        call_span,
+                        format!(
+                            "refinement `{}`: list index bounds of `at`",
+                            self.refinement_name
+                        ),
+                    ));
+                }
                 return self.resolve_at(arr, idx, st, MAX_SEQ_DEPTH);
             }
             (Some("get"), [arr, idx]) => {
@@ -723,7 +827,32 @@ impl<'a> RefinementVerifier<'a> {
             _ => {}
         }
 
-        // 2. Inline user function body when available (and within inline budget).
+        // 2. Establish callee `requires` preconditions under the current path
+        //    state before inlining the body or assuming `ensures`.
+        if let Some(fc) = self.checked.fn_contracts.get(&callee).cloned() {
+            if !fc.requires.is_empty() {
+                let mut csub = HashMap::new();
+                for (pl, at) in fc.params.iter().zip(arg_terms.iter()) {
+                    csub.insert(*pl, at.clone());
+                }
+                for req in &fc.requires {
+                    if !self.prove_bool_expr(&req.expr, &csub, st.clone(), depth.saturating_add(1))
+                        && self.failed_requires.insert((call_span, callee))
+                    {
+                        let cname = &self.checked.tables.fn_info(callee).name;
+                        self.precondition_diags.push(fail_diag(
+                            call_span,
+                            format!(
+                                "refinement `{}`: precondition of `{cname}`",
+                                self.refinement_name
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+
+        // 3. Inline user function body when available (and within inline budget).
         if depth < MAX_INLINE_DEPTH {
             if let Some(body) = self.checked.bodies.get(&callee).cloned() {
                 let mut fsub = HashMap::new();
@@ -747,6 +876,7 @@ impl<'a> RefinementVerifier<'a> {
         } else {
             self.fresh_var()
         };
+        let mut states = vec![st];
         if let Some(fc) = self.checked.fn_contracts.get(&callee).cloned() {
             let mut csub = HashMap::new();
             for (pl, at) in fc.params.iter().zip(arg_terms.iter()) {
@@ -756,14 +886,15 @@ impl<'a> RefinementVerifier<'a> {
                 csub.insert(rl, res.clone());
             }
             for ens in &fc.ensures {
-                st = self
-                    .assume_bool(&ens.expr, true, &csub, st.clone(), depth)
-                    .into_iter()
-                    .next()
-                    .unwrap_or(st);
+                let mut next = Vec::new();
+                for s in states {
+                    let assumed = self.assume_bool(&ens.expr, true, &csub, s, depth);
+                    self.extend_capped(&mut next, assumed);
+                }
+                states = next;
             }
         }
-        vec![(st, res)]
+        states.into_iter().map(|s| (s, res.clone())).collect()
     }
 
     /// Resolve `arr.at(idx)` across sequence constructors (`Push`, `PushFront`, `Concat`,
@@ -1013,51 +1144,82 @@ impl<'a> RefinementVerifier<'a> {
         &mut self,
         pat: &typed::Pattern,
         val: &Term,
-        subst: &mut HashMap<LocalId, Term>,
-        st: &mut RefState,
-    ) -> bool {
+        mut subst: HashMap<LocalId, Term>,
+        mut st: RefState,
+    ) -> Vec<(RefState, HashMap<LocalId, Term>)> {
         match &pat.kind {
-            PatKind::Wild => true,
+            PatKind::Wild => vec![(st, subst)],
             PatKind::Bind { local, sub } => {
                 subst.insert(*local, val.clone());
-                self.assume_type_facts(&pat.ty, val, st, 2);
+                let states = self.assume_type_facts(&pat.ty, val, st, 2);
                 match sub {
-                    Some(inner) => self.assume_pattern(inner, val, subst, st),
-                    None => !st.is_unreachable(),
+                    Some(inner) => {
+                        let mut out = Vec::new();
+                        for s in states {
+                            let res = self.assume_pattern(inner, val, subst.clone(), s);
+                            self.extend_capped(&mut out, res);
+                        }
+                        out
+                    }
+                    None => states
+                        .into_iter()
+                        .filter(|s| !s.is_unreachable())
+                        .map(|s| (s, subst.clone()))
+                        .collect(),
                 }
             }
             PatKind::Int(m, neg) => {
                 let v = int_lit_i128(m.get(), *neg);
                 st.state.assume(Fact::Eq(val.clone(), Term::Const(v)));
-                !st.is_unreachable()
+                if st.is_unreachable() {
+                    Vec::new()
+                } else {
+                    vec![(st, subst)]
+                }
             }
             PatKind::Bool(b) => {
                 st.state
                     .assume(Fact::Eq(val.clone(), Term::Const(i128::from(*b))));
-                !st.is_unreachable()
+                if st.is_unreachable() {
+                    Vec::new()
+                } else {
+                    vec![(st, subst)]
+                }
             }
             PatKind::Tuple(elems) => {
+                let mut acc = vec![(st, subst)];
                 for (i, ep) in elems.iter().enumerate() {
-                    let elem_t = st
-                        .lookup_tuple(val)
-                        .and_then(|v| v.get(i).cloned())
-                        .unwrap_or_else(|| {
-                            self.app(SymKey::TupleIndex(i as u32), vec![val.clone()])
-                        });
-                    if !self.assume_pattern(ep, &elem_t, subst, st) {
-                        return false;
+                    let mut next = Vec::new();
+                    for (cur_st, cur_sub) in acc {
+                        let elem_t = cur_st
+                            .lookup_tuple(val)
+                            .and_then(|v| v.get(i).cloned())
+                            .unwrap_or_else(|| {
+                                self.app(SymKey::TupleIndex(i as u32), vec![val.clone()])
+                            });
+                        let res = self.assume_pattern(ep, &elem_t, cur_sub, cur_st);
+                        self.extend_capped(&mut next, res);
                     }
+                    acc = next;
                 }
-                !st.is_unreachable()
+                acc.into_iter()
+                    .filter(|(s, _)| !s.is_unreachable())
+                    .collect()
             }
             PatKind::Struct { con, fields } => {
+                let mut acc = vec![(st, subst)];
                 for f in fields {
-                    let ft = self.resolve_field(*con, f.index, val, st);
-                    if !self.assume_pattern(&f.pattern, &ft, subst, st) {
-                        return false;
+                    let mut next = Vec::new();
+                    for (cur_st, cur_sub) in acc {
+                        let ft = self.resolve_field(*con, f.index, val, &cur_st);
+                        let res = self.assume_pattern(&f.pattern, &ft, cur_sub, cur_st);
+                        self.extend_capped(&mut next, res);
                     }
+                    acc = next;
                 }
-                !st.is_unreachable()
+                acc.into_iter()
+                    .filter(|(s, _)| !s.is_unreachable())
+                    .collect()
             }
             PatKind::Variant {
                 con,
@@ -1067,28 +1229,46 @@ impl<'a> RefinementVerifier<'a> {
                 let vidx = variant.index() as u32;
                 if let Some((_, ev, eargs)) = st.lookup_enum(val) {
                     if ev != vidx {
-                        return false;
+                        return Vec::new();
                     }
+                    let mut acc = vec![(st, subst)];
                     for (f, arg_t) in fields.iter().zip(eargs.iter()) {
-                        if !self.assume_pattern(&f.pattern, arg_t, subst, st) {
-                            return false;
+                        let mut next = Vec::new();
+                        for (cur_st, cur_sub) in acc {
+                            let res = self.assume_pattern(&f.pattern, arg_t, cur_sub, cur_st);
+                            self.extend_capped(&mut next, res);
                         }
+                        acc = next;
                     }
-                    return !st.is_unreachable();
+                    return acc
+                        .into_iter()
+                        .filter(|(s, _)| !s.is_unreachable())
+                        .collect();
                 }
                 let mut payload_terms = Vec::with_capacity(fields.len());
+                let mut acc = vec![(st, subst)];
                 for f in fields {
                     let ft = self.fresh_var();
-                    self.assume_pattern(&f.pattern, &ft, subst, st);
+                    let mut next = Vec::new();
+                    for (cur_st, cur_sub) in acc {
+                        let res = self.assume_pattern(&f.pattern, &ft, cur_sub, cur_st);
+                        self.extend_capped(&mut next, res);
+                    }
+                    acc = next;
                     payload_terms.push(ft);
                 }
                 let ctor = self.app(SymKey::EnumVariant(*con, vidx), payload_terms.clone());
-                st.state.assume(Fact::Eq(val.clone(), ctor));
-                st.enum_defs
-                    .insert(val.clone(), (*con, vidx, payload_terms));
-                !st.is_unreachable()
+                let mut out = Vec::new();
+                for (mut cur_st, cur_sub) in acc {
+                    cur_st.state.assume(Fact::Eq(val.clone(), ctor.clone()));
+                    cur_st
+                        .enum_defs
+                        .insert(val.clone(), (*con, vidx, payload_terms.clone()));
+                    out.push((cur_st, cur_sub));
+                }
+                out
             }
-            _ => !st.is_unreachable(),
+            _ => vec![(st, subst)],
         }
     }
 
@@ -1209,7 +1389,8 @@ impl<'a> RefinementVerifier<'a> {
                 for s in stmts {
                     let mut next = Vec::new();
                     for (cur_st, cur_sub) in states {
-                        extend_capped(&mut next, self.eval_stmt(s, cur_sub, cur_st, depth));
+                        let res = self.eval_stmt(s, cur_sub, cur_st, depth);
+                        self.extend_capped(&mut next, res);
                     }
                     states = next;
                 }
@@ -1261,6 +1442,9 @@ impl<'a> RefinementVerifier<'a> {
             }
             ExprKind::CallTrait { trait_id, args, .. } if *trait_id == TraitId::EQUAL => {
                 args.first().zip(args.get(1)).is_some_and(|(lhs, rhs)| {
+                    if !has_structural_equality(self.checked, lhs.ty) {
+                        return false;
+                    }
                     let l_paths = self.eval_expr(lhs, subst, st, depth);
                     for (s1, lt) in l_paths {
                         let r_paths = self.eval_expr(rhs, subst, s1, depth);
@@ -1330,8 +1514,8 @@ pub fn verify_refinement(checked: &Checked, refinement: &typed::Refinement) -> V
     };
 
     for ob in &refinement.obligations {
-        let mut v = RefinementVerifier::new(checked, project, ob.project_local);
-        let mut init_st = RefState::new();
+        let mut v = RefinementVerifier::new(checked, &refinement.name, project, ob.project_local);
+        let mut base_states = vec![RefState::new()];
         let mut subst: HashMap<LocalId, Term> = HashMap::new();
         let mut param_terms = Vec::with_capacity(ob.params.len());
         for &p in &ob.params {
@@ -1339,14 +1523,19 @@ pub fn verify_refinement(checked: &Checked, refinement: &typed::Refinement) -> V
             param_terms.push(pt.clone());
             subst.insert(p, pt.clone());
             let pty = ob.locals.get(p).ty;
-            v.assume_type_facts(&pty, &pt, &mut init_st, 2);
+            let mut next = Vec::new();
+            for s in base_states {
+                let assumed = v.assume_type_facts(&pty, &pt, s, 2);
+                v.extend_capped(&mut next, assumed);
+            }
+            base_states = next;
         }
 
-        let mut base_states = vec![init_st];
         for req in &ob.requires {
             let mut next = Vec::new();
             for s in base_states {
-                next.extend(v.assume_bool(&req.expr, true, &subst, s, 0));
+                let assumed = v.assume_bool(&req.expr, true, &subst, s, 0);
+                v.extend_capped(&mut next, assumed);
             }
             base_states = next;
         }
@@ -1438,7 +1627,16 @@ pub fn verify_refinement(checked: &Checked, refinement: &typed::Refinement) -> V
                             refinement.name, ob.name
                         ),
                     ));
+                } else if v.truncated {
+                    diags.push(fail_diag(
+                        ob.span,
+                        format!(
+                            "refinement `{}`: {kind_word} `{}` (symbolic path budget of {MAX_PATHS} exceeded; verification incomplete)",
+                            refinement.name, ob.name
+                        ),
+                    ));
                 }
+                diags.extend(v.precondition_diags);
             }
             typed::RefinementObligationKind::InitEnsures { pred }
             | typed::RefinementObligationKind::StepEnsures { pred } => {
@@ -1459,7 +1657,16 @@ pub fn verify_refinement(checked: &Checked, refinement: &typed::Refinement) -> V
                             refinement.name, ob.name
                         ),
                     ));
+                } else if v.truncated {
+                    diags.push(fail_diag(
+                        ob.span,
+                        format!(
+                            "refinement `{}`: {kind_word} `{}` (symbolic path budget of {MAX_PATHS} exceeded; verification incomplete)",
+                            refinement.name, ob.name
+                        ),
+                    ));
                 }
+                diags.extend(v.precondition_diags);
             }
             typed::RefinementObligationKind::Internal {
                 state_param,
@@ -1541,6 +1748,16 @@ pub fn verify_refinement(checked: &Checked, refinement: &typed::Refinement) -> V
                         ),
                     ));
                 }
+                if stutter_ok && progress_ok && v.truncated {
+                    diags.push(fail_diag(
+                        ob.span,
+                        format!(
+                            "refinement `{}`: internal `{}` (symbolic path budget of {MAX_PATHS} exceeded; verification incomplete)",
+                            refinement.name, ob.name
+                        ),
+                    ));
+                }
+                diags.extend(v.precondition_diags);
             }
         }
     }
