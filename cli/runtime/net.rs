@@ -1427,6 +1427,7 @@ struct MemoryWire {
     pending_offset: usize,
     written: Arc<Mutex<Vec<u8>>>,
     mask_rewriter: Option<MaskRewriter>,
+    yield_before_step: bool,
 }
 
 #[cfg(feature = "net")]
@@ -1438,6 +1439,7 @@ impl MemoryWire {
             pending_offset: 0,
             written,
             mask_rewriter: mask_seed.map(MaskRewriter::new),
+            yield_before_step: true,
         }
     }
 }
@@ -1460,6 +1462,11 @@ impl Read for MemoryWire {
                 }
                 return Ok(n);
             }
+            if self.yield_before_step && crate::rt::det_is_active() {
+                self.yield_before_step = false;
+                return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock));
+            }
+            self.yield_before_step = true;
             match self.steps.pop_front() {
                 None | Some(WireStep::Eof) => return Ok(0),
                 Some(WireStep::Fail(err)) => return Err(err.into_io_error()),
@@ -3994,6 +4001,12 @@ mod sockets {
                     return Ok(received);
                 }
                 Turn::Waiting if !blocked && !state.out().queue.is_empty() => {}
+                Turn::Waiting if matches!(open.framing.get_ref(), Wire::Memory(m) if !m.yield_before_step) =>
+                {
+                    crate::rt::det_yield_point(crate::rt::PointKind::EffectBefore(String::from(
+                        "wireStep",
+                    )));
+                }
                 Turn::Waiting => {
                     retire(socket, open, &state);
                     return Err(ServeErr::closed());
@@ -6127,13 +6140,25 @@ mod wire_testing {
         crate::BURI_OK
     }
 
+    #[inline(never)]
+    fn lookup_socket(socket: i64) -> Option<i64> {
+        with_state(|state| state.sockets.get(&socket).copied())
+    }
+
+    #[inline(never)]
+    fn remove_socket(socket: i64) {
+        with_state(|state| {
+            state.sockets.remove(&socket);
+        });
+    }
+
+    #[inline(never)]
     pub(super) unsafe fn listen_receive(
         socket: i64,
         out: *mut BuriReceived,
         err: *mut BuriServeError,
     ) -> i32 {
-        let net_socket = with_state(|state| state.sockets.get(&socket).copied());
-        let Some(ns) = net_socket else {
+        let Some(ns) = lookup_socket(socket) else {
             // SAFETY: caller promises writable destination.
             unsafe { err.write(BuriServeError::of(&ServeErr::closed())) };
             return 0;
@@ -6141,9 +6166,7 @@ mod wire_testing {
         match sockets::receive_memory(ns) {
             Ok(event) => {
                 if event.frame == FRAME_CLOSED {
-                    with_state(|state| {
-                        state.sockets.remove(&socket);
-                    });
+                    remove_socket(socket);
                     crate::testing::close_wire_socket(socket, event.code);
                 }
                 let value = BuriReceived {
@@ -6158,9 +6181,7 @@ mod wire_testing {
                 crate::BURI_OK
             }
             Err(e) => {
-                with_state(|state| {
-                    state.sockets.remove(&socket);
-                });
+                remove_socket(socket);
                 crate::testing::close_wire_socket(socket, NO_CLOSE_FRAME);
                 // SAFETY: caller promises writable destination.
                 unsafe { err.write(BuriServeError::of(&e)) };
@@ -6389,8 +6410,19 @@ pub unsafe extern "C" fn buri_rt_host_testing_listen_wire_receive(
 ) -> i32 {
     #[cfg(feature = "net")]
     {
+        if crate::rt::det_is_active() {
+            crate::rt::det_yield_point(crate::rt::PointKind::EffectBefore(String::from(
+                "listenReceive",
+            )));
+        }
         // SAFETY: forwarded.
-        unsafe { wire_testing::listen_receive(socket, out, err) }
+        let status = unsafe { wire_testing::listen_receive(socket, out, err) };
+        if crate::rt::det_is_active() {
+            crate::rt::det_yield_point(crate::rt::PointKind::EffectAfter(String::from(
+                "listenReceive",
+            )));
+        }
+        status
     }
     #[cfg(not(feature = "net"))]
     {
