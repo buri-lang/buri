@@ -18,7 +18,8 @@ use buri_semantics::compiler::semantics::typed::{
     self, Expr, ExprKind, OptionOrResult, PatKind, Pattern, PrimOp, Stmt, UnaryOp,
 };
 use buri_semantics::compiler::semantics::types::{
-    FnId, GenericInfo, LocalId, ParamRole, Prim, Scalar, Ty, TyConId, TyDef, TyKind, VariantId,
+    substitute, FnId, GenericInfo, LocalId, ParamRole, Prim, Scalar, Ty, TyConId, TyDef, TyKind,
+    VariantId,
 };
 
 /// Trusted Lean 4 standard axioms allowed in verified proof guarantees.
@@ -319,6 +320,7 @@ struct ExportCtx<'a> {
     exported_tycons: HashSet<TyConId>,
     exported_fns: HashSet<FnId>,
     tycon_can_derive: HashMap<TyConId, (bool, bool)>,
+    structs_with_invariants: HashSet<TyConId>,
 }
 
 /// Export all structs, enums, functions, and named contract obligations in
@@ -418,6 +420,7 @@ pub fn export_package(
         exported_tycons,
         exported_fns,
         tycon_can_derive,
+        structs_with_invariants,
     };
 
     let mut gen = String::from(
@@ -555,6 +558,13 @@ pub fn export_package(
                 let _ = writeln!(gen, " : Unit :=");
             }
         }
+        for (lid, local) in body.locals.entries() {
+            if !body.params.contains(&lid) {
+                if let Err(e) = ctx.lean_ty(local.ty, &info.generics, local.span) {
+                    errors.push(e);
+                }
+            }
+        }
         match ctx.lean_expr(
             &body.locals,
             &mut body_locals,
@@ -654,14 +664,14 @@ pub fn export_package(
                         Ok(ty_s) => binders.push(format!("({pname} : {ty_s})")),
                         Err(e) => errors.push(e),
                     }
-                    if let Some(dom_hyp) = int_domain_pred(checked, p.ty, pname.as_str()) {
-                        param_inv_hyps.push(dom_hyp);
-                    }
-                    if let Some(inv_fn) =
-                        struct_invariant_name(checked, p.ty, &structs_with_invariants)
-                    {
-                        param_inv_hyps.push(format!("({inv_fn} {pname})"));
-                    }
+                    push_param_domain_pred(
+                        &ctx,
+                        p.ty,
+                        pname.as_str(),
+                        p.span,
+                        &mut param_inv_hyps,
+                        &mut errors,
+                    );
                 }
 
                 // Only emit `∀` when there is at least one binder (#905).
@@ -715,7 +725,8 @@ pub fn export_package(
 
         // If the function returns a struct with invariants, emit an explicit
         // return-invariant preservation obligation.
-        if let Some(ret_inv_fn) = struct_invariant_name(checked, info.ret, &structs_with_invariants)
+        if let Some(ret_inv_fn) =
+            struct_invariant_name(checked, info.ret, &ctx.structs_with_invariants)
         {
             let obl_name = lean_ident(&format!("{}_return_invariant_obligation", info.name));
             exported_obligations.push(format!("Generated.{obl_name}"));
@@ -734,13 +745,14 @@ pub fn export_package(
                 for ty_s in ctx.lean_param_ty(p, &info.generics).iter() {
                     binders.push(format!("({pname} : {ty_s})"));
                 }
-                if let Some(dom_hyp) = int_domain_pred(checked, p.ty, pname.as_str()) {
-                    param_inv_hyps.push(dom_hyp);
-                }
-                if let Some(inv_fn) = struct_invariant_name(checked, p.ty, &structs_with_invariants)
-                {
-                    param_inv_hyps.push(format!("({inv_fn} {pname})"));
-                }
+                push_param_domain_pred(
+                    &ctx,
+                    p.ty,
+                    pname.as_str(),
+                    p.span,
+                    &mut param_inv_hyps,
+                    &mut errors,
+                );
             }
             if !binders.is_empty() {
                 let _ = writeln!(gen, "  ∀ {},", binders.join(" "));
@@ -1363,35 +1375,238 @@ fn struct_invariant_name(
         .then(|| lean_ident(&format!("{}_invariant", checked.tables.tycon(*con).name)))
 }
 
-fn int_domain_pred(checked: &Checked, ty: Ty, name: &str) -> Option<String> {
-    let TyKind::Con(con, _) = ty.kind() else {
-        return None;
-    };
-    match checked.tables.tycon(*con).def {
-        TyDef::Prim(Prim::I64) => Some(format!("(buriInI64 {name})")),
-        TyDef::Prim(Prim::U64) => Some(format!("(buriInU64 {name})")),
-        TyDef::Prim(
-            Prim::Bool
-            | Prim::Str
-            | Prim::Char
-            | Prim::F32
-            | Prim::F64
-            | Prim::I8
-            | Prim::I16
-            | Prim::I32
-            | Prim::I128
-            | Prim::U8
-            | Prim::U16
-            | Prim::U32
-            | Prim::U128
-            | Prim::Template,
-        )
-        | TyDef::Struct { .. }
-        | TyDef::Enum { .. } => None,
+fn push_param_domain_pred(
+    ctx: &ExportCtx<'_>,
+    ty: Ty,
+    name: &str,
+    span: Span,
+    hyps: &mut Vec<String>,
+    errors: &mut Vec<LeanExportError>,
+) {
+    match ctx.domain_pred(ty, name, span) {
+        Ok(Some(dom_hyp)) => hyps.push(dom_hyp),
+        Ok(None) => {}
+        Err(e) => errors.push(e),
+    }
+}
+
+fn tuple_proj(base: &str, idx: usize, arity: usize) -> String {
+    let mut proj = format!("({base})");
+    for _ in 0..idx {
+        proj.push_str(".2");
+    }
+    if idx.saturating_add(1) < arity {
+        proj.push_str(".1");
+    }
+    proj
+}
+
+fn join_conj(preds: &[String]) -> String {
+    match preds {
+        [only] => only.clone(),
+        many => format!("({})", many.join(" ∧ ")),
     }
 }
 
 impl<'a> ExportCtx<'a> {
+    fn domain_pred(
+        &self,
+        ty: Ty,
+        expr_lean: &str,
+        span: Span,
+    ) -> Result<Option<String>, LeanExportError> {
+        let mut visiting = HashSet::new();
+        self.ty_domain_pred(ty, expr_lean, span, 0, &mut visiting)
+    }
+
+    fn ty_domain_pred(
+        &self,
+        ty: Ty,
+        expr_lean: &str,
+        span: Span,
+        depth: usize,
+        visiting: &mut HashSet<TyConId>,
+    ) -> Result<Option<String>, LeanExportError> {
+        match ty.kind() {
+            TyKind::Array(elem) => {
+                let v = format!("__e{depth}");
+                Ok(self
+                    .ty_domain_pred(*elem, &v, span, depth.saturating_add(1), visiting)?
+                    .map(|p| format!("(∀ {v} ∈ {expr_lean}, {p})")))
+            }
+            TyKind::Tuple(elems) => {
+                let arity = elems.len();
+                let mut preds = Vec::new();
+                for (idx, &elem) in elems.iter().enumerate() {
+                    let proj = tuple_proj(expr_lean, idx, arity);
+                    if let Some(p) =
+                        self.ty_domain_pred(elem, &proj, span, depth.saturating_add(1), visiting)?
+                    {
+                        preds.push(p);
+                    }
+                }
+                if preds.is_empty() {
+                    Ok(None)
+                } else {
+                    Ok(Some(join_conj(&preds)))
+                }
+            }
+            TyKind::Con(con, args) => {
+                if *con == TyConId::OPTION {
+                    let v = format!("__v{depth}");
+                    let mut inner_pred = None;
+                    for &arg in *args {
+                        inner_pred =
+                            self.ty_domain_pred(arg, &v, span, depth.saturating_add(1), visiting)?;
+                    }
+                    return Ok(inner_pred.map(|p| {
+                        format!(
+                            "(match {expr_lean} with | Option.none => True | Option.some {v} => {p})"
+                        )
+                    }));
+                }
+                if *con == TyConId::RESULT {
+                    let ok_v = format!("__ok{depth}");
+                    let err_v = format!("__err{depth}");
+                    let mut ok_pred = None;
+                    let mut err_pred = None;
+                    for (i, &arg) in args.iter().enumerate() {
+                        if i == 0 {
+                            ok_pred = self.ty_domain_pred(
+                                arg,
+                                &ok_v,
+                                span,
+                                depth.saturating_add(1),
+                                visiting,
+                            )?;
+                        } else {
+                            err_pred = self.ty_domain_pred(
+                                arg,
+                                &err_v,
+                                span,
+                                depth.saturating_add(1),
+                                visiting,
+                            )?;
+                        }
+                    }
+                    return Ok(match (ok_pred, err_pred) {
+                        (None, None) => None,
+                        (ok_p, err_p) => {
+                            let ok_s = ok_p.unwrap_or_else(|| "True".to_string());
+                            let err_s = err_p.unwrap_or_else(|| "True".to_string());
+                            Some(format!(
+                                "(match {expr_lean} with | Result.Ok {ok_v} => {ok_s} | Result.Err {err_v} => {err_s})"
+                            ))
+                        }
+                    });
+                }
+                let info = self.checked.tables.tycon(*con);
+                match &info.def {
+                    TyDef::Prim(Prim::I64) => Ok(Some(format!("(buriInI64 {expr_lean})"))),
+                    TyDef::Prim(Prim::U64) => Ok(Some(format!("(buriInU64 {expr_lean})"))),
+                    TyDef::Prim(
+                        Prim::Bool
+                        | Prim::Str
+                        | Prim::Char
+                        | Prim::F32
+                        | Prim::F64
+                        | Prim::I8
+                        | Prim::I16
+                        | Prim::I32
+                        | Prim::I128
+                        | Prim::U8
+                        | Prim::U16
+                        | Prim::U32
+                        | Prim::U128
+                        | Prim::Template,
+                    ) => Ok(None),
+                    TyDef::Struct { fields, .. } => {
+                        let mut preds = Vec::new();
+                        if self.structs_with_invariants.contains(con) {
+                            let inv = lean_ident(&format!("{}_invariant", info.name));
+                            preds.push(format!("({inv} {expr_lean})"));
+                        }
+                        for f in fields.iter() {
+                            let fty = substitute(&f.ty, args, Some(&ty));
+                            let fexpr = format!("({expr_lean}).{}", lean_ident(&f.name));
+                            if let Some(p) = self.ty_domain_pred(
+                                fty,
+                                &fexpr,
+                                span,
+                                depth.saturating_add(1),
+                                visiting,
+                            )? {
+                                preds.push(p);
+                            }
+                        }
+                        if preds.is_empty() {
+                            Ok(None)
+                        } else {
+                            Ok(Some(join_conj(&preds)))
+                        }
+                    }
+                    TyDef::Enum { variants } => {
+                        if !visiting.insert(*con) {
+                            return Err(LeanExportError::new(
+                                span,
+                                format!(
+                                    "recursive type `{}` with domain bounds cannot be finitely expressed in Lean 4 export",
+                                    info.name
+                                ),
+                            ));
+                        }
+                        let mut any_pred = false;
+                        let mut arms = Vec::with_capacity(variants.len());
+                        for v in variants.iter() {
+                            let ctor =
+                                format!("{}.{}", lean_ident(&info.name), lean_ident(&v.name));
+                            let mut pat_vars = Vec::with_capacity(v.fields.len());
+                            let mut v_preds = Vec::new();
+                            for (fi, f) in v.fields.iter().enumerate() {
+                                let fvar = format!("__f{depth}_{fi}");
+                                pat_vars.push(fvar.clone());
+                                let fty = substitute(&f.ty, args, Some(&ty));
+                                if let Some(p) = self.ty_domain_pred(
+                                    fty,
+                                    &fvar,
+                                    span,
+                                    depth.saturating_add(1),
+                                    visiting,
+                                )? {
+                                    any_pred = true;
+                                    v_preds.push(p);
+                                }
+                            }
+                            let pat = if pat_vars.is_empty() {
+                                ctor
+                            } else {
+                                format!("{ctor} {}", pat_vars.join(" "))
+                            };
+                            let rhs = if v_preds.is_empty() {
+                                "True".to_string()
+                            } else {
+                                join_conj(&v_preds)
+                            };
+                            arms.push(format!("| {pat} => {rhs}"));
+                        }
+                        visiting.remove(con);
+                        if any_pred {
+                            Ok(Some(format!("(match {expr_lean} with {})", arms.join(" "))))
+                        } else {
+                            Ok(None)
+                        }
+                    }
+                }
+            }
+            TyKind::Unit
+            | TyKind::Param(_)
+            | TyKind::Fn(_, _)
+            | TyKind::Var(_)
+            | TyKind::Ctx(_, _)
+            | TyKind::SelfTy
+            | TyKind::Error => Ok(None),
+        }
+    }
     fn lean_param_ty(
         &self,
         p: &buri_semantics::compiler::semantics::types::ParamInfo,
@@ -1537,6 +1752,7 @@ impl<'a> ExportCtx<'a> {
 
         match &expr.kind {
             ExprKind::Int(m, neg) => {
+                self.lean_ty(expr.ty, generics, expr.span)?;
                 let v = m.get();
                 if *neg {
                     Ok(format!("(-{v})"))
@@ -1544,7 +1760,10 @@ impl<'a> ExportCtx<'a> {
                     Ok(format!("{v}"))
                 }
             }
-            ExprKind::Float(f) => Ok(format!("({f:?} : Float)")),
+            ExprKind::Float(f) => {
+                self.lean_ty(expr.ty, generics, expr.span)?;
+                Ok(format!("({f:?} : Float)"))
+            }
             ExprKind::Bool(b) => {
                 if in_prop {
                     Ok(if *b { "True" } else { "False" }.to_string())
@@ -1569,6 +1788,7 @@ impl<'a> ExportCtx<'a> {
             }
             ExprKind::Unary { op, prim, arg } => match op {
                 UnaryOp::Neg => {
+                    self.lean_ty(expr.ty, generics, expr.span)?;
                     let a = self.lean_expr(locals, local_names, arg, generics, ExprMode::Value)?;
                     if matches!(prim, Scalar::I64) {
                         Ok(format!("(buriI64Neg {a})"))
@@ -1635,6 +1855,7 @@ impl<'a> ExportCtx<'a> {
             }
             ExprKind::Prim { op, prim, args } => {
                 let [lhs, rhs] = args.as_ref();
+                self.lean_ty(lhs.ty, generics, expr.span)?;
                 let l = self.lean_expr(locals, local_names, lhs, generics, ExprMode::Value)?;
                 let r = self.lean_expr(locals, local_names, rhs, generics, ExprMode::Value)?;
                 let is_i64 = matches!(prim, Prim::I64);
@@ -1695,46 +1916,22 @@ impl<'a> ExportCtx<'a> {
                     PrimOp::BitAnd => {
                         if is_i64 {
                             Ok(format!("(buriBitAnd {l} {r})"))
-                        } else if is_u64 {
-                            Ok(format!("(Nat.land {l} {r})"))
                         } else {
-                            Err(LeanExportError::new(
-                                expr.span,
-                                format!(
-                                    "bitwise AND on `{}` is not supported in Lean 4 export",
-                                    prim.name()
-                                ),
-                            ))
+                            Ok(format!("(Nat.land {l} {r})"))
                         }
                     }
                     PrimOp::BitOr => {
                         if is_i64 {
                             Ok(format!("(buriBitOr {l} {r})"))
-                        } else if is_u64 {
-                            Ok(format!("(Nat.lor {l} {r})"))
                         } else {
-                            Err(LeanExportError::new(
-                                expr.span,
-                                format!(
-                                    "bitwise OR on `{}` is not supported in Lean 4 export",
-                                    prim.name()
-                                ),
-                            ))
+                            Ok(format!("(Nat.lor {l} {r})"))
                         }
                     }
                     PrimOp::BitXor => {
                         if is_i64 {
                             Ok(format!("(buriBitXor {l} {r})"))
-                        } else if is_u64 {
-                            Ok(format!("(Nat.xor {l} {r})"))
                         } else {
-                            Err(LeanExportError::new(
-                                expr.span,
-                                format!(
-                                    "bitwise XOR on `{}` is not supported in Lean 4 export",
-                                    prim.name()
-                                ),
-                            ))
+                            Ok(format!("(Nat.xor {l} {r})"))
                         }
                     }
                     PrimOp::Eq => {
@@ -1931,14 +2128,7 @@ impl<'a> ExportCtx<'a> {
                         ));
                     }
                 };
-                let idx = index.index();
-                let mut proj = format!("({b})");
-                for _ in 0..idx {
-                    proj.push_str(".2");
-                }
-                if idx.saturating_add(1) < arity {
-                    proj.push_str(".1");
-                }
+                let proj = tuple_proj(&b, index.index(), arity);
                 Ok(wrap_bool_in_prop(proj))
             }
             ExprKind::StructLit { con, targs, fields } => {
@@ -2047,7 +2237,7 @@ impl<'a> ExportCtx<'a> {
                 let body_s =
                     self.lean_expr(locals, local_names, &fa.body, generics, ExprMode::Prop)?;
                 let mut hyps = Vec::new();
-                if let Some(bound) = int_domain_pred(self.checked, fa.var_ty, vname.as_str()) {
+                if let Some(bound) = self.domain_pred(fa.var_ty, vname.as_str(), expr.span)? {
                     hyps.push(bound);
                 }
                 if let Some(cond) = &fa.cond {

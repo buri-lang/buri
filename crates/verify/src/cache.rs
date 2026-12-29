@@ -22,7 +22,9 @@ use buri_semantics::compiler::semantics::resolve::Checked;
 use buri_semantics::compiler::semantics::typed::{
     self, Expr, ExprKind, FnContracts, Pattern, Stmt, TemplatePart,
 };
-use buri_semantics::compiler::semantics::types::{ConstId, FnId, Ty, TyConId, TyDef, TyKind};
+use buri_semantics::compiler::semantics::types::{
+    ConstId, CtxTypeId, FnId, TraitId, Ty, TyConId, TyDef, TyKind,
+};
 
 use crate::cycles::LemmaCycles;
 use crate::report::{Executability, ObligationRecord, ObligationStatus};
@@ -50,7 +52,7 @@ impl VerifyCache {
         let path = self.entry_path(&key);
         let text = std::fs::read_to_string(path).ok()?;
         let mut lines = text.lines();
-        if lines.next() != Some("ok-v4") {
+        if lines.next() != Some("ok-v5") {
             return None;
         }
         let mut deps = Vec::new();
@@ -71,7 +73,7 @@ impl VerifyCache {
         // Validate every recorded unfolded definition body still matches using
         // its module-qualified function key.
         for (qual_key, expected_hash) in deps {
-            let current = find_fn_hash_by_qual_key(checked, &qual_key)?;
+            let current = find_fn_hash_by_qual_key(checked, &qual_key, cycles)?;
             if current != expected_hash {
                 return None;
             }
@@ -95,11 +97,11 @@ impl VerifyCache {
             deps.extend(checked.bodies.get(&ufid).map(|ubody| {
                 (
                     fn_qual_key(checked, ufid),
-                    hash_unfolded_fn(checked, ufid, ubody),
+                    hash_unfolded_fn(checked, ufid, ubody, cycles),
                 )
             }));
         }
-        let mut content = String::from("ok-v4\n");
+        let mut content = String::from("ok-v5\n");
         for (qual_key, h) in deps {
             content.push_str("unfolded:");
             content.push_str(&qual_key);
@@ -127,7 +129,7 @@ impl VerifyCache {
         cycles: &LemmaCycles,
     ) -> String {
         let mut h = Sha256::new();
-        h.update(b"buri-verify-cache-v4\0");
+        h.update(b"buri-verify-cache-v5\0");
         h.update(self.toolchain_id.as_bytes());
         h.update(b"\0");
 
@@ -135,6 +137,12 @@ impl VerifyCache {
         h.update(fn_qual_key(checked, fid).as_bytes());
         h.update(b"\0");
         h.update(format!("{:?}", info.span).as_bytes());
+        h.update(b"\0");
+        h.update(&[
+            u8::from(info.is_lemma),
+            u8::from(cycles.is_unmeasured_cycle(fid)),
+            u8::from(cycles.may_not_terminate(fid)),
+        ]);
         h.update(b"\0");
         h.update(hash_body(body).as_bytes());
         h.update(b"\0");
@@ -164,6 +172,10 @@ impl VerifyCache {
             h.update(b"callee:");
             h.update(fn_qual_key(checked, cid).as_bytes());
             h.update(b":");
+            h.update(&[
+                u8::from(cycles.is_unmeasured_cycle(cid)),
+                u8::from(cycles.may_not_terminate(cid)),
+            ]);
             h.update(format!("{:?}", cinfo.ret).as_bytes());
             for p in &cinfo.params {
                 h.update(format!("{:?}", p.ty).as_bytes());
@@ -191,13 +203,35 @@ impl VerifyCache {
         }
 
         for con in deps.tycons {
+            let tycon = checked.tables.tycon(con);
+            h.update(b"tycon:");
+            h.update(
+                format!(
+                    "m{}:{}:{}",
+                    tycon.module.index(),
+                    tycon.name,
+                    u8::from(checked.tables.con_carries_effect(con))
+                )
+                .as_bytes(),
+            );
             if let Some(invs) = checked.struct_invariants.get(&con) {
-                let tycon = checked.tables.tycon(con);
-                h.update(b"struct:");
-                h.update(format!("m{}:{}", tycon.module.index(), tycon.name).as_bytes());
                 h.update(b":");
                 h.update(format!("{invs:?}").as_bytes());
             }
+        }
+
+        for tid in deps.traits {
+            let tr = checked.tables.trait_(tid);
+            h.update(b"trait:");
+            h.update(
+                format!(
+                    "t{}:{}:{}",
+                    tr.module.index(),
+                    tr.name,
+                    u8::from(tr.is_effect)
+                )
+                .as_bytes(),
+            );
         }
 
         h.finish()
@@ -208,6 +242,7 @@ struct TransitiveDeps {
     fns: Vec<FnId>,
     consts: Vec<ConstId>,
     tycons: Vec<TyConId>,
+    traits: Vec<TraitId>,
 }
 
 #[derive(Default)]
@@ -218,6 +253,9 @@ struct DepWorklist {
     const_queue: Vec<ConstId>,
     visited_tycons: HashSet<TyConId>,
     tycon_queue: Vec<TyConId>,
+    visited_ctx_types: HashSet<CtxTypeId>,
+    ctx_type_queue: Vec<CtxTypeId>,
+    visited_traits: HashSet<TraitId>,
 }
 
 impl DepWorklist {
@@ -237,6 +275,16 @@ impl DepWorklist {
         if self.visited_tycons.insert(con) {
             self.tycon_queue.push(con);
         }
+    }
+
+    fn push_ctx_type(&mut self, cid: CtxTypeId) {
+        if self.visited_ctx_types.insert(cid) {
+            self.ctx_type_queue.push(cid);
+        }
+    }
+
+    fn push_trait(&mut self, tid: TraitId) {
+        self.visited_traits.insert(tid);
     }
 }
 
@@ -271,11 +319,13 @@ fn collect_transitive_deps(
     let fns = sort_fns(checked, wl.visited_fns);
     let consts = sort_consts(checked, wl.visited_consts);
     let tycons = sort_tycons(checked, wl.visited_tycons);
+    let traits = sort_traits(checked, wl.visited_traits);
 
     TransitiveDeps {
         fns,
         consts,
         tycons,
+        traits,
     }
 }
 
@@ -336,6 +386,13 @@ fn expand_worklist(checked: &Checked, scc_ctx: Option<(FnId, &LemmaCycles)>, wl:
             }
             continue;
         }
+        if let Some(ctx_id) = wl.ctx_type_queue.pop() {
+            for &(tid, bty) in checked.tables.ctx_type(ctx_id).bindings.iter() {
+                wl.push_trait(tid);
+                collect_ty_deps(bty, wl);
+            }
+            continue;
+        }
         break;
     }
 }
@@ -360,7 +417,8 @@ fn collect_ty_deps(ty: Ty, wl: &mut DepWorklist) {
             }
             collect_ty_deps(*ret, wl);
         }
-        TyKind::Ctx(_, args) => {
+        TyKind::Ctx(ctx_id, args) => {
+            wl.push_ctx_type(*ctx_id);
             for &arg in *args {
                 collect_ty_deps(arg, wl);
             }
@@ -462,8 +520,13 @@ fn collect_expr_deps(expr: &Expr, wl: &mut DepWorklist) {
             }
         }
         ExprKind::CallTrait {
-            recv, targs, args, ..
+            trait_id,
+            recv,
+            targs,
+            args,
+            ..
         } => {
+            wl.push_trait(*trait_id);
             collect_ty_deps(*recv, wl);
             for &t in targs.iter() {
                 collect_ty_deps(t, wl);
@@ -772,6 +835,15 @@ fn sort_tycons(checked: &Checked, set: HashSet<TyConId>) -> Vec<TyConId> {
     tycons
 }
 
+fn sort_traits(checked: &Checked, set: HashSet<TraitId>) -> Vec<TraitId> {
+    let mut traits: Vec<TraitId> = set.into_iter().collect();
+    traits.sort_by_key(|&a| {
+        let ta = checked.tables.trait_(a);
+        (ta.name.clone(), ta.module.index(), a.index())
+    });
+    traits
+}
+
 fn hash_fn_generics(checked: &Checked, fid: FnId, h: &mut Sha256) {
     let info = checked.tables.fn_info(fid);
     h.update(b":generics:");
@@ -822,8 +894,19 @@ fn hash_body(body: &typed::Body) -> String {
     h.finish()
 }
 
-fn hash_unfolded_fn(checked: &Checked, fid: FnId, body: &typed::Body) -> String {
+fn hash_unfolded_fn(
+    checked: &Checked,
+    fid: FnId,
+    body: &typed::Body,
+    cycles: &LemmaCycles,
+) -> String {
     let mut h = Sha256::new();
+    let info = checked.tables.fn_info(fid);
+    h.update(&[
+        u8::from(info.is_lemma),
+        u8::from(cycles.is_unmeasured_cycle(fid)),
+        u8::from(cycles.may_not_terminate(fid)),
+    ]);
     h.update(hash_body(body).as_bytes());
     hash_fn_generics(checked, fid, &mut h);
     if let Some(fc) = checked.fn_contracts.get(&fid) {
@@ -831,7 +914,6 @@ fn hash_unfolded_fn(checked: &Checked, fid: FnId, body: &typed::Body) -> String 
         h.update(format!("{fc:?}").as_bytes());
     }
     let mut wl = DepWorklist::default();
-    let info = checked.tables.fn_info(fid);
     collect_ty_deps(info.ret, &mut wl);
     for p in &info.params {
         collect_ty_deps(p.ty, &mut wl);
@@ -847,6 +929,10 @@ fn hash_unfolded_fn(checked: &Checked, fid: FnId, body: &typed::Body) -> String 
     }
 
     for cid in sort_fns(checked, wl.visited_fns) {
+        h.update(&[
+            u8::from(cycles.is_unmeasured_cycle(cid)),
+            u8::from(cycles.may_not_terminate(cid)),
+        ]);
         hash_fn_generics(checked, cid, &mut h);
         if let Some(cfc) = checked.fn_contracts.get(&cid) {
             h.update(b":callee_contract:");
@@ -856,21 +942,47 @@ fn hash_unfolded_fn(checked: &Checked, fid: FnId, body: &typed::Body) -> String 
     }
 
     for con in sort_tycons(checked, wl.visited_tycons) {
+        let tycon = checked.tables.tycon(con);
+        h.update(b":tycon:");
+        h.update(
+            format!(
+                "m{}:{}:{}",
+                tycon.module.index(),
+                tycon.name,
+                u8::from(checked.tables.con_carries_effect(con))
+            )
+            .as_bytes(),
+        );
         if let Some(invs) = checked.struct_invariants.get(&con) {
-            let tycon = checked.tables.tycon(con);
-            h.update(b":struct:");
-            h.update(format!("m{}:{}", tycon.module.index(), tycon.name).as_bytes());
             h.update(b":");
             h.update(format!("{invs:?}").as_bytes());
         }
     }
+
+    for tid in sort_traits(checked, wl.visited_traits) {
+        let tr = checked.tables.trait_(tid);
+        h.update(b":trait:");
+        h.update(
+            format!(
+                "t{}:{}:{}",
+                tr.module.index(),
+                tr.name,
+                u8::from(tr.is_effect)
+            )
+            .as_bytes(),
+        );
+    }
     h.finish()
 }
 
-fn find_fn_hash_by_qual_key(checked: &Checked, qual_key: &str) -> Option<String> {
+fn find_fn_hash_by_qual_key(
+    checked: &Checked,
+    qual_key: &str,
+    cycles: &LemmaCycles,
+) -> Option<String> {
     for (fid, body) in &checked.bodies {
         if fn_qual_key(checked, fid) == qual_key {
-            return Some(hash_unfolded_fn(checked, fid, body));
+            return Some(hash_unfolded_fn(checked, fid, body, cycles));
         }
     }
     None
