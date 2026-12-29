@@ -15,7 +15,7 @@ use buri_kernel::verify_core;
 use buri_semantics::compiler::semantics::resolve::Checked;
 use buri_semantics::compiler::semantics::typed::{self, Expr, ExprKind, PatKind, Pattern, Stmt};
 use buri_semantics::compiler::semantics::types::{
-    FnId, ImplBody, LocalId, MethodId, TraitId, Ty, TyDef, TyKind,
+    FnId, ImplBody, LocalId, MethodId, TraitId, Ty, TyConId, TyDef, TyKind,
 };
 use buri_syntax::parsing::tree::RecurseDir;
 
@@ -534,8 +534,26 @@ impl LemmaCycles {
         let mut fnref_edges: HashMap<FnId, HashSet<FnId>> = HashMap::new();
         for &(fid, body) in &bodies {
             let mut callees = CalleeSet::default();
-            collect_callees_with(checked, &trait_methods, &body.expr, &mut callees);
+            let mut tycons: HashSet<TyConId> = HashSet::new();
+            let info = checked.tables.fn_info(fid);
+            collect_tycons(info.ret, &mut tycons);
+            for p in &info.params {
+                collect_tycons(p.ty, &mut tycons);
+            }
+            for local in body.locals.iter() {
+                collect_tycons(local.ty, &mut tycons);
+            }
+            collect_callees_with(
+                checked,
+                &trait_methods,
+                &body.expr,
+                &mut callees,
+                &mut tycons,
+            );
             if let Some(fc) = checked.fn_contracts.get(&fid) {
+                for local in fc.locals.iter() {
+                    collect_tycons(local.ty, &mut tycons);
+                }
                 let mut contract_callees = CalleeSet::default();
                 for clause in fc.requires.iter().chain(fc.ensures.iter()) {
                     collect_callees_with(
@@ -543,21 +561,14 @@ impl LemmaCycles {
                         &trait_methods,
                         &clause.expr,
                         &mut contract_callees,
+                        &mut tycons,
                     );
                 }
                 for cid in contract_callees.all {
                     match cid == fid {
                         true => {}
                         false => {
-                            callees.all.insert(cid);
-                        }
-                    }
-                }
-                for cid in contract_callees.unverified {
-                    match cid == fid {
-                        true => {}
-                        false => {
-                            callees.unverified.insert(cid);
+                            callees.insert_unverified(cid);
                         }
                     }
                 }
@@ -569,6 +580,34 @@ impl LemmaCycles {
                         }
                     }
                 }
+            }
+            let mut inv_callees = CalleeSet::default();
+            let mut seen_tycons: HashSet<TyConId> = HashSet::new();
+            let mut tycon_queue: Vec<TyConId> = tycons.into_iter().collect();
+            while let Some(con) = tycon_queue.pop() {
+                match seen_tycons.insert(con) {
+                    false => continue,
+                    true => {}
+                }
+                if let Some(invs) = checked.struct_invariants.get(&con) {
+                    let mut nested_tycons: HashSet<TyConId> = HashSet::new();
+                    for clause in invs.clauses.iter().chain(invs.transitions.iter()) {
+                        collect_callees_with(
+                            checked,
+                            &trait_methods,
+                            &clause.expr,
+                            &mut inv_callees,
+                            &mut nested_tycons,
+                        );
+                    }
+                    tycon_queue.extend(nested_tycons);
+                }
+            }
+            for cid in inv_callees.all {
+                callees.insert_unverified(cid);
+            }
+            for cid in inv_callees.fnref {
+                callees.fnref.insert(cid);
             }
             let mut list: Vec<FnId> = callees.all.into_iter().collect();
             list.sort_by_key(|id| id.index());
@@ -643,11 +682,18 @@ impl LemmaCycles {
                     .get(&fid)
                     .is_some_and(|fc| !fc.ensures.is_empty())
             });
+            let has_recurses = scc.iter().any(|&fid| {
+                checked
+                    .fn_contracts
+                    .get(&fid)
+                    .is_some_and(|fc| fc.recurses.is_some() | fc.terminates.is_some())
+            });
             match verify_core::scc_requires_tracking(
                 scc.len(),
                 has_self_loop,
                 has_lemma,
                 has_ensures,
+                has_recurses,
             ) {
                 false => continue,
                 true => {}
@@ -662,7 +708,7 @@ impl LemmaCycles {
                     }
                     false => {}
                 }
-                match has_unverified_intra | !fn_satisfies_cycle_measure(checked, fid, is_mutual) {
+                match scc_unmeasured {
                     true => {
                         out.unmeasured_cycle.insert(fid);
                     }
@@ -878,17 +924,48 @@ fn collect_derived_trait_callees(
     }
 }
 
+fn collect_tycons(ty: Ty, out: &mut HashSet<TyConId>) {
+    match ty.kind() {
+        TyKind::Con(con, args) => {
+            out.insert(*con);
+            for &arg in *args {
+                collect_tycons(arg, out);
+            }
+        }
+        TyKind::Array(elem) => collect_tycons(*elem, out),
+        TyKind::Tuple(elems) => {
+            for &e in *elems {
+                collect_tycons(e, out);
+            }
+        }
+        TyKind::Fn(params, ret) => {
+            for &p in *params {
+                collect_tycons(p, out);
+            }
+            collect_tycons(*ret, out);
+        }
+        TyKind::Ctx(_, args) => {
+            for &arg in *args {
+                collect_tycons(arg, out);
+            }
+        }
+        TyKind::Var(_) | TyKind::Param(_) | TyKind::Unit | TyKind::SelfTy | TyKind::Error => {}
+    }
+}
+
 fn collect_callees_with(
     checked: &Checked,
     trait_methods: &TraitMethodMap,
     expr: &Expr,
     out: &mut CalleeSet,
+    tycons: &mut HashSet<TyConId>,
 ) {
+    collect_tycons(expr.ty, tycons);
     match &expr.kind {
         ExprKind::CallFn { func, args } => {
             out.insert_direct(func.id);
             for a in args {
-                collect_callees_with(checked, trait_methods, a, out);
+                collect_callees_with(checked, trait_methods, a, out, tycons);
             }
         }
         ExprKind::FnRef(callee) => {
@@ -902,7 +979,7 @@ fn collect_callees_with(
             ..
         } => {
             for a in args {
-                collect_callees_with(checked, trait_methods, a, out);
+                collect_callees_with(checked, trait_methods, a, out, tycons);
             }
             match recv.kind() {
                 TyKind::Con(con, _) => {
@@ -946,31 +1023,31 @@ fn collect_callees_with(
             for s in stmts {
                 match s {
                     Stmt::Let { value, .. } | Stmt::Expr(value) => {
-                        collect_callees_with(checked, trait_methods, value, out);
+                        collect_callees_with(checked, trait_methods, value, out, tycons);
                     }
                 }
             }
             if let Some(t) = tail {
-                collect_callees_with(checked, trait_methods, t, out);
+                collect_callees_with(checked, trait_methods, t, out, tycons);
             }
         }
         ExprKind::If { cond, then, else_ } => {
-            collect_callees_with(checked, trait_methods, cond, out);
-            collect_callees_with(checked, trait_methods, then, out);
-            collect_callees_with(checked, trait_methods, else_, out);
+            collect_callees_with(checked, trait_methods, cond, out, tycons);
+            collect_callees_with(checked, trait_methods, then, out, tycons);
+            collect_callees_with(checked, trait_methods, else_, out, tycons);
         }
         ExprKind::Match { scrutinee, arms } => {
-            collect_callees_with(checked, trait_methods, scrutinee, out);
+            collect_callees_with(checked, trait_methods, scrutinee, out, tycons);
             for arm in arms {
                 if let Some(g) = &arm.guard {
-                    collect_callees_with(checked, trait_methods, g, out);
+                    collect_callees_with(checked, trait_methods, g, out, tycons);
                 }
-                collect_callees_with(checked, trait_methods, &arm.body, out);
+                collect_callees_with(checked, trait_methods, &arm.body, out, tycons);
             }
         }
         ExprKind::Prim { args, .. } => {
             for a in args.iter() {
-                collect_callees_with(checked, trait_methods, a, out);
+                collect_callees_with(checked, trait_methods, a, out, tycons);
             }
         }
         ExprKind::Unary { arg, .. }
@@ -978,10 +1055,10 @@ fn collect_callees_with(
         | ExprKind::TupleIndex { base: arg, .. }
         | ExprKind::Try { base: arg, .. }
         | ExprKind::CtxGet { base: arg, .. }
-        | ExprKind::Old(arg) => collect_callees_with(checked, trait_methods, arg, out),
+        | ExprKind::Old(arg) => collect_callees_with(checked, trait_methods, arg, out, tycons),
         ExprKind::And { lhs, rhs } | ExprKind::Or { lhs, rhs } => {
-            collect_callees_with(checked, trait_methods, lhs, out);
-            collect_callees_with(checked, trait_methods, rhs, out);
+            collect_callees_with(checked, trait_methods, lhs, out, tycons);
+            collect_callees_with(checked, trait_methods, rhs, out, tycons);
         }
         ExprKind::StructLit { fields, .. }
         | ExprKind::EnumLit { args: fields, .. }
@@ -993,24 +1070,26 @@ fn collect_callees_with(
         | ExprKind::Closure { env: fields, .. }
         | ExprKind::CallFunc { args: fields, .. } => {
             for f in fields {
-                collect_callees_with(checked, trait_methods, f, out);
+                collect_callees_with(checked, trait_methods, f, out, tycons);
             }
         }
         ExprKind::StructUpdate { base, updates, .. } => {
-            collect_callees_with(checked, trait_methods, base, out);
+            collect_callees_with(checked, trait_methods, base, out, tycons);
             for (_, v) in updates {
-                collect_callees_with(checked, trait_methods, v, out);
+                collect_callees_with(checked, trait_methods, v, out, tycons);
             }
         }
         ExprKind::Index { base, index, .. } => {
-            collect_callees_with(checked, trait_methods, base, out);
-            collect_callees_with(checked, trait_methods, index, out);
+            collect_callees_with(checked, trait_methods, base, out, tycons);
+            collect_callees_with(checked, trait_methods, index, out, tycons);
         }
-        ExprKind::Lambda { body, .. } => collect_callees_with(checked, trait_methods, body, out),
+        ExprKind::Lambda { body, .. } => {
+            collect_callees_with(checked, trait_methods, body, out, tycons)
+        }
         ExprKind::CallValue { callee, args } => {
-            collect_callees_with(checked, trait_methods, callee, out);
+            collect_callees_with(checked, trait_methods, callee, out, tycons);
             for a in args {
-                collect_callees_with(checked, trait_methods, a, out);
+                collect_callees_with(checked, trait_methods, a, out, tycons);
             }
         }
         ExprKind::Template { parts } => {
@@ -1018,13 +1097,13 @@ fn collect_callees_with(
                 if let typed::TemplatePart::Hole(h) | typed::TemplatePart::Shown { value: h, .. } =
                     p
                 {
-                    collect_callees_with(checked, trait_methods, h, out);
+                    collect_callees_with(checked, trait_methods, h, out, tycons);
                 }
             }
         }
         ExprKind::CtxLit { bindings, .. } => {
             for (_, e) in bindings {
-                collect_callees_with(checked, trait_methods, e, out);
+                collect_callees_with(checked, trait_methods, e, out, tycons);
             }
         }
         ExprKind::CtxCall { ctor, .. } => {
@@ -1032,9 +1111,9 @@ fn collect_callees_with(
         }
         ExprKind::Forall(q) => {
             if let Some(c) = &q.cond {
-                collect_callees_with(checked, trait_methods, c, out);
+                collect_callees_with(checked, trait_methods, c, out, tycons);
             }
-            collect_callees_with(checked, trait_methods, &q.body, out);
+            collect_callees_with(checked, trait_methods, &q.body, out, tycons);
         }
         ExprKind::Int(..)
         | ExprKind::Float(_)

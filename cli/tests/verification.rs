@@ -15865,3 +15865,344 @@ export fn goodBoundedArith(x: Int, xs: [Int]): Int
 "#,
     );
 }
+
+#[test]
+fn verify_audit_r3_b1_circular_contract_dependencies_rejected() {
+    // R3-B1: Mutual lemmas/functions referencing each other in `ensures` / `requires`
+    // must be treated as unverified intra-SCC edges and must not assume same-cycle
+    // `ensures`, preventing circular proofs of `ensures (false)`.
+    assert_lib_fails_verify(
+        "r3-b1-mutual-ensures-false",
+        r#"export lemma f(n: Int)
+    decreases (n)
+    ensures ({ let () = g(n); false })
+{
+    ()
+}
+
+export lemma g(n: Int)
+    decreases (n)
+    ensures ({ let () = f(n); false })
+{
+    ()
+}
+"#,
+    );
+
+    assert_lib_fails_verify(
+        "r3-b1-mutual-contract-fn-ensures-false",
+        r#"export fn f(n: Int): Int
+    decreases (n)
+    ensures (g(n) == 0 && false)
+{
+    0
+}
+
+export fn g(n: Int): Int
+    decreases (n)
+    ensures (f(n) == 0 && false)
+{
+    0
+}
+"#,
+    );
+
+    // Acyclic contract dependency continues to verify.
+    assert_lib_verifies(
+        "r3-b1-acyclic-contract-ok",
+        r#"export fn helper(n: Int): Int
+    ensures (return == n)
+{
+    n
+}
+
+export fn caller(n: Int): Int
+    ensures (return == helper(n))
+{
+    n
+}
+"#,
+    );
+}
+
+#[test]
+fn verify_audit_r3_b2_struct_invariant_cycles_rejected() {
+    // R3-B2: `cycles.rs` must collect callees from `struct` invariants for all
+    // reachable struct types (parameters, returns, locals, StructLit, StructUpdate),
+    // rejecting invisible cycles `f -> S.invariant -> g -> f` proving `ensures (false)`.
+    assert_lib_fails_verify(
+        "r3-b2-struct-lit-inv-cycle",
+        r#"export struct S {
+    export x: Int,
+    invariant (g(self.x) == 0),
+}
+
+export fn f(n: Int): Int
+    ensures (false)
+{
+    let s = S { x: n };
+    s.x
+}
+
+export fn g(n: Int): Int
+    ensures (return == 0)
+{
+    let _ = f(n);
+    0
+}
+"#,
+    );
+
+    assert_lib_fails_verify(
+        "r3-b2-struct-param-inv-self-cycle",
+        r#"export struct Boxed {
+    export v: Int,
+    invariant (bad(self) == 0),
+}
+
+export fn bad(b: Boxed): Int
+    ensures (false)
+{
+    b.v
+}
+"#,
+    );
+}
+
+#[test]
+fn verify_audit_r3_b3_unmeasured_mutual_cycle_flags_measured_peer() {
+    // R3-B3: In a mutual cycle `{f, g}` where `f` declares `decreases (n)` + `ensures`
+    // and `g` has no contracts, `f` must still be marked in `unmeasured_cycle` AND
+    // `check_mutual_recursive_call(f, g)` must fail instead of silently returning.
+    assert_lib_fails_verify(
+        "r3-b3-measured-peer-of-unmeasured-mutual-cycle",
+        r#"export fn f(n: Int): Int
+    requires (n >= 0)
+    decreases (n)
+    ensures (return >= 0)
+{
+    if (n <= 0) { 0 } else { g(n - 1) }
+}
+
+export fn g(n: Int): Int {
+    if (n <= 0) { 0 } else { f(n) }
+}
+"#,
+    );
+}
+
+#[test]
+fn verify_audit_r3_b4_mutual_decreases_without_ensures_tracked() {
+    // R3-B4: `scc_requires_tracking` must track cyclic SCCs where functions declare
+    // `decreases` / `recurses` even without `ensures` or `lemma`.
+    assert_lib_fails_verify(
+        "r3-b4-mutual-decreases-nondecreasing",
+        r#"export fn ping(n: Int): Int
+    requires (n >= 0)
+    decreases (n)
+{
+    if (n <= 0) { 0 } else { pong(n) }
+}
+
+export fn pong(n: Int): Int
+    requires (n >= 0)
+    decreases (n)
+{
+    if (n <= 0) { 0 } else { ping(n) }
+}
+"#,
+    );
+
+    assert_lib_fails_verify(
+        "r3-b4-mutual-decreases-missing-on-peer",
+        r#"export fn ping(n: Int): Int
+    requires (n >= 0)
+    decreases (n)
+{
+    if (n <= 0) { 0 } else { pong(n - 1) }
+}
+
+export fn pong(n: Int): Int {
+    if (n <= 0) { 0 } else { ping(n) }
+}
+"#,
+    );
+
+    // Valid mutually decreasing functions without `ensures` verify cleanly.
+    assert_lib_verifies(
+        "r3-b4-mutual-decreases-valid",
+        r#"export fn ping(n: Int): Int
+    requires (n >= 0)
+    decreases (n)
+{
+    if (n <= 0) { 0 } else { pong(n - 1) }
+}
+
+export fn pong(n: Int): Int
+    requires (n >= 0)
+    decreases (n)
+{
+    if (n <= 0) { 0 } else { ping(n - 1) }
+}
+"#,
+    );
+}
+
+#[test]
+fn verify_audit_r3_b5_refinement_evaluates_and_or_template_ctx_subexprs() {
+    // R3-B5: `refinement.rs` must evaluate sub-expressions of `And`, `Or`, `Template`,
+    // `CtxLit`, and `CtxGet` instead of returning `fresh_var()` unchecked.
+    assert_lib_verifies(
+        "r3-b5-valid-and-or-template",
+        r#"export fn safeAnd(x: Int): Bool {
+    let b = (x != 0) && (10 / x > 0);
+    b
+}
+
+export fn safeOr(x: Int): Bool {
+    let b = (x == 0) || (10 / x > 0);
+    b
+}
+
+export fn safeTemplate(x: Int): Template {
+    let s = "val=${x / 2}";
+    s
+}
+
+refinement OkSubexprs {
+    project(x: Int): Int { x }
+    step checkAnd(x: Int) requires (0 <= x && x <= 100) ensures ({ let _ = safeAnd(x); true });
+    step checkOr(x: Int) requires (0 <= x && x <= 100) ensures ({ let _ = safeOr(x); true });
+    step checkTemplate(x: Int) requires (0 <= x && x <= 100) ensures ({ let _ = safeTemplate(x); true });
+}
+"#,
+    );
+
+    // Valid CtxLit and CtxGet in a native entry (`main`, where `context { ... }` is permitted).
+    {
+        let s = Scratch::new("r3-b5-valid-ctx");
+        write_native_app(
+            &s,
+            r#"from "native" import { NativeHost };
+from "platform/effect" import { Allocator };
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let c1 = context { Allocator: { let _ = 10 / 2; host.alloc } };
+    let _c2 = context { ..c1 };
+    .Ok(())
+}
+
+refinement OkCtx {
+    project(x: Int): Int { x }
+    step checkCtx(host: NativeHost) ensures ({ let () = main(host).ignore(); true });
+}
+"#,
+        );
+        let out = s.buri(&["verify", "//cmd/app"]);
+        assert!(
+            out.status.success(),
+            "r3-b5-valid-ctx: expected buri verify to pass:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+
+    for (tag, src) in [
+        (
+            "r3-b5-and-div-zero",
+            r#"export fn badAnd(x: Int, y: Int): Bool {
+    let b = (x >= 0) && (10 / y > 0);
+    b
+}
+refinement R {
+    project(x: Int): Int { x }
+    step bad(x: Int, y: Int) ensures ({ let _ = badAnd(x, y); true });
+}
+"#,
+        ),
+        (
+            "r3-b5-or-div-zero",
+            r#"export fn badOr(x: Int, y: Int): Bool {
+    let b = (x > 0) || (10 / y > 0);
+    b
+}
+refinement R {
+    project(x: Int): Int { x }
+    step bad(x: Int, y: Int) ensures ({ let _ = badOr(x, y); true });
+}
+"#,
+        ),
+        (
+            "r3-b5-template-div-zero",
+            r#"export fn badTemplate(y: Int): Template {
+    let s = "val=${10 / y}";
+    s
+}
+refinement R {
+    project(x: Int): Int { x }
+    step bad(y: Int) ensures ({ let _ = badTemplate(y); true });
+}
+"#,
+        ),
+    ] {
+        let s = Scratch::new(tag);
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write("lib/m/lib.buri", src);
+        let out = s.buri(&["verify", "//lib/m"]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success()
+                && stderr.contains("division or remainder by zero or signed MIN / -1"),
+            "{tag}: expected div-by-zero failure, got:\nstdout:\n{}\nstderr:\n{stderr}",
+            String::from_utf8_lossy(&out.stdout),
+        );
+    }
+
+    // Negative CtxLit and CtxGet tests in a native entry (`main`).
+    for (tag, src) in [
+        (
+            "r3-b5-ctxlit-div-zero",
+            r#"from "native" import { NativeHost };
+from "platform/effect" import { Allocator };
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let y = 0;
+    let _c = context { Allocator: { let _ = 10 / y; host.alloc } };
+    .Ok(())
+}
+refinement R {
+    project(x: Int): Int { x }
+    step bad(host: NativeHost) ensures ({ let () = main(host).ignore(); true });
+}
+"#,
+        ),
+        (
+            "r3-b5-ctxget-div-zero",
+            r#"from "native" import { NativeHost };
+from "platform/effect" import { Allocator };
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let y = 0;
+    let c1 = context { Allocator: host.alloc };
+    let _c2 = context { ..({ let _ = 10 / y; c1 }) };
+    .Ok(())
+}
+refinement R {
+    project(x: Int): Int { x }
+    step bad(host: NativeHost) ensures ({ let () = main(host).ignore(); true });
+}
+"#,
+        ),
+    ] {
+        let s = Scratch::new(tag);
+        write_native_app(&s, src);
+        let out = s.buri(&["verify", "//cmd/app"]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success()
+                && stderr.contains("division or remainder by zero or signed MIN / -1"),
+            "{tag}: expected div-by-zero failure, got:\nstdout:\n{}\nstderr:\n{stderr}",
+            String::from_utf8_lossy(&out.stdout),
+        );
+    }
+}

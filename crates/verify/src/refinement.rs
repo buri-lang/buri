@@ -665,19 +665,62 @@ impl<'a> RefinementVerifier<'a> {
                 );
                 vec![(st, self.fresh_var())]
             }
+            ExprKind::And { lhs, rhs } => {
+                let mut out = Vec::new();
+                for s_false in self.assume_bool(lhs, false, subst, st.clone(), depth) {
+                    self.extend_capped(&mut out, std::iter::once((s_false, Term::Const(0))));
+                }
+                for s_true in self.assume_bool(lhs, true, subst, st, depth) {
+                    let res = self.eval_expr(rhs, subst, s_true, depth);
+                    self.extend_capped(&mut out, res);
+                }
+                out
+            }
+            ExprKind::Or { lhs, rhs } => {
+                let mut out = Vec::new();
+                for s_true in self.assume_bool(lhs, true, subst, st.clone(), depth) {
+                    self.extend_capped(&mut out, std::iter::once((s_true, Term::Const(1))));
+                }
+                for s_false in self.assume_bool(lhs, false, subst, st, depth) {
+                    let res = self.eval_expr(rhs, subst, s_false, depth);
+                    self.extend_capped(&mut out, res);
+                }
+                out
+            }
+            ExprKind::Template { parts } => {
+                let exprs: Vec<Expr> = parts
+                    .iter()
+                    .filter_map(|p| match p {
+                        typed::TemplatePart::Hole(h)
+                        | typed::TemplatePart::Shown { value: h, .. } => Some(h.clone()),
+                        typed::TemplatePart::Text(_) => None,
+                    })
+                    .collect();
+                self.eval_expr_list(&exprs, subst, st, depth)
+                    .into_iter()
+                    .map(|(s1, _)| (s1, self.fresh_var()))
+                    .collect()
+            }
+            ExprKind::CtxLit { bindings, .. } => {
+                let exprs: Vec<Expr> = bindings.iter().map(|(_, e)| e.clone()).collect();
+                self.eval_expr_list(&exprs, subst, st, depth)
+                    .into_iter()
+                    .map(|(s1, _)| (s1, self.fresh_var()))
+                    .collect()
+            }
+            ExprKind::CtxGet { base, .. } => self
+                .eval_expr(base, subst, st, depth)
+                .into_iter()
+                .map(|(s1, _)| (s1, self.fresh_var()))
+                .collect(),
             ExprKind::Const(_)
             | ExprKind::FnRef(_)
             | ExprKind::FuncRef(_)
             | ExprKind::CallFunc { .. }
             | ExprKind::Lambda { .. }
-            | ExprKind::And { .. }
-            | ExprKind::Or { .. }
             | ExprKind::Forall(_)
             | ExprKind::Old(_)
             | ExprKind::Closure { .. }
-            | ExprKind::Template { .. }
-            | ExprKind::CtxLit { .. }
-            | ExprKind::CtxGet { .. }
             | ExprKind::CtxCall { .. }
             | ExprKind::Intrinsic { .. }
             | ExprKind::Error => vec![(st, self.fresh_var())],

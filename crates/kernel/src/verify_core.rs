@@ -193,19 +193,22 @@ pub fn is_mutual_cycle_scc(scc_size: usize) -> bool {
     scc_size > 1
 }
 
-/// Whether an SCC must be tracked for lemma / contract cycle termination checking.
+/// Whether an SCC must be tracked for lemma / contract / termination cycle checking.
 ///
 /// Any cyclic SCC (self-recursive or mutually recursive) containing at least one
-/// `lemma` or at least one function with `ensures` requires termination tracking
-/// so circular reasoning cannot prove `ensures (false)`.
+/// `lemma`, at least one function with `ensures`, or at least one function declaring
+/// `recurses`/`decreases`/`terminates` requires termination tracking so circular
+/// reasoning cannot prove `ensures (false)` and declared termination measures are
+/// enforced across mutual cycles.
 #[inline]
 pub fn scc_requires_tracking(
     scc_size: usize,
     has_self_loop: bool,
     has_lemma: bool,
     has_ensures: bool,
+    has_recurses: bool,
 ) -> bool {
-    is_cyclic_scc(scc_size, has_self_loop) & (has_lemma | has_ensures)
+    is_cyclic_scc(scc_size, has_self_loop) & (has_lemma | has_ensures | has_recurses)
 }
 
 /// Whether a function satisfies the cycle termination-measure obligation.
@@ -592,13 +595,15 @@ mod tests {
         assert!(!is_mutual_cycle_scc(1));
         assert!(is_mutual_cycle_scc(2));
 
-        assert!(!scc_requires_tracking(1, false, true, true));
-        assert!(scc_requires_tracking(1, true, true, false));
-        assert!(scc_requires_tracking(1, true, false, true));
-        assert!(!scc_requires_tracking(1, true, false, false));
-        assert!(scc_requires_tracking(2, false, false, true));
-        assert!(scc_requires_tracking(2, false, true, false));
-        assert!(!scc_requires_tracking(2, false, false, false));
+        assert!(!scc_requires_tracking(1, false, true, true, true));
+        assert!(scc_requires_tracking(1, true, true, false, false));
+        assert!(scc_requires_tracking(1, true, false, true, false));
+        assert!(scc_requires_tracking(1, true, false, false, true));
+        assert!(!scc_requires_tracking(1, true, false, false, false));
+        assert!(scc_requires_tracking(2, false, false, true, false));
+        assert!(scc_requires_tracking(2, false, true, false, false));
+        assert!(scc_requires_tracking(2, false, false, false, true));
+        assert!(!scc_requires_tracking(2, false, false, false, false));
 
         assert!(measure_required_satisfied(false, false, false, false));
         assert!(measure_required_satisfied(true, true, true, false));
