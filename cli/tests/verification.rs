@@ -7104,7 +7104,7 @@ test "zero" {
         "export fn plain(x: Int): Int requires (x >= 0) ensures (return >= 0) { x }\n",
     );
 
-    // 1. Run with no `lake` on PATH: emits Lean files cleanly without failing.
+    // 1. Run with no `lake` on PATH: emits Lean files, exits nonzero, and identifies missing `lake` (#881).
     let out_no_lake = std::process::Command::new(env!("CARGO_BIN_EXE_buri"))
         .args(["verify", "--lean", "//lib/m", "//lib/m", "//lib/n"])
         .current_dir(&s.root)
@@ -7112,10 +7112,15 @@ test "zero" {
         .output()
         .expect("run buri verify --lean without lake");
     assert!(
-        out_no_lake.status.success(),
-        "expected verify --lean without lake to succeed:\nstdout:\n{}\nstderr:\n{}",
+        !out_no_lake.status.success(),
+        "expected verify --lean without lake to fail:\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&out_no_lake.stdout),
         String::from_utf8_lossy(&out_no_lake.stderr),
+    );
+    let no_lake_err = String::from_utf8_lossy(&out_no_lake.stderr);
+    assert!(
+        no_lake_err.contains("lake"),
+        "expected missing-lake diagnostic to mention `lake`, got:\n{no_lake_err}"
     );
 
     let lean_dir = s.root.join(".buri/cache/lean/pkg_lib_m");
@@ -7126,19 +7131,25 @@ test "zero" {
     assert!(
         generated.contains("structure Cursor where")
             && generated.contains("inductive Step where")
+            && generated.contains("«at» : BuriInt")
             && generated.contains("def clamp ")
             && generated.contains("def clamp_inBounds_obligation : Prop :=")
             && generated.contains("termination_by n")
-            && generated.contains("(ctx : BuriEffectState)"),
+            && generated.contains("(ctx : BuriEffectState)")
+            && !generated.contains("∀,")
+            && !generated.contains("test#"),
         "expected Lean definitions and obligation, got:\n{generated}"
     );
     assert!(
-        audit.contains("#check @Generated.clamp_inBounds_obligation")
-            && audit.contains("#print axioms Generated.clamp_inBounds_obligation"),
+        audit.contains("buriAuditGuarantee")
+            && audit.contains("Meta.isProp")
+            && audit.contains("Lean.collectAxioms")
+            && audit.contains("`Generated.clamp_inBounds_obligation"),
         "expected guarantee audit directives, got:\n{audit}"
     );
 
-    // 2. Run with mock `lake` scripts covering clean pass (receipt), `sorryAx` rejection, and exit failure.
+    // 2. Run with mock `lake` scripts covering clean pass (receipt), `sorryAx` rejection,
+    // custom axiom rejection (#897), and exit failure.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -7178,7 +7189,24 @@ test "zero" {
             "expected sorryAx to fail verify --lean"
         );
 
-        // 2c. Non-zero exit from `lake build` fails verification.
+        // 2c. User-defined axiom in output fails verification (#897).
+        std::fs::write(
+            &lake_path,
+            "#!/bin/sh\necho \"'Probe.generated' depends on axioms: [Probe.generated]\"\nexit 0\n",
+        )
+        .unwrap();
+        let out_custom_ax = std::process::Command::new(env!("CARGO_BIN_EXE_buri"))
+            .args(["verify", "--lean", "//lib/m"])
+            .current_dir(&s.root)
+            .env("PATH", &bin_dir)
+            .output()
+            .expect("run buri verify --lean with custom axiom mock lake");
+        assert!(
+            !out_custom_ax.status.success(),
+            "expected custom user axiom to fail verify --lean"
+        );
+
+        // 2d. Non-zero exit from `lake build` fails verification.
         std::fs::write(&lake_path, "#!/bin/sh\necho \"lean error\" >&2\nexit 1\n").unwrap();
         let out_fail = std::process::Command::new(env!("CARGO_BIN_EXE_buri"))
             .args(["verify", "--lean", "//lib/m"])
@@ -7300,5 +7328,1058 @@ export fn badCheckpoint<C: Allocator + FileSystemWrite>(
     assert!(
         !out_pred.status.success(),
         "expected false onCrash predicate to fail"
+    );
+}
+
+fn lake_is_on_path() -> bool {
+    std::process::Command::new("lake")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+#[cfg(unix)]
+fn write_passing_mock_lake(dir: &std::path::Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let bin_dir = dir.join("mock_lake_bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let lake_path = bin_dir.join("lake");
+    std::fs::write(&lake_path, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&lake_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    bin_dir
+}
+
+fn run_verify_lean_expect_ok(s: &Scratch, args: &[&str]) {
+    if lake_is_on_path() {
+        let out = s.buri(args);
+        assert!(
+            out.status.success(),
+            "expected `buri {}` to succeed with real lake:\nstdout:\n{}\nstderr:\n{}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    } else {
+        #[cfg(unix)]
+        {
+            let bin_dir = write_passing_mock_lake(&s.root);
+            let out = std::process::Command::new(env!("CARGO_BIN_EXE_buri"))
+                .args(args)
+                .current_dir(&s.root)
+                .env("PATH", &bin_dir)
+                .output()
+                .expect("run buri verify --lean with mock lake");
+            assert!(
+                out.status.success(),
+                "expected `buri {}` to succeed with mock lake:\nstdout:\n{}\nstderr:\n{}",
+                args.join(" "),
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr),
+            );
+        }
+    }
+}
+
+#[test]
+fn verify_lean_881_exits_nonzero_when_lake_is_missing() {
+    let s = Scratch::new("verify-lean-881");
+    s.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.generated"]
+    }
+}
+"#,
+    );
+    s.write("probe/lib.buri", "export fn identity(n: Int): Int { n }\n");
+    s.write(
+        "probe/Proof.lean",
+        "import Generated\nnamespace Probe\ntheorem generated : False := trivial\nend Probe\n",
+    );
+
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_buri"))
+        .args(["verify", "--force", "--lean", "//probe"])
+        .current_dir(&s.root)
+        .env("PATH", "")
+        .output()
+        .expect("run buri verify --lean without lake");
+    assert!(
+        !out.status.success(),
+        "expected missing lake to exit nonzero"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("lake"),
+        "expected diagnostic naming missing `lake`, got:\n{stderr}"
+    );
+    assert!(
+        !s.root.join(".buri/cache/verify/receipts").exists(),
+        "must not write a receipt when lake did not run"
+    );
+}
+
+#[test]
+fn verify_lean_883_preserves_enum_match_arms() {
+    let s = Scratch::new("verify-lean-883");
+    s.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.generated"]
+    }
+}
+"#,
+    );
+    s.write(
+        "probe/lib.buri",
+        r#"export enum Event { Stay, Advance }
+export fn dispatch(e: Event): Int {
+    match (e) {
+        .Stay => 0,
+        .Advance => 1,
+    }
+}
+"#,
+    );
+    s.write(
+        "probe/Proof.lean",
+        r#"import Generated
+namespace Probe
+theorem generated : Generated.dispatch Generated.Event.Stay = 0 ∧ Generated.dispatch Generated.Event.Advance = 1 := by decide
+end Probe
+"#,
+    );
+    run_verify_lean_expect_ok(&s, &["verify", "--force", "--lean", "//probe"]);
+    let gen = std::fs::read_to_string(s.root.join(".buri/cache/lean/pkg_probe/Generated.lean"))
+        .expect("Generated.lean");
+    assert!(
+        gen.contains("match e with")
+            && gen.contains("Event.Stay => 0")
+            && gen.contains("Event.Advance => 1"),
+        "expected match arms in Generated.lean, got:\n{gen}"
+    );
+}
+
+#[test]
+fn verify_lean_884_rejects_unexported_fs_effects_and_preserves_pure_try() {
+    // 1. Unexported fs.writeBytes + ? must fail explicitly before generating a broken proof target.
+    let s = Scratch::new("verify-lean-884-fs");
+    s.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.generated"]
+    }
+}
+"#,
+    );
+    s.write(
+        "probe/lib.buri",
+        r#"from "core/fs" import * as fs;
+from "core/fs" import { FileSystemWrite, IoError, Path };
+from "platform/effect" import { Allocator };
+
+export fn publish<C: Allocator + FileSystemWrite>(
+    ctx: C, file: Path, data: [U8],
+): Result<(), IoError>
+    onCrash durable (true)
+{
+    let _ = fs.writeBytes(ctx, file, data)?;
+    fs.sync(ctx, file)
+}
+"#,
+    );
+    s.write(
+        "probe/Proof.lean",
+        "import Generated\nnamespace Probe\ntheorem generated : True := trivial\nend Probe\n",
+    );
+    let out = s.buri(&["verify", "--force", "--lean", "//probe"]);
+    assert!(
+        !out.status.success(),
+        "expected unexported fs effects to fail Lean export explicitly"
+    );
+    assert!(
+        !s.root
+            .join(".buri/cache/lean/pkg_probe/Generated.lean")
+            .exists(),
+        "must not emit partial Generated.lean on export error"
+    );
+
+    // 2. Pure functions using `let _ = step1(x)?; step2(x)` preserve both steps and early error return.
+    let sp = Scratch::new("verify-lean-884-try");
+    sp.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.generated"]
+    }
+}
+"#,
+    );
+    sp.write(
+        "probe/lib.buri",
+        r#"export fn checkPos(n: Int): Result<Int, Str> {
+    if (n > 0) { .Ok(n) } else { .Err("non-positive") }
+}
+export fn run(n: Int): Result<Int, Str> {
+    let _ = checkPos(n)?;
+    .Ok(n + 1)
+}
+"#,
+    );
+    sp.write(
+        "probe/Proof.lean",
+        r#"import Generated
+namespace Probe
+theorem generated : Generated.run 0 = Result.Err "non-positive" ∧ Generated.run 2 = Result.Ok 3 := by decide
+end Probe
+"#,
+    );
+    run_verify_lean_expect_ok(&sp, &["verify", "--force", "--lean", "//probe"]);
+}
+
+#[test]
+fn verify_lean_885_escapes_keyword_field_names() {
+    let s = Scratch::new("verify-lean-885");
+    s.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.generated"]
+    }
+}
+"#,
+    );
+    s.write(
+        "probe/lib.buri",
+        r#"export struct Mark { at: Int }
+export fn makeMark(n: Int): Mark { Mark { at: n } }
+export fn readMark(m: Mark): Int { m.at }
+"#,
+    );
+    s.write(
+        "probe/Proof.lean",
+        r#"import Generated
+namespace Probe
+theorem generated : Generated.readMark (Generated.makeMark 7) = 7 := by decide
+end Probe
+"#,
+    );
+    run_verify_lean_expect_ok(&s, &["verify", "--force", "--lean", "//probe"]);
+    let gen = std::fs::read_to_string(s.root.join(".buri/cache/lean/pkg_probe/Generated.lean"))
+        .expect("Generated.lean");
+    assert!(
+        gen.contains("«at» : BuriInt") && gen.contains("«at» := n") && gen.contains(".«at»"),
+        "expected escaped `«at»` in field decl, literal, and projection, got:\n{gen}"
+    );
+}
+
+#[test]
+fn verify_lean_886_topologically_sorts_forward_struct_references() {
+    let s = Scratch::new("verify-lean-886");
+    s.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.generated"]
+    }
+}
+"#,
+    );
+    s.write(
+        "probe/lib.buri",
+        r#"export struct A { value: Z }
+export struct Z { n: Int }
+"#,
+    );
+    s.write(
+        "probe/Proof.lean",
+        "import Generated\nnamespace Probe\ntheorem generated : True := trivial\nend Probe\n",
+    );
+    run_verify_lean_expect_ok(&s, &["verify", "--force", "--lean", "//probe"]);
+    let gen = std::fs::read_to_string(s.root.join(".buri/cache/lean/pkg_probe/Generated.lean"))
+        .expect("Generated.lean");
+    let pos_z = gen.find("structure Z where").expect("structure Z");
+    let pos_a = gen.find("structure A where").expect("structure A");
+    assert!(
+        pos_z < pos_a,
+        "expected dependency Z before dependent A, got:\n{gen}"
+    );
+}
+
+#[test]
+fn verify_lean_887_preserves_generic_structs_and_fn_fields() {
+    let s = Scratch::new("verify-lean-887");
+    s.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.generated"]
+    }
+}
+"#,
+    );
+    s.write(
+        "probe/lib.buri",
+        r#"export struct Box<A> { value: A }
+export struct Flag { box: Box<Bool> }
+export struct Hook { run: fn(Int) => Int }
+"#,
+    );
+    s.write(
+        "probe/Proof.lean",
+        r#"import Generated
+namespace Probe
+theorem generated : ({ box := ({ value := true } : Generated.Box Bool) } : Generated.Flag).box.value = true := rfl
+end Probe
+"#,
+    );
+    run_verify_lean_expect_ok(&s, &["verify", "--force", "--lean", "//probe"]);
+    let gen = std::fs::read_to_string(s.root.join(".buri/cache/lean/pkg_probe/Generated.lean"))
+        .expect("Generated.lean");
+    assert!(
+        gen.contains("structure Box (A : Type) where")
+            && gen.contains("value : A")
+            && gen.contains("box : (Box Bool)")
+            && gen.contains("run : (BuriInt → BuriInt)"),
+        "expected generic Box and function-typed Hook, got:\n{gen}"
+    );
+}
+
+#[test]
+fn verify_lean_888_exports_result_type() {
+    let s = Scratch::new("verify-lean-888");
+    s.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.generated"]
+    }
+}
+"#,
+    );
+    s.write(
+        "probe/lib.buri",
+        "export struct Wrap { payload: Result<Bool, Str> }\n",
+    );
+    s.write(
+        "probe/Proof.lean",
+        r#"import Generated
+namespace Probe
+theorem generated : ({ payload := Result.Ok true } : Generated.Wrap).payload = Result.Ok true := rfl
+end Probe
+"#,
+    );
+    run_verify_lean_expect_ok(&s, &["verify", "--force", "--lean", "//probe"]);
+    let gen = std::fs::read_to_string(s.root.join(".buri/cache/lean/pkg_probe/Generated.lean"))
+        .expect("Generated.lean");
+    assert!(
+        gen.contains("payload : (Result Bool String)"),
+        "expected Result Bool String, got:\n{gen}"
+    );
+}
+
+#[test]
+fn verify_lean_891_bitwise_and_matches_runtime() {
+    let s = Scratch::new("verify-lean-891");
+    s.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.generated"]
+    }
+}
+"#,
+    );
+    s.write(
+        "probe/lib.buri",
+        r#"export fn mask(n: Int): Int { n & 1 }
+export fn joinBits(a: Int, b: Int): Int { a | b }
+export fn flipBits(a: Int, b: Int): Int { a ^ b }
+"#,
+    );
+    s.write(
+        "probe/Proof.lean",
+        r#"import Generated
+namespace Probe
+theorem generated : Generated.mask 6 = 0 ∧ Generated.joinBits 6 1 = 7 ∧ Generated.flipBits 6 3 = 5 := by decide
+end Probe
+"#,
+    );
+    run_verify_lean_expect_ok(&s, &["verify", "--force", "--lean", "//probe"]);
+    let gen = std::fs::read_to_string(s.root.join(".buri/cache/lean/pkg_probe/Generated.lean"))
+        .expect("Generated.lean");
+    assert!(
+        gen.contains("buriBitAnd n 1")
+            && gen.contains("buriBitOr a b")
+            && gen.contains("buriBitXor a b"),
+        "expected explicit bitwise helpers, got:\n{gen}"
+    );
+}
+
+#[test]
+fn verify_lean_892_signed_div_and_rem_truncate_toward_zero() {
+    let s = Scratch::new("verify-lean-892");
+    s.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.generated"]
+    }
+}
+"#,
+    );
+    s.write(
+        "probe/lib.buri",
+        r#"export fn div2(a: Int, b: Int): Int { a / b }
+export fn rem2(a: Int, b: Int): Int { a % b }
+"#,
+    );
+    s.write(
+        "probe/Proof.lean",
+        r#"import Generated
+namespace Probe
+theorem generated :
+    Generated.div2 (-3) 2 = -1 ∧ Generated.rem2 (-3) 2 = -1 ∧
+    Generated.div2 3 (-2) = -1 ∧ Generated.rem2 3 (-2) = 1 ∧
+    Generated.div2 (-3) (-2) = 1 ∧ Generated.rem2 (-3) (-2) = -1 := by decide
+end Probe
+"#,
+    );
+    run_verify_lean_expect_ok(&s, &["verify", "--force", "--lean", "//probe"]);
+    let gen = std::fs::read_to_string(s.root.join(".buri/cache/lean/pkg_probe/Generated.lean"))
+        .expect("Generated.lean");
+    assert!(
+        gen.contains("Int.tdiv a b") && gen.contains("Int.tmod a b"),
+        "expected Int.tdiv and Int.tmod, got:\n{gen}"
+    );
+}
+
+#[test]
+fn verify_lean_897_and_898_audit_rejects_user_axioms_and_non_prop_defs() {
+    // #897: user axiom proving False
+    let s_ax = Scratch::new("verify-lean-897");
+    s_ax.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.generated"]
+    }
+}
+"#,
+    );
+    s_ax.write("probe/lib.buri", "export fn identity(n: Int): Int { n }\n");
+    s_ax.write(
+        "probe/Proof.lean",
+        "import Generated\nnamespace Probe\naxiom generated : False\nend Probe\n",
+    );
+    if lake_is_on_path() {
+        let out = s_ax.buri(&["verify", "--force", "--lean", "//probe"]);
+        assert!(
+            !out.status.success(),
+            "expected user axiom `Probe.generated` to be rejected by real Lean audit"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("disallowed axioms"),
+            "expected disallowed axioms error, got:\n{stderr}"
+        );
+    }
+
+    // #898: Nat definition satisfying a declared guarantee
+    let s_nat = Scratch::new("verify-lean-898");
+    s_nat.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.generated"]
+    }
+}
+"#,
+    );
+    s_nat.write("probe/lib.buri", "export fn identity(n: Int): Int { n }\n");
+    s_nat.write(
+        "probe/Proof.lean",
+        "import Generated\nnamespace Probe\ndef generated : Nat := 42\nend Probe\n",
+    );
+    if lake_is_on_path() {
+        let out = s_nat.buri(&["verify", "--force", "--lean", "//probe"]);
+        assert!(
+            !out.status.success(),
+            "expected `def generated : Nat := 42` to be rejected by real Lean audit"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("not a `Prop`"),
+            "expected non-Prop error, got:\n{stderr}"
+        );
+    }
+}
+
+#[test]
+fn verify_lean_899_excludes_test_blocks_from_export() {
+    let s = Scratch::new("verify-lean-899");
+    s.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.generated"]
+    }
+    test { sources: ["test/check.buri"] }
+}
+"#,
+    );
+    s.write("probe/lib.buri", "export fn identity(n: Int): Int { n }\n");
+    s.write("probe/test/check.buri", "test \"smoke\" { () }\n");
+    s.write(
+        "probe/Proof.lean",
+        "import Generated\nnamespace Probe\ntheorem generated : True := trivial\nend Probe\n",
+    );
+    run_verify_lean_expect_ok(&s, &["verify", "--force", "--lean", "//probe"]);
+    let gen = std::fs::read_to_string(s.root.join(".buri/cache/lean/pkg_probe/Generated.lean"))
+        .expect("Generated.lean");
+    assert!(
+        !gen.contains("test#"),
+        "expected test#0 to be excluded from Generated.lean, got:\n{gen}"
+    );
+}
+
+#[test]
+fn verify_lean_901_preserves_tuple_destructuring_bindings() {
+    let s = Scratch::new("verify-lean-901");
+    s.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.generated"]
+    }
+}
+"#,
+    );
+    s.write(
+        "probe/lib.buri",
+        r#"export fn a(): Int { 42 }
+export fn first(p: (Int, Int)): Int {
+    let (a, b) = p;
+    a
+}
+"#,
+    );
+    s.write(
+        "probe/Proof.lean",
+        r#"import Generated
+namespace Probe
+theorem generated : Generated.first (3, 4) = 3 := by decide
+end Probe
+"#,
+    );
+    run_verify_lean_expect_ok(&s, &["verify", "--force", "--lean", "//probe"]);
+    let gen = std::fs::read_to_string(s.root.join(".buri/cache/lean/pkg_probe/Generated.lean"))
+        .expect("Generated.lean");
+    assert!(
+        gen.contains("let (a, b) := p"),
+        "expected tuple destructuring let binding, got:\n{gen}"
+    );
+}
+
+#[test]
+fn verify_lean_904_return_binding_does_not_capture_param_named_ret() {
+    let s = Scratch::new("verify-lean-904");
+    s.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.generated"]
+    }
+}
+"#,
+    );
+    s.write(
+        "probe/lib.buri",
+        "export fn ident(ret: Int): Int ensures keep (return == ret) { ret }\n",
+    );
+    s.write(
+        "probe/Proof.lean",
+        r#"import Generated
+namespace Probe
+theorem generated : Generated.ident_keep_obligation := by intro x; rfl
+end Probe
+"#,
+    );
+    run_verify_lean_expect_ok(&s, &["verify", "--force", "--lean", "//probe"]);
+    let gen = std::fs::read_to_string(s.root.join(".buri/cache/lean/pkg_probe/Generated.lean"))
+        .expect("Generated.lean");
+    assert!(
+        gen.contains("let __buri_ret := (ident ret); ((__buri_ret = ret))"),
+        "expected fresh __buri_ret binding not shadowing `ret`, got:\n{gen}"
+    );
+}
+
+#[test]
+fn verify_lean_905_zero_arg_postcondition_omits_empty_forall() {
+    let s = Scratch::new("verify-lean-905");
+    s.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.generated"]
+    }
+}
+"#,
+    );
+    s.write(
+        "probe/lib.buri",
+        "export fn zero(): Int ensures good (return == 0) { 0 }\n",
+    );
+    s.write(
+        "probe/Proof.lean",
+        r#"import Generated
+namespace Probe
+theorem generated : Generated.zero_good_obligation := rfl
+end Probe
+"#,
+    );
+    run_verify_lean_expect_ok(&s, &["verify", "--force", "--lean", "//probe"]);
+    let gen = std::fs::read_to_string(s.root.join(".buri/cache/lean/pkg_probe/Generated.lean"))
+        .expect("Generated.lean");
+    assert!(
+        !gen.contains("∀,") && gen.contains("def zero_good_obligation : Prop :="),
+        "expected no empty universal binder, got:\n{gen}"
+    );
+}
+
+#[test]
+fn verify_lean_906_scopes_generated_namespace_per_package() {
+    let s = Scratch::new("verify-lean-906");
+    for pkg in ["probe", "second"] {
+        s.write(
+            &format!("{pkg}/BUILD.buri"),
+            r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.generated"]
+    }
+    test { sources: ["test/check.buri"] }
+}
+"#,
+        );
+        s.write(
+            &format!("{pkg}/lib.buri"),
+            "export fn first(n: Int): Int { n }\n",
+        );
+        s.write(&format!("{pkg}/test/check.buri"), "test \"smoke\" { () }\n");
+        s.write(
+            &format!("{pkg}/Proof.lean"),
+            r#"import Generated
+namespace Probe
+theorem generated : Generated.first 1 = 1 := by decide
+end Probe
+"#,
+        );
+    }
+    run_verify_lean_expect_ok(&s, &["verify", "--force", "--lean", "//..."]);
+}
+
+#[test]
+fn verify_lean_907_receipt_changes_when_proof_proposition_changes() {
+    let s = Scratch::new("verify-lean-907");
+    s.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.generated"]
+    }
+}
+"#,
+    );
+    s.write("probe/lib.buri", "export fn identity(n: Int): Int { n }\n");
+    s.write(
+        "probe/Proof.lean",
+        "import Generated\nnamespace Probe\ntheorem generated : (1 : Nat) = 1 := rfl\nend Probe\n",
+    );
+    run_verify_lean_expect_ok(&s, &["verify", "--force", "--lean", "//probe"]);
+
+    let receipt_dir = s.root.join(".buri/cache/verify/receipts");
+    let receipts_before: Vec<String> = std::fs::read_dir(&receipt_dir)
+        .expect("receipts dir")
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        receipts_before.len(),
+        1,
+        "expected 1 receipt after first run"
+    );
+
+    // Change the proposition under the same guarantee name.
+    s.write(
+        "probe/Proof.lean",
+        "import Generated\nnamespace Probe\ntheorem generated : (2 : Nat) = 2 := rfl\nend Probe\n",
+    );
+    run_verify_lean_expect_ok(&s, &["verify", "--force", "--lean", "//probe"]);
+
+    let receipts_after: Vec<String> = std::fs::read_dir(&receipt_dir)
+        .expect("receipts dir")
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        receipts_after.len(),
+        2,
+        "expected a distinct receipt digest after changing the proof proposition, got: {receipts_after:?}"
+    );
+}
+
+#[cfg(unix)]
+fn write_custom_mock_lake(dir: &std::path::Path, script: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let bin_dir = dir.join("mock_lake_custom_bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let lake_path = bin_dir.join("lake");
+    std::fs::write(&lake_path, script).unwrap();
+    std::fs::set_permissions(&lake_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    bin_dir
+}
+
+#[cfg(unix)]
+#[test]
+fn verify_lean_export_covers_types_ops_patterns_and_contracts() {
+    let s = Scratch::new("verify-lean-full-features");
+    s.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.bad-name", "Probe."]
+    }
+}
+"#,
+    );
+    s.write(
+        "probe/lib.buri",
+        r#"export struct Empty {}
+export struct Pair(Int, Int);
+export struct Box<A> { value: A }
+export struct Both { a: Empty, b: Pair }
+export struct Thunk { f: fn() => Int }
+export enum NatList { Nil, Cons(Int, NatList) }
+export enum Either { A(Int), B(Int) }
+
+lemma alwaysTrue()
+    ensures (true)
+{}
+
+export fn id<T>(x: T): T { x }
+
+export fn shadow(x: Int): Int {
+    let x_1 = x;
+    let x = x_1 + 1;
+    let x = x + 1;
+    x
+}
+
+export fn isEven(n: Int): Bool {
+    if (n <= 0) { true } else { isOdd(n - 1) }
+}
+
+export fn isOdd(n: Int): Bool {
+    if (n <= 0) { false } else { isEven(n - 1) }
+}
+
+export fn noTail(): () {}
+
+export fn boolProp(b: Bool, c: Bool): Bool
+    requires (b && (!c || true))
+    ensures (return || false)
+    ensures (forall (k: Int) (k >= 0 => k >= 0))
+    ensures (forall (k: Int) (k == k))
+{
+    let _x = (b && c) || !b;
+    b
+}
+
+export fn unsignedOps(u: U64, v: U64): U64
+    requires (v > 0)
+{
+    let a = u / v;
+    let b = u % v;
+    let c = u & v;
+    let d = u | v;
+    let e = u ^ v;
+    a + b + c + d + e
+}
+
+export fn floatOps(x: F64, y: F64): Bool {
+    let q = (x + 1.5) / y;
+    let eq = q == y;
+    let ne = q != y;
+    let lt = q < y;
+    let le = q <= y;
+    let gt = q > y;
+    let ge = q >= y;
+    eq || ne || lt || le || gt || ge
+}
+
+export fn intCmps(a: Int, b: Int): Bool
+    requires (a == b && a <= b && a >= b)
+    ensures (a == b && a <= b && a >= b && (a != b || a < b || a > b || true))
+{
+    (a == b) || (a != b) || (a < b) || (a <= b) || (a > b) || (a >= b)
+}
+
+fn helper(n: Int): Int { n + 1 }
+
+export fn higherOrder(t: Thunk, x: Int): Int {
+    let f0 = fn() => 1;
+    let f1 = fn(v: Int) => v + 1;
+    let r = helper;
+    let triple = (1, 2, 3);
+    t.f() + f0() + f1(x) + r(x) + triple.0 + triple.1 + triple.2
+}
+
+export fn structsAndEnums(b: Box<Int>): Int {
+    let _e = Empty {};
+    let b2 = Box { value: b.value };
+    let b3 = Box { ..b2, value: 2 };
+    let Box { value: v } = b3;
+    let xs = NatList.Cons(v, NatList.Nil);
+    let o1: Option<Int> = .Some(v);
+    let o2: Option<Int> = .None;
+    let r1: Result<Int, Str> = .Ok(v);
+    let _ = match (o2) { .None => 0, .Some(n) => n };
+    let a = match (o1) { .None => 0, .Some(n) => n };
+    let c = match (r1) { .Ok(n) => n, .Err(_) => 0 };
+    let d = match (xs) { .Nil => 0, .Cons(h, _) => h };
+    let e = match (v) { n @ 1 => n, -1 => 0, _ => 2 };
+    let f = match (Either.A(v)) { .A(k) | .B(k) => k };
+    a + c + d + e + f
+}
+"#,
+    );
+    s.write(
+        "probe/Proof.lean",
+        "import Generated\nnamespace Probe\ntheorem generated : True := trivial\nend Probe\n",
+    );
+
+    // Mock lake printing an empty axiom list (exercises `ax.is_empty()` in `output_has_disallowed_axioms`).
+    let bin_ok = write_custom_mock_lake(
+        &s.root,
+        "#!/bin/sh\necho \"'Probe.generated' depends on axioms: []\"\nexit 0\n",
+    );
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_buri"))
+        .args(["verify", "--force", "--lean", "//probe"])
+        .current_dir(&s.root)
+        .env("PATH", &bin_ok)
+        .output()
+        .expect("run buri verify --lean");
+    assert!(
+        out.status.success(),
+        "expected full-features Lean export to succeed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+
+    // Empty guarantees list exercises `!guarantees.is_empty() == false`.
+    let s_empty = Scratch::new("verify-lean-empty-guarantees");
+    s_empty.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: []
+    }
+}
+"#,
+    );
+    s_empty.write("probe/lib.buri", "export fn zero(): Int { 0 }\n");
+    s_empty.write("probe/Proof.lean", "import Generated\n");
+    run_verify_lean_expect_ok(&s_empty, &["verify", "--force", "--lean", "//probe"]);
+
+    // Mock lake printing a disallowed axiom must fail verification even on exit 0.
+    let bin_bad_ax = write_custom_mock_lake(
+        &s.root,
+        "#!/bin/sh\necho \"'Probe.generated' depends on axioms: [propext, customBadAxiom]\"\nexit 0\n",
+    );
+    let out_bad_ax = std::process::Command::new(env!("CARGO_BIN_EXE_buri"))
+        .args(["verify", "--force", "--lean", "//probe"])
+        .current_dir(&s.root)
+        .env("PATH", &bin_bad_ax)
+        .output()
+        .expect("run buri verify --lean with bad axiom");
+    assert!(
+        !out_bad_ax.status.success(),
+        "expected disallowed axiom in lake output to fail verification"
+    );
+}
+
+#[test]
+fn verify_lean_export_reports_explicit_errors_for_unsupported_constructs() {
+    // 1. Unreadable proof file.
+    let s_missing = Scratch::new("verify-lean-err-missing-proof");
+    s_missing.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["DoesNotExist.lean"]
+        guarantees: ["Probe.g"]
+    }
+}
+"#,
+    );
+    s_missing.write("probe/lib.buri", "export fn f(): Int { 0 }\n");
+    let out = s_missing.buri(&["verify", "--force", "--lean", "//probe"]);
+    assert!(!out.status.success());
+
+    // 2. Duplicate type name and duplicate function name across two files in one package.
+    let s_dup = Scratch::new("verify-lean-err-dup");
+    s_dup.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: ["extra.buri"]
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.g"]
+    }
+}
+"#,
+    );
+    s_dup.write(
+        "probe/lib.buri",
+        "struct Dup { x: Int }\nfn dupFn(): Int { 1 }\nexport fn ok(): Int { dupFn() }\n",
+    );
+    s_dup.write(
+        "probe/extra.buri",
+        "struct Dup { x: Int }\nfn dupFn(): Int { 2 }\n",
+    );
+    s_dup.write("probe/Proof.lean", "import Generated\n");
+    let out = s_dup.buri(&["verify", "--force", "--lean", "//probe"]);
+    assert!(!out.status.success());
+
+    // 3. Mutually recursive types alongside an independent type.
+    let s_mut = Scratch::new("verify-lean-err-mutual-ty");
+    s_mut.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.g"]
+    }
+}
+"#,
+    );
+    s_mut.write(
+        "probe/lib.buri",
+        r#"export struct Independent { x: Int }
+export enum MutA { B(MutB), End }
+export enum MutB { A(MutA), End }
+"#,
+    );
+    s_mut.write("probe/Proof.lean", "import Generated\n");
+    let out = s_mut.buri(&["verify", "--force", "--lean", "//probe"]);
+    assert!(!out.status.success());
+
+    // 4. Match guard and float remainder.
+    let s_guard = Scratch::new("verify-lean-err-guard-frem");
+    s_guard.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.g"]
+    }
+}
+"#,
+    );
+    s_guard.write(
+        "probe/lib.buri",
+        r#"export fn guarded(x: Int): Int {
+    match (x) {
+        n if (n > 0) => n,
+        _ => 0,
+    }
+}
+export fn floatRem(a: F64, b: F64): F64 { a % b }
+"#,
+    );
+    s_guard.write("probe/Proof.lean", "import Generated\n");
+    let out = s_guard.buri(&["verify", "--force", "--lean", "//probe"]);
+    assert!(!out.status.success());
+    let stderr_guard = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr_guard.contains("match guards are not supported"),
+        "expected match guard Lean export error, got:\n{stderr_guard}"
+    );
+
+    // 5. References to unexported stdlib types/functions.
+    let s_ext = Scratch::new("verify-lean-err-unexported");
+    s_ext.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.g"]
+    }
+}
+"#,
+    );
+    s_ext.write(
+        "probe/lib.buri",
+        r#"from "core/json" import { Json };
+from "core/math" import { sin };
+from "core/proto/wrappers" import { Int64Value };
+export fn useExtFn(): Int { let _f = sin; 0 }
+export fn makeExtS(): Int64Value { Int64Value { value: 1 } }
+export fn updExtS(s: Int64Value): Int64Value { Int64Value { ..s, value: 2 } }
+export fn patExtS(s: Int64Value): Int { let Int64Value { value } = s; value }
+export fn makeExtE(): Json { Json.Null }
+"#,
+    );
+    s_ext.write("probe/Proof.lean", "import Generated\n");
+    let out = s_ext.buri(&["verify", "--force", "--lean", "//probe"]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("not exported") || stderr.contains("unexported"),
+        "expected unexported Lean export error, got:\n{stderr}"
     );
 }
