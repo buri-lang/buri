@@ -909,8 +909,9 @@ jobs:
       # After the build, which takes LLVM from the shell.
       - if: runner.os == 'Linux'
         run: ls -d /usr/lib/llvm-*/bin | sort -V | tail -1 >> "$GITHUB_PATH"
-      # The build's `cc`, for the tests that cross-compile C.
-      - run: nix develop .#coverage -c env ${{ matrix.cc }} cargo run -p buri-compiler-coverage -- --measure${{ matrix.part && format('={0}', matrix.part) || '' }} ${{ matrix.release }}
+      # The build's `cc`, for the tests that cross-compile C. Clear `BURI_CROSS_CACHE`
+      # so coverage measures cold cross-runtime builds rather than cached cross-homes.
+      - run: nix develop .#coverage -c env BURI_CROSS_CACHE= ${{ matrix.cc }} cargo run -p buri-compiler-coverage -- --measure${{ matrix.part && format('={0}', matrix.part) || '' }} ${{ matrix.release }}
         timeout-minutes: 60
       - uses: actions/upload-artifact@v7
         with:
