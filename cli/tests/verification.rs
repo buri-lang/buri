@@ -7993,6 +7993,7 @@ fn verify_lean_906_scopes_generated_namespace_per_package() {
         sources: ["Proof.lean"]
         guarantees: ["Probe.generated"]
     }
+    test { sources: ["test/check.buri"] }
 }
 "#,
         );
@@ -8000,6 +8001,7 @@ fn verify_lean_906_scopes_generated_namespace_per_package() {
             &format!("{pkg}/lib.buri"),
             "export fn first(n: Int): Int { n }\n",
         );
+        s.write(&format!("{pkg}/test/check.buri"), "test \"smoke\" { () }\n");
         s.write(
             &format!("{pkg}/Proof.lean"),
             r#"import Generated
@@ -8059,5 +8061,325 @@ fn verify_lean_907_receipt_changes_when_proof_proposition_changes() {
         receipts_after.len(),
         2,
         "expected a distinct receipt digest after changing the proof proposition, got: {receipts_after:?}"
+    );
+}
+
+#[cfg(unix)]
+fn write_custom_mock_lake(dir: &std::path::Path, script: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let bin_dir = dir.join("mock_lake_custom_bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let lake_path = bin_dir.join("lake");
+    std::fs::write(&lake_path, script).unwrap();
+    std::fs::set_permissions(&lake_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    bin_dir
+}
+
+#[cfg(unix)]
+#[test]
+fn verify_lean_export_covers_types_ops_patterns_and_contracts() {
+    let s = Scratch::new("verify-lean-full-features");
+    s.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.bad-name", "Probe."]
+    }
+}
+"#,
+    );
+    s.write(
+        "probe/lib.buri",
+        r#"export struct Empty {}
+export struct Pair(Int, Int);
+export struct Box<A> { value: A }
+export struct Both { a: Empty, b: Pair }
+export struct Thunk { f: fn() => Int }
+export enum NatList { Nil, Cons(Int, NatList) }
+export enum Either { A(Int), B(Int) }
+
+lemma alwaysTrue()
+    ensures (true)
+{}
+
+export fn id<T>(x: T): T { x }
+
+export fn shadow(x: Int): Int {
+    let x_1 = x;
+    let x = x_1 + 1;
+    let x = x + 1;
+    x
+}
+
+export fn isEven(n: Int): Bool {
+    if (n <= 0) { true } else { isOdd(n - 1) }
+}
+
+export fn isOdd(n: Int): Bool {
+    if (n <= 0) { false } else { isEven(n - 1) }
+}
+
+export fn noTail(): () {}
+
+export fn boolProp(b: Bool, c: Bool): Bool
+    requires (b && (!c || true))
+    ensures (return || false)
+    ensures (forall (k: Int) (k >= 0 => k >= 0))
+    ensures (forall (k: Int) (k == k))
+{
+    let _x = (b && c) || !b;
+    b
+}
+
+export fn unsignedOps(u: U64, v: U64): U64
+    requires (v > 0)
+{
+    let a = u / v;
+    let b = u % v;
+    let c = u & v;
+    let d = u | v;
+    let e = u ^ v;
+    a + b + c + d + e
+}
+
+export fn floatOps(x: F64, y: F64): Bool {
+    let q = (x + 1.5) / y;
+    let eq = q == y;
+    let ne = q != y;
+    let lt = q < y;
+    let le = q <= y;
+    let gt = q > y;
+    let ge = q >= y;
+    eq || ne || lt || le || gt || ge
+}
+
+export fn intCmps(a: Int, b: Int): Bool
+    requires (a == b && a <= b && a >= b)
+    ensures (a == b && a <= b && a >= b && (a != b || a < b || a > b || true))
+{
+    (a == b) || (a != b) || (a < b) || (a <= b) || (a > b) || (a >= b)
+}
+
+fn helper(n: Int): Int { n + 1 }
+
+export fn higherOrder(t: Thunk, x: Int): Int {
+    let f0 = fn() => 1;
+    let f1 = fn(v: Int) => v + 1;
+    let r = helper;
+    let triple = (1, 2, 3);
+    t.f() + f0() + f1(x) + r(x) + triple.0 + triple.1 + triple.2
+}
+
+export fn structsAndEnums(b: Box<Int>): Int {
+    let _e = Empty {};
+    let b2 = Box { value: b.value };
+    let b3 = Box { ..b2, value: 2 };
+    let Box { value: v } = b3;
+    let xs = NatList.Cons(v, NatList.Nil);
+    let o1: Option<Int> = .Some(v);
+    let o2: Option<Int> = .None;
+    let r1: Result<Int, Str> = .Ok(v);
+    let _ = match (o2) { .None => 0, .Some(n) => n };
+    let a = match (o1) { .None => 0, .Some(n) => n };
+    let c = match (r1) { .Ok(n) => n, .Err(_) => 0 };
+    let d = match (xs) { .Nil => 0, .Cons(h, _) => h };
+    let e = match (v) { n @ 1 => n, -1 => 0, _ => 2 };
+    let f = match (Either.A(v)) { .A(k) | .B(k) => k };
+    a + c + d + e + f
+}
+"#,
+    );
+    s.write(
+        "probe/Proof.lean",
+        "import Generated\nnamespace Probe\ntheorem generated : True := trivial\nend Probe\n",
+    );
+
+    // Mock lake printing an empty axiom list (exercises `ax.is_empty()` in `output_has_disallowed_axioms`).
+    let bin_ok = write_custom_mock_lake(
+        &s.root,
+        "#!/bin/sh\necho \"'Probe.generated' depends on axioms: []\"\nexit 0\n",
+    );
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_buri"))
+        .args(["verify", "--force", "--lean", "//probe"])
+        .current_dir(&s.root)
+        .env("PATH", &bin_ok)
+        .output()
+        .expect("run buri verify --lean");
+    assert!(
+        out.status.success(),
+        "expected full-features Lean export to succeed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+
+    // Empty guarantees list exercises `!guarantees.is_empty() == false`.
+    let s_empty = Scratch::new("verify-lean-empty-guarantees");
+    s_empty.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: []
+    }
+}
+"#,
+    );
+    s_empty.write("probe/lib.buri", "export fn zero(): Int { 0 }\n");
+    s_empty.write("probe/Proof.lean", "import Generated\n");
+    run_verify_lean_expect_ok(&s_empty, &["verify", "--force", "--lean", "//probe"]);
+
+    // Mock lake printing a disallowed axiom must fail verification even on exit 0.
+    let bin_bad_ax = write_custom_mock_lake(
+        &s.root,
+        "#!/bin/sh\necho \"'Probe.generated' depends on axioms: [propext, customBadAxiom]\"\nexit 0\n",
+    );
+    let out_bad_ax = std::process::Command::new(env!("CARGO_BIN_EXE_buri"))
+        .args(["verify", "--force", "--lean", "//probe"])
+        .current_dir(&s.root)
+        .env("PATH", &bin_bad_ax)
+        .output()
+        .expect("run buri verify --lean with bad axiom");
+    assert!(
+        !out_bad_ax.status.success(),
+        "expected disallowed axiom in lake output to fail verification"
+    );
+}
+
+#[test]
+fn verify_lean_export_reports_explicit_errors_for_unsupported_constructs() {
+    // 1. Unreadable proof file.
+    let s_missing = Scratch::new("verify-lean-err-missing-proof");
+    s_missing.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["DoesNotExist.lean"]
+        guarantees: ["Probe.g"]
+    }
+}
+"#,
+    );
+    s_missing.write("probe/lib.buri", "export fn f(): Int { 0 }\n");
+    let out = s_missing.buri(&["verify", "--force", "--lean", "//probe"]);
+    assert!(!out.status.success());
+
+    // 2. Duplicate type name and duplicate function name across two files in one package.
+    let s_dup = Scratch::new("verify-lean-err-dup");
+    s_dup.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: ["extra.buri"]
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.g"]
+    }
+}
+"#,
+    );
+    s_dup.write(
+        "probe/lib.buri",
+        "struct Dup { x: Int }\nfn dupFn(): Int { 1 }\nexport fn ok(): Int { dupFn() }\n",
+    );
+    s_dup.write(
+        "probe/extra.buri",
+        "struct Dup { x: Int }\nfn dupFn(): Int { 2 }\n",
+    );
+    s_dup.write("probe/Proof.lean", "import Generated\n");
+    let out = s_dup.buri(&["verify", "--force", "--lean", "//probe"]);
+    assert!(!out.status.success());
+
+    // 3. Mutually recursive types alongside an independent type.
+    let s_mut = Scratch::new("verify-lean-err-mutual-ty");
+    s_mut.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.g"]
+    }
+}
+"#,
+    );
+    s_mut.write(
+        "probe/lib.buri",
+        r#"export struct Independent { x: Int }
+export enum MutA { B(MutB), End }
+export enum MutB { A(MutA), End }
+"#,
+    );
+    s_mut.write("probe/Proof.lean", "import Generated\n");
+    let out = s_mut.buri(&["verify", "--force", "--lean", "//probe"]);
+    assert!(!out.status.success());
+
+    // 4. Match guard and float remainder.
+    let s_guard = Scratch::new("verify-lean-err-guard-frem");
+    s_guard.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.g"]
+    }
+}
+"#,
+    );
+    s_guard.write(
+        "probe/lib.buri",
+        r#"export fn guarded(x: Int): Int {
+    match (x) {
+        n if (n > 0) => n,
+        _ => 0,
+    }
+}
+export fn floatRem(a: F64, b: F64): F64 { a % b }
+"#,
+    );
+    s_guard.write("probe/Proof.lean", "import Generated\n");
+    let out = s_guard.buri(&["verify", "--force", "--lean", "//probe"]);
+    assert!(!out.status.success());
+    let stderr_guard = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr_guard.contains("match guards are not supported"),
+        "expected match guard Lean export error, got:\n{stderr_guard}"
+    );
+
+    // 5. References to unexported stdlib types/functions.
+    let s_ext = Scratch::new("verify-lean-err-unexported");
+    s_ext.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.g"]
+    }
+}
+"#,
+    );
+    s_ext.write(
+        "probe/lib.buri",
+        r#"from "core/json" import { Json };
+from "core/math" import { sin };
+from "core/proto/wrappers" import { Int64Value };
+export fn useExtFn(): Int { let _f = sin; 0 }
+export fn makeExtS(): Int64Value { Int64Value { value: 1 } }
+export fn updExtS(s: Int64Value): Int64Value { Int64Value { ..s, value: 2 } }
+export fn patExtS(s: Int64Value): Int { let Int64Value { value } = s; value }
+export fn makeExtE(): Json { Json.Null }
+"#,
+    );
+    s_ext.write("probe/Proof.lean", "import Generated\n");
+    let out = s_ext.buri(&["verify", "--force", "--lean", "//probe"]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("not exported") || stderr.contains("unexported"),
+        "expected unexported Lean export error, got:\n{stderr}"
     );
 }

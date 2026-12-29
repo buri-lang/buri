@@ -109,7 +109,7 @@ fn is_plain_lean_ident(s: &str) -> bool {
     if !(first.is_ascii_alphabetic() || first == '_') {
         return false;
     }
-    chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '\'')
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 fn is_lean_keyword(s: &str) -> bool {
@@ -234,24 +234,7 @@ impl LocalNames {
         if let Some(existing) = self.names.get(&id) {
             return existing.clone();
         }
-        let base_raw = if raw.is_empty() || raw == "_" {
-            "v"
-        } else {
-            raw
-        };
-        let mut candidate = lean_ident(base_raw);
-        if self.used.contains(&candidate) {
-            let mut n = 1usize;
-            loop {
-                let next = lean_ident(&format!("{base_raw}_{n}"));
-                if !self.used.contains(&next) {
-                    candidate = next;
-                    break;
-                }
-                n = n.saturating_add(1);
-            }
-        }
-        self.used.insert(candidate.clone());
+        let candidate = self.fresh_name(raw);
         self.names.insert(id, candidate.clone());
         candidate
     }
@@ -340,7 +323,7 @@ pub fn export_package(
     let mut seen_fn_names: HashMap<String, Span> = HashMap::new();
     for (fid, body) in checked.bodies.iter() {
         let info = checked.tables.fn_info(fid);
-        if !file_set.contains(&info.span.file) || info.is_lemma || is_test_fn_name(&info.name) {
+        if !file_set.contains(&info.span.file) || info.is_lemma {
             continue;
         }
         let lean_name = lean_ident(&info.name);
@@ -439,14 +422,12 @@ pub fn export_package(
     for (fid, body) in sorted_fns {
         let info = checked.tables.fn_info(fid);
         let fn_name = lean_ident(&info.name);
-        let non_ctx_generics = non_ctx_generic_indices(info);
+        let non_ctx = non_ctx_generics(info);
 
         let mut body_locals = LocalNames::new();
         let _ = write!(gen, "def {fn_name}");
-        for &gi in &non_ctx_generics {
-            if let Some(g) = info.generics.get(gi) {
-                let _ = write!(gen, " {{{} : Type}}", lean_ident(&g.name));
-            }
+        for g in &non_ctx {
+            let _ = write!(gen, " {{{} : Type}}", lean_ident(&g.name));
         }
         for (p, &plocal) in info.params.iter().zip(body.params.iter()) {
             let pname = body_locals.bind(plocal, &body.locals.get(plocal).name);
@@ -518,10 +499,8 @@ pub fn export_package(
 
                 let mut c_locals = LocalNames::new();
                 let mut binders = Vec::new();
-                for &gi in &non_ctx_generics {
-                    if let Some(g) = info.generics.get(gi) {
-                        binders.push(format!("{{{} : Type}}", lean_ident(&g.name)));
-                    }
+                for g in &non_ctx {
+                    binders.push(format!("{{{} : Type}}", lean_ident(&g.name)));
                 }
                 let mut call_args = Vec::new();
                 for (p, &cl) in info.params.iter().zip(fc.params.iter()) {
@@ -557,9 +536,9 @@ pub fn export_package(
                 // Pick a guaranteed-fresh return binding name so a parameter
                 // named `ret` is never captured (#904).
                 let ret_name = c_locals.fresh_name("__buri_ret");
-                if let Some(rl) = fc.ret_local {
-                    c_locals.names.insert(rl, ret_name.clone());
-                }
+                c_locals
+                    .names
+                    .extend(fc.ret_local.map(|rl| (rl, ret_name.clone())));
 
                 let call_str = if call_args.is_empty() {
                     fn_name.clone()
@@ -667,10 +646,6 @@ private def buriAuditGuarantee (declName : Name) : CoreM Unit := do
     audit
 }
 
-fn is_test_fn_name(name: &str) -> bool {
-    name.starts_with("test#")
-}
-
 fn emit_deriving(out: &mut String, can_repr: bool, can_dec_eq: bool) {
     match (can_repr, can_dec_eq) {
         (true, true) => out.push_str("  deriving Repr, DecidableEq\n"),
@@ -754,15 +729,13 @@ fn ty_derives(
     }
 }
 
-fn non_ctx_generic_indices(
+fn non_ctx_generics(
     info: &buri_semantics::compiler::semantics::types::FnInfo,
-) -> Vec<usize> {
+) -> Vec<&GenericInfo> {
     let mut ctx_only: HashSet<u32> = HashSet::new();
     for p in &info.params {
         if p.role == ParamRole::Ctx {
-            if let TyKind::Param(idx) = p.ty.kind() {
-                ctx_only.insert(*idx);
-            }
+            collect_ty_params(p.ty, &mut ctx_only);
         }
     }
     // If a generic parameter is also used in a non-Ctx parameter or return type,
@@ -774,11 +747,14 @@ fn non_ctx_generic_indices(
         }
     }
     collect_ty_params(info.ret, &mut used_outside_ctx);
-    (0..info.generics.len())
-        .filter(|&i| {
+    info.generics
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| {
             let idx = i as u32;
             !ctx_only.contains(&idx) || used_outside_ctx.contains(&idx)
         })
+        .map(|(_, g)| g)
         .collect()
 }
 
@@ -887,14 +863,11 @@ fn topo_sort_tycons(
     let mut order = Vec::with_capacity(tycon_ids.len());
     while let Some((_, id)) = ready.pop_first() {
         order.push(id);
-        if let Some(deps) = dependents.get(&id) {
-            for &child in deps {
-                if let Some(deg) = in_degree.get_mut(&child) {
-                    *deg = deg.saturating_sub(1);
-                    if *deg == 0 {
-                        ready.insert((checked.tables.tycon(child).name.clone(), child));
-                    }
-                }
+        for &child in dependents.get(&id).into_iter().flatten() {
+            let deg = in_degree.entry(child).or_default();
+            *deg = deg.saturating_sub(1);
+            if *deg == 0 {
+                ready.insert((checked.tables.tycon(child).name.clone(), child));
             }
         }
     }
@@ -997,12 +970,6 @@ fn collect_fn_refs(expr: &Expr, out: &mut BTreeSet<FnId>) {
             collect_fn_refs(index, out);
         }
         ExprKind::Lambda { body, .. } => collect_fn_refs(body, out),
-        ExprKind::Forall(fa) => {
-            if let Some(c) = &fa.cond {
-                collect_fn_refs(c, out);
-            }
-            collect_fn_refs(&fa.body, out);
-        }
         ExprKind::CtxLit { bindings, .. } => {
             for (_, e) in bindings {
                 collect_fn_refs(e, out);
@@ -1016,6 +983,7 @@ fn collect_fn_refs(expr: &Expr, out: &mut BTreeSet<FnId>) {
         | ExprKind::Unit
         | ExprKind::Local(_)
         | ExprKind::Const(_)
+        | ExprKind::Forall(_)
         | ExprKind::FuncRef(_)
         | ExprKind::CallFunc { .. }
         | ExprKind::Loop { .. }
@@ -1062,17 +1030,12 @@ fn topo_sort_fns<'a>(
 
     let mut order = Vec::with_capacity(fn_entries.len());
     while let Some((_, fid)) = ready.pop_first() {
-        if let Some(&body) = body_map.get(&fid) {
-            order.push((fid, body));
-        }
-        if let Some(cs) = callers.get(&fid) {
-            for &caller in cs {
-                if let Some(deg) = in_degree.get_mut(&caller) {
-                    *deg = deg.saturating_sub(1);
-                    if *deg == 0 {
-                        ready.insert((checked.tables.fn_info(caller).name.clone(), caller));
-                    }
-                }
+        order.extend(body_map.get(&fid).map(|&body| (fid, body)));
+        for &caller in callers.get(&fid).into_iter().flatten() {
+            let deg = in_degree.entry(caller).or_default();
+            *deg = deg.saturating_sub(1);
+            if *deg == 0 {
+                ready.insert((checked.tables.fn_info(caller).name.clone(), caller));
             }
         }
     }
@@ -1138,29 +1101,18 @@ impl<'a> ExportCtx<'a> {
             }
             TyKind::Con(con, args) => {
                 if *con == TyConId::OPTION {
-                    let [inner] = *args else {
-                        return Err(LeanExportError::new(
-                            span,
-                            "expected 1 type argument for `Option` in Lean 4 export",
-                        ));
-                    };
-                    return Ok(format!(
-                        "(Option {})",
-                        self.lean_ty(*inner, generics, span)?
-                    ));
+                    let arg_s: Result<Vec<_>, _> = args
+                        .iter()
+                        .map(|a| self.lean_ty(*a, generics, span))
+                        .collect();
+                    return Ok(format!("(Option {})", arg_s?.join(" ")));
                 }
                 if *con == TyConId::RESULT {
-                    let [ok_ty, err_ty] = *args else {
-                        return Err(LeanExportError::new(
-                            span,
-                            "expected 2 type arguments for `Result` in Lean 4 export",
-                        ));
-                    };
-                    return Ok(format!(
-                        "(Result {} {})",
-                        self.lean_ty(*ok_ty, generics, span)?,
-                        self.lean_ty(*err_ty, generics, span)?
-                    ));
+                    let arg_s: Result<Vec<_>, _> = args
+                        .iter()
+                        .map(|a| self.lean_ty(*a, generics, span))
+                        .collect();
+                    return Ok(format!("(Result {})", arg_s?.join(" ")));
                 }
                 let info = self.checked.tables.tycon(*con);
                 match info.def {
@@ -1218,12 +1170,8 @@ impl<'a> ExportCtx<'a> {
         generics: &[GenericInfo],
         in_prop: bool,
     ) -> Result<String, LeanExportError> {
-        let is_bool_ty = matches!(
-            expr.ty.kind(),
-            TyKind::Con(con, _) if matches!(self.checked.tables.tycon(*con).def, TyDef::Prim(Prim::Bool))
-        );
         let wrap_bool_in_prop = |s: String| -> String {
-            if in_prop && is_bool_ty {
+            if in_prop {
                 format!("({s} = true)")
             } else {
                 s
@@ -1239,16 +1187,7 @@ impl<'a> ExportCtx<'a> {
                     Ok(format!("{v}"))
                 }
             }
-            ExprKind::Float(f) => {
-                if f.is_finite() {
-                    Ok(format!("({f:?} : Float)"))
-                } else {
-                    Err(LeanExportError::new(
-                        expr.span,
-                        "non-finite float literal is not supported in Lean 4 export",
-                    ))
-                }
-            }
+            ExprKind::Float(f) => Ok(format!("({f:?} : Float)")),
             ExprKind::Bool(b) => {
                 if in_prop {
                     Ok(if *b { "True" } else { "False" }.to_string())
@@ -1340,16 +1279,8 @@ impl<'a> ExportCtx<'a> {
                         if is_signed {
                             // Buri `/` truncates toward zero (#892).
                             Ok(format!("(Int.tdiv {l} {r})"))
-                        } else if is_unsigned || is_float {
-                            Ok(format!("({l} / {r})"))
                         } else {
-                            Err(LeanExportError::new(
-                                expr.span,
-                                format!(
-                                    "division on `{}` is not supported in Lean 4 export",
-                                    prim.name()
-                                ),
-                            ))
+                            Ok(format!("({l} / {r})"))
                         }
                     }
                     PrimOp::Rem => {
@@ -1371,46 +1302,22 @@ impl<'a> ExportCtx<'a> {
                     PrimOp::BitAnd => {
                         if is_signed {
                             Ok(format!("(buriBitAnd {l} {r})"))
-                        } else if is_unsigned {
-                            Ok(format!("(Nat.land {l} {r})"))
                         } else {
-                            Err(LeanExportError::new(
-                                expr.span,
-                                format!(
-                                    "bitwise AND on `{}` is not supported in Lean 4 export",
-                                    prim.name()
-                                ),
-                            ))
+                            Ok(format!("(Nat.land {l} {r})"))
                         }
                     }
                     PrimOp::BitOr => {
                         if is_signed {
                             Ok(format!("(buriBitOr {l} {r})"))
-                        } else if is_unsigned {
-                            Ok(format!("(Nat.lor {l} {r})"))
                         } else {
-                            Err(LeanExportError::new(
-                                expr.span,
-                                format!(
-                                    "bitwise OR on `{}` is not supported in Lean 4 export",
-                                    prim.name()
-                                ),
-                            ))
+                            Ok(format!("(Nat.lor {l} {r})"))
                         }
                     }
                     PrimOp::BitXor => {
                         if is_signed {
                             Ok(format!("(buriBitXor {l} {r})"))
-                        } else if is_unsigned {
-                            Ok(format!("(Nat.xor {l} {r})"))
                         } else {
-                            Err(LeanExportError::new(
-                                expr.span,
-                                format!(
-                                    "bitwise XOR on `{}` is not supported in Lean 4 export",
-                                    prim.name()
-                                ),
-                            ))
+                            Ok(format!("(Nat.xor {l} {r})"))
                         }
                     }
                     PrimOp::Eq => {
@@ -1581,18 +1488,13 @@ impl<'a> ExportCtx<'a> {
                     }
                 };
                 let idx = index.index();
-                let proj = if arity <= 1 {
-                    b
-                } else {
-                    let mut s = format!("({b})");
-                    for _ in 0..idx {
-                        s.push_str(".2");
-                    }
-                    if idx.saturating_add(1) < arity {
-                        s.push_str(".1");
-                    }
-                    s
-                };
+                let mut proj = format!("({b})");
+                for _ in 0..idx {
+                    proj.push_str(".2");
+                }
+                if idx.saturating_add(1) < arity {
+                    proj.push_str(".1");
+                }
                 Ok(wrap_bool_in_prop(proj))
             }
             ExprKind::StructLit { con, targs, fields } => {
@@ -1645,11 +1547,14 @@ impl<'a> ExportCtx<'a> {
                         ),
                     ));
                 }
-                let TyDef::Struct { fields, .. } = &info.def else {
-                    return Err(LeanExportError::new(
-                        expr.span,
-                        format!("`{}` is not a struct in Lean 4 export", info.name),
-                    ));
+                let fields = match &info.def {
+                    TyDef::Struct { fields, .. } => fields,
+                    TyDef::Enum { .. } | TyDef::Prim(_) => {
+                        return Err(LeanExportError::new(
+                            expr.span,
+                            format!("`{}` is not a struct in Lean 4 export", info.name),
+                        ));
+                    }
                 };
                 let b = self.lean_expr(locals, local_names, base, generics, false)?;
                 let mut parts = Vec::with_capacity(updates.len());
@@ -1693,12 +1598,6 @@ impl<'a> ExportCtx<'a> {
                 Ok(format!("[{}]", parts?.join(", ")))
             }
             ExprKind::Forall(fa) => {
-                if !in_prop {
-                    return Err(LeanExportError::new(
-                        expr.span,
-                        "`forall` outside proposition context is not supported in Lean 4 export",
-                    ));
-                }
                 let vname = local_names.bind(fa.var, &locals.get(fa.var).name);
                 let vty = self.lean_ty(fa.var_ty, generics, expr.span)?;
                 let body_s = self.lean_expr(locals, local_names, &fa.body, generics, true)?;
@@ -1859,11 +1758,14 @@ impl<'a> ExportCtx<'a> {
                         ),
                     ));
                 }
-                let TyDef::Struct { fields: fdefs, .. } = &info.def else {
-                    return Err(LeanExportError::new(
-                        pattern.span,
-                        format!("`{}` is not a struct in Lean 4 export", info.name),
-                    ));
+                let fdefs = match &info.def {
+                    TyDef::Struct { fields: fdefs, .. } => fdefs,
+                    TyDef::Enum { .. } | TyDef::Prim(_) => {
+                        return Err(LeanExportError::new(
+                            pattern.span,
+                            format!("`{}` is not a struct in Lean 4 export", info.name),
+                        ));
+                    }
                 };
                 let mut parts = Vec::with_capacity(fields.len());
                 for fp in fields {

@@ -70,16 +70,11 @@ pub fn command_verify(args: &arguments::Args) -> i32 {
                 Vec<FileId>,
             > = std::collections::BTreeMap::new();
             for (&(target, _), share) in &shared.shares {
-                if share.reported.iter().any(Diagnostic::is_error) {
-                    continue;
-                }
                 let entry = per_pkg_files.entry(target.package).or_default();
-                let mut seen: HashSet<FileId> = entry.iter().copied().collect();
                 for m in shared.analysis.loaded.modules.iter() {
                     if *share.holds.get(m.id)
                         && !matches!(m.role, Role::Std | Role::Platform)
                         && !m.role.is_test_context()
-                        && seen.insert(m.file)
                     {
                         entry.push(m.file);
                     }
@@ -96,8 +91,7 @@ pub fn command_verify(args: &arguments::Args) -> i32 {
             }
         }
     } else {
-        let mut lean_verified_pkgs: HashSet<crate::build::workspace::PackageId> = HashSet::new();
-        for unit in &units {
+        for (&target, unit) in targets.iter().zip(&units) {
             let analysis = driver::analyze(
                 Some(&session.workspace),
                 &mut session.map,
@@ -125,29 +119,22 @@ pub fn command_verify(args: &arguments::Args) -> i32 {
             );
             report.extend(vp.report);
             if args.flags.lean && !all_diags.has_errors() {
-                if let Some(target) = unit.target {
-                    if lean_verified_pkgs.insert(target.package) {
-                        let mut seen = HashSet::new();
-                        let pkg_files: Vec<FileId> = analysis
-                            .loaded
-                            .modules
-                            .iter()
-                            .filter(|m| {
-                                !matches!(m.role, Role::Std | Role::Platform)
-                                    && !m.role.is_test_context()
-                                    && seen.insert(m.file)
-                            })
-                            .map(|m| m.file)
-                            .collect();
-                        run_lean_verification_for_package(
-                            &session.workspace,
-                            target.package,
-                            &analysis.checked,
-                            &pkg_files,
-                            &mut all_diags,
-                        );
-                    }
-                }
+                let pkg_files: Vec<FileId> = analysis
+                    .loaded
+                    .modules
+                    .iter()
+                    .filter(|m| {
+                        !matches!(m.role, Role::Std | Role::Platform) && !m.role.is_test_context()
+                    })
+                    .map(|m| m.file)
+                    .collect();
+                run_lean_verification_for_package(
+                    &session.workspace,
+                    target.package,
+                    &analysis.checked,
+                    &pkg_files,
+                    &mut all_diags,
+                );
             }
         }
     }
