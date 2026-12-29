@@ -27,6 +27,7 @@ runs:
       with:
         path: |
           ~/.buri/toolchain-build/runtime
+          ~/.buri/toolchain-build/cross-homes
           ~/.cache/sccache
         key: buri-build-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
         restore-keys: buri-build-${{ runner.os }}-${{ runner.arch }}-
@@ -52,6 +53,7 @@ runs:
           echo "SCCACHE_DIR=$SCCACHE_DIR"
           echo "SCCACHE_IDLE_TIMEOUT=0"
           echo "RUSTC_WRAPPER=$SCCACHE_PATH"
+          echo "BURI_CROSS_CACHE=$HOME/.buri/toolchain-build/cross-homes"
         } >> "$GITHUB_ENV"
         "$SCCACHE_PATH" --start-server
     # Stopping the server prints its hits and misses to the job's log.
@@ -69,16 +71,21 @@ runs:
         set -euo pipefail
         since="$RUNNER_TEMP/buri-build.since"
         kept="$RUNNER_TEMP/buri-build-kept"
-        mkdir -p "$kept/runtime" "$kept/sccache"
+        mkdir -p "$kept/runtime" "$kept/cross-homes" "$kept/sccache"
         store="$HOME/.buri/toolchain-build/runtime"
         if [ -d "$store" ]; then
           find "$store" -mindepth 2 -maxdepth 2 -name used -newer "$since" \
             | while read -r used; do cp -R "$(dirname "$used")" "$kept/runtime/"; done
         fi
+        cross="$HOME/.buri/toolchain-build/cross-homes"
+        if [ -d "$cross" ]; then
+          find "$cross" -mindepth 2 -maxdepth 2 -name used -newer "$since" \
+            | while read -r used; do cp -R "$(dirname "$used")" "$kept/cross-homes/"; done
+        fi
         if [ -d "$SCCACHE_DIR" ]; then
           (cd "$SCCACHE_DIR" && find . -type f -newer "$since" -print0 | tar --null -T - -cf -) | tar -xf - -C "$kept/sccache"
         fi
-        echo "kept $(ls "$kept/runtime" | wc -l) runtime archive(s) and $(find "$kept/sccache" -type f | wc -l) compiled crate(s): $(du -sh "$kept" | cut -f1)"
+        echo "kept $(ls "$kept/runtime" | wc -l) runtime archive(s), $(ls "$kept/cross-homes" | wc -l) cross-home(s) and $(find "$kept/sccache" -type f | wc -l) compiled crate(s): $(du -sh "$kept" | cut -f1)"
         if [ -n "$(find "$kept" -type f -print -quit)" ]; then
           echo "name=buri-build-$RUNNER_OS-$RUNNER_ARCH-$GITHUB_JOB-$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')" >> "$GITHUB_OUTPUT"
         fi
