@@ -7763,9 +7763,14 @@ end Probe
     run_verify_lean_expect_ok(&s, &["verify", "--force", "--lean", "//probe"]);
     let gen = std::fs::read_to_string(s.root.join(".buri/cache/lean/pkg_probe/Generated.lean"))
         .expect("Generated.lean");
+    let buri_std = std::fs::read_to_string(s.root.join(".buri/cache/lean/pkg_probe/BuriStd.lean"))
+        .expect("BuriStd.lean");
     assert!(
-        gen.contains("Int.tdiv a b") && gen.contains("Int.tmod a b"),
-        "expected Int.tdiv and Int.tmod, got:\n{gen}"
+        gen.contains("buriSDiv a b")
+            && gen.contains("buriSRem a b")
+            && buri_std.contains("Int.tdiv")
+            && buri_std.contains("Int.tmod"),
+        "expected guarded buriSDiv/buriSRem backed by Int.tdiv/Int.tmod, got:\n{gen}"
     );
 }
 
@@ -10036,16 +10041,17 @@ fn verify_cache_corrupted_entries_fall_back_safely() {
         .expect("expected at least one .vcache file");
 
     let malformed_entries = [
-        // Stale v1 format header
+        // Stale v1/v2 format headers
         "ok-v1\n",
+        "ok-v2\n",
         // Blank line and zero obligations
-        "ok-v2\n\n",
+        "ok-v3\n\n",
         // Unexpected non-empty line
-        "ok-v2\nbogus-line\n",
+        "ok-v3\nbogus-line\n",
         // Extra tab-separated field in obligation record
-        "ok-v2\nobligation:ensures\tnative\tproved\texecutable\t0\t0\t0\t6964\t31\textra\n",
+        "ok-v3\nobligation:ensures\tnative\tproved\texecutable\t0\t0\t0\t6964\t31\textra\n",
         // Odd-length hex payload in obligation record
-        "ok-v2\nobligation:ensures\tnative\tproved\texecutable\t0\t0\t0\t6\t31\n",
+        "ok-v3\nobligation:ensures\tnative\tproved\texecutable\t0\t0\t0\t6\t31\n",
     ];
     for corrupt in malformed_entries {
         std::fs::write(&vcache_path, corrupt).expect("write corrupt vcache");
@@ -10057,8 +10063,8 @@ fn verify_cache_corrupted_entries_fall_back_safely() {
         );
         let repaired = std::fs::read_to_string(&vcache_path).expect("read repaired vcache");
         assert!(
-            repaired.starts_with("ok-v2\n") && repaired.contains("obligation:ensures\t"),
-            "expected repaired ok-v2 cache entry after {corrupt:?}, got:\n{repaired}"
+            repaired.starts_with("ok-v3\n") && repaired.contains("obligation:ensures\t"),
+            "expected repaired ok-v3 cache entry after {corrupt:?}, got:\n{repaired}"
         );
     }
 }
@@ -11877,4 +11883,764 @@ impl Step for Looper {
             String::from_utf8_lossy(&out.stderr),
         );
     }
+}
+
+#[test]
+fn verify_lean_r1_unsigned_sub_div_rem_and_narrow_widths() {
+    // 1. Valid U64 sub / I64 & U64 div/rem prove cleanly with real `lake`,
+    //    while trapping inputs (0 - 1, / 0, % 0, INT64_MIN / -1) are UNPROVABLE.
+    let s = Scratch::new("verify-lean-r1-arith-traps");
+    s.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.ok"]
+    }
+}
+"#,
+    );
+    s.write(
+        "probe/lib.buri",
+        r#"export fn uSub(a: U64, b: U64): U64 { a - b }
+export fn sDiv(a: Int, b: Int): Int { a / b }
+export fn sRem(a: Int, b: Int): Int { a % b }
+export fn uDiv(a: U64, b: U64): U64 { a / b }
+export fn uRem(a: U64, b: U64): U64 { a % b }
+"#,
+    );
+    s.write(
+        "probe/Proof.lean",
+        r#"import Generated
+namespace Probe
+theorem ok :
+    Generated.uSub 5 2 = 3 ∧
+    Generated.sDiv (-3) 2 = -1 ∧
+    Generated.sRem (-3) 2 = -1 ∧
+    Generated.uDiv 7 3 = 2 ∧
+    Generated.uRem 7 3 = 1 := by decide
+end Probe
+"#,
+    );
+    run_verify_lean_expect_ok(&s, &["verify", "--force", "--lean", "//probe"]);
+
+    if lake_is_on_path() {
+        let unsound_theorems = [
+            "theorem ok : Generated.uSub 0 1 = 0 := by decide",
+            "theorem ok : Generated.sDiv 5 0 = 0 := by decide",
+            "theorem ok : Generated.sDiv (-9223372036854775808) (-1) = 0 := by decide",
+            "theorem ok : Generated.sRem 5 0 = 0 := by decide",
+            "theorem ok : Generated.uDiv 5 0 = 0 := by decide",
+            "theorem ok : Generated.uRem 5 0 = 0 := by decide",
+        ];
+        for thm in unsound_theorems {
+            s.write(
+                "probe/Proof.lean",
+                &format!("import Generated\nnamespace Probe\n{thm}\nend Probe\n"),
+            );
+            let out = s.buri(&["verify", "--force", "--lean", "//probe"]);
+            assert!(
+                !out.status.success(),
+                "trapping operation must NOT be provable in Lean: `{thm}`"
+            );
+        }
+    }
+
+    // 2. Narrow/wide integer widths and bitwise ops on non-64-bit widths must
+    //    fail Lean export explicitly instead of silently widening/truncating.
+    let s_narrow = Scratch::new("verify-lean-r1-narrow-widths");
+    s_narrow.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.ok"]
+    }
+}
+"#,
+    );
+    s_narrow.write(
+        "probe/lib.buri",
+        r#"export fn narrowAnd(a: I32, b: I32): I32 { a & b }
+export fn narrowOr(a: I32, b: I32): I32 { a | b }
+export fn narrowXor(a: I32, b: I32): I32 { a ^ b }
+export fn narrowNot(a: I32): I32 { ~a }
+export fn narrowU8(a: U8, b: U8): U8 { a + b }
+"#,
+    );
+    s_narrow.write(
+        "probe/Proof.lean",
+        "import Generated\nnamespace Probe\ntheorem ok : True := trivial\nend Probe\n",
+    );
+    let out = s_narrow.buri(&["verify", "--force", "--lean", "//probe"]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("not supported in Lean 4 export"),
+        "expected explicit Lean export error for narrow integer types/bitwise ops, got:\n{stderr}"
+    );
+}
+
+#[test]
+fn verify_lean_r1_rejects_nested_try_f32_and_nan_float_eq() {
+    // 1. Nested `?` inside an `if` branch must fail Lean export explicitly.
+    let s_try = Scratch::new("verify-lean-r1-nested-try");
+    s_try.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.ok"]
+    }
+}
+"#,
+    );
+    s_try.write(
+        "probe/lib.buri",
+        r#"export fn checkPos(n: Int): Result<Int, Str> {
+    if (n > 0) { .Ok(n) } else { .Err("bad") }
+}
+export fn nestedTry(flag: Bool, n: Int): Result<Int, Str> {
+    let v = if (flag) {
+        let x = checkPos(n)?;
+        x + 1
+    } else {
+        0
+    };
+    .Ok(v)
+}
+"#,
+    );
+    s_try.write(
+        "probe/Proof.lean",
+        "import Generated\nnamespace Probe\ntheorem ok : True := trivial\nend Probe\n",
+    );
+    let out = s_try.buri(&["verify", "--force", "--lean", "//probe"]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("nested `?` inside an inner block or branch is not supported"),
+        "expected explicit nested `?` error, got:\n{stderr}"
+    );
+
+    // 2. `F32` must fail Lean export explicitly instead of mapping to 64-bit Float.
+    let s_f32 = Scratch::new("verify-lean-r1-f32");
+    s_f32.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.ok"]
+    }
+}
+"#,
+    );
+    s_f32.write("probe/lib.buri", "export fn id32(x: F32): F32 { x }\n");
+    s_f32.write(
+        "probe/Proof.lean",
+        "import Generated\nnamespace Probe\ntheorem ok : True := trivial\nend Probe\n",
+    );
+    let out_f32 = s_f32.buri(&["verify", "--force", "--lean", "//probe"]);
+    assert!(!out_f32.status.success());
+    let stderr_f32 = String::from_utf8_lossy(&out_f32.stderr);
+    assert!(
+        stderr_f32.contains("primitive type `F32` is not supported in Lean 4 export"),
+        "expected explicit F32 rejection, got:\n{stderr_f32}"
+    );
+
+    // 3. Float `==` and `!=` in contracts must use IEEE `BEq` (`(x == y) = true`),
+    //    never propositional `=`, so `NaN == NaN` is not provable by `rfl`.
+    let s_feq = Scratch::new("verify-lean-r1-float-eq");
+    s_feq.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.ok"]
+    }
+}
+"#,
+    );
+    s_feq.write(
+        "probe/lib.buri",
+        r#"export fn sameFloat(x: F64, y: F64): Int
+    requires (x == y || x != y)
+    ensures ok (return == 1)
+{
+    1
+}
+"#,
+    );
+    s_feq.write(
+        "probe/Proof.lean",
+        r#"import Generated
+namespace Probe
+theorem ok : Generated.sameFloat_ok_obligation := by
+  intro x y _
+  rfl
+end Probe
+"#,
+    );
+    run_verify_lean_expect_ok(&s_feq, &["verify", "--force", "--lean", "//probe"]);
+    let gen = std::fs::read_to_string(s_feq.root.join(".buri/cache/lean/pkg_probe/Generated.lean"))
+        .expect("Generated.lean");
+    assert!(
+        gen.contains("((x == y) = true)") && gen.contains("((x != y) = true)"),
+        "expected IEEE BEq float equality/inequality in propositions, got:\n{gen}"
+    );
+    if lake_is_on_path() {
+        // Confirm `NaN == NaN` is NOT provable under the exported IEEE BEq proposition.
+        s_feq.write(
+            "probe/Proof.lean",
+            r#"import Generated
+namespace Probe
+theorem bad : ((0.0 / 0.0 : Float) == (0.0 / 0.0 : Float)) = true := rfl
+theorem ok : Generated.sameFloat_ok_obligation := by intro x y _; rfl
+end Probe
+"#,
+        );
+        let out_nan = s_feq.buri(&["verify", "--force", "--lean", "//probe"]);
+        assert!(
+            !out_nan.status.success(),
+            "NaN == NaN must NOT be provable in Lean"
+        );
+    }
+}
+
+#[test]
+fn verify_lean_r1_invariants_transitions_oncrash_and_audit_binding() {
+    // 1. Struct invariants (both plain and generic) and `requires` are emitted
+    //    into `Generated.lean`, and `Audit.lean` requires declared guarantees to
+    //    cover all exported obligations.
+    let s = Scratch::new("verify-lean-r1-invariants");
+    s.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.allObligations"]
+    }
+}
+"#,
+    );
+    s.write(
+        "probe/lib.buri",
+        r#"export struct Pos {
+    export n: Int,
+    invariant (self.n >= 0),
+}
+
+export struct Tagged<T> {
+    export count: Int,
+    export payload: T,
+    invariant (self.count >= 0),
+}
+
+export fn zeroPos(): Pos {
+    Pos { n: 0 }
+}
+
+export fn bumpPos(p: Pos, d: Int): Pos
+    requires (d >= 0)
+    ensures nonneg (return.n >= p.n)
+{
+    Pos { n: p.n + d }
+}
+"#,
+    );
+    s.write(
+        "probe/Proof.lean",
+        r#"import Generated
+namespace Probe
+theorem allObligations :
+    Generated.zeroPos_return_invariant_obligation ∧
+    Generated.bumpPos_nonneg_obligation ∧
+    Generated.bumpPos_return_invariant_obligation := by
+  refine ⟨?_, ?_, ?_⟩
+  · simp [Generated.zeroPos_return_invariant_obligation, Generated.zeroPos, Generated.Pos_invariant]
+  · intro p d hp hd
+    simp only [Generated.bumpPos, BuriInt] at *
+    omega
+  · intro p d hp hd
+    simp only [Generated.bumpPos, Generated.Pos_invariant, Generated.bumpPos_requires, BuriInt] at *
+    omega
+end Probe
+"#,
+    );
+    run_verify_lean_expect_ok(&s, &["verify", "--force", "--lean", "//probe"]);
+    let gen = std::fs::read_to_string(s.root.join(".buri/cache/lean/pkg_probe/Generated.lean"))
+        .expect("Generated.lean");
+    assert!(
+        gen.contains("def Pos_invariant (self : Pos) : Prop :=")
+            && gen.contains("def Tagged_invariant {T : Type} (self : (Tagged T)) : Prop :=")
+            && gen.contains("def bumpPos_requires (p : Pos) (d : BuriInt) : Prop :=")
+            && gen.contains("def bumpPos_return_invariant_obligation : Prop :="),
+        "expected invariant, requires, and return-invariant obligation in Generated.lean, got:\n{gen}"
+    );
+
+    // 2. Unbound guarantee (`theorem allObligations : True := trivial`) MUST be
+    //    rejected by `Audit.lean` when exported obligations exist.
+    if lake_is_on_path() {
+        s.write(
+            "probe/Proof.lean",
+            "import Generated\nnamespace Probe\ntheorem allObligations : True := trivial\nend Probe\n",
+        );
+        let out = s.buri(&["verify", "--force", "--lean", "//probe"]);
+        assert!(
+            !out.status.success(),
+            "unbound guarantee must be rejected by Audit.lean"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("is not covered by any declared guarantee"),
+            "expected uncovered obligation audit error, got:\n{stderr}"
+        );
+    }
+
+    // 3. Struct `transition` clauses must fail Lean export explicitly.
+    let s_tr = Scratch::new("verify-lean-r1-transition");
+    s_tr.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.ok"]
+    }
+}
+"#,
+    );
+    s_tr.write(
+        "probe/lib.buri",
+        r#"export struct Mono {
+    export n: Int,
+    transition (self.n >= old(self.n)),
+}
+export fn inc(m: Mono): Mono { Mono { n: m.n + 1 } }
+"#,
+    );
+    s_tr.write(
+        "probe/Proof.lean",
+        "import Generated\nnamespace Probe\ntheorem ok : True := trivial\nend Probe\n",
+    );
+    let out_tr = s_tr.buri(&["verify", "--force", "--lean", "//probe"]);
+    assert!(!out_tr.status.success());
+    let stderr_tr = String::from_utf8_lossy(&out_tr.stderr);
+    assert!(
+        stderr_tr.contains("struct `transition` clauses"),
+        "expected explicit transition rejection, got:\n{stderr_tr}"
+    );
+
+    // 4. Function `onCrash` clauses must fail Lean export explicitly.
+    let s_oc = Scratch::new("verify-lean-r1-oncrash");
+    s_oc.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.ok"]
+    }
+}
+"#,
+    );
+    s_oc.write(
+        "probe/lib.buri",
+        r#"export fn pureCrash(x: Int): Int
+    onCrash safe (true)
+{
+    x
+}
+"#,
+    );
+    s_oc.write(
+        "probe/Proof.lean",
+        "import Generated\nnamespace Probe\ntheorem ok : True := trivial\nend Probe\n",
+    );
+    let out_oc = s_oc.buri(&["verify", "--force", "--lean", "//probe"]);
+    assert!(!out_oc.status.success());
+    let stderr_oc = String::from_utf8_lossy(&out_oc.stderr);
+    assert!(
+        stderr_oc.contains("`onCrash` contracts"),
+        "expected explicit onCrash rejection, got:\n{stderr_oc}"
+    );
+}
+
+#[test]
+fn verify_cache_r1_const_contract_callees_scc_and_cross_module_unfolding() {
+    // 1. Module constant (`let`) initializer mutation must invalidate VerifyCache.
+    let s_const = Scratch::new("verify-cache-r1-const");
+    s_const.write("lib/m/BUILD.buri", "library {}\n");
+    s_const.write(
+        "lib/m/lib.buri",
+        r#"let LIMIT: Int = 10;
+export fn pureWithConst(x: Int): Bool {
+    x > 0 || LIMIT == 0
+}
+export fn checkConst(x: Int): Int
+    requires (x >= 0)
+    ensures (pureWithConst(return))
+{
+    let _ = LIMIT + LIMIT;
+    x + 1
+}
+"#,
+    );
+    let c_out1 = s_const.buri(&["verify", "//lib/m"]);
+    assert!(
+        c_out1.status.success(),
+        "initial const verify should pass:\n{}",
+        String::from_utf8_lossy(&c_out1.stderr)
+    );
+    // Warm run.
+    assert!(s_const.buri(&["verify", "//lib/m"]).status.success());
+    let cache_dir = s_const.root.join(".buri/cache/verify");
+    let count_before = std::fs::read_dir(&cache_dir).unwrap().count();
+    // Mutate the constant initializer (same byte length: 10 -> 20).
+    s_const.write(
+        "lib/m/lib.buri",
+        r#"let LIMIT: Int = 20;
+export fn pureWithConst(x: Int): Bool {
+    x > 0 || LIMIT == 0
+}
+export fn checkConst(x: Int): Int
+    requires (x >= 0)
+    ensures (pureWithConst(return))
+{
+    let _ = LIMIT + LIMIT;
+    x + 1
+}
+"#,
+    );
+    assert!(s_const.buri(&["verify", "//lib/m"]).status.success());
+    let count_after = std::fs::read_dir(&cache_dir).unwrap().count();
+    assert!(
+        count_after > count_before,
+        "mutating `const` initializer must produce a new cache key ({count_before} -> {count_after})"
+    );
+
+    // 2. Contract callees (`requires`/`ensures`/`forall`/`FnRef`) and transitive
+    //    unfolded callees must invalidate VerifyCache.
+    let s_trans = Scratch::new("verify-cache-r1-transitive");
+    s_trans.write("lib/m/BUILD.buri", "library {}\n");
+    s_trans.write(
+        "lib/m/lib.buri",
+        r#"export fn leaf(x: Int): Bool {
+    x > 0
+}
+export fn mid(x: Int): Bool {
+    leaf(x)
+}
+export fn top(x: Int): Int
+    requires (x >= 0)
+    ensures (mid(return))
+{
+    x + 1
+}
+export fn fnRefHelper(x: Int): Int
+    ensures (return == x)
+{
+    x
+}
+export fn usesFnRef(x: Int): Int
+    ensures (return == x)
+{
+    let _f = fnRefHelper;
+    x
+}
+export fn usesForallCallee(n: Int): Int
+    requires (n >= 0)
+    ensures (forall (k: Int) (k >= 1 => leaf(k)))
+{
+    n
+}
+"#,
+    );
+    let out1 = s_trans.buri(&["verify", "//lib/m"]);
+    assert!(
+        out1.status.success(),
+        "initial transitive verify should pass:\n{}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    // Warm run.
+    assert!(s_trans.buri(&["verify", "//lib/m"]).status.success());
+    // Mutate `leaf` body (same byte length: `x > 0` -> `x > 9`): must invalidate
+    // both `top` (via transitive unfolding) and `usesForallCallee` (via forall callee)!
+    s_trans.write(
+        "lib/m/lib.buri",
+        r#"export fn leaf(x: Int): Bool {
+    x > 9
+}
+export fn mid(x: Int): Bool {
+    leaf(x)
+}
+export fn top(x: Int): Int
+    requires (x >= 0)
+    ensures (mid(return))
+{
+    x + 1
+}
+export fn fnRefHelper(x: Int): Int
+    ensures (return == x)
+{
+    x
+}
+export fn usesFnRef(x: Int): Int
+    ensures (return == x)
+{
+    let _f = fnRefHelper;
+    x
+}
+export fn usesForallCallee(n: Int): Int
+    requires (n >= 0)
+    ensures (forall (k: Int) (k >= 1 => leaf(k)))
+{
+    n
+}
+"#,
+    );
+    let out2 = s_trans.buri(&["verify", "//lib/m"]);
+    assert!(
+        !out2.status.success(),
+        "mutating transitively unfolded `leaf` must invalidate cache and fail verification"
+    );
+
+    // 3. 3-node mutual cyclic SCC (`a -> b -> c -> a`): mutating `c` (not a
+    //    direct callee of `a`) must invalidate `a`'s cache entry.
+    let s_scc = Scratch::new("verify-cache-r1-scc3");
+    s_scc.write("lib/m/BUILD.buri", "library {}\n");
+    s_scc.write(
+        "lib/m/lib.buri",
+        r#"export fn a(n: Int): Int
+    requires (n >= 0)
+    decreases (n)
+    ensures (return >= 0)
+{
+    if (n == 0) { 0 } else { b(n - 1) }
+}
+export fn b(n: Int): Int
+    requires (n >= 0)
+    decreases (n)
+    ensures (return >= 0)
+{
+    if (n == 0) { 0 } else { c(n - 1) }
+}
+export fn c(n: Int): Int
+    requires (n >= 0)
+    decreases (n)
+    ensures (return >= 0)
+{
+    if (n == 0) { 0 } else { a(n - 1) }
+}
+"#,
+    );
+    assert!(s_scc.buri(&["verify", "//lib/m"]).status.success());
+    let scc_cache = s_scc.root.join(".buri/cache/verify");
+    let scc_before = std::fs::read_dir(&scc_cache).unwrap().count();
+    s_scc.write(
+        "lib/m/lib.buri",
+        r#"export fn a(n: Int): Int
+    requires (n >= 0)
+    decreases (n)
+    ensures (return >= 0)
+{
+    if (n == 0) { 0 } else { b(n - 1) }
+}
+export fn b(n: Int): Int
+    requires (n >= 0)
+    decreases (n)
+    ensures (return >= 0)
+{
+    if (n == 0) { 0 } else { c(n - 1) }
+}
+export fn c(n: Int): Int
+    requires (n >= 0)
+    decreases (n)
+    ensures (return >= 0)
+{
+    if (n == 0) { 1 } else { a(n - 1) }
+}
+"#,
+    );
+    assert!(s_scc.buri(&["verify", "//lib/m"]).status.success());
+    let scc_after = std::fs::read_dir(&scc_cache).unwrap().count();
+    assert!(
+        scc_after >= scc_before + 3,
+        "mutating 3rd member of cyclic SCC must invalidate all 3 SCC cache keys ({scc_before} -> {scc_after})"
+    );
+
+    // 4. Cross-module same-name unfolded callees (`//lib/a.score` vs `//lib/b.score`)
+    //    must be keyed by module-qualified FnId so they never collide.
+    let s_xm = Scratch::new("verify-cache-r1-cross-module");
+    s_xm.write("lib/a/BUILD.buri", "library {}\n");
+    s_xm.write(
+        "lib/a/lib.buri",
+        "export fn score(x: Int): Bool { x > 0 }\n",
+    );
+    s_xm.write("lib/b/BUILD.buri", "library {}\n");
+    s_xm.write(
+        "lib/b/lib.buri",
+        "export fn score(x: Int): Bool { x > 0 }\n",
+    );
+    s_xm.write(
+        "lib/app/BUILD.buri",
+        "library {\n    dependencies: [\"//lib/a\", \"//lib/b\"]\n}\n",
+    );
+    s_xm.write(
+        "lib/app/lib.buri",
+        r#"from "//lib/a" import * as a;
+from "//lib/b" import * as b;
+
+export fn checkBoth(x: Int): Int
+    requires (x >= 0)
+    ensures (a.score(return) && b.score(return))
+{
+    x + 1
+}
+"#,
+    );
+    let xm1 = s_xm.buri(&["verify", "//lib/app"]);
+    assert!(
+        xm1.status.success(),
+        "initial cross-module verify should pass:\n{}",
+        String::from_utf8_lossy(&xm1.stderr)
+    );
+    // Warm run.
+    assert!(s_xm.buri(&["verify", "//lib/app"]).status.success());
+    // Break ONLY `//lib/b`'s `score` (same byte length: `x > 0` -> `x > 9`).
+    // If unfolded deps were keyed by bare name `score`, lookup could match `a.score`
+    // and return a stale cache hit!
+    s_xm.write(
+        "lib/b/lib.buri",
+        "export fn score(x: Int): Bool { x > 9 }\n",
+    );
+    let xm_after = s_xm.buri(&["verify", "//lib/app"]);
+    assert!(
+        !xm_after.status.success(),
+        "mutating //lib/b.score must invalidate //lib/app cache without colliding with //lib/a.score"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn verify_lean_r1_cleans_stale_proof_files_and_reports_io_errors() {
+    // 1. Stale `.lean` files from removed proof modules are cleaned before writing new ones.
+    let s = Scratch::new("verify-lean-r1-stale-cleanup");
+    s.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["ProofA.lean", "ProofB.lean"]
+        guarantees: ["ProofA.ok", "ProofB.ok"]
+    }
+}
+"#,
+    );
+    s.write("probe/lib.buri", "export fn zero(): Int { 0 }\n");
+    s.write(
+        "probe/ProofA.lean",
+        "import Generated\nnamespace ProofA\ntheorem ok : Generated.zero = 0 := rfl\nend ProofA\n",
+    );
+    s.write(
+        "probe/ProofB.lean",
+        "import Generated\nnamespace ProofB\ntheorem ok : Generated.zero = 0 := rfl\nend ProofB\n",
+    );
+    run_verify_lean_expect_ok(&s, &["verify", "--force", "--lean", "//probe"]);
+    let out_dir = s.root.join(".buri/cache/lean/pkg_probe");
+    assert!(out_dir.join("Proof_ProofA.lean").exists());
+    assert!(out_dir.join("Proof_ProofB.lean").exists());
+
+    // Remove ProofB.lean from BUILD.buri; stale Proof_ProofB.lean must be deleted.
+    s.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["ProofA.lean"]
+        guarantees: ["ProofA.ok"]
+    }
+}
+"#,
+    );
+    run_verify_lean_expect_ok(&s, &["verify", "--force", "--lean", "//probe"]);
+    assert!(out_dir.join("Proof_ProofA.lean").exists());
+    assert!(
+        !out_dir.join("Proof_ProofB.lean").exists(),
+        "stale Proof_ProofB.lean must be removed when no longer declared in BUILD.buri"
+    );
+
+    // 2. I/O failures when creating directories, removing stale files, or writing
+    //    generated/receipt files must report diagnostics and exit nonzero.
+    // 2a. Block `create_dir_all` on `out_dir` by replacing it with a regular file.
+    std::fs::remove_dir_all(&out_dir).unwrap();
+    std::fs::write(&out_dir, "not a directory").unwrap();
+    let out_dir_err = s.buri(&["verify", "--force", "--lean", "//probe"]);
+    assert!(
+        !out_dir_err.status.success(),
+        "failing create_dir_all on Lean out_dir must exit nonzero"
+    );
+    assert!(String::from_utf8_lossy(&out_dir_err.stderr)
+        .contains("create Lean 4 verification directory"));
+    std::fs::remove_file(&out_dir).unwrap();
+
+    // 2b. Block `remove_file` on a stale `.lean` entry by making it a non-empty directory.
+    std::fs::create_dir_all(out_dir.join("Stale.lean")).unwrap();
+    std::fs::write(out_dir.join("Stale.lean/keep"), "x").unwrap();
+    let out_rm_err = s.buri(&["verify", "--force", "--lean", "//probe"]);
+    assert!(
+        !out_rm_err.status.success(),
+        "failing stale .lean removal must exit nonzero"
+    );
+    assert!(String::from_utf8_lossy(&out_rm_err.stderr).contains("remove stale Lean 4 file"));
+    std::fs::remove_dir_all(out_dir.join("Stale.lean")).unwrap();
+
+    // 2c. Block `std::fs::write` on `lakefile.toml` by making it a directory.
+    std::fs::create_dir_all(out_dir.join("lakefile.toml")).unwrap();
+    let out_wr_err = s.buri(&["verify", "--force", "--lean", "//probe"]);
+    assert!(
+        !out_wr_err.status.success(),
+        "failing write of lakefile.toml must exit nonzero"
+    );
+    assert!(String::from_utf8_lossy(&out_wr_err.stderr).contains("write Lean 4 verification file"));
+    std::fs::remove_dir_all(out_dir.join("lakefile.toml")).unwrap();
+
+    // 2d. Block `std::fs::write` on `Proof_ProofA.lean` by making it a read-only directory?
+    //     Actually make `out_dir` read-only (0o555) after cleaning it so writing `Proof_ProofA.lean` fails!
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::remove_dir_all(&out_dir).unwrap();
+    std::fs::create_dir_all(&out_dir).unwrap();
+    std::fs::set_permissions(&out_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let out_proof_wr_err = s.buri(&["verify", "--force", "--lean", "//probe"]);
+    std::fs::set_permissions(&out_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        !out_proof_wr_err.status.success(),
+        "failing write of Proof_ProofA.lean must exit nonzero"
+    );
+
+    // 2e. Block `create_dir_all` on `receipt_dir` by replacing it with a regular file.
+    let receipt_dir = s.root.join(".buri/cache/verify/receipts");
+    if receipt_dir.exists() {
+        std::fs::remove_dir_all(&receipt_dir).unwrap();
+    }
+    std::fs::create_dir_all(receipt_dir.parent().unwrap()).unwrap();
+    std::fs::write(&receipt_dir, "not a directory").unwrap();
+    let bin_ok = write_custom_mock_lake(&s.root, "#!/bin/sh\nexit 0\n");
+    let out_rec_err = std::process::Command::new(env!("CARGO_BIN_EXE_buri"))
+        .args(["verify", "--force", "--lean", "//probe"])
+        .current_dir(&s.root)
+        .env("PATH", &bin_ok)
+        .output()
+        .expect("run buri verify --lean with blocked receipt_dir");
+    assert!(
+        !out_rec_err.status.success(),
+        "failing create_dir_all on receipt_dir must exit nonzero"
+    );
+    std::fs::remove_file(&receipt_dir).unwrap();
 }

@@ -22,7 +22,7 @@ use buri_semantics::compiler::semantics::resolve::Checked;
 use buri_semantics::compiler::semantics::typed::{
     self, Expr, ExprKind, FnContracts, Pattern, Stmt, TemplatePart,
 };
-use buri_semantics::compiler::semantics::types::{FnId, Ty, TyConId, TyDef, TyKind};
+use buri_semantics::compiler::semantics::types::{ConstId, FnId, Ty, TyConId, TyDef, TyKind};
 
 use crate::cycles::LemmaCycles;
 use crate::report::{Executability, ObligationRecord, ObligationStatus};
@@ -50,15 +50,15 @@ impl VerifyCache {
         let path = self.entry_path(&key);
         let text = std::fs::read_to_string(path).ok()?;
         let mut lines = text.lines();
-        if lines.next() != Some("ok-v2") {
+        if lines.next() != Some("ok-v3") {
             return None;
         }
         let mut deps = Vec::new();
         let mut obligations = Vec::new();
         for line in lines {
             if let Some(rest) = line.strip_prefix("unfolded:") {
-                let (name, hash) = rest.split_once('=')?;
-                deps.push((name.to_string(), hash.to_string()));
+                let (qual_key, hash) = rest.split_once('=')?;
+                deps.push((qual_key.to_string(), hash.to_string()));
             } else if let Some(rest) = line.strip_prefix("obligation:") {
                 obligations.push(parse_obligation(rest)?);
             } else if !line.is_empty() {
@@ -68,9 +68,10 @@ impl VerifyCache {
         if obligations.is_empty() {
             return None;
         }
-        // Validate every recorded unfolded definition body still matches.
-        for (name, expected_hash) in deps {
-            let current = find_fn_body_hash_by_name(checked, &name)?;
+        // Validate every recorded unfolded definition body still matches using
+        // its module-qualified function key.
+        for (qual_key, expected_hash) in deps {
+            let current = find_fn_hash_by_qual_key(checked, &qual_key)?;
             if current != expected_hash {
                 return None;
             }
@@ -91,18 +92,17 @@ impl VerifyCache {
         let _ = std::fs::create_dir_all(&self.dir);
         let mut deps: BTreeMap<String, String> = BTreeMap::new();
         for &ufid in unfolded_fns {
-            let info = checked.tables.fn_info(ufid);
-            deps.extend(
-                checked
-                    .bodies
-                    .get(&ufid)
-                    .map(|ubody| (info.name.clone(), hash_body(ubody))),
-            );
+            deps.extend(checked.bodies.get(&ufid).map(|ubody| {
+                (
+                    fn_qual_key(checked, ufid),
+                    hash_unfolded_fn(checked, ufid, ubody),
+                )
+            }));
         }
-        let mut content = String::from("ok-v2\n");
-        for (name, h) in deps {
+        let mut content = String::from("ok-v3\n");
+        for (qual_key, h) in deps {
             content.push_str("unfolded:");
-            content.push_str(&name);
+            content.push_str(&qual_key);
             content.push('=');
             content.push_str(&h);
             content.push('\n');
@@ -127,12 +127,12 @@ impl VerifyCache {
         cycles: &LemmaCycles,
     ) -> String {
         let mut h = Sha256::new();
-        h.update(b"buri-verify-cache-v2\0");
+        h.update(b"buri-verify-cache-v3\0");
         h.update(self.toolchain_id.as_bytes());
         h.update(b"\0");
 
         let info = checked.tables.fn_info(fid);
-        h.update(info.name.as_bytes());
+        h.update(fn_qual_key(checked, fid).as_bytes());
         h.update(b"\0");
         h.update(format!("{:?}", info.span).as_bytes());
         h.update(b"\0");
@@ -144,19 +144,28 @@ impl VerifyCache {
         }
         h.update(b"\0");
 
-        // Hash direct callees' signatures and contracts ONLY (modular caching).
-        let mut sorted_callees: Vec<FnId> = cycles.direct_callees(fid).to_vec();
-        sorted_callees.sort_by(|a, b| {
-            checked
-                .tables
-                .fn_info(*a)
-                .name
-                .cmp(&checked.tables.fn_info(*b).name)
-        });
-        for &cid in &sorted_callees {
+        // Compute the transitive closure of:
+        // - callees (from body, contracts, struct invariants/transitions, forall, fn refs, const initializers)
+        // - indirect/trait callees from `cycles.direct_callees`
+        // - all members of `fid`'s cyclic SCC (including their bodies)
+        // - referenced module constants and their initializers
+        // - reachable nominal types and their invariants/transitions
+        let mut deps = collect_transitive_deps(checked, fid, body, cycles);
+        for &cid in cycles.direct_callees(fid) {
+            if !deps.fns.contains(&cid) {
+                deps.fns.push(cid);
+            }
+        }
+
+        for cid in deps.fns {
             let cinfo = checked.tables.fn_info(cid);
             h.update(b"callee:");
-            h.update(cinfo.name.as_bytes());
+            h.update(fn_qual_key(checked, cid).as_bytes());
+            h.update(b":");
+            h.update(format!("{:?}", cinfo.ret).as_bytes());
+            for p in &cinfo.params {
+                h.update(format!("{:?}", p.ty).as_bytes());
+            }
             if let Some(cfc) = checked.fn_contracts.get(&cid) {
                 h.update(format!("{cfc:?}").as_bytes());
             }
@@ -168,15 +177,21 @@ impl VerifyCache {
             }
         }
 
-        // Hash invariants and transitions for the transitive closure of ALL
-        // types reachable from the signature, locals, body expressions,
-        // contracts, direct callees, and nested container/struct/enum fields.
-        let reachable_cons = collect_reachable_tycons(checked, fid, body, &sorted_callees);
-        for con in reachable_cons {
+        for const_id in deps.consts {
+            let cinfo = checked.tables.const_(const_id);
+            h.update(b"const:");
+            h.update(format!("m{}:{}:{:?}", cinfo.module.index(), cinfo.name, cinfo.ty).as_bytes());
+            for init in checked.consts.get(&const_id).iter() {
+                h.update(b"=");
+                h.update(format!("{init:?}").as_bytes());
+            }
+        }
+
+        for con in deps.tycons {
             if let Some(invs) = checked.struct_invariants.get(&con) {
                 let tycon = checked.tables.tycon(con);
                 h.update(b"struct:");
-                h.update(tycon.name.as_bytes());
+                h.update(format!("m{}:{}", tycon.module.index(), tycon.name).as_bytes());
                 h.update(b":");
                 h.update(format!("{invs:?}").as_bytes());
             }
@@ -186,75 +201,92 @@ impl VerifyCache {
     }
 }
 
-/// Compute the deterministic transitive closure of all nominal `TyConId`s
-/// reachable from `fid`'s signature, locals, body, contracts, and direct
-/// callees, expanding struct fields, enum variant payloads, generic arguments,
-/// and struct invariant/transition expressions.
-fn collect_reachable_tycons(
+struct TransitiveDeps {
+    fns: Vec<FnId>,
+    consts: Vec<ConstId>,
+    tycons: Vec<TyConId>,
+}
+
+#[derive(Default)]
+struct DepWorklist {
+    visited_fns: HashSet<FnId>,
+    fn_queue: Vec<FnId>,
+    visited_consts: HashSet<ConstId>,
+    const_queue: Vec<ConstId>,
+    visited_tycons: HashSet<TyConId>,
+    tycon_queue: Vec<TyConId>,
+}
+
+impl DepWorklist {
+    fn push_fn(&mut self, fid: FnId) {
+        if self.visited_fns.insert(fid) {
+            self.fn_queue.push(fid);
+        }
+    }
+
+    fn push_const(&mut self, cid: ConstId) {
+        if self.visited_consts.insert(cid) {
+            self.const_queue.push(cid);
+        }
+    }
+
+    fn push_tycon(&mut self, con: TyConId) {
+        if self.visited_tycons.insert(con) {
+            self.tycon_queue.push(con);
+        }
+    }
+}
+
+/// Compute the deterministic transitive closure of all callees, cyclic SCC
+/// members, module constants, and nominal `TyConId`s reachable from `fid`.
+fn collect_transitive_deps(
     checked: &Checked,
     fid: FnId,
     body: &typed::Body,
-    sorted_callees: &[FnId],
-) -> Vec<TyConId> {
-    let mut visited: HashSet<TyConId> = HashSet::new();
-    let mut worklist: Vec<TyConId> = Vec::new();
+    cycles: &LemmaCycles,
+) -> TransitiveDeps {
+    let mut wl = DepWorklist::default();
 
     let info = checked.tables.fn_info(fid);
-    collect_ty_tycons(info.ret, &mut visited, &mut worklist);
+    collect_ty_deps(info.ret, &mut wl);
     for p in &info.params {
-        collect_ty_tycons(p.ty, &mut visited, &mut worklist);
+        collect_ty_deps(p.ty, &mut wl);
     }
     for local in body.locals.iter() {
-        collect_ty_tycons(local.ty, &mut visited, &mut worklist);
+        collect_ty_deps(local.ty, &mut wl);
     }
-    collect_expr_tycons(&body.expr, &mut visited, &mut worklist);
+    collect_expr_deps(&body.expr, &mut wl);
     if let Some(fc) = checked.fn_contracts.get(&fid) {
-        collect_contracts_tycons(fc, &mut visited, &mut worklist);
+        collect_contracts_deps(fc, &mut wl);
     }
-    for &cid in sorted_callees {
-        let cinfo = checked.tables.fn_info(cid);
-        collect_ty_tycons(cinfo.ret, &mut visited, &mut worklist);
-        for p in &cinfo.params {
-            collect_ty_tycons(p.ty, &mut visited, &mut worklist);
-        }
-        if let Some(cfc) = checked.fn_contracts.get(&cid) {
-            collect_contracts_tycons(cfc, &mut visited, &mut worklist);
-        }
+    for scc_fid in cycles.scc_members(fid) {
+        wl.push_fn(scc_fid);
     }
 
-    // Expand every discovered nominal type transitively through its fields,
-    // enum variants, and attached invariant/transition expressions.
-    while let Some(con) = worklist.pop() {
-        match &checked.tables.tycon(con).def {
-            TyDef::Struct { fields, .. } => {
-                for f in fields.iter() {
-                    collect_ty_tycons(f.ty, &mut visited, &mut worklist);
-                }
-            }
-            TyDef::Enum { variants } => {
-                for v in variants.iter() {
-                    for f in v.fields.iter() {
-                        collect_ty_tycons(f.ty, &mut visited, &mut worklist);
-                    }
-                }
-            }
-            TyDef::Prim(_) => {}
-        }
-        if let Some(invs) = checked.struct_invariants.get(&con) {
-            for local in invs.locals.iter() {
-                collect_ty_tycons(local.ty, &mut visited, &mut worklist);
-            }
-            for cl in &invs.clauses {
-                collect_expr_tycons(&cl.expr, &mut visited, &mut worklist);
-            }
-            for tr in &invs.transitions {
-                collect_expr_tycons(&tr.expr, &mut visited, &mut worklist);
-            }
-        }
-    }
+    expand_worklist(checked, Some((fid, cycles)), &mut wl);
 
-    let mut sorted_cons: Vec<TyConId> = visited.into_iter().collect();
-    sorted_cons.sort_by(|a, b| {
+    let mut fns: Vec<FnId> = wl.visited_fns.into_iter().collect();
+    fns.sort_by(|a, b| {
+        let fa = checked.tables.fn_info(*a);
+        let fb = checked.tables.fn_info(*b);
+        fa.name
+            .cmp(&fb.name)
+            .then_with(|| fa.module.index().cmp(&fb.module.index()))
+            .then_with(|| a.index().cmp(&b.index()))
+    });
+
+    let mut consts: Vec<ConstId> = wl.visited_consts.into_iter().collect();
+    consts.sort_by(|a, b| {
+        let ca = checked.tables.const_(*a);
+        let cb = checked.tables.const_(*b);
+        ca.name
+            .cmp(&cb.name)
+            .then_with(|| ca.module.index().cmp(&cb.module.index()))
+            .then_with(|| a.index().cmp(&b.index()))
+    });
+
+    let mut tycons: Vec<TyConId> = wl.visited_tycons.into_iter().collect();
+    tycons.sort_by(|a, b| {
         let ta = checked.tables.tycon(*a);
         let tb = checked.tables.tycon(*b);
         ta.name
@@ -262,105 +294,157 @@ fn collect_reachable_tycons(
             .then_with(|| ta.module.index().cmp(&tb.module.index()))
             .then_with(|| a.index().cmp(&b.index()))
     });
-    sorted_cons
-}
 
-fn push_tycon(con: TyConId, visited: &mut HashSet<TyConId>, worklist: &mut Vec<TyConId>) {
-    if visited.insert(con) {
-        worklist.push(con);
+    TransitiveDeps {
+        fns,
+        consts,
+        tycons,
     }
 }
 
-fn collect_ty_tycons(ty: Ty, visited: &mut HashSet<TyConId>, worklist: &mut Vec<TyConId>) {
+fn expand_worklist(checked: &Checked, scc_ctx: Option<(FnId, &LemmaCycles)>, wl: &mut DepWorklist) {
+    loop {
+        if let Some(cid) = wl.fn_queue.pop() {
+            let cinfo = checked.tables.fn_info(cid);
+            collect_ty_deps(cinfo.ret, wl);
+            for p in &cinfo.params {
+                collect_ty_deps(p.ty, wl);
+            }
+            if let Some(cfc) = checked.fn_contracts.get(&cid) {
+                collect_contracts_deps(cfc, wl);
+            }
+            if let Some((root_fid, cycles)) = scc_ctx {
+                if cycles.same_cycle(root_fid, cid) {
+                    for cbody in checked.bodies.get(&cid).iter() {
+                        collect_expr_deps(&cbody.expr, wl);
+                    }
+                }
+            }
+            continue;
+        }
+        if let Some(const_id) = wl.const_queue.pop() {
+            let cinfo = checked.tables.const_(const_id);
+            collect_ty_deps(cinfo.ty, wl);
+            for init in checked.consts.get(&const_id).iter() {
+                collect_expr_deps(init, wl);
+            }
+            continue;
+        }
+        if let Some(con) = wl.tycon_queue.pop() {
+            match &checked.tables.tycon(con).def {
+                TyDef::Struct { fields, .. } => {
+                    for f in fields.iter() {
+                        collect_ty_deps(f.ty, wl);
+                    }
+                }
+                TyDef::Enum { variants } => {
+                    for v in variants.iter() {
+                        for f in v.fields.iter() {
+                            collect_ty_deps(f.ty, wl);
+                        }
+                    }
+                }
+                TyDef::Prim(_) => {}
+            }
+            if let Some(invs) = checked.struct_invariants.get(&con) {
+                for local in invs.locals.iter() {
+                    collect_ty_deps(local.ty, wl);
+                }
+                for cl in &invs.clauses {
+                    collect_expr_deps(&cl.expr, wl);
+                }
+                for tr in &invs.transitions {
+                    collect_expr_deps(&tr.expr, wl);
+                }
+            }
+            continue;
+        }
+        break;
+    }
+}
+
+fn collect_ty_deps(ty: Ty, wl: &mut DepWorklist) {
     match ty.kind() {
         TyKind::Con(con, args) => {
-            push_tycon(*con, visited, worklist);
+            wl.push_tycon(*con);
             for &arg in *args {
-                collect_ty_tycons(arg, visited, worklist);
+                collect_ty_deps(arg, wl);
             }
         }
-        TyKind::Array(elem) => collect_ty_tycons(*elem, visited, worklist),
+        TyKind::Array(elem) => collect_ty_deps(*elem, wl),
         TyKind::Tuple(elems) => {
             for &e in *elems {
-                collect_ty_tycons(e, visited, worklist);
+                collect_ty_deps(e, wl);
             }
         }
         TyKind::Fn(params, ret) => {
             for &p in *params {
-                collect_ty_tycons(p, visited, worklist);
+                collect_ty_deps(p, wl);
             }
-            collect_ty_tycons(*ret, visited, worklist);
+            collect_ty_deps(*ret, wl);
         }
         TyKind::Ctx(_, args) => {
             for &arg in *args {
-                collect_ty_tycons(arg, visited, worklist);
+                collect_ty_deps(arg, wl);
             }
         }
         TyKind::Var(_) | TyKind::Param(_) | TyKind::Unit | TyKind::SelfTy | TyKind::Error => {}
     }
 }
 
-fn collect_contracts_tycons(
-    fc: &FnContracts,
-    visited: &mut HashSet<TyConId>,
-    worklist: &mut Vec<TyConId>,
-) {
+fn collect_contracts_deps(fc: &FnContracts, wl: &mut DepWorklist) {
     for local in fc.locals.iter() {
-        collect_ty_tycons(local.ty, visited, worklist);
+        collect_ty_deps(local.ty, wl);
     }
     for req in &fc.requires {
-        collect_expr_tycons(&req.expr, visited, worklist);
+        collect_expr_deps(&req.expr, wl);
     }
     for ens in &fc.ensures {
-        collect_expr_tycons(&ens.expr, visited, worklist);
+        collect_expr_deps(&ens.expr, wl);
     }
     for oc in &fc.on_crash {
-        collect_expr_tycons(&oc.expr, visited, worklist);
+        collect_expr_deps(&oc.expr, wl);
     }
     if let Some(rec) = &fc.recurses {
-        collect_expr_tycons(&rec.expr, visited, worklist);
+        collect_expr_deps(&rec.expr, wl);
     }
     if let Some(term) = &fc.terminates {
-        collect_expr_tycons(&term.expr, visited, worklist);
+        collect_expr_deps(&term.expr, wl);
     }
 }
 
-fn collect_pattern_tycons(
-    pat: &Pattern,
-    visited: &mut HashSet<TyConId>,
-    worklist: &mut Vec<TyConId>,
-) {
-    collect_ty_tycons(pat.ty, visited, worklist);
+fn collect_pattern_deps(pat: &Pattern, wl: &mut DepWorklist) {
+    collect_ty_deps(pat.ty, wl);
     match &pat.kind {
         typed::PatKind::Tuple(elems) => {
             for e in elems {
-                collect_pattern_tycons(e, visited, worklist);
+                collect_pattern_deps(e, wl);
             }
         }
         typed::PatKind::Bind { sub: Some(sub), .. } => {
-            collect_pattern_tycons(sub, visited, worklist);
+            collect_pattern_deps(sub, wl);
         }
         typed::PatKind::Struct { con, fields } => {
-            push_tycon(*con, visited, worklist);
+            wl.push_tycon(*con);
             for fp in fields {
-                collect_pattern_tycons(&fp.pattern, visited, worklist);
+                collect_pattern_deps(&fp.pattern, wl);
             }
         }
         typed::PatKind::Variant { con, fields, .. } => {
-            push_tycon(*con, visited, worklist);
+            wl.push_tycon(*con);
             for fp in fields {
-                collect_pattern_tycons(&fp.pattern, visited, worklist);
+                collect_pattern_deps(&fp.pattern, wl);
             }
         }
         typed::PatKind::Array { elem, elems, .. } => {
-            collect_ty_tycons(*elem, visited, worklist);
+            collect_ty_deps(*elem, wl);
             for e in elems {
-                collect_pattern_tycons(e, visited, worklist);
+                collect_pattern_deps(e, wl);
             }
         }
         typed::PatKind::Or(alts) => {
             for a in alts {
-                collect_pattern_tycons(a, visited, worklist);
+                collect_pattern_deps(a, wl);
             }
         }
         typed::PatKind::Wild
@@ -376,109 +460,111 @@ fn collect_pattern_tycons(
     }
 }
 
-fn collect_expr_tycons(expr: &Expr, visited: &mut HashSet<TyConId>, worklist: &mut Vec<TyConId>) {
-    collect_ty_tycons(expr.ty, visited, worklist);
+fn collect_expr_deps(expr: &Expr, wl: &mut DepWorklist) {
+    collect_ty_deps(expr.ty, wl);
     match &expr.kind {
         ExprKind::FnRef(callee) => {
+            wl.push_fn(callee.id);
             for &t in &callee.targs {
-                collect_ty_tycons(t, visited, worklist);
+                collect_ty_deps(t, wl);
             }
         }
         ExprKind::CallFn { func, args } => {
+            wl.push_fn(func.id);
             for &t in &func.targs {
-                collect_ty_tycons(t, visited, worklist);
+                collect_ty_deps(t, wl);
             }
             for a in args {
-                collect_expr_tycons(a, visited, worklist);
+                collect_expr_deps(a, wl);
             }
         }
         ExprKind::CallValue { callee, args } => {
-            collect_expr_tycons(callee, visited, worklist);
+            collect_expr_deps(callee, wl);
             for a in args {
-                collect_expr_tycons(a, visited, worklist);
+                collect_expr_deps(a, wl);
             }
         }
         ExprKind::CallTrait {
             recv, targs, args, ..
         } => {
-            collect_ty_tycons(*recv, visited, worklist);
+            collect_ty_deps(*recv, wl);
             for &t in targs.iter() {
-                collect_ty_tycons(t, visited, worklist);
+                collect_ty_deps(t, wl);
             }
             for a in args {
-                collect_expr_tycons(a, visited, worklist);
+                collect_expr_deps(a, wl);
             }
         }
         ExprKind::StructLit { con, targs, fields } => {
-            push_tycon(*con, visited, worklist);
+            wl.push_tycon(*con);
             for &t in targs {
-                collect_ty_tycons(t, visited, worklist);
+                collect_ty_deps(t, wl);
             }
             for f in fields {
-                collect_expr_tycons(f, visited, worklist);
+                collect_expr_deps(f, wl);
             }
         }
         ExprKind::StructUpdate { con, base, updates } => {
-            push_tycon(*con, visited, worklist);
-            collect_expr_tycons(base, visited, worklist);
+            wl.push_tycon(*con);
+            collect_expr_deps(base, wl);
             for (_, v) in updates {
-                collect_expr_tycons(v, visited, worklist);
+                collect_expr_deps(v, wl);
             }
         }
         ExprKind::EnumLit {
             con, targs, args, ..
         } => {
-            push_tycon(*con, visited, worklist);
+            wl.push_tycon(*con);
             for &t in targs {
-                collect_ty_tycons(t, visited, worklist);
+                collect_ty_deps(t, wl);
             }
             for a in args {
-                collect_expr_tycons(a, visited, worklist);
+                collect_expr_deps(a, wl);
             }
         }
         ExprKind::Array { elem, elems } => {
-            collect_ty_tycons(*elem, visited, worklist);
+            collect_ty_deps(*elem, wl);
             for e in elems {
-                collect_expr_tycons(e, visited, worklist);
+                collect_expr_deps(e, wl);
             }
         }
         ExprKind::Tuple(elems) | ExprKind::Loop { entries: elems } => {
             for e in elems {
-                collect_expr_tycons(e, visited, worklist);
+                collect_expr_deps(e, wl);
             }
         }
         ExprKind::Index { base, index, elem } => {
-            collect_ty_tycons(*elem, visited, worklist);
-            collect_expr_tycons(base, visited, worklist);
-            collect_expr_tycons(index, visited, worklist);
+            collect_ty_deps(*elem, wl);
+            collect_expr_deps(base, wl);
+            collect_expr_deps(index, wl);
         }
         ExprKind::Block { stmts, tail } => {
             for s in stmts {
                 match s {
                     Stmt::Let { pattern, value, .. } => {
-                        collect_pattern_tycons(pattern, visited, worklist);
-                        collect_expr_tycons(value, visited, worklist);
+                        collect_pattern_deps(pattern, wl);
+                        collect_expr_deps(value, wl);
                     }
-                    Stmt::Expr(value) => collect_expr_tycons(value, visited, worklist),
+                    Stmt::Expr(value) => collect_expr_deps(value, wl),
                 }
             }
             if let Some(t) = tail {
-                collect_expr_tycons(t, visited, worklist);
+                collect_expr_deps(t, wl);
             }
         }
         ExprKind::If { cond, then, else_ } => {
-            collect_expr_tycons(cond, visited, worklist);
-            collect_expr_tycons(then, visited, worklist);
-            collect_expr_tycons(else_, visited, worklist);
+            collect_expr_deps(cond, wl);
+            collect_expr_deps(then, wl);
+            collect_expr_deps(else_, wl);
         }
         ExprKind::Match { scrutinee, arms } => {
-            collect_expr_tycons(scrutinee, visited, worklist);
+            collect_expr_deps(scrutinee, wl);
             for arm in arms {
-                collect_pattern_tycons(&arm.pattern, visited, worklist);
+                collect_pattern_deps(&arm.pattern, wl);
                 if let Some(g) = &arm.guard {
-                    collect_expr_tycons(g, visited, worklist);
+                    collect_expr_deps(g, wl);
                 }
-                collect_expr_tycons(&arm.body, visited, worklist);
+                collect_expr_deps(&arm.body, wl);
             }
         }
         ExprKind::Lambda { body, .. }
@@ -487,48 +573,54 @@ fn collect_expr_tycons(expr: &Expr, visited: &mut HashSet<TyConId>, worklist: &m
         | ExprKind::TupleIndex { base: body, .. }
         | ExprKind::Try { base: body, .. }
         | ExprKind::CtxGet { base: body, .. }
-        | ExprKind::Old(body) => collect_expr_tycons(body, visited, worklist),
+        | ExprKind::Old(body) => collect_expr_deps(body, wl),
         ExprKind::And { lhs, rhs } | ExprKind::Or { lhs, rhs } => {
-            collect_expr_tycons(lhs, visited, worklist);
-            collect_expr_tycons(rhs, visited, worklist);
+            collect_expr_deps(lhs, wl);
+            collect_expr_deps(rhs, wl);
         }
         ExprKind::Forall(q) => {
-            collect_ty_tycons(q.var_ty, visited, worklist);
+            collect_ty_deps(q.var_ty, wl);
             if let Some(c) = &q.cond {
-                collect_expr_tycons(c, visited, worklist);
+                collect_expr_deps(c, wl);
             }
-            collect_expr_tycons(&q.body, visited, worklist);
+            collect_expr_deps(&q.body, wl);
         }
         ExprKind::Prim { args, .. } => {
             for a in args.iter() {
-                collect_expr_tycons(a, visited, worklist);
+                collect_expr_deps(a, wl);
             }
         }
         ExprKind::Template { parts } => {
             for p in parts {
                 if let TemplatePart::Hole(h) | TemplatePart::Shown { value: h, .. } = p {
-                    collect_expr_tycons(h, visited, worklist);
+                    collect_expr_deps(h, wl);
                 }
             }
         }
         ExprKind::CtxLit { bindings, .. } => {
             for (_, e) in bindings {
-                collect_expr_tycons(e, visited, worklist);
+                collect_expr_deps(e, wl);
             }
+        }
+        ExprKind::CtxCall { ctor, .. } => {
+            wl.push_fn(*ctor);
+        }
+        ExprKind::Const(cid) => {
+            wl.push_const(*cid);
         }
         ExprKind::Intrinsic { targs, args, .. } => {
             for &t in targs.iter() {
-                collect_ty_tycons(t, visited, worklist);
+                collect_ty_deps(t, wl);
             }
             for a in args {
-                collect_expr_tycons(a, visited, worklist);
+                collect_expr_deps(a, wl);
             }
         }
         ExprKind::CallFunc { args, .. }
         | ExprKind::Continue { args, .. }
         | ExprKind::Closure { env: args, .. } => {
             for a in args {
-                collect_expr_tycons(a, visited, worklist);
+                collect_expr_deps(a, wl);
             }
         }
         ExprKind::Int(_, _)
@@ -538,9 +630,7 @@ fn collect_expr_tycons(expr: &Expr, visited: &mut HashSet<TyConId>, worklist: &m
         | ExprKind::Bool(_)
         | ExprKind::Unit
         | ExprKind::Local(_)
-        | ExprKind::Const(_)
         | ExprKind::FuncRef(_)
-        | ExprKind::CtxCall { .. }
         | ExprKind::Error => {}
     }
 }
@@ -653,16 +743,71 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
+fn fn_qual_key(checked: &Checked, fid: FnId) -> String {
+    let info = checked.tables.fn_info(fid);
+    let self_tag = info
+        .self_ty
+        .map(|c| checked.tables.tycon(c).name.as_str())
+        .unwrap_or("");
+    format!("m{}:{}:{}", info.module.index(), self_tag, info.name)
+}
+
 fn hash_body(body: &typed::Body) -> String {
     let mut h = Sha256::new();
     h.update(format!("{:?}", body.expr).as_bytes());
     h.finish()
 }
 
-fn find_fn_body_hash_by_name(checked: &Checked, name: &str) -> Option<String> {
+fn hash_unfolded_fn(checked: &Checked, fid: FnId, body: &typed::Body) -> String {
+    let mut h = Sha256::new();
+    h.update(hash_body(body).as_bytes());
+    if let Some(fc) = checked.fn_contracts.get(&fid) {
+        h.update(b":contracts:");
+        h.update(format!("{fc:?}").as_bytes());
+    }
+    let mut wl = DepWorklist::default();
+    collect_expr_deps(&body.expr, &mut wl);
+    expand_worklist(checked, None, &mut wl);
+
+    let mut consts: Vec<ConstId> = wl.visited_consts.into_iter().collect();
+    consts.sort_by(|a, b| {
+        let ca = checked.tables.const_(*a);
+        let cb = checked.tables.const_(*b);
+        ca.name
+            .cmp(&cb.name)
+            .then_with(|| ca.module.index().cmp(&cb.module.index()))
+            .then_with(|| a.index().cmp(&b.index()))
+    });
+    for const_id in consts {
+        for init in checked.consts.get(&const_id).iter() {
+            h.update(b":const:");
+            h.update(format!("{init:?}").as_bytes());
+        }
+    }
+
+    let mut callees: Vec<FnId> = wl.visited_fns.into_iter().collect();
+    callees.sort_by(|a, b| {
+        let fa = checked.tables.fn_info(*a);
+        let fb = checked.tables.fn_info(*b);
+        fa.name
+            .cmp(&fb.name)
+            .then_with(|| fa.module.index().cmp(&fb.module.index()))
+            .then_with(|| a.index().cmp(&b.index()))
+    });
+    for cid in callees {
+        if let Some(cfc) = checked.fn_contracts.get(&cid) {
+            h.update(b":callee_contract:");
+            h.update(fn_qual_key(checked, cid).as_bytes());
+            h.update(format!("{cfc:?}").as_bytes());
+        }
+    }
+    h.finish()
+}
+
+fn find_fn_hash_by_qual_key(checked: &Checked, qual_key: &str) -> Option<String> {
     for (fid, body) in &checked.bodies {
-        if checked.tables.fn_info(fid).name == name {
-            return Some(hash_body(body));
+        if fn_qual_key(checked, fid) == qual_key {
+            return Some(hash_unfolded_fn(checked, fid, body));
         }
     }
     None

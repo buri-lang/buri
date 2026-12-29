@@ -290,6 +290,30 @@ impl LocalNames {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExprMode {
+    Value,
+    Prop,
+    TopLevelBody,
+}
+
+impl ExprMode {
+    fn in_prop(self) -> bool {
+        matches!(self, Self::Prop)
+    }
+
+    fn allow_try(self) -> bool {
+        matches!(self, Self::TopLevelBody)
+    }
+
+    fn nested(self) -> Self {
+        match self {
+            Self::Prop => Self::Prop,
+            Self::Value | Self::TopLevelBody => Self::Value,
+        }
+    }
+}
+
 struct ExportCtx<'a> {
     checked: &'a Checked,
     exported_tycons: HashSet<TyConId>,
@@ -380,6 +404,15 @@ pub fn export_package(
         tycon_can_derive.insert(id, (repr, dec_eq));
     }
 
+    let mut structs_with_invariants: HashSet<TyConId> = HashSet::new();
+    for &id in &sorted_tycons {
+        if let Some(invs) = checked.struct_invariants.get(&id) {
+            if !invs.clauses.is_empty() {
+                structs_with_invariants.insert(id);
+            }
+        }
+    }
+
     let ctx = ExportCtx {
         checked,
         exported_tycons,
@@ -401,7 +434,8 @@ pub fn export_package(
             .unwrap_or((false, false));
         match &info.def {
             TyDef::Struct { fields, .. } => {
-                let _ = write!(gen, "structure {}", lean_ident(&info.name));
+                let sname = lean_ident(&info.name);
+                let _ = write!(gen, "structure {sname}");
                 for g in &info.generics {
                     let _ = write!(gen, " ({} : Type)", lean_ident(&g.name));
                 }
@@ -416,6 +450,50 @@ pub fn export_package(
                 }
                 emit_deriving(&mut gen, can_repr, can_dec_eq);
                 gen.push('\n');
+
+                if let Some(invs) = checked.struct_invariants.get(&id) {
+                    if let Some(tr) = invs.transitions.first() {
+                        errors.push(LeanExportError::new(
+                            tr.span,
+                            format!(
+                                "struct `transition` clauses on `{}` are not supported in Lean 4 export",
+                                info.name
+                            ),
+                        ));
+                    }
+                    if !invs.clauses.is_empty() {
+                        let inv_name = lean_ident(&format!("{}_invariant", info.name));
+                        let mut inv_locals = LocalNames::new();
+                        let self_name = inv_locals.bind(invs.self_local, "self");
+                        let _ = write!(gen, "def {inv_name}");
+                        let mut ty_args = Vec::new();
+                        for g in &info.generics {
+                            let gname = lean_ident(&g.name);
+                            let _ = write!(gen, " {{{gname} : Type}}");
+                            ty_args.push(gname.0);
+                        }
+                        let self_ty = if ty_args.is_empty() {
+                            sname.0.clone()
+                        } else {
+                            format!("({sname} {})", ty_args.join(" "))
+                        };
+                        let _ = writeln!(gen, " ({self_name} : {self_ty}) : Prop :=");
+                        let mut clause_strs = Vec::with_capacity(invs.clauses.len());
+                        for cl in &invs.clauses {
+                            match ctx.lean_expr(
+                                &invs.locals,
+                                &mut inv_locals,
+                                &cl.expr,
+                                &info.generics,
+                                ExprMode::Prop,
+                            ) {
+                                Ok(s) => clause_strs.push(s),
+                                Err(e) => errors.push(e),
+                            }
+                        }
+                        let _ = writeln!(gen, "  {}\n", clause_strs.join(" ∧ "));
+                    }
+                }
             }
             TyDef::Enum { variants } => {
                 let _ = write!(gen, "inductive {}", lean_ident(&info.name));
@@ -448,6 +526,7 @@ pub fn export_package(
     }
 
     // Emit functions and named contract obligations.
+    let mut exported_obligations: Vec<String> = Vec::new();
     for (fid, body) in sorted_fns {
         let info = checked.tables.fn_info(fid);
         let fn_name = lean_ident(&info.name);
@@ -460,12 +539,7 @@ pub fn export_package(
         }
         for (p, &plocal) in info.params.iter().zip(body.params.iter()) {
             let pname = body_locals.bind(plocal, &body.locals.get(plocal).name);
-            let pty = if p.role == ParamRole::Ctx {
-                Ok("BuriEffectState".to_string())
-            } else {
-                ctx.lean_ty(p.ty, &info.generics, p.span)
-            };
-            match pty {
+            match ctx.lean_param_ty(p, &info.generics) {
                 Ok(ty_s) => {
                     let _ = write!(gen, " ({pname} : {ty_s})");
                 }
@@ -486,7 +560,7 @@ pub fn export_package(
             &mut body_locals,
             &body.expr,
             &info.generics,
-            false,
+            ExprMode::TopLevelBody,
         ) {
             Ok(expr_s) => {
                 let _ = writeln!(gen, "  {expr_s}");
@@ -495,6 +569,15 @@ pub fn export_package(
         }
 
         if let Some(fc) = checked.fn_contracts.get(&fid) {
+            if let Some(oc) = fc.on_crash.first() {
+                errors.push(LeanExportError::new(
+                    oc.span,
+                    format!(
+                        "`onCrash` contracts on `{}` are not supported in Lean 4 export",
+                        info.name
+                    ),
+                ));
+            }
             if let Some(rec) = &fc.recurses {
                 let mut rec_locals = LocalNames::new();
                 for &cl in &fc.params {
@@ -505,7 +588,7 @@ pub fn export_package(
                     &mut rec_locals,
                     &rec.expr,
                     &info.generics,
-                    false,
+                    ExprMode::Value,
                 ) {
                     Ok(rec_s) => {
                         let _ = writeln!(gen, "termination_by {rec_s}");
@@ -516,14 +599,45 @@ pub fn export_package(
         }
         gen.push('\n');
 
-        // Emit named contract obligations as Lean `Prop` definitions.
+        // Emit explicit `requires` predicate and named contract obligations as Lean `Prop` definitions.
         if let Some(fc) = checked.fn_contracts.get(&fid) {
+            if !fc.requires.is_empty() {
+                let req_name = lean_ident(&format!("{}_requires", info.name));
+                let mut req_locals = LocalNames::new();
+                let _ = write!(gen, "def {req_name}");
+                for g in &non_ctx {
+                    let _ = write!(gen, " {{{} : Type}}", lean_ident(&g.name));
+                }
+                for (p, &cl) in info.params.iter().zip(fc.params.iter()) {
+                    let pname = req_locals.bind(cl, &fc.locals.get(cl).name);
+                    for ty_s in ctx.lean_param_ty(p, &info.generics).iter() {
+                        let _ = write!(gen, " ({pname} : {ty_s})");
+                    }
+                }
+                let _ = writeln!(gen, " : Prop :=");
+                let mut req_strs = Vec::with_capacity(fc.requires.len());
+                for req in &fc.requires {
+                    match ctx.lean_expr(
+                        &fc.locals,
+                        &mut req_locals,
+                        &req.expr,
+                        &info.generics,
+                        ExprMode::Prop,
+                    ) {
+                        Ok(s) => req_strs.push(s),
+                        Err(e) => errors.push(e),
+                    }
+                }
+                let _ = writeln!(gen, "  {}\n", req_strs.join(" ∧ "));
+            }
+
             for (idx, ens) in fc.ensures.iter().enumerate() {
                 let label = ens
                     .name
                     .clone()
                     .unwrap_or_else(|| idx.saturating_add(1).to_string());
                 let obl_name = lean_ident(&format!("{}_{}_obligation", info.name, label));
+                exported_obligations.push(format!("Generated.{obl_name}"));
                 let _ = writeln!(gen, "def {obl_name} : Prop :=");
 
                 let mut c_locals = LocalNames::new();
@@ -532,17 +646,18 @@ pub fn export_package(
                     binders.push(format!("{{{} : Type}}", lean_ident(&g.name)));
                 }
                 let mut call_args = Vec::new();
+                let mut param_inv_hyps = Vec::new();
                 for (p, &cl) in info.params.iter().zip(fc.params.iter()) {
                     let pname = c_locals.bind(cl, &fc.locals.get(cl).name);
                     call_args.push(pname.clone());
-                    let pty = if p.role == ParamRole::Ctx {
-                        Ok("BuriEffectState".to_string())
-                    } else {
-                        ctx.lean_ty(p.ty, &info.generics, p.span)
-                    };
-                    match pty {
+                    match ctx.lean_param_ty(p, &info.generics) {
                         Ok(ty_s) => binders.push(format!("({pname} : {ty_s})")),
                         Err(e) => errors.push(e),
+                    }
+                    if let Some(inv_fn) =
+                        struct_invariant_name(checked, p.ty, &structs_with_invariants)
+                    {
+                        param_inv_hyps.push(format!("({inv_fn} {pname})"));
                     }
                 }
 
@@ -552,9 +667,18 @@ pub fn export_package(
                 }
                 gen.push_str("  ");
 
+                for hyp in &param_inv_hyps {
+                    let _ = write!(gen, "{hyp} → ");
+                }
+
                 for req in &fc.requires {
-                    match ctx.lean_expr(&fc.locals, &mut c_locals, &req.expr, &info.generics, true)
-                    {
+                    match ctx.lean_expr(
+                        &fc.locals,
+                        &mut c_locals,
+                        &req.expr,
+                        &info.generics,
+                        ExprMode::Prop,
+                    ) {
                         Ok(req_s) => {
                             let _ = write!(gen, "({req_s}) → ");
                         }
@@ -569,13 +693,14 @@ pub fn export_package(
                     .names
                     .extend(fc.ret_local.map(|rl| (rl, ret_name.clone())));
 
-                let call_str = if call_args.is_empty() {
-                    fn_name.to_string()
-                } else {
-                    let arg_strs: Vec<&str> = call_args.iter().map(LeanIdent::as_str).collect();
-                    format!("({fn_name} {})", arg_strs.join(" "))
-                };
-                match ctx.lean_expr(&fc.locals, &mut c_locals, &ens.expr, &info.generics, true) {
+                let call_str = format_lean_call(&fn_name, &call_args);
+                match ctx.lean_expr(
+                    &fc.locals,
+                    &mut c_locals,
+                    &ens.expr,
+                    &info.generics,
+                    ExprMode::Prop,
+                ) {
                     Ok(ens_s) => {
                         let _ = writeln!(gen, "let {ret_name} := {call_str}; ({ens_s})");
                     }
@@ -584,6 +709,56 @@ pub fn export_package(
                 gen.push('\n');
             }
         }
+
+        // If the function returns a struct with invariants, emit an explicit
+        // return-invariant preservation obligation.
+        if let Some(ret_inv_fn) = struct_invariant_name(checked, info.ret, &structs_with_invariants)
+        {
+            let obl_name = lean_ident(&format!("{}_return_invariant_obligation", info.name));
+            exported_obligations.push(format!("Generated.{obl_name}"));
+            let _ = writeln!(gen, "def {obl_name} : Prop :=");
+
+            let mut c_locals = LocalNames::new();
+            let mut binders = Vec::new();
+            for g in &non_ctx {
+                binders.push(format!("{{{} : Type}}", lean_ident(&g.name)));
+            }
+            let mut call_args = Vec::new();
+            let mut param_inv_hyps = Vec::new();
+            for (p, &plocal) in info.params.iter().zip(body.params.iter()) {
+                let pname = c_locals.bind(plocal, &body.locals.get(plocal).name);
+                call_args.push(pname.clone());
+                for ty_s in ctx.lean_param_ty(p, &info.generics).iter() {
+                    binders.push(format!("({pname} : {ty_s})"));
+                }
+                if let Some(inv_fn) = struct_invariant_name(checked, p.ty, &structs_with_invariants)
+                {
+                    param_inv_hyps.push(format!("({inv_fn} {pname})"));
+                }
+            }
+            if !binders.is_empty() {
+                let _ = writeln!(gen, "  ∀ {},", binders.join(" "));
+            }
+            gen.push_str("  ");
+            for hyp in &param_inv_hyps {
+                let _ = write!(gen, "{hyp} → ");
+            }
+            if checked
+                .fn_contracts
+                .get(&fid)
+                .is_some_and(|fc| !fc.requires.is_empty())
+            {
+                let req_name = lean_ident(&format!("{}_requires", info.name));
+                let req_call = format_lean_call(&req_name, &call_args);
+                let _ = write!(gen, "{req_call} → ");
+            }
+            let ret_name = c_locals.fresh_name("__buri_ret");
+            let call_str = format_lean_call(&fn_name, &call_args);
+            let _ = writeln!(
+                gen,
+                "let {ret_name} := {call_str}; ({ret_inv_fn} {ret_name})\n"
+            );
+        }
     }
     gen.push_str("end Generated\n");
 
@@ -591,7 +766,7 @@ pub fn export_package(
         return Err(errors);
     }
 
-    let audit = build_audit_lean(proof_modules, guarantees);
+    let audit = build_audit_lean(proof_modules, guarantees, &exported_obligations);
 
     let mut lakefile_toml = format!(
         "name = \"{pkg_name}\"\ndefaultTargets = [\"Audit\"]\n\n[[lean_lib]]\nname = \"BuriStd\"\n\n[[lean_lib]]\nname = \"Generated\"\n\n[[lean_lib]]\nname = \"Audit\"\n"
@@ -604,6 +779,8 @@ pub fn export_package(
         r#"-- Minimal Buri standard library semantics for Lean 4 verification.
 abbrev BuriInt := Int
 
+opaque buriTrap (α : Type) [Inhabited α] : α := default
+
 structure BuriEffectState where
   log : List String := []
   deriving Repr, DecidableEq
@@ -614,6 +791,21 @@ inductive Result (α : Type) (ε : Type) where
   deriving Repr, DecidableEq
 
 abbrev BuriResult := Result
+
+def buriUSub (a b : Nat) : Nat :=
+  if a < b then buriTrap Nat else a - b
+
+def buriSDiv (a b : BuriInt) : BuriInt :=
+  if b == 0 || (a == -9223372036854775808 && b == -1) then buriTrap BuriInt else Int.tdiv a b
+
+def buriSRem (a b : BuriInt) : BuriInt :=
+  if b == 0 || (a == -9223372036854775808 && b == -1) then buriTrap BuriInt else Int.tmod a b
+
+def buriUDiv (a b : Nat) : Nat :=
+  if b == 0 then buriTrap Nat else a / b
+
+def buriURem (a b : Nat) : Nat :=
+  if b == 0 then buriTrap Nat else a % b
 
 def buriBitAnd (a b : BuriInt) : BuriInt :=
   (Int64.ofInt a &&& Int64.ofInt b).toInt
@@ -637,9 +829,14 @@ def buriBitNot (a : BuriInt) : BuriInt :=
     })
 }
 
-fn build_audit_lean(proof_modules: &[String], guarantees: &[String]) -> String {
+fn build_audit_lean(
+    proof_modules: &[String],
+    guarantees: &[String],
+    exported_obligations: &[String],
+) -> String {
     let mut audit = String::from("-- Auto-generated guarantee & axiom audit.\n");
-    if !guarantees.is_empty() {
+    let needs_audit = !guarantees.is_empty() || !exported_obligations.is_empty();
+    if needs_audit {
         audit.push_str("import Lean\n");
     }
     audit.push_str("import Generated\n");
@@ -647,13 +844,22 @@ fn build_audit_lean(proof_modules: &[String], guarantees: &[String]) -> String {
         let _ = writeln!(audit, "import {pm}");
     }
     audit.push('\n');
-    if !guarantees.is_empty() {
+    if needs_audit {
         audit.push_str(
             r#"open Lean Meta in
-private def buriAuditGuarantee (declName : Name) : CoreM Unit := do
+private def coversObligation (ty : Expr) (obl : Name) : Bool :=
+  match ty with
+  | .const n _ => n == obl
+  | .app (.app (.const ``And _) a) b => coversObligation a obl || coversObligation b obl
+  | _ => false
+
+open Lean Meta in
+private def buriAuditGuarantee (declName : Name) : CoreM Expr := do
   let env ← getEnv
   let some info := env.find? declName
     | throwError "Buri audit: guarantee `{declName}` not found"
+  if info.isUnsafe then
+    throwError "Buri audit: guarantee `{declName}` is unsafe"
   let isPropTy ← (Meta.isProp info.type).run'
   if !isPropTy then
     throwError "Buri audit: guarantee `{declName}` has type `{info.type}`, which is not a `Prop`"
@@ -662,16 +868,34 @@ private def buriAuditGuarantee (declName : Name) : CoreM Unit := do
   let disallowed := axioms.filter fun ax => !allowed.contains ax
   if !disallowed.isEmpty then
     throwError "Buri audit: guarantee `{declName}` depends on disallowed axioms: {disallowed}"
+  pure info.type
+
+open Lean Meta in
+private def buriAuditAll (guarantees : Array Name) (obligations : Array Name) : CoreM Unit := do
+  let mut guaranteeTypes : Array Expr := #[]
+  for g in guarantees do
+    let ty ← buriAuditGuarantee g
+    guaranteeTypes := guaranteeTypes.push ty
+  for obl in obligations do
+    if !guaranteeTypes.any (fun ty => coversObligation ty obl) then
+      throwError "Buri audit: exported obligation `{obl}` is not covered by any declared guarantee"
 
 "#,
         );
-        for g in guarantees {
-            let q = lean_qual_name(g);
-            let _ = writeln!(
-                audit,
-                "run_cmd Lean.Elab.Command.liftCoreM (buriAuditGuarantee `{q})"
-            );
-        }
+        let g_list: Vec<String> = guarantees
+            .iter()
+            .map(|g| format!("`{}", lean_qual_name(g)))
+            .collect();
+        let o_list: Vec<String> = exported_obligations
+            .iter()
+            .map(|o| format!("`{}", lean_qual_name(o)))
+            .collect();
+        let _ = writeln!(
+            audit,
+            "run_cmd Lean.Elab.Command.liftCoreM (buriAuditAll #[{}] #[{}])",
+            g_list.join(", "),
+            o_list.join(", ")
+        );
     }
     audit
 }
@@ -1087,7 +1311,41 @@ fn topo_sort_fns<'a>(
     order
 }
 
+fn format_lean_call(name: &LeanIdent, args: &[LeanIdent]) -> String {
+    if args.is_empty() {
+        name.to_string()
+    } else {
+        let arg_strs: Vec<&str> = args.iter().map(LeanIdent::as_str).collect();
+        format!("({name} {})", arg_strs.join(" "))
+    }
+}
+
+fn struct_invariant_name(
+    checked: &Checked,
+    ty: Ty,
+    structs_with_invariants: &HashSet<TyConId>,
+) -> Option<LeanIdent> {
+    let TyKind::Con(con, _) = ty.kind() else {
+        return None;
+    };
+    structs_with_invariants
+        .contains(con)
+        .then(|| lean_ident(&format!("{}_invariant", checked.tables.tycon(*con).name)))
+}
+
 impl<'a> ExportCtx<'a> {
+    fn lean_param_ty(
+        &self,
+        p: &buri_semantics::compiler::semantics::types::ParamInfo,
+        generics: &[GenericInfo],
+    ) -> Result<String, LeanExportError> {
+        if p.role == ParamRole::Ctx {
+            Ok("BuriEffectState".to_string())
+        } else {
+            self.lean_ty(p.ty, generics, p.span)
+        }
+    }
+
     fn lean_ty(
         &self,
         ty: Ty,
@@ -1146,19 +1404,29 @@ impl<'a> ExportCtx<'a> {
                 }
                 let info = self.checked.tables.tycon(*con);
                 match info.def {
-                    TyDef::Prim(Prim::I64 | Prim::I32 | Prim::I16 | Prim::I8 | Prim::I128) => {
-                        Ok("BuriInt".to_string())
-                    }
-                    TyDef::Prim(Prim::U64 | Prim::U32 | Prim::U16 | Prim::U8 | Prim::U128) => {
-                        Ok("Nat".to_string())
-                    }
+                    TyDef::Prim(Prim::I64) => Ok("BuriInt".to_string()),
+                    TyDef::Prim(Prim::U64) => Ok("Nat".to_string()),
                     TyDef::Prim(Prim::Bool) => Ok("Bool".to_string()),
                     TyDef::Prim(Prim::Str) => Ok("String".to_string()),
                     TyDef::Prim(Prim::Char) => Ok("Char".to_string()),
-                    TyDef::Prim(Prim::F64 | Prim::F32) => Ok("Float".to_string()),
-                    TyDef::Prim(Prim::Template) => Err(LeanExportError::new(
+                    TyDef::Prim(Prim::F64) => Ok("Float".to_string()),
+                    TyDef::Prim(
+                        Prim::I8
+                        | Prim::I16
+                        | Prim::I32
+                        | Prim::I128
+                        | Prim::U8
+                        | Prim::U16
+                        | Prim::U32
+                        | Prim::U128
+                        | Prim::F32
+                        | Prim::Template,
+                    ) => Err(LeanExportError::new(
                         span,
-                        "template types are not supported in Lean 4 export",
+                        format!(
+                            "primitive type `{}` is not supported in Lean 4 export",
+                            info.name
+                        ),
                     )),
                     TyDef::Struct { .. } | TyDef::Enum { .. } => {
                         if !self.exported_tycons.contains(con) {
@@ -1198,8 +1466,9 @@ impl<'a> ExportCtx<'a> {
         local_names: &mut LocalNames,
         expr: &Expr,
         generics: &[GenericInfo],
-        in_prop: bool,
+        mode: ExprMode,
     ) -> Result<String, LeanExportError> {
+        let in_prop = mode.in_prop();
         let wrap_bool_in_prop = |s: String| -> String {
             if in_prop {
                 format!("({s} = true)")
@@ -1242,25 +1511,29 @@ impl<'a> ExportCtx<'a> {
             }
             ExprKind::Unary { op, prim, arg } => match op {
                 UnaryOp::Neg => {
-                    let a = self.lean_expr(locals, local_names, arg, generics, false)?;
+                    let a = self.lean_expr(locals, local_names, arg, generics, ExprMode::Value)?;
                     Ok(format!("(-{a})"))
                 }
                 UnaryOp::Not => {
                     if in_prop {
-                        let a = self.lean_expr(locals, local_names, arg, generics, true)?;
+                        let a =
+                            self.lean_expr(locals, local_names, arg, generics, ExprMode::Prop)?;
                         Ok(format!("(¬ {a})"))
                     } else {
-                        let a = self.lean_expr(locals, local_names, arg, generics, false)?;
+                        let a =
+                            self.lean_expr(locals, local_names, arg, generics, ExprMode::Value)?;
                         Ok(format!("(!{a})"))
                     }
                 }
                 UnaryOp::BitNot => {
-                    let a = self.lean_expr(locals, local_names, arg, generics, false)?;
+                    let a = self.lean_expr(locals, local_names, arg, generics, ExprMode::Value)?;
                     match prim {
-                        Scalar::I8 | Scalar::I16 | Scalar::I32 | Scalar::I64 | Scalar::I128 => {
-                            Ok(format!("(buriBitNot {a})"))
-                        }
+                        Scalar::I64 => Ok(format!("(buriBitNot {a})")),
                         Scalar::Bool
+                        | Scalar::I8
+                        | Scalar::I16
+                        | Scalar::I32
+                        | Scalar::I128
                         | Scalar::U8
                         | Scalar::U16
                         | Scalar::U32
@@ -1279,8 +1552,9 @@ impl<'a> ExportCtx<'a> {
                 }
             },
             ExprKind::And { lhs, rhs } => {
-                let l = self.lean_expr(locals, local_names, lhs, generics, in_prop)?;
-                let r = self.lean_expr(locals, local_names, rhs, generics, in_prop)?;
+                let nested = mode.nested();
+                let l = self.lean_expr(locals, local_names, lhs, generics, nested)?;
+                let r = self.lean_expr(locals, local_names, rhs, generics, nested)?;
                 if in_prop {
                     Ok(format!("({l} ∧ {r})"))
                 } else {
@@ -1288,8 +1562,9 @@ impl<'a> ExportCtx<'a> {
                 }
             }
             ExprKind::Or { lhs, rhs } => {
-                let l = self.lean_expr(locals, local_names, lhs, generics, in_prop)?;
-                let r = self.lean_expr(locals, local_names, rhs, generics, in_prop)?;
+                let nested = mode.nested();
+                let l = self.lean_expr(locals, local_names, lhs, generics, nested)?;
+                let r = self.lean_expr(locals, local_names, rhs, generics, nested)?;
                 if in_prop {
                     Ok(format!("({l} ∨ {r})"))
                 } else {
@@ -1298,35 +1573,35 @@ impl<'a> ExportCtx<'a> {
             }
             ExprKind::Prim { op, prim, args } => {
                 let [lhs, rhs] = args.as_ref();
-                let l = self.lean_expr(locals, local_names, lhs, generics, false)?;
-                let r = self.lean_expr(locals, local_names, rhs, generics, false)?;
-                let is_signed = matches!(
-                    prim,
-                    Prim::I8 | Prim::I16 | Prim::I32 | Prim::I64 | Prim::I128
-                );
-                let is_unsigned = matches!(
-                    prim,
-                    Prim::U8 | Prim::U16 | Prim::U32 | Prim::U64 | Prim::U128
-                );
-                let is_float = matches!(prim, Prim::F32 | Prim::F64);
+                let l = self.lean_expr(locals, local_names, lhs, generics, ExprMode::Value)?;
+                let r = self.lean_expr(locals, local_names, rhs, generics, ExprMode::Value)?;
+                let is_i64 = matches!(prim, Prim::I64);
+                let is_u64 = matches!(prim, Prim::U64);
+                let is_float = matches!(prim, Prim::F64);
                 match op {
                     PrimOp::Add => Ok(format!("({l} + {r})")),
-                    PrimOp::Sub => Ok(format!("({l} - {r})")),
+                    PrimOp::Sub => {
+                        if is_u64 {
+                            Ok(format!("(buriUSub {l} {r})"))
+                        } else {
+                            Ok(format!("({l} - {r})"))
+                        }
+                    }
                     PrimOp::Mul => Ok(format!("({l} * {r})")),
                     PrimOp::Div => {
-                        if is_signed {
-                            // Buri `/` truncates toward zero (#892).
-                            Ok(format!("(Int.tdiv {l} {r})"))
+                        if is_i64 {
+                            Ok(format!("(buriSDiv {l} {r})"))
+                        } else if is_u64 {
+                            Ok(format!("(buriUDiv {l} {r})"))
                         } else {
                             Ok(format!("({l} / {r})"))
                         }
                     }
                     PrimOp::Rem => {
-                        if is_signed {
-                            // Buri `%` takes the sign of the dividend (#892).
-                            Ok(format!("(Int.tmod {l} {r})"))
-                        } else if is_unsigned {
-                            Ok(format!("({l} % {r})"))
+                        if is_i64 {
+                            Ok(format!("(buriSRem {l} {r})"))
+                        } else if is_u64 {
+                            Ok(format!("(buriURem {l} {r})"))
                         } else {
                             Err(LeanExportError::new(
                                 expr.span,
@@ -1338,40 +1613,72 @@ impl<'a> ExportCtx<'a> {
                         }
                     }
                     PrimOp::BitAnd => {
-                        if is_signed {
+                        if is_i64 {
                             Ok(format!("(buriBitAnd {l} {r})"))
-                        } else {
+                        } else if is_u64 {
                             Ok(format!("(Nat.land {l} {r})"))
+                        } else {
+                            Err(LeanExportError::new(
+                                expr.span,
+                                format!(
+                                    "bitwise AND on `{}` is not supported in Lean 4 export",
+                                    prim.name()
+                                ),
+                            ))
                         }
                     }
                     PrimOp::BitOr => {
-                        if is_signed {
+                        if is_i64 {
                             Ok(format!("(buriBitOr {l} {r})"))
-                        } else {
+                        } else if is_u64 {
                             Ok(format!("(Nat.lor {l} {r})"))
+                        } else {
+                            Err(LeanExportError::new(
+                                expr.span,
+                                format!(
+                                    "bitwise OR on `{}` is not supported in Lean 4 export",
+                                    prim.name()
+                                ),
+                            ))
                         }
                     }
                     PrimOp::BitXor => {
-                        if is_signed {
+                        if is_i64 {
                             Ok(format!("(buriBitXor {l} {r})"))
-                        } else {
+                        } else if is_u64 {
                             Ok(format!("(Nat.xor {l} {r})"))
+                        } else {
+                            Err(LeanExportError::new(
+                                expr.span,
+                                format!(
+                                    "bitwise XOR on `{}` is not supported in Lean 4 export",
+                                    prim.name()
+                                ),
+                            ))
                         }
                     }
                     PrimOp::Eq => {
-                        if in_prop {
+                        if is_float {
+                            if in_prop {
+                                Ok(format!("(({l} == {r}) = true)"))
+                            } else {
+                                Ok(format!("({l} == {r})"))
+                            }
+                        } else if in_prop {
                             Ok(format!("({l} = {r})"))
-                        } else if is_float {
-                            Ok(format!("({l} == {r})"))
                         } else {
                             Ok(format!("(decide ({l} = {r}))"))
                         }
                     }
                     PrimOp::Ne => {
-                        if in_prop {
+                        if is_float {
+                            if in_prop {
+                                Ok(format!("(({l} != {r}) = true)"))
+                            } else {
+                                Ok(format!("({l} != {r})"))
+                            }
+                        } else if in_prop {
                             Ok(format!("({l} ≠ {r})"))
-                        } else if is_float {
-                            Ok(format!("({l} != {r})"))
                         } else {
                             Ok(format!("(decide ({l} ≠ {r}))"))
                         }
@@ -1407,16 +1714,19 @@ impl<'a> ExportCtx<'a> {
                 }
             }
             ExprKind::If { cond, then, else_ } => {
-                let c = self.lean_expr(locals, local_names, cond, generics, false)?;
-                let t = self.lean_expr(locals, local_names, then, generics, in_prop)?;
-                let e = self.lean_expr(locals, local_names, else_, generics, in_prop)?;
+                let nested = mode.nested();
+                let c = self.lean_expr(locals, local_names, cond, generics, ExprMode::Value)?;
+                let t = self.lean_expr(locals, local_names, then, generics, nested)?;
+                let e = self.lean_expr(locals, local_names, else_, generics, nested)?;
                 Ok(format!("(if {c} then {t} else {e})"))
             }
             ExprKind::Block { stmts, tail } => {
-                self.lean_block(locals, local_names, stmts, tail.as_deref(), generics, in_prop)
+                self.lean_block(locals, local_names, stmts, tail.as_deref(), generics, mode)
             }
             ExprKind::Match { scrutinee, arms } => {
-                let scrut = self.lean_expr(locals, local_names, scrutinee, generics, false)?;
+                let nested = mode.nested();
+                let scrut =
+                    self.lean_expr(locals, local_names, scrutinee, generics, ExprMode::Value)?;
                 let mut out = format!("(match {scrut} with");
                 for arm in arms {
                     if arm.guard.is_some() {
@@ -1426,7 +1736,7 @@ impl<'a> ExportCtx<'a> {
                         ));
                     }
                     let pat_s = self.lean_pattern(locals, local_names, &arm.pattern)?;
-                    let body_s = self.lean_expr(locals, local_names, &arm.body, generics, in_prop)?;
+                    let body_s = self.lean_expr(locals, local_names, &arm.body, generics, nested)?;
                     let _ = write!(out, "\n  | {pat_s} => {body_s}");
                 }
                 out.push(')');
@@ -1449,20 +1759,20 @@ impl<'a> ExportCtx<'a> {
                 } else {
                     let a: Result<Vec<_>, _> = args
                         .iter()
-                        .map(|e| self.lean_expr(locals, local_names, e, generics, false))
+                        .map(|e| self.lean_expr(locals, local_names, e, generics, ExprMode::Value))
                         .collect();
                     format!("({name} {})", a?.join(" "))
                 };
                 Ok(wrap_bool_in_prop(call_s))
             }
             ExprKind::CallValue { callee, args } => {
-                let c = self.lean_expr(locals, local_names, callee, generics, false)?;
+                let c = self.lean_expr(locals, local_names, callee, generics, ExprMode::Value)?;
                 let call_s = if args.is_empty() {
                     format!("({c} ())")
                 } else {
                     let a: Result<Vec<_>, _> = args
                         .iter()
-                        .map(|e| self.lean_expr(locals, local_names, e, generics, false))
+                        .map(|e| self.lean_expr(locals, local_names, e, generics, ExprMode::Value))
                         .collect();
                     format!("({c} {})", a?.join(" "))
                 };
@@ -1486,7 +1796,7 @@ impl<'a> ExportCtx<'a> {
                     .iter()
                     .map(|&p| local_names.bind(p, &locals.get(p).name).0)
                     .collect();
-                let b = self.lean_expr(locals, local_names, body, generics, false)?;
+                let b = self.lean_expr(locals, local_names, body, generics, ExprMode::Value)?;
                 if pnames.is_empty() {
                     Ok(format!("(fun (_ : Unit) => {b})"))
                 } else {
@@ -1494,7 +1804,7 @@ impl<'a> ExportCtx<'a> {
                 }
             }
             ExprKind::Field { base, index } => {
-                let b = self.lean_expr(locals, local_names, base, generics, false)?;
+                let b = self.lean_expr(locals, local_names, base, generics, ExprMode::Value)?;
                 let fname = match base.ty.kind() {
                     TyKind::Con(con, _) => match &self.checked.tables.tycon(*con).def {
                         TyDef::Struct { fields, .. } => lean_ident(&fields.get(*index).name),
@@ -1523,7 +1833,7 @@ impl<'a> ExportCtx<'a> {
                 Ok(wrap_bool_in_prop(format!("({b}).{fname}")))
             }
             ExprKind::TupleIndex { base, index } => {
-                let b = self.lean_expr(locals, local_names, base, generics, false)?;
+                let b = self.lean_expr(locals, local_names, base, generics, ExprMode::Value)?;
                 let arity = match base.ty.kind() {
                     TyKind::Tuple(es) => es.len(),
                     TyKind::Unit
@@ -1585,7 +1895,7 @@ impl<'a> ExportCtx<'a> {
                 }
                 let mut parts = Vec::with_capacity(fdefs.len());
                 for (fd, fv) in fdefs.iter().zip(fields.iter()) {
-                    let v = self.lean_expr(locals, local_names, fv, generics, false)?;
+                    let v = self.lean_expr(locals, local_names, fv, generics, ExprMode::Value)?;
                     parts.push(format!("{} := {v}", lean_ident(&fd.name)));
                 }
                 Ok(format!("({{ {} }} : {ty_s})", parts.join(", ")))
@@ -1610,11 +1920,11 @@ impl<'a> ExportCtx<'a> {
                         ));
                     }
                 };
-                let b = self.lean_expr(locals, local_names, base, generics, false)?;
+                let b = self.lean_expr(locals, local_names, base, generics, ExprMode::Value)?;
                 let mut parts = Vec::with_capacity(updates.len());
                 for (fid, fv) in updates {
                     let fname = lean_ident(&fields.get(*fid).name);
-                    let v = self.lean_expr(locals, local_names, fv, generics, false)?;
+                    let v = self.lean_expr(locals, local_names, fv, generics, ExprMode::Value)?;
                     parts.push(format!("{fname} := {v}"));
                 }
                 Ok(format!("({{ {b} with {} }})", parts.join(", ")))
@@ -1628,18 +1938,18 @@ impl<'a> ExportCtx<'a> {
                 } else {
                     let a: Result<Vec<_>, _> = args
                         .iter()
-                        .map(|e| self.lean_expr(locals, local_names, e, generics, false))
+                        .map(|e| self.lean_expr(locals, local_names, e, generics, ExprMode::Value))
                         .collect();
                     Ok(format!("({ctor} {})", a?.join(" ")))
                 }
             }
             ExprKind::Tuple(elems) => match elems.as_slice() {
                 [] => Ok("()".to_string()),
-                [only] => self.lean_expr(locals, local_names, only, generics, false),
+                [only] => self.lean_expr(locals, local_names, only, generics, ExprMode::Value),
                 many => {
                     let parts: Result<Vec<_>, _> = many
                         .iter()
-                        .map(|e| self.lean_expr(locals, local_names, e, generics, false))
+                        .map(|e| self.lean_expr(locals, local_names, e, generics, ExprMode::Value))
                         .collect();
                     Ok(format!("({})", parts?.join(", ")))
                 }
@@ -1647,16 +1957,18 @@ impl<'a> ExportCtx<'a> {
             ExprKind::Array { elems, .. } => {
                 let parts: Result<Vec<_>, _> = elems
                     .iter()
-                    .map(|e| self.lean_expr(locals, local_names, e, generics, false))
+                    .map(|e| self.lean_expr(locals, local_names, e, generics, ExprMode::Value))
                     .collect();
                 Ok(format!("[{}]", parts?.join(", ")))
             }
             ExprKind::Forall(fa) => {
                 let vname = local_names.bind(fa.var, &locals.get(fa.var).name);
                 let vty = self.lean_ty(fa.var_ty, generics, expr.span)?;
-                let body_s = self.lean_expr(locals, local_names, &fa.body, generics, true)?;
+                let body_s =
+                    self.lean_expr(locals, local_names, &fa.body, generics, ExprMode::Prop)?;
                 if let Some(cond) = &fa.cond {
-                    let cond_s = self.lean_expr(locals, local_names, cond, generics, true)?;
+                    let cond_s =
+                        self.lean_expr(locals, local_names, cond, generics, ExprMode::Prop)?;
                     Ok(format!("(∀ ({vname} : {vty}), ({cond_s}) → ({body_s}))"))
                 } else {
                     Ok(format!("(∀ ({vname} : {vty}), ({body_s}))"))
@@ -1697,7 +2009,7 @@ impl<'a> ExportCtx<'a> {
         stmts: &[Stmt],
         tail: Option<&Expr>,
         generics: &[GenericInfo],
-        in_prop: bool,
+        mode: ExprMode,
     ) -> Result<String, LeanExportError> {
         // Translate statements in order so bindings are registered before
         // subsequent statements and the tail expression.
@@ -1722,7 +2034,14 @@ impl<'a> ExportCtx<'a> {
             match st {
                 Stmt::Let { pattern, value, .. } => {
                     if let ExprKind::Try { base, kind } = &value.kind {
-                        let base_s = self.lean_expr(locals, local_names, base, generics, false)?;
+                        if !mode.allow_try() {
+                            return Err(LeanExportError::new(
+                                value.span,
+                                "nested `?` inside an inner block or branch is not supported in Lean 4 export; move `?` to a top-level `let` statement",
+                            ));
+                        }
+                        let base_s =
+                            self.lean_expr(locals, local_names, base, generics, ExprMode::Value)?;
                         let pat_s = self.lean_pattern(locals, local_names, pattern)?;
                         let err_name = local_names.fresh_name("__buri_try_err");
                         steps.push(Step::TryLet {
@@ -1732,7 +2051,8 @@ impl<'a> ExportCtx<'a> {
                             err_name: err_name.0,
                         });
                     } else {
-                        let val_s = self.lean_expr(locals, local_names, value, generics, false)?;
+                        let val_s =
+                            self.lean_expr(locals, local_names, value, generics, ExprMode::Value)?;
                         let pat_s = self.lean_pattern(locals, local_names, pattern)?;
                         steps.push(Step::Let {
                             pat: pat_s,
@@ -1741,14 +2061,15 @@ impl<'a> ExportCtx<'a> {
                     }
                 }
                 Stmt::Expr(e) => {
-                    let val_s = self.lean_expr(locals, local_names, e, generics, false)?;
+                    let val_s =
+                        self.lean_expr(locals, local_names, e, generics, ExprMode::Value)?;
                     steps.push(Step::Expr { val: val_s });
                 }
             }
         }
 
         let mut acc = match tail {
-            Some(t) => self.lean_expr(locals, local_names, t, generics, in_prop)?,
+            Some(t) => self.lean_expr(locals, local_names, t, generics, mode.nested())?,
             None => "()".to_string(),
         };
 
