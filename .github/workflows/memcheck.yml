@@ -251,21 +251,17 @@ jobs:
       matrix:
         include:
           - { arch: x86_64, shard: modules, runs: modules }
-          - { arch: x86_64, shard: modules-1, runs: modules-1 }
-          - { arch: x86_64, shard: modules-2, runs: modules-2 }
-          - { arch: x86_64, shard: modules-3, runs: modules-3 }
-          - { arch: x86_64, shard: modules-4, runs: modules-4 }
+          - { arch: x86_64, shard: modules-1, runs: modules-1 modules-2 modules-4 }
+          - { arch: x86_64, shard: modules-3, runs: modules-3 modules-6 }
           - { arch: x86_64, shard: modules-5, runs: modules-5 }
-          - { arch: x86_64, shard: modules-6, runs: modules-6 }
           - { arch: x86_64, shard: coverage, runs: coverage }
           - { arch: x86_64, shard: llvm, runs: llvm }
           - { arch: x86_64, shard: stencil, runs: stencil e2e }
           - { arch: x86_64, shard: conformance, runs: stencil-debug llvm-release agreement }
           - { arch: x86_64, shard: runtime, runs: runtime llvm-debug }
           - { arch: arm64, shard: modules, runs: modules-6 modules }
-          - { arch: arm64, shard: modules-1, runs: modules-1 modules-2 }
+          - { arch: arm64, shard: modules-1, runs: modules-1 modules-2 modules-5 }
           - { arch: arm64, shard: modules-3, runs: modules-3 modules-4 }
-          - { arch: arm64, shard: modules-5, runs: modules-5 }
           - { arch: arm64, shard: coverage, runs: coverage paint-unoptimized }
           - { arch: arm64, shard: llvm, runs: llvm agreement }
           - { arch: arm64, shard: stencil, runs: stencil runtime-no-paint }
@@ -422,12 +418,12 @@ jobs:
         # they share between threads is tokio's. Not `at_scale`'s trees: at
         # that size helgrind takes past the hour.
         include:
-          - shard: tasks
+          - shard: native
             filters: >-
               fan_out:: at_scale::fan_outs_of_every_width started:: actor_scoped:: headless_timers:: test_processes::
               e2e::a_server_worker_that_wakes_on_another_thread_still_answers
               e2e::websockets_whose_ends_wake_on_other_threads_still_carry_every_message
-          - { shard: agreement, filters: "agreement::" }
+              agreement::
           - { shard: runtime }
     runs-on: ubuntu-24.04
     timeout-minutes: 120

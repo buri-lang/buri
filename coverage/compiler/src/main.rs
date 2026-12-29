@@ -1459,16 +1459,43 @@ fn test_executables(messages: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Part `index` of `count` of the tests in `units`, the unit with the most
-/// tests first. With one part each unit runs whole. With more, each unit's
-/// tests are dealt out in turn, carrying on from where the unit before
-/// stopped, and a unit runs only the names it was dealt: so each part runs
-/// about `1/count` of every unit, the longest included, and a unit dealt
-/// nothing doesn't start.
+/// Priority for starting heavy suites at `t = 0` with `cores` threads:
+/// `verification` has few test functions (43) but each takes long SMT/Lean
+/// runs, so sorting by test count alone queued it behind 8 smaller binaries
+/// and ran it on only 2 threads.
+fn heavy_rank(unit: &Path) -> u8 {
+    let name = unit
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    if name.starts_with("verification-") {
+        0
+    } else if name.starts_with("native-") {
+        1
+    } else if name.starts_with("build-") {
+        2
+    } else if name.starts_with("language-") {
+        3
+    } else {
+        4
+    }
+}
+
+/// Part `index` of `count` of the tests in `units`, heavy suites first and
+/// then the unit with the most tests first. With one part each unit runs
+/// whole. With more, each unit's tests are dealt out in turn, carrying on from
+/// where the unit before stopped, and a unit runs only the names it was dealt:
+/// so each part runs about `1/count` of every unit, the longest included, and
+/// a unit dealt nothing doesn't start.
 fn part(units: &[PathBuf], dir: &Path, (index, count): (usize, usize)) -> Vec<Unit> {
     let mut listed: Vec<(Vec<String>, &PathBuf)> =
         units.iter().map(|u| (tests_in(u, dir), u)).collect();
-    listed.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.1.cmp(b.1)));
+    listed.sort_by(|a, b| {
+        heavy_rank(a.1)
+            .cmp(&heavy_rank(b.1))
+            .then_with(|| b.0.len().cmp(&a.0.len()))
+            .then_with(|| a.1.cmp(b.1))
+    });
     if count == 1 {
         return listed
             .into_iter()
@@ -1525,7 +1552,14 @@ fn overlapped(
     let mut queue: Vec<(&Unit, usize)> = units
         .iter()
         .enumerate()
-        .map(|(i, unit)| (unit, if i == 0 { cores } else { 2 }))
+        .map(|(i, unit)| {
+            let threads = if i == 0 || heavy_rank(&unit.0) < 4 {
+                cores
+            } else {
+                2
+            };
+            (unit, threads)
+        })
         .collect();
     queue.reverse();
     let queue = std::sync::Mutex::new(queue);
@@ -2023,16 +2057,16 @@ mod tests {
     }
 
     #[test]
-    fn every_test_executable_runs_once_and_the_biggest_one_runs_wide() {
+    fn every_test_executable_runs_once_and_the_heavy_ones_run_wide() {
         let cores = std::thread::available_parallelism().unwrap().get();
         let (passed, started, log) = overlapped_in("all", "");
         assert!(passed);
         assert_eq!(
             started,
             vec![
-                "build-11bb --test-threads=2 yes".to_string(),
+                format!("build-11bb --test-threads={cores} yes"),
                 "ci-33dd --test-threads=2 yes".to_string(),
-                "language-00aa --test-threads=2 yes".to_string(),
+                format!("language-00aa --test-threads={cores} yes"),
                 format!("native-22cc --test-threads={cores} yes"),
             ]
         );
@@ -2058,15 +2092,15 @@ mod tests {
         };
         assert_eq!(
             name(part(&units, &dir, (1, 1))),
-            ["native-22cc", "ci-33dd", "build-11bb", "language-00aa"]
+            ["native-22cc", "build-11bb", "language-00aa", "ci-33dd"]
         );
         assert_eq!(
             name(part(&units, &dir, (1, 2))),
-            ["native-22cc t0 t2", "ci-33dd t1", "language-00aa t0"]
+            ["native-22cc t0 t2", "language-00aa t0", "ci-33dd t1"]
         );
         assert_eq!(
             name(part(&units, &dir, (2, 2))),
-            ["native-22cc t1", "ci-33dd t0", "build-11bb t0"]
+            ["native-22cc t1", "build-11bb t0", "ci-33dd t0"]
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2079,7 +2113,7 @@ mod tests {
         assert_eq!(
             started,
             vec![
-                "build-11bb --test-threads=2 --exact t0 yes".to_string(),
+                format!("build-11bb --test-threads={cores} --exact t0 yes"),
                 "ci-33dd --test-threads=2 --exact t0 yes".to_string(),
                 format!("native-22cc --test-threads={cores} --exact t1 yes"),
             ]
