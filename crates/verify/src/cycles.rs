@@ -622,6 +622,20 @@ impl LemmaCycles {
         )
     }
 
+    /// All `FnId`s in the same cyclic SCC as `fid` (empty if `fid` is not in a cycle).
+    pub fn scc_members(&self, fid: FnId) -> Vec<FnId> {
+        let Some(&idx) = self.in_cycle.get(&fid) else {
+            return Vec::new();
+        };
+        let mut members: Vec<FnId> = self
+            .in_cycle
+            .iter()
+            .filter_map(|(&f, &i)| (i == idx).then_some(f))
+            .collect();
+        members.sort_by_key(|f| f.index());
+        members
+    }
+
     /// Validate that `fid`, if part of a tracked cyclic SCC, declares a
     /// well-founded termination measure, and if `fid` is a `lemma`, does not
     /// reach any unmeasured cyclic function.

@@ -196,7 +196,6 @@ fn run_lean_verification_for_package(
     let pkg = workspace.package(pid);
     let pkg_slug = format!("pkg_{}", pkg.path.replace('/', "_"));
     let out_dir = cache_root.join("lean").join(&pkg_slug);
-    let _ = std::fs::create_dir_all(&out_dir);
 
     let mut proof_modules = Vec::new();
     let mut proof_contents: Vec<(String, String)> = Vec::new();
@@ -273,13 +272,40 @@ fn run_lean_verification_for_package(
         return;
     }
 
-    for (mod_name, body) in &proof_contents {
-        let _ = std::fs::write(out_dir.join(format!("{mod_name}.lean")), body);
+    let pkg_label = pkg.label();
+    if !ensure_lean_dir(&out_dir, proofs.span, &pkg_label, diags) {
+        return;
     }
-    let _ = std::fs::write(out_dir.join("lakefile.toml"), &exported.lakefile_toml);
-    let _ = std::fs::write(out_dir.join("BuriStd.lean"), &exported.buri_std_lean);
-    let _ = std::fs::write(out_dir.join("Generated.lean"), &exported.generated_lean);
-    let _ = std::fs::write(out_dir.join("Audit.lean"), &exported.audit_lean);
+    if !clean_stale_lean_files(&out_dir, proofs.span, &pkg_label, diags) {
+        return;
+    }
+    for (mod_name, body) in &proof_contents {
+        if !write_lean_file(
+            &out_dir.join(format!("{mod_name}.lean")),
+            body,
+            proofs.span,
+            &pkg_label,
+            diags,
+        ) {
+            return;
+        }
+    }
+    for (filename, content) in [
+        ("lakefile.toml", exported.lakefile_toml.as_str()),
+        ("BuriStd.lean", exported.buri_std_lean.as_str()),
+        ("Generated.lean", exported.generated_lean.as_str()),
+        ("Audit.lean", exported.audit_lean.as_str()),
+    ] {
+        if !write_lean_file(
+            &out_dir.join(filename),
+            content,
+            proofs.span,
+            &pkg_label,
+            diags,
+        ) {
+            return;
+        }
+    }
 
     // Run `lake build` to check all proofs and audit guarantees. Missing
     // `lake` MUST fail verification explicitly (#881).
@@ -309,8 +335,16 @@ fn run_lean_verification_for_package(
             } else {
                 // Write a trusted content-addressed proof receipt covering all
                 // generated files, proof source modules, and guarantees (#907).
-                let _ = std::fs::create_dir_all(&receipt_dir);
-                let _ = std::fs::write(&receipt_path, &expected_receipt);
+                if !ensure_lean_dir(&receipt_dir, proofs.span, &pkg_label, diags) {
+                    return;
+                }
+                let _ = write_lean_file(
+                    &receipt_path,
+                    &expected_receipt,
+                    proofs.span,
+                    &pkg_label,
+                    diags,
+                );
             }
         }
         Err(err) => {
@@ -325,4 +359,117 @@ fn run_lean_verification_for_package(
             diags.items.push(d);
         }
     }
+}
+
+fn push_lean_io_error(
+    action: &str,
+    path: &std::path::Path,
+    pkg_label: &str,
+    span: crate::diagnostics::Span,
+    err: std::io::Error,
+    diags: &mut Diagnostics,
+) {
+    let mut d = Diagnostic::templated("verification-failed", span);
+    d.bind(
+        "obligation",
+        format!(
+            "failed to {action} `{}` for `{pkg_label}`: {err}",
+            path.display()
+        ),
+    );
+    diags.items.push(d);
+}
+
+fn ensure_lean_dir(
+    dir: &std::path::Path,
+    span: crate::diagnostics::Span,
+    pkg_label: &str,
+    diags: &mut Diagnostics,
+) -> bool {
+    if let Err(err) = std::fs::create_dir_all(dir) {
+        push_lean_io_error(
+            "create Lean 4 verification directory",
+            dir,
+            pkg_label,
+            span,
+            err,
+            diags,
+        );
+        return false;
+    }
+    true
+}
+
+fn write_lean_file(
+    path: &std::path::Path,
+    content: &str,
+    span: crate::diagnostics::Span,
+    pkg_label: &str,
+    diags: &mut Diagnostics,
+) -> bool {
+    if let Err(err) = std::fs::write(path, content) {
+        push_lean_io_error(
+            "write Lean 4 verification file",
+            path,
+            pkg_label,
+            span,
+            err,
+            diags,
+        );
+        return false;
+    }
+    true
+}
+
+fn clean_stale_lean_files(
+    out_dir: &std::path::Path,
+    span: crate::diagnostics::Span,
+    pkg_label: &str,
+    diags: &mut Diagnostics,
+) -> bool {
+    let entries = match std::fs::read_dir(out_dir) {
+        Ok(entries) => entries,
+        Err(err) => {
+            push_lean_io_error(
+                "read Lean 4 output directory",
+                out_dir,
+                pkg_label,
+                span,
+                err,
+                diags,
+            );
+            return false;
+        }
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(err) => {
+                push_lean_io_error(
+                    "read Lean 4 output entry",
+                    out_dir,
+                    pkg_label,
+                    span,
+                    err,
+                    diags,
+                );
+                return false;
+            }
+        };
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) == Some("lean") {
+            if let Err(err) = std::fs::remove_file(&path) {
+                push_lean_io_error(
+                    "remove stale Lean 4 file",
+                    &path,
+                    pkg_label,
+                    span,
+                    err,
+                    diags,
+                );
+                return false;
+            }
+        }
+    }
+    true
 }
