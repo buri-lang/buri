@@ -1220,11 +1220,21 @@ impl State {
     }
 
     fn prove_le(&self, a: &Term, b: &Term) -> Option<Proof> {
-        self.prove_le_d(a, b, MAX_SOLVER_DEPTH)
+        let mut visited = HashSet::new();
+        self.prove_le_d(a, b, MAX_SOLVER_DEPTH, &mut visited)
     }
 
-    fn prove_le_d(&self, a: &Term, b: &Term, depth: usize) -> Option<Proof> {
+    fn prove_le_d(
+        &self,
+        a: &Term,
+        b: &Term,
+        depth: usize,
+        visited: &mut HashSet<(Term, Term)>,
+    ) -> Option<Proof> {
         let next = depth.checked_sub(1)?;
+        if !visited.insert((a.clone(), b.clone())) {
+            return None;
+        }
         if let Some(p) = self.known.get(&Fact::Le(a.clone(), b.clone())) {
             return Some(p.clone());
         }
@@ -1289,7 +1299,7 @@ impl State {
         }
         // `0 <= x - y` follows directly from `y <= x` by adding `-y` to both sides.
         if let (Term::Const(0), Term::Sub(x, y)) = (a, b) {
-            if let Some(p_yx) = self.prove_le_d(y, x, next) {
+            if let Some(p_yx) = self.prove_le_d(y, x, next, visited) {
                 let neg_y = Term::sub(Term::Const(0), (**y).clone());
                 let shifted = Proof::AddLe(
                     Box::new(p_yx),
@@ -1316,16 +1326,16 @@ impl State {
             // Strategy 1: `a1 + dk <= b1` and `b2 <= a2`.
             let u1 = Term::add((**a1).clone(), Term::Const(dk));
             if let (Some(p_pos), Some(p_neg)) = (
-                self.prove_le_d(&u1, b1, next),
-                self.prove_le_d(b2, a2, next),
+                self.prove_le_d(&u1, b1, next, visited),
+                self.prove_le_d(b2, a2, next, visited),
             ) {
                 return Some(prove_sub_le(&u1, a2, b1, b2, kb, p_pos, p_neg, a, b));
             }
             // Strategy 2: `a1 <= b1` and `b2 + dk <= a2`.
             let v2 = Term::add((**b2).clone(), Term::Const(dk));
             if let (Some(p_pos), Some(p_neg)) = (
-                self.prove_le_d(a1, b1, next),
-                self.prove_le_d(&v2, a2, next),
+                self.prove_le_d(a1, b1, next, visited),
+                self.prove_le_d(&v2, a2, next, visited),
             ) {
                 return Some(prove_sub_le(a1, a2, b1, &v2, ka, p_pos, p_neg, a, b));
             }
@@ -1334,8 +1344,8 @@ impl State {
         for (b_eq, p_b_to_beq) in self.collect_eq_class(b) {
             if let Term::Add(x, y) = &b_eq {
                 if let (Some(p_ax), Some(p_0y)) = (
-                    self.prove_le_d(a, x, next),
-                    self.prove_le_d(&Term::Const(0), y, next),
+                    self.prove_le_d(a, x, next, visited),
+                    self.prove_le_d(&Term::Const(0), y, next, visited),
                 ) {
                     let p_sum = Proof::AddLe(Box::new(p_ax), Box::new(p_0y));
                     let p_norm = Proof::LinearNorm(a.clone(), Term::add(a.clone(), Term::Const(0)));
@@ -1351,12 +1361,16 @@ impl State {
         // Addition monotonicity: `a <= x + y` when `a <= x && 0 <= y` (or `0 <= x && a <= y`),
         // and `x + y <= u + v` when `x <= u && y <= v` (or swapped).
         if let (Term::Add(x, y), Term::Add(u, v)) = (a, b) {
-            if let (Some(px), Some(py)) = (self.prove_le_d(x, u, next), self.prove_le_d(y, v, next))
-            {
+            if let (Some(px), Some(py)) = (
+                self.prove_le_d(x, u, next, visited),
+                self.prove_le_d(y, v, next, visited),
+            ) {
                 return Some(Proof::AddLe(Box::new(px), Box::new(py)));
             }
-            if let (Some(px), Some(py)) = (self.prove_le_d(x, v, next), self.prove_le_d(y, u, next))
-            {
+            if let (Some(px), Some(py)) = (
+                self.prove_le_d(x, v, next, visited),
+                self.prove_le_d(y, u, next, visited),
+            ) {
                 let sum = Proof::AddLe(Box::new(px), Box::new(py));
                 let swap = Proof::EqToLe(Box::new(Proof::LinearNorm(
                     Term::add((**v).clone(), (**u).clone()),
@@ -1369,8 +1383,8 @@ impl State {
         // (`a <= x && 0 <= y` is already handled by the `collect_eq_class(b)` loop above.)
         if let Term::Add(x, y) = b {
             if let (Some(p0), Some(pa)) = (
-                self.prove_le_d(&Term::Const(0), x, next),
-                self.prove_le_d(a, y, next),
+                self.prove_le_d(&Term::Const(0), x, next, visited),
+                self.prove_le_d(a, y, next, visited),
             ) {
                 let norm = Proof::EqToLe(Box::new(Proof::LinearNorm(
                     a.clone(),
@@ -1391,7 +1405,7 @@ impl State {
             let (na, pa_le, _) = self.expand_le_pair(a);
             let (nb, _, pb_ge) = self.expand_le_pair(b);
             if na != *a || nb != *b {
-                if let Some(p_mid) = self.prove_le_d(&na, &nb, next) {
+                if let Some(p_mid) = self.prove_le_d(&na, &nb, next, visited) {
                     return Some(Proof::TransLe(
                         Box::new(Proof::TransLe(Box::new(pa_le), Box::new(p_mid))),
                         Box::new(pb_ge),
