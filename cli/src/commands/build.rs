@@ -219,11 +219,8 @@ pub fn command_build(args: &arguments::Args) -> i32 {
                     if let (Some(key), Some((shared, share))) = (&key, share) {
                         diagnostics.extend(share.reported.iter().cloned());
                         if release && !diagnostics.has_errors() {
-                            let files: Vec<_> = share
-                                .modules(&shared.analysis)
-                                .filter(|m| m.disk.is_some())
-                                .map(|m| m.file)
-                                .collect();
+                            let files: Vec<_> =
+                                share.modules(&shared.analysis).map(|m| m.file).collect();
                             let _ = crate::compiler::verify::verify_files(
                                 &shared.analysis.checked,
                                 &files,

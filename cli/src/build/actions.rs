@@ -1874,6 +1874,13 @@ fn parts(session: &Session, members: &[TargetId], content: Content) -> Vec<Actio
                     digest.as_deref().map(str::as_bytes),
                 );
             }
+            if let Rule::Library(lib) = workspace.rule(*member) {
+                if let Some(proofs) = &lib.proofs {
+                    for g in &proofs.guarantees {
+                        k.input("proof-guarantee", g.value.as_bytes());
+                    }
+                }
+            }
             k.finish()
         })
         .collect();
