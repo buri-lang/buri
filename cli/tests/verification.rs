@@ -15249,3 +15249,619 @@ export fn generate<C: Allocator>(ctx: C, _request: GenerateRequest<Str>): Genera
         String::from_utf8_lossy(&build.stdout),
     );
 }
+
+#[test]
+fn verify_audit_r3_a1_derive_equal_with_ghost_field_not_structural() {
+    // R3-A1: `derive Equal` skips `ghost` fields at runtime, so `a == b` must NOT
+    // imply `a.ghost_field == b.ghost_field`.
+    let bad = Scratch::new("audit-r3-a1-ghost-equal-bad");
+    bad.write("lib/m/BUILD.buri", "library {}\n");
+    bad.write(
+        "lib/m/lib.buri",
+        r#"derive Equal for Tagged;
+export struct Tagged {
+    export x: Int,
+    export ghost secret: Int,
+}
+
+export fn badGhostEq(a: Tagged, b: Tagged): Int
+    requires (a == b && a.secret != b.secret)
+    ensures (false)
+{
+    0
+}
+"#,
+    );
+    let out = bad.buri(&["verify", "--force", "--json", "//lib/m"]);
+    assert!(
+        !out.status.success(),
+        "expected derive Equal with ghost field to reject unsound field congruence:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+
+    // Positive control: `derive Equal` without ghost fields remains structural.
+    assert_lib_verifies(
+        "audit-r3-a1-plain-equal-ok",
+        r#"derive Equal for Plain;
+export struct Plain {
+    export x: Int,
+}
+
+export fn plainEq(a: Plain, b: Plain): Int
+    requires (a == b)
+    ensures (a.x == b.x)
+{
+    0
+}
+"#,
+    );
+}
+
+#[test]
+fn verify_audit_r3_a2_eval_decided_body_try_in_stmt_expr() {
+    // R3-A2: `eval_decided_body` must not ignore statement-position `r?;` (in test
+    // sources where `Stmt::Expr` is legal) or `let _ = r?;` early returns when
+    // unfolding pure calls.
+    let s = Scratch::new("audit-r3-a2-stmt-let-try");
+    s.write("lib/m/BUILD.buri", "library {}\n");
+    s.write(
+        "lib/m/lib.buri",
+        r#"fn checkStmt(r: Result<Int, Str>): Result<Int, Str> {
+    let _ = r?;
+    .Ok(1)
+}
+
+export fn badUnfold(r: Result<Int, Str>): Result<Int, Str>
+    ensures (return == .Ok(1))
+{
+    checkStmt(r)
+}
+"#,
+    );
+    let out = s.buri(&["verify", "--force", "--json", "//lib/m"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !out.status.success() && stdout.contains("\"status\":\"refuted\""),
+        "expected `stmt-let-try` to be refuted:\nstdout:\n{stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr),
+    );
+
+    let s2 = Scratch::new("audit-r3-a2-stmt-expr-try-test-src");
+    s2.write(
+        "lib/m/BUILD.buri",
+        "library {\n    test {\n        sources: [\"test/t.buri\"]\n    }\n}\n",
+    );
+    s2.write("lib/m/lib.buri", "export fn id(x: Int): Int { x }\n");
+    s2.write(
+        "lib/m/test/t.buri",
+        r#"fn checkStmtExpr(r: Result<(), Str>): Result<Int, Str> {
+    r?;
+    .Ok(1)
+}
+
+fn badUnfoldExpr(r: Result<(), Str>): Result<Int, Str>
+    ensures (return == .Ok(1))
+{
+    checkStmtExpr(r)
+}
+
+test "dummy" {
+    let () = badUnfoldExpr(.Ok(())).ignore();
+}
+"#,
+    );
+    let out2 = s2.buri(&["verify", "--force", "--json", "//lib/m"]);
+    let stdout2 = String::from_utf8_lossy(&out2.stdout);
+    assert!(
+        !out2.status.success() && stdout2.contains("\"status\":\"refuted\""),
+        "expected `stmt-expr-try` in test source to be refuted:\nstdout:\n{stdout2}\nstderr:\n{}",
+        String::from_utf8_lossy(&out2.stderr),
+    );
+}
+
+#[test]
+fn verify_audit_r3_a3_on_crash_interprocedural_param_aliasing() {
+    // R3-A3: Syncing param `p` then writing param `q` must invalidate prior syncs
+    // because `p` and `q` may alias at runtime (`syncThenWrite(ctx, file, file)`).
+    for (label, helper) in [
+        (
+            "sync-try-then-write-aliased",
+            r#"fn syncThenWrite<C: Allocator + FileSystemWrite>(
+    ctx: C, p: Path, q: Path,
+): Result<(), IoError> {
+    let _ = fs.sync(ctx, p)?;
+    let _ = fs.writeText(ctx, q, "dirty")?;
+    .Ok(())
+}"#,
+        ),
+        (
+            "saved-sync-then-write-aliased",
+            r#"fn syncThenWrite<C: Allocator + FileSystemWrite>(
+    ctx: C, p: Path, q: Path,
+): Result<(), IoError> {
+    let s = fs.sync(ctx, p);
+    let _ = fs.writeText(ctx, q, "dirty")?;
+    s
+}"#,
+        ),
+    ] {
+        let bad = Scratch::new(&format!("audit-r3-a3-{label}"));
+        bad.write("probe/BUILD.buri", "library { sources: [] }\n");
+        bad.write(
+            "probe/lib.buri",
+            &format!(
+                r#"from "core/fs" import * as fs;
+from "core/fs" import {{ FileSystemWrite, IoError, Path }};
+from "platform/effect" import {{ Allocator }};
+
+{helper}
+
+export fn publish<C: Allocator + FileSystemWrite>(
+    ctx: C, file: Path,
+): Result<(), IoError>
+    onCrash durable (true)
+{{
+    let _ = fs.writeText(ctx, file, "v1")?;
+    syncThenWrite(ctx, file, file)
+}}
+"#
+            ),
+        );
+        let out = bad.buri(&["verify", "--force", "--json", "//probe"]);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            !out.status.success() && stdout.contains("\"status\":\"refuted\""),
+            "expected `{label}` to be refuted:\nstdout:\n{stdout}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+
+    // Positive control: `write(p)` followed by `sync(p)` still verifies.
+    let good = Scratch::new("audit-r3-a3-write-then-sync-ok");
+    good.write("probe/BUILD.buri", "library { sources: [] }\n");
+    good.write(
+        "probe/lib.buri",
+        r#"from "core/fs" import * as fs;
+from "core/fs" import { FileSystemWrite, IoError, Path };
+from "platform/effect" import { Allocator };
+
+fn writeThenSync<C: Allocator + FileSystemWrite>(
+    ctx: C, p: Path,
+): Result<(), IoError> {
+    let _ = fs.writeText(ctx, p, "ok")?;
+    fs.sync(ctx, p)
+}
+
+export fn publish<C: Allocator + FileSystemWrite>(
+    ctx: C, file: Path,
+): Result<(), IoError>
+    onCrash durable (true)
+{
+    writeThenSync(ctx, file)
+}
+"#,
+    );
+    let out = good.buri(&["verify", "--force", "--json", "//probe"]);
+    assert!(
+        out.status.success(),
+        "expected write-then-sync helper to pass:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+}
+
+#[test]
+fn verify_audit_r3_a4_on_crash_container_wrapped_hof_bypass() {
+    // R3-A4: Closures or `FileSystemWrite` contexts wrapped in Tuple, Option,
+    // Array, Struct, or StructUpdate must still be detected as potential writes.
+    let cases: &[(&str, &str)] = &[
+        (
+            "tuple-wrapped-hof",
+            r#"fn applyPair<C>(pair: (C, fn(C) => Result<(), IoError>)): Result<(), IoError> {
+    let (c, f) = pair;
+    f(c)
+}
+
+export fn publish<C: Allocator + FileSystemWrite>(
+    ctx: C, file: Path,
+): Result<(), IoError>
+    onCrash durable (true)
+{
+    applyPair((ctx, fn(c) => fs.writeText(c, file, "x")))
+}"#,
+        ),
+        (
+            "option-param-wrapped-hof",
+            r#"fn applyOpt<C>(c: C, opt: Option<fn(C) => Result<(), IoError>>): Result<(), IoError> {
+    match (opt) {
+        .Some(f) => f(c),
+        .None => .Ok(()),
+    }
+}
+
+export fn publish<C: Allocator + FileSystemWrite>(
+    ctx: C, opt: Option<fn(C) => Result<(), IoError>>,
+): Result<(), IoError>
+    onCrash durable (true)
+{
+    applyOpt(ctx, opt)
+}"#,
+        ),
+        (
+            "option-wrapped-hof",
+            r#"fn applyOpt<C>(c: C, opt: Option<fn(C) => Result<(), IoError>>): Result<(), IoError> {
+    match (opt) {
+        .Some(f) => f(c),
+        .None => .Ok(()),
+    }
+}
+
+export fn publish<C: Allocator + FileSystemWrite>(
+    ctx: C, file: Path,
+): Result<(), IoError>
+    onCrash durable (true)
+{
+    applyOpt(ctx, Option.Some(fn(c) => fs.writeText(c, file, "x")))
+}"#,
+        ),
+        (
+            "array-wrapped-hof",
+            r#"fn applyArr<C>(c: C, fns: [fn(C) => Result<(), IoError>]): Result<(), IoError> {
+    if (fns.length() > 0) {
+        let f = fns.at(0);
+        f(c)
+    } else {
+        .Ok(())
+    }
+}
+
+export fn publish<C: Allocator + FileSystemWrite>(
+    ctx: C, file: Path,
+): Result<(), IoError>
+    onCrash durable (true)
+{
+    applyArr(ctx, [fn(c) => fs.writeText(c, file, "x")])
+}"#,
+        ),
+        (
+            "struct-and-update-wrapped-hof",
+            r#"struct Runner<C> {
+    f: fn(C) => Result<(), IoError>,
+    tag: Int,
+}
+
+fn applyRunner<C>(c: C, r: Runner<C>): Result<(), IoError> {
+    let f = r.f;
+    f(c)
+}
+
+fn viaHelper<C: Allocator + FileSystemWrite>(ctx: C, file: Path): Result<(), IoError> {
+    let base = Runner { f: fn(_c) => .Ok(()), tag: 0 };
+    let updated = Runner { ..base, f: fn(c) => fs.writeText(c, file, "x") };
+    applyRunner(ctx, updated)
+}
+
+export fn publish<C: Allocator + FileSystemWrite>(
+    ctx: C, file: Path,
+): Result<(), IoError>
+    onCrash durable (true)
+{
+    let base = Runner { f: fn(_c) => .Ok(()), tag: 0 };
+    let updated = Runner { ..base, f: fn(c) => fs.writeText(c, file, "x") };
+    let _ = applyRunner(ctx, updated)?;
+    viaHelper(ctx, file)
+}"#,
+        ),
+        (
+            "recursive-enum-wrapped-hof",
+            r#"enum Chain<C> {
+    Leaf(fn(C) => Result<(), IoError>),
+    Link(Chain<C>),
+}
+
+fn applyChain<C>(c: C, ch: Chain<C>): Result<(), IoError> {
+    match (ch) {
+        .Leaf(f) => f(c),
+        .Link(inner) => applyChain(c, inner),
+    }
+}
+
+export fn publish<C: Allocator + FileSystemWrite>(
+    ctx: C, file: Path,
+): Result<(), IoError>
+    onCrash durable (true)
+{
+    applyChain(ctx, Chain.Link(Chain.Leaf(fn(c) => fs.writeText(c, file, "x"))))
+}"#,
+        ),
+    ];
+
+    for (label, body) in cases {
+        let bad = Scratch::new(&format!("audit-r3-a4-{label}"));
+        bad.write("probe/BUILD.buri", "library { sources: [] }\n");
+        bad.write(
+            "probe/lib.buri",
+            &format!(
+                r#"from "core/fs" import * as fs;
+from "core/fs" import {{ FileSystemWrite, IoError, Path }};
+from "platform/effect" import {{ Allocator }};
+
+{body}
+"#
+            ),
+        );
+        let out = bad.buri(&["verify", "--force", "--json", "//probe"]);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            !out.status.success() && stdout.contains("\"status\":\"refuted\""),
+            "expected `{label}` to be refuted:\nstdout:\n{stdout}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+}
+
+#[test]
+fn verify_audit_r3_a5_nested_map_transitions_wrapped_and_multi_param() {
+    // R3-A5: `nested_map_transitions` must run for Result, Option, Tuple returns
+    // and for multi-parameter functions.
+    let bad_cases: &[(&str, &str)] = &[
+        (
+            "result-wrapped",
+            r#"export fn badResult<C: Allocator>(ctx: C, cluster: Cluster, id: Int): Result<Cluster, Str> {
+    .Ok(Cluster { nodes: cluster.nodes.insert(ctx, id, Cursor { committed: 0, applied: 0 }) })
+}"#,
+        ),
+        (
+            "option-wrapped",
+            r#"export fn badOption<C: Allocator>(ctx: C, cluster: Cluster, id: Int): Option<Cluster> {
+    .Some(Cluster { nodes: cluster.nodes.insert(ctx, id, Cursor { committed: 0, applied: 0 }) })
+}"#,
+        ),
+        (
+            "tuple-wrapped",
+            r#"export fn badTuple<C: Allocator>(ctx: C, cluster: Cluster, id: Int): (Cluster, Int) {
+    (Cluster { nodes: cluster.nodes.insert(ctx, id, Cursor { committed: 0, applied: 0 }) }, 1)
+}"#,
+        ),
+        (
+            "multi-param",
+            r#"export fn badMulti<C: Allocator>(ctx: C, a: Cluster, b: Cluster, id: Int): Cluster {
+    Cluster { nodes: b.nodes.insert(ctx, id, Cursor { committed: 0, applied: 0 }) }
+}"#,
+        ),
+    ];
+
+    for (label, bad_fn) in bad_cases {
+        let s = Scratch::new(&format!("audit-r3-a5-{label}"));
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            &format!(
+                r#"from "core/map" import * as map;
+from "core/map" import {{ Map }};
+from "platform/effect" import {{ Allocator }};
+
+export struct Cursor {{
+    export committed: Int,
+    export applied: Int,
+    invariant (0 <= self.applied && self.applied <= self.committed),
+    transition (self.committed >= old(self.committed)),
+    transition (self.applied >= old(self.applied)),
+}}
+
+export struct Cluster {{
+    export nodes: Map<Int, Cursor>,
+}}
+
+{bad_fn}
+"#
+            ),
+        );
+        let out = s.buri(&["verify", "--force", "--json", "//lib/m"]);
+        assert!(
+            !out.status.success(),
+            "expected wrapped/multi-param nested map transition `{label}` to fail:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+
+    // Positive control: multi-param + Result-wrapped valid transition passes.
+    assert_lib_verifies(
+        "audit-r3-a5-valid-multi-result",
+        r#"from "core/map" import * as map;
+from "core/map" import { Map };
+from "platform/effect" import { Allocator };
+
+export struct Cursor {
+    export committed: Int,
+    export applied: Int,
+    invariant (0 <= self.applied && self.applied <= self.committed),
+    transition (self.committed >= old(self.committed)),
+    transition (self.applied >= old(self.applied)),
+}
+
+export struct Cluster {
+    export nodes: Map<Int, Cursor>,
+}
+
+export fn advanceValid<C: Allocator>(
+    ctx: C, a: Cluster, b: Cluster, id: Int, index: Int,
+): Result<Cluster, Str> {
+    match (b.nodes.get(id)) {
+        .Some(prev) => if (prev.applied <= index && index <= prev.committed) {
+            .Ok(Cluster { nodes: b.nodes.insert(ctx, id, Cursor { committed: prev.committed, applied: index }) })
+        } else {
+            .Err("out of range")
+        },
+        .None => .Ok(a),
+    }
+}
+"#,
+    );
+}
+
+#[test]
+fn verify_audit_r3_a6_predicate_unfold_checks_requires() {
+    // R3-A6: `prove_bool_expr_once` must verify callee `requires` before unfolding
+    // a pure boolean predicate.
+    let bad = Scratch::new("audit-r3-a6-unchecked-requires-bad");
+    bad.write("lib/m/BUILD.buri", "library {}\n");
+    bad.write(
+        "lib/m/lib.buri",
+        r#"fn guardedTrue(x: Int): Bool
+    requires (x > 0)
+{
+    true
+}
+
+export fn badCaller(x: Int): Int
+    ensures (guardedTrue(x))
+{
+    0
+}
+"#,
+    );
+    let out = bad.buri(&["verify", "--force", "--json", "//lib/m"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !out.status.success() && stdout.contains("\"status\":\"refuted\""),
+        "expected unfolding predicate with unproved requires to fail:\nstdout:\n{stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr),
+    );
+
+    // Positive control: when caller proves `x > 0`, unfolding succeeds.
+    assert_lib_verifies(
+        "audit-r3-a6-checked-requires-ok",
+        r#"fn guardedTrue(x: Int): Bool
+    requires (x > 0)
+{
+    true
+}
+
+export fn goodCaller(x: Int): Int
+    requires (x > 0)
+    ensures (guardedTrue(x))
+{
+    0
+}
+"#,
+    );
+}
+
+#[test]
+fn verify_audit_r3_a7_negated_and_and_trap_free_overflow_and_calls() {
+    // R3-A7(a): `prove_negated_bool_expr_once` for `And` must require `lhs` to be trap-free.
+    // R3-A7(b): `expr_is_trap_free` must check integer overflow (`Add`/`Sub`/`Mul`/`Neg`)
+    //           and must not assume arbitrary `CallFn` is trap-free.
+    let bad_cases: &[(&str, &str)] = &[
+        (
+            "negated-and-div-zero",
+            r#"export fn badNegAnd(x: Int): Int
+    ensures (!((1 / x == 0) && false))
+{
+    0
+}"#,
+        ),
+        (
+            "or-lhs-add-overflow",
+            r#"export fn badAddOverflow(x: Int): Int
+    ensures (((x + 1) == 0) || true)
+{
+    0
+}"#,
+        ),
+        (
+            "or-lhs-neg-overflow",
+            r#"export fn badNegOverflow(x: Int): Int
+    ensures (((-x) == 0) || true)
+{
+    0
+}"#,
+        ),
+        (
+            "or-lhs-trappy-call",
+            r#"fn trappy(x: Int): Bool {
+    1 / x == 0
+}
+
+export fn badTrappyCall(x: Int): Int
+    ensures (trappy(x) || true)
+{
+    0
+}"#,
+        ),
+        (
+            "or-lhs-call-unproved-requires",
+            r#"fn reqPred(x: Int): Bool
+    requires (x > 0)
+{
+    x > 0
+}
+
+export fn badReqCall(x: Int): Int
+    ensures (reqPred(x) || true)
+{
+    0
+}"#,
+        ),
+        (
+            "or-lhs-call-depth-limit",
+            r#"fn d1(x: Int): Bool { x > 0 }
+fn d2(x: Int): Bool { d1(x) }
+fn d3(x: Int): Bool { d2(x) }
+
+export fn badDeepCall(x: Int): Int
+    ensures (d3(x) || true)
+{
+    0
+}"#,
+        ),
+        (
+            "or-lhs-call-bad-arg",
+            r#"fn safePred(x: Int): Bool {
+    x > 0
+}
+
+export fn badCallArg(x: Int): Int
+    ensures (safePred(1 / x) || true)
+{
+    0
+}"#,
+        ),
+    ];
+
+    for (label, src) in bad_cases {
+        let s = Scratch::new(&format!("audit-r3-a7-{label}"));
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write("lib/m/lib.buri", src);
+        let out = s.buri(&["verify", "--force", "--json", "//lib/m"]);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            !out.status.success() && stdout.contains("\"status\":\"refuted\""),
+            "expected `{label}` to be refuted:\nstdout:\n{stdout}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+
+    // Positive controls: bounded arithmetic, trap-free builtins, and trap-free pure callees pass.
+    assert_lib_verifies(
+        "audit-r3-a7-trap-free-ok",
+        r#"fn safePred(x: Int): Bool {
+    x > 0
+}
+
+export fn goodBoundedArith(x: Int, xs: [Int]): Int
+    requires (-10 <= x && x <= 10)
+    ensures (((x + 1) == 0) || true)
+    ensures (((-x) == 0) || true)
+    ensures (safePred(x) || true)
+    ensures (xs.length() == 0 || true)
+    ensures (!((x > 0) && false))
+{
+    0
+}
+"#,
+    );
+}
