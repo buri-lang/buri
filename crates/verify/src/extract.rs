@@ -406,6 +406,8 @@ struct FnVerifier<'a> {
     out: VerifiedFn,
     /// Diagnostics emitted for this item.
     diags: Vec<Diagnostic>,
+    /// Validated symbolic counterexamples aligned 1-to-1 with `diags`.
+    diag_counterexamples: Vec<Option<String>>,
 }
 
 impl<'a> FnVerifier<'a> {
@@ -439,6 +441,7 @@ impl<'a> FnVerifier<'a> {
             crash_summaries: HashMap::new(),
             out: VerifiedFn::default(),
             diags: Vec::new(),
+            diag_counterexamples: Vec::new(),
         }
     }
 
@@ -3258,6 +3261,17 @@ impl<'a> FnVerifier<'a> {
     }
 
     fn fail(&mut self, span: Span, obligation: String, state: &State, hint_term: Option<&Term>) {
+        self.fail_with_ce(span, obligation, state, hint_term, None);
+    }
+
+    fn fail_with_ce(
+        &mut self,
+        span: Span,
+        obligation: String,
+        state: &State,
+        hint_term: Option<&Term>,
+        counterexample: Option<String>,
+    ) {
         let mut d = Diagnostic::templated("verification-failed", span);
         d.bind("obligation", obligation);
         if let Some(note) = self.last_failure.take() {
@@ -3269,6 +3283,113 @@ impl<'a> FnVerifier<'a> {
             }
         }
         self.diags.push(d);
+        self.diag_counterexamples.push(counterexample);
+    }
+
+    /// Lower `expr == truth` into a small DNF list of conjunctions of `Fact`s
+    /// for sound counterexample validation. Returns an empty list if `expr`
+    /// cannot be represented faithfully as atomic arithmetic/boolean facts.
+    fn bool_expr_dnf(
+        &mut self,
+        expr: &Expr,
+        truth: bool,
+        subst: &HashMap<LocalId, Term>,
+        ps: &mut PathState,
+        depth: u8,
+    ) -> Vec<Vec<Fact>> {
+        let Some(next_depth) = depth.checked_sub(1) else {
+            return Vec::new();
+        };
+        match &expr.kind {
+            ExprKind::Bool(b) => {
+                if *b == truth {
+                    vec![vec![Fact::Eq(Term::Const(0), Term::Const(0))]]
+                } else {
+                    Vec::new()
+                }
+            }
+            ExprKind::Unary {
+                op: typed::UnaryOp::Not,
+                arg,
+                ..
+            } => self.bool_expr_dnf(arg, !truth, subst, ps, next_depth),
+            ExprKind::And { lhs, rhs } => {
+                if truth {
+                    let lb = self.bool_expr_dnf(lhs, true, subst, ps, next_depth);
+                    let rb = self.bool_expr_dnf(rhs, true, subst, ps, next_depth);
+                    combine_dnf(&lb, &rb)
+                } else {
+                    let mut out = self.bool_expr_dnf(lhs, false, subst, ps, next_depth);
+                    out.extend(self.bool_expr_dnf(rhs, false, subst, ps, next_depth));
+                    out.truncate(8);
+                    out
+                }
+            }
+            ExprKind::Or { lhs, rhs } => {
+                if truth {
+                    let mut out = self.bool_expr_dnf(lhs, true, subst, ps, next_depth);
+                    out.extend(self.bool_expr_dnf(rhs, true, subst, ps, next_depth));
+                    out.truncate(8);
+                    out
+                } else {
+                    let lb = self.bool_expr_dnf(lhs, false, subst, ps, next_depth);
+                    let rb = self.bool_expr_dnf(rhs, false, subst, ps, next_depth);
+                    combine_dnf(&lb, &rb)
+                }
+            }
+            ExprKind::Prim { op, prim, args } => {
+                let [lhs, rhs] = &**args;
+                let (Some(lt), Some(rt)) = (
+                    self.expr_to_term(lhs, subst, ps),
+                    self.expr_to_term(rhs, subst, ps),
+                ) else {
+                    return Vec::new();
+                };
+                cmp_fact(*op, *prim, lt, rt, truth)
+                    .map(|f| vec![vec![f]])
+                    .unwrap_or_default()
+            }
+            _ => {
+                let Some(t) = self.expr_to_term(expr, subst, ps) else {
+                    return Vec::new();
+                };
+                let f = if truth {
+                    Fact::BoolTrue(t)
+                } else {
+                    Fact::BoolFalse(t)
+                };
+                vec![vec![f]]
+            }
+        }
+    }
+
+    /// Find a validated symbolic counterexample for a rejected boolean goal
+    /// `expr` under the exact failing branch state `ps`.
+    fn find_ce_for_bool_expr(
+        &mut self,
+        expr: &Expr,
+        subst: &HashMap<LocalId, Term>,
+        ps: &PathState,
+    ) -> Option<String> {
+        let mut scratch_ps = ps.clone();
+        let neg_branches = self.bool_expr_dnf(expr, false, subst, &mut scratch_ps, 8);
+        crate::smt::find_counterexample(&ps.state.env, &neg_branches, &self.term_names)
+            .map(|m| format!("symbolic: {m}"))
+    }
+
+    /// Find a validated symbolic counterexample for a rejected atomic `Fact`
+    /// under the exact failing branch state `ps`.
+    fn find_ce_for_fact(&self, goal: &Fact, ps: &PathState) -> Option<String> {
+        let neg = match goal {
+            Fact::Eq(a, b) => Fact::Ne(a.clone(), b.clone()),
+            Fact::Ne(a, b) => Fact::Eq(a.clone(), b.clone()),
+            Fact::Le(a, b) => Fact::Lt(b.clone(), a.clone()),
+            Fact::Lt(a, b) => Fact::Le(b.clone(), a.clone()),
+            Fact::BoolTrue(t) => Fact::BoolFalse(t.clone()),
+            Fact::BoolFalse(t) => Fact::BoolTrue(t.clone()),
+        };
+        crate::smt::find_counterexample(&ps.state.env, &[vec![neg]], &self.term_names)
+            .map(|m| format!("symbolic: {m}"))
     }
 
     fn verify_stmt(&mut self, s: &Stmt, subst: &mut HashMap<LocalId, Term>, ps: &mut PathState) {
@@ -3542,12 +3663,14 @@ impl<'a> FnVerifier<'a> {
                     }
                     for req in &fc.requires {
                         if !self.prove_bool_expr(&req.expr, &csub, ps) {
-                            let cname = &self.checked.tables.fn_info(callee).name;
-                            self.fail(
+                            let cname = self.checked.tables.fn_info(callee).name.clone();
+                            let ce = self.find_ce_for_bool_expr(&req.expr, &csub, ps);
+                            self.fail_with_ce(
                                 expr.span,
                                 format!("precondition of `{cname}`"),
                                 &ps.state,
                                 arg_terms.get(1).or_else(|| arg_terms.first()),
+                                ce,
                             );
                         }
                     }
@@ -4252,11 +4375,13 @@ impl<'a> FnVerifier<'a> {
         let sname = self.checked.tables.tycon(con).name.clone();
         for clause in &invs.clauses {
             if !self.prove_bool_expr(&clause.expr, &isub, ps) {
-                self.fail(
+                let ce = self.find_ce_for_bool_expr(&clause.expr, &isub, ps);
+                self.fail_with_ce(
                     span,
                     format!("invariant of struct `{sname}`"),
                     &ps.state,
                     None,
+                    ce,
                 );
             }
         }
@@ -4843,11 +4968,13 @@ impl<'a> FnVerifier<'a> {
         for ens in &fc.ensures {
             if !self.prove_bool_expr(&ens.expr, &csub, ps) {
                 let fname = self.checked.tables.fn_info(fid).name.clone();
-                self.fail(
+                let ce = self.find_ce_for_bool_expr(&ens.expr, &csub, ps);
+                self.fail_with_ce(
                     ens.span,
                     format!("postcondition (`ensures`) of `{fname}`"),
                     &ps.state,
                     Some(result_term),
+                    ce,
                 );
             }
         }
@@ -4918,11 +5045,13 @@ impl<'a> FnVerifier<'a> {
         let saved_old = self.old_subst.replace(old_sub);
         for tr in &invs.transitions {
             if !self.prove_bool_expr(&tr.expr, &sub, ps) {
-                self.fail(
+                let ce = self.find_ce_for_bool_expr(&tr.expr, &sub, ps);
+                self.fail_with_ce(
                     tr.span,
                     format!("transition of `{context}`"),
                     &ps.state,
                     Some(new_val),
+                    ce,
                 );
             }
         }
@@ -5119,24 +5248,26 @@ impl<'a> FnVerifier<'a> {
         // Standalone well-founded `recurses (m decreases)` on a `lemma`:
         // prove `0 <= next_m < cur_m`.
         let Some(term_cl) = &fc.terminates else {
-            if ps
-                .state
-                .prove(&Fact::Le(Term::Const(0), next_m.clone()))
-                .is_none()
-            {
-                self.fail(
+            let nonneg_goal = Fact::Le(Term::Const(0), next_m.clone());
+            if ps.state.prove(&nonneg_goal).is_none() {
+                let ce = self.find_ce_for_fact(&nonneg_goal, ps);
+                self.fail_with_ce(
                     span,
                     "`recurses` measure stays non-negative (`>= 0`)".to_string(),
                     &ps.state,
                     Some(&next_m),
+                    ce,
                 );
             }
-            if ps.state.prove(&Fact::Lt(next_m, cur_m.clone())).is_none() {
-                self.fail(
+            let dec_goal = Fact::Lt(next_m, cur_m.clone());
+            if ps.state.prove(&dec_goal).is_none() {
+                let ce = self.find_ce_for_fact(&dec_goal, ps);
+                self.fail_with_ce(
                     span,
                     "`recurses` measure strictly decreases".to_string(),
                     &ps.state,
                     Some(&cur_m),
+                    ce,
                 );
             }
             return;
@@ -5162,11 +5293,13 @@ impl<'a> FnVerifier<'a> {
                 RecurseDir::Increases => "increases",
                 RecurseDir::Decreases => "decreases",
             };
-            self.fail(
+            let ce = self.find_ce_for_fact(&step_goal, ps);
+            self.fail_with_ce(
                 span,
                 format!("`recurses` measure strictly {dir_word}"),
                 &ps.state,
                 Some(&cur_m),
+                ce,
             );
             return;
         }
@@ -5563,6 +5696,7 @@ pub fn verify_fn(
     // Reject circular lemma dependencies lacking a well-founded `recurses` measure.
     if let Some(d) = cycles.check_fn_measure(checked, fid) {
         v.diags.push(d);
+        v.diag_counterexamples.push(None);
     }
 
     // Proof-only lemmas cannot depend on runtime effects (other than `Allocator`).
@@ -5697,15 +5831,30 @@ pub fn verify_fn(
 
     let mut obligations = Vec::new();
     let item = fn_info.name.clone();
-    let ce_model = if v.diags.is_empty() {
-        None
-    } else {
-        crate::smt::find_counterexample(&ps.state.env, &v.term_names)
-            .map(|m| format!("symbolic: {m}"))
+    let mut consumed_diag = vec![false; v.diags.len()];
+    let mut consume_matching = |pred: &dyn Fn(&Diagnostic) -> bool| -> (bool, Option<String>) {
+        let mut matched = false;
+        let mut ce = None;
+        for ((d, consumed), diag_ce) in v
+            .diags
+            .iter()
+            .zip(&mut consumed_diag)
+            .zip(&v.diag_counterexamples)
+        {
+            if pred(d) {
+                matched = true;
+                *consumed = true;
+                if ce.is_none() {
+                    ce = diag_ce.clone();
+                }
+            }
+        }
+        (matched, ce)
     };
     if let Some((_, _, invs)) = &v.active_transition {
         for (idx, tr) in invs.transitions.iter().enumerate() {
-            let failed = v.diags.iter().any(|d| d.span == tr.span);
+            let tr_span = tr.span;
+            let (failed, ce) = consume_matching(&|d| d.span == tr_span);
             obligations.push(crate::report::ObligationRecord {
                 item: item.clone(),
                 kind: "transition",
@@ -5718,7 +5867,7 @@ pub fn verify_fn(
                 },
                 executability: classify_executability(checked, &tr.expr),
                 span: tr.span,
-                counterexample: failed.then(|| ce_model.clone()).flatten(),
+                counterexample: failed.then_some(ce).flatten(),
             });
         }
     }
@@ -5728,7 +5877,8 @@ pub fn verify_fn(
                 .name
                 .clone()
                 .unwrap_or_else(|| idx.saturating_add(1).to_string());
-            let failed = v.diags.iter().any(|d| d.span == ens.span);
+            let ens_span = ens.span;
+            let (failed, ce) = consume_matching(&|d| d.span == ens_span);
             obligations.push(crate::report::ObligationRecord {
                 item: item.clone(),
                 kind: "ensures",
@@ -5741,7 +5891,7 @@ pub fn verify_fn(
                 },
                 executability: classify_executability(checked, &ens.expr),
                 span: ens.span,
-                counterexample: failed.then(|| ce_model.clone()).flatten(),
+                counterexample: failed.then_some(ce).flatten(),
             });
         }
         for (idx, oc) in fc.on_crash.iter().enumerate() {
@@ -5749,7 +5899,8 @@ pub fn verify_fn(
                 .name
                 .clone()
                 .unwrap_or_else(|| idx.saturating_add(1).to_string());
-            let failed = v.diags.iter().any(|d| d.span == oc.span);
+            let oc_span = oc.span;
+            let (failed, ce) = consume_matching(&|d| d.span == oc_span);
             obligations.push(crate::report::ObligationRecord {
                 item: item.clone(),
                 kind: "onCrash",
@@ -5762,12 +5913,12 @@ pub fn verify_fn(
                 },
                 executability: classify_executability(checked, &oc.expr),
                 span: oc.span,
-                counterexample: failed.then(|| ce_model.clone()).flatten(),
+                counterexample: failed.then_some(ce).flatten(),
             });
         }
         if let Some(rec) = &fc.recurses {
             let label = rec.name.clone().unwrap_or_else(|| "1".to_string());
-            let failed = v.diags.iter().any(|d| d.message.contains("measure"));
+            let (failed, ce) = consume_matching(&|d| d.message.contains("measure"));
             obligations.push(crate::report::ObligationRecord {
                 item: item.clone(),
                 kind: "decreases",
@@ -5780,29 +5931,60 @@ pub fn verify_fn(
                 },
                 executability: crate::report::Executability::Executable,
                 span: rec.span,
-                counterexample: failed.then(|| ce_model.clone()).flatten(),
+                counterexample: failed.then_some(ce).flatten(),
             });
         }
     }
+    // Emit a refuted obligation for EVERY remaining failing check (struct
+    // invariants, callee preconditions, vacuous preconditions, nested
+    // transitions, etc.) at its exact source span, even when other named
+    // obligations on this function passed.
+    let mut body_idx: usize = 0;
+    for (i, d) in v.diags.iter().enumerate() {
+        if consumed_diag.get(i).copied().unwrap_or(false) {
+            continue;
+        }
+        body_idx = body_idx.saturating_add(1);
+        obligations.push(crate::report::ObligationRecord {
+            item: item.clone(),
+            kind: "body",
+            label: body_idx.to_string(),
+            engine: "native",
+            status: crate::report::ObligationStatus::Refuted,
+            executability: crate::report::Executability::Executable,
+            span: d.span,
+            counterexample: v.diag_counterexamples.get(i).cloned().flatten(),
+        });
+    }
     if obligations.is_empty() {
-        let failed = !v.diags.is_empty();
         obligations.push(crate::report::ObligationRecord {
             item,
             kind: "body",
             label: "1".to_string(),
             engine: "native",
-            status: if failed {
-                crate::report::ObligationStatus::Refuted
-            } else {
-                crate::report::ObligationStatus::Proved
-            },
+            status: crate::report::ObligationStatus::Proved,
             executability: crate::report::Executability::Executable,
             span: fn_info.span,
-            counterexample: failed.then(|| ce_model.clone()).flatten(),
+            counterexample: None,
         });
     }
 
     (v.out, v.diags, obligations, v.unfolded_fns)
+}
+
+fn combine_dnf(lhs: &[Vec<Fact>], rhs: &[Vec<Fact>]) -> Vec<Vec<Fact>> {
+    let mut out = Vec::new();
+    for l in lhs {
+        for r in rhs {
+            if out.len() >= 8 {
+                return out;
+            }
+            let mut merged = l.clone();
+            merged.extend(r.iter().cloned());
+            out.push(merged);
+        }
+    }
+    out
 }
 
 /// Verify one module-level `let` constant initializer against its obligations.

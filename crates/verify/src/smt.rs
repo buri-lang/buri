@@ -386,55 +386,412 @@ fn find_matching_row(
     None
 }
 
-/// Extract a small concrete counterexample assignment for integer variables
-/// satisfying `env` and violating `goal`, when available.
-pub fn find_counterexample(env: &[Fact], term_names: &HashMap<Term, String>) -> Option<String> {
+/// Evaluate a `Term` under a concrete integer model, failing closed (`None`)
+/// on unbound atoms, division by zero, or `i128` overflow.
+pub fn eval_term(t: &Term, model: &HashMap<Term, i128>) -> Option<i128> {
+    match t {
+        Term::Const(c) => Some(*c),
+        Term::Var(_) | Term::App(_, _) => model.get(t).copied(),
+        Term::Add(a, b) => eval_term(a, model)?.checked_add(eval_term(b, model)?),
+        Term::Sub(a, b) => eval_term(a, model)?.checked_sub(eval_term(b, model)?),
+        Term::Mul(a, b) => eval_term(a, model)?.checked_mul(eval_term(b, model)?),
+        Term::TDiv(a, b) => {
+            let denom = eval_term(b, model)?;
+            if denom == 0 {
+                None
+            } else {
+                eval_term(a, model)?.checked_div(denom)
+            }
+        }
+    }
+}
+
+/// Evaluate a `Fact` under a concrete integer model, failing closed (`None`)
+/// if any subterm cannot be evaluated.
+pub fn eval_fact(f: &Fact, model: &HashMap<Term, i128>) -> Option<bool> {
+    match f {
+        Fact::Eq(a, b) => Some(eval_term(a, model)? == eval_term(b, model)?),
+        Fact::Ne(a, b) => Some(eval_term(a, model)? != eval_term(b, model)?),
+        Fact::Le(a, b) => Some(eval_term(a, model)? <= eval_term(b, model)?),
+        Fact::Lt(a, b) => Some(eval_term(a, model)? < eval_term(b, model)?),
+        Fact::BoolTrue(t) => Some(eval_term(t, model)? != 0),
+        Fact::BoolFalse(t) => Some(eval_term(t, model)? == 0),
+    }
+}
+
+fn collect_term_atoms(t: &Term, out: &mut Vec<Term>) {
+    match t {
+        Term::Const(_) => {}
+        Term::Var(_) | Term::App(_, _) => {
+            if !out.contains(t) {
+                out.push(t.clone());
+            }
+        }
+        Term::Add(a, b) | Term::Sub(a, b) | Term::Mul(a, b) | Term::TDiv(a, b) => {
+            collect_term_atoms(a, out);
+            collect_term_atoms(b, out);
+        }
+    }
+}
+
+fn collect_fact_atoms(f: &Fact, out: &mut Vec<Term>) {
+    match f {
+        Fact::Eq(a, b) | Fact::Ne(a, b) | Fact::Le(a, b) | Fact::Lt(a, b) => {
+            collect_term_atoms(a, out);
+            collect_term_atoms(b, out);
+        }
+        Fact::BoolTrue(t) | Fact::BoolFalse(t) => collect_term_atoms(t, out),
+    }
+}
+
+fn fact_touches_model(f: &Fact, model: &HashMap<Term, i128>) -> bool {
+    let mut atoms = Vec::new();
+    collect_fact_atoms(f, &mut atoms);
+    atoms.iter().any(|a| model.contains_key(a))
+}
+
+/// Validate that `model` is a genuine counterexample for a non-empty `negated_goal`:
+/// 1. EVERY fact in `negated_goal` evaluates to `Some(true)` (i.e. the rejected
+///    obligation is definitely violated).
+/// 2. NO fact in `env` evaluates to `Some(false)`, and every fact in `env`
+///    that mentions any atom in `model` evaluates to `Some(true)`.
+pub fn validate_counterexample(
+    env: &[Fact],
+    negated_goal: &[Fact],
+    model: &HashMap<Term, i128>,
+) -> bool {
+    for g in negated_goal {
+        if eval_fact(g, model) != Some(true) {
+            return false;
+        }
+    }
+    for f in env {
+        match eval_fact(f, model) {
+            Some(true) => {}
+            Some(false) => return false,
+            None => {
+                if fact_touches_model(f, model) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Extract a small, validated concrete counterexample assignment for integer
+/// variables satisfying `env` and violating the rejected obligation (represented
+/// by one or more disjunctive negated-goal conjuncts in `negated_branches`).
+///
+/// Every candidate model is verified by [`validate_counterexample`] before being
+/// returned; if no valid witness is found, returns `None` rather than emitting
+/// an unvalidated or satisfying assignment.
+pub fn find_counterexample(
+    env: &[Fact],
+    negated_branches: &[Vec<Fact>],
+    term_names: &HashMap<Term, String>,
+) -> Option<String> {
+    for neg_goal in negated_branches {
+        if let Some(model) = search_branch_model(env, neg_goal) {
+            let mut pairs: Vec<(String, i128)> = Vec::new();
+            for (t, name) in term_names {
+                if let Some(&val) = model.get(t) {
+                    pairs.push((name.clone(), val));
+                }
+            }
+            if !pairs.is_empty() {
+                pairs.sort_by(|a, b| a.0.cmp(&b.0));
+                pairs.dedup();
+                return Some(
+                    pairs
+                        .into_iter()
+                        .map(|(n, v)| format!("{n} = {v}"))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                );
+            }
+        }
+    }
+    None
+}
+
+fn search_branch_model(env: &[Fact], neg_goal: &[Fact]) -> Option<HashMap<Term, i128>> {
+    // Collect all atoms mentioned in `neg_goal` and transitively coupled in `env`.
+    let mut active_atoms: Vec<Term> = Vec::new();
+    for g in neg_goal {
+        collect_fact_atoms(g, &mut active_atoms);
+    }
+    if active_atoms.is_empty() {
+        return None;
+    }
+
+    let mut changed = true;
+    while changed && active_atoms.len() <= 12 {
+        changed = false;
+        for f in env {
+            let mut f_atoms = Vec::new();
+            collect_fact_atoms(f, &mut f_atoms);
+            if f_atoms.iter().any(|a| active_atoms.contains(a)) {
+                for a in f_atoms {
+                    if !active_atoms.contains(&a) {
+                        active_atoms.push(a);
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+
     let mut lo: HashMap<Term, i128> = HashMap::new();
     let mut hi: HashMap<Term, i128> = HashMap::new();
-    let mut eqs: Vec<(Term, Term)> = Vec::new();
-    for f in env {
+    let mut hints: HashMap<Term, Vec<i128>> = HashMap::new();
+    let mut eq_defs: Vec<(Term, Term)> = Vec::new();
+
+    for f in env.iter().chain(neg_goal.iter()) {
         match f {
-            Fact::Le(Term::Const(c), t) if term_names.contains_key(t) => {
+            Fact::Le(Term::Const(c), t) if active_atoms.contains(t) => {
                 let e = lo.entry(t.clone()).or_insert(i128::MIN);
                 *e = (*e).max(*c);
+                hints.entry(t.clone()).or_default().push(*c);
             }
-            Fact::Lt(Term::Const(c), t) if term_names.contains_key(t) => {
+            Fact::Lt(Term::Const(c), t) if active_atoms.contains(t) => {
+                let b = c.saturating_add(1);
                 let e = lo.entry(t.clone()).or_insert(i128::MIN);
-                *e = (*e).max(c.saturating_add(1));
+                *e = (*e).max(b);
+                hints.entry(t.clone()).or_default().push(b);
             }
-            Fact::Le(t, Term::Const(c)) if term_names.contains_key(t) => {
+            Fact::Le(t, Term::Const(c)) if active_atoms.contains(t) => {
                 let e = hi.entry(t.clone()).or_insert(i128::MAX);
                 *e = (*e).min(*c);
+                hints.entry(t.clone()).or_default().push(*c);
             }
-            Fact::Lt(t, Term::Const(c)) if term_names.contains_key(t) => {
+            Fact::Lt(t, Term::Const(c)) if active_atoms.contains(t) => {
+                let b = c.saturating_sub(1);
                 let e = hi.entry(t.clone()).or_insert(i128::MAX);
-                *e = (*e).min(c.saturating_sub(1));
+                *e = (*e).min(b);
+                hints.entry(t.clone()).or_default().push(b);
             }
-            Fact::Eq(a, b) => eqs.push((a.clone(), b.clone())),
+            Fact::Eq(a, b) => match (a, b) {
+                (t, Term::Const(c)) | (Term::Const(c), t) => {
+                    if active_atoms.contains(t) {
+                        let le = lo.entry(t.clone()).or_insert(i128::MIN);
+                        *le = (*le).max(*c);
+                        let he = hi.entry(t.clone()).or_insert(i128::MAX);
+                        *he = (*he).min(*c);
+                        hints.entry(t.clone()).or_default().push(*c);
+                    }
+                }
+                _ => {
+                    eq_defs.push((a.clone(), b.clone()));
+                    eq_defs.push((b.clone(), a.clone()));
+                }
+            },
+            Fact::Ne(t, Term::Const(c)) | Fact::Ne(Term::Const(c), t) => {
+                if active_atoms.contains(t) {
+                    let list = hints.entry(t.clone()).or_default();
+                    list.push(c.saturating_add(1));
+                    list.push(c.saturating_sub(1));
+                }
+            }
+            Fact::BoolTrue(t) if active_atoms.contains(t) => {
+                hints.entry(t.clone()).or_default().push(1);
+            }
+            Fact::BoolFalse(t) if active_atoms.contains(t) => {
+                let le = lo.entry(t.clone()).or_insert(i128::MIN);
+                *le = (*le).max(0);
+                let he = hi.entry(t.clone()).or_insert(i128::MAX);
+                *he = (*he).min(0);
+                hints.entry(t.clone()).or_default().push(0);
+            }
             _ => {}
         }
     }
-    let mut pairs: Vec<(String, i128)> = Vec::new();
-    for (t, name) in term_names {
-        let l = lo.get(t).copied();
-        let h = hi.get(t).copied();
-        let val = match (l, h) {
-            (Some(a), Some(b)) if a <= b => a,
-            (Some(a), None) => a,
-            (None, Some(b)) => b,
-            _ => continue,
-        };
-        pairs.push((name.clone(), val));
+
+    // Identify atoms that can be computed deterministically from other atoms
+    // via `Eq(atom, expr)` so they don't consume search branching budget.
+    let mut derived: Vec<(Term, Term)> = Vec::new();
+    let mut derived_set: Vec<Term> = Vec::new();
+    for (lhs, rhs) in &eq_defs {
+        if active_atoms.contains(lhs) && !derived_set.contains(lhs) {
+            let mut rhs_atoms = Vec::new();
+            collect_term_atoms(rhs, &mut rhs_atoms);
+            if !rhs_atoms.contains(lhs) {
+                derived_set.push(lhs.clone());
+                derived.push((lhs.clone(), rhs.clone()));
+            }
+        }
     }
-    if pairs.is_empty() {
+
+    let free_atoms: Vec<Term> = active_atoms
+        .iter()
+        .filter(|a| !derived_set.contains(a))
+        .cloned()
+        .collect();
+    if free_atoms.len() > 6 {
         return None;
     }
-    pairs.sort_by(|a, b| a.0.cmp(&b.0));
-    Some(
-        pairs
-            .into_iter()
-            .map(|(n, v)| format!("{n} = {v}"))
-            .collect::<Vec<_>>()
-            .join(", "),
-    )
+
+    let mut free: Vec<(Term, Vec<i128>)> = Vec::with_capacity(free_atoms.len());
+    for atom in free_atoms {
+        let l = lo.get(&atom).copied();
+        let h = hi.get(&atom).copied();
+        if let (Some(a), Some(b)) = (l, h) {
+            if a > b {
+                return None;
+            }
+        }
+        let mut vals: Vec<i128> = Vec::new();
+        let mut push_val = |v: i128| {
+            if l.is_some_and(|a| v < a) || h.is_some_and(|b| v > b) {
+                return;
+            }
+            if !vals.contains(&v) && vals.len() < 8 {
+                vals.push(v);
+            }
+        };
+        if let Some(a) = l {
+            push_val(a);
+            push_val(a.saturating_add(1));
+        }
+        if let Some(b) = h {
+            push_val(b);
+            push_val(b.saturating_sub(1));
+        }
+        if let Some(hs) = hints.get(&atom) {
+            for &v in hs {
+                push_val(v);
+            }
+        }
+        push_val(0);
+        push_val(1);
+        push_val(-1);
+        push_val(2);
+        free.push((atom, vals));
+    }
+
+    let mut model: HashMap<Term, i128> = HashMap::new();
+    let mut budget: usize = 512;
+    if backtrack_model(&free, &derived, env, neg_goal, &mut model, &mut budget) {
+        Some(model)
+    } else {
+        None
+    }
+}
+
+fn backtrack_model(
+    free: &[(Term, Vec<i128>)],
+    derived: &[(Term, Term)],
+    env: &[Fact],
+    neg_goal: &[Fact],
+    model: &mut HashMap<Term, i128>,
+    budget: &mut usize,
+) -> bool {
+    if *budget == 0 {
+        return false;
+    }
+    let Some(((atom, atom_candidates), rest)) = free.split_first() else {
+        *budget = budget.saturating_sub(1);
+        let mut full = model.clone();
+        for _ in 0..derived.len() {
+            let mut progress = false;
+            for (lhs, rhs) in derived {
+                if !full.contains_key(lhs) {
+                    if let Some(v) = eval_term(rhs, &full) {
+                        full.insert(lhs.clone(), v);
+                        progress = true;
+                    }
+                }
+            }
+            if !progress {
+                break;
+            }
+        }
+        if validate_counterexample(env, neg_goal, &full) {
+            *model = full;
+            return true;
+        }
+        return false;
+    };
+    for &val in atom_candidates {
+        model.insert(atom.clone(), val);
+        if backtrack_model(rest, derived, env, neg_goal, model, budget) {
+            return true;
+        }
+        model.remove(atom);
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counterexample_rejects_satisfying_value_and_finds_violating_witness() {
+        // Issue #910: requires (n >= 0) ensures (n == 0)
+        let n = Term::Var(0);
+        let env = vec![Fact::Le(Term::Const(0), n.clone())];
+        let neg_goal = vec![Fact::Ne(n.clone(), Term::Const(0))];
+        let mut names = HashMap::new();
+        names.insert(n.clone(), "n".to_string());
+
+        // n = 0 satisfies the postcondition and must be rejected by the validator.
+        let mut bad_model = HashMap::new();
+        bad_model.insert(n.clone(), 0);
+        assert!(!validate_counterexample(&env, &neg_goal, &bad_model));
+
+        // Search must return a valid counterexample (n = 1), never n = 0.
+        let ce = find_counterexample(&env, std::slice::from_ref(&neg_goal), &names)
+            .expect("expected valid counterexample");
+        assert_eq!(ce, "n = 1");
+
+        let mut good_model = HashMap::new();
+        good_model.insert(n, 1);
+        assert!(validate_counterexample(&env, &neg_goal, &good_model));
+    }
+
+    #[test]
+    fn counterexample_omits_witness_when_negated_goal_is_empty_or_unsat() {
+        let n = Term::Var(0);
+        let env = vec![Fact::Le(Term::Const(0), n.clone())];
+        let mut names = HashMap::new();
+        names.insert(n.clone(), "n".to_string());
+
+        assert!(find_counterexample(&env, &[], &names).is_none());
+        assert!(find_counterexample(&env, &[vec![]], &names).is_none());
+
+        // Unsatisfiable negation: n == 0 && n != 0
+        let eq_env = vec![Fact::Eq(n.clone(), Term::Const(0))];
+        let neg = vec![Fact::Ne(n, Term::Const(0))];
+        assert!(find_counterexample(&eq_env, &[neg], &names).is_none());
+    }
+
+    #[test]
+    fn counterexample_handles_disjunctive_negation_and_linear_constraints() {
+        // requires (0 <= x && x <= 10 && x + y <= 20) ensures (x >= 5)
+        let x = Term::Var(0);
+        let y = Term::Var(1);
+        let env = vec![
+            Fact::Le(Term::Const(0), x.clone()),
+            Fact::Le(x.clone(), Term::Const(10)),
+            Fact::Le(Term::add(x.clone(), y.clone()), Term::Const(20)),
+        ];
+        let neg = vec![Fact::Lt(x.clone(), Term::Const(5))];
+        let mut names = HashMap::new();
+        names.insert(x.clone(), "x".to_string());
+        names.insert(y.clone(), "y".to_string());
+
+        let ce = find_counterexample(&env, &[neg], &names).expect("expected witness");
+        assert!(ce.contains("x = 0"), "expected x = 0 in {ce}");
+
+        // Disjunctive negation: requires (x >= 0) ensures (x >= 0 && y >= 0)
+        // Negated branches: [x < 0] OR [y < 0]; first is unsat, second yields y = -1.
+        let env2 = vec![Fact::Le(Term::Const(0), x.clone())];
+        let branches = vec![
+            vec![Fact::Lt(x, Term::Const(0))],
+            vec![Fact::Lt(y, Term::Const(0))],
+        ];
+        let ce2 = find_counterexample(&env2, &branches, &names).expect("expected witness");
+        assert!(ce2.contains("y = -1"), "expected y = -1 in {ce2}");
+    }
 }

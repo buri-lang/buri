@@ -9584,3 +9584,436 @@ refinement CustomEqRef {
         );
     }
 }
+
+#[test]
+fn verify_cache_invalidates_local_struct_invariant_and_nested_map_transition() {
+    // Issue #900 (part 1): locally constructed struct invariant change invalidates cache.
+    let s = Scratch::new("verify-cache-local-struct-inv");
+    s.write("lib/m/BUILD.buri", "library {}\n");
+    s.write(
+        "lib/m/lib.buri",
+        r#"export struct Limit {
+    n: Int,
+    invariant (self.n >= 0),
+}
+export fn sample(): Int {
+    let value = Limit { n: 1 };
+    value.n
+}
+"#,
+    );
+    let out1 = s.buri(&["verify", "--json", "//lib/m"]);
+    assert!(
+        out1.status.success(),
+        "initial verification should pass:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out1.stdout),
+        String::from_utf8_lossy(&out1.stderr),
+    );
+    assert!(String::from_utf8_lossy(&out1.stdout).contains("\"status\":\"proved\""));
+
+    // Flip `>=` to `<=` without clearing the cache: `Limit { n: 1 }` is now invalid.
+    s.write(
+        "lib/m/lib.buri",
+        r#"export struct Limit {
+    n: Int,
+    invariant (self.n <= 0),
+}
+export fn sample(): Int {
+    let value = Limit { n: 1 };
+    value.n
+}
+"#,
+    );
+    let out2 = s.buri(&["verify", "--json", "//lib/m"]);
+    assert!(
+        !out2.status.success(),
+        "cache must invalidate when locally constructed struct invariant changes:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out2.stdout),
+        String::from_utf8_lossy(&out2.stderr),
+    );
+    let stdout2 = String::from_utf8_lossy(&out2.stdout);
+    assert!(
+        stdout2.contains("\"status\":\"refuted\""),
+        "expected refuted obligation after invariant edit, got:\n{stdout2}"
+    );
+
+    // Issue #900 (part 2): transition on a Map<K, V> value type nested inside a parameter.
+    let sm = Scratch::new("verify-cache-nested-map-transition");
+    sm.write("lib/m/BUILD.buri", "library {}\n");
+    sm.write(
+        "lib/m/lib.buri",
+        r#"from "core/map" import { Map };
+from "platform/effect" import { Allocator };
+
+export struct Counter {
+    export n: Int,
+    transition (self.n >= old(self.n)),
+}
+export struct Store {
+    export values: Map<Int, Counter>,
+}
+export fn bump<C: Allocator>(ctx: C, state: Store): Store {
+    match (state.values.get(1)) {
+        .Some(c) => Store { values: state.values.insert(ctx, 1, Counter { n: c.n + 1 }) },
+        .None => state,
+    }
+}
+"#,
+    );
+    let m1 = sm.buri(&["verify", "--json", "//lib/m"]);
+    assert!(
+        m1.status.success(),
+        "initial nested map transition should pass:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&m1.stdout),
+        String::from_utf8_lossy(&m1.stderr),
+    );
+
+    // Flip Counter's transition to `self.n <= old(self.n)` without clearing the cache.
+    sm.write(
+        "lib/m/lib.buri",
+        r#"from "core/map" import { Map };
+from "platform/effect" import { Allocator };
+
+export struct Counter {
+    export n: Int,
+    transition (self.n <= old(self.n)),
+}
+export struct Store {
+    export values: Map<Int, Counter>,
+}
+export fn bump<C: Allocator>(ctx: C, state: Store): Store {
+    match (state.values.get(1)) {
+        .Some(c) => Store { values: state.values.insert(ctx, 1, Counter { n: c.n + 1 }) },
+        .None => state,
+    }
+}
+"#,
+    );
+    let m2 = sm.buri(&["verify", "--json", "//lib/m"]);
+    assert!(
+        !m2.status.success(),
+        "cache must invalidate when nested Map value transition changes:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&m2.stdout),
+        String::from_utf8_lossy(&m2.stderr),
+    );
+    let mstdout2 = String::from_utf8_lossy(&m2.stdout);
+    assert!(
+        mstdout2.contains("\"status\":\"refuted\""),
+        "expected refuted obligation after nested map transition edit, got:\n{mstdout2}"
+    );
+}
+
+#[test]
+fn verify_json_cache_hit_preserves_transition_obligations_verbatim() {
+    // Issue #903: cache hits must preserve exact transition obligations and spans.
+    let s = Scratch::new("verify-json-cache-hit-transition");
+    s.write("lib/m/BUILD.buri", "library {}\n");
+    s.write(
+        "lib/m/lib.buri",
+        r#"export struct Count {
+    n: Int,
+    transition (self.n >= old(self.n)),
+}
+export fn step(value: Count): Count { value }
+"#,
+    );
+    let out1 = s.buri(&["verify", "--json", "//lib/m"]);
+    assert!(
+        out1.status.success(),
+        "first run should pass:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out1.stdout),
+        String::from_utf8_lossy(&out1.stderr),
+    );
+    let stdout1 = String::from_utf8_lossy(&out1.stdout).into_owned();
+    assert!(
+        stdout1.contains("lib/m/lib.buri::step::transition::1")
+            && stdout1.contains("\"line\":3")
+            && !stdout1.contains("::body::"),
+        "expected transition obligation on line 3 on fresh run, got:\n{stdout1}"
+    );
+
+    let out2 = s.buri(&["verify", "--json", "//lib/m"]);
+    assert!(
+        out2.status.success(),
+        "cached run should pass:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out2.stdout),
+        String::from_utf8_lossy(&out2.stderr),
+    );
+    let stdout2 = String::from_utf8_lossy(&out2.stdout).into_owned();
+    assert_eq!(
+        stdout1, stdout2,
+        "cached JSON output must match fresh run byte-for-byte"
+    );
+}
+
+#[test]
+fn verify_json_counterexample_violates_rejected_postcondition() {
+    // Issue #910: reported counterexample must violate the rejected postcondition.
+    let s = Scratch::new("verify-json-sound-counterexample");
+    s.write("lib/m/BUILD.buri", "library {}\n");
+    s.write(
+        "lib/m/lib.buri",
+        r#"export fn check(n: Int): Int
+    requires (n >= 0)
+    ensures zero (return == 0)
+{
+    n
+}
+"#,
+    );
+    let out = s.buri(&["verify", "--force", "--json", "//lib/m"]);
+    assert!(!out.status.success(), "expected verification to fail");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("lib/m/lib.buri::check::ensures::zero")
+            && stdout.contains("\"status\":\"refuted\""),
+        "expected refuted zero postcondition, got:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("\"counterexample\":\"symbolic: n = 0\""),
+        "counterexample must not satisfy the rejected postcondition (n = 0), got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("\"counterexample\":\"symbolic: n = 1\""),
+        "expected validated counterexample n = 1, got:\n{stdout}"
+    );
+}
+
+#[test]
+fn verify_json_reports_failed_struct_invariant_alongside_passing_ensures() {
+    // Issue #911: failed struct invariant must appear in JSON even when ensures passes.
+    let s = Scratch::new("verify-json-failed-inv-with-passing-ensures");
+    s.write("lib/m/BUILD.buri", "library {}\n");
+    s.write(
+        "lib/m/lib.buri",
+        r#"export struct Limit {
+    n: Int,
+    invariant (self.n >= 0),
+}
+export fn sample(): Int
+    ensures constant (return == 1)
+{
+    let value = Limit { n: -1 };
+    1
+}
+"#,
+    );
+    let out = s.buri(&["verify", "--force", "--json", "//lib/m"]);
+    assert!(!out.status.success(), "expected verification to fail");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("lib/m/lib.buri::sample::ensures::constant")
+            && stdout.contains("\"status\":\"proved\""),
+        "expected passing ensures obligation in JSON, got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("\"status\":\"refuted\"") && stdout.contains("\"line\":8"),
+        "expected refuted struct invariant obligation on line 8 in JSON, got:\n{stdout}"
+    );
+}
+
+#[test]
+fn verify_cache_corrupted_entries_fall_back_safely() {
+    let s = Scratch::new("verify-cache-corrupt-fallback");
+    s.write("lib/m/BUILD.buri", "library {}\n");
+    s.write(
+        "lib/m/lib.buri",
+        r#"export fn id(n: Int): Int
+    ensures (return == n)
+{
+    n
+}
+"#,
+    );
+    let out = s.buri(&["verify", "--json", "//lib/m"]);
+    assert!(
+        out.status.success(),
+        "initial verify should pass:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let cache_dir = s.root.join(".buri/cache/verify");
+    let vcache_path = std::fs::read_dir(&cache_dir)
+        .expect("read verify cache dir")
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|e| e == "vcache"))
+        .expect("expected at least one .vcache file");
+
+    let malformed_entries = [
+        // Stale v1 format header
+        "ok-v1\n",
+        // Blank line and zero obligations
+        "ok-v2\n\n",
+        // Unexpected non-empty line
+        "ok-v2\nbogus-line\n",
+        // Extra tab-separated field in obligation record
+        "ok-v2\nobligation:ensures\tnative\tproved\texecutable\t0\t0\t0\t6964\t31\textra\n",
+        // Odd-length hex payload in obligation record
+        "ok-v2\nobligation:ensures\tnative\tproved\texecutable\t0\t0\t0\t6\t31\n",
+    ];
+    for corrupt in malformed_entries {
+        std::fs::write(&vcache_path, corrupt).expect("write corrupt vcache");
+        let rerun = s.buri(&["verify", "--json", "//lib/m"]);
+        assert!(
+            rerun.status.success(),
+            "verify should fall back cleanly on malformed cache entry {corrupt:?}:\n{}",
+            String::from_utf8_lossy(&rerun.stderr)
+        );
+        let repaired = std::fs::read_to_string(&vcache_path).expect("read repaired vcache");
+        assert!(
+            repaired.starts_with("ok-v2\n") && repaired.contains("obligation:ensures\t"),
+            "expected repaired ok-v2 cache entry after {corrupt:?}, got:\n{repaired}"
+        );
+    }
+}
+
+#[test]
+fn verify_counterexample_edge_cases_and_dnf_bounds() {
+    let s = Scratch::new("verify-ce-edge-cases-dnf-bounds");
+    s.write("lib/m/BUILD.buri", "library {}\n");
+    s.write(
+        "lib/m/lib.buri",
+        r#"export fn deepNot(x: Int): Int
+    ensures (!(!(!(!(!(!(!(!(x == 0)))))))))
+{
+    x
+}
+
+export fn constFalse(x: Int): Int
+    ensures (false)
+{
+    x
+}
+
+export fn constTrueAnd(x: Int): Int
+    ensures (true && x == 0)
+{
+    x
+}
+
+export fn negAnd(x: Int, y: Int): Int
+    ensures (!(x > 0 && y > 0))
+{
+    x
+}
+
+export fn wideOr(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int): Int
+    ensures ((a == 0 && b == 0 && c == 0) || (d == 0 && e == 0 && f == 0))
+{
+    a
+}
+
+export fn unrelatedConstEqNe(x: Int, y: Int, z: Int): Int
+    requires (y == 5 && z != 5 && 0 != x)
+    ensures (0 == x)
+{
+    x
+}
+
+export fn selfRefEq(x: Int): Int
+    requires (x == x)
+    ensures (x > 0)
+{
+    x
+}
+
+export fn manyHints(x: Int): Int
+    requires (x != 10 && x != 20 && x != 30 && x != 40 && x != 50)
+    ensures (x == 0)
+{
+    x
+}
+
+export fn derivedChain(x: Int): Int
+    ensures (return == 0)
+{
+    let y = x + 1;
+    let z = y + 1;
+    z
+}
+
+export fn sevenFree(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int): Int
+    ensures (a + b + c + d + e + f + g == 0)
+{
+    a
+}
+
+export fn budgetExhaust(a: Int, b: Int, c: Int, d: Int, e: Int): Int
+    requires (a + b + c + d + e == 100)
+    ensures (a == 0)
+{
+    a
+}
+
+export fn divByZeroEnv(x: Int, y: Int): Int
+    requires (x / y == 1)
+    ensures (x > 0)
+{
+    x
+}
+
+export fn longCoupledChain(
+    x0: Int,
+    x1: Int,
+    x2: Int,
+    x3: Int,
+    x4: Int,
+    x5: Int,
+    x6: Int,
+    x7: Int,
+    x8: Int,
+    x9: Int,
+    x10: Int,
+    x11: Int,
+    x12: Int,
+    x13: Int,
+): Int
+    requires (
+        x12 <= x13
+            && x11 == x12
+            && x10 == x11
+            && x9 == x10
+            && x8 == x9
+            && x7 == x8
+            && x6 == x7
+            && x5 == x6
+            && x4 == x5
+            && x3 == x4
+            && x2 == x3
+            && x1 == x2
+            && x0 == x1
+    )
+    ensures (x0 > 0)
+{
+    x0
+}
+"#,
+    );
+    let out = s.buri(&["verify", "--force", "--json", "//lib/m"]);
+    assert!(
+        !out.status.success(),
+        "expected failing edge-case contracts to be rejected"
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    for name in [
+        "deepNot",
+        "constFalse",
+        "constTrueAnd",
+        "negAnd",
+        "wideOr",
+        "unrelatedConstEqNe",
+        "selfRefEq",
+        "manyHints",
+        "derivedChain",
+        "sevenFree",
+        "budgetExhaust",
+        "divByZeroEnv",
+        "longCoupledChain",
+    ] {
+        assert!(
+            stdout.contains(&format!("lib/m/lib.buri::{name}::ensures::1")),
+            "expected obligation for {name} in JSON, got:\n{stdout}"
+        );
+    }
+}
