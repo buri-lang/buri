@@ -196,18 +196,20 @@ jobs:
         run: &stage |
           set -euo pipefail
           runtime="$HOME/.buri/toolchain-build/runtime"
+          cross="$HOME/.buri/toolchain-build/cross-homes"
           crates="$HOME/.cache/sccache"
-          rm -rf "$runtime" "$crates"
-          mkdir -p "$runtime" "$crates"
+          rm -rf "$runtime" "$cross" "$crates"
+          mkdir -p "$runtime" "$cross" "$crates"
           for kept in "$RUNNER_TEMP"/kept/buri-build-"$ARCH"-*; do
             if [ -d "$kept/runtime" ]; then cp -R "$kept/runtime/." "$runtime/"; fi
+            if [ -d "$kept/cross-homes" ]; then cp -R "$kept/cross-homes/." "$cross/"; fi
             if [ -d "$kept/sccache" ]; then cp -R "$kept/sccache/." "$crates/"; fi
           done
           # Fresh for `cli/build.rs`'s week-long prune.
-          find "$runtime" -name used -exec touch {} +
-          echo "$ARCH: $(ls "$runtime" | wc -l) runtime archive(s), $(du -sh "$runtime" | cut -f1); $(find "$crates" -type f | wc -l) compiled crate(s), $(du -sh "$crates" | cut -f1)" \
+          find "$runtime" "$cross" -name used -exec touch {} +
+          echo "$ARCH: $(ls "$runtime" | wc -l) runtime archive(s), $(du -sh "$runtime" | cut -f1); $(ls "$cross" | wc -l) cross-home(s), $(du -sh "$cross" | cut -f1); $(find "$crates" -type f | wc -l) compiled crate(s), $(du -sh "$crates" | cut -f1)" \
             | tee -a "$GITHUB_STEP_SUMMARY"
-          if [ -z "$(find "$runtime" "$crates" -type f -print -quit)" ]; then exit 0; fi
+          if [ -z "$(find "$runtime" "$cross" "$crates" -type f -print -quit)" ]; then exit 0; fi
           echo "any=true" >> "$GITHUB_OUTPUT"
           # One cache per architecture; the runtime-only caches these replaced go too.
           for prefix in buri-build buri-runtime; do
@@ -220,6 +222,7 @@ jobs:
         with:
           path: &paths |
             ~/.buri/toolchain-build/runtime
+            ~/.buri/toolchain-build/cross-homes
             ~/.cache/sccache
           key: buri-build-Linux-X64-${{ github.sha }}
       - name: Stage Linux-ARM64

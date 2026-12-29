@@ -109,7 +109,14 @@ pub fn cross_home(key: &str) -> (PathBuf, File) {
 /// The entry for `key` in the kept `store`, made when missing, and its lock,
 /// held shared so that no sweep takes the entry while the caller has it.
 fn held(store: &str, key: &str) -> (PathBuf, File) {
-    let homes = Path::new(env!("CARGO_TARGET_TMPDIR")).join(store);
+    let homes = if store == CROSS_HOMES {
+        std::env::var_os("BURI_CROSS_CACHE")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_TARGET_TMPDIR")).join(store))
+    } else {
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(store)
+    };
     std::fs::create_dir_all(&homes).unwrap();
     let entry = homes.join(key);
     // A sweep can take the entry between two of these steps, so a failed step
@@ -141,6 +148,7 @@ fn held(store: &str, key: &str) -> (PathBuf, File) {
             continue;
         }
         touch(&entry);
+        let _ = std::fs::write(entry.join("used"), b"");
         return (entry.join("home"), lock);
     }
     panic!("could not hold a kept entry at {}", entry.display());
