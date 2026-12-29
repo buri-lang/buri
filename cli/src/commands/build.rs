@@ -229,6 +229,15 @@ pub fn command_build(args: &arguments::Args) -> i32 {
                                 &files,
                                 &mut diagnostics,
                             );
+                            if !diagnostics.has_errors() {
+                                crate::commands::verify::verify_lean_for_targets(
+                                    &session.workspace,
+                                    &[target],
+                                    &shared.analysis,
+                                    !args.flags.force,
+                                    &mut diagnostics,
+                                );
+                            }
                         }
                         if diagnostics.items.is_empty() {
                             actions::record_clean_share(
@@ -253,6 +262,15 @@ pub fn command_build(args: &arguments::Args) -> i32 {
                                 &analysis.checked,
                                 &mut verify_diags,
                             );
+                            if !verify_diags.has_errors() {
+                                crate::commands::verify::verify_lean_for_targets(
+                                    &session.workspace,
+                                    &[target],
+                                    &analysis,
+                                    !args.flags.force,
+                                    &mut verify_diags,
+                                );
+                            }
                         }
                         if analysis.diagnostics.items.is_empty() && verify_diags.items.is_empty() {
                             actions::record_clean_check(

@@ -11123,3 +11123,372 @@ refinement BadRef {
         "expected refuted refinement obligation in JSON output, got:\n{reg_json}"
     );
 }
+
+#[test]
+fn release_external_entrypoints_keep_requires_and_param_invariant_guards() {
+    let s = Scratch::new("release-boundary-guards");
+    s.write(
+        "lib/types/BUILD.buri",
+        "library {\n    visibility: [\"//visibility:public\"]\n}\n",
+    );
+    s.write(
+        "lib/types/lib.buri",
+        r#"export struct Pos {
+    export value: Int,
+    invariant (self.value > 0),
+}
+
+export struct Wrapper {
+    export xs: [Int],
+    export ghost tag: Int,
+    export pos: Pos,
+}
+
+export struct Outer {
+    export inner: Wrapper,
+}
+"#,
+    );
+    s.write(
+        "platform/api/BUILD.buri",
+        r#"platform {
+    dependencies: ["//lib/types"]
+
+    entry {
+        name: "api"
+        backend: JS
+        js: "api.mjs"
+        handlers: ["getAt", "divByPos", "divByWrapped", "hostedCheck"]
+    }
+}
+"#,
+    );
+    s.write(
+        "platform/api/platform.buri",
+        r#"from "platform/host" import { HostAllocator };
+from "//lib/types" import { Outer, Pos };
+
+export struct ApiHost {
+    export alloc: HostAllocator,
+}
+
+export fn getAt(xs: [Int], i: Int): Int;
+export fn divByPos(p: Pos): Int;
+export fn divByWrapped(w: Outer): Int;
+export fn hostedCheck(host: ApiHost, p: Pos, x: Int): Int;
+"#,
+    );
+    s.write(
+        "platform/api/api.mjs",
+        r#"import { getAt, divByPos, divByWrapped, hostedCheck } from "buri:program";
+
+export default { getAt, divByPos, divByWrapped, hostedCheck };
+"#,
+    );
+    s.write(
+        "cmd/app/BUILD.buri",
+        r#"binary {
+    dependencies: ["//lib/types", "//platform/api"]
+    outputs: [
+        { platform: "//platform/api" },
+    ]
+}
+"#,
+    );
+    s.write(
+        "cmd/app/main.buri",
+        r#"from "//lib/types" import { Outer, Pos };
+from "//platform/api" import { ApiHost };
+
+export fn getAt(xs: [Int], i: Int): Int
+    requires (0 <= i && i < xs.length())
+{
+    xs.at(i)
+}
+
+export fn divByPos(p: Pos): Int {
+    100 / p.value
+}
+
+export fn divByWrapped(w: Outer): Int {
+    100 / w.inner.pos.value
+}
+
+export fn hostedCheck(_host: ApiHost, p: Pos, x: Int): Int
+    requires (x > 0)
+{
+    100 / p.value + 100 / x
+}
+"#,
+    );
+    let build = s.buri(&["build", "--release", "//cmd/app"]);
+    assert!(
+        build.status.success(),
+        "expected release hosted JS build to succeed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr),
+    );
+    s.write(
+        "drive.mjs",
+        r#"import api from "./.buri/out/platform/api/cmd/app/api.mjs";
+
+async function expectThrow(label, fn, expected) {
+    let threw = false;
+    try {
+        await fn();
+    } catch (e) {
+        threw = true;
+        const msg = String(e && e.message ? e.message : e);
+        if (!msg.includes(expected)) {
+            throw new Error(`${label}: expected '${expected}', got '${msg}'`);
+        }
+    }
+    if (!threw) {
+        throw new Error(`${label}: expected throw containing '${expected}', but succeeded`);
+    }
+}
+
+if (await api.getAt([10n, 20n, 30n], 1n) !== 20n) throw new Error("getAt valid failed");
+if (await api.divByPos({ value: 5n }) !== 20n) throw new Error("divByPos valid failed");
+if (await api.divByWrapped({ inner: { xs: [1n], pos: { value: 4n } } }) !== 25n) throw new Error("divByWrapped valid failed");
+if (await api.hostedCheck({ value: 5n }, 2n) !== 70n) throw new Error("hostedCheck valid failed");
+
+await expectThrow("getAt oob", () => api.getAt([10n, 20n], 5n), "precondition violated");
+await expectThrow("getAt neg", () => api.getAt([10n, 20n], -1n), "precondition violated");
+await expectThrow("divByPos zero", () => api.divByPos({ value: 0n }), "struct invariant violated");
+await expectThrow("divByWrapped zero", () => api.divByWrapped({ inner: { xs: [1n], pos: { value: 0n } } }), "struct invariant violated");
+await expectThrow("hostedCheck bad inv", () => api.hostedCheck({ value: 0n }, 2n), "struct invariant violated");
+await expectThrow("hostedCheck bad req", () => api.hostedCheck({ value: 5n }, 0n), "precondition violated");
+console.log("ok");
+"#,
+    );
+    let js_rt = buri::commands::test::js_runtime();
+    let run = Command::new(&js_rt)
+        .arg(s.root.join("drive.mjs"))
+        .current_dir(&s.root)
+        .output()
+        .expect("run js driver");
+    assert!(
+        run.status.success(),
+        "release boundary guard driver failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "ok");
+}
+
+#[test]
+fn verify_lean_transitive_dep_and_release_build_run_gate() {
+    let s = Scratch::new("lean-transitive-release-gate");
+    s.write(
+        "lib/dep/BUILD.buri",
+        r#"library {
+    visibility: ["//visibility:public"]
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Proof_Proof.ok"]
+    }
+}
+"#,
+    );
+    s.write(
+        "lib/dep/lib.buri",
+        r#"export fn inc(x: Int): Int {
+    x + 1
+}
+"#,
+    );
+    s.write(
+        "lib/dep/Proof.lean",
+        "import Generated\ntheorem ok : True := trivial\n",
+    );
+    s.write(
+        "lib/mid/BUILD.buri",
+        r#"library {
+    visibility: ["//visibility:public"]
+    dependencies: ["//lib/dep"]
+}
+"#,
+    );
+    s.write(
+        "lib/mid/lib.buri",
+        r#"from "//lib/dep" import { inc };
+
+export fn inc2(x: Int): Int {
+    inc(inc(x))
+}
+"#,
+    );
+    s.write(
+        "cmd/app/BUILD.buri",
+        r#"binary {
+    dependencies: ["//lib/mid"]
+    outputs: [{ platform: "node" }]
+}
+"#,
+    );
+    s.write(
+        "cmd/app/main.buri",
+        r#"from "core/io" import * as io;
+from "node" import { NodeHost };
+from "platform/effect" import { Stdout };
+from "//lib/mid" import { inc2 };
+
+export fn main(host: NodeHost): Result<(), Str> {
+    let ctx = context {
+        Stdout: host.stdout,
+    };
+    let v = inc2(40);
+    let () = io.println(ctx, "${v}").ignore();
+    .Ok(())
+}
+"#,
+    );
+
+    // 1. `buri verify --lean //cmd/app` must inspect transitive dep `//lib/dep` and fail without `lake`.
+    let no_lake = Command::new(env!("CARGO_BIN_EXE_buri"))
+        .args(["verify", "--lean", "//cmd/app"])
+        .current_dir(&s.root)
+        .env("PATH", "")
+        .output()
+        .expect("run verify --lean without lake");
+    assert!(
+        !no_lake.status.success(),
+        "expected verify --lean //cmd/app to fail when lake is missing"
+    );
+    assert!(
+        String::from_utf8_lossy(&no_lake.stderr).contains("verification-failed"),
+        "expected verification-failed, got:\n{}",
+        String::from_utf8_lossy(&no_lake.stderr)
+    );
+
+    // Set up a mock `lake` directory so tests run hermetically without a Lean toolchain.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let bin_dir = s.root.join("mock_bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let lake_path = bin_dir.join("lake");
+        let orig_path = std::env::var("PATH").unwrap_or_default();
+        let mock_path = format!("{}:{orig_path}", bin_dir.display());
+
+        let write_lake = |script: &str| {
+            std::fs::write(&lake_path, script).unwrap();
+            let mut perms = std::fs::metadata(&lake_path).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&lake_path, perms).unwrap();
+        };
+
+        // 2. Broken proof in transitive dep fails `buri verify --lean //cmd/app`.
+        write_lake("#!/bin/sh\necho \"broken proof in dep\" >&2\nexit 1\n");
+        let bad_verify = Command::new(env!("CARGO_BIN_EXE_buri"))
+            .args(["verify", "--lean", "//cmd/app"])
+            .current_dir(&s.root)
+            .env("PATH", &mock_path)
+            .output()
+            .expect("run verify --lean with failing lake");
+        assert!(
+            !bad_verify.status.success(),
+            "expected verify --lean //cmd/app to catch broken transitive dep proof"
+        );
+        assert!(String::from_utf8_lossy(&bad_verify.stderr).contains("verification-failed"));
+
+        // 3. Broken proof in transitive dep fails `buri build --release //cmd/app`,
+        //    `buri run --release //cmd/app`, and `buri build --release //lib/mid` (single & multi).
+        for cmd in [
+            vec!["build", "--release", "//cmd/app"],
+            vec!["run", "--release", "//cmd/app"],
+            vec!["build", "--release", "//lib/mid"],
+            vec!["build", "--release", "//lib/mid", "//lib/dep"],
+        ] {
+            let out = Command::new(env!("CARGO_BIN_EXE_buri"))
+                .args(&cmd)
+                .current_dir(&s.root)
+                .env("PATH", &mock_path)
+                .output()
+                .expect("run release build/run with failing lake");
+            assert!(
+                !out.status.success(),
+                "expected `buri {}` to fail on broken transitive Lean proof",
+                cmd.join(" ")
+            );
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("verification-failed"),
+                "expected verification-failed for `buri {}`, got:\n{}",
+                cmd.join(" "),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+
+        // 4. Passing `lake` succeeds for `buri verify --lean //cmd/app` and writes a receipt.
+        write_lake("#!/bin/sh\necho \"'Proof_Proof.ok' depends on axioms: [propext]\"\nexit 0\n");
+        let ok_verify = Command::new(env!("CARGO_BIN_EXE_buri"))
+            .args(["verify", "--lean", "//cmd/app"])
+            .current_dir(&s.root)
+            .env("PATH", &mock_path)
+            .output()
+            .expect("run verify --lean with passing lake");
+        assert!(
+            ok_verify.status.success(),
+            "expected verify --lean //cmd/app to succeed:\n{}",
+            String::from_utf8_lossy(&ok_verify.stderr)
+        );
+
+        // 5. With a valid matching `.receipt`, `buri build --release //lib/mid` succeeds even
+        //    when `lake` is not on PATH; `--force` bypasses the receipt and requires `lake`.
+        let receipt_lib = Command::new(env!("CARGO_BIN_EXE_buri"))
+            .args(["build", "--release", "//lib/mid"])
+            .current_dir(&s.root)
+            .env("PATH", "")
+            .output()
+            .expect("run release lib build with receipt and no lake");
+        assert!(
+            receipt_lib.status.success(),
+            "expected release lib build to accept matching Lean receipt:\n{}",
+            String::from_utf8_lossy(&receipt_lib.stderr)
+        );
+        let forced_no_lake = Command::new(env!("CARGO_BIN_EXE_buri"))
+            .args(["build", "--release", "--force", "//lib/mid"])
+            .current_dir(&s.root)
+            .env("PATH", "")
+            .output()
+            .expect("run forced release lib build without lake");
+        assert!(
+            !forced_no_lake.status.success(),
+            "expected --force release build without lake to fail"
+        );
+
+        // 6. `buri run --release //cmd/app` succeeds with valid proof and outputs `42`.
+        let ok_run = Command::new(env!("CARGO_BIN_EXE_buri"))
+            .args(["run", "--release", "//cmd/app"])
+            .current_dir(&s.root)
+            .env("PATH", &mock_path)
+            .output()
+            .expect("run release binary with valid proof");
+        assert!(
+            ok_run.status.success(),
+            "expected `buri run --release //cmd/app` to succeed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&ok_run.stdout),
+            String::from_utf8_lossy(&ok_run.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&ok_run.stdout).trim(), "42");
+
+        // 7. Editing `Proof.lean` invalidates both the build cache and the receipt!
+        s.write(
+            "lib/dep/Proof.lean",
+            "import Generated\ntheorem ok : False := by sorry\n",
+        );
+        write_lake("#!/bin/sh\necho \"'Proof_Proof.ok' depends on axioms: [sorryAx]\"\nexit 0\n");
+        let stale_check = Command::new(env!("CARGO_BIN_EXE_buri"))
+            .args(["build", "--release", "//cmd/app"])
+            .current_dir(&s.root)
+            .env("PATH", &mock_path)
+            .output()
+            .expect("run release build after breaking Proof.lean");
+        assert!(
+            !stale_check.status.success(),
+            "expected release build to invalidate cache and fail after Proof.lean changed"
+        );
+        assert!(String::from_utf8_lossy(&stale_check.stderr).contains("verification-failed"));
+    }
+}

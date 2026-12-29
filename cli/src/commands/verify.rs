@@ -63,32 +63,13 @@ pub fn command_verify(args: &arguments::Args) -> i32 {
         );
         report.extend(vp.report);
         if args.flags.lean && !all_diags.has_errors() {
-            // Scope each package's Lean export to its own production modules
-            // and dependencies (#899, #906).
-            let mut per_pkg_files: std::collections::BTreeMap<
-                crate::build::workspace::PackageId,
-                Vec<FileId>,
-            > = std::collections::BTreeMap::new();
-            for (&(target, _), share) in &shared.shares {
-                let entry = per_pkg_files.entry(target.package).or_default();
-                for m in shared.analysis.loaded.modules.iter() {
-                    if *share.holds.get(m.id)
-                        && !matches!(m.role, Role::Std | Role::Platform)
-                        && !m.role.is_test_context()
-                    {
-                        entry.push(m.file);
-                    }
-                }
-            }
-            for (pid, pkg_files) in per_pkg_files {
-                run_lean_verification_for_package(
-                    &session.workspace,
-                    pid,
-                    &shared.analysis.checked,
-                    &pkg_files,
-                    &mut all_diags,
-                );
-            }
+            verify_lean_for_targets(
+                &session.workspace,
+                &targets,
+                &shared.analysis,
+                false,
+                &mut all_diags,
+            );
         }
     } else {
         for (&target, unit) in targets.iter().zip(&units) {
@@ -119,20 +100,11 @@ pub fn command_verify(args: &arguments::Args) -> i32 {
             );
             report.extend(vp.report);
             if args.flags.lean && !all_diags.has_errors() {
-                let pkg_files: Vec<FileId> = analysis
-                    .loaded
-                    .modules
-                    .iter()
-                    .filter(|m| {
-                        !matches!(m.role, Role::Std | Role::Platform) && !m.role.is_test_context()
-                    })
-                    .map(|m| m.file)
-                    .collect();
-                run_lean_verification_for_package(
+                verify_lean_for_targets(
                     &session.workspace,
-                    target.package,
-                    &analysis.checked,
-                    &pkg_files,
+                    &[target],
+                    &analysis,
+                    false,
                     &mut all_diags,
                 );
             }
@@ -159,18 +131,69 @@ pub fn command_verify(args: &arguments::Args) -> i32 {
     }
 }
 
+/// Verifies Lean 4 `proofs { ... }` for every library package in the full
+/// transitive closure of `targets`. When `allow_receipt` is true (release
+/// builds without `--force`), a matching content-addressed `.receipt` skips
+/// re-invoking `lake build`.
+pub fn verify_lean_for_targets(
+    workspace: &crate::build::workspace::Workspace,
+    targets: &[crate::build::workspace::TargetId],
+    analysis: &driver::Analysis,
+    allow_receipt: bool,
+    diags: &mut Diagnostics,
+) {
+    for dep_target in workspace.union_closure(targets.iter().copied()) {
+        if dep_target.kind != crate::build::workspace::RuleKind::Library {
+            continue;
+        }
+        let pid = dep_target.package;
+        let Some(proofs) = workspace
+            .package(pid)
+            .build
+            .library()
+            .and_then(|l| l.proofs.as_ref())
+        else {
+            continue;
+        };
+        let dep_pkgs: HashSet<crate::build::workspace::PackageId> = workspace
+            .closure(dep_target)
+            .into_iter()
+            .map(|t| t.package)
+            .collect();
+        let pkg_files: Vec<FileId> = analysis
+            .loaded
+            .modules
+            .iter()
+            .filter(|m| {
+                !matches!(m.role, Role::Std | Role::Platform)
+                    && !m.role.is_test_context()
+                    && m.pkg.is_some_and(|p| dep_pkgs.contains(&p))
+            })
+            .map(|m| m.file)
+            .collect();
+        run_lean_verification_for_package(
+            workspace,
+            pid,
+            proofs,
+            &analysis.checked,
+            &pkg_files,
+            allow_receipt,
+            diags,
+        );
+    }
+}
+
 fn run_lean_verification_for_package(
     workspace: &crate::build::workspace::Workspace,
     pid: crate::build::workspace::PackageId,
+    proofs: &crate::build::buildfile::ProofSuite,
     checked: &crate::compiler::semantics::resolve::Checked,
     files: &[FileId],
+    allow_receipt: bool,
     diags: &mut Diagnostics,
 ) {
     let cache_root = crate::build::cache::dir_for(&workspace.root);
     let pkg = workspace.package(pid);
-    let Some(proofs) = pkg.build.library().and_then(|l| l.proofs.as_ref()) else {
-        return;
-    };
     let pkg_slug = format!("pkg_{}", pkg.path.replace('/', "_"));
     let out_dir = cache_root.join("lean").join(&pkg_slug);
     let _ = std::fs::create_dir_all(&out_dir);
@@ -223,6 +246,33 @@ fn run_lean_verification_for_package(
         }
     };
 
+    let receipt_dir = cache_root.join("verify").join("receipts");
+    let mut h = crate::build::cache::Sha256::new();
+    let mut hash_field = |tag: &str, data: &[u8]| {
+        h.update(tag.as_bytes());
+        h.update(&(data.len() as u64).to_le_bytes());
+        h.update(data);
+    };
+    hash_field("pkg", pkg_slug.as_bytes());
+    hash_field("lakefile", exported.lakefile_toml.as_bytes());
+    hash_field("buri_std", exported.buri_std_lean.as_bytes());
+    hash_field("generated", exported.generated_lean.as_bytes());
+    hash_field("audit", exported.audit_lean.as_bytes());
+    for (mod_name, body) in &proof_contents {
+        hash_field("proof_mod", mod_name.as_bytes());
+        hash_field("proof_body", body.as_bytes());
+    }
+    for g in &guarantees {
+        hash_field("guarantee", g.as_bytes());
+    }
+    let digest = h.finish();
+    let receipt_path = receipt_dir.join(format!("{digest}.receipt"));
+    let expected_receipt = format!("verified:{pkg_slug}\nguarantees:{}\n", guarantees.join(","));
+    if allow_receipt && std::fs::read_to_string(&receipt_path).is_ok_and(|s| s == expected_receipt)
+    {
+        return;
+    }
+
     for (mod_name, body) in &proof_contents {
         let _ = std::fs::write(out_dir.join(format!("{mod_name}.lean")), body);
     }
@@ -259,31 +309,8 @@ fn run_lean_verification_for_package(
             } else {
                 // Write a trusted content-addressed proof receipt covering all
                 // generated files, proof source modules, and guarantees (#907).
-                let receipt_dir = cache_root.join("verify").join("receipts");
                 let _ = std::fs::create_dir_all(&receipt_dir);
-                let mut h = crate::build::cache::Sha256::new();
-                let mut hash_field = |tag: &str, data: &[u8]| {
-                    h.update(tag.as_bytes());
-                    h.update(&(data.len() as u64).to_le_bytes());
-                    h.update(data);
-                };
-                hash_field("pkg", pkg_slug.as_bytes());
-                hash_field("lakefile", exported.lakefile_toml.as_bytes());
-                hash_field("buri_std", exported.buri_std_lean.as_bytes());
-                hash_field("generated", exported.generated_lean.as_bytes());
-                hash_field("audit", exported.audit_lean.as_bytes());
-                for (mod_name, body) in &proof_contents {
-                    hash_field("proof_mod", mod_name.as_bytes());
-                    hash_field("proof_body", body.as_bytes());
-                }
-                for g in &guarantees {
-                    hash_field("guarantee", g.as_bytes());
-                }
-                let digest = h.finish();
-                let _ = std::fs::write(
-                    receipt_dir.join(format!("{digest}.receipt")),
-                    format!("verified:{pkg_slug}\nguarantees:{}\n", guarantees.join(",")),
-                );
+                let _ = std::fs::write(&receipt_path, &expected_receipt);
             }
         }
         Err(err) => {

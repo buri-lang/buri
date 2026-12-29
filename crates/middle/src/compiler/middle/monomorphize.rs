@@ -910,8 +910,12 @@ pub struct Monomorphizer<'a> {
     /// [`Unfinished::finish`] names together ([`Monomorphizer::started`]).
     wrappers: Vec<(FuncIdx, FuncIdx)>,
     /// Whether static verification passed (`--release`): skips dev runtime
-    /// traps for `requires` and struct `invariant` clauses.
+    /// traps for `requires` and struct `invariant` clauses on internal calls.
     verified_active: bool,
+    /// Functions callable across an untrusted external boundary (`main` and
+    /// hosted/bare JS/FFI handlers), which keep `requires` and parameter struct
+    /// `invariant` runtime guards enabled even in `--release`.
+    external_entries: crate::hash::Set<FnId>,
     /// Guard flag preventing infinite recursion when rewriting a struct
     /// invariant that constructs the same struct type.
     in_contract_guard: bool,
@@ -1153,6 +1157,25 @@ fn run_unfinished_with_verified<'a>(
         calls: HashMap::default(),
         wrappers: Vec::new(),
         verified_active,
+        external_entries: {
+            let mut entries = crate::hash::Set::default();
+            match roots {
+                Roots::Main(entry) => {
+                    entries.insert(entry.func());
+                }
+                Roots::Handed(handed) => {
+                    for &(entry, _) in handed {
+                        let f = match entry {
+                            Handed::Hosted(e) => e.func(),
+                            Handed::Bare(f) => f,
+                        };
+                        entries.insert(f);
+                    }
+                }
+                Roots::Tests | Roots::TestsIn(_) => {}
+            }
+            entries
+        },
         in_contract_guard: false,
     };
 
@@ -2245,8 +2268,12 @@ impl Monomorphizer<'_> {
             return;
         };
         let mut expr = self.rewrite_body(body, &targs);
-        if !self.verified_active {
+        let is_external = self.external_entries.contains(&id);
+        if !self.verified_active || is_external {
             expr = self.wrap_requires_guards(id, body, &targs, expr);
+        }
+        if is_external {
+            expr = self.wrap_param_invariant_guards(body, expr);
         }
         // An entry's `js` file reads its answer by this type.
         let ret = self.sub(&info.ret, &targs);
@@ -2326,6 +2353,137 @@ impl Monomorphizer<'_> {
         out
     }
 
+    /// Prepends runtime traps for executable struct `invariant` clauses on
+    /// parameters (and nested struct fields) of an external entrypoint.
+    fn wrap_param_invariant_guards(
+        &mut self,
+        body: &typed::Body,
+        inner: typed::Expr,
+    ) -> typed::Expr {
+        let mut stmts = Vec::new();
+        for &param in &body.params {
+            let local = self.locals.get(param);
+            let (pty, span) = (local.ty, local.span);
+            self.push_param_invariant_guards(param, pty, span, &mut stmts);
+        }
+        if stmts.is_empty() {
+            return inner;
+        }
+        let ty = inner.ty;
+        let span = inner.span;
+        typed::Expr {
+            kind: ExprKind::Block {
+                stmts,
+                tail: Some(Box::new(inner)),
+            },
+            ty,
+            span,
+        }
+    }
+
+    /// Whether `ty` is a struct carrying an invariant or contains a non-ghost
+    /// field whose type does.
+    fn ty_has_invariant(&self, ty: Ty) -> bool {
+        let TyKind::Con(con, args) = ty.kind() else {
+            return false;
+        };
+        if self.checked.struct_invariants.contains_key(con) {
+            return true;
+        }
+        self.checked
+            .tables
+            .tycon(*con)
+            .fields()
+            .iter()
+            .any(|f| !f.ghost && self.ty_has_invariant(self.sub(&f.ty, args)))
+    }
+
+    /// Appends `contract.invariant` checks for `local` of type `ty` and any
+    /// nested struct fields carrying invariants.
+    fn push_param_invariant_guards(
+        &mut self,
+        local: LocalId,
+        ty: Ty,
+        span: Span,
+        stmts: &mut Vec<typed::Stmt>,
+    ) {
+        let TyKind::Con(con, args) = ty.kind() else {
+            return;
+        };
+        let con = *con;
+        let args = args.to_vec();
+        self.push_invariant_guards(con, local, &args, stmts);
+        let fields: Vec<(FieldId, Ty)> = self
+            .checked
+            .tables
+            .tycon(con)
+            .fields()
+            .entries()
+            .filter(|(_, f)| !f.ghost)
+            .map(|(fid, f)| (fid, self.sub(&f.ty, &args)))
+            .filter(|(_, fty)| self.ty_has_invariant(*fty))
+            .collect();
+        for (fid, fty) in fields {
+            let tmp = self.locals.push(typed::Local {
+                name: Name::new("$inv"),
+                ty: fty,
+                span,
+            });
+            let proj = typed::Expr {
+                kind: ExprKind::Field {
+                    base: Box::new(typed::Expr {
+                        kind: ExprKind::Local(local),
+                        ty,
+                        span,
+                    }),
+                    index: fid,
+                },
+                ty: fty,
+                span,
+            };
+            stmts.push(typed::Stmt::Let {
+                pattern: typed::Pattern {
+                    kind: PatKind::Bind {
+                        local: tmp,
+                        sub: None,
+                    },
+                    ty: fty,
+                    span,
+                },
+                value: proj,
+                span,
+            });
+            self.push_param_invariant_guards(tmp, fty, span, stmts);
+        }
+    }
+
+    /// Appends `contract.invariant` guard statements for `local` of struct `con`.
+    fn push_invariant_guards(
+        &mut self,
+        con: TyConId,
+        local: LocalId,
+        struct_targs: &[Ty],
+        stmts: &mut Vec<typed::Stmt>,
+    ) {
+        let Some(invs) = self.checked.struct_invariants.get(&con) else {
+            return;
+        };
+        let mut base_map = HashMap::default();
+        base_map.insert(invs.self_local, local);
+        for clause in &invs.clauses {
+            if expr_is_proof_only(&self.checked.tables, &clause.expr) {
+                continue;
+            }
+            let cond =
+                self.rewrite_contract_expr(&clause.expr, &invs.locals, &base_map, struct_targs);
+            stmts.push(typed::Stmt::Expr(contract_guard_if(
+                cond,
+                "contract.invariant",
+                clause.span,
+            )));
+        }
+    }
+
     /// Wraps a constructed struct value in dev runtime invariant traps.
     fn wrap_invariant_guards(
         &mut self,
@@ -2341,12 +2499,11 @@ impl Monomorphizer<'_> {
         let Some(invs) = self.checked.struct_invariants.get(&con) else {
             return built;
         };
-        let mut clauses: Vec<&typed::ContractClause> = invs
+        if !invs
             .clauses
             .iter()
-            .filter(|c| !expr_is_proof_only(&self.checked.tables, &c.expr))
-            .collect();
-        if clauses.is_empty() {
+            .any(|c| !expr_is_proof_only(&self.checked.tables, &c.expr))
+        {
             return built;
         }
         let tmp = self.locals.push(typed::Local {
@@ -2354,9 +2511,7 @@ impl Monomorphizer<'_> {
             ty: struct_ty,
             span,
         });
-        let mut base_map = HashMap::default();
-        base_map.insert(invs.self_local, tmp);
-        let mut stmts = Vec::with_capacity(clauses.len().saturating_add(1));
+        let mut stmts = Vec::with_capacity(invs.clauses.len().saturating_add(1));
         stmts.push(typed::Stmt::Let {
             pattern: typed::Pattern {
                 kind: PatKind::Bind {
@@ -2369,15 +2524,7 @@ impl Monomorphizer<'_> {
             value: built,
             span,
         });
-        for clause in clauses.drain(..) {
-            let cond =
-                self.rewrite_contract_expr(&clause.expr, &invs.locals, &base_map, struct_targs);
-            stmts.push(typed::Stmt::Expr(contract_guard_if(
-                cond,
-                "contract.invariant",
-                clause.span,
-            )));
-        }
+        self.push_invariant_guards(con, tmp, struct_targs, &mut stmts);
         typed::Expr {
             kind: ExprKind::Block {
                 stmts,
