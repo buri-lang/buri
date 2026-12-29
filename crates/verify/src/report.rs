@@ -60,6 +60,21 @@ impl VerificationReport {
         self.obligations.extend(other.obligations);
     }
 
+    /// Returns `true` iff every emitted failure diagnostic in `diags` is
+    /// represented by a [`ObligationStatus::Refuted`] record in this report.
+    pub fn all_diagnostics_represented(
+        &self,
+        diags: &[buri_diagnostics::diagnostics::Diagnostic],
+    ) -> bool {
+        diags.iter().all(|d| {
+            self.obligations.iter().any(|o| {
+                (o.status == ObligationStatus::Refuted)
+                    & ((o.span == d.span)
+                        | ((o.kind == "decreases") & d.message.contains("measure")))
+            })
+        })
+    }
+
     /// Format a deterministic JSON report sorted by obligation identity and location.
     pub fn to_json(&self, resolve_span: impl Fn(Span) -> (String, usize, usize)) -> String {
         let mut rows: Vec<(String, &ObligationRecord, String, usize, usize)> = self
@@ -101,5 +116,48 @@ impl VerificationReport {
         }
         out.push_str("],\"assumptions\":[]}\n");
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use buri_diagnostics::diagnostics::{Diagnostic, FileId};
+
+    #[test]
+    fn report_invariant_checks_diagnostic_representation() {
+        let span = Span::new(FileId(0), 10, 20);
+        let other_span = Span::new(FileId(0), 30, 40);
+        let diag = Diagnostic::error(span, "postcondition failed");
+        let measure_diag = Diagnostic::error(other_span, "termination measure did not decrease");
+
+        let mut report = VerificationReport::default();
+        assert!(report.all_diagnostics_represented(&[]));
+        assert!(!report.all_diagnostics_represented(std::slice::from_ref(&diag)));
+
+        report.obligations.push(ObligationRecord {
+            item: "f".to_string(),
+            kind: "ensures",
+            label: "1".to_string(),
+            engine: "native",
+            status: ObligationStatus::Refuted,
+            executability: Executability::Executable,
+            span,
+            counterexample: None,
+        });
+        assert!(report.all_diagnostics_represented(std::slice::from_ref(&diag)));
+        assert!(!report.all_diagnostics_represented(&[diag.clone(), measure_diag.clone()]));
+
+        report.obligations.push(ObligationRecord {
+            item: "f".to_string(),
+            kind: "decreases",
+            label: "1".to_string(),
+            engine: "native",
+            status: ObligationStatus::Refuted,
+            executability: Executability::Executable,
+            span,
+            counterexample: None,
+        });
+        assert!(report.all_diagnostics_represented(&[diag, measure_diag]));
     }
 }

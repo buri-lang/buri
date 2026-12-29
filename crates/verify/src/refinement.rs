@@ -108,6 +108,33 @@ impl RefState {
     }
 }
 
+/// Bounded symbolic-path accumulator whose truncation flag is updated through
+/// the Lean-verified `buri_kernel::verify_core::bounded_paths_*` predicates so
+/// path-budget overflow cannot be silently ignored.
+struct BoundedPaths<T> {
+    items: Vec<T>,
+    truncated: bool,
+}
+
+impl<T> BoundedPaths<T> {
+    fn extend_with(&mut self, src: impl IntoIterator<Item = T>) {
+        for item in src {
+            if buri_kernel::verify_core::bounded_paths_push_truncates(self.items.len(), MAX_PATHS) {
+                self.truncated =
+                    buri_kernel::verify_core::bounded_paths_merge_truncated(self.truncated, true);
+                break;
+            }
+            self.items.push(item);
+        }
+    }
+
+    fn into_items_merging(self, truncated: &mut bool) -> Vec<T> {
+        *truncated =
+            buri_kernel::verify_core::bounded_paths_merge_truncated(*truncated, self.truncated);
+        self.items
+    }
+}
+
 struct RefinementVerifier<'a> {
     checked: &'a Checked,
     refinement_name: &'a str,
@@ -145,13 +172,16 @@ impl<'a> RefinementVerifier<'a> {
     }
 
     fn extend_capped<T>(&mut self, dst: &mut Vec<T>, src: impl IntoIterator<Item = T>) {
-        for item in src {
-            if dst.len() >= MAX_PATHS {
-                self.truncated = true;
-                break;
-            }
-            dst.push(item);
-        }
+        let mut bounded = BoundedPaths {
+            items: std::mem::take(dst),
+            truncated: false,
+        };
+        bounded.extend_with(src);
+        *dst = bounded.into_items_merging(&mut self.truncated);
+    }
+
+    fn paths_complete(&self) -> bool {
+        buri_kernel::verify_core::bounded_paths_is_complete(self.truncated)
     }
 
     fn fresh_var(&mut self) -> Term {
@@ -1627,7 +1657,7 @@ pub fn verify_refinement(checked: &Checked, refinement: &typed::Refinement) -> V
                             refinement.name, ob.name
                         ),
                     ));
-                } else if v.truncated {
+                } else if !v.paths_complete() {
                     diags.push(fail_diag(
                         ob.span,
                         format!(
@@ -1657,7 +1687,7 @@ pub fn verify_refinement(checked: &Checked, refinement: &typed::Refinement) -> V
                             refinement.name, ob.name
                         ),
                     ));
-                } else if v.truncated {
+                } else if !v.paths_complete() {
                     diags.push(fail_diag(
                         ob.span,
                         format!(
@@ -1748,7 +1778,7 @@ pub fn verify_refinement(checked: &Checked, refinement: &typed::Refinement) -> V
                         ),
                     ));
                 }
-                if stutter_ok && progress_ok && v.truncated {
+                if stutter_ok && progress_ok && !v.paths_complete() {
                     diags.push(fail_diag(
                         ob.span,
                         format!(

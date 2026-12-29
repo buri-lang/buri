@@ -429,3 +429,10 @@ to verify that every exported theorem depends only on Lean's standard axioms
 #print axioms BuriKernel.Verification.VerifyCore.crash_sync_discharges_path_sound
 #print axioms BuriKernel.Verification.VerifyCore.crash_return_durable_ok_sound
 #print axioms BuriKernel.Verification.VerifyCore.crash_summary_may_dirty_unknown_sound
+
+-- Verifier bounded-path, counterexample-validation, and Equal-congruence kernel
+#print axioms BuriKernel.Verification.VerifyCore.bounded_paths_push_truncates_iff
+#print axioms BuriKernel.Verification.VerifyCore.bounded_paths_merge_truncated_sound
+#print axioms BuriKernel.Verification.VerifyCore.bounded_paths_is_complete_iff
+#print axioms BuriKernel.Verification.VerifyCore.counterexample_is_valid_sound
+#print axioms BuriKernel.Verification.VerifyCore.equal_allows_field_congruence_sound

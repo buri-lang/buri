@@ -159,9 +159,13 @@ fn verify_items(
     });
     let mut program = VerifiedProgram::default();
     for (fid, (vf, fn_diags, fn_obligations)) in fn_results.into_iter().flatten() {
+        program.report.obligations.extend(fn_obligations);
+        debug_assert!(
+            program.report.all_diagnostics_represented(&fn_diags),
+            "every emitted verification diagnostic must be represented in VerificationReport"
+        );
         diags.items.extend(fn_diags);
         program.fns.insert(fid, vf);
-        program.report.obligations.extend(fn_obligations);
     }
     let const_results = parallel::map(cids.len(), |i| {
         let &cid = cids.get(i)?;
