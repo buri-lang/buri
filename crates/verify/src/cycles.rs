@@ -555,11 +555,19 @@ impl LemmaCycles {
                     collect_tycons(local.ty, &mut tycons);
                 }
                 let mut contract_callees = CalleeSet::default();
-                for clause in fc.requires.iter().chain(fc.ensures.iter()) {
+                for expr in fc
+                    .requires
+                    .iter()
+                    .chain(fc.ensures.iter())
+                    .chain(fc.on_crash.iter())
+                    .chain(fc.terminates.iter())
+                    .map(|c| &c.expr)
+                    .chain(fc.recurses.iter().map(|r| &r.expr))
+                {
                     collect_callees_with(
                         checked,
                         &trait_methods,
-                        &clause.expr,
+                        expr,
                         &mut contract_callees,
                         &mut tycons,
                     );

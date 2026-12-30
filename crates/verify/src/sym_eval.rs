@@ -17,7 +17,9 @@ use buri_kernel::verify_core::{
 };
 use buri_semantics::compiler::semantics::resolve::Checked;
 use buri_semantics::compiler::semantics::typed::{self, PrimOp};
-use buri_semantics::compiler::semantics::types::{FnId, Prim, TraitId, Ty, TyConId, TyDef, TyKind};
+use buri_semantics::compiler::semantics::types::{
+    FnId, Prim, Tables, TraitId, Ty, TyConId, TyDef, TyKind,
+};
 
 use crate::cert::{Fact, Term};
 use crate::domain::State;
@@ -375,13 +377,37 @@ pub(crate) fn int_prim_range(p: Prim) -> Option<(i128, i128)> {
     Some(verify_core::int_prim_range(kind))
 }
 
-/// True when `ty` contains any first-class function / closure type `TyKind::Fn`.
-fn ty_contains_fn(ty: Ty) -> bool {
+/// True when `ty` (or any transitively referenced struct/enum field) contains
+/// any first-class function / closure type `TyKind::Fn`.
+pub(crate) fn ty_contains_fn(tables: &Tables, ty: Ty) -> bool {
+    let mut seen = HashSet::new();
+    ty_contains_fn_inner(tables, ty, &mut seen)
+}
+
+fn ty_contains_fn_inner(tables: &Tables, ty: Ty, seen: &mut HashSet<TyConId>) -> bool {
     match ty.kind() {
         TyKind::Fn(..) => true,
-        TyKind::Array(elem) => ty_contains_fn(*elem),
-        TyKind::Tuple(elems) => elems.iter().any(|e| ty_contains_fn(*e)),
-        TyKind::Con(_, args) => args.iter().any(|a| ty_contains_fn(*a)),
+        TyKind::Array(elem) => ty_contains_fn_inner(tables, *elem, seen),
+        TyKind::Tuple(elems) => elems.iter().any(|e| ty_contains_fn_inner(tables, *e, seen)),
+        TyKind::Con(con, args) => {
+            if args.iter().any(|a| ty_contains_fn_inner(tables, *a, seen)) {
+                return true;
+            }
+            if !seen.insert(*con) {
+                return false;
+            }
+            match &tables.tycon(*con).def {
+                TyDef::Prim(_) => false,
+                TyDef::Struct { fields, .. } => fields
+                    .iter()
+                    .any(|f| ty_contains_fn_inner(tables, f.ty, seen)),
+                TyDef::Enum { variants } => variants.iter().any(|v| {
+                    v.fields
+                        .iter()
+                        .any(|f| ty_contains_fn_inner(tables, f.ty, seen))
+                }),
+            }
+        }
         TyKind::Var(_)
         | TyKind::Param(_)
         | TyKind::Unit
@@ -403,5 +429,5 @@ pub(crate) fn is_pure_or_alloc_only(checked: &Checked, fid: FnId) -> bool {
     }) && !info
         .params
         .iter()
-        .any(|p| tables.is_effect_carrying(&p.ty, &[]) | ty_contains_fn(p.ty))
+        .any(|p| tables.is_effect_carrying(&p.ty, &[]) | ty_contains_fn(tables, p.ty))
 }

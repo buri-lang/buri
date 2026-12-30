@@ -20,7 +20,7 @@ mod sym_eval;
 
 use std::collections::{HashMap, HashSet};
 
-use buri_diagnostics::diagnostics::{Diagnostics, FileId, Span};
+use buri_diagnostics::diagnostics::{Diagnostic, Diagnostics, FileId, Span};
 use buri_diagnostics::parallel;
 use buri_semantics::compiler::semantics::resolve::Checked;
 use buri_semantics::compiler::semantics::types::{ConstId, FnId};
@@ -73,6 +73,13 @@ impl VerifiedProgram {
     }
 }
 
+/// True when `fid` is a bodyless runtime intrinsic from `core/list` or
+/// `core/str` whose `ensures` contract is enforced by the runtime itself.
+pub(crate) fn is_trusted_bodyless_ensures(checked: &Checked, fid: FnId) -> bool {
+    let m = Some(checked.tables.fn_info(fid).module);
+    [checked.list_module, checked.str_module].contains(&m)
+}
+
 /// Verify every function and module-level constant in `checked` whose
 /// `needs_verify` flag is set, emitting diagnostics in deterministic id order.
 pub fn verify_all(checked: &Checked, diags: &mut Diagnostics) -> VerifiedProgram {
@@ -82,13 +89,27 @@ pub fn verify_all(checked: &Checked, diags: &mut Diagnostics) -> VerifiedProgram
         .filter(|(_, body)| body.needs_verify)
         .map(|(fid, body)| (fid, body.as_ref()))
         .collect();
+    let mut bodyless_ensures: Vec<(
+        FnId,
+        &buri_semantics::compiler::semantics::typed::FnContracts,
+    )> = checked
+        .fn_contracts
+        .iter()
+        .filter(|(fid, fc)| {
+            (!checked.bodies.contains_key(fid))
+                & (!fc.ensures.is_empty())
+                & (!is_trusted_bodyless_ensures(checked, *fid))
+        })
+        .map(|(fid, fc)| (fid, fc.as_ref()))
+        .collect();
+    bodyless_ensures.sort_by_key(|(fid, _)| fid.index());
     let cids: Vec<ConstId> = checked
         .consts
         .keys()
         .filter(|&cid| checked.tables.const_(cid).needs_verify)
         .collect();
     let rids: Vec<usize> = (0..checked.refinements.len()).collect();
-    verify_items(checked, &fids, &cids, &rids, None, diags)
+    verify_items(checked, &fids, &bodyless_ensures, &cids, &rids, None, diags)
 }
 
 /// Verify only functions and constants declared in `files`.
@@ -117,6 +138,21 @@ pub fn verify_files_with_cache(
         })
         .map(|(fid, body)| (fid, body.as_ref()))
         .collect();
+    let mut bodyless_ensures: Vec<(
+        FnId,
+        &buri_semantics::compiler::semantics::typed::FnContracts,
+    )> = checked
+        .fn_contracts
+        .iter()
+        .filter(|(fid, fc)| {
+            (!checked.bodies.contains_key(fid))
+                & (!fc.ensures.is_empty())
+                & (!is_trusted_bodyless_ensures(checked, *fid))
+                && file_set.contains(&checked.tables.fn_info(*fid).span.file)
+        })
+        .map(|(fid, fc)| (fid, fc.as_ref()))
+        .collect();
+    bodyless_ensures.sort_by_key(|(fid, _)| fid.index());
     let cids: Vec<ConstId> = checked
         .consts
         .keys()
@@ -132,12 +168,24 @@ pub fn verify_files_with_cache(
         .filter(|(_, r)| file_set.contains(&r.span.file))
         .map(|(i, _)| i)
         .collect();
-    verify_items(checked, &fids, &cids, &rids, cache, diags)
+    verify_items(
+        checked,
+        &fids,
+        &bodyless_ensures,
+        &cids,
+        &rids,
+        cache,
+        diags,
+    )
 }
 
 fn verify_items(
     checked: &Checked,
     fids: &[(FnId, &buri_semantics::compiler::semantics::typed::Body)],
+    bodyless_ensures: &[(
+        FnId,
+        &buri_semantics::compiler::semantics::typed::FnContracts,
+    )],
     cids: &[ConstId],
     rids: &[usize],
     cache: Option<&cache::VerifyCache>,
@@ -169,6 +217,32 @@ fn verify_items(
         );
         diags.items.extend(fn_diags);
         program.fns.insert(fid, vf);
+    }
+    for &(fid, fc) in bodyless_ensures {
+        let info = checked.tables.fn_info(fid);
+        for (idx, ens) in fc.ensures.iter().enumerate() {
+            let label = ens
+                .name
+                .clone()
+                .unwrap_or_else(|| idx.saturating_add(1).to_string());
+            let mut d = Diagnostic::templated("verification-failed", ens.span);
+            d.bind(
+                "obligation",
+                format!("postcondition of bodyless function `{}`", info.name),
+            );
+            diags.items.push(d);
+            program.report.obligations.push(report::ObligationRecord {
+                item: info.name.clone(),
+                kind: "ensures",
+                label,
+                engine: "native",
+                status: report::ObligationStatus::Refuted,
+                executability: report::Executability::ProofOnly,
+                span: ens.span,
+                counterexample: None,
+                assumptions: Vec::new(),
+            });
+        }
     }
     let const_results = parallel::map(cids.len(), |i| {
         let &cid = cids.get(i)?;
