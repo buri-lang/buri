@@ -102,6 +102,8 @@ import BuriKernel.Verification.PureScalarsSpec
 import BuriKernel.Verification.PureScalarsProofs
 import BuriKernel.Verification.PureMemorySpec
 import BuriKernel.Verification.PureMemoryProofs
+import BuriKernel.Verification.VerifyVcSpec
+import BuriKernel.Verification.VerifyVcProofs
 
 /-!
 # Proof Obligations for `buri-kernel`
