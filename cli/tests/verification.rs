@@ -19702,6 +19702,11 @@ export struct WrappedTupleInv {
         r#"export struct Token {
     export id: Int,
 }
+
+export struct GhostTok {
+    export id: Int,
+    export ghost verified: Bool,
+}
 "#,
     );
     ok.write(
@@ -19740,10 +19745,14 @@ export fn entry(tok: Token, opt: Option<Token>, toks: [Token]): Int;
     );
     ok.write(
         "cmd/app/main.buri",
-        r#"from "//lib/types" import { Token };
+        r#"from "//lib/types" import { GhostTok, Token };
 export fn entry(tok: Token, opt: Option<Token>, toks: [Token]): Int
     requires ({
         let Token { id, .. } = tok;
+        let g = GhostTok { id: tok.id, verified: true };
+        let d = match (g) {
+            GhostTok { id: gid, verified: _ } => gid >= 0,
+        };
         let a = match ((tok, 0)) {
             (t @ Token { id: 1, .. }, _) => t.id > 0,
             _ => true,
@@ -19756,7 +19765,7 @@ export fn entry(tok: Token, opt: Option<Token>, toks: [Token]): Int
             [Token { id: 1, .. }, ..] => true,
             _ => true,
         };
-        id >= 0 && a && b && c
+        id >= 0 && a && b && c && d
     })
 {
     tok.id
