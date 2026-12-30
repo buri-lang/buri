@@ -103,14 +103,14 @@ fn from_js_int_helper(kind: IntKind) -> &'static str {
 
 /// A Buri value, as the `js` file receives it.
 pub fn to_js(c: &Crossing, e: Expr, depth: usize) -> Expr {
-    if c.is_same() {
-        return e;
-    }
     match c {
         Crossing::Same(_) | Crossing::BigInt(_) => e,
         Crossing::Widened(_) => Expr::call(Expr::ident("BigInt"), vec![e]),
         Crossing::Bytes => Expr::call(Expr::member(Expr::ident("Uint8Array"), "from"), vec![e]),
         Crossing::List(inner) => {
+            if inner.is_same() {
+                return Expr::call(Expr::member(e, "slice"), Vec::new());
+            }
             let p = bound(depth);
             let each = to_js(inner, Expr::ident(p.clone()), depth.saturating_add(1));
             let arrow = Expr::Arrow {

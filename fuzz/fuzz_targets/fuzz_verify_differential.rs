@@ -22,9 +22,14 @@ struct FuzzProgram {
     violate_modeq_congruence: bool,
     include_two_case_enum: bool,
     include_three_case_enum: bool,
+    include_rec_enum: bool,
     include_unsigned_fn: bool,
     violate_unsigned_ensures: bool,
     include_literals: bool,
+    include_utf8_literals: bool,
+    include_list_ops: bool,
+    violate_list_ops: bool,
+    check_cache_mutation: bool,
     refinement_mode: RefinementMode,
     ensures_mode: EnsuresMode,
     x0: i8,
@@ -72,6 +77,7 @@ enum Op {
     TupleDestruct(i8),
     TwoCaseMatch(u8),
     ThreeCaseMatch(u8),
+    RecEnumMatch(u8),
     SpotField(i8),
 }
 
@@ -169,11 +175,38 @@ fn render_program(p: &FuzzProgram) -> RenderedProgram {
         src.push_str("derive Equal for ThreeCase;\n\n");
     }
 
-    // 4. Str, Char, Float literals
+    let has_rec_enum = p.include_rec_enum
+        || p.ops
+            .iter()
+            .take(6)
+            .any(|op| matches!(op, Op::RecEnumMatch(_)));
+    if has_rec_enum {
+        src.push_str("export enum RecPair {\n    Empty,\n    P { a: Int, b: Int },\n}\n");
+        src.push_str("derive Equal for RecPair;\n\n");
+    }
+
+    // 4. Str, Char, Float literals (including non-ASCII UTF-8 with `.length()`)
     if p.include_literals {
         src.push_str("export fn litStr(): Str { \"buri\" }\n");
         src.push_str("export fn litChar(): Char { 'b' }\n");
         src.push_str("export fn litFloat(): Float { 3.5 }\n\n");
+    }
+    if p.include_utf8_literals {
+        src.push_str(
+            "export fn utf8StrLens(): Int\n    ensures (return >= 0)\n{\n    \"é\".length() + \"🚀\".length()\n}\n\n",
+        );
+    }
+    if p.include_list_ops {
+        if p.violate_list_ops {
+            src.push_str(
+                "export fn listIndexGet(xs: [Int], i: Int): Int\n    requires (0 <= i && i < xs.length())\n    ensures (return < 0)\n{\n    let a = match (xs[i]) {\n        .Some(_) => 1,\n        .None => 0,\n    };\n    let b = match (xs.get(i)) {\n        .Some(_) => 1,\n        .None => 0,\n    };\n    a + b\n}\n\n",
+            );
+            has_concrete_violation = true;
+        } else {
+            src.push_str(
+                "export fn listIndexGet(xs: [Int], i: Int): Int\n    requires (0 <= i && i < xs.length())\n    ensures (return >= 0)\n{\n    let a = match (xs[i]) {\n        .Some(_) => 1,\n        .None => 0,\n    };\n    let b = match (xs.get(i)) {\n        .Some(_) => 1,\n        .None => 0,\n    };\n    a + b\n}\n\n",
+            );
+        }
     }
 
     // 5. Unsigned U64 arithmetic & bitwise ops
@@ -307,6 +340,41 @@ fn render_program(p: &FuzzProgram) -> RenderedProgram {
                     body,
                     "    let {next_var}: Int = match ({ev}) {{\n        .Zero => 0,\n        .One(v) => v + 2,\n        .Pair(a, b) => a + b,\n    }};"
                 );
+            }
+            Op::RecEnumMatch(tag) => {
+                let ev = format!("rp{idx}");
+                match tag % 3 {
+                    0 => {
+                        let _ = writeln!(body, "    let {ev}: RecPair = .Empty;");
+                        cur_val = 0;
+                        let _ = writeln!(
+                            body,
+                            "    let {next_var}: Int = match ({ev}) {{\n        .Empty => 0,\n        .P {{ b, a }} => a + b,\n    }};"
+                        );
+                    }
+                    1 => {
+                        let _ = writeln!(
+                            body,
+                            "    let {ev}: RecPair = .P {{ a: {cur_var}, b: ret }};"
+                        );
+                        cur_val += ret0;
+                        let _ = writeln!(
+                            body,
+                            "    let {next_var}: Int = match ({ev}) {{\n        .Empty => 0,\n        .P {{ b, a }} => a + b,\n    }};"
+                        );
+                    }
+                    _ => {
+                        let _ = writeln!(
+                            body,
+                            "    let {ev}: RecPair = .P {{ a: {cur_var}, b: {cur_var} }};"
+                        );
+                        cur_val += 3;
+                        let _ = writeln!(
+                            body,
+                            "    let {next_var}: Int = match ({ev}) {{\n        .Empty => 0,\n        .P {{ b, .. }} => b + 3,\n    }};"
+                        );
+                    }
+                }
             }
             Op::SpotField(k) => {
                 let k = clamp_i64(k);
@@ -476,6 +544,62 @@ fuzz_target!(|program: FuzzProgram| {
     let cached_vp =
         verify::verify_files_with_cache(&analysis.checked, &files, Some(&cache), &mut cached_diags);
     let cached_json = cached_vp.report.to_json(resolve_span);
+
+    // Cache-mutation parity: edit `derive Equal for Spot;` to a custom `impl Equal`
+    // and verify the warm cache agrees with a fresh uncached run.
+    if program.check_cache_mutation && rendered.source.contains("derive Equal for Spot;") {
+        let mutated_src = rendered.source.replacen(
+            "derive Equal for Spot;",
+            "impl Equal for Spot {\n    fn equal(self, other: Self): Bool {\n        self.tag == other.tag\n    }\n}",
+            1,
+        );
+        let mut mut_map = SourceMap::new();
+        let mut_analysis = driver::analyze_snippet(&mut mut_map, "main", &mutated_src, Role::Entry);
+        assert!(
+            !mut_analysis.diagnostics.has_errors(),
+            "cache-mutation program was ill-typed:\n{mutated_src}\nerrors: {:?}",
+            mut_analysis.diagnostics.items,
+        );
+        let mut_files: Vec<FileId> = mut_analysis
+            .loaded
+            .modules
+            .iter()
+            .filter(|m| !matches!(m.role, Role::Std | Role::Platform))
+            .map(|m| m.file)
+            .collect();
+        let mut_resolve_span = |span: buri::diagnostics::Span| {
+            let file = mut_map.get(span.file);
+            let (line, col) = file.line_col(span.start);
+            (file.name.clone(), line, col)
+        };
+        let mut mut_cached_diags = Diagnostics::new();
+        let mut_cached_vp = verify::verify_files_with_cache(
+            &mut_analysis.checked,
+            &mut_files,
+            Some(&cache),
+            &mut mut_cached_diags,
+        );
+        let mut_cached_json = mut_cached_vp.report.to_json(mut_resolve_span);
+
+        let mut mut_fresh_diags = Diagnostics::new();
+        let mut_fresh_vp = verify::verify_files_with_cache(
+            &mut_analysis.checked,
+            &mut_files,
+            None,
+            &mut mut_fresh_diags,
+        );
+        let mut_fresh_json = mut_fresh_vp.report.to_json(mut_resolve_span);
+
+        assert_eq!(
+            mut_fresh_json, mut_cached_json,
+            "cache-mutation parity diverged between fresh and warm cache:\n--- mutated ---\n{mutated_src}\n--- fresh ---\n{mut_fresh_json}\n--- cached ---\n{mut_cached_json}"
+        );
+        assert_eq!(
+            mut_fresh_diags.has_errors(),
+            mut_cached_diags.has_errors(),
+            "cache-mutation error status diverged:\n{mutated_src}"
+        );
+    }
 
     let _ = std::fs::remove_dir_all(&cache_dir);
 
