@@ -7448,6 +7448,10 @@ pub fn verify_fn(
         let _ = v.verify_expr(&body.expr, &mut subst, &mut ps);
     }
     v.finalize_verified_spans();
+    if v.diags.is_empty() && v.active_transitions.is_empty() && v.nested_map_transitions.is_empty()
+    {
+        v.out.vc_certified = crate::vc_bridge::certify_fn(checked, fid, body, &v.out);
+    }
 
     let fn_assumptions: Vec<String> = v.assumptions.iter().cloned().collect();
     let mut obligations = Vec::new();

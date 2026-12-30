@@ -18376,3 +18376,395 @@ export fn run(host: ApiHost, x: Int, c: Counter): Counter {
         String::from_utf8_lossy(&out_rel.stderr),
     );
 }
+
+#[test]
+fn verify_vc_kernel_bridge_e2e_coverage() {
+    assert_lib_verifies(
+        "vc-bridge-e2e",
+        r#"
+export fn shadow_and_copy(xs: [Int], i: Int): Int
+    requires (i >= 0 && i < xs.length())
+{
+    let x = 1;
+    let x = x;
+    let x = 2;
+    let ys = xs;
+    let a = ys.at(i);
+    let b = a;
+    let c = i;
+    let _ = x < c;
+    b
+}
+
+export fn eq_lt_orientations(a: Int, b: Int, c: Int): Int
+    requires (a == b && b < c)
+    ensures (a < c)
+{
+    a
+}
+
+export fn eq_lt_rev_lhs(a: Int, b: Int, c: Int): Int
+    requires (b == a && b < c)
+    ensures (a < c)
+{
+    a
+}
+
+export fn eq_lt_rhs(a: Int, c: Int, d: Int): Int
+    requires (c == d && a < d)
+    ensures (a < c)
+{
+    a
+}
+
+export fn eq_lt_rev_rhs(a: Int, c: Int, d: Int): Int
+    requires (d == c && a < d)
+    ensures (a < c)
+{
+    a
+}
+
+export fn eq_ne_const_both(x: U8, a: U8, b: U8): U8
+    requires (a == b && b != 0)
+{
+    x / a
+}
+
+export fn eq_ne_const_rev(x: U8, a: U8, b: U8): U8
+    requires (b == a && b != 0)
+{
+    x / a
+}
+
+export fn eq_sym_and_const(a: Int, b: Int): Int
+    requires (a == b)
+    ensures (b == a)
+{
+    a
+}
+
+export fn eq_two_consts(a: Int, b: Int): Int
+    requires (a == 5 && b == 5)
+    ensures (a == b)
+{
+    a
+}
+
+export fn le_all_paths(a: Int, b: Int, c: Int, d: Int): Int
+    requires (a <= b && b == c && d == c && a <= 5 && d >= 5)
+    ensures (a <= b && b <= c && c <= d && a <= d)
+{
+    a
+}
+
+export fn le_via_lt(a: Int, b: Int): Int
+    requires (a < b)
+    ensures (a <= b)
+{
+    a
+}
+
+export fn diff_le_lt_and_le(a: Int, b: Int): Int
+    requires (a - b <= -1)
+    ensures (a < b)
+{
+    a
+}
+
+export fn diff_le_zero_implies_le(a: Int, b: Int): Int
+    requires (a - b <= 0)
+    ensures (a <= b)
+{
+    a
+}
+
+export fn le_implies_diff_le_zero(a: Int, b: Int): Int
+    requires (a <= b)
+    ensures (a - b <= 0)
+{
+    a
+}
+
+export fn diff_le_scan_and_bounds(a: Int, b: Int, c: Int, d: Int): Int
+    requires (a <= 10 && b >= 0 && a - b <= 5 && c - d <= 8 && a - b >= 0)
+    ensures (a - b <= 6 && c - d <= 10 && a - a <= 0 && b - a <= 0)
+{
+    a
+}
+
+export fn diff_le_via_bounds_and_lt(a: Int, b: Int, c: Int, d: Int): Int
+    requires (a <= 10 && b >= 5 && c < d)
+    ensures (a - b <= 5 && c - d <= -1)
+{
+    a
+}
+
+export fn diff_le_i128_overflow(a: I128, b: I128): I128
+    requires (a - b <= 5)
+    ensures (a - b <= 10)
+{
+    a
+}
+
+export fn diff_le_non_var_fallback(a: Int, b: Int): Int
+    requires (10 - a <= 5 && a - 10 <= 5 && a - b <= a && a >= 0)
+    ensures (return >= 0)
+{
+    a
+}
+
+export fn unbounded_list_at_index_fail(xs: [Int], i: Int): Int
+    requires (i >= 0 && i < xs.length() && forall (k: Int) (0 <= k && k < xs.length() => xs.at(k) >= 0 && xs.at(k) < xs.length()))
+{
+    let a = xs.at(i);
+    let _ = -a;
+    xs.at(a)
+}
+
+export fn unbounded_list_at_ops(xs: [Int], i: Int, y: Int): Int
+    requires (i >= 0 && i < xs.length() && forall (k: Int) (0 <= k && k < xs.length() => xs.at(k) >= 0))
+    ensures (return >= 0)
+{
+    let a = xs.at(i);
+    let a2 = a;
+    if (a < y) {
+        if (y < a) {
+            a
+        } else {
+            if (a <= y) {
+                if (a == y) {
+                    a
+                } else {
+                    if (a != 0) {
+                        let _ = 10 / a2;
+                        a
+                    } else {
+                        a
+                    }
+                }
+            } else {
+                a
+            }
+        }
+    } else {
+        a
+    }
+}
+
+export fn unbounded_diff_le(xs: [Int], i: Int, b: Int): Int
+    requires (i >= 0 && i < xs.length() && b >= 0 && forall (k: Int) (0 <= k && k < xs.length() => xs.at(k) <= 5))
+    ensures (return - b <= 5)
+{
+    xs.at(i)
+}
+
+export fn contradiction_paths(xs: [Int], x: I8, y: I8): I8 {
+    if (x > 10) {
+        if (x < 5) {
+            let z = x + 1;
+            let n = -x;
+            let _ = z / n;
+            let _ = xs.at(0);
+            z
+        } else {
+            0
+        }
+    } else {
+        if (x == 0) {
+            if (x != 0) {
+                1
+            } else {
+                0
+            }
+        } else {
+            if (x == 1) {
+                if (x != 0) {
+                    1
+                } else {
+                    0
+                }
+            } else {
+                if (x >= 10) {
+                    if (y <= 5) {
+                        if (x < y) {
+                            1
+                        } else {
+                            if (x <= y) {
+                                2
+                            } else {
+                                if (x == y) {
+                                    3
+                                } else {
+                                    0
+                                }
+                            }
+                        }
+                    } else {
+                        0
+                    }
+                } else {
+                    if (x <= 5) {
+                        if (y >= 10) {
+                            if (x == y) {
+                                4
+                            } else {
+                                0
+                            }
+                        } else {
+                            0
+                        }
+                    } else {
+                        0
+                    }
+                }
+            }
+        }
+    }
+}
+
+export fn neg_variants(x: I8, a: I8, b: I8, c: I8): I8
+    requires (a == b && b == c && c > -128)
+{
+    let _ = -x;
+    let _ = -c;
+    -a
+}
+
+export fn div_and_arith_variants(x: I8, d: I8, ua: U8, u1: U8, u2: U8, u3: U8, s1: I8, s2: I8, s3: I8): I8
+    requires (d < -1 && u1 == u2 && u2 == u3 && u3 != 0 && s1 == s2 && s2 == s3 && s3 >= 0 && s3 <= 10)
+{
+    let _ = x / d;
+    let _ = ua / u1;
+    s1 + 1
+}
+
+export fn div_unbounded_operands(ua: U8, ub: U8): U8 {
+    let sum = ua + ub;
+    let q = sum / 2;
+    if (sum != 0) {
+        2 / sum
+    } else {
+        q
+    }
+}
+
+export fn branch_ne_variants(x: Int, y: Int): Int {
+    if (x != 0) {
+        if (0 != x) {
+            if (x != y) {
+                1
+            } else {
+                2
+            }
+        } else {
+            3
+        }
+    } else {
+        0
+    }
+}
+
+export fn deep_branch_fuel(x: Int): Int
+    ensures (return >= 0)
+{
+    if (x > 0) {
+        if (x > 1) {
+            if (x > 2) {
+                if (x > 3) {
+                    if (x > 4) {
+                        if (x > 5) {
+                            if (x > 6) {
+                                if (x > 7) {
+                                    if (x > 8) {
+                                        if (x > 9) {
+                                            if (x > 10) {
+                                                if (x > 11) {
+                                                    if (x > 12) {
+                                                        if (x > 13) {
+                                                            if (x > 14) {
+                                                                if (x > 15) {
+                                                                    if (x > 16) {
+                                                                        17
+                                                                    } else { 16 }
+                                                                } else { 15 }
+                                                            } else { 14 }
+                                                        } else { 13 }
+                                                    } else { 12 }
+                                                } else { 11 }
+                                            } else { 10 }
+                                        } else { 9 }
+                                    } else { 8 }
+                                } else { 7 }
+                            } else { 6 }
+                        } else { 5 }
+                    } else { 4 }
+                } else { 3 }
+            } else { 2 }
+        } else { 1 }
+    } else { 0 }
+}
+
+export fn then_fails_vc_check(x: I8, a: I8, b: I8, c: I8): I8
+    requires (a == b && b == c && c >= 0 && c <= 10)
+{
+    if (x > 0) {
+        a + 1
+    } else {
+        0
+    }
+}
+
+export fn unbounded_lt_check(xs: [Int], i: Int, y: Int): Int
+    requires (i >= 0 && i < xs.length() && forall (k: Int) (0 <= k && k < xs.length() => xs.at(k) >= 0))
+    ensures (return >= 0)
+{
+    let a = xs.at(i);
+    if (a < y) {
+        a
+    } else {
+        a
+    }
+}
+
+export fn unbounded_le_check(xs: [Int], i: Int, y: Int): Int
+    requires (i >= 0 && i < xs.length())
+{
+    let a = xs.at(i);
+    if (a <= y) {
+        a
+    } else {
+        a
+    }
+}
+
+export fn unbounded_div_eq(xs: [Int], i: Int): Int
+    requires (i >= 0 && i < xs.length())
+{
+    let a = xs.at(i);
+    let a2 = a;
+    if (a != 0) {
+        10 / a2
+    } else {
+        0
+    }
+}
+
+export fn div_unbounded_rhs(ua: U8, ub: U8): U8
+    requires (ua >= 1)
+{
+    let sum = ua + ub;
+    2 / sum
+}
+
+export fn width_checks(a: I16, b: I32, c: U16, d: U32, e: U64): U64
+    requires (a >= 0 && a <= 10 && b >= 0 && b <= 10 && c <= 10 && d <= 10 && e <= 10)
+{
+    let _ = a + 1;
+    let _ = b * 2;
+    let _ = c + 1;
+    let _ = d % 3;
+    e + 1
+}
+"#,
+    );
+}
