@@ -4079,6 +4079,7 @@ async function $host_HostNetwork_fetch(self, request) {
 // A Fetch `Request`, as `platform/effect`'s: `[method, url, headers, body,
 // timeoutMillis]`. A request the platform handed over carries no timeout.
 async function $crossRequestIn(request) {
+  if (!request || typeof request !== "object") $abort("expected Request");
   const method = $HTTP_METHOD.indexOf(request.method);
   const headers = [];
   for (const [name, value] of request.headers) headers.push([name, value]);
@@ -4097,6 +4098,7 @@ function $crossRequestOut(r) {
 
 // A Fetch `Response`, as `platform/effect`'s: `[status, headers, body]`.
 async function $crossResponseIn(response) {
+  if (!response || typeof response !== "object") $abort("expected Response");
   const octets = new Uint8Array(await response.arrayBuffer());
   return [BigInt(response.status), $httpResponseHeaders(response), Array.from(octets)];
 }
@@ -4223,6 +4225,53 @@ function $crossBytes(v) {
     }
   }
   return out;
+}
+
+// Primitives that share a JavaScript representation still require runtime
+// type (and for `F32`, binary32 precision) validation on entry from JS.
+function $crossBool(v) {
+  if (typeof v !== "boolean") $abort("expected Bool");
+  return v;
+}
+
+function $crossStr(v) {
+  if (typeof v !== "string") $abort("expected Str");
+  return v;
+}
+
+function $crossF64(v) {
+  if (typeof v !== "number") $abort("expected F64");
+  return v;
+}
+
+function $crossF32(v) {
+  if (typeof v !== "number" || (!Number.isNaN(v) && Math.fround(v) !== v)) {
+    $abort("expected F32");
+  }
+  return v;
+}
+
+// `[T]` arriving from JS: must be a genuine `Array` and is always copied into a
+// fresh array with every element validated.
+function $crossList(v, fn) {
+  if (!Array.isArray(v)) $abort("expected Array");
+  const out = new Array(v.length);
+  for (let i = 0; i < v.length; i++) out[i] = fn(v[i]);
+  return out;
+}
+
+// `(T0, ..., Tn-1)` arriving from JS: must be a genuine `Array` of exact length `n`.
+function $crossTuple(v, n) {
+  if (!Array.isArray(v) || v.length !== n) $abort(`expected ${n}-element tuple Array`);
+  return v;
+}
+
+// A struct record arriving from JS: must be a non-null, non-array object.
+function $crossObj(v) {
+  if (v === null || typeof v !== "object" || Array.isArray(v)) {
+    $abort("expected plain object");
+  }
+  return v;
 }
 
 function $host_HostClock_nowMilliseconds(self) {

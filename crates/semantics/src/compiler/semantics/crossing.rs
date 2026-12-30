@@ -26,12 +26,24 @@
 
 use crate::compiler::semantics::types::{substitute, Prim, Tables, Ty, TyConId, TyDef, TyKind};
 
+/// Primitive types whose JavaScript representation matches Buri's (`boolean`,
+/// `string`, `number`) so `to_js` needs no conversion, while `from_js` still
+/// validates type (and precision for `F32`) at runtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SameKind {
+    Bool,
+    Str,
+    F32,
+    F64,
+}
+
 /// How one value crosses.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Crossing {
-    /// The same value on both sides with no width validation needed: `Str`,
-    /// `Bool`, and the floats.
-    Same,
+    /// The same representation on both sides (`Bool`, `Str`, `F32`, `F64`):
+    /// passes out unchanged and validates type/precision on entry from
+    /// JavaScript.
+    Same(SameKind),
     /// An integer already held as a `bigint` on both sides (`I64`, `U64`,
     /// `I128`, `U128`): passes out unchanged and validates type + width on
     /// entry from JavaScript.
@@ -60,10 +72,10 @@ pub enum Crossing {
 
 impl Crossing {
     /// Whether the value is the same on both sides all the way down, so no
-    /// conversion is written.
+    /// conversion is written when leaving Buri for JavaScript.
     pub fn is_same(&self) -> bool {
         match self {
-            Crossing::Same => true,
+            Crossing::Same(_) => true,
             // An absent value may arrive as `null`, so an `Option` always converts.
             Crossing::List(e) => e.is_same(),
             Crossing::Tuple(items) => items.iter().all(Crossing::is_same),
@@ -109,7 +121,7 @@ fn classify_in(
     match ty.kind() {
         TyKind::Unit => Ok(Crossing::Unit),
         // Already reported where it was written.
-        TyKind::Error => Ok(Crossing::Same),
+        TyKind::Error => Ok(Crossing::Unit),
         TyKind::Tuple(items) => items
             .iter()
             .map(|t| classify_in(tables, known, t, false, open))
@@ -162,7 +174,22 @@ fn classify_in(
                         Some(buri_kernel::crossing::PrimCrossing::Same),
                         buri_kernel::cert::PrimType::Int(k),
                     ) => Ok(Crossing::BigInt(k)),
-                    (Some(buri_kernel::crossing::PrimCrossing::Same), _) => Ok(Crossing::Same),
+                    (
+                        Some(buri_kernel::crossing::PrimCrossing::Same),
+                        buri_kernel::cert::PrimType::Boolean,
+                    ) => Ok(Crossing::Same(SameKind::Bool)),
+                    (
+                        Some(buri_kernel::crossing::PrimCrossing::Same),
+                        buri_kernel::cert::PrimType::Str,
+                    ) => Ok(Crossing::Same(SameKind::Str)),
+                    (
+                        Some(buri_kernel::crossing::PrimCrossing::Same),
+                        buri_kernel::cert::PrimType::F32,
+                    ) => Ok(Crossing::Same(SameKind::F32)),
+                    (
+                        Some(buri_kernel::crossing::PrimCrossing::Same),
+                        buri_kernel::cert::PrimType::F64,
+                    ) => Ok(Crossing::Same(SameKind::F64)),
                     (
                         Some(buri_kernel::crossing::PrimCrossing::Widened),
                         buri_kernel::cert::PrimType::Int(k),

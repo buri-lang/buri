@@ -17258,3 +17258,213 @@ console.log("ok");
     );
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "ok");
 }
+
+#[test]
+fn verify_audit_r4_d2_js_crossing_same_and_containers_validated() {
+    // R4-D2: JS crossing (`from_js`) must validate `Crossing::Same` (`Bool`,
+    // `Str`, `F32`, `F64`) and containers (`[T]`, tuples, structs, `Option`)
+    // at runtime with `$abort` instead of short-circuiting on `is_same()` or
+    // trusting JS shapes.
+    let s = Scratch::new("audit-r4-d2-js-crossing-same");
+    s.write(
+        "lib/types/BUILD.buri",
+        "library {\n    visibility: [\"//visibility:public\"]\n}\n",
+    );
+    s.write(
+        "lib/types/lib.buri",
+        r#"export struct Item {
+    export label: Str,
+    export flag: Bool,
+}
+"#,
+    );
+    s.write(
+        "platform/api/BUILD.buri",
+        r#"platform {
+    dependencies: ["//lib/types"]
+
+    entry {
+        name: "api"
+        backend: JS
+        js: "api.mjs"
+        handlers: [
+            "checkBool", "echoStr", "echoF32", "echoF64",
+            "firstStr", "echoPair", "echoSameTuple", "echoItem", "echoOptBool"
+        ]
+    }
+}
+"#,
+    );
+    s.write(
+        "platform/api/platform.buri",
+        r#"from "//lib/types" import { Item };
+
+export fn checkBool(b: Bool): Int;
+export fn echoStr(s: Str): Str;
+export fn echoF32(x: F32): F32;
+export fn echoF64(x: F64): F64;
+export fn firstStr(xs: [Str]): Str;
+export fn echoPair(p: (Int, Int)): (Int, Int);
+export fn echoSameTuple(t: (Str, Bool)): (Str, Bool);
+export fn echoItem(it: Item): Item;
+export fn echoOptBool(o: Option<Bool>): Option<Bool>;
+"#,
+    );
+    s.write(
+        "platform/api/api.mjs",
+        r#"import {
+    checkBool, echoStr, echoF32, echoF64,
+    firstStr, echoPair, echoSameTuple, echoItem, echoOptBool,
+} from "buri:program";
+
+export default {
+    checkBool, echoStr, echoF32, echoF64,
+    firstStr, echoPair, echoSameTuple, echoItem, echoOptBool,
+};
+"#,
+    );
+    s.write(
+        "cmd/app/BUILD.buri",
+        r#"binary {
+    dependencies: ["//lib/types", "//platform/api"]
+    outputs: [
+        { platform: "//platform/api" },
+    ]
+}
+"#,
+    );
+    s.write(
+        "cmd/app/main.buri",
+        r#"from "//lib/types" import { Item };
+
+export fn checkBool(b: Bool): Int
+    ensures (return == 1)
+{
+    if (b == true || b == false) {
+        1
+    } else {
+        0
+    }
+}
+
+export fn echoStr(s: Str): Str { s }
+export fn echoF32(x: F32): F32 { x }
+export fn echoF64(x: F64): F64 { x }
+
+export fn firstStr(xs: [Str]): Str
+    requires (xs.length() > 0)
+{
+    xs.at(0)
+}
+
+export fn echoPair(p: (Int, Int)): (Int, Int) { p }
+export fn echoSameTuple(t: (Str, Bool)): (Str, Bool) { t }
+export fn echoItem(it: Item): Item { it }
+export fn echoOptBool(o: Option<Bool>): Option<Bool> { o }
+"#,
+    );
+
+    let build = s.buri(&["build", "--release", "//cmd/app"]);
+    assert!(
+        build.status.success(),
+        "expected release JS build to succeed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr),
+    );
+
+    s.write(
+        "drive.mjs",
+        r#"import api from "./.buri/out/platform/api/cmd/app/api.mjs";
+
+async function expectTrap(label, fn) {
+    let threw = false;
+    try {
+        await fn();
+    } catch (e) {
+        threw = true;
+        if (!e || e.$buri !== true) {
+            throw new Error(`${label}: expected Buri abort, got ${e}`);
+        }
+    }
+    if (!threw) {
+        throw new Error(`${label}: expected trap, but succeeded`);
+    }
+}
+
+// Valid values succeed cleanly.
+if (await api.checkBool(true) !== 1n || await api.checkBool(false) !== 1n) {
+    throw new Error("checkBool valid failed");
+}
+if (await api.echoStr("hello") !== "hello") {
+    throw new Error("echoStr valid failed");
+}
+if (await api.echoF32(Math.fround(1.5)) !== Math.fround(1.5)) {
+    throw new Error("echoF32 valid failed");
+}
+if (!Number.isNaN(await api.echoF32(NaN))) {
+    throw new Error("echoF32 NaN failed");
+}
+if (await api.echoF64(0.1) !== 0.1) {
+    throw new Error("echoF64 valid failed");
+}
+if (await api.firstStr(["alpha", "beta"]) !== "alpha") {
+    throw new Error("firstStr valid failed");
+}
+const pair = await api.echoPair([1n, 2n]);
+if (!Array.isArray(pair) || pair.length !== 2 || pair[0] !== 1n || pair[1] !== 2n) {
+    throw new Error("echoPair valid failed");
+}
+const sameTuple = await api.echoSameTuple(["hi", true]);
+if (!Array.isArray(sameTuple) || sameTuple.length !== 2 || sameTuple[0] !== "hi" || sameTuple[1] !== true) {
+    throw new Error("echoSameTuple valid failed");
+}
+const item = await api.echoItem({ label: "ok", flag: false });
+if (item.label !== "ok" || item.flag !== false) {
+    throw new Error("echoItem valid failed");
+}
+if (await api.echoOptBool(null) !== undefined || await api.echoOptBool(undefined) !== undefined || await api.echoOptBool(true) !== true) {
+    throw new Error("echoOptBool valid failed");
+}
+
+// Invalid values must trap with `$abort` (`e.$buri === true`).
+await expectTrap("Bool number", () => api.checkBool(42));
+await expectTrap("Bool string", () => api.checkBool("true"));
+await expectTrap("Str number", () => api.echoStr(123));
+await expectTrap("Str null", () => api.echoStr(null));
+await expectTrap("F64 string", () => api.echoF64("abc"));
+await expectTrap("F64 bigint", () => api.echoF64(1n));
+await expectTrap("F32 non-f32", () => api.echoF32(0.1));
+await expectTrap("F32 overflow", () => api.echoF32(1e300));
+await expectTrap("F32 string", () => api.echoF32("1.5"));
+await expectTrap("List array-like", () => api.firstStr({ length: 1 }));
+await expectTrap("List wrong elem", () => api.firstStr([123]));
+await expectTrap("List sparse hole", () => api.firstStr(new Array(1)));
+await expectTrap("List null", () => api.firstStr(null));
+await expectTrap("Tuple short", () => api.echoPair([1n]));
+await expectTrap("Tuple long", () => api.echoPair([1n, 2n, 3n]));
+await expectTrap("Tuple array-like", () => api.echoPair({ length: 2, 0: 1n, 1: 2n }));
+await expectTrap("SameTuple short", () => api.echoSameTuple(["hi"]));
+await expectTrap("SameTuple bad elem", () => api.echoSameTuple(["hi", 42]));
+await expectTrap("Record null", () => api.echoItem(null));
+await expectTrap("Record array", () => api.echoItem(["ok", true]));
+await expectTrap("Record missing field", () => api.echoItem({ label: "ok" }));
+await expectTrap("Record bad field", () => api.echoItem({ label: 123, flag: true }));
+await expectTrap("Option bad inner", () => api.echoOptBool(42));
+
+console.log("ok");
+"#,
+    );
+
+    let run = Command::new("node")
+        .arg("drive.mjs")
+        .current_dir(&s.root)
+        .output()
+        .expect("run node drive.mjs");
+    assert!(
+        run.status.success(),
+        "js crossing Same/container validation driver failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "ok");
+}
