@@ -453,3 +453,12 @@ to verify that every exported theorem depends only on Lean's standard axioms
 #print axioms BuriKernel.Verification.VerifyCore.contract_edge_is_unverified_sound
 #print axioms BuriKernel.Verification.VerifyCore.struct_has_structural_eq_sound
 #print axioms BuriKernel.Verification.VerifyCore.call_trait_is_trap_free_sound
+
+-- Core IR operational semantics & VC certificate checker kernel (Option 2A)
+#print axioms BuriKernel.Verification.VerifyVc.vc_fact_holds_from_sound
+#print axioms BuriKernel.Verification.VerifyVc.vc_check_div_safe_sound
+#print axioms BuriKernel.Verification.VerifyVc.vc_check_arith_no_overflow_sound
+#print axioms BuriKernel.Verification.VerifyVc.vc_check_bounds_safe_sound
+#print axioms BuriKernel.Verification.VerifyVc.vc_check_neg_no_overflow_sound
+#print axioms BuriKernel.Verification.VerifyVc.vc_step_op_sound
+#print axioms BuriKernel.Verification.VerifyVc.vc_check_program_sound
