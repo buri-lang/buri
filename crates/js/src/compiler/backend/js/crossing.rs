@@ -10,7 +10,7 @@
 use crate::compiler::backend::js::generate::Gen;
 use crate::compiler::backend::js::javascript::{BinOp, Expr, Stmt, UnOp, VarKind, F64};
 use crate::compiler::middle::monomorphize::{Func, Program};
-use crate::compiler::semantics::crossing::{classify, Crossing, Known};
+use crate::compiler::semantics::crossing::{classify, Crossing, Known, SameKind};
 use crate::compiler::semantics::types::{Tables, Ty};
 use buri_kernel::cert::IntKind;
 
@@ -74,6 +74,17 @@ fn applied(e: Expr, depth: usize, waits: bool, body: impl FnOnce(Expr) -> Expr) 
     }
 }
 
+/// The runtime validation helper for a primitive with the same JS
+/// representation arriving from JavaScript.
+fn from_js_same_helper(kind: SameKind) -> &'static str {
+    match kind {
+        SameKind::Bool => "$crossBool",
+        SameKind::Str => "$crossStr",
+        SameKind::F32 => "$crossF32",
+        SameKind::F64 => "$crossF64",
+    }
+}
+
 /// The runtime validation helper for an integer arriving from JavaScript.
 fn from_js_int_helper(kind: IntKind) -> &'static str {
     match kind {
@@ -96,7 +107,7 @@ pub fn to_js(c: &Crossing, e: Expr, depth: usize) -> Expr {
         return e;
     }
     match c {
-        Crossing::Same | Crossing::BigInt(_) => e,
+        Crossing::Same(_) | Crossing::BigInt(_) => e,
         Crossing::Widened(_) => Expr::call(Expr::ident("BigInt"), vec![e]),
         Crossing::Bytes => Expr::call(Expr::member(Expr::ident("Uint8Array"), "from"), vec![e]),
         Crossing::List(inner) => {
@@ -160,12 +171,9 @@ pub fn to_js(c: &Crossing, e: Expr, depth: usize) -> Expr {
 /// A value the `js` file handed back, as a Buri value. `Result` is answered
 /// by [`answer_from_js`], since it crosses only as a whole answer.
 pub fn from_js(c: &Crossing, e: Expr, depth: usize) -> Expr {
-    if c.is_same() {
-        return e;
-    }
     let next = depth.saturating_add(1);
     match c {
-        Crossing::Same => e,
+        Crossing::Same(kind) => Expr::call(Expr::ident(from_js_same_helper(*kind)), vec![e]),
         Crossing::BigInt(kind) | Crossing::Widened(kind) => {
             Expr::call(Expr::ident(from_js_int_helper(*kind)), vec![e])
         }
@@ -179,7 +187,7 @@ pub fn from_js(c: &Crossing, e: Expr, depth: usize) -> Expr {
                 body: Box::new(each),
                 is_async: waits,
             };
-            let mapped = Expr::call(Expr::member(Expr::ident("Array"), "from"), vec![e, arrow]);
+            let mapped = Expr::call(Expr::ident("$crossList"), vec![e, arrow]);
             if waits {
                 let all = Expr::call(Expr::member(Expr::ident("Promise"), "all"), vec![mapped]);
                 Expr::Await(Box::new(all))
@@ -187,17 +195,23 @@ pub fn from_js(c: &Crossing, e: Expr, depth: usize) -> Expr {
                 mapped
             }
         }
-        Crossing::Tuple(items) => applied(e, depth, c.waits(), |t| {
-            Expr::Array(
-                items
-                    .iter()
-                    .enumerate()
-                    .map(|(i, c)| {
-                        from_js(c, Expr::index(t.clone(), Expr::Num(F64(i as f64))), next)
-                    })
-                    .collect(),
-            )
-        }),
+        Crossing::Tuple(items) => {
+            let checked = Expr::call(
+                Expr::ident("$crossTuple"),
+                vec![e, Expr::Num(F64(items.len() as f64))],
+            );
+            applied(checked, depth, c.waits(), |t| {
+                Expr::Array(
+                    items
+                        .iter()
+                        .enumerate()
+                        .map(|(i, c)| {
+                            from_js(c, Expr::index(t.clone(), Expr::Num(F64(i as f64))), next)
+                        })
+                        .collect(),
+                )
+            })
+        }
         Crossing::Optional(inner) => applied(e, depth, c.waits(), |v| {
             let absent = Expr::bin(
                 BinOp::Or,
@@ -213,14 +227,17 @@ pub fn from_js(c: &Crossing, e: Expr, depth: usize) -> Expr {
         // Evaluated for its effect, since `e` may be the call itself.
         Crossing::Unit => Expr::Seq(vec![e, Expr::Num(F64(0.0))]),
         Crossing::Result(inner) => from_js(inner, e, depth),
-        Crossing::Record(fields) => applied(e, depth, c.waits(), |r| {
-            Expr::Array(
-                fields
-                    .iter()
-                    .map(|(name, c)| from_js(c, Expr::member(r.clone(), name), next))
-                    .collect(),
-            )
-        }),
+        Crossing::Record(fields) => {
+            let checked = Expr::call(Expr::ident("$crossObj"), vec![e]);
+            applied(checked, depth, c.waits(), |r| {
+                Expr::Array(
+                    fields
+                        .iter()
+                        .map(|(name, c)| from_js(c, Expr::member(r.clone(), name), next))
+                        .collect(),
+                )
+            })
+        }
         Crossing::Request => Expr::Await(Box::new(Expr::call(
             Expr::ident("$crossRequestIn"),
             vec![e],
@@ -304,7 +321,7 @@ impl Gen<'_> {
     /// cannot, so a refusal here is a value that is already the same on both
     /// sides.
     fn crossing(&self, ty: &Ty, answer: bool) -> Crossing {
-        classify(self.tables, known(self.program), ty, answer).unwrap_or(Crossing::Same)
+        classify(self.tables, known(self.program), ty, answer).unwrap_or(Crossing::Unit)
     }
 
     /// The body of a method a platform's `js` file implements: the export
