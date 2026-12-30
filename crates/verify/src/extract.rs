@@ -126,6 +126,7 @@ struct QuantFact {
     cond: Option<Expr>,
     body: Expr,
     bindings: HashMap<LocalId, Term>,
+    old_subst: Option<HashMap<LocalId, Term>>,
 }
 
 /// Semantic element-preservation fact for `result = base.push(ctx, item)`:
@@ -151,6 +152,7 @@ enum CondFact {
         arms: Vec<typed::Arm>,
         truth: bool,
         bindings: HashMap<LocalId, Term>,
+        old_subst: Option<HashMap<LocalId, Term>>,
     },
     If {
         cond: Expr,
@@ -158,6 +160,7 @@ enum CondFact {
         else_: Expr,
         truth: bool,
         bindings: HashMap<LocalId, Term>,
+        old_subst: Option<HashMap<LocalId, Term>>,
     },
 }
 
@@ -655,8 +658,9 @@ impl<'a> FnVerifier<'a> {
     }
 
     /// Return the checked body of `fid` when it is a pure (or allocator-only),
-    /// non-stdlib-collection function that can be unfolded one step.
-    fn unfoldable_pure_body(&self, fid: FnId) -> Option<&'a typed::Body> {
+    /// non-stdlib-collection function that can be unfolded one step, recording
+    /// `fid` in `unfolded_fns` so modular cache entries track its body.
+    fn unfoldable_pure_body(&mut self, fid: FnId) -> Option<&'a typed::Body> {
         let info = self.checked.tables.fn_info(fid);
         let stdlib_mods = [
             self.checked.set_module,
@@ -672,7 +676,23 @@ impl<'a> FnVerifier<'a> {
         ) {
             return None;
         }
-        self.checked.bodies.get(&fid).map(|v| &**v)
+        let body = self.checked.bodies.get(&fid).map(|v| &**v)?;
+        self.unfolded_fns.insert(fid);
+        Some(body)
+    }
+
+    fn term_in_ty_range(&self, ty: &Ty, t: &Term, ps: &PathState) -> bool {
+        match sym_eval::int_prim_of(self.checked, ty).and_then(sym_eval::int_prim_range) {
+            Some((min_v, max_v)) => {
+                ps.state
+                    .prove(&Fact::Le(Term::Const(min_v), t.clone()))
+                    .is_some()
+                    & ps.state
+                        .prove(&Fact::Le(t.clone(), Term::Const(max_v)))
+                        .is_some()
+            }
+            None => true,
+        }
     }
 
     fn callee_in_unmeasured_cycle(&self, callee: FnId) -> bool {
@@ -1703,10 +1723,12 @@ impl<'a> FnVerifier<'a> {
                     fterms.push(self.expr_to_term(f, subst, ps)?);
                 }
                 let val = self.app(AppKey::StructCtor(*con), fterms.clone());
-                for (i, ft) in fterms.iter().enumerate() {
-                    let proj =
-                        self.app(AppKey::Field(*con, FieldId::declared(i)), vec![val.clone()]);
-                    self.assume_eq_propagating(&proj, ft, ps);
+                for (i, (f, ft)) in fields.iter().zip(fterms.iter()).enumerate() {
+                    if self.term_in_ty_range(&f.ty, ft, ps) {
+                        let proj =
+                            self.app(AppKey::Field(*con, FieldId::declared(i)), vec![val.clone()]);
+                        self.assume_eq_propagating(&proj, ft, ps);
+                    }
                 }
                 Some(val)
             }
@@ -1751,9 +1773,11 @@ impl<'a> FnVerifier<'a> {
                     targs.push(self.expr_to_term(e, subst, ps)?);
                 }
                 let tup = self.app(AppKey::TupleCtor(targs.len() as u32), targs.clone());
-                for (i, et) in targs.into_iter().enumerate() {
-                    let proj = self.app(AppKey::TupleIndex(i as u32), vec![tup.clone()]);
-                    self.assume_eq_with_propagation(proj, et, ps);
+                for (i, (e, et)) in elems.iter().zip(targs).enumerate() {
+                    if self.term_in_ty_range(&e.ty, &et, ps) {
+                        let proj = self.app(AppKey::TupleIndex(i as u32), vec![tup.clone()]);
+                        self.assume_eq_with_propagation(proj, et, ps);
+                    }
                 }
                 Some(tup)
             }
@@ -1982,6 +2006,7 @@ impl<'a> FnVerifier<'a> {
                     cond: q.cond.clone(),
                     body: q.body.clone(),
                     bindings: subst.clone(),
+                    old_subst: self.old_subst.clone(),
                 });
                 true
             }
@@ -1995,6 +2020,7 @@ impl<'a> FnVerifier<'a> {
                         else_: (**else_).clone(),
                         truth,
                         bindings: subst.clone(),
+                        old_subst: self.old_subst.clone(),
                     });
                     false
                 }
@@ -2062,6 +2088,7 @@ impl<'a> FnVerifier<'a> {
                         arms: arms.clone(),
                         truth,
                         bindings: subst.clone(),
+                        old_subst: self.old_subst.clone(),
                     });
                     false
                 }
@@ -2796,13 +2823,25 @@ impl<'a> FnVerifier<'a> {
                         else_,
                         truth,
                         bindings,
-                    } => self.try_fire_if(cond, then, else_, *truth, bindings, ps),
+                        old_subst,
+                    } => {
+                        let prev_old = std::mem::replace(&mut self.old_subst, old_subst.clone());
+                        let ok = self.try_fire_if(cond, then, else_, *truth, bindings, ps);
+                        self.old_subst = prev_old;
+                        ok
+                    }
                     CondFact::Match {
                         scrutinee,
                         arms,
                         truth,
                         bindings,
-                    } => self.try_fire_match(scrutinee, arms, *truth, bindings, ps),
+                        old_subst,
+                    } => {
+                        let prev_old = std::mem::replace(&mut self.old_subst, old_subst.clone());
+                        let ok = self.try_fire_match(scrutinee, arms, *truth, bindings, ps);
+                        self.old_subst = prev_old;
+                        ok
+                    }
                 };
                 if fired {
                     fired_any = true;
@@ -2891,6 +2930,7 @@ impl<'a> FnVerifier<'a> {
             }
             let mut sub = q.bindings;
             sub.insert(q.var, idx.clone());
+            let prev_old = std::mem::replace(&mut self.old_subst, q.old_subst);
             let cond_ok = match &q.cond {
                 None => true,
                 Some(c) => self.prove_bool_expr_d(c, &sub, ps, 0),
@@ -2902,6 +2942,7 @@ impl<'a> FnVerifier<'a> {
             } else {
                 ps.instantiated.remove(&(qi, idx.clone()));
             }
+            self.old_subst = prev_old;
         }
         self.in_trigger = false;
     }
@@ -2923,6 +2964,7 @@ impl<'a> FnVerifier<'a> {
             }
             let mut sub = q.bindings;
             sub.insert(q.var, cand.clone());
+            let prev_old = std::mem::replace(&mut self.old_subst, q.old_subst);
             let cond_ok = match &q.cond {
                 None => true,
                 Some(c) => self.prove_bool_expr_d(c, &sub, ps, 0),
@@ -2936,6 +2978,7 @@ impl<'a> FnVerifier<'a> {
                 // Allow retry later if condition becomes provable after a case split.
                 ps.instantiated.remove(&(qi, cand.clone()));
             }
+            self.old_subst = prev_old;
         }
         self.in_trigger = false;
     }
@@ -2949,7 +2992,8 @@ impl<'a> FnVerifier<'a> {
         ps: &mut PathState,
     ) -> bool {
         self.last_failure = None;
-        self.prove_bool_expr_d(expr, subst, ps, MAX_SPLIT_DEPTH)
+        let mut scratch = ps.clone();
+        self.prove_bool_expr_d(expr, subst, &mut scratch, MAX_SPLIT_DEPTH)
     }
 
     fn prove_bool_expr_d(
@@ -3558,7 +3602,8 @@ impl<'a> FnVerifier<'a> {
         subst: &HashMap<LocalId, Term>,
         ps: &mut PathState,
     ) -> bool {
-        self.prove_negated_bool_expr_d(expr, subst, ps, MAX_SPLIT_DEPTH)
+        let mut scratch = ps.clone();
+        self.prove_negated_bool_expr_d(expr, subst, &mut scratch, MAX_SPLIT_DEPTH)
     }
 
     fn prove_negated_bool_expr_d(
