@@ -434,6 +434,160 @@ pub fn span_elision_safe(proved_on_some_path: bool, unproved_on_some_path: bool)
     proved_on_some_path & (!unproved_on_some_path)
 }
 
+/// Pure boolean flag lattice for `onCrash` durability, aliasing, and dirty-closure
+/// taint tracking along a symbolic path or interprocedural summary.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(hax), derive(Debug))]
+pub struct CrashFlags {
+    pub has_pending_syncs: bool,
+    pub ever_dirty: bool,
+    pub has_dirty_closure: bool,
+    pub unknown_dirty: bool,
+}
+
+/// Sound state transition when a filesystem write occurs:
+/// clears `has_pending_syncs` (conservative aliasing: any write may alias any prior
+/// pending sync path), sets `ever_dirty = true`, and preserves `has_dirty_closure`
+/// and `unknown_dirty`.
+#[inline]
+pub fn crash_mark_dirty_flags(flags: CrashFlags) -> CrashFlags {
+    CrashFlags {
+        has_pending_syncs: false,
+        ever_dirty: true,
+        has_dirty_closure: flags.has_dirty_closure,
+        unknown_dirty: flags.unknown_dirty,
+    }
+}
+
+/// Sound monotone lattice join of two reachable `CrashFlags` states:
+/// `has_pending_syncs` intersects (`&`), while dirty/taint flags union (`|`).
+#[inline]
+pub fn crash_join_flags(a: CrashFlags, b: CrashFlags) -> CrashFlags {
+    CrashFlags {
+        has_pending_syncs: a.has_pending_syncs & b.has_pending_syncs,
+        ever_dirty: a.ever_dirty | b.ever_dirty,
+        has_dirty_closure: a.has_dirty_closure | b.has_dirty_closure,
+        unknown_dirty: a.unknown_dirty | b.unknown_dirty,
+    }
+}
+
+/// Whether creating a lambda taints the enclosing path's `has_dirty_closure` flag:
+/// true whenever the lambda body performed any write (`body_ever_dirty`) or
+/// itself captured/created a dirty closure (`body_has_dirty_closure`).
+#[inline]
+pub fn crash_lambda_taints_closure(body_ever_dirty: bool, body_has_dirty_closure: bool) -> bool {
+    body_ever_dirty | body_has_dirty_closure
+}
+
+/// Whether calling or passing a closure must conservatively mark `unknown_dirty`:
+/// true when a dirty closure exists along the path AND the call passes or invokes
+/// a closure.
+#[inline]
+pub fn crash_call_marks_unknown_dirty(
+    has_dirty_closure: bool,
+    passes_or_invokes_closure: bool,
+) -> bool {
+    has_dirty_closure & passes_or_invokes_closure
+}
+
+/// Whether a callee's final dirty paths must be included in `may_dirty_on_err`:
+/// true unless the return value is the fresh write result itself (whose `.Err`
+/// means that final write failed before mutating the path) AND dirty paths exist.
+#[inline]
+pub fn crash_summary_err_is_dirty(is_fresh_write_ret: bool, final_has_dirty: bool) -> bool {
+    (!is_fresh_write_ret) & final_has_dirty
+}
+
+/// Whether `core/fs.writeAtomic(ctx, path, body)` records a pending sync tied to
+/// its returned `Result`: only when `path.parent()` is proved `.Some(_)` (bare
+/// filenames skip parent directory sync).
+#[inline]
+pub fn crash_write_atomic_records_pending_sync(parent_is_some: bool) -> bool {
+    parent_is_some
+}
+
+/// Whether a pure callee body may be unfolded one step during symbolic verification:
+/// requires an eligible (non-stdlib-collection) module, observational purity (or
+/// allocator-only), and provable termination (neither `may_not_terminate` nor
+/// `is_unmeasured_cycle`).
+#[inline]
+pub fn can_unfold_pure_callee(
+    is_same_module: bool,
+    is_pure_or_alloc: bool,
+    may_not_terminate: bool,
+    is_unmeasured_cycle: bool,
+) -> bool {
+    is_same_module & is_pure_or_alloc & (!may_not_terminate) & (!is_unmeasured_cycle)
+}
+
+/// Whether a callee's `ensures` clauses may be assumed at a call site:
+/// requires the callee to have a checked body or be a trusted stdlib contract,
+/// AND not be in an unmeasured cycle, AND not be an unchecked same-cycle call.
+#[inline]
+pub fn can_assume_callee_ensures(
+    has_body: bool,
+    is_trusted_stdlib: bool,
+    in_unmeasured_cycle: bool,
+    in_same_cycle: bool,
+) -> bool {
+    (has_body | is_trusted_stdlib) & (!in_unmeasured_cycle) & (!in_same_cycle)
+}
+
+/// Whether a callee's struct `transition` clauses may be assumed at a call site:
+/// requires a checked body, not in an unmeasured cycle, and not in the same cycle.
+#[inline]
+pub fn can_assume_callee_transitions(
+    has_body: bool,
+    in_unmeasured_cycle: bool,
+    in_same_cycle: bool,
+) -> bool {
+    has_body & (!in_unmeasured_cycle) & (!in_same_cycle)
+}
+
+/// Whether members of an SCC must be classified as belonging to an unmeasured cycle:
+/// true when the SCC is cyclic AND either has an unverified intra-SCC edge or any
+/// member lacks a valid termination measure.
+#[inline]
+pub fn scc_member_is_unmeasured(
+    is_cyclic: bool,
+    has_unverified_intra: bool,
+    any_member_lacks_measure: bool,
+) -> bool {
+    is_cyclic & (has_unverified_intra | any_member_lacks_measure)
+}
+
+/// Whether a call edge from a function's contract clause to `callee` is an
+/// unverified cycle edge (no call-site decrease check): true for every non-self
+/// contract edge (`!caller_eq_callee`).
+#[inline]
+pub fn contract_edge_is_unverified(caller_eq_callee: bool) -> bool {
+    !caller_eq_callee
+}
+
+/// Whether a struct has structural equality (permitting EUF field congruence):
+/// requires a derived `Equal` impl, no ghost fields, and all fields having
+/// structural equality.
+#[inline]
+pub fn struct_has_structural_eq(
+    is_derived_equal: bool,
+    any_ghost_field: bool,
+    all_fields_structural_eq: bool,
+) -> bool {
+    is_derived_equal & (!any_ghost_field) & all_fields_structural_eq
+}
+
+/// Whether a trait call expression is guaranteed trap-free:
+/// requires the `Equal` trait, a receiver type with structural equality, and all
+/// arguments trap-free.
+#[inline]
+pub fn call_trait_is_trap_free(
+    is_equal_trait: bool,
+    receiver_structural_eq: bool,
+    all_args_trap_free: bool,
+) -> bool {
+    is_equal_trait & receiver_structural_eq & all_args_trap_free
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -776,5 +930,85 @@ mod tests {
                 assert_eq!(span_elision_safe(proved, unproved), proved && !unproved);
             }
         }
+    }
+
+    #[test]
+    fn crash_flags_and_taint_lattice_soundness() {
+        for &ps in &[false, true] {
+            for &ed in &[false, true] {
+                for &dc in &[false, true] {
+                    for &ud in &[false, true] {
+                        let f = CrashFlags {
+                            has_pending_syncs: ps,
+                            ever_dirty: ed,
+                            has_dirty_closure: dc,
+                            unknown_dirty: ud,
+                        };
+                        let m = crash_mark_dirty_flags(f);
+                        assert!(!m.has_pending_syncs);
+                        assert!(m.ever_dirty);
+                        assert_eq!(m.has_dirty_closure, dc);
+                        assert_eq!(m.unknown_dirty, ud);
+
+                        let joined_self = crash_join_flags(f, f);
+                        assert_eq!(joined_self, f);
+                    }
+                }
+            }
+        }
+
+        let a = CrashFlags {
+            has_pending_syncs: true,
+            ever_dirty: false,
+            has_dirty_closure: true,
+            unknown_dirty: false,
+        };
+        let b = CrashFlags {
+            has_pending_syncs: false,
+            ever_dirty: true,
+            has_dirty_closure: false,
+            unknown_dirty: true,
+        };
+        assert_eq!(
+            crash_join_flags(a, b),
+            CrashFlags {
+                has_pending_syncs: false,
+                ever_dirty: true,
+                has_dirty_closure: true,
+                unknown_dirty: true,
+            }
+        );
+
+        for &ed in &[false, true] {
+            for &dc in &[false, true] {
+                assert_eq!(crash_lambda_taints_closure(ed, dc), ed || dc);
+                assert_eq!(crash_call_marks_unknown_dirty(ed, dc), ed && dc);
+                assert_eq!(crash_summary_err_is_dirty(ed, dc), !ed && dc);
+            }
+        }
+
+        assert!(crash_write_atomic_records_pending_sync(true));
+        assert!(!crash_write_atomic_records_pending_sync(false));
+    }
+
+    #[test]
+    fn contract_unfold_cycle_and_structural_eq_gates_soundness() {
+        for &a in &[false, true] {
+            for &b in &[false, true] {
+                for &c in &[false, true] {
+                    for &d in &[false, true] {
+                        assert_eq!(can_unfold_pure_callee(a, b, c, d), a && b && !c && !d);
+                        assert_eq!(can_assume_callee_ensures(a, b, c, d), (a || b) && !c && !d);
+                    }
+                    assert_eq!(can_assume_callee_transitions(a, b, c), a && !b && !c);
+                    assert_eq!(scc_member_is_unmeasured(a, b, c), a && (b || c));
+                    assert_eq!(struct_has_structural_eq(a, b, c), a && !b && c);
+                    assert_eq!(call_trait_is_trap_free(a, b, c), a && b && c);
+                }
+            }
+        }
+
+        assert!(!contract_edge_is_unverified(true));
+        assert!(contract_edge_is_unverified(false));
     }
 }

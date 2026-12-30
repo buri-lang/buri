@@ -12,8 +12,8 @@
 use std::collections::HashSet;
 
 use buri_kernel::verify_core::{
-    equal_allows_field_congruence, normalize_cmp_fact, VerifyCmpOp, VerifyFactShape,
-    VerifyPrimClass,
+    equal_allows_field_congruence, normalize_cmp_fact, struct_has_structural_eq, VerifyCmpOp,
+    VerifyFactShape, VerifyPrimClass,
 };
 use buri_semantics::compiler::semantics::resolve::Checked;
 use buri_semantics::compiler::semantics::typed::{self, PrimOp};
@@ -253,15 +253,16 @@ pub(crate) fn has_structural_equality(checked: &Checked, ty: Ty) -> bool {
                         .get(&(TraitId::EQUAL, *con))
                         .is_some_and(|i| i.is_derived());
                     if !is_derived {
-                        return equal_allows_field_congruence(false, true, false);
+                        return struct_has_structural_eq(false, false, false);
                     }
                     if !seen.insert(ty) {
                         return true;
                     }
+                    let any_ghost = fields.iter().any(|f| f.ghost);
                     let all_fields_structural = fields
                         .iter()
-                        .all(|f| !f.ghost && go(checked, subst_ty_params(f.ty, args), seen));
-                    equal_allows_field_congruence(false, false, all_fields_structural)
+                        .all(|f| go(checked, subst_ty_params(f.ty, args), seen));
+                    struct_has_structural_eq(is_derived, any_ghost, all_fields_structural)
                 }
                 TyDef::Enum { variants } => {
                     let is_derived = checked

@@ -182,12 +182,24 @@ struct CrashState {
 }
 
 impl CrashState {
+    fn flags(&self) -> buri_kernel::verify_core::CrashFlags {
+        buri_kernel::verify_core::CrashFlags {
+            has_pending_syncs: !self.pending_syncs.is_empty(),
+            ever_dirty: self.ever_dirty,
+            has_dirty_closure: self.has_dirty_closure,
+            unknown_dirty: self.unknown_dirty,
+        }
+    }
+
     fn mark_dirty(&mut self, path: Term) {
         // Any write may alias any prior pending sync path, so invalidate all
         // pending syncs (matching `SummaryState::mark_dirty`).
-        self.pending_syncs.clear();
+        let next = buri_kernel::verify_core::crash_mark_dirty_flags(self.flags());
+        self.pending_syncs.retain(|_| next.has_pending_syncs);
         self.dirty.insert(path);
-        self.ever_dirty = true;
+        self.ever_dirty = next.ever_dirty;
+        self.has_dirty_closure = next.has_dirty_closure;
+        self.unknown_dirty = next.unknown_dirty;
     }
 
     fn mark_unknown_dirty(&mut self) {
@@ -236,24 +248,19 @@ impl CrashState {
     }
 
     fn join(&self, other: &Self) -> Self {
+        let joined = buri_kernel::verify_core::crash_join_flags(self.flags(), other.flags());
         let dirty = self.dirty.union(&other.dirty).cloned().collect();
-        let unknown_dirty = buri_kernel::verify_core::crash_join_unknown_dirty(
-            self.unknown_dirty,
-            other.unknown_dirty,
-        );
         let pending_syncs = self
             .pending_syncs
             .intersection(&other.pending_syncs)
             .cloned()
             .collect();
-        let has_dirty_closure = self.has_dirty_closure | other.has_dirty_closure;
-        let ever_dirty = self.ever_dirty | other.ever_dirty;
         CrashState {
             dirty,
-            unknown_dirty,
+            unknown_dirty: joined.unknown_dirty,
             pending_syncs,
-            has_dirty_closure,
-            ever_dirty,
+            has_dirty_closure: joined.has_dirty_closure,
+            ever_dirty: joined.ever_dirty,
         }
     }
 }
@@ -361,12 +368,23 @@ struct SummaryState {
 }
 
 impl SummaryState {
+    fn flags(&self) -> buri_kernel::verify_core::CrashFlags {
+        buri_kernel::verify_core::CrashFlags {
+            has_pending_syncs: !self.must_synced.is_empty(),
+            ever_dirty: self.ever_dirty,
+            has_dirty_closure: self.has_dirty_closure,
+            unknown_dirty: self.dirty.contains(&SummaryTarget::Unknown),
+        }
+    }
+
     fn mark_dirty(&mut self, target: SummaryTarget) {
+        let next = buri_kernel::verify_core::crash_mark_dirty_flags(self.flags());
         self.dirty.insert(target);
-        self.ever_dirty = true;
+        self.ever_dirty = next.ever_dirty;
+        self.has_dirty_closure = next.has_dirty_closure;
         // Any write may alias any `Path` parameter, so it invalidates all prior
         // syncs, saved sync results, and prior fresh-write results.
-        self.must_synced.clear();
+        self.must_synced.retain(|_| next.has_pending_syncs);
         self.locals
             .retain(|_, v| !matches!(v, SummaryVal::SyncResult(_) | SummaryVal::FreshWrite));
     }
@@ -377,6 +395,7 @@ impl SummaryState {
     }
 
     fn join(&self, other: &Self) -> Self {
+        let joined = buri_kernel::verify_core::crash_join_flags(self.flags(), other.flags());
         let dirty = self.dirty.union(&other.dirty).copied().collect();
         let must_synced = self
             .must_synced
@@ -392,8 +411,8 @@ impl SummaryState {
             dirty,
             must_synced,
             locals,
-            has_dirty_closure: self.has_dirty_closure | other.has_dirty_closure,
-            ever_dirty: self.ever_dirty | other.ever_dirty,
+            has_dirty_closure: joined.has_dirty_closure,
+            ever_dirty: joined.ever_dirty,
         }
     }
 }
@@ -645,12 +664,16 @@ impl<'a> FnVerifier<'a> {
             self.checked.option_module,
             self.checked.str_module,
         ];
-        if stdlib_mods.contains(&Some(info.module))
-            || !self.is_pure_or_alloc_only(fid)
-            || self
-                .cycles
-                .is_some_and(|c| c.may_not_terminate(fid) | c.is_unmeasured_cycle(fid))
-        {
+        let (may_not_terminate, is_unmeasured_cycle) = match self.cycles {
+            Some(c) => (c.may_not_terminate(fid), c.is_unmeasured_cycle(fid)),
+            None => (false, false),
+        };
+        if !buri_kernel::verify_core::can_unfold_pure_callee(
+            !stdlib_mods.contains(&Some(info.module)),
+            self.is_pure_or_alloc_only(fid),
+            may_not_terminate,
+            is_unmeasured_cycle,
+        ) {
             return None;
         }
         self.checked.bodies.get(&fid).map(|v| &**v)
@@ -670,10 +693,13 @@ impl<'a> FnVerifier<'a> {
         }
     }
 
-    fn can_assume_callee_ensures(&self, callee: FnId) -> bool {
-        (!self.callee_in_unmeasured_cycle(callee))
-            & (self.checked.bodies.contains_key(&callee)
-                | crate::is_trusted_bodyless_ensures(self.checked, callee))
+    fn can_assume_callee_ensures(&self, callee: FnId, in_same_cycle: bool) -> bool {
+        buri_kernel::verify_core::can_assume_callee_ensures(
+            self.checked.bodies.contains_key(&callee),
+            crate::is_trusted_bodyless_ensures(self.checked, callee),
+            self.callee_in_unmeasured_cycle(callee),
+            in_same_cycle,
+        )
     }
 
     /// Assume unconditional `ensures` clauses of `callee` for a pure call term
@@ -689,12 +715,12 @@ impl<'a> FnVerifier<'a> {
         res: &Term,
         ps: &mut PathState,
     ) {
-        match (Some(callee) == self.fid)
-            | self.callee_in_same_cycle(callee)
-            | !self.can_assume_callee_ensures(callee)
-        {
-            true => return,
-            false => {}
+        match self.can_assume_callee_ensures(
+            callee,
+            (Some(callee) == self.fid) | self.callee_in_same_cycle(callee),
+        ) {
+            false => return,
+            true => {}
         }
         if self.in_trigger || !ps.assumed_ensures.insert(res.clone()) {
             return;
@@ -3946,10 +3972,15 @@ impl<'a> FnVerifier<'a> {
                 args,
                 ..
             } => {
-                ((*trait_id == TraitId::EQUAL) & has_structural_equality(self.checked, *recv))
-                    && args
+                let is_eq = *trait_id == TraitId::EQUAL;
+                let recv_structural = has_structural_equality(self.checked, *recv);
+                let args_ok = match is_eq & recv_structural {
+                    true => args
                         .iter()
-                        .fold(true, |acc, a| acc & self.expr_is_trap_free(a, subst, ps))
+                        .fold(true, |acc, a| acc & self.expr_is_trap_free(a, subst, ps)),
+                    false => false,
+                };
+                buri_kernel::verify_core::call_trait_is_trap_free(is_eq, recv_structural, args_ok)
             }
             ExprKind::CallValue { .. }
             | ExprKind::Intrinsic { .. }
@@ -4902,7 +4933,7 @@ impl<'a> FnVerifier<'a> {
                     self.fresh_var()
                 };
 
-                if self.can_assume_callee_ensures(callee) {
+                if self.can_assume_callee_ensures(callee, false) {
                     if let Some(fc) = self.checked.fn_contracts.get(&callee).cloned() {
                         if !fc.ensures.is_empty() {
                             let cname = self.checked.tables.fn_info(callee).name.clone();
@@ -5004,9 +5035,10 @@ impl<'a> FnVerifier<'a> {
                 let saved_ensures = self.active_ensures.take();
                 let _ = self.verify_expr(body, &mut l_sub, &mut l_ps);
                 self.active_ensures = saved_ensures;
-                if l_ps.crash.ever_dirty | l_ps.crash.has_dirty_closure {
-                    ps.crash.has_dirty_closure = true;
-                }
+                ps.crash.has_dirty_closure |= buri_kernel::verify_core::crash_lambda_taints_closure(
+                    l_ps.crash.ever_dirty,
+                    l_ps.crash.has_dirty_closure,
+                );
                 self.fresh_var()
             }
             ExprKind::CallValue { callee, args } => {
@@ -5016,10 +5048,12 @@ impl<'a> FnVerifier<'a> {
                     .map(|f| self.checked.tables.fn_info(f).generics.as_ref())
                     .unwrap_or(&[]);
                 let has_fs = self.checked.fs_module.is_some();
-                let mut may_write = ps.crash.has_dirty_closure
-                    | (has_fs
-                        & (self.checked.tables.is_effect_carrying(&callee.ty, generics)
-                            | self.checked.tables.may_carry_effect(&callee.ty, generics)));
+                let mut may_write = buri_kernel::verify_core::crash_call_marks_unknown_dirty(
+                    ps.crash.has_dirty_closure,
+                    true,
+                ) | (has_fs
+                    & (self.checked.tables.is_effect_carrying(&callee.ty, generics)
+                        | self.checked.tables.may_carry_effect(&callee.ty, generics)));
                 for a in args {
                     let _ = self.verify_expr(a, subst, ps);
                     may_write |= has_fs
@@ -5111,8 +5145,10 @@ impl<'a> FnVerifier<'a> {
                     let arg_may_write = args.iter().any(|a| {
                         self.checked.tables.is_effect_carrying(&a.ty, generics)
                             | self.checked.tables.may_carry_effect(&a.ty, generics)
-                            | (ps.crash.has_dirty_closure
-                                & crate::sym_eval::ty_contains_fn(&self.checked.tables, a.ty))
+                            | buri_kernel::verify_core::crash_call_marks_unknown_dirty(
+                                ps.crash.has_dirty_closure,
+                                crate::sym_eval::ty_contains_fn(&self.checked.tables, a.ty),
+                            )
                     });
                     if trait_is_eff | arg_may_write {
                         ps.crash.mark_unknown_dirty();
@@ -5729,7 +5765,9 @@ impl<'a> FnVerifier<'a> {
                     let parent_t = self.app(AppKey::PathParent, vec![path_t.clone()]);
                     let parent_is_some =
                         matches!(self.known_option_payload(&parent_t, ps), Some(Some(_)));
-                    if parent_is_some {
+                    if buri_kernel::verify_core::crash_write_atomic_records_pending_sync(
+                        parent_is_some,
+                    ) {
                         ps.crash.record_sync(res.clone(), path_t.clone());
                     }
                 }
@@ -5756,10 +5794,11 @@ impl<'a> FnVerifier<'a> {
             .fid
             .map(|f| self.checked.tables.fn_info(f).generics.as_ref())
             .unwrap_or(&[]);
-        let passes_dirty_closure = ps.crash.has_dirty_closure
-            && args
-                .iter()
-                .any(|a| crate::sym_eval::ty_contains_fn(&self.checked.tables, a.ty));
+        let passes_dirty_closure = buri_kernel::verify_core::crash_call_marks_unknown_dirty(
+            ps.crash.has_dirty_closure,
+            args.iter()
+                .any(|a| crate::sym_eval::ty_contains_fn(&self.checked.tables, a.ty)),
+        );
         if passes_dirty_closure
             || (!self.fn_may_have_fs_write(callee) && self.args_may_hof_write(args, generics))
         {
@@ -5819,7 +5858,10 @@ impl<'a> FnVerifier<'a> {
                 summary
                     .may_dirty_on_err
                     .extend(dirty_on_err.iter().copied());
-                if ret_val != SummaryVal::FreshWrite {
+                if buri_kernel::verify_core::crash_summary_err_is_dirty(
+                    ret_val == SummaryVal::FreshWrite,
+                    !st.dirty.is_empty(),
+                ) {
                     summary.may_dirty_on_err.extend(st.dirty.iter().copied());
                 }
                 summary.may_dirty_on_err_or_discard.extend(dirty_on_err);
@@ -5987,10 +6029,11 @@ impl<'a> FnVerifier<'a> {
                     return Self::summarize_fs_op(op, &arg_vals, st, dirty_on_err);
                 }
                 let generics = self.checked.tables.fn_info(cur_fn).generics.clone();
-                let passes_dirty_closure = st.has_dirty_closure
-                    && args
-                        .iter()
-                        .any(|a| crate::sym_eval::ty_contains_fn(&self.checked.tables, a.ty));
+                let passes_dirty_closure = buri_kernel::verify_core::crash_call_marks_unknown_dirty(
+                    st.has_dirty_closure,
+                    args.iter()
+                        .any(|a| crate::sym_eval::ty_contains_fn(&self.checked.tables, a.ty)),
+                );
                 if passes_dirty_closure
                     || (!self.fn_may_have_fs_write(func.id)
                         && self.args_may_hof_write(args, &generics))
@@ -6051,8 +6094,10 @@ impl<'a> FnVerifier<'a> {
                     let arg_may_write = args.iter().any(|a| {
                         self.checked.tables.is_effect_carrying(&a.ty, &generics)
                             | self.checked.tables.may_carry_effect(&a.ty, &generics)
-                            | (st.has_dirty_closure
-                                & crate::sym_eval::ty_contains_fn(&self.checked.tables, a.ty))
+                            | buri_kernel::verify_core::crash_call_marks_unknown_dirty(
+                                st.has_dirty_closure,
+                                crate::sym_eval::ty_contains_fn(&self.checked.tables, a.ty),
+                            )
                     });
                     for () in (trait_is_eff | arg_may_write).then_some(()).into_iter() {
                         st.mark_dirty(SummaryTarget::Unknown);
@@ -6064,11 +6109,13 @@ impl<'a> FnVerifier<'a> {
             ExprKind::CallValue { callee, args } => {
                 let _ = self.summarize_expr(callee, cur_fn, st, dirty_on_err, visiting);
                 let generics = self.checked.tables.fn_info(cur_fn).generics.clone();
-                let mut may_write = st.has_dirty_closure
-                    | self
-                        .checked
-                        .tables
-                        .is_effect_carrying(&callee.ty, &generics)
+                let mut may_write = buri_kernel::verify_core::crash_call_marks_unknown_dirty(
+                    st.has_dirty_closure,
+                    true,
+                ) | self
+                    .checked
+                    .tables
+                    .is_effect_carrying(&callee.ty, &generics)
                     | self.checked.tables.may_carry_effect(&callee.ty, &generics);
                 for a in args {
                     let _ = self.summarize_expr(a, cur_fn, st, dirty_on_err, visiting);
@@ -6138,9 +6185,10 @@ impl<'a> FnVerifier<'a> {
                 };
                 let mut l_err = HashSet::new();
                 let _ = self.summarize_expr(body, cur_fn, &mut l_st, &mut l_err, visiting);
-                if l_st.ever_dirty | (!l_err.is_empty()) | l_st.has_dirty_closure {
-                    st.has_dirty_closure = true;
-                }
+                st.has_dirty_closure |= buri_kernel::verify_core::crash_lambda_taints_closure(
+                    l_st.ever_dirty | (!l_err.is_empty()),
+                    l_st.has_dirty_closure,
+                );
                 SummaryVal::Other
             }
             ExprKind::CtxCall { .. } => {
@@ -6442,12 +6490,13 @@ impl<'a> FnVerifier<'a> {
         res: &Term,
         ps: &mut PathState,
     ) {
-        match self.callee_in_unmeasured_cycle(callee)
-            | self.callee_in_same_cycle(callee)
-            | !self.checked.bodies.contains_key(&callee)
-        {
-            true => return,
-            false => {}
+        match buri_kernel::verify_core::can_assume_callee_transitions(
+            self.checked.bodies.contains_key(&callee),
+            self.callee_in_unmeasured_cycle(callee),
+            self.callee_in_same_cycle(callee),
+        ) {
+            false => return,
+            true => {}
         }
         let info = self.checked.tables.fn_info(callee);
         let TyKind::Con(ret_con, _) = info.ret.kind() else {
