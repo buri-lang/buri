@@ -52,7 +52,7 @@ impl VerifyCache {
         let path = self.entry_path(&key);
         let text = std::fs::read_to_string(path).ok()?;
         let mut lines = text.lines();
-        if lines.next() != Some("ok-v6") {
+        if lines.next() != Some("ok-v7") {
             return None;
         }
         let mut deps = Vec::new();
@@ -101,7 +101,7 @@ impl VerifyCache {
                 )
             }));
         }
-        let mut content = String::from("ok-v6\n");
+        let mut content = String::from("ok-v7\n");
         for (qual_key, h) in deps {
             content.push_str("unfolded:");
             content.push_str(&qual_key);
@@ -129,7 +129,7 @@ impl VerifyCache {
         cycles: &LemmaCycles,
     ) -> String {
         let mut h = Sha256::new();
-        h.update(b"buri-verify-cache-v6\0");
+        h.update(b"buri-verify-cache-v7\0");
         h.update(self.toolchain_id.as_bytes());
         h.update(b"\0");
 
@@ -200,21 +200,7 @@ impl VerifyCache {
         }
 
         for con in deps.tycons {
-            let tycon = checked.tables.tycon(con);
-            h.update(b"tycon:");
-            h.update(
-                format!(
-                    "m{}:{}:{}",
-                    tycon.module.index(),
-                    tycon.name,
-                    u8::from(checked.tables.con_carries_effect(con))
-                )
-                .as_bytes(),
-            );
-            if let Some(invs) = checked.struct_invariants.get(&con) {
-                h.update(b":");
-                h.update(format!("{invs:?}").as_bytes());
-            }
+            hash_tycon_summary(checked, con, b"tycon:", &mut h);
         }
 
         for tid in deps.traits {
@@ -232,6 +218,51 @@ impl VerifyCache {
         }
 
         h.finish()
+    }
+}
+
+fn hash_tycon_summary(checked: &Checked, con: TyConId, tag: &[u8], h: &mut Sha256) {
+    let tycon = checked.tables.tycon(con);
+    h.update(tag);
+    let eq_impl = checked
+        .tables
+        .impls
+        .get(&(TraitId::EQUAL, con))
+        .map(|i| i.is_derived());
+    h.update(
+        format!(
+            "m{}:{}:{}:{:?}",
+            tycon.module.index(),
+            tycon.name,
+            u8::from(checked.tables.con_carries_effect(con)),
+            eq_impl,
+        )
+        .as_bytes(),
+    );
+    match &tycon.def {
+        TyDef::Prim(p) => {
+            h.update(format!(":prim:{p:?}").as_bytes());
+        }
+        TyDef::Struct { fields, .. } => {
+            h.update(b":struct:");
+            for f in fields.iter() {
+                h.update(format!("{}:{:?}:{};", f.name, f.ty, u8::from(f.ghost)).as_bytes());
+            }
+        }
+        TyDef::Enum { variants } => {
+            h.update(b":enum:");
+            for v in variants.iter() {
+                h.update(format!("{}(", v.name).as_bytes());
+                for f in v.fields.iter() {
+                    h.update(format!("{}:{:?},", f.name, f.ty).as_bytes());
+                }
+                h.update(b");");
+            }
+        }
+    }
+    if let Some(invs) = checked.struct_invariants.get(&con) {
+        h.update(b":");
+        h.update(format!("{invs:?}").as_bytes());
     }
 }
 
@@ -954,21 +985,7 @@ fn hash_unfolded_fn(
     }
 
     for con in sort_tycons(checked, wl.visited_tycons) {
-        let tycon = checked.tables.tycon(con);
-        h.update(b":tycon:");
-        h.update(
-            format!(
-                "m{}:{}:{}",
-                tycon.module.index(),
-                tycon.name,
-                u8::from(checked.tables.con_carries_effect(con))
-            )
-            .as_bytes(),
-        );
-        if let Some(invs) = checked.struct_invariants.get(&con) {
-            h.update(b":");
-            h.update(format!("{invs:?}").as_bytes());
-        }
+        hash_tycon_summary(checked, con, b":tycon:", &mut h);
     }
 
     for tid in sort_traits(checked, wl.visited_traits) {

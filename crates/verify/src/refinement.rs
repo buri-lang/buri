@@ -392,8 +392,10 @@ impl<'a> RefinementVerifier<'a> {
                 let t = self.app(SymKey::StrLit(s.as_str().to_string()), vec![]);
                 let len = self.len_of(&t);
                 let mut s1 = st;
-                s1.state
-                    .assume(Fact::Eq(len, Term::Const(s.as_str().len() as i128)));
+                s1.state.assume(Fact::Eq(
+                    len,
+                    Term::Const(s.as_str().chars().count() as i128),
+                ));
                 vec![(s1, t)]
             }
             ExprKind::Char(c) => vec![(st, self.app(SymKey::CharLit(*c), vec![]))],
@@ -1460,30 +1462,40 @@ impl<'a> RefinementVerifier<'a> {
                         return Vec::new();
                     }
                     let mut acc = vec![(st, subst)];
-                    for (f, arg_t) in fields.iter().zip(eargs.iter()) {
-                        let mut next = Vec::new();
-                        for (cur_st, cur_sub) in acc {
-                            let res = self.assume_pattern(&f.pattern, arg_t, cur_sub, cur_st);
-                            self.extend_capped(&mut next, res);
+                    for f in fields {
+                        for arg_t in eargs.iter().skip(f.index.index()).take(1) {
+                            let mut next = Vec::new();
+                            for (cur_st, cur_sub) in acc {
+                                let res = self.assume_pattern(&f.pattern, arg_t, cur_sub, cur_st);
+                                self.extend_capped(&mut next, res);
+                            }
+                            acc = next;
                         }
-                        acc = next;
                     }
                     return acc
                         .into_iter()
                         .filter(|(s, _)| !s.is_unreachable())
                         .collect();
                 }
-                let mut payload_terms = Vec::with_capacity(fields.len());
+                let declared_len = self
+                    .checked
+                    .tables
+                    .tycon(*con)
+                    .variant(*variant)
+                    .fields
+                    .len();
+                let payload_terms: Vec<Term> =
+                    (0..declared_len).map(|_| self.fresh_var()).collect();
                 let mut acc = vec![(st, subst)];
                 for f in fields {
-                    let ft = self.fresh_var();
-                    let mut next = Vec::new();
-                    for (cur_st, cur_sub) in acc {
-                        let res = self.assume_pattern(&f.pattern, &ft, cur_sub, cur_st);
-                        self.extend_capped(&mut next, res);
+                    for ft in payload_terms.iter().skip(f.index.index()).take(1) {
+                        let mut next = Vec::new();
+                        for (cur_st, cur_sub) in acc {
+                            let res = self.assume_pattern(&f.pattern, ft, cur_sub, cur_st);
+                            self.extend_capped(&mut next, res);
+                        }
+                        acc = next;
                     }
-                    acc = next;
-                    payload_terms.push(ft);
                 }
                 let ctor = self.app(SymKey::EnumVariant(*con, vidx), payload_terms.clone());
                 let mut out = Vec::new();

@@ -10053,20 +10053,21 @@ fn verify_cache_corrupted_entries_fall_back_safely() {
         .expect("expected at least one .vcache file");
 
     let malformed_entries = [
-        // Stale v1/v2/v3/v4/v5 format headers
+        // Stale v1/v2/v3/v4/v5/v6 format headers
         "ok-v1\n",
         "ok-v2\n",
         "ok-v3\n",
         "ok-v4\n",
         "ok-v5\n",
+        "ok-v6\n",
         // Blank line and zero obligations
-        "ok-v6\n\n",
+        "ok-v7\n\n",
         // Unexpected non-empty line
-        "ok-v6\nbogus-line\n",
+        "ok-v7\nbogus-line\n",
         // Extra tab-separated field in obligation record
-        "ok-v6\nobligation:ensures\tnative\tproved\texecutable\t0\t0\t0\t6964\t31\textra\n",
+        "ok-v7\nobligation:ensures\tnative\tproved\texecutable\t0\t0\t0\t6964\t31\textra\n",
         // Odd-length hex payload in obligation record
-        "ok-v6\nobligation:ensures\tnative\tproved\texecutable\t0\t0\t0\t6\t31\n",
+        "ok-v7\nobligation:ensures\tnative\tproved\texecutable\t0\t0\t0\t6\t31\n",
     ];
     for corrupt in malformed_entries {
         std::fs::write(&vcache_path, corrupt).expect("write corrupt vcache");
@@ -10078,8 +10079,8 @@ fn verify_cache_corrupted_entries_fall_back_safely() {
         );
         let repaired = std::fs::read_to_string(&vcache_path).expect("read repaired vcache");
         assert!(
-            repaired.starts_with("ok-v6\n") && repaired.contains("obligation:ensures\t"),
-            "expected repaired ok-v6 cache entry after {corrupt:?}, got:\n{repaired}"
+            repaired.starts_with("ok-v7\n") && repaired.contains("obligation:ensures\t"),
+            "expected repaired ok-v7 cache entry after {corrupt:?}, got:\n{repaired}"
         );
     }
 }
@@ -19759,4 +19760,391 @@ export fn entry(tok: Token, opt: Option<Token>, toks: [Token]): Int
         String::from_utf8_lossy(&ok_build.stdout),
         String::from_utf8_lossy(&ok_build.stderr),
     );
+}
+
+#[test]
+fn verify_audit_r6_a1_record_enum_variant_pattern_field_order() {
+    // R6-A1: Record enum variant patterns must index payload fields by `f.index`
+    // (declared field slot), not by pattern source order.
+    assert_lib_verifies(
+        "r6-a1-record-enum-pat-ok",
+        r#"export enum Pair {
+    Mk { a: Int, b: Int },
+}
+
+export fn matchReversed(): Int
+    ensures (return == 1020)
+{
+    let p = Pair.Mk { a: 10, b: 20 };
+    match (p) {
+        .Mk { b, a } => a * 100 + b,
+    }
+}
+
+export fn matchPartial(): Int
+    ensures (return == 20)
+{
+    let p = Pair.Mk { a: 10, b: 20 };
+    match (p) {
+        .Mk { b, .. } => b,
+    }
+}
+
+export fn matchUnknownConsistentA(p: Pair): Int
+    ensures (return == 0)
+{
+    match (p) {
+        .Mk { b, a } => match (p) {
+            .Mk { a: a2, b: _ } => a - a2,
+        },
+    }
+}
+
+export fn matchUnknownConsistentB(p: Pair): Int
+    ensures (return == 0)
+{
+    match (p) {
+        .Mk { b, a } => match (p) {
+            .Mk { a: _, b: b2 } => b - b2,
+        },
+    }
+}
+"#,
+    );
+
+    assert_lib_fails_verify(
+        "r6-a1-record-enum-pat-swapped-rejected",
+        r#"export enum Pair {
+    Mk { a: Int, b: Int },
+}
+
+export fn bogusSwapped(): Int
+    ensures (return == 1)
+{
+    let p = Pair.Mk { a: 1, b: 2 };
+    match (p) {
+        .Mk { b, a } => b,
+    }
+}
+"#,
+    );
+}
+
+#[test]
+fn verify_audit_r6_a2_try_preserves_unknown_dirty_from_hof() {
+    // R6-A2: `ExprKind::Try` must not wipe `unknown_dirty` on `.Err` early returns
+    // when the call passed a dirty closure or HOF write argument.
+    let bad = Scratch::new("r6-a2-try-dirty-hof-err");
+    bad.write("lib/m/BUILD.buri", "library {}\n");
+    bad.write(
+        "lib/m/lib.buri",
+        r#"from "core/fs" import * as fs;
+from "core/fs" import { FileSystemWrite, IoError, Path };
+from "platform/effect" import { Allocator };
+
+fn helperWriteThenSync<C: Allocator + FileSystemWrite>(
+    ctx: C, p: Path, f: fn() => Int,
+): Result<(), IoError> {
+    let _ = f();
+    let () = fs.writeText(ctx, p, "ok")?;
+    fs.sync(ctx, p)
+}
+
+export fn badTryDirtyClosure<C: Allocator + FileSystemWrite>(
+    ctx: C, file: Path,
+): Result<(), IoError>
+    onCrash durable (true)
+{
+    let cb = fn() => {
+        let _ = fs.writeText(ctx, file, "dirty").ignore();
+        0
+    };
+    let () = helperWriteThenSync(ctx, file, cb)?;
+    .Ok(())
+}
+"#,
+    );
+    let out = bad.buri(&["verify", "--force", "//lib/m"]);
+    assert!(
+        !out.status.success(),
+        "expected `badTryDirtyClosure` to fail onCrash verification:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+
+    // Clean closure passed to the same helper must still verify cleanly.
+    let good = Scratch::new("r6-a2-try-clean-hof-ok");
+    good.write("lib/m/BUILD.buri", "library {}\n");
+    good.write(
+        "lib/m/lib.buri",
+        r#"from "core/fs" import * as fs;
+from "core/fs" import { FileSystemWrite, IoError, Path };
+from "platform/effect" import { Allocator };
+
+fn helperSyncOnly<C: Allocator + FileSystemWrite>(
+    ctx: C, p: Path, f: fn() => Int,
+): Result<(), IoError> {
+    let _ = f();
+    fs.sync(ctx, p)
+}
+
+export fn okTryCleanClosure<C: Allocator + FileSystemWrite>(
+    ctx: C, file: Path,
+): Result<(), IoError>
+    onCrash durable (true)
+{
+    let () = helperSyncOnly(ctx, file, fn() => 42)?;
+    .Ok(())
+}
+"#,
+    );
+    let out_ok = good.buri(&["verify", "--force", "//lib/m"]);
+    assert!(
+        out_ok.status.success(),
+        "expected `okTryCleanClosure` to pass:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out_ok.stdout),
+        String::from_utf8_lossy(&out_ok.stderr),
+    );
+}
+
+#[test]
+fn verify_audit_r6_a3_unextractable_transition_in_fn_return() {
+    // R6-A3: `collect_unextractable_transition_cons` (and `collect_ret_structs`)
+    // must recurse into `TyKind::Fn(params, ret)` so returning a closure that
+    // produces or mentions a transition-bearing struct does not bypass its transition.
+    for (tag, src) in [
+        (
+            "r6-a3-direct-fn-return",
+            r#"export struct Counter {
+    export n: Int,
+    transition (self.n >= old(self.n)),
+}
+
+export fn bypassDirect(c: Counter): fn() => Counter {
+    fn() => Counter { n: c.n - 1 }
+}
+"#,
+        ),
+        (
+            "r6-a3-array-fn-param-return",
+            r#"export struct Counter {
+    export n: Int,
+    transition (self.n >= old(self.n)),
+}
+
+export fn bypassInArray(c: Counter): [fn(Counter) => Counter] {
+    [fn(x) => Counter { n: x.n - 1 }]
+}
+"#,
+        ),
+    ] {
+        let s = Scratch::new(tag);
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write("lib/m/lib.buri", src);
+        let out = s.buri(&["verify", "--force", "//lib/m"]);
+        assert!(
+            !out.status.success(),
+            "{tag}: expected verification failure:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        let combined = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        assert!(
+            combined.contains("transition of `Counter` inside unextractable return container"),
+            "{tag}: expected unextractable transition diagnostic for `Counter`, got:\n{combined}"
+        );
+    }
+}
+
+#[test]
+fn verify_audit_r6_b2_refinement_record_enum_variant_pattern_field_order() {
+    // R6-B2: `refinement.rs` must bind `PatKind::Variant` fields by `f.index`
+    // on both `lookup_enum` hit and miss paths.
+    assert_lib_verifies(
+        "r6-b2-refinement-record-enum-ok",
+        r#"export enum Pair {
+    Mk { a: Int, b: Int },
+}
+derive Equal for Pair;
+
+export fn matchKnown(): Int {
+    let p = Pair.Mk { a: 1, b: 2 };
+    match (p) {
+        .Mk { b, a } => a * 10 + b,
+    }
+}
+
+export fn roundTrip(p: Pair): Pair {
+    match (p) {
+        .Mk { b, a } => Pair.Mk { a: a, b: b },
+    }
+}
+
+refinement OkRecordEnum {
+    project(x: Int): Int { x }
+    step known() ensures (matchKnown() == 12);
+    step unknownParam(p: Pair) ensures (roundTrip(p) == p);
+}
+"#,
+    );
+
+    assert_lib_fails_verify(
+        "r6-b2-refinement-record-enum-swapped-rejected",
+        r#"export enum Pair {
+    Mk { a: Int, b: Int },
+}
+
+export fn matchKnownBad(): Bool {
+    let p = Pair.Mk { a: 1, b: 2 };
+    match (p) {
+        .Mk { b, a } => b == 1 && a == 2,
+    }
+}
+
+refinement BadRecordEnum {
+    project(x: Int): Int { x }
+    step known() ensures (matchKnownBad() == true);
+}
+"#,
+    );
+}
+
+#[test]
+fn verify_audit_r6_b3_refinement_multibyte_str_char_length() {
+    // R6-B3: `ExprKind::Str` in `refinement.rs` must use Unicode scalar count
+    // (`.chars().count()`), not UTF-8 byte length (`.len()`).
+    assert_lib_verifies(
+        "r6-b3-refinement-str-char-len-ok",
+        r#"refinement OkUtf8Len {
+    project(x: Int): Int { x }
+    step check() ensures ("é".length() == 1);
+}
+"#,
+    );
+
+    assert_lib_fails_verify(
+        "r6-b3-refinement-str-byte-len-rejected",
+        r#"refinement BadUtf8ByteLen {
+    project(x: Int): Int { x }
+    step check() ensures ("é".length() == 2);
+}
+"#,
+    );
+}
+
+#[test]
+fn verify_audit_r6_c1_cache_invalidates_on_tycon_def_and_equal_impl() {
+    // R6-C1: `VerifyCache` must hash `tycon.def` and `Equal` `is_derived()`
+    // so changing a struct's `Equal` impl (derived -> custom) or field ghostness
+    // invalidates cached proofs without `--force`.
+    {
+        let s = Scratch::new("r6-c1-cache-equal-impl-invalidation");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"export struct Box {
+    export x: Int,
+}
+derive Equal for Box;
+
+export fn getX(a: Box, b: Box): Int
+    requires (a == b)
+    ensures (return == b.x)
+{
+    a.x
+}
+"#,
+        );
+        let first = s.buri(&["verify", "//lib/m"]);
+        assert!(
+            first.status.success(),
+            "initial verify with derived Equal should pass:\n{}",
+            String::from_utf8_lossy(&first.stderr),
+        );
+
+        // Replace derived `Equal` with a custom `impl Equal` without touching `getX`.
+        s.write(
+            "lib/m/lib.buri",
+            r#"export struct Box {
+    export x: Int,
+}
+
+impl Equal for Box {
+    fn eq(self, other: Box): Bool {
+        self.x != other.x
+    }
+}
+
+export fn getX(a: Box, b: Box): Int
+    requires (a == b)
+    ensures (return == b.x)
+{
+    a.x
+}
+"#,
+        );
+        let second = s.buri(&["verify", "//lib/m"]);
+        assert!(
+            !second.status.success(),
+            "changing derived Equal to custom impl Equal must invalidate verify cache and fail:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&second.stdout),
+            String::from_utf8_lossy(&second.stderr),
+        );
+    }
+
+    {
+        let s = Scratch::new("r6-c1-cache-tycon-ghost-invalidation");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"export struct Pair {
+    export a: Int,
+    export b: Int,
+}
+derive Equal for Pair;
+
+export fn getA(p: Pair, q: Pair): Int
+    requires (p == q)
+    ensures (return == q.a)
+{
+    p.a
+}
+"#,
+        );
+        let first = s.buri(&["verify", "//lib/m"]);
+        assert!(
+            first.status.success(),
+            "initial verify with non-ghost fields should pass:\n{}",
+            String::from_utf8_lossy(&first.stderr),
+        );
+
+        // Mark `b` as `ghost` (disabling structural equality) without touching `getA`.
+        s.write(
+            "lib/m/lib.buri",
+            r#"export struct Pair {
+    export a: Int,
+    export ghost b: Int,
+}
+derive Equal for Pair;
+
+export fn getA(p: Pair, q: Pair): Int
+    requires (p == q)
+    ensures (return == q.a)
+{
+    p.a
+}
+"#,
+        );
+        let second = s.buri(&["verify", "//lib/m"]);
+        assert!(
+            !second.status.success(),
+            "marking a field ghost must invalidate verify cache and fail:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&second.stdout),
+            String::from_utf8_lossy(&second.stderr),
+        );
+    }
 }
