@@ -4057,15 +4057,25 @@ impl<'a> FnVerifier<'a> {
                 fields,
             } => {
                 let v_idx = variant.index() as u32;
-                let mut payload_terms = Vec::with_capacity(fields.len());
-                for (i, f) in fields.iter().enumerate() {
-                    let ft = ps
-                        .enum_payloads
-                        .get(&(val.clone(), v_idx, i as u32))
-                        .cloned()
-                        .unwrap_or_else(|| self.fresh_var());
-                    self.assume_pattern_inner(&f.pattern, &ft, subst, ps, false);
-                    payload_terms.push(ft);
+                let declared_len = self
+                    .checked
+                    .tables
+                    .tycon(*con)
+                    .variant(*variant)
+                    .fields
+                    .len();
+                let payload_terms: Vec<Term> = (0..declared_len)
+                    .map(|slot_i| {
+                        ps.enum_payloads
+                            .get(&(val.clone(), v_idx, slot_i as u32))
+                            .cloned()
+                            .unwrap_or_else(|| self.fresh_var())
+                    })
+                    .collect();
+                for f in fields {
+                    for ft in payload_terms.iter().skip(f.index.index()).take(1) {
+                        self.assume_pattern_inner(&f.pattern, ft, subst, ps, false);
+                    }
                 }
                 self.register_enum_eq(val.clone(), *con, v_idx, payload_terms.clone(), ps);
                 self.assume_enum_ctor(*con, *variant, val, &payload_terms, ps);
@@ -5163,19 +5173,36 @@ impl<'a> FnVerifier<'a> {
                 self.fresh_var()
             }
             ExprKind::Try { base, kind } => {
+                self.last_call_pre_crash = None;
+                let base_t = self.verify_expr(base, subst, ps);
+                let post_arg_crash = self.last_call_pre_crash.take();
                 let err_uses_pre_crash = match &base.kind {
-                    ExprKind::CallFn { func, .. } => match self.fs_fn_op(func.id) {
+                    ExprKind::CallFn { func, args } => match self.fs_fn_op(func.id) {
                         Some(op) => matches!(
                             op,
                             FsOp::WriteArg(_) | FsOp::RenameArgs(_, _) | FsOp::WriteAtomic(_)
                         ),
                         None => {
-                            self.fn_may_have_fs_write(func.id).then(|| {
-                                let mut visiting = HashSet::new();
-                                self.summarize_crash_effect(func.id, &mut visiting)
-                                    .may_dirty_on_err
-                                    .is_empty()
-                            }) == Some(true)
+                            let generics = self
+                                .fid
+                                .map(|f| self.checked.tables.fn_info(f).generics.as_ref())
+                                .unwrap_or(&[]);
+                            let passes_dirty_closure =
+                                buri_kernel::verify_core::crash_call_marks_unknown_dirty(
+                                    ps.crash.has_dirty_closure,
+                                    args.iter().any(|a| {
+                                        crate::sym_eval::ty_contains_fn(&self.checked.tables, a.ty)
+                                    }),
+                                );
+                            let may_hof_write =
+                                passes_dirty_closure | self.args_may_hof_write(args, generics);
+                            !may_hof_write
+                                && self.fn_may_have_fs_write(func.id).then(|| {
+                                    let mut visiting = HashSet::new();
+                                    self.summarize_crash_effect(func.id, &mut visiting)
+                                        .may_dirty_on_err
+                                        .is_empty()
+                                }) == Some(true)
                         }
                     },
                     ExprKind::CallTrait {
@@ -5225,13 +5252,12 @@ impl<'a> FnVerifier<'a> {
                     | ExprKind::Intrinsic { .. }
                     | ExprKind::Error => false,
                 };
-                self.last_call_pre_crash = None;
-                let base_t = self.verify_expr(base, subst, ps);
-                let post_arg_crash = self.last_call_pre_crash.take();
                 if let Some((fid, fc)) = self.active_ensures.clone() {
                     let mut early_ps = ps.clone();
                     if let (true, Some(pre)) = (err_uses_pre_crash, post_arg_crash) {
+                        let unknown_dirty = ps.crash.unknown_dirty;
                         early_ps.crash = pre;
+                        early_ps.crash.unknown_dirty |= unknown_dirty;
                     }
                     let early_ret = match kind {
                         typed::OptionOrResult::Option => {
@@ -7133,9 +7159,14 @@ fn collect_unextractable_transition_cons(
                 }
             }
         }
+        TyKind::Fn(params, ret) => {
+            for p in params.iter() {
+                collect_unextractable_transition_cons(tables, *p, targets, seen, out);
+            }
+            collect_unextractable_transition_cons(tables, *ret, targets, seen, out);
+        }
         TyKind::Var(_)
         | TyKind::Param(_)
-        | TyKind::Fn(..)
         | TyKind::Unit
         | TyKind::Ctx(..)
         | TyKind::SelfTy
@@ -7213,9 +7244,17 @@ fn collect_ret_structs(
                 unextractable,
             );
         }
+        TyKind::Fn(..) => {
+            collect_unextractable_transition_cons(
+                tables,
+                ty,
+                targets,
+                &mut HashSet::new(),
+                unextractable,
+            );
+        }
         TyKind::Var(_)
         | TyKind::Param(_)
-        | TyKind::Fn(..)
         | TyKind::Unit
         | TyKind::Ctx(..)
         | TyKind::SelfTy
