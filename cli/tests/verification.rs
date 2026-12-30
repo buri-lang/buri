@@ -10832,9 +10832,13 @@ fn verify_differential_generated_programs_soundness_and_cache_parity() {
         let violate_modeq_congruence = include_modeq_struct && rng.next_usize(3) == 0;
         let include_two_case_enum = rng.next_bool();
         let include_three_case_enum = rng.next_bool();
+        let include_rec_enum = rng.next_bool();
         let include_unsigned_fn = rng.next_bool();
         let violate_unsigned_ensures = include_unsigned_fn && rng.next_usize(3) == 0;
         let include_literals = rng.next_bool();
+        let include_utf8_literals = rng.next_bool();
+        let include_list_ops = rng.next_bool();
+        let violate_list_ops = include_list_ops && rng.next_usize(4) == 0;
         let ref_mode = match rng.next_usize(5) {
             0 => RefMode::None,
             1 => RefMode::ValidInt,
@@ -10862,12 +10866,13 @@ fn verify_differential_generated_programs_soundness_and_cache_parity() {
         let op_count = 2 + rng.next_usize(5);
         let mut op_tags = Vec::with_capacity(op_count);
         for _ in 0..op_count {
-            op_tags.push(rng.next_usize(13));
+            op_tags.push(rng.next_usize(14));
         }
 
         let has_spot = include_spot_struct || op_tags.contains(&12);
         let has_two = include_two_case_enum || op_tags.contains(&10);
         let has_three = include_three_case_enum || op_tags.contains(&11);
+        let has_rec_enum = include_rec_enum || op_tags.contains(&13);
 
         let mut src = String::new();
         let mut has_concrete_violation = false;
@@ -10909,10 +10914,32 @@ fn verify_differential_generated_programs_soundness_and_cache_parity() {
                 "export enum ThreeCase {\n    Zero,\n    One(Int),\n    Pair(Int, Int),\n}\nderive Equal for ThreeCase;\n\n",
             );
         }
+        if has_rec_enum {
+            src.push_str(
+                "export enum RecPair {\n    Empty,\n    P { a: Int, b: Int },\n}\nderive Equal for RecPair;\n\n",
+            );
+        }
         if include_literals {
             src.push_str(
                 "export fn litStr(): Str { \"buri\" }\nexport fn litChar(): Char { 'b' }\nexport fn litFloat(): Float { 3.5 }\n\n",
             );
+        }
+        if include_utf8_literals {
+            src.push_str(
+                "export fn utf8StrLens(): Int\n    ensures (return >= 0)\n{\n    \"é\".length() + \"🚀\".length()\n}\n\n",
+            );
+        }
+        if include_list_ops {
+            if violate_list_ops {
+                src.push_str(
+                    "export fn listIndexGet(xs: [Int], i: Int): Int\n    requires (0 <= i && i < xs.length())\n    ensures (return < 0)\n{\n    let a = match (xs[i]) {\n        .Some(_) => 1,\n        .None => 0,\n    };\n    let b = match (xs.get(i)) {\n        .Some(_) => 1,\n        .None => 0,\n    };\n    a + b\n}\n\n",
+                );
+                has_concrete_violation = true;
+            } else {
+                src.push_str(
+                    "export fn listIndexGet(xs: [Int], i: Int): Int\n    requires (0 <= i && i < xs.length())\n    ensures (return >= 0)\n{\n    let a = match (xs[i]) {\n        .Some(_) => 1,\n        .None => 0,\n    };\n    let b = match (xs.get(i)) {\n        .Some(_) => 1,\n        .None => 0,\n    };\n    a + b\n}\n\n",
+                );
+            }
         }
         if include_unsigned_fn {
             if violate_unsigned_ensures {
@@ -11034,7 +11061,7 @@ fn verify_differential_generated_programs_soundness_and_cache_parity() {
                         "    let {next_var}: Int = match ({ev}) {{\n        .Zero => 0,\n        .One(v) => v + 2,\n        .Pair(a, b) => a + b,\n    }};"
                     );
                 }
-                _ => {
+                12 => {
                     let k = rng.next_i64_range(-10, 10);
                     let sv = format!("sp{idx}");
                     if violate_spot_invariant {
@@ -11048,6 +11075,41 @@ fn verify_differential_generated_programs_soundness_and_cache_parity() {
                             writeln!(body, "    let {sv} = Spot {{ at: {cur_var}, tag: {k} }};");
                     }
                     let _ = writeln!(body, "    let {next_var}: Int = {sv}.at;");
+                }
+                _ => {
+                    let ev = format!("rp{idx}");
+                    match rng.next_usize(3) {
+                        0 => {
+                            let _ = writeln!(body, "    let {ev}: RecPair = .Empty;");
+                            cur_val = 0;
+                            let _ = writeln!(
+                                body,
+                                "    let {next_var}: Int = match ({ev}) {{\n        .Empty => 0,\n        .P {{ b, a }} => a + b,\n    }};"
+                            );
+                        }
+                        1 => {
+                            let _ = writeln!(
+                                body,
+                                "    let {ev}: RecPair = .P {{ a: {cur_var}, b: ret }};"
+                            );
+                            cur_val += ret0;
+                            let _ = writeln!(
+                                body,
+                                "    let {next_var}: Int = match ({ev}) {{\n        .Empty => 0,\n        .P {{ b, a }} => a + b,\n    }};"
+                            );
+                        }
+                        _ => {
+                            let _ = writeln!(
+                                body,
+                                "    let {ev}: RecPair = .P {{ a: {cur_var}, b: {cur_var} }};"
+                            );
+                            cur_val += 3;
+                            let _ = writeln!(
+                                body,
+                                "    let {next_var}: Int = match ({ev}) {{\n        .Empty => 0,\n        .P {{ b, .. }} => b + 3,\n    }};"
+                            );
+                        }
+                    }
                 }
             }
             cur_var = next_var;
@@ -11141,10 +11203,13 @@ fn verify_differential_generated_programs_soundness_and_cache_parity() {
 
     let cache_root = Scratch::new("verify-diff-fuzz-smoke");
     let mut rt_lib = String::from(
-        "export struct Spot { export at: Int, export tag: Int }\nderive Equal for Spot;\nexport enum TwoCase { Left(Int), Right(Int) }\nderive Equal for TwoCase;\nexport enum ThreeCase { Zero, One(Int), Pair(Int, Int) }\nderive Equal for ThreeCase;\nexport fn unsignedWitness(u: U64, v: U64, ret: U64): U64 requires (v > 0) {\n    (u / v) + (u % v) + ((u & ret) | (u ^ v))\n}\n",
+        "export struct Spot { export at: Int, export tag: Int }\nderive Equal for Spot;\nexport enum TwoCase { Left(Int), Right(Int) }\nderive Equal for TwoCase;\nexport enum ThreeCase { Zero, One(Int), Pair(Int, Int) }\nderive Equal for ThreeCase;\nexport enum RecPair { Empty, P { a: Int, b: Int } }\nderive Equal for RecPair;\nexport fn unsignedWitness(u: U64, v: U64, ret: U64): U64 requires (v > 0) {\n    (u / v) + (u % v) + ((u & ret) | (u ^ v))\n}\nexport fn utf8Witness(): Int {\n    \"é\".length() + \"🚀\".length()\n}\nexport fn listIndexGetWitness(xs: [Int], i: Int): Int\n    requires (0 <= i && i < xs.length())\n{\n    let a = match (xs[i]) { .Some(v) => v, .None => 0 };\n    let b = match (xs.get(i)) { .Some(v) => v, .None => 0 };\n    a + b\n}\n",
     );
-    let mut rt_imports = String::from("    unsignedWitness,\n");
-    let mut rt_asserts = String::new();
+    let mut rt_imports =
+        String::from("    unsignedWitness,\n    utf8Witness,\n    listIndexGetWitness,\n");
+    let mut rt_asserts = String::from(
+        "    assert.equal(utf8Witness(), 2);\n    assert.equal(listIndexGetWitness([10, 20, 30], 1), 40);\n",
+    );
 
     for seed in 0..seed_count {
         let case = generate_case(seed);
@@ -11337,6 +11402,100 @@ refinement BadRef {
         reg_json.contains("lib/reg/lib.buri::BadRef::refinement::1")
             && reg_json.contains("\"status\":\"refuted\""),
         "expected refuted refinement obligation in JSON output, got:\n{reg_json}"
+    );
+
+    // Cache-mutation parity: verifying `--force` vs cached `buri verify` agree
+    // after editing `derive Equal` -> custom `impl Equal` and after editing a
+    // struct field type (`Int` -> `I32`).
+    cache_root.write("lib/cachemut/BUILD.buri", "library {}\n");
+    let v1 = r#"export struct Pair {
+    export a: Int,
+    export b: Int,
+}
+derive Equal for Pair;
+
+export fn eqB(p: Pair, q: Pair): Int
+    requires (p == q)
+    ensures (return == q.b)
+{
+    p.b
+}
+"#;
+    cache_root.write("lib/cachemut/lib.buri", v1);
+    let v1_warm = cache_root.buri(&["verify", "--json", "//lib/cachemut"]);
+    assert!(
+        v1_warm.status.success(),
+        "expected initial derived Equal verify to pass:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&v1_warm.stdout),
+        String::from_utf8_lossy(&v1_warm.stderr),
+    );
+
+    let v2 = r#"export struct Pair {
+    export a: Int,
+    export b: Int,
+}
+impl Equal for Pair {
+    fn equal(self, other: Self): Bool {
+        self.a == other.a
+    }
+}
+
+export fn eqB(p: Pair, q: Pair): Int
+    requires (p == q)
+    ensures (return == q.b)
+{
+    p.b
+}
+"#;
+    cache_root.write("lib/cachemut/lib.buri", v2);
+    let v2_cached = cache_root.buri(&["verify", "--json", "//lib/cachemut"]);
+    let v2_forced = cache_root.buri(&["verify", "--force", "--json", "//lib/cachemut"]);
+    assert_eq!(
+        v2_cached.status.success(),
+        v2_forced.status.success(),
+        "cache-mutation parity failed on derive->custom Equal edit"
+    );
+    assert!(
+        !v2_cached.status.success(),
+        "custom Equal must fail eqB postcondition:\n{}",
+        String::from_utf8_lossy(&v2_cached.stdout)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&v2_cached.stdout),
+        String::from_utf8_lossy(&v2_forced.stdout),
+        "cached vs --force JSON diverged on derive->custom Equal edit"
+    );
+
+    let v3 = r#"export struct Pair {
+    export a: Int,
+    export b: I32,
+}
+derive Equal for Pair;
+
+export fn eqB(p: Pair, q: Pair): I32
+    requires (p == q)
+    ensures (return == q.b)
+{
+    p.b
+}
+"#;
+    cache_root.write("lib/cachemut/lib.buri", v3);
+    let v3_cached = cache_root.buri(&["verify", "--json", "//lib/cachemut"]);
+    let v3_forced = cache_root.buri(&["verify", "--force", "--json", "//lib/cachemut"]);
+    assert_eq!(
+        v3_cached.status.success(),
+        v3_forced.status.success(),
+        "cache-mutation parity failed on struct field type edit"
+    );
+    assert!(
+        v3_cached.status.success(),
+        "derived Equal with I32 field must pass:\n{}",
+        String::from_utf8_lossy(&v3_cached.stdout)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&v3_cached.stdout),
+        String::from_utf8_lossy(&v3_forced.stdout),
+        "cached vs --force JSON diverged on struct field type edit"
     );
 }
 
@@ -19195,5 +19354,409 @@ export fn bypass(s: S, t: T): S {
     assert!(
         combined.contains("transition of `T` inside unextractable return container"),
         "expected unextractable transition diagnostic for `T`, got:\n{combined}"
+    );
+}
+
+#[test]
+fn verify_audit_r6_d1_js_crossing_copies_arrays_and_tuples() {
+    // R6-D1: `to_js` must never hand live or globally interned Buri arrays or
+    // tuples directly to external JavaScript where mutation would corrupt `$c0`
+    // and break proved `ensures` / elided `list.at` bounds checks.
+    let s = Scratch::new("audit-r6-d1-js-crossing-copy");
+    s.write(
+        "platform/api/BUILD.buri",
+        r#"platform {
+    entry {
+        name: "api"
+        backend: JS
+        js: "api.mjs"
+        handlers: ["getRoles", "firstRole", "getPair", "readPairFirst", "getNested"]
+    }
+}
+"#,
+    );
+    s.write(
+        "platform/api/platform.buri",
+        r#"export fn getRoles(): [Str];
+export fn firstRole(): Str;
+export fn getPair(): (Str, Bool);
+export fn readPairFirst(): Str;
+export fn getNested(): [[Str]];
+"#,
+    );
+    s.write(
+        "platform/api/api.mjs",
+        r#"import { getRoles, firstRole, getPair, readPairFirst, getNested } from "buri:program";
+export default { getRoles, firstRole, getPair, readPairFirst, getNested };
+"#,
+    );
+    s.write(
+        "cmd/app/BUILD.buri",
+        r#"binary {
+    dependencies: ["//platform/api"]
+    outputs: [
+        { platform: "//platform/api" },
+    ]
+}
+"#,
+    );
+    s.write(
+        "cmd/app/main.buri",
+        r#"export fn getRoles(): [Str]
+    ensures (return.length() == 2)
+{
+    ["admin", "user"]
+}
+
+export fn firstRole(): Str {
+    getRoles().at(0)
+}
+
+export fn getPair(): (Str, Bool) {
+    ("ok", true)
+}
+
+export fn readPairFirst(): Str {
+    getPair().0
+}
+
+export fn getNested(): [[Str]] {
+    [["a", "b"]]
+}
+"#,
+    );
+
+    let build = s.buri(&["build", "--release", "//cmd/app"]);
+    assert!(
+        build.status.success(),
+        "expected release JS build to succeed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr),
+    );
+
+    s.write(
+        "drive.mjs",
+        r#"import api from "./.buri/out/platform/api/cmd/app/api.mjs";
+
+// 1. Mutating returned `[Str]` must NOT corrupt interned `ROLES`.
+const r1 = await api.getRoles();
+if (!Array.isArray(r1) || r1.length !== 2 || r1[0] !== "admin" || r1[1] !== "user") {
+    throw new Error(`unexpected initial roles: ${JSON.stringify(r1)}`);
+}
+r1.length = 0;
+r1.push("pwned");
+
+const r2 = await api.getRoles();
+if (!Array.isArray(r2) || r2.length !== 2 || r2[0] !== "admin" || r2[1] !== "user") {
+    throw new Error(`interned ROLES was mutated via JS return alias: ${JSON.stringify(r2)}`);
+}
+if (await api.firstRole() !== "admin") {
+    throw new Error(`elided ROLES.at(0) returned corrupted value: ${await api.firstRole()}`);
+}
+
+// 2. Mutating returned `(Str, Bool)` must NOT corrupt interned `PAIR`.
+const p1 = await api.getPair();
+if (!Array.isArray(p1) || p1.length !== 2 || p1[0] !== "ok" || p1[1] !== true) {
+    throw new Error(`unexpected initial pair: ${JSON.stringify(p1)}`);
+}
+p1[0] = "corrupted";
+p1[1] = false;
+
+const p2 = await api.getPair();
+if (!Array.isArray(p2) || p2.length !== 2 || p2[0] !== "ok" || p2[1] !== true) {
+    throw new Error(`interned PAIR was mutated via JS return alias: ${JSON.stringify(p2)}`);
+}
+if (await api.readPairFirst() !== "ok") {
+    throw new Error(`PAIR.0 returned corrupted value: ${await api.readPairFirst()}`);
+}
+
+// 3. Mutating returned `[[Str]]` (outer and inner) must NOT corrupt interned `NESTED`.
+const n1 = await api.getNested();
+n1[0][0] = "hacked";
+n1.length = 0;
+const n2 = await api.getNested();
+if (!Array.isArray(n2) || n2.length !== 1 || n2[0][0] !== "a" || n2[0][1] !== "b") {
+    throw new Error(`interned NESTED was mutated via JS return alias: ${JSON.stringify(n2)}`);
+}
+
+console.log("ok");
+"#,
+    );
+
+    let run = Command::new("node")
+        .arg("drive.mjs")
+        .current_dir(&s.root)
+        .output()
+        .expect("run node drive.mjs");
+    assert!(
+        run.status.success(),
+        "JS crossing copy driver failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "ok");
+}
+
+#[test]
+fn verify_audit_r6_d2_nested_and_let_ghost_patterns_rejected() {
+    // R6-D2: `expr_is_proof_only` must recursively detect ghost fields in
+    // nested patterns (Tuple, Variant, Array, Or, Bind, nested Struct) and
+    // `Stmt::Let` patterns inside boundary `requires` and `invariant` clauses.
+    let cases: &[(&str, &str, &str, &str)] = &[
+        (
+            "nested-tuple-requires",
+            r#"from "//lib/types" import { Token };
+export fn entry(tok: Token): Int;"#,
+            r#"from "//lib/types" import { Token };
+export fn entry(tok: Token): Int
+    requires (match ((tok, 0)) {
+        (Token { verified: true, .. }, _) => true,
+        _ => false,
+    })
+{
+    tok.id
+}
+"#,
+            "proof-only `requires`",
+        ),
+        (
+            "nested-tuple-invariant",
+            r#"from "//lib/types" import { WrappedTupleInv };
+export fn entry(w: WrappedTupleInv): Int;"#,
+            r#"from "//lib/types" import { WrappedTupleInv };
+export fn entry(w: WrappedTupleInv): Int {
+    w.tok.id
+}
+"#,
+            "proof-only `invariant`",
+        ),
+        (
+            "let-ghost-requires",
+            r#"from "//lib/types" import { Token };
+export fn entry(tok: Token): Int;"#,
+            r#"from "//lib/types" import { Token };
+export fn entry(tok: Token): Int
+    requires ({
+        let Token { verified, .. } = tok;
+        verified
+    })
+{
+    tok.id
+}
+"#,
+            "proof-only `requires`",
+        ),
+        (
+            "nested-variant-requires",
+            r#"from "//lib/types" import { Token };
+export fn entry(opt: Option<Token>): Int;"#,
+            r#"from "//lib/types" import { Token };
+export fn entry(opt: Option<Token>): Int
+    requires (match (opt) {
+        .Some(Token { verified: true, .. }) => true,
+        _ => false,
+    })
+{
+    0
+}
+"#,
+            "proof-only `requires`",
+        ),
+        (
+            "nested-array-requires",
+            r#"from "//lib/types" import { Token };
+export fn entry(toks: [Token]): Int;"#,
+            r#"from "//lib/types" import { Token };
+export fn entry(toks: [Token]): Int
+    requires (match (toks) {
+        [Token { verified: true, .. }, ..] => true,
+        _ => false,
+    })
+{
+    0
+}
+"#,
+            "proof-only `requires`",
+        ),
+        (
+            "nested-or-and-bind-requires",
+            r#"from "//lib/types" import { Token };
+export fn entry(tok: Token): Int;"#,
+            r#"from "//lib/types" import { Token };
+export fn entry(tok: Token): Int
+    requires (match (tok) {
+        t @ Token { verified: true, .. } => true,
+        _ => false,
+    })
+{
+    tok.id
+}
+"#,
+            "proof-only `requires`",
+        ),
+        (
+            "nested-or-requires",
+            r#"from "//lib/types" import { Token };
+export fn entry(tok: Token): Int;"#,
+            r#"from "//lib/types" import { Token };
+export fn entry(tok: Token): Int
+    requires (match (tok) {
+        Token { verified: true, .. } | Token { id: 0, .. } => true,
+        _ => false,
+    })
+{
+    tok.id
+}
+"#,
+            "proof-only `requires`",
+        ),
+    ];
+
+    for (label, plat_sig, main_src, expected) in cases {
+        let s = Scratch::new(&format!("audit-r6-d2-{label}"));
+        s.write(
+            "lib/types/BUILD.buri",
+            "library {\n    visibility: [\"//visibility:public\"]\n}\n",
+        );
+        s.write(
+            "lib/types/lib.buri",
+            r#"export struct Token {
+    export id: Int,
+    export ghost verified: Bool,
+}
+
+export struct WrappedTupleInv {
+    export tok: Token,
+    invariant (match ((self.tok, 0)) {
+        (Token { verified: true, .. }, _) => true,
+        _ => false,
+    }),
+}
+"#,
+        );
+        s.write(
+            "platform/api/BUILD.buri",
+            r#"platform {
+    dependencies: ["//lib/types"]
+
+    entry {
+        name: "api"
+        backend: JS
+        js: "api.mjs"
+        handlers: ["entry"]
+    }
+}
+"#,
+        );
+        s.write("platform/api/platform.buri", plat_sig);
+        s.write(
+            "platform/api/api.mjs",
+            "import { entry } from \"buri:program\";\nexport default { entry };\n",
+        );
+        s.write(
+            "cmd/app/BUILD.buri",
+            r#"binary {
+    dependencies: ["//lib/types", "//platform/api"]
+    outputs: [
+        { platform: "//platform/api" },
+    ]
+}
+"#,
+        );
+        s.write("cmd/app/main.buri", main_src);
+
+        let build = s.buri(&["build", "--release", "//cmd/app"]);
+        let stderr = String::from_utf8_lossy(&build.stderr);
+        assert!(
+            !build.status.success(),
+            "{label}: expected release build to reject proof-only boundary contract, got:\nstdout:\n{}\nstderr:\n{stderr}",
+            String::from_utf8_lossy(&build.stdout),
+        );
+        assert!(
+            stderr.contains(expected),
+            "{label}: expected `{expected}` in stderr, got:\n{stderr}"
+        );
+    }
+
+    // Positive control: non-ghost nested patterns (Tuple, Variant, Array, Or,
+    // Bind `@`, `let`) in a boundary `requires` are executable and accepted.
+    let ok = Scratch::new("audit-r6-d2-non-ghost-ok");
+    ok.write(
+        "lib/types/BUILD.buri",
+        "library {\n    visibility: [\"//visibility:public\"]\n}\n",
+    );
+    ok.write(
+        "lib/types/lib.buri",
+        r#"export struct Token {
+    export id: Int,
+    export ghost verified: Bool,
+}
+"#,
+    );
+    ok.write(
+        "platform/api/BUILD.buri",
+        r#"platform {
+    dependencies: ["//lib/types"]
+
+    entry {
+        name: "api"
+        backend: JS
+        js: "api.mjs"
+        handlers: ["entry"]
+    }
+}
+"#,
+    );
+    ok.write(
+        "platform/api/platform.buri",
+        r#"from "//lib/types" import { Token };
+export fn entry(tok: Token, opt: Option<Token>, toks: [Token]): Int;
+"#,
+    );
+    ok.write(
+        "platform/api/api.mjs",
+        "import { entry } from \"buri:program\";\nexport default { entry };\n",
+    );
+    ok.write(
+        "cmd/app/BUILD.buri",
+        r#"binary {
+    dependencies: ["//lib/types", "//platform/api"]
+    outputs: [
+        { platform: "//platform/api" },
+    ]
+}
+"#,
+    );
+    ok.write(
+        "cmd/app/main.buri",
+        r#"from "//lib/types" import { Token };
+export fn entry(tok: Token, opt: Option<Token>, toks: [Token]): Int
+    requires ({
+        let Token { id, .. } = tok;
+        let a = match ((tok, 0)) {
+            (t @ Token { id: 1, .. }, _) => t.id > 0,
+            _ => true,
+        };
+        let b = match (opt) {
+            .Some(Token { id: 1, .. }) | .None => true,
+            _ => true,
+        };
+        let c = match (toks) {
+            [Token { id: 1, .. }, ..] => true,
+            _ => true,
+        };
+        id >= 0 && a && b && c
+    })
+{
+    tok.id
+}
+"#,
+    );
+    let ok_build = ok.buri(&["build", "--release", "//cmd/app"]);
+    assert!(
+        ok_build.status.success(),
+        "expected non-ghost nested patterns in boundary requires to succeed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&ok_build.stdout),
+        String::from_utf8_lossy(&ok_build.stderr),
     );
 }

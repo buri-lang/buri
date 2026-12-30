@@ -5346,6 +5346,32 @@ fn base36(mut h: u64, digits: usize) -> String {
     out
 }
 
+fn pat_uses_ghost(tables: &Tables, pat: &typed::Pattern) -> bool {
+    match &pat.kind {
+        PatKind::Struct { con, fields } => fields.iter().any(|fp| {
+            (tables.tycon(*con).fields().get(fp.index).ghost
+                && !matches!(fp.pattern.kind, PatKind::Wild))
+                || pat_uses_ghost(tables, &fp.pattern)
+        }),
+        PatKind::Variant { fields, .. } => {
+            fields.iter().any(|fp| pat_uses_ghost(tables, &fp.pattern))
+        }
+        PatKind::Tuple(ps) | PatKind::Or(ps) => ps.iter().any(|p| pat_uses_ghost(tables, p)),
+        PatKind::Array { elems, .. } => elems.iter().any(|p| pat_uses_ghost(tables, p)),
+        PatKind::Bind { sub: Some(sub), .. } => pat_uses_ghost(tables, sub),
+        PatKind::Wild
+        | PatKind::Bind { sub: None, .. }
+        | PatKind::Int(..)
+        | PatKind::Float(_)
+        | PatKind::Number { .. }
+        | PatKind::Str(_)
+        | PatKind::Char(_)
+        | PatKind::Bool(_)
+        | PatKind::Unit
+        | PatKind::Error => false,
+    }
+}
+
 fn expr_is_proof_only(tables: &Tables, expr: &typed::Expr) -> bool {
     let mut found = false;
     typed::walk(expr, &mut |e| match &e.kind {
@@ -5357,13 +5383,13 @@ fn expr_is_proof_only(tables: &Tables, expr: &typed::Expr) -> bool {
             };
         }
         ExprKind::Match { arms, .. } => {
-            for arm in arms {
-                if let typed::PatKind::Struct { con, fields } = &arm.pattern.kind {
-                    found |= fields
-                        .iter()
-                        .any(|fp| tables.tycon(*con).fields().get(fp.index).ghost);
-                }
-            }
+            found |= arms.iter().any(|arm| pat_uses_ghost(tables, &arm.pattern));
+        }
+        ExprKind::Block { stmts, .. } => {
+            found |= stmts
+                .iter()
+                .filter_map(typed::Stmt::as_let)
+                .any(|(pat, _)| pat_uses_ghost(tables, pat));
         }
         _ => {}
     });

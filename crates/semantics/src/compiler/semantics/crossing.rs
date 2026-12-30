@@ -71,16 +71,11 @@ pub enum Crossing {
 }
 
 impl Crossing {
-    /// Whether the value is the same on both sides all the way down, so no
-    /// conversion is written when leaving Buri for JavaScript.
+    /// Whether the value is an immutable JavaScript primitive (`Bool`, `Str`,
+    /// `F32`, `F64`) with the same representation on both sides, so no
+    /// conversion or copy is needed when leaving Buri for JavaScript.
     pub fn is_same(&self) -> bool {
-        match self {
-            Crossing::Same(_) => true,
-            // An absent value may arrive as `null`, so an `Option` always converts.
-            Crossing::List(e) => e.is_same(),
-            Crossing::Tuple(items) => items.iter().all(Crossing::is_same),
-            _ => false,
-        }
+        matches!(self, Crossing::Same(_))
     }
 
     /// Whether converting a value from JavaScript waits: a `Request` or a
