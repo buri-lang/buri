@@ -312,9 +312,12 @@ pub const HOST_LOOKUP: &str = "$buri$host";
 /// own, so a `Str` is a JavaScript string.
 pub const HOSTED_UI: &str = "$buri$ui";
 
-/// [`HOSTED_UI`]'s definition: the backend's own `Ui` implementation.
-pub const HOSTED_UI_DEFINITION: &str = "const $buri$ui={signal:(v)=>$host_HostUi_signal(null,v),\
-     write:(id,v)=>{$host_HostUi_write(null,id,v)}};";
+/// [`HOSTED_UI`]'s definition: the backend's own `Ui` implementation, tracking
+/// signals created by JS so `write` cannot overwrite Buri-owned signals.
+pub const HOSTED_UI_DEFINITION: &str = "const $buri$ui=(()=>{const ids=new Set();return{\
+     signal:(v)=>{const id=$host_HostUi_signal(null,v);ids.add(id);return id},\
+     write:(id,v)=>{if(!ids.has(id))throw new Error(\"buri:ui write: signal not owned by JS host\");\
+     $host_HostUi_write(null,id,v)}}})();";
 
 impl Gen<'_> {
     /// How a value of this type crosses. The checker refused every type that
