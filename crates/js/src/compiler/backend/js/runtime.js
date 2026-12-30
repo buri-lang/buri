@@ -4005,10 +4005,22 @@ const $HTTP_METHOD = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"
 // twice. The iterator is also where a repeated field is settled: `set-cookie`
 // arrives one entry per cookie and every other repeat arrives joined, which is
 // what the platform guarantees and not something to redo here.
-function $httpResponseHeaders(response) {
+function $crossHeaders(raw) {
+  if (raw === null || raw === undefined || typeof raw[Symbol.iterator] !== "function") {
+    $abort("expected iterable headers");
+  }
   const out = [];
-  for (const [name, value] of response.headers) out.push([name, value]);
+  for (const entry of raw) {
+    if (!Array.isArray(entry) || entry.length !== 2) {
+      $abort("expected [name, value] header pair");
+    }
+    out.push([$crossStr(entry[0]), $crossStr(entry[1])]);
+  }
   return out;
+}
+
+function $httpResponseHeaders(response) {
+  return $crossHeaders(response.headers);
 }
 
 // The platform's own `fetch`, awaited. What was here was a synchronous
@@ -4080,12 +4092,17 @@ async function $host_HostNetwork_fetch(self, request) {
 // timeoutMillis]`. A request the platform handed over carries no timeout.
 async function $crossRequestIn(request) {
   if (!request || typeof request !== "object") $abort("expected Request");
-  const method = $HTTP_METHOD.indexOf(request.method);
-  const headers = [];
-  for (const [name, value] of request.headers) headers.push([name, value]);
-  const carries = request.method !== "GET" && request.method !== "HEAD";
-  const body = carries ? Array.from(new Uint8Array(await request.arrayBuffer())) : [];
-  return [method < 0 ? 0 : method, request.url, headers, body, 0n];
+  const methodStr = $crossStr(request.method);
+  const url = $crossStr(request.url);
+  const method = $HTTP_METHOD.indexOf(methodStr);
+  const headers = $crossHeaders(request.headers);
+  const carries = methodStr !== "GET" && methodStr !== "HEAD";
+  let body = [];
+  if (carries) {
+    if (typeof request.arrayBuffer !== "function") $abort("expected Request.arrayBuffer");
+    body = Array.from(new Uint8Array(await request.arrayBuffer()));
+  }
+  return [method < 0 ? 0 : method, url, headers, body, 0n];
 }
 
 // The other way: `platform/effect`'s `Request`, as a Fetch one.
@@ -4099,8 +4116,19 @@ function $crossRequestOut(r) {
 // A Fetch `Response`, as `platform/effect`'s: `[status, headers, body]`.
 async function $crossResponseIn(response) {
   if (!response || typeof response !== "object") $abort("expected Response");
+  const rawStatus = response.status;
+  let status;
+  if (typeof rawStatus === "bigint") {
+    status = $crossI64(rawStatus);
+  } else if (typeof rawStatus === "number" && Number.isInteger(rawStatus)) {
+    status = $crossI64(BigInt(rawStatus));
+  } else {
+    $abort("expected integer Response.status");
+  }
+  const headers = $httpResponseHeaders(response);
+  if (typeof response.arrayBuffer !== "function") $abort("expected Response.arrayBuffer");
   const octets = new Uint8Array(await response.arrayBuffer());
-  return [BigInt(response.status), $httpResponseHeaders(response), Array.from(octets)];
+  return [status, headers, Array.from(octets)];
 }
 
 // The other way: `platform/effect`'s `Response`, as a Fetch one. A status that
@@ -4255,8 +4283,9 @@ function $crossF32(v) {
 // fresh array with every element validated.
 function $crossList(v, fn) {
   if (!Array.isArray(v)) $abort("expected Array");
-  const out = new Array(v.length);
-  for (let i = 0; i < v.length; i++) out[i] = fn(v[i]);
+  const len = v.length;
+  const out = new Array(len);
+  for (let i = 0; i < len; i++) out[i] = fn(v[i]);
   return out;
 }
 

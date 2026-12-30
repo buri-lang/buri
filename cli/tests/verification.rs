@@ -18768,3 +18768,432 @@ export fn width_checks(a: I16, b: I32, c: U16, d: U32, e: U64): U64
 "#,
     );
 }
+
+#[test]
+fn verify_audit_r5_vc_bridge_shadowing_invalidates_list_len_slots() {
+    // R5-1: Local name shadowing in `vc_bridge.rs` reuses slots per block name;
+    // overwriting a list local with `xs.at(0)` or an untracked value MUST clear
+    // its stale `list_len_slots` entry so `vc_bridge` cannot falsely certify
+    // bounds/length using the shadowed list's length.
+    let bad = Scratch::new("audit-r5-vc-shadow-bad");
+    bad.write("lib/m/BUILD.buri", "library {}\n");
+    bad.write(
+        "lib/m/lib.buri",
+        r#"export fn shadowAt(xs: [[Int]], ys: [Int]): Int
+    requires (xs.length() > 0 && ys.length() > 5)
+{
+    let a = ys;
+    let a = xs.at(0);
+    a.at(5)
+}
+"#,
+    );
+    let out = bad.buri(&["verify", "--force", "//lib/m"]);
+    assert!(
+        !out.status.success(),
+        "expected shadowed `a.at(5)` to fail verification:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+
+    // Positive control: valid guarded access after shadowing verifies, and
+    // shadowing by a non-list local clears `list_len_slots` cleanly.
+    assert_lib_verifies(
+        "audit-r5-vc-shadow-valid",
+        r#"export fn shadowGuarded(xs: [[Int]], ys: [Int]): Int
+    requires (xs.length() > 0 && ys.length() > 5)
+{
+    let a = ys;
+    let a = xs.at(0);
+    if (5 < a.length()) {
+        a.at(5)
+    } else {
+        0
+    }
+}
+
+export fn shadowByScalar(ys: [Int], n: Int): Int
+    requires (ys.length() > 0 && n >= 0 && n <= 10)
+    ensures (return == n + 1)
+{
+    let a = ys;
+    let a = n;
+    a + 1
+}
+"#,
+    );
+}
+
+#[test]
+fn verify_audit_r5_js_cross_list_getter_length_shrink() {
+    // R5-2: `$crossList` must snapshot `v.length` before looping so a getter on
+    // `v[0]` that shrinks `v.length` cannot leave unvalidated `undefined` holes
+    // in the returned array.
+    let s = Scratch::new("audit-r5-js-cross-list-shrink");
+    s.write(
+        "platform/api/BUILD.buri",
+        r#"platform {
+    entry {
+        name: "api"
+        backend: JS
+        js: "api.mjs"
+        handlers: ["sumTwo"]
+    }
+}
+"#,
+    );
+    s.write(
+        "platform/api/platform.buri",
+        r#"export fn sumTwo(xs: [Int]): Int;
+"#,
+    );
+    s.write(
+        "platform/api/api.mjs",
+        r#"import { sumTwo } from "buri:program";
+export default { sumTwo };
+"#,
+    );
+    s.write(
+        "cmd/app/BUILD.buri",
+        r#"binary {
+    dependencies: ["//platform/api"]
+    outputs: [
+        { platform: "//platform/api" },
+    ]
+}
+"#,
+    );
+    s.write(
+        "cmd/app/main.buri",
+        r#"export fn sumTwo(xs: [Int]): Int
+    requires (xs.length() >= 2)
+{
+    xs.at(0) + xs.at(1)
+}
+"#,
+    );
+
+    let build = s.buri(&["build", "--release", "//cmd/app"]);
+    assert!(
+        build.status.success(),
+        "expected release JS build to succeed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr),
+    );
+
+    s.write(
+        "drive.mjs",
+        r#"import api from "./.buri/out/platform/api/cmd/app/api.mjs";
+
+if (await api.sumTwo([10n, 20n]) !== 30n) {
+    throw new Error("valid sumTwo failed");
+}
+
+const tricky = [0n, 99n];
+Object.defineProperty(tricky, 0, {
+    enumerable: true,
+    configurable: true,
+    get() {
+        tricky.length = 1;
+        return 10n;
+    },
+});
+
+let trapped = false;
+try {
+    await api.sumTwo(tricky);
+} catch (e) {
+    trapped = true;
+    if (!e || e.$buri !== true) {
+        throw new Error(`expected $abort ($buri === true), got: ${e}`);
+    }
+}
+if (!trapped) {
+    throw new Error("expected $crossList to trap on getter length shrink");
+}
+console.log("ok");
+"#,
+    );
+
+    let run = Command::new("node")
+        .arg("drive.mjs")
+        .current_dir(&s.root)
+        .output()
+        .expect("run node drive.mjs");
+    assert!(
+        run.status.success(),
+        "getter length-shrink driver failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "ok");
+}
+
+#[test]
+fn verify_audit_r5_js_cross_request_and_response_validation() {
+    // R5-3: `$crossRequestIn` and `$crossResponseIn` must validate `url`,
+    // `method`, `headers`, and `status` with `$crossStr`/`$crossI64` and trap
+    // with `$abort` (`e.$buri === true`) rather than accepting non-string URLs
+    // or headers, out-of-range status values, or letting raw TypeErrors become
+    // `.Err` inside `$crossCatch`.
+    let s = Scratch::new("audit-r5-js-cross-req-resp");
+    s.write(
+        "platform/effect/fetcher/BUILD.buri",
+        r#"library {
+    visibility: ["//visibility:public"]
+    testing {
+        sources: ["testing/lib.buri"]
+    }
+}
+"#,
+    );
+    s.write(
+        "platform/effect/fetcher/lib.buri",
+        r#"from "platform/effect" import { Response };
+
+export effect Fetcher {
+    fn getResponse(self, mode: Str): Result<Response, Str>;
+}
+
+export fn getResponse<C: Fetcher>(ctx: C, mode: Str): Result<Response, Str> {
+    ctx.getResponse(mode)
+}
+"#,
+    );
+    s.write(
+        "platform/effect/fetcher/testing/lib.buri",
+        r#"from "platform/effect" import { Response };
+from "//platform/effect/fetcher" import { Fetcher };
+
+export struct TestFetcher {}
+
+impl Fetcher for TestFetcher {
+    fn getResponse(self, mode: Str): Result<Response, Str> {
+        .Err("test")
+    }
+}
+"#,
+    );
+    s.write(
+        "platform/api/BUILD.buri",
+        r#"platform {
+    dependencies: ["//platform/effect/fetcher"]
+
+    entry {
+        name: "api"
+        backend: JS
+        js: "api.mjs"
+        handlers: ["echoReqUrl", "fetchStatus"]
+    }
+}
+"#,
+    );
+    s.write(
+        "platform/api/platform.buri",
+        r#"from "platform/effect" import { Request, Response };
+from "//platform/effect/fetcher" import { Fetcher };
+
+export struct ApiHost {
+    export fetcher: HostFetcher,
+}
+
+export struct HostFetcher {}
+
+impl Fetcher for HostFetcher {
+    fn getResponse(self, mode: Str): Result<Response, Str>;
+}
+
+export fn echoReqUrl(req: Request): Str;
+export fn fetchStatus(host: ApiHost, mode: Str): Int;
+"#,
+    );
+    s.write(
+        "platform/api/api.mjs",
+        r#"import { echoReqUrl, fetchStatus } from "buri:program";
+
+export const HostFetcher = {
+    async getResponse(_self, mode) {
+        if (mode === "ok") {
+            return new Response("hello", {
+                status: 201,
+                headers: [["x-ok", "yes"]],
+            });
+        }
+        if (mode === "big-status") {
+            return {
+                status: 10n ** 30n,
+                headers: [],
+                async arrayBuffer() { return new ArrayBuffer(0); },
+            };
+        }
+        if (mode === "float-status") {
+            return {
+                status: 1.5,
+                headers: [],
+                async arrayBuffer() { return new ArrayBuffer(0); },
+            };
+        }
+        if (mode === "bad-headers") {
+            return {
+                status: 200,
+                headers: [[null, 456]],
+                async arrayBuffer() { return new ArrayBuffer(0); },
+            };
+        }
+        throw new Error("expected-err");
+    },
+};
+
+export default { echoReqUrl, fetchStatus };
+"#,
+    );
+    s.write(
+        "cmd/app/BUILD.buri",
+        r#"binary {
+    dependencies: ["//platform/api", "//platform/effect/fetcher"]
+    outputs: [
+        { platform: "//platform/api" },
+    ]
+}
+"#,
+    );
+    s.write(
+        "cmd/app/main.buri",
+        r#"from "platform/effect" import { Request };
+from "//platform/api" import { ApiHost };
+from "//platform/effect/fetcher" import * as fetcher;
+from "//platform/effect/fetcher" import { Fetcher };
+
+export fn echoReqUrl(req: Request): Str {
+    req.url
+}
+
+export fn fetchStatus(host: ApiHost, mode: Str): Int {
+    let ctx = context {
+        Fetcher: host.fetcher,
+    };
+    match (fetcher.getResponse(ctx, mode)) {
+        .Ok(r) => r.status,
+        .Err(_) => -1,
+    }
+}
+"#,
+    );
+
+    let build = s.buri(&["build", "--release", "//cmd/app"]);
+    assert!(
+        build.status.success(),
+        "expected release JS build to succeed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr),
+    );
+
+    s.write(
+        "drive.mjs",
+        r#"import api from "./.buri/out/platform/api/cmd/app/api.mjs";
+
+async function expectAbort(label, fn) {
+    let trapped = false;
+    try {
+        await fn();
+    } catch (e) {
+        trapped = true;
+        if (!e || e.$buri !== true) {
+            throw new Error(`${label}: expected $abort ($buri === true), got: ${e}`);
+        }
+    }
+    if (!trapped) {
+        throw new Error(`${label}: expected $abort trap, but succeeded`);
+    }
+}
+
+// Valid Request
+const okReq = new Request("https://example.com/ok", {
+    method: "GET",
+    headers: [["x-test", "1"]],
+});
+if (await api.echoReqUrl(okReq) !== "https://example.com/ok") {
+    throw new Error("valid Request failed");
+}
+
+// Crafted Requests
+await expectAbort("req-url-int", () => api.echoReqUrl({ method: "GET", url: 123, headers: [] }));
+await expectAbort("req-method-int", () => api.echoReqUrl({ method: 123, url: "https://example.com", headers: [] }));
+await expectAbort("req-bad-headers", () => api.echoReqUrl({ method: "GET", url: "https://example.com", headers: [[null, 456]] }));
+await expectAbort("req-null-headers", () => api.echoReqUrl({ method: "GET", url: "https://example.com", headers: null }));
+
+// Valid Response & legitimate JS Error -> .Err(-1)
+const okStatus = await api.fetchStatus("ok");
+if (okStatus !== 201n) {
+    throw new Error(`valid Response failed: got ${okStatus}`);
+}
+if (await api.fetchStatus("err") !== -1n) {
+    throw new Error("expected .Err -> -1");
+}
+
+// Crafted Responses MUST trap with $abort (not become .Err)
+await expectAbort("resp-big-status", () => api.fetchStatus("big-status"));
+await expectAbort("resp-float-status", () => api.fetchStatus("float-status"));
+await expectAbort("resp-bad-headers", () => api.fetchStatus("bad-headers"));
+
+console.log("ok");
+"#,
+    );
+
+    let run = Command::new("node")
+        .arg("drive.mjs")
+        .current_dir(&s.root)
+        .output()
+        .expect("run node drive.mjs");
+    assert!(
+        run.status.success(),
+        "request/response validation driver failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "ok");
+}
+
+#[test]
+fn verify_audit_r5_collect_ret_structs_nested_transition_param() {
+    // R5-4: `collect_ret_structs` must still scan fields/type-args of a
+    // returned transition-bearing struct `S` for OTHER transition-bearing
+    // parameter structs `T` (`fn bypass(s: S, t: T): S` where `S` contains
+    // field `t: T`).
+    let bad = Scratch::new("audit-r5-nested-transition-param");
+    bad.write("lib/m/BUILD.buri", "library {}\n");
+    bad.write(
+        "lib/m/lib.buri",
+        r#"export struct T {
+    export v: Int,
+    transition (self.v >= old(self.v)),
+}
+
+export struct S {
+    export n: Int,
+    export t: T,
+    transition (self.n >= old(self.n)),
+}
+
+export fn bypass(s: S, t: T): S {
+    S { n: s.n + 1, t: T { v: t.v - 1 } }
+}
+"#,
+    );
+    let out = bad.buri(&["verify", "--force", "//lib/m"]);
+    assert!(
+        !out.status.success(),
+        "expected `fn bypass(s: S, t: T): S` to be rejected:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(
+        combined.contains("transition of `T` inside unextractable return container"),
+        "expected unextractable transition diagnostic for `T`, got:\n{combined}"
+    );
+}
