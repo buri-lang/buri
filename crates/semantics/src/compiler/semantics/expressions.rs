@@ -512,7 +512,7 @@ impl<'a, 'b> Infer<'a, 'b> {
                 span,
             } => self.check_forall(name, ty, cond, body, span),
             V::Ctx { span } => {
-                if self.in_contract {
+                if self.in_contract || self.in_ghost {
                     return self.report_effect_in_contract(span);
                 }
                 match self.lookup_local("ctx") {
@@ -592,7 +592,7 @@ impl<'a, 'b> Infer<'a, 'b> {
                 span,
             } => self.check_match(scrutinee, arms, span, expected),
             V::ContextExpr { body, span } => {
-                if self.in_contract {
+                if self.in_contract || self.in_ghost {
                     return self.report_effect_in_contract(span);
                 }
                 // A `context` declaration's placement is resolution's to
@@ -657,6 +657,9 @@ impl<'a, 'b> Infer<'a, 'b> {
                         match nth {
                             Some((field, f)) => {
                                 self.check_field_visible(*con, f, index_span);
+                                if f.ghost && !self.in_contract && !self.in_ghost {
+                                    self.report_ghost_in_executable(&f.name, index_span);
+                                }
                                 let ty = substitute(&f.ty, args, None);
                                 typed::Expr::new(
                                     typed::ExprKind::Field {
@@ -1192,7 +1195,7 @@ impl<'a, 'b> Infer<'a, 'b> {
                 if !args.is_empty() {
                     self.templated("context-parameters", span);
                 }
-                if self.in_contract {
+                if self.in_contract || self.in_ghost {
                     return self.report_effect_in_contract(span);
                 }
                 if !self.may_build_context() {
@@ -1419,7 +1422,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         {
             self.check_literal_operand(f, m.get(), *negative, *at);
         }
-        if self.in_contract && ghost_ctx_idx.is_none() {
+        if (self.in_contract || self.in_ghost) && ghost_ctx_idx.is_none() {
             self.check_contract_call_purity(f, span);
         }
         self.needs_verify |= has_requires || is_lemma;
@@ -2299,7 +2302,7 @@ impl<'a, 'b> Infer<'a, 'b> {
             self.report_wrong_argument_count(span, &name, &signature, &call);
             hir_args.extend(checked);
         }
-        if self.in_contract {
+        if self.in_contract || self.in_ghost {
             self.check_contract_trait_purity(tid, span);
         }
         typed::Expr::new(
@@ -3938,6 +3941,10 @@ impl<'a, 'b> Infer<'a, 'b> {
 
     /// `?` is the only early exit in the language. There is no `return`.
     fn check_try(&mut self, base: ExprId, span: Span) -> typed::Expr {
+        if self.in_contract || self.in_ghost {
+            let _ = self.check_expr(base, None);
+            return self.report_effect_in_contract(span);
+        }
         let b = self.check_expr(base, None);
         let bty = self.resolve(&b.ty);
         let ret = self.resolve(&self.ret.clone());

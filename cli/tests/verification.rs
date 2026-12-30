@@ -21221,3 +21221,174 @@ export fn boomMapEq<C: Allocator>(ctx: C, xs: [Int]): Int
         );
     }
 }
+
+#[test]
+fn r9_ghost_positional_access_and_ghost_init_purity() {
+    // R9-D1: Positional field access (`s.0`) on a `ghost` field must be rejected
+    // in executable code, while remaining allowed inside contracts and ghost inits.
+    {
+        let s = Scratch::new("r9-d1-ghost-positional-access");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"struct S {
+    ghost g: Int,
+    x: Int,
+    invariant (self.g == 1),
+}
+
+trait Metric {
+    fn score(self): Int;
+}
+
+impl Metric for Int {
+    fn score(self): Int {
+        1
+    }
+}
+
+export fn okReq(s: S): Int
+    requires (s.0 == 1)
+{
+    s.x
+}
+
+export fn okTrait<M: Metric>(m: M): Int {
+    let _s = S { g: m.score(), x: 0 };
+    0
+}
+
+export fn okContract(x: Int): Int
+    ensures (return == x)
+{
+    let s = S { g: x.score(), x: x };
+    let _s2 = S { g: s.0, x: x };
+    s.x
+}
+
+export fn badPositional(x: Int): Int {
+    let s = S { g: 1, x: x };
+    10 / s.0
+}
+"#,
+        );
+        let out = s.buri(&["verify", "//lib/m"]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && stderr.contains("ghost"),
+            "R9-D1 positional access on ghost field in executable code must be rejected:\nstdout:\n{}\nstderr:\n{stderr}",
+            String::from_utf8_lossy(&out.stdout),
+        );
+    }
+
+    // R9-D2: `?` (`ExprKind::Try`) and effects (`ctx`, `context`, effectful calls)
+    // must be rejected inside ghost field initializers and contracts.
+    let cases: &[(&str, &str)] = &[
+        (
+            "try-in-ghost-init",
+            r#"struct S {
+    ghost g: Int,
+    x: Int,
+}
+
+export fn bad(r: Result<Int, Str>, d: Int): Result<Int, Str> {
+    let _s = S { g: r?, x: d };
+    .Ok(d)
+}
+"#,
+        ),
+        (
+            "try-in-contract",
+            r#"export fn bad(r: Result<Int, Str>): Result<Int, Str>
+    requires (r? > 0)
+{
+    r
+}
+"#,
+        ),
+        (
+            "ctx-in-ghost-init",
+            r#"from "platform/effect" import { Clock };
+from "core/time" import * as time;
+
+struct S {
+    ghost g: Int,
+    x: Int,
+}
+
+export fn bad<C: Clock>(ctx: C): Int {
+    let _s = S { g: { let _ = ctx; 0 }, x: 1 };
+    0
+}
+"#,
+        ),
+        (
+            "context-expr-in-ghost-init",
+            r#"from "platform/effect" import { Allocator };
+from "platform/host" import { HostAllocator };
+
+struct S {
+    ghost g: Int,
+    x: Int,
+}
+
+export fn bad(a: HostAllocator): Int {
+    let _s = S { g: { let _ = context { Allocator: a }; 0 }, x: 1 };
+    0
+}
+"#,
+        ),
+        (
+            "effect-call-in-ghost-init",
+            r#"from "platform/effect" import { Clock };
+
+fn tick<C: Clock>(ctx: C): Int {
+    0
+}
+
+struct S {
+    ghost g: Int,
+    x: Int,
+}
+
+export fn bad<C: Clock>(ctx: C): Int {
+    let _s = S { g: tick(ctx), x: 1 };
+    0
+}
+"#,
+        ),
+        (
+            "context-ctor-in-ghost-init",
+            r#"from "platform/effect" import { Allocator };
+from "platform/host" import { HostAllocator };
+
+context MyCtx {
+    Allocator: HostAllocator,
+}
+
+struct S {
+    ghost g: Int,
+    x: Int,
+}
+
+export fn bad(): Int {
+    let _s = S { g: { let _ = MyCtx(); 0 }, x: 1 };
+    0
+}
+"#,
+        ),
+    ];
+
+    for (label, src) in cases {
+        let s = Scratch::new(&format!("r9-d2-{label}"));
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write("lib/m/lib.buri", src);
+        let out = s.buri(&["verify", "//lib/m"]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && stderr.contains("effect-in-contract"),
+            "{label}: expected `effect-in-contract`, got:\nstdout:\n{}\nstderr:\n{stderr}",
+            String::from_utf8_lossy(&out.stdout),
+        );
+    }
+}
