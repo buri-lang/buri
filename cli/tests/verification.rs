@@ -10053,21 +10053,22 @@ fn verify_cache_corrupted_entries_fall_back_safely() {
         .expect("expected at least one .vcache file");
 
     let malformed_entries = [
-        // Stale v1/v2/v3/v4/v5/v6 format headers
+        // Stale v1..v7 format headers
         "ok-v1\n",
         "ok-v2\n",
         "ok-v3\n",
         "ok-v4\n",
         "ok-v5\n",
         "ok-v6\n",
+        "ok-v7\n",
         // Blank line and zero obligations
-        "ok-v7\n\n",
+        "ok-v8\n\n",
         // Unexpected non-empty line
-        "ok-v7\nbogus-line\n",
+        "ok-v8\nbogus-line\n",
         // Extra tab-separated field in obligation record
-        "ok-v7\nobligation:ensures\tnative\tproved\texecutable\t0\t0\t0\t6964\t31\textra\n",
+        "ok-v8\nobligation:ensures\tnative\tproved\texecutable\t0\t0\t0\t6964\t31\textra\n",
         // Odd-length hex payload in obligation record
-        "ok-v7\nobligation:ensures\tnative\tproved\texecutable\t0\t0\t0\t6\t31\n",
+        "ok-v8\nobligation:ensures\tnative\tproved\texecutable\t0\t0\t0\t6\t31\n",
     ];
     for corrupt in malformed_entries {
         std::fs::write(&vcache_path, corrupt).expect("write corrupt vcache");
@@ -10079,8 +10080,8 @@ fn verify_cache_corrupted_entries_fall_back_safely() {
         );
         let repaired = std::fs::read_to_string(&vcache_path).expect("read repaired vcache");
         assert!(
-            repaired.starts_with("ok-v7\n") && repaired.contains("obligation:ensures\t"),
-            "expected repaired ok-v7 cache entry after {corrupt:?}, got:\n{repaired}"
+            repaired.starts_with("ok-v8\n") && repaired.contains("obligation:ensures\t"),
+            "expected repaired ok-v8 cache entry after {corrupt:?}, got:\n{repaired}"
         );
     }
 }
@@ -20143,6 +20144,307 @@ export fn getA(p: Pair, q: Pair): Int
         assert!(
             !second.status.success(),
             "marking a field ghost must invalidate verify cache and fail:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&second.stdout),
+            String::from_utf8_lossy(&second.stderr),
+        );
+    }
+}
+
+#[test]
+fn r7_verifier_const_cycles_refinement_and_cache_soundness() {
+    // R7-A1: `verify_const` must pass `cycles` so non-terminating pure functions
+    // are not unfolded into `0 == 1` contradictions inside module-level `let` initializers.
+    {
+        let s = Scratch::new("r7-a1-verify-const-cycles");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"fn bad(x: Int): Int {
+    bad(x) + 1
+}
+
+fn okPred(y: Int): Bool {
+    true
+}
+
+fn noopWithReq(x: Int): Int
+    requires (okPred(bad(x)))
+{
+    0
+}
+
+fn divBy(x: Int): Int
+    requires (x != 0)
+{
+    100 / x
+}
+
+export let BOOM: Int = {
+    let _ = noopWithReq(0);
+    divBy(0)
+};
+"#,
+        );
+        let out = s.buri(&["verify", "//lib/m"]);
+        assert!(
+            !out.status.success(),
+            "verify_const must reject divBy(0) instead of unfolding non-terminating bad(0):\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+
+    // R7-B1a: `cycles.rs` must walk `ExprKind::Const` initializers so `Fn -> Const -> Fn`
+    // cycles cannot inhabit an impossible struct or prove `ensures (false)` in a `lemma`.
+    {
+        let s = Scratch::new("r7-b1-const-cycle-lemma");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"struct Impossible {
+    x: Int,
+    invariant (self.x > 0 && self.x < 0),
+}
+
+let K: Impossible = makeImpossible();
+
+fn makeImpossible(): Impossible {
+    K
+}
+
+lemma proveFalse(): Int
+    ensures (false)
+{
+    let _ = K;
+    let _ = K;
+    0
+}
+"#,
+        );
+        let out = s.buri(&["verify", "//lib/m"]);
+        assert!(
+            !out.status.success(),
+            "lemma reaching Fn -> Const -> Fn cycle must be rejected:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+
+    // R7-B1b: `cycles.rs` must propagate `FnRef` inside `ExprKind::Const` initializers.
+    {
+        let s = Scratch::new("r7-b1-const-fnref-cycle");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"let LOOP_FN: (Int) => Int = diverge;
+
+export fn diverge(n: Int): Int
+    requires (n >= 0)
+    decreases (n)
+{
+    LOOP_FN(n)
+}
+"#,
+        );
+        let out = s.buri(&["verify", "//lib/m"]);
+        assert!(
+            !out.status.success(),
+            "FnRef hidden in module const must be rejected as an unverified cycle:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+
+    // R7-B2: `refinement.rs` must gate callee `ensures` on `can_assume_callee_ensures`
+    // so bodyless non-stdlib `ensures` from a platform package cannot be assumed vacuously.
+    {
+        let s = Scratch::new("r7-b2-refinement-bodyless-ensures");
+        s.write(
+            "platform/api/BUILD.buri",
+            r#"platform {
+    entry {
+        name: "api"
+        backend: JS
+        js: "api.mjs"
+        handlers: ["run"]
+    }
+}
+"#,
+        );
+        s.write(
+            "platform/api/api.mjs",
+            "export const ApiHost = { bogus(x) { return x; } };\n",
+        );
+        s.write(
+            "platform/api/platform.buri",
+            r#"export struct ApiHost {}
+
+impl ApiHost {
+    export fn bogus(self, x: Int): Int
+        ensures (false);
+}
+"#,
+        );
+        s.write(
+            "cmd/app/BUILD.buri",
+            r#"binary {
+    dependencies: ["//platform/api"]
+}
+"#,
+        );
+        s.write(
+            "cmd/app/main.buri",
+            r#"from "//platform/api" import { ApiHost };
+
+refinement BadRef {
+    project(s: Int): Int { s }
+    init bad(host: ApiHost): { let _ = host.bogus(0); 1 } => 0;
+}
+
+export fn run(host: ApiHost): Int {
+    0
+}
+"#,
+        );
+        let out = s.buri(&["verify", "//cmd/app"]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && stderr.contains("cannot assume `ensures` of bodyless"),
+            "refinement must reject bodyless non-stdlib ensures:\nstdout:\n{}\nstderr:\n{stderr}",
+            String::from_utf8_lossy(&out.stdout),
+        );
+    }
+
+    // R7-C1: `VerifyCache` must hash `checked.bodies.contains_key(&cid)` for callees.
+    {
+        let s = Scratch::new("r7-c1-cache-callee-has-body");
+        s.write(
+            "lib/types/BUILD.buri",
+            "library {\n    visibility: [\"//visibility:public\"]\n}\n",
+        );
+        s.write(
+            "lib/types/lib.buri",
+            r#"export struct Counter {
+    export value: Int,
+    invariant (self.value >= 0),
+    transition (self.value >= old(self.value)),
+}
+"#,
+        );
+        s.write(
+            "platform/api/BUILD.buri",
+            r#"platform {
+    dependencies: ["//lib/types"]
+
+    entry {
+        name: "api"
+        backend: JS
+        js: "api.mjs"
+        handlers: ["run"]
+    }
+}
+"#,
+        );
+        s.write(
+            "platform/api/api.mjs",
+            "export const ApiHost = { bump(c) { return c; } };\n",
+        );
+        s.write(
+            "platform/api/platform.buri",
+            r#"from "//lib/types" import { Counter };
+
+export struct ApiHost {}
+
+impl ApiHost {
+    export fn bump(self, c: Counter): Counter {
+        Counter { value: c.value + 1 }
+    }
+}
+"#,
+        );
+        s.write(
+            "cmd/app/BUILD.buri",
+            r#"binary {
+    dependencies: ["//platform/api", "//lib/types"]
+}
+"#,
+        );
+        s.write(
+            "cmd/app/main.buri",
+            r#"from "//lib/types" import { Counter };
+from "//platform/api" import { ApiHost };
+
+export fn run(host: ApiHost, c: Counter): Counter {
+    host.bump(c)
+}
+"#,
+        );
+        let first = s.buri(&["verify", "//cmd/app"]);
+        assert!(
+            first.status.success(),
+            "initial verify with bodyful bump should pass:\n{}",
+            String::from_utf8_lossy(&first.stderr),
+        );
+
+        s.write(
+            "platform/api/platform.buri",
+            r#"from "//lib/types" import { Counter };
+
+export struct ApiHost {}
+
+impl ApiHost {
+    export fn bump(self, c: Counter): Counter;
+}
+"#,
+        );
+        let second = s.buri(&["verify", "//cmd/app"]);
+        assert!(
+            !second.status.success(),
+            "making bump bodyless must invalidate verify cache and fail transition:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&second.stdout),
+            String::from_utf8_lossy(&second.stderr),
+        );
+    }
+
+    // R7-C2: `VerifyCache` must hash `fn_info(cid).is_lemma` for referenced callees.
+    {
+        let s = Scratch::new("r7-c2-cache-callee-is-lemma");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"fn helper(x: Int): Bool { true }
+
+export fn caller(x: Int): Bool
+    ensures (return == true || return == false)
+{
+    let f = helper;
+    f(x)
+}
+"#,
+        );
+        let first = s.buri(&["verify", "//lib/m"]);
+        assert!(
+            first.status.success(),
+            "initial verify with fn helper should pass:\n{}",
+            String::from_utf8_lossy(&first.stderr),
+        );
+
+        s.write(
+            "lib/m/lib.buri",
+            r#"lemma helper(x: Int): Bool { true }
+
+export fn caller(x: Int): Bool
+    ensures (return == true || return == false)
+{
+    let f = helper;
+    f(x)
+}
+"#,
+        );
+        let second = s.buri(&["verify", "//lib/m"]);
+        assert!(
+            !second.status.success(),
+            "changing fn helper to lemma must invalidate verify cache and fail:\nstdout:\n{}\nstderr:\n{}",
             String::from_utf8_lossy(&second.stdout),
             String::from_utf8_lossy(&second.stderr),
         );

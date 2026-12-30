@@ -252,7 +252,7 @@ fn verify_items(
         let &cid = cids.get(i)?;
         let expr = checked.consts.get(&cid)?;
         let locals = checked.const_locals.get(&cid)?;
-        Some((cid, extract::verify_const(checked, expr, locals)))
+        Some((cid, extract::verify_const(checked, expr, locals, &cycles)))
     });
     for (cid, (vf, const_diags)) in const_results.into_iter().flatten() {
         diags.items.extend(const_diags);

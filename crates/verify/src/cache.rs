@@ -52,7 +52,7 @@ impl VerifyCache {
         let path = self.entry_path(&key);
         let text = std::fs::read_to_string(path).ok()?;
         let mut lines = text.lines();
-        if lines.next() != Some("ok-v7") {
+        if lines.next() != Some("ok-v8") {
             return None;
         }
         let mut deps = Vec::new();
@@ -101,7 +101,7 @@ impl VerifyCache {
                 )
             }));
         }
-        let mut content = String::from("ok-v7\n");
+        let mut content = String::from("ok-v8\n");
         for (qual_key, h) in deps {
             content.push_str("unfolded:");
             content.push_str(&qual_key);
@@ -129,7 +129,7 @@ impl VerifyCache {
         cycles: &LemmaCycles,
     ) -> String {
         let mut h = Sha256::new();
-        h.update(b"buri-verify-cache-v7\0");
+        h.update(b"buri-verify-cache-v8\0");
         h.update(self.toolchain_id.as_bytes());
         h.update(b"\0");
 
@@ -175,6 +175,8 @@ impl VerifyCache {
             h.update(&[
                 u8::from(cycles.is_unmeasured_cycle(cid)),
                 u8::from(cycles.may_not_terminate(cid)),
+                u8::from(checked.bodies.contains_key(&cid)),
+                u8::from(checked.tables.fn_info(cid).is_lemma),
             ]);
             hash_fn_sig(checked, cid, &mut h);
             hash_fn_generics(checked, cid, &mut h);
@@ -975,7 +977,10 @@ fn hash_unfolded_fn(
         h.update(&[
             u8::from(cycles.is_unmeasured_cycle(cid)),
             u8::from(cycles.may_not_terminate(cid)),
+            u8::from(checked.bodies.contains_key(&cid)),
+            u8::from(checked.tables.fn_info(cid).is_lemma),
         ]);
+        hash_fn_sig(checked, cid, &mut h);
         hash_fn_generics(checked, cid, &mut h);
         if let Some(cfc) = checked.fn_contracts.get(&cid) {
             h.update(b":callee_contract:");
