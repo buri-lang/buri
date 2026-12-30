@@ -796,4 +796,129 @@ theorem span_elision_safe_sound
       ok (proved_on_some_path && !unproved_on_some_path) := by
   cases proved_on_some_path <;> cases unproved_on_some_path <;> rfl
 
+/-- **Theorem 31 (`crash_mark_dirty_clears_pending_sync`)**:
+    Any filesystem write clears `has_pending_syncs` (conservative aliasing),
+    sets `ever_dirty = true`, and preserves `has_dirty_closure` and `unknown_dirty`. -/
+theorem crash_mark_dirty_clears_pending_sync (flags : CrashFlags) :
+    crash_mark_dirty_flags flags =
+      ok {
+        has_pending_syncs := false,
+        ever_dirty := true,
+        has_dirty_closure := flags.has_dirty_closure,
+        unknown_dirty := flags.unknown_dirty
+      } := by
+  cases flags
+  rfl
+
+/-- **Theorem 32 (`crash_join_flags_monotone`)**:
+    Joining two reachable `CrashFlags` states intersects `has_pending_syncs`
+    and unions `ever_dirty`, `has_dirty_closure`, and `unknown_dirty`. -/
+theorem crash_join_flags_monotone (a b : CrashFlags) :
+    crash_join_flags a b =
+      ok {
+        has_pending_syncs := a.has_pending_syncs && b.has_pending_syncs,
+        ever_dirty := a.ever_dirty || b.ever_dirty,
+        has_dirty_closure := a.has_dirty_closure || b.has_dirty_closure,
+        unknown_dirty := a.unknown_dirty || b.unknown_dirty
+      } := by
+  cases a; cases b
+  rfl
+
+/-- **Theorem 33 (`crash_lambda_taints_closure_sound`)**:
+    Creating a lambda taints `has_dirty_closure` if and only if its body ever
+    performed a write or created/captured a dirty closure. -/
+theorem crash_lambda_taints_closure_sound
+    (body_ever_dirty body_has_dirty_closure : Bool) :
+    crash_lambda_taints_closure body_ever_dirty body_has_dirty_closure =
+      ok (body_ever_dirty || body_has_dirty_closure) := by
+  cases body_ever_dirty <;> cases body_has_dirty_closure <;> rfl
+
+/-- **Theorem 34 (`crash_call_marks_unknown_dirty_sound`)**:
+    A call marks `unknown_dirty` via closure taint if and only if a dirty closure
+    is live along the path AND the call passes or invokes a closure. -/
+theorem crash_call_marks_unknown_dirty_sound
+    (has_dirty_closure passes_or_invokes_closure : Bool) :
+    crash_call_marks_unknown_dirty has_dirty_closure passes_or_invokes_closure =
+      ok (has_dirty_closure && passes_or_invokes_closure) := by
+  cases has_dirty_closure <;> cases passes_or_invokes_closure <;> rfl
+
+/-- **Theorem 35 (`crash_summary_err_is_dirty_sound`)**:
+    A callee's final dirty paths are included in `may_dirty_on_err` if and only if
+    the return value is not the fresh write result itself AND final dirty paths exist. -/
+theorem crash_summary_err_is_dirty_sound
+    (is_fresh_write_ret final_has_dirty : Bool) :
+    crash_summary_err_is_dirty is_fresh_write_ret final_has_dirty =
+      ok (!is_fresh_write_ret && final_has_dirty) := by
+  cases is_fresh_write_ret <;> cases final_has_dirty <;> rfl
+
+/-- **Theorem 36 (`crash_write_atomic_records_pending_sync_sound`)**:
+    `core/fs.writeAtomic` records a pending sync if and only if `path.parent()`
+    is proved `.Some(_)`. -/
+theorem crash_write_atomic_records_pending_sync_sound (parent_is_some : Bool) :
+    crash_write_atomic_records_pending_sync parent_is_some = ok parent_is_some := by
+  rfl
+
+/-- **Theorem 37 (`can_unfold_pure_callee_sound`)**:
+    A pure callee body may be unfolded if and only if it is in an eligible module,
+    is pure or allocator-only, may terminate, and is not in an unmeasured cycle. -/
+theorem can_unfold_pure_callee_sound
+    (is_same_module is_pure_or_alloc may_not_terminate is_unmeasured_cycle : Bool) :
+    can_unfold_pure_callee is_same_module is_pure_or_alloc may_not_terminate is_unmeasured_cycle =
+      ok (is_same_module && is_pure_or_alloc && !may_not_terminate && !is_unmeasured_cycle) := by
+  cases is_same_module <;> cases is_pure_or_alloc <;>
+    cases may_not_terminate <;> cases is_unmeasured_cycle <;> rfl
+
+/-- **Theorem 38 (`can_assume_callee_ensures_sound`)**:
+    A callee's `ensures` clauses may be assumed if and only if the callee has a
+    checked body or is a trusted stdlib contract, is not in an unmeasured cycle,
+    and is not an unchecked same-cycle call. -/
+theorem can_assume_callee_ensures_sound
+    (has_body is_trusted_stdlib in_unmeasured_cycle in_same_cycle : Bool) :
+    can_assume_callee_ensures has_body is_trusted_stdlib in_unmeasured_cycle in_same_cycle =
+      ok ((has_body || is_trusted_stdlib) && !in_unmeasured_cycle && !in_same_cycle) := by
+  cases has_body <;> cases is_trusted_stdlib <;>
+    cases in_unmeasured_cycle <;> cases in_same_cycle <;> rfl
+
+/-- **Theorem 39 (`can_assume_callee_transitions_sound`)**:
+    A callee's struct `transition` clauses may be assumed if and only if the callee
+    has a checked body, is not in an unmeasured cycle, and is not in the same cycle. -/
+theorem can_assume_callee_transitions_sound
+    (has_body in_unmeasured_cycle in_same_cycle : Bool) :
+    can_assume_callee_transitions has_body in_unmeasured_cycle in_same_cycle =
+      ok (has_body && !in_unmeasured_cycle && !in_same_cycle) := by
+  cases has_body <;> cases in_unmeasured_cycle <;> cases in_same_cycle <;> rfl
+
+/-- **Theorem 40 (`scc_member_is_unmeasured_sound`)**:
+    An SCC is classified as unmeasured if and only if it is cyclic AND either
+    contains an unverified intra-SCC edge or has a member lacking a termination measure. -/
+theorem scc_member_is_unmeasured_sound
+    (is_cyclic has_unverified_intra any_member_lacks_measure : Bool) :
+    scc_member_is_unmeasured is_cyclic has_unverified_intra any_member_lacks_measure =
+      ok (is_cyclic && (has_unverified_intra || any_member_lacks_measure)) := by
+  cases is_cyclic <;> cases has_unverified_intra <;> cases any_member_lacks_measure <;> rfl
+
+/-- **Theorem 41 (`contract_edge_is_unverified_sound`)**:
+    A contract call edge is unverified if and only if the callee differs from the caller. -/
+theorem contract_edge_is_unverified_sound (caller_eq_callee : Bool) :
+    contract_edge_is_unverified caller_eq_callee = ok (!caller_eq_callee) := by
+  cases caller_eq_callee <;> rfl
+
+/-- **Theorem 42 (`struct_has_structural_eq_sound`)**:
+    A struct has structural equality if and only if its `Equal` impl is derived,
+    it has no ghost fields, and all fields have structural equality. -/
+theorem struct_has_structural_eq_sound
+    (is_derived_equal any_ghost_field all_fields_structural_eq : Bool) :
+    struct_has_structural_eq is_derived_equal any_ghost_field all_fields_structural_eq =
+      ok (is_derived_equal && !any_ghost_field && all_fields_structural_eq) := by
+  cases is_derived_equal <;> cases any_ghost_field <;> cases all_fields_structural_eq <;> rfl
+
+/-- **Theorem 43 (`call_trait_is_trap_free_sound`)**:
+    A trait call expression is guaranteed trap-free if and only if it is an `Equal`
+    call on a receiver with structural equality and all arguments are trap-free. -/
+theorem call_trait_is_trap_free_sound
+    (is_equal_trait receiver_structural_eq all_args_trap_free : Bool) :
+    call_trait_is_trap_free is_equal_trait receiver_structural_eq all_args_trap_free =
+      ok (is_equal_trait && receiver_structural_eq && all_args_trap_free) := by
+  cases is_equal_trait <;> cases receiver_structural_eq <;> cases all_args_trap_free <;> rfl
+
 end BuriKernel.Verification.VerifyCore

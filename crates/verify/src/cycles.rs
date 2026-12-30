@@ -573,19 +573,19 @@ impl LemmaCycles {
                     );
                 }
                 for cid in contract_callees.all {
-                    match cid == fid {
-                        true => {}
-                        false => {
+                    match verify_core::contract_edge_is_unverified(cid == fid) {
+                        true => {
                             callees.insert_unverified(cid);
                         }
+                        false => {}
                     }
                 }
                 for cid in contract_callees.fnref {
-                    match cid == fid {
-                        true => {}
-                        false => {
+                    match verify_core::contract_edge_is_unverified(cid == fid) {
+                        true => {
                             callees.fnref.insert(cid);
                         }
+                        false => {}
                     }
                 }
             }
@@ -656,15 +656,17 @@ impl LemmaCycles {
                 }),
             };
 
-            let scc_unmeasured = match is_cyclic {
+            let any_member_lacks_measure = match is_cyclic {
                 false => false,
-                true => {
-                    has_unverified_intra
-                        | scc
-                            .iter()
-                            .any(|&fid| !fn_satisfies_cycle_measure(checked, fid, is_mutual))
-                }
+                true => scc
+                    .iter()
+                    .any(|&fid| !fn_satisfies_cycle_measure(checked, fid, is_mutual)),
             };
+            let scc_unmeasured = verify_core::scc_member_is_unmeasured(
+                is_cyclic,
+                has_unverified_intra,
+                any_member_lacks_measure,
+            );
             let calls_unmeasured = scc.iter().any(|fid| {
                 out.edges
                     .get(fid)
