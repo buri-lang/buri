@@ -20869,3 +20869,73 @@ export fn caller(x: Int): Int
         );
     }
 }
+
+#[test]
+fn r8_js_ghost_field_derives_indexing() {
+    // R8-D2: JS backend `derive Equal`, `Ordered`, `Hash`, `Show`, and `ToJson`
+    // must index non-ghost fields by their declared runtime slot rather than
+    // shifting indices when a struct has leading or middle `ghost` fields.
+    let s = Scratch::new("r8-d2-js-ghost-field-derives");
+    s.write(
+        "cmd/app/BUILD.buri",
+        r#"binary {
+    outputs: [
+        { platform: "node" },
+    ]
+}
+"#,
+    );
+    s.write(
+        "cmd/app/main.buri",
+        r#"from "core/json" import { ToJson };
+from "core/json" import * as json;
+from "platform/effect" import { Allocator };
+from "node" import { NodeHost };
+
+struct GhostLead {
+    ghost g0: Int,
+    export x: Int,
+    ghost g1: Str,
+    export f: Float,
+    export label: Str,
+    export opt: Option<Int>,
+}
+derive Equal for GhostLead;
+derive Ordered for GhostLead;
+derive Hash for GhostLead;
+derive Show for GhostLead;
+derive ToJson for GhostLead;
+
+export fn main(host: NodeHost): Result<(), Str> {
+    let ctx = context { Allocator: host.alloc };
+    let a = GhostLead { g0: 1, x: 10, g1: "a", f: 1.5, label: "hi", opt: .Some(1) };
+    let b = GhostLead { g0: 9, x: 10, g1: "b", f: 1.5, label: "hi", opt: .Some(1) };
+    let c = GhostLead { g0: 1, x: 20, g1: "a", f: 2.5, label: "bye", opt: .Some(2) };
+    let shown = a.show(ctx);
+    let enc = json.stringify(ctx, a.toJson(ctx));
+    if (a != b) {
+        .Err("equal failed for same non-ghost fields")
+    } else if (a == c) {
+        .Err("equal returned true for different non-ghost fields")
+    } else if (!(a < c)) {
+        .Err("ordered failed for GhostLead with float")
+    } else if (a.hash() != b.hash()) {
+        .Err("hash diverged for equal GhostLead")
+    } else if (shown != "GhostLead { x: 10, f: 1.5, label: \"hi\", opt: .Some(1) }") {
+        .Err(shown)
+    } else if (enc != "{\"x\":10,\"f\":1.5,\"label\":\"hi\",\"opt\":1}") {
+        .Err(enc)
+    } else {
+        .Ok(())
+    }
+}
+"#,
+    );
+    let run = s.buri(&["run", "--release", "//cmd/app"]);
+    assert!(
+        run.status.success(),
+        "r8-d2 JS runtime check failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr),
+    );
+}

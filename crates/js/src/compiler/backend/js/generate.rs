@@ -3675,25 +3675,38 @@ impl<'a> Gen<'a> {
                 name,
                 record,
                 fields,
-            } => vec![
-                Expr::Num(F64(2.0)),
-                Expr::Str(name.clone()),
-                Expr::Bool(*record),
-                Expr::Array(
-                    fields
-                        .iter()
-                        .filter(|f| !f.ghost)
-                        .map(|f| Expr::Str(f.name.clone()))
-                        .collect(),
-                ),
-                Expr::Array(
-                    fields
-                        .iter()
-                        .filter(|f| !f.ghost)
-                        .map(|f| Expr::ident(descriptor_name(f.ty)))
-                        .collect(),
-                ),
-            ],
+            } => {
+                let mut parts = vec![
+                    Expr::Num(F64(2.0)),
+                    Expr::Str(name.clone()),
+                    Expr::Bool(*record),
+                    Expr::Array(
+                        fields
+                            .iter()
+                            .filter(|f| !f.ghost)
+                            .map(|f| Expr::Str(f.name.clone()))
+                            .collect(),
+                    ),
+                    Expr::Array(
+                        fields
+                            .iter()
+                            .filter(|f| !f.ghost)
+                            .map(|f| Expr::ident(descriptor_name(f.ty)))
+                            .collect(),
+                    ),
+                ];
+                if fields.iter().any(|f| f.ghost) {
+                    parts.push(Expr::Array(
+                        fields
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, f)| !f.ghost)
+                            .map(|(k, _)| Expr::Num(F64(k as f64)))
+                            .collect(),
+                    ));
+                }
+                parts
+            }
             Desc::Enum { name, variants } => vec![
                 Expr::Num(F64(3.0)),
                 Expr::Str(name.clone()),
@@ -3893,22 +3906,34 @@ impl<'a> Gen<'a> {
             else_: Vec::new(),
         }];
 
-        // The conjunction comparing a run of components held at `offset..`.
-        let fields = |types: &[usize], offset: usize| -> Expr {
-            let mut it = types
+        // The conjunction comparing `(slot, ty)` pairs.
+        let fields_at = |pairs: &[(usize, usize)]| -> Expr {
+            let mut it = pairs
                 .iter()
-                .enumerate()
-                .map(|(k, t)| self.eq_call(*t, at(a(), k + offset), at(b(), k + offset)));
+                .map(|&(k, t)| self.eq_call(t, at(a(), k), at(b(), k)));
             match it.next() {
                 None => Expr::Bool(true),
                 Some(first) => it.fold(first, |acc, x| Expr::bin(BinOp::And, acc, x)),
             }
         };
+        let fields = |types: &[usize], offset: usize| -> Expr {
+            let pairs: Vec<(usize, usize)> = types
+                .iter()
+                .enumerate()
+                .map(|(k, &t)| (k + offset, t))
+                .collect();
+            fields_at(&pairs)
+        };
 
         match self.program.descriptors.get(i)? {
             Desc::Struct { fields: fs, .. } => {
-                let types: Vec<usize> = fs.iter().filter(|f| !f.ghost).map(|f| f.ty).collect();
-                body.push(Stmt::Return(Some(fields(&types, 0))));
+                let pairs: Vec<(usize, usize)> = fs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, f)| !f.ghost)
+                    .map(|(k, f)| (k, f.ty))
+                    .collect();
+                body.push(Stmt::Return(Some(fields_at(&pairs))));
             }
             Desc::Tuple(types) => {
                 body.push(Stmt::Return(Some(fields(types.as_slice(), 0))));

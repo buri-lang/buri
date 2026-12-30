@@ -381,7 +381,7 @@ function $cmpd(a, b, d) {
     const k = d === null ? -1 : d[0];
     if (k === -1) c = a;
     else if (k === 0) c = d[1] === "f" ? $fcmp(a, b) : $cmp(a, b);
-    else if (k === 2) $cmpPush(todo, a, b, d[4], 0);
+    else if (k === 2) $cmpPush(todo, a, b, d[4], 0, d[5]);
     else if (k === 3 && !d[3]) {
       if (a[0] !== b[0]) c = a[0] < b[0] ? 0 : 2;
       else $cmpPush(todo, a, b, d[2][a[0]][3], 1);
@@ -399,10 +399,14 @@ function $cmpd(a, b, d) {
   }
 }
 
-// Components `from..` of two values, one descriptor per component, pushed so
-// that the first comes off first.
-function $cmpPush(todo, a, b, types, from) {
-  for (let i = types.length - 1; i >= 0; i--) todo.push(a[i + from], b[i + from], types[i]);
+// Components `from..` of two values (or explicit `slots` when ghost fields
+// leave gaps), one descriptor per component, pushed so that the first comes
+// off first.
+function $cmpPush(todo, a, b, types, from, slots) {
+  for (let i = types.length - 1; i >= 0; i--) {
+    const k = slots ? slots[i] : i + from;
+    todo.push(a[k], b[k], types[i]);
+  }
 }
 
 // FNV-1a over 32 bits, which a double holds exactly. `Hash` returns a `U64`,
@@ -491,7 +495,7 @@ function $hashd(h, x, d) {
       if (x !== undefined) todo.push($val(x), d[1]);
     } else if (k === 2) {
       h = $mix(h, x.length);
-      $hashPush(todo, x, d[4], 0);
+      $hashPush(todo, x, d[4], 0, d[5]);
     } else if (k === 3 && !d[3]) {
       h = $mix($mix(h, x.length), x[0]);
       $hashPush(todo, x, d[2][x[0]][3], 1);
@@ -509,10 +513,10 @@ function $hashd(h, x, d) {
   }
 }
 
-// Components `from..` of a value, one descriptor per component, pushed so
-// that the first comes off first.
-function $hashPush(todo, x, types, from) {
-  for (let i = types.length - 1; i >= 0; i--) todo.push(x[i + from], types[i]);
+// Components `from..` of a value (or explicit `slots` when ghost fields leave
+// gaps), one descriptor per component, pushed so that the first comes off first.
+function $hashPush(todo, x, types, from, slots) {
+  for (let i = types.length - 1; i >= 0; i--) todo.push(x[slots ? slots[i] : i + from], types[i]);
 }
 
 // `Hash` answers a `U64`, which is a `BigInt`. The mixing above stays on
@@ -529,10 +533,10 @@ function $hashD(v, d) {
 // Pushes `close`, then components `from..from + n` of `xs` with ", " between
 // and each field's name before it, so that they come off in order. `one` is
 // whether `types` is the one descriptor every component has, as a list's is.
-function $showPush(todo, close, xs, from, n, types, one, names) {
+function $showPush(todo, close, xs, from, n, types, one, names, slots) {
   todo.push(close, null);
   for (let i = n - 1; i >= 0; i--) {
-    todo.push(xs[i + from], one ? types : types[i]);
+    todo.push(xs[slots ? slots[i] : i + from], one ? types : types[i]);
     const name = names === null ? "" : names[i] + ": ";
     if (i) todo.push(", " + name, null);
     else if (name) todo.push(name, null);
@@ -570,18 +574,18 @@ function $show(v, d) {
     const k = d === null ? -1 : d[0];
     if (k === -1) out += v;
     else if (k === 2) {
-      // [2, name, record, fields, types]
-      const [, name, record, fields, types] = d;
+      // [2, name, record, fields, types, slots?]
+      const [, name, record, fields, types, slots] = d;
       // A struct with no fields is still written with its delimiters — `Hollow {}`
       // is a value and `Hollow` is a type — so the rendering is the source syntax,
       // the same one `middle/derives.rs` generates for `Show`.
       if (!fields.length) out += record ? name + " {}" : name + "()";
       else if (record) {
         out += name + " { ";
-        $showPush(todo, " }", v, 0, fields.length, types, false, fields);
+        $showPush(todo, " }", v, 0, fields.length, types, false, fields, slots);
       } else {
         out += name + "(";
-        $showPush(todo, ")", v, 0, v.length, types, false, null);
+        $showPush(todo, ")", v, 0, fields.length, types, false, null, slots);
       }
     } else if (k === 3) {
       // [3, name, variants, payloadless]
@@ -688,26 +692,28 @@ function $json_of(v, d) {
   return root[0];
 }
 
-// Components `from..` of `xs` with one descriptor each, or with the one
-// descriptor `types` when `one`, pushed to land in `out` from `to` on, the
-// first coming off first.
-function $jsonPush(todo, xs, from, n, types, one, out, to) {
-  for (let i = n - 1; i >= 0; i--) todo.push(xs[i + from], one ? types : types[i], out, i + to);
+// Components `from..` of `xs` (or explicit `slots` when ghost fields leave
+// gaps) with one descriptor each, or with the one descriptor `types` when
+// `one`, pushed to land in `out` from `to` on, the first coming off first.
+function $jsonPush(todo, xs, from, n, types, one, out, to, slots) {
+  for (let i = n - 1; i >= 0; i--) {
+    todo.push(xs[slots ? slots[i] : i + from], one ? types : types[i], out, i + to);
+  }
 }
 
 // A struct's or a variant's fields from `from` on: an object of its members
 // when `record`, and an array otherwise.
-function $jsonFields(todo, xs, from, record, fields, types) {
+function $jsonFields(todo, xs, from, record, fields, types, slots) {
   const n = types.length;
   if (!record) {
     const items = new Array(n);
-    $jsonPush(todo, xs, from, n, types, false, items, 0);
+    $jsonPush(todo, xs, from, n, types, false, items, 0, slots);
     return [4, items];
   }
   const members = new Array(n);
   for (let i = n - 1; i >= 0; i--) {
     members[i] = [fields[i], undefined];
-    todo.push(xs[i + from], types[i], members[i], 1);
+    todo.push(xs[slots ? slots[i] : i + from], types[i], members[i], 1);
   }
   return [5, members];
 }
@@ -726,8 +732,8 @@ function $jsonStep(v, d, todo) {
       return [2, $show(v, d)];
     }
     if (k === 1) return [0];
-    // [2, name, record, fields, types]
-    if (k === 2) return $jsonFields(todo, v, 0, d[2], d[3], d[4]);
+    // [2, name, record, fields, types, slots?]
+    if (k === 2) return $jsonFields(todo, v, 0, d[2], d[3], d[4], d[5]);
     if (k === 3) {
       // [3, name, variants, payloadless] — externally tagged: a variant with no
       // fields is its own name, and one with fields is a single-member object.
