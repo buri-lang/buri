@@ -1598,9 +1598,46 @@ impl<'a> ExportCtx<'a> {
                     }
                 }
             }
+            TyKind::Fn(params, ret) => {
+                if params.is_empty() {
+                    let call = format!("({expr_lean} ())");
+                    return self.ty_domain_pred(
+                        *ret,
+                        &call,
+                        span,
+                        depth.saturating_add(1),
+                        visiting,
+                    );
+                }
+                let pvars: Vec<String> = (0..params.len())
+                    .map(|pi| format!("__p{depth}_{pi}"))
+                    .collect();
+                let call = format!("({expr_lean} {})", pvars.join(" "));
+                let Some(ret_pred) =
+                    self.ty_domain_pred(*ret, &call, span, depth.saturating_add(1), visiting)?
+                else {
+                    return Ok(None);
+                };
+                let mut p_preds = Vec::new();
+                for (&pty, pvar) in params.iter().zip(pvars.iter()) {
+                    if let Some(p) =
+                        self.ty_domain_pred(pty, pvar, span, depth.saturating_add(1), visiting)?
+                    {
+                        p_preds.push(p);
+                    }
+                }
+                if p_preds.is_empty() {
+                    Ok(Some(format!("(∀ {}, {ret_pred})", pvars.join(" "))))
+                } else {
+                    Ok(Some(format!(
+                        "(∀ {}, {} → {ret_pred})",
+                        pvars.join(" "),
+                        p_preds.join(" → ")
+                    )))
+                }
+            }
             TyKind::Unit
             | TyKind::Param(_)
-            | TyKind::Fn(_, _)
             | TyKind::Var(_)
             | TyKind::Ctx(_, _)
             | TyKind::SelfTy
