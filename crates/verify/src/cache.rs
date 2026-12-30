@@ -52,7 +52,7 @@ impl VerifyCache {
         let path = self.entry_path(&key);
         let text = std::fs::read_to_string(path).ok()?;
         let mut lines = text.lines();
-        if lines.next() != Some("ok-v5") {
+        if lines.next() != Some("ok-v6") {
             return None;
         }
         let mut deps = Vec::new();
@@ -101,7 +101,7 @@ impl VerifyCache {
                 )
             }));
         }
-        let mut content = String::from("ok-v5\n");
+        let mut content = String::from("ok-v6\n");
         for (qual_key, h) in deps {
             content.push_str("unfolded:");
             content.push_str(&qual_key);
@@ -129,7 +129,7 @@ impl VerifyCache {
         cycles: &LemmaCycles,
     ) -> String {
         let mut h = Sha256::new();
-        h.update(b"buri-verify-cache-v5\0");
+        h.update(b"buri-verify-cache-v6\0");
         h.update(self.toolchain_id.as_bytes());
         h.update(b"\0");
 
@@ -144,6 +144,7 @@ impl VerifyCache {
             u8::from(cycles.may_not_terminate(fid)),
         ]);
         h.update(b"\0");
+        hash_fn_sig(checked, fid, &mut h);
         h.update(hash_body(body).as_bytes());
         h.update(b"\0");
         hash_fn_generics(checked, fid, &mut h);
@@ -168,7 +169,6 @@ impl VerifyCache {
         }
 
         for cid in deps.fns {
-            let cinfo = checked.tables.fn_info(cid);
             h.update(b"callee:");
             h.update(fn_qual_key(checked, cid).as_bytes());
             h.update(b":");
@@ -176,10 +176,7 @@ impl VerifyCache {
                 u8::from(cycles.is_unmeasured_cycle(cid)),
                 u8::from(cycles.may_not_terminate(cid)),
             ]);
-            h.update(format!("{:?}", cinfo.ret).as_bytes());
-            for p in &cinfo.params {
-                h.update(format!("{:?}", p.ty).as_bytes());
-            }
+            hash_fn_sig(checked, cid, &mut h);
             hash_fn_generics(checked, cid, &mut h);
             if let Some(cfc) = checked.fn_contracts.get(&cid) {
                 h.update(format!("{cfc:?}").as_bytes());
@@ -888,8 +885,22 @@ fn fn_qual_key(checked: &Checked, fid: FnId) -> String {
     )
 }
 
+fn hash_fn_sig(checked: &Checked, fid: FnId, h: &mut Sha256) {
+    let info = checked.tables.fn_info(fid);
+    h.update(format!("{:?}", info.ret).as_bytes());
+    h.update(b"\0");
+    for p in &info.params {
+        h.update(format!("{:?}:{:?};", p.ty, p.role).as_bytes());
+    }
+    h.update(b"\0");
+}
+
 fn hash_body(body: &typed::Body) -> String {
     let mut h = Sha256::new();
+    for local in body.locals.iter() {
+        h.update(format!("{:?};", local.ty).as_bytes());
+    }
+    h.update(b"\0");
     h.update(format!("{:?}", body.expr).as_bytes());
     h.finish()
 }
@@ -907,6 +918,7 @@ fn hash_unfolded_fn(
         u8::from(cycles.is_unmeasured_cycle(fid)),
         u8::from(cycles.may_not_terminate(fid)),
     ]);
+    hash_fn_sig(checked, fid, &mut h);
     h.update(hash_body(body).as_bytes());
     hash_fn_generics(checked, fid, &mut h);
     if let Some(fc) = checked.fn_contracts.get(&fid) {

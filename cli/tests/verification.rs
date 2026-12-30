@@ -10053,19 +10053,20 @@ fn verify_cache_corrupted_entries_fall_back_safely() {
         .expect("expected at least one .vcache file");
 
     let malformed_entries = [
-        // Stale v1/v2/v3/v4 format headers
+        // Stale v1/v2/v3/v4/v5 format headers
         "ok-v1\n",
         "ok-v2\n",
         "ok-v3\n",
         "ok-v4\n",
+        "ok-v5\n",
         // Blank line and zero obligations
-        "ok-v5\n\n",
+        "ok-v6\n\n",
         // Unexpected non-empty line
-        "ok-v5\nbogus-line\n",
+        "ok-v6\nbogus-line\n",
         // Extra tab-separated field in obligation record
-        "ok-v5\nobligation:ensures\tnative\tproved\texecutable\t0\t0\t0\t6964\t31\textra\n",
+        "ok-v6\nobligation:ensures\tnative\tproved\texecutable\t0\t0\t0\t6964\t31\textra\n",
         // Odd-length hex payload in obligation record
-        "ok-v5\nobligation:ensures\tnative\tproved\texecutable\t0\t0\t0\t6\t31\n",
+        "ok-v6\nobligation:ensures\tnative\tproved\texecutable\t0\t0\t0\t6\t31\n",
     ];
     for corrupt in malformed_entries {
         std::fs::write(&vcache_path, corrupt).expect("write corrupt vcache");
@@ -10077,8 +10078,8 @@ fn verify_cache_corrupted_entries_fall_back_safely() {
         );
         let repaired = std::fs::read_to_string(&vcache_path).expect("read repaired vcache");
         assert!(
-            repaired.starts_with("ok-v5\n") && repaired.contains("obligation:ensures\t"),
-            "expected repaired ok-v5 cache entry after {corrupt:?}, got:\n{repaired}"
+            repaired.starts_with("ok-v6\n") && repaired.contains("obligation:ensures\t"),
+            "expected repaired ok-v6 cache entry after {corrupt:?}, got:\n{repaired}"
         );
     }
 }
@@ -17467,4 +17468,253 @@ console.log("ok");
         String::from_utf8_lossy(&run.stderr),
     );
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "ok");
+}
+
+#[test]
+fn verify_cache_r4_c1_invalidates_on_param_type_change() {
+    let s = Scratch::new("verify-cache-r4-c1-param-type");
+    s.write("lib/m/BUILD.buri", "library {}\n");
+    s.write(
+        "lib/m/lib.buri",
+        r#"export struct Imp {
+    export x: Int,
+    invariant (self.x > 0 && self.x < 0),
+}
+
+fn needPos(n: Int): Int
+    requires (n > 0)
+{
+    n
+}
+
+export fn f(a: Imp, b: Option<Imp>, c: Int): Int {
+    needPos(c)
+}
+"#,
+    );
+    let out1 = s.buri(&["verify", "--json", "//lib/m"]);
+    assert!(
+        out1.status.success(),
+        "initial vacuous verify with `a: Imp` should pass:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out1.stdout),
+        String::from_utf8_lossy(&out1.stderr),
+    );
+    assert!(
+        String::from_utf8_lossy(&out1.stdout).contains("\"status\":\"proved\""),
+        "expected a proved obligation for `f`:\n{}",
+        String::from_utf8_lossy(&out1.stdout),
+    );
+
+    // Same byte length (`Imp` -> `Int`), no `fn_contracts` on `f`, `Imp` still in `deps.tycons`
+    // via `b: Option<Imp>`: must invalidate the cache and reject `needPos(c)`.
+    s.write(
+        "lib/m/lib.buri",
+        r#"export struct Imp {
+    export x: Int,
+    invariant (self.x > 0 && self.x < 0),
+}
+
+fn needPos(n: Int): Int
+    requires (n > 0)
+{
+    n
+}
+
+export fn f(a: Int, b: Option<Imp>, c: Int): Int {
+    needPos(c)
+}
+"#,
+    );
+    let out2 = s.buri(&["verify", "--json", "//lib/m"]);
+    assert!(
+        !out2.status.success(),
+        "changing `a: Imp` to `a: Int` must invalidate cache and reject `needPos(c)`:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out2.stdout),
+        String::from_utf8_lossy(&out2.stderr),
+    );
+}
+
+#[test]
+fn verify_lean_r4_c2_fn_domain_bounds() {
+    let s = Scratch::new("verify-lean-r4-c2-fn-domain");
+    s.write(
+        "probe/BUILD.buri",
+        r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.ok"]
+    }
+}
+"#,
+    );
+    s.write(
+        "probe/lib.buri",
+        r#"export fn fnBounds(
+    f0i: fn() => Int,
+    f0b: fn() => Bool,
+    f1ii: fn(Int) => Int,
+    f1bi: fn(Bool) => Int,
+    f1ib: fn(Int) => Bool,
+): Bool
+    ensures zeroArg (forall (g: fn() => Int) (true))
+    ensures oneArgInt (forall (g: fn(Int) => Int) (true))
+    ensures oneArgBool (forall (g: fn(Bool) => Int) (true))
+    ensures retBool (forall (g: fn(Int) => Bool) (true))
+{
+    true
+}
+"#,
+    );
+    s.write(
+        "probe/Proof.lean",
+        r#"import Generated
+namespace Probe
+theorem ok :
+    Generated.fnBounds_zeroArg_obligation ∧
+    Generated.fnBounds_oneArgInt_obligation ∧
+    Generated.fnBounds_oneArgBool_obligation ∧
+    Generated.fnBounds_retBool_obligation := by
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · intro f0i f0b f1ii f1bi f1ib _ _ _ _ g hg
+    have _ : g () ≤ 9223372036854775807 := hg.2
+    trivial
+  · intro f0i f0b f1ii f1bi f1ib _ _ _ _ g hg
+    have h0 : buriInI64 0 := by decide
+    have _ : g 0 ≤ 9223372036854775807 := (hg 0 h0).2
+    trivial
+  · intro f0i f0b f1ii f1bi f1ib _ _ _ _ g hg
+    have _ : g true ≤ 9223372036854775807 := (hg true).2
+    trivial
+  · intro f0i f0b f1ii f1bi f1ib _ _ _ _ g
+    trivial
+end Probe
+"#,
+    );
+    run_verify_lean_expect_ok(&s, &["verify", "--force", "--lean", "//probe"]);
+
+    let gen = std::fs::read_to_string(s.root.join(".buri/cache/lean/pkg_probe/Generated.lean"))
+        .expect("Generated.lean");
+    assert!(
+        gen.contains("(buriInI64 (f0i ()))")
+            && gen.contains("(∀ __p0_0, (buriInI64 __p0_0) → (buriInI64 (f1ii __p0_0)))")
+            && gen.contains("(∀ __p0_0, (buriInI64 (f1bi __p0_0)))")
+            && gen.contains("(buriInI64 (g ()))"),
+        "expected function domain predicates in Generated.lean, got:\n{gen}"
+    );
+
+    // Recursive enum in function return or parameter position must fail cleanly.
+    for (name, sig) in [
+        ("ret", "f: fn(Bool) => RecList"),
+        ("param", "f: fn(RecList) => Int"),
+    ] {
+        let s_rec = Scratch::new(&format!("verify-lean-r4-c2-fn-rec-{name}"));
+        s_rec.write(
+            "probe/BUILD.buri",
+            r#"library {
+    sources: []
+    proofs {
+        sources: []
+        guarantees: []
+    }
+}
+"#,
+        );
+        s_rec.write(
+            "probe/lib.buri",
+            &format!(
+                r#"export enum RecList {{
+    Nil,
+    Cons(Int, RecList),
+}}
+
+export fn takesRec({sig}): Bool
+    ensures ok (true)
+{{
+    true
+}}
+"#
+            ),
+        );
+        let out = s_rec.buri(&["verify", "--force", "--lean", "//probe"]);
+        assert!(
+            !out.status.success(),
+            "recursive enum in fn {name} must fail Lean export"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("recursive type"),
+            "expected recursive-type error for fn {name}, got:\n{stderr}"
+        );
+    }
+
+    // Real `lake` soundness regression: `forall (g: fn() => Int) (g() <= i64::MAX)`
+    // and `forall (g: fn(Int) => Int) (g(0) <= i64::MAX)` are TRUE in Buri, so
+    // neither may be used in `requires` to derive `False` in Lean.
+    if lake_is_on_path() {
+        let s_sound = Scratch::new("verify-lean-r4-c2-soundness");
+        s_sound.write(
+            "probe/BUILD.buri",
+            r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.exploit"]
+    }
+}
+"#,
+        );
+        s_sound.write(
+            "probe/lib.buri",
+            r#"export fn fn0Vacuous(): Bool
+    requires (forall (g: fn() => Int) (g() <= 9223372036854775807))
+    ensures ok (true)
+{
+    true
+}
+
+export fn fn1Vacuous(): Bool
+    requires (forall (g: fn(Int) => Int) (g(0) <= 9223372036854775807))
+    ensures ok (true)
+{
+    true
+}
+"#,
+        );
+        let unsound_proofs = [
+            r#"import Generated
+namespace Probe
+theorem exploit : Generated.fn0Vacuous_ok_obligation := by
+  intro h
+  have h0 := h (fun _ => 9223372036854775808)
+  have hfalse : False := by omega
+  exact False.elim hfalse
+end Probe
+"#,
+            r#"import Generated
+namespace Probe
+theorem exploit : Generated.fn1Vacuous_ok_obligation := by
+  intro h
+  have h0 := h (fun _ => 9223372036854775808)
+  have hfalse : False := by omega
+  exact False.elim hfalse
+end Probe
+"#,
+        ];
+        for proof in unsound_proofs {
+            s_sound.write("probe/Proof.lean", proof);
+            let out = s_sound.buri(&["verify", "--force", "--lean", "//probe"]);
+            assert!(
+                !out.status.success(),
+                "unsound fn vacuity proof must fail in Lean:\n{proof}\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr),
+            );
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                stderr.contains("Lean 4"),
+                "expected Lean 4 build failure for unsound proof, got:\n{stderr}"
+            );
+        }
+    }
 }
