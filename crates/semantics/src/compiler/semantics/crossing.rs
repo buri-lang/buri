@@ -226,16 +226,20 @@ fn classify_in(
                     if open.contains(&con) {
                         return Err(*ty);
                     }
+                    // `derive Flags` structs lower to packed bitmasks rather
+                    // than field arrays; structs with `ghost` or private
+                    // fields cannot be safely forged/validated across JS; and
+                    // phantom type parameters could carry unchecked invariants
+                    // or uninhabited witnesses.
+                    if tables.flags_word(con).is_some()
+                        || fields.iter().any(|f| f.ghost || !f.exported)
+                        || has_phantom_ty_param(tycon.generics.len(), fields)
+                    {
+                        return Err(*ty);
+                    }
                     open.push(con);
                     let mut out = Vec::new();
                     for f in fields {
-                        if f.ghost {
-                            // Ghost fields are erased to `()` at runtime and
-                            // omitted on the JavaScript side; keep the slot as
-                            // `Unit` so runtime field indices match.
-                            out.push((f.name.clone(), Crossing::Unit));
-                            continue;
-                        }
                         let field_ty = substitute(&f.ty, args, None);
                         match classify_in(tables, known, &field_ty, false, open) {
                             Ok(c) => out.push((f.name.clone(), c)),
@@ -254,6 +258,48 @@ fn classify_in(
         TyKind::Var(_) | TyKind::Param(_) | TyKind::Fn(..) | TyKind::Ctx(..) | TyKind::SelfTy => {
             Err(*ty)
         }
+    }
+}
+
+/// Whether a struct declares any generic type parameter that never appears in
+/// its field types (a phantom type parameter).
+fn has_phantom_ty_param(
+    arity: usize,
+    fields: &crate::compiler::semantics::types::FieldList,
+) -> bool {
+    if arity == 0 {
+        return false;
+    }
+    let mut used = std::collections::HashSet::new();
+    for f in fields {
+        mark_used_ty_params(&f.ty, &mut used);
+    }
+    (0..arity as u32).any(|i| !used.contains(&i))
+}
+
+fn mark_used_ty_params(ty: &Ty, used: &mut std::collections::HashSet<u32>) {
+    match ty.kind() {
+        TyKind::Param(idx) => {
+            used.insert(*idx);
+        }
+        TyKind::Con(_, args) | TyKind::Ctx(_, args) => {
+            for a in *args {
+                mark_used_ty_params(a, used);
+            }
+        }
+        TyKind::Array(elem) => mark_used_ty_params(elem, used),
+        TyKind::Tuple(items) => {
+            for t in *items {
+                mark_used_ty_params(t, used);
+            }
+        }
+        TyKind::Fn(params, ret) => {
+            for p in *params {
+                mark_used_ty_params(p, used);
+            }
+            mark_used_ty_params(ret, used);
+        }
+        TyKind::Unit | TyKind::Var(_) | TyKind::SelfTy | TyKind::Error => {}
     }
 }
 

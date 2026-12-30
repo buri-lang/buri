@@ -11517,7 +11517,6 @@ fn release_external_entrypoints_keep_requires_and_param_invariant_guards() {
 
 export struct Wrapper {
     export xs: [Int],
-    export ghost tag: Int,
     export pos: Pos,
 }
 
@@ -15113,13 +15112,12 @@ fn verify_audit_r2_h9_proof_only_boundary_contracts_rejected() {
         ),
         (
             "ghost-requires",
+            r#"export fn entry(x: Int): Int;"#,
             r#"from "//lib/types" import { GhostBox };
-export fn entry(b: GhostBox): Int;"#,
-            r#"from "//lib/types" import { GhostBox };
-export fn entry(b: GhostBox): Int
-    requires (b.secret > 0)
+export fn entry(x: Int): Int
+    requires ({ let b = GhostBox { x: x, secret: x }; b.secret > 0 })
 {
-    b.x
+    x
 }
 "#,
             "proof-only `requires`",
@@ -15171,8 +15169,7 @@ export struct AllPos {
 
 export struct GhostInv {
     export x: Int,
-    export ghost g: Int,
-    invariant (self.g > 0),
+    invariant ({ let b = GhostBox { x: self.x, secret: self.x }; b.secret > 0 }),
 }
 "#,
         );
@@ -19507,16 +19504,18 @@ fn verify_audit_r6_d2_nested_and_let_ghost_patterns_rejected() {
     let cases: &[(&str, &str, &str, &str)] = &[
         (
             "nested-tuple-requires",
+            r#"export fn entry(x: Int): Int;"#,
             r#"from "//lib/types" import { Token };
-export fn entry(tok: Token): Int;"#,
-            r#"from "//lib/types" import { Token };
-export fn entry(tok: Token): Int
-    requires (match ((tok, 0)) {
-        (Token { verified: true, .. }, _) => true,
-        _ => false,
+export fn entry(x: Int): Int
+    requires ({
+        let tok = Token { id: x, verified: true };
+        match ((tok, 0)) {
+            (Token { verified: true, .. }, _) => true,
+            _ => false,
+        }
     })
 {
-    tok.id
+    x
 }
 "#,
             "proof-only `requires`",
@@ -19527,87 +19526,95 @@ export fn entry(tok: Token): Int
 export fn entry(w: WrappedTupleInv): Int;"#,
             r#"from "//lib/types" import { WrappedTupleInv };
 export fn entry(w: WrappedTupleInv): Int {
-    w.tok.id
+    w.id
 }
 "#,
             "proof-only `invariant`",
         ),
         (
             "let-ghost-requires",
+            r#"export fn entry(x: Int): Int;"#,
             r#"from "//lib/types" import { Token };
-export fn entry(tok: Token): Int;"#,
-            r#"from "//lib/types" import { Token };
-export fn entry(tok: Token): Int
+export fn entry(x: Int): Int
     requires ({
+        let tok = Token { id: x, verified: true };
         let Token { verified, .. } = tok;
         verified
     })
 {
-    tok.id
+    x
 }
 "#,
             "proof-only `requires`",
         ),
         (
             "nested-variant-requires",
+            r#"export fn entry(x: Int): Int;"#,
             r#"from "//lib/types" import { Token };
-export fn entry(opt: Option<Token>): Int;"#,
-            r#"from "//lib/types" import { Token };
-export fn entry(opt: Option<Token>): Int
-    requires (match (opt) {
-        .Some(Token { verified: true, .. }) => true,
-        _ => false,
+export fn entry(x: Int): Int
+    requires ({
+        let opt: Option<Token> = .Some(Token { id: x, verified: true });
+        match (opt) {
+            .Some(Token { verified: true, .. }) => true,
+            _ => false,
+        }
     })
 {
-    0
+    x
 }
 "#,
             "proof-only `requires`",
         ),
         (
             "nested-array-requires",
+            r#"export fn entry(x: Int): Int;"#,
             r#"from "//lib/types" import { Token };
-export fn entry(toks: [Token]): Int;"#,
-            r#"from "//lib/types" import { Token };
-export fn entry(toks: [Token]): Int
-    requires (match (toks) {
-        [Token { verified: true, .. }, ..] => true,
-        _ => false,
+export fn entry(x: Int): Int
+    requires ({
+        let toks: [Token] = [Token { id: x, verified: true }];
+        match (toks) {
+            [Token { verified: true, .. }, ..] => true,
+            _ => false,
+        }
     })
 {
-    0
+    x
 }
 "#,
             "proof-only `requires`",
         ),
         (
             "nested-or-and-bind-requires",
+            r#"export fn entry(x: Int): Int;"#,
             r#"from "//lib/types" import { Token };
-export fn entry(tok: Token): Int;"#,
-            r#"from "//lib/types" import { Token };
-export fn entry(tok: Token): Int
-    requires (match (tok) {
-        t @ Token { verified: true, .. } => true,
-        _ => false,
+export fn entry(x: Int): Int
+    requires ({
+        let tok = Token { id: x, verified: true };
+        match (tok) {
+            t @ Token { verified: true, .. } => true,
+            _ => false,
+        }
     })
 {
-    tok.id
+    x
 }
 "#,
             "proof-only `requires`",
         ),
         (
             "nested-or-requires",
+            r#"export fn entry(x: Int): Int;"#,
             r#"from "//lib/types" import { Token };
-export fn entry(tok: Token): Int;"#,
-            r#"from "//lib/types" import { Token };
-export fn entry(tok: Token): Int
-    requires (match (tok) {
-        Token { verified: true, .. } | Token { id: 0, .. } => true,
-        _ => false,
+export fn entry(x: Int): Int
+    requires ({
+        let tok = Token { id: x, verified: true };
+        match (tok) {
+            Token { verified: true, .. } | Token { id: 0, .. } => true,
+            _ => false,
+        }
     })
 {
-    tok.id
+    x
 }
 "#,
             "proof-only `requires`",
@@ -19628,10 +19635,13 @@ export fn entry(tok: Token): Int
 }
 
 export struct WrappedTupleInv {
-    export tok: Token,
-    invariant (match ((self.tok, 0)) {
-        (Token { verified: true, .. }, _) => true,
-        _ => false,
+    export id: Int,
+    invariant ({
+        let tok = Token { id: self.id, verified: true };
+        match ((tok, 0)) {
+            (Token { verified: true, .. }, _) => true,
+            _ => false,
+        }
     }),
 }
 "#,
@@ -19691,6 +19701,10 @@ export struct WrappedTupleInv {
         "lib/types/lib.buri",
         r#"export struct Token {
     export id: Int,
+}
+
+export struct GhostTok {
+    export id: Int,
     export ghost verified: Bool,
 }
 "#,
@@ -19731,10 +19745,14 @@ export fn entry(tok: Token, opt: Option<Token>, toks: [Token]): Int;
     );
     ok.write(
         "cmd/app/main.buri",
-        r#"from "//lib/types" import { Token };
+        r#"from "//lib/types" import { GhostTok, Token };
 export fn entry(tok: Token, opt: Option<Token>, toks: [Token]): Int
     requires ({
         let Token { id, .. } = tok;
+        let g = GhostTok { id: tok.id, verified: true };
+        let d = match (g) {
+            GhostTok { id: gid, verified: _ } => gid >= 0,
+        };
         let a = match ((tok, 0)) {
             (t @ Token { id: 1, .. }, _) => t.id > 0,
             _ => true,
@@ -19747,7 +19765,7 @@ export fn entry(tok: Token, opt: Option<Token>, toks: [Token]): Int
             [Token { id: 1, .. }, ..] => true,
             _ => true,
         };
-        id >= 0 && a && b && c
+        id >= 0 && a && b && c && d
     })
 {
     tok.id
@@ -20448,5 +20466,231 @@ export fn caller(x: Int): Bool
             String::from_utf8_lossy(&second.stdout),
             String::from_utf8_lossy(&second.stderr),
         );
+    }
+}
+
+#[test]
+fn r7_js_crossing_and_hosted_ui_soundness() {
+    // R7-D1/D2/D3: JS crossing must reject structs with ghost fields, private
+    // fields (such as `Signal<T>`), phantom type parameters, and `derive Flags`.
+    let rejected_cases: &[(&str, &str)] = &[
+        (
+            "ghost-field",
+            r#"from "//lib/types" import { Carrier };
+export fn entry(c: Carrier): Int;
+"#,
+        ),
+        (
+            "private-field",
+            r#"from "//lib/types" import { Opaque };
+export fn entry(o: Opaque): Int;
+"#,
+        ),
+        (
+            "signal-phantom-private",
+            r#"from "ui/signal" import { Signal };
+from "//lib/types" import { Pos };
+export fn entry(sig: Signal<Pos>): Int;
+"#,
+        ),
+        (
+            "phantom-param",
+            r#"from "//lib/types" import { PhantomTag, Pos };
+export fn entry(t: PhantomTag<Pos>): Int;
+"#,
+        ),
+        (
+            "derive-flags",
+            r#"from "//lib/types" import { Perm };
+export fn entry(p: Perm): Int;
+"#,
+        ),
+    ];
+
+    for (label, plat_buri) in rejected_cases {
+        let s = Scratch::new(&format!("r7-js-crossing-reject-{label}"));
+        s.write(
+            "lib/types/BUILD.buri",
+            "library {\n    visibility: [\"//visibility:public\"]\n}\n",
+        );
+        s.write(
+            "lib/types/lib.buri",
+            r#"from "core/flags" import { Flags };
+
+export struct Pos {
+    export value: Int,
+    invariant (self.value > 0),
+}
+
+export struct Carrier {
+    export tag: Int,
+    export ghost witness: Pos,
+}
+
+export struct Opaque {
+    secret: Int,
+}
+
+export struct PhantomTag<T> {
+    export id: Int,
+}
+
+export struct Perm {
+    export read: Bool,
+    export write: Bool,
+}
+derive Flags for Perm;
+"#,
+        );
+        s.write(
+            "platform/api/BUILD.buri",
+            r#"platform {
+    dependencies: ["//lib/types"]
+
+    entry {
+        name: "api"
+        backend: JS
+        js: "api.mjs"
+        handlers: ["entry"]
+    }
+}
+"#,
+        );
+        s.write("platform/api/platform.buri", plat_buri);
+        s.write(
+            "platform/api/api.mjs",
+            "import { entry } from \"buri:program\";\nexport default { entry };\n",
+        );
+        s.write(
+            "cmd/app/BUILD.buri",
+            r#"binary {
+    dependencies: ["//lib/types", "//platform/api"]
+    outputs: [
+        { platform: "//platform/api" },
+    ]
+}
+"#,
+        );
+        s.write("cmd/app/main.buri", "export fn entry(): Int { 0 }\n");
+
+        let build = s.buri(&["build", "--release", "//cmd/app"]);
+        let stderr = String::from_utf8_lossy(&build.stderr);
+        assert!(
+            !build.status.success() && stderr.contains("type-not-crossable"),
+            "{label}: expected `type-not-crossable`, got:\nstdout:\n{}\nstderr:\n{stderr}",
+            String::from_utf8_lossy(&build.stdout),
+        );
+    }
+
+    // R7-D4: `buri:ui` `write(id, v)` must accept JS-created signals and reject
+    // writing to signal IDs owned by Buri code.
+    {
+        let s = Scratch::new("r7-d4-hosted-ui-write-ownership");
+        s.write(
+            "platform/api/BUILD.buri",
+            r#"platform {
+    entry {
+        name: "api"
+        backend: JS
+        js: "api.mjs"
+        handlers: ["run"]
+    }
+}
+"#,
+        );
+        s.write(
+            "platform/api/platform.buri",
+            r#"from "platform/host" import { HostUi };
+
+export struct JsProbe {}
+impl JsProbe {
+    export fn probe(self): Int;
+}
+
+export struct ApiHost {
+    export ui: HostUi,
+    export probe: JsProbe,
+}
+
+export struct Boxed<T> {
+    export item: T,
+}
+
+export fn run(host: ApiHost, b: Boxed<Int>): Int;
+"#,
+        );
+        s.write(
+            "platform/api/api.mjs",
+            r#"import { run } from "buri:program";
+import { signal, write } from "buri:ui";
+
+export const JsProbe = {
+    probe: (_self) => {
+        const own = signal(1n);
+        write(own, 2n);
+        let rejected = false;
+        try {
+            write(0n, 999n);
+        } catch (e) {
+            rejected = String(e).includes("signal not owned by JS host");
+        }
+        return rejected ? 1n : 0n;
+    },
+};
+
+export default { run };
+"#,
+        );
+        s.write(
+            "cmd/app/BUILD.buri",
+            r#"binary {
+    dependencies: ["//platform/api"]
+    outputs: [
+        { platform: "//platform/api" },
+    ]
+}
+"#,
+        );
+        s.write(
+            "cmd/app/main.buri",
+            r#"from "platform/effect" import { Ui };
+from "ui/signal" import * as signal;
+from "//platform/api" import { ApiHost, Boxed };
+
+export fn run(host: ApiHost, b: Boxed<Int>): Int {
+    let _s = signal.signal(context { Ui: host.ui }, b.item);
+    host.probe.probe()
+}
+"#,
+        );
+        let build = s.buri(&["build", "--release", "//cmd/app"]);
+        assert!(
+            build.status.success(),
+            "r7-d4 build failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&build.stdout),
+            String::from_utf8_lossy(&build.stderr),
+        );
+        s.write(
+            "drive.mjs",
+            r#"import api from "./.buri/out/platform/api/cmd/app/api.mjs";
+const r = await api.run({ item: 42n });
+if (r !== 1n) {
+    throw new Error(`expected 1n, got ${r}`);
+}
+console.log("ok");
+"#,
+        );
+        let run = Command::new("node")
+            .arg("drive.mjs")
+            .current_dir(&s.root)
+            .output()
+            .expect("run node drive.mjs");
+        assert!(
+            run.status.success(),
+            "r7-d4 runtime check failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr),
+        );
+        assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "ok");
     }
 }

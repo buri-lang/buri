@@ -90,7 +90,7 @@ const $buri$program={main:async ()=>{
   $host.flush();
   return void $crossThrow($r);
 }};
-const $buri$ui={signal:(v)=>$host_HostUi_signal(null,v),write:(id,v)=>{$host_HostUi_write(null,id,v)}};
+const $buri$ui=(()=>{const ids=new Set();return{signal:(v)=>{const id=$host_HostUi_signal(null,v);ids.add(id);return id},write:(id,v)=>{if(!ids.has(id))throw new Error("buri:ui write: signal not owned by JS host");$host_HostUi_write(null,id,v)}}})();
 var $buri$host;
 await (async () => {
 $buri$host = () => ({ HostLocation: HostLocation, IndexedDb: IndexedDb, SystemClipboard: SystemClipboard, LocalClock: LocalClock });

@@ -2521,9 +2521,9 @@ impl Monomorphizer<'_> {
                     return false;
                 }
                 match &self.checked.tables.tycon(*con).def {
-                    TyDef::Struct { fields, .. } => fields.iter().any(|f| {
-                        !f.ghost && self.ty_has_invariant_seen(self.sub(&f.ty, args), seen)
-                    }),
+                    TyDef::Struct { fields, .. } => fields
+                        .iter()
+                        .any(|f| self.ty_has_invariant_seen(self.sub(&f.ty, args), seen)),
                     TyDef::Enum { variants } => variants.iter().any(|v| {
                         v.fields
                             .iter()
@@ -2622,7 +2622,6 @@ impl Monomorphizer<'_> {
                     TyDef::Struct { fields, .. } => {
                         let checked_fields: Vec<(FieldId, Ty)> = fields
                             .entries()
-                            .filter(|(_, f)| !f.ghost)
                             .map(|(fid, f)| (fid, self.sub(&f.ty, &args)))
                             .filter(|(_, fty)| self.ty_has_invariant(*fty))
                             .collect();
