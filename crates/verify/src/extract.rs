@@ -70,14 +70,17 @@ enum SetDef {
     Union {
         a: Term,
         b: Term,
+        structural_eq: bool,
     },
     Intersect {
         a: Term,
         b: Term,
+        structural_eq: bool,
     },
     Difference {
         a: Term,
         b: Term,
+        structural_eq: bool,
     },
 }
 
@@ -695,6 +698,30 @@ impl<'a> FnVerifier<'a> {
         }
     }
 
+    fn set_elem_structural(&self, set_expr: Option<&Expr>) -> bool {
+        match set_expr.map(|e| e.ty.kind()) {
+            Some(TyKind::Con(_, targs)) => targs
+                .first()
+                .is_some_and(|t| has_structural_equality(self.checked, *t)),
+            _ => false,
+        }
+    }
+
+    fn prove_struct_invariants(&mut self, con: TyConId, val: &Term, ps: &mut PathState) -> bool {
+        let Some(invs) = self.checked.struct_invariants.get(&con).cloned() else {
+            return true;
+        };
+        let mut isub = HashMap::new();
+        isub.insert(invs.self_local, val.clone());
+        let saved_locals = self.contract_locals.replace(invs.locals.clone());
+        let ok = invs
+            .clauses
+            .iter()
+            .all(|cl| self.prove_bool_expr(&cl.expr, &isub, ps));
+        self.contract_locals = saved_locals;
+        ok
+    }
+
     fn callee_in_unmeasured_cycle(&self, callee: FnId) -> bool {
         self.cycles.is_unmeasured_cycle(callee)
     }
@@ -742,7 +769,16 @@ impl<'a> FnVerifier<'a> {
         if !fc.requires.is_empty() || fc.ensures.is_empty() {
             return;
         }
-        let cname = self.checked.tables.fn_info(callee).name.clone();
+        let fn_info = self.checked.tables.fn_info(callee);
+        if !fn_info
+            .params
+            .iter()
+            .zip(arg_terms.iter())
+            .all(|(p, at)| self.term_in_ty_range(&p.ty, at, ps))
+        {
+            return;
+        }
+        let cname = fn_info.name.clone();
         self.assumptions.insert(format!("callee_ensures:{cname}"));
         let mut csub = HashMap::new();
         for (pl, at) in fc.params.iter().zip(arg_terms.iter()) {
@@ -792,6 +828,15 @@ impl<'a> FnVerifier<'a> {
         let Some(body) = self.unfoldable_pure_body(fid) else {
             return;
         };
+        let fn_info = self.checked.tables.fn_info(fid);
+        if !fn_info
+            .params
+            .iter()
+            .zip(args.iter())
+            .all(|(p, at)| self.term_in_ty_range(&p.ty, at, ps))
+        {
+            return;
+        }
         if !self.prove_callee_requires_terms(fid, &args, ps) {
             return;
         }
@@ -871,12 +916,17 @@ impl<'a> FnVerifier<'a> {
                     fterms.push(self.expr_to_term(f, subst, ps)?);
                 }
                 let val = self.app(AppKey::StructCtor(*con), fterms.clone());
-                for (i, ft) in fterms.iter().enumerate() {
-                    let fid = FieldId::declared(i);
-                    let proj_val = self.app(AppKey::Field(*con, fid), vec![val.clone()]);
-                    self.assume_eq_propagating(&proj_val, ft, ps);
-                    let proj_call = self.app(AppKey::Field(*con, fid), vec![call_term.clone()]);
-                    self.assume_eq_propagating(&proj_call, ft, ps);
+                for (i, (f, ft)) in fields.iter().zip(fterms.iter()).enumerate() {
+                    if self.term_in_ty_range(&f.ty, ft, ps) {
+                        let fid = FieldId::declared(i);
+                        let proj_val = self.app(AppKey::Field(*con, fid), vec![val.clone()]);
+                        self.assume_eq_propagating(&proj_val, ft, ps);
+                        let proj_call = self.app(AppKey::Field(*con, fid), vec![call_term.clone()]);
+                        self.assume_eq_propagating(&proj_call, ft, ps);
+                    }
+                }
+                if !self.prove_struct_invariants(*con, &val, ps) {
+                    return None;
                 }
                 Some(val)
             }
@@ -1730,6 +1780,9 @@ impl<'a> FnVerifier<'a> {
                         self.assume_eq_propagating(&proj, ft, ps);
                     }
                 }
+                if !self.prove_struct_invariants(*con, &val, ps) {
+                    return None;
+                }
                 Some(val)
             }
             ExprKind::Prim { op, prim, args } => {
@@ -2239,31 +2292,40 @@ impl<'a> FnVerifier<'a> {
                 true
             }
             ExprKind::CallFn { func, args } if self.is_set_fn(func.id, "isSubsetOf") && truth => {
-                if let (Some(sub), Some(sup)) = (
-                    args.first().and_then(|e| self.expr_to_term(e, subst, ps)),
-                    args.get(2).and_then(|e| self.expr_to_term(e, subst, ps)),
-                ) {
-                    ps.subset_facts.push((sub, sup));
+                if self.set_elem_structural(args.first()) {
+                    if let (Some(sub), Some(sup)) = (
+                        args.first().and_then(|e| self.expr_to_term(e, subst, ps)),
+                        args.get(2).and_then(|e| self.expr_to_term(e, subst, ps)),
+                    ) {
+                        ps.subset_facts.push((sub, sup));
+                    }
                 }
                 true
             }
             ExprKind::CallFn { func, args } if self.is_set_fn(func.id, "equals") && truth => {
-                if let (Some(s1), Some(s2)) = (
-                    args.first().and_then(|e| self.expr_to_term(e, subst, ps)),
-                    args.get(2).and_then(|e| self.expr_to_term(e, subst, ps)),
-                ) {
-                    ps.set_eq_facts.push((s1, s2));
+                if self.set_elem_structural(args.first()) {
+                    if let (Some(s1), Some(s2)) = (
+                        args.first().and_then(|e| self.expr_to_term(e, subst, ps)),
+                        args.get(2).and_then(|e| self.expr_to_term(e, subst, ps)),
+                    ) {
+                        ps.set_eq_facts.push((s1, s2));
+                    }
                 }
                 true
             }
             ExprKind::CallFn { func, args } if self.is_map_fn(func.id, "equals") && truth => {
-                let val_structural = match args.first().map(|e| e.ty.kind()) {
-                    Some(TyKind::Con(_, targs)) => targs
-                        .get(1)
-                        .is_some_and(|v| has_structural_equality(self.checked, *v)),
+                let kv_structural = match args.first().map(|e| e.ty.kind()) {
+                    Some(TyKind::Con(_, targs)) => {
+                        targs
+                            .first()
+                            .is_some_and(|k| has_structural_equality(self.checked, *k))
+                            && targs
+                                .get(1)
+                                .is_some_and(|v| has_structural_equality(self.checked, *v))
+                    }
                     _ => false,
                 };
-                if val_structural {
+                if kv_structural {
                     if let (Some(m1), Some(m2)) = (
                         args.first().and_then(|e| self.expr_to_term(e, subst, ps)),
                         args.get(2).and_then(|e| self.expr_to_term(e, subst, ps)),
@@ -2469,15 +2531,27 @@ impl<'a> FnVerifier<'a> {
                 ps.state.assume(Fact::Ne(key_t.clone(), elem));
                 self.assume_set_has(&base, key_t, true, ps);
             }
-            Some(SetDef::Union { a, b }) if !truth => {
+            Some(SetDef::Union {
+                a,
+                b,
+                structural_eq: true,
+            }) if !truth => {
                 self.assume_set_has(&a, key_t, false, ps);
                 self.assume_set_has(&b, key_t, false, ps);
             }
-            Some(SetDef::Intersect { a, b }) if truth => {
+            Some(SetDef::Intersect {
+                a,
+                b,
+                structural_eq: true,
+            }) if truth => {
                 self.assume_set_has(&a, key_t, true, ps);
                 self.assume_set_has(&b, key_t, true, ps);
             }
-            Some(SetDef::Difference { a, b }) if truth => {
+            Some(SetDef::Difference {
+                a,
+                b,
+                structural_eq: true,
+            }) if truth => {
                 self.assume_set_has(&a, key_t, true, ps);
                 self.assume_set_has(&b, key_t, false, ps);
             }
@@ -2640,7 +2714,11 @@ impl<'a> FnVerifier<'a> {
                         goal,
                     );
                 }
-                Some(SetDef::Union { a, b }) if truth => {
+                Some(SetDef::Union {
+                    a,
+                    b,
+                    structural_eq: true,
+                }) if truth => {
                     return self.prove_with_assumed_set_has(
                         &a,
                         key_t,
@@ -2657,7 +2735,11 @@ impl<'a> FnVerifier<'a> {
                         goal,
                     );
                 }
-                Some(SetDef::Intersect { a, b }) if !truth => {
+                Some(SetDef::Intersect {
+                    a,
+                    b,
+                    structural_eq: true,
+                }) if !truth => {
                     return self.prove_with_assumed_set_has(
                         &a,
                         key_t,
@@ -2674,7 +2756,11 @@ impl<'a> FnVerifier<'a> {
                         goal,
                     );
                 }
-                Some(SetDef::Difference { a, b }) if !truth => {
+                Some(SetDef::Difference {
+                    a,
+                    b,
+                    structural_eq: true,
+                }) if !truth => {
                     return self.prove_with_assumed_set_has(
                         &a,
                         key_t,
@@ -2726,15 +2812,27 @@ impl<'a> FnVerifier<'a> {
                 ps.state.prove(&Fact::Ne(key_t.clone(), elem)).is_some()
                     && self.prove_set_has_true(&base, key_t, ps, next_d)
             }
-            Some(SetDef::Union { a, b }) => {
+            Some(SetDef::Union {
+                a,
+                b,
+                structural_eq: true,
+            }) => {
                 self.prove_set_has_true(&a, key_t, ps, next_d)
                     || self.prove_set_has_true(&b, key_t, ps, next_d)
             }
-            Some(SetDef::Intersect { a, b }) => {
+            Some(SetDef::Intersect {
+                a,
+                b,
+                structural_eq: true,
+            }) => {
                 self.prove_set_has_true(&a, key_t, ps, next_d)
                     && self.prove_set_has_true(&b, key_t, ps, next_d)
             }
-            Some(SetDef::Difference { a, b }) => {
+            Some(SetDef::Difference {
+                a,
+                b,
+                structural_eq: true,
+            }) => {
                 self.prove_set_has_true(&a, key_t, ps, next_d)
                     && self.prove_set_has_false(&b, key_t, ps, next_d)
             }
@@ -2774,21 +2872,30 @@ impl<'a> FnVerifier<'a> {
                 }) if self.prove_set_has_false(&base, key_t, ps, next_d) => {
                     return true;
                 }
-                Some(SetDef::Union { a, b })
-                    if self.prove_set_has_false(&a, key_t, ps, next_d)
-                        && self.prove_set_has_false(&b, key_t, ps, next_d) =>
+                Some(SetDef::Union {
+                    a,
+                    b,
+                    structural_eq: true,
+                }) if self.prove_set_has_false(&a, key_t, ps, next_d)
+                    && self.prove_set_has_false(&b, key_t, ps, next_d) =>
                 {
                     return true;
                 }
-                Some(SetDef::Intersect { a, b })
-                    if self.prove_set_has_false(&a, key_t, ps, next_d)
-                        || self.prove_set_has_false(&b, key_t, ps, next_d) =>
+                Some(SetDef::Intersect {
+                    a,
+                    b,
+                    structural_eq: true,
+                }) if self.prove_set_has_false(&a, key_t, ps, next_d)
+                    || self.prove_set_has_false(&b, key_t, ps, next_d) =>
                 {
                     return true;
                 }
-                Some(SetDef::Difference { a, b })
-                    if self.prove_set_has_false(&a, key_t, ps, next_d)
-                        || self.prove_set_has_true(&b, key_t, ps, next_d) =>
+                Some(SetDef::Difference {
+                    a,
+                    b,
+                    structural_eq: true,
+                }) if self.prove_set_has_false(&a, key_t, ps, next_d)
+                    || self.prove_set_has_true(&b, key_t, ps, next_d) =>
                 {
                     return true;
                 }
@@ -2956,7 +3063,7 @@ impl<'a> FnVerifier<'a> {
         self.in_trigger = true;
         let quants = ps.quants.clone();
         for (qi, q) in quants.into_iter().enumerate() {
-            if q.var_ty != cand_ty {
+            if q.var_ty != cand_ty || !self.term_in_ty_range(&q.var_ty, cand, ps) {
                 continue;
             }
             if !ps.instantiated.insert((qi, cand.clone())) {
@@ -3308,6 +3415,16 @@ impl<'a> FnVerifier<'a> {
                 let mut sub = subst.clone();
                 sub.insert(q.var, fresh.clone());
                 let mut branch = ps.clone();
+                if let Some((min_v, max_v)) = sym_eval::int_prim_of(self.checked, &q.var_ty)
+                    .and_then(sym_eval::int_prim_range)
+                {
+                    branch
+                        .state
+                        .assume(Fact::Le(Term::Const(min_v), fresh.clone()));
+                    branch
+                        .state
+                        .assume(Fact::Le(fresh.clone(), Term::Const(max_v)));
+                }
                 self.assume_struct_invariants(&q.var_ty, &fresh, &mut branch);
                 if let Some(c) = &q.cond {
                     self.prove_with_assumed_bool(c, true, &sub, &branch, &mut |v, p| {
@@ -4757,6 +4874,7 @@ impl<'a> FnVerifier<'a> {
                 } else if self.is_set_fn(callee, "union") {
                     match arg_terms.as_slice() {
                         [a_t, _ctx, b_t] => {
+                            let structural_eq = self.set_elem_structural(args.first());
                             let res = self.app(
                                 AppKey::Fn(callee, func.targs.clone()),
                                 vec![a_t.clone(), b_t.clone()],
@@ -4766,6 +4884,7 @@ impl<'a> FnVerifier<'a> {
                                 SetDef::Union {
                                     a: a_t.clone(),
                                     b: b_t.clone(),
+                                    structural_eq,
                                 },
                             );
                             res
@@ -4775,6 +4894,7 @@ impl<'a> FnVerifier<'a> {
                 } else if self.is_set_fn(callee, "intersect") {
                     match arg_terms.as_slice() {
                         [a_t, _ctx, b_t] => {
+                            let structural_eq = self.set_elem_structural(args.first());
                             let res = self.app(
                                 AppKey::Fn(callee, func.targs.clone()),
                                 vec![a_t.clone(), b_t.clone()],
@@ -4784,6 +4904,7 @@ impl<'a> FnVerifier<'a> {
                                 SetDef::Intersect {
                                     a: a_t.clone(),
                                     b: b_t.clone(),
+                                    structural_eq,
                                 },
                             );
                             res
@@ -4793,6 +4914,7 @@ impl<'a> FnVerifier<'a> {
                 } else if self.is_set_fn(callee, "difference") {
                     match arg_terms.as_slice() {
                         [a_t, _ctx, b_t] => {
+                            let structural_eq = self.set_elem_structural(args.first());
                             let res = self.app(
                                 AppKey::Fn(callee, func.targs.clone()),
                                 vec![a_t.clone(), b_t.clone()],
@@ -4802,6 +4924,7 @@ impl<'a> FnVerifier<'a> {
                                 SetDef::Difference {
                                     a: a_t.clone(),
                                     b: b_t.clone(),
+                                    structural_eq,
                                 },
                             );
                             res

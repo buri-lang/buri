@@ -20939,3 +20939,285 @@ export fn main(host: NodeHost): Result<(), Str> {
         String::from_utf8_lossy(&run.stderr),
     );
 }
+
+#[test]
+fn r9_verifier_contracts_and_collections_soundness() {
+    // R9-A1: Contract `StructLit` must verify struct invariants before equating fields.
+    {
+        let s = Scratch::new("r9-a1-contract-structlit-invariant");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"export struct Pos {
+    export value: Int,
+    invariant (self.value > 0),
+}
+
+export fn lie(): Int
+    ensures (match (Pos { value: 0 }) { p => return == 0 })
+{
+    42
+}
+"#,
+        );
+        let out = s.buri(&["verify", "//lib/m"]);
+        assert!(
+            !out.status.success(),
+            "R9-A1 unchecked StructLit in contract must be rejected:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+
+    // R9-A2: `assume_unconditional_ensures` must check argument integer ranges.
+    {
+        let s = Scratch::new("r9-a2-unconditional-ensures-arg-range");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"export fn idI8(x: I8): I8
+    ensures (return == x && return <= 127)
+{
+    x
+}
+
+export fn lie(a: I8, b: I8): Int
+    requires (a == 127 && b == 1)
+    ensures (idI8(a + b) == 0 && return == 0)
+{
+    42
+}
+"#,
+        );
+        let out = s.buri(&["verify", "//lib/m"]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && stderr.contains("verification-failed"),
+            "R9-A2 out-of-range arg in assume_unconditional_ensures must be rejected:\nstdout:\n{}\nstderr:\n{stderr}",
+            String::from_utf8_lossy(&out.stdout),
+        );
+    }
+
+    // R9-A3: `eval_decided_body` (`StructLit`) and `unfold_pure_call` must check
+    // integer ranges (args, fields) and struct invariants.
+    {
+        let s = Scratch::new("r9-a3-unfold-decided-body-range-and-inv");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"export struct Wrap {
+    export v: I8,
+}
+
+export fn makeWrap(a: I8, b: I8): Wrap {
+    Wrap { v: a + b }
+}
+
+export fn check(w: Wrap): Bool {
+    w.v == 0
+}
+
+export fn lieWrap(a: I8, b: I8): Int
+    requires (a == 127 && b == 1)
+    ensures (check(makeWrap(a, b)) && return == 0)
+{
+    42
+}
+
+export fn overI8(x: I8): I8 {
+    x
+}
+
+export fn isZeroI8(x: I8): Bool {
+    x == 0
+}
+
+export fn lieUnfoldArg(a: I8, b: I8): Int
+    requires (a == 127 && b == 1)
+    ensures (isZeroI8(overI8(a + b)) && return == 0)
+{
+    42
+}
+
+export struct Pos {
+    export value: Int,
+    invariant (self.value > 0),
+}
+
+export fn makeBadPos(x: Int): Pos {
+    Pos { value: x }
+}
+
+export fn checkPos(p: Pos): Bool {
+    p.value == 0
+}
+
+export fn liePos(): Int
+    ensures (checkPos(makeBadPos(0)) && return == 0)
+{
+    42
+}
+"#,
+        );
+        let out = s.buri(&["verify", "//lib/m"]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success()
+                && stderr.contains("lieWrap")
+                && stderr.contains("lieUnfoldArg")
+                && stderr.contains("liePos"),
+            "R9-A3 overflowing/invalid unfold_pure_call must be rejected:\nstdout:\n{}\nstderr:\n{stderr}",
+            String::from_utf8_lossy(&out.stdout),
+        );
+    }
+
+    // R9-A4: `trigger_quants_for_typed` must check integer range before instantiating.
+    {
+        let s = Scratch::new("r9-a4-trigger-quants-typed-range");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"from "core/map" import { Map };
+
+export fn lie(m: Map<I8, Int>, a: I8, b: I8): Int
+    requires (a == 127 && b == 1)
+    requires (forall (x: I8) (x <= 127))
+    ensures (m.get(a + b).isSome() && return == 0)
+{
+    42
+}
+"#,
+        );
+        let out = s.buri(&["verify", "//lib/m"]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && stderr.contains("verification-failed"),
+            "R9-A4 out-of-range key in trigger_quants_for_typed must be rejected:\nstdout:\n{}\nstderr:\n{stderr}",
+            String::from_utf8_lossy(&out.stdout),
+        );
+    }
+
+    // R9-B1 & R9-B2: `Set` algebra/relations and `Map.equals` must require
+    // structural equality on element / key types.
+    {
+        let s = Scratch::new("r9-b1-b2-set-map-custom-equal");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"from "core/map" import * as map;
+from "core/set" import * as set;
+from "platform/effect" import { Allocator };
+
+struct Bad {
+    x: Int,
+}
+
+impl Equal for Bad {
+    fn equal(self, other: Bad): Bool {
+        self.x != other.x
+    }
+}
+
+impl Hash for Bad {
+    fn hash(self): U64 {
+        0
+    }
+}
+
+export fn boomIntersect<C: Allocator>(ctx: C, xs: [Int]): Int
+    ensures (return == 0)
+{
+    let a = set.empty<Bad>().insert(ctx, Bad { x: 1 });
+    let b = set.empty<Bad>().insert(ctx, Bad { x: 2 });
+    let c = a.intersect(ctx, b);
+    let k = Bad { x: 2 };
+    if (c.has(k) && !b.has(k)) {
+        xs.at(0)
+    } else {
+        0
+    }
+}
+
+export fn boomUnion<C: Allocator>(ctx: C, xs: [Int]): Int
+    ensures (return == 0)
+{
+    let a = set.empty<Bad>().insert(ctx, Bad { x: 1 });
+    let b = set.empty<Bad>().insert(ctx, Bad { x: 2 });
+    let u = a.union(ctx, b);
+    let k = Bad { x: 2 };
+    if (!u.has(k) && a.has(k)) {
+        xs.at(0)
+    } else {
+        0
+    }
+}
+
+export fn boomDiff<C: Allocator>(ctx: C, xs: [Int]): Int
+    ensures (return == 0)
+{
+    let a = set.empty<Bad>().insert(ctx, Bad { x: 1 });
+    let b = set.empty<Bad>().insert(ctx, Bad { x: 1 });
+    let d = a.difference(ctx, b);
+    let k = Bad { x: 2 };
+    if (d.has(k) && b.has(k)) {
+        xs.at(0)
+    } else {
+        0
+    }
+}
+
+export fn boomSubset<C: Allocator>(ctx: C, xs: [Int]): Int
+    ensures (return == 0)
+{
+    let a = set.empty<Bad>().insert(ctx, Bad { x: 1 });
+    let b = set.empty<Bad>().insert(ctx, Bad { x: 2 });
+    let k = Bad { x: 2 };
+    if (a.isSubsetOf(ctx, b) && a.has(k) && !b.has(k)) {
+        xs.at(0)
+    } else {
+        0
+    }
+}
+
+export fn boomSetEq<C: Allocator>(ctx: C, xs: [Int]): Int
+    ensures (return == 0)
+{
+    let a = set.empty<Bad>().insert(ctx, Bad { x: 1 });
+    let b = set.empty<Bad>().insert(ctx, Bad { x: 2 });
+    let k = Bad { x: 2 };
+    if (a.equals(ctx, b) && a.has(k) && !b.has(k)) {
+        xs.at(0)
+    } else {
+        0
+    }
+}
+
+export fn boomMapEq<C: Allocator>(ctx: C, xs: [Int]): Int
+    ensures (return == 0)
+{
+    let m1 = map.empty<Bad, Int>().insert(ctx, Bad { x: 1 }, 42);
+    let m2 = map.empty<Bad, Int>().insert(ctx, Bad { x: 2 }, 42);
+    let k = Bad { x: 2 };
+    if (m1.equals(ctx, m2) && m1.has(k) && !m2.has(k)) {
+        xs.at(0)
+    } else {
+        0
+    }
+}
+"#,
+        );
+        let out = s.buri(&["verify", "//lib/m"]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success()
+                && stderr.contains("boomIntersect")
+                && stderr.contains("boomUnion")
+                && stderr.contains("boomDiff")
+                && stderr.contains("boomSubset")
+                && stderr.contains("boomSetEq")
+                && stderr.contains("boomMapEq"),
+            "R9-B1/B2 custom-Equal Set/Map operations must all be rejected:\nstdout:\n{}\nstderr:\n{stderr}",
+            String::from_utf8_lossy(&out.stdout),
+        );
+    }
+}
