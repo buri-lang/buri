@@ -7184,6 +7184,16 @@ fn collect_ret_structs(
                         &mut HashSet::new(),
                         unextractable,
                     );
+                } else if targets.len() > 1 {
+                    let mut other_targets = targets.clone();
+                    other_targets.remove(con);
+                    collect_unextractable_transition_cons(
+                        tables,
+                        ty,
+                        &other_targets,
+                        &mut HashSet::new(),
+                        unextractable,
+                    );
                 }
             }
         }

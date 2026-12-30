@@ -11,7 +11,7 @@ use buri_semantics::compiler::semantics::resolve::Checked;
 use buri_semantics::compiler::semantics::typed::{
     self, Expr, ExprKind, PatKind, PrimOp, Stmt, UnaryOp,
 };
-use buri_semantics::compiler::semantics::types::{FnId, LocalId, Prim};
+use buri_semantics::compiler::semantics::types::{FnId, LocalId, ModuleId, Prim, Tables};
 
 use crate::sym_eval;
 use crate::VerifiedFn;
@@ -131,19 +131,25 @@ fn fact_var_const(var: usize, op: VcCmpOp, c: i128) -> Option<VcFact> {
     }
 }
 
-fn is_list_fn(checked: &Checked, fid: FnId, name: &str) -> bool {
-    let info = checked.tables.fn_info(fid);
-    checked.list_module == Some(info.module) && info.name == name
+fn is_list_fn(tables: &Tables, list_module: Option<ModuleId>, fid: FnId, name: &str) -> bool {
+    let info = tables.fn_info(fid);
+    list_module == Some(info.module) && info.name == name
 }
 
-fn is_length_fn(checked: &Checked, fid: FnId) -> bool {
-    let info = checked.tables.fn_info(fid);
-    (checked.list_module == Some(info.module) || checked.str_module == Some(info.module))
-        && info.name == "length"
+fn is_length_fn(
+    tables: &Tables,
+    list_module: Option<ModuleId>,
+    str_module: Option<ModuleId>,
+    fid: FnId,
+) -> bool {
+    let info = tables.fn_info(fid);
+    (list_module == Some(info.module) || str_module == Some(info.module)) && info.name == "length"
 }
 
 struct VcLowerer<'a> {
-    checked: &'a Checked,
+    tables: &'a Tables,
+    list_module: Option<ModuleId>,
+    str_module: Option<ModuleId>,
     body: &'a typed::Body,
     verified: &'a VerifiedFn,
     contracts: Option<&'a typed::FnContracts>,
@@ -218,7 +224,9 @@ impl<'a> VcLowerer<'a> {
                 | ExprKind::Intrinsic { .. }
                 | ExprKind::Error => None,
             },
-            ExprKind::CallFn { func, args } if is_length_fn(self.checked, func.id) => {
+            ExprKind::CallFn { func, args }
+                if is_length_fn(self.tables, self.list_module, self.str_module, func.id) =>
+            {
                 match args.as_slice() {
                     [arg] => match &arg.kind {
                         ExprKind::Local(l) => {
@@ -430,11 +438,13 @@ impl<'a> VcLowerer<'a> {
             ExprKind::Int(m, neg) => {
                 let val = sym_eval::int_lit_i128(m.get(), *neg)?;
                 let dst = dst_hint.unwrap_or_else(|| self.alloc_slot());
+                self.list_len_slots.remove(&dst);
                 ops.push(VcOp::Const { dst, val });
                 Some(dst)
             }
             ExprKind::Bool(b) => {
                 let dst = dst_hint.unwrap_or_else(|| self.alloc_slot());
+                self.list_len_slots.remove(&dst);
                 ops.push(VcOp::Const {
                     dst,
                     val: i128::from(*b),
@@ -446,8 +456,13 @@ impl<'a> VcLowerer<'a> {
                 match dst_hint {
                     Some(dst) => {
                         ops.push(VcOp::Copy { dst, src });
-                        if let Some(&len_s) = self.list_len_slots.get(&src) {
-                            self.list_len_slots.insert(dst, len_s);
+                        match self.list_len_slots.get(&src).copied() {
+                            Some(len_s) => {
+                                self.list_len_slots.insert(dst, len_s);
+                            }
+                            None => {
+                                self.list_len_slots.remove(&dst);
+                            }
                         }
                         Some(dst)
                     }
@@ -464,6 +479,7 @@ impl<'a> VcLowerer<'a> {
                     let elide_overflow = self.verified.no_overflow.contains(&expr.span);
                     let elide_div = matches!(arith_op, VcArithOp::Div | VcArithOp::Rem)
                         && self.verified.safe_divs.contains(&expr.span);
+                    self.list_len_slots.remove(&dst);
                     ops.push(VcOp::Arith {
                         dst,
                         op: arith_op,
@@ -475,6 +491,7 @@ impl<'a> VcLowerer<'a> {
                     });
                     Some(dst)
                 } else if let Some(cmp_op) = prim_op_to_vc_cmp(*op) {
+                    self.list_len_slots.remove(&dst);
                     ops.push(VcOp::Cmp {
                         dst,
                         op: cmp_op,
@@ -495,6 +512,7 @@ impl<'a> VcLowerer<'a> {
                 let src = self.lower_straight_expr(arg, None, ops, local_slots)?;
                 let dst = dst_hint.unwrap_or_else(|| self.alloc_slot());
                 let elide_overflow = self.verified.no_overflow.contains(&expr.span);
+                self.list_len_slots.remove(&dst);
                 ops.push(VcOp::Neg {
                     dst,
                     kind,
@@ -504,7 +522,7 @@ impl<'a> VcLowerer<'a> {
                 Some(dst)
             }
             ExprKind::CallFn { func, args } => {
-                if is_length_fn(self.checked, func.id) {
+                if is_length_fn(self.tables, self.list_module, self.str_module, func.id) {
                     let arg = match args.as_slice() {
                         [arg] => arg,
                         _ => return None,
@@ -516,12 +534,13 @@ impl<'a> VcLowerer<'a> {
                     let len_slot = self.list_len_slots.get(&base_slot).copied()?;
                     match dst_hint {
                         Some(dst) => {
+                            self.list_len_slots.remove(&dst);
                             ops.push(VcOp::Copy { dst, src: len_slot });
                             Some(dst)
                         }
                         None => Some(len_slot),
                     }
-                } else if is_list_fn(self.checked, func.id, "at") {
+                } else if is_list_fn(self.tables, self.list_module, func.id, "at") {
                     let (arr_expr, idx_expr) = match args.as_slice() {
                         [arr_expr, idx_expr] => (arr_expr, idx_expr),
                         _ => return None,
@@ -534,6 +553,7 @@ impl<'a> VcLowerer<'a> {
                     let idx_var = self.lower_straight_expr(idx_expr, None, ops, local_slots)?;
                     let dst = dst_hint.unwrap_or_else(|| self.alloc_slot());
                     let elide_bounds = self.verified.unchecked_at.contains(&expr.span);
+                    self.list_len_slots.remove(&dst);
                     ops.push(VcOp::ListAt {
                         dst,
                         len_var,
@@ -783,7 +803,9 @@ pub fn lower_fn_to_vc(
     }
 
     let mut lowerer = VcLowerer {
-        checked,
+        tables: &checked.tables,
+        list_module: checked.list_module,
+        str_module: checked.str_module,
         body,
         verified,
         contracts,
@@ -1157,5 +1179,207 @@ mod tests {
             &prog.init_facts,
             prog.fuel
         ));
+    }
+
+    #[test]
+    fn shadowed_list_local_invalidates_list_len_slots() {
+        use buri_diagnostics::diagnostics::{FileId, Span};
+        use buri_semantics::compiler::semantics::typed::{
+            Body, Callee, Expr, Local, Locals, Magnitude, Pattern, Stmt,
+        };
+        use buri_semantics::compiler::semantics::types::{
+            AstRef, FnInfo, ParamInfo, ParamRole, Ty,
+        };
+        use std::sync::Arc;
+
+        let mut tables = Tables::default();
+        let dummy = Span::new(FileId(0), 0, 0);
+        let list_mod = ModuleId::PRIMITIVES;
+
+        let int_ty = tables.prim(Prim::I64);
+        let list_int_ty = Ty::array(int_ty);
+        let list_list_int_ty = Ty::array(list_int_ty);
+
+        let at_fid = tables.add_fn(FnInfo {
+            name: String::from("at"),
+            module: list_mod,
+            generics: Arc::from([]),
+            params: vec![
+                ParamInfo {
+                    name: String::from("xs"),
+                    ty: list_list_int_ty,
+                    role: ParamRole::Normal,
+                    span: dummy,
+                },
+                ParamInfo {
+                    name: String::from("i"),
+                    ty: int_ty,
+                    role: ParamRole::Normal,
+                    span: dummy,
+                },
+            ],
+            ret: list_int_ty,
+            exported: true,
+            span: dummy,
+            self_ty: None,
+            head: None,
+            impl_of: None,
+            ast: AstRef::Builtin,
+            intrinsic: true,
+            has_contracts: false,
+            has_requires: false,
+            is_lemma: false,
+        });
+
+        let mut locals = Locals::default();
+        let xs = locals.push(Local {
+            name: Name::from("xs"),
+            ty: list_list_int_ty,
+            span: dummy,
+        });
+        let ys = locals.push(Local {
+            name: Name::from("ys"),
+            ty: list_int_ty,
+            span: dummy,
+        });
+        let a1 = locals.push(Local {
+            name: Name::from("a"),
+            ty: list_int_ty,
+            span: dummy,
+        });
+        let a2 = locals.push(Local {
+            name: Name::from("a"),
+            ty: list_int_ty,
+            span: dummy,
+        });
+
+        let zero_expr = Expr {
+            kind: ExprKind::Int(Magnitude::new(0), false),
+            ty: int_ty,
+            span: dummy,
+        };
+        let five_expr = Expr {
+            kind: ExprKind::Int(Magnitude::new(5), false),
+            ty: int_ty,
+            span: dummy,
+        };
+        let xs_at_0 = Expr {
+            kind: ExprKind::CallFn {
+                func: Callee {
+                    id: at_fid,
+                    targs: Vec::new(),
+                },
+                args: vec![
+                    Expr {
+                        kind: ExprKind::Local(xs),
+                        ty: list_list_int_ty,
+                        span: dummy,
+                    },
+                    zero_expr,
+                ],
+            },
+            ty: list_int_ty,
+            span: dummy,
+        };
+        let a2_at_5_span = Span::new(FileId(0), 100, 108);
+        let a2_at_5 = Expr {
+            kind: ExprKind::CallFn {
+                func: Callee {
+                    id: at_fid,
+                    targs: Vec::new(),
+                },
+                args: vec![
+                    Expr {
+                        kind: ExprKind::Local(a2),
+                        ty: list_int_ty,
+                        span: dummy,
+                    },
+                    five_expr,
+                ],
+            },
+            ty: int_ty,
+            span: a2_at_5_span,
+        };
+
+        // Body:
+        //   let a = ys;
+        //   let a = xs.at(0);
+        //   a.at(5)
+        let body = Body {
+            locals,
+            params: vec![xs, ys],
+            expr: Expr {
+                kind: ExprKind::Block {
+                    stmts: vec![
+                        Stmt::Let {
+                            pattern: Pattern {
+                                kind: PatKind::Bind {
+                                    local: a1,
+                                    sub: None,
+                                },
+                                ty: list_int_ty,
+                                span: dummy,
+                            },
+                            value: Expr {
+                                kind: ExprKind::Local(ys),
+                                ty: list_int_ty,
+                                span: dummy,
+                            },
+                            span: dummy,
+                        },
+                        Stmt::Let {
+                            pattern: Pattern {
+                                kind: PatKind::Bind {
+                                    local: a2,
+                                    sub: None,
+                                },
+                                ty: list_int_ty,
+                                span: dummy,
+                            },
+                            value: xs_at_0,
+                            span: dummy,
+                        },
+                    ],
+                    tail: Some(Box::new(a2_at_5)),
+                },
+                ty: int_ty,
+                span: dummy,
+            },
+            bounds_used: Vec::new(),
+            bounds_written: Vec::new(),
+            needs_verify: true,
+        };
+
+        let mut verified = VerifiedFn::default();
+        verified.unchecked_at.insert(a2_at_5_span);
+
+        let mut lowerer = VcLowerer {
+            tables: &tables,
+            list_module: Some(list_mod),
+            str_module: None,
+            body: &body,
+            verified: &verified,
+            contracts: None,
+            next_slot: 0,
+            list_len_slots: HashMap::new(),
+            contract_param_slots: HashMap::new(),
+            nodes: Vec::new(),
+        };
+        let xs_slot = lowerer.alloc_slot();
+        let xs_len = lowerer.alloc_slot();
+        lowerer.list_len_slots.insert(xs_slot, xs_len);
+        let ys_slot = lowerer.alloc_slot();
+        let ys_len = lowerer.alloc_slot();
+        lowerer.list_len_slots.insert(ys_slot, ys_len);
+        let mut local_slots = HashMap::new();
+        local_slots.insert(xs, xs_slot);
+        local_slots.insert(ys, ys_slot);
+
+        // `let a = xs.at(0)` overwrote the slot reused from `let a = ys`, so
+        // `list_len_slots` MUST be cleared and `a.at(5)` MUST NOT lower using
+        // `ys`'s length slot!
+        assert!(lowerer
+            .lower_tail_expr(&body.expr, Vec::new(), local_slots)
+            .is_none());
     }
 }
