@@ -20694,3 +20694,178 @@ console.log("ok");
         assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "ok");
     }
 }
+
+#[test]
+fn r8_verifier_soundness_regressions() {
+    // R8-A1: Unvalidated overflowing integer arithmetic inside synthetic tuple
+    // or struct literals in contracts must not derive contradictions via field
+    // range assumptions, and `prove_bool_expr` must not mutate caller `PathState`.
+    {
+        let s = Scratch::new("r8-a1-tuple-overflow-requires");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"fn helper(a: I8, b: I8): Int
+    requires ((a + b, 0).0 == 0)
+{
+    0
+}
+
+export fn proveFalse(): Int
+    ensures (false)
+{
+    let a: I8 = 100;
+    let b: I8 = 100;
+    let _ = helper(a, b);
+    0
+}
+"#,
+        );
+        let out = s.buri(&["verify", "//lib/m"]);
+        assert!(
+            !out.status.success(),
+            "R8-A1 tuple overflow in requires must be rejected:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+
+    {
+        let s = Scratch::new("r8-a1-struct-overflow-ensures");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"struct Box8 {
+    x: I8,
+}
+
+export fn proveFalse(a: I8, b: I8): Int
+    requires (a == 100 && b == 100)
+    ensures (Box8 { x: a + b }.x == 0 && false)
+{
+    0
+}
+"#,
+        );
+        let out = s.buri(&["verify", "//lib/m"]);
+        assert!(
+            !out.status.success(),
+            "R8-A1 struct overflow in ensures must be rejected:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+
+    // R8-A2a: Deferred `QuantFact` in struct `transition` must capture `old_subst`
+    // and not hijack `old(self)` to the caller's parameter.
+    {
+        let s = Scratch::new("r8-a2-quant-transition-old-subst");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"export struct Counter {
+    export x: Int,
+    transition (forall (k: Int) (k == 0 => self.x >= old(self.x))),
+}
+
+fn id(c: Counter): Counter {
+    c
+}
+
+export fn downgrade(a: Counter): Counter {
+    id(Counter { x: 0 })
+}
+"#,
+        );
+        let out = s.buri(&["verify", "//lib/m"]);
+        assert!(
+            !out.status.success(),
+            "R8-A2a downgrade violating quantified transition must be rejected:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+
+    // R8-A2b: Deferred `QuantFact` in struct `transition` must not collide on
+    // `LocalId(0)` with `check_ensures`'s `old_subst` to prove `ensures (false)`.
+    {
+        let s = Scratch::new("r8-a2-quant-transition-ensures-false");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"export struct Counter {
+    export x: Int,
+    transition (forall (k: Int) (k == 0 => self.x == old(self.x))),
+}
+
+fn id(c: Counter): Counter
+    ensures (return.x == c.x)
+{
+    c
+}
+
+export fn proveFalse(a: Counter, zero: Int): Int
+    requires (a.x == 100 && zero == 0)
+    ensures (false)
+{
+    let _ = id(Counter { x: 0 });
+    0
+}
+"#,
+        );
+        let out = s.buri(&["verify", "//lib/m"]);
+        assert!(
+            !out.status.success(),
+            "R8-A2b quantified transition must not prove ensures(false):\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+
+    // R8-C1: `expr_is_trap_free` unfolding a pure callee must record it in
+    // `unfolded_fns` so editing the callee to trap invalidates `VerifyCache`.
+    {
+        let s = Scratch::new("r8-c1-trap-free-unfold-cache");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"fn helper(x: Int): Bool {
+    x == 0
+}
+
+export fn caller(x: Int): Int
+    ensures (helper(x) || return == 1)
+{
+    1
+}
+"#,
+        );
+        let first = s.buri(&["verify", "//lib/m"]);
+        assert!(
+            first.status.success(),
+            "initial verify with trap-free helper should pass:\n{}",
+            String::from_utf8_lossy(&first.stderr),
+        );
+
+        s.write(
+            "lib/m/lib.buri",
+            r#"fn helper(x: Int): Bool {
+    (1 / x) == 0
+}
+
+export fn caller(x: Int): Int
+    ensures (helper(x) || return == 1)
+{
+    1
+}
+"#,
+        );
+        let second = s.buri(&["verify", "//lib/m"]);
+        assert!(
+            !second.status.success(),
+            "editing trap-free unfolded helper to trap must invalidate cache and fail:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&second.stdout),
+            String::from_utf8_lossy(&second.stderr),
+        );
+    }
+}
