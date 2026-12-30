@@ -17,6 +17,7 @@ mod refinement;
 pub mod report;
 mod smt;
 mod sym_eval;
+pub mod vc_bridge;
 
 use std::collections::{HashMap, HashSet};
 
@@ -34,6 +35,9 @@ pub struct VerifiedFn {
     pub safe_divs: HashSet<Span>,
     /// Integer `+`, `-`, `*` spans whose bounds stay within the type's range.
     pub no_overflow: HashSet<Span>,
+    /// True when the function and its elision spans were independently certified
+    /// by the Lean-4-proved `buri_kernel::verify_vc::vc_check_program` kernel.
+    pub vc_certified: bool,
 }
 
 /// Verified facts across all checked functions and constants in a compilation.
