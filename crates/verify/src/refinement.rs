@@ -1074,15 +1074,21 @@ impl<'a> RefinementVerifier<'a> {
         let mut states = vec![st];
         if let Some(fc) = self.checked.fn_contracts.get(&callee).cloned() {
             if !fc.ensures.is_empty() {
-                if self.cycles.is_unmeasured_cycle(callee) {
+                if !buri_kernel::verify_core::can_assume_callee_ensures(
+                    self.checked.bodies.contains_key(&callee),
+                    crate::is_trusted_bodyless_ensures(self.checked, callee),
+                    self.cycles.is_unmeasured_cycle(callee),
+                    false,
+                ) {
                     let cname = &self.checked.tables.fn_info(callee).name;
-                    self.record_check_failure(
-                        call_span,
-                        "nonterminating-ensures",
+                    let msg = if self.cycles.is_unmeasured_cycle(callee) {
                         format!(
                             "cannot assume `ensures` of recursive `{cname}` without `decreases`"
-                        ),
-                    );
+                        )
+                    } else {
+                        format!("cannot assume `ensures` of bodyless `{cname}`")
+                    };
+                    self.record_check_failure(call_span, "nonterminating-ensures", msg);
                 } else {
                     let mut csub = HashMap::new();
                     for (pl, at) in fc.params.iter().zip(arg_terms.iter()) {

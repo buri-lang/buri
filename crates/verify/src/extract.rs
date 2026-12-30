@@ -479,7 +479,7 @@ impl PathState {
 /// Per-function or per-constant verifier context.
 struct FnVerifier<'a> {
     checked: &'a Checked,
-    cycles: Option<&'a LemmaCycles>,
+    cycles: &'a LemmaCycles,
     fid: Option<FnId>,
     locals: &'a typed::Locals,
     /// When evaluating a contract (`requires`/`ensures`) or struct invariant,
@@ -534,7 +534,7 @@ struct FnVerifier<'a> {
 impl<'a> FnVerifier<'a> {
     fn new(
         checked: &'a Checked,
-        cycles: Option<&'a LemmaCycles>,
+        cycles: &'a LemmaCycles,
         fid: Option<FnId>,
         locals: &'a typed::Locals,
     ) -> Self {
@@ -664,15 +664,11 @@ impl<'a> FnVerifier<'a> {
             self.checked.option_module,
             self.checked.str_module,
         ];
-        let (may_not_terminate, is_unmeasured_cycle) = match self.cycles {
-            Some(c) => (c.may_not_terminate(fid), c.is_unmeasured_cycle(fid)),
-            None => (false, false),
-        };
         if !buri_kernel::verify_core::can_unfold_pure_callee(
             !stdlib_mods.contains(&Some(info.module)),
             self.is_pure_or_alloc_only(fid),
-            may_not_terminate,
-            is_unmeasured_cycle,
+            self.cycles.may_not_terminate(fid),
+            self.cycles.is_unmeasured_cycle(fid),
         ) {
             return None;
         }
@@ -680,17 +676,12 @@ impl<'a> FnVerifier<'a> {
     }
 
     fn callee_in_unmeasured_cycle(&self, callee: FnId) -> bool {
-        match self.cycles {
-            Some(c) => c.is_unmeasured_cycle(callee),
-            None => false,
-        }
+        self.cycles.is_unmeasured_cycle(callee)
     }
 
     fn callee_in_same_cycle(&self, callee: FnId) -> bool {
-        match (self.fid, self.cycles) {
-            (Some(caller), Some(c)) => c.same_cycle(caller, callee),
-            _ => false,
-        }
+        self.fid
+            .is_some_and(|caller| self.cycles.same_cycle(caller, callee))
     }
 
     fn can_assume_callee_ensures(&self, callee: FnId, in_same_cycle: bool) -> bool {
@@ -4602,7 +4593,7 @@ impl<'a> FnVerifier<'a> {
                     self.check_recursive_call(callee, &arg_terms, expr.span, ps);
                 } else if let Some(caller) = self
                     .fid
-                    .filter(|&caller| self.cycles.is_some_and(|c| c.same_cycle(caller, callee)))
+                    .filter(|&caller| self.cycles.same_cycle(caller, callee))
                 {
                     self.check_mutual_recursive_call(caller, callee, &arg_terms, expr.span, ps);
                 }
@@ -5072,7 +5063,7 @@ impl<'a> FnVerifier<'a> {
                 }
                 if self
                     .fid
-                    .is_some_and(|caller| self.cycles.is_some_and(|c| c.has_fnref_cycle(caller)))
+                    .is_some_and(|caller| self.cycles.has_fnref_cycle(caller))
                 {
                     self.fail(
                         expr.span,
@@ -5119,13 +5110,13 @@ impl<'a> FnVerifier<'a> {
                         self.check_recursive_call(callee, &targs, expr.span, ps);
                     } else if let Some(caller) = self
                         .fid
-                        .filter(|&caller| self.cycles.is_some_and(|c| c.same_cycle(caller, callee)))
+                        .filter(|&caller| self.cycles.same_cycle(caller, callee))
                     {
                         self.check_mutual_recursive_call(caller, callee, &targs, expr.span, ps);
                     }
                 } else if self.fid.is_some_and(|caller| {
                     self.cycles
-                        .is_some_and(|c| c.trait_method_in_same_cycle(caller, *trait_id, *method))
+                        .trait_method_in_same_cycle(caller, *trait_id, *method)
                 }) {
                     self.fail(
                         expr.span,
@@ -7274,7 +7265,7 @@ pub fn verify_fn(
     Vec<crate::report::ObligationRecord>,
     HashSet<FnId>,
 ) {
-    let mut v = FnVerifier::new(checked, Some(cycles), Some(fid), &body.locals);
+    let mut v = FnVerifier::new(checked, cycles, Some(fid), &body.locals);
     let mut ps = PathState::new();
     let mut subst: HashMap<LocalId, Term> = HashMap::new();
 
@@ -7694,8 +7685,9 @@ pub fn verify_const(
     checked: &Checked,
     expr: &Expr,
     locals: &typed::Locals,
+    cycles: &LemmaCycles,
 ) -> (VerifiedFn, Vec<Diagnostic>) {
-    let mut v = FnVerifier::new(checked, None, None, locals);
+    let mut v = FnVerifier::new(checked, cycles, None, locals);
     let mut ps = PathState::new();
     let mut subst: HashMap<LocalId, Term> = HashMap::new();
     let _ = v.verify_expr(expr, &mut subst, &mut ps);
