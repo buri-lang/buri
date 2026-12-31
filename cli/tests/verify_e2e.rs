@@ -863,3 +863,240 @@ export fn propagateNonNeg(r: Result<Int, Str>): Result<Int, Str>
     );
     assert_verify_ok("extra-features", &extra.buri(&["verify", "//lib/m"]));
 }
+
+#[test]
+fn verify_lean_real_lake_end_to_end() {
+    if std::env::var_os("BURI_VERIFY_REAL_LEAN").is_none() {
+        eprintln!(
+            "verify_lean_real_lake_end_to_end: deferred to the `lean` job (requires real Lean 4 / lake)"
+        );
+        return;
+    }
+
+    // Positive corpus: 6 real Buri programs that must compile and pass `lake build Audit`.
+    let positive_cases: &[(&str, &str)] = &[
+        (
+            "lean-real-arith",
+            r#"export fn inc(x: Int): Int
+    requires (x >= 0 && x < 1000)
+    ensures (return == old(x) + 1)
+{
+    x + 1
+}
+export fn diffNonNeg(a: Int, b: Int): Int
+    requires (0 <= b && b <= a && a <= 1000)
+    ensures (return >= 0 && return <= a)
+{
+    a - b
+}
+"#,
+        ),
+        (
+            "lean-real-if",
+            r#"export fn absVal(x: Int): Int
+    requires (x > -1000 && x < 1000)
+    ensures (return >= 0)
+{
+    if (x < 0) { -x } else { x }
+}
+export fn clampVal(x: Int, lo: Int, hi: Int): Int
+    requires (lo <= hi && lo >= -1000 && hi <= 1000 && x >= -1000 && x <= 1000)
+    ensures (lo <= return && return <= hi)
+{
+    if (x < lo) { lo } else if (x > hi) { hi } else { x }
+}
+"#,
+        ),
+        (
+            "lean-real-struct-invariant",
+            r#"export struct Pos {
+    export n: Int,
+    invariant (self.n > 0),
+}
+export fn addPos(p: Pos, k: Int): Int
+    requires (p.n < 1000 && k >= 0 && k < 1000)
+    ensures (return > 0 && return >= old(p.n))
+{
+    p.n + k
+}
+"#,
+        ),
+        (
+            "lean-real-forall",
+            r#"export fn nonNegShift(a: Int): Int
+    requires (a >= 0 && a <= 1000)
+    ensures (forall (k: Int) (k >= 0 && k <= 1000 => k + return >= 0))
+{
+    a
+}
+"#,
+        ),
+        (
+            "lean-real-helper-and-old",
+            r#"export fn bump(x: Int): Int
+    requires (x >= 0 && x < 1000)
+    ensures (return == old(x) + 1)
+{
+    x + 1
+}
+export fn bumpTwice(x: Int): Int
+    requires (x >= 0 && x < 500)
+    ensures (return == old(x) + 2)
+{
+    bump(bump(x))
+}
+"#,
+        ),
+        (
+            "lean-real-bool-and-zero-arg",
+            r#"export fn negOne(): Int
+    ensures (return == -1)
+{
+    -1
+}
+export fn choosePos(flag: Bool, x: Int): Int
+    requires (x > 0 && x < 1000)
+    ensures (return > 0)
+{
+    if (flag) { x } else { x + 1 }
+}
+"#,
+        ),
+    ];
+
+    for (label, src) in positive_cases {
+        let s = Scratch::new(label);
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write("lib/m/lib.buri", src);
+        let out = s.buri(&["verify", "--lean", "--force", "//lib/m"]);
+        assert_verify_ok(label, &out);
+    }
+
+    // Negative cases: must fail `buri verify --lean`.
+    let negative_cases: &[(&str, &str)] = &[
+        (
+            "lean-real-neg-post",
+            r#"export fn broken(x: Int): Int
+    requires (x >= 0 && x < 100)
+    ensures (return > x + 1)
+{
+    x + 1
+}
+"#,
+        ),
+        (
+            "lean-real-neg-oncrash",
+            r#"from "core/fs" import * as fs;
+from "core/fs" import { FileSystemWrite };
+from "core/io" import { IoError };
+from "core/path" import { Path };
+from "platform/effect" import { Allocator };
+export fn save<C: Allocator + FileSystemWrite>(ctx: C, file: Path): Result<(), IoError>
+    onCrash (true)
+{
+    let _ = fs.writeText(ctx, file, "ok").ignore();
+    fs.sync(ctx, file)
+}
+"#,
+        ),
+    ];
+    for (label, src) in negative_cases {
+        let s = Scratch::new(label);
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write("lib/m/lib.buri", src);
+        assert_verify_fails(label, &s.buri(&["verify", "--lean", "--force", "//lib/m"]));
+    }
+
+    // Direct `Audit.lean` tamper check: replacing a proof with `sorry` or a custom axiom
+    // must fail `lake build Audit` with a forbidden axiom error.
+    let tamper = Scratch::new("lean-real-audit-tamper");
+    tamper.write("lib/m/BUILD.buri", "library {}\n");
+    tamper.write(
+        "lib/m/lib.buri",
+        "export fn inc(x: Int): Int requires (x >= 0 && x < 100) ensures (return == x + 1) { x + 1 }\n",
+    );
+    assert_verify_ok(
+        "lean-tamper-setup",
+        &tamper.buri(&["verify", "--lean", "--force", "//lib/m"]),
+    );
+
+    // Find generated verify-lean dir under Buri's cache directory.
+    let cache_root = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .expect("HOME set")
+        .join(".buri")
+        .join("cache");
+    let mut lean_dir: Option<PathBuf> = None;
+    if let Ok(entries) = std::fs::read_dir(&cache_root) {
+        for entry in entries.flatten() {
+            let cand = entry.path().join("verify-lean");
+            if cand.join("Audit.lean").exists() {
+                if let Ok(model) = std::fs::read_to_string(cand.join("BuriModel.lean")) {
+                    if model.contains("buri_inc_ensures_0") {
+                        lean_dir = Some(cand);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    let lean_dir = lean_dir.expect("expected generated verify-lean directory");
+    let orig_model = std::fs::read_to_string(lean_dir.join("BuriModel.lean")).unwrap();
+
+    // Tamper 1: `sorry` -> `sorryAx` must be rejected by `Audit.lean`.
+    let sorry_model = orig_model.replace("  intros\n", "  sorry\n  -- ");
+    // Construct a minimal tampered BuriModel with a `sorry` proof of a false theorem.
+    let _ = sorry_model;
+    std::fs::write(
+        lean_dir.join("BuriModel.lean"),
+        "namespace BuriModel\ntheorem buri_inc_ensures_0 : False := by sorry\nend BuriModel\n",
+    )
+    .unwrap();
+    let sorry_out = Command::new("lake")
+        .args(["build", "Audit"])
+        .current_dir(&lean_dir)
+        .output()
+        .expect("run lake build Audit on sorry");
+    assert!(
+        !sorry_out.status.success(),
+        "Audit.lean must reject `sorryAx`:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&sorry_out.stdout),
+        String::from_utf8_lossy(&sorry_out.stderr),
+    );
+    let combined_sorry = format!(
+        "{}{}",
+        String::from_utf8_lossy(&sorry_out.stdout),
+        String::from_utf8_lossy(&sorry_out.stderr)
+    );
+    assert!(
+        combined_sorry.contains("forbidden axiom") && combined_sorry.contains("sorryAx"),
+        "expected forbidden axiom sorryAx error, got:\n{combined_sorry}"
+    );
+
+    // Tamper 2: custom axiom -> must be rejected by `Audit.lean`.
+    std::fs::write(
+        lean_dir.join("BuriModel.lean"),
+        "namespace BuriModel\naxiom fakeAxiom : False\ntheorem buri_inc_ensures_0 : False := fakeAxiom\nend BuriModel\n",
+    )
+    .unwrap();
+    let axiom_out = Command::new("lake")
+        .args(["build", "Audit"])
+        .current_dir(&lean_dir)
+        .output()
+        .expect("run lake build Audit on custom axiom");
+    assert!(
+        !axiom_out.status.success(),
+        "Audit.lean must reject custom axioms:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&axiom_out.stdout),
+        String::from_utf8_lossy(&axiom_out.stderr),
+    );
+    let combined_axiom = format!(
+        "{}{}",
+        String::from_utf8_lossy(&axiom_out.stdout),
+        String::from_utf8_lossy(&axiom_out.stderr)
+    );
+    assert!(
+        combined_axiom.contains("forbidden axiom") && combined_axiom.contains("fakeAxiom"),
+        "expected forbidden axiom fakeAxiom error, got:\n{combined_axiom}"
+    );
+}

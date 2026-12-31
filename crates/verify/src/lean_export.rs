@@ -44,10 +44,11 @@ pub fn export_program(
     let _ = writeln!(model, "namespace BuriModel\n");
 
     let mut theorems = Vec::new();
+    let mut unfold_defs = Vec::new();
 
     // 1. Export record structs and their invariant predicates.
     for s in program.structs.values() {
-        emit_struct(&mut model, s, program, diagnostics);
+        emit_struct(&mut model, s, program, &mut unfold_defs, diagnostics);
     }
 
     // 2. Export pure functions and their contract theorems.
@@ -75,7 +76,14 @@ pub fn export_program(
             );
             continue;
         }
-        emit_function_and_theorems(&mut model, func, program, &mut theorems, diagnostics);
+        emit_function_and_theorems(
+            &mut model,
+            func,
+            program,
+            &mut unfold_defs,
+            &mut theorems,
+            diagnostics,
+        );
     }
 
     let _ = writeln!(model, "end BuriModel");
@@ -152,6 +160,7 @@ fn emit_struct(
     out: &mut String,
     s: &VerificationStruct,
     program: &VerificationProgram,
+    unfold_defs: &mut Vec<String>,
     diagnostics: &mut Diagnostics,
 ) {
     let sname = sanitize_ident(&s.name);
@@ -209,11 +218,13 @@ fn emit_struct(
                     }
                 }
             }
+            let inv_name = format!("{sname}_inv");
             let _ = writeln!(
                 out,
-                "def {sname}_inv (self_val : {sname}) : Prop :=\n  {}\n",
+                "def {inv_name} (self_val : {sname}) : Prop :=\n  {}\n",
                 clauses.join(" ∧ ")
             );
+            unfold_defs.push(inv_name);
         }
         _ => {}
     }
@@ -223,6 +234,7 @@ fn emit_function_and_theorems(
     out: &mut String,
     func: &VerificationFunction,
     program: &VerificationProgram,
+    unfold_defs: &mut Vec<String>,
     theorems: &mut Vec<String>,
     diagnostics: &mut Diagnostics,
 ) {
@@ -300,6 +312,7 @@ fn emit_function_and_theorems(
         format!(" {}", params_decl.join(" "))
     };
     let _ = writeln!(out, "def {fname}{sig} : {ret_lty} :=\n  {body_lean}\n");
+    unfold_defs.push(fname.clone());
 
     let mut hyps = param_bounds;
     for req in &func.requires {
@@ -344,9 +357,10 @@ fn emit_function_and_theorems(
         for (h_idx, h) in hyps.iter().enumerate() {
             let _ = write!(hyp_decls, " (h_{h_idx} : {h})");
         }
+        let unfold_list = unfold_defs.join(", ");
         let _ = writeln!(
             out,
-            "theorem {thm_name}{sig}{hyp_decls} : {goal} := by\n  omega\n"
+            "theorem {thm_name}{sig}{hyp_decls} : {goal} := by\n  intros\n  simp only [{unfold_list}] at *\n  first\n  | omega\n  | simp_all\n  | (split <;> first | omega | simp_all | (split <;> first | omega | simp_all))\n"
         );
         theorems.push(format!("BuriModel.{thm_name}"));
     }
@@ -410,27 +424,30 @@ fn emit_expr(
             }
             let l = emit_expr(&arguments[0], env, entry_env, program)?;
             let r = emit_expr(&arguments[1], env, entry_env, program)?;
-            let sym = match operator {
-                VerificationPrimitiveOperator::Add => "+",
-                VerificationPrimitiveOperator::Subtract => "-",
-                VerificationPrimitiveOperator::Multiply => "*",
-                VerificationPrimitiveOperator::Divide => "/",
-                VerificationPrimitiveOperator::Remainder => "%",
-                VerificationPrimitiveOperator::StructuralEqual => "==",
-                VerificationPrimitiveOperator::StructuralNotEqual => "!=",
-                VerificationPrimitiveOperator::LessThan => "<",
-                VerificationPrimitiveOperator::LessThanOrEqual => "<=",
-                VerificationPrimitiveOperator::GreaterThan => ">",
-                VerificationPrimitiveOperator::GreaterThanOrEqual => ">=",
+            match operator {
+                VerificationPrimitiveOperator::Add => Ok(format!("({l} + {r})")),
+                VerificationPrimitiveOperator::Subtract => Ok(format!("({l} - {r})")),
+                VerificationPrimitiveOperator::Multiply => Ok(format!("({l} * {r})")),
+                VerificationPrimitiveOperator::Divide => Ok(format!("(Int.tdiv {l} {r})")),
+                VerificationPrimitiveOperator::Remainder => Ok(format!("(Int.tmod {l} {r})")),
+                VerificationPrimitiveOperator::StructuralEqual => Ok(format!("({l} == {r})")),
+                VerificationPrimitiveOperator::StructuralNotEqual => Ok(format!("({l} != {r})")),
+                VerificationPrimitiveOperator::LessThan => Ok(format!("(decide ({l} < {r}))")),
+                VerificationPrimitiveOperator::LessThanOrEqual => {
+                    Ok(format!("(decide ({l} ≤ {r}))"))
+                }
+                VerificationPrimitiveOperator::GreaterThan => Ok(format!("(decide ({l} > {r}))")),
+                VerificationPrimitiveOperator::GreaterThanOrEqual => {
+                    Ok(format!("(decide ({l} ≥ {r}))"))
+                }
                 VerificationPrimitiveOperator::FloatEqual
                 | VerificationPrimitiveOperator::FloatNotEqual
                 | VerificationPrimitiveOperator::BitwiseAnd
                 | VerificationPrimitiveOperator::BitwiseOr
                 | VerificationPrimitiveOperator::BitwiseXor => {
-                    return Err("bitwise/float operator unsupported in Lean 4 export");
+                    Err("bitwise/float operator unsupported in Lean 4 export")
                 }
-            };
-            Ok(format!("({l} {sym} {r})"))
+            }
         }
         VerificationExpressionKind::And { left, right } => {
             let l = emit_expr(left, env, entry_env, program)?;
@@ -447,7 +464,7 @@ fn emit_expr(
             then_branch,
             else_branch,
         } => {
-            let c = emit_expr(condition, env, entry_env, program)?;
+            let c = emit_prop(condition, env, entry_env, program)?;
             let t = emit_expr(then_branch, env, entry_env, program)?;
             let e = emit_expr(else_branch, env, entry_env, program)?;
             Ok(format!("(if {c} then {t} else {e})"))

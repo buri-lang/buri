@@ -998,6 +998,8 @@ jobs:
     if: needs.tested.outputs.skip != 'true'
     timeout-minutes: 45
     runs-on: ubuntu-24.04
+    env:
+      CC: clang
     steps:
       - uses: actions/checkout@v7
       # Compute the `.lake` cache key on the clean checkout before restore,
@@ -1050,6 +1052,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           rustup toolchain install
+          rustup target add x86_64-unknown-linux-musl
           cargo install --locked --version 0.5.1 cargo-hax
           cargo hax -C --manifest-path crates/kernel/Cargo.toml ';' into lean
       - working-directory: crates/kernel/proofs/lean
@@ -1067,6 +1070,17 @@ jobs:
             echo "::error::sorry or admit appears in crates/kernel/proofs/lean/BuriKernel/Verification/ (listed above)"
             exit 1
           fi
+      - uses: ./.github/actions/build-cache
+        with:
+          step: restore
+      - name: End-to-end `buri verify --lean` with real Lean 4
+        shell: bash
+        env:
+          BURI_VERIFY_REAL_LEAN: "1"
+        run: cargo test -p buri --test verify_e2e verify_lean_real_lake_end_to_end -- --nocapture
+      - uses: ./.github/actions/build-cache
+        with:
+          step: keep
       # Save `.lake` on main only: a pull request uploads it as an artifact so
       # the `cache` job saves it to main's cache when the tree lands.
       - if: github.event_name == 'pull_request' && steps.lake-cache.outputs.cache-hit != 'true'
