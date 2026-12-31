@@ -1923,6 +1923,28 @@ impl<'a> FunctionVerifier<'a> {
                         }
                         None => {}
                     },
+                    KnownOperation::List(ListOperation::Push) => {
+                        match (arg_terms.len() >= 2, arg_terms.first(), arg_terms.last()) {
+                            (true, Some(xs), Some(val)) => {
+                                let res = self.fresh_term("list_push");
+                                let old_len = Term::App(SYMBOL_LEN, vec![xs.clone()]);
+                                let new_len = Term::App(SYMBOL_LEN, vec![res.clone()]);
+                                solver.assume(Fact::Le(Term::Const(0), old_len.clone()));
+                                solver.assume(Fact::Eq(
+                                    new_len.clone(),
+                                    Term::add(old_len.clone(), Term::Const(1)),
+                                ));
+                                solver.assume(Fact::Le(Term::Const(0), new_len.clone()));
+                                solver.assume(Fact::Le(new_len, Term::Const(i64::MAX as i128)));
+                                solver.assume(Fact::Eq(
+                                    Term::App(SYMBOL_AT, vec![res.clone(), old_len]),
+                                    val.clone(),
+                                ));
+                                return res;
+                            }
+                            _ => {}
+                        }
+                    }
                     KnownOperation::List(ListOperation::IsEmpty) => match arg_terms.first() {
                         Some(xs) => {
                             let len = Term::App(SYMBOL_LEN, vec![xs.clone()]);
@@ -2047,11 +2069,13 @@ impl<'a> FunctionVerifier<'a> {
                     callee_env = callee_env.with(param_var, arg_term.clone());
                 }
                 let callee_pre_scope = EvaluationScope::new(&callee_env, Some(&callee_env));
+                let obs_before = self.obligations.len();
                 for req in &callee_fn.requires {
                     let label = format!("precondition (`requires`) of `{}`", callee_fn.name);
                     self.prove_clause(solver, req, callee_pre_scope, &label, diagnostics);
                 }
                 // Check termination measure decrease on self-recursive calls.
+                let mut self_measure_checked = false;
                 if Some(*function) == self.current_function {
                     if let Some(rec) = current_fn.and_then(|cfn| cfn.recurses.as_ref()) {
                         self.check_measure_decrease(
@@ -2062,19 +2086,34 @@ impl<'a> FunctionVerifier<'a> {
                             span,
                             diagnostics,
                         );
+                        self_measure_checked = true;
                     }
                 }
+                let call_checks_ok = self
+                    .obligations
+                    .get(obs_before..)
+                    .is_some_and(|slice| slice.iter().all(|o| o.status.is_proved()));
                 // Assume callee's `ensures` only when cycle analysis proves it is non-circular
-                // AND the callee either has a verified body or is a trusted stdlib intrinsic.
+                // (or a measured self-recursive call whose preconditions and decreasing measure
+                // were just verified — well-founded induction) AND the callee has a trusted impl.
                 let has_trusted_impl = match callee_fn.body.is_some() {
                     true => true,
                     false => callee_fn.is_stdlib,
                 };
-                let may_assume = match has_trusted_impl {
-                    true => self.current_function.is_none_or(|caller| {
+                let measured_self_ok = match (
+                    self_measure_checked,
+                    call_checks_ok,
+                    self.cycles.is_unmeasured(*function),
+                ) {
+                    (true, true, false) => true,
+                    _ => false,
+                };
+                let may_assume = match (has_trusted_impl, measured_self_ok) {
+                    (false, _) => false,
+                    (true, true) => true,
+                    (true, false) => self.current_function.is_none_or(|caller| {
                         self.cycles.can_assume_callee_contracts(caller, *function)
                     }),
-                    false => false,
                 };
                 if may_assume && !callee_fn.ensures.is_empty() {
                     let post_env = match callee_fn.return_variable {
@@ -3414,6 +3453,66 @@ export fn brokenRun(s: State): Bool
         assert!(
             bad_gate.has_errors(),
             "broken boolean field gate must be rejected"
+        );
+    }
+
+    #[test]
+    fn collections_list_push_and_measured_recursion_contracts_verify() {
+        // Astra `collections` repro: single list push proves length growth and new last element.
+        let (ok_push, _) = verify_source(
+            r#"from "platform/effect" import { Allocator };
+export fn append<C: Allocator>(ctx: C, xs: [Int], value: Int): [Int]
+    ensures (return.length() == xs.length() + 1)
+    ensures (return.at(xs.length()) == value)
+{ xs.push(ctx, value) }
+"#,
+        );
+        assert!(
+            !ok_push.has_errors(),
+            "collections repro must pass: {:?}",
+            ok_push.items
+        );
+
+        // Negative control: out-of-bounds index after push must be rejected.
+        let (bad_idx, _) = verify_source(
+            r#"from "platform/effect" import { Allocator };
+export fn badAppend<C: Allocator>(ctx: C, xs: [Int], value: Int): [Int]
+    ensures (return.at(xs.length() + 1) == value)
+{ xs.push(ctx, value) }
+"#,
+        );
+        assert!(
+            bad_idx.has_errors(),
+            "out-of-bounds index after List.push must be rejected"
+        );
+
+        // Astra `recursive` repro: measured self-recursion reuses contract soundly.
+        let (ok_rec, _) = verify_source(
+            r#"export fn advance(n: Int): Int
+    requires (0 <= n && n <= 10)
+    ensures (n <= return && return <= 10)
+    decreases (10 - n)
+{ if (n < 10) { advance(n + 1) } else { n } }
+"#,
+        );
+        assert!(
+            !ok_rec.has_errors(),
+            "recursive repro must pass: {:?}",
+            ok_rec.items
+        );
+
+        // Negative control: non-decreasing self-recursion must NOT assume ensures (no ex-falso!).
+        let (bad_rec, _) = verify_source(
+            r#"export fn loopBad(n: Int): Int
+    requires (0 <= n && n <= 10)
+    ensures (return == 999)
+    decreases (10 - n)
+{ if (n < 10) { loopBad(n) } else { 999 } }
+"#,
+        );
+        assert!(
+            bad_rec.has_errors(),
+            "non-decreasing recursion must fail closed"
         );
     }
 }
