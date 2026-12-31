@@ -247,6 +247,9 @@ pub struct Checked {
     /// `core/map`'s module id, when loaded. Used by `buri-verify` to identify
     /// standard map operations (`empty`, `get`, `has`, `insert`, `remove`, etc.).
     pub map_module: Option<ModuleId>,
+    /// `core/orderedmap`'s module id, when loaded. Used by `buri-verify` to
+    /// identify `OrderedMap` structural equality and map operations.
+    pub ordered_map_module: Option<ModuleId>,
     /// `core/option`'s module id, when loaded. Used by `buri-verify` to identify
     /// standard option operations (`withDefault`, `isSome`, `isNone`).
     pub option_module: Option<ModuleId>,
@@ -1224,6 +1227,7 @@ impl<'a> Checker<'a> {
         let str_module = self.loaded.find("core/str");
         let set_module = self.loaded.find("core/set");
         let map_module = self.loaded.find("core/map");
+        let ordered_map_module = self.loaded.find("core/orderedmap");
         let option_module = self.loaded.find("core/option");
         let result_module = self.loaded.find("core/result");
         let fs_module = self.loaded.find("core/fs");
@@ -1262,6 +1266,7 @@ impl<'a> Checker<'a> {
             str_module,
             set_module,
             map_module,
+            ordered_map_module,
             option_module,
             result_module,
             fs_module,

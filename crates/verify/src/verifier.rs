@@ -3518,4 +3518,72 @@ export fn badAppend<C: Allocator>(ctx: C, xs: [Int], value: Int): [Int]
             "non-decreasing recursion must fail closed"
         );
     }
+
+    #[test]
+    fn record_update_preserves_map_and_set_fields_while_rejecting_mutation() {
+        let (ok, _) = verify_source(
+            r#"from "core/orderedmap" import { OrderedMap };
+
+export struct State {
+    name: Str,
+    items: OrderedMap<Str, Int>,
+    pending: [Int],
+}
+
+export fn rename(s: State, name: Str): State
+    ensures (return.items == s.items)
+    ensures (return.pending == s.pending)
+{
+    State { ..s, name }
+}
+"#,
+        );
+        assert!(
+            !ok.has_errors(),
+            "record update preserving OrderedMap/List fields must pass: {:?}",
+            ok.items
+        );
+
+        // Negative control: mutating the asserted OrderedMap field must fail.
+        let (bad_mut, _) = verify_source(
+            r#"from "core/orderedmap" import { OrderedMap };
+from "platform/effect" import { Allocator };
+
+export struct State {
+    name: Str,
+    items: OrderedMap<Str, Int>,
+}
+
+export fn mutateItems<C: Allocator>(ctx: C, s: State, name: Str): State
+    ensures (return.items == s.items)
+{
+    State { ..s, name, items: s.items.insert(ctx, "k", 1) }
+}
+"#,
+        );
+        assert!(
+            bad_mut.has_errors(),
+            "mutated OrderedMap field must NOT prove return.items == s.items"
+        );
+
+        // Negative control: OrderedMap with Float value does NOT have structural equality.
+        let (bad_float_map, _) = verify_source(
+            r#"from "core/orderedmap" import { OrderedMap };
+
+export struct State {
+    scores: OrderedMap<Str, Float>,
+}
+
+export fn keepScores(s: State): State
+    ensures (return.scores == s.scores)
+{
+    s
+}
+"#,
+        );
+        assert!(
+            bad_float_map.has_errors(),
+            "OrderedMap<Str, Float> must NOT be assumed reflexive under structural equality"
+        );
+    }
 }
