@@ -2356,16 +2356,25 @@ impl<'a> FnVerifier<'a> {
                     // branch conditions are decided later.
                     if self.unfold_depth < 1 {
                         if let Some(body) = self.unfoldable_pure_body(func.id) {
-                            self.unfolded_fns.insert(func.id);
-                            let body_params = body.params.clone();
-                            let body_expr = body.expr.clone();
-                            let mut bsub = HashMap::new();
-                            for (p, at) in body_params.iter().zip(targs.iter()) {
-                                bsub.insert(*p, at.clone());
+                            let fn_info = self.checked.tables.fn_info(func.id);
+                            let args_in_range = fn_info
+                                .params
+                                .iter()
+                                .zip(targs.iter())
+                                .all(|(p, at)| self.term_in_ty_range(&p.ty, at, ps));
+                            if args_in_range
+                                && self.prove_callee_requires_terms(func.id, &targs, ps)
+                            {
+                                let body_params = body.params.clone();
+                                let body_expr = body.expr.clone();
+                                let mut bsub = HashMap::new();
+                                for (p, at) in body_params.iter().zip(targs.iter()) {
+                                    bsub.insert(*p, at.clone());
+                                }
+                                self.unfold_depth = self.unfold_depth.saturating_add(1);
+                                self.assume_bool(&body_expr, truth, &bsub, ps);
+                                self.unfold_depth = self.unfold_depth.saturating_sub(1);
                             }
-                            self.unfold_depth = self.unfold_depth.saturating_add(1);
-                            self.assume_bool(&body_expr, truth, &bsub, ps);
-                            self.unfold_depth = self.unfold_depth.saturating_sub(1);
                         }
                     }
                     self.trigger_conds(ps);
@@ -4662,36 +4671,49 @@ impl<'a> FnVerifier<'a> {
                 self.fresh_var()
             }
             ExprKind::StructLit { con, fields, .. } => {
+                let decl_fields = self.checked.tables.tycon(*con).fields().clone();
                 let mut fterms = Vec::with_capacity(fields.len());
                 for f in fields {
                     fterms.push(self.verify_expr(f, subst, ps));
                 }
                 let val = self.app(AppKey::StructCtor(*con), fterms.clone());
-                for (i, ft) in fterms.iter().enumerate() {
-                    let proj =
-                        self.app(AppKey::Field(*con, FieldId::declared(i)), vec![val.clone()]);
-                    self.assume_eq_propagating(&proj, ft, ps);
+                for (i, (f, ft)) in fields.iter().zip(fterms.iter()).enumerate() {
+                    let fid = FieldId::declared(i);
+                    // Ghost field initializers are erased at runtime and never trap on
+                    // integer overflow; guard their field equality on `term_in_ty_range`
+                    // so overflowing ghost arithmetic cannot contradict `Field` bounds.
+                    if !decl_fields.get(fid).ghost || self.term_in_ty_range(&f.ty, ft, ps) {
+                        let proj = self.app(AppKey::Field(*con, fid), vec![val.clone()]);
+                        self.assume_eq_propagating(&proj, ft, ps);
+                    }
                 }
                 self.check_struct_invariants(*con, &val, expr.span, ps);
                 val
             }
             ExprKind::StructUpdate { con, base, updates } => {
                 let base_t = self.verify_expr(base, subst, ps);
-                let mut updated: HashMap<FieldId, Term> = HashMap::new();
+                let decl_fields = self.checked.tables.tycon(*con).fields().clone();
+                let mut updated: HashMap<FieldId, (Ty, Term)> = HashMap::new();
                 for (fid, val_e) in updates {
                     let vt = self.verify_expr(val_e, subst, ps);
-                    updated.insert(*fid, vt);
+                    updated.insert(*fid, (val_e.ty, vt));
                 }
                 let val = self.fresh_var();
-                let field_count = self.checked.tables.tycon(*con).fields().len();
+                let field_count = decl_fields.len();
                 for i in 0..field_count {
                     let fid = FieldId::declared(i);
                     let new_proj = self.app(AppKey::Field(*con, fid), vec![val.clone()]);
-                    let rhs = match updated.get(&fid) {
-                        Some(vt) => vt.clone(),
-                        None => self.app(AppKey::Field(*con, fid), vec![base_t.clone()]),
-                    };
-                    ps.state.assume(Fact::Eq(new_proj, rhs));
+                    match updated.get(&fid) {
+                        Some((fty, vt)) => {
+                            if !decl_fields.get(fid).ghost || self.term_in_ty_range(fty, vt, ps) {
+                                ps.state.assume(Fact::Eq(new_proj, vt.clone()));
+                            }
+                        }
+                        None => {
+                            let rhs = self.app(AppKey::Field(*con, fid), vec![base_t.clone()]);
+                            ps.state.assume(Fact::Eq(new_proj, rhs));
+                        }
+                    }
                 }
                 self.check_struct_invariants(*con, &val, expr.span, ps);
                 val

@@ -10053,7 +10053,7 @@ fn verify_cache_corrupted_entries_fall_back_safely() {
         .expect("expected at least one .vcache file");
 
     let malformed_entries = [
-        // Stale v1..v7 format headers
+        // Stale v1..v8 format headers
         "ok-v1\n",
         "ok-v2\n",
         "ok-v3\n",
@@ -10061,14 +10061,15 @@ fn verify_cache_corrupted_entries_fall_back_safely() {
         "ok-v5\n",
         "ok-v6\n",
         "ok-v7\n",
+        "ok-v8\n",
         // Blank line and zero obligations
-        "ok-v8\n\n",
+        "ok-v9\n\n",
         // Unexpected non-empty line
-        "ok-v8\nbogus-line\n",
+        "ok-v9\nbogus-line\n",
         // Extra tab-separated field in obligation record
-        "ok-v8\nobligation:ensures\tnative\tproved\texecutable\t0\t0\t0\t6964\t31\textra\n",
+        "ok-v9\nobligation:ensures\tnative\tproved\texecutable\t0\t0\t0\t6964\t31\textra\n",
         // Odd-length hex payload in obligation record
-        "ok-v8\nobligation:ensures\tnative\tproved\texecutable\t0\t0\t0\t6\t31\n",
+        "ok-v9\nobligation:ensures\tnative\tproved\texecutable\t0\t0\t0\t6\t31\n",
     ];
     for corrupt in malformed_entries {
         std::fs::write(&vcache_path, corrupt).expect("write corrupt vcache");
@@ -10080,8 +10081,8 @@ fn verify_cache_corrupted_entries_fall_back_safely() {
         );
         let repaired = std::fs::read_to_string(&vcache_path).expect("read repaired vcache");
         assert!(
-            repaired.starts_with("ok-v8\n") && repaired.contains("obligation:ensures\t"),
-            "expected repaired ok-v8 cache entry after {corrupt:?}, got:\n{repaired}"
+            repaired.starts_with("ok-v9\n") && repaired.contains("obligation:ensures\t"),
+            "expected repaired ok-v9 cache entry after {corrupt:?}, got:\n{repaired}"
         );
     }
 }
@@ -21389,6 +21390,146 @@ export fn bad(): Int {
             !out.status.success() && stderr.contains("effect-in-contract"),
             "{label}: expected `effect-in-contract`, got:\nstdout:\n{}\nstderr:\n{stderr}",
             String::from_utf8_lossy(&out.stdout),
+        );
+    }
+}
+
+#[test]
+fn r10_verifier_cache_and_lean_soundness() {
+    // R10-A1: Ghost field initializers in `StructLit` and `StructUpdate` must
+    // guard field equalities on `term_in_ty_range` so erased overflowing ghost
+    // arithmetic cannot contradict `Field` range bounds.
+    {
+        let s = Scratch::new("r10-a1-ghost-field-overflow");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"struct GhostWrap {
+    ghost g: U8,
+    invariant (self.g >= 0),
+}
+
+export fn liarLit(): Int
+    ensures (return == 0)
+{
+    let x: U8 = 255;
+    let w = GhostWrap { g: x + 1 };
+    let _ = w;
+    1
+}
+
+export fn liarUpdate(): Int
+    ensures (return == 0)
+{
+    let x: U8 = 255;
+    let w0 = GhostWrap { g: 0 };
+    let w1 = GhostWrap { ..w0, g: x + 1 };
+    let _ = w1;
+    1
+}
+
+export fn okUpdate(): Int
+    ensures (return == 0)
+{
+    let w0 = GhostWrap { g: 0 };
+    let w2 = GhostWrap { ..w0, g: 1 };
+    let _ = w2;
+    0
+}
+"#,
+        );
+        let out = s.buri(&["verify", "//lib/m"]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success()
+                && stderr.contains("liarLit")
+                && stderr.contains("liarUpdate")
+                && !stderr.contains("okUpdate"),
+            "R10-A1 overflowing ghost StructLit/StructUpdate must be rejected while valid update passes:\nstdout:\n{}\nstderr:\n{stderr}",
+            String::from_utf8_lossy(&out.stdout),
+        );
+    }
+
+    // R10-A2: `assume_bool` unfolding pure boolean predicates must check
+    // `term_in_ty_range` and `prove_callee_requires_terms`.
+    {
+        let s = Scratch::new("r10-a2-assume-bool-unfold-requires");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"fn trapPred(x: Int): Bool
+    requires (x >= 0)
+    recurses (x decreases)
+    terminates (x <= 0)
+{
+    if (x >= 0) {
+        true
+    } else {
+        !trapPred(x)
+    }
+}
+
+export fn liar(): Int
+    ensures (if (trapPred(-1)) { return == 42 } else { return == 42 })
+{
+    0
+}
+"#,
+        );
+        let out = s.buri(&["verify", "//lib/m"]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && stderr.contains("liar"),
+            "R10-A2 assume_bool predicate unfold without requires must be rejected:\nstdout:\n{}\nstderr:\n{stderr}",
+            String::from_utf8_lossy(&out.stdout),
+        );
+    }
+
+    // R10-C3: `lean_export.rs` `TyKind::Fn` domain predicate must not assume
+    // struct invariants on uncalled higher-order function return values.
+    {
+        let s = Scratch::new("r10-c3-lean-fn-ret-invariant");
+        s.write(
+            "probe/BUILD.buri",
+            r#"library {
+    sources: []
+    proofs {
+        sources: ["Proof.lean"]
+        guarantees: ["Probe.ok"]
+    }
+}
+"#,
+        );
+        s.write(
+            "probe/lib.buri",
+            r#"export struct Impossible {
+    export x: Int,
+    invariant (self.x > 0 && self.x < 0),
+}
+
+export fn bad(f0: fn() => Impossible, f1: fn(Int) => Impossible, x: Int): Int
+    ensures (return == x)
+{
+    x
+}
+"#,
+        );
+        s.write(
+            "probe/Proof.lean",
+            r#"import Generated
+namespace Probe
+theorem ok : Generated.bad_1_obligation := by
+  intro f0 f1 x _
+  rfl
+end Probe
+"#,
+        );
+        run_verify_lean_expect_ok(&s, &["verify", "--force", "--lean", "//probe"]);
+        let gen = std::fs::read_to_string(s.root.join(".buri/cache/lean/pkg_probe/Generated.lean"))
+            .expect("Generated.lean");
+        assert!(
+            !gen.contains("Impossible_invariant (f0") && !gen.contains("Impossible_invariant (f1"),
+            "R10-C3 Generated.lean must not emit Impossible_invariant hypotheses for f0/f1:\n{gen}"
         );
     }
 }

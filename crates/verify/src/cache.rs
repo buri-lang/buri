@@ -52,7 +52,7 @@ impl VerifyCache {
         let path = self.entry_path(&key);
         let text = std::fs::read_to_string(path).ok()?;
         let mut lines = text.lines();
-        if lines.next() != Some("ok-v8") {
+        if lines.next() != Some("ok-v9") {
             return None;
         }
         let mut deps = Vec::new();
@@ -101,7 +101,7 @@ impl VerifyCache {
                 )
             }));
         }
-        let mut content = String::from("ok-v8\n");
+        let mut content = String::from("ok-v9\n");
         for (qual_key, h) in deps {
             content.push_str("unfolded:");
             content.push_str(&qual_key);
@@ -129,9 +129,10 @@ impl VerifyCache {
         cycles: &LemmaCycles,
     ) -> String {
         let mut h = Sha256::new();
-        h.update(b"buri-verify-cache-v8\0");
+        h.update(b"buri-verify-cache-v9\0");
         h.update(self.toolchain_id.as_bytes());
         h.update(b"\0");
+        hash_stdlib_modules(checked, &mut h);
 
         let info = checked.tables.fn_info(fid);
         h.update(fn_qual_key(checked, fid).as_bytes());
@@ -896,12 +897,30 @@ fn hash_fn_generics(checked: &Checked, fid: FnId, h: &mut Sha256) {
     }
 }
 
+fn hash_stdlib_modules(checked: &Checked, h: &mut Sha256) {
+    for m in [
+        checked.list_module,
+        checked.str_module,
+        checked.set_module,
+        checked.map_module,
+        checked.option_module,
+        checked.result_module,
+        checked.fs_module,
+        checked.path_module,
+    ] {
+        h.update(format!("{m:?};").as_bytes());
+    }
+}
+
 fn fn_qual_key(checked: &Checked, fid: FnId) -> String {
     let info = checked.tables.fn_info(fid);
     let self_tag = info
         .self_ty
-        .map(|c| checked.tables.tycon(c).name.as_str())
-        .unwrap_or("");
+        .map(|c| {
+            let tc = checked.tables.tycon(c);
+            format!("s{}:{}", tc.module.index(), tc.name)
+        })
+        .unwrap_or_default();
     let trait_tag = info
         .impl_of
         .map(|(tid, _)| {
@@ -945,6 +964,7 @@ fn hash_unfolded_fn(
     cycles: &LemmaCycles,
 ) -> String {
     let mut h = Sha256::new();
+    hash_stdlib_modules(checked, &mut h);
     let info = checked.tables.fn_info(fid);
     h.update(&[
         u8::from(info.is_lemma),

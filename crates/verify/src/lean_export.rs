@@ -1599,15 +1599,14 @@ impl<'a> ExportCtx<'a> {
                 }
             }
             TyKind::Fn(params, ret) => {
+                // Function values in Buri are partial (may diverge or trap), so
+                // never assume an uncalled function's return value satisfies a
+                // potentially-uninhabited struct invariant.
                 if params.is_empty() {
                     let call = format!("({expr_lean} ())");
-                    return self.ty_domain_pred(
-                        *ret,
-                        &call,
-                        span,
-                        depth.saturating_add(1),
-                        visiting,
-                    );
+                    let ret_pred =
+                        self.ty_domain_pred(*ret, &call, span, depth.saturating_add(1), visiting)?;
+                    return Ok(ret_pred.filter(|p| !p.contains("_invariant ")));
                 }
                 let pvars: Vec<String> = (0..params.len())
                     .map(|pi| format!("__p{depth}_{pi}"))
@@ -1618,6 +1617,9 @@ impl<'a> ExportCtx<'a> {
                 else {
                     return Ok(None);
                 };
+                if ret_pred.contains("_invariant ") {
+                    return Ok(None);
+                }
                 let mut p_preds = Vec::new();
                 for (&pty, pvar) in params.iter().zip(pvars.iter()) {
                     if let Some(p) =
