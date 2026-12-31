@@ -6,6 +6,7 @@
 //! [`lower::lower_program`], which acts as the single fail-closed gate from
 //! checked typed syntax.
 
+pub mod cache;
 pub mod cert;
 pub mod cycles;
 pub mod domain;
@@ -35,4 +36,15 @@ pub fn verify_files(
 ) -> report::VerificationReport {
     let program = lower::lower_program(checked);
     verifier::verify_program(&program, checked, Some(files), diagnostics)
+}
+
+/// Dev-only cached verification of `files`. Never use for `--release` gating.
+pub fn verify_files_cached(
+    checked: &Checked,
+    files: &[FileId],
+    cache: &mut cache::VerifyCache,
+    diagnostics: &mut Diagnostics,
+) -> report::VerificationReport {
+    let program = lower::lower_program(checked);
+    verifier::verify_program_with_cache(&program, checked, Some(files), Some(cache), diagnostics)
 }

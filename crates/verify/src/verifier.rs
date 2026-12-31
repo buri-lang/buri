@@ -157,6 +157,17 @@ pub fn verify_program(
     files: Option<&[FileId]>,
     diagnostics: &mut Diagnostics,
 ) -> VerificationReport {
+    verify_program_with_cache(program, checked, files, None, diagnostics)
+}
+
+/// Verify `program` with an optional dev-only [`crate::cache::VerifyCache`].
+pub fn verify_program_with_cache(
+    program: &VerificationProgram,
+    checked: &Checked,
+    files: Option<&[FileId]>,
+    mut cache: Option<&mut crate::cache::VerifyCache>,
+    diagnostics: &mut Diagnostics,
+) -> VerificationReport {
     let cycles = CycleAnalysis::analyze(program, checked);
     let durability_summary = DurabilitySummary::compute(program);
     let option_con = checked.option_module.and_then(|m| {
@@ -207,6 +218,14 @@ pub fn verify_program(
                 continue;
             }
         }
+        let digest = cache
+            .as_ref()
+            .map(|_| crate::cache::function_digest(program, function_id));
+        if let (Some(c), Some(d)) = (cache.as_deref(), digest.as_deref()) {
+            if c.contains(d) {
+                continue;
+            }
+        }
         let mut verifier = FunctionVerifier::new(
             program,
             &cycles,
@@ -217,6 +236,11 @@ pub fn verify_program(
             result_con,
         );
         verifier.verify_function(func, diagnostics);
+        if !verifier.had_failure {
+            if let (Some(c), Some(d)) = (cache.as_deref_mut(), digest) {
+                c.insert(d);
+            }
+        }
         report.obligations.extend(verifier.obligations);
     }
 
@@ -226,6 +250,14 @@ pub fn verify_program(
         }
         if let Some(fs) = files {
             if !fs.contains(&constant.span.file) {
+                continue;
+            }
+        }
+        let digest = cache
+            .as_ref()
+            .map(|_| crate::cache::constant_digest(program, const_id));
+        if let (Some(c), Some(d)) = (cache.as_deref(), digest.as_deref()) {
+            if c.contains(d) {
                 continue;
             }
         }
@@ -239,6 +271,11 @@ pub fn verify_program(
             result_con,
         );
         verifier.verify_constant(const_id, constant, diagnostics);
+        if !verifier.had_failure {
+            if let (Some(c), Some(d)) = (cache.as_deref_mut(), digest) {
+                c.insert(d);
+            }
+        }
         report.obligations.extend(verifier.obligations);
     }
 
