@@ -1556,8 +1556,29 @@ impl<'a> FunctionVerifier<'a> {
                             );
                         }
                     }
+                    let lhs_nonneg = solver
+                        .prove(&Fact::Le(Term::Const(0), lhs.clone()))
+                        .is_some();
+                    let rhs_pos = solver
+                        .prove(&Fact::Lt(Term::Const(0), rhs.clone()))
+                        .is_some();
                     if operator == VerificationPrimitiveOperator::Divide {
-                        Term::tdiv(lhs, rhs)
+                        let q = Term::tdiv(lhs.clone(), rhs.clone());
+                        if lhs_nonneg {
+                            if let Term::Const(k) = rhs {
+                                if k > 0 && k <= (1_i128 << 30) {
+                                    solver.assume(Fact::Le(Term::Const(0), q.clone()));
+                                    solver.assume(Fact::Le(q.clone(), lhs.clone()));
+                                    let kq = Term::mul(Term::Const(k), q.clone());
+                                    solver.assume(Fact::Le(kq.clone(), lhs.clone()));
+                                    solver.assume(Fact::Le(Term::sub(lhs, Term::Const(k - 1)), kq));
+                                }
+                            } else if rhs_pos {
+                                solver.assume(Fact::Le(Term::Const(0), q.clone()));
+                                solver.assume(Fact::Le(q.clone(), lhs));
+                            }
+                        }
+                        q
                     } else {
                         let res = self.fresh_term("rem");
                         self.assume_type_invariants(
@@ -1565,6 +1586,11 @@ impl<'a> FunctionVerifier<'a> {
                             &res,
                             &VerificationType::Primitive(primitive),
                         );
+                        if lhs_nonneg && rhs_pos {
+                            solver.assume(Fact::Le(Term::Const(0), res.clone()));
+                            solver.assume(Fact::Lt(res.clone(), rhs));
+                            solver.assume(Fact::Le(res.clone(), lhs));
+                        }
                         res
                     }
                 } else if primitive == Prim::U128 {
@@ -2469,9 +2495,21 @@ impl<'a> FunctionVerifier<'a> {
                 variable,
                 subpattern,
             } => {
-                ps.environment = ps.environment.with(*variable, value.clone());
+                let bound = match value {
+                    Term::Const(_) | Term::Var(_) => value.clone(),
+                    Term::Add(..)
+                    | Term::Sub(..)
+                    | Term::Mul(..)
+                    | Term::TDiv(..)
+                    | Term::App(..) => {
+                        let v = self.fresh_term("bind");
+                        ps.solver.assume(Fact::Eq(v.clone(), value.clone()));
+                        v
+                    }
+                };
+                ps.environment = ps.environment.with(*variable, bound.clone());
                 if let Some(sub) = subpattern {
-                    self.bind_pattern(ps, sub, value);
+                    self.bind_pattern(ps, sub, &bound);
                 }
             }
             VerificationPatternKind::Tuple(elements) => {

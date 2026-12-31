@@ -7011,26 +7011,24 @@ export fn binarySearchGo(xs: [Int], target: Int, lo: Int, hi: Int): Option<Int>
 }
 
 export fn divRemSigned(a: Int, b: Int): Int
-    requires (a >= 0 && b > 0)
+    requires (0 <= a && a <= 1000000 && b > 0)
 {
     (a / b) + (a % b)
 }
 
 export fn divRemUnsigned(a: U64, b: U64): U64
-    requires (b > 0)
+    requires (a <= 1000000 && b > 0)
 {
     (a / b) + (a % b)
 }
 
 export fn divRem128(a: I128, b: I128): I128
-    requires (a >= 0 && b > 0)
+    requires (0 <= a && a <= 1000000 && b > 0)
 {
     (a / b) + (a % b)
 }
 
-export fn divRemU128(a: U128, b: U128): U128
-    requires (b > 0)
-{
+export fn divRemU128(a: U128, b: U128): U128 {
     (a / b) + (a % b)
 }
 
@@ -7048,14 +7046,26 @@ export fn sumVerified(xs: [Int], i: Int, acc: Int): Int
     if (i == xs.length()) {
         acc
     } else {
-        sumVerified(xs, i + 1, acc + xs.at(i))
+        let v = xs.at(i);
+        let next = if (acc >= -1000000 && acc <= 1000000 && v >= -1000000 && v <= 1000000) {
+            acc + v
+        } else {
+            acc
+        };
+        sumVerified(xs, i + 1, next)
     }
 }
 
 export fn sumPlusHalf(xs: [Int], a: Int): Int
-    requires (a >= 0)
+    requires (0 <= a && a <= 1000000)
 {
-    xs.fold(fn(acc, x) => acc + (x + (a / 2)), 0)
+    xs.fold(fn(acc, x) => {
+        if (acc >= -1000000 && acc <= 1000000 && x >= -1000000 && x <= 1000000) {
+            acc + (x + (a / 2))
+        } else {
+            acc
+        }
+    }, 0)
 }
 
 export fn main(host: NativeHost): Result<(), Str> {

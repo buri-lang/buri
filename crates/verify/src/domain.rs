@@ -232,9 +232,15 @@ impl State {
                 self.add_le_edge(a.clone(), b.clone(), 0, proof.clone());
                 if let Term::Const(c) = a {
                     self.record_lo(b.clone(), c, proof.clone());
+                } else if let Some((lo_a, p_lo_a)) = self.lo.get(&a).cloned() {
+                    let p_lo_b = Proof::TransLe(Box::new(p_lo_a), Box::new(proof.clone()));
+                    self.record_lo(b.clone(), lo_a, p_lo_b);
                 }
                 if let Term::Const(c) = b {
                     self.record_hi(a.clone(), c, proof.clone());
+                } else if let Some((hi_b, p_hi_b)) = self.hi.get(&b).cloned() {
+                    let p_hi_a = Proof::TransLe(Box::new(proof.clone()), Box::new(p_hi_b));
+                    self.record_hi(a.clone(), hi_b, p_hi_a);
                 }
                 // If `a + k <= b` or `a - k <= b`, also record the normalized edge.
                 self.record_affine_le(&a, &b, &proof);
@@ -1288,17 +1294,22 @@ impl State {
                 }
             }
         }
-        // `0 <= x - y` follows directly from `y <= x` by adding `-y` to both sides.
-        if let (Term::Const(0), Term::Sub(x, y)) = (a, b) {
-            if let Some(p_yx) = self.prove_le_d(y, x, next, visited) {
+        // `k <= x - y` follows directly from `y + k <= x` by adding `-y` to both sides.
+        if let (Term::Const(k), Term::Sub(x, y)) = (a, b) {
+            let lhs_shifted = if *k == 0 {
+                (**y).clone()
+            } else {
+                Term::add((**y).clone(), Term::Const(*k))
+            };
+            if let Some(p_yx) = self.prove_le_d(&lhs_shifted, x, next, visited) {
                 let neg_y = Term::sub(Term::Const(0), (**y).clone());
                 let shifted = Proof::AddLe(
                     Box::new(p_yx),
                     Box::new(Proof::EqToLe(Box::new(Proof::Refl(neg_y.clone())))),
                 );
                 let n_l = Proof::EqToLe(Box::new(Proof::LinearNorm(
-                    Term::Const(0),
-                    Term::add((**y).clone(), neg_y.clone()),
+                    Term::Const(*k),
+                    Term::add(lhs_shifted, neg_y.clone()),
                 )));
                 let n_r = Proof::EqToLe(Box::new(Proof::LinearNorm(
                     Term::add((**x).clone(), neg_y),
