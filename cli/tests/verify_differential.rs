@@ -1445,3 +1445,236 @@ export fn main(_host: NativeHost): Result<(), Str> {{
         String::from_utf8_lossy(&run_out.stderr),
     );
 }
+
+#[test]
+fn exhaustive_small_domain_and_mutation_soundness() {
+    // 1. Exhaustive small-domain correspondence: every contract verified by `buri verify --force`
+    //    must hold at runtime across the full [-4..=4] x [-4..=4] grid for tdiv/rem/match/push.
+    let s = Scratch::new("exhaustive-small-domain");
+    s.write(
+        "lib/m/BUILD.buri",
+        "library { visibility: [\"//visibility:public\"] }\n",
+    );
+    s.write(
+        "lib/m/lib.buri",
+        r#"from "platform/effect" import { Allocator };
+
+export fn safeTdiv(a: Int, b: Int): Int
+    requires (a >= -4 && a <= 4 && b >= -4 && b <= 4 && b != 0)
+{ a / b }
+
+export fn safeRem(a: Int, b: Int): Int
+    requires (a >= -4 && a <= 4 && b >= -4 && b <= 4 && b != 0)
+{ a % b }
+
+export fn nonNegTdiv(a: Int, b: Int): Int
+    requires (a >= 0 && a <= 4 && b >= 1 && b <= 4)
+    ensures (return >= 0 && return <= a)
+{ a / b }
+
+export fn quorumSize(voters: Int): Int
+    requires (voters >= 0 && voters <= 10)
+    ensures (return >= 1)
+{ if (voters / 2 < voters) { voters / 2 + 1 } else { 1 } }
+
+export fn appendOne<C: Allocator>(ctx: C, xs: [Int], v: Int): [Int]
+    ensures (return.length() == xs.length() + 1)
+    ensures (return.at(xs.length()) == v)
+{ xs.push(ctx, v) }
+"#,
+    );
+    let v_out = s.buri(&["verify", "--force", "//lib/m"]);
+    assert!(
+        v_out.status.success(),
+        "small-domain verified library must pass:\n{}",
+        String::from_utf8_lossy(&v_out.stderr)
+    );
+    s.write(
+        "cmd/app/BUILD.buri",
+        "binary {\n    dependencies: [\"//lib/m\"]\n    outputs: [{ platform: \"native\" }]\n}\n",
+    );
+    s.write(
+        "cmd/app/main.buri",
+        r#"from "native" import { NativeHost };
+from "platform/effect" import { Allocator };
+from "//lib/m" import { safeTdiv, safeRem, nonNegTdiv, quorumSize, appendOne };
+
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = context { Allocator: host.alloc };
+    let dom = [-4, -3, -2, -1, 0, 1, 2, 3, 4];
+    let ok = dom.fold(fn(acc, a) => {
+        if (!acc) { false } else {
+            dom.fold(fn(acc2, b) => {
+                if (!acc2) { false } else if (b == 0) { true } else {
+                    let q = safeTdiv(a, b);
+                    let r = safeRem(a, b);
+                    let nn_ok = if (a >= 0 && b >= 1) {
+                        let d = nonNegTdiv(a, b);
+                        d >= 0 && d <= a
+                    } else { true };
+                    q >= -4 && q <= 4 && r >= -4 && r <= 4 && (q * b + r == a) && nn_ok
+                }
+            }, true)
+        }
+    }, true);
+    let p1 = appendOne(ctx, [10, 20], 30);
+    let push_ok = p1.length() == 3 && p1.at(2) == 30;
+    let q_ok = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].fold(fn(acc, v) => acc && quorumSize(v) >= 1, true);
+    if (ok && push_ok && q_ok) { .Ok(()) } else { .Err("small-domain correspondence failure") }
+}
+"#,
+    );
+    let run_out = s.buri(&["run", "//cmd/app"]);
+    assert!(
+        run_out.status.success(),
+        "exhaustive small-domain runtime check failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&run_out.stdout),
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+
+    // 2. Mutation soundness: targeted mutations of valid verified programs MUST be rejected.
+    let mutations: &[(&str, &str)] = &[
+        (
+            "mut-off-by-one-post",
+            "export fn inc(x: Int): Int requires (x >= 0 && x < 100) ensures (return == x + 1) { x + 2 }",
+        ),
+        (
+            "mut-wrong-push-index",
+            r#"from "platform/effect" import { Allocator };
+export fn badPush<C: Allocator>(ctx: C, xs: [Int], v: Int): [Int]
+    ensures (return.at(xs.length() + 1) == v)
+{ xs.push(ctx, v) }"#,
+        ),
+        (
+            "mut-flipped-bool-field-gate",
+            r#"export struct State { stopped: Bool }
+export fn badGate(s: State): Bool ensures (return == false || !s.stopped) {
+    if (s.stopped) { true } else { false }
+}"#,
+        ),
+        (
+            "mut-broken-recursion-measure",
+            r#"export fn badRec(n: Int): Int
+    requires (0 <= n && n <= 10)
+    ensures (n <= return && return <= 10)
+    decreases (10 - n)
+{ if (n < 10) { badRec(n) } else { n } }"#,
+        ),
+        (
+            "mut-refinement-init-invariant",
+            r#"export struct Pos { n: Int, invariant (self.n > 0), }
+refinement BadRef {
+    project(x: Pos): Int { x.n }
+    init zero(): Pos { n: 0 } => 0;
+}"#,
+        ),
+        (
+            "mut-div-zero-unguarded",
+            "export fn badDiv(a: Int, b: Int): Int requires (a >= 0 && a <= 10 && b >= 0 && b <= 10) { a / b }",
+        ),
+    ];
+    for (label, src) in mutations {
+        let m = Scratch::new(label);
+        m.write("lib/m/BUILD.buri", "library {}\n");
+        m.write("lib/m/lib.buri", src);
+        let out = m.buri(&["verify", "--force", "//lib/m"]);
+        assert!(
+            !out.status.success(),
+            "SOUNDNESS VIOLATION: mutation `{label}` was accepted by `buri verify --force`!"
+        );
+    }
+}
+
+#[test]
+fn lean_vs_runtime_eval_correspondence() {
+    if std::env::var_os("BURI_VERIFY_REAL_LEAN").is_none() {
+        eprintln!(
+            "lean_vs_runtime_eval_correspondence: deferred to `CI/lean` (requires real Lean 4 / lake)"
+        );
+        return;
+    }
+
+    let s = Scratch::new("lean-runtime-parity");
+    s.write(
+        "lib/m/BUILD.buri",
+        "library { visibility: [\"//visibility:public\"] }\n",
+    );
+    s.write(
+        "lib/m/lib.buri",
+        r#"export fn absVal(x: Int): Int
+    requires (x >= -100 && x <= 100)
+    ensures (return >= 0)
+{ if (x < 0) { -x } else { x } }
+
+export fn quorumSize(voters: Int): Int
+    requires (voters >= 0 && voters <= 100)
+    ensures (return >= 1)
+{ if (voters / 2 < voters) { voters / 2 + 1 } else { 1 } }
+"#,
+    );
+    let lean_out = s.buri(&["verify", "--force", "--lean", "//lib/m"]);
+    assert!(
+        lean_out.status.success(),
+        "Lean export/verification failed:\n{}",
+        String::from_utf8_lossy(&lean_out.stderr)
+    );
+
+    // Run native Buri binary to collect runtime outputs.
+    s.write(
+        "cmd/app/BUILD.buri",
+        "binary {\n    dependencies: [\"//lib/m\"]\n    outputs: [{ platform: \"native\" }]\n}\n",
+    );
+    s.write(
+        "cmd/app/main.buri",
+        r#"from "native" import { NativeHost };
+from "//lib/m" import { absVal, quorumSize };
+
+export fn main(_host: NativeHost): Result<(), Str> {
+    let ok = absVal(-7) == 7
+        && absVal(0) == 0
+        && absVal(7) == 7
+        && quorumSize(0) == 1
+        && quorumSize(1) == 1
+        && quorumSize(2) == 2
+        && quorumSize(3) == 2
+        && quorumSize(5) == 3;
+    if (ok) { .Ok(()) } else { .Err("native eval mismatch") }
+}
+"#,
+    );
+    let native_out = s.buri(&["run", "//cmd/app"]);
+    assert!(
+        native_out.status.success(),
+        "native eval failed:\n{}",
+        String::from_utf8_lossy(&native_out.stderr)
+    );
+
+    // Assert Lean 4 `#eval` on exported `BuriModel.lean` agrees with every native value.
+    let lean_dir = s.root.join(".buri").join("cache").join("verify-lean");
+    std::fs::write(
+        lean_dir.join("Parity.lean"),
+        r#"import BuriModel
+open BuriModel
+example : buri_absVal (-7) = 7 := rfl
+example : buri_absVal 0 = 0 := rfl
+example : buri_absVal 7 = 7 := rfl
+example : buri_quorumSize 0 = 1 := rfl
+example : buri_quorumSize 1 = 1 := rfl
+example : buri_quorumSize 2 = 2 := rfl
+example : buri_quorumSize 3 = 2 := rfl
+example : buri_quorumSize 5 = 3 := rfl
+"#,
+    )
+    .unwrap();
+    let lake_out = Command::new("lake")
+        .args(["env", "lean", "Parity.lean"])
+        .current_dir(&lean_dir)
+        .output()
+        .expect("run lake env lean Parity.lean");
+    assert!(
+        lake_out.status.success(),
+        "Lean-vs-runtime parity failed!\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&lake_out.stdout),
+        String::from_utf8_lossy(&lake_out.stderr)
+    );
+}
