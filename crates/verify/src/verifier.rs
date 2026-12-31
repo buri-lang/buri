@@ -297,6 +297,14 @@ pub fn verify_program_with_cache(
             diagnostics,
         ));
 
+    match cache.is_none() {
+        true => {
+            let expected = crate::report::expected_obligations(program, files);
+            report.reconcile_inventory(&expected, diagnostics);
+        }
+        false => {}
+    }
+
     report
 }
 
@@ -568,6 +576,58 @@ impl<'a> FunctionVerifier<'a> {
                 None,
                 None,
             );
+        }
+
+        match results.paths.is_empty() {
+            true => {
+                for ens in &func.ensures {
+                    match results.truncated {
+                        true => self.record_fail_with_status(
+                            diagnostics,
+                            ens.span,
+                            &format!("postcondition (`ensures`) of `{}` (truncated)", func.name),
+                            ens.name.as_deref(),
+                            None,
+                            ObligationStatus::Unknown,
+                        ),
+                        false => self.obligations.push(ObligationRecord {
+                            item: self.item_name.clone(),
+                            kind: "contract",
+                            label: ens.name.as_deref().unwrap_or("postcondition").to_string(),
+                            engine: "builtin",
+                            status: ObligationStatus::Proved,
+                            executability: Executability::Executable,
+                            span: ens.span,
+                            counterexample: None,
+                            assumptions: vec!["vacuous:no_reachable_return_path".to_string()],
+                        }),
+                    }
+                }
+                for oc in &func.on_crash {
+                    match results.truncated {
+                        true => self.record_fail_with_status(
+                            diagnostics,
+                            oc.span,
+                            &format!("crash contract (`onCrash`) of `{}` (truncated)", func.name),
+                            oc.name.as_deref(),
+                            None,
+                            ObligationStatus::Unknown,
+                        ),
+                        false => self.obligations.push(ObligationRecord {
+                            item: self.item_name.clone(),
+                            kind: "contract",
+                            label: oc.name.as_deref().unwrap_or("onCrash").to_string(),
+                            engine: "builtin",
+                            status: ObligationStatus::Proved,
+                            executability: Executability::ProofOnly,
+                            span: oc.span,
+                            counterexample: None,
+                            assumptions: vec!["vacuous:no_reachable_return_path".to_string()],
+                        }),
+                    }
+                }
+            }
+            false => {}
         }
 
         for (mut path_state, return_term) in results.paths {

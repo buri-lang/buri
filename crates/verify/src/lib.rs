@@ -48,8 +48,14 @@ fn has_verification_work(checked: &Checked, files: &[FileId]) -> bool {
             false => false,
         });
     let any_contract = checked.fn_contracts.iter().any(|(fid, c)| {
-        match (!c.ensures.is_empty(), !c.on_crash.is_empty()) {
-            (false, false) => false,
+        match (
+            !c.requires.is_empty(),
+            !c.ensures.is_empty(),
+            !c.on_crash.is_empty(),
+            c.recurses.is_some(),
+            c.terminates.is_some(),
+        ) {
+            (false, false, false, false, false) => false,
             _ => files.contains(&checked.tables.fn_info(fid).span.file),
         }
     });
