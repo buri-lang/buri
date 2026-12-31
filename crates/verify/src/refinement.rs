@@ -186,10 +186,11 @@ impl<'a> RefinementChecker<'a> {
                 let (c_paths, c_trunc) = self.eval_expr(concrete, state, &HashSet::new(), 0);
                 match c_trunc {
                     true => {
-                        self.record_fail(
+                        self.record_fail_with_status(
                             diagnostics,
                             obligation.span,
                             &format!("{label}: path limit exceeded"),
+                            ObligationStatus::Unknown,
                         );
                         return;
                     }
@@ -1484,6 +1485,16 @@ impl<'a> RefinementChecker<'a> {
     }
 
     fn record_fail(&mut self, diagnostics: &mut Diagnostics, span: Span, label: &str) {
+        self.record_fail_with_status(diagnostics, span, label, ObligationStatus::Refuted);
+    }
+
+    fn record_fail_with_status(
+        &mut self,
+        diagnostics: &mut Diagnostics,
+        span: Span,
+        label: &str,
+        status: ObligationStatus,
+    ) {
         let diag = Diagnostic::error(span, format!("could not prove {label}"))
             .with_code("verification-failed");
         diagnostics.push(diag);
@@ -1492,7 +1503,7 @@ impl<'a> RefinementChecker<'a> {
             kind: "refinement",
             label: label.to_string(),
             engine: "builtin",
-            status: ObligationStatus::Refuted,
+            status,
             executability: Executability::ProofOnly,
             span,
             counterexample: None,
