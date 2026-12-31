@@ -1266,13 +1266,17 @@ fn classify_fs_trait_method(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::PathBuf;
 
     use super::*;
     use buri_diagnostics::diagnostics::{Diagnostics, SourceMap};
     use buri_semantics::compiler::modules::{Loaded, ModuleData, Modules, Role};
     use buri_semantics::compiler::semantics::resolve::Checker;
+
+    pub(crate) fn check_source_for_tests(source: &str) -> Checked {
+        check_source(source)
+    }
 
     fn check_source(source: &str) -> Checked {
         use buri_semantics::compiler::semantics::resolve::Bodies;

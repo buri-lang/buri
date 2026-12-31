@@ -7,6 +7,7 @@
 //! checked typed syntax.
 
 pub mod cert;
+pub mod cycles;
 pub mod domain;
 pub mod ir;
 pub mod lower;
