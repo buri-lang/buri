@@ -374,6 +374,29 @@ export fn mk(): Pos { Pos { n: 1 } }
     assert_verify_ok("initial-verify", &s.buri(&["verify", "//lib/m"]));
     assert_verify_ok("cached-verify", &s.buri(&["verify", "//lib/m"]));
 
+    // Astra `cache` repro: warm and cold `buri verify --json` runs must return
+    // identical obligations, spans, outcomes, and assumptions (preserving `transition`).
+    let cache_parity = Scratch::new("cache-json-parity");
+    cache_parity.write("probe/BUILD.buri", "library { sources: [] }\n");
+    cache_parity.write(
+        "probe/lib.buri",
+        "export struct Count {\n    n: Int,\n    transition (self.n >= old(self.n)),\n}\nexport fn step(value: Count): Count { value }\n",
+    );
+    let cold = cache_parity.buri(&["verify", "--json", "//probe"]);
+    assert_verify_ok("cache-parity-cold", &cold);
+    let warm = cache_parity.buri(&["verify", "--json", "//probe"]);
+    assert_verify_ok("cache-parity-warm", &warm);
+    let cold_json = String::from_utf8_lossy(&cold.stdout);
+    let warm_json = String::from_utf8_lossy(&warm.stdout);
+    assert!(
+        cold_json.contains("transition of `Count` in `step`"),
+        "expected transition obligation on cold run, got:\n{cold_json}"
+    );
+    assert_eq!(
+        cold_json, warm_json,
+        "warm cached --json output must match cold run byte-for-byte"
+    );
+
     // Strengthen invariant so `Pos { n: 1 }` now fails; cache must invalidate!
     s.write(
         "lib/m/lib.buri",
