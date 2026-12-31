@@ -11,6 +11,7 @@ pub mod cert;
 pub mod cycles;
 pub mod domain;
 pub mod ir;
+pub mod lean_export;
 pub mod lower;
 pub mod on_crash;
 pub mod refinement;
