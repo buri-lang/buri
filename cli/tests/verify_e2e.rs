@@ -389,7 +389,7 @@ export fn mk(): Pos { Pos { n: 1 } }
     let cold_json = String::from_utf8_lossy(&cold.stdout);
     let warm_json = String::from_utf8_lossy(&warm.stdout);
     assert!(
-        cold_json.contains("transition of `Count` in `step`"),
+        cold_json.contains("transition[0] of `Count` in `step`"),
         "expected transition obligation on cold run, got:\n{cold_json}"
     );
     assert_eq!(
@@ -1545,5 +1545,27 @@ export fn append<C: Allocator>(ctx: C, xs: [Int], value: Int): [Int]
         !rec_json.contains("\"status\":\"refuted\"")
             && !rec_json.contains("\"status\":\"unknown\""),
         "expected clean proved aggregate for recursive repro, got:\n{rec_json}"
+    );
+
+    // 4. Astra 0.3.102 `controls/duplicate` repro: two unnamed `ensures` clauses
+    //    must receive distinct top-level obligation IDs (one proved, one refuted).
+    let dup = Scratch::new("astra-duplicate-ids");
+    dup.write("probe/BUILD.buri", "library { sources: [] }\n");
+    dup.write(
+        "probe/lib.buri",
+        "export fn identity(x: Int): Int\n    ensures (return == x)\n    ensures (return != x)\n{ x }\n",
+    );
+    let dup_out = dup.buri(&["verify", "--force", "--json", "//probe"]);
+    assert!(
+        !dup_out.status.success(),
+        "contradictory second ensures must fail"
+    );
+    let dup_json = String::from_utf8_lossy(&dup_out.stdout);
+    assert!(
+        dup_json.contains("ensures[0]")
+            && dup_json.contains("ensures[1]")
+            && dup_json.contains("\"status\":\"proved\"")
+            && dup_json.contains("\"status\":\"refuted\""),
+        "two unnamed ensures clauses must have distinct IDs and preserve both outcomes:\n{dup_json}"
     );
 }
