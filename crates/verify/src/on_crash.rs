@@ -37,6 +37,10 @@ pub struct DurabilityState {
 }
 
 impl DurabilityState {
+    pub fn is_dirty(&self) -> bool {
+        self.unknown_dirty || !self.dirty.is_empty()
+    }
+
     pub fn mark_dirty(&mut self, path: Term) {
         // Any write may alias an earlier synced path, so invalidate prior pending syncs.
         self.pending_syncs.clear();
@@ -118,13 +122,24 @@ pub struct DurabilitySummary {
 }
 
 impl DurabilitySummary {
-    pub fn compute(program: &VerificationProgram) -> DurabilitySummary {
+    pub fn compute(
+        program: &VerificationProgram,
+        result_con: Option<buri_semantics::compiler::semantics::types::TyConId>,
+    ) -> DurabilitySummary {
         let mut may_leave_dirty = BTreeSet::new();
 
-        // Seed: functions without `onCrash` that directly perform writes or
-        // opaque/indirect/trait calls, or have no body.
+        // Seed: functions without `onCrash`, OR `Result`-returning `onCrash`
+        // functions (which may leave dirty data on `.Err` if a caller ignores the `Result`),
+        // that directly perform writes or opaque/indirect/trait calls, or have no body.
+        let is_result_ret = |func: &crate::ir::VerificationFunction| {
+            matches!(
+                func.return_type,
+                crate::ir::VerificationType::Constructed { constructor, .. }
+                    if result_con == Some(constructor)
+            )
+        };
         for (&fid, func) in &program.functions {
-            if !func.on_crash.is_empty() {
+            if !func.on_crash.is_empty() && !is_result_ret(func) {
                 continue;
             }
             let directly_dirty = match &func.body {
@@ -136,12 +151,13 @@ impl DurabilitySummary {
             }
         }
 
-        // Fixed-point propagation through direct callees (skipping functions
-        // that carry their own verified `onCrash` contract).
+        // Fixed-point propagation through direct callees.
         loop {
             let mut changed = false;
             for (&fid, func) in &program.functions {
-                if !func.on_crash.is_empty() || may_leave_dirty.contains(&fid) {
+                if (!func.on_crash.is_empty() && !is_result_ret(func))
+                    || may_leave_dirty.contains(&fid)
+                {
                     continue;
                 }
                 if let Some(body) = &func.body {

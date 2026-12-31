@@ -988,6 +988,17 @@ fn lower_function(checked: &Checked, function_id: FnId) -> VerificationFunction 
         recurses,
         terminates,
         is_trait_implementation: info.impl_of.is_some(),
+        is_stdlib: [
+            checked.list_module,
+            checked.str_module,
+            checked.set_module,
+            checked.map_module,
+            checked.option_module,
+            checked.result_module,
+            checked.path_module,
+            checked.fs_module,
+        ]
+        .contains(&Some(info.module)),
         needs_verification,
     }
 }

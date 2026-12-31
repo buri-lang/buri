@@ -730,6 +730,16 @@ impl<'a> RefinementChecker<'a> {
                                             next_env.insert(pvar, v);
                                         }
                                         st.env = next_env;
+                                        // Soundness: prove callee's `requires` before inlining!
+                                        let reqs_ok = callee_fn
+                                            .requires
+                                            .iter()
+                                            .all(|req| self.prove_bool(&st, &req.expression));
+                                        if !reqs_ok {
+                                            st.env = saved_env;
+                                            trunc = true;
+                                            continue;
+                                        }
                                         let mut next_inlining = inlining.clone();
                                         next_inlining.insert(*function);
                                         let (c_paths, c_trunc) = self.eval_expr(
@@ -1272,7 +1282,7 @@ refinement CounterRef {
 
     init zero(): Counter { val: 0 } => 0;
     step inc(c: Counter)
-        requires (c.val >= 0): bump(c) => c.val + 1;
+        requires (c.val >= 0 && c.val < 1000): bump(c) => c.val + 1;
     step checkEns(c: Counter)
         requires (c.val >= 0)
         ensures (c.val >= 0);

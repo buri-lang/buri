@@ -112,8 +112,8 @@ fn lean_type(ty: &VerificationType, program: &VerificationProgram) -> Result<Str
             | Prim::U8
             | Prim::U16
             | Prim::U32
-            | Prim::U64
-            | Prim::U128 => Ok("Int".to_string()),
+            | Prim::U64 => Ok("Int".to_string()),
+            Prim::U128 => Err("U128 is unsupported in Lean 4 export"),
             Prim::Bool => Ok("Bool".to_string()),
             Prim::Char => Ok("Char".to_string()),
             Prim::Str | Prim::Template => Ok("String".to_string()),
@@ -155,8 +155,23 @@ fn emit_struct(
     let sname = sanitize_ident(&s.name);
     let mut field_lines = Vec::with_capacity(s.field_types.len());
     for (idx, fty) in s.field_types.iter().enumerate() {
-        let Ok(lty) = lean_type(fty, program) else {
-            return;
+        let lty = match lean_type(fty, program) {
+            Ok(t) => t,
+            Err(reason) => {
+                if let Some(inv) = s.invariants.first() {
+                    diagnostics.push(
+                        Diagnostic::error(
+                            inv.span,
+                            format!(
+                                "cannot export struct `{}` with invariant to Lean 4: {reason}",
+                                s.name
+                            ),
+                        )
+                        .with_code("verification-failed"),
+                    );
+                }
+                return;
+            }
         };
         field_lines.push(format!("  f_{idx} : {lty}"));
     }
@@ -548,9 +563,31 @@ fn emit_prop(
             let mut next_env = env.clone();
             next_env.insert(*variable, vname.clone());
             let b = emit_prop(body, &next_env, entry_env, program)?;
-            if let Some(cond) = condition {
-                let c = emit_prop(cond, &next_env, entry_env, program)?;
-                Ok(format!("(∀ ({vname} : {vty}), {c} → {b})"))
+            let width_guard = match variable_type {
+                VerificationType::Primitive(p) => crate::verifier::integer_range(*p)
+                    .map(|(lo, hi)| format!("({lo} ≤ {vname} ∧ {vname} ≤ {hi})")),
+                VerificationType::Parameter(_)
+                | VerificationType::Tuple(_)
+                | VerificationType::Array(_)
+                | VerificationType::Constructed { .. }
+                | VerificationType::Function { .. }
+                | VerificationType::Context { .. }
+                | VerificationType::Unit
+                | VerificationType::SelfType
+                | VerificationType::Unknown => None,
+            };
+            let cond_prop = match condition {
+                Some(cond) => Some(emit_prop(cond, &next_env, entry_env, program)?),
+                None => None,
+            };
+            let full_guard = match (width_guard, cond_prop) {
+                (Some(w), Some(c)) => Some(format!("({w} ∧ {c})")),
+                (Some(w), None) => Some(w),
+                (None, Some(c)) => Some(c),
+                (None, None) => None,
+            };
+            if let Some(g) = full_guard {
+                Ok(format!("(∀ ({vname} : {vty}), {g} → {b})"))
             } else {
                 Ok(format!("(∀ ({vname} : {vty}), {b})"))
             }

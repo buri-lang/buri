@@ -44,12 +44,14 @@ pub fn plan_return_transitions(
     result_con: Option<TyConId>,
 ) -> ReturnTransitionPlan {
     let mut plan = ReturnTransitionPlan::default();
+    let mut visited = std::collections::HashSet::new();
     collect_return_transitions(
         return_type,
         program,
         option_con,
         result_con,
         true,
+        &mut visited,
         &mut plan,
     );
     plan
@@ -61,6 +63,7 @@ fn collect_return_transitions(
     option_con: Option<TyConId>,
     result_con: Option<TyConId>,
     extractable: bool,
+    visited: &mut std::collections::HashSet<TyConId>,
     plan: &mut ReturnTransitionPlan,
 ) {
     match ty {
@@ -91,6 +94,7 @@ fn collect_return_transitions(
                         option_con,
                         result_con,
                         true,
+                        visited,
                         &mut inner_plan,
                     );
                     for ext in inner_plan.extractions {
@@ -103,12 +107,26 @@ fn collect_return_transitions(
                 }
                 for err_ty in type_arguments.iter().skip(1) {
                     collect_return_transitions(
-                        err_ty, program, option_con, result_con, false, plan,
+                        err_ty, program, option_con, result_con, false, visited, plan,
                     );
                 }
             } else {
                 for arg in type_arguments {
-                    collect_return_transitions(arg, program, option_con, result_con, false, plan);
+                    collect_return_transitions(
+                        arg, program, option_con, result_con, false, visited, plan,
+                    );
+                }
+                // Also inspect fields of non-Option/Result structs so transition-bearing
+                // structs nested inside wrapper structs cannot be smuggled out unchecked.
+                if visited.insert(*constructor) {
+                    if let Some(st) = program.structs.get(constructor) {
+                        for fty in &st.field_types {
+                            collect_return_transitions(
+                                fty, program, option_con, result_con, false, visited, plan,
+                            );
+                        }
+                    }
+                    visited.remove(constructor);
                 }
             }
         }
@@ -122,6 +140,7 @@ fn collect_return_transitions(
                         option_con,
                         result_con,
                         true,
+                        visited,
                         &mut inner_plan,
                     );
                     for ext in inner_plan.extractions {
@@ -132,25 +151,39 @@ fn collect_return_transitions(
                     }
                     plan.unextractable.extend(inner_plan.unextractable);
                 } else {
-                    collect_return_transitions(elem, program, option_con, result_con, false, plan);
+                    collect_return_transitions(
+                        elem, program, option_con, result_con, false, visited, plan,
+                    );
                 }
             }
         }
         VerificationType::Array(elem) => {
-            collect_return_transitions(elem, program, option_con, result_con, false, plan);
+            collect_return_transitions(elem, program, option_con, result_con, false, visited, plan);
         }
         VerificationType::Function {
             parameters,
             return_type,
         } => {
             for p in parameters {
-                collect_return_transitions(p, program, option_con, result_con, false, plan);
+                collect_return_transitions(
+                    p, program, option_con, result_con, false, visited, plan,
+                );
             }
-            collect_return_transitions(return_type, program, option_con, result_con, false, plan);
+            collect_return_transitions(
+                return_type,
+                program,
+                option_con,
+                result_con,
+                false,
+                visited,
+                plan,
+            );
         }
         VerificationType::Context { type_arguments, .. } => {
             for arg in type_arguments {
-                collect_return_transitions(arg, program, option_con, result_con, false, plan);
+                collect_return_transitions(
+                    arg, program, option_con, result_con, false, visited, plan,
+                );
             }
         }
         VerificationType::Primitive(_)

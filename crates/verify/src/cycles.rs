@@ -393,6 +393,8 @@ fn scc_has_valid_measure(
     }
     // Every member must declare a `recurses` clause (with `terminates` when increasing)
     // or, for a single self-recursive function, strictly descend on a matched variant subterm.
+    // Fail closed on multi-function cyclic SCCs (mutual recursion measure decrease
+    // across distinct functions is not verified in the built-in verifier).
     if scc.len() == 1 {
         if let Some(func) = program.functions.get(&scc[0]) {
             if has_valid_explicit_measure(func) || is_structurally_recursive_on_variant(func) {
@@ -401,19 +403,16 @@ fn scc_has_valid_measure(
         }
         return false;
     }
-    scc.iter().all(|fid| {
-        program
-            .functions
-            .get(fid)
-            .is_some_and(has_valid_explicit_measure)
-    })
+    false
 }
 
 fn has_valid_explicit_measure(func: &VerificationFunction) -> bool {
     match &func.recurses {
         Some(rec) => match rec.direction {
             RecurseDir::Decreases => true,
-            RecurseDir::Increases => func.terminates.is_some(),
+            // `Increases` requires an explicit upper bound checked at termination;
+            // fail closed unless `Decreases` is used.
+            RecurseDir::Increases => false,
         },
         None => false,
     }

@@ -399,6 +399,17 @@ impl IrClosure {
                         for t in type_arguments {
                             self.visit_type(program, t);
                         }
+                        // Conservatively include all trait `impl` functions in the program
+                        // so adding a new trait `impl` that creates a cycle invalidates cache.
+                        let impl_fns: Vec<FnId> = program
+                            .functions
+                            .iter()
+                            .filter(|(_, f)| f.is_trait_implementation)
+                            .map(|(&fid, _)| fid)
+                            .collect();
+                        for impl_fid in impl_fns {
+                            self.visit_function(program, impl_fid);
+                        }
                     }
                     VerificationCallee::RefinementProject | VerificationCallee::Opaque { .. } => {}
                 }
@@ -460,6 +471,7 @@ fn hash_function(h: &mut Sha256, f: &VerificationFunction) {
     h.text(&f.name);
     h.field(&[
         u8::from(f.is_trait_implementation),
+        u8::from(f.is_stdlib),
         u8::from(f.needs_verification),
     ]);
     h.field(&(f.parameters.len() as u64).to_le_bytes());

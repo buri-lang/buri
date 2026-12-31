@@ -65,6 +65,7 @@ pub struct VerificationFunction {
     pub recurses: Option<VerificationRecurseClause>,
     pub terminates: Option<VerificationClause>,
     pub is_trait_implementation: bool,
+    pub is_stdlib: bool,
     pub needs_verification: bool,
 }
 

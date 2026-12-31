@@ -74,6 +74,7 @@ impl<'a> EvaluationScope<'a> {
 #[derive(Clone)]
 struct AssumedForall {
     variable: VariableId,
+    variable_type: VerificationType,
     condition: Option<VerificationExpression>,
     body: VerificationExpression,
     environment: Environment,
@@ -169,7 +170,6 @@ pub fn verify_program_with_cache(
     diagnostics: &mut Diagnostics,
 ) -> VerificationReport {
     let cycles = CycleAnalysis::analyze(program, checked);
-    let durability_summary = DurabilitySummary::compute(program);
     let option_con = checked.option_module.and_then(|m| {
         checked
             .tables
@@ -186,6 +186,7 @@ pub fn verify_program_with_cache(
             .find(|(_, t)| t.module == m && t.name == "Result")
             .map(|(id, _)| id)
     });
+    let durability_summary = DurabilitySummary::compute(program, result_con);
     let mut report = VerificationReport::default();
 
     for err in &cycles.errors {
@@ -302,7 +303,6 @@ const SYMBOL_FIELD_BASE: u32 = 0x2000_0000;
 const SYMBOL_ENUM_BASE: u32 = 0x4000_0000;
 const VAR_CONST_BASE: u32 = 0x8000_0000;
 const VAR_SKOLEM_BASE: u32 = 0xC000_0000;
-const VAR_OPAQUE_LIT: u32 = u32::MAX;
 
 fn tuple_symbol(index: usize) -> u32 {
     SYMBOL_TUPLE_BASE.saturating_add(index as u32)
@@ -429,6 +429,34 @@ impl<'a> FunctionVerifier<'a> {
         }
 
         let Some(body) = &func.body else {
+            // Bodyless functions outside stdlib (e.g. platform.buri JS/FFI) cannot
+            // declare unverified `ensures` or `onCrash`.
+            if !func.is_stdlib {
+                for ens in &func.ensures {
+                    self.record_fail(
+                        diagnostics,
+                        ens.span,
+                        &format!(
+                            "bodyless function `{}` cannot declare unverified `ensures`",
+                            func.name
+                        ),
+                        ens.name.as_deref(),
+                        None,
+                    );
+                }
+                for oc in &func.on_crash {
+                    self.record_fail(
+                        diagnostics,
+                        oc.span,
+                        &format!(
+                            "bodyless function `{}` cannot declare unverified `onCrash`",
+                            func.name
+                        ),
+                        oc.name.as_deref(),
+                        None,
+                    );
+                }
+            }
             return;
         };
 
@@ -592,17 +620,19 @@ impl<'a> FunctionVerifier<'a> {
         if guarded_solver.is_contradictory() {
             return;
         }
-        // Existential across matching input parameters: at least one input `old(self)`
-        // must satisfy all `transition` clauses for `extracted_term`.
-        for clause in &struct_info.transitions {
-            let satisfied = matching_params.iter().any(|old_term| {
+        // Existential across matching input parameters OUTSIDE universal across clauses:
+        // ∃ old_term ∈ matching_params. ∀ clause ∈ struct_info.transitions. clause(old_term, ret)
+        let satisfied_by_some_param = matching_params.iter().any(|old_term| {
+            struct_info.transitions.iter().all(|clause| {
                 let old_env = Environment::default().with(self_var, old_term.clone());
                 let cur_env = Environment::default().with(self_var, extracted_term.clone());
                 let scope = EvaluationScope::new(&cur_env, Some(&old_env));
                 self.prove_predicate(&guarded_solver, &clause.expression, scope)
-            });
+            })
+        });
+        for clause in &struct_info.transitions {
             let label = format!("transition of `{}` in `{}`", struct_info.name, func.name);
-            if satisfied {
+            if satisfied_by_some_param {
                 self.record_pass(&label, clause.name.as_deref(), clause.span);
             } else {
                 self.record_fail(
@@ -784,7 +814,9 @@ impl<'a> FunctionVerifier<'a> {
         }
         match &expr.kind {
             VerificationExpressionKind::Literal(lit) => {
-                let term = self.literal_to_term(lit);
+                let term = self
+                    .literal_to_term(lit)
+                    .unwrap_or_else(|| self.fresh_term("opaque_lit"));
                 BoundedPaths::single(state, term)
             }
             VerificationExpressionKind::Variable(var) => {
@@ -1247,6 +1279,11 @@ impl<'a> FunctionVerifier<'a> {
                             );
                             out.truncated |= guard_paths.truncated;
                             for (mut gps, gterm) in guard_paths.paths {
+                                if gps.durability.is_dirty() {
+                                    // Side-effecting guard may execute even when it returns false
+                                    // and falls through to subsequent arms.
+                                    remaining_state.durability.mark_unknown_dirty();
+                                }
                                 gps.solver.assume(Fact::BoolTrue(gterm));
                                 let scope = EvaluationScope::new(&gps.environment, Some(entry_env));
                                 let _ = self.assume_predicate(&mut gps.solver, guard, true, scope);
@@ -1394,16 +1431,52 @@ impl<'a> FunctionVerifier<'a> {
                 }
                 out
             }
-            VerificationExpressionKind::FunctionReference { .. }
-            | VerificationExpressionKind::Lambda { .. } => {
+            VerificationExpressionKind::FunctionReference { function, .. } => {
+                if let Some(callee_fn) = self.program.functions.get(function) {
+                    if !callee_fn.requires.is_empty() {
+                        self.record_fail(
+                            diagnostics,
+                            expr.span,
+                            &format!(
+                                "function `{}` has `requires` and cannot be passed as a first-class function value",
+                                callee_fn.name
+                            ),
+                            None,
+                            None,
+                        );
+                    }
+                }
                 let res = self.fresh_term("fn_val");
                 BoundedPaths::single(state, res)
             }
-            VerificationExpressionKind::Forall { .. }
-            | VerificationExpressionKind::Old(_)
-            | VerificationExpressionKind::Unsupported { .. } => {
-                let res = self.fresh_term("unsupported");
+            VerificationExpressionKind::Lambda {
+                parameters, body, ..
+            } => {
+                // Verify the lambda body under fresh parameter values so broken
+                // invariants, overflow, div-by-zero, or preconditions inside lambdas are caught.
+                let mut lambda_ps = state.clone();
+                for &pvar in parameters {
+                    let pt = self.fresh_term("lambda_param");
+                    if let Some(local) =
+                        current_fn.and_then(|cfn| cfn.locals.iter().find(|l| l.id == pvar))
+                    {
+                        self.assume_type_invariants(&mut lambda_ps.solver, &pt, &local.type_);
+                    }
+                    lambda_ps.environment = lambda_ps.environment.with(pvar, pt);
+                }
+                let _ = self.eval_expression(body, lambda_ps, entry_env, current_fn, diagnostics);
+                let res = self.fresh_term("lambda_val");
                 BoundedPaths::single(state, res)
+            }
+            VerificationExpressionKind::Forall { .. } | VerificationExpressionKind::Old(_) => {
+                let res = self.fresh_term("spec_only");
+                BoundedPaths::single(state, res)
+            }
+            VerificationExpressionKind::Unsupported { .. } => {
+                let mut next = state;
+                next.durability.mark_unknown_dirty();
+                let res = self.fresh_term("unsupported");
+                BoundedPaths::single(next, res)
             }
         }
     }
@@ -1494,6 +1567,15 @@ impl<'a> FunctionVerifier<'a> {
                         );
                         res
                     }
+                } else if primitive == Prim::U128 {
+                    self.record_fail(
+                        diagnostics,
+                        span,
+                        "U128 division/remainder cannot be proved safe in built-in verifier",
+                        None,
+                        None,
+                    );
+                    self.fresh_term("div_u128")
                 } else {
                     self.fresh_term("div_other")
                 }
@@ -1690,10 +1772,12 @@ impl<'a> FunctionVerifier<'a> {
                         );
                     }
                 }
-                // Assume callee's `ensures` only when cycle analysis proves it is non-circular.
-                let may_assume = self.current_function.is_none_or(|caller| {
-                    self.cycles.can_assume_callee_contracts(caller, *function)
-                });
+                // Assume callee's `ensures` only when cycle analysis proves it is non-circular
+                // AND the callee either has a verified body or is a trusted stdlib intrinsic.
+                let may_assume = (callee_fn.body.is_some() || callee_fn.is_stdlib)
+                    && self.current_function.is_none_or(|caller| {
+                        self.cycles.can_assume_callee_contracts(caller, *function)
+                    });
                 if may_assume && !callee_fn.ensures.is_empty() {
                     let post_env = match callee_fn.return_variable {
                         Some(ret_var) => callee_env.with(ret_var, res.clone()),
@@ -1836,6 +1920,30 @@ impl<'a> FunctionVerifier<'a> {
         candidate: &Term,
     ) {
         for af in assumed_foralls {
+            // Soundness: only instantiate `af` with `candidate` if `candidate` is
+            // proved to inhabit `af.variable_type` (prevents e.g. instantiating U8 with 300).
+            let type_ok = match &af.variable_type {
+                VerificationType::Primitive(p) => integer_range(*p).is_some_and(|(lo, hi)| {
+                    solver
+                        .prove(&Fact::Le(Term::Const(lo), candidate.clone()))
+                        .is_some()
+                        && solver
+                            .prove(&Fact::Le(candidate.clone(), Term::Const(hi)))
+                            .is_some()
+                }),
+                VerificationType::Parameter(_)
+                | VerificationType::Tuple(_)
+                | VerificationType::Array(_)
+                | VerificationType::Constructed { .. }
+                | VerificationType::Function { .. }
+                | VerificationType::Context { .. }
+                | VerificationType::Unit
+                | VerificationType::SelfType
+                | VerificationType::Unknown => false,
+            };
+            if !type_ok {
+                continue;
+            }
             let inst_env = af.environment.with(af.variable, candidate.clone());
             let inst_scope = EvaluationScope::new(&inst_env, Some(&inst_env));
             let guard_holds = match &af.condition {
@@ -2226,7 +2334,7 @@ impl<'a> FunctionVerifier<'a> {
         scope: EvaluationScope<'_>,
     ) -> Option<Term> {
         match &expr.kind {
-            VerificationExpressionKind::Literal(lit) => Some(self.literal_to_term(lit)),
+            VerificationExpressionKind::Literal(lit) => self.literal_to_term(lit),
             VerificationExpressionKind::Variable(var) => scope.current.get(*var).cloned(),
             VerificationExpressionKind::Constant(const_id) => Some(const_var(*const_id)),
             VerificationExpressionKind::Old(inner) => {
@@ -2330,29 +2438,27 @@ impl<'a> FunctionVerifier<'a> {
         }
     }
 
-    fn literal_to_term(&self, lit: &VerificationLiteral) -> Term {
+    fn literal_to_term(&self, lit: &VerificationLiteral) -> Option<Term> {
         match lit {
             VerificationLiteral::Integer {
                 magnitude,
                 negative,
                 ..
             } => {
-                let value = if *negative {
-                    if *magnitude == (i128::MIN as u128) {
-                        i128::MIN
+                if *negative {
+                    if *magnitude == (i128::MAX as u128).saturating_add(1) {
+                        Some(Term::Const(i128::MIN))
                     } else {
-                        -(*magnitude as i128)
+                        i128::try_from(*magnitude).ok().map(|v| Term::Const(-v))
                     }
                 } else {
-                    *magnitude as i128
-                };
-                Term::Const(value)
+                    i128::try_from(*magnitude).ok().map(Term::Const)
+                }
             }
-            VerificationLiteral::Boolean(b) => Term::Const(i128::from(*b)),
-            VerificationLiteral::Character(c) => Term::Const(*c as i128),
-            VerificationLiteral::Float(_)
-            | VerificationLiteral::String(_)
-            | VerificationLiteral::Unit => Term::Var(VAR_OPAQUE_LIT),
+            VerificationLiteral::Boolean(b) => Some(Term::Const(i128::from(*b))),
+            VerificationLiteral::Character(c) => Some(Term::Const(*c as i128)),
+            VerificationLiteral::Unit => Some(Term::Const(0)),
+            VerificationLiteral::Float(_) | VerificationLiteral::String(_) => None,
         }
     }
 
@@ -2415,8 +2521,9 @@ impl<'a> FunctionVerifier<'a> {
         match &pattern.kind {
             VerificationPatternKind::Literal(lit) => match lit {
                 VerificationLiteral::Integer { .. } | VerificationLiteral::Character(_) => {
-                    ps.solver
-                        .assume(Fact::Eq(value.clone(), self.literal_to_term(lit)));
+                    if let Some(t) = self.literal_to_term(lit) {
+                        ps.solver.assume(Fact::Eq(value.clone(), t));
+                    }
                 }
                 VerificationLiteral::Boolean(true) => {
                     ps.solver.assume(Fact::BoolTrue(value.clone()));
@@ -2460,7 +2567,9 @@ impl<'a> FunctionVerifier<'a> {
             }
             VerificationPatternKind::Literal(lit) => match lit {
                 VerificationLiteral::Integer { .. } | VerificationLiteral::Character(_) => {
-                    solver.assume(Fact::Ne(value.clone(), self.literal_to_term(lit)));
+                    if let Some(t) = self.literal_to_term(lit) {
+                        solver.assume(Fact::Ne(value.clone(), t));
+                    }
                 }
                 VerificationLiteral::Boolean(true) => {
                     solver.assume(Fact::BoolFalse(value.clone()));
@@ -2472,9 +2581,27 @@ impl<'a> FunctionVerifier<'a> {
                 | VerificationLiteral::String(_)
                 | VerificationLiteral::Unit => {}
             },
-            VerificationPatternKind::Variant { variant_tag, .. } => {
-                let tag = Term::App(SYMBOL_TAG, vec![value.clone()]);
-                solver.assume(Fact::Ne(tag, Term::Const(variant_tag.index() as i128)));
+            VerificationPatternKind::Variant {
+                variant_tag,
+                fields,
+                ..
+            } => {
+                // Only refute the variant tag when every field sub-pattern is irrefutable.
+                // Otherwise (e.g. `.Some(0)`), subsequent `.Some(_)` arms remain reachable!
+                let all_fields_irrefutable = fields.iter().all(|f| {
+                    matches!(
+                        f.pattern.kind,
+                        VerificationPatternKind::Wildcard
+                            | VerificationPatternKind::Bind {
+                                subpattern: None,
+                                ..
+                            }
+                    )
+                });
+                if all_fields_irrefutable {
+                    let tag = Term::App(SYMBOL_TAG, vec![value.clone()]);
+                    solver.assume(Fact::Ne(tag, Term::Const(variant_tag.index() as i128)));
+                }
             }
             VerificationPatternKind::Bind {
                 subpattern: Some(_),
@@ -2578,12 +2705,14 @@ fn collect_assumed_foralls(
         }
         VerificationExpressionKind::Forall {
             variable,
+            variable_type,
             condition,
             body,
             ..
         } => {
             out.push(AssumedForall {
                 variable: *variable,
+                variable_type: variable_type.clone(),
                 condition: condition.as_deref().cloned(),
                 body: (**body).clone(),
                 environment: env.clone(),

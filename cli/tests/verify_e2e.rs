@@ -199,6 +199,129 @@ refinement R {
 { xs.at(0) }
 "#,
         ),
+        (
+            "audit-1-string-literal-ex-falso",
+            r#"export fn pwn(): Int
+    requires ("a" != "b")
+    ensures (false)
+{ 0 }
+"#,
+        ),
+        (
+            "audit-2-variant-subpattern-refutation",
+            r#"export fn pwn(x: Option<Int>): Int
+    ensures (return == 0)
+{
+    match (x) {
+        .Some(0) => 0,
+        .Some(_) => 42,
+        .None => 0,
+    }
+}
+"#,
+        ),
+        (
+            "audit-3-u8-forall-out-of-range-instantiation",
+            r#"export fn pwn(xs: [Int]): Int
+    requires (xs.length() > 300)
+    requires (forall (k: U8) (k <= 255))
+    ensures (false)
+{
+    let _ = xs.at(300);
+    0
+}
+"#,
+        ),
+        (
+            "audit-5-lambda-broken-invariant",
+            r#"export struct Pos {
+    export n: Int,
+    invariant (self.n > 0),
+}
+export fn badLambda(): fn() => Pos {
+    fn(): Pos => Pos { n: -1 }
+}
+"#,
+        ),
+        (
+            "audit-5-fnref-bypasses-requires",
+            r#"fn div10(x: Int): Int
+    requires (x > 0)
+{ 10 / x }
+fn run(f: fn(Int) => Int): Int { f(0) }
+export fn pwn(): Int { run(div10) }
+"#,
+        ),
+        (
+            "audit-6-mutual-recursion-unverified",
+            r#"fn ping(x: Int): Int
+    recurses (x decreases)
+    terminates (x <= 0)
+{ pong(x) }
+fn pong(x: Int): Int
+    recurses (x decreases)
+    terminates (x <= 0)
+{ ping(x) }
+"#,
+        ),
+        (
+            "audit-7-ignored-err-from-oncrash-helper",
+            r#"from "core/fs" import * as fs;
+from "core/fs" import { FileSystemWrite };
+from "core/io" import { IoError };
+from "core/path" import { Path };
+from "platform/effect" import { Allocator };
+fn helper<C: Allocator + FileSystemWrite>(ctx: C, file: Path): Result<(), IoError>
+    onCrash (true)
+{
+    let _ = fs.writeText(ctx, file, "dirty").ignore();
+    fs.sync(ctx, file)
+}
+export fn caller<C: Allocator + FileSystemWrite>(ctx: C, file: Path): Result<(), IoError>
+    onCrash (true)
+{
+    let _ = helper(ctx, file).ignore();
+    .Ok(())
+}
+"#,
+        ),
+        (
+            "audit-10-u128-div-by-zero",
+            r#"export fn badU128(a: U128): U128
+    requires (true)
+{
+    let z: U128 = 0;
+    a / z
+}
+"#,
+        ),
+        (
+            "audit-12-wrapper-smuggles-transition",
+            r#"export struct Mono {
+    export n: Int,
+    transition (self.n >= old(self.n)),
+}
+export struct Wrapper {
+    export c: Mono,
+}
+export fn smuggle(c: Mono): Wrapper
+    requires (c.n > 0)
+{ Wrapper { c: Mono { n: c.n - 1 } } }
+"#,
+        ),
+        (
+            "audit-17-multi-clause-transition-quantifier-swap",
+            r#"export struct Pair {
+    export a: Int,
+    export b: Int,
+    transition (self.a >= old(self.a)),
+    transition (self.b >= old(self.b)),
+}
+export fn mix(x: Pair, y: Pair): Pair {
+    Pair { a: x.a, b: y.b }
+}
+"#,
+        ),
     ];
 
     for (label, src) in bad_cases {
