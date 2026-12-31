@@ -1,0 +1,1640 @@
+//! Single fail-closed lowering pass from checked typed syntax to [`VerificationProgram`].
+
+use std::collections::{HashMap, HashSet};
+
+use buri_diagnostics::diagnostics::Span;
+use buri_semantics::compiler::semantics::resolve::Checked;
+use buri_semantics::compiler::semantics::typed;
+use buri_semantics::compiler::semantics::types::{
+    FieldId, FnId, LocalId, MethodId, Prim, TraitId, Ty, TyConId, TyDef, TyKind,
+};
+
+use crate::ir::{
+    FileSystemOperation, KnownOperation, ListOperation, MapOperation, OptionOperation,
+    PathOperation, ResultOperation, SetOperation, StringOperation, VariableId,
+    VerificationArrayRest, VerificationCallee, VerificationClause, VerificationConstant,
+    VerificationExpression, VerificationExpressionKind, VerificationFieldPattern,
+    VerificationFunction, VerificationLiteral, VerificationLocal, VerificationMatchArm,
+    VerificationPattern, VerificationPatternKind, VerificationPrimitiveOperator,
+    VerificationProgram, VerificationRecurseClause, VerificationRefinement,
+    VerificationRefinementObligation, VerificationRefinementObligationKind,
+    VerificationRefinementProject, VerificationStruct, VerificationTryKind, VerificationType,
+    VerificationUnaryOperator,
+};
+
+/// Lower a checked Buri program into the typed Verification IR.
+pub fn lower_program(checked: &Checked) -> VerificationProgram {
+    let mut program = VerificationProgram::default();
+
+    let mut function_ids: Vec<FnId> = checked
+        .bodies
+        .keys()
+        .chain(checked.fn_contracts.keys())
+        .collect();
+    function_ids.sort_by_key(|id| id.index());
+    function_ids.dedup();
+    for function_id in function_ids {
+        let lowered = lower_function(checked, function_id);
+        program.functions.insert(function_id, lowered);
+    }
+
+    let mut constant_ids: Vec<_> = checked.consts.keys().collect();
+    constant_ids.sort_by_key(|id| id.index());
+    for constant_id in constant_ids {
+        if let Some(expr) = checked.consts.get(&constant_id) {
+            let lowered = lower_constant(checked, constant_id, expr);
+            program.constants.insert(constant_id, lowered);
+        }
+    }
+
+    for (con_id, tycon) in checked.tables.tycons.entries() {
+        if matches!(tycon.def, TyDef::Struct { .. }) {
+            let lowered = lower_struct(checked, con_id);
+            program.structs.insert(con_id, lowered);
+        }
+    }
+
+    for refinement in &checked.refinements {
+        program
+            .refinements
+            .push(lower_refinement(checked, refinement));
+    }
+
+    program
+}
+
+/// Lower one semantic type to [`VerificationType`].
+pub fn lower_type(checked: &Checked, ty: Ty) -> VerificationType {
+    match ty.kind() {
+        TyKind::Con(con_id, args) => match &checked.tables.tycon(*con_id).def {
+            TyDef::Prim(prim) => VerificationType::Primitive(*prim),
+            TyDef::Struct { .. } | TyDef::Enum { .. } => VerificationType::Constructed {
+                constructor: *con_id,
+                type_arguments: args.iter().map(|a| lower_type(checked, *a)).collect(),
+            },
+        },
+        TyKind::Param(index) => VerificationType::Parameter(*index),
+        TyKind::Tuple(elements) => {
+            VerificationType::Tuple(elements.iter().map(|e| lower_type(checked, *e)).collect())
+        }
+        TyKind::Array(element) => VerificationType::Array(Box::new(lower_type(checked, *element))),
+        TyKind::Fn(params, ret) => VerificationType::Function {
+            parameters: params.iter().map(|p| lower_type(checked, *p)).collect(),
+            return_type: Box::new(lower_type(checked, *ret)),
+        },
+        TyKind::Ctx(ctx_type, args) => VerificationType::Context {
+            context_type: *ctx_type,
+            type_arguments: args.iter().map(|a| lower_type(checked, *a)).collect(),
+        },
+        TyKind::Unit => VerificationType::Unit,
+        TyKind::SelfTy => VerificationType::SelfType,
+        TyKind::Var(_) | TyKind::Error => VerificationType::Unknown,
+    }
+}
+
+/// True only when `==` on `ty` is guaranteed to be structural (extensional) equality.
+///
+/// Returns `false` for floats (`NaN != NaN`, `-0.0 == +0.0`), unresolved generic
+/// parameters, custom `impl Equal`, and any composite type containing them.
+pub fn type_has_structural_equality(checked: &Checked, ty: Ty) -> bool {
+    let mut visiting = HashSet::new();
+    type_has_structural_equality_inner(checked, ty, &mut visiting)
+}
+
+fn type_has_structural_equality_inner(
+    checked: &Checked,
+    ty: Ty,
+    visiting: &mut HashSet<TyConId>,
+) -> bool {
+    match ty.kind() {
+        TyKind::Unit => true,
+        TyKind::Array(element) => type_has_structural_equality_inner(checked, *element, visiting),
+        TyKind::Tuple(elements) => elements
+            .iter()
+            .all(|e| type_has_structural_equality_inner(checked, *e, visiting)),
+        TyKind::Con(con_id, args) => match &checked.tables.tycon(*con_id).def {
+            TyDef::Prim(prim) => !matches!(prim, Prim::F32 | Prim::F64),
+            TyDef::Struct { fields, .. } => {
+                if !con_has_derived_equal(checked, *con_id) {
+                    return false;
+                }
+                if !visiting.insert(*con_id) {
+                    return true;
+                }
+                let ok = args
+                    .iter()
+                    .all(|a| type_has_structural_equality_inner(checked, *a, visiting))
+                    && fields.iter().all(|f| {
+                        let concrete = buri_semantics::compiler::semantics::types::substitute(
+                            &f.ty, args, None,
+                        );
+                        type_has_structural_equality_inner(checked, concrete, visiting)
+                    });
+                visiting.remove(con_id);
+                ok
+            }
+            TyDef::Enum { variants } => {
+                if !con_has_derived_equal(checked, *con_id) {
+                    return false;
+                }
+                if !visiting.insert(*con_id) {
+                    return true;
+                }
+                let ok = args
+                    .iter()
+                    .all(|a| type_has_structural_equality_inner(checked, *a, visiting))
+                    && variants.iter().all(|v| {
+                        v.fields.iter().all(|f| {
+                            let concrete = buri_semantics::compiler::semantics::types::substitute(
+                                &f.ty, args, None,
+                            );
+                            type_has_structural_equality_inner(checked, concrete, visiting)
+                        })
+                    });
+                visiting.remove(con_id);
+                ok
+            }
+        },
+        TyKind::Param(_)
+        | TyKind::Var(_)
+        | TyKind::Fn(..)
+        | TyKind::Ctx(..)
+        | TyKind::SelfTy
+        | TyKind::Error => false,
+    }
+}
+
+fn is_builtin_equal_trait(checked: &Checked, trait_id: TraitId) -> bool {
+    let info = checked.tables.trait_(trait_id);
+    info.name == "Equal"
+        && info.module == buri_semantics::compiler::semantics::types::ModuleId::PRIMITIVES
+}
+
+fn con_has_derived_equal(checked: &Checked, con_id: TyConId) -> bool {
+    let Some(equal_trait) = checked
+        .tables
+        .traits
+        .entries()
+        .find(|(id, _)| is_builtin_equal_trait(checked, *id))
+        .map(|(id, _)| id)
+    else {
+        return false;
+    };
+    checked
+        .tables
+        .impls
+        .get(&(equal_trait, con_id))
+        .is_some_and(|imp| imp.is_derived())
+}
+
+fn integer_width_of_type(checked: &Checked, ty: Ty) -> Prim {
+    match ty.kind() {
+        TyKind::Con(con_id, _) => match &checked.tables.tycon(*con_id).def {
+            TyDef::Prim(prim) => *prim,
+            TyDef::Struct { .. } | TyDef::Enum { .. } => Prim::I64,
+        },
+        TyKind::Var(_)
+        | TyKind::Param(_)
+        | TyKind::Array(_)
+        | TyKind::Tuple(_)
+        | TyKind::Fn(..)
+        | TyKind::Unit
+        | TyKind::Ctx(..)
+        | TyKind::SelfTy
+        | TyKind::Error => Prim::I64,
+    }
+}
+
+fn con_is_flags(checked: &Checked, con_id: TyConId) -> bool {
+    checked.tables.flags_word(con_id).is_some()
+}
+
+struct Lowerer<'a> {
+    checked: &'a Checked,
+    locals: Vec<VerificationLocal>,
+    local_map: HashMap<LocalId, VariableId>,
+    next_variable: u32,
+    project_local: Option<LocalId>,
+}
+
+impl<'a> Lowerer<'a> {
+    fn new(checked: &'a Checked) -> Lowerer<'a> {
+        Lowerer {
+            checked,
+            locals: Vec::new(),
+            local_map: HashMap::new(),
+            next_variable: 0,
+            project_local: None,
+        }
+    }
+
+    fn seed_locals(&mut self, source: &typed::Locals) {
+        for (local_id, info) in source.entries() {
+            let variable = self.alloc_variable(
+                info.name.as_str().to_string(),
+                lower_type(self.checked, info.ty),
+                info.span,
+            );
+            self.local_map.insert(local_id, variable);
+        }
+    }
+
+    fn alloc_variable(&mut self, name: String, type_: VerificationType, span: Span) -> VariableId {
+        let id = VariableId(self.next_variable);
+        self.next_variable = self.next_variable.saturating_add(1);
+        self.locals.push(VerificationLocal {
+            id,
+            name,
+            type_,
+            span,
+        });
+        id
+    }
+
+    fn lookup_local(&mut self, local_id: LocalId, fallback_ty: Ty, span: Span) -> VariableId {
+        if let Some(&variable) = self.local_map.get(&local_id) {
+            return variable;
+        }
+        let variable = self.alloc_variable(
+            format!("local_{}", local_id.index()),
+            lower_type(self.checked, fallback_ty),
+            span,
+        );
+        self.local_map.insert(local_id, variable);
+        variable
+    }
+
+    fn lower_clause(&mut self, clause: &typed::ContractClause) -> VerificationClause {
+        VerificationClause {
+            name: clause.name.clone(),
+            expression: self.lower_expression(&clause.expr),
+            span: clause.span,
+        }
+    }
+
+    fn lower_expression(&mut self, expr: &typed::Expr) -> VerificationExpression {
+        let type_ = lower_type(self.checked, expr.ty);
+        let span = expr.span;
+        let kind = match &expr.kind {
+            typed::ExprKind::Int(magnitude, negative) => {
+                let width = integer_width_of_type(self.checked, expr.ty);
+                VerificationExpressionKind::Literal(VerificationLiteral::Integer {
+                    magnitude: magnitude.get(),
+                    negative: *negative,
+                    width,
+                })
+            }
+            typed::ExprKind::Float(value) => {
+                VerificationExpressionKind::Literal(VerificationLiteral::Float(*value))
+            }
+            typed::ExprKind::Char(value) => {
+                VerificationExpressionKind::Literal(VerificationLiteral::Character(*value))
+            }
+            typed::ExprKind::Bool(value) => {
+                VerificationExpressionKind::Literal(VerificationLiteral::Boolean(*value))
+            }
+            typed::ExprKind::Str(text) => VerificationExpressionKind::Literal(
+                VerificationLiteral::String(text.as_str().to_string()),
+            ),
+            typed::ExprKind::Unit => VerificationExpressionKind::Literal(VerificationLiteral::Unit),
+            typed::ExprKind::Local(local_id) => {
+                let variable = self.lookup_local(*local_id, expr.ty, span);
+                VerificationExpressionKind::Variable(variable)
+            }
+            typed::ExprKind::Const(const_id) => VerificationExpressionKind::Constant(*const_id),
+            typed::ExprKind::FnRef(callee) => VerificationExpressionKind::FunctionReference {
+                function: callee.id,
+                type_arguments: callee
+                    .targs
+                    .iter()
+                    .map(|t| lower_type(self.checked, *t))
+                    .collect(),
+            },
+            typed::ExprKind::Lambda {
+                params,
+                body,
+                captures,
+            } => {
+                let parameters = params
+                    .iter()
+                    .map(|p| self.lookup_local(*p, Ty::ERROR, span))
+                    .collect();
+                let captures = captures
+                    .iter()
+                    .map(|c| self.lookup_local(*c, Ty::ERROR, span))
+                    .collect();
+                let body = Box::new(self.lower_expression(body));
+                VerificationExpressionKind::Lambda {
+                    parameters,
+                    captures,
+                    body,
+                }
+            }
+            typed::ExprKind::CallFn { func, args } => {
+                let arguments: Vec<VerificationExpression> =
+                    args.iter().map(|a| self.lower_expression(a)).collect();
+                let type_arguments: Vec<VerificationType> = func
+                    .targs
+                    .iter()
+                    .map(|t| lower_type(self.checked, *t))
+                    .collect();
+                let callee = if let Some(operation) = classify_known_function(self.checked, func.id)
+                {
+                    VerificationCallee::Known {
+                        operation,
+                        function: Some(func.id),
+                        type_arguments,
+                    }
+                } else {
+                    VerificationCallee::Direct {
+                        function: func.id,
+                        type_arguments,
+                    }
+                };
+                VerificationExpressionKind::Call { callee, arguments }
+            }
+            typed::ExprKind::CallTrait {
+                trait_id,
+                method,
+                recv,
+                targs,
+                args,
+            } => {
+                let arguments: Vec<VerificationExpression> =
+                    args.iter().map(|a| self.lower_expression(a)).collect();
+                let type_arguments: Vec<VerificationType> =
+                    targs.iter().map(|t| lower_type(self.checked, *t)).collect();
+                let callee = if let Some(fs_op) =
+                    classify_fs_trait_method(self.checked, *trait_id, *method)
+                {
+                    VerificationCallee::Known {
+                        operation: KnownOperation::FileSystem(fs_op),
+                        function: None,
+                        type_arguments,
+                    }
+                } else {
+                    let structural_equality = is_builtin_equal_trait(self.checked, *trait_id)
+                        && type_has_structural_equality(self.checked, *recv);
+                    VerificationCallee::Trait {
+                        trait_id: *trait_id,
+                        method: *method,
+                        receiver_type: lower_type(self.checked, *recv),
+                        type_arguments,
+                        structural_equality,
+                    }
+                };
+                VerificationExpressionKind::Call { callee, arguments }
+            }
+            typed::ExprKind::CallValue { callee, args } => {
+                let arguments: Vec<VerificationExpression> =
+                    args.iter().map(|a| self.lower_expression(a)).collect();
+                if let typed::ExprKind::Local(local_id) = callee.kind {
+                    if self.project_local == Some(local_id) {
+                        return VerificationExpression::new(
+                            VerificationExpressionKind::Call {
+                                callee: VerificationCallee::RefinementProject,
+                                arguments,
+                            },
+                            type_,
+                            span,
+                        );
+                    }
+                }
+                let lowered_callee = self.lower_expression(callee);
+                let mut all_arguments = Vec::with_capacity(arguments.len().saturating_add(1));
+                all_arguments.push(lowered_callee);
+                all_arguments.extend(arguments);
+                VerificationExpressionKind::Call {
+                    callee: VerificationCallee::Opaque {
+                        reason: "indirect function call",
+                    },
+                    arguments: all_arguments,
+                }
+            }
+            typed::ExprKind::StructLit { con, targs, fields } => {
+                VerificationExpressionKind::Struct {
+                    constructor: *con,
+                    type_arguments: targs.iter().map(|t| lower_type(self.checked, *t)).collect(),
+                    fields: fields.iter().map(|f| self.lower_expression(f)).collect(),
+                }
+            }
+            typed::ExprKind::StructUpdate { con, base, updates } => {
+                return self.lower_struct_update(*con, base, updates, expr.ty, type_, span);
+            }
+            typed::ExprKind::EnumLit {
+                con,
+                targs,
+                variant,
+                args,
+            } => VerificationExpressionKind::Enum {
+                constructor: *con,
+                type_arguments: targs.iter().map(|t| lower_type(self.checked, *t)).collect(),
+                variant_tag: *variant,
+                fields: args.iter().map(|a| self.lower_expression(a)).collect(),
+            },
+            typed::ExprKind::Tuple(elements) => VerificationExpressionKind::Tuple(
+                elements.iter().map(|e| self.lower_expression(e)).collect(),
+            ),
+            typed::ExprKind::Array { elem, elems } => VerificationExpressionKind::Array {
+                element_type: lower_type(self.checked, *elem),
+                elements: elems.iter().map(|e| self.lower_expression(e)).collect(),
+            },
+            typed::ExprKind::Field { base, index } => VerificationExpressionKind::Field {
+                base: Box::new(self.lower_expression(base)),
+                field_index: *index,
+            },
+            typed::ExprKind::TupleIndex { base, index } => VerificationExpressionKind::TupleIndex {
+                base: Box::new(self.lower_expression(base)),
+                element_index: index.index(),
+            },
+            typed::ExprKind::Index { base, index, elem } => VerificationExpressionKind::Index {
+                base: Box::new(self.lower_expression(base)),
+                index: Box::new(self.lower_expression(index)),
+                element_type: lower_type(self.checked, *elem),
+            },
+            typed::ExprKind::Block { stmts, tail } => {
+                return self.lower_block(stmts, tail.as_deref(), type_, span);
+            }
+            typed::ExprKind::If { cond, then, else_ } => VerificationExpressionKind::If {
+                condition: Box::new(self.lower_expression(cond)),
+                then_branch: Box::new(self.lower_expression(then)),
+                else_branch: Box::new(self.lower_expression(else_)),
+            },
+            typed::ExprKind::Match { scrutinee, arms } => VerificationExpressionKind::Match {
+                scrutinee: Box::new(self.lower_expression(scrutinee)),
+                arms: arms
+                    .iter()
+                    .map(|arm| VerificationMatchArm {
+                        pattern: self.lower_pattern(&arm.pattern),
+                        guard: arm.guard.as_ref().map(|g| self.lower_expression(g)),
+                        body: self.lower_expression(&arm.body),
+                        span: arm.span,
+                    })
+                    .collect(),
+            },
+            typed::ExprKind::And { lhs, rhs } => VerificationExpressionKind::And {
+                left: Box::new(self.lower_expression(lhs)),
+                right: Box::new(self.lower_expression(rhs)),
+            },
+            typed::ExprKind::Or { lhs, rhs } => VerificationExpressionKind::Or {
+                left: Box::new(self.lower_expression(lhs)),
+                right: Box::new(self.lower_expression(rhs)),
+            },
+            typed::ExprKind::Try { base, kind } => VerificationExpressionKind::Try {
+                base: Box::new(self.lower_expression(base)),
+                kind: match kind {
+                    typed::OptionOrResult::Option => VerificationTryKind::Option,
+                    typed::OptionOrResult::Result => VerificationTryKind::Result,
+                },
+            },
+            typed::ExprKind::Forall(forall) => {
+                let variable = self.lookup_local(forall.var, forall.var_ty, span);
+                let variable_type = lower_type(self.checked, forall.var_ty);
+                let condition = forall
+                    .cond
+                    .as_ref()
+                    .map(|c| Box::new(self.lower_expression(c)));
+                let body = Box::new(self.lower_expression(&forall.body));
+                VerificationExpressionKind::Forall {
+                    variable,
+                    variable_type,
+                    condition,
+                    body,
+                }
+            }
+            typed::ExprKind::Old(inner) => {
+                VerificationExpressionKind::Old(Box::new(self.lower_expression(inner)))
+            }
+            typed::ExprKind::Prim { op, prim, args } => {
+                let is_float = matches!(prim, Prim::F32 | Prim::F64);
+                let operator = match op {
+                    typed::PrimOp::Add => VerificationPrimitiveOperator::Add,
+                    typed::PrimOp::Sub => VerificationPrimitiveOperator::Subtract,
+                    typed::PrimOp::Mul => VerificationPrimitiveOperator::Multiply,
+                    typed::PrimOp::Div => VerificationPrimitiveOperator::Divide,
+                    typed::PrimOp::Rem => VerificationPrimitiveOperator::Remainder,
+                    typed::PrimOp::BitAnd => VerificationPrimitiveOperator::BitwiseAnd,
+                    typed::PrimOp::BitOr => VerificationPrimitiveOperator::BitwiseOr,
+                    typed::PrimOp::BitXor => VerificationPrimitiveOperator::BitwiseXor,
+                    typed::PrimOp::Eq if is_float => VerificationPrimitiveOperator::FloatEqual,
+                    typed::PrimOp::Ne if is_float => VerificationPrimitiveOperator::FloatNotEqual,
+                    typed::PrimOp::Eq => VerificationPrimitiveOperator::StructuralEqual,
+                    typed::PrimOp::Ne => VerificationPrimitiveOperator::StructuralNotEqual,
+                    typed::PrimOp::Lt => VerificationPrimitiveOperator::LessThan,
+                    typed::PrimOp::Le => VerificationPrimitiveOperator::LessThanOrEqual,
+                    typed::PrimOp::Gt => VerificationPrimitiveOperator::GreaterThan,
+                    typed::PrimOp::Ge => VerificationPrimitiveOperator::GreaterThanOrEqual,
+                };
+                VerificationExpressionKind::Primitive {
+                    operator,
+                    primitive: *prim,
+                    arguments: args.iter().map(|a| self.lower_expression(a)).collect(),
+                }
+            }
+            typed::ExprKind::Unary { op, prim: _, arg } => {
+                let operator = match op {
+                    typed::UnaryOp::Neg => VerificationUnaryOperator::Negate,
+                    typed::UnaryOp::BitNot => VerificationUnaryOperator::BitwiseNot,
+                    typed::UnaryOp::Not => VerificationUnaryOperator::LogicalNot,
+                };
+                VerificationExpressionKind::Unary {
+                    operator,
+                    operand: Box::new(self.lower_expression(arg)),
+                }
+            }
+            typed::ExprKind::Template { parts } => {
+                return self.lower_template(parts, type_, span);
+            }
+            typed::ExprKind::CtxLit { .. } => VerificationExpressionKind::Unsupported {
+                reason: "context literal",
+            },
+            typed::ExprKind::CtxGet { .. } => VerificationExpressionKind::Unsupported {
+                reason: "context field read",
+            },
+            typed::ExprKind::CtxCall { .. } => VerificationExpressionKind::Unsupported {
+                reason: "context constructor call",
+            },
+            typed::ExprKind::Intrinsic { .. } => VerificationExpressionKind::Unsupported {
+                reason: "runtime intrinsic",
+            },
+            typed::ExprKind::FuncRef(_)
+            | typed::ExprKind::CallFunc { .. }
+            | typed::ExprKind::Loop { .. }
+            | typed::ExprKind::Continue { .. }
+            | typed::ExprKind::Closure { .. } => VerificationExpressionKind::Unsupported {
+                reason: "post-monomorphization expression",
+            },
+            typed::ExprKind::Error => VerificationExpressionKind::Unsupported {
+                reason: "type error placeholder",
+            },
+        };
+        VerificationExpression::new(kind, type_, span)
+    }
+
+    /// Lower `S { ..base, f2: e2, f1: e1 }` in strict written evaluation order
+    /// via ANF `Let` bindings so traps and `fs` writes occur identically to JS/LLVM.
+    fn lower_struct_update(
+        &mut self,
+        constructor: TyConId,
+        base: &typed::Expr,
+        updates: &[(FieldId, typed::Expr)],
+        result_ty: Ty,
+        type_: VerificationType,
+        span: Span,
+    ) -> VerificationExpression {
+        let base_type = lower_type(self.checked, base.ty);
+        let base_expr = self.lower_expression(base);
+        let base_variable = self.alloc_variable(
+            "struct_update_base".to_string(),
+            base_type.clone(),
+            base.span,
+        );
+
+        let mut bindings: Vec<(VariableId, VerificationType, VerificationExpression, Span)> =
+            Vec::with_capacity(updates.len().saturating_add(1));
+        bindings.push((base_variable, base_type.clone(), base_expr, base.span));
+
+        let mut updated_map: HashMap<FieldId, (VariableId, VerificationType, Span)> =
+            HashMap::new();
+        for (order_index, (field_id, value_expr)) in updates.iter().enumerate() {
+            let value_type = lower_type(self.checked, value_expr.ty);
+            let lowered_value = self.lower_expression(value_expr);
+            let variable = self.alloc_variable(
+                format!("struct_update_field_{order_index}"),
+                value_type.clone(),
+                value_expr.span,
+            );
+            bindings.push((variable, value_type.clone(), lowered_value, value_expr.span));
+            updated_map.insert(*field_id, (variable, value_type, value_expr.span));
+        }
+
+        let (type_arguments, raw_targs): (Vec<VerificationType>, &[Ty]) = match result_ty.kind() {
+            TyKind::Con(_, args) => (
+                args.iter().map(|t| lower_type(self.checked, *t)).collect(),
+                args,
+            ),
+            TyKind::Var(_)
+            | TyKind::Param(_)
+            | TyKind::Array(_)
+            | TyKind::Tuple(_)
+            | TyKind::Fn(..)
+            | TyKind::Unit
+            | TyKind::Ctx(..)
+            | TyKind::SelfTy
+            | TyKind::Error => (Vec::new(), &[]),
+        };
+        let decl_fields = self.checked.tables.tycon(constructor).fields().clone();
+        let mut fields = Vec::with_capacity(decl_fields.len());
+        for (field_id, field_info) in decl_fields.entries() {
+            if let Some(&(variable, ref var_type, var_span)) = updated_map.get(&field_id) {
+                fields.push(VerificationExpression::new(
+                    VerificationExpressionKind::Variable(variable),
+                    var_type.clone(),
+                    var_span,
+                ));
+            } else {
+                let concrete_field_ty = buri_semantics::compiler::semantics::types::substitute(
+                    &field_info.ty,
+                    raw_targs,
+                    None,
+                );
+                fields.push(VerificationExpression::new(
+                    VerificationExpressionKind::Field {
+                        base: Box::new(VerificationExpression::new(
+                            VerificationExpressionKind::Variable(base_variable),
+                            base_type.clone(),
+                            span,
+                        )),
+                        field_index: field_id,
+                    },
+                    lower_type(self.checked, concrete_field_ty),
+                    span,
+                ));
+            }
+        }
+
+        let mut body = VerificationExpression::new(
+            VerificationExpressionKind::Struct {
+                constructor,
+                type_arguments,
+                fields,
+            },
+            type_.clone(),
+            span,
+        );
+        for (variable, var_type, value_expr, bind_span) in bindings.into_iter().rev() {
+            body = VerificationExpression::new(
+                VerificationExpressionKind::Let {
+                    pattern: VerificationPattern {
+                        kind: VerificationPatternKind::Bind {
+                            variable,
+                            subpattern: None,
+                        },
+                        type_: var_type,
+                        span: bind_span,
+                    },
+                    value: Box::new(value_expr),
+                    body: Box::new(body),
+                },
+                type_.clone(),
+                span,
+            );
+        }
+        body
+    }
+
+    /// Lower template string holes in left-to-right order so any traps or effects
+    /// inside holes are verified, yielding an opaque string value.
+    fn lower_template(
+        &mut self,
+        parts: &[typed::TemplatePart],
+        type_: VerificationType,
+        span: Span,
+    ) -> VerificationExpression {
+        let mut hole_expressions = Vec::new();
+        for part in parts {
+            match part {
+                typed::TemplatePart::Text(_) => {}
+                typed::TemplatePart::Hole(expr)
+                | typed::TemplatePart::Shown { value: expr, .. } => {
+                    hole_expressions.push(self.lower_expression(expr));
+                }
+            }
+        }
+        let mut body = VerificationExpression::new(
+            VerificationExpressionKind::Call {
+                callee: VerificationCallee::Opaque {
+                    reason: "string template",
+                },
+                arguments: Vec::new(),
+            },
+            type_.clone(),
+            span,
+        );
+        for hole in hole_expressions.into_iter().rev() {
+            let hole_type = hole.type_.clone();
+            let hole_span = hole.span;
+            body = VerificationExpression::new(
+                VerificationExpressionKind::Let {
+                    pattern: VerificationPattern {
+                        kind: VerificationPatternKind::Wildcard,
+                        type_: hole_type,
+                        span: hole_span,
+                    },
+                    value: Box::new(hole),
+                    body: Box::new(body),
+                },
+                type_.clone(),
+                span,
+            );
+        }
+        body
+    }
+
+    fn lower_block(
+        &mut self,
+        stmts: &[typed::Stmt],
+        tail: Option<&typed::Expr>,
+        type_: VerificationType,
+        span: Span,
+    ) -> VerificationExpression {
+        let mut current = match tail {
+            Some(expr) => self.lower_expression(expr),
+            None => VerificationExpression::new(
+                VerificationExpressionKind::Literal(VerificationLiteral::Unit),
+                VerificationType::Unit,
+                span,
+            ),
+        };
+        for stmt in stmts.iter().rev() {
+            match stmt {
+                typed::Stmt::Let {
+                    pattern,
+                    value,
+                    span: stmt_span,
+                } => {
+                    let lowered_value = self.lower_expression(value);
+                    let lowered_pattern = self.lower_pattern(pattern);
+                    current = VerificationExpression::new(
+                        VerificationExpressionKind::Let {
+                            pattern: lowered_pattern,
+                            value: Box::new(lowered_value),
+                            body: Box::new(current),
+                        },
+                        type_.clone(),
+                        *stmt_span,
+                    );
+                }
+                typed::Stmt::Expr(expr) => {
+                    let lowered_value = self.lower_expression(expr);
+                    let value_type = lowered_value.type_.clone();
+                    let value_span = lowered_value.span;
+                    current = VerificationExpression::new(
+                        VerificationExpressionKind::Let {
+                            pattern: VerificationPattern {
+                                kind: VerificationPatternKind::Wildcard,
+                                type_: value_type,
+                                span: value_span,
+                            },
+                            value: Box::new(lowered_value),
+                            body: Box::new(current),
+                        },
+                        type_.clone(),
+                        value_span,
+                    );
+                }
+            }
+        }
+        current
+    }
+
+    fn lower_pattern(&mut self, pattern: &typed::Pattern) -> VerificationPattern {
+        let type_ = lower_type(self.checked, pattern.ty);
+        let span = pattern.span;
+        let kind = match &pattern.kind {
+            typed::PatKind::Wild => VerificationPatternKind::Wildcard,
+            typed::PatKind::Bind { local, sub } => {
+                let variable = self.lookup_local(*local, pattern.ty, span);
+                let subpattern = sub.as_ref().map(|s| Box::new(self.lower_pattern(s)));
+                VerificationPatternKind::Bind {
+                    variable,
+                    subpattern,
+                }
+            }
+            typed::PatKind::Int(magnitude, negative) => {
+                let width = integer_width_of_type(self.checked, pattern.ty);
+                VerificationPatternKind::Literal(VerificationLiteral::Integer {
+                    magnitude: magnitude.get(),
+                    negative: *negative,
+                    width,
+                })
+            }
+            typed::PatKind::Float(value) => {
+                VerificationPatternKind::Literal(VerificationLiteral::Float(*value))
+            }
+            typed::PatKind::Number { prim, value } => match value {
+                typed::NumberLit::Int(magnitude, negative) => {
+                    VerificationPatternKind::Literal(VerificationLiteral::Integer {
+                        magnitude: magnitude.get(),
+                        negative: *negative,
+                        width: *prim,
+                    })
+                }
+                typed::NumberLit::Float(value) => {
+                    VerificationPatternKind::Literal(VerificationLiteral::Float(*value))
+                }
+            },
+            typed::PatKind::Str(text) => VerificationPatternKind::Literal(
+                VerificationLiteral::String(text.as_str().to_string()),
+            ),
+            typed::PatKind::Char(value) => {
+                VerificationPatternKind::Literal(VerificationLiteral::Character(*value))
+            }
+            typed::PatKind::Bool(value) => {
+                VerificationPatternKind::Literal(VerificationLiteral::Boolean(*value))
+            }
+            typed::PatKind::Unit => VerificationPatternKind::Literal(VerificationLiteral::Unit),
+            typed::PatKind::Tuple(elements) => VerificationPatternKind::Tuple(
+                elements.iter().map(|e| self.lower_pattern(e)).collect(),
+            ),
+            typed::PatKind::Struct { con, fields } => VerificationPatternKind::Struct {
+                constructor: *con,
+                fields: fields
+                    .iter()
+                    .map(|f| VerificationFieldPattern {
+                        field_index: f.index,
+                        pattern: self.lower_pattern(&f.pattern),
+                    })
+                    .collect(),
+            },
+            typed::PatKind::Variant {
+                con,
+                variant,
+                fields,
+            } => VerificationPatternKind::Variant {
+                constructor: *con,
+                variant_tag: *variant,
+                fields: fields
+                    .iter()
+                    .map(|f| VerificationFieldPattern {
+                        field_index: f.index,
+                        pattern: self.lower_pattern(&f.pattern),
+                    })
+                    .collect(),
+            },
+            typed::PatKind::Array { elem, elems, rest } => VerificationPatternKind::Array {
+                element_type: lower_type(self.checked, *elem),
+                elements: elems.iter().map(|e| self.lower_pattern(e)).collect(),
+                rest: match rest {
+                    typed::ArrayRest::None => VerificationArrayRest::None,
+                    typed::ArrayRest::Ignored => VerificationArrayRest::Ignored,
+                    typed::ArrayRest::Bound(local_id) => {
+                        let variable = self.lookup_local(*local_id, pattern.ty, span);
+                        VerificationArrayRest::Bound(variable)
+                    }
+                },
+            },
+            typed::PatKind::Or(alternatives) => VerificationPatternKind::Or(
+                alternatives.iter().map(|a| self.lower_pattern(a)).collect(),
+            ),
+            typed::PatKind::Error => VerificationPatternKind::Unsupported {
+                reason: "pattern error placeholder",
+            },
+        };
+        VerificationPattern { kind, type_, span }
+    }
+}
+
+fn lower_function(checked: &Checked, function_id: FnId) -> VerificationFunction {
+    let info = checked.tables.fn_info(function_id);
+    let mut lowerer = Lowerer::new(checked);
+
+    let (parameters, body, needs_verification) =
+        if let Some(body) = checked.bodies.get(&function_id) {
+            lowerer.seed_locals(&body.locals);
+            let params: Vec<VariableId> = body
+                .params
+                .iter()
+                .map(|p| lowerer.lookup_local(*p, Ty::ERROR, info.span))
+                .collect();
+            let lowered_body = lowerer.lower_expression(&body.expr);
+            (params, Some(lowered_body), body.needs_verify)
+        } else if let Some(contracts) = checked.fn_contracts.get(&function_id) {
+            lowerer.seed_locals(&contracts.locals);
+            let params: Vec<VariableId> = contracts
+                .params
+                .iter()
+                .map(|p| lowerer.lookup_local(*p, Ty::ERROR, info.span))
+                .collect();
+            (params, None, !contracts.ensures.is_empty())
+        } else {
+            (Vec::new(), None, false)
+        };
+
+    let mut return_variable = None;
+    let mut requires = Vec::new();
+    let mut ensures = Vec::new();
+    let mut on_crash = Vec::new();
+    let mut recurses = None;
+    let mut terminates = None;
+
+    if let Some(contracts) = checked.fn_contracts.get(&function_id) {
+        // Map contract parameter locals to the same VariableIds as the function's parameters.
+        let mut contract_lowerer = Lowerer::new(checked);
+        contract_lowerer.locals = std::mem::take(&mut lowerer.locals);
+        contract_lowerer.next_variable = lowerer.next_variable;
+        for (index, &contract_param) in contracts.params.iter().enumerate() {
+            if let Some(&param_var) = parameters.get(index) {
+                contract_lowerer.local_map.insert(contract_param, param_var);
+            }
+        }
+        for (local_id, local_info) in contracts.locals.entries() {
+            if !contract_lowerer.local_map.contains_key(&local_id) {
+                let variable = contract_lowerer.alloc_variable(
+                    local_info.name.as_str().to_string(),
+                    lower_type(checked, local_info.ty),
+                    local_info.span,
+                );
+                contract_lowerer.local_map.insert(local_id, variable);
+            }
+        }
+        return_variable = contracts
+            .ret_local
+            .and_then(|l| contract_lowerer.local_map.get(&l).copied());
+        requires = contracts
+            .requires
+            .iter()
+            .map(|c| contract_lowerer.lower_clause(c))
+            .collect();
+        ensures = contracts
+            .ensures
+            .iter()
+            .map(|c| contract_lowerer.lower_clause(c))
+            .collect();
+        on_crash = contracts
+            .on_crash
+            .iter()
+            .map(|c| contract_lowerer.lower_clause(c))
+            .collect();
+        recurses = contracts
+            .recurses
+            .as_ref()
+            .map(|r| VerificationRecurseClause {
+                name: r.name.clone(),
+                expression: contract_lowerer.lower_expression(&r.expr),
+                direction: r.dir,
+                span: r.span,
+            });
+        terminates = contracts
+            .terminates
+            .as_ref()
+            .map(|t| contract_lowerer.lower_clause(t));
+        lowerer.locals = contract_lowerer.locals;
+    }
+
+    VerificationFunction {
+        id: function_id,
+        module: info.module,
+        name: info.name.clone(),
+        span: info.span,
+        parameters,
+        return_variable,
+        locals: lowerer.locals,
+        return_type: lower_type(checked, info.ret),
+        body,
+        requires,
+        ensures,
+        on_crash,
+        recurses,
+        terminates,
+        is_trait_implementation: info.impl_of.is_some(),
+        needs_verification,
+    }
+}
+
+fn lower_constant(
+    checked: &Checked,
+    constant_id: buri_semantics::compiler::semantics::types::ConstId,
+    expr: &typed::Expr,
+) -> VerificationConstant {
+    let info = checked.tables.const_(constant_id);
+    let mut lowerer = Lowerer::new(checked);
+    if let Some(locals) = checked.const_locals.get(&constant_id) {
+        lowerer.seed_locals(locals);
+    }
+    let body = lowerer.lower_expression(expr);
+    VerificationConstant {
+        id: constant_id,
+        name: info.name.clone(),
+        span: info.span,
+        locals: lowerer.locals,
+        type_: lower_type(checked, info.ty),
+        body,
+        needs_verification: info.needs_verify,
+    }
+}
+
+fn lower_struct(checked: &Checked, con_id: TyConId) -> VerificationStruct {
+    let tycon = checked.tables.tycon(con_id);
+    let field_types: Vec<VerificationType> = tycon
+        .fields()
+        .iter()
+        .map(|f| lower_type(checked, f.ty))
+        .collect();
+    let self_ty = Ty::con(con_id, []);
+    let has_structural_equality = type_has_structural_equality(checked, self_ty);
+    let is_flags = con_is_flags(checked, con_id);
+
+    let mut lowerer = Lowerer::new(checked);
+    let (self_variable, invariants, transitions) =
+        if let Some(struct_inv) = checked.struct_invariants.get(&con_id) {
+            lowerer.seed_locals(&struct_inv.locals);
+            let self_var = lowerer.lookup_local(struct_inv.self_local, self_ty, tycon.span);
+            let invariants = struct_inv
+                .clauses
+                .iter()
+                .map(|c| lowerer.lower_clause(c))
+                .collect();
+            let transitions = struct_inv
+                .transitions
+                .iter()
+                .map(|c| lowerer.lower_clause(c))
+                .collect();
+            (Some(self_var), invariants, transitions)
+        } else {
+            (None, Vec::new(), Vec::new())
+        };
+
+    VerificationStruct {
+        id: con_id,
+        name: tycon.name.clone(),
+        self_variable,
+        locals: lowerer.locals,
+        field_types,
+        invariants,
+        transitions,
+        has_structural_equality,
+        is_flags,
+    }
+}
+
+fn lower_refinement(checked: &Checked, refinement: &typed::Refinement) -> VerificationRefinement {
+    let project = refinement.project.as_ref().map(|proj| {
+        let mut lowerer = Lowerer::new(checked);
+        lowerer.seed_locals(&proj.locals);
+        let parameters = proj
+            .params
+            .iter()
+            .map(|p| lowerer.lookup_local(*p, Ty::ERROR, proj.span))
+            .collect();
+        let body = lowerer.lower_expression(&proj.body);
+        VerificationRefinementProject {
+            locals: lowerer.locals,
+            parameters,
+            state_parameter_index: proj.state_param,
+            concrete_type: lower_type(checked, proj.concrete_ty),
+            abstract_type: lower_type(checked, proj.abstract_ty),
+            body,
+            span: proj.span,
+        }
+    });
+
+    let obligations = refinement
+        .obligations
+        .iter()
+        .map(|ob| {
+            let mut lowerer = Lowerer::new(checked);
+            lowerer.project_local = ob.project_local;
+            lowerer.seed_locals(&ob.locals);
+            let parameters = ob
+                .params
+                .iter()
+                .map(|p| lowerer.lookup_local(*p, Ty::ERROR, ob.span))
+                .collect();
+            let requires = ob
+                .requires
+                .iter()
+                .map(|c| lowerer.lower_clause(c))
+                .collect();
+            let kind = match &ob.kind {
+                typed::RefinementObligationKind::InitMapsTo {
+                    concrete,
+                    abstract_,
+                } => VerificationRefinementObligationKind::InitMapsTo {
+                    concrete: lowerer.lower_expression(concrete),
+                    abstract_: lowerer.lower_expression(abstract_),
+                },
+                typed::RefinementObligationKind::InitEnsures { pred } => {
+                    VerificationRefinementObligationKind::InitEnsures {
+                        predicate: lowerer.lower_expression(pred),
+                    }
+                }
+                typed::RefinementObligationKind::StepMapsTo {
+                    concrete,
+                    abstract_,
+                } => VerificationRefinementObligationKind::StepMapsTo {
+                    concrete: lowerer.lower_expression(concrete),
+                    abstract_: lowerer.lower_expression(abstract_),
+                },
+                typed::RefinementObligationKind::StepEnsures { pred } => {
+                    VerificationRefinementObligationKind::StepEnsures {
+                        predicate: lowerer.lower_expression(pred),
+                    }
+                }
+                typed::RefinementObligationKind::Internal {
+                    state_param,
+                    concrete,
+                    decreases,
+                } => VerificationRefinementObligationKind::Internal {
+                    state_parameter_index: *state_param,
+                    concrete: lowerer.lower_expression(concrete),
+                    decreases: decreases.as_ref().map(|d| lowerer.lower_clause(d)),
+                },
+            };
+            VerificationRefinementObligation {
+                name: ob.name.clone(),
+                span: ob.span,
+                locals: lowerer.locals,
+                parameters,
+                requires,
+                kind,
+            }
+        })
+        .collect();
+
+    VerificationRefinement {
+        name: refinement.name.clone(),
+        module: refinement.module,
+        span: refinement.span,
+        project,
+        obligations,
+    }
+}
+
+fn classify_known_function(checked: &Checked, function_id: FnId) -> Option<KnownOperation> {
+    let info = checked.tables.fn_info(function_id);
+    if let Some((trait_id, method)) = info.impl_of {
+        if let Some(fs_op) = classify_fs_trait_method(checked, trait_id, method) {
+            return Some(KnownOperation::FileSystem(fs_op));
+        }
+    }
+    let module = Some(info.module);
+    let name = info.name.as_str();
+    if checked.list_module == module {
+        return Some(KnownOperation::List(match name {
+            "length" => ListOperation::Length,
+            "isEmpty" => ListOperation::IsEmpty,
+            "get" => ListOperation::Get,
+            "at" => ListOperation::At,
+            "push" => ListOperation::Push,
+            "pushFront" => ListOperation::PushFront,
+            "concat" => ListOperation::Concat,
+            "reverse" => ListOperation::Reverse,
+            "take" => ListOperation::Take,
+            "drop" => ListOperation::Drop,
+            "slice" => ListOperation::Slice,
+            _ => return None,
+        }));
+    }
+    if checked.str_module == module {
+        return Some(KnownOperation::String(match name {
+            "length" => StringOperation::Length,
+            "isEmpty" => StringOperation::IsEmpty,
+            _ => return None,
+        }));
+    }
+    if checked.set_module == module {
+        return Some(KnownOperation::Set(match name {
+            "empty" => SetOperation::Empty,
+            "has" => SetOperation::Has,
+            "insert" => SetOperation::Insert,
+            "remove" => SetOperation::Remove,
+            "union" => SetOperation::Union,
+            "intersect" => SetOperation::Intersect,
+            "difference" => SetOperation::Difference,
+            "length" => SetOperation::Length,
+            "isEmpty" => SetOperation::IsEmpty,
+            _ => return None,
+        }));
+    }
+    if checked.map_module == module {
+        return Some(KnownOperation::Map(match name {
+            "empty" => MapOperation::Empty,
+            "get" => MapOperation::Get,
+            "has" => MapOperation::Has,
+            "insert" => MapOperation::Insert,
+            "remove" => MapOperation::Remove,
+            "length" => MapOperation::Length,
+            "isEmpty" => MapOperation::IsEmpty,
+            _ => return None,
+        }));
+    }
+    if checked.option_module == module {
+        return Some(KnownOperation::Option(match name {
+            "withDefault" => OptionOperation::WithDefault,
+            "isSome" => OptionOperation::IsSome,
+            "isNone" => OptionOperation::IsNone,
+            _ => return None,
+        }));
+    }
+    if checked.result_module == module {
+        return Some(KnownOperation::Result(match name {
+            "isOk" => ResultOperation::IsOk,
+            "isErr" => ResultOperation::IsErr,
+            _ => return None,
+        }));
+    }
+    if checked.path_module == module {
+        return match name {
+            "parent" => Some(KnownOperation::Path(PathOperation::Parent)),
+            _ => None,
+        };
+    }
+    if checked.fs_module == module {
+        return Some(KnownOperation::FileSystem(match name {
+            "writeText" | "writeBytes" | "append" | "remove" | "removeDir" | "makeDir" => {
+                FileSystemOperation::WriteArgument(1)
+            }
+            "writeAtomic" => FileSystemOperation::WriteAtomicArgument(1),
+            "rename" | "copyFile" => FileSystemOperation::WriteArgument(2),
+            "syncFile" => FileSystemOperation::SyncArgument(1),
+            _ => return None,
+        }));
+    }
+    None
+}
+
+fn classify_fs_trait_method(
+    checked: &Checked,
+    trait_id: TraitId,
+    method: MethodId,
+) -> Option<FileSystemOperation> {
+    let trait_info = checked.tables.trait_(trait_id);
+    if checked.fs_module != Some(trait_info.module) || trait_info.name != "FileSystemWrite" {
+        return None;
+    }
+    let method_name = trait_info.methods.get(method).name.as_str();
+    Some(match method_name {
+        "writeText" | "writeBytes" | "append" | "remove" | "removeDir" | "makeDir" => {
+            FileSystemOperation::WriteArgument(1)
+        }
+        "writeAtomic" => FileSystemOperation::WriteAtomicArgument(1),
+        "rename" | "copyFile" => FileSystemOperation::WriteArgument(2),
+        "syncFile" => FileSystemOperation::SyncArgument(1),
+        _ => FileSystemOperation::WriteUnknown,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use buri_diagnostics::diagnostics::{Diagnostics, SourceMap};
+    use buri_semantics::compiler::modules::{Loaded, ModuleData, Modules, Role};
+    use buri_semantics::compiler::semantics::resolve::Checker;
+
+    fn check_source(source: &str) -> Checked {
+        use buri_semantics::compiler::semantics::resolve::Bodies;
+        use buri_semantics::compiler::standard_library;
+        use buri_syntax::parsing::parser::Cache;
+
+        let mut map = SourceMap::new();
+        let mut cache = Cache::new();
+        let mut modules = Modules::default();
+        let mut by_path = HashMap::default();
+        let mut ordered = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
+        for path in standard_library::prelude_modules()
+            .chain(standard_library::eager_modules())
+            .chain(standard_library::MODULES.iter().map(|m| m.path))
+        {
+            if seen.insert(path) {
+                if let Some(m) = standard_library::MODULES.iter().find(|m| m.path == path) {
+                    ordered.push(m);
+                }
+            }
+        }
+        for std_mod in ordered {
+            let file = map.add(
+                std_mod.path,
+                PathBuf::from(std_mod.path),
+                std_mod.source.to_string(),
+            );
+            let (ast, errors) = cache.parse(map.shared_text(file), file, true);
+            assert!(
+                errors.is_empty(),
+                "std parse errors in {}: {:?}",
+                std_mod.path,
+                errors
+            );
+            let role = if standard_library::is_platform_module(std_mod.path) {
+                Role::Platform
+            } else {
+                Role::Std
+            };
+            let id = modules.push(|id| ModuleData {
+                id,
+                path: std_mod.path.to_string(),
+                file,
+                role,
+                ast,
+                pkg: None,
+                disk: None,
+            });
+            by_path.insert(std_mod.path.to_string(), id);
+        }
+
+        let file = map.add("test.buri", PathBuf::from("test.buri"), source.to_string());
+        let (ast, errors) = cache.parse(map.shared_text(file), file, false);
+        assert!(errors.is_empty(), "parse errors: {:?}", errors);
+        let id = modules.push(|id| ModuleData {
+            id,
+            path: "//test/lib.buri".to_string(),
+            file,
+            role: Role::Source,
+            ast,
+            pkg: None,
+            disk: None,
+        });
+        by_path.insert("//test/lib.buri".to_string(), id);
+        let loaded = Loaded {
+            modules,
+            by_path,
+            test_sources: Vec::new(),
+            platform: None,
+            entry: None,
+            generated_rules: Vec::new(),
+            custom: None,
+            refused: Default::default(),
+        };
+        let mut diags = Diagnostics::new();
+        let checked = Checker::new(&loaded, None, &mut diags)
+            .checking(Bodies::In(vec![file]))
+            .run();
+        let file_errors: Vec<_> = diags
+            .items
+            .iter()
+            .filter(|d| d.span.file == file && d.is_error())
+            .collect();
+        assert!(file_errors.is_empty(), "type errors: {file_errors:?}");
+        checked
+    }
+
+    #[test]
+    fn struct_update_lowers_to_anf_lets_and_struct() {
+        let checked = check_source(
+            "struct Triple { a: Int, b: Int, c: Int }
+            fn swap_update(p: Triple, x: Int, y: Int): Triple {
+                Triple { ..p, b: y + 1, a: x + 2 }
+            }",
+        );
+        let program = lower_program(&checked);
+        let func = program
+            .functions
+            .values()
+            .find(|f| f.name == "swap_update")
+            .expect("swap_update lowered");
+        let body = func.body.as_ref().expect("body");
+
+        // Outer Let binds base (`p`), next two Lets bind updated fields, inner body builds `Struct`.
+        let VerificationExpressionKind::Let {
+            value: base_val,
+            body: after_base,
+            ..
+        } = &body.kind
+        else {
+            panic!("expected outer Let for base");
+        };
+        assert!(matches!(
+            base_val.kind,
+            VerificationExpressionKind::Variable(_)
+        ));
+
+        let VerificationExpressionKind::Let {
+            value: first_update,
+            body: after_first,
+            ..
+        } = &after_base.kind
+        else {
+            panic!("expected Let for first update");
+        };
+        assert!(matches!(
+            first_update.kind,
+            VerificationExpressionKind::Primitive {
+                operator: VerificationPrimitiveOperator::Add,
+                ..
+            }
+        ));
+
+        let VerificationExpressionKind::Let {
+            value: second_update,
+            body: struct_expr,
+            ..
+        } = &after_first.kind
+        else {
+            panic!("expected Let for second update");
+        };
+        assert!(matches!(
+            second_update.kind,
+            VerificationExpressionKind::Primitive {
+                operator: VerificationPrimitiveOperator::Add,
+                ..
+            }
+        ));
+        let VerificationExpressionKind::Struct { fields, .. } = &struct_expr.kind else {
+            panic!("expected Struct after ANF Lets");
+        };
+        assert_eq!(fields.len(), 3);
+        assert!(matches!(
+            fields[2].kind,
+            VerificationExpressionKind::Field { .. }
+        ));
+    }
+
+    #[test]
+    fn float_and_primitive_equality_are_distinguished() {
+        let checked = check_source(
+            "fn cmp_int(a: Int, b: Int): Bool { a == b }
+            fn cmp_float(a: Float, b: Float): Bool { a == b }",
+        );
+        let program = lower_program(&checked);
+
+        let cmp_int = program
+            .functions
+            .values()
+            .find(|f| f.name == "cmp_int")
+            .expect("cmp_int");
+        assert!(matches!(
+            cmp_int.body.as_ref().unwrap().kind,
+            VerificationExpressionKind::Primitive {
+                operator: VerificationPrimitiveOperator::StructuralEqual,
+                ..
+            }
+        ));
+
+        let cmp_float = program
+            .functions
+            .values()
+            .find(|f| f.name == "cmp_float")
+            .expect("cmp_float");
+        assert!(matches!(
+            cmp_float.body.as_ref().unwrap().kind,
+            VerificationExpressionKind::Primitive {
+                operator: VerificationPrimitiveOperator::FloatEqual,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn blocks_and_template_holes_flatten_to_let_chains() {
+        let checked = check_source(
+            "fn f(x: Int): Int {
+                let a = x + 1;
+                let b = a + 2;
+                b
+            }",
+        );
+        let program = lower_program(&checked);
+        let func = program.functions.values().find(|f| f.name == "f").unwrap();
+        let VerificationExpressionKind::Let { body: inner, .. } = &func.body.as_ref().unwrap().kind
+        else {
+            panic!("expected outer Let");
+        };
+        assert!(matches!(inner.kind, VerificationExpressionKind::Let { .. }));
+    }
+
+    #[test]
+    fn contracts_share_parameter_variable_ids_with_body() {
+        let checked = check_source(
+            "fn inc(x: Int): Int
+                requires (x >= 0)
+                ensures (return > old(x))
+            {
+                x + 1
+            }",
+        );
+        let program = lower_program(&checked);
+        let func = program
+            .functions
+            .values()
+            .find(|f| f.name == "inc")
+            .unwrap();
+        assert_eq!(func.parameters.len(), 1);
+        assert!(func.return_variable.is_some());
+        assert_eq!(func.requires.len(), 1);
+        assert_eq!(func.ensures.len(), 1);
+
+        let param_var = func.parameters[0];
+        let VerificationExpressionKind::Primitive { arguments, .. } =
+            &func.requires[0].expression.kind
+        else {
+            panic!("expected comparison in requires");
+        };
+        assert!(matches!(
+            arguments[0].kind,
+            VerificationExpressionKind::Variable(v) if v == param_var
+        ));
+    }
+
+    #[test]
+    fn struct_equality_rejects_float_fields() {
+        let checked = check_source(
+            "struct Good { x: Int }
+            struct HasFloat { f: Float }",
+        );
+        let program = lower_program(&checked);
+        let has_float = program
+            .structs
+            .values()
+            .find(|s| s.name == "HasFloat")
+            .expect("HasFloat");
+        assert!(!has_float.has_structural_equality);
+    }
+
+    #[test]
+    fn template_holes_lower_in_left_to_right_order() {
+        let checked = check_source("fn placeholder(): Int { 0 }");
+        let mut lowerer = Lowerer::new(&checked);
+        let hole_a = typed::Expr::new(
+            typed::ExprKind::Int(typed::Magnitude::new(1), false),
+            Ty::UNIT,
+            Span::NONE,
+        );
+        let hole_b = typed::Expr::new(
+            typed::ExprKind::Int(typed::Magnitude::new(2), false),
+            Ty::UNIT,
+            Span::NONE,
+        );
+        let template = typed::Expr::new(
+            typed::ExprKind::Template {
+                parts: vec![
+                    typed::TemplatePart::Hole(hole_a),
+                    typed::TemplatePart::Hole(hole_b),
+                ],
+            },
+            Ty::UNIT,
+            Span::NONE,
+        );
+        let lowered = lowerer.lower_expression(&template);
+        let VerificationExpressionKind::Let {
+            value: first_hole,
+            body: after_first,
+            ..
+        } = &lowered.kind
+        else {
+            panic!("expected Let for first template hole");
+        };
+        assert!(matches!(
+            first_hole.kind,
+            VerificationExpressionKind::Literal(VerificationLiteral::Integer { magnitude: 1, .. })
+        ));
+        let VerificationExpressionKind::Let {
+            value: second_hole,
+            body: result,
+            ..
+        } = &after_first.kind
+        else {
+            panic!("expected Let for second template hole");
+        };
+        assert!(matches!(
+            second_hole.kind,
+            VerificationExpressionKind::Literal(VerificationLiteral::Integer { magnitude: 2, .. })
+        ));
+        assert!(matches!(
+            result.kind,
+            VerificationExpressionKind::Call {
+                callee: VerificationCallee::Opaque {
+                    reason: "string template"
+                },
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn forall_preserves_condition_and_try_stays_explicit() {
+        let checked = check_source(
+            "fn bounded(n: Int): Bool
+                ensures (forall (i: Int) (0 <= i && i < n => i >= 0))
+            {
+                true
+            }
+            fn unwrap_opt(x: Option<Int>): Option<Int> {
+                let v = x?;
+                .Some(v + 1)
+            }",
+        );
+        let program = lower_program(&checked);
+        let bounded = program
+            .functions
+            .values()
+            .find(|f| f.name == "bounded")
+            .expect("bounded");
+        let VerificationExpressionKind::Forall { condition, .. } =
+            &bounded.ensures[0].expression.kind
+        else {
+            panic!("expected Forall in ensures");
+        };
+        assert!(condition.is_some());
+
+        let unwrap_opt = program
+            .functions
+            .values()
+            .find(|f| f.name == "unwrap_opt")
+            .expect("unwrap_opt");
+        let VerificationExpressionKind::Let { value, .. } =
+            &unwrap_opt.body.as_ref().expect("body").kind
+        else {
+            panic!("expected Let");
+        };
+        assert!(matches!(
+            value.kind,
+            VerificationExpressionKind::Try {
+                kind: VerificationTryKind::Option,
+                ..
+            }
+        ));
+    }
+}

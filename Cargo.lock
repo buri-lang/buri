@@ -217,6 +217,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "buri-verify"
+version = "0.3.19"
+dependencies = [
+ "buri-diagnostics",
+ "buri-hash",
+ "buri-semantics",
+ "buri-syntax",
+]
+
+[[package]]
 name = "bytemuck"
 version = "1.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
