@@ -233,6 +233,15 @@ pub fn verify_program(
     }
 
     report
+        .obligations
+        .extend(crate::refinement::verify_refinements(
+            program,
+            &cycles,
+            files,
+            diagnostics,
+        ));
+
+    report
 }
 
 /// Fixed `Term::App` function-symbol tags (well-separated ranges so symbols never collide).

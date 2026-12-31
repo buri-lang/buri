@@ -12,6 +12,7 @@ pub mod domain;
 pub mod ir;
 pub mod lower;
 pub mod on_crash;
+pub mod refinement;
 pub mod report;
 pub mod smt;
 pub mod transitions;
