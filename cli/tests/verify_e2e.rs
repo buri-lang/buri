@@ -1020,33 +1020,15 @@ export fn save<C: Allocator + FileSystemWrite>(ctx: C, file: Path): Result<(), I
         &tamper.buri(&["verify", "--lean", "--force", "//lib/m"]),
     );
 
-    // Find generated verify-lean dir under Buri's cache directory.
-    let cache_root = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .expect("HOME set")
-        .join(".buri")
-        .join("cache");
-    let mut lean_dir: Option<PathBuf> = None;
-    if let Ok(entries) = std::fs::read_dir(&cache_root) {
-        for entry in entries.flatten() {
-            let cand = entry.path().join("verify-lean");
-            if cand.join("Audit.lean").exists() {
-                if let Ok(model) = std::fs::read_to_string(cand.join("BuriModel.lean")) {
-                    if model.contains("buri_inc_ensures_0") {
-                        lean_dir = Some(cand);
-                        break;
-                    }
-                }
-            }
-        }
-    }
-    let lean_dir = lean_dir.expect("expected generated verify-lean directory");
-    let orig_model = std::fs::read_to_string(lean_dir.join("BuriModel.lean")).unwrap();
+    // Generated verify-lean dir sits under `<workspace>/.buri/cache/verify-lean`.
+    let lean_dir = tamper.root.join(".buri").join("cache").join("verify-lean");
+    assert!(
+        lean_dir.join("Audit.lean").exists(),
+        "expected generated verify-lean directory at {}",
+        lean_dir.display()
+    );
 
     // Tamper 1: `sorry` -> `sorryAx` must be rejected by `Audit.lean`.
-    let sorry_model = orig_model.replace("  intros\n", "  sorry\n  -- ");
-    // Construct a minimal tampered BuriModel with a `sorry` proof of a false theorem.
-    let _ = sorry_model;
     std::fs::write(
         lean_dir.join("BuriModel.lean"),
         "namespace BuriModel\ntheorem buri_inc_ensures_0 : False := by sorry\nend BuriModel\n",
