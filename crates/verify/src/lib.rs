@@ -11,4 +11,25 @@ pub mod cycles;
 pub mod domain;
 pub mod ir;
 pub mod lower;
+pub mod report;
 pub mod smt;
+pub mod verifier;
+
+use buri_diagnostics::diagnostics::{Diagnostics, FileId};
+use buri_semantics::compiler::semantics::resolve::Checked;
+
+/// Verify every function and constant in `checked`.
+pub fn verify_all(checked: &Checked, diagnostics: &mut Diagnostics) -> report::VerificationReport {
+    let program = lower::lower_program(checked);
+    verifier::verify_program(&program, checked, None, diagnostics)
+}
+
+/// Verify only functions and constants declared in `files`.
+pub fn verify_files(
+    checked: &Checked,
+    files: &[FileId],
+    diagnostics: &mut Diagnostics,
+) -> report::VerificationReport {
+    let program = lower::lower_program(checked);
+    verifier::verify_program(&program, checked, Some(files), diagnostics)
+}
