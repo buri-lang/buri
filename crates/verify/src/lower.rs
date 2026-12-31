@@ -980,7 +980,14 @@ fn lower_function(checked: &Checked, function_id: FnId) -> VerificationFunction 
                         .iter()
                         .map(|p| lowerer.lookup_local(*p, Ty::ERROR, info.span))
                         .collect();
-                    (params, None, !contracts.ensures.is_empty())
+                    let has_bodyless_contract = match (
+                        !contracts.ensures.is_empty(),
+                        !contracts.on_crash.is_empty(),
+                    ) {
+                        (false, false) => false,
+                        _ => true,
+                    };
+                    (params, None, has_bodyless_contract)
                 }
                 None => (Vec::new(), None, false),
             }
@@ -1050,6 +1057,21 @@ fn lower_function(checked: &Checked, function_id: FnId) -> VerificationFunction 
         lowerer.locals = contract_lowerer.locals;
     }
 
+    let return_type = lower_type(checked, info.ret);
+    let mentions_struct_contract = match needs_verification {
+        true => true,
+        false => {
+            let ret_has = type_mentions_struct_contract(&return_type, checked);
+            match ret_has {
+                true => true,
+                false => lowerer
+                    .locals
+                    .iter()
+                    .any(|l| type_mentions_struct_contract(&l.type_, checked)),
+            }
+        }
+    };
+
     VerificationFunction {
         id: function_id,
         module: info.module,
@@ -1058,7 +1080,7 @@ fn lower_function(checked: &Checked, function_id: FnId) -> VerificationFunction 
         parameters,
         return_variable,
         locals: lowerer.locals,
-        return_type: lower_type(checked, info.ret),
+        return_type,
         body,
         requires,
         ensures,
@@ -1077,7 +1099,43 @@ fn lower_function(checked: &Checked, function_id: FnId) -> VerificationFunction 
             checked.fs_module,
         ]
         .contains(&Some(info.module)),
-        needs_verification,
+        needs_verification: mentions_struct_contract,
+    }
+}
+
+fn type_mentions_struct_contract(ty: &VerificationType, checked: &Checked) -> bool {
+    match ty {
+        VerificationType::Constructed {
+            constructor,
+            type_arguments,
+        } => match checked.struct_invariants.contains_key(constructor) {
+            true => true,
+            false => type_arguments
+                .iter()
+                .any(|a| type_mentions_struct_contract(a, checked)),
+        },
+        VerificationType::Tuple(elements) => elements
+            .iter()
+            .any(|e| type_mentions_struct_contract(e, checked)),
+        VerificationType::Array(elem) => type_mentions_struct_contract(elem, checked),
+        VerificationType::Function {
+            parameters,
+            return_type,
+        } => match parameters
+            .iter()
+            .any(|p| type_mentions_struct_contract(p, checked))
+        {
+            true => true,
+            false => type_mentions_struct_contract(return_type, checked),
+        },
+        VerificationType::Context { type_arguments, .. } => type_arguments
+            .iter()
+            .any(|a| type_mentions_struct_contract(a, checked)),
+        VerificationType::Primitive(_)
+        | VerificationType::Parameter(_)
+        | VerificationType::Unit
+        | VerificationType::SelfType
+        | VerificationType::Unknown => false,
     }
 }
 

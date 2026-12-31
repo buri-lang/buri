@@ -64,8 +64,15 @@ fn has_verification_work(checked: &Checked, files: &[FileId]) -> bool {
         .refinements
         .iter()
         .any(|r| files.contains(&r.span.file));
-    match (any_body, any_contract, any_const, any_ref) {
-        (false, false, false, false) => false,
+    let any_struct_contract = !checked.struct_invariants.is_empty();
+    match (
+        any_body,
+        any_contract,
+        any_const,
+        any_ref,
+        any_struct_contract,
+    ) {
+        (false, false, false, false, false) => false,
         _ => true,
     }
 }

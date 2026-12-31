@@ -322,6 +322,31 @@ export fn mix(x: Pair, y: Pair): Pair {
 }
 "#,
         ),
+        (
+            "post-audit-2-container-wrapped-transition-cycle",
+            r#"export struct Counter {
+    export n: Int,
+    transition (self.n >= old(self.n)),
+}
+export fn infiniteLoop(opt: Option<Counter>): Option<Counter> {
+    infiniteLoop(opt)
+}
+"#,
+        ),
+        (
+            "post-audit-2-container-wrapped-transition-smuggle",
+            r#"export struct Counter {
+    export n: Int,
+    transition (self.n >= old(self.n)),
+}
+export fn smuggleFromOpt(opt: Option<Counter>): [Counter] {
+    match (opt) {
+        .Some(c) => [Counter { n: c.n }],
+        .None => [],
+    }
+}
+"#,
+        ),
     ];
 
     for (label, src) in bad_cases {

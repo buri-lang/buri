@@ -614,10 +614,18 @@ fn emit_prop(
             let width_guard = match variable_type {
                 VerificationType::Primitive(p) => crate::verifier::integer_range(*p)
                     .map(|(lo, hi)| format!("({lo} ≤ {vname} ∧ {vname} ≤ {hi})")),
+                VerificationType::Constructed { constructor, .. } => {
+                    match program.structs.get(constructor) {
+                        Some(s) => match s.invariants.is_empty() {
+                            false => Some(format!("{}_inv {vname}", sanitize_ident(&s.name))),
+                            true => None,
+                        },
+                        None => None,
+                    }
+                }
                 VerificationType::Parameter(_)
                 | VerificationType::Tuple(_)
                 | VerificationType::Array(_)
-                | VerificationType::Constructed { .. }
                 | VerificationType::Function { .. }
                 | VerificationType::Context { .. }
                 | VerificationType::Unit
@@ -779,6 +787,31 @@ mod tests {
         assert!(
             diags.has_errors(),
             "onCrash must fail closed in Lean export"
+        );
+    }
+
+    #[test]
+    fn lean_export_guards_forall_over_invariant_struct() {
+        let checked = crate::lower::tests::check_source_for_tests(
+            "struct Positive {
+                n: Int,
+                invariant (self.n > 0),
+            }
+            fn check(): Int
+                requires (forall (p: Positive) (p.n > 0))
+                ensures (return == 0)
+            {
+                0
+            }",
+        );
+        let program = lower_program(&checked);
+        let mut diags = Diagnostics::new();
+        let exported = export_program(&program, None, &mut diags);
+        assert!(!diags.has_errors(), "unexpected errors: {:?}", diags.items);
+        assert!(
+            exported.model_lean.contains("buri_Positive_inv q_"),
+            "expected struct invariant guard on forall in Lean model:\n{}",
+            exported.model_lean
         );
     }
 }
