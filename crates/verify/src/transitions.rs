@@ -1,0 +1,254 @@
+//! Struct `transition` verification over [`VerificationProgram`].
+//!
+//! Checks that any function returning a `transition`-bearing struct `S`
+//! (directly, or wrapped in `Result`/`Option`/tuples) satisfies `S`'s
+//! `transition` clauses relative to at least one input parameter of type `S`.
+//! Unextractable return containers (e.g. `[S]`, `Fn() -> S`) fail closed.
+
+use buri_semantics::compiler::semantics::types::TyConId;
+
+use crate::cert::{Fact, Term};
+use crate::ir::{VerificationProgram, VerificationType};
+
+/// How to extract a `transition`-bearing struct from a function's return value.
+#[derive(Clone, Debug)]
+pub enum ReturnExtraction {
+    /// Return value directly has type `S`.
+    Direct(TyConId),
+    /// Return value is a tuple containing extractable element(s) at `index`.
+    TupleElement {
+        element_index: usize,
+        inner: Box<ReturnExtraction>,
+    },
+    /// Return value is `Option<Inner>` or `Result<Inner, E>` (payload at variant 0, field 0).
+    SuccessPayload {
+        constructor: TyConId,
+        inner: Box<ReturnExtraction>,
+    },
+}
+
+/// Result of inspecting a function's return type for `transition`-bearing structs.
+#[derive(Clone, Debug, Default)]
+pub struct ReturnTransitionPlan {
+    pub extractions: Vec<ReturnExtraction>,
+    /// Structs with `transition` clauses buried inside unextractable containers
+    /// (lists, closures, user enums) — must fail closed.
+    pub unextractable: Vec<TyConId>,
+}
+
+/// Build the extraction plan for `return_type` against `program`.
+pub fn plan_return_transitions(
+    return_type: &VerificationType,
+    program: &VerificationProgram,
+    option_con: Option<TyConId>,
+    result_con: Option<TyConId>,
+) -> ReturnTransitionPlan {
+    let mut plan = ReturnTransitionPlan::default();
+    collect_return_transitions(
+        return_type,
+        program,
+        option_con,
+        result_con,
+        true,
+        &mut plan,
+    );
+    plan
+}
+
+fn collect_return_transitions(
+    ty: &VerificationType,
+    program: &VerificationProgram,
+    option_con: Option<TyConId>,
+    result_con: Option<TyConId>,
+    extractable: bool,
+    plan: &mut ReturnTransitionPlan,
+) {
+    match ty {
+        VerificationType::Constructed {
+            constructor,
+            type_arguments,
+        } => {
+            if program
+                .structs
+                .get(constructor)
+                .is_some_and(|s| !s.transitions.is_empty())
+            {
+                if extractable {
+                    plan.extractions
+                        .push(ReturnExtraction::Direct(*constructor));
+                } else {
+                    plan.unextractable.push(*constructor);
+                }
+                return;
+            }
+            if extractable && (Some(*constructor) == option_con || Some(*constructor) == result_con)
+            {
+                if let Some(ok_ty) = type_arguments.first() {
+                    let mut inner_plan = ReturnTransitionPlan::default();
+                    collect_return_transitions(
+                        ok_ty,
+                        program,
+                        option_con,
+                        result_con,
+                        true,
+                        &mut inner_plan,
+                    );
+                    for ext in inner_plan.extractions {
+                        plan.extractions.push(ReturnExtraction::SuccessPayload {
+                            constructor: *constructor,
+                            inner: Box::new(ext),
+                        });
+                    }
+                    plan.unextractable.extend(inner_plan.unextractable);
+                }
+                for err_ty in type_arguments.iter().skip(1) {
+                    collect_return_transitions(
+                        err_ty, program, option_con, result_con, false, plan,
+                    );
+                }
+            } else {
+                for arg in type_arguments {
+                    collect_return_transitions(arg, program, option_con, result_con, false, plan);
+                }
+            }
+        }
+        VerificationType::Tuple(elements) => {
+            for (index, elem) in elements.iter().enumerate() {
+                if extractable {
+                    let mut inner_plan = ReturnTransitionPlan::default();
+                    collect_return_transitions(
+                        elem,
+                        program,
+                        option_con,
+                        result_con,
+                        true,
+                        &mut inner_plan,
+                    );
+                    for ext in inner_plan.extractions {
+                        plan.extractions.push(ReturnExtraction::TupleElement {
+                            element_index: index,
+                            inner: Box::new(ext),
+                        });
+                    }
+                    plan.unextractable.extend(inner_plan.unextractable);
+                } else {
+                    collect_return_transitions(elem, program, option_con, result_con, false, plan);
+                }
+            }
+        }
+        VerificationType::Array(elem) => {
+            collect_return_transitions(elem, program, option_con, result_con, false, plan);
+        }
+        VerificationType::Function {
+            parameters,
+            return_type,
+        } => {
+            for p in parameters {
+                collect_return_transitions(p, program, option_con, result_con, false, plan);
+            }
+            collect_return_transitions(return_type, program, option_con, result_con, false, plan);
+        }
+        VerificationType::Context { type_arguments, .. } => {
+            for arg in type_arguments {
+                collect_return_transitions(arg, program, option_con, result_con, false, plan);
+            }
+        }
+        VerificationType::Primitive(_)
+        | VerificationType::Parameter(_)
+        | VerificationType::Unit
+        | VerificationType::SelfType
+        | VerificationType::Unknown => {}
+    }
+}
+
+/// Apply `extraction` to `return_term`, producing `(target_struct, extracted_term, path_guards)`.
+pub fn extract_return_term(
+    extraction: &ReturnExtraction,
+    return_term: &Term,
+    tuple_sym: impl Fn(usize) -> u32 + Copy,
+    enum_sym: impl Fn(TyConId, usize, usize) -> u32 + Copy,
+    tag_sym: u32,
+) -> (TyConId, Term, Vec<Fact>) {
+    match extraction {
+        ReturnExtraction::Direct(con) => (*con, return_term.clone(), Vec::new()),
+        ReturnExtraction::TupleElement {
+            element_index,
+            inner,
+        } => {
+            let elem = Term::App(tuple_sym(*element_index), vec![return_term.clone()]);
+            extract_return_term(inner, &elem, tuple_sym, enum_sym, tag_sym)
+        }
+        ReturnExtraction::SuccessPayload { constructor, inner } => {
+            let tag = Term::App(tag_sym, vec![return_term.clone()]);
+            let payload = Term::App(enum_sym(*constructor, 0, 0), vec![return_term.clone()]);
+            let (con, term, mut guards) =
+                extract_return_term(inner, &payload, tuple_sym, enum_sym, tag_sym);
+            guards.push(Fact::Eq(tag, Term::Const(0)));
+            (con, term, guards)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use buri_diagnostics::diagnostics::Diagnostics;
+
+    use crate::lower::lower_program;
+    use crate::verifier::verify_program;
+
+    fn verify_source(source: &str) -> Diagnostics {
+        let checked = crate::lower::tests::check_source_for_tests(source);
+        let program = lower_program(&checked);
+        let mut diags = Diagnostics::new();
+        let _ = verify_program(&program, &checked, None, &mut diags);
+        diags
+    }
+
+    #[test]
+    fn monotone_transition_passes_and_decrement_fails() {
+        let ok = verify_source(
+            "struct Counter {
+                n: Int,
+                invariant (self.n >= 0 && self.n < 1000),
+                transition (self.n >= old(self.n)),
+            }
+            fn step(c: Counter): Counter
+                requires (c.n < 999)
+            {
+                Counter { n: c.n + 1 }
+            }",
+        );
+        assert!(!ok.has_errors(), "unexpected errors: {:?}", ok.items);
+
+        let bad = verify_source(
+            "struct Counter {
+                n: Int,
+                invariant (self.n >= 0),
+                transition (self.n >= old(self.n)),
+            }
+            fn regress(c: Counter): Counter
+                requires (c.n > 0)
+            {
+                Counter { n: c.n - 1 }
+            }",
+        );
+        assert!(bad.has_errors(), "expected transition violation to fail");
+    }
+
+    #[test]
+    fn unextractable_list_return_of_transition_struct_fails_closed() {
+        let bad = verify_source(
+            "struct Counter {
+                n: Int,
+                transition (self.n >= old(self.n)),
+            }
+            fn smuggle(c: Counter): [Counter] {
+                [Counter { n: 0 }]
+            }",
+        );
+        assert!(
+            bad.has_errors(),
+            "returning transition-bearing struct inside [T] must fail closed"
+        );
+    }
+}

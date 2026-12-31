@@ -145,6 +145,22 @@ pub fn verify_program(
     diagnostics: &mut Diagnostics,
 ) -> VerificationReport {
     let cycles = CycleAnalysis::analyze(program, checked);
+    let option_con = checked.option_module.and_then(|m| {
+        checked
+            .tables
+            .tycons
+            .entries()
+            .find(|(_, t)| t.module == m && t.name == "Option")
+            .map(|(id, _)| id)
+    });
+    let result_con = checked.result_module.and_then(|m| {
+        checked
+            .tables
+            .tycons
+            .entries()
+            .find(|(_, t)| t.module == m && t.name == "Result")
+            .map(|(id, _)| id)
+    });
     let mut report = VerificationReport::default();
 
     for err in &cycles.errors {
@@ -177,7 +193,14 @@ pub fn verify_program(
                 continue;
             }
         }
-        let mut verifier = FunctionVerifier::new(program, &cycles, Some(function_id), &func.name);
+        let mut verifier = FunctionVerifier::new(
+            program,
+            &cycles,
+            Some(function_id),
+            &func.name,
+            option_con,
+            result_con,
+        );
         verifier.verify_function(func, diagnostics);
         report.obligations.extend(verifier.obligations);
     }
@@ -191,7 +214,14 @@ pub fn verify_program(
                 continue;
             }
         }
-        let mut verifier = FunctionVerifier::new(program, &cycles, None, &constant.name);
+        let mut verifier = FunctionVerifier::new(
+            program,
+            &cycles,
+            None,
+            &constant.name,
+            option_con,
+            result_con,
+        );
         verifier.verify_constant(const_id, constant, diagnostics);
         report.obligations.extend(verifier.obligations);
     }
@@ -236,6 +266,8 @@ struct FunctionVerifier<'a> {
     cycles: &'a CycleAnalysis,
     current_function: Option<FnId>,
     item_name: String,
+    option_con: Option<TyConId>,
+    result_con: Option<TyConId>,
     next_symbol: u32,
     term_names: HashMap<Term, String>,
     obligations: Vec<ObligationRecord>,
@@ -248,12 +280,16 @@ impl<'a> FunctionVerifier<'a> {
         cycles: &'a CycleAnalysis,
         current_function: Option<FnId>,
         item_name: &str,
+        option_con: Option<TyConId>,
+        result_con: Option<TyConId>,
     ) -> FunctionVerifier<'a> {
         FunctionVerifier {
             program,
             cycles,
             current_function,
             item_name: item_name.to_string(),
+            option_con,
+            result_con,
             next_symbol: 1,
             term_names: HashMap::new(),
             obligations: Vec::new(),
@@ -369,7 +405,32 @@ impl<'a> FunctionVerifier<'a> {
             );
         }
 
-        // Verify `ensures` on every normal return path.
+        // Verify `ensures` and struct `transition` clauses on every normal return path.
+        let transition_plan = crate::transitions::plan_return_transitions(
+            &func.return_type,
+            self.program,
+            self.option_con,
+            self.result_con,
+        );
+        for unextractable_con in &transition_plan.unextractable {
+            let sname = self
+                .program
+                .structs
+                .get(unextractable_con)
+                .map(|s| s.name.as_str())
+                .unwrap_or("struct");
+            self.record_fail(
+                diagnostics,
+                func.span,
+                &format!(
+                    "function `{}` returns transition-bearing struct `{sname}` inside an unextractable container",
+                    func.name
+                ),
+                None,
+                None,
+            );
+        }
+
         for (mut path_state, return_term) in results.paths {
             self.assume_type_invariants(&mut path_state.solver, &return_term, &func.return_type);
             let post_env = match func.return_variable {
@@ -380,6 +441,86 @@ impl<'a> FunctionVerifier<'a> {
             for ens in &func.ensures {
                 let label = format!("postcondition (`ensures`) of `{}`", func.name);
                 self.prove_clause(&path_state.solver, ens, post_scope, &label, diagnostics);
+            }
+            for extraction in &transition_plan.extractions {
+                self.check_return_transition(
+                    &path_state.solver,
+                    extraction,
+                    &return_term,
+                    func,
+                    &entry_env,
+                    diagnostics,
+                );
+            }
+        }
+    }
+
+    fn check_return_transition(
+        &mut self,
+        solver: &State,
+        extraction: &crate::transitions::ReturnExtraction,
+        return_term: &Term,
+        func: &VerificationFunction,
+        entry_env: &Environment,
+        diagnostics: &mut Diagnostics,
+    ) {
+        let (target_con, extracted_term, guards) = crate::transitions::extract_return_term(
+            extraction,
+            return_term,
+            tuple_symbol,
+            enum_symbol,
+            SYMBOL_TAG,
+        );
+        let Some(struct_info) = self.program.structs.get(&target_con) else {
+            return;
+        };
+        let Some(self_var) = struct_info.self_variable else {
+            return;
+        };
+        // Collect all input parameters of type `target_con`.
+        let matching_params: Vec<Term> = func
+            .parameters
+            .iter()
+            .filter_map(|&param_var| {
+                let local = func.locals.iter().find(|l| l.id == param_var)?;
+                if matches!(local.type_, VerificationType::Constructed { constructor, .. } if constructor == target_con) {
+                    entry_env.get(param_var).cloned()
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if matching_params.is_empty() {
+            // Constructors (no input `S`) are checked by `invariant`, not `transition`.
+            return;
+        }
+        let mut guarded_solver = solver.clone();
+        for g in guards {
+            guarded_solver.assume(g);
+        }
+        if guarded_solver.is_contradictory() {
+            return;
+        }
+        // Existential across matching input parameters: at least one input `old(self)`
+        // must satisfy all `transition` clauses for `extracted_term`.
+        for clause in &struct_info.transitions {
+            let satisfied = matching_params.iter().any(|old_term| {
+                let old_env = Environment::default().with(self_var, old_term.clone());
+                let cur_env = Environment::default().with(self_var, extracted_term.clone());
+                let scope = EvaluationScope::new(&cur_env, Some(&old_env));
+                self.prove_predicate(&guarded_solver, &clause.expression, scope)
+            });
+            let label = format!("transition of `{}` in `{}`", struct_info.name, func.name);
+            if satisfied {
+                self.record_pass(&label, clause.name.as_deref(), clause.span);
+            } else {
+                self.record_fail(
+                    diagnostics,
+                    clause.span,
+                    &label,
+                    clause.name.as_deref(),
+                    None,
+                );
             }
         }
     }

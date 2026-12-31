@@ -13,6 +13,7 @@ pub mod ir;
 pub mod lower;
 pub mod report;
 pub mod smt;
+pub mod transitions;
 pub mod verifier;
 
 use buri_diagnostics::diagnostics::{Diagnostics, FileId};
