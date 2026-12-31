@@ -88,6 +88,7 @@ pub fn verify_refinements(
             refinement,
             next_sym: 1,
             records: Vec::new(),
+            invariant_failures: Vec::new(),
         };
         checker.verify_all(diagnostics);
         records.extend(checker.records);
@@ -107,6 +108,7 @@ struct RefinementChecker<'a> {
     refinement: &'a VerificationRefinement,
     next_sym: u32,
     records: Vec<ObligationRecord>,
+    invariant_failures: Vec<(Span, String)>,
 }
 
 impl<'a> RefinementChecker<'a> {
@@ -127,6 +129,7 @@ impl<'a> RefinementChecker<'a> {
         obligation: &VerificationRefinementObligation,
         diagnostics: &mut Diagnostics,
     ) {
+        self.invariant_failures.clear();
         let mut state = RefState {
             solver: State::new(),
             env: HashMap::new(),
@@ -227,17 +230,21 @@ impl<'a> RefinementChecker<'a> {
                         break;
                     }
                 }
-                if all_ok {
-                    self.record_pass(&label, obligation.span);
-                } else {
-                    self.record_fail(diagnostics, obligation.span, &label);
+                let inv_failed = self.emit_invariant_failures(diagnostics, &label);
+                match (all_ok, inv_failed) {
+                    (true, false) => self.record_pass(&label, obligation.span),
+                    (false, false) => self.record_fail(diagnostics, obligation.span, &label),
+                    (_, true) => {}
                 }
             }
             VerificationRefinementObligationKind::InitEnsures { predicate }
             | VerificationRefinementObligationKind::StepEnsures { predicate } => {
-                match self.prove_bool(&state, predicate) {
-                    true => self.record_pass(&label, obligation.span),
-                    false => self.record_fail(diagnostics, obligation.span, &label),
+                let ok = self.prove_bool(&state, predicate);
+                let inv_failed = self.emit_invariant_failures(diagnostics, &label);
+                match (ok, inv_failed) {
+                    (true, false) => self.record_pass(&label, obligation.span),
+                    (false, false) => self.record_fail(diagnostics, obligation.span, &label),
+                    (_, true) => {}
                 }
             }
             VerificationRefinementObligationKind::Internal {
@@ -386,9 +393,11 @@ impl<'a> RefinementChecker<'a> {
                         false => break,
                     }
                 }
-                match all_ok {
-                    true => self.record_pass(&label, obligation.span),
-                    false => self.record_fail(diagnostics, obligation.span, &label),
+                let inv_failed = self.emit_invariant_failures(diagnostics, &label);
+                match (all_ok, inv_failed) {
+                    (true, false) => self.record_pass(&label, obligation.span),
+                    (false, false) => self.record_fail(diagnostics, obligation.span, &label),
+                    (_, true) => {}
                 }
             }
         }
@@ -646,6 +655,39 @@ impl<'a> RefinementChecker<'a> {
                             RefValue::Tuple(_) => {}
                         }
                     }
+                    match self.program.structs.get(constructor) {
+                        Some(st_info) => match st_info.self_variable {
+                            Some(self_var) => {
+                                let mut inv_st = st.clone();
+                                inv_st
+                                    .env
+                                    .insert(self_var, RefValue::Scalar(s_term.clone()));
+                                for inv in &st_info.invariants {
+                                    match self.prove_bool(&inv_st, &inv.expression) {
+                                        true => {
+                                            let _ = self.assume_bool(
+                                                &mut inv_st,
+                                                &inv.expression,
+                                                true,
+                                            );
+                                            st.solver = inv_st.solver.clone();
+                                        }
+                                        false => {
+                                            self.invariant_failures.push((
+                                                expr.span,
+                                                format!(
+                                                    "struct `{}` invariant violated during construction",
+                                                    st_info.name
+                                                ),
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                            None => {}
+                        },
+                        None => {}
+                    }
                     out.push((st, RefValue::Scalar(s_term)));
                 }
                 (out, trunc)
@@ -878,12 +920,49 @@ impl<'a> RefinementChecker<'a> {
                 }
                 (out, trunc)
             }
+            VerificationExpressionKind::Match { scrutinee, arms } => {
+                let (scrut_paths, mut trunc) = self.eval_expr(scrutinee, state, inlining, depth);
+                let mut out = Vec::new();
+                for (st, scrut_val) in scrut_paths {
+                    for arm in arms {
+                        let mut arm_st = st.clone();
+                        self.assume_pattern(&mut arm_st, &arm.pattern, &scrut_val);
+                        self.bind_pattern(&mut arm_st, &arm.pattern, &scrut_val);
+                        match &arm.guard {
+                            Some(guard) => {
+                                let _ = self.assume_bool(&mut arm_st, guard, true);
+                            }
+                            None => {}
+                        }
+                        match arm_st.solver.is_contradictory() {
+                            true => continue,
+                            false => {}
+                        }
+                        let (b_paths, b_trunc) = self.eval_expr(&arm.body, arm_st, inlining, depth);
+                        trunc |= b_trunc;
+                        for p in b_paths {
+                            match out.len() < MAX_REFINEMENT_PATHS {
+                                true => out.push(p),
+                                false => trunc = true,
+                            }
+                        }
+                    }
+                }
+                (out, trunc)
+            }
+            VerificationExpressionKind::Enum { fields, .. } => {
+                let (arg_paths, trunc) = self.eval_expr_list(fields, state, inlining, depth);
+                let mut out = Vec::new();
+                for (mut st, _) in arg_paths {
+                    let v = self.fresh_value_for_type(Some(&expr.type_), &mut st.solver);
+                    out.push((st, v));
+                }
+                (out, trunc)
+            }
             VerificationExpressionKind::Constant(_)
-            | VerificationExpressionKind::Match { .. }
             | VerificationExpressionKind::And { .. }
             | VerificationExpressionKind::Or { .. }
             | VerificationExpressionKind::Try { .. }
-            | VerificationExpressionKind::Enum { .. }
             | VerificationExpressionKind::Index { .. }
             | VerificationExpressionKind::FunctionReference { .. }
             | VerificationExpressionKind::Lambda { .. }
@@ -1153,8 +1232,19 @@ impl<'a> RefinementChecker<'a> {
                     None => false,
                 }
             }
+            VerificationExpressionKind::Variable(var) => {
+                match state.env.get(var).and_then(RefValue::as_scalar) {
+                    Some(t) => {
+                        let _ = match truth {
+                            true => state.solver.assume(Fact::BoolTrue(t.clone())),
+                            false => state.solver.assume(Fact::BoolFalse(t.clone())),
+                        };
+                        true
+                    }
+                    None => false,
+                }
+            }
             VerificationExpressionKind::Literal(_)
-            | VerificationExpressionKind::Variable(_)
             | VerificationExpressionKind::Constant(_)
             | VerificationExpressionKind::Let { .. }
             | VerificationExpressionKind::If { .. }
@@ -1241,8 +1331,13 @@ impl<'a> RefinementChecker<'a> {
                 };
                 state.solver.prove(&fact).is_some()
             }
+            VerificationExpressionKind::Variable(var) => {
+                match state.env.get(var).and_then(RefValue::as_scalar) {
+                    Some(t) => state.solver.prove(&Fact::BoolTrue(t.clone())).is_some(),
+                    None => false,
+                }
+            }
             VerificationExpressionKind::Literal(_)
-            | VerificationExpressionKind::Variable(_)
             | VerificationExpressionKind::Constant(_)
             | VerificationExpressionKind::Let { .. }
             | VerificationExpressionKind::If { .. }
@@ -1283,6 +1378,94 @@ impl<'a> RefinementChecker<'a> {
                 sequences_equal(solver, &na, &nb)
             }
             _ => false,
+        }
+    }
+
+    fn assume_pattern(
+        &mut self,
+        state: &mut RefState,
+        pattern: &VerificationPattern,
+        value: &RefValue,
+    ) {
+        match (&pattern.kind, value.as_scalar()) {
+            (VerificationPatternKind::Literal(lit), Some(sv)) => match lit {
+                VerificationLiteral::Boolean(true) => {
+                    state.solver.assume(Fact::BoolTrue(sv.clone()));
+                }
+                VerificationLiteral::Boolean(false) => {
+                    state.solver.assume(Fact::BoolFalse(sv.clone()));
+                }
+                VerificationLiteral::Integer {
+                    magnitude,
+                    negative,
+                    ..
+                } => {
+                    let signed = match *negative {
+                        true => -(*magnitude as i128),
+                        false => *magnitude as i128,
+                    };
+                    state
+                        .solver
+                        .assume(Fact::Eq(sv.clone(), Term::Const(signed)));
+                }
+                VerificationLiteral::Character(c) => {
+                    state
+                        .solver
+                        .assume(Fact::Eq(sv.clone(), Term::Const(*c as i128)));
+                }
+                VerificationLiteral::Unit
+                | VerificationLiteral::Float(_)
+                | VerificationLiteral::String(_) => {}
+            },
+            (VerificationPatternKind::Bind { subpattern, .. }, _) => match subpattern {
+                Some(sub) => self.assume_pattern(state, sub, value),
+                None => {}
+            },
+            (
+                VerificationPatternKind::Wildcard
+                | VerificationPatternKind::Tuple(_)
+                | VerificationPatternKind::Struct { .. }
+                | VerificationPatternKind::Variant { .. }
+                | VerificationPatternKind::Array { .. }
+                | VerificationPatternKind::Or(_)
+                | VerificationPatternKind::Unsupported { .. }
+                | VerificationPatternKind::Literal(_),
+                _,
+            ) => {}
+        }
+    }
+
+    fn emit_invariant_failures(&mut self, diagnostics: &mut Diagnostics, label: &str) -> bool {
+        match self.invariant_failures.is_empty() {
+            true => false,
+            false => {
+                let failures = std::mem::take(&mut self.invariant_failures);
+                let mut seen: HashSet<(Span, String)> = HashSet::new();
+                for (span, reason) in failures {
+                    match seen.insert((span, reason.clone())) {
+                        true => {
+                            let msg = format!("{label}: {reason}");
+                            diagnostics.push(
+                                Diagnostic::error(span, msg.clone())
+                                    .with_code("verification-failed"),
+                            );
+                            self.records.push(ObligationRecord {
+                                item: self.refinement.name.clone(),
+                                kind: "invariant",
+                                label: msg,
+                                engine: "builtin",
+                                status: ObligationStatus::Refuted,
+                                executability: Executability::ProofOnly,
+                                span,
+                                counterexample: None,
+                                assumptions: Vec::new(),
+                            });
+                        }
+                        false => {}
+                    }
+                }
+                true
+            }
         }
     }
 
@@ -1466,5 +1649,115 @@ refinement BadInternalRef {
             bad_internal.has_errors(),
             "internal step that changes abstract state must be rejected"
         );
+    }
+
+    #[test]
+    fn refinement_checks_struct_construction_invariants_across_all_sites() {
+        // Positive controls: init, step, nested record, update, match arms, and helper return.
+        let (ok_diags, _) = crate::verifier::verify_source_for_tests(
+            r#"export struct Positive {
+    export n: Int,
+    invariant (self.n > 0),
+}
+export struct Wrapper {
+    export inner: Positive,
+}
+export fn makeGood(): Positive {
+    Positive { n: 1 }
+}
+export fn stepGood(p: Positive): Positive
+    requires (p.n < 1000)
+{
+    Positive { ..p, n: p.n + 1 }
+}
+refinement GoodRef {
+    project(x: Positive): Int { x.n }
+    init direct(): Positive { n: 1 } => 1;
+    init viaHelper(): makeGood() => 1;
+    init viaMatch(flag: Bool): match (flag) { true => Positive { n: 1 }, false => Positive { n: 2 } }
+        => if (flag) { 1 } else { 2 };
+    step inc(p: Positive) requires (p.n < 1000): stepGood(p) => p.n + 1;
+}
+refinement GoodNested {
+    project(w: Wrapper): Int { w.inner.n }
+    init nested(): Wrapper { inner: Positive { n: 5 } } => 5;
+}
+"#,
+        );
+        assert!(
+            !ok_diags.has_errors(),
+            "valid refinement constructions must pass: {:?}",
+            ok_diags.items
+        );
+
+        // Negative controls: every construction site violating `Positive`'s invariant must fail
+        // with the invariant reason and construction span preserved.
+        let negative_cases: &[(&str, &str)] = &[
+            (
+                "init-direct",
+                r#"export struct Positive { export n: Int, invariant (self.n > 0), }
+refinement Example {
+    project(x: Positive): Int { x.n }
+    init check(): Positive { n: -1 } => -1;
+}"#,
+            ),
+            (
+                "step-result",
+                r#"export struct Positive { export n: Int, invariant (self.n > 0), }
+refinement Example {
+    project(x: Positive): Int { x.n }
+    step bad(p: Positive): Positive { n: 0 } => 0;
+}"#,
+            ),
+            (
+                "nested-record",
+                r#"export struct Positive { export n: Int, invariant (self.n > 0), }
+export struct Wrapper { export inner: Positive, }
+refinement Example {
+    project(w: Wrapper): Int { w.inner.n }
+    init bad(): Wrapper { inner: Positive { n: -1 } } => -1;
+}"#,
+            ),
+            (
+                "struct-update",
+                r#"export struct Positive { export n: Int, invariant (self.n > 0), }
+refinement Example {
+    project(x: Positive): Int { x.n }
+    step badUpdate(p: Positive): Positive { ..p, n: -2 } => -2;
+}"#,
+            ),
+            (
+                "match-arm",
+                r#"export struct Positive { export n: Int, invariant (self.n > 0), }
+refinement Example {
+    project(x: Positive): Int { x.n }
+    init badMatch(flag: Bool): match (flag) { true => Positive { n: 1 }, false => Positive { n: -1 } }
+        => if (flag) { 1 } else { -1 };
+}"#,
+            ),
+            (
+                "helper-return",
+                r#"export struct Positive { export n: Int, invariant (self.n > 0), }
+export fn makeBad(): Positive { Positive { n: -1 } }
+refinement Example {
+    project(x: Positive): Int { x.n }
+    init badHelper(): makeBad() => -1;
+}"#,
+            ),
+        ];
+
+        for (label, src) in negative_cases {
+            let (diags, _) = crate::verifier::verify_source_for_tests(src);
+            assert!(
+                diags.has_errors(),
+                "negative refinement invariant case `{label}` must be rejected"
+            );
+            assert!(
+                diags.items.iter().any(|d| d.message.contains("invariant")
+                    && d.span != buri_diagnostics::diagnostics::Span::NONE),
+                "case `{label}` must preserve invariant reason and span, got: {:?}",
+                diags.items
+            );
+        }
     }
 }

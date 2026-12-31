@@ -418,6 +418,51 @@ export fn mk(): Pos { Pos { n: 2 } }
 
 #[test]
 fn verify_refinement_on_crash_transitions_and_cycles() {
+    // 0. Astra Blocker #2 repro: refinement init must reject struct invariant violations.
+    let ref_inv_bad = Scratch::new("refinement-init-invariant-bad");
+    ref_inv_bad.write("probe/BUILD.buri", "library { sources: [] }\n");
+    ref_inv_bad.write(
+        "probe/lib.buri",
+        r#"export struct Positive {
+    n: Int,
+    invariant (self.n > 0),
+}
+refinement Example {
+    project(x: Positive): Int { x.n }
+    init check(): Positive { n: -1 } => -1;
+}
+"#,
+    );
+    let bad_out = ref_inv_bad.buri(&["verify", "--force", "--json", "//probe"]);
+    assert!(
+        !bad_out.status.success(),
+        "refinement init violating struct invariant must fail"
+    );
+    let bad_json = String::from_utf8_lossy(&bad_out.stdout);
+    assert!(
+        bad_json.contains("\"status\":\"refuted\"") && bad_json.contains("invariant"),
+        "expected refuted invariant obligation in JSON, got:\n{bad_json}"
+    );
+
+    let ref_inv_ok = Scratch::new("refinement-init-invariant-ok");
+    ref_inv_ok.write("probe/BUILD.buri", "library { sources: [] }\n");
+    ref_inv_ok.write(
+        "probe/lib.buri",
+        r#"export struct Positive {
+    n: Int,
+    invariant (self.n > 0),
+}
+refinement Example {
+    project(x: Positive): Int { x.n }
+    init check(): Positive { n: 1 } => 1;
+}
+"#,
+    );
+    assert_verify_ok(
+        "refinement-init-invariant-ok",
+        &ref_inv_ok.buri(&["verify", "--force", "--json", "//probe"]),
+    );
+
     // 1. Refinement: init, step, internal, stutter, list sequence projection, if/match, helper calls.
     let s = Scratch::new("refinement-full");
     s.write("lib/m/BUILD.buri", "library {}\n");
