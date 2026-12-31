@@ -397,10 +397,7 @@ impl<'c> Loops<'c> {
                 self.invariant(body, *agg)
             }
             Some(ir::Inst::Binary { op, lhs, rhs, .. }) => {
-                !op.may_abort()
-                    && !matches!(op, ir::BinOp::DivUnchecked | ir::BinOp::RemUnchecked)
-                    && self.invariant(body, *lhs)
-                    && self.invariant(body, *rhs)
+                !op.may_abort() && self.invariant(body, *lhs) && self.invariant(body, *rhs)
             }
             Some(_) => false,
         }
@@ -496,8 +493,7 @@ impl<'c> Loops<'c> {
                 ..
             } => true,
             ir::Inst::Binary {
-                op:
-                    ir::BinOp::Div | ir::BinOp::Rem | ir::BinOp::DivUnchecked | ir::BinOp::RemUnchecked,
+                op: ir::BinOp::Div | ir::BinOp::Rem,
                 rhs,
                 ..
             } => safe_divisor(rhs),

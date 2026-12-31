@@ -32,14 +32,12 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum TargetKind {
     Test,
-    Verify,
 }
 
 impl TargetKind {
     fn as_str(self) -> &'static str {
         match self {
             TargetKind::Test => "test",
-            TargetKind::Verify => "verify",
         }
     }
 }
@@ -420,16 +418,14 @@ fn invoke_buri(
         .arg("--error-format=json")
         .arg("--force");
 
-    if kind == TargetKind::Test {
-        match flags.mode {
-            BuildMode::Release => {
-                cmd.arg("--release");
-            }
-            BuildMode::Debug => {}
+    match flags.mode {
+        BuildMode::Release => {
+            cmd.arg("--release");
         }
-        if let Some(output) = &flags.output {
-            cmd.arg(format!("--output={output}"));
-        }
+        BuildMode::Debug => {}
+    }
+    if let Some(output) = &flags.output {
+        cmd.arg(format!("--output={output}"));
     }
 
     for target in targets {
@@ -579,7 +575,6 @@ fn classify_run(
         ),
         (None, _) => match spec.kind {
             TargetKind::Test => classify_test_failure(spec, res, &diags),
-            TargetKind::Verify => classify_verify_failure(spec, res, &diags),
         },
     }
 }
@@ -653,101 +648,11 @@ fn classify_test_failure(
     (MutationStatus::UnrelatedFailure, None, None, Some(detail))
 }
 
-fn classify_verify_failure(
-    spec: &MutationSpec,
-    res: &RunResult,
-    diags: &[JsonDiag],
-) -> (
-    MutationStatus,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-) {
-    // Non-verification compiler errors (parse/type errors) are invalid edits, never detected.
-    if let Some(non_verify_err) =
-        diags
-            .iter()
-            .find(|d| match (d.severity.as_str(), d.code.as_deref()) {
-                ("error", Some("verification-failed")) => false,
-                ("error", _) => true,
-                _ => false,
-            })
-    {
-        let code = non_verify_err.code.as_deref().unwrap_or("compile-error");
-        return (
-            MutationStatus::InvalidEdit,
-            None,
-            None,
-            Some(format!("[{code}] {}", non_verify_err.message)),
-        );
-    }
-
-    let verify_failures: Vec<&JsonDiag> = diags
-        .iter()
-        .filter(|d| d.code.as_deref() == Some("verification-failed"))
-        .collect();
-
-    for diag in &verify_failures {
-        if matches_expected_verify(diag, &spec.expected) {
-            return (
-                MutationStatus::Detected,
-                Some(diag.message.clone()),
-                Some(format_verify_evidence(diag)),
-                None,
-            );
-        }
-    }
-
-    let detail = match verify_failures.as_slice() {
-        [] => summarize_failure(res),
-        _ => {
-            let msgs: Vec<&str> = verify_failures.iter().map(|d| d.message.as_str()).collect();
-            format!(
-                "failed on unexpected proof obligation(s): {} (expected: {})",
-                msgs.join("; "),
-                spec.expected.join(", ")
-            )
-        }
-    };
-
-    (MutationStatus::UnrelatedFailure, None, None, Some(detail))
-}
-
 fn matches_expected_test(failure: &TestFailure, expected: &[String]) -> bool {
     let header = format!("{}  {}  \"{}\"", failure.label, failure.file, failure.name);
     expected
         .iter()
         .any(|pat| failure.name.contains(pat) || header.contains(pat))
-}
-
-fn matches_expected_verify(diag: &JsonDiag, expected: &[String]) -> bool {
-    expected.iter().any(|pat| {
-        diag.message.contains(pat)
-            || diag
-                .location_text
-                .as_deref()
-                .is_some_and(|t| t.contains(pat))
-            || diag.notes.iter().any(|n| n.contains(pat))
-    })
-}
-
-fn format_verify_evidence(diag: &JsonDiag) -> String {
-    let mut lines = Vec::new();
-    lines.push(diag.message.clone());
-    lines.extend(
-        diag.location_file
-            .as_ref()
-            .zip(diag.location_line)
-            .map(|(file, line)| format!("--> {file}:{line}")),
-    );
-    match diag.location_text.as_deref().map(str::trim) {
-        Some("") | None => {}
-        Some(trimmed) => lines.push(trimmed.to_string()),
-    }
-    for note in &diag.notes {
-        lines.push(format!("note: {note}"));
-    }
-    lines.join("\n")
 }
 
 type PendingFailure = (String, String, String, Vec<String>);
@@ -924,13 +829,12 @@ fn parse_manifest(text: &str, cli_targets: &[String]) -> Result<Manifest, String
         let kind = match item.get("kind") {
             None | Some(Value::Null) => TargetKind::Test,
             Some(Value::Str(s)) if s == "test" => TargetKind::Test,
-            Some(Value::Str(s)) if s == "verify" => TargetKind::Verify,
             Some(Value::Str(other)) => {
                 return Err(format!(
-                    "{ctx}.kind `{other}` is unsupported; expected `test` or `verify`"
+                    "{ctx}.kind `{other}` is unsupported; expected `test`"
                 ));
             }
-            _ => return Err(format!("{ctx}.kind must be `test` or `verify`")),
+            _ => return Err(format!("{ctx}.kind must be `test`")),
         };
 
         let item_targets = parse_optional_targets(item.get("target"), item.get("targets"))?;
@@ -1428,46 +1332,5 @@ FAIL //lib/counter  test/counter.buri  \"range invariant\"
         let (status, prop, _, _) = classify_run(&spec, &syntax_err);
         assert_eq!(status, MutationStatus::InvalidEdit);
         assert!(prop.is_none());
-    }
-
-    #[test]
-    fn verify_distinguishes_expected_obligation_vs_unrelated_vs_syntax_error() {
-        let spec = sample_spec(TargetKind::Verify, "postcondition (`ensures`) of `inc`");
-
-        let detected = RunResult {
-            exit_code: Some(1),
-            signal: None,
-            timed_out: false,
-            stdout: String::new(),
-            stderr: r#"{"severity":"error","code":"verification-failed","message":"could not prove postcondition (`ensures`) of `inc`","location":{"file":"lib/counter/lib.buri","line":5,"text":"    ensures (return <= max)"},"notes":["known bounds at this site: return <= max + 1"]}"#.to_string(),
-            elapsed_ms: 15,
-        };
-        let (status, prop, ev, _) = classify_run(&spec, &detected);
-        assert_eq!(status, MutationStatus::Detected);
-        assert!(prop.as_deref().is_some_and(|p| p.contains("postcondition")));
-        assert!(ev.as_deref().is_some_and(|e| e.contains("known bounds")));
-
-        let unrelated = RunResult {
-            exit_code: Some(1),
-            signal: None,
-            timed_out: false,
-            stdout: String::new(),
-            stderr: r#"{"severity":"error","code":"verification-failed","message":"could not prove invariant of struct `Other`"}"#.to_string(),
-            elapsed_ms: 15,
-        };
-        let (status, _, _, _) = classify_run(&spec, &unrelated);
-        assert_eq!(status, MutationStatus::UnrelatedFailure);
-
-        let syntax = RunResult {
-            exit_code: Some(1),
-            signal: None,
-            timed_out: false,
-            stdout: String::new(),
-            stderr: r#"{"severity":"error","code":"type-mismatch","message":"expected Int"}"#
-                .to_string(),
-            elapsed_ms: 15,
-        };
-        let (status, _, _, _) = classify_run(&spec, &syntax);
-        assert_eq!(status, MutationStatus::InvalidEdit);
     }
 }

@@ -7152,13 +7152,7 @@ fn is_barrier(i: &ir::Inst) -> bool {
             use crate::compiler::semantics::types::Prim;
             matches!(prim, Prim::Str | Prim::Template)
                 || matches!(prim, Prim::I128 | Prim::U128)
-                    && matches!(
-                        op,
-                        ir::BinOp::Div
-                            | ir::BinOp::Rem
-                            | ir::BinOp::DivUnchecked
-                            | ir::BinOp::RemUnchecked
-                    )
+                    && matches!(op, ir::BinOp::Div | ir::BinOp::Rem)
         }
         ir::Inst::Call { .. }
         | ir::Inst::Parallel(_)
