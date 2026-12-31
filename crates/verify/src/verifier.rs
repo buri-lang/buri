@@ -2483,6 +2483,26 @@ impl<'a> FunctionVerifier<'a> {
                 .current
                 .get(*var)
                 .is_some_and(|t| solver.prove(&Fact::BoolTrue(t.clone())).is_some()),
+            VerificationExpressionKind::Field { .. } => self
+                .expr_to_term(expr, scope)
+                .is_some_and(|t| solver.prove(&Fact::BoolTrue(t)).is_some()),
+            VerificationExpressionKind::Call {
+                callee:
+                    VerificationCallee::Trait {
+                        structural_equality: true,
+                        ..
+                    },
+                arguments,
+            } => match arguments.as_slice() {
+                [lhs_e, rhs_e] => match (
+                    self.expr_to_term(lhs_e, scope),
+                    self.expr_to_term(rhs_e, scope),
+                ) {
+                    (Some(lhs), Some(rhs)) => solver.prove(&Fact::Eq(lhs, rhs)).is_some(),
+                    _ => false,
+                },
+                _ => false,
+            },
             VerificationExpressionKind::Literal(_)
             | VerificationExpressionKind::Constant(_)
             | VerificationExpressionKind::Let { .. }
@@ -2490,7 +2510,6 @@ impl<'a> FunctionVerifier<'a> {
             | VerificationExpressionKind::Try { .. }
             | VerificationExpressionKind::Unary { .. }
             | VerificationExpressionKind::Struct { .. }
-            | VerificationExpressionKind::Field { .. }
             | VerificationExpressionKind::Enum { .. }
             | VerificationExpressionKind::Tuple(_)
             | VerificationExpressionKind::TupleIndex { .. }
@@ -2548,6 +2567,26 @@ impl<'a> FunctionVerifier<'a> {
                 .current
                 .get(*var)
                 .is_some_and(|t| solver.prove(&Fact::BoolFalse(t.clone())).is_some()),
+            VerificationExpressionKind::Field { .. } => self
+                .expr_to_term(expr, scope)
+                .is_some_and(|t| solver.prove(&Fact::BoolFalse(t)).is_some()),
+            VerificationExpressionKind::Call {
+                callee:
+                    VerificationCallee::Trait {
+                        structural_equality: true,
+                        ..
+                    },
+                arguments,
+            } => match arguments.as_slice() {
+                [lhs_e, rhs_e] => match (
+                    self.expr_to_term(lhs_e, scope),
+                    self.expr_to_term(rhs_e, scope),
+                ) {
+                    (Some(lhs), Some(rhs)) => solver.prove(&Fact::Ne(lhs, rhs)).is_some(),
+                    _ => false,
+                },
+                _ => false,
+            },
             VerificationExpressionKind::Literal(_)
             | VerificationExpressionKind::Constant(_)
             | VerificationExpressionKind::Let { .. }
@@ -2558,7 +2597,6 @@ impl<'a> FunctionVerifier<'a> {
             | VerificationExpressionKind::Try { .. }
             | VerificationExpressionKind::Unary { .. }
             | VerificationExpressionKind::Struct { .. }
-            | VerificationExpressionKind::Field { .. }
             | VerificationExpressionKind::Enum { .. }
             | VerificationExpressionKind::Tuple(_)
             | VerificationExpressionKind::TupleIndex { .. }
@@ -2667,6 +2705,47 @@ impl<'a> FunctionVerifier<'a> {
                 }
                 None => false,
             },
+            VerificationExpressionKind::Field { .. } => match self.expr_to_term(expr, scope) {
+                Some(term) => {
+                    match truth {
+                        true => {
+                            solver.assume(Fact::BoolTrue(term));
+                        }
+                        false => {
+                            solver.assume(Fact::BoolFalse(term));
+                        }
+                    }
+                    true
+                }
+                None => false,
+            },
+            VerificationExpressionKind::Call {
+                callee:
+                    VerificationCallee::Trait {
+                        structural_equality: true,
+                        ..
+                    },
+                arguments,
+            } => match arguments.as_slice() {
+                [lhs_e, rhs_e] => match (
+                    self.expr_to_term(lhs_e, scope),
+                    self.expr_to_term(rhs_e, scope),
+                ) {
+                    (Some(lhs), Some(rhs)) => {
+                        match truth {
+                            true => {
+                                solver.assume(Fact::Eq(lhs, rhs));
+                            }
+                            false => {
+                                solver.assume(Fact::Ne(lhs, rhs));
+                            }
+                        }
+                        true
+                    }
+                    _ => false,
+                },
+                _ => false,
+            },
             VerificationExpressionKind::Literal(_)
             | VerificationExpressionKind::Constant(_)
             | VerificationExpressionKind::Let { .. }
@@ -2675,7 +2754,6 @@ impl<'a> FunctionVerifier<'a> {
             | VerificationExpressionKind::Try { .. }
             | VerificationExpressionKind::Unary { .. }
             | VerificationExpressionKind::Struct { .. }
-            | VerificationExpressionKind::Field { .. }
             | VerificationExpressionKind::Enum { .. }
             | VerificationExpressionKind::Tuple(_)
             | VerificationExpressionKind::TupleIndex { .. }
@@ -3293,5 +3371,49 @@ mod tests {
             }",
         );
         assert!(bad.has_errors(), "negated forall must NOT prove false");
+    }
+
+    #[test]
+    fn projection_preserves_option_field_equality_and_bool_field_gates() {
+        // Astra `projection` repro: identity preserves Option<Int> field equality and
+        // boolean struct field gates behave identically to scalar booleans.
+        let (ok, _) = verify_source(
+            r#"export struct State {
+    stopped: Bool,
+    vote: Option<Int>,
+}
+export fn identity(s: State): State
+    ensures (return.vote == s.vote)
+    ensures (return.stopped == s.stopped)
+{ s }
+export fn canRun(s: State): Bool
+    ensures (return == false || !s.stopped)
+{ if (s.stopped) { false } else { true } }
+export fn scalar(stopped: Bool): Bool
+    ensures (return == false || !stopped)
+{ if (stopped) { false } else { true } }
+"#,
+        );
+        assert!(
+            !ok.has_errors(),
+            "projection repro must pass: {:?}",
+            ok.items
+        );
+
+        // Negative control: flipped boolean gate must still fail.
+        let (bad_gate, _) = verify_source(
+            r#"export struct State {
+    stopped: Bool,
+    vote: Option<Int>,
+}
+export fn brokenRun(s: State): Bool
+    ensures (return == false || !s.stopped)
+{ if (s.stopped) { true } else { false } }
+"#,
+        );
+        assert!(
+            bad_gate.has_errors(),
+            "broken boolean field gate must be rejected"
+        );
     }
 }
