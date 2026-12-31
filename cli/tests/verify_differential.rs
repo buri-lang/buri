@@ -87,9 +87,12 @@ impl Rng {
 }
 
 struct GeneratedCase {
+    family: &'static str,
     name: String,
     fn_def: String,
-    /// Runtime check body called from `main` with `xs: [Int]` of boundary + random inputs.
+    /// Optional extra verification-only declarations (e.g., `refinement` blocks).
+    verify_extra: String,
+    /// Runtime check body called from `main` with `vals: [Int]` of boundary + random inputs.
     harness_call: String,
 }
 
@@ -157,8 +160,10 @@ fn generate_cases(rng: &mut Rng) -> Vec<GeneratedCase> {
 "#
         );
         cases.push(GeneratedCase {
+            family: "arith",
             name,
             fn_def,
+            verify_extra: String::new(),
             harness_call,
         });
     }
@@ -208,13 +213,15 @@ fn generate_cases(rng: &mut Rng) -> Vec<GeneratedCase> {
 "#
         );
         cases.push(GeneratedCase {
+            family: "inv",
             name,
             fn_def,
+            verify_extra: String::new(),
             harness_call,
         });
     }
 
-    // Family C: Struct `transition` (direct and Option-wrapped).
+    // Family C: Direct struct `transition`.
     let reqs_c = [
         "m.v >= -1000 && m.v <= 1000 && d >= 0 && d <= 1000",
         "m.v >= -1000 && m.v <= 1000 && d >= -1000 && d <= 1000",
@@ -252,8 +259,296 @@ fn generate_cases(rng: &mut Rng) -> Vec<GeneratedCase> {
 "#
         );
         cases.push(GeneratedCase {
+            family: "trans",
             name,
             fn_def,
+            verify_extra: String::new(),
+            harness_call,
+        });
+    }
+
+    // Family D: Container-wrapped `transition` (`Option<Mono>`, `Result<Mono, Str>`, `(Mono, Int)`).
+    let reqs_d = [
+        "m.v >= -1000 && m.v <= 1000 && d >= 0 && d <= 1000",
+        "m.v >= -1000 && m.v <= 1000 && d >= -1000 && d <= 1000",
+        "true",
+    ];
+    let container_specs: [(&str, &str, &str); 6] = [
+        (
+            "Option<Mono>",
+            "if (d >= 0) { .Some(Mono { v: m.v + d }) } else { .None }",
+            "match (ret) { .Some(r) => r.v >= a, .None => true }",
+        ),
+        (
+            "Option<Mono>",
+            ".Some(Mono { v: m.v - d })",
+            "match (ret) { .Some(r) => r.v >= a, .None => true }",
+        ),
+        (
+            "Result<Mono, Str>",
+            "if (d >= 0) { .Ok(Mono { v: m.v + d }) } else { .Err(\"neg\") }",
+            "match (ret) { .Ok(r) => r.v >= a, .Err(_) => true }",
+        ),
+        (
+            "Result<Mono, Str>",
+            ".Ok(Mono { v: m.v - d })",
+            "match (ret) { .Ok(r) => r.v >= a, .Err(_) => true }",
+        ),
+        ("(Mono, Int)", "(Mono { v: m.v + d }, d)", "ret.0.v >= a"),
+        ("(Mono, Int)", "(Mono { v: m.v - d }, d)", "ret.0.v >= a"),
+    ];
+    for i in 0..16 {
+        let req = *rng.pick(&reqs_d);
+        let (ret_ty, body, check_expr) = *rng.pick(&container_specs);
+        let name = format!("container_{i}");
+        let req_rt = req.replace("m.v", "a");
+        let fn_def = format!(
+            "export fn {name}(m: Mono, d: Int): {ret_ty}\n    requires ({req})\n{{\n    {body}\n}}\n"
+        );
+        let harness_call = format!(
+            r#"fn check_{name}(vals: [Int]): Result<(), Str> {{
+    let ok = vals.fold(fn(acc, a) => {{
+        if (!acc) {{ false }} else {{
+            vals.fold(fn(acc2, d) => {{
+                if (!acc2) {{ false }} else if ({req_rt}) {{
+                    let ret = {name}(Mono {{ v: a }}, d);
+                    {check_expr}
+                }} else {{
+                    true
+                }}
+            }}, true)
+        }}
+    }}, true);
+    if (ok) {{ .Ok(()) }} else {{ .Err("{name}") }}
+}}
+"#
+        );
+        cases.push(GeneratedCase {
+            family: "container",
+            name,
+            fn_def,
+            verify_extra: String::new(),
+            harness_call,
+        });
+    }
+
+    // Family E: Measured recursion (`recurses` / `terminates`) + interprocedural helper calls.
+    let rec_specs: [(&str, &str, &str, &str, &str); 6] = [
+        (
+            "0 <= n && n <= 20",
+            "n decreases",
+            "n == 0",
+            "if (n == 0) { 0 } else { {name}(n - 1) }",
+            "ret == 0",
+        ),
+        (
+            "0 <= n && n <= 20",
+            "n decreases",
+            "n <= 1",
+            "if (n <= 1) { n } else { {name}(n - 2) }",
+            "ret >= 0 && ret <= 1",
+        ),
+        (
+            "0 <= n && n <= 20",
+            "n decreases",
+            "n == 0",
+            "if (n == 0) { 0 } else { let _ = helper_inc(n); {name}(n - 1) }",
+            "ret == 0",
+        ),
+        (
+            "n <= 20",
+            "n decreases",
+            "n == 0",
+            "if (n == 0) { 0 } else { {name}(n - 1) }",
+            "ret == 0",
+        ),
+        (
+            "0 <= n && n <= 20",
+            "n decreases",
+            "n == 0",
+            "if (n == 0) { 0 } else { {name}(n) }",
+            "ret == 0",
+        ),
+        (
+            "0 <= n && n <= 20",
+            "n decreases",
+            "n == 0",
+            "if (n == 0) { helper_inc(0) } else { {name}(n - 1) }",
+            "ret == 1",
+        ),
+    ];
+    for i in 0..12 {
+        let (req, rec_clause, term_clause, body_tmpl, ens_rt) = *rng.pick(&rec_specs);
+        let name = format!("rec_{i}");
+        let body = body_tmpl.replace("{name}", &name);
+        let fn_def = format!(
+            "export fn {name}(n: Int): Int\n    requires ({req})\n    recurses ({rec_clause})\n    terminates ({term_clause})\n{{\n    {body}\n}}\n"
+        );
+        let harness_call = format!(
+            r#"fn check_{name}(vals: [Int]): Result<(), Str> {{
+    let ok = vals.fold(fn(acc, n) => {{
+        if (!acc) {{ false }} else if ({req} && n >= -5 && n <= 20) {{
+            let ret = {name}(n);
+            {ens_rt}
+        }} else {{
+            true
+        }}
+    }}, true);
+    if (ok) {{ .Ok(()) }} else {{ .Err("{name}") }}
+}}
+"#
+        );
+        cases.push(GeneratedCase {
+            family: "rec",
+            name,
+            fn_def,
+            verify_extra: String::new(),
+            harness_call,
+        });
+    }
+
+    // Family F: `refinement` (`project`, `init`, `step`, `internal`) checked against runtime execution.
+    let ref_specs: [(&str, &str, &str, &str, &str); 4] = [
+        (
+            "s.count >= 0 && s.count < 1000 && k >= 0 && k < 1000",
+            "Stack { count: s.count + k, tag: s.tag }",
+            "s.count + k",
+            "s.count + k",
+            "Stack { count: s.count, tag: if (s.tag == 0) { 1 } else { 0 } }",
+        ),
+        (
+            "s.count >= 0 && s.count < 1000 && k >= 0 && k < 1000",
+            "Stack { count: s.count + k, tag: s.tag }",
+            "s.count + k + 1",
+            "s.count + k + 1",
+            "Stack { count: s.count, tag: s.tag }",
+        ),
+        (
+            "s.count >= 0 && s.count < 1000 && k >= 0 && k <= s.count",
+            "Stack { count: s.count - k, tag: s.tag }",
+            "s.count - k",
+            "s.count - k",
+            "Stack { count: s.count, tag: if (s.tag == 0) { 1 } else { 0 } }",
+        ),
+        (
+            "s.count >= 0 && s.count < 1000 && k >= 0 && k < 1000",
+            "Stack { count: s.count + k, tag: s.tag }",
+            "s.count + k",
+            "s.count + k",
+            "Stack { count: s.count + 1, tag: s.tag }",
+        ),
+    ];
+    for i in 0..12 {
+        let (req, step_body, spec_expr, rt_spec, internal_body) = *rng.pick(&ref_specs);
+        let name = format!("ref_{i}");
+        let req_rt = req.replace("s.count", "a");
+        let rt_spec_check = rt_spec.replace("s.count", "a");
+        let fn_def = format!(
+            r#"export fn {name}_init(): Stack {{
+    Stack {{ count: 0, tag: 0 }}
+}}
+
+export fn {name}_step(s: Stack, k: Int): Stack
+    requires ({req})
+{{
+    {step_body}
+}}
+
+export fn {name}_flip(s: Stack): Stack {{
+    {internal_body}
+}}
+"#
+        );
+        let verify_extra = format!(
+            r#"refinement {name}_ref {{
+    project(s: Stack): Int {{ s.count }}
+    init empty(): {name}_init() => 0;
+    step advance(s: Stack, k: Int) requires ({req}): {name}_step(s, k) => {spec_expr};
+    internal toggle(s: Stack): {name}_flip(s);
+}}
+"#
+        );
+        let harness_call = format!(
+            r#"fn check_{name}(vals: [Int]): Result<(), Str> {{
+    let init_ok = {name}_init().count == 0;
+    let ok = vals.fold(fn(acc, a) => {{
+        if (!acc) {{ false }} else {{
+            let s = Stack {{ count: a, tag: 0 }};
+            let flip_ok = {name}_flip(s).count == s.count;
+            if (!flip_ok) {{ false }} else {{
+                vals.fold(fn(acc2, k) => {{
+                    if (!acc2) {{ false }} else if ({req_rt}) {{
+                        let next = {name}_step(s, k);
+                        next.count == ({rt_spec_check})
+                    }} else {{
+                        true
+                    }}
+                }}, true)
+            }}
+        }}
+    }}, init_ok);
+    if (ok) {{ .Ok(()) }} else {{ .Err("{name}") }}
+}}
+"#
+        );
+        cases.push(GeneratedCase {
+            family: "refinement",
+            name,
+            fn_def,
+            verify_extra,
+            harness_call,
+        });
+    }
+
+    // Family G: List `.at(...)` bounds & indexing.
+    let list_specs: [(&str, &str, &str, &str); 6] = [
+        ("0 <= i && i < xs.length()", "true", "xs.at(i)", "true"),
+        (
+            "0 <= i && i + 1 < xs.length()",
+            "true",
+            "xs.at(i + 1)",
+            "true",
+        ),
+        ("xs.length() > 0", "true", "xs.at(xs.length() - 1)", "true"),
+        (
+            "true",
+            "true",
+            "if (0 <= i && i < xs.length()) { xs.at(i) } else { 0 }",
+            "true",
+        ),
+        ("0 <= i && i <= xs.length()", "true", "xs.at(i)", "true"),
+        ("true", "true", "xs.at(i)", "true"),
+    ];
+    for i in 0..12 {
+        let (req, ens_clause, body, ens_rt) = *rng.pick(&list_specs);
+        let name = format!("list_{i}");
+        let fn_def = format!(
+            "export fn {name}(xs: [Int], i: Int): Int\n    requires ({req})\n    ensures ({ens_clause})\n{{\n    {body}\n}}\n"
+        );
+        let harness_call = format!(
+            r#"fn check_{name}(vals: [Int]): Result<(), Str> {{
+    let samples = [[], [42], [-10, 0, 10], [1, 2, 3, 4, 5]];
+    let ok = samples.fold(fn(acc, xs) => {{
+        if (!acc) {{ false }} else {{
+            vals.fold(fn(acc2, i) => {{
+                if (!acc2) {{ false }} else if ({req}) {{
+                    let _ret = {name}(xs, i);
+                    {ens_rt}
+                }} else {{
+                    true
+                }}
+            }}, true)
+        }}
+    }}, true);
+    if (ok) {{ .Ok(()) }} else {{ .Err("{name}") }}
+}}
+"#
+        );
+        cases.push(GeneratedCase {
+            family: "list",
+            name,
+            fn_def,
+            verify_extra: String::new(),
             harness_call,
         });
     }
@@ -275,6 +570,18 @@ export struct Mono {
     export v: Int,
     transition (self.v >= old(self.v)),
 }
+
+export struct Stack {
+    export count: Int,
+    export tag: Int,
+}
+
+export fn helper_inc(x: Int): Int
+    requires (0 <= x && x <= 1000)
+    ensures (return == old(x) + 1)
+{
+    x + 1
+}
 "#;
 
     // 1. Run `buri verify --force` on each generated program independently.
@@ -283,16 +590,34 @@ export struct Mono {
 
     let mut verified_cases: Vec<&GeneratedCase> = Vec::new();
     for case in &cases {
-        verifier_scratch.write("lib/m/lib.buri", &format!("{preamble}\n{}", case.fn_def));
+        verifier_scratch.write(
+            "lib/m/lib.buri",
+            &format!("{preamble}\n{}\n{}", case.fn_def, case.verify_extra),
+        );
         let out = verifier_scratch.buri(&["verify", "--force", "//lib/m"]);
         if out.status.success() {
             verified_cases.push(case);
         }
     }
 
+    for family in [
+        "arith",
+        "inv",
+        "trans",
+        "container",
+        "rec",
+        "refinement",
+        "list",
+    ] {
+        let count = verified_cases.iter().filter(|c| c.family == family).count();
+        assert!(
+            count >= 1,
+            "differential generator should produce at least 1 verified case in family `{family}` (got 0)"
+        );
+    }
     assert!(
-        verified_cases.len() >= 10,
-        "differential generator should produce at least 10 verified cases (got {} of {})",
+        verified_cases.len() >= 25,
+        "differential generator should produce at least 25 verified cases (got {} of {})",
         verified_cases.len(),
         cases.len()
     );
@@ -319,8 +644,10 @@ export struct Mono {
         -1,
         2,
         -2,
+        5,
         7,
         -7,
+        20,
         100,
         -100,
         1000,
