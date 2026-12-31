@@ -250,14 +250,42 @@ export fn useMapSet<C: Allocator>(ctx: C, m: Map<Int, Int>, st: Set<Int>): Bool
     m.has(1) || st.has(1)
 }
 
+export trait PureCheck {
+    fn ok(self): Bool;
+}
+
+export fn pureTraitInContract<T: PureCheck>(x: T, n: Int): Int
+    requires (x.ok())
+    ensures (boundedRec(0) == 0)
+{
+    let old = fn(v: Int): Int => v;
+    let invarians = old(n);
+    let refinemexx = invarians;
+    let unreachaxxx = refinemexx;
+    unreachaxxx
+}
+
+export struct FieldNamedTransition {
+    export transition: Int,
+}
+
 export struct Pos {
     export x: Int,
     invariant (self.x > 0),
 }
+derive Equal for Pos;
 
 export struct Table {
     export items: Map<Int, Pos>,
 }
+
+export struct PlainTable {
+    export items: Map<Int, Int>,
+    export count: Int,
+}
+
+export fn mkTable(t: Table): Table { t }
+export fn mkPlainTable(t: PlainTable): PlainTable { t }
 
 export struct FlagsWithInv {
     export a: Bool,
@@ -287,6 +315,12 @@ refinement PosRef<C: Allocator> {
         requires (p.x > 0)
         decreases (p.x): p;
     internal stayNoDec(ctx: C, p: Pos): p;
+}
+
+refinement NoProj<C: Allocator> {
+    init z(ctx: C): Pos { x: 1 } => 1;
+    step s(ctx: C, p: Pos): (p, 1, 2) => (1, 1, 2);
+    internal noState(ctx: C): Pos { x: 1 };
 }
 "#,
     );
@@ -392,7 +426,8 @@ export fn f(n: Int): Int
         ),
         (
             "invariant-derive-from-json",
-            r#"export struct S {
+            r#"from "core/json" import { FromJson };
+export struct S {
     export x: Int,
     invariant (self.x > 0),
 }
@@ -407,6 +442,79 @@ derive FromJson for S;
     invariant (self.a || !self.b),
 }
 derive Flags for Mode;
+"#,
+        ),
+        (
+            "dup-decreases-and-recurses",
+            r#"export fn f(n: Int): Int
+    decreases (n)
+    decreases (n)
+{ if (n <= 0) { 0 } else { f(n - 1) } }
+"#,
+        ),
+        (
+            "error-ty-recurses",
+            r#"export fn f(n: Int): Int
+    recurses (unknownVar decreases)
+    terminates (n <= 0)
+{ if (n <= 0) { 0 } else { f(n - 1) } }
+"#,
+        ),
+        (
+            "ghost-alloc-with-extra-effect",
+            r#"from "platform/effect" import { Allocator, Stdout };
+fn both<C: Allocator + Stdout>(ctx: C, x: Int): Bool { let _ = ctx; x >= 0 }
+export fn f(x: Int): Int
+    requires (both(x))
+{ x }
+"#,
+        ),
+        (
+            "transitive-non-terminating-in-contract",
+            r#"fn infLoop(n: Int): Int { infLoop(n) }
+fn wrapper(n: Int): Int { infLoop(n) }
+export fn f(n: Int): Int
+    ensures (wrapper(n) == 0)
+{ 0 }
+"#,
+        ),
+        (
+            "unpaired-recurses-in-contract",
+            r#"fn halfRec(n: Int): Int
+    recurses (n decreases)
+{ if (n <= 0) { 0 } else { halfRec(n - 1) } }
+export fn f(n: Int): Int
+    ensures (halfRec(n) == 0)
+{ 0 }
+"#,
+        ),
+        (
+            "non-structural-recursion-shapes",
+            r#"fn helper(n: Int): Int { n }
+fn badTree(xs: [Int], n: Int): Int {
+    let local = n;
+    let a = match (n + 1) { _ => 0 };
+    let b = match (local) { _ => 0 };
+    let c = match (xs) { [..rest] => rest.length(), [] => 0 };
+    let d = match (xs) { all => all.length() };
+    helper(a + b + c + d) + badTree(xs, n)
+}
+export fn f(xs: [Int], n: Int): Int
+    ensures (badTree(xs, n) == 0)
+{ 0 }
+"#,
+        ),
+        (
+            "parser-edge-recovery",
+            r#"export fn badRecovery(x: Int): Int
+    unknownClause (x >= 0)
+{
+    let _ = (refinement);
+    x
+}
+export struct Unclosed {
+    export a: Int,
+export fn nextFn(): Int { 0 }
 "#,
         ),
     ];
@@ -437,9 +545,13 @@ fn runtime_invariant_guards_and_boundary_crossings() {
         "cmd/app/main.buri",
         r#"from "native" import { NativeHost };
 
+struct InnerBox {
+    x: Int,
+}
+
 export struct Pos {
     export x: Int,
-    invariant (self.x > 0),
+    invariant (InnerBox { x: self.x }.x > 0),
 }
 
 export enum MaybePos {
@@ -449,14 +561,27 @@ export enum MaybePos {
 
 struct InternalProof {
     n: Int,
-    invariant (forall (i: Int) (i >= 0 && i < self.n => i >= 0)),
+    invariant (forall (i: Int) (0 <= i && i < self.n => i >= 0)),
+}
+
+fn takeInternalProof(p: InternalProof): Int {
+    p.n
 }
 
 fn internalProofFn(n: Int): Int
-    requires (forall (i: Int) (i >= 0 && i < n => i >= 0))
+    requires (forall (i: Int) (0 <= i && i < n => i >= 0))
 {
     let p = InternalProof { n: n };
-    p.n
+    takeInternalProof(p)
+}
+
+fn arrayRestInContract(xs: [Int]): Int
+    requires (match (xs) {
+        [h, ..rest] => h >= 0 && rest.length() >= 0,
+        [] => true,
+    })
+{
+    xs.length()
 }
 
 fn useGuards(a: Pos, b: Pos, pair: (Int, Pos), m: MaybePos): Int {
@@ -480,6 +605,7 @@ export fn main(host: NativeHost): Result<(), Str> {
     let p = Pos { x: 1 };
     let r = useGuards(p, p, (0, p), .Full(p));
     let _ = internalProofFn(2);
+    let _ = arrayRestInContract([1, 2, 3]);
     let _ = sumRest([1, 2, 3]);
     if (r == 3) { .Ok(()) } else { .Err("bad") }
 }
@@ -529,6 +655,16 @@ export fn main(host: NativeHost): Result<(), Str> {
     export x: Int,
     invariant (self.x > 0),
 }
+
+export struct Wrap {
+    export p: Pos,
+    export n: Int,
+}
+
+export enum MaybePos {
+    Empty,
+    Full(Pos),
+}
 "#,
     );
     js.write(
@@ -540,14 +676,14 @@ export fn main(host: NativeHost): Result<(), Str> {
         name: "api"
         backend: JS
         js: "api.mjs"
-        handlers: ["entry", "takeList"]
+        handlers: ["entry", "takeList", "takeStrs", "takeWrap", "takePair", "takeMaybe"]
     }
 }
 "#,
     );
     js.write(
         "platform/api/platform.buri",
-        r#"from "//lib/types" import { Pos };
+        r#"from "//lib/types" import { Pos, Wrap, MaybePos };
 export trait PosSource {
     fn makePos(self): Pos;
 }
@@ -560,13 +696,17 @@ export struct ApiHost {
 }
 export fn entry(host: ApiHost, p: Pos): Int;
 export fn takeList(xs: [Int]): [Int];
+export fn takeStrs(xs: [Str]): [Str];
+export fn takeWrap(w: Wrap): Int;
+export fn takePair(pair: (Int, Pos)): Int;
+export fn takeMaybe(m: Option<Pos>): Int;
 "#,
     );
     js.write(
         "platform/api/api.mjs",
-        r#"import { entry, takeList } from "buri:program";
+        r#"import { entry, takeList, takeStrs, takeWrap, takePair, takeMaybe } from "buri:program";
 export const ApiPos = { makePos: (_self) => ({ x: 1n }) };
-export default { entry, takeList };
+export default { entry, takeList, takeStrs, takeWrap, takePair, takeMaybe };
 "#,
     );
     js.write(
@@ -579,10 +719,14 @@ export default { entry, takeList };
     );
     js.write(
         "cmd/app/main.buri",
-        r#"from "//lib/types" import { Pos };
+        r#"from "//lib/types" import { Pos, Wrap, MaybePos };
 from "//platform/api" import { ApiHost, PosSource };
 export fn entry(host: ApiHost, p: Pos): Int { let q = host.src.makePos(); p.x + q.x }
 export fn takeList(xs: [Int]): [Int] { xs }
+export fn takeStrs(xs: [Str]): [Str] { xs }
+export fn takeWrap(w: Wrap): Int { w.p.x + w.n }
+export fn takePair(pair: (Int, Pos)): Int { let (a, p) = pair; a + p.x }
+export fn takeMaybe(m: Option<Pos>): Int { match (m) { .None => 0, .Some(p) => p.x } }
 "#,
     );
     let out = js.buri(&["build", "//cmd/app"]);
@@ -685,4 +829,25 @@ export struct ProofInv {
         let out = b.buri(&["build", "//cmd/app"]);
         assert_fails(label, &out);
     }
+
+    // Two identical libraries with contracts/invariants/refinements exercise `flat::Tree` retagging.
+    let dup = Scratch::new("retag-extras");
+    let identical_src = r#"export struct Boxed {
+    export x: Int,
+    invariant (self.x >= 0),
+}
+export fn id(b: Boxed): Boxed
+    requires (b.x >= 0)
+{ b }
+refinement R {
+    project(b: Boxed): Int { b.x }
+    init z(): Boxed { x: 0 } => 0;
+}
+"#;
+    dup.write("lib/a/BUILD.buri", "library {}\n");
+    dup.write("lib/a/lib.buri", identical_src);
+    dup.write("lib/b/BUILD.buri", "library {}\n");
+    dup.write("lib/b/lib.buri", identical_src);
+    let out = dup.buri(&["build", "//lib/..."]);
+    assert_ok("retag-extras", &out);
 }
