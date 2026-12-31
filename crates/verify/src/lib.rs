@@ -6,5 +6,8 @@
 //! [`lower::lower_program`], which acts as the single fail-closed gate from
 //! checked typed syntax.
 
+pub mod cert;
+pub mod domain;
 pub mod ir;
 pub mod lower;
+pub mod smt;
