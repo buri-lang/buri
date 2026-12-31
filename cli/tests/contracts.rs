@@ -266,7 +266,7 @@ export fn pureTraitInContract<T: PureCheck>(x: T, n: Int): Int
 }
 
 export struct FieldNamedTransition {
-    export transition: Int,
+    transition: Int,
 }
 
 export struct Pos {
@@ -284,8 +284,9 @@ export struct PlainTable {
     export count: Int,
 }
 
-export fn mkTable(t: Table): Table { t }
-export fn mkPlainTable(t: PlainTable): PlainTable { t }
+export fn mkTable(m: Map<Int, Pos>): Table { Table { items: m } }
+export fn mkPlainTable(m: Map<Int, Int>): PlainTable { PlainTable { items: m, count: 0 } }
+export fn mkPos(): Pos { Pos { x: 1 } }
 
 export struct FlagsWithInv {
     export a: Bool,
@@ -315,6 +316,7 @@ refinement PosRef<C: Allocator> {
         requires (p.x > 0)
         decreases (p.x): p;
     internal stayNoDec(ctx: C, p: Pos): p;
+    step tripleStep(ctx: C, p: Pos): (p, 1, 2) => (p.x, 1, 2);
 }
 
 refinement NoProj<C: Allocator> {
@@ -436,7 +438,8 @@ derive FromJson for S;
         ),
         (
             "invariant-derive-flags",
-            r#"export struct Mode {
+            r#"from "core/flags" import { Flags };
+export struct Mode {
     export a: Bool,
     export b: Bool,
     invariant (self.a || !self.b),
@@ -490,17 +493,20 @@ export fn f(n: Int): Int
         ),
         (
             "non-structural-recursion-shapes",
-            r#"fn helper(n: Int): Int { n }
-fn badTree(xs: [Int], n: Int): Int {
-    let local = n;
-    let a = match (n + 1) { _ => 0 };
-    let b = match (local) { _ => 0 };
-    let c = match (xs) { [..rest] => rest.length(), [] => 0 };
-    let d = match (xs) { all => all.length() };
-    helper(a + b + c + d) + badTree(xs, n)
+            r#"export enum Tree {
+    Leaf(Int),
+    Node(Tree, Tree),
 }
-export fn f(xs: [Int], n: Int): Int
-    ensures (badTree(xs, n) == 0)
+fn helper(n: Int): Int { n }
+fn badTree(t: Tree): Int {
+    let a = helper(1);
+    match (t) {
+        .Leaf(v) => v + a,
+        .Node(l, r) => badTree(t) + helper(0) + match (l) { _ => 0 } + match (r) { _ => 0 },
+    }
+}
+export fn f(t: Tree): Int
+    ensures (badTree(t) == 0)
 { 0 }
 "#,
         ),
@@ -509,12 +515,12 @@ export fn f(xs: [Int], n: Int): Int
             r#"export fn badRecovery(x: Int): Int
     unknownClause (x >= 0)
 {
-    let _ = (refinement);
+    let _ = (1 + refinement);
     x
 }
-export struct Unclosed {
-    export a: Int,
-export fn nextFn(): Int { 0 }
+export enum UnclosedVariant {
+    V { a: Int,
+fn nextFn(): Int { 0 }
 "#,
         ),
     ];
@@ -561,6 +567,7 @@ export enum MaybePos {
 
 struct InternalProof {
     n: Int,
+    invariant (self.n >= 0),
     invariant (forall (i: Int) (0 <= i && i < self.n => i >= 0)),
 }
 
@@ -737,13 +744,13 @@ export fn takeMaybe(m: Option<Pos>): Int { match (m) { .None => 0, .Some(p) => p
     for (label, plat_sig, main_src) in [
         (
             "non-crossable-flags-priv-phantom",
-            r#"from "//lib/types" import { Flags, PrivateField, Phantom };
-export fn takeFlags(f: Flags): Flags;
+            r#"from "//lib/types" import { FlagsStruct, PrivateField, Phantom };
+export fn takeFlags(f: FlagsStruct): FlagsStruct;
 export fn takePriv(p: PrivateField): PrivateField;
 export fn takePhantom(p: Phantom<Int>): Phantom<Int>;
 "#,
-            r#"from "//lib/types" import { Flags, PrivateField, Phantom };
-export fn takeFlags(f: Flags): Flags { f }
+            r#"from "//lib/types" import { FlagsStruct, PrivateField, Phantom };
+export fn takeFlags(f: FlagsStruct): FlagsStruct { f }
 export fn takePriv(p: PrivateField): PrivateField { p }
 export fn takePhantom(p: Phantom<Int>): Phantom<Int> { p }
 "#,
@@ -771,11 +778,12 @@ export fn entry(p: ProofInv): Int { p.n }
         );
         b.write(
             "lib/types/lib.buri",
-            r#"export struct Flags {
+            r#"from "core/flags" import { Flags };
+export struct FlagsStruct {
     export a: Bool,
     export b: Bool,
 }
-derive Flags for Flags;
+derive Flags for FlagsStruct;
 
 export struct PrivateField {
     secret: Int,
@@ -830,7 +838,7 @@ export struct ProofInv {
         assert_fails(label, &out);
     }
 
-    // Two identical libraries with contracts/invariants/refinements exercise `flat::Tree` retagging.
+    // Two identical files inside one library exercise `flat::Tree` retagging on parse cache hit.
     let dup = Scratch::new("retag-extras");
     let identical_src = r#"export struct Boxed {
     export x: Int,
@@ -844,10 +852,13 @@ refinement R {
     init z(): Boxed { x: 0 } => 0;
 }
 "#;
-    dup.write("lib/a/BUILD.buri", "library {}\n");
-    dup.write("lib/a/lib.buri", identical_src);
-    dup.write("lib/b/BUILD.buri", "library {}\n");
-    dup.write("lib/b/lib.buri", identical_src);
-    let out = dup.buri(&["build", "//lib/..."]);
+    dup.write(
+        "lib/a/BUILD.buri",
+        "library {\n    sources: [\"a.buri\", \"b.buri\"]\n}\n",
+    );
+    dup.write("lib/a/lib.buri", "export fn root(): Int { 0 }\n");
+    dup.write("lib/a/a.buri", identical_src);
+    dup.write("lib/a/b.buri", identical_src);
+    let out = dup.buri(&["build", "//lib/a"]);
     assert_ok("retag-extras", &out);
 }
