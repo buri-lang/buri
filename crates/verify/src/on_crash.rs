@@ -363,7 +363,7 @@ from "platform/effect" import { Allocator };
 export fn saveGood<C: Allocator + FileSystemWrite>(ctx: C, file: Path): Result<(), IoError>
     onCrash (true)
 {
-    let _ = fs.writeText(ctx, file, "hi");
+    let _ = fs.writeText(ctx, file, "hi").ignore();
     fs.sync(ctx, file)
 }
 "#,

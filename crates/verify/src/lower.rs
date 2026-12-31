@@ -1287,19 +1287,41 @@ pub(crate) mod tests {
         let mut cache = Cache::new();
         let mut modules = Modules::default();
         let mut by_path = HashMap::default();
-        let mut ordered = Vec::new();
-        let mut seen: HashSet<&str> = HashSet::new();
-        for path in standard_library::prelude_modules()
-            .chain(standard_library::eager_modules())
-            .chain(standard_library::MODULES.iter().map(|m| m.path))
-        {
-            if seen.insert(path) {
-                if let Some(m) = standard_library::MODULES.iter().find(|m| m.path == path) {
-                    ordered.push(m);
+        // Pre-order DFS matching `cli/src/compiler/modules.rs::load_std` so
+        // fixed `TraitId` / `TyConId` constants in `builtins.rs` align exactly.
+        let mut ordered: Vec<&'static str> = Vec::new();
+        let mut visited: HashSet<&str> = HashSet::new();
+        fn dfs<'a>(path: &'a str, visited: &mut HashSet<&'a str>, ordered: &mut Vec<&'static str>) {
+            if !visited.insert(path) {
+                return;
+            }
+            let Some(m) = standard_library::MODULES.iter().find(|m| m.path == path) else {
+                return;
+            };
+            ordered.push(m.path);
+            for line in m.source.lines() {
+                let trimmed = line.trim();
+                if let Some(rest) = trimmed.strip_prefix("from \"") {
+                    if let Some((dep, _)) = rest.split_once('"') {
+                        dfs(dep, visited, ordered);
+                    }
                 }
             }
         }
-        for std_mod in ordered {
+        for path in standard_library::prelude_modules().chain(standard_library::eager_modules()) {
+            dfs(path, &mut visited, &mut ordered);
+        }
+        for m in standard_library::MODULES {
+            let needle = format!("\"{}\"", m.path);
+            if source.contains(&needle) {
+                dfs(m.path, &mut visited, &mut ordered);
+            }
+        }
+        for path in ordered {
+            let std_mod = standard_library::MODULES
+                .iter()
+                .find(|m| m.path == path)
+                .unwrap();
             let file = map.add(
                 std_mod.path,
                 PathBuf::from(std_mod.path),

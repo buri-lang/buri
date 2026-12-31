@@ -70,12 +70,22 @@ impl<'a> EvaluationScope<'a> {
     }
 }
 
+/// An assumed universal quantifier carried on a symbolic path.
+#[derive(Clone)]
+struct AssumedForall {
+    variable: VariableId,
+    condition: Option<VerificationExpression>,
+    body: VerificationExpression,
+    environment: Environment,
+}
+
 /// Path state during symbolic execution of one function or constant.
 #[derive(Clone)]
 struct PathState {
     solver: State,
     environment: Environment,
     durability: DurabilityState,
+    assumed_foralls: Vec<AssumedForall>,
 }
 
 /// Bounded path collection that tracks truncation explicitly (fail closed).
@@ -254,6 +264,7 @@ const SYMBOL_TUPLE_BASE: u32 = 0x1000_0000;
 const SYMBOL_FIELD_BASE: u32 = 0x2000_0000;
 const SYMBOL_ENUM_BASE: u32 = 0x4000_0000;
 const VAR_CONST_BASE: u32 = 0x8000_0000;
+const VAR_SKOLEM_BASE: u32 = 0xC000_0000;
 const VAR_OPAQUE_LIT: u32 = u32::MAX;
 
 fn tuple_symbol(index: usize) -> u32 {
@@ -400,14 +411,17 @@ impl<'a> FunctionVerifier<'a> {
 
         // Assume this function's own `requires` clauses at entry.
         let entry_scope = EvaluationScope::new(&entry_env, Some(&entry_env));
+        let mut assumed_foralls = Vec::new();
         for req in &func.requires {
             let _ = self.assume_predicate(&mut solver, &req.expression, true, entry_scope);
+            collect_assumed_foralls(&req.expression, &entry_env, &mut assumed_foralls);
         }
 
         let initial_state = PathState {
             solver,
             environment: entry_env.clone(),
             durability: DurabilityState::default(),
+            assumed_foralls,
         };
 
         let results =
@@ -460,7 +474,14 @@ impl<'a> FunctionVerifier<'a> {
             let post_scope = EvaluationScope::new(&post_env, Some(&entry_env));
             for ens in &func.ensures {
                 let label = format!("postcondition (`ensures`) of `{}`", func.name);
-                self.prove_clause(&path_state.solver, ens, post_scope, &label, diagnostics);
+                self.prove_clause_with_foralls(
+                    &path_state.solver,
+                    &path_state.assumed_foralls,
+                    ens,
+                    post_scope,
+                    &label,
+                    diagnostics,
+                );
             }
             if !func.on_crash.is_empty() {
                 let ret_kind =
@@ -642,6 +663,7 @@ impl<'a> FunctionVerifier<'a> {
             solver: State::new(),
             environment: Environment::default(),
             durability: DurabilityState::default(),
+            assumed_foralls: Vec::new(),
         };
         let dummy_env = Environment::default();
         let results =
@@ -1326,6 +1348,7 @@ impl<'a> FunctionVerifier<'a> {
                         expr.span,
                         &mut ps.solver,
                         &mut ps.durability,
+                        &mut ps.assumed_foralls,
                         entry_env,
                         current_fn,
                         diagnostics,
@@ -1481,6 +1504,7 @@ impl<'a> FunctionVerifier<'a> {
         span: Span,
         solver: &mut State,
         durability: &mut DurabilityState,
+        assumed_foralls: &mut Vec<AssumedForall>,
         entry_env: &Environment,
         current_fn: Option<&VerificationFunction>,
         diagnostics: &mut Diagnostics,
@@ -1530,6 +1554,7 @@ impl<'a> FunctionVerifier<'a> {
                             );
                             let res = Term::App(SYMBOL_AT, vec![xs.clone(), idx.clone()]);
                             self.assume_type_invariants(solver, &res, result_type);
+                            self.instantiate_foralls(solver, assumed_foralls, idx);
                             return res;
                         }
                     }
@@ -1642,6 +1667,7 @@ impl<'a> FunctionVerifier<'a> {
                     for ens in &callee_fn.ensures {
                         let _ =
                             self.assume_predicate(solver, &ens.expression, true, callee_post_scope);
+                        collect_assumed_foralls(&ens.expression, &post_env, assumed_foralls);
                     }
                 }
                 // Update durability state for direct callee: if callee may leave
@@ -1739,7 +1765,20 @@ impl<'a> FunctionVerifier<'a> {
         label: &str,
         diagnostics: &mut Diagnostics,
     ) {
-        if self.prove_predicate(solver, &clause.expression, scope) {
+        self.prove_clause_with_foralls(solver, &[], clause, scope, label, diagnostics);
+    }
+
+    fn prove_clause_with_foralls(
+        &mut self,
+        solver: &State,
+        assumed_foralls: &[AssumedForall],
+        clause: &VerificationClause,
+        scope: EvaluationScope<'_>,
+        label: &str,
+        diagnostics: &mut Diagnostics,
+    ) {
+        if self.prove_predicate_with_foralls(solver, assumed_foralls, &clause.expression, scope, 0)
+        {
             self.record_pass(label, clause.name.as_deref(), clause.span);
         } else {
             let counterexample = self.try_counterexample(solver, &clause.expression, scope);
@@ -1750,6 +1789,25 @@ impl<'a> FunctionVerifier<'a> {
                 clause.name.as_deref(),
                 counterexample,
             );
+        }
+    }
+
+    fn instantiate_foralls(
+        &self,
+        solver: &mut State,
+        assumed_foralls: &[AssumedForall],
+        candidate: &Term,
+    ) {
+        for af in assumed_foralls {
+            let inst_env = af.environment.with(af.variable, candidate.clone());
+            let inst_scope = EvaluationScope::new(&inst_env, Some(&inst_env));
+            let guard_holds = match &af.condition {
+                Some(cond) => self.prove_predicate(solver, cond, inst_scope),
+                None => true,
+            };
+            if guard_holds {
+                let _ = self.assume_predicate(solver, &af.body, true, inst_scope);
+            }
         }
     }
 
@@ -1778,6 +1836,17 @@ impl<'a> FunctionVerifier<'a> {
         expr: &VerificationExpression,
         scope: EvaluationScope<'_>,
     ) -> bool {
+        self.prove_predicate_with_foralls(solver, &[], expr, scope, 0)
+    }
+
+    fn prove_predicate_with_foralls(
+        &self,
+        solver: &State,
+        assumed_foralls: &[AssumedForall],
+        expr: &VerificationExpression,
+        scope: EvaluationScope<'_>,
+        skolem_depth: u32,
+    ) -> bool {
         if solver.is_contradictory() {
             return true;
         }
@@ -1785,23 +1854,51 @@ impl<'a> FunctionVerifier<'a> {
             VerificationExpressionKind::Literal(VerificationLiteral::Boolean(true)) => true,
             VerificationExpressionKind::Literal(VerificationLiteral::Boolean(false)) => false,
             VerificationExpressionKind::And { left, right } => {
-                if !self.prove_predicate(solver, left, scope) {
+                if !self.prove_predicate_with_foralls(
+                    solver,
+                    assumed_foralls,
+                    left,
+                    scope,
+                    skolem_depth,
+                ) {
                     return false;
                 }
                 let mut right_solver = solver.clone();
                 let _ = self.assume_predicate(&mut right_solver, left, true, scope);
-                self.prove_predicate(&right_solver, right, scope)
+                self.prove_predicate_with_foralls(
+                    &right_solver,
+                    assumed_foralls,
+                    right,
+                    scope,
+                    skolem_depth,
+                )
             }
             VerificationExpressionKind::Or { left, right } => {
-                if self.prove_predicate(solver, left, scope)
-                    || self.prove_predicate(solver, right, scope)
-                {
+                if self.prove_predicate_with_foralls(
+                    solver,
+                    assumed_foralls,
+                    left,
+                    scope,
+                    skolem_depth,
+                ) || self.prove_predicate_with_foralls(
+                    solver,
+                    assumed_foralls,
+                    right,
+                    scope,
+                    skolem_depth,
+                ) {
                     return true;
                 }
                 // Try proving `right` assuming `!left` (sound when `left` is pure).
                 let mut assumed = solver.clone();
                 if self.assume_predicate(&mut assumed, left, false, scope)
-                    && self.prove_predicate(&assumed, right, scope)
+                    && self.prove_predicate_with_foralls(
+                        &assumed,
+                        assumed_foralls,
+                        right,
+                        scope,
+                        skolem_depth,
+                    )
                 {
                     return true;
                 }
@@ -1816,16 +1913,71 @@ impl<'a> FunctionVerifier<'a> {
                 let _ = self.assume_predicate(&mut then_solver, condition, true, scope);
                 let mut else_solver = solver.clone();
                 let _ = self.assume_predicate(&mut else_solver, condition, false, scope);
-                self.prove_predicate(&then_solver, then_branch, scope)
-                    && self.prove_predicate(&else_solver, else_branch, scope)
+                self.prove_predicate_with_foralls(
+                    &then_solver,
+                    assumed_foralls,
+                    then_branch,
+                    scope,
+                    skolem_depth,
+                ) && self.prove_predicate_with_foralls(
+                    &else_solver,
+                    assumed_foralls,
+                    else_branch,
+                    scope,
+                    skolem_depth,
+                )
             }
             VerificationExpressionKind::Unary {
                 operator: VerificationUnaryOperator::LogicalNot,
                 operand,
             } => self.prove_negated_predicate(solver, operand, scope),
-            VerificationExpressionKind::Old(inner) => scope
-                .in_entry()
-                .is_some_and(|entry_scope| self.prove_predicate(solver, inner, entry_scope)),
+            VerificationExpressionKind::Old(inner) => scope.in_entry().is_some_and(|entry_scope| {
+                self.prove_predicate_with_foralls(
+                    solver,
+                    assumed_foralls,
+                    inner,
+                    entry_scope,
+                    skolem_depth,
+                )
+            }),
+            VerificationExpressionKind::Forall {
+                variable,
+                variable_type,
+                condition,
+                body,
+            } => {
+                if skolem_depth >= 8 {
+                    return false;
+                }
+                let skolem_id = VAR_SKOLEM_BASE
+                    .saturating_add(skolem_depth.saturating_mul(65_536))
+                    .saturating_add(variable.0 & 0xFFFF);
+                let skolem = Term::Var(skolem_id);
+                let mut child_solver = solver.clone();
+                if let VerificationType::Primitive(p) = variable_type {
+                    if let Some((lo, hi)) = integer_range(*p) {
+                        child_solver.assume(Fact::Le(Term::Const(lo), skolem.clone()));
+                        child_solver.assume(Fact::Le(skolem.clone(), Term::Const(hi)));
+                    }
+                }
+                let child_env = scope.current.with(*variable, skolem.clone());
+                let child_scope = EvaluationScope::new(&child_env, scope.entry);
+                if let Some(cond) = condition {
+                    let _ = self.assume_predicate(&mut child_solver, cond, true, child_scope);
+                }
+                if child_solver.is_contradictory() {
+                    // Vacuous universal quantification.
+                    return true;
+                }
+                self.instantiate_foralls(&mut child_solver, assumed_foralls, &skolem);
+                self.prove_predicate_with_foralls(
+                    &child_solver,
+                    assumed_foralls,
+                    body,
+                    child_scope,
+                    skolem_depth.saturating_add(1),
+                )
+            }
             VerificationExpressionKind::Primitive {
                 operator,
                 primitive,
@@ -1863,7 +2015,6 @@ impl<'a> FunctionVerifier<'a> {
             | VerificationExpressionKind::Call { .. }
             | VerificationExpressionKind::FunctionReference { .. }
             | VerificationExpressionKind::Lambda { .. }
-            | VerificationExpressionKind::Forall { .. }
             | VerificationExpressionKind::Unsupported { .. } => false,
         }
     }
@@ -2378,6 +2529,54 @@ fn emit_failure(
     diagnostics.push(diag);
 }
 
+fn collect_assumed_foralls(
+    expr: &VerificationExpression,
+    env: &Environment,
+    out: &mut Vec<AssumedForall>,
+) {
+    match &expr.kind {
+        VerificationExpressionKind::And { left, right } => {
+            collect_assumed_foralls(left, env, out);
+            collect_assumed_foralls(right, env, out);
+        }
+        VerificationExpressionKind::Forall {
+            variable,
+            condition,
+            body,
+            ..
+        } => {
+            out.push(AssumedForall {
+                variable: *variable,
+                condition: condition.as_deref().cloned(),
+                body: (**body).clone(),
+                environment: env.clone(),
+            });
+        }
+        VerificationExpressionKind::Literal(_)
+        | VerificationExpressionKind::Variable(_)
+        | VerificationExpressionKind::Constant(_)
+        | VerificationExpressionKind::Let { .. }
+        | VerificationExpressionKind::If { .. }
+        | VerificationExpressionKind::Match { .. }
+        | VerificationExpressionKind::Or { .. }
+        | VerificationExpressionKind::Try { .. }
+        | VerificationExpressionKind::Unary { .. }
+        | VerificationExpressionKind::Primitive { .. }
+        | VerificationExpressionKind::Struct { .. }
+        | VerificationExpressionKind::Field { .. }
+        | VerificationExpressionKind::Enum { .. }
+        | VerificationExpressionKind::Tuple(_)
+        | VerificationExpressionKind::TupleIndex { .. }
+        | VerificationExpressionKind::Array { .. }
+        | VerificationExpressionKind::Index { .. }
+        | VerificationExpressionKind::Call { .. }
+        | VerificationExpressionKind::FunctionReference { .. }
+        | VerificationExpressionKind::Lambda { .. }
+        | VerificationExpressionKind::Old(_)
+        | VerificationExpressionKind::Unsupported { .. } => {}
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn verify_source_for_tests(source: &str) -> (Diagnostics, VerificationReport) {
     let checked = crate::lower::tests::check_source_for_tests(source);
@@ -2482,5 +2681,61 @@ mod tests {
             }",
         );
         assert!(!good.has_errors(), "unexpected errors: {:?}", good.items);
+    }
+
+    #[test]
+    fn forall_universal_intro_and_vacuous_pass() {
+        let (good, _) = verify_source(
+            "fn tautologies(x: Int): Int
+                requires (x >= 0)
+                ensures (forall (k: Int) (k == k))
+                ensures (forall (m: Int) (m >= 0 => m + 1 > 0))
+                ensures (forall (k: Int) (k < k => k == 99))
+            {
+                x
+            }",
+        );
+        assert!(!good.has_errors(), "unexpected errors: {:?}", good.items);
+    }
+
+    #[test]
+    fn forall_bounded_array_instantiation_and_out_of_range_rejection() {
+        let (good, _) = verify_source(
+            "fn first_nonneg(xs: [Int]): Int
+                requires (xs.length() > 0)
+                requires (forall (k: Int) (0 <= k && k < xs.length() => xs.at(k) >= 0))
+                ensures (return >= 0)
+            {
+                xs.at(0)
+            }",
+        );
+        assert!(!good.has_errors(), "unexpected errors: {:?}", good.items);
+
+        let (bad, _) = verify_source(
+            "fn out_of_range(xs: [Int]): Int
+                requires (xs.length() > 0)
+                requires (forall (k: Int) (k > 100 => xs.at(k) >= 0))
+                ensures (return >= 0)
+            {
+                xs.at(0)
+            }",
+        );
+        assert!(
+            bad.has_errors(),
+            "out-of-range forall must NOT prove xs.at(0) >= 0"
+        );
+    }
+
+    #[test]
+    fn negated_forall_fails_closed() {
+        let (bad, _) = verify_source(
+            "fn neg_forall(): Int
+                requires (!(forall (k: Int) (k >= 0)))
+                ensures (false)
+            {
+                0
+            }",
+        );
+        assert!(bad.has_errors(), "negated forall must NOT prove false");
     }
 }
