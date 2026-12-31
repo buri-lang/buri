@@ -501,7 +501,7 @@ fn monomorphized(
     (analysis, share): Checked<'_>,
     target: TargetId,
     output: &Output,
-    _flags: &Flags,
+    flags: &Flags,
     handed: bool,
     sited: bool,
     diagnostics: &mut Diagnostics,
@@ -557,6 +557,21 @@ fn monomorphized(
         .restyled
         .as_ref()
         .map_or_else(|| analysis.checked.extracted(), |r| r.extracted());
+    if flags.mode.is_release() {
+        let files: Vec<crate::diagnostics::FileId> = analysis
+            .loaded
+            .modules
+            .iter()
+            .filter(|m| *share.holds.get(m.id))
+            .map(|m| m.file)
+            .collect();
+        let mut vdiags = Diagnostics::new();
+        let _ = buri_verify::verify_files(&analysis.checked, &files, &mut vdiags);
+        if vdiags.has_errors() {
+            diagnostics.extend(vdiags.items);
+            return Err(std::mem::take(diagnostics));
+        }
+    }
     let mut program = monomorphize::run_extracted(
         &analysis.checked,
         extracted,

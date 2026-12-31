@@ -95,7 +95,7 @@ export fn binarySearchGo(xs: [Int], target: Int, lo: Int, hi: Int): Option<Int>
 }
 ```
 
-Any `requires`, `ensures`, or `decreases` clause accepts an optional identifier name before `(` (like `validSlice` above) for stable obligation IDs.
+Any `requires`, `ensures`, or `decreases` clause accepts an optional identifier name before `(` (like `validSlice` above) for stable obligation IDs in `buri verify --json`.
 
 ## Quantifiers (`forall`)
 

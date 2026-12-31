@@ -40,6 +40,7 @@ pub mod run;
 pub mod serve;
 pub mod test;
 mod test_times;
+pub mod verify;
 pub mod version;
 pub mod watch;
 
@@ -149,6 +150,28 @@ pub const FLAGS: &[Flag] = &[
         global: false,
         set: |f, _| {
             f.fix = true;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "lean",
+        value: Value::None,
+        choices: &[],
+        blurb: "generate Lean 4 proofs, run lake build, and audit declared guarantees",
+        global: false,
+        set: |f, _| {
+            f.lean = true;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "json",
+        value: Value::None,
+        choices: &[],
+        blurb: "emit a machine-readable JSON verification report",
+        global: false,
+        set: |f, _| {
+            f.json = true;
             Ok(())
         },
     },
@@ -503,6 +526,16 @@ pub const COMMANDS: &[Command] = &[
         doc: crate::documentation::embedded::cli::LINT,
         flags: &["fix", "explain", "dense"],
         run: |args| counted(args, lint::command_lint),
+        subcommands: &[],
+        hidden: false,
+    },
+    Command {
+        name: "verify",
+        args: "[targets]",
+        blurb: "statically verify contracts, invariants, and termination",
+        doc: crate::documentation::embedded::cli::VERIFY,
+        flags: &["force", "dense", "json", "lean"],
+        run: |args| counted(args, verify::command_verify),
         subcommands: &[],
         hidden: false,
     },

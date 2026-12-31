@@ -111,6 +111,10 @@ pub struct Flags {
     pub mutations: Option<String>,
     /// Optional path to write the JSON mutation report. `buri test --mutations` only.
     pub mutation_report: Option<String>,
+    /// Emit a machine-readable JSON verification report. `buri verify` only.
+    pub json: bool,
+    /// Export Lean 4 obligations, run `lake build`, and audit axioms. `buri verify` only.
+    pub lean: bool,
 }
 
 /// How `buri docs` prints a page.

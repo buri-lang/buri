@@ -218,6 +218,15 @@ pub fn command_build(args: &arguments::Args) -> i32 {
                         .and_then(|s| Some((s, s.shares.get(&(target, false))?)));
                     if let (Some(key), Some((shared, share))) = (&key, share) {
                         diagnostics.extend(share.reported.iter().cloned());
+                        if release && !diagnostics.has_errors() {
+                            let files: Vec<_> =
+                                share.modules(&shared.analysis).map(|m| m.file).collect();
+                            let _ = buri_verify::verify_files(
+                                &shared.analysis.checked,
+                                &files,
+                                &mut diagnostics,
+                            );
+                        }
                         if diagnostics.items.is_empty() {
                             actions::record_clean_share(
                                 &session,
@@ -235,7 +244,11 @@ pub fn command_build(args: &arguments::Args) -> i32 {
                             &mut session.parsed,
                             &unit(target),
                         );
-                        if analysis.diagnostics.items.is_empty() {
+                        let mut verify_diags = crate::diagnostics::Diagnostics::new();
+                        if release && !analysis.diagnostics.has_errors() {
+                            let _ = buri_verify::verify_all(&analysis.checked, &mut verify_diags);
+                        }
+                        if analysis.diagnostics.items.is_empty() && verify_diags.items.is_empty() {
                             actions::record_clean_check(
                                 &session,
                                 target,
@@ -245,6 +258,7 @@ pub fn command_build(args: &arguments::Args) -> i32 {
                             );
                         }
                         diagnostics.extend(analysis.diagnostics.items);
+                        diagnostics.extend(verify_diags.items);
                     }
                     reports.push(Report::Checked(diagnostics));
                     continue;
