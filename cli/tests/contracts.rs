@@ -226,6 +226,14 @@ export fn callTree(t: Tree): Int
     treeSum(t) + treeSum(t)
 }
 
+fn pureLeaf(x: Int): Int { x }
+fn callPureLeaf(x: Int): Int { pureLeaf(x) }
+export fn usePureLeaf(x: Int): Int
+    ensures (return == callPureLeaf(x))
+{
+    callPureLeaf(x)
+}
+
 export fn callList(xs: [Int]): Int
     ensures (return == listSum(xs))
 {
@@ -284,9 +292,14 @@ export struct PlainTable {
     export count: Int,
 }
 
+export struct HasResultPos {
+    export r: Result<Int, Pos>,
+}
+
 export fn mkTable(m: Map<Int, Pos>): Table { Table { items: m } }
 export fn mkPlainTable(m: Map<Int, Int>): PlainTable { PlainTable { items: m, count: 0 } }
 export fn mkPos(): Pos { Pos { x: 1 } }
+export fn mkHasRes(r: Result<Int, Pos>): HasResultPos { HasResultPos { r: r } }
 
 export struct FlagsWithInv {
     export a: Bool,
@@ -316,6 +329,7 @@ refinement PosRef<C: Allocator> {
         requires (p.x > 0)
         decreases (p.x): p;
     internal stayNoDec(ctx: C, p: Pos): p;
+    internal stayWithEff(eff: C, p: Pos): p;
     step tripleStep(ctx: C, p: Pos): (p, 1, 2) => (p.x, 1, 2);
 }
 
@@ -498,26 +512,48 @@ export fn f(n: Int): Int
     Node(Tree, Tree),
 }
 fn helper(n: Int): Int { n }
-fn badTree(t: Tree): Int {
-    let a = helper(1);
+fn badTree(t: Tree, xs: [Int], n: Int): Int {
+    let local = n;
+    let x1 = match (n + 1) { _ => 0 };
+    let x2 = match (local) { _ => 0 };
+    let x3 = match (xs) { [..rest] => rest.length(), [] => 0 };
+    let x4 = match (xs) { all => all.length() };
+    let a = helper(x1 + x2 + x3 + x4);
     match (t) {
         .Leaf(v) => v + a,
-        .Node(l, r) => badTree(t) + helper(0) + match (l) { _ => 0 } + match (r) { _ => 0 },
+        .Node(l, r) => badTree(t, xs, n) + helper(0) + match (l) { _ => 0 } + match (r) { _ => 0 },
     }
 }
-export fn f(t: Tree): Int
-    ensures (badTree(t) == 0)
+export fn f(t: Tree, xs: [Int], n: Int): Int
+    ensures (badTree(t, xs, n) == 0)
 { 0 }
+"#,
+        ),
+        (
+            "dec-only-in-contract",
+            r#"export fn decOnly(n: Int): Int
+    decreases (n)
+{
+    if (n <= 0) { 0 } else { decOnly(n - 1) }
+}
+export fn callDecOnly(n: Int): Int
+    ensures (return == decOnly(n))
+{
+    decOnly(n)
+}
 "#,
         ),
         (
             "parser-edge-recovery",
             r#"export fn badRecovery(x: Int): Int
+    requires (x >= 0)
     unknownClause (x >= 0)
 {
+    let y = ;
     let _ = (1 + refinement);
-    x
+    x + y
 }
+refinement AfterRecovery {}
 export enum UnclosedVariant {
     V { a: Int,
 fn nextFn(): Int { 0 }
@@ -571,6 +607,11 @@ struct InternalProof {
     invariant (forall (i: Int) (0 <= i && i < self.n => i >= 0)),
 }
 
+struct OnlyForallProof {
+    n: Int,
+    invariant (forall (i: Int) (0 <= i && i < self.n => i >= 0)),
+}
+
 fn takeInternalProof(p: InternalProof): Int {
     p.n
 }
@@ -579,7 +620,8 @@ fn internalProofFn(n: Int): Int
     requires (forall (i: Int) (0 <= i && i < n => i >= 0))
 {
     let p = InternalProof { n: n };
-    takeInternalProof(p)
+    let q = OnlyForallProof { n: n };
+    takeInternalProof(p) + q.n
 }
 
 fn arrayRestInContract(xs: [Int]): Int
@@ -856,7 +898,15 @@ refinement R {
         "lib/a/BUILD.buri",
         "library {\n    sources: [\"a.buri\", \"b.buri\"]\n}\n",
     );
-    dup.write("lib/a/lib.buri", "export fn root(): Int { 0 }\n");
+    dup.write(
+        "lib/a/lib.buri",
+        r#"from "//lib/a/a.buri" import { Boxed as BoxA, id as idA };
+from "//lib/a/b.buri" import { Boxed as BoxB, id as idB };
+export fn root(): Int {
+    idA(BoxA { x: 1 }).x + idB(BoxB { x: 2 }).x
+}
+"#,
+    );
     dup.write("lib/a/a.buri", identical_src);
     dup.write("lib/a/b.buri", identical_src);
     let out = dup.buri(&["build", "//lib/a"]);
