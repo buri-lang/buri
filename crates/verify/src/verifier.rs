@@ -345,6 +345,7 @@ struct FunctionVerifier<'a> {
     term_names: HashMap<Term, String>,
     obligations: Vec<ObligationRecord>,
     had_failure: bool,
+    saw_unsupported: bool,
 }
 
 impl<'a> FunctionVerifier<'a> {
@@ -369,6 +370,7 @@ impl<'a> FunctionVerifier<'a> {
             term_names: HashMap::new(),
             obligations: Vec::new(),
             had_failure: false,
+            saw_unsupported: false,
         }
     }
 
@@ -403,6 +405,23 @@ impl<'a> FunctionVerifier<'a> {
         name: Option<&str>,
         counterexample: Option<String>,
     ) {
+        let status = match (counterexample.is_some(), self.saw_unsupported) {
+            (true, _) => ObligationStatus::Refuted,
+            (false, true) => ObligationStatus::Unsupported,
+            (false, false) => ObligationStatus::Unknown,
+        };
+        self.record_fail_with_status(diagnostics, span, label, name, counterexample, status);
+    }
+
+    fn record_fail_with_status(
+        &mut self,
+        diagnostics: &mut Diagnostics,
+        span: Span,
+        label: &str,
+        name: Option<&str>,
+        counterexample: Option<String>,
+        status: ObligationStatus,
+    ) {
         self.had_failure = true;
         emit_failure(diagnostics, span, label, counterexample.as_deref());
         self.obligations.push(ObligationRecord {
@@ -410,7 +429,7 @@ impl<'a> FunctionVerifier<'a> {
             kind: "contract",
             label: name.unwrap_or(label).to_string(),
             engine: "builtin",
-            status: ObligationStatus::Refuted,
+            status,
             executability: Executability::Executable,
             span,
             counterexample,
@@ -423,7 +442,7 @@ impl<'a> FunctionVerifier<'a> {
         match (func.is_trait_implementation, func.requires.is_empty()) {
             (true, false) => {
                 for req in &func.requires {
-                    self.record_fail(
+                    self.record_fail_with_status(
                         diagnostics,
                         req.span,
                         &format!(
@@ -432,6 +451,7 @@ impl<'a> FunctionVerifier<'a> {
                         ),
                         req.name.as_deref(),
                         None,
+                        ObligationStatus::Unsupported,
                     );
                 }
                 return;
@@ -1600,6 +1620,7 @@ impl<'a> FunctionVerifier<'a> {
                 BoundedPaths::single(state, res)
             }
             VerificationExpressionKind::Unsupported { .. } => {
+                self.saw_unsupported = true;
                 let mut next = state;
                 next.durability.mark_unknown_dirty();
                 let res = self.fresh_term("unsupported");

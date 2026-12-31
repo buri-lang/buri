@@ -6,10 +6,19 @@ use std::fmt::Write as _;
 use buri_diagnostics::diagnostics::{json_str_into, Span};
 
 /// Verification outcome for one obligation.
+///
+/// Only [`ObligationStatus::Proved`] satisfies a required obligation; every
+/// other status fails closed.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ObligationStatus {
+    /// Obligation discharged by the verifier / certificate checker / Lean kernel.
     Proved,
+    /// Concrete counterexample or falsifying violation found.
     Refuted,
+    /// Verifier could not prove or concretely refute (e.g. budget/timeout/incomplete solver/missing Lean).
+    Unknown,
+    /// Verification encountered an explicitly unsupported construct.
+    Unsupported,
 }
 
 impl ObligationStatus {
@@ -17,7 +26,13 @@ impl ObligationStatus {
         match self {
             ObligationStatus::Proved => "proved",
             ObligationStatus::Refuted => "refuted",
+            ObligationStatus::Unknown => "unknown",
+            ObligationStatus::Unsupported => "unsupported",
         }
+    }
+
+    pub fn is_proved(self) -> bool {
+        matches!(self, ObligationStatus::Proved)
     }
 }
 
@@ -126,18 +141,23 @@ impl VerificationReport {
     }
 
     /// Returns `true` iff every emitted failure diagnostic in `diags` is
-    /// represented by a [`ObligationStatus::Refuted`] record in this report.
+    /// represented by a non-`Proved` record in this report.
     pub fn all_diagnostics_represented(
         &self,
         diags: &[buri_diagnostics::diagnostics::Diagnostic],
     ) -> bool {
         diags.iter().all(|d| {
             self.obligations.iter().any(|o| {
-                (o.status == ObligationStatus::Refuted)
+                (!o.status.is_proved())
                     & ((o.span == d.span)
                         | ((o.kind == "decreases") & d.message.contains("measure")))
             })
         })
+    }
+
+    /// Returns `true` iff any obligation in this report is not `Proved`.
+    pub fn has_unproved(&self) -> bool {
+        self.obligations.iter().any(|o| !o.status.is_proved())
     }
 
     /// Format a deterministic JSON report sorted by obligation identity and location.
@@ -305,5 +325,42 @@ mod tests {
         assert!(report.all_diagnostics_represented(&[diag, measure_diag]));
         let json = report.to_json(|_| ("a.buri".to_string(), 1, 1));
         assert!(json.contains("\"assumptions\":[\"requires:f\"]"));
+        assert!(report.has_unproved());
+    }
+
+    #[test]
+    fn four_state_obligation_statuses_fail_closed_unless_proved() {
+        let span = Span::new(FileId(0), 1, 5);
+        assert_eq!(ObligationStatus::Proved.as_str(), "proved");
+        assert_eq!(ObligationStatus::Refuted.as_str(), "refuted");
+        assert_eq!(ObligationStatus::Unknown.as_str(), "unknown");
+        assert_eq!(ObligationStatus::Unsupported.as_str(), "unsupported");
+
+        assert!(ObligationStatus::Proved.is_proved());
+        assert!(!ObligationStatus::Refuted.is_proved());
+        assert!(!ObligationStatus::Unknown.is_proved());
+        assert!(!ObligationStatus::Unsupported.is_proved());
+
+        for status in [
+            ObligationStatus::Refuted,
+            ObligationStatus::Unknown,
+            ObligationStatus::Unsupported,
+        ] {
+            let mut r = VerificationReport::default();
+            r.obligations.push(ObligationRecord {
+                item: "g".to_string(),
+                kind: "contract",
+                label: "c".to_string(),
+                engine: "builtin",
+                status,
+                executability: Executability::Executable,
+                span,
+                counterexample: None,
+                assumptions: Vec::new(),
+            });
+            assert!(r.has_unproved(), "{status:?} must fail closed");
+            let json = r.to_json(|_| ("a.buri".to_string(), 1, 1));
+            assert!(json.contains(&format!("\"status\":\"{}\"", status.as_str())));
+        }
     }
 }

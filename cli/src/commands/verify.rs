@@ -122,10 +122,16 @@ pub fn command_verify(args: &arguments::Args) -> i32 {
             (file.name.clone(), line, col)
         });
         let _ = std::io::Write::write_all(&mut std::io::stdout(), json.as_bytes());
-        return i32::from(all_diags.has_errors());
+        let failed = !matches!(
+            (all_diags.has_errors(), report.has_unproved()),
+            (false, false)
+        );
+        return i32::from(failed);
     }
 
-    i32::from(session.print(&all_diags))
+    let printed_err = session.print(&all_diags);
+    let failed = !matches!((printed_err, report.has_unproved()), (false, false));
+    i32::from(failed)
 }
 
 fn run_verify(
@@ -286,7 +292,7 @@ fn run_lean_export(
                 )
                 .with_code("verification-failed"),
             );
-            ObligationStatus::Refuted
+            ObligationStatus::Unknown
         }
         LakeOutcome::Failed(msg) => {
             overall_status = LeanAuditStatus::Failed;
@@ -460,7 +466,7 @@ fn run_lean_export(
                                 )
                                 .with_code("verification-failed"),
                             );
-                            ObligationStatus::Refuted
+                            ObligationStatus::Unknown
                         }
                         LakeOutcome::Failed(msg) => {
                             overall_status = LeanAuditStatus::Failed;
