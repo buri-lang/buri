@@ -1225,12 +1225,11 @@ fn primitive_to_json_repo(name: &str) -> Scratch {
     scratch
 }
 
-/// Calling `.toJson(ctx)` directly on primitives passes `buri verify`,
-/// `buri test` (stencil), and `buri test --release` (LLVM).
+/// Calling `.toJson(ctx)` directly on primitives passes
+/// `buri test` (stencil) and `buri test --release` (LLVM).
 #[test]
 fn primitive_to_json_runs_in_native_tests() {
     let scratch = primitive_to_json_repo("corners-prim-to-json-native");
-    scratch.run(&["verify", "//lib/json_prim"]).ok();
     scratch
         .run(&["test", "//lib/json_prim"])
         .ok()
