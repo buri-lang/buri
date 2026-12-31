@@ -1227,6 +1227,26 @@ fn verify_lean_build_proofs_staging_and_manifest() {
         &missing.buri(&["verify", "--force", "--lean", "//probe"]),
     );
 
+    // Invalid proof source paths (reserved name, non-.lean extension, traversal) fail closed.
+    for (label, bad_src) in [
+        ("lean-proof-reserved", "BuriModel.lean"),
+        ("lean-proof-non-lean", "Proof.txt"),
+        ("lean-proof-traversal", "../Proof.lean"),
+    ] {
+        let bad = Scratch::new(label);
+        bad.write(
+            "probe/BUILD.buri",
+            &format!(
+                "library {{\n    sources: []\n    proofs {{\n        sources: [\"{bad_src}\"]\n        guarantees: [\"Probe.generated\"]\n    }}\n}}\n"
+            ),
+        );
+        bad.write("probe/lib.buri", "export fn identity(n: Int): Int { n }\n");
+        assert_verify_fails(
+            label,
+            &bad.buri(&["verify", "--force", "--lean", "//probe"]),
+        );
+    }
+
     // Invalid guarantee name fails closed.
     let bad_name = Scratch::new("lean-proof-bad-guarantee");
     bad_name.write(
@@ -1346,5 +1366,32 @@ fn verify_lean_build_proofs_staging_and_manifest() {
                 "staged Audit.lean missing strict checks:\n{audit}"
             );
         }
+
+        // Mock `lake` failing on package proofs (only fails inside `packages/`) exercises
+        // package-level failure reporting.
+        let bin_pkg_fail = colliding.root.join("mock_bin_pkg_fail");
+        std::fs::create_dir_all(&bin_pkg_fail).unwrap();
+        let lake_pkg_fail = bin_pkg_fail.join("lake");
+        std::fs::write(
+            &lake_pkg_fail,
+            "#!/bin/sh\ncase \"$PWD\" in *packages*) echo bad >&2; exit 1 ;; *) exit 0 ;; esac\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&lake_pkg_fail, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let fail_out = Command::new(env!("CARGO_BIN_EXE_buri"))
+            .args(["verify", "--force", "--lean", "--json", "//pkg_a"])
+            .current_dir(&colliding.root)
+            .env("PATH", &bin_pkg_fail)
+            .output()
+            .expect("spawn buri");
+        assert!(
+            !fail_out.status.success(),
+            "package lake failure must fail closed"
+        );
+        let fail_json = String::from_utf8_lossy(&fail_out.stdout);
+        assert!(
+            fail_json.contains("\"status\":\"failed\""),
+            "expected failed lean_audit status, got:\n{fail_json}"
+        );
     }
 }
