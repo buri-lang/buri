@@ -1,0 +1,31 @@
+# Prebuilt Alpine 3.23 builder image for `.github/workflows/nightly.yml`.
+#
+# Bakes Alpine's musl-native LLVM 21 static libraries, clang 21, lld, sccache,
+# and the pinned Rust toolchain from `rust-toolchain.toml` so nightly Linux
+# builds skip ~5 minutes of package and toolchain installation on every run.
+#
+# `.github/musl.sh` remains idempotent and falls back cleanly to stock
+# `alpine:3.23` if this image is unavailable (e.g. on a fork).
+FROM alpine:3.23
+
+RUN apk add --no-cache \
+      rustup build-base musl-dev clang21 lld \
+      llvm21-dev llvm21-static \
+      libffi-dev zlib-dev zlib-static zstd-dev zstd-static \
+      libxml2-dev libxml2-static ncurses-dev ncurses-static \
+      cmake curl xz file su-exec && \
+    (apk add --no-cache sccache || true) && \
+    prefix="$(llvm21-config --prefix)" && \
+    for a in $(grep -ho "/lib/lib[A-Za-z0-9_]*\.a" "$(llvm21-config --cmakedir)"/LLVMExports-*.cmake); do \
+      test -e "$prefix$a" || ar rc "$prefix$a"; \
+    done
+
+ENV RUSTUP_HOME=/opt/rustup \
+    CARGO_HOME=/opt/cargo \
+    PATH="/opt/cargo/bin:${PATH}"
+
+COPY rust-toolchain.toml /tmp/rust-toolchain.toml
+RUN rustup-init -y --profile minimal --default-toolchain none --no-modify-path && \
+    cd /tmp && rustup toolchain install && \
+    rm -f /tmp/rust-toolchain.toml && \
+    chmod -R a+rX /opt/rustup /opt/cargo
