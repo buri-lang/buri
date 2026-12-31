@@ -39,14 +39,50 @@ pub fn verify_all(checked: &Checked, diagnostics: &mut Diagnostics) -> report::V
     verifier::verify_program(&program, checked, None, diagnostics)
 }
 
+fn has_verification_work(checked: &Checked, files: &[FileId]) -> bool {
+    let any_body = checked
+        .bodies
+        .iter()
+        .any(|(fid, body)| match body.needs_verify {
+            true => files.contains(&checked.tables.fn_info(fid).span.file),
+            false => false,
+        });
+    let any_contract = checked.fn_contracts.iter().any(|(fid, c)| {
+        match (!c.ensures.is_empty(), !c.on_crash.is_empty()) {
+            (false, false) => false,
+            _ => files.contains(&checked.tables.fn_info(fid).span.file),
+        }
+    });
+    let any_const = checked.consts.keys().any(|cid| {
+        let info = checked.tables.const_(cid);
+        match info.needs_verify {
+            true => files.contains(&info.span.file),
+            false => false,
+        }
+    });
+    let any_ref = checked
+        .refinements
+        .iter()
+        .any(|r| files.contains(&r.span.file));
+    match (any_body, any_contract, any_const, any_ref) {
+        (false, false, false, false) => false,
+        _ => true,
+    }
+}
+
 /// Verify only functions and constants declared in `files`.
 pub fn verify_files(
     checked: &Checked,
     files: &[FileId],
     diagnostics: &mut Diagnostics,
 ) -> report::VerificationReport {
-    let program = lower::lower_program(checked);
-    verifier::verify_program(&program, checked, Some(files), diagnostics)
+    match has_verification_work(checked, files) {
+        false => report::VerificationReport::default(),
+        true => {
+            let program = lower::lower_program(checked);
+            verifier::verify_program(&program, checked, Some(files), diagnostics)
+        }
+    }
 }
 
 /// Dev-only cached verification of `files`. Never use for `--release` gating.
@@ -56,6 +92,17 @@ pub fn verify_files_cached(
     cache: &mut cache::VerifyCache,
     diagnostics: &mut Diagnostics,
 ) -> report::VerificationReport {
-    let program = lower::lower_program(checked);
-    verifier::verify_program_with_cache(&program, checked, Some(files), Some(cache), diagnostics)
+    match has_verification_work(checked, files) {
+        false => report::VerificationReport::default(),
+        true => {
+            let program = lower::lower_program(checked);
+            verifier::verify_program_with_cache(
+                &program,
+                checked,
+                Some(files),
+                Some(cache),
+                diagnostics,
+            )
+        }
+    }
 }
