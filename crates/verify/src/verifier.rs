@@ -1636,20 +1636,21 @@ impl<'a> FunctionVerifier<'a> {
                 }
                 let mut out = BoundedPaths::empty();
                 out.truncated = truncated;
-                for (mut ps, arg_terms) in current_paths {
-                    let result = self.eval_call(
+                for (ps, arg_terms) in current_paths {
+                    let called = self.eval_call(
                         callee,
                         &arg_terms,
                         &expr.type_,
                         expr.span,
-                        &mut ps.solver,
-                        &mut ps.durability,
-                        &mut ps.assumed_foralls,
+                        ps,
                         entry_env,
                         current_fn,
                         diagnostics,
                     );
-                    out.push(ps, result);
+                    out.truncated |= called.truncated;
+                    for (ps2, result) in called.paths {
+                        out.push(ps2, result);
+                    }
                 }
                 out
             }
@@ -1920,22 +1921,23 @@ impl<'a> FunctionVerifier<'a> {
         arg_terms: &[Term],
         result_type: &VerificationType,
         span: Span,
-        solver: &mut State,
-        durability: &mut DurabilityState,
-        assumed_foralls: &mut Vec<AssumedForall>,
+        mut ps: PathState,
         entry_env: &Environment,
         current_fn: Option<&VerificationFunction>,
         diagnostics: &mut Diagnostics,
-    ) -> Term {
+    ) -> BoundedPaths {
         match callee {
             VerificationCallee::Known { operation, .. } => {
+                let solver = &mut ps.solver;
+                let durability = &mut ps.durability;
+                let assumed_foralls = &mut ps.assumed_foralls;
                 match operation {
                     KnownOperation::List(ListOperation::Length) => match arg_terms.first() {
                         Some(xs) => {
                             let len = Term::App(SYMBOL_LEN, vec![xs.clone()]);
                             solver.assume(Fact::Le(Term::Const(0), len.clone()));
                             solver.assume(Fact::Le(len.clone(), Term::Const(i64::MAX as i128)));
-                            return len;
+                            return BoundedPaths::single(ps, len);
                         }
                         None => {}
                     },
@@ -1956,7 +1958,7 @@ impl<'a> FunctionVerifier<'a> {
                                     Term::App(SYMBOL_AT, vec![res.clone(), old_len]),
                                     val.clone(),
                                 ));
-                                return res;
+                                return BoundedPaths::single(ps, res);
                             }
                             _ => {}
                         }
@@ -1976,7 +1978,7 @@ impl<'a> FunctionVerifier<'a> {
                                     None => {}
                                 },
                             }
-                            return res;
+                            return BoundedPaths::single(ps, res);
                         }
                         None => {}
                     },
@@ -2000,7 +2002,7 @@ impl<'a> FunctionVerifier<'a> {
                             let res = Term::App(SYMBOL_AT, vec![xs.clone(), idx.clone()]);
                             self.assume_type_invariants(solver, &res, result_type);
                             self.instantiate_foralls(solver, assumed_foralls, idx);
-                            return res;
+                            return BoundedPaths::single(ps, res);
                         }
                         _ => {}
                     },
@@ -2009,13 +2011,14 @@ impl<'a> FunctionVerifier<'a> {
                             let len = Term::App(SYMBOL_STR_LEN, vec![s.clone()]);
                             solver.assume(Fact::Le(Term::Const(0), len.clone()));
                             solver.assume(Fact::Le(len.clone(), Term::Const(i64::MAX as i128)));
-                            return len;
+                            return BoundedPaths::single(ps, len);
                         }
                         None => {}
                     },
                     KnownOperation::Path(PathOperation::Parent) => match arg_terms.first() {
                         Some(path) => {
-                            return Term::App(SYMBOL_PATH_PARENT, vec![path.clone()]);
+                            let parent = Term::App(SYMBOL_PATH_PARENT, vec![path.clone()]);
+                            return BoundedPaths::single(ps, parent);
                         }
                         None => {}
                     },
@@ -2055,7 +2058,7 @@ impl<'a> FunctionVerifier<'a> {
                                 durability.mark_unknown_dirty();
                             }
                         }
-                        return res;
+                        return BoundedPaths::single(ps, res);
                     }
                     KnownOperation::Option(OptionOperation::WithDefault) => {
                         match (arg_terms.first(), arg_terms.get(1)) {
@@ -2084,7 +2087,7 @@ impl<'a> FunctionVerifier<'a> {
                                     },
                                 }
                                 self.assume_type_invariants(solver, &res, result_type);
-                                return res;
+                                return BoundedPaths::single(ps, res);
                             }
                             _ => {}
                         }
@@ -2105,7 +2108,7 @@ impl<'a> FunctionVerifier<'a> {
                                     None => {}
                                 },
                             }
-                            return res;
+                            return BoundedPaths::single(ps, res);
                         }
                         None => {}
                     },
@@ -2125,7 +2128,7 @@ impl<'a> FunctionVerifier<'a> {
                                     None => {}
                                 },
                             }
-                            return res;
+                            return BoundedPaths::single(ps, res);
                         }
                         None => {}
                     },
@@ -2135,15 +2138,15 @@ impl<'a> FunctionVerifier<'a> {
                     | KnownOperation::Map(_) => {}
                 }
                 let res = self.fresh_term("known_call");
-                self.assume_type_invariants(solver, &res, result_type);
-                res
+                self.assume_type_invariants(&mut ps.solver, &res, result_type);
+                BoundedPaths::single(ps, res)
             }
             VerificationCallee::Direct { function, .. } => {
                 let res = self.fresh_term("call_ret");
-                self.assume_type_invariants(solver, &res, result_type);
+                self.assume_type_invariants(&mut ps.solver, &res, result_type);
                 let callee_fn = match self.program.functions.get(function) {
                     Some(callee_fn) => callee_fn,
-                    None => return res,
+                    None => return BoundedPaths::single(ps, res),
                 };
                 // Build a fresh immutable environment strictly for this callee.
                 let mut callee_env = Environment::default();
@@ -2154,14 +2157,14 @@ impl<'a> FunctionVerifier<'a> {
                 let obs_before = self.obligations.len();
                 for req in &callee_fn.requires {
                     let label = format!("precondition (`requires`) of `{}`", callee_fn.name);
-                    self.prove_clause(solver, req, callee_pre_scope, &label, diagnostics);
+                    self.prove_clause(&ps.solver, req, callee_pre_scope, &label, diagnostics);
                 }
                 // Check termination measure decrease on self-recursive calls.
                 let mut self_measure_checked = false;
                 if Some(*function) == self.current_function {
                     if let Some(rec) = current_fn.and_then(|cfn| cfn.recurses.as_ref()) {
                         self.check_measure_decrease(
-                            solver,
+                            &ps.solver,
                             rec,
                             entry_env,
                             &callee_env,
@@ -2197,43 +2200,156 @@ impl<'a> FunctionVerifier<'a> {
                         self.cycles.can_assume_callee_contracts(caller, *function)
                     }),
                 };
-                if may_assume && !callee_fn.ensures.is_empty() {
-                    let post_env = match callee_fn.return_variable {
-                        Some(ret_var) => callee_env.with(ret_var, res.clone()),
-                        None => callee_env.clone(),
-                    };
-                    // `entry` is strictly `callee_env`, NEVER the caller's `entry_env`!
-                    let callee_post_scope = EvaluationScope::new(&post_env, Some(&callee_env));
-                    for ens in &callee_fn.ensures {
-                        let _ =
-                            self.assume_predicate(solver, &ens.expression, true, callee_post_scope);
-                        collect_assumed_foralls(&ens.expression, &post_env, assumed_foralls);
-                    }
-                }
                 // Update durability state for direct callee: if callee may leave
                 // dirty writes (or is circular with caller), fail closed.
                 if !may_assume || self.durability_summary.callee_may_leave_dirty(*function) {
-                    durability.mark_unknown_dirty();
+                    ps.durability.mark_unknown_dirty();
                 }
-                res
+                match (may_assume, callee_fn.ensures.is_empty()) {
+                    (true, false) => {
+                        let post_env = match callee_fn.return_variable {
+                            Some(ret_var) => callee_env.with(ret_var, res.clone()),
+                            None => callee_env.clone(),
+                        };
+                        // `entry` is strictly `callee_env`, NEVER the caller's `entry_env`!
+                        let callee_post_scope = EvaluationScope::new(&post_env, Some(&callee_env));
+                        for ens in &callee_fn.ensures {
+                            collect_assumed_foralls(
+                                &ens.expression,
+                                &post_env,
+                                &mut ps.assumed_foralls,
+                            );
+                        }
+                        let mut truncated = false;
+                        let mut call_paths = vec![ps];
+                        for ens in &callee_fn.ensures {
+                            call_paths = self.assume_predicate_splitting(
+                                call_paths,
+                                &ens.expression,
+                                callee_post_scope,
+                                &mut truncated,
+                            );
+                        }
+                        let mut out = BoundedPaths::empty();
+                        out.truncated = truncated;
+                        for next_ps in call_paths {
+                            out.push(next_ps, res.clone());
+                        }
+                        out
+                    }
+                    _ => BoundedPaths::single(ps, res),
+                }
             }
             VerificationCallee::Trait {
                 structural_equality,
                 ..
             } => {
                 match structural_equality {
-                    false => durability.mark_unknown_dirty(),
+                    false => ps.durability.mark_unknown_dirty(),
                     true => {}
                 }
                 let res = self.fresh_term("trait_call");
-                self.assume_type_invariants(solver, &res, result_type);
-                res
+                self.assume_type_invariants(&mut ps.solver, &res, result_type);
+                BoundedPaths::single(ps, res)
             }
             VerificationCallee::RefinementProject | VerificationCallee::Opaque { .. } => {
-                durability.mark_unknown_dirty();
+                ps.durability.mark_unknown_dirty();
                 let res = self.fresh_term("opaque_call");
-                self.assume_type_invariants(solver, &res, result_type);
-                res
+                self.assume_type_invariants(&mut ps.solver, &res, result_type);
+                BoundedPaths::single(ps, res)
+            }
+        }
+    }
+
+    /// Assume a pure predicate across a set of path states, splitting on disjunctions
+    /// (`a || b`) when neither disjunct is already falsified, bounded by `MAX_PATHS`.
+    fn assume_predicate_splitting(
+        &self,
+        paths: Vec<PathState>,
+        expr: &VerificationExpression,
+        scope: EvaluationScope<'_>,
+        truncated: &mut bool,
+    ) -> Vec<PathState> {
+        match &expr.kind {
+            VerificationExpressionKind::And { left, right } => {
+                let after_left = self.assume_predicate_splitting(paths, left, scope, truncated);
+                self.assume_predicate_splitting(after_left, right, scope, truncated)
+            }
+            VerificationExpressionKind::Or { left, right } => {
+                let mut out = Vec::new();
+                for mut ps in paths {
+                    let left_false = self.prove_negated_predicate(&ps.solver, left, scope);
+                    let right_false = self.prove_negated_predicate(&ps.solver, right, scope);
+                    match (left_false, right_false) {
+                        (true, false) => {
+                            let mut next =
+                                self.assume_predicate_splitting(vec![ps], right, scope, truncated);
+                            out.append(&mut next);
+                        }
+                        (false, true) => {
+                            let mut next =
+                                self.assume_predicate_splitting(vec![ps], left, scope, truncated);
+                            out.append(&mut next);
+                        }
+                        (true, true) => {
+                            ps.solver.assume(Fact::Lt(Term::Const(0), Term::Const(0)));
+                            out.push(ps);
+                        }
+                        (false, false) => {
+                            let right_ps = ps.clone();
+                            let left_paths =
+                                self.assume_predicate_splitting(vec![ps], left, scope, truncated);
+                            for lp in left_paths {
+                                match out.len() < MAX_PATHS {
+                                    true => out.push(lp),
+                                    false => *truncated = true,
+                                }
+                            }
+                            let right_paths = self.assume_predicate_splitting(
+                                vec![right_ps],
+                                right,
+                                scope,
+                                truncated,
+                            );
+                            for rp in right_paths {
+                                match out.len() < MAX_PATHS {
+                                    true => out.push(rp),
+                                    false => *truncated = true,
+                                }
+                            }
+                        }
+                    }
+                }
+                out
+            }
+            VerificationExpressionKind::Literal(_)
+            | VerificationExpressionKind::Variable(_)
+            | VerificationExpressionKind::Constant(_)
+            | VerificationExpressionKind::Let { .. }
+            | VerificationExpressionKind::If { .. }
+            | VerificationExpressionKind::Match { .. }
+            | VerificationExpressionKind::Try { .. }
+            | VerificationExpressionKind::Unary { .. }
+            | VerificationExpressionKind::Primitive { .. }
+            | VerificationExpressionKind::Struct { .. }
+            | VerificationExpressionKind::Field { .. }
+            | VerificationExpressionKind::Enum { .. }
+            | VerificationExpressionKind::Tuple(_)
+            | VerificationExpressionKind::TupleIndex { .. }
+            | VerificationExpressionKind::Array { .. }
+            | VerificationExpressionKind::Index { .. }
+            | VerificationExpressionKind::Call { .. }
+            | VerificationExpressionKind::FunctionReference { .. }
+            | VerificationExpressionKind::Lambda { .. }
+            | VerificationExpressionKind::Forall { .. }
+            | VerificationExpressionKind::Old(_)
+            | VerificationExpressionKind::Unsupported { .. } => {
+                let mut out = Vec::with_capacity(paths.len());
+                for mut ps in paths {
+                    let _ = self.assume_predicate(&mut ps.solver, expr, true, scope);
+                    out.push(ps);
+                }
+                out
             }
         }
     }
@@ -3789,6 +3905,77 @@ export fn badRole(): Role ensures (return == .Leader) { .Follower }
         assert!(
             bad_is_none.has_errors(),
             "Some(x) must NOT prove return.isNone()"
+        );
+    }
+
+    #[test]
+    fn compositional_disjunctive_helper_contracts_propagate_through_record_updates() {
+        let (ok, _) = verify_source(
+            r#"export struct ServerState {
+    nextId: Int,
+    floor: Int,
+    limit: Int,
+}
+export fn floorAfter(cur: Int, req: Int, lim: Int): Int
+    requires (cur >= 0)
+    requires (req >= 0)
+    requires (lim >= 0)
+    ensures ((req <= lim && return == cur) || (req > lim && return == req))
+{
+    if (req <= lim) { cur } else { req }
+}
+export fn advance(s: ServerState, req: Int): ServerState
+    requires (s.floor >= 0)
+    requires (s.limit >= 0)
+    requires (s.nextId >= s.floor)
+    requires (req >= 0)
+    ensures ((req <= s.limit && return.floor == s.floor) || (req > s.limit && return.floor == req))
+    ensures (return.nextId >= return.floor)
+{
+    let nextFloor = floorAfter(s.floor, req, s.limit);
+    let nextId = if (s.nextId >= nextFloor) { s.nextId } else { nextFloor };
+    ServerState { ..s, nextId, floor: nextFloor }
+}
+export fn unitResolved(cur: Int, req: Int, lim: Int): Int
+    requires (cur >= 0)
+    requires (req >= 0)
+    requires (lim >= 0)
+    requires (req <= lim)
+    ensures (return == cur)
+{
+    floorAfter(cur, req, lim)
+}
+"#,
+        );
+        assert!(
+            !ok.has_errors(),
+            "disjunctive helper contracts must propagate into caller: {:?}",
+            ok.items
+        );
+
+        // Negative control: flipping the postcondition branch must be rejected.
+        let (bad, _) = verify_source(
+            r#"export fn floorAfter(cur: Int, req: Int, lim: Int): Int
+    requires (cur >= 0)
+    requires (req >= 0)
+    requires (lim >= 0)
+    ensures ((req <= lim && return == cur) || (req > lim && return == req))
+{
+    if (req <= lim) { cur } else { req }
+}
+export fn badCaller(cur: Int, req: Int, lim: Int): Int
+    requires (cur >= 0)
+    requires (req >= 0)
+    requires (lim >= 0)
+    ensures (return == cur)
+{
+    floorAfter(cur, req, lim)
+}
+"#,
+        );
+        assert!(
+            bad.has_errors(),
+            "unjustified single-branch claim must be rejected"
         );
     }
 }
