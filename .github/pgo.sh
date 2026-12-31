@@ -133,16 +133,25 @@ if [ "$step" = all ] || [ "$step" = train ]; then
   run_step "runtime build (stencil)" "$work/train/runtime" build --force
   run_step "runtime build --release (llvm)" "$work/train/runtime" build --release --force
   run_step "runtime format" "$work/train/runtime" format --check
-  run_step "runtime lint" "$work/train/runtime" lint
-  run_step "runtime query" "$work/train/runtime" query '//...'
+  # `cli/benches/runtime` carries intentional benchmark-style lint warnings, so
+  # `buri lint` may exit 1 (findings) as well as 0; anything else is a failure.
+  rc=0
+  (cd "$work/train/runtime" && HOME="$train_home" "$buri" lint >/dev/null 2>&1) || rc=$?
+  if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
+    echo "PGO training step failed (runtime lint): exit $rc" >&2
+    exit 1
+  fi
+  steps=$((steps + 1))
+  run_step "runtime query" "$work/train/runtime" query 'sources(//nbody)'
 
-  # 3. Multi-package workspace (`kvstore`): stencil, LLVM, format, lint.
+  # 3. Multi-package workspace (`kvstore`): stencil, LLVM, format, lint, query.
   cp -R cli/benches/kvstore "$work/train/kvstore"
   rm -rf "$work/train/kvstore/.buri"
   run_step "kvstore build (stencil)" "$work/train/kvstore" build --force
   run_step "kvstore build --release (llvm)" "$work/train/kvstore" build --release --force
   run_step "kvstore format" "$work/train/kvstore" format --check
   run_step "kvstore lint" "$work/train/kvstore" lint
+  run_step "kvstore query" "$work/train/kvstore" query 'deps(//apps/soak)'
 
   # 4. Instruction-count programs and kernels: stencil + LLVM.
   for sub in programs kernels; do
@@ -152,13 +161,12 @@ if [ "$step" = all ] || [ "$step" = train ]; then
     run_step "instructions/$sub build --release (llvm)" "$work/train/$sub" build --release --force
   done
 
-  # 5. Standard library and language conformance repo: typechecking, format,
-  #    and build graph query across ~40 libraries.
+  # 5. Standard library and language conformance repo: typechecking and format
+  #    across ~40 libraries.
   cp -R cli/tests/conformance "$work/train/conformance"
   rm -rf "$work/train/conformance/.buri"
   run_step "conformance build" "$work/train/conformance" build --force
   run_step "conformance format" "$work/train/conformance" format --check
-  run_step "conformance query" "$work/train/conformance" query '//...'
 
   # 6. Error recovery and diagnostic rendering (human + JSON).
   err_ws="$work/train/recovery"
