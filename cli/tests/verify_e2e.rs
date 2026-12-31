@@ -1480,3 +1480,70 @@ fn verify_lean_build_proofs_staging_and_manifest() {
         );
     }
 }
+
+#[test]
+fn verify_astra_0_3_100_native_repros_end_to_end() {
+    // 1. `projection`: Option<Int> field identity + Bool field gates pass.
+    let proj = Scratch::new("astra-projection");
+    proj.write("probe/BUILD.buri", "library { sources: [] }\n");
+    proj.write(
+        "probe/lib.buri",
+        r#"export struct State {
+    stopped: Bool,
+    vote: Option<Int>,
+}
+export fn identity(s: State): State
+    ensures (return.vote == s.vote)
+    ensures (return.stopped == s.stopped)
+{ s }
+export fn canRun(s: State): Bool
+    ensures (return == false || !s.stopped)
+{ if (s.stopped) { false } else { true } }
+export fn scalar(stopped: Bool): Bool
+    ensures (return == false || !stopped)
+{ if (stopped) { false } else { true } }
+"#,
+    );
+    assert_verify_ok(
+        "astra-projection",
+        &proj.buri(&["verify", "--force", "--json", "//probe"]),
+    );
+
+    // 2. `collections`: single List.push proves length growth and appended element.
+    let coll = Scratch::new("astra-collections");
+    coll.write("probe/BUILD.buri", "library { sources: [] }\n");
+    coll.write(
+        "probe/lib.buri",
+        r#"from "platform/effect" import { Allocator };
+export fn append<C: Allocator>(ctx: C, xs: [Int], value: Int): [Int]
+    ensures (return.length() == xs.length() + 1)
+    ensures (return.at(xs.length()) == value)
+{ xs.push(ctx, value) }
+"#,
+    );
+    assert_verify_ok(
+        "astra-collections",
+        &coll.buri(&["verify", "--force", "--json", "//probe"]),
+    );
+
+    // 3. `recursive`: measured counter passes with a single aggregated outcome.
+    let rec = Scratch::new("astra-recursive");
+    rec.write("probe/BUILD.buri", "library { sources: [] }\n");
+    rec.write(
+        "probe/lib.buri",
+        r#"export fn advance(n: Int): Int
+    requires (0 <= n && n <= 10)
+    ensures (n <= return && return <= 10)
+    decreases (10 - n)
+{ if (n < 10) { advance(n + 1) } else { n } }
+"#,
+    );
+    let rec_out = rec.buri(&["verify", "--force", "--json", "//probe"]);
+    assert_verify_ok("astra-recursive", &rec_out);
+    let rec_json = String::from_utf8_lossy(&rec_out.stdout);
+    assert!(
+        !rec_json.contains("\"status\":\"refuted\"")
+            && !rec_json.contains("\"status\":\"unknown\""),
+        "expected clean proved aggregate for recursive repro, got:\n{rec_json}"
+    );
+}
