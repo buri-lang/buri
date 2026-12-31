@@ -1237,7 +1237,7 @@ fn classify_known_function(checked: &Checked, function_id: FnId) -> Option<Known
             }
             "writeAtomic" => FileSystemOperation::WriteAtomicArgument(1),
             "rename" | "copyFile" => FileSystemOperation::WriteArgument(2),
-            "syncFile" => FileSystemOperation::SyncArgument(1),
+            "sync" | "syncFile" => FileSystemOperation::SyncArgument(1),
             _ => return None,
         }));
     }

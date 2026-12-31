@@ -19,12 +19,14 @@ use crate::cert::{Fact, Term};
 use crate::cycles::CycleAnalysis;
 use crate::domain::State;
 use crate::ir::{
-    KnownOperation, ListOperation, OptionOperation, ResultOperation, StringOperation, VariableId,
-    VerificationCallee, VerificationClause, VerificationConstant, VerificationExpression,
-    VerificationExpressionKind, VerificationFunction, VerificationLiteral, VerificationPattern,
-    VerificationPatternKind, VerificationPrimitiveOperator, VerificationProgram,
-    VerificationTryKind, VerificationType, VerificationUnaryOperator,
+    FileSystemOperation, KnownOperation, ListOperation, OptionOperation, PathOperation,
+    ResultOperation, StringOperation, VariableId, VerificationCallee, VerificationClause,
+    VerificationConstant, VerificationExpression, VerificationExpressionKind, VerificationFunction,
+    VerificationLiteral, VerificationPattern, VerificationPatternKind,
+    VerificationPrimitiveOperator, VerificationProgram, VerificationTryKind, VerificationType,
+    VerificationUnaryOperator,
 };
+use crate::on_crash::{CrashReturnKind, DurabilityState, DurabilitySummary};
 use crate::report::{Executability, ObligationRecord, ObligationStatus, VerificationReport};
 
 /// Maximum number of paths tracked simultaneously before failing closed.
@@ -73,6 +75,7 @@ impl<'a> EvaluationScope<'a> {
 struct PathState {
     solver: State,
     environment: Environment,
+    durability: DurabilityState,
 }
 
 /// Bounded path collection that tracks truncation explicitly (fail closed).
@@ -145,6 +148,7 @@ pub fn verify_program(
     diagnostics: &mut Diagnostics,
 ) -> VerificationReport {
     let cycles = CycleAnalysis::analyze(program, checked);
+    let durability_summary = DurabilitySummary::compute(program);
     let option_con = checked.option_module.and_then(|m| {
         checked
             .tables
@@ -196,6 +200,7 @@ pub fn verify_program(
         let mut verifier = FunctionVerifier::new(
             program,
             &cycles,
+            &durability_summary,
             Some(function_id),
             &func.name,
             option_con,
@@ -217,6 +222,7 @@ pub fn verify_program(
         let mut verifier = FunctionVerifier::new(
             program,
             &cycles,
+            &durability_summary,
             None,
             &constant.name,
             option_con,
@@ -234,6 +240,7 @@ const SYMBOL_LEN: u32 = 1;
 const SYMBOL_STR_LEN: u32 = 2;
 const SYMBOL_AT: u32 = 3;
 const SYMBOL_TAG: u32 = 4;
+const SYMBOL_PATH_PARENT: u32 = 5;
 const SYMBOL_TUPLE_BASE: u32 = 0x1000_0000;
 const SYMBOL_FIELD_BASE: u32 = 0x2000_0000;
 const SYMBOL_ENUM_BASE: u32 = 0x4000_0000;
@@ -264,6 +271,7 @@ fn const_var(const_id: ConstId) -> Term {
 struct FunctionVerifier<'a> {
     program: &'a VerificationProgram,
     cycles: &'a CycleAnalysis,
+    durability_summary: &'a DurabilitySummary,
     current_function: Option<FnId>,
     item_name: String,
     option_con: Option<TyConId>,
@@ -278,6 +286,7 @@ impl<'a> FunctionVerifier<'a> {
     fn new(
         program: &'a VerificationProgram,
         cycles: &'a CycleAnalysis,
+        durability_summary: &'a DurabilitySummary,
         current_function: Option<FnId>,
         item_name: &str,
         option_con: Option<TyConId>,
@@ -286,6 +295,7 @@ impl<'a> FunctionVerifier<'a> {
         FunctionVerifier {
             program,
             cycles,
+            durability_summary,
             current_function,
             item_name: item_name.to_string(),
             option_con,
@@ -388,6 +398,7 @@ impl<'a> FunctionVerifier<'a> {
         let initial_state = PathState {
             solver,
             environment: entry_env.clone(),
+            durability: DurabilityState::default(),
         };
 
         let results =
@@ -441,6 +452,19 @@ impl<'a> FunctionVerifier<'a> {
             for ens in &func.ensures {
                 let label = format!("postcondition (`ensures`) of `{}`", func.name);
                 self.prove_clause(&path_state.solver, ens, post_scope, &label, diagnostics);
+            }
+            if !func.on_crash.is_empty() {
+                let ret_kind =
+                    self.classify_crash_return(&func.return_type, &return_term, &path_state.solver);
+                self.check_on_crash_clauses(
+                    func,
+                    &path_state.durability,
+                    ret_kind,
+                    &return_term,
+                    &path_state.solver,
+                    post_scope,
+                    diagnostics,
+                );
             }
             for extraction in &transition_plan.extractions {
                 self.check_return_transition(
@@ -525,6 +549,80 @@ impl<'a> FunctionVerifier<'a> {
         }
     }
 
+    fn classify_crash_return(
+        &self,
+        return_type: &VerificationType,
+        return_term: &Term,
+        solver: &State,
+    ) -> CrashReturnKind {
+        let is_result = matches!(
+            return_type,
+            VerificationType::Constructed { constructor, .. }
+                if self.result_con == Some(*constructor)
+        );
+        if !is_result {
+            return CrashReturnKind::NonResult;
+        }
+        let tag = Term::App(SYMBOL_TAG, vec![return_term.clone()]);
+        if solver.prove(&Fact::Eq(tag, Term::Const(1))).is_some() {
+            CrashReturnKind::ResultErr
+        } else {
+            CrashReturnKind::ResultOkOrUnknown
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_on_crash_clauses(
+        &mut self,
+        func: &VerificationFunction,
+        durability: &DurabilityState,
+        ret_kind: CrashReturnKind,
+        return_term: &Term,
+        solver: &State,
+        post_scope: EvaluationScope<'_>,
+        diagnostics: &mut Diagnostics,
+    ) {
+        let durable_ok = durability.is_durable_at_exit(ret_kind, return_term, solver);
+        for oc in &func.on_crash {
+            if !durable_ok {
+                let label = format!(
+                    "`onCrash` durability of `{}`: unsynced filesystem write may be lost or partial on crash",
+                    func.name
+                );
+                self.record_fail(diagnostics, oc.span, &label, oc.name.as_deref(), None);
+            } else {
+                let label = format!("`onCrash` obligation of `{}`", func.name);
+                self.prove_clause(solver, oc, post_scope, &label, diagnostics);
+            }
+        }
+    }
+
+    fn pattern_matches_result_ok(&self, pattern: &VerificationPattern) -> bool {
+        match &pattern.kind {
+            VerificationPatternKind::Variant {
+                constructor,
+                variant_tag,
+                ..
+            } => self.result_con == Some(*constructor) && variant_tag.index() == 0,
+            VerificationPatternKind::Bind {
+                subpattern: Some(sub),
+                ..
+            } => self.pattern_matches_result_ok(sub),
+            VerificationPatternKind::Or(alts) => {
+                !alts.is_empty() && alts.iter().all(|p| self.pattern_matches_result_ok(p))
+            }
+            VerificationPatternKind::Wildcard
+            | VerificationPatternKind::Bind {
+                subpattern: None, ..
+            }
+            | VerificationPatternKind::Literal(_)
+            | VerificationPatternKind::Tuple(_)
+            | VerificationPatternKind::Struct { .. }
+            | VerificationPatternKind::Array { .. }
+            | VerificationPatternKind::Unsupported { .. } => false,
+        }
+    }
+
     fn verify_constant(
         &mut self,
         _const_id: ConstId,
@@ -534,6 +632,7 @@ impl<'a> FunctionVerifier<'a> {
         let initial_state = PathState {
             solver: State::new(),
             environment: Environment::default(),
+            durability: DurabilityState::default(),
         };
         let dummy_env = Environment::default();
         let results =
@@ -1065,6 +1164,11 @@ impl<'a> FunctionVerifier<'a> {
                         if arm_ps.solver.is_contradictory() {
                             continue;
                         }
+                        if self.pattern_matches_result_ok(&arm.pattern) {
+                            arm_ps
+                                .durability
+                                .discharge_sync_ok(&scrut_term, &arm_ps.solver);
+                        }
                         if let Some(guard) = &arm.guard {
                             let guard_paths = self.eval_expression(
                                 guard,
@@ -1123,14 +1227,16 @@ impl<'a> FunctionVerifier<'a> {
                         .solver
                         .assume(Fact::Eq(tag.clone(), Term::Const(fail_tag)));
                     if let Some(cfn) = current_fn {
-                        if !early_ps.solver.is_contradictory() && !cfn.ensures.is_empty() {
+                        if !early_ps.solver.is_contradictory()
+                            && (!cfn.ensures.is_empty() || !cfn.on_crash.is_empty())
+                        {
                             let ret_term = self.fresh_term("early_ret");
                             let ret_tag = Term::App(SYMBOL_TAG, vec![ret_term.clone()]);
                             early_ps
                                 .solver
                                 .assume(Fact::Eq(ret_tag, Term::Const(fail_tag)));
                             let post_env = match cfn.return_variable {
-                                Some(ret_var) => entry_env.with(ret_var, ret_term),
+                                Some(ret_var) => entry_env.with(ret_var, ret_term.clone()),
                                 None => entry_env.clone(),
                             };
                             let post_scope = EvaluationScope::new(&post_env, Some(entry_env));
@@ -1147,12 +1253,32 @@ impl<'a> FunctionVerifier<'a> {
                                     diagnostics,
                                 );
                             }
+                            if !cfn.on_crash.is_empty() {
+                                let ret_kind = match kind {
+                                    VerificationTryKind::Result => CrashReturnKind::ResultErr,
+                                    VerificationTryKind::Option => CrashReturnKind::NonResult,
+                                };
+                                self.check_on_crash_clauses(
+                                    cfn,
+                                    &early_ps.durability,
+                                    ret_kind,
+                                    &ret_term,
+                                    &early_ps.solver,
+                                    post_scope,
+                                    diagnostics,
+                                );
+                            }
                         }
                     }
                     // Continue normal path assuming `.Some`/`.Ok` (tag 0).
                     let mut ok_ps = ps;
                     ok_ps.solver.assume(Fact::Eq(tag, Term::Const(0)));
                     if !ok_ps.solver.is_contradictory() {
+                        if matches!(kind, VerificationTryKind::Result) {
+                            ok_ps
+                                .durability
+                                .discharge_sync_ok(&base_term, &ok_ps.solver);
+                        }
                         let payload = self.fresh_term("try_ok");
                         self.assume_type_invariants(&mut ok_ps.solver, &payload, &expr.type_);
                         out.push(ok_ps, payload);
@@ -1190,6 +1316,7 @@ impl<'a> FunctionVerifier<'a> {
                         &expr.type_,
                         expr.span,
                         &mut ps.solver,
+                        &mut ps.durability,
                         entry_env,
                         current_fn,
                         diagnostics,
@@ -1344,6 +1471,7 @@ impl<'a> FunctionVerifier<'a> {
         result_type: &VerificationType,
         span: Span,
         solver: &mut State,
+        durability: &mut DurabilityState,
         entry_env: &Environment,
         current_fn: Option<&VerificationFunction>,
         diagnostics: &mut Diagnostics,
@@ -1404,6 +1532,49 @@ impl<'a> FunctionVerifier<'a> {
                             return len;
                         }
                     }
+                    KnownOperation::Path(PathOperation::Parent) => {
+                        if let Some(path) = arg_terms.first() {
+                            return Term::App(SYMBOL_PATH_PARENT, vec![path.clone()]);
+                        }
+                    }
+                    KnownOperation::FileSystem(fs_op) => {
+                        let res = self.fresh_term("fs_res");
+                        self.assume_type_invariants(solver, &res, result_type);
+                        match fs_op {
+                            FileSystemOperation::WriteArgument(idx) => {
+                                if let Some(path) = arg_terms.get(*idx) {
+                                    durability.mark_dirty(path.clone());
+                                } else {
+                                    durability.mark_unknown_dirty();
+                                }
+                            }
+                            FileSystemOperation::WriteAtomicArgument(idx) => {
+                                if let Some(path) = arg_terms.get(*idx) {
+                                    durability.mark_dirty(path.clone());
+                                    let parent_term =
+                                        Term::App(SYMBOL_PATH_PARENT, vec![path.clone()]);
+                                    let parent_tag = Term::App(SYMBOL_TAG, vec![parent_term]);
+                                    if solver
+                                        .prove(&Fact::Eq(parent_tag, Term::Const(0)))
+                                        .is_some()
+                                    {
+                                        durability.record_pending_sync(res.clone(), path.clone());
+                                    }
+                                } else {
+                                    durability.mark_unknown_dirty();
+                                }
+                            }
+                            FileSystemOperation::SyncArgument(idx) => {
+                                if let Some(path) = arg_terms.get(*idx) {
+                                    durability.record_pending_sync(res.clone(), path.clone());
+                                }
+                            }
+                            FileSystemOperation::WriteUnknown => {
+                                durability.mark_unknown_dirty();
+                            }
+                        }
+                        return res;
+                    }
                     KnownOperation::String(StringOperation::IsEmpty)
                     | KnownOperation::List(_)
                     | KnownOperation::Set(_)
@@ -1413,9 +1584,7 @@ impl<'a> FunctionVerifier<'a> {
                         | OptionOperation::IsSome
                         | OptionOperation::IsNone,
                     )
-                    | KnownOperation::Result(ResultOperation::IsOk | ResultOperation::IsErr)
-                    | KnownOperation::Path(_)
-                    | KnownOperation::FileSystem(_) => {}
+                    | KnownOperation::Result(ResultOperation::IsOk | ResultOperation::IsErr) => {}
                 }
                 let res = self.fresh_term("known_call");
                 self.assume_type_invariants(solver, &res, result_type);
@@ -1466,11 +1635,26 @@ impl<'a> FunctionVerifier<'a> {
                             self.assume_predicate(solver, &ens.expression, true, callee_post_scope);
                     }
                 }
+                // Update durability state for direct callee: if callee may leave
+                // dirty writes (or is circular with caller), fail closed.
+                if !may_assume || self.durability_summary.callee_may_leave_dirty(*function) {
+                    durability.mark_unknown_dirty();
+                }
                 res
             }
-            VerificationCallee::Trait { .. }
-            | VerificationCallee::RefinementProject
-            | VerificationCallee::Opaque { .. } => {
+            VerificationCallee::Trait {
+                structural_equality,
+                ..
+            } => {
+                if !structural_equality {
+                    durability.mark_unknown_dirty();
+                }
+                let res = self.fresh_term("trait_call");
+                self.assume_type_invariants(solver, &res, result_type);
+                res
+            }
+            VerificationCallee::RefinementProject | VerificationCallee::Opaque { .. } => {
+                durability.mark_unknown_dirty();
                 let res = self.fresh_term("opaque_call");
                 self.assume_type_invariants(solver, &res, result_type);
                 res
@@ -2186,16 +2370,20 @@ fn emit_failure(
 }
 
 #[cfg(test)]
+pub(crate) fn verify_source_for_tests(source: &str) -> (Diagnostics, VerificationReport) {
+    let checked = crate::lower::tests::check_source_for_tests(source);
+    let program = crate::lower::lower_program(&checked);
+    let mut diagnostics = Diagnostics::new();
+    let report = verify_program(&program, &checked, None, &mut diagnostics);
+    (diagnostics, report)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lower::lower_program;
 
     fn verify_source(source: &str) -> (Diagnostics, VerificationReport) {
-        let checked = crate::lower::tests::check_source_for_tests(source);
-        let program = lower_program(&checked);
-        let mut diagnostics = Diagnostics::new();
-        let report = verify_program(&program, &checked, None, &mut diagnostics);
-        (diagnostics, report)
+        verify_source_for_tests(source)
     }
 
     #[test]
