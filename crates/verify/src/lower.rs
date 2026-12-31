@@ -177,10 +177,8 @@ fn type_has_structural_equality_inner(
     }
 }
 
-fn is_builtin_equal_trait(checked: &Checked, trait_id: TraitId) -> bool {
-    let info = checked.tables.trait_(trait_id);
-    info.name == "Equal"
-        && info.module == buri_semantics::compiler::semantics::types::ModuleId::PRIMITIVES
+fn is_builtin_equal_trait(_checked: &Checked, trait_id: TraitId) -> bool {
+    trait_id == TraitId::EQUAL
 }
 
 fn con_has_derived_equal(checked: &Checked, con_id: TyConId) -> bool {
