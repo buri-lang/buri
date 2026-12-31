@@ -227,7 +227,10 @@ export fn callTree(t: Tree): Int
 }
 
 fn pureLeaf(x: Int): Int { x }
-fn callPureLeaf(x: Int): Int { pureLeaf(x) }
+fn helperWithEns(x: Int): Int
+    ensures (return == x)
+{ x }
+fn callPureLeaf(x: Int): Int { pureLeaf(x) + helperWithEns(x) }
 export fn usePureLeaf(x: Int): Int
     ensures (return == callPureLeaf(x))
 {
@@ -337,6 +340,7 @@ refinement NoProj<C: Allocator> {
     init z(ctx: C): Pos { x: 1 } => 1;
     step s(ctx: C, p: Pos): (p, 1, 2) => (1, 1, 2);
     internal noState(ctx: C): Pos { x: 1 };
+    internal withEffAndVal(eff: C, p: Pos): p;
 }
 "#,
     );
@@ -553,6 +557,7 @@ export fn callDecOnly(n: Int): Int
     let _ = (1 + refinement);
     x + y
 }
+type MissingRhs =
 refinement AfterRecovery {}
 export enum UnclosedVariant {
     V { a: Int,
