@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use buri_diagnostics::diagnostics::{json_str_into, Span};
+use buri_diagnostics::diagnostics::{json_str_into, Diagnostic, Diagnostics, FileId, Span};
+
+use crate::ir::VerificationProgram;
 
 /// Verification outcome for one obligation.
 ///
@@ -126,6 +128,76 @@ pub struct LeanAuditReport {
     pub sources: Vec<LeanAuditSource>,
 }
 
+/// One expected obligation independently derived from [`VerificationProgram`].
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ExpectedObligation {
+    pub item: String,
+    pub kind: &'static str,
+    pub span: Span,
+}
+
+/// Independently enumerate expected top-level obligations from the lowered
+/// [`VerificationProgram`] so [`VerificationReport::reconcile_inventory`] can
+/// fail closed if any obligation was silently skipped.
+pub fn expected_obligations(
+    program: &VerificationProgram,
+    files: Option<&[FileId]>,
+) -> Vec<ExpectedObligation> {
+    let mut expected = Vec::new();
+    for func in program.functions.values() {
+        match func.needs_verification {
+            true => {}
+            false => continue,
+        }
+        match files {
+            Some(fs) => match fs.contains(&func.span.file) {
+                true => {}
+                false => continue,
+            },
+            None => {}
+        }
+        match (func.is_trait_implementation, func.requires.is_empty()) {
+            (true, false) => continue,
+            _ => {}
+        }
+        match (&func.body, func.is_stdlib) {
+            (None, true) => continue,
+            _ => {}
+        }
+        for ens in &func.ensures {
+            expected.push(ExpectedObligation {
+                item: func.name.clone(),
+                kind: "ensures",
+                span: ens.span,
+            });
+        }
+        for oc in &func.on_crash {
+            expected.push(ExpectedObligation {
+                item: func.name.clone(),
+                kind: "onCrash",
+                span: oc.span,
+            });
+        }
+    }
+    for refinement in &program.refinements {
+        match files {
+            Some(fs) => match fs.contains(&refinement.span.file) {
+                true => {}
+                false => continue,
+            },
+            None => {}
+        }
+        for ob in &refinement.obligations {
+            expected.push(ExpectedObligation {
+                item: refinement.name.clone(),
+                kind: "refinement",
+                span: ob.span,
+            });
+        }
+    }
+    expected
+}
+
 /// Aggregated verification report across all checked targets.
 #[derive(Clone, Default, Debug)]
 pub struct VerificationReport {
@@ -175,6 +247,45 @@ impl VerificationReport {
     /// Returns `true` iff any obligation in this report is not `Proved`.
     pub fn has_unproved(&self) -> bool {
         self.obligations.iter().any(|o| !o.status.is_proved())
+    }
+
+    /// Reconcile emitted obligation records against the independently derived
+    /// [`ExpectedObligation`] inventory. Any missing obligation fails closed
+    /// with an `Unknown` status and a `verification-failed` diagnostic.
+    pub fn reconcile_inventory(
+        &mut self,
+        expected: &[ExpectedObligation],
+        diagnostics: &mut Diagnostics,
+    ) {
+        for exp in expected {
+            let covered = self.obligations.iter().any(|o| {
+                (o.span == exp.span)
+                    | ((exp.kind == "refinement") & (o.item == exp.item) & !o.status.is_proved())
+            });
+            match covered {
+                true => {}
+                false => {
+                    let msg = format!(
+                        "internal verification error: missing {} obligation for `{}`",
+                        exp.kind, exp.item
+                    );
+                    diagnostics.push(
+                        Diagnostic::error(exp.span, msg.clone()).with_code("verification-failed"),
+                    );
+                    self.obligations.push(ObligationRecord {
+                        item: exp.item.clone(),
+                        kind: exp.kind,
+                        label: msg,
+                        engine: "inventory",
+                        status: ObligationStatus::Unknown,
+                        executability: Executability::ProofOnly,
+                        span: exp.span,
+                        counterexample: None,
+                        assumptions: Vec::new(),
+                    });
+                }
+            }
+        }
     }
 
     /// Format a deterministic JSON report sorted by obligation identity and location.
@@ -477,5 +588,22 @@ mod tests {
             ObligationStatus::Unknown.merge(ObligationStatus::Refuted),
             ObligationStatus::Refuted
         );
+    }
+
+    #[test]
+    fn reconcile_inventory_fails_closed_on_missing_obligation() {
+        let span = Span::new(FileId(0), 10, 20);
+        let expected = vec![ExpectedObligation {
+            item: "missing_fn".to_string(),
+            kind: "ensures",
+            span,
+        }];
+        let mut report = VerificationReport::default();
+        let mut diags = Diagnostics::new();
+        report.reconcile_inventory(&expected, &mut diags);
+        assert!(diags.has_errors());
+        assert!(report.has_unproved());
+        assert_eq!(report.obligations.len(), 1);
+        assert_eq!(report.obligations[0].status, ObligationStatus::Unknown);
     }
 }
