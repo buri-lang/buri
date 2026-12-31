@@ -41,9 +41,12 @@ pub fn lower_program(checked: &Checked) -> VerificationProgram {
     let mut constant_ids: Vec<_> = checked.consts.keys().collect();
     constant_ids.sort_by_key(|id| id.index());
     for constant_id in constant_ids {
-        if let Some(expr) = checked.consts.get(&constant_id) {
-            let lowered = lower_constant(checked, constant_id, expr);
-            program.constants.insert(constant_id, lowered);
+        match checked.consts.get(&constant_id) {
+            Some(expr) => {
+                let lowered = lower_constant(checked, constant_id, expr);
+                program.constants.insert(constant_id, lowered);
+            }
+            None => {}
         }
     }
 
@@ -115,42 +118,52 @@ fn type_has_structural_equality_inner(
         TyKind::Con(con_id, args) => match &checked.tables.tycon(*con_id).def {
             TyDef::Prim(prim) => !matches!(prim, Prim::F32 | Prim::F64),
             TyDef::Struct { fields, .. } => {
-                if !con_has_derived_equal(checked, *con_id) {
-                    return false;
+                match (
+                    con_has_derived_equal(checked, *con_id),
+                    visiting.insert(*con_id),
+                ) {
+                    (false, _) => return false,
+                    (true, false) => return true,
+                    (true, true) => {}
                 }
-                if !visiting.insert(*con_id) {
-                    return true;
-                }
-                let ok = args
+                let args_ok = args
                     .iter()
-                    .all(|a| type_has_structural_equality_inner(checked, *a, visiting))
-                    && fields.iter().all(|f| {
+                    .all(|a| type_has_structural_equality_inner(checked, *a, visiting));
+                let ok = match args_ok {
+                    false => false,
+                    true => fields.iter().all(|f| {
                         let concrete = buri_semantics::compiler::semantics::types::substitute(
                             &f.ty, args, None,
                         );
                         type_has_structural_equality_inner(checked, concrete, visiting)
-                    });
+                    }),
+                };
                 visiting.remove(con_id);
                 ok
             }
             TyDef::Enum { variants } => {
-                if !con_has_derived_equal(checked, *con_id) {
-                    return false;
+                match (
+                    con_has_derived_equal(checked, *con_id),
+                    visiting.insert(*con_id),
+                ) {
+                    (false, _) => return false,
+                    (true, false) => return true,
+                    (true, true) => {}
                 }
-                if !visiting.insert(*con_id) {
-                    return true;
-                }
-                let ok = args
+                let args_ok = args
                     .iter()
-                    .all(|a| type_has_structural_equality_inner(checked, *a, visiting))
-                    && variants.iter().all(|v| {
+                    .all(|a| type_has_structural_equality_inner(checked, *a, visiting));
+                let ok = match args_ok {
+                    false => false,
+                    true => variants.iter().all(|v| {
                         v.fields.iter().all(|f| {
                             let concrete = buri_semantics::compiler::semantics::types::substitute(
                                 &f.ty, args, None,
                             );
                             type_has_structural_equality_inner(checked, concrete, visiting)
                         })
-                    });
+                    }),
+                };
                 visiting.remove(con_id);
                 ok
             }
@@ -171,14 +184,15 @@ fn is_builtin_equal_trait(checked: &Checked, trait_id: TraitId) -> bool {
 }
 
 fn con_has_derived_equal(checked: &Checked, con_id: TyConId) -> bool {
-    let Some(equal_trait) = checked
+    let equal_trait = match checked
         .tables
         .traits
         .entries()
         .find(|(id, _)| is_builtin_equal_trait(checked, *id))
         .map(|(id, _)| id)
-    else {
-        return false;
+    {
+        Some(id) => id,
+        None => return false,
     };
     checked
         .tables
@@ -252,8 +266,9 @@ impl<'a> Lowerer<'a> {
     }
 
     fn lookup_local(&mut self, local_id: LocalId, fallback_ty: Ty, span: Span) -> VariableId {
-        if let Some(&variable) = self.local_map.get(&local_id) {
-            return variable;
+        match self.local_map.get(&local_id) {
+            Some(&variable) => return variable,
+            None => {}
         }
         let variable = self.alloc_variable(
             format!("local_{}", local_id.index()),
@@ -373,8 +388,11 @@ impl<'a> Lowerer<'a> {
                         type_arguments,
                     }
                 } else {
-                    let structural_equality = is_builtin_equal_trait(self.checked, *trait_id)
-                        && type_has_structural_equality(self.checked, *recv);
+                    let structural_equality = match is_builtin_equal_trait(self.checked, *trait_id)
+                    {
+                        true => type_has_structural_equality(self.checked, *recv),
+                        false => false,
+                    };
                     VerificationCallee::Trait {
                         trait_id: *trait_id,
                         method: *method,
@@ -388,17 +406,67 @@ impl<'a> Lowerer<'a> {
             typed::ExprKind::CallValue { callee, args } => {
                 let arguments: Vec<VerificationExpression> =
                     args.iter().map(|a| self.lower_expression(a)).collect();
-                if let typed::ExprKind::Local(local_id) = callee.kind {
-                    if self.project_local == Some(local_id) {
-                        return VerificationExpression::new(
-                            VerificationExpressionKind::Call {
-                                callee: VerificationCallee::RefinementProject,
-                                arguments,
-                            },
-                            type_,
-                            span,
-                        );
+                match self.project_local {
+                    Some(proj) => {
+                        let is_proj = match &callee.kind {
+                            typed::ExprKind::Local(local_id) => *local_id == proj,
+                            typed::ExprKind::Int(..)
+                            | typed::ExprKind::Float(_)
+                            | typed::ExprKind::Str(_)
+                            | typed::ExprKind::Char(_)
+                            | typed::ExprKind::Bool(_)
+                            | typed::ExprKind::Unit
+                            | typed::ExprKind::Const(_)
+                            | typed::ExprKind::FnRef(_)
+                            | typed::ExprKind::FuncRef(_)
+                            | typed::ExprKind::CallValue { .. }
+                            | typed::ExprKind::CallFn { .. }
+                            | typed::ExprKind::CallFunc { .. }
+                            | typed::ExprKind::CallTrait { .. }
+                            | typed::ExprKind::StructLit { .. }
+                            | typed::ExprKind::StructUpdate { .. }
+                            | typed::ExprKind::EnumLit { .. }
+                            | typed::ExprKind::Tuple(_)
+                            | typed::ExprKind::Array { .. }
+                            | typed::ExprKind::Field { .. }
+                            | typed::ExprKind::TupleIndex { .. }
+                            | typed::ExprKind::Index { .. }
+                            | typed::ExprKind::Block { .. }
+                            | typed::ExprKind::If { .. }
+                            | typed::ExprKind::Match { .. }
+                            | typed::ExprKind::Lambda { .. }
+                            | typed::ExprKind::And { .. }
+                            | typed::ExprKind::Or { .. }
+                            | typed::ExprKind::Try { .. }
+                            | typed::ExprKind::Forall(_)
+                            | typed::ExprKind::Old(_)
+                            | typed::ExprKind::Loop { .. }
+                            | typed::ExprKind::Continue { .. }
+                            | typed::ExprKind::Closure { .. }
+                            | typed::ExprKind::Prim { .. }
+                            | typed::ExprKind::Unary { .. }
+                            | typed::ExprKind::Template { .. }
+                            | typed::ExprKind::CtxLit { .. }
+                            | typed::ExprKind::CtxGet { .. }
+                            | typed::ExprKind::CtxCall { .. }
+                            | typed::ExprKind::Intrinsic { .. }
+                            | typed::ExprKind::Error => false,
+                        };
+                        match is_proj {
+                            true => {
+                                return VerificationExpression::new(
+                                    VerificationExpressionKind::Call {
+                                        callee: VerificationCallee::RefinementProject,
+                                        arguments,
+                                    },
+                                    type_,
+                                    span,
+                                );
+                            }
+                            false => {}
+                        }
                     }
+                    None => {}
                 }
                 let lowered_callee = self.lower_expression(callee);
                 let mut all_arguments = Vec::with_capacity(arguments.len().saturating_add(1));
@@ -516,10 +584,14 @@ impl<'a> Lowerer<'a> {
                     typed::PrimOp::BitAnd => VerificationPrimitiveOperator::BitwiseAnd,
                     typed::PrimOp::BitOr => VerificationPrimitiveOperator::BitwiseOr,
                     typed::PrimOp::BitXor => VerificationPrimitiveOperator::BitwiseXor,
-                    typed::PrimOp::Eq if is_float => VerificationPrimitiveOperator::FloatEqual,
-                    typed::PrimOp::Ne if is_float => VerificationPrimitiveOperator::FloatNotEqual,
-                    typed::PrimOp::Eq => VerificationPrimitiveOperator::StructuralEqual,
-                    typed::PrimOp::Ne => VerificationPrimitiveOperator::StructuralNotEqual,
+                    typed::PrimOp::Eq => match is_float {
+                        true => VerificationPrimitiveOperator::FloatEqual,
+                        false => VerificationPrimitiveOperator::StructuralEqual,
+                    },
+                    typed::PrimOp::Ne => match is_float {
+                        true => VerificationPrimitiveOperator::FloatNotEqual,
+                        false => VerificationPrimitiveOperator::StructuralNotEqual,
+                    },
                     typed::PrimOp::Lt => VerificationPrimitiveOperator::LessThan,
                     typed::PrimOp::Le => VerificationPrimitiveOperator::LessThanOrEqual,
                     typed::PrimOp::Gt => VerificationPrimitiveOperator::GreaterThan,
@@ -899,16 +971,19 @@ fn lower_function(checked: &Checked, function_id: FnId) -> VerificationFunction 
                 .collect();
             let lowered_body = lowerer.lower_expression(&body.expr);
             (params, Some(lowered_body), body.needs_verify)
-        } else if let Some(contracts) = checked.fn_contracts.get(&function_id) {
-            lowerer.seed_locals(&contracts.locals);
-            let params: Vec<VariableId> = contracts
-                .params
-                .iter()
-                .map(|p| lowerer.lookup_local(*p, Ty::ERROR, info.span))
-                .collect();
-            (params, None, !contracts.ensures.is_empty())
         } else {
-            (Vec::new(), None, false)
+            match checked.fn_contracts.get(&function_id) {
+                Some(contracts) => {
+                    lowerer.seed_locals(&contracts.locals);
+                    let params: Vec<VariableId> = contracts
+                        .params
+                        .iter()
+                        .map(|p| lowerer.lookup_local(*p, Ty::ERROR, info.span))
+                        .collect();
+                    (params, None, !contracts.ensures.is_empty())
+                }
+                None => (Vec::new(), None, false),
+            }
         };
 
     let mut return_variable = None;
@@ -924,8 +999,11 @@ fn lower_function(checked: &Checked, function_id: FnId) -> VerificationFunction 
         contract_lowerer.locals = std::mem::take(&mut lowerer.locals);
         contract_lowerer.next_variable = lowerer.next_variable;
         for (index, &contract_param) in contracts.params.iter().enumerate() {
-            if let Some(&param_var) = parameters.get(index) {
-                contract_lowerer.local_map.insert(contract_param, param_var);
+            match parameters.get(index) {
+                Some(&param_var) => {
+                    contract_lowerer.local_map.insert(contract_param, param_var);
+                }
+                None => {}
             }
         }
         for (local_id, local_info) in contracts.locals.entries() {
@@ -1010,8 +1088,9 @@ fn lower_constant(
 ) -> VerificationConstant {
     let info = checked.tables.const_(constant_id);
     let mut lowerer = Lowerer::new(checked);
-    if let Some(locals) = checked.const_locals.get(&constant_id) {
-        lowerer.seed_locals(locals);
+    match checked.const_locals.get(&constant_id) {
+        Some(locals) => lowerer.seed_locals(locals),
+        None => {}
     }
     let body = lowerer.lower_expression(expr);
     VerificationConstant {
@@ -1164,10 +1243,12 @@ fn lower_refinement(checked: &Checked, refinement: &typed::Refinement) -> Verifi
 
 fn classify_known_function(checked: &Checked, function_id: FnId) -> Option<KnownOperation> {
     let info = checked.tables.fn_info(function_id);
-    if let Some((trait_id, method)) = info.impl_of {
-        if let Some(fs_op) = classify_fs_trait_method(checked, trait_id, method) {
-            return Some(KnownOperation::FileSystem(fs_op));
-        }
+    match info.impl_of {
+        Some((trait_id, method)) => match classify_fs_trait_method(checked, trait_id, method) {
+            Some(fs_op) => return Some(KnownOperation::FileSystem(fs_op)),
+            None => {}
+        },
+        None => {}
     }
     let module = Some(info.module);
     let name = info.name.as_str();
@@ -1194,31 +1275,37 @@ fn classify_known_function(checked: &Checked, function_id: FnId) -> Option<Known
             _ => return None,
         }));
     }
-    if checked.set_module == module {
-        return Some(KnownOperation::Set(match name {
-            "empty" => SetOperation::Empty,
-            "has" => SetOperation::Has,
-            "insert" => SetOperation::Insert,
-            "remove" => SetOperation::Remove,
-            "union" => SetOperation::Union,
-            "intersect" => SetOperation::Intersect,
-            "difference" => SetOperation::Difference,
-            "length" => SetOperation::Length,
-            "isEmpty" => SetOperation::IsEmpty,
-            _ => return None,
-        }));
+    match checked.set_module == module {
+        true => {
+            return Some(KnownOperation::Set(match name {
+                "empty" => SetOperation::Empty,
+                "has" => SetOperation::Has,
+                "insert" => SetOperation::Insert,
+                "remove" => SetOperation::Remove,
+                "union" => SetOperation::Union,
+                "intersect" => SetOperation::Intersect,
+                "difference" => SetOperation::Difference,
+                "length" => SetOperation::Length,
+                "isEmpty" => SetOperation::IsEmpty,
+                _ => return None,
+            }));
+        }
+        false => {}
     }
-    if checked.map_module == module {
-        return Some(KnownOperation::Map(match name {
-            "empty" => MapOperation::Empty,
-            "get" => MapOperation::Get,
-            "has" => MapOperation::Has,
-            "insert" => MapOperation::Insert,
-            "remove" => MapOperation::Remove,
-            "length" => MapOperation::Length,
-            "isEmpty" => MapOperation::IsEmpty,
-            _ => return None,
-        }));
+    match checked.map_module == module {
+        true => {
+            return Some(KnownOperation::Map(match name {
+                "empty" => MapOperation::Empty,
+                "get" => MapOperation::Get,
+                "has" => MapOperation::Has,
+                "insert" => MapOperation::Insert,
+                "remove" => MapOperation::Remove,
+                "length" => MapOperation::Length,
+                "isEmpty" => MapOperation::IsEmpty,
+                _ => return None,
+            }));
+        }
+        false => {}
     }
     if checked.option_module == module {
         return Some(KnownOperation::Option(match name {

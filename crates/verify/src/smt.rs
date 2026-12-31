@@ -50,14 +50,14 @@ fn term_to_affine(t: &Term) -> Option<(BTreeMap<Term, i128>, i128)> {
         Term::Mul(a, b) => {
             let (ca, ka) = term_to_affine(a)?;
             let (cb, kb) = term_to_affine(b)?;
-            if ca.is_empty() {
-                scale_affine(cb, kb, ka)
-            } else if cb.is_empty() {
-                scale_affine(ca, ka, kb)
-            } else {
-                let mut m = BTreeMap::new();
-                m.insert(t.clone(), 1);
-                Some((m, 0))
+            match (ca.is_empty(), cb.is_empty()) {
+                (true, _) => scale_affine(cb, kb, ka),
+                (false, true) => scale_affine(ca, ka, kb),
+                (false, false) => {
+                    let mut m = BTreeMap::new();
+                    m.insert(t.clone(), 1);
+                    Some((m, 0))
+                }
             }
         }
         Term::Var(_) | Term::TDiv(..) | Term::App(..) => {
@@ -73,8 +73,9 @@ fn scale_affine(
     k: i128,
     factor: i128,
 ) -> Option<(BTreeMap<Term, i128>, i128)> {
-    if factor == 0 {
-        return Some((BTreeMap::new(), 0));
+    match factor == 0 {
+        true => return Some((BTreeMap::new(), 0)),
+        false => {}
     }
     for v in map.values_mut() {
         *v = v.checked_mul(factor)?;
@@ -230,15 +231,17 @@ fn prove_le_farkas(env: &[Fact], target_lhs: &Term, target_rhs: &Term) -> Option
     for (i, f) in env.iter().enumerate() {
         fact_to_rows(f, Proof::Given(i), &mut rows);
     }
-    if rows.is_empty() {
-        return None;
+    match rows.is_empty() {
+        true => return None,
+        false => {}
     }
     let goal_row = build_le_row(target_lhs, target_rhs, Proof::ConstLe(0, 0))?;
 
     // Check direct match or eliminate variables not present in `goal_row`.
     let mut active = rows;
-    if let Some(p) = find_matching_row(env, &active, &goal_row, target_lhs, target_rhs) {
-        return Some(p);
+    match find_matching_row(env, &active, &goal_row, target_lhs, target_rhs) {
+        Some(p) => return Some(p),
+        None => {}
     }
 
     let mut extra_vars: Vec<Term> = active
@@ -267,10 +270,13 @@ fn prove_le_farkas(env: &[Fact], target_lhs: &Term, target_rhs: &Term) -> Option
                     break;
                 }
                 let comb = combine_rows(p, n, &var)?;
-                if comb.coeffs.is_empty() && comb.rhs < 0 {
-                    // Derived `0 <= comb.rhs < 0`: contradiction!
-                    let goal = Fact::Le(target_lhs.clone(), target_rhs.clone());
-                    return build_contradiction_proof(env, &comb, goal);
+                match (comb.coeffs.is_empty(), comb.rhs < 0) {
+                    (true, true) => {
+                        // Derived `0 <= comb.rhs < 0`: contradiction!
+                        let goal = Fact::Le(target_lhs.clone(), target_rhs.clone());
+                        return build_contradiction_proof(env, &comb, goal);
+                    }
+                    _ => {}
                 }
                 rest.push(comb);
             }
@@ -347,23 +353,16 @@ fn find_matching_row(
     for r in rows {
         if r.coeffs == goal_row.coeffs && r.rhs <= goal_row.rhs {
             let slack = goal_row.rhs.checked_sub(r.rhs)?;
-            let base = if slack == 0 {
-                r.proof.clone()
-            } else {
-                Proof::AddLe(
-                    Box::new(r.proof.clone()),
-                    Box::new(Proof::ConstLe(0, slack)),
-                )
-            };
-            let base_lhs = if slack == 0 {
-                r.lhs_term.clone()
-            } else {
-                Term::add(r.lhs_term.clone(), Term::Const(0))
-            };
-            let base_rhs = if slack == 0 {
-                r.rhs_term.clone()
-            } else {
-                Term::add(r.rhs_term.clone(), Term::Const(slack))
+            let (base, base_lhs, base_rhs) = match slack == 0 {
+                true => (r.proof.clone(), r.lhs_term.clone(), r.rhs_term.clone()),
+                false => (
+                    Proof::AddLe(
+                        Box::new(r.proof.clone()),
+                        Box::new(Proof::ConstLe(0, slack)),
+                    ),
+                    Term::add(r.lhs_term.clone(), Term::Const(0)),
+                    Term::add(r.rhs_term.clone(), Term::Const(slack)),
+                ),
             };
             // `base_lhs - base_rhs == target_lhs - target_rhs` => add `(target_lhs - base_lhs)`
             // to both sides via `Refl` + `AddLe` + `LinearNorm`.
@@ -397,10 +396,9 @@ pub fn eval_term(t: &Term, model: &HashMap<Term, i128>) -> Option<i128> {
         Term::Mul(a, b) => eval_term(a, model)?.checked_mul(eval_term(b, model)?),
         Term::TDiv(a, b) => {
             let denom = eval_term(b, model)?;
-            if denom == 0 {
-                None
-            } else {
-                eval_term(a, model)?.checked_div(denom)
+            match denom == 0 {
+                true => None,
+                false => eval_term(a, model)?.checked_div(denom),
             }
         }
     }
@@ -469,7 +467,14 @@ pub fn validate_counterexample(
         Some(false) => true,
         None => fact_touches_model(f, model),
     });
-    negated_goal_nonempty && all_negated_goal_true && !any_env_violated
+    match (
+        negated_goal_nonempty,
+        all_negated_goal_true,
+        any_env_violated,
+    ) {
+        (true, true, false) => true,
+        _ => false,
+    }
 }
 
 /// Extract a small, validated concrete counterexample assignment for integer
@@ -519,16 +524,23 @@ fn search_branch_model(env: &[Fact], neg_goal: &[Fact]) -> Option<HashMap<Term, 
     }
 
     let mut changed = true;
-    while changed && active_atoms.len() <= 12 {
+    loop {
+        match (changed, active_atoms.len() <= 12) {
+            (true, true) => {}
+            _ => break,
+        }
         changed = false;
         for f in env {
             let mut f_atoms = Vec::new();
             collect_fact_atoms(f, &mut f_atoms);
             if f_atoms.iter().any(|a| active_atoms.contains(a)) {
                 for a in f_atoms {
-                    if !active_atoms.contains(&a) {
-                        active_atoms.push(a);
-                        changed = true;
+                    match active_atoms.contains(&a) {
+                        false => {
+                            active_atoms.push(a);
+                            changed = true;
+                        }
+                        true => {}
                     }
                 }
             }
@@ -542,62 +554,83 @@ fn search_branch_model(env: &[Fact], neg_goal: &[Fact]) -> Option<HashMap<Term, 
 
     for f in env.iter().chain(neg_goal.iter()) {
         match f {
-            Fact::Le(Term::Const(c), t) if active_atoms.contains(t) => {
-                let e = lo.entry(t.clone()).or_insert(i128::MIN);
-                *e = (*e).max(*c);
-                hints.entry(t.clone()).or_default().push(*c);
-            }
-            Fact::Lt(Term::Const(c), t) if active_atoms.contains(t) => {
-                let b = c.saturating_add(1);
-                let e = lo.entry(t.clone()).or_insert(i128::MIN);
-                *e = (*e).max(b);
-                hints.entry(t.clone()).or_default().push(b);
-            }
-            Fact::Le(t, Term::Const(c)) if active_atoms.contains(t) => {
-                let e = hi.entry(t.clone()).or_insert(i128::MAX);
-                *e = (*e).min(*c);
-                hints.entry(t.clone()).or_default().push(*c);
-            }
-            Fact::Lt(t, Term::Const(c)) if active_atoms.contains(t) => {
-                let b = c.saturating_sub(1);
-                let e = hi.entry(t.clone()).or_insert(i128::MAX);
-                *e = (*e).min(b);
-                hints.entry(t.clone()).or_default().push(b);
-            }
+            Fact::Le(Term::Const(c), t) => match active_atoms.contains(t) {
+                true => {
+                    let e = lo.entry(t.clone()).or_insert(i128::MIN);
+                    *e = (*e).max(*c);
+                    hints.entry(t.clone()).or_default().push(*c);
+                }
+                false => {}
+            },
+            Fact::Lt(Term::Const(c), t) => match active_atoms.contains(t) {
+                true => {
+                    let b = c.saturating_add(1);
+                    let e = lo.entry(t.clone()).or_insert(i128::MIN);
+                    *e = (*e).max(b);
+                    hints.entry(t.clone()).or_default().push(b);
+                }
+                false => {}
+            },
+            Fact::Le(t, Term::Const(c)) => match active_atoms.contains(t) {
+                true => {
+                    let e = hi.entry(t.clone()).or_insert(i128::MAX);
+                    *e = (*e).min(*c);
+                    hints.entry(t.clone()).or_default().push(*c);
+                }
+                false => {}
+            },
+            Fact::Lt(t, Term::Const(c)) => match active_atoms.contains(t) {
+                true => {
+                    let b = c.saturating_sub(1);
+                    let e = hi.entry(t.clone()).or_insert(i128::MAX);
+                    *e = (*e).min(b);
+                    hints.entry(t.clone()).or_default().push(b);
+                }
+                false => {}
+            },
             Fact::Eq(a, b) => match (a, b) {
-                (t, Term::Const(c)) | (Term::Const(c), t) => {
-                    if active_atoms.contains(t) {
+                (t, Term::Const(c)) | (Term::Const(c), t) => match active_atoms.contains(t) {
+                    true => {
                         let le = lo.entry(t.clone()).or_insert(i128::MIN);
                         *le = (*le).max(*c);
                         let he = hi.entry(t.clone()).or_insert(i128::MAX);
                         *he = (*he).min(*c);
                         hints.entry(t.clone()).or_default().push(*c);
                     }
-                }
+                    false => {}
+                },
                 _ => {
                     eq_defs.push((a.clone(), b.clone()));
                     eq_defs.push((b.clone(), a.clone()));
                 }
             },
             Fact::Ne(t, Term::Const(c)) | Fact::Ne(Term::Const(c), t) => {
-                if active_atoms.contains(t) {
-                    let list = hints.entry(t.clone()).or_default();
-                    list.push(c.saturating_add(1));
-                    list.push(c.saturating_sub(1));
+                match active_atoms.contains(t) {
+                    true => {
+                        let list = hints.entry(t.clone()).or_default();
+                        list.push(c.saturating_add(1));
+                        list.push(c.saturating_sub(1));
+                    }
+                    false => {}
                 }
             }
-            Fact::BoolTrue(t) if active_atoms.contains(t) => {
-                hints.entry(t.clone()).or_default().push(1);
-            }
-            Fact::BoolFalse(t) if active_atoms.contains(t) => {
-                let le = lo.entry(t.clone()).or_insert(i128::MIN);
-                *le = (*le).max(0);
-                let he = hi.entry(t.clone()).or_insert(i128::MAX);
-                *he = (*he).min(0);
-                hints.entry(t.clone()).or_default().push(0);
-            }
-            Fact::Ne(..) | Fact::Le(..) | Fact::Lt(..) | Fact::BoolTrue(_) | Fact::BoolFalse(_) => {
-            }
+            Fact::BoolTrue(t) => match active_atoms.contains(t) {
+                true => {
+                    hints.entry(t.clone()).or_default().push(1);
+                }
+                false => {}
+            },
+            Fact::BoolFalse(t) => match active_atoms.contains(t) {
+                true => {
+                    let le = lo.entry(t.clone()).or_insert(i128::MIN);
+                    *le = (*le).max(0);
+                    let he = hi.entry(t.clone()).or_insert(i128::MAX);
+                    *he = (*he).min(0);
+                    hints.entry(t.clone()).or_default().push(0);
+                }
+                false => {}
+            },
+            Fact::Ne(..) | Fact::Le(..) | Fact::Lt(..) => {}
         }
     }
 
@@ -606,13 +639,19 @@ fn search_branch_model(env: &[Fact], neg_goal: &[Fact]) -> Option<HashMap<Term, 
     let mut derived: Vec<(Term, Term)> = Vec::new();
     let mut derived_set: Vec<Term> = Vec::new();
     for (lhs, rhs) in &eq_defs {
-        if active_atoms.contains(lhs) && !derived_set.contains(lhs) {
-            let mut rhs_atoms = Vec::new();
-            collect_term_atoms(rhs, &mut rhs_atoms);
-            if !rhs_atoms.contains(lhs) {
-                derived_set.push(lhs.clone());
-                derived.push((lhs.clone(), rhs.clone()));
+        match (active_atoms.contains(lhs), derived_set.contains(lhs)) {
+            (true, false) => {
+                let mut rhs_atoms = Vec::new();
+                collect_term_atoms(rhs, &mut rhs_atoms);
+                match rhs_atoms.contains(lhs) {
+                    false => {
+                        derived_set.push(lhs.clone());
+                        derived.push((lhs.clone(), rhs.clone()));
+                    }
+                    true => {}
+                }
             }
+            _ => {}
         }
     }
 
@@ -621,40 +660,53 @@ fn search_branch_model(env: &[Fact], neg_goal: &[Fact]) -> Option<HashMap<Term, 
         .filter(|a| !derived_set.contains(a))
         .cloned()
         .collect();
-    if free_atoms.len() > 6 {
-        return None;
+    match free_atoms.len() > 6 {
+        true => return None,
+        false => {}
     }
 
     let mut free: Vec<(Term, Vec<i128>)> = Vec::with_capacity(free_atoms.len());
     for atom in free_atoms {
         let l = lo.get(&atom).copied();
         let h = hi.get(&atom).copied();
-        if let (Some(a), Some(b)) = (l, h) {
-            if a > b {
-                return None;
-            }
+        match (l, h) {
+            (Some(a), Some(b)) => match a > b {
+                true => return None,
+                false => {}
+            },
+            _ => {}
         }
         let mut vals: Vec<i128> = Vec::new();
         let mut push_val = |v: i128| {
             if l.is_some_and(|a| v < a) || h.is_some_and(|b| v > b) {
                 return;
             }
-            if !vals.contains(&v) && vals.len() < 8 {
-                vals.push(v);
+            match (!vals.contains(&v), vals.len() < 8) {
+                (true, true) => vals.push(v),
+                _ => {}
             }
         };
-        if let Some(a) = l {
-            push_val(a);
-            push_val(a.saturating_add(1));
-        }
-        if let Some(b) = h {
-            push_val(b);
-            push_val(b.saturating_sub(1));
-        }
-        if let Some(hs) = hints.get(&atom) {
-            for &v in hs {
-                push_val(v);
+        match l {
+            Some(a) => {
+                push_val(a);
+                push_val(a.saturating_add(1));
             }
+            None => {}
+        }
+        match h {
+            Some(b) => {
+                push_val(b);
+                push_val(b.saturating_sub(1));
+            }
+            None => {}
+        }
+        match hints.get(&atom) {
+            Some(hs) => {
+                for &v in hs {
+                    push_val(v);
+                }
+            }
+            None => {}
         }
         push_val(0);
         push_val(1);
@@ -665,10 +717,9 @@ fn search_branch_model(env: &[Fact], neg_goal: &[Fact]) -> Option<HashMap<Term, 
 
     let mut model: HashMap<Term, i128> = HashMap::new();
     let mut budget: usize = 512;
-    if backtrack_model(&free, &derived, env, neg_goal, &mut model, &mut budget) {
-        Some(model)
-    } else {
-        None
+    match backtrack_model(&free, &derived, env, neg_goal, &mut model, &mut budget) {
+        true => Some(model),
+        false => None,
     }
 }
 
@@ -680,8 +731,9 @@ fn backtrack_model(
     model: &mut HashMap<Term, i128>,
     budget: &mut usize,
 ) -> bool {
-    if *budget == 0 {
-        return false;
+    match *budget == 0 {
+        true => return false,
+        false => {}
     }
     let Some(((atom, atom_candidates), rest)) = free.split_first() else {
         *budget = budget.saturating_sub(1);
@@ -689,27 +741,35 @@ fn backtrack_model(
         for _ in 0..derived.len() {
             let mut progress = false;
             for (lhs, rhs) in derived {
-                if !full.contains_key(lhs) {
-                    if let Some(v) = eval_term(rhs, &full) {
-                        full.insert(lhs.clone(), v);
-                        progress = true;
-                    }
+                match full.contains_key(lhs) {
+                    false => match eval_term(rhs, &full) {
+                        Some(v) => {
+                            full.insert(lhs.clone(), v);
+                            progress = true;
+                        }
+                        None => {}
+                    },
+                    true => {}
                 }
             }
-            if !progress {
-                break;
+            match progress {
+                false => break,
+                true => {}
             }
         }
-        if validate_counterexample(env, neg_goal, &full) {
-            *model = full;
-            return true;
+        match validate_counterexample(env, neg_goal, &full) {
+            true => {
+                *model = full;
+                return true;
+            }
+            false => return false,
         }
-        return false;
     };
     for &val in atom_candidates {
         model.insert(atom.clone(), val);
-        if backtrack_model(rest, derived, env, neg_goal, model, budget) {
-            return true;
+        match backtrack_model(rest, derived, env, neg_goal, model, budget) {
+            true => return true,
+            false => {}
         }
         model.remove(atom);
     }

@@ -363,4 +363,503 @@ export fn mk(): Pos { Pos { n: 1 } }
 
     // Release build must gate on verification failure.
     assert_verify_fails("release-gate", &s.buri(&["build", "--release", "//lib/m"]));
+
+    // Passing release build on a library.
+    s.write(
+        "lib/m/lib.buri",
+        r#"export struct Pos {
+    export n: Int,
+    invariant (self.n > 0),
+}
+export fn mk(): Pos { Pos { n: 2 } }
+"#,
+    );
+    let ok_rel = s.buri(&["build", "--release", "//lib/m"]);
+    assert!(
+        ok_rel.status.success(),
+        "expected `buri build --release //lib/m` to pass:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&ok_rel.stdout),
+        String::from_utf8_lossy(&ok_rel.stderr),
+    );
+
+    // Corrupt cache file recovery (wrong schema version and invalid line).
+    let cache_path = s.root.join("target/verify-cache.txt");
+    if let Some(parent) = cache_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(&cache_path, "bad-version\nnot-a-hash\n");
+    assert_verify_ok("corrupt-cache-recover", &s.buri(&["verify", "//lib/m"]));
+}
+
+#[test]
+fn verify_refinement_on_crash_transitions_and_cycles() {
+    // 1. Refinement: init, step, internal, stutter, list sequence projection, if/match, helper calls.
+    let s = Scratch::new("refinement-full");
+    s.write("lib/m/BUILD.buri", "library {}\n");
+    s.write(
+        "lib/m/lib.buri",
+        r#"export struct Stack {
+    export count: Int,
+    export tag: Int,
+}
+
+export fn mkEmpty(): Stack {
+    Stack { count: 0, tag: 0 }
+}
+
+export fn pushItem(s: Stack): Stack
+    requires (s.count >= 0 && s.count < 1000)
+{
+    Stack { count: s.count + 1, tag: s.tag }
+}
+
+export fn retouch(s: Stack): Stack {
+    Stack { count: s.count, tag: if (s.tag == 0) { 1 } else { 0 } }
+}
+
+refinement StackRef {
+    project(s: Stack): Int { s.count }
+    init empty(): mkEmpty() => 0;
+    step push(s: Stack) requires (s.count >= 0 && s.count < 1000): pushItem(s) => s.count + 1;
+    internal flip(s: Stack): retouch(s);
+}
+"#,
+    );
+    assert_verify_ok("refinement-full", &s.buri(&["verify", "//lib/m"]));
+
+    // 2. onCrash durability: writeText+sync, writeAtomic+parent sync, conditional sync, Result propagation.
+    let oc = Scratch::new("on-crash-full");
+    oc.write("lib/m/BUILD.buri", "library {}\n");
+    oc.write(
+        "lib/m/lib.buri",
+        r#"from "core/fs" import * as fs;
+from "core/fs" import { FileSystemWrite };
+from "core/io" import { IoError };
+from "core/path" import { Path };
+from "platform/effect" import { Allocator };
+
+export fn saveClean<C: Allocator + FileSystemWrite>(ctx: C, file: Path): Result<(), IoError>
+    onCrash (true)
+{
+    let _ = fs.writeText(ctx, file, "ok").ignore();
+    fs.sync(ctx, file)
+}
+
+export fn saveAtomicClean<C: Allocator + FileSystemWrite>(ctx: C, file: Path, data: [Byte]): Result<(), IoError>
+    onCrash (true)
+{
+    match (file.parent()) {
+        .Some(dir) => {
+            let () = fs.writeAtomic(ctx, file, data)?;
+            fs.sync(ctx, dir)
+        },
+        .None => .Ok(()),
+    }
+}
+
+export fn saveCond<C: Allocator + FileSystemWrite>(ctx: C, file: Path, flag: Bool): Result<(), IoError>
+    onCrash (true)
+{
+    if (flag) {
+        let _ = fs.writeText(ctx, file, "a").ignore();
+        fs.sync(ctx, file)
+    } else {
+        .Ok(())
+    }
+}
+"#,
+    );
+    assert_verify_ok("on-crash-full", &oc.buri(&["verify", "//lib/m"]));
+
+    // 3. Transitions through Option, Result, Tuple, and multi-clause transition.
+    let tr = Scratch::new("transitions-full");
+    tr.write("lib/m/BUILD.buri", "library {}\n");
+    tr.write(
+        "lib/m/lib.buri",
+        r#"export struct Pair {
+    export a: Int,
+    export b: Int,
+    transition (self.a >= old(self.a)),
+    transition (self.b >= old(self.b)),
+}
+
+export fn incOpt(p: Pair): Option<Pair>
+    requires (p.a < 100 && p.b < 100)
+{
+    .Some(Pair { a: p.a + 1, b: p.b + 1 })
+}
+
+export fn incRes(p: Pair): Result<Pair, Str>
+    requires (p.a < 100 && p.b < 100)
+{
+    .Ok(Pair { a: p.a + 1, b: p.b })
+}
+
+export fn incTuple(p: Pair): (Pair, Int)
+    requires (p.a < 100)
+{
+    (Pair { a: p.a + 1, b: p.b }, 1)
+}
+"#,
+    );
+    assert_verify_ok("transitions-full", &tr.buri(&["verify", "//lib/m"]));
+
+    // 4. Cycles: measured recursion, structural recursion over enum, and unmeasured recursion rejection.
+    let cyc = Scratch::new("cycles-full");
+    cyc.write("lib/m/BUILD.buri", "library {}\n");
+    cyc.write(
+        "lib/m/lib.buri",
+        r#"export enum Tree {
+    Leaf(Int),
+    Node(Tree, Tree),
+}
+
+export fn countDown(n: Int): Int
+    requires (n >= 0)
+    recurses (n decreases)
+    terminates (n == 0)
+{
+    if (n == 0) { 0 } else { countDown(n - 1) }
+}
+
+export fn treeSize(t: Tree): Int
+    ensures (return >= 0)
+{
+    match (t) {
+        .Leaf(_) => 1,
+        .Node(l, r) => {
+            let a = treeSize(l);
+            let b = treeSize(r);
+            if (a >= 0 && a < 1000000 && b >= 0 && b < 1000000) { a + b } else { 0 }
+        }
+    }
+}
+"#,
+    );
+    assert_verify_ok("cycles-full", &cyc.buri(&["verify", "//lib/m"]));
+
+    let cyc_bad = Scratch::new("cycles-bad");
+    cyc_bad.write("lib/m/BUILD.buri", "library {}\n");
+    cyc_bad.write(
+        "lib/m/lib.buri",
+        r#"export fn spin(n: Int): Int
+    requires (n >= 0)
+    ensures (return >= 0)
+{
+    spin(n)
+}
+"#,
+    );
+    assert_verify_fails("cycles-bad", &cyc_bad.buri(&["verify", "//lib/m"]));
+}
+
+#[test]
+fn verify_forall_solver_expressions_and_cli_modes() {
+    let s = Scratch::new("solver-and-forall");
+    s.write("lib/m/BUILD.buri", "library {}\n");
+    s.write(
+        "lib/m/lib.buri",
+        r#"let LIMIT: Int = 100;
+
+export struct Boxed {
+    export x: Int,
+    invariant (self.x >= 0),
+}
+derive Equal for Boxed;
+
+export fn universalIntro(a: Int): Int
+    requires (a >= 0 && a <= LIMIT)
+    ensures (forall (k: Int) (k >= 0 => k + a >= 0))
+{
+    a
+}
+
+export fn arithmeticAndLogic(a: Int, b: Int, flag: Bool): Int
+    requires (0 <= a && a <= 50 && 1 <= b && b <= 50)
+    ensures (return >= 0)
+{
+    let prod = a * b;
+    let q = prod / b;
+    let r = prod % b;
+    let neg = -a;
+    let cond = (flag && a >= 0) || (!flag && b > 0);
+    let pair = (q, r);
+    let bx = Boxed { x: pair.0 };
+    if (cond && neg <= 0) {
+        bx.x + pair.1
+    } else {
+        0
+    }
+}
+
+export fn matchWithGuard(x: Option<Int>): Int
+    ensures (return >= 0)
+{
+    match (x) {
+        .Some(v) if v >= 0 => v,
+        .Some(_) => 0,
+        .None => 0,
+    }
+}
+
+export fn structEq(a: Boxed, b: Boxed): Bool
+    requires (a.x == b.x)
+{
+    a == b
+}
+
+export fn binarySearch(xs: [Int], target: Int, lo: Int, hi: Int): Option<Int>
+    requires (0 <= lo && lo <= hi && hi <= xs.length())
+    recurses (hi - lo decreases)
+    terminates (lo == hi)
+{
+    if (lo == hi) {
+        .None
+    } else {
+        let mid = lo + (hi - lo) / 2;
+        let v = xs.at(mid);
+        if (v == target) {
+            .Some(mid)
+        } else if (v < target) {
+            binarySearch(xs, target, mid + 1, hi)
+        } else {
+            binarySearch(xs, target, lo, mid)
+        }
+    }
+}
+"#,
+    );
+    assert_verify_ok("solver-and-forall", &s.buri(&["verify", "//lib/m"]));
+    assert_verify_ok(
+        "solver-and-forall-json",
+        &s.buri(&["verify", "--json", "--force", "//lib/m"]),
+    );
+
+    // Failing JSON report exercises counterexample & assumptions JSON formatting.
+    let bad = Scratch::new("json-fail");
+    bad.write("lib/m/BUILD.buri", "library {}\n");
+    bad.write(
+        "lib/m/lib.buri",
+        r#"export fn badArith(x: Int, y: Int): Int
+    requires (x >= 0 && y >= 0 && x <= 10 && y <= 10)
+    ensures (return > 100)
+{
+    x + y
+}
+"#,
+    );
+    let bad_json = bad.buri(&["verify", "--json", "//lib/m"]);
+    assert!(!bad_json.status.success());
+    let bad_json_stdout = String::from_utf8_lossy(&bad_json.stdout);
+    assert!(
+        bad_json_stdout.contains("\"status\":\"refuted\"")
+            && bad_json_stdout.contains("\"counterexample\""),
+        "expected refuted JSON report with counterexample, got:\n{bad_json_stdout}"
+    );
+
+    // Type/syntax error path in `buri verify` (both human and `--json`).
+    let syn = Scratch::new("syntax-err");
+    syn.write("lib/m/BUILD.buri", "library {}\n");
+    syn.write("lib/m/lib.buri", "export fn broken(: Int { 1 }\n");
+    assert!(!syn.buri(&["verify", "//lib/m"]).status.success());
+    assert!(!syn.buri(&["verify", "--json", "//lib/m"]).status.success());
+
+    // Multi-target `buri build --release` (shared + non-shared library paths) and binary release gate.
+    let multi = Scratch::new("multi-release");
+    multi.write("lib/a/BUILD.buri", "library {}\n");
+    multi.write(
+        "lib/a/lib.buri",
+        "export fn okA(x: Int): Int requires (x >= 0) ensures (return >= 0) { x }\n",
+    );
+    multi.write("lib/b/BUILD.buri", "library {}\n");
+    multi.write(
+        "lib/b/lib.buri",
+        "export fn okB(x: Int): Int requires (x >= 0) ensures (return >= 0) { x }\n",
+    );
+    assert!(multi
+        .buri(&["build", "--release", "//lib/a", "//lib/b"])
+        .status
+        .success());
+    // Binary target failing verification during `--release` build (hits actions.rs).
+    multi.write("cmd/app/BUILD.buri", "binary {}\n");
+    multi.write(
+        "cmd/app/main.buri",
+        r#"from "node" import { NodeHost };
+fn bad(x: Int): Int ensures (return > x) { x }
+export fn main(_host: NodeHost): Result<(), Str> {
+    let _ = bad(1);
+    .Ok(())
+}
+"#,
+    );
+    assert_verify_fails(
+        "binary-release-gate",
+        &multi.buri(&["build", "--release", "//cmd/app"]),
+    );
+
+    // `--lean` export on unsupported `onCrash` must fail closed before running lake.
+    let lean_bad = Scratch::new("lean-oncrash-fail");
+    lean_bad.write("lib/m/BUILD.buri", "library {}\n");
+    lean_bad.write(
+        "lib/m/lib.buri",
+        r#"from "core/fs" import * as fs;
+from "core/fs" import { FileSystemWrite };
+from "core/io" import { IoError };
+from "core/path" import { Path };
+from "platform/effect" import { Allocator };
+export fn save<C: Allocator + FileSystemWrite>(ctx: C, file: Path): Result<(), IoError>
+    onCrash (true)
+{
+    let _ = fs.writeText(ctx, file, "ok").ignore();
+    fs.sync(ctx, file)
+}
+"#,
+    );
+    assert_verify_fails(
+        "lean-oncrash-fail",
+        &lean_bad.buri(&["verify", "--lean", "//lib/m"]),
+    );
+
+    // `--lean` export on valid contracts with mock `lake` (pass, fail, missing, and write error).
+    let lean_ok = Scratch::new("lean-export-valid");
+    lean_ok.write("lib/m/BUILD.buri", "library {}\n");
+    lean_ok.write(
+        "lib/m/lib.buri",
+        r#"export struct Pos {
+    export n: Int,
+    invariant (self.n > 0),
+}
+export fn zeroArg(): Int
+    ensures (return == -1)
+{
+    -1
+}
+export fn addPos(p: Pos, k: Int, flag: Bool): Int
+    requires (p.n < 100 && k >= 0 && k < 100)
+    ensures (return > 0)
+{
+    if (flag && k >= 0) { p.n + k } else { p.n }
+}
+"#,
+    );
+    // Missing `lake` (empty PATH).
+    let no_lake = Command::new(env!("CARGO_BIN_EXE_buri"))
+        .args(["verify", "--lean", "//lib/m"])
+        .current_dir(&lean_ok.root)
+        .env("PATH", "")
+        .output()
+        .expect("spawn buri");
+    assert_verify_fails("lean-no-lake", &no_lake);
+
+    // Mock `lake` succeeding and failing.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let bin_ok = lean_ok.root.join("mock_bin_ok");
+        std::fs::create_dir_all(&bin_ok).unwrap();
+        let lake_ok = bin_ok.join("lake");
+        std::fs::write(&lake_ok, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&lake_ok, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out_ok = Command::new(env!("CARGO_BIN_EXE_buri"))
+            .args(["verify", "--lean", "//lib/m"])
+            .current_dir(&lean_ok.root)
+            .env("PATH", &bin_ok)
+            .output()
+            .expect("spawn buri");
+        assert_verify_ok("lean-mock-ok", &out_ok);
+
+        let bin_fail = lean_ok.root.join("mock_bin_fail");
+        std::fs::create_dir_all(&bin_fail).unwrap();
+        let lake_fail = bin_fail.join("lake");
+        std::fs::write(&lake_fail, "#!/bin/sh\necho fail >&2\nexit 1\n").unwrap();
+        std::fs::set_permissions(&lake_fail, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out_fail = Command::new(env!("CARGO_BIN_EXE_buri"))
+            .args(["verify", "--lean", "//lib/m"])
+            .current_dir(&lean_ok.root)
+            .env("PATH", &bin_fail)
+            .output()
+            .expect("spawn buri");
+        assert_verify_fails("lean-mock-fail", &out_fail);
+    }
+
+    // `--lean` on a module with no contracts exercises empty theorems export.
+    let lean_empty = Scratch::new("lean-empty");
+    lean_empty.write("lib/m/BUILD.buri", "library {}\n");
+    lean_empty.write("lib/m/lib.buri", "export fn plain(x: Int): Int { x }\n");
+    let _ = Command::new(env!("CARGO_BIN_EXE_buri"))
+        .args(["verify", "--lean", "//lib/m"])
+        .current_dir(&lean_empty.root)
+        .env("PATH", "")
+        .output()
+        .expect("spawn buri");
+
+    // `--lean` when builtin verification already fails skips Lean export.
+    let lean_fail_early = Scratch::new("lean-fail-early");
+    lean_fail_early.write("lib/m/BUILD.buri", "library {}\n");
+    lean_fail_early.write(
+        "lib/m/lib.buri",
+        "export fn bad(x: Int): Int ensures (return > x) { x }\n",
+    );
+    assert_verify_fails(
+        "lean-fail-early",
+        &lean_fail_early.buri(&["verify", "--lean", "//lib/m"]),
+    );
+
+    // `buri build --release` on libraries with type errors (both single-target and multi-target).
+    let type_err = Scratch::new("release-type-err");
+    type_err.write("lib/a/BUILD.buri", "library {}\n");
+    type_err.write("lib/a/lib.buri", "export fn bad(): Int { \"oops\" }\n");
+    type_err.write("lib/b/BUILD.buri", "library {}\n");
+    type_err.write("lib/b/lib.buri", "export fn ok(): Int { 1 }\n");
+    assert!(!type_err
+        .buri(&["build", "--release", "//lib/a"])
+        .status
+        .success());
+    assert!(!type_err
+        .buri(&["build", "--release", "//lib/a", "//lib/b"])
+        .status
+        .success());
+
+    // Refinement with invariant, stutter decreases, tuple return, and Result match + `?` in ensures.
+    let extra = Scratch::new("extra-features");
+    extra.write("lib/m/BUILD.buri", "library {}\n");
+    extra.write(
+        "lib/m/lib.buri",
+        r#"export struct Counter {
+    export n: Int,
+    export pending: Int,
+}
+
+export fn stepDown(c: Counter): Counter
+    requires (c.pending > 0)
+{
+    Counter { n: c.n, pending: c.pending - 1 }
+}
+
+refinement CounterRef {
+    project(c: Counter): Int { c.n }
+    internal drain(c: Counter)
+        requires (c.pending > 0)
+        decreases (c.pending): stepDown(c);
+}
+
+export fn unwrapOrZero(r: Result<Int, Str>): Int
+    ensures (return >= 0)
+{
+    match (r) {
+        .Ok(v) if v >= 0 => v,
+        .Ok(_) => 0,
+        .Err(_) => 0,
+    }
+}
+
+export fn propagateNonNeg(r: Result<Int, Str>): Result<Int, Str>
+    ensures (true)
+{
+    let v = r?;
+    if (v >= 0) { .Ok(v) } else { .Ok(0) }
+}
+"#,
+    );
+    assert_verify_ok("extra-features", &extra.buri(&["verify", "//lib/m"]));
 }

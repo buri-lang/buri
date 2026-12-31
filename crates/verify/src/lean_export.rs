@@ -55,10 +55,12 @@ pub fn export_program(
         if !func.needs_verification {
             continue;
         }
-        if let Some(fs) = files {
-            if !fs.contains(&func.span.file) {
-                continue;
-            }
+        match files {
+            Some(fs) => match fs.contains(&func.span.file) {
+                true => {}
+                false => continue,
+            },
+            None => {}
         }
         if let Some(oc) = func.on_crash.first() {
             diagnostics.push(
@@ -89,14 +91,14 @@ pub fn export_program(
 fn sanitize_ident(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len().saturating_add(4));
     for ch in raw.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '_' {
-            out.push(ch);
-        } else {
-            out.push('_');
+        match ch.is_ascii_alphanumeric() {
+            true => out.push(ch),
+            false => out.push('_'),
         }
     }
-    if out.is_empty() || out.as_bytes()[0].is_ascii_digit() {
-        out.insert(0, 'v');
+    match out.as_bytes().first().map(u8::is_ascii_digit) {
+        None | Some(true) => out.insert(0, 'v'),
+        Some(false) => {}
     }
     format!("buri_{out}")
 }
@@ -120,16 +122,16 @@ fn lean_type(ty: &VerificationType, program: &VerificationProgram) -> Result<Str
             Prim::F32 | Prim::F64 => Err("floating-point types are unsupported in Lean 4 export"),
         },
         VerificationType::Unit => Ok("Unit".to_string()),
-        VerificationType::Tuple(elems) => {
-            if elems.is_empty() {
-                return Ok("Unit".to_string());
+        VerificationType::Tuple(elems) => match elems.is_empty() {
+            true => Ok("Unit".to_string()),
+            false => {
+                let mut parts = Vec::with_capacity(elems.len());
+                for e in elems {
+                    parts.push(lean_type(e, program)?);
+                }
+                Ok(format!("({})", parts.join(" × ")))
             }
-            let mut parts = Vec::with_capacity(elems.len());
-            for e in elems {
-                parts.push(lean_type(e, program)?);
-            }
-            Ok(format!("({})", parts.join(" × ")))
-        }
+        },
         VerificationType::Array(elem) => Ok(format!("List ({})", lean_type(elem, program)?)),
         VerificationType::Constructed { constructor, .. } => {
             if let Some(s) = program.structs.get(constructor) {
@@ -158,17 +160,20 @@ fn emit_struct(
         let lty = match lean_type(fty, program) {
             Ok(t) => t,
             Err(reason) => {
-                if let Some(inv) = s.invariants.first() {
-                    diagnostics.push(
-                        Diagnostic::error(
-                            inv.span,
-                            format!(
-                                "cannot export struct `{}` with invariant to Lean 4: {reason}",
-                                s.name
-                            ),
-                        )
-                        .with_code("verification-failed"),
-                    );
+                match s.invariants.first() {
+                    Some(inv) => {
+                        diagnostics.push(
+                            Diagnostic::error(
+                                inv.span,
+                                format!(
+                                    "cannot export struct `{}` with invariant to Lean 4: {reason}",
+                                    s.name
+                                ),
+                            )
+                            .with_code("verification-failed"),
+                        );
+                    }
+                    None => {}
                 }
                 return;
             }
@@ -181,8 +186,8 @@ fn emit_struct(
     }
     let _ = writeln!(out, "  deriving DecidableEq\n");
 
-    if !s.invariants.is_empty() {
-        if let Some(self_var) = s.self_variable {
+    match (!s.invariants.is_empty(), s.self_variable) {
+        (true, Some(self_var)) => {
             let mut env = HashMap::new();
             env.insert(self_var, "self_val".to_string());
             let mut clauses = Vec::new();
@@ -210,6 +215,7 @@ fn emit_struct(
                 clauses.join(" ∧ ")
             );
         }
+        _ => {}
     }
 }
 
@@ -220,8 +226,9 @@ fn emit_function_and_theorems(
     theorems: &mut Vec<String>,
     diagnostics: &mut Diagnostics,
 ) {
-    let Some(body) = &func.body else {
-        return;
+    let body = match &func.body {
+        Some(body) => body,
+        None => return,
     };
     let fname = sanitize_ident(&func.name);
     let mut env = HashMap::new();
@@ -229,8 +236,9 @@ fn emit_function_and_theorems(
     let mut param_bounds = Vec::new();
 
     for &pvar in &func.parameters {
-        let Some(local) = func.locals.iter().find(|l| l.id == pvar) else {
-            return;
+        let local = match func.locals.iter().find(|l| l.id == pvar) {
+            Some(local) => local,
+            None => return,
         };
         let lty = match lean_type(&local.type_, program) {
             Ok(t) => t,
@@ -245,12 +253,26 @@ fn emit_function_and_theorems(
                 param_bounds.push(format!("({lo} ≤ {pname} ∧ {pname} ≤ {hi})"));
             }
         }
-        if let VerificationType::Constructed { constructor, .. } = local.type_ {
-            if let Some(s) = program.structs.get(&constructor) {
-                if !s.invariants.is_empty() {
-                    param_bounds.push(format!("{}_inv {pname}", sanitize_ident(&s.name)));
-                }
-            }
+        match local.type_ {
+            VerificationType::Constructed { constructor, .. } => match program
+                .structs
+                .get(&constructor)
+            {
+                Some(s) => match s.invariants.is_empty() {
+                    false => param_bounds.push(format!("{}_inv {pname}", sanitize_ident(&s.name))),
+                    true => {}
+                },
+                None => {}
+            },
+            VerificationType::Primitive(_)
+            | VerificationType::Parameter(_)
+            | VerificationType::Tuple(_)
+            | VerificationType::Array(_)
+            | VerificationType::Function { .. }
+            | VerificationType::Context { .. }
+            | VerificationType::Unit
+            | VerificationType::SelfType
+            | VerificationType::Unknown => {}
         }
         env.insert(pvar, pname.clone());
         params_decl.push(format!("({pname} : {lty})"));
@@ -302,8 +324,11 @@ fn emit_function_and_theorems(
     };
 
     let mut post_env = env.clone();
-    if let Some(ret_var) = func.return_variable {
-        post_env.insert(ret_var, call_expr);
+    match func.return_variable {
+        Some(ret_var) => {
+            post_env.insert(ret_var, call_expr);
+        }
+        None => {}
     }
 
     for (idx, ens) in func.ensures.iter().enumerate() {
@@ -346,7 +371,11 @@ fn emit_expr(
                     Ok(format!("({magnitude} : Int)"))
                 }
             }
-            VerificationLiteral::Boolean(b) => Ok(if *b { "true" } else { "false" }.to_string()),
+            VerificationLiteral::Boolean(b) => Ok(match b {
+                true => "true",
+                false => "false",
+            }
+            .to_string()),
             VerificationLiteral::Unit => Ok("()".to_string()),
             VerificationLiteral::Character(c) => Ok(format!("(Char.ofNat {})", *c as u32)),
             VerificationLiteral::String(s) => Ok(format!("{s:?}")),
@@ -375,8 +404,9 @@ fn emit_expr(
             primitive,
             arguments,
         } => {
-            if matches!(primitive, Prim::F32 | Prim::F64) || arguments.len() != 2 {
-                return Err("float or non-binary primitive unsupported in Lean 4 export");
+            match (matches!(primitive, Prim::F32 | Prim::F64), arguments.len()) {
+                (false, 2) => {}
+                _ => return Err("float or non-binary primitive unsupported in Lean 4 export"),
             }
             let l = emit_expr(&arguments[0], env, entry_env, program)?;
             let r = emit_expr(&arguments[1], env, entry_env, program)?;
@@ -438,16 +468,16 @@ fn emit_expr(
             let b = emit_expr(base, env, entry_env, program)?;
             Ok(format!("({b}.f_{})", field_index.index()))
         }
-        VerificationExpressionKind::Tuple(elems) => {
-            if elems.is_empty() {
-                return Ok("()".to_string());
+        VerificationExpressionKind::Tuple(elems) => match elems.is_empty() {
+            true => Ok("()".to_string()),
+            false => {
+                let mut parts = Vec::with_capacity(elems.len());
+                for e in elems {
+                    parts.push(emit_expr(e, env, entry_env, program)?);
+                }
+                Ok(format!("({})", parts.join(", ")))
             }
-            let mut parts = Vec::with_capacity(elems.len());
-            for e in elems {
-                parts.push(emit_expr(e, env, entry_env, program)?);
-            }
-            Ok(format!("({})", parts.join(", ")))
-        }
+        },
         VerificationExpressionKind::Call { callee, arguments } => match callee {
             VerificationCallee::Direct { function, .. } => {
                 let target = program
@@ -459,10 +489,9 @@ fn emit_expr(
                     args.push(emit_expr(a, env, entry_env, program)?);
                 }
                 let fname = sanitize_ident(&target.name);
-                if args.is_empty() {
-                    Ok(fname)
-                } else {
-                    Ok(format!("({fname} {})", args.join(" ")))
+                match args.is_empty() {
+                    true => Ok(fname),
+                    false => Ok(format!("({fname} {})", args.join(" "))),
                 }
             }
             VerificationCallee::Known { operation, .. } => match operation {
@@ -586,17 +615,20 @@ fn emit_prop(
                 (None, Some(c)) => Some(c),
                 (None, None) => None,
             };
-            if let Some(g) = full_guard {
-                Ok(format!("(∀ ({vname} : {vty}), {g} → {b})"))
-            } else {
-                Ok(format!("(∀ ({vname} : {vty}), {b})"))
+            match full_guard {
+                Some(g) => Ok(format!("(∀ ({vname} : {vty}), {g} → {b})")),
+                None => Ok(format!("(∀ ({vname} : {vty}), {b})")),
             }
         }
         VerificationExpressionKind::Primitive {
             operator,
             primitive,
             arguments,
-        } if !matches!(primitive, Prim::F32 | Prim::F64) && arguments.len() == 2 => {
+        } => {
+            match (matches!(primitive, Prim::F32 | Prim::F64), arguments.len()) {
+                (false, 2) => {}
+                _ => return Err("proposition form unsupported in Lean 4 export"),
+            }
             let l = emit_expr(&arguments[0], env, entry_env, program)?;
             let r = emit_expr(&arguments[1], env, entry_env, program)?;
             let sym = match operator {
@@ -629,7 +661,6 @@ fn emit_prop(
         | VerificationExpressionKind::Match { .. }
         | VerificationExpressionKind::Try { .. }
         | VerificationExpressionKind::Unary { .. }
-        | VerificationExpressionKind::Primitive { .. }
         | VerificationExpressionKind::Struct { .. }
         | VerificationExpressionKind::Field { .. }
         | VerificationExpressionKind::Enum { .. }

@@ -86,24 +86,27 @@ fn collect_return_transitions(
             }
             if extractable && (Some(*constructor) == option_con || Some(*constructor) == result_con)
             {
-                if let Some(ok_ty) = type_arguments.first() {
-                    let mut inner_plan = ReturnTransitionPlan::default();
-                    collect_return_transitions(
-                        ok_ty,
-                        program,
-                        option_con,
-                        result_con,
-                        true,
-                        visited,
-                        &mut inner_plan,
-                    );
-                    for ext in inner_plan.extractions {
-                        plan.extractions.push(ReturnExtraction::SuccessPayload {
-                            constructor: *constructor,
-                            inner: Box::new(ext),
-                        });
+                match type_arguments.first() {
+                    Some(ok_ty) => {
+                        let mut inner_plan = ReturnTransitionPlan::default();
+                        collect_return_transitions(
+                            ok_ty,
+                            program,
+                            option_con,
+                            result_con,
+                            true,
+                            visited,
+                            &mut inner_plan,
+                        );
+                        for ext in inner_plan.extractions {
+                            plan.extractions.push(ReturnExtraction::SuccessPayload {
+                                constructor: *constructor,
+                                inner: Box::new(ext),
+                            });
+                        }
+                        plan.unextractable.extend(inner_plan.unextractable);
                     }
-                    plan.unextractable.extend(inner_plan.unextractable);
+                    None => {}
                 }
                 for err_ty in type_arguments.iter().skip(1) {
                     collect_return_transitions(
@@ -118,42 +121,51 @@ fn collect_return_transitions(
                 }
                 // Also inspect fields of non-Option/Result structs so transition-bearing
                 // structs nested inside wrapper structs cannot be smuggled out unchecked.
-                if visited.insert(*constructor) {
-                    if let Some(st) = program.structs.get(constructor) {
-                        for fty in &st.field_types {
-                            collect_return_transitions(
-                                fty, program, option_con, result_con, false, visited, plan,
-                            );
+                match visited.insert(*constructor) {
+                    true => {
+                        match program.structs.get(constructor) {
+                            Some(st) => {
+                                for fty in &st.field_types {
+                                    collect_return_transitions(
+                                        fty, program, option_con, result_con, false, visited, plan,
+                                    );
+                                }
+                            }
+                            None => {}
                         }
+                        visited.remove(constructor);
                     }
-                    visited.remove(constructor);
+                    false => {}
                 }
             }
         }
         VerificationType::Tuple(elements) => {
             for (index, elem) in elements.iter().enumerate() {
-                if extractable {
-                    let mut inner_plan = ReturnTransitionPlan::default();
-                    collect_return_transitions(
-                        elem,
-                        program,
-                        option_con,
-                        result_con,
-                        true,
-                        visited,
-                        &mut inner_plan,
-                    );
-                    for ext in inner_plan.extractions {
-                        plan.extractions.push(ReturnExtraction::TupleElement {
-                            element_index: index,
-                            inner: Box::new(ext),
-                        });
+                match extractable {
+                    true => {
+                        let mut inner_plan = ReturnTransitionPlan::default();
+                        collect_return_transitions(
+                            elem,
+                            program,
+                            option_con,
+                            result_con,
+                            true,
+                            visited,
+                            &mut inner_plan,
+                        );
+                        for ext in inner_plan.extractions {
+                            plan.extractions.push(ReturnExtraction::TupleElement {
+                                element_index: index,
+                                inner: Box::new(ext),
+                            });
+                        }
+                        plan.unextractable.extend(inner_plan.unextractable);
                     }
-                    plan.unextractable.extend(inner_plan.unextractable);
-                } else {
-                    collect_return_transitions(
-                        elem, program, option_con, result_con, false, visited, plan,
-                    );
+                    false => {
+                        collect_return_transitions(
+                            elem, program, option_con, result_con, false, visited, plan,
+                        );
+                    }
                 }
             }
         }

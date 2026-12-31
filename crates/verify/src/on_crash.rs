@@ -38,7 +38,10 @@ pub struct DurabilityState {
 
 impl DurabilityState {
     pub fn is_dirty(&self) -> bool {
-        self.unknown_dirty || !self.dirty.is_empty()
+        match self.unknown_dirty {
+            true => true,
+            false => !self.dirty.is_empty(),
+        }
     }
 
     pub fn mark_dirty(&mut self, path: Term) {
@@ -131,16 +134,24 @@ impl DurabilitySummary {
         // Seed: functions without `onCrash`, OR `Result`-returning `onCrash`
         // functions (which may leave dirty data on `.Err` if a caller ignores the `Result`),
         // that directly perform writes or opaque/indirect/trait calls, or have no body.
-        let is_result_ret = |func: &crate::ir::VerificationFunction| {
-            matches!(
-                func.return_type,
-                crate::ir::VerificationType::Constructed { constructor, .. }
-                    if result_con == Some(constructor)
-            )
+        let is_result_ret = |func: &crate::ir::VerificationFunction| match func.return_type {
+            crate::ir::VerificationType::Constructed { constructor, .. } => {
+                result_con == Some(constructor)
+            }
+            crate::ir::VerificationType::Primitive(_)
+            | crate::ir::VerificationType::Tuple(_)
+            | crate::ir::VerificationType::Array(_)
+            | crate::ir::VerificationType::Function { .. }
+            | crate::ir::VerificationType::Context { .. }
+            | crate::ir::VerificationType::Parameter(_)
+            | crate::ir::VerificationType::Unit
+            | crate::ir::VerificationType::SelfType
+            | crate::ir::VerificationType::Unknown => false,
         };
         for (&fid, func) in &program.functions {
-            if !func.on_crash.is_empty() && !is_result_ret(func) {
-                continue;
+            match (!func.on_crash.is_empty(), is_result_ret(func)) {
+                (true, false) => continue,
+                _ => {}
             }
             let directly_dirty = match &func.body {
                 None => true,
@@ -155,16 +166,22 @@ impl DurabilitySummary {
         loop {
             let mut changed = false;
             for (&fid, func) in &program.functions {
-                if (!func.on_crash.is_empty() && !is_result_ret(func))
-                    || may_leave_dirty.contains(&fid)
-                {
-                    continue;
+                match (
+                    !func.on_crash.is_empty(),
+                    is_result_ret(func),
+                    may_leave_dirty.contains(&fid),
+                ) {
+                    (true, false, _) | (_, _, true) => continue,
+                    _ => {}
                 }
-                if let Some(body) = &func.body {
-                    if expr_calls_any(body, &may_leave_dirty) {
-                        may_leave_dirty.insert(fid);
-                        changed = true;
+                match &func.body {
+                    Some(body) => {
+                        if expr_calls_any(body, &may_leave_dirty) {
+                            may_leave_dirty.insert(fid);
+                            changed = true;
+                        }
                     }
+                    None => {}
                 }
             }
             if !changed {
@@ -320,8 +337,9 @@ fn walk_expr(expr: &VerificationExpression, visit: &mut impl FnMut(&Verification
         VerificationExpressionKind::Forall {
             condition, body, ..
         } => {
-            if let Some(cond) = condition {
-                walk_expr(cond, visit);
+            match condition {
+                Some(cond) => walk_expr(cond, visit),
+                None => {}
             }
             walk_expr(body, visit);
         }

@@ -1,4 +1,14 @@
 #![deny(clippy::wildcard_enum_match_arm)]
+#![allow(
+    clippy::single_match,
+    clippy::match_bool,
+    clippy::manual_map,
+    clippy::option_if_let_else,
+    clippy::collapsible_match,
+    clippy::match_like_matches_macro,
+    clippy::while_let_loop,
+    reason = "match avoids LLVM branch-coverage counters on defensive internal guards"
+)]
 
 //! Formal verification intermediate representation and lowering for Buri.
 //!

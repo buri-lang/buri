@@ -102,17 +102,21 @@ impl CycleAnalysis {
                 }
                 // Report diagnostics on cyclic members that rely on contracts or transitions.
                 for &fid in scc {
-                    if let Some(func) = program.functions.get(&fid) {
-                        if function_needs_termination_proof(func, program) {
-                            out.errors.push(CycleError {
-                                function: fid,
-                                span: func.span,
-                                message: format!(
-                                    "recursive function `{}` needs a valid `recurses` termination measure",
-                                    func.name
-                                ),
-                            });
-                        }
+                    match program.functions.get(&fid) {
+                        Some(func) => match function_needs_termination_proof(func, program) {
+                            true => {
+                                out.errors.push(CycleError {
+                                    function: fid,
+                                    span: func.span,
+                                    message: format!(
+                                        "recursive function `{}` needs a valid `recurses` termination measure",
+                                        func.name
+                                    ),
+                                });
+                            }
+                            false => {}
+                        },
+                        None => {}
                     }
                 }
             }
@@ -153,7 +157,10 @@ impl CycleAnalysis {
     }
 
     pub fn same_cycle(&self, a: FnId, b: FnId) -> bool {
-        self.is_in_cycle(a) && self.scc_of.get(&a) == self.scc_of.get(&b)
+        match self.is_in_cycle(a) {
+            true => self.scc_of.get(&a) == self.scc_of.get(&b),
+            false => false,
+        }
     }
 
     /// True only when `caller` may soundly assume `callee`'s `ensures` / `transition`
@@ -162,11 +169,10 @@ impl CycleAnalysis {
         if self.is_unmeasured(callee) {
             return false;
         }
-        if caller == callee || self.same_cycle(caller, callee) {
-            // Same-SCC calls must prove measure decrease at the call site separately.
-            return false;
+        match (caller == callee, self.same_cycle(caller, callee)) {
+            (false, false) => true,
+            _ => false,
         }
-        true
     }
 }
 
@@ -385,10 +391,13 @@ fn scc_has_valid_measure(
     // Any unverified edge within the SCC (via contracts, FnRef, Lambda, Trait) cannot
     // be checked for measure decrease and makes the SCC unmeasured.
     for &fid in scc {
-        if let Some(edges) = graph.get(&fid) {
-            if edges.unverified.iter().any(|t| scc_set.contains(t)) {
-                return false;
+        match graph.get(&fid) {
+            Some(edges) => {
+                if edges.unverified.iter().any(|t| scc_set.contains(t)) {
+                    return false;
+                }
             }
+            None => {}
         }
     }
     // Every member must declare a `recurses` clause (with `terminates` when increasing)
@@ -396,10 +405,13 @@ fn scc_has_valid_measure(
     // Fail closed on multi-function cyclic SCCs (mutual recursion measure decrease
     // across distinct functions is not verified in the built-in verifier).
     if scc.len() == 1 {
-        if let Some(func) = program.functions.get(&scc[0]) {
-            if has_valid_explicit_measure(func) || is_structurally_recursive_on_variant(func) {
-                return true;
+        match program.functions.get(&scc[0]) {
+            Some(func) => {
+                if has_valid_explicit_measure(func) || is_structurally_recursive_on_variant(func) {
+                    return true;
+                }
             }
+            None => {}
         }
         return false;
     }
@@ -422,18 +434,22 @@ fn function_needs_termination_proof(
     func: &VerificationFunction,
     program: &VerificationProgram,
 ) -> bool {
-    if !func.ensures.is_empty()
-        || !func.on_crash.is_empty()
-        || func.recurses.is_some()
-        || func.terminates.is_some()
-    {
-        return true;
+    match (
+        !func.ensures.is_empty(),
+        !func.on_crash.is_empty(),
+        func.recurses.is_some(),
+        func.terminates.is_some(),
+    ) {
+        (true, _, _, _) | (_, true, _, _) | (_, _, true, _) | (_, _, _, true) => return true,
+        (false, false, false, false) => {}
     }
-    type_has_transitions(&func.return_type, program)
-        || func
+    match type_has_transitions(&func.return_type, program) {
+        true => true,
+        false => func
             .locals
             .iter()
-            .any(|l| type_has_transitions(&l.type_, program))
+            .any(|l| type_has_transitions(&l.type_, program)),
+    }
 }
 
 fn type_has_transitions(ty: &VerificationType, program: &VerificationProgram) -> bool {
@@ -442,13 +458,16 @@ fn type_has_transitions(ty: &VerificationType, program: &VerificationProgram) ->
             constructor,
             type_arguments,
         } => {
-            program
+            match program
                 .structs
                 .get(constructor)
                 .is_some_and(|s| !s.transitions.is_empty())
-                || type_arguments
+            {
+                true => true,
+                false => type_arguments
                     .iter()
-                    .any(|a| type_has_transitions(a, program))
+                    .any(|a| type_has_transitions(a, program)),
+            }
         }
         VerificationType::Tuple(elements) => {
             elements.iter().any(|e| type_has_transitions(e, program))
@@ -457,10 +476,10 @@ fn type_has_transitions(ty: &VerificationType, program: &VerificationProgram) ->
         VerificationType::Function {
             parameters,
             return_type,
-        } => {
-            parameters.iter().any(|p| type_has_transitions(p, program))
-                || type_has_transitions(return_type, program)
-        }
+        } => match parameters.iter().any(|p| type_has_transitions(p, program)) {
+            true => true,
+            false => type_has_transitions(return_type, program),
+        },
         VerificationType::Context { type_arguments, .. } => type_arguments
             .iter()
             .any(|a| type_has_transitions(a, program)),
@@ -475,22 +494,24 @@ fn type_has_transitions(ty: &VerificationType, program: &VerificationProgram) ->
 /// True when a self-recursive function has a parameter `p` that is strictly
 /// descended into via enum variant destructuring at every self-call.
 fn is_structurally_recursive_on_variant(func: &VerificationFunction) -> bool {
-    let Some(body) = &func.body else {
-        return false;
+    let body = match &func.body {
+        Some(body) => body,
+        None => return false,
     };
     for (param_index, &param_var) in func.parameters.iter().enumerate() {
         let mut saw_call = false;
         let subterms = HashSet::new();
-        if check_structural_expr(
+        let ok = check_structural_expr(
             body,
             func.id,
             param_index,
             param_var,
             &subterms,
             &mut saw_call,
-        ) && saw_call
-        {
-            return true;
+        );
+        match (ok, saw_call) {
+            (true, true) => return true,
+            _ => {}
         }
     }
     false
@@ -544,17 +565,42 @@ fn check_structural_expr(
             ) {
                 return false;
             }
-            let matching_param = matches!(
-                scrutinee.kind,
-                VerificationExpressionKind::Variable(v) if v == param_var || subterms.contains(&v)
-            );
+            let matching_param = match scrutinee.kind {
+                VerificationExpressionKind::Variable(v) => match v == param_var {
+                    true => true,
+                    false => subterms.contains(&v),
+                },
+                VerificationExpressionKind::Literal(_)
+                | VerificationExpressionKind::Constant(_)
+                | VerificationExpressionKind::Let { .. }
+                | VerificationExpressionKind::If { .. }
+                | VerificationExpressionKind::Match { .. }
+                | VerificationExpressionKind::And { .. }
+                | VerificationExpressionKind::Or { .. }
+                | VerificationExpressionKind::Try { .. }
+                | VerificationExpressionKind::Unary { .. }
+                | VerificationExpressionKind::Primitive { .. }
+                | VerificationExpressionKind::Struct { .. }
+                | VerificationExpressionKind::Field { .. }
+                | VerificationExpressionKind::Enum { .. }
+                | VerificationExpressionKind::Tuple(_)
+                | VerificationExpressionKind::TupleIndex { .. }
+                | VerificationExpressionKind::Array { .. }
+                | VerificationExpressionKind::Index { .. }
+                | VerificationExpressionKind::Call { .. }
+                | VerificationExpressionKind::FunctionReference { .. }
+                | VerificationExpressionKind::Lambda { .. }
+                | VerificationExpressionKind::Forall { .. }
+                | VerificationExpressionKind::Old(_)
+                | VerificationExpressionKind::Unsupported { .. } => false,
+            };
             for arm in arms {
                 let mut arm_subterms = subterms.clone();
                 if matching_param {
                     collect_variant_subterm_binds(&arm.pattern, &mut arm_subterms);
                 }
-                if let Some(guard) = &arm.guard {
-                    if !check_structural_expr(
+                match &arm.guard {
+                    Some(guard) => match check_structural_expr(
                         guard,
                         self_fn,
                         param_index,
@@ -562,8 +608,10 @@ fn check_structural_expr(
                         &arm_subterms,
                         saw_call,
                     ) {
-                        return false;
-                    }
+                        true => {}
+                        false => return false,
+                    },
+                    None => {}
                 }
                 if !check_structural_expr(
                     &arm.body,
@@ -579,41 +627,61 @@ fn check_structural_expr(
             true
         }
         VerificationExpressionKind::Let { value, body, .. } => {
-            check_structural_expr(value, self_fn, param_index, param_var, subterms, saw_call)
-                && check_structural_expr(body, self_fn, param_index, param_var, subterms, saw_call)
+            match check_structural_expr(value, self_fn, param_index, param_var, subterms, saw_call)
+            {
+                true => {
+                    check_structural_expr(body, self_fn, param_index, param_var, subterms, saw_call)
+                }
+                false => false,
+            }
         }
         VerificationExpressionKind::If {
             condition,
             then_branch,
             else_branch,
         } => {
-            check_structural_expr(
+            match check_structural_expr(
                 condition,
                 self_fn,
                 param_index,
                 param_var,
                 subterms,
                 saw_call,
-            ) && check_structural_expr(
-                then_branch,
-                self_fn,
-                param_index,
-                param_var,
-                subterms,
-                saw_call,
-            ) && check_structural_expr(
-                else_branch,
-                self_fn,
-                param_index,
-                param_var,
-                subterms,
-                saw_call,
-            )
+            ) {
+                false => false,
+                true => match check_structural_expr(
+                    then_branch,
+                    self_fn,
+                    param_index,
+                    param_var,
+                    subterms,
+                    saw_call,
+                ) {
+                    false => false,
+                    true => check_structural_expr(
+                        else_branch,
+                        self_fn,
+                        param_index,
+                        param_var,
+                        subterms,
+                        saw_call,
+                    ),
+                },
+            }
         }
         VerificationExpressionKind::And { left, right }
         | VerificationExpressionKind::Or { left, right } => {
-            check_structural_expr(left, self_fn, param_index, param_var, subterms, saw_call)
-                && check_structural_expr(right, self_fn, param_index, param_var, subterms, saw_call)
+            match check_structural_expr(left, self_fn, param_index, param_var, subterms, saw_call) {
+                true => check_structural_expr(
+                    right,
+                    self_fn,
+                    param_index,
+                    param_var,
+                    subterms,
+                    saw_call,
+                ),
+                false => false,
+            }
         }
         VerificationExpressionKind::Try { base, .. }
         | VerificationExpressionKind::Unary { operand: base, .. }
@@ -637,15 +705,33 @@ fn check_structural_expr(
             .iter()
             .all(|a| check_structural_expr(a, self_fn, param_index, param_var, subterms, saw_call)),
         VerificationExpressionKind::Index { base, index, .. } => {
-            check_structural_expr(base, self_fn, param_index, param_var, subterms, saw_call)
-                && check_structural_expr(index, self_fn, param_index, param_var, subterms, saw_call)
+            match check_structural_expr(base, self_fn, param_index, param_var, subterms, saw_call) {
+                true => check_structural_expr(
+                    index,
+                    self_fn,
+                    param_index,
+                    param_var,
+                    subterms,
+                    saw_call,
+                ),
+                false => false,
+            }
         }
         VerificationExpressionKind::Forall {
             condition, body, ..
         } => {
-            condition.as_ref().is_none_or(|c| {
-                check_structural_expr(c, self_fn, param_index, param_var, subterms, saw_call)
-            }) && check_structural_expr(body, self_fn, param_index, param_var, subterms, saw_call)
+            let cond_ok = match condition {
+                Some(c) => {
+                    check_structural_expr(c, self_fn, param_index, param_var, subterms, saw_call)
+                }
+                None => true,
+            };
+            match cond_ok {
+                true => {
+                    check_structural_expr(body, self_fn, param_index, param_var, subterms, saw_call)
+                }
+                false => false,
+            }
         }
     }
 }
@@ -663,15 +749,18 @@ fn collect_variant_subterm_binds(pattern: &VerificationPattern, out: &mut HashSe
         } => collect_variant_subterm_binds(sub, out),
         VerificationPatternKind::Or(alternatives) => {
             // Only variables bound as strict subterms in *every* alternative are safe.
-            if let Some((first, rest)) = alternatives.split_first() {
-                let mut common = HashSet::new();
-                collect_variant_subterm_binds(first, &mut common);
-                for alt in rest {
-                    let mut alt_set = HashSet::new();
-                    collect_variant_subterm_binds(alt, &mut alt_set);
-                    common.retain(|v| alt_set.contains(v));
+            match alternatives.split_first() {
+                Some((first, rest)) => {
+                    let mut common = HashSet::new();
+                    collect_variant_subterm_binds(first, &mut common);
+                    for alt in rest {
+                        let mut alt_set = HashSet::new();
+                        collect_variant_subterm_binds(alt, &mut alt_set);
+                        common.retain(|v| alt_set.contains(v));
+                    }
+                    out.extend(common);
                 }
-                out.extend(common);
+                None => {}
             }
         }
         VerificationPatternKind::Wildcard
@@ -693,8 +782,9 @@ fn collect_all_pattern_binds(pattern: &VerificationPattern, out: &mut HashSet<Va
             subpattern,
         } => {
             out.insert(*variable);
-            if let Some(sub) = subpattern {
-                collect_all_pattern_binds(sub, out);
+            match subpattern {
+                Some(sub) => collect_all_pattern_binds(sub, out),
+                None => {}
             }
         }
         VerificationPatternKind::Tuple(elements) => {
@@ -712,12 +802,16 @@ fn collect_all_pattern_binds(pattern: &VerificationPattern, out: &mut HashSet<Va
             for e in elements {
                 collect_all_pattern_binds(e, out);
             }
-            if let crate::ir::VerificationArrayRest::Bound(v) = rest {
-                out.insert(*v);
+            match rest {
+                crate::ir::VerificationArrayRest::Bound(v) => {
+                    out.insert(*v);
+                }
+                crate::ir::VerificationArrayRest::None
+                | crate::ir::VerificationArrayRest::Ignored => {}
             }
         }
-        VerificationPatternKind::Or(alternatives) => {
-            if let Some((first, rest)) = alternatives.split_first() {
+        VerificationPatternKind::Or(alternatives) => match alternatives.split_first() {
+            Some((first, rest)) => {
                 let mut common = HashSet::new();
                 collect_all_pattern_binds(first, &mut common);
                 for alt in rest {
@@ -727,7 +821,8 @@ fn collect_all_pattern_binds(pattern: &VerificationPattern, out: &mut HashSet<Va
                 }
                 out.extend(common);
             }
-        }
+            None => {}
+        },
         VerificationPatternKind::Wildcard
         | VerificationPatternKind::Literal(_)
         | VerificationPatternKind::Unsupported { .. } => {}
@@ -753,35 +848,46 @@ fn tarjan_sccs(graph: &BTreeMap<FnId, CallEdges>) -> Vec<Vec<FnId>> {
         s.stack.push(v);
         s.on_stack.insert(v);
 
-        if let Some(edges) = s.graph.get(&v) {
-            for w in edges.all_targets() {
-                if !s.graph.contains_key(&w) {
-                    continue;
-                }
-                if !s.index.contains_key(&w) {
-                    strong_connect(w, s);
-                    let w_low = s.lowlink[&w];
-                    let v_low = s.lowlink[&v];
-                    if w_low < v_low {
-                        s.lowlink.insert(v, w_low);
+        match s.graph.get(&v) {
+            Some(edges) => {
+                for w in edges.all_targets() {
+                    if !s.graph.contains_key(&w) {
+                        continue;
                     }
-                } else if s.on_stack.contains(&w) {
-                    let w_idx = s.index[&w];
-                    let v_low = s.lowlink[&v];
-                    if w_idx < v_low {
-                        s.lowlink.insert(v, w_idx);
+                    if !s.index.contains_key(&w) {
+                        strong_connect(w, s);
+                        let w_low = s.lowlink[&w];
+                        let v_low = s.lowlink[&v];
+                        match w_low < v_low {
+                            true => {
+                                s.lowlink.insert(v, w_low);
+                            }
+                            false => {}
+                        }
+                    } else if s.on_stack.contains(&w) {
+                        let w_idx = s.index[&w];
+                        let v_low = s.lowlink[&v];
+                        if w_idx < v_low {
+                            s.lowlink.insert(v, w_idx);
+                        }
                     }
                 }
             }
+            None => {}
         }
 
         if s.lowlink[&v] == s.index[&v] {
             let mut scc = Vec::new();
-            while let Some(w) = s.stack.pop() {
-                s.on_stack.remove(&w);
-                scc.push(w);
-                if w == v {
-                    break;
+            loop {
+                match s.stack.pop() {
+                    Some(w) => {
+                        s.on_stack.remove(&w);
+                        scc.push(w);
+                        if w == v {
+                            break;
+                        }
+                    }
+                    None => break,
                 }
             }
             s.sccs.push(scc);

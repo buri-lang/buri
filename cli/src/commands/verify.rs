@@ -10,7 +10,7 @@ use buri_verify::report::VerificationReport;
 
 use crate::build::session;
 use crate::commands::arguments;
-use crate::compiler::driver::{self, Checking};
+use crate::compiler::driver;
 use crate::compiler::modules::{Role, Unit};
 use crate::diagnostics::{Diagnostic, Diagnostics, FileId, Span};
 
@@ -41,74 +41,35 @@ pub fn command_verify(args: &arguments::Args) -> i32 {
         Some(VerifyCache::load(&cache_path))
     };
 
-    if let Some(shared) = driver::shared(
-        &session.workspace,
-        &mut session.map,
-        &mut session.parsed,
-        &units,
-        Checking::Repository,
-    ) {
-        let mut files: Vec<FileId> = Vec::new();
-        for share in shared.shares.values() {
-            all_diags.extend(share.reported.iter().cloned());
-            if share.reported.iter().any(Diagnostic::is_error) {
-                continue;
-            }
-            for m in shared.analysis.loaded.modules.iter() {
-                if *share.holds.get(m.id)
-                    && !matches!(m.role, Role::Std | Role::Platform)
-                    && verified_files.insert(m.file)
-                {
-                    files.push(m.file);
-                }
-            }
-        }
-        let r = run_verify(
-            &shared.analysis.checked,
-            &files,
-            vcache.as_mut(),
-            &mut all_diags,
+    for unit in &units {
+        let analysis = driver::analyze(
+            Some(&session.workspace),
+            &mut session.map,
+            &mut session.parsed,
+            unit,
         );
+        all_diags.extend(analysis.diagnostics.items.iter().cloned());
+        if analysis.diagnostics.has_errors() {
+            continue;
+        }
+        let files: Vec<FileId> = analysis
+            .loaded
+            .modules
+            .iter()
+            .filter(|m| {
+                !matches!(m.role, Role::Std | Role::Platform) && verified_files.insert(m.file)
+            })
+            .map(|m| m.file)
+            .collect();
+        let r = run_verify(&analysis.checked, &files, vcache.as_mut(), &mut all_diags);
         report.extend(r);
         if args.flags.lean && !all_diags.has_errors() {
             run_lean_export(
                 &session.workspace.root,
-                &shared.analysis.checked,
+                &analysis.checked,
                 &files,
                 &mut all_diags,
             );
-        }
-    } else {
-        for unit in &units {
-            let analysis = driver::analyze(
-                Some(&session.workspace),
-                &mut session.map,
-                &mut session.parsed,
-                unit,
-            );
-            all_diags.extend(analysis.diagnostics.items.iter().cloned());
-            if analysis.diagnostics.has_errors() {
-                continue;
-            }
-            let files: Vec<FileId> = analysis
-                .loaded
-                .modules
-                .iter()
-                .filter(|m| {
-                    !matches!(m.role, Role::Std | Role::Platform) && verified_files.insert(m.file)
-                })
-                .map(|m| m.file)
-                .collect();
-            let r = run_verify(&analysis.checked, &files, vcache.as_mut(), &mut all_diags);
-            report.extend(r);
-            if args.flags.lean && !all_diags.has_errors() {
-                run_lean_export(
-                    &session.workspace.root,
-                    &analysis.checked,
-                    &files,
-                    &mut all_diags,
-                );
-            }
         }
     }
 
@@ -157,29 +118,15 @@ fn run_lean_export(
     }
 
     let lean_dir = crate::build::cache::dir_for(workspace_root).join("verify-lean");
-    if let Err(err) = std::fs::create_dir_all(&lean_dir) {
-        diagnostics.push(
-            Diagnostic::error(
-                Span::NONE,
-                format!("failed to create Lean export directory: {err}"),
-            )
-            .with_code("verification-failed"),
-        );
-        return;
-    }
-    let write_files = [
-        ("BuriModel.lean", exported.model_lean.as_str()),
-        ("Audit.lean", exported.audit_lean.as_str()),
-        (
-            "lakefile.lean",
-            "import Lake\nopen Lake DSL\npackage buri_verify\nlean_lib BuriModel\nlean_lib Audit\n",
-        ),
-    ];
-    for (name, content) in write_files {
-        if let Err(err) = std::fs::write(lean_dir.join(name), content) {
+    match write_lean_files(&lean_dir, &exported) {
+        Ok(()) => {}
+        Err(err) => {
             diagnostics.push(
-                Diagnostic::error(Span::NONE, format!("failed to write `{name}`: {err}"))
-                    .with_code("verification-failed"),
+                Diagnostic::error(
+                    Span::NONE,
+                    format!("failed to write Lean export files: {err}"),
+                )
+                .with_code("verification-failed"),
             );
             return;
         }
@@ -191,18 +138,22 @@ fn run_lean_export(
         .current_dir(&lean_dir)
         .output()
     {
-        Ok(out) if out.status.success() => {}
-        Ok(out) => {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            diagnostics.push(
-                Diagnostic::error(
-                    Span::NONE,
-                    format!("Lean 4 verification (`lake build Audit`) failed:\n{stdout}\n{stderr}"),
-                )
-                .with_code("verification-failed"),
-            );
-        }
+        Ok(out) => match out.status.success() {
+            true => {}
+            false => {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                diagnostics.push(
+                    Diagnostic::error(
+                        Span::NONE,
+                        format!(
+                            "Lean 4 verification (`lake build Audit`) failed:\n{stdout}\n{stderr}"
+                        ),
+                    )
+                    .with_code("verification-failed"),
+                );
+            }
+        },
         Err(err) => {
             diagnostics.push(
                 Diagnostic::error(
@@ -213,4 +164,23 @@ fn run_lean_export(
             );
         }
     }
+}
+
+fn write_lean_files(
+    lean_dir: &std::path::Path,
+    exported: &buri_verify::lean_export::LeanExport,
+) -> std::io::Result<()> {
+    std::fs::create_dir_all(lean_dir)?;
+    let write_files = [
+        ("BuriModel.lean", exported.model_lean.as_str()),
+        ("Audit.lean", exported.audit_lean.as_str()),
+        (
+            "lakefile.lean",
+            "import Lake\nopen Lake DSL\npackage buri_verify\nlean_lib BuriModel\nlean_lib Audit\n",
+        ),
+    ];
+    for (name, content) in write_files {
+        std::fs::write(lean_dir.join(name), content)?;
+    }
+    Ok(())
 }

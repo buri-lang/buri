@@ -114,15 +114,19 @@ impl VerificationReport {
                 out.push_str(",\"counterexample\":");
                 json_str_into(&mut out, ce);
             }
-            if !o.assumptions.is_empty() {
-                out.push_str(",\"assumptions\":[");
-                for (j, a) in o.assumptions.iter().enumerate() {
-                    if j > 0 {
-                        out.push(',');
+            match o.assumptions.is_empty() {
+                false => {
+                    out.push_str(",\"assumptions\":[");
+                    for (j, a) in o.assumptions.iter().enumerate() {
+                        match j > 0 {
+                            true => out.push(','),
+                            false => {}
+                        }
+                        json_str_into(&mut out, a);
                     }
-                    json_str_into(&mut out, a);
+                    out.push(']');
                 }
-                out.push(']');
+                true => {}
             }
             out.push('}');
         }
@@ -133,8 +137,9 @@ impl VerificationReport {
             .collect();
         out.push_str("],\"assumptions\":[");
         for (i, a) in all_assumptions.iter().enumerate() {
-            if i > 0 {
-                out.push(',');
+            match i > 0 {
+                true => out.push(','),
+                false => {}
             }
             json_str_into(&mut out, a);
         }

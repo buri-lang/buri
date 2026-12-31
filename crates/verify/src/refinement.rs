@@ -75,10 +75,12 @@ pub fn verify_refinements(
 ) -> Vec<ObligationRecord> {
     let mut records = Vec::new();
     for refinement in &program.refinements {
-        if let Some(fs) = files {
-            if !fs.contains(&refinement.span.file) {
-                continue;
-            }
+        match files {
+            Some(fs) => match fs.contains(&refinement.span.file) {
+                true => {}
+                false => continue,
+            },
+            None => {}
         }
         let mut checker = RefinementChecker {
             program,
@@ -145,9 +147,12 @@ impl<'a> RefinementChecker<'a> {
             let _ = self.assume_bool(&mut state, &req.expression, true);
         }
 
-        if state.solver.is_contradictory() {
-            self.record_pass(&obligation.name, obligation.span);
-            return;
+        match state.solver.is_contradictory() {
+            true => {
+                self.record_pass(&obligation.name, obligation.span);
+                return;
+            }
+            false => {}
         }
 
         let label = format!(
@@ -164,37 +169,49 @@ impl<'a> RefinementChecker<'a> {
                 concrete,
                 abstract_,
             } => {
-                let Some(project) = &self.refinement.project else {
-                    self.record_fail(
-                        diagnostics,
-                        obligation.span,
-                        &format!("{label}: missing `project` clause"),
-                    );
-                    return;
+                let project = match &self.refinement.project {
+                    Some(project) => project,
+                    None => {
+                        self.record_fail(
+                            diagnostics,
+                            obligation.span,
+                            &format!("{label}: missing `project` clause"),
+                        );
+                        return;
+                    }
                 };
                 let (c_paths, c_trunc) = self.eval_expr(concrete, state, &HashSet::new(), 0);
-                if c_trunc {
-                    self.record_fail(
-                        diagnostics,
-                        obligation.span,
-                        &format!("{label}: path limit exceeded"),
-                    );
-                    return;
+                match c_trunc {
+                    true => {
+                        self.record_fail(
+                            diagnostics,
+                            obligation.span,
+                            &format!("{label}: path limit exceeded"),
+                        );
+                        return;
+                    }
+                    false => {}
                 }
                 let mut all_ok = true;
                 for (st_after_c, c_val) in c_paths {
                     let (a_paths, a_trunc) =
                         self.eval_expr(abstract_, st_after_c, &HashSet::new(), 0);
-                    if a_trunc {
-                        all_ok = false;
-                        break;
+                    match a_trunc {
+                        true => {
+                            all_ok = false;
+                            break;
+                        }
+                        false => {}
                     }
                     for (st_after_a, a_val) in a_paths {
                         let (proj_paths, p_trunc) =
                             self.project_result(project, &c_val, &a_val, st_after_a);
-                        if p_trunc || proj_paths.is_empty() {
-                            all_ok = false;
-                            break;
+                        match (p_trunc, proj_paths.is_empty()) {
+                            (false, false) => {}
+                            _ => {
+                                all_ok = false;
+                                break;
+                            }
                         }
                         for (st_final, projected_val) in proj_paths {
                             if !self.values_equal(&st_final.solver, &projected_val, &a_val) {
@@ -218,10 +235,9 @@ impl<'a> RefinementChecker<'a> {
             }
             VerificationRefinementObligationKind::InitEnsures { predicate }
             | VerificationRefinementObligationKind::StepEnsures { predicate } => {
-                if self.prove_bool(&state, predicate) {
-                    self.record_pass(&label, obligation.span);
-                } else {
-                    self.record_fail(diagnostics, obligation.span, &label);
+                match self.prove_bool(&state, predicate) {
+                    true => self.record_pass(&label, obligation.span),
+                    false => self.record_fail(diagnostics, obligation.span, &label),
                 }
             }
             VerificationRefinementObligationKind::Internal {
@@ -229,65 +245,89 @@ impl<'a> RefinementChecker<'a> {
                 concrete,
                 decreases,
             } => {
-                let Some(project) = &self.refinement.project else {
-                    self.record_fail(
-                        diagnostics,
-                        obligation.span,
-                        &format!("{label}: missing `project` clause"),
-                    );
-                    return;
+                let project = match &self.refinement.project {
+                    Some(project) => project,
+                    None => {
+                        self.record_fail(
+                            diagnostics,
+                            obligation.span,
+                            &format!("{label}: missing `project` clause"),
+                        );
+                        return;
+                    }
                 };
-                let Some(&state_param_var) = obligation.parameters.get(*state_parameter_index)
-                else {
-                    self.record_fail(
-                        diagnostics,
-                        obligation.span,
-                        &format!("{label}: invalid state parameter index"),
-                    );
-                    return;
+                let state_param_var = match obligation.parameters.get(*state_parameter_index) {
+                    Some(&state_param_var) => state_param_var,
+                    None => {
+                        self.record_fail(
+                            diagnostics,
+                            obligation.span,
+                            &format!("{label}: invalid state parameter index"),
+                        );
+                        return;
+                    }
                 };
-                let Some(before_state_val) = state.env.get(&state_param_var).cloned() else {
-                    self.record_fail(diagnostics, obligation.span, &label);
-                    return;
+                let before_state_val = match state.env.get(&state_param_var).cloned() {
+                    Some(val) => val,
+                    None => {
+                        self.record_fail(diagnostics, obligation.span, &label);
+                        return;
+                    }
                 };
                 let (before_proj_paths, bp_trunc) =
                     self.apply_project(project, &before_state_val, state);
-                if bp_trunc || before_proj_paths.is_empty() {
-                    self.record_fail(diagnostics, obligation.span, &label);
-                    return;
+                match (bp_trunc, before_proj_paths.is_empty()) {
+                    (false, false) => {}
+                    _ => {
+                        self.record_fail(diagnostics, obligation.span, &label);
+                        return;
+                    }
                 }
                 let mut all_ok = true;
                 for (st_before, before_proj) in before_proj_paths {
                     let before_measure = decreases.as_ref().and_then(|dec| {
                         let (m_paths, m_trunc) =
                             self.eval_expr(&dec.expression, st_before.clone(), &HashSet::new(), 0);
-                        if m_trunc || m_paths.len() != 1 {
-                            return None;
+                        match (m_trunc, m_paths.len()) {
+                            (false, 1) => {}
+                            _ => return None,
                         }
                         m_paths[0].1.as_scalar().cloned()
                     });
                     let (c_paths, c_trunc) =
                         self.eval_expr(concrete, st_before, &HashSet::new(), 0);
-                    if c_trunc || c_paths.is_empty() {
-                        all_ok = false;
-                        break;
+                    match (c_trunc, c_paths.is_empty()) {
+                        (false, false) => {}
+                        _ => {
+                            all_ok = false;
+                            break;
+                        }
                     }
                     for (st_after_c, c_val) in c_paths {
                         let (after_proj_paths, ap_trunc) =
                             self.apply_project(project, &c_val, st_after_c);
-                        if ap_trunc || after_proj_paths.is_empty() {
-                            all_ok = false;
-                            break;
-                        }
-                        for (st_final, after_proj) in after_proj_paths {
-                            if !self.values_equal(&st_final.solver, &after_proj, &before_proj) {
+                        match (ap_trunc, after_proj_paths.is_empty()) {
+                            (false, false) => {}
+                            _ => {
                                 all_ok = false;
                                 break;
                             }
-                            if let Some(dec) = decreases {
-                                let Some(m_before) = &before_measure else {
+                        }
+                        for (st_final, after_proj) in after_proj_paths {
+                            match self.values_equal(&st_final.solver, &after_proj, &before_proj) {
+                                true => {}
+                                false => {
                                     all_ok = false;
                                     break;
+                                }
+                            }
+                            if let Some(dec) = decreases {
+                                let m_before = match &before_measure {
+                                    Some(m_before) => m_before,
+                                    None => {
+                                        all_ok = false;
+                                        break;
+                                    }
                                 };
                                 let mut after_measure_st = st_final.clone();
                                 after_measure_st.env.insert(state_param_var, c_val.clone());
@@ -297,45 +337,58 @@ impl<'a> RefinementChecker<'a> {
                                     &HashSet::new(),
                                     0,
                                 );
-                                if m_trunc || m_after_paths.is_empty() {
-                                    all_ok = false;
-                                    break;
-                                }
-                                for (m_st, m_after_val) in m_after_paths {
-                                    let Some(m_after) = m_after_val.as_scalar() else {
-                                        all_ok = false;
-                                        break;
-                                    };
-                                    let ok = m_st
-                                        .solver
-                                        .prove(&Fact::Le(Term::Const(0), m_after.clone()))
-                                        .is_some()
-                                        && m_st
-                                            .solver
-                                            .prove(&Fact::Lt(m_after.clone(), m_before.clone()))
-                                            .is_some();
-                                    if !ok {
+                                match (m_trunc, m_after_paths.is_empty()) {
+                                    (false, false) => {}
+                                    _ => {
                                         all_ok = false;
                                         break;
                                     }
                                 }
+                                for (m_st, m_after_val) in m_after_paths {
+                                    let m_after = match m_after_val.as_scalar() {
+                                        Some(m_after) => m_after,
+                                        None => {
+                                            all_ok = false;
+                                            break;
+                                        }
+                                    };
+                                    let ok = match m_st
+                                        .solver
+                                        .prove(&Fact::Le(Term::Const(0), m_after.clone()))
+                                    {
+                                        Some(_) => m_st
+                                            .solver
+                                            .prove(&Fact::Lt(m_after.clone(), m_before.clone()))
+                                            .is_some(),
+                                        None => false,
+                                    };
+                                    match ok {
+                                        true => {}
+                                        false => {
+                                            all_ok = false;
+                                            break;
+                                        }
+                                    }
+                                }
                             }
-                            if !all_ok {
-                                break;
+                            match all_ok {
+                                true => {}
+                                false => break,
                             }
                         }
-                        if !all_ok {
-                            break;
+                        match all_ok {
+                            true => {}
+                            false => break,
                         }
                     }
-                    if !all_ok {
-                        break;
+                    match all_ok {
+                        true => {}
+                        false => break,
                     }
                 }
-                if all_ok {
-                    self.record_pass(&label, obligation.span);
-                } else {
-                    self.record_fail(diagnostics, obligation.span, &label);
+                match all_ok {
+                    true => self.record_pass(&label, obligation.span),
+                    false => self.record_fail(diagnostics, obligation.span, &label),
                 }
             }
         }
@@ -361,26 +414,32 @@ impl<'a> RefinementChecker<'a> {
             ),
             Some(VerificationType::Constructed { constructor, .. }) => {
                 let t = self.fresh();
-                if let Some(st_info) = self.program.structs.get(constructor) {
-                    if let Some(self_var) = st_info.self_variable {
-                        let mut st = RefState {
-                            solver: solver.clone(),
-                            env: HashMap::new(),
-                        };
-                        st.env.insert(self_var, RefValue::Scalar(t.clone()));
-                        for inv in &st_info.invariants {
-                            let _ = self.assume_bool(&mut st, &inv.expression, true);
+                match self.program.structs.get(constructor) {
+                    Some(st_info) => {
+                        if let Some(self_var) = st_info.self_variable {
+                            let mut st = RefState {
+                                solver: solver.clone(),
+                                env: HashMap::new(),
+                            };
+                            st.env.insert(self_var, RefValue::Scalar(t.clone()));
+                            for inv in &st_info.invariants {
+                                let _ = self.assume_bool(&mut st, &inv.expression, true);
+                            }
+                            *solver = st.solver;
                         }
-                        *solver = st.solver;
                     }
+                    None => {}
                 }
                 RefValue::Scalar(t)
             }
             Some(VerificationType::Primitive(p)) => {
                 let t = self.fresh();
-                if let Some((lo, hi)) = crate::verifier::integer_range(*p) {
-                    solver.assume(Fact::Le(Term::Const(lo), t.clone()));
-                    solver.assume(Fact::Le(t.clone(), Term::Const(hi)));
+                match crate::verifier::integer_range(*p) {
+                    Some((lo, hi)) => {
+                        solver.assume(Fact::Le(Term::Const(lo), t.clone()));
+                        solver.assume(Fact::Le(t.clone(), Term::Const(hi)));
+                    }
+                    None => {}
                 }
                 RefValue::Scalar(t)
             }
@@ -397,15 +456,22 @@ impl<'a> RefinementChecker<'a> {
         abstract_val: &RefValue,
         state: RefState,
     ) -> (Vec<(RefState, RefValue)>, bool) {
-        if let (RefValue::Tuple(c_elems), RefValue::Tuple(a_elems)) = (concrete_val, abstract_val) {
-            if c_elems.len() == 2 && a_elems.len() == 2 {
-                let (first_paths, trunc) = self.apply_project(project, &c_elems[0], state);
-                let out = first_paths
-                    .into_iter()
-                    .map(|(st, p0)| (st, RefValue::Tuple(vec![p0, c_elems[1].clone()])))
-                    .collect();
-                return (out, trunc);
+        match (concrete_val, abstract_val) {
+            (RefValue::Tuple(c_elems), RefValue::Tuple(a_elems)) => {
+                match (c_elems.len(), a_elems.len()) {
+                    (2, 2) => {
+                        let (first_paths, trunc) = self.apply_project(project, &c_elems[0], state);
+                        let out = first_paths
+                            .into_iter()
+                            .map(|(st, p0)| (st, RefValue::Tuple(vec![p0, c_elems[1].clone()])))
+                            .collect();
+                        return (out, trunc);
+                    }
+                    _ => {}
+                }
             }
+            (RefValue::Scalar(_) | RefValue::Sequence(_), _)
+            | (RefValue::Tuple(_), RefValue::Scalar(_) | RefValue::Sequence(_)) => {}
         }
         self.apply_project(project, concrete_val, state)
     }
@@ -419,10 +485,13 @@ impl<'a> RefinementChecker<'a> {
         let saved_env = state.env.clone();
         let mut proj_env = HashMap::new();
         for (idx, &pvar) in project.parameters.iter().enumerate() {
-            if idx == project.state_parameter_index {
-                proj_env.insert(pvar, state_val.clone());
-            } else {
-                proj_env.insert(pvar, RefValue::Scalar(self.fresh()));
+            match idx == project.state_parameter_index {
+                true => {
+                    proj_env.insert(pvar, state_val.clone());
+                }
+                false => {
+                    proj_env.insert(pvar, RefValue::Scalar(self.fresh()));
+                }
             }
         }
         state.env = proj_env;
@@ -451,21 +520,19 @@ impl<'a> RefinementChecker<'a> {
                         magnitude,
                         negative,
                         ..
-                    } => {
-                        if *negative {
-                            if *magnitude == (i128::MAX as u128).saturating_add(1) {
-                                Term::Const(i128::MIN)
-                            } else if let Ok(v) = i128::try_from(*magnitude) {
-                                Term::Const(-v)
-                            } else {
-                                self.fresh()
-                            }
-                        } else if let Ok(v) = i128::try_from(*magnitude) {
-                            Term::Const(v)
-                        } else {
-                            self.fresh()
-                        }
-                    }
+                    } => match *negative {
+                        true => match *magnitude == (i128::MAX as u128).saturating_add(1) {
+                            true => Term::Const(i128::MIN),
+                            false => match i128::try_from(*magnitude) {
+                                Ok(v) => Term::Const(-v),
+                                Err(_) => self.fresh(),
+                            },
+                        },
+                        false => match i128::try_from(*magnitude) {
+                            Ok(v) => Term::Const(v),
+                            Err(_) => self.fresh(),
+                        },
+                    },
                     VerificationLiteral::Boolean(true) => {
                         let t = self.fresh();
                         state.solver.assume(Fact::BoolTrue(t.clone()));
@@ -500,10 +567,9 @@ impl<'a> RefinementChecker<'a> {
                     let (b_paths, b_trunc) = self.eval_expr(body, st, inlining, depth);
                     trunc |= b_trunc;
                     for p in b_paths {
-                        if out.len() < MAX_REFINEMENT_PATHS {
-                            out.push(p);
-                        } else {
-                            trunc = true;
+                        match out.len() < MAX_REFINEMENT_PATHS {
+                            true => out.push(p),
+                            false => trunc = true,
                         }
                     }
                 }
@@ -519,24 +585,31 @@ impl<'a> RefinementChecker<'a> {
 
                 let mut then_st = state.clone();
                 let _ = self.assume_bool(&mut then_st, condition, true);
-                if !then_st.solver.is_contradictory() {
-                    let (t_paths, t_trunc) = self.eval_expr(then_branch, then_st, inlining, depth);
-                    trunc |= t_trunc;
-                    out.extend(t_paths);
+                match then_st.solver.is_contradictory() {
+                    false => {
+                        let (t_paths, t_trunc) =
+                            self.eval_expr(then_branch, then_st, inlining, depth);
+                        trunc |= t_trunc;
+                        out.extend(t_paths);
+                    }
+                    true => {}
                 }
 
                 let mut else_st = state;
                 let _ = self.assume_bool(&mut else_st, condition, false);
-                if !else_st.solver.is_contradictory() {
-                    let (e_paths, e_trunc) = self.eval_expr(else_branch, else_st, inlining, depth);
-                    trunc |= e_trunc;
-                    for p in e_paths {
-                        if out.len() < MAX_REFINEMENT_PATHS {
-                            out.push(p);
-                        } else {
-                            trunc = true;
+                match else_st.solver.is_contradictory() {
+                    false => {
+                        let (e_paths, e_trunc) =
+                            self.eval_expr(else_branch, else_st, inlining, depth);
+                        trunc |= e_trunc;
+                        for p in e_paths {
+                            match out.len() < MAX_REFINEMENT_PATHS {
+                                true => out.push(p),
+                                false => trunc = true,
+                            }
                         }
                     }
+                    true => {}
                 }
                 (out, trunc)
             }
@@ -554,16 +627,23 @@ impl<'a> RefinementChecker<'a> {
                             field_sym(*constructor, FieldId::declared(idx)),
                             vec![s_term.clone()],
                         );
-                        if let Some(t) = val.as_scalar() {
-                            st.solver.assume(Fact::Eq(proj, t.clone()));
-                        } else if let RefValue::Sequence(atoms) = &val {
-                            let norm = normalize_sequence(atoms);
-                            if norm.is_empty() {
-                                st.solver.assume(Fact::Eq(
-                                    Term::App(REF_SYMBOL_LEN, vec![proj]),
-                                    Term::Const(0),
-                                ));
+                        match &val {
+                            RefValue::Scalar(t) => {
+                                st.solver.assume(Fact::Eq(proj, t.clone()));
                             }
+                            RefValue::Sequence(atoms) => {
+                                let norm = normalize_sequence(atoms);
+                                match norm.is_empty() {
+                                    true => {
+                                        st.solver.assume(Fact::Eq(
+                                            Term::App(REF_SYMBOL_LEN, vec![proj]),
+                                            Term::Const(0),
+                                        ));
+                                    }
+                                    false => {}
+                                }
+                            }
+                            RefValue::Tuple(_) => {}
                         }
                     }
                     out.push((st, RefValue::Scalar(s_term)));
@@ -574,24 +654,22 @@ impl<'a> RefinementChecker<'a> {
                 let (b_paths, trunc) = self.eval_expr(base, state, inlining, depth);
                 let mut out = Vec::new();
                 for (mut st, b_val) in b_paths {
-                    let res = if let (VerificationType::Constructed { constructor, .. }, Some(bt)) =
-                        (&base.type_, b_val.as_scalar())
-                    {
-                        let proj =
-                            Term::App(field_sym(*constructor, *field_index), vec![bt.clone()]);
-                        if matches!(expr.type_, VerificationType::Array(_)) {
-                            let len = Term::App(REF_SYMBOL_LEN, vec![proj.clone()]);
-                            st.solver.assume(Fact::Le(Term::Const(0), len.clone()));
-                            if st.solver.prove(&Fact::Eq(len, Term::Const(0))).is_some() {
-                                RefValue::Sequence(Vec::new())
+                    let res = match (&base.type_, b_val.as_scalar()) {
+                        (VerificationType::Constructed { constructor, .. }, Some(bt)) => {
+                            let proj =
+                                Term::App(field_sym(*constructor, *field_index), vec![bt.clone()]);
+                            if matches!(expr.type_, VerificationType::Array(_)) {
+                                let len = Term::App(REF_SYMBOL_LEN, vec![proj.clone()]);
+                                st.solver.assume(Fact::Le(Term::Const(0), len.clone()));
+                                match st.solver.prove(&Fact::Eq(len, Term::Const(0))) {
+                                    Some(_) => RefValue::Sequence(Vec::new()),
+                                    None => RefValue::Sequence(vec![SeqAtom::Slice(proj)]),
+                                }
                             } else {
-                                RefValue::Sequence(vec![SeqAtom::Slice(proj)])
+                                RefValue::Scalar(proj)
                             }
-                        } else {
-                            RefValue::Scalar(proj)
                         }
-                    } else {
-                        self.fresh_value_for_type(Some(&expr.type_), &mut st.solver)
+                        _ => self.fresh_value_for_type(Some(&expr.type_), &mut st.solver),
                     };
                     out.push((st, res));
                 }
@@ -613,13 +691,14 @@ impl<'a> RefinementChecker<'a> {
                 let mut out = Vec::new();
                 for (mut st, b_val) in b_paths {
                     let v = match b_val {
-                        RefValue::Tuple(mut elems) if *element_index < elems.len() => {
-                            elems.swap_remove(*element_index)
-                        }
+                        RefValue::Tuple(mut elems) => match *element_index < elems.len() {
+                            true => elems.swap_remove(*element_index),
+                            false => self.fresh_value_for_type(Some(&expr.type_), &mut st.solver),
+                        },
                         RefValue::Scalar(bt) => {
                             RefValue::Scalar(Term::App(tuple_sym(*element_index), vec![bt]))
                         }
-                        RefValue::Tuple(_) | RefValue::Sequence(_) => {
+                        RefValue::Sequence(_) => {
                             self.fresh_value_for_type(Some(&expr.type_), &mut st.solver)
                         }
                     };
@@ -668,8 +747,8 @@ impl<'a> RefinementChecker<'a> {
                 let (arg_paths, trunc) = self.eval_expr_list(arguments, state, inlining, depth);
                 let mut out = Vec::new();
                 for (st, vals) in arg_paths {
-                    let res = if vals.len() == 2 && !matches!(primitive, Prim::F32 | Prim::F64) {
-                        match (vals[0].as_scalar(), vals[1].as_scalar()) {
+                    let res = match (vals.len(), matches!(primitive, Prim::F32 | Prim::F64)) {
+                        (2, false) => match (vals[0].as_scalar(), vals[1].as_scalar()) {
                             (Some(l), Some(r)) => match operator {
                                 VerificationPrimitiveOperator::Add => {
                                     RefValue::Scalar(Term::add(l.clone(), r.clone()))
@@ -699,9 +778,8 @@ impl<'a> RefinementChecker<'a> {
                                 }
                             },
                             _ => RefValue::Scalar(self.fresh()),
-                        }
-                    } else {
-                        RefValue::Scalar(self.fresh())
+                        },
+                        _ => RefValue::Scalar(self.fresh()),
                     };
                     out.push((st, res));
                 }
@@ -718,64 +796,77 @@ impl<'a> RefinementChecker<'a> {
                             out.push((st, val));
                         }
                         VerificationCallee::Direct { function, .. } => {
-                            if depth < MAX_INLINE_DEPTH
-                                && !inlining.contains(function)
-                                && !self.cycles.is_in_cycle(*function)
-                            {
-                                if let Some(callee_fn) = self.program.functions.get(function) {
-                                    if let Some(body) = &callee_fn.body {
-                                        let saved_env = st.env.clone();
-                                        let mut next_env = HashMap::new();
-                                        for (&pvar, v) in callee_fn.parameters.iter().zip(vals) {
-                                            next_env.insert(pvar, v);
-                                        }
-                                        st.env = next_env;
-                                        // Soundness: prove callee's `requires` before inlining!
-                                        let reqs_ok = callee_fn
-                                            .requires
-                                            .iter()
-                                            .all(|req| self.prove_bool(&st, &req.expression));
-                                        if !reqs_ok {
-                                            st.env = saved_env;
-                                            trunc = true;
-                                            continue;
-                                        }
-                                        let mut next_inlining = inlining.clone();
-                                        next_inlining.insert(*function);
-                                        let (c_paths, c_trunc) = self.eval_expr(
-                                            body,
-                                            st,
-                                            &next_inlining,
-                                            depth.saturating_add(1),
-                                        );
-                                        trunc |= c_trunc;
-                                        for (mut cst, cval) in c_paths {
-                                            cst.env = saved_env.clone();
-                                            if out.len() < MAX_REFINEMENT_PATHS {
-                                                out.push((cst, cval));
-                                            } else {
-                                                trunc = true;
+                            match (
+                                depth < MAX_INLINE_DEPTH,
+                                inlining.contains(function),
+                                self.cycles.is_in_cycle(*function),
+                            ) {
+                                (true, false, false) => {
+                                    match self.program.functions.get(function) {
+                                        Some(callee_fn) => match &callee_fn.body {
+                                            Some(body) => {
+                                                let saved_env = st.env.clone();
+                                                let mut next_env = HashMap::new();
+                                                for (&pvar, v) in
+                                                    callee_fn.parameters.iter().zip(vals)
+                                                {
+                                                    next_env.insert(pvar, v);
+                                                }
+                                                st.env = next_env;
+                                                // Soundness: prove callee's `requires` before inlining!
+                                                let reqs_ok =
+                                                    callee_fn.requires.iter().all(|req| {
+                                                        self.prove_bool(&st, &req.expression)
+                                                    });
+                                                match reqs_ok {
+                                                    false => {
+                                                        st.env = saved_env;
+                                                        trunc = true;
+                                                        continue;
+                                                    }
+                                                    true => {}
+                                                }
+                                                let mut next_inlining = inlining.clone();
+                                                next_inlining.insert(*function);
+                                                let (c_paths, c_trunc) = self.eval_expr(
+                                                    body,
+                                                    st,
+                                                    &next_inlining,
+                                                    depth.saturating_add(1),
+                                                );
+                                                trunc |= c_trunc;
+                                                for (mut cst, cval) in c_paths {
+                                                    cst.env = saved_env.clone();
+                                                    match out.len() < MAX_REFINEMENT_PATHS {
+                                                        true => out.push((cst, cval)),
+                                                        false => trunc = true,
+                                                    }
+                                                }
+                                                continue;
                                             }
-                                        }
-                                        continue;
+                                            None => {}
+                                        },
+                                        None => {}
                                     }
                                 }
+                                _ => {}
                             }
                             let fresh =
                                 self.fresh_value_for_type(Some(&expr.type_), &mut st.solver);
                             out.push((st, fresh));
                         }
                         VerificationCallee::RefinementProject => {
-                            if let (Some(project), Some(arg0)) =
-                                (&self.refinement.project, vals.first())
-                            {
-                                let (p_paths, p_trunc) = self.apply_project(project, arg0, st);
-                                trunc |= p_trunc;
-                                out.extend(p_paths);
-                            } else {
-                                let fresh =
-                                    self.fresh_value_for_type(Some(&expr.type_), &mut st.solver);
-                                out.push((st, fresh));
+                            match (&self.refinement.project, vals.first()) {
+                                (Some(project), Some(arg0)) => {
+                                    let (p_paths, p_trunc) = self.apply_project(project, arg0, st);
+                                    trunc |= p_trunc;
+                                    out.extend(p_paths);
+                                }
+                                _ => {
+                                    let fresh = self
+                                        .fresh_value_for_type(Some(&expr.type_), &mut st.solver);
+                                    out.push((st, fresh));
+                                }
                             }
                         }
                         VerificationCallee::Trait { .. } | VerificationCallee::Opaque { .. } => {
@@ -820,12 +911,15 @@ impl<'a> RefinementChecker<'a> {
                 let (e_paths, e_trunc) = self.eval_expr(e, st, inlining, depth);
                 trunc |= e_trunc;
                 for (st2, v) in e_paths {
-                    if next.len() < MAX_REFINEMENT_PATHS {
-                        let mut nv = vals.clone();
-                        nv.push(v);
-                        next.push((st2, nv));
-                    } else {
-                        trunc = true;
+                    match next.len() < MAX_REFINEMENT_PATHS {
+                        true => {
+                            let mut nv = vals.clone();
+                            nv.push(v);
+                            next.push((st2, nv));
+                        }
+                        false => {
+                            trunc = true;
+                        }
                     }
                 }
             }
@@ -842,21 +936,21 @@ impl<'a> RefinementChecker<'a> {
         solver: &mut State,
     ) -> RefValue {
         match op {
-            KnownOperation::List(ListOperation::Reverse) => {
-                if let Some(RefValue::Sequence(atoms)) = args.first() {
-                    return RefValue::Sequence(reverse_sequence(atoms));
+            KnownOperation::List(ListOperation::Reverse) => match args.first() {
+                Some(RefValue::Sequence(atoms)) => RefValue::Sequence(reverse_sequence(atoms)),
+                Some(RefValue::Scalar(_) | RefValue::Tuple(_)) | None => {
+                    self.fresh_value_for_type(Some(result_type), solver)
                 }
-                self.fresh_value_for_type(Some(result_type), solver)
-            }
-            KnownOperation::List(ListOperation::PushFront) => {
-                if let (Some(RefValue::Sequence(atoms)), Some(elem)) = (args.first(), args.last()) {
+            },
+            KnownOperation::List(ListOperation::PushFront) => match (args.first(), args.last()) {
+                (Some(RefValue::Sequence(atoms)), Some(elem)) => {
                     let elem_t = elem.as_scalar().cloned().unwrap_or_else(|| self.fresh());
                     let mut combined = vec![SeqAtom::Element(elem_t)];
                     combined.extend(atoms.iter().cloned());
-                    return RefValue::Sequence(normalize_sequence(&combined));
+                    RefValue::Sequence(normalize_sequence(&combined))
                 }
-                self.fresh_value_for_type(Some(result_type), solver)
-            }
+                _ => self.fresh_value_for_type(Some(result_type), solver),
+            },
             KnownOperation::List(ListOperation::Concat) => {
                 // `a.concat(ctx, b)` or `concat(a, b)` — find first and last sequence arguments.
                 let seqs: Vec<&Vec<SeqAtom>> = args
@@ -866,33 +960,35 @@ impl<'a> RefinementChecker<'a> {
                         RefValue::Scalar(_) | RefValue::Tuple(_) => None,
                     })
                     .collect();
-                if seqs.len() == 2 {
-                    let mut combined = seqs[0].clone();
-                    combined.extend(seqs[1].iter().cloned());
-                    return RefValue::Sequence(normalize_sequence(&combined));
+                match seqs.len() {
+                    2 => {
+                        let mut combined = seqs[0].clone();
+                        combined.extend(seqs[1].iter().cloned());
+                        RefValue::Sequence(normalize_sequence(&combined))
+                    }
+                    _ => self.fresh_value_for_type(Some(result_type), solver),
                 }
-                self.fresh_value_for_type(Some(result_type), solver)
             }
-            KnownOperation::List(ListOperation::Push) => {
-                if let (Some(RefValue::Sequence(atoms)), Some(elem)) = (args.first(), args.last()) {
+            KnownOperation::List(ListOperation::Push) => match (args.first(), args.last()) {
+                (Some(RefValue::Sequence(atoms)), Some(elem)) => {
                     let mut combined = atoms.clone();
                     let elem_t = elem.as_scalar().cloned().unwrap_or_else(|| self.fresh());
                     combined.push(SeqAtom::Element(elem_t));
-                    return RefValue::Sequence(normalize_sequence(&combined));
+                    RefValue::Sequence(normalize_sequence(&combined))
                 }
-                self.fresh_value_for_type(Some(result_type), solver)
-            }
-            KnownOperation::List(ListOperation::Length) => {
-                if let Some(RefValue::Sequence(atoms)) = args.first() {
-                    return RefValue::Scalar(sequence_length(atoms));
-                }
-                if let Some(t) = args.first().and_then(RefValue::as_scalar) {
+                _ => self.fresh_value_for_type(Some(result_type), solver),
+            },
+            KnownOperation::List(ListOperation::Length) => match args.first() {
+                Some(RefValue::Sequence(atoms)) => RefValue::Scalar(sequence_length(atoms)),
+                Some(RefValue::Scalar(t)) => {
                     let len = Term::App(REF_SYMBOL_LEN, vec![t.clone()]);
                     solver.assume(Fact::Le(Term::Const(0), len.clone()));
-                    return RefValue::Scalar(len);
+                    RefValue::Scalar(len)
                 }
-                self.fresh_value_for_type(Some(result_type), solver)
-            }
+                Some(RefValue::Tuple(_)) | None => {
+                    self.fresh_value_for_type(Some(result_type), solver)
+                }
+            },
             KnownOperation::List(
                 ListOperation::IsEmpty
                 | ListOperation::At
@@ -923,17 +1019,19 @@ impl<'a> RefinementChecker<'a> {
                 subpattern,
             } => {
                 state.env.insert(*variable, val.clone());
-                if let Some(sub) = subpattern {
-                    self.bind_pattern(state, sub, val);
+                match subpattern {
+                    Some(sub) => self.bind_pattern(state, sub, val),
+                    None => {}
                 }
             }
-            VerificationPatternKind::Tuple(subs) => {
-                if let RefValue::Tuple(elems) = val {
+            VerificationPatternKind::Tuple(subs) => match val {
+                RefValue::Tuple(elems) => {
                     for (sub, elem) in subs.iter().zip(elems.iter()) {
                         self.bind_pattern(state, sub, elem);
                     }
                 }
-            }
+                RefValue::Scalar(_) | RefValue::Sequence(_) => {}
+            },
             VerificationPatternKind::Wildcard
             | VerificationPatternKind::Literal(_)
             | VerificationPatternKind::Struct { .. }
@@ -952,10 +1050,13 @@ impl<'a> RefinementChecker<'a> {
     ) -> bool {
         match &expr.kind {
             VerificationExpressionKind::Literal(VerificationLiteral::Boolean(b)) => {
-                if *b != truth {
-                    state
-                        .solver
-                        .assume(Fact::Lt(Term::Const(1), Term::Const(0)));
+                match *b != truth {
+                    true => {
+                        state
+                            .solver
+                            .assume(Fact::Lt(Term::Const(1), Term::Const(0)));
+                    }
+                    false => {}
                 }
                 true
             }
@@ -963,31 +1064,48 @@ impl<'a> RefinementChecker<'a> {
                 operator: VerificationUnaryOperator::LogicalNot,
                 operand,
             } => self.assume_bool(state, operand, !truth),
-            VerificationExpressionKind::And { left, right } if truth => {
-                let a = self.assume_bool(state, left, true);
-                let b = self.assume_bool(state, right, true);
-                a || b
-            }
-            VerificationExpressionKind::Or { left, right } if !truth => {
-                let a = self.assume_bool(state, left, false);
-                let b = self.assume_bool(state, right, false);
-                a || b
-            }
+            VerificationExpressionKind::And { left, right } => match truth {
+                true => {
+                    let a = self.assume_bool(state, left, true);
+                    let b = self.assume_bool(state, right, true);
+                    match (a, b) {
+                        (false, false) => false,
+                        _ => true,
+                    }
+                }
+                false => false,
+            },
+            VerificationExpressionKind::Or { left, right } => match truth {
+                false => {
+                    let a = self.assume_bool(state, left, false);
+                    let b = self.assume_bool(state, right, false);
+                    match (a, b) {
+                        (false, false) => false,
+                        _ => true,
+                    }
+                }
+                true => false,
+            },
             VerificationExpressionKind::Primitive {
                 operator,
                 primitive,
                 arguments,
-            } if !matches!(primitive, Prim::F32 | Prim::F64) && arguments.len() == 2 => {
+            } => {
+                match (matches!(primitive, Prim::F32 | Prim::F64), arguments.len()) {
+                    (false, 2) => {}
+                    _ => return false,
+                }
                 let (l_paths, l_trunc) =
                     self.eval_expr(&arguments[0], state.clone(), &HashSet::new(), 0);
                 let (r_paths, r_trunc) =
                     self.eval_expr(&arguments[1], state.clone(), &HashSet::new(), 0);
-                if l_trunc || r_trunc || l_paths.len() != 1 || r_paths.len() != 1 {
-                    return false;
+                match (l_trunc, r_trunc, l_paths.len(), r_paths.len()) {
+                    (false, false, 1, 1) => {}
+                    _ => return false,
                 }
-                let (Some(lt), Some(rt)) = (l_paths[0].1.as_scalar(), r_paths[0].1.as_scalar())
-                else {
-                    return false;
+                let (lt, rt) = match (l_paths[0].1.as_scalar(), r_paths[0].1.as_scalar()) {
+                    (Some(lt), Some(rt)) => (lt, rt),
+                    _ => return false,
                 };
                 let fact = match operator {
                     VerificationPrimitiveOperator::StructuralEqual => {
@@ -1019,15 +1137,21 @@ impl<'a> RefinementChecker<'a> {
                     | VerificationPrimitiveOperator::BitwiseOr
                     | VerificationPrimitiveOperator::BitwiseXor => None,
                 };
-                let Some(f) = fact else {
-                    return false;
+                let f = match fact {
+                    Some(f) => f,
+                    None => return false,
                 };
-                let target = if truth { Some(f) } else { negate_fact(&f) };
-                if let Some(tf) = target {
-                    state.solver.assume(tf);
-                    return true;
+                let target = match truth {
+                    true => Some(f),
+                    false => negate_fact(&f),
+                };
+                match target {
+                    Some(tf) => {
+                        state.solver.assume(tf);
+                        true
+                    }
+                    None => false,
                 }
-                false
             }
             VerificationExpressionKind::Literal(_)
             | VerificationExpressionKind::Variable(_)
@@ -1035,11 +1159,8 @@ impl<'a> RefinementChecker<'a> {
             | VerificationExpressionKind::Let { .. }
             | VerificationExpressionKind::If { .. }
             | VerificationExpressionKind::Match { .. }
-            | VerificationExpressionKind::And { .. }
-            | VerificationExpressionKind::Or { .. }
             | VerificationExpressionKind::Try { .. }
             | VerificationExpressionKind::Unary { .. }
-            | VerificationExpressionKind::Primitive { .. }
             | VerificationExpressionKind::Struct { .. }
             | VerificationExpressionKind::Field { .. }
             | VerificationExpressionKind::Enum { .. }
@@ -1059,30 +1180,38 @@ impl<'a> RefinementChecker<'a> {
     fn prove_bool(&mut self, state: &RefState, expr: &VerificationExpression) -> bool {
         match &expr.kind {
             VerificationExpressionKind::Literal(VerificationLiteral::Boolean(b)) => *b,
-            VerificationExpressionKind::And { left, right } => {
-                self.prove_bool(state, left) && self.prove_bool(state, right)
-            }
-            VerificationExpressionKind::Or { left, right } => {
-                self.prove_bool(state, left) || self.prove_bool(state, right)
-            }
+            VerificationExpressionKind::And { left, right } => match self.prove_bool(state, left) {
+                true => self.prove_bool(state, right),
+                false => false,
+            },
+            VerificationExpressionKind::Or { left, right } => match self.prove_bool(state, left) {
+                true => true,
+                false => self.prove_bool(state, right),
+            },
             VerificationExpressionKind::Primitive {
                 operator,
                 primitive,
                 arguments,
-            } if !matches!(primitive, Prim::F32 | Prim::F64) && arguments.len() == 2 => {
+            } => {
+                match (matches!(primitive, Prim::F32 | Prim::F64), arguments.len()) {
+                    (false, 2) => {}
+                    _ => return false,
+                }
                 let (l_paths, l_trunc) =
                     self.eval_expr(&arguments[0], state.clone(), &HashSet::new(), 0);
                 let (r_paths, r_trunc) =
                     self.eval_expr(&arguments[1], state.clone(), &HashSet::new(), 0);
-                if l_trunc || r_trunc || l_paths.len() != 1 || r_paths.len() != 1 {
-                    return false;
+                match (l_trunc, r_trunc, l_paths.len(), r_paths.len()) {
+                    (false, false, 1, 1) => {}
+                    _ => return false,
                 }
-                if *operator == VerificationPrimitiveOperator::StructuralEqual {
-                    return self.values_equal(&state.solver, &l_paths[0].1, &r_paths[0].1);
+                match *operator == VerificationPrimitiveOperator::StructuralEqual {
+                    true => return self.values_equal(&state.solver, &l_paths[0].1, &r_paths[0].1),
+                    false => {}
                 }
-                let (Some(lt), Some(rt)) = (l_paths[0].1.as_scalar(), r_paths[0].1.as_scalar())
-                else {
-                    return false;
+                let (lt, rt) = match (l_paths[0].1.as_scalar(), r_paths[0].1.as_scalar()) {
+                    (Some(lt), Some(rt)) => (lt, rt),
+                    _ => return false,
                 };
                 let fact = match operator {
                     VerificationPrimitiveOperator::StructuralEqual => {
@@ -1120,7 +1249,6 @@ impl<'a> RefinementChecker<'a> {
             | VerificationExpressionKind::Match { .. }
             | VerificationExpressionKind::Try { .. }
             | VerificationExpressionKind::Unary { .. }
-            | VerificationExpressionKind::Primitive { .. }
             | VerificationExpressionKind::Struct { .. }
             | VerificationExpressionKind::Field { .. }
             | VerificationExpressionKind::Enum { .. }
@@ -1142,13 +1270,13 @@ impl<'a> RefinementChecker<'a> {
             (RefValue::Scalar(ta), RefValue::Scalar(tb)) => {
                 solver.prove(&Fact::Eq(ta.clone(), tb.clone())).is_some()
             }
-            (RefValue::Tuple(ea), RefValue::Tuple(eb)) => {
-                ea.len() == eb.len()
-                    && ea
-                        .iter()
-                        .zip(eb.iter())
-                        .all(|(x, y)| self.values_equal(solver, x, y))
-            }
+            (RefValue::Tuple(ea), RefValue::Tuple(eb)) => match ea.len() == eb.len() {
+                true => ea
+                    .iter()
+                    .zip(eb.iter())
+                    .all(|(x, y)| self.values_equal(solver, x, y)),
+                false => false,
+            },
             (RefValue::Sequence(sa), RefValue::Sequence(sb)) => {
                 let na = normalize_sequence(sa);
                 let nb = normalize_sequence(sb);
@@ -1232,16 +1360,17 @@ fn sequence_length(atoms: &[SeqAtom]) -> Term {
 }
 
 fn sequences_equal(solver: &State, a: &[SeqAtom], b: &[SeqAtom]) -> bool {
-    if a.len() != b.len() {
-        return false;
+    match a.len() == b.len() {
+        false => false,
+        true => a.iter().zip(b.iter()).all(|(x, y)| match (x, y) {
+            (SeqAtom::Element(tx), SeqAtom::Element(ty))
+            | (SeqAtom::Slice(tx), SeqAtom::Slice(ty)) => {
+                solver.prove(&Fact::Eq(tx.clone(), ty.clone())).is_some()
+            }
+            (SeqAtom::Reversed(ix), SeqAtom::Reversed(iy)) => sequences_equal(solver, ix, iy),
+            _ => false,
+        }),
     }
-    a.iter().zip(b.iter()).all(|(x, y)| match (x, y) {
-        (SeqAtom::Element(tx), SeqAtom::Element(ty)) | (SeqAtom::Slice(tx), SeqAtom::Slice(ty)) => {
-            solver.prove(&Fact::Eq(tx.clone(), ty.clone())).is_some()
-        }
-        (SeqAtom::Reversed(ix), SeqAtom::Reversed(iy)) => sequences_equal(solver, ix, iy),
-        _ => false,
-    })
 }
 
 fn negate_fact(fact: &Fact) -> Option<Fact> {

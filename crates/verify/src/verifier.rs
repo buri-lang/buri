@@ -111,10 +111,9 @@ impl BoundedPaths {
     }
 
     fn push(&mut self, state: PathState, value: Term) {
-        if self.paths.len() < MAX_PATHS {
-            self.paths.push((state, value));
-        } else {
-            self.truncated = true;
+        match self.paths.len() < MAX_PATHS {
+            true => self.paths.push((state, value)),
+            false => self.truncated = true,
         }
     }
 
@@ -190,23 +189,26 @@ pub fn verify_program_with_cache(
     let mut report = VerificationReport::default();
 
     for err in &cycles.errors {
-        if files.is_none_or(|fs| fs.contains(&err.span.file)) {
-            emit_failure(diagnostics, err.span, &err.message, None);
-            report.obligations.push(ObligationRecord {
-                item: program
-                    .functions
-                    .get(&err.function)
-                    .map(|f| f.name.clone())
-                    .unwrap_or_default(),
-                kind: "decreases",
-                label: err.message.clone(),
-                engine: "builtin",
-                status: ObligationStatus::Refuted,
-                executability: Executability::ProofOnly,
-                span: err.span,
-                counterexample: None,
-                assumptions: Vec::new(),
-            });
+        match files.is_none_or(|fs| fs.contains(&err.span.file)) {
+            true => {
+                emit_failure(diagnostics, err.span, &err.message, None);
+                report.obligations.push(ObligationRecord {
+                    item: program
+                        .functions
+                        .get(&err.function)
+                        .map(|f| f.name.clone())
+                        .unwrap_or_default(),
+                    kind: "decreases",
+                    label: err.message.clone(),
+                    engine: "builtin",
+                    status: ObligationStatus::Refuted,
+                    executability: Executability::ProofOnly,
+                    span: err.span,
+                    counterexample: None,
+                    assumptions: Vec::new(),
+                });
+            }
+            false => {}
         }
     }
 
@@ -246,21 +248,26 @@ pub fn verify_program_with_cache(
     }
 
     for (&const_id, constant) in &program.constants {
-        if !constant.needs_verification {
-            continue;
+        match constant.needs_verification {
+            true => {}
+            false => continue,
         }
-        if let Some(fs) = files {
-            if !fs.contains(&constant.span.file) {
-                continue;
-            }
+        match files {
+            Some(fs) => match fs.contains(&constant.span.file) {
+                true => {}
+                false => continue,
+            },
+            None => {}
         }
         let digest = cache
             .as_ref()
             .map(|_| crate::cache::constant_digest(program, const_id));
-        if let (Some(c), Some(d)) = (cache.as_deref(), digest.as_deref()) {
-            if c.contains(d) {
-                continue;
-            }
+        match (cache.as_deref(), digest.as_deref()) {
+            (Some(c), Some(d)) => match c.contains(d) {
+                true => continue,
+                false => {}
+            },
+            _ => {}
         }
         let mut verifier = FunctionVerifier::new(
             program,
@@ -272,10 +279,11 @@ pub fn verify_program_with_cache(
             result_con,
         );
         verifier.verify_constant(const_id, constant, diagnostics);
-        if !verifier.had_failure {
-            if let (Some(c), Some(d)) = (cache.as_deref_mut(), digest) {
+        match (verifier.had_failure, cache.as_deref_mut(), digest) {
+            (false, Some(c), Some(d)) => {
                 c.insert(d);
             }
+            _ => {}
         }
         report.obligations.extend(verifier.obligations);
     }
@@ -412,50 +420,56 @@ impl<'a> FunctionVerifier<'a> {
 
     fn verify_function(&mut self, func: &VerificationFunction, diagnostics: &mut Diagnostics) {
         // Trait `impl` methods cannot declare `requires` (generic callers cannot check them).
-        if func.is_trait_implementation && !func.requires.is_empty() {
-            for req in &func.requires {
-                self.record_fail(
-                    diagnostics,
-                    req.span,
-                    &format!(
-                        "trait `impl` method `{}` cannot declare `requires`",
-                        func.name
-                    ),
-                    req.name.as_deref(),
-                    None,
-                );
+        match (func.is_trait_implementation, func.requires.is_empty()) {
+            (true, false) => {
+                for req in &func.requires {
+                    self.record_fail(
+                        diagnostics,
+                        req.span,
+                        &format!(
+                            "trait `impl` method `{}` cannot declare `requires`",
+                            func.name
+                        ),
+                        req.name.as_deref(),
+                        None,
+                    );
+                }
+                return;
             }
-            return;
+            _ => {}
         }
 
         let Some(body) = &func.body else {
             // Bodyless functions outside stdlib (e.g. platform.buri JS/FFI) cannot
             // declare unverified `ensures` or `onCrash`.
-            if !func.is_stdlib {
-                for ens in &func.ensures {
-                    self.record_fail(
-                        diagnostics,
-                        ens.span,
-                        &format!(
-                            "bodyless function `{}` cannot declare unverified `ensures`",
-                            func.name
-                        ),
-                        ens.name.as_deref(),
-                        None,
-                    );
+            match func.is_stdlib {
+                false => {
+                    for ens in &func.ensures {
+                        self.record_fail(
+                            diagnostics,
+                            ens.span,
+                            &format!(
+                                "bodyless function `{}` cannot declare unverified `ensures`",
+                                func.name
+                            ),
+                            ens.name.as_deref(),
+                            None,
+                        );
+                    }
+                    for oc in &func.on_crash {
+                        self.record_fail(
+                            diagnostics,
+                            oc.span,
+                            &format!(
+                                "bodyless function `{}` cannot declare unverified `onCrash`",
+                                func.name
+                            ),
+                            oc.name.as_deref(),
+                            None,
+                        );
+                    }
                 }
-                for oc in &func.on_crash {
-                    self.record_fail(
-                        diagnostics,
-                        oc.span,
-                        &format!(
-                            "bodyless function `{}` cannot declare unverified `onCrash`",
-                            func.name
-                        ),
-                        oc.name.as_deref(),
-                        None,
-                    );
-                }
+                true => {}
             }
             return;
         };
@@ -468,8 +482,11 @@ impl<'a> FunctionVerifier<'a> {
             let name = local_info.map(|l| l.name.as_str()).unwrap_or("param");
             let term = self.fresh_term(name);
             self.term_names.insert(term.clone(), name.to_string());
-            if let Some(info) = local_info {
-                self.assume_type_invariants(&mut solver, &term, &info.type_);
+            match local_info {
+                Some(info) => {
+                    self.assume_type_invariants(&mut solver, &term, &info.type_);
+                }
+                None => {}
             }
             entry_env = entry_env.with(param_var, term);
         }
@@ -491,17 +508,20 @@ impl<'a> FunctionVerifier<'a> {
 
         let results =
             self.eval_expression(body, initial_state, &entry_env, Some(func), diagnostics);
-        if results.truncated {
-            self.record_fail(
-                diagnostics,
-                func.span,
-                &format!(
-                    "path limit ({MAX_PATHS}) exceeded while verifying `{}`; simplify branching",
-                    func.name
-                ),
-                None,
-                None,
-            );
+        match results.truncated {
+            true => {
+                self.record_fail(
+                    diagnostics,
+                    func.span,
+                    &format!(
+                        "path limit ({MAX_PATHS}) exceeded while verifying `{}`; simplify branching",
+                        func.name
+                    ),
+                    None,
+                    None,
+                );
+            }
+            false => {}
         }
 
         // Verify `ensures` and struct `transition` clauses on every normal return path.
@@ -590,11 +610,13 @@ impl<'a> FunctionVerifier<'a> {
             enum_symbol,
             SYMBOL_TAG,
         );
-        let Some(struct_info) = self.program.structs.get(&target_con) else {
-            return;
+        let struct_info = match self.program.structs.get(&target_con) {
+            Some(struct_info) => struct_info,
+            None => return,
         };
-        let Some(self_var) = struct_info.self_variable else {
-            return;
+        let self_var = match struct_info.self_variable {
+            Some(self_var) => self_var,
+            None => return,
         };
         // Collect all input parameters of type `target_con`.
         let matching_params: Vec<Term> = func
@@ -602,24 +624,41 @@ impl<'a> FunctionVerifier<'a> {
             .iter()
             .filter_map(|&param_var| {
                 let local = func.locals.iter().find(|l| l.id == param_var)?;
-                if matches!(local.type_, VerificationType::Constructed { constructor, .. } if constructor == target_con) {
-                    entry_env.get(param_var).cloned()
-                } else {
-                    None
+                match &local.type_ {
+                    VerificationType::Constructed { constructor, .. } => {
+                        match *constructor == target_con {
+                            true => entry_env.get(param_var).cloned(),
+                            false => None,
+                        }
+                    }
+                    VerificationType::Primitive(_)
+                    | VerificationType::Parameter(_)
+                    | VerificationType::Tuple(_)
+                    | VerificationType::Array(_)
+                    | VerificationType::Function { .. }
+                    | VerificationType::Context { .. }
+                    | VerificationType::Unit
+                    | VerificationType::SelfType
+                    | VerificationType::Unknown => None,
                 }
             })
             .collect();
-        if matching_params.is_empty() {
+        match matching_params.is_empty() {
             // Constructors (no input `S`) are checked by `invariant`, not `transition`.
-            return;
+            true => return,
+            false => {}
         }
         let mut guarded_solver = solver.clone();
         for g in guards {
             guarded_solver.assume(g);
         }
-        if guarded_solver.is_contradictory() {
-            return;
+        match guarded_solver.is_contradictory() {
+            true => return,
+            false => {}
         }
+        let extracted_term = guarded_solver
+            .equal_var(&extracted_term)
+            .unwrap_or(extracted_term);
         // Existential across matching input parameters OUTSIDE universal across clauses:
         // ∃ old_term ∈ matching_params. ∀ clause ∈ struct_info.transitions. clause(old_term, ret)
         let satisfied_by_some_param = matching_params.iter().any(|old_term| {
@@ -652,19 +691,27 @@ impl<'a> FunctionVerifier<'a> {
         return_term: &Term,
         solver: &State,
     ) -> CrashReturnKind {
-        let is_result = matches!(
-            return_type,
-            VerificationType::Constructed { constructor, .. }
-                if self.result_con == Some(*constructor)
-        );
-        if !is_result {
-            return CrashReturnKind::NonResult;
+        match return_type {
+            VerificationType::Constructed { constructor, .. } => {
+                match self.result_con == Some(*constructor) {
+                    true => {}
+                    false => return CrashReturnKind::NonResult,
+                }
+            }
+            VerificationType::Primitive(_)
+            | VerificationType::Parameter(_)
+            | VerificationType::Tuple(_)
+            | VerificationType::Array(_)
+            | VerificationType::Function { .. }
+            | VerificationType::Context { .. }
+            | VerificationType::Unit
+            | VerificationType::SelfType
+            | VerificationType::Unknown => return CrashReturnKind::NonResult,
         }
         let tag = Term::App(SYMBOL_TAG, vec![return_term.clone()]);
-        if solver.prove(&Fact::Eq(tag, Term::Const(1))).is_some() {
-            CrashReturnKind::ResultErr
-        } else {
-            CrashReturnKind::ResultOkOrUnknown
+        match solver.prove(&Fact::Eq(tag, Term::Const(1))) {
+            Some(_) => CrashReturnKind::ResultErr,
+            None => CrashReturnKind::ResultOkOrUnknown,
         }
     }
 
@@ -705,9 +752,10 @@ impl<'a> FunctionVerifier<'a> {
                 subpattern: Some(sub),
                 ..
             } => self.pattern_matches_result_ok(sub),
-            VerificationPatternKind::Or(alts) => {
-                !alts.is_empty() && alts.iter().all(|p| self.pattern_matches_result_ok(p))
-            }
+            VerificationPatternKind::Or(alts) => match alts.is_empty() {
+                true => false,
+                false => alts.iter().all(|p| self.pattern_matches_result_ok(p)),
+            },
             VerificationPatternKind::Wildcard
             | VerificationPatternKind::Bind {
                 subpattern: None, ..
@@ -735,17 +783,20 @@ impl<'a> FunctionVerifier<'a> {
         let dummy_env = Environment::default();
         let results =
             self.eval_expression(&constant.body, initial_state, &dummy_env, None, diagnostics);
-        if results.truncated {
-            self.record_fail(
-                diagnostics,
-                constant.span,
-                &format!(
-                    "path limit ({MAX_PATHS}) exceeded while verifying constant `{}`",
-                    constant.name
-                ),
-                None,
-                None,
-            );
+        match results.truncated {
+            true => {
+                self.record_fail(
+                    diagnostics,
+                    constant.span,
+                    &format!(
+                        "path limit ({MAX_PATHS}) exceeded while verifying constant `{}`",
+                        constant.name
+                    ),
+                    None,
+                    None,
+                );
+            }
+            false => {}
         }
     }
 
@@ -788,8 +839,9 @@ impl<'a> FunctionVerifier<'a> {
         if struct_info.invariants.is_empty() {
             return;
         }
-        let Some(self_var) = struct_info.self_variable else {
-            return;
+        let self_var = match struct_info.self_variable {
+            Some(self_var) => self_var,
+            None => return,
         };
         let env = Environment::default().with(self_var, term.clone());
         let scope = EvaluationScope::new(&env, Some(&env));
@@ -809,8 +861,9 @@ impl<'a> FunctionVerifier<'a> {
         current_fn: Option<&VerificationFunction>,
         diagnostics: &mut Diagnostics,
     ) -> BoundedPaths {
-        if state.solver.is_contradictory() {
-            return BoundedPaths::empty();
+        match state.solver.is_contradictory() {
+            true => return BoundedPaths::empty(),
+            false => {}
         }
         match &expr.kind {
             VerificationExpressionKind::Literal(lit) => {
@@ -965,28 +1018,48 @@ impl<'a> FunctionVerifier<'a> {
                 for (mut ps, arg_term) in op_paths.paths {
                     let result = match operator {
                         VerificationUnaryOperator::Negate => {
-                            if let VerificationType::Primitive(prim) = expr.type_ {
-                                if let Some((min_val, _)) = integer_range(prim) {
-                                    if min_val < 0 {
-                                        let goal = Fact::Ne(arg_term.clone(), Term::Const(min_val));
-                                        self.check_fact(
-                                            &ps.solver,
-                                            &goal,
-                                            expr.span,
-                                            "negation overflow check",
-                                            diagnostics,
-                                        );
-                                    }
-                                }
+                            match &expr.type_ {
+                                VerificationType::Primitive(prim) => match integer_range(*prim) {
+                                    Some((min_val, _)) => match min_val < 0 {
+                                        true => {
+                                            let goal =
+                                                Fact::Ne(arg_term.clone(), Term::Const(min_val));
+                                            self.check_fact(
+                                                &ps.solver,
+                                                &goal,
+                                                expr.span,
+                                                "negation overflow check",
+                                                diagnostics,
+                                            );
+                                        }
+                                        false => {}
+                                    },
+                                    None => {}
+                                },
+                                VerificationType::Parameter(_)
+                                | VerificationType::Tuple(_)
+                                | VerificationType::Array(_)
+                                | VerificationType::Constructed { .. }
+                                | VerificationType::Function { .. }
+                                | VerificationType::Context { .. }
+                                | VerificationType::Unit
+                                | VerificationType::SelfType
+                                | VerificationType::Unknown => {}
                             }
                             Term::sub(Term::Const(0), arg_term)
                         }
                         VerificationUnaryOperator::LogicalNot => {
                             let res = self.fresh_term("not");
-                            if ps.solver.prove(&Fact::BoolTrue(arg_term.clone())).is_some() {
-                                ps.solver.assume(Fact::BoolFalse(res.clone()));
-                            } else if ps.solver.prove(&Fact::BoolFalse(arg_term)).is_some() {
-                                ps.solver.assume(Fact::BoolTrue(res.clone()));
+                            match ps.solver.prove(&Fact::BoolTrue(arg_term.clone())) {
+                                Some(_) => {
+                                    ps.solver.assume(Fact::BoolFalse(res.clone()));
+                                }
+                                None => match ps.solver.prove(&Fact::BoolFalse(arg_term)) {
+                                    Some(_) => {
+                                        ps.solver.assume(Fact::BoolTrue(res.clone()));
+                                    }
+                                    None => {}
+                                },
                             }
                             res
                         }
@@ -1005,9 +1078,12 @@ impl<'a> FunctionVerifier<'a> {
                 primitive,
                 arguments,
             } => {
-                if arguments.len() != 2 {
-                    let res = self.fresh_term("prim");
-                    return BoundedPaths::single(state, res);
+                match arguments.len() == 2 {
+                    true => {}
+                    false => {
+                        let res = self.fresh_term("prim");
+                        return BoundedPaths::single(state, res);
+                    }
                 }
                 let lhs_paths =
                     self.eval_expression(&arguments[0], state, entry_env, current_fn, diagnostics);
@@ -1056,12 +1132,15 @@ impl<'a> FunctionVerifier<'a> {
                         );
                         truncated |= evaluated.truncated;
                         for (ps2, fval) in evaluated.paths {
-                            if next_paths.len() < MAX_PATHS {
-                                let mut v = vals.clone();
-                                v.push(fval);
-                                next_paths.push((ps2, v));
-                            } else {
-                                truncated = true;
+                            match next_paths.len() < MAX_PATHS {
+                                true => {
+                                    let mut v = vals.clone();
+                                    v.push(fval);
+                                    next_paths.push((ps2, v));
+                                }
+                                false => {
+                                    truncated = true;
+                                }
                             }
                         }
                     }
@@ -1077,16 +1156,26 @@ impl<'a> FunctionVerifier<'a> {
                         ps.solver.assume(Fact::Eq(proj, fterm));
                     }
                     // Prove every struct invariant at construction.
-                    if let Some(struct_info) = self.program.structs.get(constructor) {
-                        if let Some(self_var) = struct_info.self_variable {
-                            let inv_env =
-                                Environment::default().with(self_var, struct_term.clone());
-                            let inv_scope = EvaluationScope::new(&inv_env, Some(&inv_env));
-                            for inv in &struct_info.invariants {
-                                let label = format!("invariant of `{}`", struct_info.name);
-                                self.prove_clause(&ps.solver, inv, inv_scope, &label, diagnostics);
+                    match self.program.structs.get(constructor) {
+                        Some(struct_info) => match struct_info.self_variable {
+                            Some(self_var) => {
+                                let inv_env =
+                                    Environment::default().with(self_var, struct_term.clone());
+                                let inv_scope = EvaluationScope::new(&inv_env, Some(&inv_env));
+                                for inv in &struct_info.invariants {
+                                    let label = format!("invariant of `{}`", struct_info.name);
+                                    self.prove_clause(
+                                        &ps.solver,
+                                        inv,
+                                        inv_scope,
+                                        &label,
+                                        diagnostics,
+                                    );
+                                }
                             }
-                        }
+                            None => {}
+                        },
+                        None => {}
                     }
                     out.push(ps, struct_term);
                 }
@@ -1098,11 +1187,19 @@ impl<'a> FunctionVerifier<'a> {
                 let mut out = BoundedPaths::empty();
                 out.truncated |= base_paths.truncated;
                 for (mut ps, base_term) in base_paths.paths {
-                    let res = if let VerificationType::Constructed { constructor, .. } = &base.type_
-                    {
-                        field_term(base_term, *constructor, *field_index)
-                    } else {
-                        self.fresh_term("field")
+                    let res = match &base.type_ {
+                        VerificationType::Constructed { constructor, .. } => {
+                            field_term(base_term, *constructor, *field_index)
+                        }
+                        VerificationType::Primitive(_)
+                        | VerificationType::Parameter(_)
+                        | VerificationType::Tuple(_)
+                        | VerificationType::Array(_)
+                        | VerificationType::Function { .. }
+                        | VerificationType::Context { .. }
+                        | VerificationType::Unit
+                        | VerificationType::SelfType
+                        | VerificationType::Unknown => self.fresh_term("field"),
                     };
                     self.assume_type_invariants(&mut ps.solver, &res, &expr.type_);
                     out.push(ps, res);
@@ -1119,12 +1216,15 @@ impl<'a> FunctionVerifier<'a> {
                             self.eval_expression(elem, ps, entry_env, current_fn, diagnostics);
                         truncated |= evaluated.truncated;
                         for (ps2, v) in evaluated.paths {
-                            if next_paths.len() < MAX_PATHS {
-                                let mut next_v = vals.clone();
-                                next_v.push(v);
-                                next_paths.push((ps2, next_v));
-                            } else {
-                                truncated = true;
+                            match next_paths.len() < MAX_PATHS {
+                                true => {
+                                    let mut next_v = vals.clone();
+                                    next_v.push(v);
+                                    next_paths.push((ps2, next_v));
+                                }
+                                false => {
+                                    truncated = true;
+                                }
                             }
                         }
                     }
@@ -1167,10 +1267,9 @@ impl<'a> FunctionVerifier<'a> {
                             self.eval_expression(elem, ps, entry_env, current_fn, diagnostics);
                         truncated |= evaluated.truncated;
                         for (ps2, _) in evaluated.paths {
-                            if next_paths.len() < MAX_PATHS {
-                                next_paths.push(ps2);
-                            } else {
-                                truncated = true;
+                            match next_paths.len() < MAX_PATHS {
+                                true => next_paths.push(ps2),
+                                false => truncated = true,
                             }
                         }
                     }
@@ -1202,12 +1301,15 @@ impl<'a> FunctionVerifier<'a> {
                             self.eval_expression(f, ps, entry_env, current_fn, diagnostics);
                         truncated |= evaluated.truncated;
                         for (ps2, v) in evaluated.paths {
-                            if next_paths.len() < MAX_PATHS {
-                                let mut next_v = vals.clone();
-                                next_v.push(v);
-                                next_paths.push((ps2, next_v));
-                            } else {
-                                truncated = true;
+                            match next_paths.len() < MAX_PATHS {
+                                true => {
+                                    let mut next_v = vals.clone();
+                                    next_v.push(v);
+                                    next_paths.push((ps2, next_v));
+                                }
+                                false => {
+                                    truncated = true;
+                                }
                             }
                         }
                     }
@@ -1256,13 +1358,15 @@ impl<'a> FunctionVerifier<'a> {
                 for (ps, scrut_term) in scrut_paths.paths {
                     let mut remaining_state = ps;
                     for arm in arms {
-                        if remaining_state.solver.is_contradictory() {
-                            break;
+                        match remaining_state.solver.is_contradictory() {
+                            true => break,
+                            false => {}
                         }
                         let mut arm_ps = remaining_state.clone();
                         self.assume_pattern_matches(&mut arm_ps, &arm.pattern, &scrut_term);
-                        if arm_ps.solver.is_contradictory() {
-                            continue;
+                        match arm_ps.solver.is_contradictory() {
+                            true => continue,
+                            false => {}
                         }
                         if self.pattern_matches_result_ok(&arm.pattern) {
                             arm_ps
@@ -1279,22 +1383,28 @@ impl<'a> FunctionVerifier<'a> {
                             );
                             out.truncated |= guard_paths.truncated;
                             for (mut gps, gterm) in guard_paths.paths {
-                                if gps.durability.is_dirty() {
-                                    // Side-effecting guard may execute even when it returns false
-                                    // and falls through to subsequent arms.
-                                    remaining_state.durability.mark_unknown_dirty();
+                                match gps.durability.is_dirty() {
+                                    true => {
+                                        // Side-effecting guard may execute even when it returns false
+                                        // and falls through to subsequent arms.
+                                        remaining_state.durability.mark_unknown_dirty();
+                                    }
+                                    false => {}
                                 }
                                 gps.solver.assume(Fact::BoolTrue(gterm));
                                 let scope = EvaluationScope::new(&gps.environment, Some(entry_env));
                                 let _ = self.assume_predicate(&mut gps.solver, guard, true, scope);
-                                if !gps.solver.is_contradictory() {
-                                    out.extend_from(self.eval_expression(
-                                        &arm.body,
-                                        gps,
-                                        entry_env,
-                                        current_fn,
-                                        diagnostics,
-                                    ));
+                                match gps.solver.is_contradictory() {
+                                    false => {
+                                        out.extend_from(self.eval_expression(
+                                            &arm.body,
+                                            gps,
+                                            entry_env,
+                                            current_fn,
+                                            diagnostics,
+                                        ));
+                                    }
+                                    true => {}
                                 }
                             }
                         } else {
@@ -1331,62 +1441,71 @@ impl<'a> FunctionVerifier<'a> {
                     early_ps
                         .solver
                         .assume(Fact::Eq(tag.clone(), Term::Const(fail_tag)));
-                    if let Some(cfn) = current_fn {
-                        if !early_ps.solver.is_contradictory()
-                            && (!cfn.ensures.is_empty() || !cfn.on_crash.is_empty())
-                        {
-                            let ret_term = self.fresh_term("early_ret");
-                            let ret_tag = Term::App(SYMBOL_TAG, vec![ret_term.clone()]);
-                            early_ps
-                                .solver
-                                .assume(Fact::Eq(ret_tag, Term::Const(fail_tag)));
-                            let post_env = match cfn.return_variable {
-                                Some(ret_var) => entry_env.with(ret_var, ret_term.clone()),
-                                None => entry_env.clone(),
-                            };
-                            let post_scope = EvaluationScope::new(&post_env, Some(entry_env));
-                            for ens in &cfn.ensures {
-                                let label = format!(
-                                    "postcondition (`ensures`) on `?` exit of `{}`",
-                                    cfn.name
-                                );
-                                self.prove_clause(
-                                    &early_ps.solver,
-                                    ens,
-                                    post_scope,
-                                    &label,
-                                    diagnostics,
-                                );
-                            }
-                            if !cfn.on_crash.is_empty() {
-                                let ret_kind = match kind {
-                                    VerificationTryKind::Result => CrashReturnKind::ResultErr,
-                                    VerificationTryKind::Option => CrashReturnKind::NonResult,
+                    match current_fn {
+                        Some(cfn) => match (
+                            early_ps.solver.is_contradictory(),
+                            cfn.ensures.is_empty(),
+                            cfn.on_crash.is_empty(),
+                        ) {
+                            (false, false, _) | (false, _, false) => {
+                                let ret_term = self.fresh_term("early_ret");
+                                let ret_tag = Term::App(SYMBOL_TAG, vec![ret_term.clone()]);
+                                early_ps
+                                    .solver
+                                    .assume(Fact::Eq(ret_tag, Term::Const(fail_tag)));
+                                let post_env = match cfn.return_variable {
+                                    Some(ret_var) => entry_env.with(ret_var, ret_term.clone()),
+                                    None => entry_env.clone(),
                                 };
-                                self.check_on_crash_clauses(
-                                    cfn,
-                                    &early_ps.durability,
-                                    ret_kind,
-                                    &ret_term,
-                                    &early_ps.solver,
-                                    post_scope,
-                                    diagnostics,
-                                );
+                                let post_scope = EvaluationScope::new(&post_env, Some(entry_env));
+                                for ens in &cfn.ensures {
+                                    let label = format!(
+                                        "postcondition (`ensures`) on `?` exit of `{}`",
+                                        cfn.name
+                                    );
+                                    self.prove_clause(
+                                        &early_ps.solver,
+                                        ens,
+                                        post_scope,
+                                        &label,
+                                        diagnostics,
+                                    );
+                                }
+                                if !cfn.on_crash.is_empty() {
+                                    let ret_kind = match kind {
+                                        VerificationTryKind::Result => CrashReturnKind::ResultErr,
+                                        VerificationTryKind::Option => CrashReturnKind::NonResult,
+                                    };
+                                    self.check_on_crash_clauses(
+                                        cfn,
+                                        &early_ps.durability,
+                                        ret_kind,
+                                        &ret_term,
+                                        &early_ps.solver,
+                                        post_scope,
+                                        diagnostics,
+                                    );
+                                }
                             }
-                        }
+                            _ => {}
+                        },
+                        None => {}
                     }
                     // Continue normal path assuming `.Some`/`.Ok` (tag 0).
                     let mut ok_ps = ps;
                     ok_ps.solver.assume(Fact::Eq(tag, Term::Const(0)));
-                    if !ok_ps.solver.is_contradictory() {
-                        if matches!(kind, VerificationTryKind::Result) {
-                            ok_ps
-                                .durability
-                                .discharge_sync_ok(&base_term, &ok_ps.solver);
+                    match ok_ps.solver.is_contradictory() {
+                        false => {
+                            if matches!(kind, VerificationTryKind::Result) {
+                                ok_ps
+                                    .durability
+                                    .discharge_sync_ok(&base_term, &ok_ps.solver);
+                            }
+                            let payload = self.fresh_term("try_ok");
+                            self.assume_type_invariants(&mut ok_ps.solver, &payload, &expr.type_);
+                            out.push(ok_ps, payload);
                         }
-                        let payload = self.fresh_term("try_ok");
-                        self.assume_type_invariants(&mut ok_ps.solver, &payload, &expr.type_);
-                        out.push(ok_ps, payload);
+                        true => {}
                     }
                 }
                 out
@@ -1401,12 +1520,15 @@ impl<'a> FunctionVerifier<'a> {
                             self.eval_expression(arg, ps, entry_env, current_fn, diagnostics);
                         truncated |= evaluated.truncated;
                         for (ps2, v) in evaluated.paths {
-                            if next_paths.len() < MAX_PATHS {
-                                let mut next_v = vals.clone();
-                                next_v.push(v);
-                                next_paths.push((ps2, next_v));
-                            } else {
-                                truncated = true;
+                            match next_paths.len() < MAX_PATHS {
+                                true => {
+                                    let mut next_v = vals.clone();
+                                    next_v.push(v);
+                                    next_paths.push((ps2, next_v));
+                                }
+                                false => {
+                                    truncated = true;
+                                }
                             }
                         }
                     }
@@ -1432,19 +1554,23 @@ impl<'a> FunctionVerifier<'a> {
                 out
             }
             VerificationExpressionKind::FunctionReference { function, .. } => {
-                if let Some(callee_fn) = self.program.functions.get(function) {
-                    if !callee_fn.requires.is_empty() {
-                        self.record_fail(
-                            diagnostics,
-                            expr.span,
-                            &format!(
-                                "function `{}` has `requires` and cannot be passed as a first-class function value",
-                                callee_fn.name
-                            ),
-                            None,
-                            None,
-                        );
-                    }
+                match self.program.functions.get(function) {
+                    Some(callee_fn) => match callee_fn.requires.is_empty() {
+                        false => {
+                            self.record_fail(
+                                diagnostics,
+                                expr.span,
+                                &format!(
+                                    "function `{}` has `requires` and cannot be passed as a first-class function value",
+                                    callee_fn.name
+                                ),
+                                None,
+                                None,
+                            );
+                        }
+                        true => {}
+                    },
+                    None => {}
                 }
                 let res = self.fresh_term("fn_val");
                 BoundedPaths::single(state, res)
@@ -1457,10 +1583,11 @@ impl<'a> FunctionVerifier<'a> {
                 let mut lambda_ps = state.clone();
                 for &pvar in parameters {
                     let pt = self.fresh_term("lambda_param");
-                    if let Some(local) =
-                        current_fn.and_then(|cfn| cfn.locals.iter().find(|l| l.id == pvar))
-                    {
-                        self.assume_type_invariants(&mut lambda_ps.solver, &pt, &local.type_);
+                    match current_fn.and_then(|cfn| cfn.locals.iter().find(|l| l.id == pvar)) {
+                        Some(local) => {
+                            self.assume_type_invariants(&mut lambda_ps.solver, &pt, &local.type_);
+                        }
+                        None => {}
                     }
                     lambda_ps.environment = lambda_ps.environment.with(pvar, pt);
                 }
@@ -1503,107 +1630,144 @@ impl<'a> FunctionVerifier<'a> {
                 } else {
                     Term::mul(lhs, rhs)
                 };
-                if let Some((min_val, max_val)) = integer_range(primitive) {
-                    self.check_fact(
-                        solver,
-                        &Fact::Le(Term::Const(min_val), result.clone()),
-                        span,
-                        "arithmetic underflow check",
-                        diagnostics,
-                    );
-                    self.check_fact(
-                        solver,
-                        &Fact::Le(result.clone(), Term::Const(max_val)),
-                        span,
-                        "arithmetic overflow check",
-                        diagnostics,
-                    );
-                } else if primitive == Prim::U128 {
-                    self.record_fail(
-                        diagnostics,
-                        span,
-                        "U128 arithmetic overflow cannot be proved in built-in verifier",
-                        None,
-                        None,
-                    );
-                }
-                result
-            }
-            VerificationPrimitiveOperator::Divide | VerificationPrimitiveOperator::Remainder => {
-                if let Some((min_val, _)) = integer_range(primitive) {
-                    self.check_fact(
-                        solver,
-                        &Fact::Ne(rhs.clone(), Term::Const(0)),
-                        span,
-                        "division by zero check",
-                        diagnostics,
-                    );
-                    if min_val < 0 {
-                        // Signed MIN / -1 overflows: prove lhs != MIN OR rhs != -1.
-                        let safe = solver
-                            .prove(&Fact::Ne(lhs.clone(), Term::Const(min_val)))
-                            .is_some()
-                            || solver
-                                .prove(&Fact::Ne(rhs.clone(), Term::Const(-1)))
-                                .is_some();
-                        if !safe {
+                match integer_range(primitive) {
+                    Some((min_val, max_val)) => {
+                        self.check_fact(
+                            solver,
+                            &Fact::Le(Term::Const(min_val), result.clone()),
+                            span,
+                            "arithmetic underflow check",
+                            diagnostics,
+                        );
+                        self.check_fact(
+                            solver,
+                            &Fact::Le(result.clone(), Term::Const(max_val)),
+                            span,
+                            "arithmetic overflow check",
+                            diagnostics,
+                        );
+                    }
+                    None => match primitive == Prim::U128 {
+                        true => {
                             self.record_fail(
                                 diagnostics,
                                 span,
-                                "signed division overflow check (`MIN / -1`)",
+                                "U128 arithmetic overflow cannot be proved in built-in verifier",
                                 None,
                                 None,
                             );
                         }
-                    }
-                    let lhs_nonneg = solver
-                        .prove(&Fact::Le(Term::Const(0), lhs.clone()))
-                        .is_some();
-                    let rhs_pos = solver
-                        .prove(&Fact::Lt(Term::Const(0), rhs.clone()))
-                        .is_some();
-                    if operator == VerificationPrimitiveOperator::Divide {
-                        let q = Term::tdiv(lhs.clone(), rhs.clone());
-                        if lhs_nonneg {
-                            if let Term::Const(k) = rhs {
-                                if k > 0 && k <= (1_i128 << 30) {
-                                    solver.assume(Fact::Le(Term::Const(0), q.clone()));
-                                    solver.assume(Fact::Le(q.clone(), lhs.clone()));
-                                    let kq = Term::mul(Term::Const(k), q.clone());
-                                    solver.assume(Fact::Le(kq.clone(), lhs.clone()));
-                                    solver.assume(Fact::Le(Term::sub(lhs, Term::Const(k - 1)), kq));
-                                }
-                            } else if rhs_pos {
-                                solver.assume(Fact::Le(Term::Const(0), q.clone()));
-                                solver.assume(Fact::Le(q.clone(), lhs));
-                            }
-                        }
-                        q
-                    } else {
-                        let res = self.fresh_term("rem");
-                        self.assume_type_invariants(
+                        false => {}
+                    },
+                }
+                result
+            }
+            VerificationPrimitiveOperator::Divide | VerificationPrimitiveOperator::Remainder => {
+                match integer_range(primitive) {
+                    Some((min_val, _)) => {
+                        self.check_fact(
                             solver,
-                            &res,
-                            &VerificationType::Primitive(primitive),
+                            &Fact::Ne(rhs.clone(), Term::Const(0)),
+                            span,
+                            "division by zero check",
+                            diagnostics,
                         );
-                        if lhs_nonneg && rhs_pos {
-                            solver.assume(Fact::Le(Term::Const(0), res.clone()));
-                            solver.assume(Fact::Lt(res.clone(), rhs));
-                            solver.assume(Fact::Le(res.clone(), lhs));
+                        match min_val < 0 {
+                            true => {
+                                // Signed MIN / -1 overflows: prove lhs != MIN OR rhs != -1.
+                                let safe = match solver
+                                    .prove(&Fact::Ne(lhs.clone(), Term::Const(min_val)))
+                                {
+                                    Some(_) => true,
+                                    None => solver
+                                        .prove(&Fact::Ne(rhs.clone(), Term::Const(-1)))
+                                        .is_some(),
+                                };
+                                match safe {
+                                    true => {}
+                                    false => {
+                                        self.record_fail(
+                                            diagnostics,
+                                            span,
+                                            "signed division overflow check (`MIN / -1`)",
+                                            None,
+                                            None,
+                                        );
+                                    }
+                                }
+                            }
+                            false => {}
                         }
-                        res
+                        let lhs_nonneg = solver
+                            .prove(&Fact::Le(Term::Const(0), lhs.clone()))
+                            .is_some();
+                        let rhs_pos = solver
+                            .prove(&Fact::Lt(Term::Const(0), rhs.clone()))
+                            .is_some();
+                        if operator == VerificationPrimitiveOperator::Divide {
+                            let q = Term::tdiv(lhs.clone(), rhs.clone());
+                            match lhs_nonneg {
+                                true => match rhs {
+                                    Term::Const(k) => match (k > 0, k <= (1_i128 << 30)) {
+                                        (true, true) => {
+                                            solver.assume(Fact::Le(Term::Const(0), q.clone()));
+                                            solver.assume(Fact::Le(q.clone(), lhs.clone()));
+                                            let kq = Term::mul(Term::Const(k), q.clone());
+                                            solver.assume(Fact::Le(kq.clone(), lhs.clone()));
+                                            solver.assume(Fact::Le(
+                                                Term::sub(lhs, Term::Const(k - 1)),
+                                                kq,
+                                            ));
+                                        }
+                                        _ => {}
+                                    },
+                                    Term::Var(_)
+                                    | Term::Add(..)
+                                    | Term::Sub(..)
+                                    | Term::Mul(..)
+                                    | Term::TDiv(..)
+                                    | Term::App(..) => match rhs_pos {
+                                        true => {
+                                            solver.assume(Fact::Le(Term::Const(0), q.clone()));
+                                            solver.assume(Fact::Le(q.clone(), lhs));
+                                        }
+                                        false => {}
+                                    },
+                                },
+                                false => {}
+                            }
+                            q
+                        } else {
+                            let res = self.fresh_term("rem");
+                            self.assume_type_invariants(
+                                solver,
+                                &res,
+                                &VerificationType::Primitive(primitive),
+                            );
+                            match (lhs_nonneg, rhs_pos) {
+                                (true, true) => {
+                                    solver.assume(Fact::Le(Term::Const(0), res.clone()));
+                                    solver.assume(Fact::Lt(res.clone(), rhs));
+                                    solver.assume(Fact::Le(res.clone(), lhs));
+                                }
+                                _ => {}
+                            }
+                            res
+                        }
                     }
-                } else if primitive == Prim::U128 {
-                    self.record_fail(
-                        diagnostics,
-                        span,
-                        "U128 division/remainder cannot be proved safe in built-in verifier",
-                        None,
-                        None,
-                    );
-                    self.fresh_term("div_u128")
-                } else {
-                    self.fresh_term("div_other")
+                    None => match primitive == Prim::U128 {
+                        true => {
+                            self.record_fail(
+                                diagnostics,
+                                span,
+                                "U128 division/remainder cannot be proved safe in built-in verifier",
+                                None,
+                                None,
+                            );
+                            self.fresh_term("div_u128")
+                        }
+                        false => self.fresh_term("div_other"),
+                    },
                 }
             }
             VerificationPrimitiveOperator::StructuralEqual
@@ -1614,17 +1778,25 @@ impl<'a> FunctionVerifier<'a> {
             | VerificationPrimitiveOperator::GreaterThanOrEqual => {
                 let is_float = matches!(primitive, Prim::F32 | Prim::F64);
                 let res = self.fresh_term("cmp");
-                if !is_float {
-                    let fact = comparison_fact(operator, lhs, rhs);
-                    if let Some(f) = fact {
-                        if solver.prove(&f).is_some() {
-                            solver.assume(Fact::BoolTrue(res.clone()));
-                        } else if let Some(neg) = negate_fact(&f) {
-                            if solver.prove(&neg).is_some() {
-                                solver.assume(Fact::BoolFalse(res.clone()));
+                match is_float {
+                    false => match comparison_fact(operator, lhs, rhs) {
+                        Some(f) => match solver.prove(&f) {
+                            Some(_) => {
+                                solver.assume(Fact::BoolTrue(res.clone()));
                             }
-                        }
-                    }
+                            None => match negate_fact(&f) {
+                                Some(neg) => match solver.prove(&neg) {
+                                    Some(_) => {
+                                        solver.assume(Fact::BoolFalse(res.clone()));
+                                    }
+                                    None => {}
+                                },
+                                None => {}
+                            },
+                        },
+                        None => {}
+                    },
+                    true => {}
                 }
                 res
             }
@@ -1657,31 +1829,36 @@ impl<'a> FunctionVerifier<'a> {
         match callee {
             VerificationCallee::Known { operation, .. } => {
                 match operation {
-                    KnownOperation::List(ListOperation::Length) => {
-                        if let Some(xs) = arg_terms.first() {
+                    KnownOperation::List(ListOperation::Length) => match arg_terms.first() {
+                        Some(xs) => {
                             let len = Term::App(SYMBOL_LEN, vec![xs.clone()]);
                             solver.assume(Fact::Le(Term::Const(0), len.clone()));
                             solver.assume(Fact::Le(len.clone(), Term::Const(i64::MAX as i128)));
                             return len;
                         }
-                    }
-                    KnownOperation::List(ListOperation::IsEmpty) => {
-                        if let Some(xs) = arg_terms.first() {
+                        None => {}
+                    },
+                    KnownOperation::List(ListOperation::IsEmpty) => match arg_terms.first() {
+                        Some(xs) => {
                             let len = Term::App(SYMBOL_LEN, vec![xs.clone()]);
                             let res = self.fresh_term("is_empty");
-                            if solver
-                                .prove(&Fact::Eq(len.clone(), Term::Const(0)))
-                                .is_some()
-                            {
-                                solver.assume(Fact::BoolTrue(res.clone()));
-                            } else if solver.prove(&Fact::Lt(Term::Const(0), len)).is_some() {
-                                solver.assume(Fact::BoolFalse(res.clone()));
+                            match solver.prove(&Fact::Eq(len.clone(), Term::Const(0))) {
+                                Some(_) => {
+                                    solver.assume(Fact::BoolTrue(res.clone()));
+                                }
+                                None => match solver.prove(&Fact::Lt(Term::Const(0), len)) {
+                                    Some(_) => {
+                                        solver.assume(Fact::BoolFalse(res.clone()));
+                                    }
+                                    None => {}
+                                },
                             }
                             return res;
                         }
-                    }
-                    KnownOperation::List(ListOperation::At) => {
-                        if let [xs, idx] = arg_terms {
+                        None => {}
+                    },
+                    KnownOperation::List(ListOperation::At) => match arg_terms {
+                        [xs, idx] => {
                             let len = Term::App(SYMBOL_LEN, vec![xs.clone()]);
                             self.check_fact(
                                 solver,
@@ -1702,52 +1879,55 @@ impl<'a> FunctionVerifier<'a> {
                             self.instantiate_foralls(solver, assumed_foralls, idx);
                             return res;
                         }
-                    }
-                    KnownOperation::String(StringOperation::Length) => {
-                        if let Some(s) = arg_terms.first() {
+                        _ => {}
+                    },
+                    KnownOperation::String(StringOperation::Length) => match arg_terms.first() {
+                        Some(s) => {
                             let len = Term::App(SYMBOL_STR_LEN, vec![s.clone()]);
                             solver.assume(Fact::Le(Term::Const(0), len.clone()));
                             solver.assume(Fact::Le(len.clone(), Term::Const(i64::MAX as i128)));
                             return len;
                         }
-                    }
-                    KnownOperation::Path(PathOperation::Parent) => {
-                        if let Some(path) = arg_terms.first() {
+                        None => {}
+                    },
+                    KnownOperation::Path(PathOperation::Parent) => match arg_terms.first() {
+                        Some(path) => {
                             return Term::App(SYMBOL_PATH_PARENT, vec![path.clone()]);
                         }
-                    }
+                        None => {}
+                    },
                     KnownOperation::FileSystem(fs_op) => {
                         let res = self.fresh_term("fs_res");
                         self.assume_type_invariants(solver, &res, result_type);
                         match fs_op {
-                            FileSystemOperation::WriteArgument(idx) => {
-                                if let Some(path) = arg_terms.get(*idx) {
-                                    durability.mark_dirty(path.clone());
-                                } else {
-                                    durability.mark_unknown_dirty();
-                                }
-                            }
+                            FileSystemOperation::WriteArgument(idx) => match arg_terms.get(*idx) {
+                                Some(path) => durability.mark_dirty(path.clone()),
+                                None => durability.mark_unknown_dirty(),
+                            },
                             FileSystemOperation::WriteAtomicArgument(idx) => {
-                                if let Some(path) = arg_terms.get(*idx) {
-                                    durability.mark_dirty(path.clone());
-                                    let parent_term =
-                                        Term::App(SYMBOL_PATH_PARENT, vec![path.clone()]);
-                                    let parent_tag = Term::App(SYMBOL_TAG, vec![parent_term]);
-                                    if solver
-                                        .prove(&Fact::Eq(parent_tag, Term::Const(0)))
-                                        .is_some()
-                                    {
-                                        durability.record_pending_sync(res.clone(), path.clone());
+                                match arg_terms.get(*idx) {
+                                    Some(path) => {
+                                        durability.mark_dirty(path.clone());
+                                        let parent_term =
+                                            Term::App(SYMBOL_PATH_PARENT, vec![path.clone()]);
+                                        let parent_tag = Term::App(SYMBOL_TAG, vec![parent_term]);
+                                        match solver.prove(&Fact::Eq(parent_tag, Term::Const(0))) {
+                                            Some(_) => {
+                                                durability
+                                                    .record_pending_sync(res.clone(), path.clone());
+                                            }
+                                            None => {}
+                                        }
                                     }
-                                } else {
-                                    durability.mark_unknown_dirty();
+                                    None => durability.mark_unknown_dirty(),
                                 }
                             }
-                            FileSystemOperation::SyncArgument(idx) => {
-                                if let Some(path) = arg_terms.get(*idx) {
+                            FileSystemOperation::SyncArgument(idx) => match arg_terms.get(*idx) {
+                                Some(path) => {
                                     durability.record_pending_sync(res.clone(), path.clone());
                                 }
-                            }
+                                None => {}
+                            },
                             FileSystemOperation::WriteUnknown => {
                                 durability.mark_unknown_dirty();
                             }
@@ -1772,8 +1952,9 @@ impl<'a> FunctionVerifier<'a> {
             VerificationCallee::Direct { function, .. } => {
                 let res = self.fresh_term("call_ret");
                 self.assume_type_invariants(solver, &res, result_type);
-                let Some(callee_fn) = self.program.functions.get(function) else {
-                    return res;
+                let callee_fn = match self.program.functions.get(function) {
+                    Some(callee_fn) => callee_fn,
+                    None => return res,
                 };
                 // Build a fresh immutable environment strictly for this callee.
                 let mut callee_env = Environment::default();
@@ -1800,10 +1981,16 @@ impl<'a> FunctionVerifier<'a> {
                 }
                 // Assume callee's `ensures` only when cycle analysis proves it is non-circular
                 // AND the callee either has a verified body or is a trusted stdlib intrinsic.
-                let may_assume = (callee_fn.body.is_some() || callee_fn.is_stdlib)
-                    && self.current_function.is_none_or(|caller| {
+                let has_trusted_impl = match callee_fn.body.is_some() {
+                    true => true,
+                    false => callee_fn.is_stdlib,
+                };
+                let may_assume = match has_trusted_impl {
+                    true => self.current_function.is_none_or(|caller| {
                         self.cycles.can_assume_callee_contracts(caller, *function)
-                    });
+                    }),
+                    false => false,
+                };
                 if may_assume && !callee_fn.ensures.is_empty() {
                     let post_env = match callee_fn.return_variable {
                         Some(ret_var) => callee_env.with(ret_var, res.clone()),
@@ -1828,8 +2015,9 @@ impl<'a> FunctionVerifier<'a> {
                 structural_equality,
                 ..
             } => {
-                if !structural_equality {
-                    durability.mark_unknown_dirty();
+                match structural_equality {
+                    false => durability.mark_unknown_dirty(),
+                    true => {}
                 }
                 let res = self.fresh_term("trait_call");
                 self.assume_type_invariants(solver, &res, result_type);
@@ -1855,25 +2043,31 @@ impl<'a> FunctionVerifier<'a> {
     ) {
         let entry_scope = EvaluationScope::new(entry_env, Some(entry_env));
         let call_scope = EvaluationScope::new(call_env, Some(call_env));
-        let Some(before) = self.expr_to_term(&rec.expression, entry_scope) else {
-            self.record_fail(
-                diagnostics,
-                span,
-                "termination measure expression is unsupported",
-                rec.name.as_deref(),
-                None,
-            );
-            return;
+        let before = match self.expr_to_term(&rec.expression, entry_scope) {
+            Some(before) => before,
+            None => {
+                self.record_fail(
+                    diagnostics,
+                    span,
+                    "termination measure expression is unsupported",
+                    rec.name.as_deref(),
+                    None,
+                );
+                return;
+            }
         };
-        let Some(after) = self.expr_to_term(&rec.expression, call_scope) else {
-            self.record_fail(
-                diagnostics,
-                span,
-                "termination measure expression is unsupported at recursive call",
-                rec.name.as_deref(),
-                None,
-            );
-            return;
+        let after = match self.expr_to_term(&rec.expression, call_scope) {
+            Some(after) => after,
+            None => {
+                self.record_fail(
+                    diagnostics,
+                    span,
+                    "termination measure expression is unsupported at recursive call",
+                    rec.name.as_deref(),
+                    None,
+                );
+                return;
+            }
         };
         match rec.direction {
             RecurseDir::Decreases => {
@@ -1949,14 +2143,17 @@ impl<'a> FunctionVerifier<'a> {
             // Soundness: only instantiate `af` with `candidate` if `candidate` is
             // proved to inhabit `af.variable_type` (prevents e.g. instantiating U8 with 300).
             let type_ok = match &af.variable_type {
-                VerificationType::Primitive(p) => integer_range(*p).is_some_and(|(lo, hi)| {
-                    solver
-                        .prove(&Fact::Le(Term::Const(lo), candidate.clone()))
-                        .is_some()
-                        && solver
-                            .prove(&Fact::Le(candidate.clone(), Term::Const(hi)))
-                            .is_some()
-                }),
+                VerificationType::Primitive(p) => match integer_range(*p) {
+                    Some((lo, hi)) => {
+                        match solver.prove(&Fact::Le(Term::Const(lo), candidate.clone())) {
+                            Some(_) => solver
+                                .prove(&Fact::Le(candidate.clone(), Term::Const(hi)))
+                                .is_some(),
+                            None => false,
+                        }
+                    }
+                    None => false,
+                },
                 VerificationType::Parameter(_)
                 | VerificationType::Tuple(_)
                 | VerificationType::Array(_)
@@ -1990,13 +2187,14 @@ impl<'a> FunctionVerifier<'a> {
         label: &str,
         diagnostics: &mut Diagnostics,
     ) {
-        if solver.prove(goal).is_some() {
-            self.record_pass(label, None, span);
-        } else {
-            let counterexample = negate_fact(goal).and_then(|neg| {
-                crate::smt::find_counterexample(&solver.env, &[vec![neg]], &self.term_names)
-            });
-            self.record_fail(diagnostics, span, label, None, counterexample);
+        match solver.prove(goal) {
+            Some(_) => self.record_pass(label, None, span),
+            None => {
+                let counterexample = negate_fact(goal).and_then(|neg| {
+                    crate::smt::find_counterexample(&solver.env, &[vec![neg]], &self.term_names)
+                });
+                self.record_fail(diagnostics, span, label, None, counterexample);
+            }
         }
     }
 
@@ -2018,21 +2216,23 @@ impl<'a> FunctionVerifier<'a> {
         scope: EvaluationScope<'_>,
         skolem_depth: u32,
     ) -> bool {
-        if solver.is_contradictory() {
-            return true;
+        match solver.is_contradictory() {
+            true => return true,
+            false => {}
         }
         match &expr.kind {
             VerificationExpressionKind::Literal(VerificationLiteral::Boolean(true)) => true,
             VerificationExpressionKind::Literal(VerificationLiteral::Boolean(false)) => false,
             VerificationExpressionKind::And { left, right } => {
-                if !self.prove_predicate_with_foralls(
+                match self.prove_predicate_with_foralls(
                     solver,
                     assumed_foralls,
                     left,
                     scope,
                     skolem_depth,
                 ) {
-                    return false;
+                    true => {}
+                    false => return false,
                 }
                 let mut right_solver = solver.clone();
                 let _ = self.assume_predicate(&mut right_solver, left, true, scope);
@@ -2045,35 +2245,38 @@ impl<'a> FunctionVerifier<'a> {
                 )
             }
             VerificationExpressionKind::Or { left, right } => {
-                if self.prove_predicate_with_foralls(
+                match self.prove_predicate_with_foralls(
                     solver,
                     assumed_foralls,
                     left,
                     scope,
                     skolem_depth,
-                ) || self.prove_predicate_with_foralls(
+                ) {
+                    true => return true,
+                    false => {}
+                }
+                match self.prove_predicate_with_foralls(
                     solver,
                     assumed_foralls,
                     right,
                     scope,
                     skolem_depth,
                 ) {
-                    return true;
+                    true => return true,
+                    false => {}
                 }
                 // Try proving `right` assuming `!left` (sound when `left` is pure).
                 let mut assumed = solver.clone();
-                if self.assume_predicate(&mut assumed, left, false, scope)
-                    && self.prove_predicate_with_foralls(
+                match self.assume_predicate(&mut assumed, left, false, scope) {
+                    true => self.prove_predicate_with_foralls(
                         &assumed,
                         assumed_foralls,
                         right,
                         scope,
                         skolem_depth,
-                    )
-                {
-                    return true;
+                    ),
+                    false => false,
                 }
-                false
             }
             VerificationExpressionKind::If {
                 condition,
@@ -2084,19 +2287,22 @@ impl<'a> FunctionVerifier<'a> {
                 let _ = self.assume_predicate(&mut then_solver, condition, true, scope);
                 let mut else_solver = solver.clone();
                 let _ = self.assume_predicate(&mut else_solver, condition, false, scope);
-                self.prove_predicate_with_foralls(
+                match self.prove_predicate_with_foralls(
                     &then_solver,
                     assumed_foralls,
                     then_branch,
                     scope,
                     skolem_depth,
-                ) && self.prove_predicate_with_foralls(
-                    &else_solver,
-                    assumed_foralls,
-                    else_branch,
-                    scope,
-                    skolem_depth,
-                )
+                ) {
+                    true => self.prove_predicate_with_foralls(
+                        &else_solver,
+                        assumed_foralls,
+                        else_branch,
+                        scope,
+                        skolem_depth,
+                    ),
+                    false => false,
+                }
             }
             VerificationExpressionKind::Unary {
                 operator: VerificationUnaryOperator::LogicalNot,
@@ -2117,28 +2323,47 @@ impl<'a> FunctionVerifier<'a> {
                 condition,
                 body,
             } => {
-                if skolem_depth >= 8 {
-                    return false;
+                match skolem_depth >= 8 {
+                    true => return false,
+                    false => {}
                 }
                 let skolem_id = VAR_SKOLEM_BASE
                     .saturating_add(skolem_depth.saturating_mul(65_536))
                     .saturating_add(variable.0 & 0xFFFF);
                 let skolem = Term::Var(skolem_id);
                 let mut child_solver = solver.clone();
-                if let VerificationType::Primitive(p) = variable_type {
-                    if let Some((lo, hi)) = integer_range(*p) {
-                        child_solver.assume(Fact::Le(Term::Const(lo), skolem.clone()));
-                        child_solver.assume(Fact::Le(skolem.clone(), Term::Const(hi)));
-                    }
+                match variable_type {
+                    VerificationType::Primitive(p) => match integer_range(*p) {
+                        Some((lo, hi)) => {
+                            child_solver.assume(Fact::Le(Term::Const(lo), skolem.clone()));
+                            child_solver.assume(Fact::Le(skolem.clone(), Term::Const(hi)));
+                        }
+                        None => {}
+                    },
+                    VerificationType::Parameter(_)
+                    | VerificationType::Tuple(_)
+                    | VerificationType::Array(_)
+                    | VerificationType::Constructed { .. }
+                    | VerificationType::Function { .. }
+                    | VerificationType::Context { .. }
+                    | VerificationType::Unit
+                    | VerificationType::SelfType
+                    | VerificationType::Unknown => {}
                 }
                 let child_env = scope.current.with(*variable, skolem.clone());
                 let child_scope = EvaluationScope::new(&child_env, scope.entry);
-                if let Some(cond) = condition {
-                    let _ = self.assume_predicate(&mut child_solver, cond, true, child_scope);
+                match condition {
+                    Some(cond) => {
+                        let _ = self.assume_predicate(&mut child_solver, cond, true, child_scope);
+                    }
+                    None => {}
                 }
-                if child_solver.is_contradictory() {
-                    // Vacuous universal quantification.
-                    return true;
+                match child_solver.is_contradictory() {
+                    true => {
+                        // Vacuous universal quantification.
+                        return true;
+                    }
+                    false => {}
                 }
                 self.instantiate_foralls(&mut child_solver, assumed_foralls, &skolem);
                 self.prove_predicate_with_foralls(
@@ -2154,14 +2379,17 @@ impl<'a> FunctionVerifier<'a> {
                 primitive,
                 arguments,
             } => {
-                if matches!(primitive, Prim::F32 | Prim::F64) || arguments.len() != 2 {
-                    return false;
+                match (matches!(primitive, Prim::F32 | Prim::F64), arguments.len()) {
+                    (false, 2) => {}
+                    _ => return false,
                 }
-                let Some(lhs) = self.expr_to_term(&arguments[0], scope) else {
-                    return false;
+                let lhs = match self.expr_to_term(&arguments[0], scope) {
+                    Some(lhs) => lhs,
+                    None => return false,
                 };
-                let Some(rhs) = self.expr_to_term(&arguments[1], scope) else {
-                    return false;
+                let rhs = match self.expr_to_term(&arguments[1], scope) {
+                    Some(rhs) => rhs,
+                    None => return false,
                 };
                 comparison_fact(*operator, lhs, rhs)
                     .is_some_and(|fact| solver.prove(&fact).is_some())
@@ -2196,8 +2424,9 @@ impl<'a> FunctionVerifier<'a> {
         expr: &VerificationExpression,
         scope: EvaluationScope<'_>,
     ) -> bool {
-        if solver.is_contradictory() {
-            return true;
+        match solver.is_contradictory() {
+            true => return true,
+            false => {}
         }
         match &expr.kind {
             VerificationExpressionKind::Literal(VerificationLiteral::Boolean(false)) => true,
@@ -2214,14 +2443,17 @@ impl<'a> FunctionVerifier<'a> {
                 primitive,
                 arguments,
             } => {
-                if matches!(primitive, Prim::F32 | Prim::F64) || arguments.len() != 2 {
-                    return false;
+                match (matches!(primitive, Prim::F32 | Prim::F64), arguments.len()) {
+                    (false, 2) => {}
+                    _ => return false,
                 }
-                let Some(lhs) = self.expr_to_term(&arguments[0], scope) else {
-                    return false;
+                let lhs = match self.expr_to_term(&arguments[0], scope) {
+                    Some(lhs) => lhs,
+                    None => return false,
                 };
-                let Some(rhs) = self.expr_to_term(&arguments[1], scope) else {
-                    return false;
+                let rhs = match self.expr_to_term(&arguments[1], scope) {
+                    Some(rhs) => rhs,
+                    None => return false,
                 };
                 comparison_fact(*operator, lhs, rhs)
                     .and_then(|fact| negate_fact(&fact))
@@ -2266,21 +2498,36 @@ impl<'a> FunctionVerifier<'a> {
     ) -> bool {
         match &expr.kind {
             VerificationExpressionKind::Literal(VerificationLiteral::Boolean(b)) => {
-                if *b != truth {
-                    solver.assume(Fact::Lt(Term::Const(0), Term::Const(0)));
+                match *b == truth {
+                    true => {}
+                    false => {
+                        solver.assume(Fact::Lt(Term::Const(0), Term::Const(0)));
+                    }
                 }
                 true
             }
-            VerificationExpressionKind::And { left, right } if truth => {
-                let a = self.assume_predicate(solver, left, true, scope);
-                let b = self.assume_predicate(solver, right, true, scope);
-                a && b
-            }
-            VerificationExpressionKind::Or { left, right } if !truth => {
-                let a = self.assume_predicate(solver, left, false, scope);
-                let b = self.assume_predicate(solver, right, false, scope);
-                a && b
-            }
+            VerificationExpressionKind::And { left, right } => match truth {
+                true => {
+                    let a = self.assume_predicate(solver, left, true, scope);
+                    let b = self.assume_predicate(solver, right, true, scope);
+                    match a {
+                        true => b,
+                        false => false,
+                    }
+                }
+                false => false,
+            },
+            VerificationExpressionKind::Or { left, right } => match truth {
+                false => {
+                    let a = self.assume_predicate(solver, left, false, scope);
+                    let b = self.assume_predicate(solver, right, false, scope);
+                    match a {
+                        true => b,
+                        false => false,
+                    }
+                }
+                true => false,
+            },
             VerificationExpressionKind::Unary {
                 operator: VerificationUnaryOperator::LogicalNot,
                 operand,
@@ -2293,49 +2540,53 @@ impl<'a> FunctionVerifier<'a> {
                 primitive,
                 arguments,
             } => {
-                if matches!(primitive, Prim::F32 | Prim::F64) || arguments.len() != 2 {
-                    return false;
+                match (matches!(primitive, Prim::F32 | Prim::F64), arguments.len()) {
+                    (false, 2) => {}
+                    _ => return false,
                 }
-                let Some(lhs) = self.expr_to_term(&arguments[0], scope) else {
-                    return false;
+                let lhs = match self.expr_to_term(&arguments[0], scope) {
+                    Some(lhs) => lhs,
+                    None => return false,
                 };
-                let Some(rhs) = self.expr_to_term(&arguments[1], scope) else {
-                    return false;
+                let rhs = match self.expr_to_term(&arguments[1], scope) {
+                    Some(rhs) => rhs,
+                    None => return false,
                 };
-                let Some(fact) = comparison_fact(*operator, lhs, rhs) else {
-                    return false;
+                let fact = match comparison_fact(*operator, lhs, rhs) {
+                    Some(fact) => fact,
+                    None => return false,
                 };
-                let target = if truth {
-                    Some(fact)
-                } else {
-                    negate_fact(&fact)
+                let target = match truth {
+                    true => Some(fact),
+                    false => negate_fact(&fact),
                 };
-                if let Some(f) = target {
-                    solver.assume(f);
-                    true
-                } else {
-                    false
+                match target {
+                    Some(f) => {
+                        solver.assume(f);
+                        true
+                    }
+                    None => false,
                 }
             }
-            VerificationExpressionKind::Variable(var) => {
-                if let Some(term) = scope.current.get(*var) {
-                    if truth {
-                        solver.assume(Fact::BoolTrue(term.clone()));
-                    } else {
-                        solver.assume(Fact::BoolFalse(term.clone()));
+            VerificationExpressionKind::Variable(var) => match scope.current.get(*var) {
+                Some(term) => {
+                    match truth {
+                        true => {
+                            solver.assume(Fact::BoolTrue(term.clone()));
+                        }
+                        false => {
+                            solver.assume(Fact::BoolFalse(term.clone()));
+                        }
                     }
                     true
-                } else {
-                    false
                 }
-            }
+                None => false,
+            },
             VerificationExpressionKind::Literal(_)
             | VerificationExpressionKind::Constant(_)
             | VerificationExpressionKind::Let { .. }
             | VerificationExpressionKind::If { .. }
             | VerificationExpressionKind::Match { .. }
-            | VerificationExpressionKind::And { .. }
-            | VerificationExpressionKind::Or { .. }
             | VerificationExpressionKind::Try { .. }
             | VerificationExpressionKind::Unary { .. }
             | VerificationExpressionKind::Struct { .. }
@@ -2369,10 +2620,19 @@ impl<'a> FunctionVerifier<'a> {
             }
             VerificationExpressionKind::Field { base, field_index } => {
                 let base_term = self.expr_to_term(base, scope)?;
-                if let VerificationType::Constructed { constructor, .. } = &base.type_ {
-                    Some(field_term(base_term, *constructor, *field_index))
-                } else {
-                    None
+                match &base.type_ {
+                    VerificationType::Constructed { constructor, .. } => {
+                        Some(field_term(base_term, *constructor, *field_index))
+                    }
+                    VerificationType::Primitive(_)
+                    | VerificationType::Parameter(_)
+                    | VerificationType::Tuple(_)
+                    | VerificationType::Array(_)
+                    | VerificationType::Function { .. }
+                    | VerificationType::Context { .. }
+                    | VerificationType::Unit
+                    | VerificationType::SelfType
+                    | VerificationType::Unknown => None,
                 }
             }
             VerificationExpressionKind::TupleIndex {
@@ -2394,8 +2654,9 @@ impl<'a> FunctionVerifier<'a> {
                 primitive,
                 arguments,
             } => {
-                if matches!(primitive, Prim::F32 | Prim::F64) || arguments.len() != 2 {
-                    return None;
+                match (matches!(primitive, Prim::F32 | Prim::F64), arguments.len()) {
+                    (false, 2) => {}
+                    _ => return None,
                 }
                 let lhs = self.expr_to_term(&arguments[0], scope)?;
                 let rhs = self.expr_to_term(&arguments[1], scope)?;
@@ -2470,17 +2731,13 @@ impl<'a> FunctionVerifier<'a> {
                 magnitude,
                 negative,
                 ..
-            } => {
-                if *negative {
-                    if *magnitude == (i128::MAX as u128).saturating_add(1) {
-                        Some(Term::Const(i128::MIN))
-                    } else {
-                        i128::try_from(*magnitude).ok().map(|v| Term::Const(-v))
-                    }
-                } else {
-                    i128::try_from(*magnitude).ok().map(Term::Const)
-                }
-            }
+            } => match *negative {
+                true => match *magnitude == (i128::MAX as u128).saturating_add(1) {
+                    true => Some(Term::Const(i128::MIN)),
+                    false => i128::try_from(*magnitude).ok().map(|v| Term::Const(-v)),
+                },
+                false => i128::try_from(*magnitude).ok().map(Term::Const),
+            },
             VerificationLiteral::Boolean(b) => Some(Term::Const(i128::from(*b))),
             VerificationLiteral::Character(c) => Some(Term::Const(*c as i128)),
             VerificationLiteral::Unit => Some(Term::Const(0)),
@@ -2508,8 +2765,9 @@ impl<'a> FunctionVerifier<'a> {
                     }
                 };
                 ps.environment = ps.environment.with(*variable, bound.clone());
-                if let Some(sub) = subpattern {
-                    self.bind_pattern(ps, sub, &bound);
+                match subpattern {
+                    Some(sub) => self.bind_pattern(ps, sub, &bound),
+                    None => {}
                 }
             }
             VerificationPatternKind::Tuple(elements) => {
@@ -2559,8 +2817,11 @@ impl<'a> FunctionVerifier<'a> {
         match &pattern.kind {
             VerificationPatternKind::Literal(lit) => match lit {
                 VerificationLiteral::Integer { .. } | VerificationLiteral::Character(_) => {
-                    if let Some(t) = self.literal_to_term(lit) {
-                        ps.solver.assume(Fact::Eq(value.clone(), t));
+                    match self.literal_to_term(lit) {
+                        Some(t) => {
+                            ps.solver.assume(Fact::Eq(value.clone(), t));
+                        }
+                        None => {}
                     }
                 }
                 VerificationLiteral::Boolean(true) => {
@@ -2605,8 +2866,11 @@ impl<'a> FunctionVerifier<'a> {
             }
             VerificationPatternKind::Literal(lit) => match lit {
                 VerificationLiteral::Integer { .. } | VerificationLiteral::Character(_) => {
-                    if let Some(t) = self.literal_to_term(lit) {
-                        solver.assume(Fact::Ne(value.clone(), t));
+                    match self.literal_to_term(lit) {
+                        Some(t) => {
+                            solver.assume(Fact::Ne(value.clone(), t));
+                        }
+                        None => {}
                     }
                 }
                 VerificationLiteral::Boolean(true) => {
@@ -2665,16 +2929,19 @@ impl<'a> FunctionVerifier<'a> {
             arguments,
         } = &expr.kind
         {
-            if !matches!(primitive, Prim::F32 | Prim::F64) && arguments.len() == 2 {
-                let lhs = self.expr_to_term(&arguments[0], scope)?;
-                let rhs = self.expr_to_term(&arguments[1], scope)?;
-                let fact = comparison_fact(*operator, lhs, rhs)?;
-                let neg = negate_fact(&fact)?;
-                return crate::smt::find_counterexample(
-                    &solver.env,
-                    &[vec![neg]],
-                    &self.term_names,
-                );
+            match (matches!(primitive, Prim::F32 | Prim::F64), arguments.len()) {
+                (false, 2) => {
+                    let lhs = self.expr_to_term(&arguments[0], scope)?;
+                    let rhs = self.expr_to_term(&arguments[1], scope)?;
+                    let fact = comparison_fact(*operator, lhs, rhs)?;
+                    let neg = negate_fact(&fact)?;
+                    return crate::smt::find_counterexample(
+                        &solver.env,
+                        &[vec![neg]],
+                        &self.term_names,
+                    );
+                }
+                _ => {}
             }
         }
         None

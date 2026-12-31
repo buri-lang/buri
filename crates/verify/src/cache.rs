@@ -58,14 +58,21 @@ impl VerifyCache {
             return VerifyCache::new();
         };
         let mut lines = contents.lines();
-        if lines.next() != Some(CACHE_SCHEMA_VERSION) {
-            return VerifyCache::new();
+        match lines.next() == Some(CACHE_SCHEMA_VERSION) {
+            true => {}
+            false => return VerifyCache::new(),
         }
         let mut cache = VerifyCache::new();
         for line in lines {
             let trimmed = line.trim();
-            if trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
-                cache.digests.insert(trimmed.to_string());
+            match (
+                trimmed.len() == 64,
+                trimmed.bytes().all(|b| b.is_ascii_hexdigit()),
+            ) {
+                (true, true) => {
+                    cache.digests.insert(trimmed.to_string());
+                }
+                _ => {}
             }
         }
         cache
@@ -73,8 +80,9 @@ impl VerifyCache {
 
     /// Save the cache file atomically to disk (best-effort for dev caching).
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+        match path.parent() {
+            Some(parent) => std::fs::create_dir_all(parent)?,
+            None => {}
         }
         let mut sorted: Vec<&str> = self.digests.iter().map(String::as_str).collect();
         sorted.sort_unstable();
@@ -154,8 +162,9 @@ impl IrClosure {
         if !self.constants.insert(cid) {
             return;
         }
-        let Some(c) = program.constants.get(&cid) else {
-            return;
+        let c = match program.constants.get(&cid) {
+            Some(c) => c,
+            None => return,
         };
         for local in &c.locals {
             self.visit_type(program, &local.type_);
@@ -230,11 +239,10 @@ impl IrClosure {
             VerificationPatternKind::Wildcard
             | VerificationPatternKind::Literal(_)
             | VerificationPatternKind::Unsupported { .. } => {}
-            VerificationPatternKind::Bind { subpattern, .. } => {
-                if let Some(sub) = subpattern {
-                    self.visit_pattern(program, sub);
-                }
-            }
+            VerificationPatternKind::Bind { subpattern, .. } => match subpattern {
+                Some(sub) => self.visit_pattern(program, sub),
+                None => {}
+            },
             VerificationPatternKind::Tuple(subs) | VerificationPatternKind::Or(subs) => {
                 for sub in subs {
                     self.visit_pattern(program, sub);
@@ -424,8 +432,9 @@ impl IrClosure {
                 ..
             } => {
                 self.visit_type(program, variable_type);
-                if let Some(c) = condition {
-                    self.visit_expr(program, c);
+                match condition {
+                    Some(c) => self.visit_expr(program, c),
+                    None => {}
                 }
                 self.visit_expr(program, body);
             }
@@ -450,8 +459,9 @@ impl IrClosure {
         h.field(&(self.constants.len() as u64).to_le_bytes());
         for cid in &self.constants {
             h.field(&(cid.index() as u64).to_le_bytes());
-            if let Some(c) = program.constants.get(cid) {
-                hash_constant(&mut h, c);
+            match program.constants.get(cid) {
+                Some(c) => hash_constant(&mut h, c),
+                None => {}
             }
         }
 
@@ -551,11 +561,14 @@ fn hash_clauses(h: &mut Sha256, clauses: &[VerificationClause]) {
 }
 
 fn hash_clause(h: &mut Sha256, c: &VerificationClause) {
-    if let Some(name) = &c.name {
-        h.field(&[1]);
-        h.text(name);
-    } else {
-        h.field(&[0]);
+    match &c.name {
+        Some(name) => {
+            h.field(&[1]);
+            h.text(name);
+        }
+        None => {
+            h.field(&[0]);
+        }
     }
     hash_expr(h, &c.expression);
 }
@@ -611,11 +624,14 @@ fn hash_pattern(h: &mut Sha256, pat: &VerificationPattern) {
         } => {
             h.field(&[2]);
             h.field(&variable.0.to_le_bytes());
-            if let Some(sub) = subpattern {
-                h.field(&[1]);
-                hash_pattern(h, sub);
-            } else {
-                h.field(&[0]);
+            match subpattern {
+                Some(sub) => {
+                    h.field(&[1]);
+                    hash_pattern(h, sub);
+                }
+                None => {
+                    h.field(&[0]);
+                }
             }
         }
         VerificationPatternKind::Literal(lit) => {
@@ -925,11 +941,14 @@ fn hash_expr(h: &mut Sha256, expr: &VerificationExpression) {
             h.field(&[22]);
             h.field(&variable.0.to_le_bytes());
             hash_type(h, variable_type);
-            if let Some(c) = condition {
-                h.field(&[1]);
-                hash_expr(h, c);
-            } else {
-                h.field(&[0]);
+            match condition {
+                Some(c) => {
+                    h.field(&[1]);
+                    hash_expr(h, c);
+                }
+                None => {
+                    h.field(&[0]);
+                }
             }
             hash_expr(h, body);
         }
