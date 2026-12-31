@@ -480,10 +480,6 @@ pub const ERRORS: &[ErrorDoc] = &[
         "A trait or an effect takes no type parameters of its own"
     ),
     e!(
-        "ghost-in-executable",
-        "Ghost fields cannot be read in executable code"
-    ),
-    e!(
         "host-field-not-production",
         "A host's fields are production structs",
         &["build/platforms"]

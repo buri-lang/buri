@@ -2360,9 +2360,8 @@ impl<'t> Build<'t> {
         // above the first of them.
         // Outside the parameters' group, so a comment that breaks one list
         // does not break the other.
-        let kw = if d.is_lemma { "lemma" } else { "fn" };
         let head = cat(vec![
-            text(format!("{lead}{kw} {}", t.name(d.name))),
+            text(format!("{lead}fn {}", t.name(d.name))),
             self.generics_doc(t.list(d.generics)),
         ]);
         let ps = t.list(d.params);
@@ -2411,12 +2410,8 @@ impl<'t> Build<'t> {
             parts.push(after_contracts);
             cat(parts)
         };
-        // And the answer outside them too (omitted on `lemma`, which is always unit).
-        let answer = if d.is_lemma {
-            contract_docs
-        } else {
-            cat(vec![text(": "), self.type_doc(d.ret), contract_docs])
-        };
+        // And the answer outside them too.
+        let answer = cat(vec![text(": "), self.type_doc(d.ret), contract_docs]);
         if ps.is_empty() {
             return cat(vec![head, text("()"), answer]);
         }
@@ -2748,9 +2743,8 @@ impl<'t> Build<'t> {
     /// A field of a struct or a variant, with the comments inside its type.
     fn field_doc(&mut self, f: &FieldDecl) -> Doc<'t> {
         let ex = if f.exported { "export " } else { "" };
-        let gh = if f.ghost { "ghost " } else { "" };
         let name = self.tree().name(f.name);
-        cat(vec![text(format!("{ex}{gh}{name}: ")), self.type_doc(f.ty)])
+        cat(vec![text(format!("{ex}{name}: ")), self.type_doc(f.ty)])
     }
 
     // -- statements --------------------------------------------------------
@@ -4156,9 +4150,8 @@ fn expr_prec(t: &Tree, e: ExprId) -> u8 {
 
 pub fn field_decl(t: &Tree, f: &FieldDecl) -> String {
     format!(
-        "{}{}{}: {}",
+        "{}{}: {}",
         if f.exported { "export " } else { "" },
-        if f.ghost { "ghost " } else { "" },
         t.name(f.name),
         type_text(t, f.ty)
     )

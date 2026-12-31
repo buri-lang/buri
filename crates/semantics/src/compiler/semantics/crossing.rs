@@ -232,7 +232,7 @@ fn classify_in(
                     // phantom type parameters could carry unchecked invariants
                     // or uninhabited witnesses.
                     if tables.flags_word(con).is_some()
-                        || fields.iter().any(|f| f.ghost || !f.exported)
+                        || fields.iter().any(|f| !f.exported)
                         || has_phantom_ty_param(tycon.generics.len(), fields)
                     {
                         return Err(*ty);

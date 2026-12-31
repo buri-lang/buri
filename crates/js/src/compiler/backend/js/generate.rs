@@ -2832,15 +2832,6 @@ impl<'a> Gen<'a> {
             ExprKind::CallFunc { func: idx, args } => {
                 let at = self.call_of(*idx, args);
                 let mut args = self.exprs(args, out);
-                if matches!(
-                    &self.program.funcs.get(*idx).kind,
-                    FuncKind::Intrinsic(k) if k == "list.at"
-                ) && self.program.verified.unchecked_at.contains(&e.span)
-                {
-                    let idx_expr = args.pop().unwrap_or(Expr::Num(F64(0.0)));
-                    let xs_expr = args.pop().unwrap_or(Expr::Num(F64(0.0)));
-                    return Expr::index(xs_expr, Expr::call(Expr::ident("Number"), vec![idx_expr]));
-                }
                 let call = match self.inline_intrinsic(*idx, at.parks, &mut args) {
                     // An inlined intrinsic is the same callee spelled at the
                     // call site, so it is awaited on the same answer.
@@ -3676,35 +3667,18 @@ impl<'a> Gen<'a> {
                 record,
                 fields,
             } => {
-                let mut parts = vec![
+                let parts = vec![
                     Expr::Num(F64(2.0)),
                     Expr::Str(name.clone()),
                     Expr::Bool(*record),
+                    Expr::Array(fields.iter().map(|f| Expr::Str(f.name.clone())).collect()),
                     Expr::Array(
                         fields
                             .iter()
-                            .filter(|f| !f.ghost)
-                            .map(|f| Expr::Str(f.name.clone()))
-                            .collect(),
-                    ),
-                    Expr::Array(
-                        fields
-                            .iter()
-                            .filter(|f| !f.ghost)
                             .map(|f| Expr::ident(descriptor_name(f.ty)))
                             .collect(),
                     ),
                 ];
-                if fields.iter().any(|f| f.ghost) {
-                    parts.push(Expr::Array(
-                        fields
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, f)| !f.ghost)
-                            .map(|(k, _)| Expr::Num(F64(k as f64)))
-                            .collect(),
-                    ));
-                }
                 parts
             }
             Desc::Enum { name, variants } => vec![
@@ -3927,12 +3901,8 @@ impl<'a> Gen<'a> {
 
         match self.program.descriptors.get(i)? {
             Desc::Struct { fields: fs, .. } => {
-                let pairs: Vec<(usize, usize)> = fs
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, f)| !f.ghost)
-                    .map(|(k, f)| (k, f.ty))
-                    .collect();
+                let pairs: Vec<(usize, usize)> =
+                    fs.iter().enumerate().map(|(k, f)| (k, f.ty)).collect();
                 body.push(Stmt::Return(Some(fields_at(&pairs))));
             }
             Desc::Tuple(types) => {

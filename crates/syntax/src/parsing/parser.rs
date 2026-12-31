@@ -1031,7 +1031,6 @@ fn starts_expr(t: TokenKind) -> bool {
         | TokenKind::KeywordImpl
         | TokenKind::KeywordImport
         | TokenKind::KeywordInvariant
-        | TokenKind::KeywordLemma
         | TokenKind::KeywordLet
         | TokenKind::KeywordRecurses
         | TokenKind::KeywordRefinement
@@ -1194,7 +1193,6 @@ fn starts_declaration(t: TokenKind) -> bool {
             | TokenKind::KeywordImpl
             | TokenKind::KeywordDerive
             | TokenKind::KeywordTest
-            | TokenKind::KeywordLemma
             | TokenKind::KeywordRefinement
             | TokenKind::KeywordConst
     )
@@ -1222,7 +1220,6 @@ fn head_takes(keyword: TokenKind, token: TokenKind) -> bool {
         | TokenKind::KeywordEffect
         | TokenKind::KeywordContext
         | TokenKind::KeywordConst
-        | TokenKind::KeywordLemma
         | TokenKind::KeywordFn => token == TokenKind::Ident,
         _ => false,
     }
@@ -2989,7 +2986,6 @@ impl<'a> Parser<'a> {
                 TokenKind::KeywordFrom
                 | TokenKind::KeywordExport
                 | TokenKind::KeywordFn
-                | TokenKind::KeywordLemma
                 | TokenKind::KeywordStruct
                 | TokenKind::KeywordEnum
                 | TokenKind::KeywordType
@@ -3119,9 +3115,6 @@ impl<'a> Parser<'a> {
         match keyword {
             Some(Keyword::Fn) => {
                 self.declared(|p, _| Ok(Item::Fn(p.fn_decl(exported, docs, start)?)))
-            }
-            Some(Keyword::Lemma) => {
-                self.declared(|p, _| Ok(Item::Fn(p.lemma_decl(exported, docs, start)?)))
             }
             Some(Keyword::Struct) => {
                 self.declared(|p, _| Ok(Item::Struct(p.struct_decl(exported, docs, start)?)))
@@ -3657,52 +3650,6 @@ impl<'a> Parser<'a> {
             contracts,
             body,
             exported,
-            is_lemma: false,
-            span,
-            docs,
-        })
-    }
-
-    /// From after `lemma`, which the caller has read.
-    fn lemma_decl(&mut self, exported: bool, docs: Docs, start: Span) -> PResult<FnDecl> {
-        let name = self.expect_ident()?;
-        let generics = self.generic_params()?;
-        let open = self.expect(Punctuation::LParen)?;
-        let params = self.params()?;
-        self.expect_close(Punctuation::RParen, "parameter list", open)?;
-        let ret = self
-            .tree
-            .push_type(TypeKind::Unit, [0; 4], self.prev_span());
-        let contracts = if self.is(Punctuation::LBrace) {
-            NONE
-        } else if self.starts_fn_contract() {
-            self.fn_contracts()?
-        } else {
-            NONE
-        };
-        let body = if self.is(Punctuation::LBrace) {
-            Some(self.block("lemma body")?)
-        } else {
-            let found = self.found();
-            let span = self.span();
-            self.expected(
-                span,
-                "a lemma body",
-                &found,
-                "write `{ ... }` after the lemma header",
-            );
-            return Err(Bail);
-        };
-        let span = start.to(self.prev_span());
-        Ok(FnDecl {
-            name,
-            generics,
-            params,
-            ret,
-            contracts,
-            body,
-            exported,
-            is_lemma: true,
             span,
             docs,
         })
@@ -3729,7 +3676,6 @@ impl<'a> Parser<'a> {
             contracts: NONE,
             body: None,
             exported: false,
-            is_lemma: false,
             span: start.to(end),
             docs,
         })
@@ -3806,20 +3752,11 @@ impl<'a> Parser<'a> {
                 "a struct transition"
             } else {
                 let exported = self.eat_keyword(Keyword::Export);
-                let ghost = if self.tree.text(self.here) == "ghost"
-                    && self.kind_at(self.pos.saturating_add(1)) == TokenKind::Ident
-                {
-                    self.bump();
-                    true
-                } else {
-                    false
-                };
                 let name = self.expect_ident()?;
                 self.expect(Punctuation::Colon)?;
                 let ty = self.ty()?;
                 self.tree.add(FieldDecl {
                     exported,
-                    ghost,
                     name,
                     ty,
                     span: start.to(self.prev_span()),
@@ -3885,7 +3822,6 @@ impl<'a> Parser<'a> {
             let ty = self.ty()?;
             self.tree.add(FieldDecl {
                 exported: false,
-                ghost: false,
                 name,
                 ty,
                 span: start.to(self.prev_span()),
@@ -6999,22 +6935,10 @@ fn scan(xs: [Int], i: Int): Bool
 {
     true
 }
-
-export lemma preserved(n: Int)
-    requires (n >= 0)
-    ensures (n + 1 > 0)
-    recurses (n decreases)
-{
-    if (n > 0) {
-        preserved(n - 1)
-    } else {
-        ()
-    }
-}
 ";
         let p = parse(src, FileId(0));
         assert!(p.errors.is_empty(), "unexpected errors: {:?}", p.errors);
-        assert_eq!(p.module.items.len(), 4);
+        assert_eq!(p.module.items.len(), 3);
         let Item::Struct(s) = &p.module.items[0] else {
             panic!("expected struct");
         };
@@ -7022,18 +6946,11 @@ export lemma preserved(n: Int)
         let Item::Fn(clamp) = &p.module.items[1] else {
             panic!("expected fn clamp");
         };
-        assert!(!clamp.is_lemma);
         assert_eq!(p.module.tree.fn_contracts(clamp.contracts).len(), 2);
         let Item::Fn(scan) = &p.module.items[2] else {
             panic!("expected fn scan");
         };
         assert_eq!(p.module.tree.fn_contracts(scan.contracts).len(), 4);
-        let Item::Fn(lem) = &p.module.items[3] else {
-            panic!("expected lemma preserved");
-        };
-        assert!(lem.is_lemma);
-        assert!(lem.exported);
-        assert_eq!(p.module.tree.fn_contracts(lem.contracts).len(), 3);
 
         let formatted = crate::formatting::source(src).expect("formatted");
         let reparsed = parse(&formatted, FileId(0));
@@ -7047,12 +6964,10 @@ export lemma preserved(n: Int)
     }
 
     #[test]
-    fn ghost_fields_and_old_parse_and_format() {
+    fn old_parse_and_format() {
         let src = "\
 export struct Dispenser {
     export next: Int,
-    export ghost issued: Set<Int>,
-    ghost note: Int,
     invariant (self.next >= 0),
 }
 
@@ -7061,25 +6976,13 @@ struct Plain {
 }
 
 export fn issue(d: Dispenser): Int
-    ensures (!old(d.issued).has(return))
+    ensures (old(d.next) >= 0)
 {
     d.next
 }
 ";
         let p = parse(src, FileId(0));
         assert!(p.errors.is_empty(), "unexpected errors: {:?}", p.errors);
-        let Item::Struct(disp) = &p.module.items[0] else {
-            panic!("expected Dispenser struct");
-        };
-        let StructBody::Record(fields) = disp.body else {
-            panic!("expected record struct");
-        };
-        let fs = p.module.tree.list(fields);
-        assert_eq!(fs.len(), 3);
-        assert!(!fs[0].ghost);
-        assert!(fs[1].exported && fs[1].ghost);
-        assert!(!fs[2].exported && fs[2].ghost);
-
         let Item::Struct(plain) = &p.module.items[1] else {
             panic!("expected Plain struct");
         };
@@ -7088,14 +6991,11 @@ export fn issue(d: Dispenser): Int
         };
         let pfs = p.module.tree.list(pfields);
         assert_eq!(pfs.len(), 1);
-        assert!(!pfs[0].ghost);
         assert_eq!(p.module.tree.name(pfs[0].name), "ghost");
 
         let formatted = crate::formatting::source(src).expect("formatted");
-        assert!(formatted.contains("export ghost issued: Set<Int>,"));
-        assert!(formatted.contains("ghost note: Int,"));
         assert!(formatted.contains("ghost: Int,"));
-        assert!(formatted.contains("ensures (!old(d.issued).has(return))"));
+        assert!(formatted.contains("ensures (old(d.next) >= 0)"));
         let formatted2 = crate::formatting::source(&formatted).expect("idempotent");
         assert_eq!(formatted, formatted2, "formatter is not idempotent");
     }

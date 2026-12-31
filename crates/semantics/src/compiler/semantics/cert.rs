@@ -1097,7 +1097,6 @@ mod tests {
             intrinsic: false,
             has_contracts: false,
             has_requires: false,
-            is_lemma: false,
         }
     }
 

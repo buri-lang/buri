@@ -88,8 +88,6 @@ import BuriKernel.Verification.ArchiveIndexSpec
 import BuriKernel.Verification.ArchiveIndexProofs
 import BuriKernel.Verification.BuildGuardsSpec
 import BuriKernel.Verification.BuildGuardsProofs
-import BuriKernel.Verification.VerifyCoreSpec
-import BuriKernel.Verification.VerifyCoreProofs
 import BuriKernel.Verification.LoopBoundsSpec
 import BuriKernel.Verification.LoopBoundsProofs
 import BuriKernel.Verification.NarrowGuardSpec
@@ -102,8 +100,6 @@ import BuriKernel.Verification.PureScalarsSpec
 import BuriKernel.Verification.PureScalarsProofs
 import BuriKernel.Verification.PureMemorySpec
 import BuriKernel.Verification.PureMemoryProofs
-import BuriKernel.Verification.VerifyVcSpec
-import BuriKernel.Verification.VerifyVcProofs
 
 /-!
 # Proof Obligations for `buri-kernel`

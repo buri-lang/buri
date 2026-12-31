@@ -614,11 +614,7 @@ impl Monomorphizer<'_> {
         };
         match &self.tables().tycon(*con).def {
             TyDef::Struct { fields, .. } => {
-                vec![fields
-                    .iter()
-                    .filter(|f| !f.ghost)
-                    .map(|f| part(&f.name, &f.ty))
-                    .collect()]
+                vec![fields.iter().map(|f| part(&f.name, &f.ty)).collect()]
             }
             TyDef::Enum { variants } => variants
                 .iter()

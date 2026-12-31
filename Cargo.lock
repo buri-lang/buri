@@ -65,7 +65,6 @@ dependencies = [
  "buri-stdlib",
  "buri-stencil",
  "buri-syntax",
- "buri-verify",
 ]
 
 [[package]]
@@ -215,17 +214,6 @@ dependencies = [
  "buri-diagnostics",
  "buri-hash",
  "buri-stdlib",
-]
-
-[[package]]
-name = "buri-verify"
-version = "0.3.19"
-dependencies = [
- "buri-diagnostics",
- "buri-hash",
- "buri-kernel",
- "buri-semantics",
- "buri-syntax",
 ]
 
 [[package]]

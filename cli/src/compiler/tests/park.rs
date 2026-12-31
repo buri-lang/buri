@@ -211,7 +211,6 @@ fn hand_built(funcs: Vec<Func>) -> Program {
         instances: Default::default(),
         engine: Vec::new(),
         runtime_seeks: Vec::new(),
-        verified: Default::default(),
     }
 }
 

@@ -550,7 +550,6 @@ pub struct FieldInfo {
     pub name: String,
     pub ty: Ty,
     pub exported: bool,
-    pub ghost: bool,
     pub span: Span,
 }
 
@@ -725,8 +724,6 @@ pub struct FnInfo {
     pub has_contracts: bool,
     /// Whether the declaration carries at least one `requires` precondition.
     pub has_requires: bool,
-    /// Whether this declaration is a proof-only `lemma` (erased from runtime code).
-    pub is_lemma: bool,
 }
 
 /// Where a declaration's syntax lives.
@@ -2241,13 +2238,7 @@ pub fn field_types(tables: &Tables, ty: &Ty) -> Vec<Ty> {
         TyKind::Con(id, args) => match &tables.tycon(*id).def {
             TyDef::Struct { fields, .. } => fields
                 .iter()
-                .map(|f| {
-                    if f.ghost {
-                        Ty::UNIT
-                    } else {
-                        substitute(&f.ty, args, None)
-                    }
-                })
+                .map(|f| substitute(&f.ty, args, None))
                 .collect(),
             TyDef::Prim(_) | TyDef::Enum { .. } => Vec::new(),
         },

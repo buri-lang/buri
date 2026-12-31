@@ -28,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [fuzz_frontend, fuzz_pipeline, fuzz_structured, fuzz_verify_differential]
+        target: [fuzz_frontend, fuzz_pipeline, fuzz_structured]
     steps:
       - uses: actions/checkout@v4
       - name: Install nightly Rust and cargo-fuzz

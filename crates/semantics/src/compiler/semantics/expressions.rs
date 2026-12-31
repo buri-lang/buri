@@ -512,7 +512,7 @@ impl<'a, 'b> Infer<'a, 'b> {
                 span,
             } => self.check_forall(name, ty, cond, body, span),
             V::Ctx { span } => {
-                if self.in_contract || self.in_ghost {
+                if self.in_contract {
                     return self.report_effect_in_contract(span);
                 }
                 match self.lookup_local("ctx") {
@@ -592,7 +592,7 @@ impl<'a, 'b> Infer<'a, 'b> {
                 span,
             } => self.check_match(scrutinee, arms, span, expected),
             V::ContextExpr { body, span } => {
-                if self.in_contract || self.in_ghost {
+                if self.in_contract {
                     return self.report_effect_in_contract(span);
                 }
                 // A `context` declaration's placement is resolution's to
@@ -657,9 +657,6 @@ impl<'a, 'b> Infer<'a, 'b> {
                         match nth {
                             Some((field, f)) => {
                                 self.check_field_visible(*con, f, index_span);
-                                if f.ghost && !self.in_contract && !self.in_ghost {
-                                    self.report_ghost_in_executable(&f.name, index_span);
-                                }
                                 let ty = substitute(&f.ty, args, None);
                                 typed::Expr::new(
                                     typed::ExprKind::Field {
@@ -876,14 +873,13 @@ impl<'a, 'b> Infer<'a, 'b> {
         let targs = self.instantiate_fn(f, explicit, span);
         let info = self.c.tables.fn_info(f);
         let has_requires = info.has_requires;
-        let is_lemma = info.is_lemma;
         let params: Vec<Ty> = info
             .params
             .iter()
             .map(|p| substitute(&p.ty, &targs, None))
             .collect();
         let ret = substitute(&info.ret, &targs, None);
-        self.needs_verify |= has_requires || is_lemma;
+        self.needs_verify |= has_requires;
         let ty = Ty::func(params, ret);
         typed::Expr::new(
             typed::ExprKind::FnRef(typed::Callee { id: f, targs }),
@@ -1195,7 +1191,7 @@ impl<'a, 'b> Infer<'a, 'b> {
                 if !args.is_empty() {
                     self.templated("context-parameters", span);
                 }
-                if self.in_contract || self.in_ghost {
+                if self.in_contract {
                     return self.report_effect_in_contract(span);
                 }
                 if !self.may_build_context() {
@@ -1309,7 +1305,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         if intrinsic {
             self.refuse_platform_declaration(f, span);
         }
-        let ghost_ctx_idx = if self.in_ghost || self.in_contract {
+        let ghost_ctx_idx = if self.in_contract {
             self.ghost_omitted_alloc_ctx_index(f, receiver.is_some(), args.len())
         } else {
             None
@@ -1335,7 +1331,7 @@ impl<'a, 'b> Infer<'a, 'b> {
         // The parameter types live only as long as this call is checked, so
         // the list is borrowed from the body's spares and given back below.
         let mut params = self.ty_lists.pop().unwrap_or_default();
-        let (ret, has_requires, is_lemma) = {
+        let (ret, has_requires) = {
             let info = self.c.tables.fn_info(f);
             params.extend(
                 info.params
@@ -1345,7 +1341,6 @@ impl<'a, 'b> Infer<'a, 'b> {
             (
                 substitute(&info.ret, &targs, self_ty.as_ref()),
                 info.has_requires,
-                info.is_lemma,
             )
         };
 
@@ -1422,10 +1417,10 @@ impl<'a, 'b> Infer<'a, 'b> {
         {
             self.check_literal_operand(f, m.get(), *negative, *at);
         }
-        if (self.in_contract || self.in_ghost) && ghost_ctx_idx.is_none() {
+        if self.in_contract && ghost_ctx_idx.is_none() {
             self.check_contract_call_purity(f, span);
         }
-        self.needs_verify |= has_requires || is_lemma;
+        self.needs_verify |= has_requires;
         typed::Expr::new(
             typed::ExprKind::CallFn {
                 func: typed::Callee { id: f, targs },
@@ -1485,13 +1480,6 @@ impl<'a, 'b> Infer<'a, 'b> {
         let _ = self.check_unpaired(args);
         self.templated("old-outside-ensures", span);
         self.error_expr(span)
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn report_ghost_in_executable(&mut self, name: &str, name_span: Span) {
-        self.templated("ghost-in-executable", name_span)
-            .bind("field", name.to_string());
     }
 
     #[cold]
@@ -1906,9 +1894,6 @@ impl<'a, 'b> Infer<'a, 'b> {
                 .map(|i| (i, self.c.tables.tycon(*con).fields().get(i).clone()));
             if let Some((i, f)) = found {
                 self.check_field_visible(*con, &f, name_span);
-                if f.ghost && !self.in_contract && !self.in_ghost {
-                    self.report_ghost_in_executable(&f.name, name_span);
-                }
                 let decl_ty = f.ty;
                 let fty = substitute(&decl_ty, targs, None);
                 let base_hir = typed::Expr::new(
@@ -2302,7 +2287,7 @@ impl<'a, 'b> Infer<'a, 'b> {
             self.report_wrong_argument_count(span, &name, &signature, &call);
             hir_args.extend(checked);
         }
-        if self.in_contract || self.in_ghost {
+        if self.in_contract {
             self.check_contract_trait_purity(tid, span);
         }
         typed::Expr::new(
@@ -2660,9 +2645,6 @@ impl<'a, 'b> Infer<'a, 'b> {
                     .map(|i| (i, self.c.tables.tycon(*con).fields().get(i).clone()));
                 if let Some((i, f)) = found {
                     self.check_field_visible(*con, &f, name_span);
-                    if f.ghost && !self.in_contract && !self.in_ghost {
-                        self.report_ghost_in_executable(&f.name, name_span);
-                    }
                     let decl_ty = f.ty;
                     let ty = substitute(&decl_ty, targs, None);
                     return typed::Expr::new(
@@ -3233,10 +3215,6 @@ impl<'a, 'b> Infer<'a, 'b> {
                 self.check_field_visible(con, field, ispan);
             }
             let want = substitute(&field.ty, targs, None);
-            let prev_ghost = self.in_ghost;
-            if field.ghost {
-                self.in_ghost = true;
-            }
             let value = match t.opt(init.value) {
                 Some(v) => {
                     let c = self.check_expr(v, Some(&want));
@@ -3251,7 +3229,6 @@ impl<'a, 'b> Infer<'a, 'b> {
                     c
                 }
             };
-            self.in_ghost = prev_ghost;
             *slot = Some(value);
         }
         values
@@ -3941,7 +3918,7 @@ impl<'a, 'b> Infer<'a, 'b> {
 
     /// `?` is the only early exit in the language. There is no `return`.
     fn check_try(&mut self, base: ExprId, span: Span) -> typed::Expr {
-        if self.in_contract || self.in_ghost {
+        if self.in_contract {
             let _ = self.check_expr(base, None);
             return self.report_effect_in_contract(span);
         }

@@ -722,7 +722,7 @@ fn children(d: &Desc) -> Vec<usize> {
     match d {
         Desc::Prim(_) | Desc::Unit | Desc::Opaque(_) => Vec::new(),
         Desc::Struct { fields, .. } | Desc::Flags { fields, .. } => {
-            fields.iter().filter(|f| !f.ghost).map(|f| f.ty).collect()
+            fields.iter().map(|f| f.ty).collect()
         }
         Desc::Enum { variants, .. } => variants
             .iter()
@@ -1301,9 +1301,6 @@ impl Generator {
                     out.push_str(if *record { "{" } else { "(" });
                 }
                 for f in fields {
-                    if f.ghost {
-                        continue;
-                    }
                     if named {
                         out.push_str(&f.name);
                         out.push(':');
@@ -1690,11 +1687,8 @@ impl Generator {
             Desc::Flags { prim, .. } => Some(self.prim_test(PrimOp::Eq, *prim, a, b)),
             Desc::Unit => Some(Expr::new(ExprKind::Bool(true), bool_ty, Span::NONE)),
             Desc::Struct { fields, .. } => {
-                let parts: Vec<(FieldId, usize)> = fields
-                    .entries()
-                    .filter(|(_, f)| !f.ghost)
-                    .map(|(i, f)| (i, f.ty))
-                    .collect();
+                let parts: Vec<(FieldId, usize)> =
+                    fields.entries().map(|(i, f)| (i, f.ty)).collect();
                 self.eq_fields(&parts, a, b, false, frame)
             }
             Desc::Tuple(es) => {
@@ -1898,11 +1892,8 @@ impl Generator {
             }
             Desc::Unit => self.order_lit(ORDER_EQUAL),
             Desc::Struct { fields, .. } => {
-                let parts: Vec<(FieldId, usize)> = fields
-                    .entries()
-                    .filter(|(_, f)| !f.ghost)
-                    .map(|(i, f)| (i, f.ty))
-                    .collect();
+                let parts: Vec<(FieldId, usize)> =
+                    fields.entries().map(|(i, f)| (i, f.ty)).collect();
                 self.compare_fields(&parts, a, b, false, frame)
             }
             Desc::Tuple(es) => {
@@ -2412,7 +2403,6 @@ impl Generator {
                 // `show` may not disagree about one value.
                 let parts: Vec<(String, FieldId, usize)> = fields
                     .entries()
-                    .filter(|(_, f)| !f.ghost)
                     .map(|(i, f)| (f.name.clone(), i, f.ty))
                     .collect();
                 if parts.is_empty() {
@@ -3390,9 +3380,6 @@ impl Generator {
             Desc::Struct { record, fields, .. } => {
                 let mut parts: Vec<(String, usize, Expr)> = Vec::new();
                 for (i, f) in fields.entries() {
-                    if f.ghost {
-                        continue;
-                    }
                     let fty = self.ty_of(f.ty);
                     let proj = self.project(x.clone(), i, false, fty);
                     parts.push((f.name.clone(), f.ty, proj));
@@ -4927,11 +4914,8 @@ impl Generator {
             // the two backends' `hash()` the same number.
             Desc::Unit => Some(self.mix(h, 0)),
             Desc::Struct { fields, .. } => {
-                let parts: Vec<(FieldId, usize)> = fields
-                    .entries()
-                    .filter(|(_, f)| !f.ghost)
-                    .map(|(i, f)| (i, f.ty))
-                    .collect();
+                let parts: Vec<(FieldId, usize)> =
+                    fields.entries().map(|(i, f)| (i, f.ty)).collect();
                 self.hash_fields(&parts, h, x, false, frame)
             }
             Desc::Tuple(es) => {

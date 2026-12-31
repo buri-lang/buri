@@ -222,7 +222,6 @@ pub struct TestEntry {
 pub struct DescField {
     pub name: String,
     pub ty: usize,
-    pub ghost: bool,
 }
 
 /// A runtime type descriptor, for the structural operations `derive` generates.
@@ -497,23 +496,6 @@ pub struct Program {
     /// [`crate::compiler::middle::use_runtime_seeks`], which makes them
     /// intrinsics for a native build.
     pub runtime_seeks: Vec<(FuncIdx, String)>,
-    /// Statically verified spans from `buri-verify` (`--release` builds).
-    /// When `verified.active` is false (dev builds), runtime guards are emitted
-    /// for `requires` and struct `invariant` clauses and `list.at` checks bounds.
-    pub verified: VerifiedSpans,
-}
-
-/// Statically verified elision spans produced by `buri-verify`.
-#[derive(Clone, Debug, Default)]
-pub struct VerifiedSpans {
-    /// True when static verification ran and passed for the whole program.
-    pub active: bool,
-    /// `list.at(xs, i)` call spans proven in-bounds (`0 <= i < xs.length()`).
-    pub unchecked_at: crate::hash::Set<Span>,
-    /// Integer `/` or `%` expression spans proven safe (`rhs != 0` and no `MIN / -1`).
-    pub safe_divs: crate::hash::Set<Span>,
-    /// Integer `+`, `-`, or `*` expression spans proven free of overflow.
-    pub no_overflow: crate::hash::Set<Span>,
 }
 
 /// A program built for a repository platform, as far as its `js` file is
@@ -723,12 +705,7 @@ fn shapes_of(tables: &Tables, module_paths: &[String]) -> Shapes {
         let mut candidate = false;
         let shape = match &c.def {
             TyDef::Prim(p) => ConShape::Prim(*p),
-            TyDef::Struct { fields, .. } => ConShape::Struct(
-                fields
-                    .iter()
-                    .map(|f| if f.ghost { Ty::UNIT } else { f.ty })
-                    .collect(),
-            ),
+            TyDef::Struct { fields, .. } => ConShape::Struct(fields.iter().map(|f| f.ty).collect()),
             TyDef::Enum { variants } => {
                 if let [v0, v1] = variants.as_slice() {
                     candidate = v0.fields.is_empty() != v1.fields.is_empty();
@@ -911,7 +888,6 @@ pub struct Monomorphizer<'a> {
     wrappers: Vec<(FuncIdx, FuncIdx)>,
     /// Whether static verification passed (`--release`): skips dev runtime
     /// traps for `requires` and struct `invariant` clauses on internal calls.
-    verified_active: bool,
     /// Functions callable across an untrusted external boundary (`main` and
     /// hosted/bare JS/FFI handlers), which keep `requires` and parameter struct
     /// `invariant` runtime guards enabled even in `--release`.
@@ -1019,7 +995,7 @@ pub fn run_extracted(
     narrow: bool,
     trees: Vec<&flat::Tree>,
 ) -> Program {
-    run_extracted_with_verified(
+    let (mut program, unfinished) = run_unfinished(
         checked,
         extracted,
         module_paths,
@@ -1028,33 +1004,6 @@ pub fn run_extracted(
         erase,
         narrow,
         trees,
-        VerifiedSpans::default(),
-    )
-}
-
-/// [`run_extracted`] carrying static verification hints from `buri-verify`.
-#[allow(clippy::too_many_arguments)]
-pub fn run_extracted_with_verified(
-    checked: &Checked,
-    extracted: Extracted<'_>,
-    module_paths: Vec<String>,
-    diags: &mut Diagnostics,
-    roots: Roots<'_>,
-    erase: bool,
-    narrow: bool,
-    trees: Vec<&flat::Tree>,
-    verified: VerifiedSpans,
-) -> Program {
-    let (mut program, unfinished) = run_unfinished_with_verified(
-        checked,
-        extracted,
-        module_paths,
-        diags,
-        roots,
-        erase,
-        narrow,
-        trees,
-        verified,
     );
     unfinished.finish(&mut program, diags);
     program
@@ -1076,32 +1025,6 @@ pub fn run_unfinished<'a>(
     narrow: bool,
     trees: Vec<&flat::Tree>,
 ) -> (Program, Unfinished<'a>) {
-    run_unfinished_with_verified(
-        checked,
-        extracted,
-        module_paths,
-        diags,
-        roots,
-        erase,
-        narrow,
-        trees,
-        VerifiedSpans::default(),
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn run_unfinished_with_verified<'a>(
-    checked: &'a Checked,
-    extracted: Extracted<'a>,
-    module_paths: Vec<String>,
-    diags: &mut Diagnostics,
-    roots: Roots<'_>,
-    erase: bool,
-    narrow: bool,
-    trees: Vec<&flat::Tree>,
-    verified: VerifiedSpans,
-) -> (Program, Unfinished<'a>) {
-    let verified_active = verified.active;
     let _phase = crate::profile::enter(crate::profile::Phase::Monomorphize);
     let upserts = upsert::Upserts::find(checked, &module_paths);
     let seeks = seeks::Seeks::find(checked, &module_paths);
@@ -1160,7 +1083,6 @@ fn run_unfinished_with_verified<'a>(
         trees,
         calls: HashMap::default(),
         wrappers: Vec::new(),
-        verified_active,
         external_entries: {
             let mut entries = crate::hash::Set::default();
             match roots {
@@ -1248,7 +1170,6 @@ fn run_unfinished_with_verified<'a>(
         instances: HashMap::default(),
         engine: m.engine,
         runtime_seeks: m.runtime_seeks,
-        verified,
         funcs,
         roots: program_roots,
         descriptors: m.descriptors.into_values().collect(),
@@ -2359,9 +2280,7 @@ impl Monomorphizer<'_> {
         };
         let mut expr = self.rewrite_body(body, &targs);
         let is_external = self.external_entries.contains(&id);
-        if !self.verified_active || is_external {
-            expr = self.wrap_requires_guards(id, body, &targs, expr, is_external);
-        }
+        expr = self.wrap_requires_guards(id, body, &targs, expr, is_external);
         if is_external {
             expr = self.wrap_param_invariant_guards(body, expr);
         }
@@ -2429,7 +2348,7 @@ impl Monomorphizer<'_> {
             "obligation",
             format!(
                 "external entrypoint cannot enforce proof-only `{kind}` clause at runtime \
-                 (`forall` and `ghost` fields are erased)"
+                 (`forall` is erased)"
             ),
         );
         self.diags.push(d);
@@ -2968,7 +2887,7 @@ impl Monomorphizer<'_> {
         built: typed::Expr,
         span: Span,
     ) -> typed::Expr {
-        if self.verified_active || self.in_contract_guard {
+        if self.in_contract_guard {
             return built;
         }
         let Some(invs) = self.checked.struct_invariants.get(&con) else {
@@ -3521,9 +3440,6 @@ impl Monomorphizer<'_> {
         }
         let kind = match &e.kind {
             ExprKind::CallFn { func, args } => {
-                if self.checked.tables.fn_info(func.id).is_lemma {
-                    return typed::Expr::new(ExprKind::Unit, Ty::UNIT, span);
-                }
                 if let Some(call) = self.upsert_inline(func, args, span, targs) {
                     return self.rewrite(&typed::Expr::new(call, ty, span), targs);
                 }
@@ -3629,21 +3545,9 @@ impl Monomorphizer<'_> {
                 targs: st,
                 fields,
             } => {
-                let decl_fields = self.checked.tables.tycon(*con).fields();
                 let fields: Vec<typed::Expr> = fields
                     .iter()
-                    .enumerate()
-                    .map(|(i, f_expr)| {
-                        if decl_fields.get(FieldId::declared(i)).ghost {
-                            typed::Expr {
-                                kind: ExprKind::Unit,
-                                ty: Ty::UNIT,
-                                span: f_expr.span,
-                            }
-                        } else {
-                            self.rewrite(f_expr, targs)
-                        }
-                    })
+                    .map(|f_expr| self.rewrite(f_expr, targs))
                     .collect();
                 if let Some(word) = self.flags_word(&ty, span) {
                     return word.pack(fields);
@@ -3662,10 +3566,8 @@ impl Monomorphizer<'_> {
             }
             ExprKind::StructUpdate { con, base, updates } => {
                 let base = self.rewrite_boxed(base, targs);
-                let decl_fields = self.checked.tables.tycon(*con).fields();
                 let updates: Vec<(FieldId, typed::Expr)> = updates
                     .iter()
-                    .filter(|(i, _)| !decl_fields.get(*i).ghost)
                     .map(|(i, v)| (*i, self.rewrite(v, targs)))
                     .collect();
                 if let Some(word) = self.flags_word(&ty, span) {
@@ -3879,10 +3781,8 @@ impl Monomorphizer<'_> {
             },
             PatKind::Tuple(ps) => PatKind::Tuple(self.rewrite_patterns(ps, targs)),
             PatKind::Struct { con, fields } => {
-                let decl_fields = self.checked.tables.tycon(*con).fields();
                 let fields = fields
                     .iter()
-                    .filter(|f| !decl_fields.get(f.index).ghost)
                     .map(|f| typed::FieldPat {
                         index: f.index,
                         pattern: self.rewrite_pattern(&f.pattern, targs),
@@ -4530,7 +4430,6 @@ impl Monomorphizer<'_> {
                                     .map(|f| DescField {
                                         name: f.name.clone(),
                                         ty: bool_desc,
-                                        ghost: false,
                                     })
                                     .collect(),
                                 prim,
@@ -4543,15 +4442,10 @@ impl Monomorphizer<'_> {
                             let described: Dense<FieldId, DescField> = fields
                                 .iter()
                                 .map(|f| {
-                                    let t = if f.ghost {
-                                        Ty::UNIT
-                                    } else {
-                                        substitute(&f.ty, args, None)
-                                    };
+                                    let t = substitute(&f.ty, args, None);
                                     DescField {
                                         name: f.name.clone(),
                                         ty: self.descriptor(&t),
-                                        ghost: f.ghost,
                                     }
                                 })
                                 .collect();
@@ -4579,7 +4473,6 @@ impl Monomorphizer<'_> {
                                     DescField {
                                         name: f.name.clone(),
                                         ty: self.descriptor(&t),
-                                        ghost: false,
                                     }
                                 });
                                 DescVariant {
@@ -5345,52 +5238,12 @@ fn base36(mut h: u64, digits: usize) -> String {
     out
 }
 
-fn pat_uses_ghost(tables: &Tables, pat: &typed::Pattern) -> bool {
-    match &pat.kind {
-        PatKind::Struct { con, fields } => fields.iter().any(|fp| {
-            (tables.tycon(*con).fields().get(fp.index).ghost
-                && !matches!(fp.pattern.kind, PatKind::Wild))
-                || pat_uses_ghost(tables, &fp.pattern)
-        }),
-        PatKind::Variant { fields, .. } => {
-            fields.iter().any(|fp| pat_uses_ghost(tables, &fp.pattern))
-        }
-        PatKind::Tuple(ps) | PatKind::Or(ps) => ps.iter().any(|p| pat_uses_ghost(tables, p)),
-        PatKind::Array { elems, .. } => elems.iter().any(|p| pat_uses_ghost(tables, p)),
-        PatKind::Bind { sub: Some(sub), .. } => pat_uses_ghost(tables, sub),
-        PatKind::Wild
-        | PatKind::Bind { sub: None, .. }
-        | PatKind::Int(..)
-        | PatKind::Float(_)
-        | PatKind::Number { .. }
-        | PatKind::Str(_)
-        | PatKind::Char(_)
-        | PatKind::Bool(_)
-        | PatKind::Unit
-        | PatKind::Error => false,
-    }
-}
-
-fn expr_is_proof_only(tables: &Tables, expr: &typed::Expr) -> bool {
+fn expr_is_proof_only(_tables: &Tables, expr: &typed::Expr) -> bool {
     let mut found = false;
-    typed::walk(expr, &mut |e| match &e.kind {
-        ExprKind::Forall(_) | ExprKind::Old(_) => found = true,
-        ExprKind::Field { base, index } => {
-            found |= match base.ty.kind() {
-                TyKind::Con(con, _) => tables.tycon(*con).fields().get(*index).ghost,
-                _ => false,
-            };
+    typed::walk(expr, &mut |e| {
+        if matches!(&e.kind, ExprKind::Forall(_) | ExprKind::Old(_)) {
+            found = true;
         }
-        ExprKind::Match { arms, .. } => {
-            found |= arms.iter().any(|arm| pat_uses_ghost(tables, &arm.pattern));
-        }
-        ExprKind::Block { stmts, .. } => {
-            found |= stmts
-                .iter()
-                .filter_map(typed::Stmt::as_let)
-                .any(|(pat, _)| pat_uses_ghost(tables, pat));
-        }
-        _ => {}
     });
     found
 }

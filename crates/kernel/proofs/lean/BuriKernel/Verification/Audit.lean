@@ -334,26 +334,6 @@ to verify that every exported theorem depends only on Lean's standard axioms
 #print axioms BuriKernel.Verification.PureLoader.reader_take_span_in_bounds
 #print axioms BuriKernel.Verification.PureLoader.encode_arm64_branch26_rel_sound
 
--- Verifier TCB core scalar, interval, comparison, and cycle-checking kernel (P0-33 & P0-34)
-#print axioms BuriKernel.Verification.VerifyCore.int_prim_range_exact
-#print axioms BuriKernel.Verification.VerifyCore.int_fits_prim_iff_in_range
-#print axioms BuriKernel.Verification.VerifyCore.interval_fits_prim_sound
-#print axioms BuriKernel.Verification.VerifyCore.normalize_cmp_fact_float_none
-#print axioms BuriKernel.Verification.VerifyCore.normalize_cmp_fact_int_sound
-#print axioms BuriKernel.Verification.VerifyCore.interval_add_lo_sound
-#print axioms BuriKernel.Verification.VerifyCore.interval_add_hi_sound
-#print axioms BuriKernel.Verification.VerifyCore.interval_sub_lo_sound
-#print axioms BuriKernel.Verification.VerifyCore.interval_sub_hi_sound
-#print axioms BuriKernel.Verification.VerifyCore.interval_mul_nonneg_const_lo_sound
-#print axioms BuriKernel.Verification.VerifyCore.interval_mul_nonneg_const_hi_sound
-#print axioms BuriKernel.Verification.VerifyCore.interval_mul_nonneg_hi_sound
-#print axioms BuriKernel.Verification.VerifyCore.interval_is_contradictory_sound
-#print axioms BuriKernel.Verification.VerifyCore.mutual_cycle_requires_decreases
-#print axioms BuriKernel.Verification.VerifyCore.cycle_requires_measure
-#print axioms BuriKernel.Verification.VerifyCore.scc_requires_tracking_sound
-#print axioms BuriKernel.Verification.VerifyCore.verify_scc_order_sound
-#print axioms BuriKernel.Verification.VerifyCore.verify_scc_cycle_same_scc
-
 -- LLVM counted-loop bounds-check and overflow elimination kernel (P0-35)
 #print axioms BuriKernel.Verification.LoopBounds.fits_i64_range_sound
 #print axioms BuriKernel.Verification.LoopBounds.is_safe_i64_divisor_sound
@@ -423,42 +403,3 @@ to verify that every exported theorem depends only on Lean's standard axioms
 #print axioms BuriKernel.Verification.PureMemory.arena_block_len_checked_sound
 #print axioms BuriKernel.Verification.PureMemory.arena_handle_roundtrip
 
--- Verifier onCrash durability lattice & discharge kernel
-#print axioms BuriKernel.Verification.VerifyCore.crash_state_is_clean_iff
-#print axioms BuriKernel.Verification.VerifyCore.crash_join_unknown_dirty_sound
-#print axioms BuriKernel.Verification.VerifyCore.crash_short_circuit_unknown_dirty_sound
-#print axioms BuriKernel.Verification.VerifyCore.crash_sync_discharges_path_sound
-#print axioms BuriKernel.Verification.VerifyCore.crash_return_durable_ok_sound
-#print axioms BuriKernel.Verification.VerifyCore.crash_summary_may_dirty_unknown_sound
-
--- Verifier bounded-path, counterexample-validation, and Equal-congruence kernel
-#print axioms BuriKernel.Verification.VerifyCore.bounded_paths_push_truncates_iff
-#print axioms BuriKernel.Verification.VerifyCore.bounded_paths_merge_truncated_sound
-#print axioms BuriKernel.Verification.VerifyCore.bounded_paths_is_complete_iff
-#print axioms BuriKernel.Verification.VerifyCore.counterexample_is_valid_sound
-#print axioms BuriKernel.Verification.VerifyCore.equal_allows_field_congruence_sound
-#print axioms BuriKernel.Verification.VerifyCore.span_elision_safe_sound
-
--- Verifier onCrash flag lattice, contract/unfold/cycle gates, and structural-eq/trap-free gates
-#print axioms BuriKernel.Verification.VerifyCore.crash_mark_dirty_clears_pending_sync
-#print axioms BuriKernel.Verification.VerifyCore.crash_join_flags_monotone
-#print axioms BuriKernel.Verification.VerifyCore.crash_lambda_taints_closure_sound
-#print axioms BuriKernel.Verification.VerifyCore.crash_call_marks_unknown_dirty_sound
-#print axioms BuriKernel.Verification.VerifyCore.crash_summary_err_is_dirty_sound
-#print axioms BuriKernel.Verification.VerifyCore.crash_write_atomic_records_pending_sync_sound
-#print axioms BuriKernel.Verification.VerifyCore.can_unfold_pure_callee_sound
-#print axioms BuriKernel.Verification.VerifyCore.can_assume_callee_ensures_sound
-#print axioms BuriKernel.Verification.VerifyCore.can_assume_callee_transitions_sound
-#print axioms BuriKernel.Verification.VerifyCore.scc_member_is_unmeasured_sound
-#print axioms BuriKernel.Verification.VerifyCore.contract_edge_is_unverified_sound
-#print axioms BuriKernel.Verification.VerifyCore.struct_has_structural_eq_sound
-#print axioms BuriKernel.Verification.VerifyCore.call_trait_is_trap_free_sound
-
--- Core IR operational semantics & VC certificate checker kernel (Option 2A)
-#print axioms BuriKernel.Verification.VerifyVc.vc_fact_holds_from_sound
-#print axioms BuriKernel.Verification.VerifyVc.vc_check_div_safe_sound
-#print axioms BuriKernel.Verification.VerifyVc.vc_check_arith_no_overflow_sound
-#print axioms BuriKernel.Verification.VerifyVc.vc_check_bounds_safe_sound
-#print axioms BuriKernel.Verification.VerifyVc.vc_check_neg_no_overflow_sound
-#print axioms BuriKernel.Verification.VerifyVc.vc_step_op_sound
-#print axioms BuriKernel.Verification.VerifyVc.vc_check_program_sound

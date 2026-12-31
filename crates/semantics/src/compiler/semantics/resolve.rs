@@ -1542,7 +1542,6 @@ impl<'a> Checker<'a> {
                     intrinsic: d.body.is_none(),
                     has_contracts: d.contracts != flat::NONE,
                     has_requires: false,
-                    is_lemma: d.is_lemma,
                 });
                 self.declare(module, d.name, Sym::Fn(id), d.exported);
             }
@@ -2134,7 +2133,6 @@ impl<'a> Checker<'a> {
                                         name: t.name(f.name).to_string(),
                                         ty: self.elaborate(id, &generics, f.ty),
                                         exported: f.exported,
-                                        ghost: f.ghost,
                                         span: f.span,
                                     })
                                     .collect(),
@@ -2149,7 +2147,6 @@ impl<'a> Checker<'a> {
                                         name: i.to_string(),
                                         ty: self.elaborate(id, &generics, f.ty),
                                         exported: f.exported,
-                                        ghost: false,
                                         span: f.span,
                                     })
                                     .collect(),
@@ -2188,7 +2185,6 @@ impl<'a> Checker<'a> {
                                                 name: i.to_string(),
                                                 ty: self.elaborate(id, &generics, *ty),
                                                 exported: d.exported,
-                                                ghost: false,
                                                 span: t.type_span(*ty),
                                             })
                                             .collect(),
@@ -2203,7 +2199,6 @@ impl<'a> Checker<'a> {
                                                 name: t.name(f.name).to_string(),
                                                 ty: self.elaborate(id, &generics, f.ty),
                                                 exported: d.exported,
-                                                ghost: false,
                                                 span: f.span,
                                             })
                                             .collect(),
@@ -3753,7 +3748,6 @@ impl<'a> Checker<'a> {
                 intrinsic: method.body.is_none(),
                 has_contracts: method.contracts != flat::NONE,
                 has_requires: false,
-                is_lemma: false,
             });
             self.pending_ctx_rules.push(PendingCtxRule::Method(fid));
             // A method supplied twice is reported by `register_method` below,
@@ -3986,7 +3980,6 @@ impl<'a> Checker<'a> {
                 intrinsic: method.body.is_none(),
                 has_contracts: method.contracts != flat::NONE,
                 has_requires: false,
-                is_lemma: false,
             });
             self.pending_ctx_rules.push(PendingCtxRule::Method(fid));
             match target {
@@ -4134,8 +4127,7 @@ impl<'a> Checker<'a> {
         {
             let tname = self.tables.trait_(tr).name.as_str();
             let tycon = self.tables.tycon(con);
-            let has_ghost = tycon.fields().iter().any(|f| f.ghost);
-            if (tycon.has_invariant || has_ghost) && !INVARIANT_SAFE_DERIVES.contains(&tname) {
+            if tycon.has_invariant && !INVARIANT_SAFE_DERIVES.contains(&tname) {
                 self.report_invariant_derive(tr, con, span);
                 return;
             }
@@ -4160,7 +4152,6 @@ impl<'a> Checker<'a> {
             let failing = match &self.tables.tycon(con).def {
                 TyDef::Struct { fields, .. } => fields
                     .iter()
-                    .filter(|f| !f.ghost)
                     .find(|f| fails(&f.ty))
                     .map(|f| (f.name.clone(), f.ty)),
                 TyDef::Enum { variants } => variants.iter().find_map(|v| {
@@ -4239,7 +4230,7 @@ impl<'a> Checker<'a> {
         let c = self.tables.tycon(con).name.clone();
         let fix = if t == "FromJson" {
             format!(
-                "decode into a plain struct without an `invariant` or `ghost` fields and construct `{c}` from it so `{c}`'s `invariant` is checked"
+                "decode into a plain struct without an `invariant` and construct `{c}` from it so `{c}`'s `invariant` is checked"
             )
         } else {
             format!(
