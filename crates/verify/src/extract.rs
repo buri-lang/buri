@@ -660,10 +660,24 @@ impl<'a> FnVerifier<'a> {
         }
     }
 
-    /// Return the checked body of `fid` when it is a pure (or allocator-only),
-    /// non-stdlib-collection function that can be unfolded one step, recording
-    /// `fid` in `unfolded_fns` so modular cache entries track its body.
-    fn unfoldable_pure_body(&mut self, fid: FnId) -> Option<&'a typed::Body> {
+    /// Single choke point for unfolding a pure callee's body one step.
+    /// Enforces depth bound, `can_unfold_pure_callee`, arity + `term_in_ty_range`
+    /// on all arguments, callee `requires`, `unfolded_fns` tracking, and
+    /// `unfold_depth` scoping.
+    fn with_unfolded_pure_body<P, R>(
+        &mut self,
+        fid: FnId,
+        args: &[Term],
+        max_depth: u8,
+        ps: P,
+        f: impl FnOnce(&mut Self, &'a Expr, HashMap<LocalId, Term>, P) -> R,
+    ) -> Option<R>
+    where
+        P: std::ops::Deref<Target = PathState>,
+    {
+        if self.unfold_depth >= max_depth {
+            return None;
+        }
         let info = self.checked.tables.fn_info(fid);
         let stdlib_mods = [
             self.checked.set_module,
@@ -680,8 +694,74 @@ impl<'a> FnVerifier<'a> {
             return None;
         }
         let body = self.checked.bodies.get(&fid).map(|v| &**v)?;
+        let args_ok = (args.len() == body.params.len())
+            & info
+                .params
+                .iter()
+                .zip(args.iter())
+                .all(|(p, at)| self.term_in_ty_range(&p.ty, at, &ps));
+        if !args_ok || !self.prove_callee_requires_terms(fid, args, &ps) {
+            return None;
+        }
         self.unfolded_fns.insert(fid);
-        Some(body)
+        let mut bsub = HashMap::new();
+        for (p, at) in body.params.iter().zip(args.iter()) {
+            bsub.insert(*p, at.clone());
+        }
+        let saved_depth = self.unfold_depth;
+        self.unfold_depth = self.unfold_depth.saturating_add(1);
+        let out = f(self, &body.expr, bsub, ps);
+        self.unfold_depth = saved_depth;
+        Some(out)
+    }
+
+    /// Single choke point for asserting `Field(con, fid)(struct_val) == field_val`.
+    /// Guards the equality on `term_in_ty_range` whenever the field is `ghost` or
+    /// `require_in_range` is set (pure/spec evaluation where arithmetic traps are
+    /// not checked before construction), preventing out-of-range arithmetic from
+    /// contradicting `Field` integer bounds.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "single field-equality choke point takes struct/field metadata explicitly"
+    )]
+    fn assume_field_eq(
+        &mut self,
+        con: TyConId,
+        fid: FieldId,
+        struct_val: &Term,
+        field_ty: &Ty,
+        field_val: &Term,
+        require_in_range: bool,
+        ps: &mut PathState,
+    ) {
+        let is_ghost = self.checked.tables.tycon(con).fields().get(fid).ghost;
+        if !(is_ghost | require_in_range) || self.term_in_ty_range(field_ty, field_val, ps) {
+            let proj = self.app(AppKey::Field(con, fid), vec![struct_val.clone()]);
+            self.assume_eq_propagating(&proj, field_val, ps);
+        }
+    }
+
+    fn build_struct_lit_term(
+        &mut self,
+        con: TyConId,
+        field_tys_and_terms: &[(Ty, Term)],
+        require_in_range: bool,
+        ps: &mut PathState,
+    ) -> Term {
+        let fterms: Vec<Term> = field_tys_and_terms.iter().map(|(_, t)| t.clone()).collect();
+        let val = self.app(AppKey::StructCtor(con), fterms);
+        for (i, (fty, ft)) in field_tys_and_terms.iter().enumerate() {
+            self.assume_field_eq(
+                con,
+                FieldId::declared(i),
+                &val,
+                fty,
+                ft,
+                require_in_range,
+                ps,
+            );
+        }
+        val
     }
 
     fn term_in_ty_range(&self, ty: &Ty, t: &Term, ps: &PathState) -> bool {
@@ -707,7 +787,7 @@ impl<'a> FnVerifier<'a> {
         }
     }
 
-    fn prove_struct_invariants(&mut self, con: TyConId, val: &Term, ps: &mut PathState) -> bool {
+    fn prove_struct_invariants(&mut self, con: TyConId, val: &Term, ps: &PathState) -> bool {
         let Some(invs) = self.checked.struct_invariants.get(&con).cloned() else {
             return true;
         };
@@ -793,12 +873,7 @@ impl<'a> FnVerifier<'a> {
     /// Unfold one step of a pure function call `call_term == fid(args)` when
     /// the active branch of `fid`'s body is uniquely decided in `ps` and all
     /// callee `requires` clauses are established.
-    fn prove_callee_requires_terms(
-        &mut self,
-        fid: FnId,
-        args: &[Term],
-        ps: &mut PathState,
-    ) -> bool {
+    fn prove_callee_requires_terms(&mut self, fid: FnId, args: &[Term], ps: &PathState) -> bool {
         let Some(fc) = self.checked.fn_contracts.get(&fid).cloned() else {
             return true;
         };
@@ -825,164 +900,11 @@ impl<'a> FnVerifier<'a> {
         let Some((fid, args)) = self.pure_calls.get(call_term).cloned() else {
             return;
         };
-        let Some(body) = self.unfoldable_pure_body(fid) else {
-            return;
-        };
-        let fn_info = self.checked.tables.fn_info(fid);
-        if !fn_info
-            .params
-            .iter()
-            .zip(args.iter())
-            .all(|(p, at)| self.term_in_ty_range(&p.ty, at, ps))
-        {
-            return;
-        }
-        if !self.prove_callee_requires_terms(fid, &args, ps) {
-            return;
-        }
-        self.unfolded_fns.insert(fid);
-        let body_params = body.params.clone();
-        let body_expr = body.expr.clone();
-        let mut sub = HashMap::new();
-        for (p, at) in body_params.iter().zip(args.iter()) {
-            sub.insert(*p, at.clone());
-        }
-        self.unfold_depth = self.unfold_depth.saturating_add(1);
-        let rhs = self.eval_decided_body(&body_expr, call_term, &mut sub, ps);
-        self.unfold_depth = self.unfold_depth.saturating_sub(1);
-        if let Some(rhs_t) = rhs {
-            self.assume_eq_propagating(call_term, &rhs_t, ps);
-        }
-    }
-
-    /// Follow only branches that are already uniquely decided in `ps` to obtain
-    /// a symbolic term for a pure function's body.
-    fn eval_decided_body(
-        &mut self,
-        expr: &Expr,
-        call_term: &Term,
-        subst: &mut HashMap<LocalId, Term>,
-        ps: &mut PathState,
-    ) -> Option<Term> {
-        match &expr.kind {
-            ExprKind::Block { stmts, tail } => {
-                for s in stmts {
-                    match s {
-                        Stmt::Let { pattern, value, .. } => {
-                            let vt = self.expr_to_term(value, subst, ps)?;
-                            self.assume_pattern(pattern, &vt, subst, ps);
-                        }
-                        Stmt::Expr(_) => return None,
-                    }
-                }
-                let t = tail.as_deref()?;
-                self.eval_decided_body(t, call_term, subst, ps)
+        self.with_unfolded_pure_body(fid, &args, 2, ps, |this, body_expr, sub, ps| {
+            if let Some(rhs_t) = this.expr_to_term(body_expr, &sub, ps) {
+                this.assume_eq_propagating(call_term, &rhs_t, ps);
             }
-            ExprKind::If { cond, then, else_ } => {
-                if self.prove_bool_expr(cond, subst, ps) {
-                    self.eval_decided_body(then, call_term, subst, ps)
-                } else if self.prove_negated_bool_expr(cond, subst, ps) {
-                    self.eval_decided_body(else_, call_term, subst, ps)
-                } else {
-                    None
-                }
-            }
-            ExprKind::Match { scrutinee, arms } => {
-                let scrut_t = self.expr_to_term(scrutinee, subst, ps)?;
-                let mut matched: Option<(&typed::Arm, HashMap<LocalId, Term>, PathState)> = None;
-                for arm in arms {
-                    let mut arm_ps = ps.clone();
-                    let mut arm_sub = subst.clone();
-                    self.assume_pattern(&arm.pattern, &scrut_t, &mut arm_sub, &mut arm_ps);
-                    if let Some(g) = &arm.guard {
-                        self.assume_bool(g, true, &arm_sub, &mut arm_ps);
-                    }
-                    if arm_ps.state.is_unreachable() {
-                        continue;
-                    }
-                    if matched.is_some() {
-                        // More than one arm is reachable: not uniquely decided.
-                        return None;
-                    }
-                    matched = Some((arm, arm_sub, arm_ps));
-                }
-                let (arm, mut arm_sub, arm_ps) = matched?;
-                *ps = arm_ps;
-                self.eval_decided_body(&arm.body, call_term, &mut arm_sub, ps)
-            }
-            ExprKind::StructLit { con, fields, .. } => {
-                let mut fterms = Vec::with_capacity(fields.len());
-                for f in fields {
-                    fterms.push(self.expr_to_term(f, subst, ps)?);
-                }
-                let val = self.app(AppKey::StructCtor(*con), fterms.clone());
-                for (i, (f, ft)) in fields.iter().zip(fterms.iter()).enumerate() {
-                    if self.term_in_ty_range(&f.ty, ft, ps) {
-                        let fid = FieldId::declared(i);
-                        let proj_val = self.app(AppKey::Field(*con, fid), vec![val.clone()]);
-                        self.assume_eq_propagating(&proj_val, ft, ps);
-                        let proj_call = self.app(AppKey::Field(*con, fid), vec![call_term.clone()]);
-                        self.assume_eq_propagating(&proj_call, ft, ps);
-                    }
-                }
-                if !self.prove_struct_invariants(*con, &val, ps) {
-                    return None;
-                }
-                Some(val)
-            }
-            ExprKind::EnumLit {
-                con, variant, args, ..
-            } => {
-                let mut targs = Vec::with_capacity(args.len());
-                for a in args {
-                    targs.push(self.expr_to_term(a, subst, ps)?);
-                }
-                let val = self.app(
-                    AppKey::EnumVariant(*con, variant.index() as u32),
-                    targs.clone(),
-                );
-                self.assume_enum_ctor(*con, *variant, &val, &targs, ps);
-                self.assume_enum_ctor(*con, *variant, call_term, &targs, ps);
-                Some(val)
-            }
-            ExprKind::Int(..)
-            | ExprKind::Float(_)
-            | ExprKind::Str(_)
-            | ExprKind::Char(_)
-            | ExprKind::Bool(_)
-            | ExprKind::Unit
-            | ExprKind::Local(_)
-            | ExprKind::Const(_)
-            | ExprKind::FnRef(_)
-            | ExprKind::FuncRef(_)
-            | ExprKind::CallValue { .. }
-            | ExprKind::CallFn { .. }
-            | ExprKind::CallFunc { .. }
-            | ExprKind::CallTrait { .. }
-            | ExprKind::StructUpdate { .. }
-            | ExprKind::Tuple(_)
-            | ExprKind::Array { .. }
-            | ExprKind::Field { .. }
-            | ExprKind::TupleIndex { .. }
-            | ExprKind::Index { .. }
-            | ExprKind::Lambda { .. }
-            | ExprKind::And { .. }
-            | ExprKind::Or { .. }
-            | ExprKind::Try { .. }
-            | ExprKind::Forall(_)
-            | ExprKind::Old(_)
-            | ExprKind::Loop { .. }
-            | ExprKind::Continue { .. }
-            | ExprKind::Closure { .. }
-            | ExprKind::Prim { .. }
-            | ExprKind::Unary { .. }
-            | ExprKind::Template { .. }
-            | ExprKind::CtxLit { .. }
-            | ExprKind::CtxGet { .. }
-            | ExprKind::CtxCall { .. }
-            | ExprKind::Intrinsic { .. }
-            | ExprKind::Error => self.expr_to_term(expr, subst, ps),
-        }
+        });
     }
 
     fn is_len_fn(&self, fid: FnId) -> bool {
@@ -1760,26 +1682,69 @@ impl<'a> FnVerifier<'a> {
             ExprKind::Char(c) => Some(self.app(AppKey::CharLit(*c), vec![])),
             ExprKind::Unit => Some(self.app(AppKey::UnitLit, vec![])),
             ExprKind::Local(l) => subst.get(l).cloned(),
-            ExprKind::Block { stmts, tail } if stmts.is_empty() => tail
-                .as_deref()
-                .and_then(|t| self.expr_to_term(t, subst, ps)),
+            ExprKind::Block { stmts, tail } => {
+                if stmts.is_empty() {
+                    return tail
+                        .as_deref()
+                        .and_then(|t| self.expr_to_term(t, subst, ps));
+                }
+                let mut block_sub = subst.clone();
+                for s in stmts {
+                    match s {
+                        Stmt::Let { pattern, value, .. } => {
+                            let vt = self.expr_to_term(value, &block_sub, ps)?;
+                            self.assume_pattern(pattern, &vt, &mut block_sub, ps);
+                        }
+                        Stmt::Expr(_) => return None,
+                    }
+                }
+                tail.as_deref()
+                    .and_then(|t| self.expr_to_term(t, &block_sub, ps))
+            }
+            ExprKind::If { cond, then, else_ } => {
+                let saved_failure = self.last_failure.take();
+                let res = if self.prove_bool_expr(cond, subst, ps) {
+                    self.expr_to_term(then, subst, ps)
+                } else if self.prove_negated_bool_expr(cond, subst, ps) {
+                    self.expr_to_term(else_, subst, ps)
+                } else {
+                    None
+                };
+                self.last_failure = saved_failure;
+                res
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                let scrut_t = self.expr_to_term(scrutinee, subst, ps)?;
+                let mut matched: Option<(&typed::Arm, HashMap<LocalId, Term>, PathState)> = None;
+                for arm in arms {
+                    let mut arm_ps = ps.clone();
+                    let mut arm_sub = subst.clone();
+                    self.assume_pattern(&arm.pattern, &scrut_t, &mut arm_sub, &mut arm_ps);
+                    if let Some(g) = &arm.guard {
+                        self.assume_bool(g, true, &arm_sub, &mut arm_ps);
+                    }
+                    if arm_ps.state.is_unreachable() {
+                        continue;
+                    }
+                    if matched.is_some() {
+                        return None;
+                    }
+                    matched = Some((arm, arm_sub, arm_ps));
+                }
+                let (arm, arm_sub, arm_ps) = matched?;
+                *ps = arm_ps;
+                self.expr_to_term(&arm.body, &arm_sub, ps)
+            }
             ExprKind::Old(inner) => {
                 let os = self.old_subst.clone()?;
                 self.expr_to_term(inner, &os, ps)
             }
             ExprKind::StructLit { con, fields, .. } => {
-                let mut fterms = Vec::with_capacity(fields.len());
+                let mut field_pairs = Vec::with_capacity(fields.len());
                 for f in fields {
-                    fterms.push(self.expr_to_term(f, subst, ps)?);
+                    field_pairs.push((f.ty, self.expr_to_term(f, subst, ps)?));
                 }
-                let val = self.app(AppKey::StructCtor(*con), fterms.clone());
-                for (i, (f, ft)) in fields.iter().zip(fterms.iter()).enumerate() {
-                    if self.term_in_ty_range(&f.ty, ft, ps) {
-                        let proj =
-                            self.app(AppKey::Field(*con, FieldId::declared(i)), vec![val.clone()]);
-                        self.assume_eq_propagating(&proj, ft, ps);
-                    }
-                }
+                let val = self.build_struct_lit_term(*con, &field_pairs, true, ps);
                 if !self.prove_struct_invariants(*con, &val, ps) {
                     return None;
                 }
@@ -1983,9 +1948,6 @@ impl<'a> FnVerifier<'a> {
             | ExprKind::CallFunc { .. }
             | ExprKind::CallTrait { .. }
             | ExprKind::StructUpdate { .. }
-            | ExprKind::Block { .. }
-            | ExprKind::If { .. }
-            | ExprKind::Match { .. }
             | ExprKind::Lambda { .. }
             | ExprKind::And { .. }
             | ExprKind::Or { .. }
@@ -2354,29 +2316,15 @@ impl<'a> FnVerifier<'a> {
                     // Also unfold one step of a pure boolean predicate so its
                     // defining `match`/`if` clauses become available when
                     // branch conditions are decided later.
-                    if self.unfold_depth < 1 {
-                        if let Some(body) = self.unfoldable_pure_body(func.id) {
-                            let fn_info = self.checked.tables.fn_info(func.id);
-                            let args_in_range = fn_info
-                                .params
-                                .iter()
-                                .zip(targs.iter())
-                                .all(|(p, at)| self.term_in_ty_range(&p.ty, at, ps));
-                            if args_in_range
-                                && self.prove_callee_requires_terms(func.id, &targs, ps)
-                            {
-                                let body_params = body.params.clone();
-                                let body_expr = body.expr.clone();
-                                let mut bsub = HashMap::new();
-                                for (p, at) in body_params.iter().zip(targs.iter()) {
-                                    bsub.insert(*p, at.clone());
-                                }
-                                self.unfold_depth = self.unfold_depth.saturating_add(1);
-                                self.assume_bool(&body_expr, truth, &bsub, ps);
-                                self.unfold_depth = self.unfold_depth.saturating_sub(1);
-                            }
-                        }
-                    }
+                    self.with_unfolded_pure_body(
+                        func.id,
+                        &targs,
+                        1,
+                        &mut *ps,
+                        |this, body_expr, bsub, ps| {
+                            this.assume_bool(body_expr, truth, &bsub, ps);
+                        },
+                    );
                     self.trigger_conds(ps);
                 }
                 true
@@ -3105,7 +3053,7 @@ impl<'a> FnVerifier<'a> {
         &mut self,
         expr: &Expr,
         subst: &HashMap<LocalId, Term>,
-        ps: &mut PathState,
+        ps: &PathState,
     ) -> bool {
         self.last_failure = None;
         let mut scratch = ps.clone();
@@ -3552,22 +3500,16 @@ impl<'a> FnVerifier<'a> {
                     }
                     // Try unfolding the predicate itself one step (e.g. `canvasValid`,
                     // `containsShape`).
-                    if let Some(body) = self.unfoldable_pure_body(func.id) {
-                        if (arg_terms.len() == body.params.len())
-                            & self.prove_callee_requires_terms(func.id, &arg_terms, ps)
-                        {
-                            self.unfolded_fns.insert(func.id);
-                            let body_params = body.params.clone();
-                            let body_expr = body.expr.clone();
-                            let mut bsub = HashMap::new();
-                            for (p, at) in body_params.iter().zip(arg_terms.iter()) {
-                                bsub.insert(*p, at.clone());
-                            }
-                            self.unfold_depth = self.unfold_depth.saturating_add(1);
-                            let ok = self.prove_bool_expr_d(&body_expr, &bsub, ps, split_depth);
-                            self.unfold_depth = self.unfold_depth.saturating_sub(1);
-                            return ok;
-                        }
+                    if let Some(ok) = self.with_unfolded_pure_body(
+                        func.id,
+                        &arg_terms,
+                        2,
+                        ps,
+                        |this, body_expr, bsub, ps| {
+                            this.prove_bool_expr_d(body_expr, &bsub, ps, split_depth)
+                        },
+                    ) {
+                        return ok;
                     }
                 }
                 false
@@ -3726,7 +3668,7 @@ impl<'a> FnVerifier<'a> {
         &mut self,
         expr: &Expr,
         subst: &HashMap<LocalId, Term>,
-        ps: &mut PathState,
+        ps: &PathState,
     ) -> bool {
         let mut scratch = ps.clone();
         self.prove_negated_bool_expr_d(expr, subst, &mut scratch, MAX_SPLIT_DEPTH)
@@ -3946,6 +3888,16 @@ impl<'a> FnVerifier<'a> {
         &mut self,
         expr: &Expr,
         subst: &HashMap<LocalId, Term>,
+        ps: &PathState,
+    ) -> bool {
+        let mut scratch = ps.clone();
+        self.expr_is_trap_free_inner(expr, subst, &mut scratch)
+    }
+
+    fn expr_is_trap_free_inner(
+        &mut self,
+        expr: &Expr,
+        subst: &HashMap<LocalId, Term>,
         ps: &mut PathState,
     ) -> bool {
         match &expr.kind {
@@ -3964,17 +3916,17 @@ impl<'a> FnVerifier<'a> {
             | ExprKind::Forall(_)
             | ExprKind::Error => true,
             ExprKind::Old(inner) => match self.old_subst.clone() {
-                Some(os) => self.expr_is_trap_free(inner, &os, ps),
+                Some(os) => self.expr_is_trap_free_inner(inner, &os, ps),
                 None => false,
             },
             ExprKind::Block { stmts, tail } => {
                 stmts.is_empty()
                     & tail
                         .as_deref()
-                        .is_none_or(|t| self.expr_is_trap_free(t, subst, ps))
+                        .is_none_or(|t| self.expr_is_trap_free_inner(t, subst, ps))
             }
             ExprKind::Unary { op, prim, arg } => {
-                let sub_ok = self.expr_is_trap_free(arg, subst, ps);
+                let sub_ok = self.expr_is_trap_free_inner(arg, subst, ps);
                 let is_neg = (*op == typed::UnaryOp::Neg) & prim.prim().is_integer();
                 if !(sub_ok & is_neg) {
                     return sub_ok;
@@ -3984,11 +3936,11 @@ impl<'a> FnVerifier<'a> {
             }
             ExprKind::Field { base: arg, .. }
             | ExprKind::TupleIndex { base: arg, .. }
-            | ExprKind::CtxGet { base: arg, .. } => self.expr_is_trap_free(arg, subst, ps),
+            | ExprKind::CtxGet { base: arg, .. } => self.expr_is_trap_free_inner(arg, subst, ps),
             ExprKind::Prim { op, prim, args } => {
                 let [lhs, rhs] = &**args;
-                let sub_ok =
-                    self.expr_is_trap_free(lhs, subst, ps) & self.expr_is_trap_free(rhs, subst, ps);
+                let sub_ok = self.expr_is_trap_free_inner(lhs, subst, ps)
+                    & self.expr_is_trap_free_inner(rhs, subst, ps);
                 let is_arith =
                     prim.is_integer() & matches!(op, PrimOp::Add | PrimOp::Sub | PrimOp::Mul);
                 if sub_ok & is_arith {
@@ -4018,37 +3970,37 @@ impl<'a> FnVerifier<'a> {
                 }
             }
             ExprKind::And { lhs, rhs } => {
-                let lhs_ok = self.expr_is_trap_free(lhs, subst, ps);
+                let lhs_ok = self.expr_is_trap_free_inner(lhs, subst, ps);
                 let mut rhs_ps = ps.clone();
                 self.assume_bool(lhs, true, subst, &mut rhs_ps);
-                let rhs_ok =
-                    rhs_ps.state.is_unreachable() | self.expr_is_trap_free(rhs, subst, &mut rhs_ps);
+                let rhs_ok = rhs_ps.state.is_unreachable()
+                    | self.expr_is_trap_free_inner(rhs, subst, &mut rhs_ps);
                 lhs_ok & rhs_ok
             }
             ExprKind::Or { lhs, rhs } => {
-                let lhs_ok = self.expr_is_trap_free(lhs, subst, ps);
+                let lhs_ok = self.expr_is_trap_free_inner(lhs, subst, ps);
                 let mut rhs_ps = ps.clone();
                 self.assume_bool(lhs, false, subst, &mut rhs_ps);
-                let rhs_ok =
-                    rhs_ps.state.is_unreachable() | self.expr_is_trap_free(rhs, subst, &mut rhs_ps);
+                let rhs_ok = rhs_ps.state.is_unreachable()
+                    | self.expr_is_trap_free_inner(rhs, subst, &mut rhs_ps);
                 lhs_ok & rhs_ok
             }
             ExprKind::If { cond, then, else_ } => {
-                let c_ok = self.expr_is_trap_free(cond, subst, ps);
+                let c_ok = self.expr_is_trap_free_inner(cond, subst, ps);
                 let mut t_ps = ps.clone();
                 self.assume_bool(cond, true, subst, &mut t_ps);
-                let t_ok =
-                    t_ps.state.is_unreachable() | self.expr_is_trap_free(then, subst, &mut t_ps);
+                let t_ok = t_ps.state.is_unreachable()
+                    | self.expr_is_trap_free_inner(then, subst, &mut t_ps);
                 let mut e_ps = ps.clone();
                 self.assume_bool(cond, false, subst, &mut e_ps);
-                let e_ok =
-                    e_ps.state.is_unreachable() | self.expr_is_trap_free(else_, subst, &mut e_ps);
+                let e_ok = e_ps.state.is_unreachable()
+                    | self.expr_is_trap_free_inner(else_, subst, &mut e_ps);
                 c_ok & t_ok & e_ok
             }
             ExprKind::CallFn { func, args } => {
-                let args_ok = args
-                    .iter()
-                    .fold(true, |acc, a| acc & self.expr_is_trap_free(a, subst, ps));
+                let args_ok = args.iter().fold(true, |acc, a| {
+                    acc & self.expr_is_trap_free_inner(a, subst, ps)
+                });
                 if !args_ok {
                     return false;
                 }
@@ -4067,66 +4019,54 @@ impl<'a> FnVerifier<'a> {
                 if self.is_trap_free_builtin(func.id) {
                     return true;
                 }
-                let Some(body) = (self.unfold_depth < 2)
-                    .then(|| self.unfoldable_pure_body(func.id))
-                    .flatten()
-                else {
-                    return false;
-                };
-                let body_params = body.params.clone();
-                let body_expr = body.expr.clone();
                 let arg_terms: Vec<Term> = args
                     .iter()
                     .filter_map(|a| self.expr_to_term(a, subst, ps))
                     .collect();
-                if (arg_terms.len() != body_params.len())
-                    | !self.prove_callee_requires_terms(func.id, &arg_terms, ps)
-                {
-                    return false;
-                }
-                let mut bsub = HashMap::new();
-                for (p, at) in body_params.iter().zip(arg_terms.iter()) {
-                    bsub.insert(*p, at.clone());
-                }
-                self.unfold_depth = self.unfold_depth.saturating_add(1);
-                let ok = self.expr_is_trap_free(&body_expr, &bsub, ps);
-                self.unfold_depth = self.unfold_depth.saturating_sub(1);
-                ok
+                self.with_unfolded_pure_body(
+                    func.id,
+                    &arg_terms,
+                    2,
+                    ps,
+                    |this, body_expr, bsub, ps| this.expr_is_trap_free_inner(body_expr, &bsub, ps),
+                )
+                .unwrap_or(false)
             }
             ExprKind::StructLit { fields: args, .. }
             | ExprKind::EnumLit { args, .. }
             | ExprKind::Tuple(args)
-            | ExprKind::Array { elems: args, .. } => args
-                .iter()
-                .fold(true, |acc, a| acc & self.expr_is_trap_free(a, subst, ps)),
+            | ExprKind::Array { elems: args, .. } => args.iter().fold(true, |acc, a| {
+                acc & self.expr_is_trap_free_inner(a, subst, ps)
+            }),
             ExprKind::StructUpdate { base, updates, .. } => {
-                let base_ok = self.expr_is_trap_free(base, subst, ps);
+                let base_ok = self.expr_is_trap_free_inner(base, subst, ps);
                 updates.iter().fold(base_ok, |acc, (_, e)| {
-                    acc & self.expr_is_trap_free(e, subst, ps)
+                    acc & self.expr_is_trap_free_inner(e, subst, ps)
                 })
             }
             ExprKind::Index { base, index, .. } => {
-                self.expr_is_trap_free(base, subst, ps) & self.expr_is_trap_free(index, subst, ps)
+                self.expr_is_trap_free_inner(base, subst, ps)
+                    & self.expr_is_trap_free_inner(index, subst, ps)
             }
             ExprKind::Match { scrutinee, arms } => {
-                let s_ok = self.expr_is_trap_free(scrutinee, subst, ps);
+                let s_ok = self.expr_is_trap_free_inner(scrutinee, subst, ps);
                 arms.iter().fold(s_ok, |acc, arm| {
                     let g_ok = arm
                         .guard
                         .as_ref()
-                        .is_none_or(|g| self.expr_is_trap_free(g, subst, ps));
-                    acc & g_ok & self.expr_is_trap_free(&arm.body, subst, ps)
+                        .is_none_or(|g| self.expr_is_trap_free_inner(g, subst, ps));
+                    acc & g_ok & self.expr_is_trap_free_inner(&arm.body, subst, ps)
                 })
             }
             ExprKind::Template { parts } => parts.iter().fold(true, |acc, p| {
                 acc & match p {
                     typed::TemplatePart::Text(_) => true,
-                    typed::TemplatePart::Hole(h) => self.expr_is_trap_free(h, subst, ps),
+                    typed::TemplatePart::Hole(h) => self.expr_is_trap_free_inner(h, subst, ps),
                     typed::TemplatePart::Shown { .. } => false,
                 }
             }),
             ExprKind::CtxLit { bindings, .. } => bindings.iter().fold(true, |acc, (_, e)| {
-                acc & self.expr_is_trap_free(e, subst, ps)
+                acc & self.expr_is_trap_free_inner(e, subst, ps)
             }),
             ExprKind::CallTrait {
                 trait_id,
@@ -4137,9 +4077,9 @@ impl<'a> FnVerifier<'a> {
                 let is_eq = *trait_id == TraitId::EQUAL;
                 let recv_structural = has_structural_equality(self.checked, *recv);
                 let args_ok = match is_eq & recv_structural {
-                    true => args
-                        .iter()
-                        .fold(true, |acc, a| acc & self.expr_is_trap_free(a, subst, ps)),
+                    true => args.iter().fold(true, |acc, a| {
+                        acc & self.expr_is_trap_free_inner(a, subst, ps)
+                    }),
                     false => false,
                 };
                 buri_kernel::verify_core::call_trait_is_trap_free(is_eq, recv_structural, args_ok)
@@ -4671,45 +4611,31 @@ impl<'a> FnVerifier<'a> {
                 self.fresh_var()
             }
             ExprKind::StructLit { con, fields, .. } => {
-                let decl_fields = self.checked.tables.tycon(*con).fields().clone();
-                let mut fterms = Vec::with_capacity(fields.len());
+                let mut field_pairs = Vec::with_capacity(fields.len());
                 for f in fields {
-                    fterms.push(self.verify_expr(f, subst, ps));
+                    field_pairs.push((f.ty, self.verify_expr(f, subst, ps)));
                 }
-                let val = self.app(AppKey::StructCtor(*con), fterms.clone());
-                for (i, (f, ft)) in fields.iter().zip(fterms.iter()).enumerate() {
-                    let fid = FieldId::declared(i);
-                    // Ghost field initializers are erased at runtime and never trap on
-                    // integer overflow; guard their field equality on `term_in_ty_range`
-                    // so overflowing ghost arithmetic cannot contradict `Field` bounds.
-                    if !decl_fields.get(fid).ghost || self.term_in_ty_range(&f.ty, ft, ps) {
-                        let proj = self.app(AppKey::Field(*con, fid), vec![val.clone()]);
-                        self.assume_eq_propagating(&proj, ft, ps);
-                    }
-                }
+                let val = self.build_struct_lit_term(*con, &field_pairs, false, ps);
                 self.check_struct_invariants(*con, &val, expr.span, ps);
                 val
             }
             ExprKind::StructUpdate { con, base, updates } => {
                 let base_t = self.verify_expr(base, subst, ps);
-                let decl_fields = self.checked.tables.tycon(*con).fields().clone();
+                let field_count = self.checked.tables.tycon(*con).fields().len();
                 let mut updated: HashMap<FieldId, (Ty, Term)> = HashMap::new();
                 for (fid, val_e) in updates {
                     let vt = self.verify_expr(val_e, subst, ps);
                     updated.insert(*fid, (val_e.ty, vt));
                 }
                 let val = self.fresh_var();
-                let field_count = decl_fields.len();
                 for i in 0..field_count {
                     let fid = FieldId::declared(i);
-                    let new_proj = self.app(AppKey::Field(*con, fid), vec![val.clone()]);
                     match updated.get(&fid) {
                         Some((fty, vt)) => {
-                            if !decl_fields.get(fid).ghost || self.term_in_ty_range(fty, vt, ps) {
-                                ps.state.assume(Fact::Eq(new_proj, vt.clone()));
-                            }
+                            self.assume_field_eq(*con, fid, &val, fty, vt, false, ps);
                         }
                         None => {
+                            let new_proj = self.app(AppKey::Field(*con, fid), vec![val.clone()]);
                             let rhs = self.app(AppKey::Field(*con, fid), vec![base_t.clone()]);
                             ps.state.assume(Fact::Eq(new_proj, rhs));
                         }
@@ -6640,11 +6566,10 @@ impl<'a> FnVerifier<'a> {
             let mut old_sub = HashMap::new();
             old_sub.insert(invs.self_local, old_val.clone());
             let saved_old = self.old_subst.replace(old_sub);
-            let mut probe_ps = ps.clone();
             let ok = invs
                 .transitions
                 .iter()
-                .all(|tr| self.prove_bool_expr(&tr.expr, &sub, &mut probe_ps));
+                .all(|tr| self.prove_bool_expr(&tr.expr, &sub, ps));
             self.old_subst = saved_old;
             ok
         });
@@ -7883,4 +7808,34 @@ pub fn verify_const(
     let _ = v.verify_expr(expr, &mut subst, &mut ps);
     v.finalize_verified_spans();
     (v.out, v.diags)
+}
+
+#[cfg(test)]
+mod structural_guards {
+    #[test]
+    fn pure_unfolding_and_field_eq_use_single_choke_points() {
+        let src = include_str!("extract.rs");
+        let prod = src
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production section of extract.rs");
+        let body_gets: Vec<(usize, &str)> = prod
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| l.contains("checked.bodies.get("))
+            .collect();
+        assert_eq!(
+            body_gets.len(),
+            2,
+            "checked.bodies.get(...) must only appear in `with_unfolded_pure_body` and `crash_summary`, found: {body_gets:?}"
+        );
+        assert!(
+            !prod.contains("fn eval_decided_body"),
+            "eval_decided_body must remain unified into expr_to_term"
+        );
+        assert!(
+            !prod.contains("fn unfoldable_pure_body"),
+            "unfoldable_pure_body must remain private to with_unfolded_pure_body"
+        );
+    }
 }

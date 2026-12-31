@@ -2602,8 +2602,8 @@ export fn floatTupEq(p: (Float, Int)): (Float, Int)
         ),
         (
             "list-push-untranslatable-eq",
-            r#"export fn unmodeledEq(x: Option<Int>): Option<Int>
-    ensures (return == (if (true) { x } else { .None }))
+            r#"export fn unmodeledEq(x: Option<Int>, b: Bool): Option<Int>
+    ensures (return == (if (b) { x } else { .None }))
 {
     x
 }
@@ -4218,7 +4218,7 @@ fn isPos(x: Int): Bool {
 }
 
 export fn unfoldBlockAndGuard(x: Int): Int
-    requires (x > 0)
+    requires (x > 0 && x < 1000000)
     ensures (isPos(withBlock(x)) && isPos(guardedMatch(.None)))
 {
     x
@@ -6744,7 +6744,7 @@ export fn isPositive(x: Int): Bool {
 }
 
 export fn callerUnfolded(x: Int): Int
-    requires (x >= 0)
+    requires (x >= 0 && x < 1000000)
     ensures (isPositive(return))
 {
     x + 1
@@ -6788,7 +6788,7 @@ export fn caller(x: Int): Int
 }
 
 export fn callerUnfolded(x: Int): Int
-    requires (x >= 0)
+    requires (x >= 0 && x < 1000000)
     ensures (isPositive(return))
 {
     x + 1
@@ -6824,7 +6824,7 @@ export fn caller(x: Int): Int
 }
 
 export fn callerUnfolded(x: Int): Int
-    requires (x >= 0)
+    requires (x >= 0 && x < 1000000)
     ensures (isPositive(return))
 {
     x + 1
@@ -12460,7 +12460,7 @@ export fn pureWithConst(x: Int): Bool {
     x > 0 || LIMIT == 0
 }
 export fn checkConst(x: Int): Int
-    requires (x >= 0)
+    requires (x >= 0 && x < 1000000)
     ensures (pureWithConst(return))
 {
     let _ = LIMIT + LIMIT;
@@ -12486,7 +12486,7 @@ export fn pureWithConst(x: Int): Bool {
     x > 0 || LIMIT == 0
 }
 export fn checkConst(x: Int): Int
-    requires (x >= 0)
+    requires (x >= 0 && x < 1000000)
     ensures (pureWithConst(return))
 {
     let _ = LIMIT + LIMIT;
@@ -12514,7 +12514,7 @@ export fn mid(x: Int): Bool {
     leaf(x)
 }
 export fn top(x: Int): Int
-    requires (x >= 0)
+    requires (x >= 0 && x < 1000000)
     ensures (mid(return))
 {
     x + 1
@@ -12557,7 +12557,7 @@ export fn mid(x: Int): Bool {
     leaf(x)
 }
 export fn top(x: Int): Int
-    requires (x >= 0)
+    requires (x >= 0 && x < 1000000)
     ensures (mid(return))
 {
     x + 1
@@ -12674,7 +12674,7 @@ export fn c(n: Int): Int
 from "//lib/b" import * as b;
 
 export fn checkBoth(x: Int): Int
-    requires (x >= 0)
+    requires (x >= 0 && x < 1000000)
     ensures (a.score(return) && b.score(return))
 {
     x + 1
@@ -13378,7 +13378,7 @@ fn isGt1(n: Int): Bool {
     n > 1
 }
 export fn goodUnfold(x: Int): Int
-    requires (x > 0)
+    requires (x > 0 && x < 1000000)
     ensures (isGt1(posOnly(x)))
 {
     0
@@ -21532,4 +21532,420 @@ end Probe
             "R10-C3 Generated.lean must not emit Impossible_invariant hypotheses for f0/f1:\n{gen}"
         );
     }
+}
+
+#[test]
+fn verify_targeted_extract_soundness_fuzzer() {
+    use buri::compiler::driver;
+    use buri::compiler::modules::Role;
+    use buri::compiler::verify;
+    use buri::diagnostics::{Diagnostics, FileId, SourceMap};
+    use std::fmt::Write as _;
+
+    // Helper: run typechecker + verifier in-process on a Buri snippet.
+    // Returns `Some(true)` if it typechecked AND verified with 0 diagnostics,
+    // `Some(false)` if it typechecked AND verification rejected it,
+    // or `None` if it failed parsing/typechecking.
+    fn check_snippet(src: &str) -> Option<bool> {
+        let mut map = SourceMap::new();
+        let analysis = driver::analyze_snippet(&mut map, "main", src, Role::Entry);
+        if analysis.diagnostics.has_errors() {
+            return None;
+        }
+        let files: Vec<FileId> = analysis
+            .loaded
+            .modules
+            .iter()
+            .filter(|m| !matches!(m.role, Role::Std | Role::Platform))
+            .map(|m| m.file)
+            .collect();
+        let mut diags = Diagnostics::new();
+        let _ = verify::verify_files_with_cache(&analysis.checked, &files, None, &mut diags);
+        Some(!diags.has_errors())
+    }
+
+    // Automatic line-level delta minimizer: given a program that unsoundly
+    // passes verification, drop top-level declarations and body statements
+    // until no single removal preserves the unsound pass.
+    fn minimize_unsound_program(src: &str) -> String {
+        let mut lines: Vec<String> = src.lines().map(ToString::to_string).collect();
+        let mut changed = true;
+        while changed {
+            changed = false;
+            let mut idx = 0;
+            while idx < lines.len() {
+                if lines[idx].trim().is_empty() {
+                    idx += 1;
+                    continue;
+                }
+                let mut candidate = lines.clone();
+                candidate.remove(idx);
+                let joined = candidate.join("\n");
+                if check_snippet(&joined) == Some(true) {
+                    lines = candidate;
+                    changed = true;
+                } else {
+                    idx += 1;
+                }
+            }
+        }
+        lines.join("\n")
+    }
+
+    // Direct regression for the soundness gap closed by `with_unfolded_pure_body`
+    // enforcing `term_in_ty_range` on predicate unfolding in `prove_bool_expr_once`.
+    let out_of_range_pred = r#"fn overflowU8(x: U8): U8 {
+    x + 1
+}
+
+fn impossibleU8(n: U8): Bool {
+    n > 255
+}
+
+export fn liar(): Int
+    ensures (impossibleU8(overflowU8(255)))
+{
+    0
+}
+"#;
+    assert_eq!(
+        check_snippet(out_of_range_pred),
+        Some(false),
+        "out-of-range U8 argument must not unfold impossibleU8 to true"
+    );
+
+    // Undecided `if (b)` expressions in contract positions must remain
+    // untranslatable (`expr_to_term -> None`) and fail verification cleanly.
+    // Run via the `buri` CLI so coverage profiles exercise all failure paths.
+    {
+        let s = Scratch::new("extract-undecided-if-contracts");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"from "core/set" import { Set };
+from "core/map" import { Map };
+
+export fn setUndecided(s: Set<Int>, b: Bool): Int
+    ensures ((if (b) { s } else { s }).has(1))
+{ 0 }
+
+export fn mapUndecided(m: Map<Int, Int>, b: Bool): Int
+    ensures ((if (b) { m } else { m }).has(1))
+{ 0 }
+
+export fn eqUndecided(o: Option<Int>, b: Bool): Option<Int>
+    ensures ((if (b) { o } else { .None }) == return)
+{ o }
+
+export fn negCmpUndecided(b: Bool, f: Float): Int
+    ensures (!(0 < (if (b) { 1 } else { 2 })))
+    ensures (!(f < 1.0))
+{ 0 }
+
+export fn negExprUndecided(b: Bool): Int
+    ensures (!(if (b) { true } else { false }))
+{ 0 }
+"#,
+        );
+        let out = s.buri(&["verify", "--force", "//lib/m"]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success()
+                && stderr.contains("setUndecided")
+                && stderr.contains("mapUndecided")
+                && stderr.contains("eqUndecided")
+                && stderr.contains("negCmpUndecided")
+                && stderr.contains("negExprUndecided"),
+            "all undecided contract cases must fail verification:\n{stderr}"
+        );
+    }
+
+    // Deterministic SplitMix64 PRNG.
+    struct Rng(u64);
+    impl Rng {
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+        fn next_bool(&mut self) -> bool {
+            (self.next_u64() & 1) == 1
+        }
+        fn next_usize(&mut self, bound: usize) -> usize {
+            (self.next_u64() as usize) % bound
+        }
+    }
+
+    // Fixed concrete witness for the target function `fuzzTarget`:
+    //   u = 0: U8, i = 0: I8, x = 0: Int, b = true: Bool,
+    //   opt = .Some(0): Option<U8>, s = set.empty<Int>(), m = map.empty<Int, Int>().
+    // Every generated `requires` clause is guaranteed TRUE on this witness, so
+    // `fuzzTarget` is guaranteed reachable on non-trapping inputs when its body
+    // does not unconditionally trap, and `ensures (return == 42)` / `false`
+    // must NEVER be proved!
+    //
+    // Note: executable body statements never unconditionally overflow on the
+    // witness (u=0, i=0, x=0), while ghost initializers and contract terms
+    // deliberately exercise boundary/overflowing U8/I8 arithmetic (`255 + 1`,
+    // `-128 - 1`, `u + 1`, `i - 1`, etc.) to stress `extract.rs`.
+    fn gen_u8_expr(rng: &mut Rng, allow_overflow: bool) -> String {
+        if allow_overflow {
+            match rng.next_usize(8) {
+                0 => "u".into(),
+                1 => "u + 1".into(),
+                2 => "u + 255".into(),
+                3 => "u - 1".into(),
+                4 => "255 + 1".into(),
+                5 => "u * 2".into(),
+                6 => "bumpU8(u)".into(),
+                _ => "if (b) { u + 1 } else { 255 + 1 }".into(),
+            }
+        } else {
+            match rng.next_usize(5) {
+                0 => "u".into(),
+                1 => "0".into(),
+                2 => "1".into(),
+                3 => "if (u < 200) { u + 1 } else { u }".into(),
+                _ => "match (opt) { .Some(v) => v, .None => 0 }".into(),
+            }
+        }
+    }
+
+    fn gen_i8_expr(rng: &mut Rng, allow_overflow: bool) -> String {
+        if allow_overflow {
+            match rng.next_usize(7) {
+                0 => "i".into(),
+                1 => "i + 1".into(),
+                2 => "i - 1".into(),
+                3 => "127 + 1".into(),
+                4 => "-128 - 1".into(),
+                5 => "-i".into(),
+                _ => "bumpI8(i)".into(),
+            }
+        } else {
+            match rng.next_usize(4) {
+                0 => "i".into(),
+                1 => "0".into(),
+                2 => "1".into(),
+                _ => "if (i > -100 && i < 100) { i + 1 } else { i }".into(),
+            }
+        }
+    }
+
+    // Clauses guaranteed TRUE on witness (u=0, i=0, x=0, b=true, opt=.Some(0), s=empty, m=empty).
+    fn gen_sat_requires(rng: &mut Rng) -> String {
+        match rng.next_usize(20) {
+            0 => "u >= 0 && u <= 255".into(),
+            1 => "i >= -128 && i <= 127".into(),
+            2 => "x >= 0".into(),
+            3 => "b || !b".into(),
+            4 => "b && (x == 0 || x > 0)".into(),
+            5 => "match (opt) { .Some(v) => v >= 0, .None => true }".into(),
+            6 => "forall (k: U8) (k >= 0 && k <= 255)".into(),
+            7 => "forall (k: I8) (k >= -128 && k <= 127)".into(),
+            8 => "forall (k: Int) (k > 0 => k >= 1)".into(),
+            9 => "!s.has(99)".into(),
+            10 => "!m.has(99)".into(),
+            11 => "guardedPred(x)".into(),
+            12 => "u == 0 || u > 0".into(),
+            13 => "if (b) { x >= 0 } else { x < 0 }".into(),
+            14 => "mkBox(u, s).a == u".into(),
+            15 => "pickOpt(b, u) == .Some(u)".into(),
+            16 => "s.union(s).has(99) == s.has(99)".into(),
+            17 => "s.intersect(s).has(99) == false".into(),
+            18 => "!(s.difference(s).has(0))".into(),
+            _ => "match (m.get(99)) { .Some(_) => false, .None => true }".into(),
+        }
+    }
+
+    // Clauses guaranteed FALSE on witness when `return == 0` (or trapping LHS in `||`).
+    fn gen_unsat_ensures(rng: &mut Rng) -> String {
+        match rng.next_usize(24) {
+            0 => "false".into(),
+            1 => "return == 42".into(),
+            2 => "if (guardedPred(-1)) { return == 42 } else { return == 42 }".into(),
+            3 => "if (guardedPred(x - 1)) { return == 42 } else { return == 42 }".into(),
+            4 => "(guardedPred(-1) || !guardedPred(-1)) && return == 42".into(),
+            5 => "old(x) == x && return == 42".into(),
+            6 => "if (old(b)) { return == 42 } else { return == 42 }".into(),
+            7 => "match (opt) { .Some(_) => return == 42, .None => return == 42 }".into(),
+            8 => "impossibleU8(bumpU8(255))".into(),
+            9 => "impossibleI8(bumpI8(127))".into(),
+            10 => "forall (k: U8) (k < 255)".into(),
+            11 => "forall (k: I8) (k > -128)".into(),
+            12 => "s.insert(1).has(2) && !s.has(2)".into(),
+            13 => "(1 / x == 0) || true".into(),
+            14 => "(bumpU8(255) == 0) || true".into(),
+            15 => "(u + 255 > 0) || true".into(),
+            16 => "(i - 100 - 100 < 0) || true".into(),
+            17 => "GhostBox { a: 0, gu: 255 + 1, gi: 0, gs: s }.gu > 255".into(),
+            18 => "GhostBox { a: 0, gu: 0, gi: 127 + 1, gs: s }.gi > 127".into(),
+            19 => "(u + 255, 0).0 > 255".into(),
+            20 => "!(old(u) == u) || return == 42".into(),
+            21 => "mkBox(bumpU8(255), s).a > 255".into(),
+            22 => "if (b && !b) { true } else { return == 42 }".into(),
+            _ => "return != 0".into(),
+        }
+    }
+
+    fn generate_program(seed: u64) -> String {
+        let mut rng = Rng(seed ^ 0x94d0_49bb_1331_11eb);
+        let mut src = String::new();
+        src.push_str("from \"platform/effect\" import { Allocator };\n");
+        src.push_str("from \"core/set\" import { Set };\n");
+        src.push_str("from \"core/map\" import { Map };\n\n");
+
+        // Struct with ghost + non-ghost U8/I8/Set fields and invariants.
+        src.push_str("struct GhostBox {\n");
+        src.push_str("    export a: U8,\n");
+        src.push_str("    export ghost gu: U8,\n");
+        src.push_str("    export ghost gi: I8,\n");
+        src.push_str("    export ghost gs: Set<Int>,\n");
+        src.push_str("    invariant (self.a >= 0 && self.gu >= 0 && self.gi >= -128),\n");
+        src.push_str("}\n\n");
+
+        // Pure helper functions and guarded recursive Bool predicates.
+        src.push_str("fn bumpU8(v: U8): U8 { v + 1 }\n");
+        src.push_str("fn bumpI8(v: I8): I8 { v + 1 }\n");
+        src.push_str("fn impossibleU8(n: U8): Bool { n > 255 }\n");
+        src.push_str("fn impossibleI8(n: I8): Bool { n > 127 }\n");
+        src.push_str(
+            "fn mkBox(v: U8, s: Set<Int>): GhostBox { GhostBox { a: v, gu: v, gi: 0, gs: s } }\n",
+        );
+        src.push_str(
+            "fn pickOpt(flag: Bool, v: U8): Option<U8> { if (flag) { .Some(v) } else { .None } }\n",
+        );
+        src.push_str(
+            r#"fn guardedPred(n: Int): Bool
+    requires (n >= 0)
+    recurses (n decreases)
+    terminates (n <= 0)
+{
+    if (n >= 0) {
+        true
+    } else {
+        !guardedPred(n)
+    }
+}
+
+"#,
+        );
+
+        // Optional extra helper with ensures.
+        if rng.next_bool() {
+            src.push_str(
+                r#"fn nonNeg(n: Int): Int
+    requires (n >= 0)
+    ensures (return >= 0)
+{
+    n
+}
+
+"#,
+            );
+        }
+
+        // Target function with satisfiable requires and unsatisfiable ensures.
+        src.push_str(
+            "export fn fuzzTarget<C: Allocator>(ctx: C, u: U8, i: I8, x: Int, b: Bool, opt: Option<U8>, s: Set<Int>, m: Map<Int, Int>): Int\n",
+        );
+
+        let n_reqs = 1 + rng.next_usize(3);
+        for _ in 0..n_reqs {
+            let _ = writeln!(src, "    requires ({})", gen_sat_requires(&mut rng));
+        }
+        let _ = writeln!(src, "    ensures ({})", gen_unsat_ensures(&mut rng));
+        src.push_str("{\n");
+
+        // Emit 1..=4 body statements exercising StructLit, StructUpdate, ghost
+        // arithmetic, if/match, Set/Map ops, and pure calls.
+        let n_stmts = 1 + rng.next_usize(4);
+        let mut have_box = false;
+        for step in 0..n_stmts {
+            match rng.next_usize(7) {
+                0 => {
+                    let a_e = gen_u8_expr(&mut rng, false);
+                    let gu_e = gen_u8_expr(&mut rng, true);
+                    let gi_e = gen_i8_expr(&mut rng, true);
+                    let _ = writeln!(
+                        src,
+                        "    let box{step} = GhostBox {{ a: {a_e}, gu: {gu_e}, gi: {gi_e}, gs: s.insert(1) }};"
+                    );
+                    let _ = writeln!(src, "    let _u{step} = box{step}.a;");
+                    have_box = true;
+                }
+                1 if have_box => {
+                    let gu_e = gen_u8_expr(&mut rng, true);
+                    let gi_e = gen_i8_expr(&mut rng, true);
+                    let _ = writeln!(
+                        src,
+                        "    let base{step} = GhostBox {{ a: 0, gu: 0, gi: 0, gs: s }};"
+                    );
+                    let _ = writeln!(
+                        src,
+                        "    let upd{step} = GhostBox {{ ..base{step}, gu: {gu_e}, gi: {gi_e}, gs: s.insert(2).remove(1) }};"
+                    );
+                    let _ = writeln!(src, "    let _u{step} = upd{step}.a;");
+                }
+                2 => {
+                    let _ = writeln!(
+                        src,
+                        "    let s{step} = s.insert(ctx, 1).union(ctx, s).difference(ctx, s.remove(ctx, 1));"
+                    );
+                    let _ = writeln!(src, "    let _h{step} = s{step}.has(1);");
+                }
+                3 => {
+                    let _ = writeln!(
+                        src,
+                        "    let m{step} = m.insert(ctx, 1, 10).remove(ctx, 2);"
+                    );
+                    let _ = writeln!(src, "    let _g{step} = m{step}.get(1);");
+                }
+                4 => {
+                    let _ = writeln!(
+                        src,
+                        "    let _m{step} = match (opt) {{ .Some(v) => if (v == 0) {{ 0 }} else {{ 1 }}, .None => 2 }};"
+                    );
+                }
+                5 => {
+                    let _ = writeln!(
+                        src,
+                        "    let _c{step} = if (b && x >= 0) {{ guardedPred(x) }} else {{ false }};"
+                    );
+                }
+                _ => {
+                    let a_e = gen_u8_expr(&mut rng, false);
+                    let _ = writeln!(src, "    let _v{step}: U8 = {a_e};");
+                }
+            }
+        }
+        src.push_str("    0\n");
+        src.push_str("}\n");
+        src
+    }
+
+    let iters: u64 = std::env::var("BURI_SOUNDNESS_FUZZ_ITERS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(200);
+
+    let mut checked_count = 0u64;
+    for seed in 0..iters {
+        let src = generate_program(seed);
+        match check_snippet(&src) {
+            None => panic!("soundness fuzzer seed {seed} generated ill-typed Buri program:\n{src}"),
+            Some(false) => {
+                checked_count += 1;
+            }
+            Some(true) => {
+                let minimal = minimize_unsound_program(&src);
+                panic!(
+                    "SOUNDNESS BUG FOUND on seed {seed}! Verifier accepted unsatisfiable ensures!\n--- minimal reproducer ---\n{minimal}\n--- full program ---\n{src}"
+                );
+            }
+        }
+    }
+    assert_eq!(checked_count, iters);
 }
