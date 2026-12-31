@@ -224,10 +224,15 @@ pub fn verify_program_with_cache(
         let digest = cache
             .as_ref()
             .map(|_| crate::cache::function_digest(program, function_id));
-        if let (Some(c), Some(d)) = (cache.as_deref(), digest.as_deref()) {
-            if c.contains(d) {
-                continue;
-            }
+        match (cache.as_deref(), digest.as_deref()) {
+            (Some(c), Some(d)) => match c.get(d) {
+                Some(cached) => {
+                    report.obligations.extend(cached.iter().cloned());
+                    continue;
+                }
+                None => {}
+            },
+            _ => {}
         }
         let mut verifier = FunctionVerifier::new(
             program,
@@ -239,10 +244,11 @@ pub fn verify_program_with_cache(
             result_con,
         );
         verifier.verify_function(func, diagnostics);
-        if !verifier.had_failure {
-            if let (Some(c), Some(d)) = (cache.as_deref_mut(), digest) {
-                c.insert(d);
+        match (verifier.had_failure, cache.as_deref_mut(), digest) {
+            (false, Some(c), Some(d)) => {
+                c.insert(d, verifier.obligations.clone());
             }
+            _ => {}
         }
         report.obligations.extend(verifier.obligations);
     }
@@ -263,9 +269,12 @@ pub fn verify_program_with_cache(
             .as_ref()
             .map(|_| crate::cache::constant_digest(program, const_id));
         match (cache.as_deref(), digest.as_deref()) {
-            (Some(c), Some(d)) => match c.contains(d) {
-                true => continue,
-                false => {}
+            (Some(c), Some(d)) => match c.get(d) {
+                Some(cached) => {
+                    report.obligations.extend(cached.iter().cloned());
+                    continue;
+                }
+                None => {}
             },
             _ => {}
         }
@@ -281,7 +290,7 @@ pub fn verify_program_with_cache(
         verifier.verify_constant(const_id, constant, diagnostics);
         match (verifier.had_failure, cache.as_deref_mut(), digest) {
             (false, Some(c), Some(d)) => {
-                c.insert(d);
+                c.insert(d, verifier.obligations.clone());
             }
             _ => {}
         }
@@ -297,13 +306,8 @@ pub fn verify_program_with_cache(
             diagnostics,
         ));
 
-    match cache.is_none() {
-        true => {
-            let expected = crate::report::expected_obligations(program, files);
-            report.reconcile_inventory(&expected, diagnostics);
-        }
-        false => {}
-    }
+    let expected = crate::report::expected_obligations(program, files);
+    report.reconcile_inventory(&expected, diagnostics);
 
     report
 }

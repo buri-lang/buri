@@ -7,9 +7,11 @@
 //! transitive helper body, struct invariant/transition, or referenced constant
 //! automatically invalidates the cached digest.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap};
+use std::fmt::Write as _;
 use std::path::Path;
 
+use buri_diagnostics::diagnostics::{FileId, Span};
 use buri_hash::build::sha256::Sha256;
 use buri_semantics::compiler::semantics::types::{ConstId, FnId, TyConId};
 
@@ -19,43 +21,52 @@ use crate::ir::{
     VerificationPattern, VerificationPatternKind, VerificationProgram, VerificationRecurseClause,
     VerificationStruct, VerificationType,
 };
+use crate::report::{Executability, ObligationRecord, ObligationStatus};
 
 /// Bump whenever verifier semantics or IR hashing rules change.
-const CACHE_SCHEMA_VERSION: &str = "buri-verify-closed-ir-v1";
+const CACHE_SCHEMA_VERSION: &str = "buri-verify-closed-ir-v2";
 
-/// Persisted set of verified closed-IR digests (hex-encoded SHA-256).
+/// Persisted map from verified closed-IR digests (hex-encoded SHA-256) to
+/// their exact normalized [`ObligationRecord`]s so warm and cold `--json` runs
+/// produce identical output.
 #[derive(Clone, Debug, Default)]
 pub struct VerifyCache {
-    digests: HashSet<String>,
+    entries: HashMap<String, Vec<ObligationRecord>>,
 }
 
 impl VerifyCache {
     pub fn new() -> VerifyCache {
         VerifyCache {
-            digests: HashSet::new(),
+            entries: HashMap::new(),
         }
     }
 
     pub fn contains(&self, digest: &str) -> bool {
-        self.digests.contains(digest)
+        self.entries.contains_key(digest)
     }
 
-    pub fn insert(&mut self, digest: String) {
-        self.digests.insert(digest);
+    pub fn get(&self, digest: &str) -> Option<&[ObligationRecord]> {
+        self.entries.get(digest).map(Vec::as_slice)
+    }
+
+    pub fn insert(&mut self, digest: String, obligations: Vec<ObligationRecord>) {
+        self.entries.insert(digest, obligations);
     }
 
     pub fn len(&self) -> usize {
-        self.digests.len()
+        self.entries.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.digests.is_empty()
+        self.entries.is_empty()
     }
 
-    /// Load a cache file from disk; missing or corrupt files yield an empty cache.
+    /// Load a cache file from disk; missing, stale, or corrupt files fail closed
+    /// to an empty cache.
     pub fn load(path: &Path) -> VerifyCache {
-        let Ok(contents) = std::fs::read_to_string(path) else {
-            return VerifyCache::new();
+        let contents = match std::fs::read_to_string(path) {
+            Ok(c) => c,
+            Err(_) => return VerifyCache::new(),
         };
         let mut lines = contents.lines();
         match lines.next() == Some(CACHE_SCHEMA_VERSION) {
@@ -63,17 +74,40 @@ impl VerifyCache {
             false => return VerifyCache::new(),
         }
         let mut cache = VerifyCache::new();
-        for line in lines {
-            let trimmed = line.trim();
-            match (
-                trimmed.len() == 64,
-                trimmed.bytes().all(|b| b.is_ascii_hexdigit()),
-            ) {
-                (true, true) => {
-                    cache.digests.insert(trimmed.to_string());
-                }
-                _ => {}
+        loop {
+            let header = match lines.next() {
+                Some(h) => h,
+                None => break,
+            };
+            let trimmed = header.trim();
+            match trimmed.is_empty() {
+                true => continue,
+                false => {}
             }
+            let parts: Vec<&str> = trimmed.split(' ').collect();
+            let (digest, count) = match parts.as_slice() {
+                ["D", d, n] => match (
+                    d.len() == 64,
+                    d.bytes().all(|b| b.is_ascii_hexdigit()),
+                    n.parse::<usize>(),
+                ) {
+                    (true, true, Ok(c)) => ((*d).to_string(), c),
+                    _ => return VerifyCache::new(),
+                },
+                _ => return VerifyCache::new(),
+            };
+            let mut records = Vec::with_capacity(count);
+            for _ in 0..count {
+                let line = match lines.next() {
+                    Some(l) => l,
+                    None => return VerifyCache::new(),
+                };
+                match decode_obligation(line.trim()) {
+                    Some(rec) => records.push(rec),
+                    None => return VerifyCache::new(),
+                }
+            }
+            cache.entries.insert(digest, records);
         }
         cache
     }
@@ -84,25 +118,161 @@ impl VerifyCache {
             Some(parent) => std::fs::create_dir_all(parent)?,
             None => {}
         }
-        let mut sorted: Vec<&str> = self.digests.iter().map(String::as_str).collect();
-        sorted.sort_unstable();
-        let mut buf = String::with_capacity(
-            CACHE_SCHEMA_VERSION
-                .len()
-                .saturating_add(1)
-                .saturating_add(sorted.len().saturating_mul(65)),
-        );
+        let mut sorted: Vec<(&str, &[ObligationRecord])> = self
+            .entries
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_slice()))
+            .collect();
+        sorted.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        let mut buf = String::new();
         buf.push_str(CACHE_SCHEMA_VERSION);
         buf.push('\n');
-        for d in sorted {
-            buf.push_str(d);
-            buf.push('\n');
+        for (digest, records) in sorted {
+            let _ = writeln!(buf, "D {digest} {}", records.len());
+            for rec in records {
+                encode_obligation(&mut buf, rec);
+                buf.push('\n');
+            }
         }
         let tmp = path.with_extension("tmp");
         std::fs::write(&tmp, buf)?;
         std::fs::rename(&tmp, path)?;
         Ok(())
     }
+}
+
+fn hex_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len().saturating_mul(2));
+    for b in s.as_bytes() {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+fn hex_decode(hex: &str) -> Option<String> {
+    match hex.len() % 2 {
+        0 => {}
+        _ => return None,
+    }
+    let bytes = hex.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    let mut i = 0;
+    while i < bytes.len() {
+        let hi = hex_nibble(*bytes.get(i)?)?;
+        let lo = hex_nibble(*bytes.get(i.saturating_add(1))?)?;
+        out.push((hi << 4) | lo);
+        i = i.saturating_add(2);
+    }
+    String::from_utf8(out).ok()
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b.saturating_sub(b'0')),
+        b'a'..=b'f' => Some(b.saturating_sub(b'a').saturating_add(10)),
+        b'A'..=b'F' => Some(b.saturating_sub(b'A').saturating_add(10)),
+        _ => None,
+    }
+}
+
+fn static_kind(k: &str) -> Option<&'static str> {
+    match k {
+        "contract" => Some("contract"),
+        "decreases" => Some("decreases"),
+        "refinement" => Some("refinement"),
+        "invariant" => Some("invariant"),
+        "ensures" => Some("ensures"),
+        "onCrash" => Some("onCrash"),
+        _ => None,
+    }
+}
+
+fn static_engine(e: &str) -> Option<&'static str> {
+    match e {
+        "builtin" => Some("builtin"),
+        "lean" => Some("lean"),
+        "inventory" => Some("inventory"),
+        _ => None,
+    }
+}
+
+fn encode_obligation(out: &mut String, rec: &ObligationRecord) {
+    let status = rec.status.as_str();
+    let exec = rec.executability.as_str();
+    let item_hex = hex_encode(&rec.item);
+    let label_hex = hex_encode(&rec.label);
+    let assumptions_hex: String = match rec.assumptions.is_empty() {
+        true => "-".to_string(),
+        false => rec
+            .assumptions
+            .iter()
+            .map(|a| hex_encode(a))
+            .collect::<Vec<String>>()
+            .join(","),
+    };
+    let _ = write!(
+        out,
+        "O {} {} {} {} {} {} {} {} {} {}",
+        rec.span.file.0,
+        rec.span.start,
+        rec.span.end,
+        status,
+        exec,
+        rec.kind,
+        rec.engine,
+        item_hex,
+        label_hex,
+        assumptions_hex
+    );
+}
+
+fn decode_obligation(line: &str) -> Option<ObligationRecord> {
+    let parts: Vec<&str> = line.split(' ').collect();
+    let (file_s, start_s, end_s, status_s, exec_s, kind_s, engine_s, item_h, label_h, assum_h) =
+        match parts.as_slice() {
+            ["O", f, s, e, st, ex, k, en, i, l, a] => (f, s, e, st, ex, k, en, i, l, a),
+            _ => return None,
+        };
+    let file_id = file_s.parse::<u32>().ok()?;
+    let start = start_s.parse::<usize>().ok()?;
+    let end = end_s.parse::<usize>().ok()?;
+    let status = match *status_s {
+        "proved" => ObligationStatus::Proved,
+        "refuted" => ObligationStatus::Refuted,
+        "unknown" => ObligationStatus::Unknown,
+        "unsupported" => ObligationStatus::Unsupported,
+        _ => return None,
+    };
+    let executability = match *exec_s {
+        "executable" => Executability::Executable,
+        "proof_only" => Executability::ProofOnly,
+        _ => return None,
+    };
+    let kind = static_kind(kind_s)?;
+    let engine = static_engine(engine_s)?;
+    let item = hex_decode(item_h)?;
+    let label = hex_decode(label_h)?;
+    let assumptions = match *assum_h {
+        "-" => Vec::new(),
+        csv => {
+            let mut list = Vec::new();
+            for part in csv.split(',') {
+                list.push(hex_decode(part)?);
+            }
+            list
+        }
+    };
+    Some(ObligationRecord {
+        item,
+        kind,
+        label,
+        engine,
+        status,
+        executability,
+        span: Span::new(FileId(file_id), start, end),
+        counterexample: None,
+        assumptions,
+    })
 }
 
 /// Compute the closed-IR digest for a single function `root_fn`.
@@ -444,6 +614,7 @@ impl IrClosure {
     fn finish(self, program: &VerificationProgram, root_kind: &str, root_id: u64) -> String {
         let mut h = Sha256::new();
         h.text(CACHE_SCHEMA_VERSION);
+        h.text(env!("CARGO_PKG_VERSION"));
         h.text(root_kind);
         h.field(&root_id.to_le_bytes());
 
@@ -477,8 +648,15 @@ impl IrClosure {
     }
 }
 
+fn hash_span(h: &mut Sha256, span: Span) {
+    h.field(&span.file.0.to_le_bytes());
+    h.field(&span.start.to_le_bytes());
+    h.field(&span.end.to_le_bytes());
+}
+
 fn hash_function(h: &mut Sha256, f: &VerificationFunction) {
     h.text(&f.name);
+    hash_span(h, f.span);
     h.field(&[
         u8::from(f.is_trait_implementation),
         u8::from(f.is_stdlib),
@@ -561,6 +739,7 @@ fn hash_clauses(h: &mut Sha256, clauses: &[VerificationClause]) {
 }
 
 fn hash_clause(h: &mut Sha256, c: &VerificationClause) {
+    hash_span(h, c.span);
     match &c.name {
         Some(name) => {
             h.field(&[1]);
@@ -1013,11 +1192,34 @@ mod tests {
         let path = dir.join("verify.cache");
         let mut cache = VerifyCache::new();
         let d = digest_of_fn("fn f(x: Int): Int { x }", "f");
-        cache.insert(d.clone());
+        let rec = ObligationRecord {
+            item: "f".to_string(),
+            kind: "contract",
+            label: "transition of `Count` in `step`".to_string(),
+            engine: "builtin",
+            status: ObligationStatus::Proved,
+            executability: Executability::Executable,
+            span: Span::new(FileId(1), 10, 42),
+            counterexample: None,
+            assumptions: vec!["requires:f".to_string()],
+        };
+        cache.insert(d.clone(), vec![rec.clone()]);
         cache.save(&path).expect("save cache");
 
         let loaded = VerifyCache::load(&path);
         assert!(loaded.contains(&d));
+        let replayed = loaded.get(&d).expect("cached records");
+        assert_eq!(replayed.len(), 1);
+        assert_eq!(replayed[0].label, rec.label);
+        assert_eq!(replayed[0].span, rec.span);
+        assert_eq!(replayed[0].assumptions, rec.assumptions);
+
+        // Corrupt or truncated cache files fail closed to an empty cache.
+        std::fs::write(&path, format!("{CACHE_SCHEMA_VERSION}\nD {d} 1\n")).expect("write");
+        assert!(VerifyCache::load(&path).is_empty());
+        std::fs::write(&path, format!("{CACHE_SCHEMA_VERSION}\nD {d} 1\nGARBAGE\n"))
+            .expect("write");
+        assert!(VerifyCache::load(&path).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
