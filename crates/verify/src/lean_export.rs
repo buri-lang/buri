@@ -362,7 +362,7 @@ fn emit_function_and_theorems(
         let unfold_list = unfold_defs.join(", ");
         let _ = writeln!(
             out,
-            "theorem {thm_name}{sig}{hyp_decls} : {goal} := by\n  intros\n  simp only [{unfold_list}] at *\n  all_goals first\n  | omega\n  | simp_all\n  | (split <;> all_goals first | omega | simp_all | (split <;> all_goals first | omega | simp_all))\n"
+            "theorem {thm_name}{sig}{hyp_decls} : {goal} := by\n  intros\n  simp only [{unfold_list}] at *\n  try simp (discharger := omega) only [Int.tdiv_eq_ediv_of_nonneg] at *\n  all_goals first\n  | omega\n  | grind\n  | simp_all\n  | (split <;> all_goals first | omega | grind | simp_all | (split <;> all_goals first | omega | grind | simp_all))\n"
         );
         theorems.push(format!("BuriModel.{thm_name}"));
     }
@@ -794,6 +794,23 @@ mod tests {
         assert!(audit.contains("is an axiom, not a theorem"));
         assert!(audit.contains("is a definition, not a theorem"));
         assert!(audit.contains("auditTheorem `Probe.generated"));
+    }
+
+    #[test]
+    fn lean_export_emits_tdiv_normalization_tactic() {
+        let checked = crate::lower::tests::check_source_for_tests(
+            "export fn quorumSize(voters: Int): Int
+                requires (voters >= 0)
+                ensures positive (return >= 1)
+            {
+                if (voters / 2 < voters) { voters / 2 + 1 } else { 1 }
+            }",
+        );
+        let program = lower_program(&checked);
+        let mut diags = Diagnostics::new();
+        let exported = export_program(&program, None, &mut diags);
+        assert!(!diags.has_errors(), "unexpected errors: {:?}", diags.items);
+        assert!(exported.model_lean.contains("Int.tdiv_eq_ediv_of_nonneg"));
     }
 
     #[test]

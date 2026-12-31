@@ -1055,6 +1055,16 @@ export fn choosePos(flag: Bool, x: Int): Int
 }
 "#,
         ),
+        (
+            "lean-real-quorum-tdiv",
+            r#"export fn quorumSize(voters: Int): Int
+    requires (voters >= 0)
+    ensures positive (return >= 1)
+{
+    if (voters / 2 < voters) { voters / 2 + 1 } else { 1 }
+}
+"#,
+        ),
     ];
 
     for (label, src) in positive_cases {
