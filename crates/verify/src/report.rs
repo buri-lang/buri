@@ -1,6 +1,6 @@
 //! Structured verification obligations and machine-readable JSON reporting.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use buri_diagnostics::diagnostics::{json_str_into, Span};
@@ -33,6 +33,23 @@ impl ObligationStatus {
 
     pub fn is_proved(self) -> bool {
         matches!(self, ObligationStatus::Proved)
+    }
+
+    /// Combine two path outcomes for the same obligation fail-closed:
+    /// `Refuted` > `Unknown` > `Unsupported` > `Proved`.
+    pub fn merge(self, other: ObligationStatus) -> ObligationStatus {
+        match (self, other) {
+            (ObligationStatus::Refuted, _) | (_, ObligationStatus::Refuted) => {
+                ObligationStatus::Refuted
+            }
+            (ObligationStatus::Unknown, _) | (_, ObligationStatus::Unknown) => {
+                ObligationStatus::Unknown
+            }
+            (ObligationStatus::Unsupported, _) | (_, ObligationStatus::Unsupported) => {
+                ObligationStatus::Unsupported
+            }
+            (ObligationStatus::Proved, ObligationStatus::Proved) => ObligationStatus::Proved,
+        }
     }
 }
 
@@ -161,46 +178,57 @@ impl VerificationReport {
     }
 
     /// Format a deterministic JSON report sorted by obligation identity and location.
+    ///
+    /// Multiple branch outcomes sharing the same `(id, file, line, column)` are
+    /// aggregated into one top-level entry with a deterministic fail-closed status
+    /// and distinct per-path entries under `"paths"`.
     pub fn to_json(&self, resolve_span: impl Fn(Span) -> (String, usize, usize)) -> String {
-        let mut rows: Vec<(String, &ObligationRecord, String, usize, usize)> = self
-            .obligations
-            .iter()
-            .map(|o| {
-                let (file, line, col) = resolve_span(o.span);
-                let id = format!("{}::{}::{}::{}", file, o.item, o.kind, o.label);
-                (id, o, file, line, col)
-            })
-            .collect();
-        rows.sort_by(|a, b| {
-            a.0.cmp(&b.0)
-                .then_with(|| a.3.cmp(&b.3))
-                .then_with(|| a.4.cmp(&b.4))
-        });
+        let mut grouped: BTreeMap<(String, String, usize, usize), Vec<&ObligationRecord>> =
+            BTreeMap::new();
+        for o in &self.obligations {
+            let (file, line, col) = resolve_span(o.span);
+            let id = format!("{}::{}::{}::{}", file, o.item, o.kind, o.label);
+            grouped.entry((id, file, line, col)).or_default().push(o);
+        }
 
         let mut out = String::from("{\"obligations\":[");
-        for (i, (id, o, file, line, col)) in rows.iter().enumerate() {
-            if i > 0 {
-                out.push(',');
+        for (i, ((id, file, line, col), records)) in grouped.iter().enumerate() {
+            match i > 0 {
+                true => out.push(','),
+                false => {}
             }
+            let first = records[0];
+            let aggregate_status = records
+                .iter()
+                .fold(ObligationStatus::Proved, |acc, r| acc.merge(r.status));
+            let first_ce = records.iter().find_map(|r| r.counterexample.as_deref());
+            let assumptions: BTreeSet<&str> = records
+                .iter()
+                .flat_map(|r| r.assumptions.iter().map(String::as_str))
+                .collect();
+
             out.push_str("{\"id\":");
             json_str_into(&mut out, id);
             out.push_str(",\"engine\":");
-            json_str_into(&mut out, o.engine);
+            json_str_into(&mut out, first.engine);
             out.push_str(",\"status\":");
-            json_str_into(&mut out, o.status.as_str());
+            json_str_into(&mut out, aggregate_status.as_str());
             out.push_str(",\"executability\":");
-            json_str_into(&mut out, o.executability.as_str());
+            json_str_into(&mut out, first.executability.as_str());
             out.push_str(",\"file\":");
             json_str_into(&mut out, file);
             let _ = write!(out, ",\"line\":{line},\"column\":{col}");
-            if let Some(ce) = &o.counterexample {
-                out.push_str(",\"counterexample\":");
-                json_str_into(&mut out, ce);
+            match first_ce {
+                Some(ce) => {
+                    out.push_str(",\"counterexample\":");
+                    json_str_into(&mut out, ce);
+                }
+                None => {}
             }
-            match o.assumptions.is_empty() {
+            match assumptions.is_empty() {
                 false => {
                     out.push_str(",\"assumptions\":[");
-                    for (j, a) in o.assumptions.iter().enumerate() {
+                    for (j, a) in assumptions.iter().enumerate() {
                         match j > 0 {
                             true => out.push(','),
                             false => {}
@@ -210,6 +238,32 @@ impl VerificationReport {
                     out.push(']');
                 }
                 true => {}
+            }
+            match records.len() > 1 {
+                true => {
+                    out.push_str(",\"paths\":[");
+                    for (p_idx, r) in records.iter().enumerate() {
+                        match p_idx > 0 {
+                            true => out.push(','),
+                            false => {}
+                        }
+                        let path_id = format!("{id}#path:{p_idx}");
+                        out.push_str("{\"id\":");
+                        json_str_into(&mut out, &path_id);
+                        out.push_str(",\"status\":");
+                        json_str_into(&mut out, r.status.as_str());
+                        match &r.counterexample {
+                            Some(ce) => {
+                                out.push_str(",\"counterexample\":");
+                                json_str_into(&mut out, ce);
+                            }
+                            None => {}
+                        }
+                        out.push('}');
+                    }
+                    out.push(']');
+                }
+                false => {}
             }
             out.push('}');
         }
@@ -362,5 +416,66 @@ mod tests {
             let json = r.to_json(|_| ("a.buri".to_string(), 1, 1));
             assert!(json.contains(&format!("\"status\":\"{}\"", status.as_str())));
         }
+    }
+
+    #[test]
+    fn mixed_branch_outcomes_aggregate_fail_closed_with_distinct_path_ids() {
+        let span = Span::new(FileId(0), 10, 20);
+        let mut r = VerificationReport::default();
+        // Branch 0 passes, Branch 1 fails with a counterexample — aggregate MUST be `refuted`
+        // and emitted as a single top-level entry with distinct `#path:0` and `#path:1` entries.
+        r.obligations.push(ObligationRecord {
+            item: "advance".to_string(),
+            kind: "contract",
+            label: "ensures".to_string(),
+            engine: "builtin",
+            status: ObligationStatus::Proved,
+            executability: Executability::Executable,
+            span,
+            counterexample: None,
+            assumptions: Vec::new(),
+        });
+        r.obligations.push(ObligationRecord {
+            item: "advance".to_string(),
+            kind: "contract",
+            label: "ensures".to_string(),
+            engine: "builtin",
+            status: ObligationStatus::Refuted,
+            executability: Executability::Executable,
+            span,
+            counterexample: Some("n = 9".to_string()),
+            assumptions: Vec::new(),
+        });
+        let json = r.to_json(|_| ("probe.buri".to_string(), 5, 1));
+        assert_eq!(
+            json.matches("\"id\":\"probe.buri::advance::contract::ensures\"")
+                .count(),
+            1,
+            "mixed branches must aggregate into one top-level ID:\n{json}"
+        );
+        assert!(
+            json.contains("\"status\":\"refuted\"")
+                && json.contains("\"id\":\"probe.buri::advance::contract::ensures#path:0\"")
+                && json.contains("\"id\":\"probe.buri::advance::contract::ensures#path:1\"")
+                && json.contains("\"counterexample\":\"n = 9\""),
+            "expected aggregate refuted + distinct path IDs:\n{json}"
+        );
+
+        assert_eq!(
+            ObligationStatus::Proved.merge(ObligationStatus::Unknown),
+            ObligationStatus::Unknown
+        );
+        assert_eq!(
+            ObligationStatus::Unknown.merge(ObligationStatus::Unsupported),
+            ObligationStatus::Unknown
+        );
+        assert_eq!(
+            ObligationStatus::Unsupported.merge(ObligationStatus::Proved),
+            ObligationStatus::Unsupported
+        );
+        assert_eq!(
+            ObligationStatus::Unknown.merge(ObligationStatus::Refuted),
+            ObligationStatus::Refuted
+        );
     }
 }
