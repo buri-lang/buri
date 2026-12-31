@@ -1247,21 +1247,28 @@ fn verify_lean_build_proofs_staging_and_manifest() {
         );
     }
 
-    // Invalid guarantee name fails closed.
-    let bad_name = Scratch::new("lean-proof-bad-guarantee");
-    bad_name.write(
-        "probe/BUILD.buri",
-        "library {\n    sources: []\n    proofs {\n        sources: [\"Proof.lean\"]\n        guarantees: [\"Probe.bad name\"]\n    }\n}\n",
-    );
-    bad_name.write("probe/lib.buri", "export fn identity(n: Int): Int { n }\n");
-    bad_name.write(
-        "probe/Proof.lean",
-        "import BuriModel\nnamespace Probe\ntheorem generated : True := trivial\nend Probe\n",
-    );
-    assert_verify_fails(
-        "lean-proof-bad-guarantee",
-        &bad_name.buri(&["verify", "--force", "--lean", "//probe"]),
-    );
+    // Invalid guarantee names (empty and whitespace) fail closed.
+    for (label, bad_g) in [
+        ("lean-proof-bad-guarantee", "Probe.bad name"),
+        ("lean-proof-empty-guarantee", ""),
+    ] {
+        let bad_name = Scratch::new(label);
+        bad_name.write(
+            "probe/BUILD.buri",
+            &format!(
+                "library {{\n    sources: []\n    proofs {{\n        sources: [\"Proof.lean\"]\n        guarantees: [\"{bad_g}\"]\n    }}\n}}\n"
+            ),
+        );
+        bad_name.write("probe/lib.buri", "export fn identity(n: Int): Int { n }\n");
+        bad_name.write(
+            "probe/Proof.lean",
+            "import BuriModel\nnamespace Probe\ntheorem generated : True := trivial\nend Probe\n",
+        );
+        assert_verify_fails(
+            label,
+            &bad_name.buri(&["verify", "--force", "--lean", "//probe"]),
+        );
+    }
 
     // Missing `lake` distinguishes export from verification and withholds success.
     let no_lake = Scratch::new("lean-proof-no-lake");

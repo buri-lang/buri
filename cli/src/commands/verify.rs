@@ -170,8 +170,9 @@ fn run_lake_audit(dir: &Path) -> LakeOutcome {
 
 fn is_valid_lean_ident(segment: &str) -> bool {
     let mut chars = segment.chars();
-    let Some(first) = chars.next() else {
-        return false;
+    let first = match chars.next() {
+        Some(c) => c,
+        None => return false,
     };
     match matches!(first, 'a'..='z' | 'A'..='Z' | '_') {
         true => chars.all(|c| matches!(c, 'a'..='z' | 'A'..='Z' | '0'..='9' | '_' | '\'')),
@@ -190,10 +191,13 @@ fn validate_proof_source_rel(rel: &str) -> Result<(String, String), String> {
         }
         _ => {}
     }
-    let Some(stem) = rel.strip_suffix(".lean") else {
-        return Err(format!(
-            "proof source `{rel}` must have a `.lean` extension"
-        ));
+    let stem = match rel.strip_suffix(".lean") {
+        Some(s) => s,
+        None => {
+            return Err(format!(
+                "proof source `{rel}` must have a `.lean` extension"
+            ));
+        }
     };
     let segments: Vec<&str> = stem.split('/').collect();
     match (
@@ -328,11 +332,13 @@ fn run_lean_export(
             true => {}
             false => continue,
         }
-        let Rule::Library(lib) = workspace.rule(tid) else {
-            continue;
+        let lib = match workspace.rule(tid) {
+            Rule::Library(lib) => lib,
+            _ => continue,
         };
-        let Some(proofs) = &lib.proofs else {
-            continue;
+        let proofs = match &lib.proofs {
+            Some(proofs) => proofs,
+            None => continue,
         };
         let pkg = workspace.package(tid.package);
         let pkg_label = pkg.label();
