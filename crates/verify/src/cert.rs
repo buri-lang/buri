@@ -204,11 +204,14 @@ fn add_linear(mut a: LinearForm, b: LinearForm) -> Option<LinearForm> {
 }
 
 fn scale_linear(k: i128, a: LinearForm) -> Option<LinearForm> {
-    if k == 0 {
-        return Some(LinearForm {
-            constant: 0,
-            terms: Vec::new(),
-        });
+    match k == 0 {
+        true => {
+            return Some(LinearForm {
+                constant: 0,
+                terms: Vec::new(),
+            });
+        }
+        false => {}
     }
     let constant = a.constant.checked_mul(k)?;
     let mut terms = Vec::with_capacity(a.terms.len());
@@ -239,15 +242,13 @@ fn norm_linear_d(t: &Term, depth: usize) -> Option<LinearForm> {
         Term::Mul(a, b) => {
             let na = norm_linear_d(a, next)?;
             let nb = norm_linear_d(b, next)?;
-            if na.terms.is_empty() {
-                scale_linear(na.constant, nb)
-            } else if nb.terms.is_empty() {
-                scale_linear(nb.constant, na)
-            } else {
-                Some(LinearForm {
+            match (na.terms.is_empty(), nb.terms.is_empty()) {
+                (true, _) => scale_linear(na.constant, nb),
+                (false, true) => scale_linear(nb.constant, na),
+                (false, false) => Some(LinearForm {
                     constant: 0,
                     terms: vec![(t.clone(), 1)],
-                })
+                }),
             }
         }
         Term::Var(_) | Term::TDiv(_, _) | Term::App(_, _) => Some(LinearForm {
