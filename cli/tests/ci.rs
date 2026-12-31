@@ -744,45 +744,21 @@ fn the_release_build_keeps_its_measured_settings() {
     assert_eq!(
         pgo,
         [
-            "run: sh .github/pgo.sh aarch64-apple-darwin instrument",
-            "run: sh .github/pgo.sh aarch64-apple-darwin train ${{ matrix.shard }}/3",
-            "sh .github/pgo.sh aarch64-apple-darwin use \\",
+            "run: PATH=\"$PWD/target/aarch64-apple-darwin/release/libexec:$PATH\" sh .github/pgo.sh aarch64-apple-darwin",
             "PATH=\"$PWD/$out:$PATH\" sh .github/pgo.sh \"$target\"",
         ],
-        "every nightly build goes through `.github/pgo.sh`: macOS instruments in \
-         `pgo-instrument`, trains in three `pgo-train` shards and builds with their profiles, \
-         and Linux does it all in Alpine (`.github/musl.sh`)"
+        "every nightly build goes through `.github/pgo.sh`: macOS in `build-macos` \
+         and Linux in Alpine (`.github/musl.sh`)"
     );
 
     let jobs = jobs(&nightly);
-    let instrument = &jobs["pgo-instrument"];
+    let macos = &jobs["build-macos"];
     assert!(
-        instrument.contains("runs-on: macos-latest")
-            && instrument.contains("name: buri-instrumented-aarch64-apple-darwin")
-            && instrument.contains("path: target/pgo/buri-instrumented\n"),
-        "nightly.yml's `pgo-instrument` job uploads the instrumented compiler:\n{instrument}"
-    );
-    let train = &jobs["pgo-train"];
-    assert!(
-        train.contains("runs-on: macos-latest")
-            && train.contains("needs: [version, pgo-instrument]")
-            && train.contains("shard: [1, 2, 3]\n")
-            && train.contains("name: buri-instrumented-aarch64-apple-darwin")
-            && train.contains("name: profdata-aarch64-apple-darwin-${{ matrix.shard }}")
-            && train.contains("path: target/pgo/buri.profdata"),
-        "nightly.yml's `pgo-train` shards train on macOS, shards 1 to 3 of 3, and each \
-         uploads its profile:\n{train}"
-    );
-    let build = &jobs["build-macos"];
-    let merged: Vec<String> = (1..=3)
-        .map(|k| format!("target/pgo/shards/profdata-aarch64-apple-darwin-{k}/buri.profdata"))
-        .collect();
-    assert!(
-        build.contains("needs: [version, pgo-train]")
-            && build.contains("pattern: profdata-aarch64-apple-darwin-*")
-            && build.contains("path: target/pgo/shards\n")
-            && merged.iter().all(|path| build.contains(path.as_str())),
-        "nightly.yml's macOS build merges the profiles of all three `pgo-train` shards:\n{build}"
+        macos.contains("runs-on: macos-latest")
+            && macos.contains("needs: version")
+            && macos.contains("~/.buri/toolchain-build/runtime")
+            && macos.contains("~/.cache/sccache"),
+        "nightly.yml's `build-macos` runs in one job with runtime and sccache caches:\n{macos}"
     );
     assert!(
         jobs["publish"].contains("needs: [version, build, build-macos]\n"),
@@ -791,66 +767,45 @@ fn the_release_build_keeps_its_measured_settings() {
     );
 }
 
-/// The nightly's PGO training runs its suites no wider than the machine.
-///
-/// Each suite run apart opens a pool of cases as wide as the machine, and six
-/// at once starved the 3-core macOS runner until it lost its connection (run
-/// 42387323533). One shared run name gives them one pool, and `xargs` starts
-/// at most a core's worth of suites.
+/// The nightly's PGO script builds the throwaway instrumented binary with the
+/// fast `pgo-instrument` profile, trains directly on the checked-in corpora and
+/// benchmark repos, fails on any training error, and builds the final binary
+/// with `--release`.
 #[test]
-fn the_pgo_training_runs_no_wider_than_the_machine() {
-    let script = std::fs::read_to_string(repo_root().join(".github/pgo.sh")).unwrap();
-    let training: Vec<&str> = script
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.starts_with('#') && l.contains("xargs"))
-        .collect();
-    assert_eq!(training.len(), 1, "pgo.sh starts its suites in one `xargs`");
-    let line = training[0];
-    assert!(
-        line.contains("NEXTEST_RUN_ID="),
-        "pgo.sh's suites each open their own pool; give them one run name: {line}"
-    );
-    assert!(
-        line.contains("-P \"$cores\"") && script.contains("cores=$(getconf _NPROCESSORS_ONLN)"),
-        "pgo.sh starts more suites at once than the machine has cores: {line}"
-    );
-}
-
-/// The nightly's PGO training has the tools the `test` matrix has, says how
-/// its suites did, and fails the build when one of its tests fails.
-///
-/// Its suites' output is dropped, so a test that failed for a missing tool
-/// showed nowhere, and the profile covered less: run 43287290664 trained
-/// without bun, node, the Linux target or the ELF tools. One action installs
-/// them for macOS, and the training prints its passed and failed counts. The
-/// Linux legs train in Alpine, where the action can't run, and trained with
-/// 600 tests failing until `.github/musl.sh` installed the same tools and
-/// stopped building as root.
-#[test]
-fn the_pgo_training_has_the_test_jobs_tools() {
+fn the_pgo_training_uses_fast_instrument_and_direct_corpora() {
     let read = |path: &str| std::fs::read_to_string(repo_root().join(path)).unwrap();
-    let tools = "uses: ./.github/actions/test-tools";
-    let test = &jobs(&read(".github/workflows/ci.yml"))["test"];
-    assert!(test.contains(tools), "ci.yml's `test` job has no `{tools}`");
-    let train = &jobs(&read(".github/workflows/nightly.yml"))["pgo-train"];
+    let manifest = read("Cargo.toml");
     assert!(
-        train.contains(tools),
-        "nightly.yml's `pgo-train` lacks the `test` job's tools; add `{tools}`:\n{train}"
+        manifest.contains("[profile.pgo-instrument]")
+            && manifest.contains("[profile.release.package.\"*\"]"),
+        "Cargo.toml should define [profile.pgo-instrument] and parallel dependency CGUs"
     );
+
     let script = read(".github/pgo.sh");
-    assert!(
-        script.contains("training: %d passed, %d failed"),
-        "pgo.sh no longer prints how its training suites did"
-    );
-    assert!(
-        script.contains("exit n[\"failed;\"] + crashed > 0"),
-        "pgo.sh no longer fails when a training test fails"
-    );
+    for needle in [
+        "cargo build --profile pgo-instrument --features backend-llvm",
+        "cargo build --release --features backend-llvm",
+        "cli/benches/corpora/*/",
+        "cli/benches/runtime",
+        "cli/benches/kvstore",
+        "cli/tests/conformance",
+        "training: $steps steps passed",
+        "PGO training step failed",
+        "-Clink-arg=-fuse-ld=lld",
+    ] {
+        assert!(
+            script.contains(needle),
+            "`.github/pgo.sh` is missing `{needle}`"
+        );
+    }
+
     let build = &jobs(&read(".github/workflows/nightly.yml"))["build"];
     assert!(
-        build.contains("alpine:3.23 sh .github/musl.sh"),
-        "nightly.yml's Linux `build` no longer runs `.github/musl.sh` in pinned Alpine 3.23:\n{build}"
+        build.contains("alpine:3.23")
+            && build.contains("sh .github/musl.sh")
+            && build.contains("~/.buri/toolchain-build/runtime")
+            && build.contains("~/.cache/sccache"),
+        "nightly.yml's Linux `build` must use pinned Alpine 3.23, `.github/musl.sh`, and mount caches:\n{build}"
     );
     assert!(
         !build.contains("alpine:edge"),
@@ -858,42 +813,25 @@ fn the_pgo_training_has_the_test_jobs_tools() {
     );
     let musl = read(".github/musl.sh");
     for tool in [
-        ".node-version",
-        ".bun-version",
-        "mold",
-        "procps-ng",
-        "util-linux-misc",
-        "rustup target add x86_64-unknown-linux-musl",
-        "rustup target add aarch64-unknown-linux-musl",
-        "su-exec builder",
+        "su-exec",
+        "sccache",
         "PATH=\"$PWD/$out:$PATH\" sh .github/pgo.sh",
     ] {
         assert!(
             musl.contains(tool),
-            "`.github/musl.sh` no longer gives the training `{tool}`"
+            "`.github/musl.sh` no longer contains `{tool}`"
         );
     }
 }
 
 /// The nightly's PGO training names its pooled profile, and every test that
 /// runs a copy of `buri` gives the copy files of its own beside that pool.
-///
-/// Each run of the instrumented `buri` merges into one pooled file. A copy
-/// without a build id lays its profile out otherwise, and its first merge left
-/// the pool unreadable: run 43611982203 failed with `no profile can be merged`.
-/// The tests that copy `buri` move the copy to files of its own only when
-/// `LLVM_PROFILE_FILE` names the pool, so the training must name it.
 #[test]
 fn the_pgo_training_keeps_copies_of_buri_out_of_its_pool() {
     let script = std::fs::read_to_string(repo_root().join(".github/pgo.sh")).unwrap();
-    let training = script
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.starts_with('#') && l.contains("xargs"))
-        .expect("pgo.sh starts its suites in one `xargs`");
     assert!(
-        training.contains("LLVM_PROFILE_FILE=\"$work/raw/default_%m.profraw\""),
-        "pgo.sh's suites don't name the pool their `buri` merges into: {training}"
+        script.contains("LLVM_PROFILE_FILE=\"$work/raw/default_%m.profraw\""),
+        "pgo.sh doesn't name the pool its `buri` merges into"
     );
     let copying: Vec<PathBuf> = walked(&repo_root().join("cli/tests"))
         .into_iter()
@@ -975,7 +913,7 @@ fn the_runner_config_never_kills_retries_or_filters_a_test() {
 fn the_workflow_runs_at_most_five_macos_jobs() {
     let nightly = repo_root().join(".github/workflows/nightly.yml");
     let nightly = std::fs::read_to_string(&nightly).unwrap();
-    for (file, text) in [("ci.yml", workflow()), ("nightly.yml", nightly)] {
+    for (file, text, min_jobs) in [("ci.yml", workflow(), 2), ("nightly.yml", nightly, 1)] {
         let (total, counted) = macos_jobs(&text);
         assert!(
             total <= 5,
@@ -983,8 +921,8 @@ fn the_workflow_runs_at_most_five_macos_jobs() {
             counted.join("\n  ")
         );
         assert!(
-            total >= 2,
-            "only {total} macOS job(s) were counted in {file}, and each has had at least two; \
+            total >= min_jobs,
+            "only {total} macOS job(s) were counted in {file}, expected at least {min_jobs}; \
              the reading below has stopped seeing them:\n  {}",
             counted.join("\n  ")
         );
@@ -1305,7 +1243,7 @@ fn main_build_caches_make_room_before_they_are_saved() {
 #[test]
 fn main_caches_fit_in_githubs_ten_gigabytes() {
     // (key prefix, MB for all of that cache's keys together)
-    let budget: [(&str, u32); 7] = [
+    let budget: [(&str, u32); 9] = [
         // Linux-X64 2190, Linux-ARM64 1930, macOS-ARM64 600.
         ("buri-build-", 4750),
         // Lean `.lake` build caches for `formal/` and `crates/kernel/proofs/lean/`
@@ -1314,7 +1252,11 @@ fn main_caches_fit_in_githubs_ten_gigabytes() {
         ("proto-conformance-runner-", 16),
         // The nightly's lld, on three targets.
         ("linker-", 131),
-        ("v0-rust-nightly-", 99),
+        // The nightly's cached `libburi_rt.a` archives, Cargo crate cache, and
+        // sccache entries across the three release targets.
+        ("nightly-runtime-", 60),
+        ("nightly-cargo-", 120),
+        ("nightly-sccache-", 1200),
         // The bun and Nix installers, one key for each of the three runners.
         ("bun-", 131),
         ("determinatesystem-nix-installer-", 129),

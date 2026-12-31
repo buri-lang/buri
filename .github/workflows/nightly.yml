@@ -1,13 +1,11 @@
 name: Nightly
 
 # The nightly release pipeline, separate from ci.yml on purpose: ci.yml is the
-# fast per-push gate (its 8-minute guideline), and this is a slow, scheduled
-# *release* build. A single leg here compiles `buri` with `--features
-# backend-llvm` for a release triple and takes ~20 minutes; that is expected and
-# does NOT fall under the fast-CI guideline. Three things this file does that
-# ci.yml does not: it builds with `BURI_VERSION` set to the release, it packages
-# the built binary as a tarball, and it commits the installers' hashes to main,
-# tags, and cuts a GitHub prerelease.
+# fast per-push gate (its 8-minute guideline), and this is a scheduled *release*
+# build. Three things this file does that ci.yml does not: it builds with
+# `BURI_VERSION` set to the release, it packages the built binary as a tarball,
+# and it commits the installers' hashes to main, tags, and cuts a GitHub
+# prerelease.
 #
 # The package version in cli/Cargo.toml stays `0.0.0-dev`. It feeds rustc's
 # symbol hashes, so bumping it each night moved the compiler's code layout and
@@ -39,6 +37,7 @@ concurrency:
 permissions:
   contents: write
   actions: read
+  packages: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -97,91 +96,15 @@ jobs:
           echo "version=$next" >> "$GITHUB_OUTPUT"
           echo "next version: $next"
 
-  # The macOS release takes five jobs on free runners (3 cores, 7 GB, 14 GB of
-  # disk), at most three of them at once, within the free plan's five macOS
-  # jobs:
-  #
-  # - `pgo-instrument` builds the instrumented compiler.
-  # - Three `pgo-train` shards each run a third of the training tests on it and
-  #   upload their profile. `.github/pgo.sh` picks every third test of each
-  #   suite, so the shards run each test once between them.
-  # - `build-macos` merges the three profiles, which sums their counts, and
-  #   builds the release with the sum.
-  #
-  # Long jobs lose the runner: training and the release build in one job did so
-  # 56 to 61 minutes in (runs 42387323533 and 42536342333), and training alone
-  # 54 and 55 minutes in (runs 44670440615 and 44693285711). In run 44893465230
-  # training took 10.5 minutes of tests after a 4-minute build of the suites,
-  # so a shard takes about 10 minutes. The Linux legs train and build in one
-  # job each, inside Alpine.
-  pgo-instrument:
-    name: pgo-instrument (aarch64-apple-darwin)
-    needs: version
-    runs-on: macos-latest
-    # An instrumented release build.
-    timeout-minutes: 60
-    # The build's version, so the profile is of the same source.
-    env:
-      BURI_VERSION: ${{ needs.version.outputs.version }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/macos-toolchain
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: nightly-pgo-instrument-aarch64-apple-darwin
-      - name: build the instrumented compiler
-        run: sh .github/pgo.sh aarch64-apple-darwin instrument
-      - uses: actions/upload-artifact@v7
-        with:
-          name: buri-instrumented-aarch64-apple-darwin
-          path: target/pgo/buri-instrumented
-          if-no-files-found: error
-          retention-days: 1
-
-  pgo-train:
-    name: pgo-train (aarch64-apple-darwin, ${{ matrix.shard }}/3)
-    needs: [version, pgo-instrument]
-    strategy:
-      # Every shard's profile is needed, so one failing stops the rest.
-      fail-fast: true
-      matrix:
-        shard: [1, 2, 3]
-    runs-on: macos-latest
-    # A debug build of six suites, and a third of their run.
-    timeout-minutes: 60
-    env:
-      BURI_VERSION: ${{ needs.version.outputs.version }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/macos-toolchain
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: nightly-pgo-train-aarch64-apple-darwin
-      # What ci.yml's test job has, so the suites run as far as they do there
-      # and the profile covers that much. LLVM 21 is the one keg left here.
-      - uses: ./.github/actions/test-tools
-        with:
-          llvm: llvm@21
-      - uses: actions/download-artifact@v8
-        with:
-          name: buri-instrumented-aarch64-apple-darwin
-          path: target/pgo
-      - name: train shard ${{ matrix.shard }} of 3
-        run: sh .github/pgo.sh aarch64-apple-darwin train ${{ matrix.shard }}/3
-      - uses: actions/upload-artifact@v7
-        with:
-          name: profdata-aarch64-apple-darwin-${{ matrix.shard }}
-          path: target/pgo/buri.profdata
-          if-no-files-found: error
-          retention-days: 3
-
-  # macOS arm64, built natively with Homebrew LLVM 21 and the optimizing backend
-  # (not optional here), reading the sum of the shards' profiles.
+  # macOS arm64, built natively with Homebrew LLVM 21 and PGO in a single job.
+  # `.github/pgo.sh` builds the instrumented compiler with `--profile
+  # pgo-instrument` (no fat LTO), trains directly on the checked-in corpora and
+  # benchmark repos (~20-40s), then builds the final fat-LTO release binary
+  # with `-Cprofile-use`.
   build-macos:
     name: build (aarch64-apple-darwin)
-    needs: [version, pgo-train]
+    needs: version
     runs-on: macos-latest
-    # A release build with fat LTO on three cores.
     timeout-minutes: 90
     # What `buri version` prints, read by `option_env!` in arguments.rs.
     env:
@@ -189,22 +112,43 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/macos-toolchain
-      - uses: Swatinem/rust-cache@v2
+
+      # Runtime archive (`SharedArchive`), Cargo crate cache, and sccache so
+      # `libburi_rt.a`, `inkwell`, `llvm-sys`, and unchanged workspace crates
+      # are reused across nights.
+      - uses: actions/cache@v6
         with:
-          shared-key: nightly-aarch64-apple-darwin
-      # Each artifact lands in a directory of its own name.
-      - uses: actions/download-artifact@v8
+          path: ~/.buri/toolchain-build/runtime
+          key: nightly-runtime-aarch64-apple-darwin-${{ hashFiles('cli/runtime/**', 'cli/build.rs', 'rust-toolchain.toml') }}
+      - uses: actions/cache@v6
         with:
-          pattern: profdata-aarch64-apple-darwin-*
-          path: target/pgo/shards
-      - name: build buri --release --features backend-llvm with the shards' profile
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: nightly-cargo-aarch64-apple-darwin-${{ hashFiles('Cargo.lock', 'cli/runtime/manifest.lock') }}
+          restore-keys: nightly-cargo-aarch64-apple-darwin-
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/sccache
+          key: nightly-sccache-aarch64-apple-darwin-${{ github.sha }}
+          restore-keys: nightly-sccache-aarch64-apple-darwin-
+      - uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: v0.20.1
+          disable_annotations: true
+      - name: start sccache
         run: |
-          sh .github/pgo.sh aarch64-apple-darwin use \
-            target/pgo/shards/profdata-aarch64-apple-darwin-1/buri.profdata \
-            target/pgo/shards/profdata-aarch64-apple-darwin-2/buri.profdata \
-            target/pgo/shards/profdata-aarch64-apple-darwin-3/buri.profdata
+          export SCCACHE_DIR="$HOME/.cache/sccache" SCCACHE_IDLE_TIMEOUT=0
+          {
+            echo "SCCACHE_DIR=$SCCACHE_DIR"
+            echo "SCCACHE_IDLE_TIMEOUT=0"
+            echo "RUSTC_WRAPPER=$SCCACHE_PATH"
+          } >> "$GITHUB_ENV"
+          "$SCCACHE_PATH" --start-server
+
       # The lld the archive ships (.github/linker.sh), rebuilt only when its
-      # sources change: building lld takes several minutes.
+      # sources change: building lld takes several minutes. Built before PGO
+      # training so training links through it and its resident linker.
       - uses: actions/cache@v6
         with:
           path: target/aarch64-apple-darwin/release/libexec
@@ -213,13 +157,21 @@ jobs:
         run: |
           out=target/aarch64-apple-darwin/release/libexec
           test -x "$out/ld64.lld" || sh .github/linker.sh "$(brew --prefix llvm@21)/bin/llvm-config" "$out"
+
+      - name: build buri --release --features backend-llvm with PGO
+        run: PATH="$PWD/target/aarch64-apple-darwin/release/libexec:$PATH" sh .github/pgo.sh aarch64-apple-darwin
+
+      - name: stop sccache
+        if: always()
+        run: '"$SCCACHE_PATH" --stop-server || true'
+
       - uses: ./.github/actions/release-tarball
         with:
           target: aarch64-apple-darwin
           version: ${{ needs.version.outputs.version }}
 
   # The two Linux targets. Each leg checks out, packages, and uploads on the
-  # HOST runner, and compiles INSIDE an alpine:3.23 container invoked with a
+  # HOST runner, and compiles INSIDE an Alpine 3.23 container invoked with a
   # plain `docker run`, so `buri` links against Alpine's own musl-built LLVM 21
   # (21.1.2) and comes out a truly static-PIE musl executable that runs on any
   # Linux. apt.llvm.org's glibc LLVM cannot satisfy a static-PIE musl link
@@ -251,10 +203,7 @@ jobs:
           - { os: ubuntu-24.04, target: x86_64-unknown-linux-musl }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
     runs-on: ${{ matrix.os }}
-    # ~20 min cold compile per leg with the LLVM backend on larger runners, and the
-    # free runners have four cores; PGO compiles twice more and runs half the e2e
-    # suites. 150 leaves headroom for setup and the pull.
-    timeout-minutes: 150
+    timeout-minutes: 90
     # What `buri version` prints; `docker run -e` passes it into Alpine.
     env:
       BURI_VERSION: ${{ needs.version.outputs.version }}
@@ -267,17 +216,50 @@ jobs:
           path: target/${{ matrix.target }}/release/libexec
           key: linker-${{ matrix.target }}-${{ hashFiles('cli/linker/resident.cpp', '.github/linker.sh') }}
 
-      # --- Linux build INSIDE Alpine via `docker run`. The workspace is
-      # bind-mounted so the checked-out source goes in and target/ comes back
-      # out; `.github/musl.sh` says what it installs and why it builds as the
-      # checkout's owner.
+      # Persistent caches mounted into the Alpine container: `libburi_rt.a`
+      # (`SharedArchive`), Cargo's crate cache, and sccache.
+      - uses: actions/cache@v6
+        with:
+          path: ~/.buri/toolchain-build/runtime
+          key: nightly-runtime-${{ matrix.target }}-${{ hashFiles('cli/runtime/**', 'cli/build.rs', 'rust-toolchain.toml') }}
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: nightly-cargo-${{ matrix.target }}-${{ hashFiles('Cargo.lock', 'cli/runtime/manifest.lock') }}
+          restore-keys: nightly-cargo-${{ matrix.target }}-
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/sccache
+          key: nightly-sccache-${{ matrix.target }}-${{ github.sha }}
+          restore-keys: nightly-sccache-${{ matrix.target }}-
+
+      # --- Linux build INSIDE Alpine via `docker run`. Prefers the prebuilt
+      # GHCR image (`.github/Dockerfile.nightly-alpine`) and falls back to stock
+      # `alpine:3.23` if the image has not been published yet.
       - name: build buri in Alpine (musl-native LLVM 21)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          mkdir -p "$HOME/.buri/toolchain-build/runtime" "$HOME/.cache/sccache" "$HOME/.cargo"
+          repo=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          prebuilt="ghcr.io/$repo/nightly-alpine:3.23"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin >/dev/null 2>&1 || true
+          if docker pull "$prebuilt" >/dev/null 2>&1; then
+            image="$prebuilt"
+          else
+            image="alpine:3.23"
+          fi
+          echo "using builder image: $image"
           docker run --rm \
             -v "$PWD":/w -w /w \
+            -v "$HOME/.buri/toolchain-build/runtime":/home/builder/.buri/toolchain-build/runtime \
+            -v "$HOME/.cache/sccache":/home/builder/.cache/sccache \
+            -v "$HOME/.cargo":/home/builder/.cargo \
             -e BURI_VERSION \
-            alpine:3.23 sh .github/musl.sh "${{ matrix.target }}"
+            "$image" sh .github/musl.sh "${{ matrix.target }}"
 
       # --- static-PIE musl proof: the whole reason for Alpine is a
       # binary with no shared-library dependencies. `file` must report it static,
