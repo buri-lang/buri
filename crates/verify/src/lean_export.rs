@@ -720,11 +720,16 @@ fn emit_unsupported(diagnostics: &mut Diagnostics, span: Span, item: &str, reaso
     );
 }
 
-/// Build strict `Audit.lean` checking every theorem uses only standard axioms.
-fn build_audit_lean(theorems: &[String]) -> String {
+/// Build strict `Audit.lean` checking every theorem is a genuine theorem
+/// (`ConstantInfo.thmInfo`) using only standard Lean 4 axioms.
+pub fn build_audit_lean_for_modules(extra_imports: &[String], theorems: &[String]) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "import Lean");
-    let _ = writeln!(out, "import BuriModel\n");
+    let _ = writeln!(out, "import BuriModel");
+    for module in extra_imports {
+        let _ = writeln!(out, "import {module}");
+    }
+    let _ = writeln!(out);
     let _ = writeln!(out, "open Lean\n");
     let _ = writeln!(
         out,
@@ -732,7 +737,7 @@ fn build_audit_lean(theorems: &[String]) -> String {
     );
     let _ = writeln!(
         out,
-        "private def auditTheorem (n : Name) : MetaM Unit := do\n  let axioms ← collectAxioms n\n  for ax in axioms do\n    if !allowedAxioms.contains ax then\n      throwError s!\"forbidden axiom {{ax}} used by {{n}}\"\n"
+        "private def auditTheorem (n : Name) : MetaM Unit := do\n  let env ← getEnv\n  match env.find? n with\n  | none => throwError s!\"unknown guarantee declaration {{n}}\"\n  | some (ConstantInfo.thmInfo _) => pure ()\n  | some (ConstantInfo.axiomInfo _) => throwError s!\"guarantee {{n}} is an axiom, not a theorem\"\n  | some (ConstantInfo.defnInfo _) => throwError s!\"guarantee {{n}} is a definition, not a theorem\"\n  | some (ConstantInfo.opaqueInfo _) => throwError s!\"guarantee {{n}} is opaque, not a theorem\"\n  | some _ => throwError s!\"guarantee {{n}} is not a theorem\"\n  let axioms ← collectAxioms n\n  for ax in axioms do\n    if !allowedAxioms.contains ax then\n      throwError s!\"forbidden axiom {{ax}} used by {{n}}\"\n"
     );
     let _ = writeln!(out, "#eval show MetaM Unit from do");
     if theorems.is_empty() {
@@ -743,6 +748,11 @@ fn build_audit_lean(theorems: &[String]) -> String {
         }
     }
     out
+}
+
+/// Build strict `Audit.lean` checking every exported theorem uses only standard axioms.
+fn build_audit_lean(theorems: &[String]) -> String {
+    build_audit_lean_for_modules(&[], theorems)
 }
 
 #[cfg(test)]
@@ -767,9 +777,23 @@ mod tests {
         assert!(exported.model_lean.contains("def buri_inc"));
         assert!(exported.model_lean.contains("theorem buri_inc_ensures_0"));
         assert!(exported.audit_lean.contains("allowedAxioms"));
+        assert!(exported.audit_lean.contains("ConstantInfo.thmInfo"));
         assert!(exported
             .audit_lean
             .contains("auditTheorem `BuriModel.buri_inc_ensures_0"));
+    }
+
+    #[test]
+    fn build_audit_lean_for_modules_imports_and_checks_theorem_kind() {
+        let audit = build_audit_lean_for_modules(
+            &["Proof".to_string(), "Sub.Helper".to_string()],
+            &["Probe.generated".to_string()],
+        );
+        assert!(audit.contains("import BuriModel\nimport Proof\nimport Sub.Helper\n"));
+        assert!(audit.contains("ConstantInfo.thmInfo"));
+        assert!(audit.contains("is an axiom, not a theorem"));
+        assert!(audit.contains("is a definition, not a theorem"));
+        assert!(audit.contains("auditTheorem `Probe.generated"));
     }
 
     #[test]

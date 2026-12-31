@@ -1106,4 +1106,299 @@ export fn save<C: Allocator + FileSystemWrite>(ctx: C, file: Path): Result<(), I
         combined_axiom.contains("forbidden axiom") && combined_axiom.contains("fakeAxiom"),
         "expected forbidden axiom fakeAxiom error, got:\n{combined_axiom}"
     );
+
+    // BUILD.buri `proofs { sources, guarantees }` real-lake acceptance matrix:
+    // 1. Clean positive package passes and reports manifest + source hashes.
+    let pos_proof = Scratch::new("lean-real-proof-positive");
+    pos_proof.write(
+        "probe/BUILD.buri",
+        "library {\n    sources: []\n    proofs {\n        sources: [\"Proof.lean\"]\n        guarantees: [\"Probe.generated\"]\n    }\n}\n",
+    );
+    pos_proof.write("probe/lib.buri", "export fn identity(n: Int): Int { n }\n");
+    pos_proof.write(
+        "probe/Proof.lean",
+        "import BuriModel\nnamespace Probe\ntheorem generated : True := trivial\nend Probe\n",
+    );
+    let pos_out = pos_proof.buri(&["verify", "--force", "--lean", "--json", "//probe"]);
+    assert_verify_ok("lean-real-proof-positive", &pos_out);
+    let pos_json = String::from_utf8_lossy(&pos_out.stdout);
+    assert!(
+        pos_json.contains("\"lean_audit\":{\"status\":\"verified\"")
+            && pos_json.contains("\"name\":\"Probe.generated\"")
+            && pos_json.contains("\"path\":\"Proof.lean\""),
+        "expected verified lean_audit manifest in JSON, got:\n{pos_json}"
+    );
+
+    // 2. Negative controls: axiom, malformed Lean, unknown name, def instead of theorem,
+    //    sorry, direct unapproved axiom, transitive unapproved axiom.
+    let bad_proof_cases: &[(&str, &str, &str)] = &[
+        (
+            "lean-real-proof-axiom-false",
+            "Probe.generated",
+            "import BuriModel\nnamespace Probe\naxiom generated : False\nend Probe\n",
+        ),
+        (
+            "lean-real-proof-malformed",
+            "Probe.generated",
+            "import BuriModel\nthis is not valid lean syntax !!!\n",
+        ),
+        (
+            "lean-real-proof-unknown-name",
+            "Probe.doesNotExist",
+            "import BuriModel\nnamespace Probe\ntheorem generated : True := trivial\nend Probe\n",
+        ),
+        (
+            "lean-real-proof-def-not-theorem",
+            "Probe.generated",
+            "import BuriModel\nnamespace Probe\ndef generated : Prop := True\nend Probe\n",
+        ),
+        (
+            "lean-real-proof-sorry",
+            "Probe.generated",
+            "import BuriModel\nnamespace Probe\ntheorem generated : False := by sorry\nend Probe\n",
+        ),
+        (
+            "lean-real-proof-direct-axiom",
+            "Probe.generated",
+            "import BuriModel\nnamespace Probe\naxiom cheat : False\ntheorem generated : False := cheat\nend Probe\n",
+        ),
+        (
+            "lean-real-proof-transitive-axiom",
+            "Probe.generated",
+            "import BuriModel\nnamespace Probe\naxiom cheat : False\ntheorem helper : False := cheat\ntheorem generated : False := helper\nend Probe\n",
+        ),
+    ];
+    for (label, guarantee, proof_src) in bad_proof_cases {
+        let s = Scratch::new(label);
+        s.write(
+            "probe/BUILD.buri",
+            &format!(
+                "library {{\n    sources: []\n    proofs {{\n        sources: [\"Proof.lean\"]\n        guarantees: [\"{guarantee}\"]\n    }}\n}}\n"
+            ),
+        );
+        s.write("probe/lib.buri", "export fn identity(n: Int): Int { n }\n");
+        s.write("probe/Proof.lean", proof_src);
+        assert_verify_fails(label, &s.buri(&["verify", "--force", "--lean", "//probe"]));
+    }
+
+    // 3. Two packages with colliding local filenames (`Proof.lean`) and colliding
+    //    local guarantee names (`Probe.generated`) both verify cleanly.
+    let colliding = Scratch::new("lean-real-proof-colliding");
+    for pkg in ["pkg_a", "pkg_b"] {
+        colliding.write(
+            &format!("{pkg}/BUILD.buri"),
+            "library {\n    sources: []\n    proofs {\n        sources: [\"Proof.lean\"]\n        guarantees: [\"Probe.generated\"]\n    }\n}\n",
+        );
+        colliding.write(
+            &format!("{pkg}/lib.buri"),
+            "export fn identity(n: Int): Int { n }\n",
+        );
+        colliding.write(
+            &format!("{pkg}/Proof.lean"),
+            &format!(
+                "import BuriModel\n-- {pkg}\nnamespace Probe\ntheorem generated : True := trivial\nend Probe\n"
+            ),
+        );
+    }
+    let col_out = colliding.buri(&[
+        "verify", "--force", "--lean", "--json", "//pkg_a", "//pkg_b",
+    ]);
+    assert_verify_ok("lean-real-proof-colliding", &col_out);
+    let col_json = String::from_utf8_lossy(&col_out.stdout);
+    assert!(
+        col_json.contains("\"package\":\"//pkg_a\"")
+            && col_json.contains("\"package\":\"//pkg_b\"")
+            && col_json.contains("\"name\":\"Probe.generated\""),
+        "expected both colliding packages in lean_audit JSON, got:\n{col_json}"
+    );
+}
+
+#[test]
+fn verify_lean_build_proofs_staging_and_manifest() {
+    // Missing proof source fails closed before invoking lake.
+    let missing = Scratch::new("lean-proof-missing-src");
+    missing.write(
+        "probe/BUILD.buri",
+        "library {\n    sources: []\n    proofs {\n        sources: [\"Missing.lean\"]\n        guarantees: [\"Probe.generated\"]\n    }\n}\n",
+    );
+    missing.write("probe/lib.buri", "export fn identity(n: Int): Int { n }\n");
+    assert_verify_fails(
+        "lean-proof-missing-src",
+        &missing.buri(&["verify", "--force", "--lean", "//probe"]),
+    );
+
+    // Invalid proof source paths (reserved name, non-.lean extension, traversal) fail closed.
+    for (label, bad_src) in [
+        ("lean-proof-reserved", "BuriModel.lean"),
+        ("lean-proof-non-lean", "Proof.txt"),
+        ("lean-proof-traversal", "../Proof.lean"),
+    ] {
+        let bad = Scratch::new(label);
+        bad.write(
+            "probe/BUILD.buri",
+            &format!(
+                "library {{\n    sources: []\n    proofs {{\n        sources: [\"{bad_src}\"]\n        guarantees: [\"Probe.generated\"]\n    }}\n}}\n"
+            ),
+        );
+        bad.write("probe/lib.buri", "export fn identity(n: Int): Int { n }\n");
+        assert_verify_fails(
+            label,
+            &bad.buri(&["verify", "--force", "--lean", "//probe"]),
+        );
+    }
+
+    // Invalid guarantee names (empty and whitespace) fail closed.
+    for (label, bad_g) in [
+        ("lean-proof-bad-guarantee", "Probe.bad name"),
+        ("lean-proof-empty-guarantee", ""),
+    ] {
+        let bad_name = Scratch::new(label);
+        bad_name.write(
+            "probe/BUILD.buri",
+            &format!(
+                "library {{\n    sources: []\n    proofs {{\n        sources: [\"Proof.lean\"]\n        guarantees: [\"{bad_g}\"]\n    }}\n}}\n"
+            ),
+        );
+        bad_name.write("probe/lib.buri", "export fn identity(n: Int): Int { n }\n");
+        bad_name.write(
+            "probe/Proof.lean",
+            "import BuriModel\nnamespace Probe\ntheorem generated : True := trivial\nend Probe\n",
+        );
+        assert_verify_fails(
+            label,
+            &bad_name.buri(&["verify", "--force", "--lean", "//probe"]),
+        );
+    }
+
+    // Missing `lake` distinguishes export from verification and withholds success.
+    let no_lake = Scratch::new("lean-proof-no-lake");
+    no_lake.write(
+        "probe/BUILD.buri",
+        "library {\n    sources: []\n    proofs {\n        sources: [\"Proof.lean\"]\n        guarantees: [\"Probe.generated\"]\n    }\n}\n",
+    );
+    no_lake.write("probe/lib.buri", "export fn identity(n: Int): Int { n }\n");
+    no_lake.write(
+        "probe/Proof.lean",
+        "import BuriModel\nnamespace Probe\ntheorem generated : True := trivial\nend Probe\n",
+    );
+    let no_lake_out = Command::new(env!("CARGO_BIN_EXE_buri"))
+        .args(["verify", "--force", "--lean", "--json", "//probe"])
+        .current_dir(&no_lake.root)
+        .env("PATH", "")
+        .output()
+        .expect("spawn buri");
+    assert!(
+        !no_lake_out.status.success(),
+        "missing lake must fail closed when guarantees are requested"
+    );
+    let no_lake_json = String::from_utf8_lossy(&no_lake_out.stdout);
+    assert!(
+        no_lake_json.contains("\"status\":\"lean_unavailable\"")
+            && no_lake_json.contains("\"name\":\"Probe.generated\"")
+            && no_lake_json.contains("\"path\":\"Proof.lean\""),
+        "expected lean_unavailable manifest in JSON, got:\n{no_lake_json}"
+    );
+
+    // Two packages with colliding `Proof.lean` and `Probe.generated` stage into
+    // isolated package dirs with strict Audit.lean and report both in JSON manifest.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let colliding = Scratch::new("lean-proof-colliding-mock");
+        for pkg in ["pkg_a", "pkg_b"] {
+            colliding.write(
+                &format!("{pkg}/BUILD.buri"),
+                "library {\n    sources: []\n    proofs {\n        sources: [\"Proof.lean\"]\n        guarantees: [\"Probe.generated\"]\n    }\n}\n",
+            );
+            colliding.write(
+                &format!("{pkg}/lib.buri"),
+                "export fn identity(n: Int): Int { n }\n",
+            );
+            colliding.write(
+                &format!("{pkg}/Proof.lean"),
+                &format!(
+                    "import BuriModel\n-- {pkg}\nnamespace Probe\ntheorem generated : True := trivial\nend Probe\n"
+                ),
+            );
+        }
+        let bin_dir = colliding.root.join("mock_bin");
+        let log_file = colliding.root.join("lake_calls.log");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let lake = bin_dir.join("lake");
+        std::fs::write(
+            &lake,
+            format!("#!/bin/sh\npwd >> \"{}\"\nexit 0\n", log_file.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&lake, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let out = Command::new(env!("CARGO_BIN_EXE_buri"))
+            .args([
+                "verify", "--force", "--lean", "--json", "//pkg_a", "//pkg_b",
+            ])
+            .current_dir(&colliding.root)
+            .env("PATH", &bin_dir)
+            .output()
+            .expect("spawn buri");
+        assert_verify_ok("lean-proof-colliding-mock", &out);
+
+        let json = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            json.contains("\"status\":\"verified\"")
+                && json.contains("\"package\":\"//pkg_a\"")
+                && json.contains("\"package\":\"//pkg_b\"")
+                && json.contains("\"name\":\"Probe.generated\"")
+                && json.contains("\"path\":\"Proof.lean\""),
+            "expected colliding packages and hashes in lean_audit JSON, got:\n{json}"
+        );
+
+        let calls = std::fs::read_to_string(&log_file).unwrap();
+        let pkg_dirs: Vec<&str> = calls.lines().filter(|l| l.contains("packages")).collect();
+        assert_eq!(
+            pkg_dirs.len(),
+            2,
+            "expected lake to audit both isolated package dirs, calls:\n{calls}"
+        );
+        assert_ne!(
+            pkg_dirs[0], pkg_dirs[1],
+            "colliding packages must stage into distinct directories"
+        );
+        for dir in pkg_dirs {
+            let audit = std::fs::read_to_string(std::path::Path::new(dir).join("Audit.lean"))
+                .expect("read staged Audit.lean");
+            assert!(
+                audit.contains("import Proof")
+                    && audit.contains("ConstantInfo.thmInfo")
+                    && audit.contains("auditTheorem `Probe.generated"),
+                "staged Audit.lean missing strict checks:\n{audit}"
+            );
+        }
+
+        // Mock `lake` failing on package proofs (only fails inside `packages/`) exercises
+        // package-level failure reporting.
+        let bin_pkg_fail = colliding.root.join("mock_bin_pkg_fail");
+        std::fs::create_dir_all(&bin_pkg_fail).unwrap();
+        let lake_pkg_fail = bin_pkg_fail.join("lake");
+        std::fs::write(
+            &lake_pkg_fail,
+            "#!/bin/sh\ncase \"$PWD\" in *packages*) echo bad >&2; exit 1 ;; *) exit 0 ;; esac\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&lake_pkg_fail, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let fail_out = Command::new(env!("CARGO_BIN_EXE_buri"))
+            .args(["verify", "--force", "--lean", "--json", "//pkg_a"])
+            .current_dir(&colliding.root)
+            .env("PATH", &bin_pkg_fail)
+            .output()
+            .expect("spawn buri");
+        assert!(
+            !fail_out.status.success(),
+            "package lake failure must fail closed"
+        );
+        let fail_json = String::from_utf8_lossy(&fail_out.stdout);
+        assert!(
+            fail_json.contains("\"status\":\"failed\""),
+            "expected failed lean_audit status, got:\n{fail_json}"
+        );
+    }
 }

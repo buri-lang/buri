@@ -51,15 +51,78 @@ pub struct ObligationRecord {
     pub assumptions: Vec<String>,
 }
 
+/// Outcome of a `--lean` audit run, explicitly separating export from verification.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LeanAuditStatus {
+    Verified,
+    LeanUnavailable,
+    Failed,
+}
+
+impl LeanAuditStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LeanAuditStatus::Verified => "verified",
+            LeanAuditStatus::LeanUnavailable => "lean_unavailable",
+            LeanAuditStatus::Failed => "failed",
+        }
+    }
+}
+
+/// One declaration audited by `Audit.lean`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct LeanAuditDeclaration {
+    pub package: String,
+    pub name: String,
+    pub kind: &'static str,
+    pub status: ObligationStatus,
+}
+
+/// One Lean source file (generated or handwritten) hashed during `--lean` audit.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct LeanAuditSource {
+    pub package: String,
+    pub path: String,
+    pub sha256: String,
+}
+
+/// Complete manifest of checked Lean declarations and source hashes.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct LeanAuditReport {
+    pub status: LeanAuditStatus,
+    pub declarations: Vec<LeanAuditDeclaration>,
+    pub sources: Vec<LeanAuditSource>,
+}
+
 /// Aggregated verification report across all checked targets.
 #[derive(Clone, Default, Debug)]
 pub struct VerificationReport {
     pub obligations: Vec<ObligationRecord>,
+    pub lean_audit: Option<LeanAuditReport>,
 }
 
 impl VerificationReport {
     pub fn extend(&mut self, other: VerificationReport) {
         self.obligations.extend(other.obligations);
+        if let Some(other_lean) = other.lean_audit {
+            match &mut self.lean_audit {
+                None => self.lean_audit = Some(other_lean),
+                Some(existing) => {
+                    existing.status = match (existing.status, other_lean.status) {
+                        (LeanAuditStatus::Failed, _) | (_, LeanAuditStatus::Failed) => {
+                            LeanAuditStatus::Failed
+                        }
+                        (LeanAuditStatus::LeanUnavailable, _)
+                        | (_, LeanAuditStatus::LeanUnavailable) => LeanAuditStatus::LeanUnavailable,
+                        (LeanAuditStatus::Verified, LeanAuditStatus::Verified) => {
+                            LeanAuditStatus::Verified
+                        }
+                    };
+                    existing.declarations.extend(other_lean.declarations);
+                    existing.sources.extend(other_lean.sources);
+                }
+            }
+        }
     }
 
     /// Returns `true` iff every emitted failure diagnostic in `diags` is
@@ -143,7 +206,57 @@ impl VerificationReport {
             }
             json_str_into(&mut out, a);
         }
-        out.push_str("]}\n");
+        out.push(']');
+        if let Some(lean) = &self.lean_audit {
+            let mut decls = lean.declarations.clone();
+            decls.sort_by(|a, b| {
+                a.package
+                    .cmp(&b.package)
+                    .then_with(|| a.name.cmp(&b.name))
+                    .then_with(|| a.kind.cmp(b.kind))
+            });
+            decls.dedup();
+            let mut sources = lean.sources.clone();
+            sources.sort_by(|a, b| {
+                a.package
+                    .cmp(&b.package)
+                    .then_with(|| a.path.cmp(&b.path))
+                    .then_with(|| a.sha256.cmp(&b.sha256))
+            });
+            sources.dedup();
+            out.push_str(",\"lean_audit\":{\"status\":");
+            json_str_into(&mut out, lean.status.as_str());
+            out.push_str(",\"declarations\":[");
+            for (i, d) in decls.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str("{\"package\":");
+                json_str_into(&mut out, &d.package);
+                out.push_str(",\"name\":");
+                json_str_into(&mut out, &d.name);
+                out.push_str(",\"kind\":");
+                json_str_into(&mut out, d.kind);
+                out.push_str(",\"status\":");
+                json_str_into(&mut out, d.status.as_str());
+                out.push('}');
+            }
+            out.push_str("],\"sources\":[");
+            for (i, s) in sources.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str("{\"package\":");
+                json_str_into(&mut out, &s.package);
+                out.push_str(",\"path\":");
+                json_str_into(&mut out, &s.path);
+                out.push_str(",\"sha256\":");
+                json_str_into(&mut out, &s.sha256);
+                out.push('}');
+            }
+            out.push_str("]}");
+        }
+        out.push_str("}\n");
         out
     }
 }
