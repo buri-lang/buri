@@ -2691,10 +2691,13 @@ impl<'a> FunctionVerifier<'a> {
             }
             VerificationCallee::Direct { function, .. } => {
                 let callee_fn = self.program.functions.get(function);
-                let res = match callee_fn.is_some_and(|f| f.is_pure) {
-                    true => Term::App(fn_symbol(*function), arg_terms.to_vec()),
-                    false => self.fresh_term("call_ret"),
-                };
+                let res = self.fresh_term("call_ret");
+                if callee_fn.is_some_and(|f| f.is_pure) {
+                    ps.solver.assume(Fact::Eq(
+                        res.clone(),
+                        Term::App(fn_symbol(*function), arg_terms.to_vec()),
+                    ));
+                }
                 self.assume_path_type_invariants(&mut ps, &res, result_type);
                 let callee_fn = match callee_fn {
                     Some(callee_fn) => callee_fn,
@@ -5860,6 +5863,20 @@ export fn accessSince(a: Access, cutoff: Int): Access
     ensures (forall (i: Int) (0 <= i && i < return.grants.length() => return.grants.at(i) == filterGrants(a.grants, cutoff).at(i)))
 {
     Access { ..a, grants: filterGrants(a.grants, cutoff) }
+}
+
+export fn bump(x: Int): Int
+    requires (x >= 0 && x < 1000)
+    ensures (return == old(x) + 1)
+{
+    x + 1
+}
+
+export fn bumpTwice(x: Int): Int
+    requires (x >= 0 && x < 500)
+    ensures (return == old(x) + 2)
+{
+    bump(bump(x))
 }
 "#,
         );
