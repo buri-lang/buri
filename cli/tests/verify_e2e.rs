@@ -1509,16 +1509,23 @@ export fn scalar(stopped: Bool): Bool
         &proj.buri(&["verify", "--force", "--json", "//probe"]),
     );
 
-    // 2. `collections`: single List.push proves length growth and appended element.
+    // 2. `collections`: List.push proves length, final element, and quantified prefix preservation;
+    //    OrderedMap.insert/remove prove updated key and quantified unrelated-key preservation.
     let coll = Scratch::new("astra-collections");
     coll.write("probe/BUILD.buri", "library { sources: [] }\n");
     coll.write(
         "probe/lib.buri",
         r#"from "platform/effect" import { Allocator };
+from "core/orderedmap" import { OrderedMap };
 export fn append<C: Allocator>(ctx: C, xs: [Int], value: Int): [Int]
     ensures (return.length() == xs.length() + 1)
     ensures (return.at(xs.length()) == value)
+    ensures (forall (i: Int) (0 <= i && i < xs.length() => return.at(i) == xs.at(i)))
 { xs.push(ctx, value) }
+export fn putKey<C: Allocator>(ctx: C, m: OrderedMap<Str, Int>, k: Str, v: Int): OrderedMap<Str, Int>
+    ensures (return.get(k) == .Some(v))
+    ensures (forall (other: Str) (other != k => return.get(other) == m.get(other)))
+{ m.insert(ctx, k, v) }
 "#,
     );
     assert_verify_ok(

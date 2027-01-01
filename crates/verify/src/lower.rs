@@ -372,6 +372,38 @@ impl<'a> Lowerer<'a> {
                     .collect();
                 let callee = if let Some(operation) = classify_known_function(self.checked, func.id)
                 {
+                    let operation = match operation {
+                        KnownOperation::Map(MapOperation::Insert { .. }) => {
+                            let structural_key_eq = args
+                                .len()
+                                .checked_sub(2)
+                                .and_then(|idx| args.get(idx))
+                                .is_some_and(|key_arg| {
+                                    type_has_structural_equality(self.checked, key_arg.ty)
+                                });
+                            KnownOperation::Map(MapOperation::Insert { structural_key_eq })
+                        }
+                        KnownOperation::Map(MapOperation::Remove { .. }) => {
+                            let structural_key_eq = args.last().is_some_and(|key_arg| {
+                                type_has_structural_equality(self.checked, key_arg.ty)
+                            });
+                            KnownOperation::Map(MapOperation::Remove { structural_key_eq })
+                        }
+                        other @ KnownOperation::List(_)
+                        | other @ KnownOperation::String(_)
+                        | other @ KnownOperation::Set(_)
+                        | other @ KnownOperation::Map(
+                            MapOperation::Empty
+                            | MapOperation::Get
+                            | MapOperation::Has
+                            | MapOperation::Length
+                            | MapOperation::IsEmpty,
+                        )
+                        | other @ KnownOperation::Option(_)
+                        | other @ KnownOperation::Result(_)
+                        | other @ KnownOperation::Path(_)
+                        | other @ KnownOperation::FileSystem(_) => other,
+                    };
                     VerificationCallee::Known {
                         operation,
                         function: Some(func.id),
@@ -1367,20 +1399,27 @@ fn classify_known_function(checked: &Checked, function_id: FnId) -> Option<Known
         }
         false => {}
     }
-    match checked.map_module == module {
-        true => {
+    match (
+        checked.map_module == module,
+        checked.ordered_map_module == module,
+    ) {
+        (true, _) | (_, true) => {
             return Some(KnownOperation::Map(match name {
                 "empty" => MapOperation::Empty,
                 "get" => MapOperation::Get,
                 "has" => MapOperation::Has,
-                "insert" => MapOperation::Insert,
-                "remove" => MapOperation::Remove,
+                "insert" => MapOperation::Insert {
+                    structural_key_eq: false,
+                },
+                "remove" => MapOperation::Remove {
+                    structural_key_eq: false,
+                },
                 "length" => MapOperation::Length,
                 "isEmpty" => MapOperation::IsEmpty,
                 _ => return None,
             }));
         }
-        false => {}
+        (false, false) => {}
     }
     if checked.option_module == module {
         return Some(KnownOperation::Option(match name {

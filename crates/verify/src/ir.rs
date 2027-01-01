@@ -288,8 +288,8 @@ pub enum MapOperation {
     Empty,
     Get,
     Has,
-    Insert,
-    Remove,
+    Insert { structural_key_eq: bool },
+    Remove { structural_key_eq: bool },
     Length,
     IsEmpty,
 }
