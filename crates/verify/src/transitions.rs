@@ -82,7 +82,6 @@ fn collect_return_transitions(
                 } else {
                     plan.unextractable.push(*constructor);
                 }
-                return;
             }
             if extractable && (Some(*constructor) == option_con || Some(*constructor) == result_con)
             {
@@ -119,8 +118,8 @@ fn collect_return_transitions(
                         arg, program, option_con, result_con, false, visited, plan,
                     );
                 }
-                // Also inspect fields of non-Option/Result structs so transition-bearing
-                // structs nested inside wrapper structs cannot be smuggled out unchecked.
+                // Inspect fields of structs and variant payloads of non-Option/Result
+                // enums so nested transition-bearing structs cannot escape unchecked.
                 match visited.insert(*constructor) {
                     true => {
                         match program.structs.get(constructor) {
@@ -131,7 +130,17 @@ fn collect_return_transitions(
                                     );
                                 }
                             }
-                            None => {}
+                            None => match program.enum_payload_types.get(constructor) {
+                                Some(payloads) => {
+                                    for pty in payloads {
+                                        collect_return_transitions(
+                                            pty, program, option_con, result_con, false, visited,
+                                            plan,
+                                        );
+                                    }
+                                }
+                                None => {}
+                            },
                         }
                         visited.remove(constructor);
                     }
@@ -203,6 +212,83 @@ fn collect_return_transitions(
         | VerificationType::Unit
         | VerificationType::SelfType
         | VerificationType::Unknown => {}
+    }
+}
+
+/// Returns `true` iff `ty` transitively mentions `target` (through type
+/// arguments, tuples, arrays, struct fields, or enum variant payloads).
+pub fn type_contains_tycon(
+    ty: &VerificationType,
+    target: TyConId,
+    program: &VerificationProgram,
+) -> bool {
+    let mut visited = std::collections::HashSet::new();
+    type_contains_tycon_inner(ty, target, program, &mut visited)
+}
+
+fn type_contains_tycon_inner(
+    ty: &VerificationType,
+    target: TyConId,
+    program: &VerificationProgram,
+    visited: &mut std::collections::HashSet<TyConId>,
+) -> bool {
+    match ty {
+        VerificationType::Constructed {
+            constructor,
+            type_arguments,
+        } => match *constructor == target {
+            true => true,
+            false => {
+                match type_arguments
+                    .iter()
+                    .any(|a| type_contains_tycon_inner(a, target, program, visited))
+                {
+                    true => return true,
+                    false => {}
+                }
+                match visited.insert(*constructor) {
+                    false => false,
+                    true => {
+                        let found = match program.structs.get(constructor) {
+                            Some(st) => st
+                                .field_types
+                                .iter()
+                                .any(|f| type_contains_tycon_inner(f, target, program, visited)),
+                            None => match program.enum_payload_types.get(constructor) {
+                                Some(payloads) => payloads.iter().any(|p| {
+                                    type_contains_tycon_inner(p, target, program, visited)
+                                }),
+                                None => false,
+                            },
+                        };
+                        visited.remove(constructor);
+                        found
+                    }
+                }
+            }
+        },
+        VerificationType::Tuple(elements) => elements
+            .iter()
+            .any(|e| type_contains_tycon_inner(e, target, program, visited)),
+        VerificationType::Array(elem) => type_contains_tycon_inner(elem, target, program, visited),
+        VerificationType::Function {
+            parameters,
+            return_type,
+        } => match parameters
+            .iter()
+            .any(|p| type_contains_tycon_inner(p, target, program, visited))
+        {
+            true => true,
+            false => type_contains_tycon_inner(return_type, target, program, visited),
+        },
+        VerificationType::Context { type_arguments, .. } => type_arguments
+            .iter()
+            .any(|a| type_contains_tycon_inner(a, target, program, visited)),
+        VerificationType::Primitive(_)
+        | VerificationType::Parameter(_)
+        | VerificationType::Unit
+        | VerificationType::SelfType
+        | VerificationType::Unknown => false,
     }
 }
 

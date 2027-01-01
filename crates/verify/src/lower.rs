@@ -51,9 +51,21 @@ pub fn lower_program(checked: &Checked) -> VerificationProgram {
     }
 
     for (con_id, tycon) in checked.tables.tycons.entries() {
-        if matches!(tycon.def, TyDef::Struct { .. }) {
-            let lowered = lower_struct(checked, con_id);
-            program.structs.insert(con_id, lowered);
+        match &tycon.def {
+            TyDef::Struct { .. } => {
+                let lowered = lower_struct(checked, con_id);
+                program.structs.insert(con_id, lowered);
+            }
+            TyDef::Enum { variants } => {
+                let mut payloads = Vec::new();
+                for variant in variants {
+                    for field in &variant.fields {
+                        payloads.push(lower_type(checked, field.ty));
+                    }
+                }
+                program.enum_payload_types.insert(con_id, payloads);
+            }
+            TyDef::Prim(_) => {}
         }
     }
 
@@ -200,22 +212,127 @@ fn is_builtin_equal_trait(_checked: &Checked, trait_id: TraitId) -> bool {
     trait_id == TraitId::EQUAL
 }
 
-fn con_has_derived_equal(checked: &Checked, con_id: TyConId) -> bool {
-    let equal_trait = match checked
-        .tables
-        .traits
-        .entries()
-        .find(|(id, _)| is_builtin_equal_trait(checked, *id))
-        .map(|(id, _)| id)
-    {
-        Some(id) => id,
-        None => return false,
-    };
+fn con_has_derived_trait(checked: &Checked, trait_id: TraitId, con_id: TyConId) -> bool {
     checked
         .tables
         .impls
-        .get(&(equal_trait, con_id))
+        .get(&(trait_id, con_id))
         .is_some_and(|imp| imp.is_derived())
+}
+
+fn con_has_derived_equal(checked: &Checked, con_id: TyConId) -> bool {
+    con_has_derived_trait(checked, TraitId::EQUAL, con_id)
+}
+
+/// True iff `ty`'s key-equivalence semantics for `key_trait` (`TraitId::ORDERED`
+/// for `OrderedMap`, `TraitId::HASH` for `Map`) agree with structural equality.
+/// Rejects `Float` and any user type with a custom (non-derived) `Equal`,
+/// `Ordered`, or `Hash` implementation so collection frame axioms stay sound.
+fn type_has_canonical_key_semantics(checked: &Checked, ty: Ty, key_trait: TraitId) -> bool {
+    let mut visiting = HashSet::new();
+    type_has_canonical_key_semantics_inner(checked, ty, key_trait, &mut visiting)
+}
+
+fn type_has_canonical_key_semantics_inner(
+    checked: &Checked,
+    ty: Ty,
+    key_trait: TraitId,
+    visiting: &mut HashSet<TyConId>,
+) -> bool {
+    match ty.kind() {
+        TyKind::Unit => true,
+        TyKind::Tuple(elements) => elements
+            .iter()
+            .all(|e| type_has_canonical_key_semantics_inner(checked, *e, key_trait, visiting)),
+        TyKind::Array(elem) => {
+            type_has_canonical_key_semantics_inner(checked, *elem, key_trait, visiting)
+        }
+        TyKind::Con(con_id, args) => {
+            let tycon = checked.tables.tycon(*con_id);
+            match &tycon.def {
+                TyDef::Prim(prim) => !matches!(prim, Prim::F32 | Prim::F64),
+                TyDef::Struct { fields, .. } => {
+                    let is_canonical = match (
+                        con_has_derived_equal(checked, *con_id),
+                        con_has_derived_trait(checked, key_trait, *con_id),
+                    ) {
+                        (true, true) => true,
+                        _ => false,
+                    };
+                    match (is_canonical, visiting.insert(*con_id)) {
+                        (false, _) => return false,
+                        (true, false) => return true,
+                        (true, true) => {}
+                    }
+                    let args_ok = args.iter().all(|a| {
+                        type_has_canonical_key_semantics_inner(checked, *a, key_trait, visiting)
+                    });
+                    let ok = match args_ok {
+                        false => false,
+                        true => fields.iter().all(|f| {
+                            let concrete = buri_semantics::compiler::semantics::types::substitute(
+                                &f.ty, args, None,
+                            );
+                            type_has_canonical_key_semantics_inner(
+                                checked, concrete, key_trait, visiting,
+                            )
+                        }),
+                    };
+                    visiting.remove(con_id);
+                    ok
+                }
+                TyDef::Enum { variants } => {
+                    let is_std_enum = match (
+                        checked.option_module == Some(tycon.module),
+                        checked.result_module == Some(tycon.module),
+                    ) {
+                        (true, _) | (_, true) => true,
+                        (false, false) => false,
+                    };
+                    let is_canonical = match is_std_enum {
+                        true => true,
+                        false => match (
+                            con_has_derived_equal(checked, *con_id),
+                            con_has_derived_trait(checked, key_trait, *con_id),
+                        ) {
+                            (true, true) => true,
+                            _ => false,
+                        },
+                    };
+                    match (is_canonical, visiting.insert(*con_id)) {
+                        (false, _) => return false,
+                        (true, false) => return true,
+                        (true, true) => {}
+                    }
+                    let args_ok = args.iter().all(|a| {
+                        type_has_canonical_key_semantics_inner(checked, *a, key_trait, visiting)
+                    });
+                    let ok = match args_ok {
+                        false => false,
+                        true => variants.iter().all(|v| {
+                            v.fields.iter().all(|f| {
+                                let concrete =
+                                    buri_semantics::compiler::semantics::types::substitute(
+                                        &f.ty, args, None,
+                                    );
+                                type_has_canonical_key_semantics_inner(
+                                    checked, concrete, key_trait, visiting,
+                                )
+                            })
+                        }),
+                    };
+                    visiting.remove(con_id);
+                    ok
+                }
+            }
+        }
+        TyKind::Param(_)
+        | TyKind::Var(_)
+        | TyKind::Fn(..)
+        | TyKind::Ctx(..)
+        | TyKind::SelfTy
+        | TyKind::Error => false,
+    }
 }
 
 fn integer_width_of_type(checked: &Checked, ty: Ty) -> Prim {
@@ -372,6 +489,12 @@ impl<'a> Lowerer<'a> {
                     .collect();
                 let callee = if let Some(operation) = classify_known_function(self.checked, func.id)
                 {
+                    let key_trait = match self.checked.ordered_map_module
+                        == Some(self.checked.tables.fn_info(func.id).module)
+                    {
+                        true => TraitId::ORDERED,
+                        false => TraitId::HASH,
+                    };
                     let operation = match operation {
                         KnownOperation::Map(MapOperation::Insert { .. }) => {
                             let structural_key_eq = args
@@ -379,13 +502,21 @@ impl<'a> Lowerer<'a> {
                                 .checked_sub(2)
                                 .and_then(|idx| args.get(idx))
                                 .is_some_and(|key_arg| {
-                                    type_has_structural_equality(self.checked, key_arg.ty)
+                                    type_has_canonical_key_semantics(
+                                        self.checked,
+                                        key_arg.ty,
+                                        key_trait,
+                                    )
                                 });
                             KnownOperation::Map(MapOperation::Insert { structural_key_eq })
                         }
                         KnownOperation::Map(MapOperation::Remove { .. }) => {
                             let structural_key_eq = args.last().is_some_and(|key_arg| {
-                                type_has_structural_equality(self.checked, key_arg.ty)
+                                type_has_canonical_key_semantics(
+                                    self.checked,
+                                    key_arg.ty,
+                                    key_trait,
+                                )
                             });
                             KnownOperation::Map(MapOperation::Remove { structural_key_eq })
                         }
@@ -1153,33 +1284,70 @@ fn lower_function(checked: &Checked, function_id: FnId) -> VerificationFunction 
 }
 
 fn type_mentions_struct_contract(ty: &VerificationType, checked: &Checked) -> bool {
+    let mut visiting = HashSet::new();
+    type_mentions_struct_contract_inner(ty, checked, &mut visiting)
+}
+
+fn type_mentions_struct_contract_inner(
+    ty: &VerificationType,
+    checked: &Checked,
+    visiting: &mut HashSet<TyConId>,
+) -> bool {
     match ty {
         VerificationType::Constructed {
             constructor,
             type_arguments,
         } => match checked.struct_invariants.contains_key(constructor) {
             true => true,
-            false => type_arguments
-                .iter()
-                .any(|a| type_mentions_struct_contract(a, checked)),
+            false => {
+                match type_arguments
+                    .iter()
+                    .any(|a| type_mentions_struct_contract_inner(a, checked, visiting))
+                {
+                    true => return true,
+                    false => {}
+                }
+                match visiting.insert(*constructor) {
+                    false => false,
+                    true => {
+                        let found = match &checked.tables.tycon(*constructor).def {
+                            TyDef::Struct { fields, .. } => fields.iter().any(|f| {
+                                let lowered = lower_type(checked, f.ty);
+                                type_mentions_struct_contract_inner(&lowered, checked, visiting)
+                            }),
+                            TyDef::Enum { variants } => variants.iter().any(|v| {
+                                v.fields.iter().any(|f| {
+                                    let lowered = lower_type(checked, f.ty);
+                                    type_mentions_struct_contract_inner(&lowered, checked, visiting)
+                                })
+                            }),
+                            TyDef::Prim(_) => false,
+                        };
+                        visiting.remove(constructor);
+                        found
+                    }
+                }
+            }
         },
         VerificationType::Tuple(elements) => elements
             .iter()
-            .any(|e| type_mentions_struct_contract(e, checked)),
-        VerificationType::Array(elem) => type_mentions_struct_contract(elem, checked),
+            .any(|e| type_mentions_struct_contract_inner(e, checked, visiting)),
+        VerificationType::Array(elem) => {
+            type_mentions_struct_contract_inner(elem, checked, visiting)
+        }
         VerificationType::Function {
             parameters,
             return_type,
         } => match parameters
             .iter()
-            .any(|p| type_mentions_struct_contract(p, checked))
+            .any(|p| type_mentions_struct_contract_inner(p, checked, visiting))
         {
             true => true,
-            false => type_mentions_struct_contract(return_type, checked),
+            false => type_mentions_struct_contract_inner(return_type, checked, visiting),
         },
         VerificationType::Context { type_arguments, .. } => type_arguments
             .iter()
-            .any(|a| type_mentions_struct_contract(a, checked)),
+            .any(|a| type_mentions_struct_contract_inner(a, checked, visiting)),
         VerificationType::Primitive(_)
         | VerificationType::Parameter(_)
         | VerificationType::Unit

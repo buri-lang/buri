@@ -125,6 +125,8 @@ struct PathState {
     assumed_foralls: Vec<AssumedForall>,
     collection_frames: Vec<CollectionFrame>,
     assumed_disjunctions: Vec<AssumedDisjunction>,
+    incomplete_assumptions: bool,
+    saw_unsupported: bool,
 }
 
 /// Bounded path collection that tracks truncation explicitly (fail closed).
@@ -419,7 +421,7 @@ struct FunctionVerifier<'a> {
     term_names: HashMap<Term, String>,
     obligations: Vec<ObligationRecord>,
     had_failure: bool,
-    saw_unsupported: bool,
+    lambda_dirty_early_exit: bool,
 }
 
 impl<'a> FunctionVerifier<'a> {
@@ -447,7 +449,7 @@ impl<'a> FunctionVerifier<'a> {
             term_names: HashMap::new(),
             obligations: Vec::new(),
             had_failure: false,
-            saw_unsupported: false,
+            lambda_dirty_early_exit: false,
         }
     }
 
@@ -474,6 +476,23 @@ impl<'a> FunctionVerifier<'a> {
         });
     }
 
+    fn record_fail_for_path(
+        &mut self,
+        diagnostics: &mut Diagnostics,
+        span: Span,
+        label: &str,
+        name: Option<&str>,
+        counterexample: Option<String>,
+        saw_unsupported: bool,
+    ) {
+        let status = match (counterexample.is_some(), saw_unsupported) {
+            (true, _) => ObligationStatus::Refuted,
+            (false, true) => ObligationStatus::Unsupported,
+            (false, false) => ObligationStatus::Unknown,
+        };
+        self.record_fail_with_status(diagnostics, span, label, name, counterexample, status);
+    }
+
     fn record_fail(
         &mut self,
         diagnostics: &mut Diagnostics,
@@ -482,12 +501,7 @@ impl<'a> FunctionVerifier<'a> {
         name: Option<&str>,
         counterexample: Option<String>,
     ) {
-        let status = match (counterexample.is_some(), self.saw_unsupported) {
-            (true, _) => ObligationStatus::Refuted,
-            (false, true) => ObligationStatus::Unsupported,
-            (false, false) => ObligationStatus::Unknown,
-        };
-        self.record_fail_with_status(diagnostics, span, label, name, counterexample, status);
+        self.record_fail_for_path(diagnostics, span, label, name, counterexample, false);
     }
 
     fn record_fail_with_status(
@@ -573,6 +587,7 @@ impl<'a> FunctionVerifier<'a> {
 
         let mut solver = State::new();
         let mut entry_env = Environment::default();
+        let mut incomplete_assumptions = false;
 
         for &param_var in &func.parameters {
             let local_info = func.locals.iter().find(|l| l.id == param_var);
@@ -580,9 +595,10 @@ impl<'a> FunctionVerifier<'a> {
             let term = self.fresh_term(name);
             self.term_names.insert(term.clone(), name.to_string());
             match local_info {
-                Some(info) => {
-                    self.assume_type_invariants(&mut solver, &term, &info.type_);
-                }
+                Some(info) => match self.assume_type_invariants(&mut solver, &term, &info.type_) {
+                    true => {}
+                    false => incomplete_assumptions = true,
+                },
                 None => {}
             }
             entry_env = entry_env.with(param_var, term);
@@ -592,7 +608,10 @@ impl<'a> FunctionVerifier<'a> {
         let entry_scope = EvaluationScope::new(&entry_env, Some(&entry_env));
         let mut assumed_foralls = Vec::new();
         for req in &func.requires {
-            let _ = self.assume_predicate(&mut solver, &req.expression, true, entry_scope);
+            match self.assume_predicate(&mut solver, &req.expression, true, entry_scope) {
+                true => {}
+                false => incomplete_assumptions = true,
+            }
             collect_assumed_foralls(&req.expression, &entry_env, &mut assumed_foralls);
         }
 
@@ -603,6 +622,8 @@ impl<'a> FunctionVerifier<'a> {
             assumed_foralls,
             collection_frames: Vec::new(),
             assumed_disjunctions: Vec::new(),
+            incomplete_assumptions,
+            saw_unsupported: false,
         };
 
         let results =
@@ -697,7 +718,7 @@ impl<'a> FunctionVerifier<'a> {
         }
 
         for (mut path_state, return_term) in results.paths {
-            self.assume_type_invariants(&mut path_state.solver, &return_term, &func.return_type);
+            self.assume_path_type_invariants(&mut path_state, &return_term, &func.return_type);
             let post_env = match func.return_variable {
                 Some(ret_var) => entry_env.with(ret_var, return_term.clone()),
                 None => entry_env.clone(),
@@ -710,6 +731,8 @@ impl<'a> FunctionVerifier<'a> {
                     &path_state.assumed_foralls,
                     &path_state.collection_frames,
                     &path_state.assumed_disjunctions,
+                    path_state.incomplete_assumptions,
+                    path_state.saw_unsupported,
                     ens,
                     post_scope,
                     &label,
@@ -721,10 +744,9 @@ impl<'a> FunctionVerifier<'a> {
                     self.classify_crash_return(&func.return_type, &return_term, &path_state.solver);
                 self.check_on_crash_clauses(
                     func,
-                    &path_state.durability,
+                    &path_state,
                     ret_kind,
                     &return_term,
-                    &path_state.solver,
                     post_scope,
                     diagnostics,
                 );
@@ -828,8 +850,42 @@ impl<'a> FunctionVerifier<'a> {
             })
             .collect();
         match matching_params.is_empty() {
-            // Constructors (no input `S`) are checked by `invariant`, not `transition`.
-            true => return,
+            true => {
+                // If `target_con` appears wrapped inside any parameter (tuple, Option,
+                // list, wrapper struct, or enum), do NOT misclassify as a constructor:
+                // fail closed instead of silently skipping transition checks.
+                let wrapped_param = func.parameters.iter().any(|&param_var| {
+                    func.locals
+                        .iter()
+                        .find(|l| l.id == param_var)
+                        .is_some_and(|local| {
+                            crate::transitions::type_contains_tycon(
+                                &local.type_,
+                                target_con,
+                                self.program,
+                            )
+                        })
+                });
+                match wrapped_param {
+                    true => {
+                        for (idx, clause) in struct_info.transitions.iter().enumerate() {
+                            let label = format!(
+                                "transition[{idx}] of `{}` in `{}` (input passed inside wrapper parameter)",
+                                struct_info.name, func.name
+                            );
+                            self.record_fail(
+                                diagnostics,
+                                clause.span,
+                                &label,
+                                clause.name.as_deref(),
+                                None,
+                            );
+                        }
+                    }
+                    false => {}
+                }
+                return;
+            }
             false => {}
         }
         let mut guarded_solver = solver.clone();
@@ -906,24 +962,43 @@ impl<'a> FunctionVerifier<'a> {
     fn check_on_crash_clauses(
         &mut self,
         func: &VerificationFunction,
-        durability: &DurabilityState,
+        ps: &PathState,
         ret_kind: CrashReturnKind,
         return_term: &Term,
-        solver: &State,
         post_scope: EvaluationScope<'_>,
         diagnostics: &mut Diagnostics,
     ) {
-        let durable_ok = durability.is_durable_at_exit(ret_kind, return_term, solver);
+        let durable_ok = ps
+            .durability
+            .is_durable_at_exit(ret_kind, return_term, &ps.solver);
         for oc in &func.on_crash {
             if !durable_ok {
                 let label = format!(
                     "`onCrash` durability of `{}`: unsynced filesystem write may be lost or partial on crash",
                     func.name
                 );
-                self.record_fail(diagnostics, oc.span, &label, oc.name.as_deref(), None);
+                self.record_fail_for_path(
+                    diagnostics,
+                    oc.span,
+                    &label,
+                    oc.name.as_deref(),
+                    None,
+                    ps.saw_unsupported,
+                );
             } else {
                 let label = format!("`onCrash` obligation of `{}`", func.name);
-                self.prove_clause(solver, oc, post_scope, &label, diagnostics);
+                self.prove_clause_with_foralls(
+                    &ps.solver,
+                    &ps.assumed_foralls,
+                    &ps.collection_frames,
+                    &ps.assumed_disjunctions,
+                    ps.incomplete_assumptions,
+                    ps.saw_unsupported,
+                    oc,
+                    post_scope,
+                    &label,
+                    diagnostics,
+                );
             }
         }
     }
@@ -968,6 +1043,8 @@ impl<'a> FunctionVerifier<'a> {
             assumed_foralls: Vec::new(),
             collection_frames: Vec::new(),
             assumed_disjunctions: Vec::new(),
+            incomplete_assumptions: false,
+            saw_unsupported: false,
         };
         let dummy_env = Environment::default();
         let results =
@@ -985,9 +1062,29 @@ impl<'a> FunctionVerifier<'a> {
         }
     }
 
+    /// Assume basic type and struct invariants onto `ps`, propagating
+    /// `ps.incomplete_assumptions = true` whenever an invariant is unmodeled.
+    fn assume_path_type_invariants(
+        &mut self,
+        ps: &mut PathState,
+        term: &Term,
+        ty: &VerificationType,
+    ) {
+        match self.assume_type_invariants(&mut ps.solver, term, ty) {
+            true => {}
+            false => ps.incomplete_assumptions = true,
+        }
+    }
+
     /// Choke point: assume basic type invariants (integer width range, array/string length >= 0,
-    /// and struct invariants for record structs).
-    fn assume_type_invariants(&mut self, solver: &mut State, term: &Term, ty: &VerificationType) {
+    /// and struct invariants for record structs). Returns `false` if any struct invariant
+    /// could not be modeled cleanly into `solver`.
+    fn assume_type_invariants(
+        &mut self,
+        solver: &mut State,
+        term: &Term,
+        ty: &VerificationType,
+    ) -> bool {
         match ty {
             VerificationType::Primitive(prim) => {
                 if let Some((min_val, max_val)) = integer_range(*prim) {
@@ -995,17 +1092,17 @@ impl<'a> FunctionVerifier<'a> {
                     solver.assume(Fact::Le(term.clone(), Term::Const(max_val)));
                 } else if *prim == Prim::Str {
                     let len = Term::App(SYMBOL_STR_LEN, vec![term.clone()]);
-                    solver.assume(Fact::Le(Term::Const(0), len.clone()));
-                    solver.assume(Fact::Le(len, Term::Const(i64::MAX as i128)));
+                    solver.assume(Fact::Le(Term::Const(0), len));
                 }
+                true
             }
             VerificationType::Array(_) => {
                 let len = Term::App(SYMBOL_LEN, vec![term.clone()]);
-                solver.assume(Fact::Le(Term::Const(0), len.clone()));
-                solver.assume(Fact::Le(len, Term::Const(i64::MAX as i128)));
+                solver.assume(Fact::Le(Term::Const(0), len));
+                true
             }
             VerificationType::Constructed { constructor, .. } => {
-                self.assume_struct_invariants(solver, term, *constructor);
+                self.assume_struct_invariants(solver, term, *constructor)
             }
             VerificationType::Parameter(_)
             | VerificationType::Tuple(_)
@@ -1013,26 +1110,36 @@ impl<'a> FunctionVerifier<'a> {
             | VerificationType::Context { .. }
             | VerificationType::Unit
             | VerificationType::SelfType
-            | VerificationType::Unknown => {}
+            | VerificationType::Unknown => true,
         }
     }
 
-    fn assume_struct_invariants(&mut self, solver: &mut State, term: &Term, con_id: TyConId) {
+    fn assume_struct_invariants(
+        &mut self,
+        solver: &mut State,
+        term: &Term,
+        con_id: TyConId,
+    ) -> bool {
         let Some(struct_info) = self.program.structs.get(&con_id) else {
-            return;
+            return true;
         };
         if struct_info.invariants.is_empty() {
-            return;
+            return true;
         }
         let self_var = match struct_info.self_variable {
             Some(self_var) => self_var,
-            None => return,
+            None => return true,
         };
         let env = Environment::default().with(self_var, term.clone());
         let scope = EvaluationScope::new(&env, Some(&env));
+        let mut all_modeled = true;
         for inv in &struct_info.invariants {
-            let _ = self.assume_predicate(solver, &inv.expression, true, scope);
+            match self.assume_predicate(solver, &inv.expression, true, scope) {
+                true => {}
+                false => all_modeled = false,
+            }
         }
+        all_modeled
     }
 
     /// Evaluate a [`VerificationExpression`] into bounded `(PathState, Term)` outcomes,
@@ -1068,7 +1175,7 @@ impl<'a> FunctionVerifier<'a> {
             VerificationExpressionKind::Constant(const_id) => {
                 let term = const_var(*const_id);
                 let mut next = state;
-                self.assume_type_invariants(&mut next.solver, &term, &expr.type_);
+                self.assume_path_type_invariants(&mut next, &term, &expr.type_);
                 BoundedPaths::single(next, term)
             }
             VerificationExpressionKind::Let {
@@ -1102,7 +1209,10 @@ impl<'a> FunctionVerifier<'a> {
                     let mut then_ps = ps.clone();
                     then_ps.solver.assume(Fact::BoolTrue(cond_term.clone()));
                     let scope = EvaluationScope::new(&then_ps.environment, Some(entry_env));
-                    let _ = self.assume_predicate(&mut then_ps.solver, condition, true, scope);
+                    match self.assume_predicate(&mut then_ps.solver, condition, true, scope) {
+                        true => {}
+                        false => then_ps.incomplete_assumptions = true,
+                    }
                     if !then_ps.solver.is_contradictory() {
                         out.extend_from(self.eval_expression(
                             then_branch,
@@ -1116,7 +1226,10 @@ impl<'a> FunctionVerifier<'a> {
                     let mut else_ps = ps;
                     else_ps.solver.assume(Fact::BoolFalse(cond_term));
                     let scope = EvaluationScope::new(&else_ps.environment, Some(entry_env));
-                    let _ = self.assume_predicate(&mut else_ps.solver, condition, false, scope);
+                    match self.assume_predicate(&mut else_ps.solver, condition, false, scope) {
+                        true => {}
+                        false => else_ps.incomplete_assumptions = true,
+                    }
                     if !else_ps.solver.is_contradictory() {
                         out.extend_from(self.eval_expression(
                             else_branch,
@@ -1139,7 +1252,10 @@ impl<'a> FunctionVerifier<'a> {
                     let mut false_ps = ps.clone();
                     false_ps.solver.assume(Fact::BoolFalse(left_term.clone()));
                     let scope = EvaluationScope::new(&false_ps.environment, Some(entry_env));
-                    let _ = self.assume_predicate(&mut false_ps.solver, left, false, scope);
+                    match self.assume_predicate(&mut false_ps.solver, left, false, scope) {
+                        true => {}
+                        false => false_ps.incomplete_assumptions = true,
+                    }
                     if !false_ps.solver.is_contradictory() {
                         let f = self.fresh_term("and_false");
                         false_ps.solver.assume(Fact::BoolFalse(f.clone()));
@@ -1149,7 +1265,10 @@ impl<'a> FunctionVerifier<'a> {
                     let mut true_ps = ps;
                     true_ps.solver.assume(Fact::BoolTrue(left_term));
                     let scope = EvaluationScope::new(&true_ps.environment, Some(entry_env));
-                    let _ = self.assume_predicate(&mut true_ps.solver, left, true, scope);
+                    match self.assume_predicate(&mut true_ps.solver, left, true, scope) {
+                        true => {}
+                        false => true_ps.incomplete_assumptions = true,
+                    }
                     if !true_ps.solver.is_contradictory() {
                         out.extend_from(self.eval_expression(
                             right,
@@ -1172,7 +1291,10 @@ impl<'a> FunctionVerifier<'a> {
                     let mut true_ps = ps.clone();
                     true_ps.solver.assume(Fact::BoolTrue(left_term.clone()));
                     let scope = EvaluationScope::new(&true_ps.environment, Some(entry_env));
-                    let _ = self.assume_predicate(&mut true_ps.solver, left, true, scope);
+                    match self.assume_predicate(&mut true_ps.solver, left, true, scope) {
+                        true => {}
+                        false => true_ps.incomplete_assumptions = true,
+                    }
                     if !true_ps.solver.is_contradictory() {
                         let t = self.fresh_term("or_true");
                         true_ps.solver.assume(Fact::BoolTrue(t.clone()));
@@ -1182,7 +1304,10 @@ impl<'a> FunctionVerifier<'a> {
                     let mut false_ps = ps;
                     false_ps.solver.assume(Fact::BoolFalse(left_term));
                     let scope = EvaluationScope::new(&false_ps.environment, Some(entry_env));
-                    let _ = self.assume_predicate(&mut false_ps.solver, left, false, scope);
+                    match self.assume_predicate(&mut false_ps.solver, left, false, scope) {
+                        true => {}
+                        false => false_ps.incomplete_assumptions = true,
+                    }
                     if !false_ps.solver.is_contradictory() {
                         out.extend_from(self.eval_expression(
                             right,
@@ -1202,15 +1327,18 @@ impl<'a> FunctionVerifier<'a> {
                 out.truncated |= op_paths.truncated;
                 for (mut ps, arg_term) in op_paths.paths {
                     let result = match operator {
-                        VerificationUnaryOperator::Negate => {
-                            match &expr.type_ {
-                                VerificationType::Primitive(prim) => match integer_range(*prim) {
+                        VerificationUnaryOperator::Negate => match &expr.type_ {
+                            VerificationType::Primitive(Prim::F32 | Prim::F64 | Prim::U128) => {
+                                self.fresh_term("neg_opaque")
+                            }
+                            VerificationType::Primitive(prim) => {
+                                match integer_range(*prim) {
                                     Some((min_val, _)) => match min_val < 0 {
                                         true => {
                                             let goal =
                                                 Fact::Ne(arg_term.clone(), Term::Const(min_val));
                                             self.check_fact(
-                                                &ps.solver,
+                                                &ps,
                                                 &goal,
                                                 expr.span,
                                                 "negation overflow check",
@@ -1220,19 +1348,19 @@ impl<'a> FunctionVerifier<'a> {
                                         false => {}
                                     },
                                     None => {}
-                                },
-                                VerificationType::Parameter(_)
-                                | VerificationType::Tuple(_)
-                                | VerificationType::Array(_)
-                                | VerificationType::Constructed { .. }
-                                | VerificationType::Function { .. }
-                                | VerificationType::Context { .. }
-                                | VerificationType::Unit
-                                | VerificationType::SelfType
-                                | VerificationType::Unknown => {}
+                                }
+                                Term::sub(Term::Const(0), arg_term)
                             }
-                            Term::sub(Term::Const(0), arg_term)
-                        }
+                            VerificationType::Parameter(_)
+                            | VerificationType::Tuple(_)
+                            | VerificationType::Array(_)
+                            | VerificationType::Constructed { .. }
+                            | VerificationType::Function { .. }
+                            | VerificationType::Context { .. }
+                            | VerificationType::Unit
+                            | VerificationType::SelfType
+                            | VerificationType::Unknown => self.fresh_term("neg_opaque"),
+                        },
                         VerificationUnaryOperator::LogicalNot => {
                             let res = self.fresh_term("not");
                             match ps.solver.prove(&Fact::BoolTrue(arg_term.clone())) {
@@ -1250,7 +1378,7 @@ impl<'a> FunctionVerifier<'a> {
                         }
                         VerificationUnaryOperator::BitwiseNot => {
                             let res = self.fresh_term("bitnot");
-                            self.assume_type_invariants(&mut ps.solver, &res, &expr.type_);
+                            self.assume_path_type_invariants(&mut ps, &res, &expr.type_);
                             res
                         }
                     };
@@ -1290,7 +1418,7 @@ impl<'a> FunctionVerifier<'a> {
                             lhs_term.clone(),
                             rhs_term,
                             expr.span,
-                            &mut ps.solver,
+                            &mut ps,
                             diagnostics,
                         );
                         out.push(ps, res);
@@ -1354,6 +1482,8 @@ impl<'a> FunctionVerifier<'a> {
                                         &ps.assumed_foralls,
                                         &ps.collection_frames,
                                         &ps.assumed_disjunctions,
+                                        ps.incomplete_assumptions,
+                                        ps.saw_unsupported,
                                         inv,
                                         inv_scope,
                                         &label,
@@ -1389,7 +1519,7 @@ impl<'a> FunctionVerifier<'a> {
                         | VerificationType::SelfType
                         | VerificationType::Unknown => self.fresh_term("field"),
                     };
-                    self.assume_type_invariants(&mut ps.solver, &res, &expr.type_);
+                    self.assume_path_type_invariants(&mut ps, &res, &expr.type_);
                     out.push(ps, res);
                 }
                 out
@@ -1440,7 +1570,7 @@ impl<'a> FunctionVerifier<'a> {
                 out.truncated |= base_paths.truncated;
                 for (mut ps, base_term) in base_paths.paths {
                     let res = Term::App(tuple_symbol(*element_index), vec![base_term]);
-                    self.assume_type_invariants(&mut ps.solver, &res, &expr.type_);
+                    self.assume_path_type_invariants(&mut ps, &res, &expr.type_);
                     out.push(ps, res);
                 }
                 out
@@ -1586,7 +1716,10 @@ impl<'a> FunctionVerifier<'a> {
                                 }
                                 gps.solver.assume(Fact::BoolTrue(gterm));
                                 let scope = EvaluationScope::new(&gps.environment, Some(entry_env));
-                                let _ = self.assume_predicate(&mut gps.solver, guard, true, scope);
+                                match self.assume_predicate(&mut gps.solver, guard, true, scope) {
+                                    true => {}
+                                    false => gps.incomplete_assumptions = true,
+                                }
                                 match gps.solver.is_contradictory() {
                                     false => {
                                         out.extend_from(self.eval_expression(
@@ -1661,6 +1794,8 @@ impl<'a> FunctionVerifier<'a> {
                                         &early_ps.assumed_foralls,
                                         &early_ps.collection_frames,
                                         &early_ps.assumed_disjunctions,
+                                        early_ps.incomplete_assumptions,
+                                        early_ps.saw_unsupported,
                                         ens,
                                         post_scope,
                                         &label,
@@ -1674,10 +1809,9 @@ impl<'a> FunctionVerifier<'a> {
                                     };
                                     self.check_on_crash_clauses(
                                         cfn,
-                                        &early_ps.durability,
+                                        &early_ps,
                                         ret_kind,
                                         &ret_term,
-                                        &early_ps.solver,
                                         post_scope,
                                         diagnostics,
                                     );
@@ -1685,7 +1819,15 @@ impl<'a> FunctionVerifier<'a> {
                             }
                             _ => {}
                         },
-                        None => {}
+                        None => match (
+                            early_ps.solver.is_contradictory(),
+                            early_ps.durability.is_dirty(),
+                        ) {
+                            (false, true) => {
+                                self.lambda_dirty_early_exit = true;
+                            }
+                            _ => {}
+                        },
                     }
                     // Continue normal path assuming `.Some`/`.Ok` (tag 0).
                     let mut ok_ps = ps;
@@ -1698,7 +1840,7 @@ impl<'a> FunctionVerifier<'a> {
                                     .discharge_sync_ok(&base_term, &ok_ps.solver);
                             }
                             let payload = self.fresh_term("try_ok");
-                            self.assume_type_invariants(&mut ok_ps.solver, &payload, &expr.type_);
+                            self.assume_path_type_invariants(&mut ok_ps, &payload, &expr.type_);
                             out.push(ok_ps, payload);
                         }
                         true => {}
@@ -1777,28 +1919,49 @@ impl<'a> FunctionVerifier<'a> {
             } => {
                 // Verify the lambda body under fresh parameter values so broken
                 // invariants, overflow, div-by-zero, or preconditions inside lambdas are caught.
+                // Pass `None` for `current_fn` so `?` inside a lambda never checks the enclosing
+                // function's `ensures`/`onCrash`; propagate truncation and dirty writes back out.
                 let mut lambda_ps = state.clone();
                 for &pvar in parameters {
                     let pt = self.fresh_term("lambda_param");
                     match current_fn.and_then(|cfn| cfn.locals.iter().find(|l| l.id == pvar)) {
                         Some(local) => {
-                            self.assume_type_invariants(&mut lambda_ps.solver, &pt, &local.type_);
+                            self.assume_path_type_invariants(&mut lambda_ps, &pt, &local.type_);
                         }
                         None => {}
                     }
                     lambda_ps.environment = lambda_ps.environment.with(pvar, pt);
                 }
-                let _ = self.eval_expression(body, lambda_ps, entry_env, current_fn, diagnostics);
+                let prev_lambda_dirty = self.lambda_dirty_early_exit;
+                self.lambda_dirty_early_exit = false;
+                let lambda_res =
+                    self.eval_expression(body, lambda_ps, entry_env, None, diagnostics);
+                let early_dirty = self.lambda_dirty_early_exit;
+                self.lambda_dirty_early_exit = prev_lambda_dirty;
+                let mut next_state = state;
+                let lambda_dirty = match early_dirty {
+                    true => true,
+                    false => lambda_res
+                        .paths
+                        .iter()
+                        .any(|(lps, _)| lps.durability.is_dirty()),
+                };
+                match lambda_dirty {
+                    true => next_state.durability.mark_unknown_dirty(),
+                    false => {}
+                }
                 let res = self.fresh_term("lambda_val");
-                BoundedPaths::single(state, res)
+                let mut out = BoundedPaths::single(next_state, res);
+                out.truncated = lambda_res.truncated;
+                out
             }
             VerificationExpressionKind::Forall { .. } | VerificationExpressionKind::Old(_) => {
                 let res = self.fresh_term("spec_only");
                 BoundedPaths::single(state, res)
             }
             VerificationExpressionKind::Unsupported { .. } => {
-                self.saw_unsupported = true;
                 let mut next = state;
+                next.saw_unsupported = true;
                 next.durability.mark_unknown_dirty();
                 let res = self.fresh_term("unsupported");
                 BoundedPaths::single(next, res)
@@ -1814,13 +1977,18 @@ impl<'a> FunctionVerifier<'a> {
         lhs: Term,
         rhs: Term,
         span: Span,
-        solver: &mut State,
+        ps: &mut PathState,
         diagnostics: &mut Diagnostics,
     ) -> Term {
         match operator {
             VerificationPrimitiveOperator::Add
             | VerificationPrimitiveOperator::Subtract
             | VerificationPrimitiveOperator::Multiply => {
+                // Never apply exact mathematical ring axioms to IEEE-754 floats.
+                match matches!(primitive, Prim::F32 | Prim::F64) {
+                    true => return self.fresh_term("float_arith"),
+                    false => {}
+                }
                 let result = if operator == VerificationPrimitiveOperator::Add {
                     Term::add(lhs, rhs)
                 } else if operator == VerificationPrimitiveOperator::Subtract {
@@ -1831,14 +1999,14 @@ impl<'a> FunctionVerifier<'a> {
                 match integer_range(primitive) {
                     Some((min_val, max_val)) => {
                         self.check_fact(
-                            solver,
+                            ps,
                             &Fact::Le(Term::Const(min_val), result.clone()),
                             span,
                             "arithmetic underflow check",
                             diagnostics,
                         );
                         self.check_fact(
-                            solver,
+                            ps,
                             &Fact::Le(result.clone(), Term::Const(max_val)),
                             span,
                             "arithmetic overflow check",
@@ -1847,12 +2015,13 @@ impl<'a> FunctionVerifier<'a> {
                     }
                     None => match primitive == Prim::U128 {
                         true => {
-                            self.record_fail(
+                            self.record_fail_for_path(
                                 diagnostics,
                                 span,
                                 "U128 arithmetic overflow cannot be proved in built-in verifier",
                                 None,
                                 None,
+                                ps.saw_unsupported,
                             );
                         }
                         false => {}
@@ -1864,12 +2033,13 @@ impl<'a> FunctionVerifier<'a> {
                 match integer_range(primitive) {
                     Some((min_val, _)) => {
                         self.check_fact(
-                            solver,
+                            ps,
                             &Fact::Ne(rhs.clone(), Term::Const(0)),
                             span,
                             "division by zero check",
                             diagnostics,
                         );
+                        let solver = &mut ps.solver;
                         match min_val < 0 {
                             true => {
                                 // Signed MIN / -1 overflows: prove lhs != MIN OR rhs != -1.
@@ -1974,6 +2144,7 @@ impl<'a> FunctionVerifier<'a> {
             | VerificationPrimitiveOperator::LessThanOrEqual
             | VerificationPrimitiveOperator::GreaterThan
             | VerificationPrimitiveOperator::GreaterThanOrEqual => {
+                let solver = &mut ps.solver;
                 let is_float = matches!(primitive, Prim::F32 | Prim::F64);
                 let res = self.fresh_term("cmp");
                 match is_float {
@@ -2004,7 +2175,11 @@ impl<'a> FunctionVerifier<'a> {
             | VerificationPrimitiveOperator::BitwiseOr
             | VerificationPrimitiveOperator::BitwiseXor => {
                 let res = self.fresh_term("op");
-                self.assume_type_invariants(solver, &res, &VerificationType::Primitive(primitive));
+                let _ = self.assume_type_invariants(
+                    &mut ps.solver,
+                    &res,
+                    &VerificationType::Primitive(primitive),
+                );
                 res
             }
         }
@@ -2026,13 +2201,11 @@ impl<'a> FunctionVerifier<'a> {
             VerificationCallee::Known { operation, .. } => {
                 let solver = &mut ps.solver;
                 let durability = &mut ps.durability;
-                let assumed_foralls = &mut ps.assumed_foralls;
                 match operation {
                     KnownOperation::List(ListOperation::Length) => match arg_terms.first() {
                         Some(xs) => {
                             let len = Term::App(SYMBOL_LEN, vec![xs.clone()]);
                             solver.assume(Fact::Le(Term::Const(0), len.clone()));
-                            solver.assume(Fact::Le(len.clone(), Term::Const(i64::MAX as i128)));
                             return BoundedPaths::single(ps, len);
                         }
                         None => {}
@@ -2048,8 +2221,7 @@ impl<'a> FunctionVerifier<'a> {
                                     new_len.clone(),
                                     Term::add(old_len.clone(), Term::Const(1)),
                                 ));
-                                solver.assume(Fact::Le(Term::Const(0), new_len.clone()));
-                                solver.assume(Fact::Le(new_len, Term::Const(i64::MAX as i128)));
+                                solver.assume(Fact::Le(Term::Const(0), new_len));
                                 solver.assume(Fact::Eq(
                                     Term::App(SYMBOL_AT, vec![res.clone(), old_len.clone()]),
                                     val.clone(),
@@ -2087,23 +2259,27 @@ impl<'a> FunctionVerifier<'a> {
                         [xs, idx] => {
                             let len = Term::App(SYMBOL_LEN, vec![xs.clone()]);
                             self.check_fact(
-                                solver,
+                                &ps,
                                 &Fact::Le(Term::Const(0), idx.clone()),
                                 span,
                                 "list index non-negative (`0 <= index`)",
                                 diagnostics,
                             );
                             self.check_fact(
-                                solver,
+                                &ps,
                                 &Fact::Lt(idx.clone(), len),
                                 span,
                                 "list index in bounds (`index < xs.length()`)",
                                 diagnostics,
                             );
                             let res = Term::App(SYMBOL_AT, vec![xs.clone(), idx.clone()]);
-                            self.assume_type_invariants(solver, &res, result_type);
-                            self.instantiate_foralls(solver, assumed_foralls, idx);
-                            self.instantiate_collection_frames(solver, &ps.collection_frames, idx);
+                            self.assume_path_type_invariants(&mut ps, &res, result_type);
+                            self.instantiate_foralls(&mut ps.solver, &ps.assumed_foralls, idx);
+                            self.instantiate_collection_frames(
+                                &mut ps.solver,
+                                &ps.collection_frames,
+                                idx,
+                            );
                             return BoundedPaths::single(ps, res);
                         }
                         _ => {}
@@ -2126,7 +2302,10 @@ impl<'a> FunctionVerifier<'a> {
                     },
                     KnownOperation::FileSystem(fs_op) => {
                         let res = self.fresh_term("fs_res");
-                        self.assume_type_invariants(solver, &res, result_type);
+                        match self.assume_type_invariants(solver, &res, result_type) {
+                            true => {}
+                            false => ps.incomplete_assumptions = true,
+                        }
                         match fs_op {
                             FileSystemOperation::WriteArgument(idx) => match arg_terms.get(*idx) {
                                 Some(path) => durability.mark_dirty(path.clone()),
@@ -2188,7 +2367,10 @@ impl<'a> FunctionVerifier<'a> {
                                         None => {}
                                     },
                                 }
-                                self.assume_type_invariants(solver, &res, result_type);
+                                match self.assume_type_invariants(solver, &res, result_type) {
+                                    true => {}
+                                    false => ps.incomplete_assumptions = true,
+                                }
                                 return BoundedPaths::single(ps, res);
                             }
                             _ => {}
@@ -2238,7 +2420,10 @@ impl<'a> FunctionVerifier<'a> {
                         match (arg_terms.len() >= 2, arg_terms.first(), arg_terms.last()) {
                             (true, Some(map), Some(key)) => {
                                 let res = Term::App(SYMBOL_MAP_GET, vec![map.clone(), key.clone()]);
-                                self.assume_type_invariants(solver, &res, result_type);
+                                match self.assume_type_invariants(solver, &res, result_type) {
+                                    true => {}
+                                    false => ps.incomplete_assumptions = true,
+                                }
                                 self.instantiate_collection_frames(
                                     solver,
                                     &ps.collection_frames,
@@ -2259,7 +2444,10 @@ impl<'a> FunctionVerifier<'a> {
                         ) {
                             (true, true, Some(map), Some(key), Some(val)) => {
                                 let res = self.fresh_term("map_insert");
-                                self.assume_type_invariants(solver, &res, result_type);
+                                match self.assume_type_invariants(solver, &res, result_type) {
+                                    true => {}
+                                    false => ps.incomplete_assumptions = true,
+                                }
                                 match self.option_con {
                                     Some(opt_con) => {
                                         let some_val = Term::App(
@@ -2301,7 +2489,10 @@ impl<'a> FunctionVerifier<'a> {
                         ) {
                             (true, true, Some(map), Some(key)) => {
                                 let res = self.fresh_term("map_remove");
-                                self.assume_type_invariants(solver, &res, result_type);
+                                match self.assume_type_invariants(solver, &res, result_type) {
+                                    true => {}
+                                    false => ps.incomplete_assumptions = true,
+                                }
                                 match self.option_con {
                                     Some(opt_con) => {
                                         let none_val =
@@ -2334,12 +2525,12 @@ impl<'a> FunctionVerifier<'a> {
                     | KnownOperation::Map(_) => {}
                 }
                 let res = self.fresh_term("known_call");
-                self.assume_type_invariants(&mut ps.solver, &res, result_type);
+                self.assume_path_type_invariants(&mut ps, &res, result_type);
                 BoundedPaths::single(ps, res)
             }
             VerificationCallee::Direct { function, .. } => {
                 let res = self.fresh_term("call_ret");
-                self.assume_type_invariants(&mut ps.solver, &res, result_type);
+                self.assume_path_type_invariants(&mut ps, &res, result_type);
                 let callee_fn = match self.program.functions.get(function) {
                     Some(callee_fn) => callee_fn,
                     None => return BoundedPaths::single(ps, res),
@@ -2358,6 +2549,8 @@ impl<'a> FunctionVerifier<'a> {
                         &ps.assumed_foralls,
                         &ps.collection_frames,
                         &ps.assumed_disjunctions,
+                        ps.incomplete_assumptions,
+                        ps.saw_unsupported,
                         req,
                         callee_pre_scope,
                         &label,
@@ -2369,7 +2562,7 @@ impl<'a> FunctionVerifier<'a> {
                 if Some(*function) == self.current_function {
                     if let Some(rec) = current_fn.and_then(|cfn| cfn.recurses.as_ref()) {
                         self.check_measure_decrease(
-                            &ps.solver,
+                            &ps,
                             rec,
                             entry_env,
                             &callee_env,
@@ -2427,13 +2620,16 @@ impl<'a> FunctionVerifier<'a> {
                                 &post_env,
                                 &mut ps.assumed_foralls,
                             );
-                            self.assume_callee_predicate(
+                            match self.assume_callee_predicate(
                                 &mut ps.solver,
                                 &mut ps.assumed_disjunctions,
                                 &ens.expression,
                                 &post_env,
                                 &callee_env,
-                            );
+                            ) {
+                                true => {}
+                                false => ps.incomplete_assumptions = true,
+                            }
                         }
                         BoundedPaths::single(ps, res)
                     }
@@ -2449,13 +2645,13 @@ impl<'a> FunctionVerifier<'a> {
                     true => {}
                 }
                 let res = self.fresh_term("trait_call");
-                self.assume_type_invariants(&mut ps.solver, &res, result_type);
+                self.assume_path_type_invariants(&mut ps, &res, result_type);
                 BoundedPaths::single(ps, res)
             }
             VerificationCallee::RefinementProject | VerificationCallee::Opaque { .. } => {
                 ps.durability.mark_unknown_dirty();
                 let res = self.fresh_term("opaque_call");
-                self.assume_type_invariants(&mut ps.solver, &res, result_type);
+                self.assume_path_type_invariants(&mut ps, &res, result_type);
                 BoundedPaths::single(ps, res)
             }
         }
@@ -2472,24 +2668,28 @@ impl<'a> FunctionVerifier<'a> {
         expr: &VerificationExpression,
         post_env: &Environment,
         entry_env: &Environment,
-    ) {
+    ) -> bool {
         let scope = EvaluationScope::new(post_env, Some(entry_env));
         match &expr.kind {
             VerificationExpressionKind::And { left, right } => {
-                self.assume_callee_predicate(
+                let a = self.assume_callee_predicate(
                     solver,
                     assumed_disjunctions,
                     left,
                     post_env,
                     entry_env,
                 );
-                self.assume_callee_predicate(
+                let b = self.assume_callee_predicate(
                     solver,
                     assumed_disjunctions,
                     right,
                     post_env,
                     entry_env,
                 );
+                match (a, b) {
+                    (true, true) => true,
+                    _ => false,
+                }
             }
             VerificationExpressionKind::Or { left, right } => {
                 let left_false = self.prove_negated_predicate(solver, left, scope);
@@ -2511,6 +2711,7 @@ impl<'a> FunctionVerifier<'a> {
                     ),
                     (true, true) => {
                         solver.assume(Fact::Lt(Term::Const(0), Term::Const(0)));
+                        true
                     }
                     (false, false) => {
                         assumed_disjunctions.push(AssumedDisjunction {
@@ -2519,6 +2720,7 @@ impl<'a> FunctionVerifier<'a> {
                             environment: post_env.clone(),
                             entry_environment: entry_env.clone(),
                         });
+                        true
                     }
                 }
             }
@@ -2544,14 +2746,14 @@ impl<'a> FunctionVerifier<'a> {
             | VerificationExpressionKind::Forall { .. }
             | VerificationExpressionKind::Old(_)
             | VerificationExpressionKind::Unsupported { .. } => {
-                let _ = self.assume_predicate(solver, expr, true, scope);
+                self.assume_predicate(solver, expr, true, scope)
             }
         }
     }
 
     fn check_measure_decrease(
         &mut self,
-        solver: &State,
+        ps: &PathState,
         rec: &crate::ir::VerificationRecurseClause,
         entry_env: &Environment,
         call_env: &Environment,
@@ -2589,14 +2791,14 @@ impl<'a> FunctionVerifier<'a> {
         match rec.direction {
             RecurseDir::Decreases => {
                 self.check_fact(
-                    solver,
+                    ps,
                     &Fact::Le(Term::Const(0), before.clone()),
                     span,
                     "termination measure non-negative (`measure >= 0`)",
                     diagnostics,
                 );
                 self.check_fact(
-                    solver,
+                    ps,
                     &Fact::Lt(after, before),
                     span,
                     "termination measure strictly decreases",
@@ -2605,7 +2807,7 @@ impl<'a> FunctionVerifier<'a> {
             }
             RecurseDir::Increases => {
                 self.check_fact(
-                    solver,
+                    ps,
                     &Fact::Lt(before, after),
                     span,
                     "termination measure strictly increases",
@@ -2615,17 +2817,6 @@ impl<'a> FunctionVerifier<'a> {
         }
     }
 
-    fn prove_clause(
-        &mut self,
-        solver: &State,
-        clause: &VerificationClause,
-        scope: EvaluationScope<'_>,
-        label: &str,
-        diagnostics: &mut Diagnostics,
-    ) {
-        self.prove_clause_with_foralls(solver, &[], &[], &[], clause, scope, label, diagnostics);
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn prove_clause_with_foralls(
         &mut self,
@@ -2633,6 +2824,8 @@ impl<'a> FunctionVerifier<'a> {
         assumed_foralls: &[AssumedForall],
         collection_frames: &[CollectionFrame],
         assumed_disjunctions: &[AssumedDisjunction],
+        incomplete_assumptions: bool,
+        saw_unsupported: bool,
         clause: &VerificationClause,
         scope: EvaluationScope<'_>,
         label: &str,
@@ -2650,13 +2843,32 @@ impl<'a> FunctionVerifier<'a> {
         match proved {
             true => self.record_pass(label, clause.name.as_deref(), clause.span),
             false => {
-                let counterexample = self.try_counterexample(solver, &clause.expression, scope);
-                self.record_fail(
+                // Only promote to `Refuted` when the solver environment captures
+                // all active path assumptions; otherwise report `Unknown` / `Unsupported`.
+                let allow_counterexample = match (
+                    incomplete_assumptions,
+                    assumed_foralls.is_empty(),
+                    collection_frames.is_empty(),
+                    assumed_disjunctions.is_empty(),
+                ) {
+                    (false, true, true, true) => true,
+                    _ => false,
+                };
+                let counterexample = match allow_counterexample {
+                    true => self.try_counterexample(solver, &clause.expression, scope),
+                    false => None,
+                };
+                let clause_unsupported = match saw_unsupported {
+                    true => true,
+                    false => expr_contains_unsupported(&clause.expression),
+                };
+                self.record_fail_for_path(
                     diagnostics,
                     clause.span,
                     label,
                     clause.name.as_deref(),
                     counterexample,
+                    clause_unsupported,
                 );
             }
         }
@@ -2881,19 +3093,42 @@ impl<'a> FunctionVerifier<'a> {
 
     fn check_fact(
         &mut self,
-        solver: &State,
+        ps: &PathState,
         goal: &Fact,
         span: Span,
         label: &str,
         diagnostics: &mut Diagnostics,
     ) {
-        match solver.prove(goal) {
+        match ps.solver.prove(goal) {
             Some(_) => self.record_pass(label, None, span),
             None => {
-                let counterexample = negate_fact(goal).and_then(|neg| {
-                    crate::smt::find_counterexample(&solver.env, &[vec![neg]], &self.term_names)
-                });
-                self.record_fail(diagnostics, span, label, None, counterexample);
+                let allow_counterexample = match (
+                    ps.incomplete_assumptions,
+                    ps.assumed_foralls.is_empty(),
+                    ps.collection_frames.is_empty(),
+                    ps.assumed_disjunctions.is_empty(),
+                ) {
+                    (false, true, true, true) => true,
+                    _ => false,
+                };
+                let counterexample = match allow_counterexample {
+                    true => negate_fact(goal).and_then(|neg| {
+                        crate::smt::find_counterexample(
+                            &ps.solver.env,
+                            &[vec![neg]],
+                            &self.term_names,
+                        )
+                    }),
+                    false => None,
+                };
+                self.record_fail_for_path(
+                    diagnostics,
+                    span,
+                    label,
+                    None,
+                    counterexample,
+                    ps.saw_unsupported,
+                );
             }
         }
     }
@@ -3466,10 +3701,22 @@ impl<'a> FunctionVerifier<'a> {
             VerificationExpressionKind::Unary {
                 operator: VerificationUnaryOperator::Negate,
                 operand,
-            } => {
-                let op = self.expr_to_term(operand, scope)?;
-                Some(Term::sub(Term::Const(0), op))
-            }
+            } => match &expr.type_ {
+                VerificationType::Primitive(Prim::F32 | Prim::F64 | Prim::U128) => None,
+                VerificationType::Primitive(_)
+                | VerificationType::Parameter(_)
+                | VerificationType::Tuple(_)
+                | VerificationType::Array(_)
+                | VerificationType::Constructed { .. }
+                | VerificationType::Function { .. }
+                | VerificationType::Context { .. }
+                | VerificationType::Unit
+                | VerificationType::SelfType
+                | VerificationType::Unknown => {
+                    let op = self.expr_to_term(operand, scope)?;
+                    Some(Term::sub(Term::Const(0), op))
+                }
+            },
             VerificationExpressionKind::Primitive {
                 operator,
                 primitive,
@@ -3618,7 +3865,7 @@ impl<'a> FunctionVerifier<'a> {
             VerificationPatternKind::Tuple(elements) => {
                 for (idx, elem_pat) in elements.iter().enumerate() {
                     let proj = Term::App(tuple_symbol(idx), vec![value.clone()]);
-                    self.assume_type_invariants(&mut ps.solver, &proj, &elem_pat.type_);
+                    self.assume_path_type_invariants(ps, &proj, &elem_pat.type_);
                     self.bind_pattern(ps, elem_pat, &proj);
                 }
             }
@@ -3628,7 +3875,7 @@ impl<'a> FunctionVerifier<'a> {
             } => {
                 for f in fields {
                     let proj = field_term(value.clone(), *constructor, f.field_index);
-                    self.assume_type_invariants(&mut ps.solver, &proj, &f.pattern.type_);
+                    self.assume_path_type_invariants(ps, &proj, &f.pattern.type_);
                     self.bind_pattern(ps, &f.pattern, &proj);
                 }
             }
@@ -3643,7 +3890,7 @@ impl<'a> FunctionVerifier<'a> {
                         enum_symbol(*constructor, variant_tag.index(), idx),
                         vec![value.clone()],
                     );
-                    self.assume_type_invariants(&mut ps.solver, &proj, &f.pattern.type_);
+                    self.assume_path_type_invariants(ps, &proj, &f.pattern.type_);
                     self.bind_pattern(ps, &f.pattern, &proj);
                     fterms.push(proj);
                 }
@@ -3681,22 +3928,27 @@ impl<'a> FunctionVerifier<'a> {
                 VerificationLiteral::Boolean(false) => {
                     ps.solver.assume(Fact::BoolFalse(value.clone()));
                 }
-                VerificationLiteral::Float(_)
-                | VerificationLiteral::String(_)
-                | VerificationLiteral::Unit => {}
+                VerificationLiteral::Float(_) | VerificationLiteral::String(_) => {
+                    ps.incomplete_assumptions = true;
+                }
+                VerificationLiteral::Unit => {}
             },
             VerificationPatternKind::Variant { variant_tag, .. } => {
                 let tag = Term::App(SYMBOL_TAG, vec![value.clone()]);
                 ps.solver
                     .assume(Fact::Eq(tag, Term::Const(variant_tag.index() as i128)));
             }
+            VerificationPatternKind::Array { .. } | VerificationPatternKind::Or(_) => {
+                ps.incomplete_assumptions = true;
+            }
+            VerificationPatternKind::Unsupported { .. } => {
+                ps.saw_unsupported = true;
+                ps.incomplete_assumptions = true;
+            }
             VerificationPatternKind::Wildcard
             | VerificationPatternKind::Bind { .. }
             | VerificationPatternKind::Tuple(_)
-            | VerificationPatternKind::Struct { .. }
-            | VerificationPatternKind::Array { .. }
-            | VerificationPatternKind::Or(_)
-            | VerificationPatternKind::Unsupported { .. } => {}
+            | VerificationPatternKind::Struct { .. } => {}
         }
     }
 
@@ -3847,6 +4099,82 @@ fn emit_failure(
         diag.note(format!("counterexample: {ce}"));
     }
     diagnostics.push(diag);
+}
+
+fn expr_contains_unsupported(expr: &VerificationExpression) -> bool {
+    match &expr.kind {
+        VerificationExpressionKind::Unsupported { .. } => true,
+        VerificationExpressionKind::And { left, right }
+        | VerificationExpressionKind::Or { left, right } => match expr_contains_unsupported(left) {
+            true => true,
+            false => expr_contains_unsupported(right),
+        },
+        VerificationExpressionKind::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => match expr_contains_unsupported(condition) {
+            true => true,
+            false => match expr_contains_unsupported(then_branch) {
+                true => true,
+                false => expr_contains_unsupported(else_branch),
+            },
+        },
+        VerificationExpressionKind::Unary { operand, .. }
+        | VerificationExpressionKind::Old(operand)
+        | VerificationExpressionKind::Try { base: operand, .. }
+        | VerificationExpressionKind::Field { base: operand, .. }
+        | VerificationExpressionKind::TupleIndex { base: operand, .. } => {
+            expr_contains_unsupported(operand)
+        }
+        VerificationExpressionKind::Primitive { arguments, .. }
+        | VerificationExpressionKind::Call { arguments, .. }
+        | VerificationExpressionKind::Tuple(arguments)
+        | VerificationExpressionKind::Enum {
+            fields: arguments, ..
+        }
+        | VerificationExpressionKind::Struct {
+            fields: arguments, ..
+        }
+        | VerificationExpressionKind::Array {
+            elements: arguments,
+            ..
+        } => arguments.iter().any(expr_contains_unsupported),
+        VerificationExpressionKind::Index { base, index, .. } => {
+            match expr_contains_unsupported(base) {
+                true => true,
+                false => expr_contains_unsupported(index),
+            }
+        }
+        VerificationExpressionKind::Forall {
+            condition, body, ..
+        } => match condition.as_deref().is_some_and(expr_contains_unsupported) {
+            true => true,
+            false => expr_contains_unsupported(body),
+        },
+        VerificationExpressionKind::Let { value, body, .. } => {
+            match expr_contains_unsupported(value) {
+                true => true,
+                false => expr_contains_unsupported(body),
+            }
+        }
+        VerificationExpressionKind::Match { scrutinee, arms } => {
+            match expr_contains_unsupported(scrutinee) {
+                true => true,
+                false => arms.iter().any(|arm| {
+                    match arm.guard.as_ref().is_some_and(expr_contains_unsupported) {
+                        true => true,
+                        false => expr_contains_unsupported(&arm.body),
+                    }
+                }),
+            }
+        }
+        VerificationExpressionKind::Lambda { body, .. } => expr_contains_unsupported(body),
+        VerificationExpressionKind::Literal(_)
+        | VerificationExpressionKind::Variable(_)
+        | VerificationExpressionKind::Constant(_)
+        | VerificationExpressionKind::FunctionReference { .. } => false,
+    }
 }
 
 fn collect_assumed_foralls(
@@ -4624,6 +4952,283 @@ export fn eightCalls(a: Int, b: Int, lim: Int): Int
             eight_ensures.len(),
             1,
             "eightCalls must execute in 1 symbolic path (no eager path multiplication)"
+        );
+    }
+
+    #[test]
+    fn ws1_soundness_float_arith_max_len_push_custom_ordered_lambda_counterexample_and_transitions()
+    {
+        // 1. Float arithmetic must NOT apply exact ring axioms (e.g. x - x == 0.0).
+        let (float_bad, _) = verify_source(
+            r#"export fn floatRing(x: Float): Float
+    ensures (return == 0.0)
+{
+    x - x
+}
+"#,
+        );
+        assert!(
+            float_bad.has_errors(),
+            "float subtraction must NOT prove x - x == 0.0"
+        );
+
+        // 2. Maximal-length List.push + .length() must NOT derive a vacuous contradiction.
+        let (max_push_bad, _) = verify_source(
+            r#"from "platform/effect" import { Allocator };
+export fn maxPush<C: Allocator>(ctx: C, xs: [Int], v: Int): Int
+    requires (xs.length() == 9223372036854775807)
+    ensures (false)
+{
+    let ys = xs.push(ctx, v);
+    let _ = ys.length();
+    0
+}
+"#,
+        );
+        assert!(
+            max_push_bad.has_errors(),
+            "List.push + .length() at i64::MAX must NOT vacuously prove false"
+        );
+
+        // 3. Derived Equal + custom (key-collapsing) Ordered must fail closed on OrderedMap frame.
+        let (custom_ord_bad, _) = verify_source(
+            r#"from "platform/effect" import { Allocator };
+from "core/orderedmap" import { OrderedMap };
+
+derive Equal for CollapsingKey;
+export struct CollapsingKey {
+    id: Int,
+    tag: Int,
+}
+impl Ordered for CollapsingKey {
+    fn compare(self, other: CollapsingKey): Order {
+        .Equal
+    }
+}
+export fn badOrderedMapFrame<C: Allocator>(
+    ctx: C,
+    m: OrderedMap<CollapsingKey, Int>,
+    k: CollapsingKey,
+    v: Int,
+): OrderedMap<CollapsingKey, Int>
+    ensures (forall (other: CollapsingKey) (other != k => return.get(other) == m.get(other)))
+{
+    m.insert(ctx, k, v)
+}
+"#,
+        );
+        assert!(
+            custom_ord_bad.has_errors(),
+            "custom Ordered key must fail closed on OrderedMap frame even with derived Equal"
+        );
+
+        // 4. Lambda path truncation must propagate to the enclosing function.
+        let (lambda_trunc_bad, _) = verify_source(
+            r#"export fn lambdaTrunc(b0: Bool, b1: Bool, b2: Bool, b3: Bool, b4: Bool, b5: Bool, b6: Bool): Int
+    ensures (return == 0)
+{
+    let _ = fn() => {
+        let _ = if (b0) { 1 } else { 0 };
+        let _ = if (b1) { 1 } else { 0 };
+        let _ = if (b2) { 1 } else { 0 };
+        let _ = if (b3) { 1 } else { 0 };
+        let _ = if (b4) { 1 } else { 0 };
+        let _ = if (b5) { 1 } else { 0 };
+        let _ = if (b6) { 1 } else { 0 };
+        0
+    };
+    0
+}
+"#,
+        );
+        assert!(
+            lambda_trunc_bad.has_errors(),
+            "path truncation inside lambda must propagate and fail enclosing function"
+        );
+
+        // 5. Unmodeled/disjunctive requires must report Unknown, NOT spurious Refuted.
+        let (incomplete_diags, incomplete_report) = verify_source(
+            r#"export fn incompleteReq(x: Int): Int
+    requires (x == 1 || x == 2)
+    ensures (return >= 1)
+{
+    x
+}
+"#,
+        );
+        assert!(
+            incomplete_diags.has_errors(),
+            "unmodeled disjunctive requires fails to prove ensures"
+        );
+        let inc_ens: Vec<_> = incomplete_report
+            .obligations
+            .iter()
+            .filter(|o| o.item == "incompleteReq" && o.label.contains("ensures[0]"))
+            .collect();
+        assert!(
+            !inc_ens.is_empty()
+                && inc_ens
+                    .iter()
+                    .all(|o| o.status == ObligationStatus::Unknown),
+            "incomplete assumptions must emit Unknown, never spurious Refuted: {inc_ens:?}"
+        );
+
+        // 6. Non-generic enum containing a transition-bearing struct must fail closed.
+        let (enum_trans_bad, _) = verify_source(
+            r#"export struct Counter {
+    n: Int,
+    transition (self.n >= old(self.n)),
+}
+export enum Outcome {
+    Updated(Counter),
+    Unchanged,
+}
+export fn hideInEnum(c: Counter): Outcome {
+    .Updated(Counter { n: c.n - 1 })
+}
+"#,
+        );
+        assert!(
+            enum_trans_bad.has_errors(),
+            "transition-bearing struct hidden in non-generic enum must fail closed"
+        );
+
+        // 7. Nested transition-bearing struct inside another transition-bearing struct must fail closed.
+        let (nested_trans_bad, _) = verify_source(
+            r#"export struct Inner {
+    n: Int,
+    transition (self.n >= old(self.n)),
+}
+export struct Outer {
+    inner: Inner,
+    transition (true),
+}
+export fn regressInner(o: Outer): Outer {
+    Outer { inner: Inner { n: o.inner.n - 1 } }
+}
+"#,
+        );
+        assert!(
+            nested_trans_bad.has_errors(),
+            "nested transition-bearing struct inside outer transition struct must fail closed"
+        );
+
+        // 8. Transition-bearing struct passed inside a wrapper parameter must NOT be misclassified as constructor.
+        let (wrapped_param_bad, _) = verify_source(
+            r#"export struct Counter {
+    n: Int,
+    transition (self.n >= old(self.n)),
+}
+export struct Boxed {
+    c: Counter,
+}
+export fn unwrapAndRegress(b: Boxed): Counter {
+    Counter { n: b.c.n - 1 }
+}
+"#,
+        );
+        assert!(
+            wrapped_param_bad.has_errors(),
+            "transition-bearing struct passed in wrapper parameter must fail closed"
+        );
+
+        // 9. Derived Equal + custom Hash must fail closed on Map frame.
+        let (custom_hash_bad, _) = verify_source(
+            r#"from "platform/effect" import { Allocator };
+from "core/map" import { Map };
+
+derive Equal for CustomHashKey;
+export struct CustomHashKey {
+    id: Int,
+}
+impl Hash for CustomHashKey {
+    fn hash(self): Uint {
+        0
+    }
+}
+export fn badMapHashFrame<C: Allocator>(
+    ctx: C,
+    m: Map<CustomHashKey, Int>,
+    k: CustomHashKey,
+    v: Int,
+): Map<CustomHashKey, Int>
+    ensures (forall (other: CustomHashKey) (other != k => return.get(other) == m.get(other)))
+{
+    m.insert(ctx, k, v)
+}
+"#,
+        );
+        assert!(
+            custom_hash_bad.has_errors(),
+            "custom Hash key must fail closed on Map frame even with derived Equal"
+        );
+
+        // 10. Dirty write inside a lambda before `?` must fail enclosing `onCrash`
+        //     even when the normal `.Ok` path syncs the file.
+        let (lambda_dirty_bad, _) = verify_source(
+            r#"from "core/fs" import * as fs;
+from "core/fs" import { FileSystemWrite };
+from "core/io" import { IoError };
+from "core/path" import { Path };
+from "platform/effect" import { Allocator };
+
+export fn dirtyInLambda<C: Allocator + FileSystemWrite>(ctx: C, p: Path): Int
+    onCrash (true)
+{
+    let _: fn(C) => Result<Int, IoError> = fn(c) => {
+        let _ = fs.writeText(c, p, "data")?;
+        let _ = fs.sync(c, p)?;
+        .Ok(0)
+    };
+    0
+}
+"#,
+        );
+        assert!(
+            lambda_dirty_bad.has_errors(),
+            "unsynced write inside lambda must fail enclosing onCrash durability"
+        );
+
+        // 11. `?` inside a lambda must NOT check the enclosing function's `ensures`.
+        let (lambda_try_ok, _) = verify_source(
+            r#"export fn tryInLambda(x: Option<Int>): Int
+    ensures (return == 42)
+{
+    let _: fn() => Option<Int> = fn() => {
+        let v = x?;
+        .Some(v)
+    };
+    42
+}
+"#,
+        );
+        assert!(
+            !lambda_try_ok.has_errors(),
+            "`?` inside a lambda must not conflate with enclosing function ensures: {:?}",
+            lambda_try_ok.items
+        );
+
+        // 12. `check_fact` (div-by-zero) under incomplete `requires` must report Unknown, NOT Refuted.
+        let (div_inc_diags, div_inc_report) = verify_source(
+            r#"export fn divUnderDisj(x: Int): Int
+    requires (x == 1 || x == 2)
+{
+    10 / x
+}
+"#,
+        );
+        assert!(
+            div_inc_diags.has_errors(),
+            "unmodeled disjunctive requires cannot prove div-by-zero"
+        );
+        let div_obs: Vec<_> = div_inc_report
+            .obligations
+            .iter()
+            .filter(|o| o.item == "divUnderDisj" && o.label.contains("division by zero"))
+            .collect();
+        assert!(
+            !div_obs.is_empty() && div_obs.iter().all(|o| o.status == ObligationStatus::Unknown),
+            "check_fact under incomplete assumptions must emit Unknown, never spurious Refuted: {div_obs:?}"
         );
     }
 }
