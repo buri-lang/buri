@@ -1903,7 +1903,7 @@ impl<'a> FunctionVerifier<'a> {
                                         cfn,
                                         &early_ps,
                                         ret_kind,
-                                        &ret_term,
+                                        &base_term,
                                         post_scope,
                                         diagnostics,
                                     );
@@ -2433,9 +2433,66 @@ impl<'a> FunctionVerifier<'a> {
                         }
                         match fs_op {
                             FileSystemOperation::WriteArgument(idx) => match arg_terms.get(*idx) {
-                                Some(path) => durability.mark_dirty(path.clone()),
+                                Some(path) => durability.mark_non_atomic_write(path.clone()),
                                 None => durability.mark_unknown_dirty(),
                             },
+                            FileSystemOperation::DirMutateArgument(idx) => {
+                                match (arg_terms.get(*idx), self.option_con) {
+                                    (Some(path), Some(opt_con)) => {
+                                        let parent_term =
+                                            Term::App(SYMBOL_PATH_PARENT, vec![path.clone()]);
+                                        let parent_tag =
+                                            Term::App(SYMBOL_TAG, vec![parent_term.clone()]);
+                                        match solver.prove(&Fact::Eq(parent_tag, Term::Const(0))) {
+                                            Some(_) => {
+                                                let dir = Term::App(
+                                                    enum_symbol(opt_con, 0, 0),
+                                                    vec![parent_term],
+                                                );
+                                                durability.mark_dirty_dir(dir, Some(res.clone()));
+                                            }
+                                            None => durability.mark_unknown_dirty(),
+                                        }
+                                    }
+                                    _ => durability.mark_unknown_dirty(),
+                                }
+                            }
+                            FileSystemOperation::RenameArguments(src_idx, dst_idx) => {
+                                match (
+                                    arg_terms.get(*src_idx),
+                                    arg_terms.get(*dst_idx),
+                                    self.option_con,
+                                ) {
+                                    (Some(src), Some(dst), Some(opt_con)) => {
+                                        let mut dirs = Vec::with_capacity(2);
+                                        let mut all_ok = true;
+                                        for p in [src, dst] {
+                                            let parent_term =
+                                                Term::App(SYMBOL_PATH_PARENT, vec![p.clone()]);
+                                            let parent_tag =
+                                                Term::App(SYMBOL_TAG, vec![parent_term.clone()]);
+                                            match solver
+                                                .prove(&Fact::Eq(parent_tag, Term::Const(0)))
+                                            {
+                                                Some(_) => {
+                                                    dirs.push(Term::App(
+                                                        enum_symbol(opt_con, 0, 0),
+                                                        vec![parent_term],
+                                                    ));
+                                                }
+                                                None => all_ok = false,
+                                            }
+                                        }
+                                        match all_ok {
+                                            true => {
+                                                durability.mark_dirty_dirs(&dirs, Some(res.clone()))
+                                            }
+                                            false => durability.mark_unknown_dirty(),
+                                        }
+                                    }
+                                    _ => durability.mark_unknown_dirty(),
+                                }
+                            }
                             FileSystemOperation::WriteAtomicArgument(idx) => {
                                 match arg_terms.get(*idx) {
                                     Some(path) => {
@@ -2772,9 +2829,14 @@ impl<'a> FunctionVerifier<'a> {
                     },
                 };
                 // Update durability state for direct callee: if callee may leave
-                // dirty writes (or is circular with caller), fail closed.
-                if !may_assume || self.durability_summary.callee_may_leave_dirty(*function) {
-                    ps.durability.mark_unknown_dirty();
+                // dirty writes (or is circular with caller, or bodyless), fail closed.
+                match (
+                    !may_assume,
+                    callee_fn.body.is_none(),
+                    self.durability_summary.callee_may_leave_dirty(*function),
+                ) {
+                    (false, false, false) => {}
+                    _ => ps.durability.mark_unknown_dirty(),
                 }
                 match (may_assume, callee_fn.ensures.is_empty()) {
                     (true, false) => {
@@ -3686,13 +3748,20 @@ impl<'a> FunctionVerifier<'a> {
                     _ => false,
                 }
             }
-            VerificationExpressionKind::Variable(var) => scope
-                .current
-                .get(*var)
-                .is_some_and(|t| solver.prove(&Fact::BoolTrue(t.clone())).is_some()),
-            VerificationExpressionKind::Field { .. } => self
-                .expr_to_term(expr, scope)
-                .is_some_and(|t| solver.prove(&Fact::BoolTrue(t)).is_some()),
+            VerificationExpressionKind::Variable(var) => scope.current.get(*var).is_some_and(|t| {
+                match solver.prove(&Fact::BoolTrue(t.clone())) {
+                    Some(_) => true,
+                    None => solver.prove(&Fact::Eq(t.clone(), Term::Const(1))).is_some(),
+                }
+            }),
+            VerificationExpressionKind::Field { .. } => {
+                self.expr_to_term(expr, scope).is_some_and(|t| {
+                    match solver.prove(&Fact::BoolTrue(t.clone())) {
+                        Some(_) => true,
+                        None => solver.prove(&Fact::Eq(t, Term::Const(1))).is_some(),
+                    }
+                })
+            }
             VerificationExpressionKind::Call {
                 callee:
                     VerificationCallee::Known {
@@ -3833,13 +3902,20 @@ impl<'a> FunctionVerifier<'a> {
                     .and_then(|fact| negate_fact(&fact))
                     .is_some_and(|neg| solver.prove(&neg).is_some())
             }
-            VerificationExpressionKind::Variable(var) => scope
-                .current
-                .get(*var)
-                .is_some_and(|t| solver.prove(&Fact::BoolFalse(t.clone())).is_some()),
-            VerificationExpressionKind::Field { .. } => self
-                .expr_to_term(expr, scope)
-                .is_some_and(|t| solver.prove(&Fact::BoolFalse(t)).is_some()),
+            VerificationExpressionKind::Variable(var) => scope.current.get(*var).is_some_and(|t| {
+                match solver.prove(&Fact::BoolFalse(t.clone())) {
+                    Some(_) => true,
+                    None => solver.prove(&Fact::Eq(t.clone(), Term::Const(0))).is_some(),
+                }
+            }),
+            VerificationExpressionKind::Field { .. } => {
+                self.expr_to_term(expr, scope).is_some_and(|t| {
+                    match solver.prove(&Fact::BoolFalse(t.clone())) {
+                        Some(_) => true,
+                        None => solver.prove(&Fact::Eq(t, Term::Const(0))).is_some(),
+                    }
+                })
+            }
             VerificationExpressionKind::Call {
                 callee:
                     VerificationCallee::Known {
@@ -3915,7 +3991,26 @@ impl<'a> FunctionVerifier<'a> {
                     self.expr_to_term(lhs_e, scope),
                     self.expr_to_term(rhs_e, scope),
                 ) {
-                    (Some(lhs), Some(rhs)) => solver.prove(&Fact::Ne(lhs, rhs)).is_some(),
+                    (Some(lhs), Some(rhs)) => {
+                        match solver.prove(&Fact::Ne(lhs.clone(), rhs.clone())) {
+                            Some(_) => true,
+                            None => match (&lhs_e.kind, &rhs_e.kind) {
+                                (_, VerificationExpressionKind::Enum { variant_tag, .. }) => solver
+                                    .prove(&Fact::Ne(
+                                        Term::App(SYMBOL_TAG, vec![lhs]),
+                                        Term::Const(variant_tag.index() as i128),
+                                    ))
+                                    .is_some(),
+                                (VerificationExpressionKind::Enum { variant_tag, .. }, _) => solver
+                                    .prove(&Fact::Ne(
+                                        Term::App(SYMBOL_TAG, vec![rhs]),
+                                        Term::Const(variant_tag.index() as i128),
+                                    ))
+                                    .is_some(),
+                                _ => false,
+                            },
+                        }
+                    }
                     _ => false,
                 },
                 _ => false,
@@ -4157,7 +4252,22 @@ impl<'a> FunctionVerifier<'a> {
                     (Some(lhs), Some(rhs)) => {
                         match truth {
                             true => {
-                                solver.assume(Fact::Eq(lhs, rhs));
+                                solver.assume(Fact::Eq(lhs.clone(), rhs.clone()));
+                                match (&lhs_e.kind, &rhs_e.kind) {
+                                    (_, VerificationExpressionKind::Enum { variant_tag, .. }) => {
+                                        solver.assume(Fact::Eq(
+                                            Term::App(SYMBOL_TAG, vec![lhs]),
+                                            Term::Const(variant_tag.index() as i128),
+                                        ));
+                                    }
+                                    (VerificationExpressionKind::Enum { variant_tag, .. }, _) => {
+                                        solver.assume(Fact::Eq(
+                                            Term::App(SYMBOL_TAG, vec![rhs]),
+                                            Term::Const(variant_tag.index() as i128),
+                                        ));
+                                    }
+                                    _ => {}
+                                }
                             }
                             false => {
                                 solver.assume(Fact::Ne(lhs, rhs));
@@ -6117,6 +6227,198 @@ export fn symmetricEmptyList(xs: [Int], s: Str, opt: Option<Int>, res: Result<In
         assert!(
             bad_empty.has_errors(),
             "xs.isEmpty() must NOT prove !xs.isEmpty()"
+        );
+    }
+
+    #[test]
+    fn connected_raft_lease_vote_reply_and_leadership_transfer_acceptance_test() {
+        // Positive: connected Raft step + caller (`dispatchMessage`) proving lease expiry,
+        // leadership transfer, vote-reply term monotonicity, and new-term step-down.
+        let (ok, _) = verify_source(
+            r#"derive Equal for Role;
+export enum Role {
+    Follower,
+    Candidate,
+    Leader,
+}
+
+export struct RaftNode {
+    export term: Int,
+    export role: Role,
+    export votedFor: Option<Int>,
+    export leaseValid: Bool,
+    invariant (self.term >= 0),
+    transition (self.term >= old(self.term)),
+}
+
+export fn handleVoteReply(node: RaftNode, replyTerm: Int, granted: Bool): RaftNode
+    requires (replyTerm >= 0)
+    ensures (return.term >= node.term)
+    ensures (replyTerm <= node.term || return.role == .Follower)
+    ensures (replyTerm <= node.term || !return.leaseValid)
+{
+    if (replyTerm > node.term) {
+        RaftNode { term: replyTerm, role: .Follower, votedFor: .None, leaseValid: false }
+    } else if (granted && node.role == .Candidate) {
+        RaftNode { ..node, role: .Leader, leaseValid: true }
+    } else {
+        node
+    }
+}
+
+export fn handleNewTerm(node: RaftNode, reqTerm: Int): RaftNode
+    requires (reqTerm >= 0)
+    ensures (return.term >= node.term)
+    ensures (reqTerm <= node.term || return.role == .Follower)
+    ensures (reqTerm <= node.term || return.votedFor == .None)
+    ensures (reqTerm <= node.term || !return.leaseValid)
+{
+    if (reqTerm > node.term) {
+        RaftNode { term: reqTerm, role: .Follower, votedFor: .None, leaseValid: false }
+    } else {
+        node
+    }
+}
+
+export fn expireLease(node: RaftNode): RaftNode
+    ensures (!return.leaseValid)
+    ensures (return.term == node.term)
+{
+    RaftNode { ..node, leaseValid: false }
+}
+
+export fn transferLeadership(node: RaftNode): RaftNode
+    ensures (return.role == .Follower)
+    ensures (!return.leaseValid)
+    ensures (return.term == node.term)
+{
+    RaftNode { ..node, role: .Follower, leaseValid: false }
+}
+
+export fn canServeLinearizableRead(node: RaftNode, callerLeaseValid: Bool): Bool
+    ensures (return == false || (node.role == .Leader && node.leaseValid && callerLeaseValid))
+    ensures (node.role == .Follower || node.role == .Candidate || !node.leaseValid || !callerLeaseValid || return == true)
+{
+    if (callerLeaseValid && node.leaseValid) {
+        match (node.role) {
+            .Leader => true,
+            .Follower => false,
+            .Candidate => false,
+        }
+    } else {
+        false
+    }
+}
+
+export fn dispatchRead(node: RaftNode, callerLeaseValid: Bool): Bool
+    requires (callerLeaseValid)
+    requires (node.role == .Leader && node.leaseValid)
+    ensures (return == true)
+{
+    canServeLinearizableRead(node, callerLeaseValid)
+}
+"#,
+        );
+        assert!(
+            !ok.has_errors(),
+            "connected Raft lease/vote-reply/new-term/transfer acceptance test must pass: {:?}",
+            ok.items
+        );
+
+        // Also verify the connected Raft program exports cleanly to Lean 4 with zero omissions.
+        let raft_checked = crate::lower::tests::check_source_for_tests(
+            r#"derive Equal for Role;
+export enum Role {
+    Follower,
+    Candidate,
+    Leader,
+}
+export struct RaftNode {
+    export term: Int,
+    export role: Role,
+    export leaseValid: Bool,
+    invariant (self.term >= 0),
+    transition (self.term >= old(self.term)),
+}
+export fn expireLease(node: RaftNode): RaftNode
+    ensures (!return.leaseValid)
+    ensures (return.term == node.term)
+{
+    RaftNode { ..node, leaseValid: false }
+}
+export fn canServeLinearizableRead(node: RaftNode, callerLeaseValid: Bool): Bool
+    ensures (return == false || (node.role == .Leader && node.leaseValid && callerLeaseValid))
+{
+    if (callerLeaseValid && node.leaseValid) {
+        match (node.role) {
+            .Leader => true,
+            .Follower => false,
+            .Candidate => false,
+        }
+    } else {
+        false
+    }
+}
+export fn dispatchRead(node: RaftNode, callerLeaseValid: Bool): Bool
+    requires (callerLeaseValid && node.role == .Leader && node.leaseValid)
+    ensures (return == true)
+{
+    canServeLinearizableRead(node, callerLeaseValid)
+}
+"#,
+        );
+        let raft_prog = crate::lower::lower_program(&raft_checked);
+        let mut lean_diags = Diagnostics::new();
+        let raft_lean = crate::lean_export::export_program(&raft_prog, None, &mut lean_diags);
+        assert!(
+            !lean_diags.has_errors() && raft_lean.manifest.omissions.is_empty(),
+            "connected Raft model must export cleanly to Lean 4: diags={:?}, omissions={:?}",
+            lean_diags.items,
+            raft_lean.manifest.omissions
+        );
+
+        // Negative control: flipping the caller's lease flag to `false` MUST break the connected proof!
+        let (bad_flipped_lease, _) = verify_source(
+            r#"derive Equal for Role;
+export enum Role {
+    Follower,
+    Candidate,
+    Leader,
+}
+
+export struct RaftNode {
+    export term: Int,
+    export role: Role,
+    export leaseValid: Bool,
+    invariant (self.term >= 0),
+}
+
+export fn canServeLinearizableRead(node: RaftNode, callerLeaseValid: Bool): Bool
+    ensures (return == false || (node.role == .Leader && node.leaseValid && callerLeaseValid))
+    ensures (node.role == .Follower || node.role == .Candidate || !node.leaseValid || !callerLeaseValid || return == true)
+{
+    if (callerLeaseValid && node.leaseValid) {
+        match (node.role) {
+            .Leader => true,
+            .Follower => false,
+            .Candidate => false,
+        }
+    } else {
+        false
+    }
+}
+
+export fn dispatchReadFlipped(node: RaftNode): Bool
+    requires (node.role == .Leader && node.leaseValid)
+    ensures (return == true)
+{
+    canServeLinearizableRead(node, false)
+}
+"#,
+        );
+        assert!(
+            bad_flipped_lease.has_errors(),
+            "flipping the Raft caller's lease flag to `false` must break the connected proof"
         );
     }
 }

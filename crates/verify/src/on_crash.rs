@@ -27,27 +27,66 @@ pub enum CrashReturnKind {
 /// Per-path filesystem durability state.
 #[derive(Clone, Debug, Default)]
 pub struct DurabilityState {
-    /// Paths written on this path that have not yet been proved synced.
+    /// File paths written atomically on this path that have not yet been proved synced.
     dirty: Vec<Term>,
+    /// Parent directory paths mutated by directory-entry operations (`rename`, `remove`,
+    /// `makeDir`, `removeDir`) that require a parent-directory `fs.sync(dir)`:
+    /// `(dir_path, originating_op_result)`. Only the most recent uncommitted operation
+    /// retains `Some(op_res)` so a second failing op in the same directory can never
+    /// discharge an earlier committed mutation.
+    dirty_dirs: Vec<(Term, Option<Term>)>,
     /// Sync operations attempted on this path: `(result_term, synced_path)`.
-    /// Discharged from `dirty` only once `result_term` is proved `.Ok(_)`.
+    /// Discharged from `dirty` / `dirty_dirs` only once `result_term` is proved `.Ok(_)`.
     pending_syncs: Vec<(Term, Term)>,
+    /// Set if a non-atomic in-place write (`writeText`/`writeBytes`/`append`/`copyFile`)
+    /// occurred: a mid-execution crash leaves a torn file even if `fs.sync` runs later.
+    non_atomic_write: bool,
     /// Set if an unknown write, opaque/indirect call, or unsynced helper occurred.
     unknown_dirty: bool,
 }
 
 impl DurabilityState {
     pub fn is_dirty(&self) -> bool {
-        match self.unknown_dirty {
-            true => true,
-            false => !self.dirty.is_empty(),
+        match (self.unknown_dirty, self.non_atomic_write) {
+            (true, _) | (_, true) => true,
+            (false, false) => match self.dirty.is_empty() {
+                false => true,
+                true => !self.dirty_dirs.is_empty(),
+            },
         }
     }
 
     pub fn mark_dirty(&mut self, path: Term) {
-        // Any write may alias an earlier synced path, so invalidate prior pending syncs.
+        // Any write may alias an earlier synced path, so invalidate prior pending syncs
+        // and commit any prior directory mutations.
         self.pending_syncs.clear();
+        for (_, op_res) in &mut self.dirty_dirs {
+            *op_res = None;
+        }
         self.dirty.push(path);
+    }
+
+    pub fn mark_non_atomic_write(&mut self, path: Term) {
+        self.pending_syncs.clear();
+        for (_, op_res) in &mut self.dirty_dirs {
+            *op_res = None;
+        }
+        self.non_atomic_write = true;
+        self.dirty.push(path);
+    }
+
+    pub fn mark_dirty_dir(&mut self, dir: Term, op_result: Option<Term>) {
+        self.mark_dirty_dirs(&[dir], op_result);
+    }
+
+    pub fn mark_dirty_dirs(&mut self, dirs: &[Term], op_result: Option<Term>) {
+        self.pending_syncs.clear();
+        for (_, prev_res) in &mut self.dirty_dirs {
+            *prev_res = None;
+        }
+        for dir in dirs {
+            self.dirty_dirs.push((dir.clone(), op_result.clone()));
+        }
     }
 
     pub fn mark_unknown_dirty(&mut self) {
@@ -58,19 +97,18 @@ impl DurabilityState {
         self.pending_syncs.push((result, path));
     }
 
-    /// Discharge any dirty paths whose pending sync has `result == ok_result`.
+    /// Discharge any dirty file or directory paths whose pending sync has `result == ok_result`.
     pub fn discharge_sync_ok(&mut self, ok_result: &Term, solver: &State) {
         let mut synced_paths: Vec<Term> = Vec::new();
         for (res, path) in &self.pending_syncs {
-            if solver
-                .prove(&Fact::Eq(res.clone(), ok_result.clone()))
-                .is_some()
-            {
-                synced_paths.push(path.clone());
+            match solver.prove(&Fact::Eq(res.clone(), ok_result.clone())) {
+                Some(_) => synced_paths.push(path.clone()),
+                None => {}
             }
         }
-        if synced_paths.is_empty() {
-            return;
+        match synced_paths.is_empty() {
+            true => return,
+            false => {}
         }
         self.dirty.retain(|dirty_path| {
             !synced_paths.iter().any(|synced| {
@@ -79,20 +117,50 @@ impl DurabilityState {
                     .is_some()
             })
         });
+        self.dirty_dirs.retain(|(dirty_dir, _)| {
+            !synced_paths.iter().any(|synced| {
+                solver
+                    .prove(&Fact::Eq(dirty_dir.clone(), synced.clone()))
+                    .is_some()
+            })
+        });
     }
 
-    /// Count dirty paths that have NO pending sync attempted on this path.
-    fn unattempted_dirty_count(&self, solver: &State) -> usize {
-        self.dirty
-            .iter()
-            .filter(|dirty_path| {
-                !self.pending_syncs.iter().any(|(_, synced)| {
-                    solver
-                        .prove(&Fact::Eq((*dirty_path).clone(), synced.clone()))
-                        .is_some()
-                })
+    /// True iff every dirty file and directory path has a pending sync whose result
+    /// is proved equal to `result_term` (so the error return is actually propagating
+    /// the sync failure rather than ignoring a failed sync).
+    fn all_dirty_propagated_by_result(&self, result_term: &Term, solver: &State) -> bool {
+        let files_ok = self.dirty.iter().all(|dirty_path| {
+            self.pending_syncs.iter().any(|(res, synced)| {
+                match solver.prove(&Fact::Eq(res.clone(), result_term.clone())) {
+                    Some(_) => solver
+                        .prove(&Fact::Eq(dirty_path.clone(), synced.clone()))
+                        .is_some(),
+                    None => false,
+                }
             })
-            .count()
+        });
+        let dirs_ok = self.dirty_dirs.iter().all(|(dirty_dir, op_res)| {
+            let via_sync = self.pending_syncs.iter().any(|(res, synced)| {
+                match solver.prove(&Fact::Eq(res.clone(), result_term.clone())) {
+                    Some(_) => solver
+                        .prove(&Fact::Eq(dirty_dir.clone(), synced.clone()))
+                        .is_some(),
+                    None => false,
+                }
+            });
+            match (via_sync, op_res) {
+                (true, _) => true,
+                (false, Some(res)) => solver
+                    .prove(&Fact::Eq(res.clone(), result_term.clone()))
+                    .is_some(),
+                (false, None) => false,
+            }
+        });
+        match (files_ok, dirs_ok) {
+            (true, true) => true,
+            _ => false,
+        }
     }
 
     /// Check whether this exit path satisfies `onCrash` durability.
@@ -102,16 +170,27 @@ impl DurabilityState {
         result_term: &Term,
         solver: &State,
     ) -> bool {
-        if self.unknown_dirty {
-            return false;
+        match (self.unknown_dirty, self.non_atomic_write) {
+            (true, _) | (_, true) => return false,
+            (false, false) => {}
         }
         match ret_kind {
-            CrashReturnKind::ResultErr => self.unattempted_dirty_count(solver) == 0,
-            CrashReturnKind::NonResult => self.dirty.is_empty(),
+            CrashReturnKind::ResultErr => self.all_dirty_propagated_by_result(result_term, solver),
+            CrashReturnKind::NonResult => match (self.dirty.is_empty(), self.dirty_dirs.is_empty())
+            {
+                (true, true) => true,
+                _ => false,
+            },
             CrashReturnKind::ResultOkOrUnknown => {
                 let mut exit_state = self.clone();
                 exit_state.discharge_sync_ok(result_term, solver);
-                exit_state.dirty.is_empty()
+                match (
+                    exit_state.dirty.is_empty(),
+                    exit_state.dirty_dirs.is_empty(),
+                ) {
+                    (true, true) => true,
+                    _ => false,
+                }
             }
         }
     }
@@ -131,34 +210,20 @@ impl DurabilitySummary {
     ) -> DurabilitySummary {
         let mut may_leave_dirty = BTreeSet::new();
 
-        // Seed: functions without `onCrash`, OR `Result`-returning `onCrash`
-        // functions (which may leave dirty data on `.Err` if a caller ignores the `Result`),
-        // that directly perform writes or opaque/indirect/trait calls, or have no body.
-        let is_result_ret = |func: &crate::ir::VerificationFunction| match func.return_type {
-            crate::ir::VerificationType::Constructed { constructor, .. } => {
-                result_con == Some(constructor)
-            }
-            crate::ir::VerificationType::Primitive(_)
-            | crate::ir::VerificationType::Tuple(_)
-            | crate::ir::VerificationType::Array(_)
-            | crate::ir::VerificationType::Function { .. }
-            | crate::ir::VerificationType::Context { .. }
-            | crate::ir::VerificationType::Parameter(_)
-            | crate::ir::VerificationType::Unit
-            | crate::ir::VerificationType::SelfType
-            | crate::ir::VerificationType::Unknown => false,
-        };
+        // Seed: conservatively mark any function that has no body or directly performs
+        // writes / opaque / trait calls. Never exempt unverified `onCrash` callees before
+        // their durability has been proved.
+        let _ = result_con;
         for (&fid, func) in &program.functions {
-            match (!func.on_crash.is_empty(), is_result_ret(func)) {
-                (true, false) => continue,
-                _ => {}
-            }
             let directly_dirty = match &func.body {
                 None => true,
                 Some(body) => expr_directly_dirty(body),
             };
-            if directly_dirty {
-                may_leave_dirty.insert(fid);
+            match directly_dirty {
+                true => {
+                    may_leave_dirty.insert(fid);
+                }
+                false => {}
             }
         }
 
@@ -166,26 +231,24 @@ impl DurabilitySummary {
         loop {
             let mut changed = false;
             for (&fid, func) in &program.functions {
-                match (
-                    !func.on_crash.is_empty(),
-                    is_result_ret(func),
-                    may_leave_dirty.contains(&fid),
-                ) {
-                    (true, false, _) | (_, _, true) => continue,
-                    _ => {}
+                match may_leave_dirty.contains(&fid) {
+                    true => continue,
+                    false => {}
                 }
                 match &func.body {
-                    Some(body) => {
-                        if expr_calls_any(body, &may_leave_dirty) {
+                    Some(body) => match expr_calls_any(body, &may_leave_dirty) {
+                        true => {
                             may_leave_dirty.insert(fid);
                             changed = true;
                         }
-                    }
+                        false => {}
+                    },
                     None => {}
                 }
             }
-            if !changed {
-                break;
+            match changed {
+                true => {}
+                false => break,
             }
         }
 
@@ -207,6 +270,8 @@ fn expr_directly_dirty(expr: &VerificationExpression) -> bool {
                     KnownOperation::FileSystem(
                         FileSystemOperation::WriteArgument(_)
                         | FileSystemOperation::WriteAtomicArgument(_)
+                        | FileSystemOperation::DirMutateArgument(_)
+                        | FileSystemOperation::RenameArguments(_, _)
                         | FileSystemOperation::WriteUnknown,
                     ),
                 ..
@@ -368,9 +433,11 @@ mod tests {
         st.record_pending_sync(res.clone(), p2);
         assert!(st.is_durable_at_exit(CrashReturnKind::ResultErr, &res, &solver));
         assert!(st.is_durable_at_exit(CrashReturnKind::ResultOkOrUnknown, &res, &solver));
-        // Returning a different unchecked result still fails.
+        // Returning a different unchecked result fails on BOTH ResultOkOrUnknown and ResultErr
+        // (ignoring a failed sync on an error return must fail closed!).
         let other = Term::Var(4);
         assert!(!st.is_durable_at_exit(CrashReturnKind::ResultOkOrUnknown, &other, &solver));
+        assert!(!st.is_durable_at_exit(CrashReturnKind::ResultErr, &other, &solver));
     }
 
     #[test]
@@ -387,14 +454,15 @@ mod tests {
 
     #[test]
     fn verify_fs_write_with_and_without_sync() {
-        let (good, _) = crate::verifier::verify_source_for_tests(
+        // Non-atomic in-place write + sync must FAIL mid-write crash safety.
+        let (non_atomic_bad, _) = crate::verifier::verify_source_for_tests(
             r#"from "core/fs" import * as fs;
 from "core/fs" import { FileSystemWrite };
 from "core/io" import { IoError };
 from "core/path" import { Path };
 from "platform/effect" import { Allocator };
 
-export fn saveGood<C: Allocator + FileSystemWrite>(ctx: C, file: Path): Result<(), IoError>
+export fn saveInPlace<C: Allocator + FileSystemWrite>(ctx: C, file: Path): Result<(), IoError>
     onCrash (true)
 {
     let _ = fs.writeText(ctx, file, "hi").ignore();
@@ -403,9 +471,8 @@ export fn saveGood<C: Allocator + FileSystemWrite>(ctx: C, file: Path): Result<(
 "#,
         );
         assert!(
-            !good.has_errors(),
-            "expected synced write to pass: {:?}",
-            good.items
+            non_atomic_bad.has_errors(),
+            "non-atomic in-place write + sync must fail mid-write crash safety"
         );
 
         let (bad, _) = crate::verifier::verify_source_for_tests(
@@ -423,6 +490,86 @@ export fn saveBad<C: Allocator + FileSystemWrite>(ctx: C, file: Path): Result<()
 "#,
         );
         assert!(bad.has_errors(), "expected unsynced write to fail");
+
+        // Directory mutation (`remove`) + syncing only the file (NOT parent dir) must FAIL.
+        let (dir_sync_bad, _) = crate::verifier::verify_source_for_tests(
+            r#"from "core/fs" import * as fs;
+from "core/fs" import { FileSystemWrite };
+from "core/io" import { IoError };
+from "core/path" import { Path };
+from "platform/effect" import { Allocator };
+
+export fn removeBadSync<C: Allocator + FileSystemWrite>(ctx: C, file: Path): Result<(), IoError>
+    onCrash (true)
+{
+    match (file.parent()) {
+        .Some(_) => {
+            let () = fs.remove(ctx, file)?;
+            fs.sync(ctx, file)
+        },
+        .None => .Err(.Other("no parent")),
+    }
+}
+"#,
+        );
+        assert!(
+            dir_sync_bad.has_errors(),
+            "syncing only the file after `remove` must fail parent-directory durability"
+        );
+
+        // Directory mutation (`remove`) + syncing the parent directory PASSES.
+        let (dir_sync_good, _) = crate::verifier::verify_source_for_tests(
+            r#"from "core/fs" import * as fs;
+from "core/fs" import { FileSystemWrite };
+from "core/io" import { IoError };
+from "core/path" import { Path };
+from "platform/effect" import { Allocator };
+
+export fn removeGoodSync<C: Allocator + FileSystemWrite>(ctx: C, file: Path): Result<(), IoError>
+    onCrash (true)
+{
+    match (file.parent()) {
+        .Some(dir) => {
+            let () = fs.remove(ctx, file)?;
+            fs.sync(ctx, dir)
+        },
+        .None => .Err(.Other("no parent")),
+    }
+}
+"#,
+        );
+        assert!(
+            !dir_sync_good.has_errors(),
+            "syncing parent directory after `remove` must pass: {:?}",
+            dir_sync_good.items
+        );
+
+        // Ignoring a failed sync on an error return must FAIL.
+        let (ignored_sync_err_bad, _) = crate::verifier::verify_source_for_tests(
+            r#"from "core/fs" import * as fs;
+from "core/fs" import { FileSystemWrite };
+from "core/io" import { IoError };
+from "core/path" import { Path };
+from "platform/effect" import { Allocator };
+
+export fn ignoreSyncOnErr<C: Allocator + FileSystemWrite>(ctx: C, file: Path): Result<(), IoError>
+    onCrash (true)
+{
+    match (file.parent()) {
+        .Some(dir) => {
+            let () = fs.remove(ctx, file)?;
+            let _ = fs.sync(ctx, dir).ignore();
+            .Err(.Other("masked"))
+        },
+        .None => .Err(.Other("no parent")),
+    }
+}
+"#,
+        );
+        assert!(
+            ignored_sync_err_bad.has_errors(),
+            "ignoring a failed sync and returning a different Err must fail"
+        );
     }
 
     #[test]

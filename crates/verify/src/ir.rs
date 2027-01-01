@@ -351,6 +351,8 @@ pub enum PathOperation {
 pub enum FileSystemOperation {
     WriteArgument(usize),
     WriteAtomicArgument(usize),
+    DirMutateArgument(usize),
+    RenameArguments(usize, usize),
     SyncArgument(usize),
     WriteUnknown,
 }

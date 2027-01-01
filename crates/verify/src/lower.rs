@@ -1692,11 +1692,11 @@ fn classify_known_function(checked: &Checked, function_id: FnId) -> Option<Known
     }
     if checked.fs_module == module {
         return Some(KnownOperation::FileSystem(match name {
-            "writeText" | "writeBytes" | "append" | "remove" | "removeDir" | "makeDir" => {
-                FileSystemOperation::WriteArgument(1)
-            }
+            "writeText" | "writeBytes" | "append" => FileSystemOperation::WriteArgument(1),
+            "copyFile" => FileSystemOperation::WriteArgument(2),
+            "remove" | "removeDir" | "makeDir" => FileSystemOperation::DirMutateArgument(1),
+            "rename" => FileSystemOperation::RenameArguments(1, 2),
             "writeAtomic" => FileSystemOperation::WriteAtomicArgument(1),
-            "rename" | "copyFile" => FileSystemOperation::WriteArgument(2),
             "sync" | "syncFile" => FileSystemOperation::SyncArgument(1),
             _ => return None,
         }));
@@ -1715,11 +1715,11 @@ fn classify_fs_trait_method(
     }
     let method_name = trait_info.methods.get(method).name.as_str();
     Some(match method_name {
-        "writeText" | "writeBytes" | "append" | "remove" | "removeDir" | "makeDir" => {
-            FileSystemOperation::WriteArgument(1)
-        }
+        "writeText" | "writeBytes" | "append" => FileSystemOperation::WriteArgument(1),
+        "copyFile" => FileSystemOperation::WriteArgument(2),
+        "remove" | "removeDir" | "makeDir" => FileSystemOperation::DirMutateArgument(1),
+        "rename" => FileSystemOperation::RenameArguments(1, 2),
         "writeAtomic" => FileSystemOperation::WriteAtomicArgument(1),
-        "rename" | "copyFile" => FileSystemOperation::WriteArgument(2),
         "syncFile" => FileSystemOperation::SyncArgument(1),
         _ => FileSystemOperation::WriteUnknown,
     })
