@@ -19,10 +19,10 @@ use crate::cert::{Fact, Term};
 use crate::cycles::CycleAnalysis;
 use crate::domain::State;
 use crate::ir::{
-    FileSystemOperation, KnownOperation, ListOperation, OptionOperation, PathOperation,
-    ResultOperation, StringOperation, VariableId, VerificationCallee, VerificationClause,
-    VerificationConstant, VerificationExpression, VerificationExpressionKind, VerificationFunction,
-    VerificationLiteral, VerificationPattern, VerificationPatternKind,
+    FileSystemOperation, KnownOperation, ListOperation, MapOperation, OptionOperation,
+    PathOperation, ResultOperation, StringOperation, VariableId, VerificationCallee,
+    VerificationClause, VerificationConstant, VerificationExpression, VerificationExpressionKind,
+    VerificationFunction, VerificationLiteral, VerificationPattern, VerificationPatternKind,
     VerificationPrimitiveOperator, VerificationProgram, VerificationTryKind, VerificationType,
     VerificationUnaryOperator,
 };
@@ -80,6 +80,26 @@ struct AssumedForall {
     environment: Environment,
 }
 
+/// Finite frame axioms recorded by modeled collection updates on a path.
+/// Instantiated only on explicit skolemized `forall` variables and lookup indices/keys.
+#[derive(Clone)]
+enum CollectionFrame {
+    /// `new_list = old_list.push(val)`:
+    /// for every `i` with `0 <= i < old_len`, `at(new_list, i) == at(old_list, i)`.
+    ListPush {
+        old_list: Term,
+        new_list: Term,
+        old_len: Term,
+    },
+    /// `new_map = old_map.insert(key, val)` or `old_map.remove(key)` (with structural key equality):
+    /// for every `k` with `k != updated_key`, `map_get(new_map, k) == map_get(old_map, k)`.
+    MapUpdate {
+        old_map: Term,
+        new_map: Term,
+        updated_key: Term,
+    },
+}
+
 /// Path state during symbolic execution of one function or constant.
 #[derive(Clone)]
 struct PathState {
@@ -87,6 +107,7 @@ struct PathState {
     environment: Environment,
     durability: DurabilityState,
     assumed_foralls: Vec<AssumedForall>,
+    collection_frames: Vec<CollectionFrame>,
 }
 
 /// Bounded path collection that tracks truncation explicitly (fail closed).
@@ -319,6 +340,7 @@ const SYMBOL_AT: u32 = 3;
 const SYMBOL_TAG: u32 = 4;
 const SYMBOL_PATH_PARENT: u32 = 5;
 const SYMBOL_OPTION_WITH_DEFAULT: u32 = 6;
+const SYMBOL_MAP_GET: u32 = 7;
 const SYMBOL_TUPLE_BASE: u32 = 0x1000_0000;
 const SYMBOL_FIELD_BASE: u32 = 0x2000_0000;
 const SYMBOL_ENUM_BASE: u32 = 0x4000_0000;
@@ -544,6 +566,7 @@ impl<'a> FunctionVerifier<'a> {
             environment: entry_env.clone(),
             durability: DurabilityState::default(),
             assumed_foralls,
+            collection_frames: Vec::new(),
         };
 
         let results =
@@ -654,6 +677,7 @@ impl<'a> FunctionVerifier<'a> {
                 self.prove_clause_with_foralls(
                     &path_state.solver,
                     &path_state.assumed_foralls,
+                    &path_state.collection_frames,
                     ens,
                     post_scope,
                     &label,
@@ -874,6 +898,7 @@ impl<'a> FunctionVerifier<'a> {
             environment: Environment::default(),
             durability: DurabilityState::default(),
             assumed_foralls: Vec::new(),
+            collection_frames: Vec::new(),
         };
         let dummy_env = Environment::default();
         let results =
@@ -1955,9 +1980,14 @@ impl<'a> FunctionVerifier<'a> {
                                 solver.assume(Fact::Le(Term::Const(0), new_len.clone()));
                                 solver.assume(Fact::Le(new_len, Term::Const(i64::MAX as i128)));
                                 solver.assume(Fact::Eq(
-                                    Term::App(SYMBOL_AT, vec![res.clone(), old_len]),
+                                    Term::App(SYMBOL_AT, vec![res.clone(), old_len.clone()]),
                                     val.clone(),
                                 ));
+                                ps.collection_frames.push(CollectionFrame::ListPush {
+                                    old_list: xs.clone(),
+                                    new_list: res.clone(),
+                                    old_len,
+                                });
                                 return BoundedPaths::single(ps, res);
                             }
                             _ => {}
@@ -2002,6 +2032,7 @@ impl<'a> FunctionVerifier<'a> {
                             let res = Term::App(SYMBOL_AT, vec![xs.clone(), idx.clone()]);
                             self.assume_type_invariants(solver, &res, result_type);
                             self.instantiate_foralls(solver, assumed_foralls, idx);
+                            self.instantiate_collection_frames(solver, &ps.collection_frames, idx);
                             return BoundedPaths::single(ps, res);
                         }
                         _ => {}
@@ -2132,6 +2163,100 @@ impl<'a> FunctionVerifier<'a> {
                         }
                         None => {}
                     },
+                    KnownOperation::Map(MapOperation::Get) => {
+                        match (arg_terms.len() >= 2, arg_terms.first(), arg_terms.last()) {
+                            (true, Some(map), Some(key)) => {
+                                let res = Term::App(SYMBOL_MAP_GET, vec![map.clone(), key.clone()]);
+                                self.assume_type_invariants(solver, &res, result_type);
+                                self.instantiate_collection_frames(
+                                    solver,
+                                    &ps.collection_frames,
+                                    key,
+                                );
+                                return BoundedPaths::single(ps, res);
+                            }
+                            _ => {}
+                        }
+                    }
+                    KnownOperation::Map(MapOperation::Insert { structural_key_eq }) => {
+                        match (
+                            structural_key_eq,
+                            arg_terms.len() >= 3,
+                            arg_terms.first(),
+                            arg_terms.get(arg_terms.len().saturating_sub(2)),
+                            arg_terms.last(),
+                        ) {
+                            (true, true, Some(map), Some(key), Some(val)) => {
+                                let res = self.fresh_term("map_insert");
+                                self.assume_type_invariants(solver, &res, result_type);
+                                match self.option_con {
+                                    Some(opt_con) => {
+                                        let some_val = Term::App(
+                                            enum_ctor_symbol(opt_con, 0),
+                                            vec![val.clone()],
+                                        );
+                                        let get_term = Term::App(
+                                            SYMBOL_MAP_GET,
+                                            vec![res.clone(), key.clone()],
+                                        );
+                                        solver.assume(Fact::Eq(get_term.clone(), some_val));
+                                        solver.assume(Fact::Eq(
+                                            Term::App(SYMBOL_TAG, vec![get_term.clone()]),
+                                            Term::Const(0),
+                                        ));
+                                        solver.assume(Fact::Eq(
+                                            Term::App(enum_symbol(opt_con, 0, 0), vec![get_term]),
+                                            val.clone(),
+                                        ));
+                                    }
+                                    None => {}
+                                }
+                                ps.collection_frames.push(CollectionFrame::MapUpdate {
+                                    old_map: map.clone(),
+                                    new_map: res.clone(),
+                                    updated_key: key.clone(),
+                                });
+                                return BoundedPaths::single(ps, res);
+                            }
+                            _ => {}
+                        }
+                    }
+                    KnownOperation::Map(MapOperation::Remove { structural_key_eq }) => {
+                        match (
+                            structural_key_eq,
+                            arg_terms.len() >= 2,
+                            arg_terms.first(),
+                            arg_terms.last(),
+                        ) {
+                            (true, true, Some(map), Some(key)) => {
+                                let res = self.fresh_term("map_remove");
+                                self.assume_type_invariants(solver, &res, result_type);
+                                match self.option_con {
+                                    Some(opt_con) => {
+                                        let none_val =
+                                            Term::App(enum_ctor_symbol(opt_con, 1), Vec::new());
+                                        let get_term = Term::App(
+                                            SYMBOL_MAP_GET,
+                                            vec![res.clone(), key.clone()],
+                                        );
+                                        solver.assume(Fact::Eq(get_term.clone(), none_val));
+                                        solver.assume(Fact::Eq(
+                                            Term::App(SYMBOL_TAG, vec![get_term]),
+                                            Term::Const(1),
+                                        ));
+                                    }
+                                    None => {}
+                                }
+                                ps.collection_frames.push(CollectionFrame::MapUpdate {
+                                    old_map: map.clone(),
+                                    new_map: res.clone(),
+                                    updated_key: key.clone(),
+                                });
+                                return BoundedPaths::single(ps, res);
+                            }
+                            _ => {}
+                        }
+                    }
                     KnownOperation::String(StringOperation::IsEmpty)
                     | KnownOperation::List(_)
                     | KnownOperation::Set(_)
@@ -2157,7 +2282,15 @@ impl<'a> FunctionVerifier<'a> {
                 let obs_before = self.obligations.len();
                 for req in &callee_fn.requires {
                     let label = format!("precondition (`requires`) of `{}`", callee_fn.name);
-                    self.prove_clause(&ps.solver, req, callee_pre_scope, &label, diagnostics);
+                    self.prove_clause_with_foralls(
+                        &ps.solver,
+                        &ps.assumed_foralls,
+                        &ps.collection_frames,
+                        req,
+                        callee_pre_scope,
+                        &label,
+                        diagnostics,
+                    );
                 }
                 // Check termination measure decrease on self-recursive calls.
                 let mut self_measure_checked = false;
@@ -2428,20 +2561,28 @@ impl<'a> FunctionVerifier<'a> {
         label: &str,
         diagnostics: &mut Diagnostics,
     ) {
-        self.prove_clause_with_foralls(solver, &[], clause, scope, label, diagnostics);
+        self.prove_clause_with_foralls(solver, &[], &[], clause, scope, label, diagnostics);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn prove_clause_with_foralls(
         &mut self,
         solver: &State,
         assumed_foralls: &[AssumedForall],
+        collection_frames: &[CollectionFrame],
         clause: &VerificationClause,
         scope: EvaluationScope<'_>,
         label: &str,
         diagnostics: &mut Diagnostics,
     ) {
-        if self.prove_predicate_with_foralls(solver, assumed_foralls, &clause.expression, scope, 0)
-        {
+        if self.prove_predicate_with_foralls(
+            solver,
+            assumed_foralls,
+            collection_frames,
+            &clause.expression,
+            scope,
+            0,
+        ) {
             self.record_pass(label, clause.name.as_deref(), clause.span);
         } else {
             let counterexample = self.try_counterexample(solver, &clause.expression, scope);
@@ -2452,6 +2593,52 @@ impl<'a> FunctionVerifier<'a> {
                 clause.name.as_deref(),
                 counterexample,
             );
+        }
+    }
+
+    fn instantiate_collection_frames(
+        &self,
+        solver: &mut State,
+        frames: &[CollectionFrame],
+        candidate: &Term,
+    ) {
+        for frame in frames {
+            match frame {
+                CollectionFrame::ListPush {
+                    old_list,
+                    new_list,
+                    old_len,
+                } => {
+                    let ge_zero = solver
+                        .prove(&Fact::Le(Term::Const(0), candidate.clone()))
+                        .is_some();
+                    let lt_len = solver
+                        .prove(&Fact::Lt(candidate.clone(), old_len.clone()))
+                        .is_some();
+                    match (ge_zero, lt_len) {
+                        (true, true) => {
+                            solver.assume(Fact::Eq(
+                                Term::App(SYMBOL_AT, vec![new_list.clone(), candidate.clone()]),
+                                Term::App(SYMBOL_AT, vec![old_list.clone(), candidate.clone()]),
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+                CollectionFrame::MapUpdate {
+                    old_map,
+                    new_map,
+                    updated_key,
+                } => match solver.prove(&Fact::Ne(candidate.clone(), updated_key.clone())) {
+                    Some(_) => {
+                        solver.assume(Fact::Eq(
+                            Term::App(SYMBOL_MAP_GET, vec![new_map.clone(), candidate.clone()]),
+                            Term::App(SYMBOL_MAP_GET, vec![old_map.clone(), candidate.clone()]),
+                        ));
+                    }
+                    None => {}
+                },
+            }
         }
     }
 
@@ -2527,13 +2714,14 @@ impl<'a> FunctionVerifier<'a> {
         expr: &VerificationExpression,
         scope: EvaluationScope<'_>,
     ) -> bool {
-        self.prove_predicate_with_foralls(solver, &[], expr, scope, 0)
+        self.prove_predicate_with_foralls(solver, &[], &[], expr, scope, 0)
     }
 
     fn prove_predicate_with_foralls(
         &self,
         solver: &State,
         assumed_foralls: &[AssumedForall],
+        collection_frames: &[CollectionFrame],
         expr: &VerificationExpression,
         scope: EvaluationScope<'_>,
         skolem_depth: u32,
@@ -2549,6 +2737,7 @@ impl<'a> FunctionVerifier<'a> {
                 match self.prove_predicate_with_foralls(
                     solver,
                     assumed_foralls,
+                    collection_frames,
                     left,
                     scope,
                     skolem_depth,
@@ -2561,6 +2750,7 @@ impl<'a> FunctionVerifier<'a> {
                 self.prove_predicate_with_foralls(
                     &right_solver,
                     assumed_foralls,
+                    collection_frames,
                     right,
                     scope,
                     skolem_depth,
@@ -2570,6 +2760,7 @@ impl<'a> FunctionVerifier<'a> {
                 match self.prove_predicate_with_foralls(
                     solver,
                     assumed_foralls,
+                    collection_frames,
                     left,
                     scope,
                     skolem_depth,
@@ -2580,6 +2771,7 @@ impl<'a> FunctionVerifier<'a> {
                 match self.prove_predicate_with_foralls(
                     solver,
                     assumed_foralls,
+                    collection_frames,
                     right,
                     scope,
                     skolem_depth,
@@ -2593,6 +2785,7 @@ impl<'a> FunctionVerifier<'a> {
                     true => self.prove_predicate_with_foralls(
                         &assumed,
                         assumed_foralls,
+                        collection_frames,
                         right,
                         scope,
                         skolem_depth,
@@ -2612,6 +2805,7 @@ impl<'a> FunctionVerifier<'a> {
                 match self.prove_predicate_with_foralls(
                     &then_solver,
                     assumed_foralls,
+                    collection_frames,
                     then_branch,
                     scope,
                     skolem_depth,
@@ -2619,6 +2813,7 @@ impl<'a> FunctionVerifier<'a> {
                     true => self.prove_predicate_with_foralls(
                         &else_solver,
                         assumed_foralls,
+                        collection_frames,
                         else_branch,
                         scope,
                         skolem_depth,
@@ -2634,6 +2829,7 @@ impl<'a> FunctionVerifier<'a> {
                 self.prove_predicate_with_foralls(
                     solver,
                     assumed_foralls,
+                    collection_frames,
                     inner,
                     entry_scope,
                     skolem_depth,
@@ -2688,9 +2884,11 @@ impl<'a> FunctionVerifier<'a> {
                     false => {}
                 }
                 self.instantiate_foralls(&mut child_solver, assumed_foralls, &skolem);
+                self.instantiate_collection_frames(&mut child_solver, collection_frames, &skolem);
                 self.prove_predicate_with_foralls(
                     &child_solver,
                     assumed_foralls,
+                    collection_frames,
                     body,
                     child_scope,
                     skolem_depth.saturating_add(1),
@@ -3132,6 +3330,11 @@ impl<'a> FunctionVerifier<'a> {
                     let opt = self.expr_to_term(arguments.first()?, scope)?;
                     let def = self.expr_to_term(arguments.get(1)?, scope)?;
                     Some(Term::App(SYMBOL_OPTION_WITH_DEFAULT, vec![opt, def]))
+                }
+                KnownOperation::Map(MapOperation::Get) => {
+                    let map = self.expr_to_term(arguments.first()?, scope)?;
+                    let key = self.expr_to_term(arguments.last()?, scope)?;
+                    Some(Term::App(SYMBOL_MAP_GET, vec![map, key]))
                 }
                 KnownOperation::List(_)
                 | KnownOperation::String(_)
@@ -3976,6 +4179,125 @@ export fn badCaller(cur: Int, req: Int, lim: Int): Int
         assert!(
             bad.has_errors(),
             "unjustified single-branch claim must be rejected"
+        );
+    }
+
+    #[test]
+    fn collection_frames_prove_list_push_prefix_and_map_unrelated_keys() {
+        let (ok, _) = verify_source(
+            r#"from "platform/effect" import { Allocator };
+from "core/orderedmap" import { OrderedMap };
+
+export fn enqueue<C: Allocator>(ctx: C, pending: [Int], id: Int): [Int]
+    ensures (return.length() == pending.length() + 1)
+    ensures (return.at(pending.length()) == id)
+    ensures (forall (i: Int) (0 <= i && i < pending.length() => return.at(i) == pending.at(i)))
+{
+    pending.push(ctx, id)
+}
+
+export fn putEntry<C: Allocator>(
+    ctx: C,
+    m: OrderedMap<Str, Int>,
+    k: Str,
+    v: Int,
+): OrderedMap<Str, Int>
+    ensures (return.get(k) == .Some(v))
+    ensures (forall (other: Str) (other != k => return.get(other) == m.get(other)))
+{
+    m.insert(ctx, k, v)
+}
+
+export fn delEntry<C: Allocator>(
+    ctx: C,
+    m: OrderedMap<Str, Int>,
+    k: Str,
+): OrderedMap<Str, Int>
+    ensures (return.get(k) == .None)
+    ensures (forall (other: Str) (other != k => return.get(other) == m.get(other)))
+{
+    m.remove(ctx, k)
+}
+"#,
+        );
+        assert!(
+            !ok.has_errors(),
+            "list push prefix and map unrelated-key frames must verify: {:?}",
+            ok.items
+        );
+
+        // Negative control 1: claiming an updated map key is unchanged must fail.
+        let (bad_map, _) = verify_source(
+            r#"from "platform/effect" import { Allocator };
+from "core/orderedmap" import { OrderedMap };
+
+export fn badPut<C: Allocator>(
+    ctx: C,
+    m: OrderedMap<Str, Int>,
+    k: Str,
+    v: Int,
+): OrderedMap<Str, Int>
+    ensures (return.get(k) == m.get(k))
+{
+    m.insert(ctx, k, v)
+}
+"#,
+        );
+        assert!(
+            bad_map.has_errors(),
+            "updated map key must NOT be proved equal to old value"
+        );
+
+        // Negative control 2: custom Equal key must fail closed on map frame reasoning.
+        let (bad_custom_key, _) = verify_source(
+            r#"from "platform/effect" import { Allocator };
+from "core/orderedmap" import { OrderedMap };
+
+export struct CustomKey {
+    raw: Int,
+}
+impl Equal for CustomKey {
+    fn equal(self, other: CustomKey): Bool {
+        true
+    }
+}
+impl Ordered for CustomKey {
+    fn compare(self, other: CustomKey): Order {
+        .Equal
+    }
+}
+export fn badCustomKey<C: Allocator>(
+    ctx: C,
+    m: OrderedMap<CustomKey, Int>,
+    k: CustomKey,
+    v: Int,
+): OrderedMap<CustomKey, Int>
+    ensures (return.get(k) == .Some(v))
+{
+    m.insert(ctx, k, v)
+}
+"#,
+        );
+        assert!(
+            bad_custom_key.has_errors(),
+            "custom Equal key must fail closed on map update frame"
+        );
+
+        // Negative control 3: claiming prefix equality when pushing to a different list must fail.
+        let (bad_list, _) = verify_source(
+            r#"from "platform/effect" import { Allocator };
+
+export fn badEnqueue<C: Allocator>(ctx: C, pending: [Int], other: [Int], id: Int): [Int]
+    requires (pending.length() == other.length())
+    ensures (forall (i: Int) (0 <= i && i < pending.length() => return.at(i) == pending.at(i)))
+{
+    other.push(ctx, id)
+}
+"#,
+        );
+        assert!(
+            bad_list.has_errors(),
+            "pushing onto a different list must NOT prove prefix preservation of `pending`"
         );
     }
 }
