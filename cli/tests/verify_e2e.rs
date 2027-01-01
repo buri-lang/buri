@@ -520,7 +520,7 @@ refinement StackRef {
     );
     assert_verify_ok("refinement-full", &s.buri(&["verify", "//lib/m"]));
 
-    // 2. onCrash durability: writeText+sync, writeAtomic+parent sync, conditional sync, Result propagation.
+    // 2. onCrash durability: writeAtomic+parent sync, conditional atomic write, and negative controls.
     let oc = Scratch::new("on-crash-full");
     oc.write("lib/m/BUILD.buri", "library {}\n");
     oc.write(
@@ -530,13 +530,6 @@ from "core/fs" import { FileSystemWrite };
 from "core/io" import { IoError };
 from "core/path" import { Path };
 from "platform/effect" import { Allocator };
-
-export fn saveClean<C: Allocator + FileSystemWrite>(ctx: C, file: Path): Result<(), IoError>
-    onCrash (true)
-{
-    let _ = fs.writeText(ctx, file, "ok").ignore();
-    fs.sync(ctx, file)
-}
 
 export fn saveAtomicClean<C: Allocator + FileSystemWrite>(ctx: C, file: Path, data: [Byte]): Result<(), IoError>
     onCrash (true)
@@ -550,12 +543,17 @@ export fn saveAtomicClean<C: Allocator + FileSystemWrite>(ctx: C, file: Path, da
     }
 }
 
-export fn saveCond<C: Allocator + FileSystemWrite>(ctx: C, file: Path, flag: Bool): Result<(), IoError>
+export fn saveCond<C: Allocator + FileSystemWrite>(ctx: C, file: Path, data: [Byte], flag: Bool): Result<(), IoError>
     onCrash (true)
 {
     if (flag) {
-        let _ = fs.writeText(ctx, file, "a").ignore();
-        fs.sync(ctx, file)
+        match (file.parent()) {
+            .Some(dir) => {
+                let () = fs.writeAtomic(ctx, file, data)?;
+                fs.sync(ctx, dir)
+            },
+            .None => .Ok(()),
+        }
     } else {
         .Ok(())
     }

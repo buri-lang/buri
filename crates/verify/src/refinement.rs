@@ -119,8 +119,185 @@ impl<'a> RefinementChecker<'a> {
     }
 
     fn verify_all(&mut self, diagnostics: &mut Diagnostics) {
+        self.check_handler_completeness(diagnostics);
         for obligation in &self.refinement.obligations {
             self.verify_obligation(obligation, diagnostics);
+        }
+    }
+
+    /// Verify that when a refinement declares `step` obligations on a concrete state
+    /// struct `S`, every state-transition function in the same module taking `S` and
+    /// returning `S` (or a tuple whose first element is `S`) is covered by at least
+    /// one `step` or `internal` obligation — reporting missing handlers at their
+    /// exact source spans.
+    fn check_handler_completeness(&mut self, diagnostics: &mut Diagnostics) {
+        let state_con = match &self.refinement.project {
+            Some(proj) => match proj.concrete_type {
+                VerificationType::Constructed { constructor, .. } => constructor,
+                VerificationType::Primitive(_)
+                | VerificationType::Parameter(_)
+                | VerificationType::Tuple(_)
+                | VerificationType::Array(_)
+                | VerificationType::Function { .. }
+                | VerificationType::Context { .. }
+                | VerificationType::Unit
+                | VerificationType::SelfType
+                | VerificationType::Unknown => return,
+            },
+            None => return,
+        };
+        let has_step = self.refinement.obligations.iter().any(|ob| {
+            matches!(
+                ob.kind,
+                VerificationRefinementObligationKind::StepMapsTo { .. }
+                    | VerificationRefinementObligationKind::StepEnsures { .. }
+            )
+        });
+        match has_step {
+            true => {}
+            false => return,
+        }
+        let mut covered_fns = HashSet::new();
+        for ob in &self.refinement.obligations {
+            match &ob.kind {
+                VerificationRefinementObligationKind::StepMapsTo { concrete, .. }
+                | VerificationRefinementObligationKind::Internal { concrete, .. } => {
+                    collect_direct_callees(concrete, &mut covered_fns);
+                }
+                VerificationRefinementObligationKind::StepEnsures { predicate } => {
+                    collect_direct_callees(predicate, &mut covered_fns);
+                }
+                VerificationRefinementObligationKind::InitMapsTo { .. }
+                | VerificationRefinementObligationKind::InitEnsures { .. } => {}
+            }
+        }
+        for (&fid, func) in &self.program.functions {
+            match (
+                func.module == self.refinement.module,
+                func.body.is_some(),
+                covered_fns.contains(&fid),
+            ) {
+                (true, true, false) => {}
+                _ => continue,
+            }
+            let takes_state = func.parameters.iter().any(|pvar| {
+                func.locals.iter().any(|l| match (l.id == *pvar, &l.type_) {
+                    (true, VerificationType::Constructed { constructor, .. }) => {
+                        *constructor == state_con
+                    }
+                    _ => false,
+                })
+            });
+            let returns_state = match &func.return_type {
+                VerificationType::Constructed {
+                    constructor,
+                    type_arguments,
+                } => match *constructor == state_con {
+                    true => true,
+                    false => type_arguments.iter().any(|arg| match arg {
+                        VerificationType::Constructed { constructor: c, .. } => *c == state_con,
+                        VerificationType::Primitive(_)
+                        | VerificationType::Parameter(_)
+                        | VerificationType::Tuple(_)
+                        | VerificationType::Array(_)
+                        | VerificationType::Function { .. }
+                        | VerificationType::Context { .. }
+                        | VerificationType::Unit
+                        | VerificationType::SelfType
+                        | VerificationType::Unknown => false,
+                    }),
+                },
+                VerificationType::Tuple(elems) => match elems.first() {
+                    Some(VerificationType::Constructed { constructor, .. }) => {
+                        *constructor == state_con
+                    }
+                    _ => false,
+                },
+                VerificationType::Primitive(_)
+                | VerificationType::Parameter(_)
+                | VerificationType::Array(_)
+                | VerificationType::Function { .. }
+                | VerificationType::Context { .. }
+                | VerificationType::Unit
+                | VerificationType::SelfType
+                | VerificationType::Unknown => false,
+            };
+            match (takes_state, returns_state) {
+                (true, true) => {
+                    let label = format!(
+                        "refinement `{}` is missing a `step` or `internal` obligation covering handler `{}`",
+                        self.refinement.name, func.name
+                    );
+                    self.record_fail(diagnostics, func.span, &label);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn check_ref_int_bounds(&mut self, solver: &State, prim: Prim, term: &Term, span: Span) {
+        match crate::verifier::integer_range(prim) {
+            Some((lo, hi)) => {
+                let lo_ok = solver
+                    .prove(&Fact::Le(Term::Const(lo), term.clone()))
+                    .is_some();
+                let hi_ok = solver
+                    .prove(&Fact::Le(term.clone(), Term::Const(hi)))
+                    .is_some();
+                match (lo_ok, hi_ok) {
+                    (true, true) => {}
+                    _ => self.invariant_failures.push((
+                        span,
+                        "arithmetic overflow/underflow check could not be proved in refinement"
+                            .to_string(),
+                    )),
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn check_ref_div_safety(
+        &mut self,
+        solver: &State,
+        prim: Prim,
+        lhs: &Term,
+        rhs: &Term,
+        span: Span,
+    ) {
+        match crate::verifier::integer_range(prim) {
+            Some((lo, _)) => {
+                let nz = solver
+                    .prove(&Fact::Ne(rhs.clone(), Term::Const(0)))
+                    .is_some();
+                match nz {
+                    true => {}
+                    false => self.invariant_failures.push((
+                        span,
+                        "division by zero check could not be proved in refinement".to_string(),
+                    )),
+                }
+                match lo < 0 {
+                    true => {
+                        let not_min = solver
+                            .prove(&Fact::Ne(lhs.clone(), Term::Const(lo)))
+                            .is_some();
+                        let not_neg1 = solver
+                            .prove(&Fact::Ne(rhs.clone(), Term::Const(-1)))
+                            .is_some();
+                        match (not_min, not_neg1) {
+                            (false, false) => self.invariant_failures.push((
+                                span,
+                                "signed division overflow (`MIN / -1`) could not be proved safe in refinement"
+                                    .to_string(),
+                            )),
+                            _ => {}
+                        }
+                    }
+                    false => {}
+                }
+            }
+            None => {}
         }
     }
 
@@ -184,28 +361,39 @@ impl<'a> RefinementChecker<'a> {
                     }
                 };
                 let (c_paths, c_trunc) = self.eval_expr(concrete, state, &HashSet::new(), 0);
-                match c_trunc {
-                    true => {
-                        self.record_fail_with_status(
+                match (c_trunc, c_paths.is_empty()) {
+                    (true, _) => {
+                        match self.emit_invariant_failures(diagnostics, &label) {
+                            true => {}
+                            false => self.record_fail_with_status(
+                                diagnostics,
+                                obligation.span,
+                                &format!("{label}: path limit exceeded"),
+                                ObligationStatus::Unknown,
+                            ),
+                        }
+                        return;
+                    }
+                    (false, true) => {
+                        self.record_fail(
                             diagnostics,
                             obligation.span,
-                            &format!("{label}: path limit exceeded"),
-                            ObligationStatus::Unknown,
+                            &format!("{label}: concrete expression produced no reachable paths"),
                         );
                         return;
                     }
-                    false => {}
+                    (false, false) => {}
                 }
                 let mut all_ok = true;
                 for (st_after_c, c_val) in c_paths {
                     let (a_paths, a_trunc) =
                         self.eval_expr(abstract_, st_after_c, &HashSet::new(), 0);
-                    match a_trunc {
-                        true => {
+                    match (a_trunc, a_paths.is_empty()) {
+                        (false, false) => {}
+                        _ => {
                             all_ok = false;
                             break;
                         }
-                        false => {}
                     }
                     for (st_after_a, a_val) in a_paths {
                         let (proj_paths, p_trunc) =
@@ -426,16 +614,45 @@ impl<'a> RefinementChecker<'a> {
                 let t = self.fresh();
                 match self.program.structs.get(constructor) {
                     Some(st_info) => {
-                        if let Some(self_var) = st_info.self_variable {
-                            let mut st = RefState {
-                                solver: solver.clone(),
-                                env: HashMap::new(),
-                            };
-                            st.env.insert(self_var, RefValue::Scalar(t.clone()));
-                            for inv in &st_info.invariants {
-                                let _ = self.assume_bool(&mut st, &inv.expression, true);
+                        for (fidx, fty) in st_info.field_types.iter().enumerate() {
+                            match fty {
+                                VerificationType::Primitive(p) => {
+                                    match crate::verifier::integer_range(*p) {
+                                        Some((lo, hi)) => {
+                                            let ft = Term::App(
+                                                field_sym(*constructor, FieldId::declared(fidx)),
+                                                vec![t.clone()],
+                                            );
+                                            solver.assume(Fact::Le(Term::Const(lo), ft.clone()));
+                                            solver.assume(Fact::Le(ft, Term::Const(hi)));
+                                        }
+                                        None => {}
+                                    }
+                                }
+                                VerificationType::Parameter(_)
+                                | VerificationType::Tuple(_)
+                                | VerificationType::Array(_)
+                                | VerificationType::Constructed { .. }
+                                | VerificationType::Function { .. }
+                                | VerificationType::Context { .. }
+                                | VerificationType::Unit
+                                | VerificationType::SelfType
+                                | VerificationType::Unknown => {}
                             }
-                            *solver = st.solver;
+                        }
+                        match st_info.self_variable {
+                            Some(self_var) => {
+                                let mut st = RefState {
+                                    solver: solver.clone(),
+                                    env: HashMap::new(),
+                                };
+                                st.env.insert(self_var, RefValue::Scalar(t.clone()));
+                                for inv in &st_info.invariants {
+                                    let _ = self.assume_bool(&mut st, &inv.expression, true);
+                                }
+                                *solver = st.solver;
+                            }
+                            None => {}
                         }
                     }
                     None => {}
@@ -468,12 +685,17 @@ impl<'a> RefinementChecker<'a> {
     ) -> (Vec<(RefState, RefValue)>, bool) {
         match (concrete_val, abstract_val) {
             (RefValue::Tuple(c_elems), RefValue::Tuple(a_elems)) => {
-                match (c_elems.len(), a_elems.len()) {
-                    (2, 2) => {
+                match (c_elems.len() == a_elems.len(), c_elems.len() >= 2) {
+                    (true, true) => {
                         let (first_paths, trunc) = self.apply_project(project, &c_elems[0], state);
                         let out = first_paths
                             .into_iter()
-                            .map(|(st, p0)| (st, RefValue::Tuple(vec![p0, c_elems[1].clone()])))
+                            .map(|(st, p0)| {
+                                let mut projected = Vec::with_capacity(c_elems.len());
+                                projected.push(p0);
+                                projected.extend(c_elems.iter().skip(1).cloned());
+                                (st, RefValue::Tuple(projected))
+                            })
                             .collect();
                         return (out, trunc);
                     }
@@ -544,12 +766,12 @@ impl<'a> RefinementChecker<'a> {
                         },
                     },
                     VerificationLiteral::Boolean(true) => {
-                        let t = self.fresh();
+                        let t = Term::Const(1);
                         state.solver.assume(Fact::BoolTrue(t.clone()));
                         t
                     }
                     VerificationLiteral::Boolean(false) => {
-                        let t = self.fresh();
+                        let t = Term::Const(0);
                         state.solver.assume(Fact::BoolFalse(t.clone()));
                         t
                     }
@@ -772,10 +994,19 @@ impl<'a> RefinementChecker<'a> {
                 let (op_paths, trunc) = self.eval_expr(operand, state, inlining, depth);
                 let mut out = Vec::new();
                 for (st, val) in op_paths {
-                    let res = match (operator, val.as_scalar()) {
-                        (VerificationUnaryOperator::Negate, Some(t)) => {
-                            RefValue::Scalar(Term::sub(Term::Const(0), t.clone()))
-                        }
+                    let res = match (operator, val.as_scalar(), &expr.type_) {
+                        (
+                            VerificationUnaryOperator::Negate,
+                            Some(t),
+                            VerificationType::Primitive(p),
+                        ) => match matches!(p, Prim::F32 | Prim::F64) {
+                            true => RefValue::Scalar(self.fresh()),
+                            false => {
+                                let neg = Term::sub(Term::Const(0), t.clone());
+                                self.check_ref_int_bounds(&st.solver, *p, &neg, expr.span);
+                                RefValue::Scalar(neg)
+                            }
+                        },
                         _ => RefValue::Scalar(self.fresh()),
                     };
                     out.push((st, res));
@@ -794,19 +1025,39 @@ impl<'a> RefinementChecker<'a> {
                         (2, false) => match (vals[0].as_scalar(), vals[1].as_scalar()) {
                             (Some(l), Some(r)) => match operator {
                                 VerificationPrimitiveOperator::Add => {
-                                    RefValue::Scalar(Term::add(l.clone(), r.clone()))
+                                    let sum = Term::add(l.clone(), r.clone());
+                                    self.check_ref_int_bounds(
+                                        &st.solver, *primitive, &sum, expr.span,
+                                    );
+                                    RefValue::Scalar(sum)
                                 }
                                 VerificationPrimitiveOperator::Subtract => {
-                                    RefValue::Scalar(Term::sub(l.clone(), r.clone()))
+                                    let diff = Term::sub(l.clone(), r.clone());
+                                    self.check_ref_int_bounds(
+                                        &st.solver, *primitive, &diff, expr.span,
+                                    );
+                                    RefValue::Scalar(diff)
                                 }
                                 VerificationPrimitiveOperator::Multiply => {
-                                    RefValue::Scalar(Term::mul(l.clone(), r.clone()))
+                                    let prod = Term::mul(l.clone(), r.clone());
+                                    self.check_ref_int_bounds(
+                                        &st.solver, *primitive, &prod, expr.span,
+                                    );
+                                    RefValue::Scalar(prod)
                                 }
                                 VerificationPrimitiveOperator::Divide => {
+                                    self.check_ref_div_safety(
+                                        &st.solver, *primitive, l, r, expr.span,
+                                    );
                                     RefValue::Scalar(Term::tdiv(l.clone(), r.clone()))
                                 }
-                                VerificationPrimitiveOperator::Remainder
-                                | VerificationPrimitiveOperator::BitwiseAnd
+                                VerificationPrimitiveOperator::Remainder => {
+                                    self.check_ref_div_safety(
+                                        &st.solver, *primitive, l, r, expr.span,
+                                    );
+                                    RefValue::Scalar(self.fresh())
+                                }
+                                VerificationPrimitiveOperator::BitwiseAnd
                                 | VerificationPrimitiveOperator::BitwiseOr
                                 | VerificationPrimitiveOperator::BitwiseXor
                                 | VerificationPrimitiveOperator::StructuralEqual
@@ -839,6 +1090,43 @@ impl<'a> RefinementChecker<'a> {
                             out.push((st, val));
                         }
                         VerificationCallee::Direct { function, .. } => {
+                            // Soundness: ALWAYS prove callee `requires` even if the call
+                            // is not inlined (depth limit, recursive, or bodyless).
+                            match self.program.functions.get(function) {
+                                Some(callee_fn) => match callee_fn.requires.is_empty() {
+                                    false => {
+                                        let saved_env = st.env.clone();
+                                        let mut req_env = HashMap::new();
+                                        for (&pvar, v) in
+                                            callee_fn.parameters.iter().zip(vals.iter())
+                                        {
+                                            req_env.insert(pvar, v.clone());
+                                        }
+                                        st.env = req_env;
+                                        let reqs_ok = callee_fn
+                                            .requires
+                                            .iter()
+                                            .all(|req| self.prove_bool(&st, &req.expression));
+                                        st.env = saved_env;
+                                        match reqs_ok {
+                                            false => {
+                                                self.invariant_failures.push((
+                                                    expr.span,
+                                                    format!(
+                                                        "precondition (`requires`) of `{}` could not be proved",
+                                                        callee_fn.name
+                                                    ),
+                                                ));
+                                                trunc = true;
+                                                continue;
+                                            }
+                                            true => {}
+                                        }
+                                    }
+                                    true => {}
+                                },
+                                None => {}
+                            }
                             match (
                                 depth < MAX_INLINE_DEPTH,
                                 inlining.contains(function),
@@ -856,19 +1144,6 @@ impl<'a> RefinementChecker<'a> {
                                                     next_env.insert(pvar, v);
                                                 }
                                                 st.env = next_env;
-                                                // Soundness: prove callee's `requires` before inlining!
-                                                let reqs_ok =
-                                                    callee_fn.requires.iter().all(|req| {
-                                                        self.prove_bool(&st, &req.expression)
-                                                    });
-                                                match reqs_ok {
-                                                    false => {
-                                                        st.env = saved_env;
-                                                        trunc = true;
-                                                        continue;
-                                                    }
-                                                    true => {}
-                                                }
                                                 let mut next_inlining = inlining.clone();
                                                 next_inlining.insert(*function);
                                                 let (c_paths, c_trunc) = self.eval_expr(
@@ -960,16 +1235,95 @@ impl<'a> RefinementChecker<'a> {
                 }
                 (out, trunc)
             }
+            VerificationExpressionKind::And { left, right }
+            | VerificationExpressionKind::Or { left, right } => {
+                let (l_paths, mut trunc) = self.eval_expr(left, state, inlining, depth);
+                let mut out = Vec::new();
+                for (st, _) in l_paths {
+                    let (r_paths, r_trunc) = self.eval_expr(right, st, inlining, depth);
+                    trunc |= r_trunc;
+                    for (mut rst, _) in r_paths {
+                        let v = self.fresh_value_for_type(Some(&expr.type_), &mut rst.solver);
+                        match out.len() < MAX_REFINEMENT_PATHS {
+                            true => out.push((rst, v)),
+                            false => trunc = true,
+                        }
+                    }
+                }
+                (out, trunc)
+            }
+            VerificationExpressionKind::Try { base, .. } => {
+                let (b_paths, trunc) = self.eval_expr(base, state, inlining, depth);
+                let mut out = Vec::new();
+                for (mut st, _) in b_paths {
+                    let v = self.fresh_value_for_type(Some(&expr.type_), &mut st.solver);
+                    out.push((st, v));
+                }
+                (out, trunc)
+            }
+            VerificationExpressionKind::Index { base, index, .. } => {
+                let (b_paths, mut trunc) = self.eval_expr(base, state, inlining, depth);
+                let mut out = Vec::new();
+                for (st, b_val) in b_paths {
+                    let (i_paths, i_trunc) = self.eval_expr(index, st, inlining, depth);
+                    trunc |= i_trunc;
+                    for (mut ist, i_val) in i_paths {
+                        match (b_val.as_scalar(), i_val.as_scalar()) {
+                            (Some(bt), Some(it)) => {
+                                let ge0 = ist
+                                    .solver
+                                    .prove(&Fact::Le(Term::Const(0), it.clone()))
+                                    .is_some();
+                                let lt_len = ist
+                                    .solver
+                                    .prove(&Fact::Lt(
+                                        it.clone(),
+                                        Term::App(REF_SYMBOL_LEN, vec![bt.clone()]),
+                                    ))
+                                    .is_some();
+                                match (ge0, lt_len) {
+                                    (true, true) => {}
+                                    _ => self.invariant_failures.push((
+                                        expr.span,
+                                        "index bounds check could not be proved in refinement"
+                                            .to_string(),
+                                    )),
+                                }
+                            }
+                            _ => self.invariant_failures.push((
+                                expr.span,
+                                "index bounds check could not be proved in refinement".to_string(),
+                            )),
+                        }
+                        let v = self.fresh_value_for_type(Some(&expr.type_), &mut ist.solver);
+                        out.push((ist, v));
+                    }
+                }
+                (out, trunc)
+            }
+            VerificationExpressionKind::Lambda {
+                parameters, body, ..
+            } => {
+                let mut body_st = state.clone();
+                for &pvar in parameters {
+                    let v = RefValue::Scalar(self.fresh());
+                    body_st.env.insert(pvar, v);
+                }
+                let (_, b_trunc) = self.eval_expr(body, body_st, inlining, depth);
+                let v = self.fresh_value_for_type(Some(&expr.type_), &mut state.solver);
+                (vec![(state, v)], b_trunc)
+            }
+            VerificationExpressionKind::Unsupported { reason } => {
+                self.invariant_failures.push((
+                    expr.span,
+                    format!("unsupported expression in refinement: {reason}"),
+                ));
+                (Vec::new(), true)
+            }
             VerificationExpressionKind::Constant(_)
-            | VerificationExpressionKind::And { .. }
-            | VerificationExpressionKind::Or { .. }
-            | VerificationExpressionKind::Try { .. }
-            | VerificationExpressionKind::Index { .. }
             | VerificationExpressionKind::FunctionReference { .. }
-            | VerificationExpressionKind::Lambda { .. }
             | VerificationExpressionKind::Forall { .. }
-            | VerificationExpressionKind::Old(_)
-            | VerificationExpressionKind::Unsupported { .. } => {
+            | VerificationExpressionKind::Old(_) => {
                 let v = self.fresh_value_for_type(Some(&expr.type_), &mut state.solver);
                 (vec![(state, v)], false)
             }
@@ -1581,6 +1935,95 @@ fn negate_fact(fact: &Fact) -> Option<Fact> {
     }
 }
 
+fn collect_direct_callees(expr: &VerificationExpression, out: &mut HashSet<FnId>) {
+    match &expr.kind {
+        VerificationExpressionKind::Call { callee, arguments } => {
+            match callee {
+                VerificationCallee::Direct { function, .. } => {
+                    out.insert(*function);
+                }
+                VerificationCallee::Known { .. }
+                | VerificationCallee::Trait { .. }
+                | VerificationCallee::RefinementProject
+                | VerificationCallee::Opaque { .. } => {}
+            }
+            for a in arguments {
+                collect_direct_callees(a, out);
+            }
+        }
+        VerificationExpressionKind::Let { value, body, .. } => {
+            collect_direct_callees(value, out);
+            collect_direct_callees(body, out);
+        }
+        VerificationExpressionKind::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            collect_direct_callees(condition, out);
+            collect_direct_callees(then_branch, out);
+            collect_direct_callees(else_branch, out);
+        }
+        VerificationExpressionKind::Match { scrutinee, arms } => {
+            collect_direct_callees(scrutinee, out);
+            for arm in arms {
+                match &arm.guard {
+                    Some(g) => collect_direct_callees(g, out),
+                    None => {}
+                }
+                collect_direct_callees(&arm.body, out);
+            }
+        }
+        VerificationExpressionKind::And { left, right }
+        | VerificationExpressionKind::Or { left, right } => {
+            collect_direct_callees(left, out);
+            collect_direct_callees(right, out);
+        }
+        VerificationExpressionKind::Unary { operand, .. }
+        | VerificationExpressionKind::Field { base: operand, .. }
+        | VerificationExpressionKind::TupleIndex { base: operand, .. }
+        | VerificationExpressionKind::Try { base: operand, .. }
+        | VerificationExpressionKind::Old(operand)
+        | VerificationExpressionKind::Lambda { body: operand, .. } => {
+            collect_direct_callees(operand, out);
+        }
+        VerificationExpressionKind::Primitive { arguments, .. }
+        | VerificationExpressionKind::Struct {
+            fields: arguments, ..
+        }
+        | VerificationExpressionKind::Enum {
+            fields: arguments, ..
+        }
+        | VerificationExpressionKind::Tuple(arguments)
+        | VerificationExpressionKind::Array {
+            elements: arguments,
+            ..
+        } => {
+            for a in arguments {
+                collect_direct_callees(a, out);
+            }
+        }
+        VerificationExpressionKind::Index { base, index, .. } => {
+            collect_direct_callees(base, out);
+            collect_direct_callees(index, out);
+        }
+        VerificationExpressionKind::Forall {
+            condition, body, ..
+        } => {
+            match condition {
+                Some(c) => collect_direct_callees(c, out),
+                None => {}
+            }
+            collect_direct_callees(body, out);
+        }
+        VerificationExpressionKind::Literal(_)
+        | VerificationExpressionKind::Variable(_)
+        | VerificationExpressionKind::Constant(_)
+        | VerificationExpressionKind::FunctionReference { .. }
+        | VerificationExpressionKind::Unsupported { .. } => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1773,5 +2216,64 @@ refinement Example {
                 diags.items
             );
         }
+    }
+
+    #[test]
+    fn refinement_enforces_handler_completeness_arithmetic_bounds_and_multi_tuple_projection() {
+        // Positive: 3-tuple observable output projection + complete handlers.
+        let (ok, _) = crate::verifier::verify_source_for_tests(
+            r#"export struct C { export v: Int }
+export fn stepWithOutputs(c: C): (C, Int, Bool)
+    requires (c.v >= 0 && c.v < 100)
+{
+    (C { v: c.v + 1 }, c.v, true)
+}
+refinement MultiOut {
+    project(c: C): Int { c.v }
+    step s(c: C) requires (c.v >= 0 && c.v < 100): stepWithOutputs(c) => (c.v + 1, c.v, true);
+}
+"#,
+        );
+        assert!(
+            !ok.has_errors(),
+            "3-tuple refinement projection with complete handlers must pass: {:?}",
+            ok.items
+        );
+
+        // Negative control 1: omitting an action handler in the same module must fail with its span.
+        let (missing_handler, _) = crate::verifier::verify_source_for_tests(
+            r#"export struct C { export v: Int }
+export fn inc(c: C): C requires (c.v < 100) { C { v: c.v + 1 } }
+export fn unmodeledReset(c: C): C { C { v: 0 } }
+refinement Incomplete {
+    project(c: C): Int { c.v }
+    step s(c: C) requires (c.v < 100): inc(c) => c.v + 1;
+}
+"#,
+        );
+        assert!(
+            missing_handler.has_errors()
+                && missing_handler.items.iter().any(|d| {
+                    d.message.contains("unmodeledReset")
+                        && d.span != buri_diagnostics::diagnostics::Span::NONE
+                }),
+            "omitting handler `unmodeledReset` must fail with exact source span: {:?}",
+            missing_handler.items
+        );
+
+        // Negative control 2: unchecked arithmetic overflow inside a refinement step must fail.
+        let (arith_bad, _) = crate::verifier::verify_source_for_tests(
+            r#"export struct C { export v: Int }
+export fn uncheckedInc(c: C): C { C { v: c.v + 1 } }
+refinement OverflowRef {
+    project(c: C): Int { c.v }
+    step s(c: C): uncheckedInc(c) => c.v + 1;
+}
+"#,
+        );
+        assert!(
+            arith_bad.has_errors(),
+            "unchecked arithmetic overflow in refinement must fail closed"
+        );
     }
 }
