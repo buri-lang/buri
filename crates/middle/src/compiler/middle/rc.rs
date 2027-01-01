@@ -1688,6 +1688,7 @@ const STORED_BY: &[(&str, usize)] = &[
     ("list.insertAt", 3),
     ("list.replaceAt", 3),
     ("list.repeat", 1),
+    ("map.putAt", 3),
     ("map.insertAt", 3),
     ("map.replaceAt", 3),
     ("map.exchangeAt", 3),

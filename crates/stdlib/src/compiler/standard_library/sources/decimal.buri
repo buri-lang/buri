@@ -33,26 +33,43 @@ from "core/order" import { Equal, Hash, Order, Ordered, Show };
 from "core/str" import * as str;
 from "platform/effect" import { Allocator };
 
-derive Equal, Hash for Decimal;
 /// An exact decimal value representing `units * 10^(-scale)`.
 ///
-/// Construct via [`of`] or [`parse`] so trailing zeros are normalized for `Equal` and `Hash`.
+/// Equality, hashing, and ordering canonicalize trailing zeros so values representing
+/// the same decimal number (e.g. `1.0` and `1.00`) always compare and hash identically.
 export struct Decimal {
     export units: Int,
     export scale: Int,
 }
 
+impl Equal for Decimal {
+    fn equal(self, other: Decimal): Bool {
+        let a = canonical(self.units, number.max(self.scale, 0));
+        let b = canonical(other.units, number.max(other.scale, 0));
+        a.units == b.units && a.scale == b.scale
+    }
+}
+
+impl Hash for Decimal {
+    fn hash(self): Uint {
+        let c = canonical(self.units, number.max(self.scale, 0));
+        c.units.hash().wrappingMultiply(1099511628211) ^ c.scale.hash()
+    }
+}
+
 impl Ordered for Decimal {
     fn compare(self, other: Decimal): Order {
-        if (self.scale >= other.scale) {
-            match (scaleUp(other.units, self.scale - other.scale)) {
-                .Some(b) => self.units.compare(b),
-                .None => if (other.units < 0) { Order.Greater } else { Order.Less },
+        let a = canonical(self.units, number.max(self.scale, 0));
+        let b = canonical(other.units, number.max(other.scale, 0));
+        if (a.scale >= b.scale) {
+            match (scaleUp(b.units, a.scale - b.scale)) {
+                .Some(scaled_b) => a.units.compare(scaled_b),
+                .None => if (b.units < 0) { Order.Greater } else { Order.Less },
             }
         } else {
-            match (scaleUp(self.units, other.scale - self.scale)) {
-                .Some(a) => a.compare(other.units),
-                .None => if (self.units < 0) { Order.Less } else { Order.Greater },
+            match (scaleUp(a.units, b.scale - a.scale)) {
+                .Some(scaled_a) => scaled_a.compare(b.units),
+                .None => if (a.units < 0) { Order.Less } else { Order.Greater },
             }
         }
     }
